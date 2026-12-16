@@ -89,10 +89,6 @@ export const LazyAboutMoriSettingsPanel = lazy(() =>
   import("./AboutMoriSettingsPanel").then((m) => ({ default: m.AboutMoriSettingsPanel })),
 );
 
-export const LazyProxySettingsPanel = lazy(() =>
-  import("./ProxySettingsPanel").then((m) => ({ default: m.ProxySettingsPanel })),
-);
-
 export const LazySkillsSettingsPanel = lazy(() =>
   import("./SkillsSettingsPanel").then((m) => ({ default: m.SkillsSettingsPanel })),
 );

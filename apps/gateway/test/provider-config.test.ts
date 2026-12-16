@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildProviderProxyRoutes, normalizeProvider } from "../src/provider-config.js";
+import { loadGatewayConfig, normalizeProvider } from "../src/provider-config.js";
 import type { GatewayProvider } from "../src/types.js";
 
 function provider(overrides: Partial<GatewayProvider> = {}): GatewayProvider {
@@ -34,27 +34,19 @@ describe("normalizeProvider", () => {
   });
 });
 
-describe("buildProviderProxyRoutes", () => {
-  test("skips providers without a proxy", () => {
-    const routes = buildProviderProxyRoutes([
-      provider({ id: "a" }),
-      provider({ id: "b", baseUrl: "https://api.b.example", upstreamProxyUrl: "socks5://p:1080" }),
-    ]);
-    expect(routes).toEqual([{ origin: "https://api.b.example", proxyUrl: "socks5://p:1080" }]);
-  });
-
-  test("dedupes by origin (last provider wins)", () => {
-    const routes = buildProviderProxyRoutes([
-      provider({ id: "a", baseUrl: "https://api.b.example", upstreamProxyUrl: "socks5://first:1080" }),
-      provider({ id: "b", baseUrl: "https://api.b.example", upstreamProxyUrl: "socks5://second:1080" }),
-    ]);
-    expect(routes).toEqual([{ origin: "https://api.b.example", proxyUrl: "socks5://second:1080" }]);
-  });
-
-  test("normalizes origin from baseUrl (strips path / trailing slash)", () => {
-    const routes = buildProviderProxyRoutes([
-      provider({ id: "a", baseUrl: "https://api.b.example/anthropic/", upstreamProxyUrl: "http://p:8080" }),
-    ]);
-    expect(routes).toEqual([{ origin: "https://api.b.example", proxyUrl: "http://p:8080" }]);
-  });
+test("legacy gateway default cannot re-enable a global proxy", () => {
+  const previousProviders = process.env.ECO_GATEWAY_PROVIDERS;
+  const previousProxy = process.env.ECO_GATEWAY_PROXY_URL;
+  process.env.ECO_GATEWAY_PROVIDERS = JSON.stringify([provider()]);
+  process.env.ECO_GATEWAY_PROXY_URL = "http://ignored-default.example:8080";
+  try {
+    const config = loadGatewayConfig();
+    expect(config).not.toHaveProperty("upstreamProxyUrl");
+    expect(config.providers[0]).not.toHaveProperty("upstreamProxyUrl");
+  } finally {
+    if (previousProviders === undefined) delete process.env.ECO_GATEWAY_PROVIDERS;
+    else process.env.ECO_GATEWAY_PROVIDERS = previousProviders;
+    if (previousProxy === undefined) delete process.env.ECO_GATEWAY_PROXY_URL;
+    else process.env.ECO_GATEWAY_PROXY_URL = previousProxy;
+  }
 });

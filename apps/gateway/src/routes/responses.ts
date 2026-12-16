@@ -45,6 +45,7 @@ import type {
   ResolvedProviderRoute,
 } from "../types.js";
 import { forwardAnthropicMessages } from "../upstream/anthropic-messages.js";
+import { bindUpstreamProxy } from "../upstream-proxy.js";
 import { fetchUpstreamWithRetry } from "../upstream/fetch-with-retry.js";
 import { forwardOpenAIChat } from "../upstream/openai-chat.js";
 import { readUpstreamRequestId } from "../upstream/request-id-headers.js";
@@ -56,7 +57,7 @@ import {
   formatUpstreamHttpError,
   upstreamErrorResponse,
 } from "../upstream/upstream-error.js";
-import { applyUpstreamUserAgent, resolveUpstreamUserAgent } from "../upstream/user-agent.js";
+import { applyUpstreamUserAgent } from "../upstream/user-agent.js";
 import { normalizeResponsesUsage } from "../usage-normalize.js";
 
 let compactUsageEventSeq = 0;
@@ -181,12 +182,6 @@ export async function handlePostResponses(
     config.reportCredentialResult,
   );
 
-  // UA: per Harness override → global override → SDK UA → Eco fallback.
-  const upstreamUserAgent = resolveUpstreamUserAgent(request.headers, {
-    override: config.upstreamUserAgent,
-    byCore: config.upstreamUserAgents,
-    fallback: config.userAgentDefault,
-  });
 
   let upstreamResponse: Response;
   switch (route.upstreamKind) {
@@ -199,7 +194,7 @@ export async function handlePostResponses(
         onLog,
         onUsage,
         codexTurnMetadata,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
         onToolWriteStarted,
       );
@@ -214,7 +209,7 @@ export async function handlePostResponses(
         onLog,
         onUsage,
         codexTurnMetadata,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
         onToolWriteStarted,
       );
@@ -228,7 +223,7 @@ export async function handlePostResponses(
         onLog,
         onUsage,
         codexTurnMetadata,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
       );
       break;
@@ -357,11 +352,7 @@ export async function handlePostResponsesCompact(
   applyUpstreamUserAgent(
     headers,
     request.headers,
-    resolveUpstreamUserAgent(request.headers, {
-      override: config.upstreamUserAgent,
-      byCore: config.upstreamUserAgents,
-      fallback: config.userAgentDefault,
-    }),
+    config.userAgentDefault,
   );
 
   const lifecycle = buildRequestLifecycleContext(
@@ -379,7 +370,7 @@ export async function handlePostResponsesCompact(
   let upstreamResponse: Response;
   try {
     upstreamResponse = await fetchUpstreamWithRetry({
-      fetchImpl,
+      fetchImpl: bindUpstreamProxy(fetchImpl, route.provider.upstreamProxyUrl),
       signal: request.signal,
       url: upstreamUrl,
       init: {
@@ -390,7 +381,6 @@ export async function handlePostResponsesCompact(
       lifecycle,
       onLog,
       httpFailureContext: { route, upstreamUrl },
-      ...(route.provider.upstreamProxyUrl ? { upstreamProxyUrl: route.provider.upstreamProxyUrl } : {}),
     });
   } catch (error) {
     const message = errorMessage(error);

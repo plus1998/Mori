@@ -27,8 +27,6 @@ export async function testSavedCandidateConnection(
   id: string,
   options: {
     confirmedBillable?: boolean;
-    globalProxyUrl?: string | undefined;
-    userAgent?: string | undefined;
     fetcher?: typeof fetch;
     mediaProbe?: typeof probeMedia;
   } = {},
@@ -65,7 +63,7 @@ export async function testSavedCandidateConnection(
     const saved = providers.getProviderWithSecret(provider.id);
     if (!saved) throw new Error("此服务商已移除。");
     secret = saved.apiKey;
-    proxy = saved.upstreamProxyUrl || options.globalProxyUrl || "";
+    proxy = saved.upstreamProxyUrl || "";
     if (apiCompat === "openai_embeddings") {
       const { embeddingBaseURL, embeddings } = await import("./embedding-client");
       const baseURL = embeddingBaseURL(model.baseUrl, model.requestPath, model.version, model.versionPolicy);
@@ -90,8 +88,6 @@ export async function testSavedCandidateConnection(
         ...(proxy ? { upstreamProxyUrl: proxy } : {}),
       },
       options.fetcher ?? fetch,
-      options.userAgent,
-      options.globalProxyUrl,
     );
     return result.ok ? { ok: true, reply: redact(result.reply) } : { ok: false, error: redact(result.error) };
   } catch (error) {

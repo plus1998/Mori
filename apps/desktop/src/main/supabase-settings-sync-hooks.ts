@@ -26,18 +26,15 @@ import {
 } from "./provider-catalog-sync";
 import type { ProviderStore } from "./provider-store";
 import type { ProxyBridgeSettingsStore } from "./proxy-bridge-settings-store";
-import { resolveOutboundProxyUrl, resolveUpstreamUserAgentOverrides } from "./proxy-bridge-settings-store";
 import type { SshBookmarkStore } from "./ssh-bookmark-store";
 import { sshBookmarkSecretKeyKey, sshBookmarkSecretPasswordKey } from "./ssh-bookmark-store";
 import {
   type DomainSettingsSyncHooks,
   ECO_CURSOR_API_KEYS_SECRET,
   ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
-  ECO_PROXY_URL_SECRET,
   ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
   type EcoPlainSecret,
   type EcoSettingsSyncDomain,
-  type EcoSyncedProxyBridgeSettings,
   type EcoSyncedSettingsPayload,
   type EcoSyncedWorkflowSettings,
   emptyEcoSyncedSettingsPayload,
@@ -55,7 +52,8 @@ export function createDesktopSettingsSyncHooks(input: {
   imageGenerationStore?: ImageGenerationStore;
   workflowSettingsStore: WorkflowSettingsStore;
   agentOrchestrationStore: AgentOrchestrationStore;
-  proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
+  /** Legacy caller compatibility; this store is no longer used by sync. */
+  proxyBridgeSettingsStore?: ProxyBridgeSettingsStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   gitSettingsStore: GitSettingsStore;
   personalizationSettingsStore: PersonalizationSettingsStore;
@@ -132,7 +130,6 @@ function collectPayload(input: {
   asrSettingsStore: AsrSettingsStore;
   workflowSettingsStore: WorkflowSettingsStore;
   agentOrchestrationStore: AgentOrchestrationStore;
-  proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   gitSettingsStore: GitSettingsStore;
   personalizationSettingsStore: PersonalizationSettingsStore;
@@ -159,8 +156,7 @@ function collectPayload(input: {
 
   const orchestration = input.agentOrchestrationStore;
   const packageScriptOverrides = input.packageScriptArgsStore.getAllSnapshotSync();
-  const proxyBridge = input.proxyBridgeSettingsStore.get();
-  const upstreamUserAgents = resolveUpstreamUserAgentOverrides(proxyBridge);
+  const integratedSearch = input.integratedWebSearchSettingsStore.get();
 
   return {
     version: 1,
@@ -196,12 +192,10 @@ function collectPayload(input: {
       }),
     ),
     proxyBridge: {
-      ...(proxyBridge.upstreamUserAgent ? { upstreamUserAgent: proxyBridge.upstreamUserAgent } : {}),
-      ...(upstreamUserAgents ? { upstreamUserAgents } : {}),
       integratedWebSearch: {
-        enabled: input.integratedWebSearchSettingsStore.get().enabled,
-        provider: input.integratedWebSearchSettingsStore.get().provider,
-        approvalMode: input.integratedWebSearchSettingsStore.get().approvalMode,
+        enabled: integratedSearch.enabled,
+        provider: integratedSearch.provider,
+        approvalMode: integratedSearch.approvalMode,
       },
     },
     git: input.gitSettingsStore.get(),
@@ -219,7 +213,6 @@ async function applyPayload(
     asrSettingsStore: AsrSettingsStore;
     workflowSettingsStore: WorkflowSettingsStore;
     agentOrchestrationStore: AgentOrchestrationStore;
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
     gitSettingsStore: GitSettingsStore;
     personalizationSettingsStore: PersonalizationSettingsStore;
@@ -270,14 +263,13 @@ async function applyPayload(
     });
   }
 
-  if (payload.proxyBridge) {
-    applyProxyBridgeSettingsPayload(input, payload.proxyBridge);
-  } else {
-    const current = input.proxyBridgeSettingsStore.get();
-    if (current.upstreamUserAgent || current.upstreamUserAgents) {
-      const { upstreamUserAgent: _removedUa, upstreamUserAgents: _removedPerCore, ...rest } = current;
-      input.proxyBridgeSettingsStore.save(rest);
-    }
+  const integratedSearch = payload.proxyBridge?.integratedWebSearch;
+  if (integratedSearch) {
+    input.integratedWebSearchSettingsStore.save({
+      enabled: integratedSearch.enabled,
+      provider: integratedSearch.provider,
+      approvalMode: integratedSearch.approvalMode,
+    });
   }
 
   // Drop local-only user orchestration after workflow defaults point at the cloud snapshot.
@@ -325,35 +317,11 @@ async function applyPayload(
   }
 }
 
-function applyProxyBridgeSettingsPayload(
-  input: {
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
-    integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
-  },
-  proxyBridge: EcoSyncedProxyBridgeSettings,
-): void {
-  const current = input.proxyBridgeSettingsStore.get();
-  input.proxyBridgeSettingsStore.save({
-    ...(current.enabled === undefined ? {} : { enabled: current.enabled }),
-    ...(proxyBridge.upstreamUserAgent ? { upstreamUserAgent: proxyBridge.upstreamUserAgent } : {}),
-    ...(proxyBridge.upstreamUserAgents ? { upstreamUserAgents: proxyBridge.upstreamUserAgents } : {}),
-    ...(current.upstreamProxyUrl ? { upstreamProxyUrl: current.upstreamProxyUrl } : {}),
-  });
-  if (proxyBridge.integratedWebSearch) {
-    input.integratedWebSearchSettingsStore.save({
-      enabled: proxyBridge.integratedWebSearch.enabled,
-      provider: proxyBridge.integratedWebSearch.provider,
-      approvalMode: proxyBridge.integratedWebSearch.approvalMode,
-    });
-  }
-}
-
 function collectSecrets(input: {
   providerStore: ProviderStore;
   cursorApiKeyStore?: CursorApiKeyStore;
   asrSettingsStore: AsrSettingsStore;
   workflowSettingsStore: WorkflowSettingsStore;
-  proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   sshBookmarkStore: SshBookmarkStore;
 }): EcoPlainSecret[] {
@@ -385,11 +353,6 @@ function collectSecrets(input: {
       key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
       value: cursorApiKey,
     });
-  }
-
-  const proxyUrl = resolveOutboundProxyUrl(input.proxyBridgeSettingsStore.get());
-  if (proxyUrl) {
-    secrets.push({ kind: "proxy", key: ECO_PROXY_URL_SECRET, value: proxyUrl });
   }
 
   const integratedWebSearchApiKey = input.integratedWebSearchSettingsStore.getApiKey()?.trim();
@@ -430,7 +393,6 @@ function applySecrets(
     cursorApiKeyStore?: CursorApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
     workflowSettingsStore: WorkflowSettingsStore;
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
     sshBookmarkStore: SshBookmarkStore;
   },
@@ -449,7 +411,6 @@ function applyDomainSecrets(
     cursorApiKeyStore?: CursorApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
     workflowSettingsStore: WorkflowSettingsStore;
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
     sshBookmarkStore: SshBookmarkStore;
   },
@@ -472,7 +433,11 @@ function applyDomainSecrets(
           input.providerStore.clearProviderApiKey(provider.id);
         }
         const hasProviderProxy = (provider.upstreamProxyUrl ?? "").trim().length > 0;
-        if (hasProviderProxy && !secretIds.has(`provider-proxy:${provider.id}`)) {
+        if (
+          hasProviderProxy &&
+          !secretIds.has(`provider-proxy:${provider.id}`) &&
+          !input.providerStore.hasMigratedOutboundProxy(provider.id)
+        ) {
           input.providerStore.clearProviderUpstreamProxy(provider.id);
         }
       }
@@ -562,22 +527,12 @@ function applyDomainSecrets(
   }
 
   if (domain === "proxyBridge") {
-    if (!secretIds.has(`proxy:${ECO_PROXY_URL_SECRET}`)) {
-      const { upstreamProxyUrl: _removed, ...proxy } = input.proxyBridgeSettingsStore.get();
-      input.proxyBridgeSettingsStore.save(proxy);
-    }
     if (!secretIds.has(`proxy:${ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET}`)) {
       input.integratedWebSearchSettingsStore.save({ apiKey: "" });
     }
     for (const secret of domainSecrets) {
       if (!secret.value.trim() || secret.kind !== "proxy") {
         continue;
-      }
-      if (secret.key === ECO_PROXY_URL_SECRET) {
-        input.proxyBridgeSettingsStore.save({
-          ...input.proxyBridgeSettingsStore.get(),
-          upstreamProxyUrl: secret.value,
-        });
       }
       if (secret.key === ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET) {
         input.integratedWebSearchSettingsStore.save({ apiKey: secret.value });

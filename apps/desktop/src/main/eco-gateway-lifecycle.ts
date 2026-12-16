@@ -17,7 +17,6 @@ import {
   resolveEcoGatewayPort,
 } from "@eco/runtime";
 import { isChatApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
-import type { UpstreamAgentCore } from "../shared/ipc";
 import { normalizeProviderTokenCountMode, type ProviderTokenCountMode } from "../shared/provider-token-count";
 import { appendUpstreamLogLine } from "./upstream-log";
 import {
@@ -41,7 +40,7 @@ export interface EcoProviderForGateway {
   apiKey: string;
   authMethod?: "api_key" | "oauth" | "auth_json" | "chatgpt_subscription";
   credentialPoolId?: string;
-  /** Per-provider upstream proxy; empty/missing = global proxy setting. */
+  /** The selected provider’s own outbound proxy; empty/missing means direct. */
   upstreamProxyUrl?: string;
   apiCompat: UpstreamApiCompat;
   tokenCountMode?: ProviderTokenCountMode;
@@ -86,19 +85,14 @@ export interface EcoGatewayLifecycleOptions {
   resolveCandidateModel?: EcoSdkBridgeOptions["resolveCandidateModel"];
   resolveLegacyCandidateId?: EcoSdkBridgeOptions["resolveLegacyCandidateId"];
   listProviders: () => readonly EcoProviderForGateway[] | Promise<readonly EcoProviderForGateway[]>;
-  /** Global Proxy Bridge User-Agent override; undefined = passthrough / Eco default. */
-  getUpstreamUserAgent?: () => string | undefined;
-  /** Per Harness (codex/claude/pi) User-Agent overrides; empty = SDK UA. */
-  getUpstreamUserAgents?: () => Partial<Record<UpstreamAgentCore, string>> | undefined;
   /** Eco fallback UA (`Eco-Coding/<version> (<platform> <release>; <arch>)`). */
   getDefaultUpstreamUserAgent?: () => string | undefined;
   /** Outbound SOCKS/HTTP proxy URL for gateway upstream fetch. */
-  getUpstreamProxyUrl?: () => string | undefined;
   getGatewayCredentialResolver?: () =>
     | ((input: {
         provider: GatewayProvider;
         request?: Request;
-      }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string }>)
+      }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string | undefined }>)
     | undefined;
   getGatewayCredentialReporter?: () => ((input: GatewayCredentialResult) => void | Promise<void>) | undefined;
   /** Fixed ceiling or per-request remaining-window budget. */
@@ -189,10 +183,7 @@ export class EcoGatewayLifecycle {
     const gatewayProviders = built.providers.map((provider) =>
       normalizeProvider(provider as GatewayProvider),
     );
-    const upstreamUserAgent = this.options.getUpstreamUserAgent?.()?.trim() || undefined;
-    const upstreamUserAgents = this.options.getUpstreamUserAgents?.();
     const userAgentDefault = this.options.getDefaultUpstreamUserAgent?.()?.trim() || undefined;
-    const upstreamProxyUrl = this.options.getUpstreamProxyUrl?.()?.trim() || undefined;
     const credentialResolver = this.options.getGatewayCredentialResolver?.();
     const credentialReporter = this.options.getGatewayCredentialReporter?.();
 
@@ -222,10 +213,7 @@ export class EcoGatewayLifecycle {
               const { countGatewayInputTokens } = await import("./provider-token-counter");
               return countGatewayInputTokens(input);
             }),
-          ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
-          ...(upstreamUserAgents && Object.keys(upstreamUserAgents).length > 0 ? { upstreamUserAgents } : {}),
           ...(userAgentDefault ? { userAgentDefault } : {}),
-          ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
           ...(credentialResolver ? { resolveCredential: credentialResolver } : {}),
           ...(credentialReporter ? { reportCredentialResult: credentialReporter } : {}),
         },
@@ -247,9 +235,6 @@ export class EcoGatewayLifecycle {
       log(`embedded gateway ready (no public listen)`);
     } else {
       this.gateway.setProviders(gatewayProviders);
-      this.gateway.setUpstreamUserAgent(upstreamUserAgent);
-      this.gateway.setUpstreamUserAgents(upstreamUserAgents, userAgentDefault);
-      this.gateway.setUpstreamProxyUrl(upstreamProxyUrl);
       this.gateway.setCredentialResolver(credentialResolver);
       this.gateway.setCredentialReporter(credentialReporter);
       log(`providers updated (${gatewayProviders.length})`);
@@ -326,12 +311,6 @@ export class EcoGatewayLifecycle {
     // Refresh registry pointer each ensure (registry is module-level singleton).
     // Bridge captures registry at call time via options on each resolve — re-create not needed.
 
-    if (upstreamUserAgent) {
-      log(`upstreamUserAgent override=${upstreamUserAgent}`);
-    }
-    if (upstreamProxyUrl) {
-      log(`upstreamProxyUrl set`);
-    }
 
     for (const provider of built.providers) {
       log(

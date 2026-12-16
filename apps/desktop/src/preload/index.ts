@@ -287,7 +287,7 @@ import {
   type ProviderConfigInput,
   type ProviderConfigView,
   type ProviderDeleteResult,
-  type ProxyBridgeSettingsSnapshot,  type RouteCapabilityHint,
+  type RouteCapabilityHint,
   type RoutePricingHint,
   type RouteProfileInput,
   type RouteProfileView,
@@ -1052,6 +1052,7 @@ const api = {
     displayName: string;
     email?: string;
     proxyUrl?: string;
+    usesMigratedProxy?: boolean;
     loginPending?: boolean;
     status: string;
     enabled: boolean;
@@ -1975,12 +1976,6 @@ const api = {
   },
   pullGitChanges(request: GitPullRequest): Promise<GitPullResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitPull, request);
-  },
-  getProxyBridgeSettings(): Promise<ProxyBridgeSettingsSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.proxyBridgeSettingsGet);
-  },
-  saveProxyBridgeSettings(settings: ProxyBridgeSettingsSnapshot): Promise<ProxyBridgeSettingsSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.proxyBridgeSettingsSave, settings);
   },
   getIntegratedWebSearchSettings(): Promise<IntegratedWebSearchSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.integratedWebSearchSettingsGet);

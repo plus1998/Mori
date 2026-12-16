@@ -73,6 +73,7 @@ import type {
 import { fetchWithThinkingRectifiers } from "../upstream/anthropic-messages.js";
 import { pickAnthropicClientHeaders, withAnthropicBetaQuery } from "../upstream/anthropic-request.js";
 import { collectResponsesStream, ResponsesStreamError } from "../upstream/collect-responses-stream.js";
+import { bindUpstreamProxy } from "../upstream-proxy.js";
 import { fetchUpstreamWithRetry } from "../upstream/fetch-with-retry.js";
 import { forwardOpenAIChat } from "../upstream/openai-chat.js";
 import { headersWithLogicalRequestIdentity, readUpstreamRequestId } from "../upstream/request-id-headers.js";
@@ -92,7 +93,7 @@ import {
   extractUpstreamErrorMessage,
   formatUpstreamHttpError,
 } from "../upstream/upstream-error.js";
-import { applyUpstreamUserAgent, resolveUpstreamUserAgent } from "../upstream/user-agent.js";
+import { applyUpstreamUserAgent } from "../upstream/user-agent.js";
 import {
   extractUsageFromResponsesStreamEvent,
   normalizeAnthropicUsage,
@@ -192,12 +193,6 @@ export async function handlePostMessages(
   );
 
   let response: Response;
-  // UA: per Harness override → global override → SDK UA → Eco fallback.
-  const upstreamUserAgent = resolveUpstreamUserAgent(request.headers, {
-    override: config.upstreamUserAgent,
-    byCore: config.upstreamUserAgents,
-    fallback: config.userAgentDefault,
-  });
   switch (route.upstreamKind) {
     case "anthropic-messages":
       response = await forwardMessagesNative(
@@ -208,7 +203,7 @@ export async function handlePostMessages(
         fetchImpl,
         onLog,
         onUsage,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
       );
       break;
@@ -222,7 +217,7 @@ export async function handlePostMessages(
         fetchImpl,
         onLog,
         onUsage,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
         request.signal,
       );
@@ -235,7 +230,7 @@ export async function handlePostMessages(
         fetchImpl,
         onLog,
         onUsage,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
       );
       break;
@@ -316,15 +311,11 @@ export async function handlePostMessagesCountTokens(
   applyUpstreamUserAgent(
     headers,
     request.headers,
-    resolveUpstreamUserAgent(request.headers, {
-      override: config.upstreamUserAgent,
-      byCore: config.upstreamUserAgents,
-      fallback: config.userAgentDefault,
-    }),
+    config.userAgentDefault,
   );
   try {
     return await fetchUpstreamWithRetry({
-      fetchImpl,
+      fetchImpl: bindUpstreamProxy(fetchImpl, route.provider.upstreamProxyUrl),
       signal: request.signal,
       url: upstreamUrl,
       init: {
@@ -348,7 +339,7 @@ async function forwardMessagesViaOpenAIChat(
   fetchImpl: typeof fetch,
   onLog: GatewayLogFn,
   onUsage: GatewayUsageObserver | undefined,
-  upstreamUserAgent: string | undefined,
+  userAgentFallback: string | undefined,
   lifecycle?: RequestLifecycleContext,
 ): Promise<Response> {
   const anthropicBody = {
@@ -376,7 +367,7 @@ async function forwardMessagesViaOpenAIChat(
     onLog,
     undefined,
     undefined,
-    upstreamUserAgent,
+    userAgentFallback,
     lifecycle,
   );
 
@@ -445,7 +436,7 @@ async function forwardMessagesNative(
   fetchImpl: typeof fetch,
   onLog: GatewayLogFn,
   onUsage: GatewayUsageObserver | undefined,
-  upstreamUserAgent: string | undefined,
+  userAgentFallback: string | undefined,
   lifecycle?: RequestLifecycleContext,
 ): Promise<Response> {
   const headers: Record<string, string> = {
@@ -454,7 +445,7 @@ async function forwardMessagesNative(
     "anthropic-version": clientHeaders.get("anthropic-version") ?? ANTHROPIC_VERSION,
     ...pickAnthropicClientHeaders(clientHeaders),
   };
-  applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
+  applyUpstreamUserAgent(headers, clientHeaders, userAgentFallback);
 
   const anthropicBody = {
     ...body,
@@ -520,7 +511,7 @@ async function forwardMessagesViaResponses(
   fetchImpl: typeof fetch,
   onLog: GatewayLogFn,
   onUsage: GatewayUsageObserver | undefined,
-  upstreamUserAgent: string | undefined,
+  userAgentFallback: string | undefined,
   lifecycle?: RequestLifecycleContext,
   signal?: AbortSignal,
 ): Promise<Response> {
@@ -595,7 +586,7 @@ async function forwardMessagesViaResponses(
     accept: "text/event-stream",
     authorization: `Bearer ${route.provider.apiKey}`,
   };
-  applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
+  applyUpstreamUserAgent(headers, clientHeaders, userAgentFallback);
 
   const wantStream = body.stream === true;
   const startedAt = Date.now();
@@ -1570,7 +1561,6 @@ async function postResponsesWithUnsupportedParamRetry(input: {
       onLog: input.onLog,
       signal: input.signal,
       httpFailureContext: { route: input.route, upstreamUrl: input.url },
-      upstreamProxyUrl: input.route.provider.upstreamProxyUrl,
     });
     if (response.ok || response.status < 400 || response.status >= 500) {
       return { response, body, droppedParams };
@@ -1607,7 +1597,6 @@ async function postResponsesWithUnsupportedParamRetry(input: {
     onLog: input.onLog,
     signal: input.signal,
     httpFailureContext: { route: input.route, upstreamUrl: input.url },
-    upstreamProxyUrl: input.route.provider.upstreamProxyUrl,
   });
   return { response, body, droppedParams };
 }

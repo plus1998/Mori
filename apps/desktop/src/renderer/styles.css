@@ -13889,46 +13889,6 @@ button.default-agent-option:focus-visible {
   flex-shrink: 0;
 }
 
-/* 代理面板：逐行留出呼吸空间 */
-.proxy-settings-section .settings-section-head {
-  margin-bottom: 12px;
-}
-
-/* tab 面板：字段与保存按钮之间统一留白 */
-.gateway-tab-panel .git-settings-section-actions {
-  margin-top: 20px;
-}
-
-.gateway-tab-panel .mcp-field {
-  margin-top: 16px;
-}
-
-/* 首字段上方的留白由 tab 栏自己的 margin-bottom 提供 */
-.gateway-tab-panel > .mcp-field:first-child {
-  margin-top: 0;
-}
-
-/* 请求头：UA 是长串，用多行输入框看全，但不允许换行（回车即保存） */
-.gateway-ua-input {
-  min-height: 64px;
-  line-height: 1.5;
-  word-break: break-all;
-}
-
-/* 每个 Harness 一个 UA 字段：图标 + 名称 */
-.gateway-core-ua-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.gateway-core-ua-icon {
-  width: 15px;
-  height: 15px;
-  border-radius: 3px;
-  object-fit: contain;
-}
-
 /* 网关面板：架构示意（无外框，直接平铺在 tab 里）。
    三列 Agent 与汇聚线共用同一 1fr 网格，所以 SVG 竖线（16.7% / 50% / 83.3%）
    在任何宽度下都对齐卡片中心。 */
@@ -14119,11 +14079,6 @@ button.default-agent-option:focus-visible {
   font-weight: 550;
 }
 
-.gateway-arch-outbound-hint {
-  color: var(--text-tertiary);
-  font-size: 10.5px;
-}
-
 .gateway-arch-upstream {
   display: flex;
   flex-direction: column;
@@ -14214,18 +14169,6 @@ button.default-agent-option:focus-visible {
   .gateway-arch-agent-protocol {
     font-size: 10px;
   }
-}
-
-.proxy-settings-section .settings-section-head {
-  margin-bottom: 12px;
-}
-
-.proxy-settings-section .mcp-field {
-  margin-top: 16px;
-}
-
-.proxy-settings-section .git-settings-section-actions {
-  margin-top: 20px;
 }
 
 .git-settings-instructions-input {

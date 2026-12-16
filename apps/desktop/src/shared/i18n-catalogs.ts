@@ -1671,11 +1671,6 @@ export const i18nCatalogs = {
       "settings.skills.uninstalling": "正在卸载…",
       "settings.models.configurations": "协作配置",
       "settings.models.providers": "模型服务商",
-      "settings.gateway": "网关",
-      "settings.gateway.loading": "正在加载网关配置…",
-      "settings.gateway.tab.proxy": "出站代理",
-      "settings.gateway.tab.headers": "请求头",
-      "settings.gateway.headers.other": "其他（未识别来源）",
       "settings.aboutMori": "关于 Mori",
       "settings.aboutMori.intro": "在项目中与智能体协作，从对话、规划到执行和核验，留在同一个工作区。",
       "settings.aboutMori.contents": "关于 Mori 的章节",
@@ -1717,11 +1712,10 @@ export const i18nCatalogs = {
       "settings.aboutMori.gateway.protocols": "协议入口",
       "settings.aboutMori.gateway.credentials": "凭据类型",
       "settings.aboutMori.gateway.credentialsValue": "提供商凭据（如 API Key）· ChatGPT OAuth",
-      "settings.aboutMori.gateway.outbound": "出站代理（可选）",
-      "settings.aboutMori.gateway.outboundHint": "网关出站时也可应用请求头设置",
+      "settings.aboutMori.gateway.outbound": "直连或使用单独配置的代理",
       "settings.aboutMori.gateway.upstream": "上游 API",
       "settings.aboutMori.gateway.upstreamHint": "由所选服务商与模型的协议决定",
-      "settings.aboutMori.gateway.noteLoopback": "Harness 到网关只走本机回环，不经过代理；网关到上游才使用出站配置。",
+      "settings.aboutMori.gateway.noteLoopback": "Harness 到网关走本机回环，不经过代理；代理由对应的服务商或支持代理的账号单独配置。",
       "settings.aboutMori.gateway.noteProtocol":
         "网关按已配置的上游协议转发或转换。ACP Agent 的模型连接由它自己的运行时负责，不走这张图所示的 Harness 网关路径。",
       "settings.aboutMori.gateway.independentProtocol": "独立辅助模型与视觉模型按各自的提供商和协议请求，不随主 Harness 改变。",
@@ -1731,10 +1725,6 @@ export const i18nCatalogs = {
       "settings.aboutMori.gateway.oauth": "Mori 管理授权并经本机网关调用 ChatGPT Responses。受支持的主模型、子代理和独立模型可绑定各自的账号。",
       "settings.aboutMori.gateway.customTitle": "自定义服务商",
       "settings.aboutMori.gateway.custom": "按配置的服务商、模型与端点使用对应凭据；没有 ChatGPT 账号池选择。",
-      "settings.proxy.enabled": "启用出站代理",
-      "settings.proxy.url": "代理地址",
-      "settings.proxy.urlPlaceholder": "例如 socks5://127.0.0.1:7890 或 http://127.0.0.1:8080",
-      "settings.ua.placeholder": "留空则透传 SDK 自己的 User-Agent",
       "settings.integratedWebSearch.title": "网络搜索",
       "settings.integratedWebSearch.loading": "正在加载网络搜索配置…",
       "settings.integratedWebSearch.pageDesc":
@@ -2058,7 +2048,7 @@ export const i18nCatalogs = {
       "settings.models.provider.versionHint": "路径版本段，默认 v1；部分服务商使用 v2",
       "settings.models.provider.upstreamProxy": "上游代理（可选）",
       "settings.models.provider.upstreamProxyHint":
-        "仅对本 Provider 生效（http/https/socks5）；留空则跟随全局代理设置",
+        "只用于此服务商的请求（HTTP、HTTPS 或 SOCKS5）。留空则不使用 Mori 代理。",
       "settings.models.provider.openAiPathHint": "OpenAI 兼容模式的路径前缀，如 /zen",
       "settings.models.provider.anthropicPathHint": "Anthropic Messages 路径前缀，留空表示根路径",
       "settings.models.provider.tokenCountMode": "Token 计数方式",
@@ -2395,9 +2385,11 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.cancelAuthorization": "取消授权",
       "settings.chatgptAccounts.authorizationBrowser": "授权浏览器",
       "settings.chatgptAccounts.builtinBrowser": "内置浏览器",
-      "settings.chatgptAccounts.proxyGlobal": "全局代理",
       "settings.chatgptAccounts.continueInBrowser": "在浏览器继续授权",
       "settings.chatgptAccounts.browserOpened": "已在默认浏览器打开，请完成授权后返回 Mori。",
+      "settings.chatgptAccounts.proxyUnset": "未单独设置代理",
+      "settings.chatgptAccounts.proxyMigrated": "沿用原代理",
+      "settings.chatgptAccounts.proxyMigratedHint": "这条授权保留了原代理；留空保存将停止沿用。",
       "settings.chatgptAccounts.notEligibleWarning":
         "当前账号不具备订阅共享资格，可在 ChatGPT 中检查套餐与工作区，或通过更多操作重新检测。",
       "settings.chatgptAccounts.usagePausedWarning":
@@ -2423,7 +2415,7 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.addDialogHint": "在默认浏览器完成授权，也可以复制链接到已登录 ChatGPT 的浏览器。",
       "settings.chatgptAccounts.proxyFieldLabel": "账号代理",
       "settings.chatgptAccounts.optionalSuffix": "可选",
-      "settings.chatgptAccounts.proxyPlaceholder": "留空则使用全局代理",
+      "settings.chatgptAccounts.proxyPlaceholder": "留空不单独设置",
       "settings.chatgptAccounts.proxyFormatHint": "支持 HTTP、HTTPS 和 SOCKS5，也支持用户名密码。",
       "settings.chatgptAccounts.deleteConfirm": "删除“{{name}}”的授权和本地凭据？",
       "settings.chatgptAccounts.deleteConfirmHint": "删除后需要重新登录才能使用此账号。",
@@ -2665,7 +2657,7 @@ export const i18nCatalogs = {
       "settings.center.syncStatus.summary.gitRoutes": "{{count}} 条路由偏好",
       "settings.center.syncStatus.summary.scriptArgs": "{{workspaces}} 个工作区 · {{scripts}} 条命令自定义",
       "settings.center.syncStatus.domain.providers": "服务商",
-      "settings.center.syncStatus.domain.proxyBridge": "代理桥接",
+      "settings.center.syncStatus.domain.proxyBridge": "网络搜索",
       "settings.center.syncStatus.domain.asr": "语音输入提示词",
       "settings.center.syncStatus.domain.imageGeneration": "创意绘画",
       "settings.center.syncStatus.domain.defaultAgent": "默认 Agent",
@@ -6398,11 +6390,6 @@ export const i18nCatalogs = {
       "settings.skills.uninstalling": "Uninstalling…",
       "settings.models.configurations": "Orchestration resources",
       "settings.models.providers": "Model providers",
-      "settings.gateway": "Gateway",
-      "settings.gateway.loading": "Loading gateway settings…",
-      "settings.gateway.tab.proxy": "Proxy",
-      "settings.gateway.tab.headers": "Headers",
-      "settings.gateway.headers.other": "Other (unidentified)",
       "settings.aboutMori": "About Mori",
       "settings.aboutMori.intro":
         "Work with agents in your projects, from conversation and planning to execution and review.",
@@ -6455,12 +6442,11 @@ export const i18nCatalogs = {
       "settings.aboutMori.gateway.protocols": "Protocol endpoints",
       "settings.aboutMori.gateway.credentials": "Credential types",
       "settings.aboutMori.gateway.credentialsValue": "Provider credentials (such as API keys) · ChatGPT OAuth",
-      "settings.aboutMori.gateway.outbound": "Outbound proxy (optional)",
-      "settings.aboutMori.gateway.outboundHint": "Gateway header settings apply on this leg",
+      "settings.aboutMori.gateway.outbound": "Direct connection or configured proxy",
       "settings.aboutMori.gateway.upstream": "Upstream API",
       "settings.aboutMori.gateway.upstreamHint": "Determined by the selected provider and model protocol",
       "settings.aboutMori.gateway.noteLoopback":
-        "The harness reaches the gateway over loopback without a proxy. Outbound settings apply between the gateway and upstream.",
+        "The harness reaches the gateway directly over loopback. Proxies are configured per provider or supported account.",
       "settings.aboutMori.gateway.noteProtocol":
         "The gateway forwards or translates requests to the configured upstream protocol. ACP agents manage their own model connections outside the harness gateway path shown here.",
       "settings.aboutMori.gateway.independentProtocol":
@@ -6475,10 +6461,6 @@ export const i18nCatalogs = {
       "settings.aboutMori.gateway.customTitle": "Custom providers",
       "settings.aboutMori.gateway.custom":
         "Uses the configured provider, model, endpoint, and credentials, without choosing a ChatGPT account pool.",
-      "settings.proxy.enabled": "Enable outbound proxy",
-      "settings.proxy.url": "Proxy URL",
-      "settings.proxy.urlPlaceholder": "e.g. socks5://127.0.0.1:7890 or http://127.0.0.1:8080",
-      "settings.ua.placeholder": "Empty to keep the SDK's own User-Agent",
       "settings.integratedWebSearch.title": "Web Search",
       "settings.integratedWebSearch.loading": "Loading Web Search settings…",
       "settings.integratedWebSearch.pageDesc":
@@ -6816,7 +6798,7 @@ export const i18nCatalogs = {
       "settings.models.provider.versionHint": "Path version segment, default v1; some providers use v2",
       "settings.models.provider.upstreamProxy": "Upstream proxy (optional)",
       "settings.models.provider.upstreamProxyHint":
-        "Applies to this provider only (http/https/socks5); leave blank to follow the global proxy setting",
+        "Only applies to this provider's requests (HTTP, HTTPS, or SOCKS5). Leave blank to use no Mori proxy.",
       "settings.models.provider.openAiPathHint": "Path prefix for OpenAI-compatible mode, e.g. /zen",
       "settings.models.provider.anthropicPathHint":
         "Anthropic Messages path prefix; leave blank for the root path",
@@ -7146,7 +7128,7 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.lastSuccess": "Last used {{time}}",
       "settings.chatgptAccounts.authFailed": "ChatGPT authorization failed",
       "settings.chatgptAccounts.clipboardUnsupported":
-        "This environment cannot copy to the clipboard; use the built-in authorization window",
+        "Clipboard access is unavailable. Continue in your default browser instead.",
       "settings.chatgptAccounts.linkCopied":
         "Authorization link copied. Open it in a browser already signed in to ChatGPT, then return to Mori.",
       "settings.chatgptAccounts.authUrlGenerateFailed": "Failed to generate the authorization link",
@@ -7163,9 +7145,11 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.cancelAuthorization": "Cancel authorization",
       "settings.chatgptAccounts.authorizationBrowser": "Authorization browser",
       "settings.chatgptAccounts.builtinBrowser": "Built-in browser",
-      "settings.chatgptAccounts.proxyGlobal": "Global proxy",
       "settings.chatgptAccounts.continueInBrowser": "Continue in browser",
       "settings.chatgptAccounts.browserOpened": "Opened in your default browser. Return to Mori after authorizing.",
+      "settings.chatgptAccounts.proxyUnset": "No account-specific proxy",
+      "settings.chatgptAccounts.proxyMigrated": "Previous proxy retained",
+      "settings.chatgptAccounts.proxyMigratedHint": "This authorization kept its previous proxy. Saving an empty URL removes it.",
       "settings.chatgptAccounts.notEligibleWarning":
         "This account is not eligible for subscription sharing. Check Plans & workspace in ChatGPT, or re-check from More actions.",
       "settings.chatgptAccounts.usagePausedWarning":
@@ -7189,10 +7173,10 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.deleteDialogTitle": "Delete ChatGPT OAuth account",
       "settings.chatgptAccounts.displayNameField": "Account display name",
       "settings.chatgptAccounts.addDialogHint":
-        "The official OAuth window opens after the account is created.",
+        "Authorize in your default browser, or copy the link into a browser already signed in to ChatGPT.",
       "settings.chatgptAccounts.proxyFieldLabel": "Account proxy",
       "settings.chatgptAccounts.optionalSuffix": "optional",
-      "settings.chatgptAccounts.proxyPlaceholder": "Leave blank to use the global proxy",
+      "settings.chatgptAccounts.proxyPlaceholder": "Leave blank for no account override",
       "settings.chatgptAccounts.proxyFormatHint":
         "HTTP, HTTPS and SOCKS5 are supported, including user and password.",
       "settings.chatgptAccounts.deleteConfirm":
@@ -7204,7 +7188,7 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.addAndLogin": "Add and open",
       "settings.chatgptAccounts.proxyUrlField": "Proxy URL",
       "settings.chatgptAccounts.proxyModalHint":
-        "Official authorization and API requests for this account use this proxy.",
+        "Used for this authorization’s requests in Mori. Your browser’s proxy stays unchanged.",
       "settings.chatgptAccounts.saveProxy": "Save proxy",
       "settings.models.provider.oauthDeviceCodeLabel": "Enter this code in the browser to complete login:",
       "settings.models.provider.keepKey": "Leave blank to keep the saved Key",
@@ -7457,7 +7441,7 @@ export const i18nCatalogs = {
       "settings.center.syncStatus.summary.scriptArgs":
         "{{workspaces}} workspaces · {{scripts}} script overrides",
       "settings.center.syncStatus.domain.providers": "Providers",
-      "settings.center.syncStatus.domain.proxyBridge": "Proxy bridge",
+      "settings.center.syncStatus.domain.proxyBridge": "Web search",
       "settings.center.syncStatus.domain.asr": "Voice input prompt",
       "settings.center.syncStatus.domain.imageGeneration": "Creative Drawing",
       "settings.center.syncStatus.domain.defaultAgent": "Default agent",

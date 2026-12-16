@@ -72,7 +72,6 @@ test("model listing and connection testing expose the network cause", async () =
       "",
       undefined,
       "anthropic",
-      undefined,
       "v1",
       fetcher,
     ),
@@ -115,21 +114,20 @@ describe("listProviderUpstreamModels", () => {
   });
 
   test("still queries upstream /v1/models without an API key and surfaces the upstream error", async () => {
-    const previousFetch = globalThis.fetch;
     const calls: Array<{ url: string; hasAuth: boolean }> = [];
-    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-      calls.push({
-        url: String(input),
-        hasAuth: Boolean(new Headers(init?.headers ?? {}).get("authorization")),
-      });
-      return new Response(JSON.stringify({ error: { message: "missing credentials" } }), { status: 401 });
-    }) as unknown as typeof fetch;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(request) {
+        calls.push({ url: request.url, hasAuth: request.headers.has("authorization") });
+        return Response.json({ error: { message: "missing credentials" } }, { status: 401 });
+      },
+    });
 
     const store = {
       getProviderWithSecret: () => ({
         id: "plus64",
         name: "Plus64",
-        baseUrl: "http://localhost:8080",
+        baseUrl: upstream.url.origin,
         requestPath: "",
         version: "v1",
         apiCompat: "openai_chat_completions",
@@ -142,14 +140,14 @@ describe("listProviderUpstreamModels", () => {
     try {
       const result = await listProviderUpstreamModels(store, { providerId: "plus64" });
 
-      expect(calls).toEqual([{ url: "http://localhost:8080/v1/models", hasAuth: false }]);
+      expect(calls).toEqual([{ url: upstream.url.origin + "/v1/models", hasAuth: false }]);
       expect(result.ok).toBe(false);
       if (result.ok) {
         return;
       }
       expect(result.error).toContain("上游 401：missing credentials");
     } finally {
-      globalThis.fetch = previousFetch;
+      upstream.stop(true);
     }
   });
 

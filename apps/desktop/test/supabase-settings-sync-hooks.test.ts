@@ -18,6 +18,8 @@ import { createSshBookmarkStore } from "../src/main/ssh-bookmark-store";
 import {
   filterSecretsForDomain,
   ECO_CURSOR_API_KEYS_SECRET,
+  ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
+  ECO_PROXY_URL_SECRET,
   mergeDomainSecrets,
   secretKindsForDomain,
 } from "../src/main/supabase-settings-sync";
@@ -306,12 +308,13 @@ test.skipIf(!sqliteAvailable)("desktop sync hooks carry package script args and 
 });
 
 test.skipIf(!sqliteAvailable)(
-  "desktop sync hooks carry per-core User-Agents and keep them out of other domains",
+  "desktop sync hooks ignore local and remote retired User-Agents while still applying integrated search",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-agent-ua-sync-"));
     const dbPath = path.join(dir, "eco-coding.sqlite");
     const codec = createLocalSecretCodec();
     const proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath);
+    const integratedWebSearchSettingsStore = await createIntegratedWebSearchSettingsStore(dbPath, codec);
     const hooks = createDesktopSettingsSyncHooks({
       providerStore: await createProviderStore(dbPath, testProviderCodec),
       asrSettingsStore: await createAsrSettingsStore(dbPath),
@@ -319,32 +322,123 @@ test.skipIf(!sqliteAvailable)(
       workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
       agentOrchestrationStore: await createAgentOrchestrationStore(dbPath),
       proxyBridgeSettingsStore,
-      integratedWebSearchSettingsStore: await createIntegratedWebSearchSettingsStore(dbPath, codec),
+      integratedWebSearchSettingsStore,
       gitSettingsStore: await createGitSettingsStore(dbPath),
       personalizationSettingsStore: await createPersonalizationSettingsStore(dbPath),
       packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "package-script-args.json")),
       sshBookmarkStore: await createSshBookmarkStore(dbPath, codec),
     });
 
-    proxyBridgeSettingsStore.save({ upstreamUserAgents: { codex: "codex/1", pi: "pi/1" } });
-    const payload = hooks.collectSettingsPayload();
-    expect(payload.proxyBridge?.upstreamUserAgents).toEqual({ codex: "codex/1", pi: "pi/1" });
-
-    // A cloud snapshot replaces the local per-core map.
-    await hooks.applySettingsPayload({
-      ...payload,
-      proxyBridge: { upstreamUserAgents: { claude: "claude/2" } },
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(dbPath);
+    const legacy = JSON.stringify({
+      upstreamUserAgent: "  own/1  ",
+      upstreamUserAgents: { codex: "codex/1" },
     });
-    expect(proxyBridgeSettingsStore.get().upstreamUserAgents).toEqual({ claude: "claude/2" });
+    try {
+      db.prepare(
+        "INSERT INTO workflow_settings (key, value_json, updated_at) VALUES ('proxy_bridge', ?, '')",
+      ).run(legacy);
+      const payload = hooks.collectSettingsPayload();
+      expect(payload.proxyBridge).not.toHaveProperty("upstreamUserAgent");
+      expect(payload.proxyBridge).not.toHaveProperty("upstreamUserAgents");
 
-    // An older/legacy snapshot that lacks the field follows the same rule as the
-    // global UA: the cloud snapshot wins, so a missing field means "cleared".
-    await hooks.applySettingsPayload({ ...payload, proxyBridge: {} });
-    expect(proxyBridgeSettingsStore.get().upstreamUserAgents).toBeUndefined();
+      await hooks.applySettingsPayload({
+        ...payload,
+        proxyBridge: {
+          upstreamUserAgent: "remote/2",
+          upstreamUserAgents: { claude: "claude/2" },
+          integratedWebSearch: { enabled: true, provider: "brave", approvalMode: "always_ask" },
+        },
+      });
+      expect(integratedWebSearchSettingsStore.get()).toMatchObject({
+        enabled: true,
+        provider: "brave",
+        approvalMode: "always_ask",
+      });
+      await hooks.applySettingsPayload({ ...payload, proxyBridge: {} });
+      await hooks.applySettingsPayload({ ...payload, proxyBridge: undefined });
+      expect(db.prepare("SELECT value_json FROM workflow_settings WHERE key='proxy_bridge'").get()).toEqual({
+        value_json: legacy,
+      });
+    } finally {
+      db.close();
+    }
+  },
+);
 
-    // A snapshot without proxyBridge at all also clears it.
-    proxyBridgeSettingsStore.save({ upstreamUserAgents: { pi: "pi/9" } });
-    await hooks.applySettingsPayload({ ...payload, proxyBridge: undefined });
-    expect(proxyBridgeSettingsStore.get().upstreamUserAgents).toBeUndefined();
+test.skipIf(!sqliteAvailable)(
+  "desktop hooks never reapply a global proxy and preserve a migrated provider until an explicit proxy arrives",
+  async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-retired-global-proxy-sync-"));
+    const dbPath = path.join(dir, "fixture.sqlite");
+    const providerStore = await createProviderStore(dbPath, testProviderCodec);
+    const proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath, testProviderCodec);
+    const integratedWebSearchSettingsStore = await createIntegratedWebSearchSettingsStore(
+      dbPath,
+      testProviderCodec,
+    );
+    const hooks = createDesktopSettingsSyncHooks({
+      providerStore,
+      proxyBridgeSettingsStore,
+      integratedWebSearchSettingsStore,
+      asrSettingsStore: await createAsrSettingsStore(dbPath),
+      imageGenerationStore: await createImageGenerationStore(dbPath),
+      workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
+      agentOrchestrationStore: await createAgentOrchestrationStore(dbPath),
+      gitSettingsStore: await createGitSettingsStore(dbPath),
+      personalizationSettingsStore: await createPersonalizationSettingsStore(dbPath),
+      packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "package-script-args.json")),
+      sshBookmarkStore: await createSshBookmarkStore(dbPath, testProviderCodec),
+    });
+
+    const provider = providerStore.saveProvider({
+      name: "Previously inherited",
+      baseUrl: "https://models.fixture.invalid",
+      apiKey: "provider-key-fixture",
+      defaultModel: "fixture",
+      enabled: true,
+    });
+    const oldLocal = "socks5://legacy-local.fixture.invalid:1080";
+    const oldCloud = "socks5://legacy-cloud.fixture.invalid:1080";
+    proxyBridgeSettingsStore.save({ upstreamProxyUrl: oldLocal });
+    expect(JSON.stringify(hooks.collectPlainSecrets())).not.toContain(oldLocal);
+    expect(JSON.stringify(hooks.collectSettingsPayload())).not.toContain(oldLocal);
+
+    expect(proxyBridgeSettingsStore.retireLegacyOutboundProxy().blocked).toBe(false);
+    expect(proxyBridgeSettingsStore.get().upstreamProxyUrl).toBeUndefined();
+    expect(providerStore.hasMigratedOutboundProxy(provider.id)).toBe(true);
+    expect(providerStore.getProviderWithSecret(provider.id)?.upstreamProxyUrl).toBe(oldLocal);
+
+    const providerKey = { kind: "provider", key: provider.id, value: "provider-key-fixture" } as const;
+    const legacy = { kind: "proxy", key: ECO_PROXY_URL_SECRET, value: oldCloud } as const;
+    const search = {
+      kind: "proxy",
+      key: ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
+      value: "search-fixture",
+    } as const;
+    await hooks.applySettingsPayload({
+      ...hooks.collectSettingsPayload(),
+      proxyBridge: { upstreamUserAgents: { codex: "fixture/2" } },
+    });
+    hooks.applyPlainSecrets([providerKey, legacy, search]);
+    expect(proxyBridgeSettingsStore.get().upstreamProxyUrl).toBeUndefined();
+    expect(hooks.collectSettingsPayload().proxyBridge).not.toHaveProperty("upstreamUserAgents");
+    expect(integratedWebSearchSettingsStore.getApiKey()).toBe("search-fixture");
+    expect(providerStore.getProviderWithSecret(provider.id)?.upstreamProxyUrl).toBe(oldLocal);
+
+    const explicit = "socks5://explicit.fixture.invalid:1080";
+    hooks.applyDomainPlainSecrets(
+      [providerKey, { kind: "provider-proxy", key: provider.id, value: explicit }],
+      "providers",
+    );
+    expect(providerStore.getProviderWithSecret(provider.id)?.upstreamProxyUrl).toBe(explicit);
+    expect(providerStore.hasMigratedOutboundProxy(provider.id)).toBe(false);
+    expect(hooks.collectPlainSecrets()).toContainEqual({
+      kind: "provider-proxy",
+      key: provider.id,
+      value: explicit,
+    });
+    expect(hooks.collectPlainSecrets().some((row) => row.key === ECO_PROXY_URL_SECRET)).toBe(false);
   },
 );

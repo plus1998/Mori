@@ -258,6 +258,64 @@ describe("ChatGptSubscriptionService", () => {
     }
   });
 
+  test("preserves the old proxy only on existing authorizations and does not override an explicit provider route", async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-oauth-legacy-proxy-"));
+    const legacyProxyUrl = "http://legacy-user:fixture-password@old-proxy.test:8080";
+    const ownProxyUrl = "http://separate-proxy.test:8080";
+    const providerProxy = "http://provider-proxy.test:8080";
+    const calls: string[] = [];
+    const catalogFetch = (label: string): typeof fetch => async () => {
+      calls.push(label);
+      return Response.json({ models: [{ slug: "test-model", visibility: "list" }] });
+    };
+    try {
+      const legacy = new ChatGptSubscriptionService(dataDir, codec);
+      await legacy.initialize();
+      const inherited = await legacy.createAccount("Inherited");
+      const explicit = await legacy.createAccount("Explicit", ownProxyUrl);
+      authorizeAccount(legacy);
+      authorizeAccount(legacy, { accountIndex: 1 });
+      const serviceOptions = [dataDir, codec, catalogFetch("direct"), catalogFetch] as const;
+      // Persist the synthetic old credentials via the public store API.
+      await legacy.setEnabled(explicit.accountId, true);
+      const service = new ChatGptSubscriptionService(...serviceOptions);
+      await service.initialize({ legacyProxyUrl });
+      expect(service.listAccounts()).toMatchObject([
+        { accountId: inherited.accountId, usesMigratedProxy: true },
+        { accountId: explicit.accountId, proxyUrl: ownProxyUrl },
+      ]);
+      expect(JSON.stringify(service.listAccounts())).not.toContain("fixture-password");
+      const newAccount = await service.createAccount("New");
+      authorizeAccount(service, { accountIndex: 2 });
+      await service.listModels(inherited.accountId);
+      await service.listModels(explicit.accountId);
+      await service.listModels(newAccount.accountId);
+      expect(calls).toEqual([legacyProxyUrl, ownProxyUrl, "direct"]);
+      expect(await service.resolveCredential(subscriptionProvider, inherited.accountId)).toMatchObject({
+        upstreamProxyUrl: legacyProxyUrl,
+      });
+      expect(await service.resolveCredential({
+        ...subscriptionProvider,
+        upstreamProxyUrl: providerProxy,
+      }, inherited.accountId)).not.toHaveProperty("upstreamProxyUrl");
+      expect(await service.resolveCredential({
+        ...subscriptionProvider,
+        upstreamProxyUrl: providerProxy,
+      }, explicit.accountId)).toMatchObject({ upstreamProxyUrl: ownProxyUrl });
+      const restarted = new ChatGptSubscriptionService(...serviceOptions);
+      await restarted.initialize();
+      expect(restarted.listAccounts()[0]?.usesMigratedProxy).toBe(true);
+      await restarted.listModels(inherited.accountId);
+      expect(calls.at(-1)).toBe(legacyProxyUrl);
+      await restarted.setProxyUrl(inherited.accountId);
+      expect(restarted.listAccounts()[0]?.usesMigratedProxy).toBeUndefined();
+      await restarted.listModels(inherited.accountId);
+      expect(calls.at(-1)).toBe("direct");
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test("selects a ready account and refreshes an expired access token", async () => {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-chatgpt-"));
     const service = new ChatGptSubscriptionService(dataDir, codec, async () =>

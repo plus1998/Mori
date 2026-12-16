@@ -12,6 +12,7 @@ type Account = {
   displayName: string;
   email?: string;
   proxyUrl?: string;
+  usesMigratedProxy?: boolean;
   status: string;
   enabled: boolean;
   hasCredentials: boolean;
@@ -371,7 +372,7 @@ export function ChatGPTSubscriptionAccountsPanel({
                 </div>
               </div>
               <div className="chatgpt-account-meta">
-                <button type="button" className="chatgpt-proxy-link" disabled={busy} onClick={() => { setMessage(undefined); setProxyDraft(account.proxyUrl ?? ""); setProxyAccount(account); }}><Globe2 size={13} />{account.proxyUrl ? t("settings.openaiAccounts.proxyOwn") : t("settings.chatgptAccounts.proxyGlobal")}<span>{t("settings.models.providerConfigure")}</span></button>
+                <button type="button" className="chatgpt-proxy-link" disabled={busy} onClick={() => { setMessage(undefined); setProxyDraft(account.proxyUrl ?? ""); setProxyAccount(account); }}><Globe2 size={13} />{account.proxyUrl ? t("settings.openaiAccounts.proxyOwn") : account.usesMigratedProxy ? t("settings.chatgptAccounts.proxyMigrated") : t("settings.chatgptAccounts.proxyUnset")}<span>{t("settings.models.providerConfigure")}</span></button>
                 <span>{formatLastUsed(account.lastSuccessAt, t, locale)}</span>
               </div>
               {account.status === "not_eligible" ? <p className="chatgpt-account-warning">{t("settings.chatgptAccounts.notEligibleWarning")}</p> : null}
@@ -430,7 +431,7 @@ export function ChatGPTSubscriptionAccountsPanel({
           <button type="button" className="settings-modal-backdrop-close" aria-label={t("common.close")} disabled={busy} onClick={() => setProxyAccount(undefined)} tabIndex={-1} />
           <form ref={dialogRef} className="settings-modal settings-modal-provider-editor" role="dialog" aria-modal="true" aria-labelledby="chatgpt-account-proxy-title" onSubmit={(event) => { event.preventDefault(); void saveProxy(); }}>
             <header className="settings-modal-header"><h2 className="settings-modal-title" id="chatgpt-account-proxy-title">{t("settings.chatgptAccounts.proxyFieldLabel")}</h2><button type="button" className="mcp-icon-button" aria-label={t("common.close")} disabled={busy} onClick={() => setProxyAccount(undefined)}><X size={17} /></button></header>
-            <div className="settings-modal-body openai-account-modal-body"><p className="chatgpt-proxy-account-name">{proxyAccount.displayName}</p><label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.proxyUrlField")}</span><input className="mcp-field-input" value={proxyDraft} onChange={(event) => setProxyDraft(event.target.value)} placeholder={t("settings.chatgptAccounts.proxyPlaceholder")} disabled={busy} autoFocus /><span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyModalHint")}</span></label>{message ? <p className="settings-form-error" role="alert">{message}</p> : null}</div>
+            <div className="settings-modal-body openai-account-modal-body"><p className="chatgpt-proxy-account-name">{proxyAccount.displayName}</p><label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.proxyUrlField")}</span><input className="mcp-field-input" value={proxyDraft} onChange={(event) => setProxyDraft(event.target.value)} placeholder={t("settings.chatgptAccounts.proxyPlaceholder")} disabled={busy} autoFocus /><span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyModalHint")}</span>{proxyAccount.usesMigratedProxy ? <span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyMigratedHint")}</span> : null}</label>{message ? <p className="settings-form-error" role="alert">{message}</p> : null}</div>
             <footer className="settings-modal-footer"><button type="button" className="settings-modal-cancel" disabled={busy} onClick={() => setProxyAccount(undefined)}>{t("common.cancel")}</button><div className="settings-modal-footer-actions"><button type="submit" className="settings-primary-button" disabled={busy}>{busy ? t("settings.openaiAccounts.saving") : t("settings.chatgptAccounts.saveProxy")}</button></div></footer>
           </form>
         </div>, document.body,

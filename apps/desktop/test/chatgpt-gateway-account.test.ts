@@ -132,8 +132,6 @@ function bridge(
     stop: () => undefined,
     getProviders: () => [],
     setProviders: () => undefined,
-    setUpstreamUserAgent: () => undefined,
-    setUpstreamUserAgents: () => undefined,
     setUpstreamProxyUrl: () => undefined,
     getUpstreamProxyUrl: () => undefined,
   };

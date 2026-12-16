@@ -23,7 +23,7 @@ export interface GatewayProvider {
   authMethod?: "api_key" | "oauth" | "auth_json" | "chatgpt_subscription";
   /** Local credential pool selected by the desktop client. */
   credentialPoolId?: string;
-  /** Optional per-provider outbound proxy; requests to this provider's origin bypass the global proxy. */
+  /** Explicit outbound proxy for this provider, regardless of the upstream origin. */
   upstreamProxyUrl?: string;
   /** Wire model id sent to the real upstream. */
   upstreamModelId: string;
@@ -131,20 +131,16 @@ export interface GatewayConfig {
   resolveCredential?: (input: {
     provider: GatewayProvider;
     request?: Request;
-  }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string }>;
+  }) => Promise<{
+    accessToken: string;
+    accountId?: string;
+    /** Present undefined means explicit direct; omission keeps this provider's own configuration. */
+    upstreamProxyUrl?: string | undefined;
+  }>;
   /** Reports the real upstream attempt terminal back to the local account pool. */
   reportCredentialResult?: (input: GatewayCredentialResult) => void | Promise<void>;
-  /**
-   * Global upstream User-Agent override (from Proxy Bridge settings).
-   * When unset, passthrough client UA or fall back to Eco default.
-   */
-  upstreamUserAgent?: string;
-  /** Per Harness overrides; a cleared entry falls back to the SDK UA. */
-  upstreamUserAgents?: Partial<Record<GatewayAgentCore, string>>;
-  /** Eco fallback UA (app version + OS) for requests without any client UA. */
+  /** Host's startup Mori identity (app version and OS), only when the client sends no UA. */
   userAgentDefault?: string;
-  /** Optional global outbound HTTP/HTTPS/SOCKS proxy URL for upstream fetch. */
-  upstreamProxyUrl?: string;
 }
 
 /** Exact Codex request identity from the `x-codex-turn-metadata` header. */

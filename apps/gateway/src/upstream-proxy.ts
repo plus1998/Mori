@@ -1,20 +1,14 @@
-/**
- * Outbound HTTP/HTTPS/SOCKS5 proxy for gateway upstream fetch.
- * Host injects this fetch; does not use process-global dispatcher.
- */
+/** Explicit outbound transport for Gateway requests and fixed-purpose desktop clients. */
 
 export const GATEWAY_SUPPORTED_PROXY_PROTOCOLS = ["http:", "https:", "socks5:", "socks:"] as const;
 
-/** Internal request metadata used to select an account-level proxy without
- * mutating the shared provider proxy table. Symbol metadata is removed before
- * the request reaches the underlying fetch implementation. */
+/** Internal transport metadata, never copied to the wire. Present + undefined means direct. */
 export const UPSTREAM_PROXY_URL = Symbol.for("eco.gateway.upstreamProxyUrl");
+type ProxyRequestInit = RequestInit & { [UPSTREAM_PROXY_URL]?: string | undefined };
 
 export function parseUpstreamProxyUrl(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
+  if (!trimmed) return undefined;
   if (trimmed.includes("\r") || trimmed.includes("\n")) {
     throw new Error("Upstream proxy URL must not contain newlines.");
   }
@@ -22,52 +16,61 @@ export function parseUpstreamProxyUrl(raw: string | undefined): string | undefin
   try {
     url = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid upstream proxy URL: ${trimmed}`);
+    throw new Error("Invalid upstream proxy URL.");
   }
-  const protocol = url.protocol.toLowerCase();
-  if (
-    !GATEWAY_SUPPORTED_PROXY_PROTOCOLS.includes(
-      protocol as (typeof GATEWAY_SUPPORTED_PROXY_PROTOCOLS)[number],
-    )
-  ) {
-    throw new Error(
-      `Unsupported proxy protocol '${protocol}'. Use http://, https://, socks5://, or socks://`,
-    );
+  if (!GATEWAY_SUPPORTED_PROXY_PROTOCOLS.some(protocol => protocol === url.protocol)) {
+    throw new Error("Unsupported proxy protocol. Use http://, https://, socks5://, or socks://.");
   }
   if (!url.hostname) {
-    throw new Error(`Upstream proxy URL missing host: ${trimmed}`);
+    throw new Error("Upstream proxy URL missing host.");
   }
   return trimmed;
 }
 
-/**
- * Per-provider outbound proxy route: requests whose target origin matches
- * `origin` use `proxyUrl` instead of the global upstream proxy.
- */
-export interface UpstreamProxyRoute {
-  /** Origin of the upstream service, e.g. `https://api.deepseek.com`. */
-  origin: string;
-  proxyUrl: string;
+/** Pin the already resolved provider/account transport, regardless of target origin. */
+export function bindUpstreamProxy(fetcher: typeof fetch, proxyUrl?: string): typeof fetch {
+  return ((input, init: ProxyRequestInit | undefined) =>
+    fetcher(input, { ...init, [UPSTREAM_PROXY_URL]: proxyUrl } as ProxyRequestInit)) as typeof fetch;
 }
 
 export interface UpstreamFetchController {
   fetch: typeof fetch;
-  /** Global fallback proxy applied when no per-origin route matches. */
-  setProxyUrl: (proxyUrl: string | undefined) => void;
-  /**
-   * Per-provider proxy overrides. Replaces the previous route table;
-   * dispatchers for no-longer-referenced proxy URLs are closed.
-   */
-  setProxyRoutes: (routes: readonly UpstreamProxyRoute[]) => void;
-  getProxyUrl: () => string | undefined;
-  /** Close all cached proxy dispatchers. */
+  /** Close all owned dispatchers. */
   close: () => void;
 }
 
+type Undici = typeof import("undici");
+type Dispatcher = import("undici").Dispatcher;
 type ProxiedFetchFn = (
   input: RequestInfo | URL,
-  init?: RequestInit & { dispatcher?: unknown },
+  init?: RequestInit & { dispatcher?: Dispatcher },
 ) => Promise<Response>;
+
+function fetchViaDispatcher(
+  request: ProxiedFetchFn,
+  dispatcher: Dispatcher,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  if (!(input instanceof Request)) return request(input, { ...init, dispatcher });
+  // The npm Undici package has its own Request class. Keep native Bun/Node
+  // Request callers compatible without copying the body or dropping its signal.
+  const inherited = {
+    signal: input.signal,
+    method: input.method,
+    headers: input.headers,
+    cache: input.cache,
+    credentials: input.credentials,
+    integrity: input.integrity,
+    keepalive: input.keepalive,
+    mode: input.mode,
+    redirect: input.redirect,
+    referrer: input.referrer,
+    referrerPolicy: input.referrerPolicy,
+    ...(input.body ? { body: input.body, duplex: "half" } : {}),
+  };
+  return request(input.url, { ...inherited, ...init, dispatcher });
+}
 
 /** An explicit plain dispatcher also bypasses a process-wide or environment proxy.
  * Keep it alive until the caller has consumed the response, never change the global dispatcher. */
@@ -77,160 +80,98 @@ export async function withDirectUpstreamFetch<T>(run: (fetcher: typeof fetch) =>
   const dispatcher = new Agent({ pipelining: 0 });
   try {
     const request = directFetch as unknown as ProxiedFetchFn;
-    return await run((input, init) => request(input, { ...init, dispatcher }));
+    return await run((input, init) => fetchViaDispatcher(request, dispatcher, input, init));
   } finally {
     await dispatcher.destroy();
   }
 }
 
-function targetOrigin(input: RequestInfo | URL): string | undefined {
-  try {
-    const url =
-      typeof input === "string" ? new URL(input) : input instanceof URL ? new URL(input) : new URL(input.url);
-    return url.origin;
-  } catch {
-    return undefined;
-  }
+function closeDispatcher(dispatcher: Dispatcher): void {
+  void dispatcher.close().catch(() => {});
 }
 
+const MAX_CACHED_PROXIES = 32;
+
 /**
- * Mutable outbound fetch that optionally routes through undici ProxyAgent.
- * Each distinct proxy URL gets its own cached dispatcher; the per-request
- * proxy is resolved from the request target origin (per-provider overrides)
- * with the global proxy URL as fallback.
- * Lazy-loads undici so pure unit tests without undici still import the module.
+ * No origin table, mutable default, process dispatcher, or environment proxy.
+ * Gateway passes the selected account/provider's URL on each request. Clients
+ * with a single explicit route (e.g. a connection test) may pin it at creation.
  */
-export function createUpstreamFetchController(initialProxyUrl?: string): UpstreamFetchController {
-  let globalProxyUrl = parseUpstreamProxyUrl(initialProxyUrl);
-  let proxyRoutes = new Map<string, string>();
-  const dispatchers = new Map<string, { close?: () => void }>();
-  let undiciFetch: ProxiedFetchFn | undefined;
-  let ProxyAgentCtor: (new (url: string) => { close?: () => void }) | undefined;
+export function createUpstreamFetchController(explicitProxy?: string): UpstreamFetchController {
+  const pinnedProxy = parseUpstreamProxyUrl(explicitProxy);
+  const dispatchers = new Map<string, Dispatcher>();
+  let undici: Promise<Undici> | undefined;
+  let direct: Dispatcher | undefined;
+  let closed = false;
 
-  async function ensureUndici(): Promise<void> {
-    if (undiciFetch && ProxyAgentCtor) {
-      return;
-    }
-    const undici = await import("undici");
-    undiciFetch = undici.fetch as unknown as ProxiedFetchFn;
-    ProxyAgentCtor = undici.ProxyAgent as unknown as new (url: string) => { close?: () => void };
-  }
-
-  function referencedProxyUrls(): Set<string> {
-    const referenced = new Set<string>(proxyRoutes.values());
-    if (globalProxyUrl) {
-      referenced.add(globalProxyUrl);
-    }
-    return referenced;
-  }
-
-  function pruneDispatchers(): void {
-    const referenced = referencedProxyUrls();
-    for (const [proxyUrl, dispatcher] of dispatchers) {
-      if (referenced.has(proxyUrl)) {
-        continue;
-      }
-      dispatchers.delete(proxyUrl);
-      try {
-        dispatcher.close?.();
-      } catch {
-        // ignore close races
-      }
-    }
-  }
-
-  function getDispatcher(proxyUrl: string): { close?: () => void } | undefined {
+  function getProxyDispatcher(proxyUrl: string, ProxyAgent: Undici["ProxyAgent"]): Dispatcher {
     const cached = dispatchers.get(proxyUrl);
     if (cached) {
+      dispatchers.delete(proxyUrl);
+      dispatchers.set(proxyUrl, cached);
       return cached;
     }
-    if (!ProxyAgentCtor) {
-      return undefined;
-    }
-    const dispatcher = new ProxyAgentCtor(proxyUrl);
+    const dispatcher = new ProxyAgent(proxyUrl);
     dispatchers.set(proxyUrl, dispatcher);
+    if (dispatchers.size > MAX_CACHED_PROXIES) {
+      const oldest = dispatchers.entries().next().value;
+      if (oldest) {
+        dispatchers.delete(oldest[0]);
+        closeDispatcher(oldest[1]);
+      }
+    }
     return dispatcher;
   }
 
-  function resolveProxyForInput(input: RequestInfo | URL): string | undefined {
-    const origin = targetOrigin(input);
-    if (origin) {
-      const routed = proxyRoutes.get(origin);
-      if (routed) {
-        return routed;
-      }
-    }
-    return globalProxyUrl;
-  }
-
   const controlledFetch: typeof fetch = async (input, init) => {
-    const requestInit = init as (RequestInit & { [UPSTREAM_PROXY_URL]?: string }) | undefined;
-    const explicitProxy = requestInit?.[UPSTREAM_PROXY_URL];
-    const activeProxy =
-      requestInit && UPSTREAM_PROXY_URL in requestInit
-        ? parseUpstreamProxyUrl(explicitProxy)
-        : resolveProxyForInput(input);
-    if (requestInit && UPSTREAM_PROXY_URL in requestInit) {
-      const sanitized = { ...requestInit } as RequestInit & { [UPSTREAM_PROXY_URL]?: string };
-      delete sanitized[UPSTREAM_PROXY_URL];
-      init = sanitized;
+    const requestInit = init as ProxyRequestInit | undefined;
+    const proxy = requestInit && Object.hasOwn(requestInit, UPSTREAM_PROXY_URL)
+      ? parseUpstreamProxyUrl(requestInit[UPSTREAM_PROXY_URL])
+      : pinnedProxy;
+    const signal = requestInit?.signal ?? (input instanceof Request ? input.signal : undefined);
+    signal?.throwIfAborted();
+    if (closed) throw new Error("Upstream transport is closed.");
+    const sanitized = { ...requestInit };
+    delete sanitized[UPSTREAM_PROXY_URL];
+
+    // Bun's bare "undici" import is a shim; the full package implements Agents.
+    const { Agent, ProxyAgent, fetch: upstreamFetch } = await (undici ??= import("undici/index.js"));
+    signal?.throwIfAborted();
+    if (closed) throw new Error("Upstream transport is closed.");
+    const fetchWithDispatcher = upstreamFetch as unknown as ProxiedFetchFn;
+    if (!proxy) {
+      return fetchViaDispatcher(fetchWithDispatcher, direct ??= new Agent(), input, sanitized);
     }
-    if (!activeProxy) {
-      return fetch(input, init);
+    let dispatcher: Dispatcher;
+    try {
+      dispatcher = getProxyDispatcher(proxy, ProxyAgent);
+    } catch {
+      // Proxy construction/parsing exceptions can contain the authenticated URL.
+      throw new Error("Invalid upstream proxy configuration.");
     }
-    await ensureUndici();
-    const dispatcher = getDispatcher(activeProxy);
-    if (!undiciFetch || !dispatcher) {
-      throw new Error("Failed to initialize undici proxy fetch.");
+    let response: Response;
+    try {
+      response = await fetchViaDispatcher(fetchWithDispatcher, dispatcher, input, sanitized);
+    } catch {
+      signal?.throwIfAborted();
+      // Do not leak a proxy address/credentials through provider errors or logs.
+      // Failures (including retry) must never change the chosen transport.
+      throw new Error("Upstream proxy fetch failed.");
     }
-    return undiciFetch(input, {
-      ...(init as RequestInit),
-      dispatcher,
-    });
+    if (response.status === 407) {
+      // Plain HTTP forwarding may expose a proxy's raw authentication page.
+      void response.body?.cancel().catch(() => {});
+      throw new Error("Upstream proxy authentication failed.");
+    }
+    return response;
   };
 
   return {
     fetch: controlledFetch,
-    setProxyUrl: (next) => {
-      const parsed = parseUpstreamProxyUrl(next);
-      if (parsed === globalProxyUrl) {
-        return;
-      }
-      globalProxyUrl = parsed;
-      pruneDispatchers();
-      if (parsed && ProxyAgentCtor) {
-        getDispatcher(parsed);
-      }
-    },
-    setProxyRoutes: (routes) => {
-      const next = new Map<string, string>();
-      for (const route of routes) {
-        const origin = route?.origin?.trim();
-        if (!origin) {
-          continue;
-        }
-        const proxyUrl = parseUpstreamProxyUrl(route.proxyUrl);
-        if (proxyUrl) {
-          next.set(origin, proxyUrl);
-        }
-      }
-      proxyRoutes = next;
-      pruneDispatchers();
-      if (ProxyAgentCtor) {
-        for (const proxyUrl of next.values()) {
-          getDispatcher(proxyUrl);
-        }
-      }
-    },
-    getProxyUrl: () => globalProxyUrl,
     close: () => {
-      for (const dispatcher of dispatchers.values()) {
-        try {
-          dispatcher.close?.();
-        } catch {
-          // ignore close races
-        }
-      }
+      closed = true;
+      if (direct) closeDispatcher(direct);
+      for (const dispatcher of dispatchers.values()) closeDispatcher(dispatcher);
       dispatchers.clear();
     },
   };

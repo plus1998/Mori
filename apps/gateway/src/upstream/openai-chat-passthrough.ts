@@ -30,7 +30,7 @@ let chatCompletionsUsageSeq = 0;
 function buildOpenAIUpstreamHeaders(
   providerApiKey: string,
   clientHeaders: Headers,
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -48,7 +48,7 @@ function buildOpenAIUpstreamHeaders(
   if (accept) {
     headers.accept = accept;
   }
-  applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
+  applyUpstreamUserAgent(headers, clientHeaders, userAgentFallback);
   return headers;
 }
 
@@ -59,7 +59,7 @@ export async function forwardOpenAIChatPassthrough(
   fetchImpl: typeof fetch = fetch,
   onLog: GatewayLogFn = () => undefined,
   onUsage?: GatewayUsageObserver,
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
   lifecycle?: RequestLifecycleContext,
 ): Promise<Response> {
   if (route.upstreamKind !== "openai-chat") {
@@ -87,7 +87,7 @@ export async function forwardOpenAIChatPassthrough(
   }
 
   const upstreamUrl = buildUpstreamUrl(route.provider, "openai-chat");
-  const upstreamHeaders = buildOpenAIUpstreamHeaders(route.provider.apiKey, clientHeaders, upstreamUserAgent);
+  const upstreamHeaders = buildOpenAIUpstreamHeaders(route.provider.apiKey, clientHeaders, userAgentFallback);
   const payload = JSON.stringify(upstreamBody);
   onLog(
     `upstream POST ${upstreamUrl} face=chat_completions provider=${route.provider.id} model=${route.upstreamModelId} bytes=${payload.length}`,

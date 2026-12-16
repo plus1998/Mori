@@ -242,7 +242,6 @@ export function applyProviderCatalog(
   const catalog = new MediaCandidateCatalog(
     providers,
     db,
-    undefined,
     input.catalogSync.snapshotReady ?? true,
   );
   const stores = {

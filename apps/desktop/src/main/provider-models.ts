@@ -69,8 +69,6 @@ export interface ProviderCompatRoutingInfo {
 export async function listProviderUpstreamModels(
   store: ProviderStore,
   request: ListUpstreamModelsRequest,
-  upstreamUserAgent?: string,
-  globalProxyUrl?: string,
 ): Promise<ListUpstreamModelsResult> {
   logUpstream("models-list-request", {
     providerId: request.providerId,
@@ -115,8 +113,7 @@ export async function listProviderUpstreamModels(
     hasApiKey: Boolean(resolved.apiKey.trim()),
   });
 
-  // Per-provider proxy wins; falls back to the global outbound proxy.
-  const proxyUrl = resolved.upstreamProxyUrl || globalProxyUrl;
+  const proxyUrl = resolved.upstreamProxyUrl;
   const target = { apiCompat: resolved.apiCompat, baseUrl: routing.modelsListUrl };
   return withModelFetch(target, proxyUrl, fetch, (fetcher) =>
     fetchUpstreamModelsFromCredentials(
@@ -125,7 +122,6 @@ export async function listProviderUpstreamModels(
       resolved.requestPath,
       { ...(request.providerId && { providerId: request.providerId }), routing },
       resolved.apiCompat,
-      upstreamUserAgent,
       resolved.version,
       fetcher,
     ),
@@ -136,8 +132,6 @@ export async function testProviderConnection(
   store: ProviderStore,
   request: TestProviderConnectionRequest,
   fetcher: typeof fetch = fetch,
-  upstreamUserAgent?: string,
-  globalProxyUrl?: string,
 ): Promise<TestProviderConnectionResult> {
   const resolved = resolveProviderCredentials(store, request);
   if (!resolved.ok) {
@@ -165,7 +159,7 @@ export async function testProviderConnection(
 
   const testResult = await withModelFetch(
     resolved,
-    resolved.upstreamProxyUrl || globalProxyUrl,
+    resolved.upstreamProxyUrl,
     fetcher,
     (activeFetcher) =>
       postUpstreamCompatTest(
@@ -180,7 +174,6 @@ export async function testProviderConnection(
         },
         resolveRouteTestThinkingEffort(request.thinkingEffort),
         activeFetcher,
-        upstreamUserAgent,
       ),
   );
   if (testResult.ok) {
@@ -210,8 +203,6 @@ export async function testRoleRoutes(
   store: ProviderStore,
   request: TestRoleRoutesRequest,
   fetcher: typeof fetch = fetch,
-  upstreamUserAgent?: string,
-  globalProxyUrl?: string,
 ): Promise<TestRoleRoutesResult> {
   const resultsByRole = new Map<string, RoleRouteTestResult>();
   const groups = new Map<string, RouteTestGroup>();
@@ -306,10 +297,10 @@ export async function testRoleRoutes(
     };
     const testResult = await withModelFetch(
       testInput,
-      group.provider.upstreamProxyUrl || globalProxyUrl,
+      group.provider.upstreamProxyUrl,
       fetcher,
       (activeFetcher) =>
-        postUpstreamCompatTest(testInput, group.thinkingEffort, activeFetcher, upstreamUserAgent),
+        postUpstreamCompatTest(testInput, group.thinkingEffort, activeFetcher),
     );
 
     const shared: RoleRouteTestResult = testResult.ok
@@ -364,7 +355,6 @@ async function postUpstreamCompatTest(
   },
   thinkingEffort: ThinkingEffort,
   transport: typeof fetch,
-  upstreamUserAgent?: string,
 ): Promise<MessagesTestResult> {
   // A successful response must come from this saved endpoint, never a redirect target.
   const fetcher = ((url: RequestInfo | URL, init?: RequestInit) =>
@@ -445,7 +435,6 @@ async function postUpstreamCompatTest(
   const requestHeaders = buildProviderDirectUpstreamHeaders({
     apiKey: input.apiKey,
     apiCompat: input.apiCompat,
-    ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
   });
 
   logUpstream("provider-test-start", {
@@ -921,7 +910,6 @@ export async function fetchUpstreamModelsFromCredentials(
   requestPath?: string,
   logContext?: { providerId?: string; routing?: ProviderCompatRoutingInfo },
   apiCompat: UpstreamApiCompat = "anthropic",
-  upstreamUserAgent?: string,
   version?: string,
   fetcher: typeof fetch = fetch,
 ): Promise<ListUpstreamModelsResult> {
@@ -952,7 +940,6 @@ export async function fetchUpstreamModelsFromCredentials(
       buildProviderDirectUpstreamHeaders({
         apiKey,
         apiCompat,
-        ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
       }),
     ),
   });
@@ -965,7 +952,6 @@ export async function fetchUpstreamModelsFromCredentials(
       headers: buildProviderDirectUpstreamHeaders({
         apiKey,
         apiCompat,
-        ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
       }),
     });
 
@@ -1244,7 +1230,7 @@ function resolveProviderCredentials(
   };
 }
 
-function isLoopbackEndpoint(address: string): boolean {
+export function isLoopbackEndpoint(address: string): boolean {
   // URL canonicalizes abbreviated IPv4 and expanded IPv6, including mapped IPv4.
   const host = URL.parse(address)?.hostname;
   if (!host) return false;
@@ -1269,12 +1255,17 @@ export function withModelFetch<T>(
     // Preserve an injected test transport or the already-direct provider probe.
     return fallbackFetcher === fetch ? withDirectUpstreamFetch(run) : run(fallbackFetcher);
   }
+  // Chat model probes and the production gateway share a direct-by-default policy.
+  // Remote embedding keeps its existing transport when no provider proxy is present.
+  if (target.apiCompat !== "openai_embeddings" && !proxyUrl?.trim() && fallbackFetcher === fetch) {
+    return withDirectUpstreamFetch(run);
+  }
   return withUpstreamProxyFetch(proxyUrl, fallbackFetcher, run);
 }
 
 /**
  * Run `run` with a fetcher that routes through `proxyUrl` (per-provider proxy
- * or the global outbound proxy). Without a proxy, `fallbackFetcher` is used as-is.
+ * when configured). Otherwise leave the caller's transport untouched.
  */
 export async function withUpstreamProxyFetch<T>(
   proxyUrl: string | undefined,

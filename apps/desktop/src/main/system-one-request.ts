@@ -100,7 +100,6 @@ export async function postSystemOneRequestDetailed(input: {
   state: unknown;
   questions: Record<string, SystemOneQuestion>;
   signal: AbortSignal;
-  globalProxyUrl?: string;
   fetcher?: typeof fetch;
 }): Promise<SystemOneRequestDetailedResult> {
   const url = buildMessagesUrl(
@@ -109,7 +108,7 @@ export async function postSystemOneRequestDetailed(input: {
     input.provider.version,
   ).replace(/\/messages$/, "/systemone");
   return withUpstreamProxyFetch(
-    input.provider.upstreamProxyUrl || input.globalProxyUrl,
+    input.provider.upstreamProxyUrl,
     input.fetcher ?? fetch,
     async (fetcher) => {
       const response = await fetcher(url, {
@@ -159,7 +158,6 @@ export async function postSystemOneRequest(input: {
   state: unknown;
   questions: Record<string, SystemOneQuestion>;
   signal: AbortSignal;
-  globalProxyUrl?: string;
   fetcher?: typeof fetch;
 }): Promise<Record<string, unknown>> {
   const detailed = await postSystemOneRequestDetailed(input);

@@ -65,7 +65,6 @@ test("SystemOne models discovery understands models/name and connection probes c
     "",
     undefined,
     "system_one",
-    undefined,
     "v1",
     async (_url, init) => {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer key");

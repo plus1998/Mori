@@ -13,7 +13,13 @@ import { formatAccelerator } from "../shared/keyboard-shortcuts";
 import { useKeyboardShortcuts, shortcutMatches } from "./keyboard-shortcuts";
 import { MoriAssistantAvatar } from "./MoriAvatar";
 import { SettingsSidebarNavigation, type SettingsNavGroup } from "./SettingsSidebarNavigation";
-import { aboutMoriLocationForHash, aboutMoriLocationForSearch, aboutMoriNavSection, type AboutMoriLocation } from "./settings-about-mori";
+import {
+  aboutMoriLocationForHash,
+  aboutMoriLocationForSearch,
+  aboutMoriNavSection,
+  isRetiredGatewayProxyHash,
+  type AboutMoriLocation,
+} from "./settings-about-mori";
 import { MoriAssistantPanel, MoriAssistantSettingsPanel, type MoriAssistantSettingsTab, MoriAssistantSurface } from "./MoriAssistant";
 import {
   loadSidebarTools,
@@ -92,7 +98,6 @@ import {
   Gauge,
   GitBranch,
   Globe,
-  Globe2,
   HardDrive,
   ImagePlus,
   Keyboard,
@@ -233,7 +238,6 @@ import {
   type ProjectMcpSettingsSnapshot,
   type ProjectOrchestrationSettingsSnapshot,
   type PromptImageAttachment,
-  type ProxyBridgeSettingsSnapshot,
   parseEcoConnectDeepLink,
   type ResolvedOrchestrationSnapshot,
   type RouteCapabilityHint,
@@ -254,8 +258,6 @@ import {
   type ThreadSubagentMetricsSummary,
   type ThreadSubagentSessionTiming,
   type ThreadSummary,
-  UPSTREAM_AGENT_CORES,
-  type UpstreamAgentCore,
   type VisionModelSelection,
   type WorkflowSettingsSnapshot,
   type WorkspaceDiffResult,
@@ -489,7 +491,6 @@ import {
   LazyNotificationPreferencesPanel,
   LazyOpenAIAccountsPanel,
   LazyPersonalizationSettingsPanel,
-  LazyProxySettingsPanel,
   LazyAboutMoriSettingsPanel,
   LazyScheduledMessageDialog,
   LazySchedulingPanel,
@@ -821,7 +822,6 @@ type SettingsSectionId =
   | "integratedWebSearch"
   | "providers"
   | "usage"
-  | "proxy"
   | "mcp"
   | "centerServer"
   | "defaultAgent"
@@ -1455,8 +1455,17 @@ function App() {
   }, []);
   useEffect(() => {
     const openLinkedSection = () => {
-      const location = aboutMoriLocationForHash(window.location.hash);
-      if (location) openAboutMori(location);
+      const hash = window.location.hash;
+      const location = aboutMoriLocationForHash(hash);
+      if (location) {
+        setSettingsSearch("");
+        openAboutMori(location);
+      } else if (isRetiredGatewayProxyHash(hash)) {
+        setModelsSettingsTab("providers");
+        setSettingsSection("providers");
+        setSettingsSearch("");
+        setSettingsOpen(true);
+      }
     };
     openLinkedSection();
     window.addEventListener("hashchange", openLinkedSection);
@@ -1639,32 +1648,18 @@ function App() {
             ],
           },
           { id: "centerServer", label: t("settings.connection"), icon: Cloud },
-          {
-            id: "proxy",
-            label: t("settings.gateway"),
-            icon: Globe2,
-            keywords: [
-              "gateway",
-              "proxy",
-              "网关",
-              "代理",
-              "socks5",
-              "http",
-              "upgrade",
-              "升级",
-              "outbound",
-              "user-agent",
-              "ua",
-              "请求头",
-            ],
-          },
           { id: "keyboardShortcuts", label: "键盘快捷键", icon: Keyboard, keywords: ["快捷键", "键盘", "keyboard", "shortcuts", "hotkeys"] },
         ],
       },
       {
         label: t("settings.group.models"),
         sections: [
-          { id: "providers", label: t("settings.providers"), icon: Settings2 },
+          {
+            id: "providers",
+            label: t("settings.providers"),
+            icon: Settings2,
+            keywords: ["proxy", "provider proxy", "account proxy", "outbound proxy", "socks5", "代理", "服务商代理", "账号代理", "出站代理"],
+          },
           { id: "usage", label: t("usageOverview.title"), icon: Gauge, keywords: ["usage", "tokens", "cost", "用量", "费用", "统计"] },
           {
             id: "orchestrationComponents",
@@ -1859,10 +1854,8 @@ function App() {
   const [projectOrchestrationSettings, setProjectOrchestrationSettings] =
     useState<ProjectOrchestrationSettingsSnapshot>();
   const [projectSkillsSettings, setProjectSkillsSettings] = useState<ProjectSkillsSettingsSnapshot>();
-  const [proxyBridgeSettings, setProxyBridgeSettings] = useState<ProxyBridgeSettingsSnapshot | null>(null);
   const [integratedWebSearchSettings, setIntegratedWebSearchSettings] =
     useState<IntegratedWebSearchSettingsSnapshot | null>(null);
-  const [isSavingProxyBridgeSettings, setIsSavingProxyBridgeSettings] = useState(false);
   const [isSavingIntegratedWebSearchSettings, setIsSavingIntegratedWebSearchSettings] = useState(false);
   const [composerPlusMenuOpen, setComposerPlusMenuOpen] = useState(false);
   const [composerRoutePopoverOpen, setComposerRoutePopoverOpen] = useState(false);
@@ -2870,7 +2863,6 @@ function App() {
       eco.getMcpSettings(),
       eco.getWorkflowSettings(),
       eco.getCenterServerSettings(),
-      eco.getProxyBridgeSettings(),
       eco.getIntegratedWebSearchSettings(),
     ]).then(
       ([
@@ -2881,7 +2873,6 @@ function App() {
         mcp,
         workflow,
         centerServer,
-        proxyBridge,
         integratedWebSearch,
       ]) => {
         setHomeProjectPath(resolvedHomeProjectPath);
@@ -2896,7 +2887,6 @@ function App() {
         setWorkflowSettings(workflow);
         applyDefaultHarnessToDraft(workflow);
         setCenterServerSettings(centerServer);
-        setProxyBridgeSettings(proxyBridge);
         setIntegratedWebSearchSettings(integratedWebSearch);
       },
     );
@@ -3005,16 +2995,16 @@ function App() {
         eco.getModelSettings(),
         eco.getMcpSettings(),
         eco.getWorkflowSettings(),
-        eco.getProxyBridgeSettings(),
+        eco.getIntegratedWebSearchSettings?.() ?? Promise.resolve(undefined),
         eco.getImageGenerationSettings?.() ?? Promise.resolve(undefined),
         eco.listAsrProfiles(),
       ])
-        .then(([threads, modelSettings, mcp, workflow, proxyBridge, imageGeneration, asrSnapshot]) => {
+        .then(([threads, modelSettings, mcp, workflow, integratedWebSearch, imageGeneration, asrSnapshot]) => {
           setThreads(threads);
           setSettings(modelSettings);
           setMcpSettings(mcp);
           setWorkflowSettings(workflow);
-          setProxyBridgeSettings(proxyBridge);
+          if (integratedWebSearch) setIntegratedWebSearchSettings(integratedWebSearch);
           if (imageGeneration) {
             setImageGenerationSettings(imageGeneration);
           }
@@ -12293,20 +12283,6 @@ function App() {
     await persistComposerRuntimeConfig(next, { persistWhileRunning: true });
   }
 
-  async function saveProxyBridgeSettings(next: ProxyBridgeSettingsSnapshot) {
-    if (!window.eco) return;
-    setIsSavingProxyBridgeSettings(true);
-    setError(undefined);
-    try {
-      const saved = await window.eco.saveProxyBridgeSettings(next);
-      setProxyBridgeSettings(saved);
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setIsSavingProxyBridgeSettings(false);
-    }
-  }
-
   async function saveIntegratedWebSearchSettings(next: IntegratedWebSearchSettingsSaveInput) {
     if (!window.eco) return;
     setIsSavingIntegratedWebSearchSettings(true);
@@ -12755,7 +12731,6 @@ function App() {
       eco.getModelSettings().then(setSettings),
       eco.getMcpSettings().then(setMcpSettings),
       eco.getWorkflowSettings().then(setWorkflowSettings),
-      eco.getProxyBridgeSettings().then(setProxyBridgeSettings),
       eco.getIntegratedWebSearchSettings?.().then(setIntegratedWebSearchSettings) ?? Promise.resolve(),
       eco.getImageGenerationSettings?.().then(setImageGenerationSettings) ?? Promise.resolve(),
       eco.listAsrProfiles().then(setAsrProfiles),
@@ -17029,59 +17004,8 @@ function App() {
 
                 {settingsSection === "aboutMori" && <LazyAboutMoriSettingsPanel location={aboutMoriLocation} />}
 
-                {settingsSection === "proxy" &&
-                  (proxyBridgeSettings ? (
-                    <LazyProxySettingsPanel
-                      settings={proxyBridgeSettings}
-                      busy={isSavingProxyBridgeSettings}
-                      onSave={(next) => {
-                        const merged: ProxyBridgeSettingsSnapshot = { ...(proxyBridgeSettings ?? {}) };
-                        // 缺省视为开启（兼容旧数据）；未携带该键表示本次保存不修改开关。
-                        if (next.enabled !== undefined) {
-                          merged.enabled = next.enabled;
-                        }
-                        // 键存在与否表示是否修改：关闭开关时保留已保存 URL。
-                        if (next.upstreamProxyUrl !== undefined) {
-                          if (next.upstreamProxyUrl) {
-                            merged.upstreamProxyUrl = next.upstreamProxyUrl;
-                          } else {
-                            delete merged.upstreamProxyUrl;
-                          }
-                        }
-                        // 按 Harness 单独覆盖：空串 = 清除该 core，回退到 SDK 自己的 UA。
-                        if (next.upstreamUserAgents !== undefined) {
-                          const perCore: Partial<Record<UpstreamAgentCore, string>> = {};
-                          for (const core of UPSTREAM_AGENT_CORES) {
-                            const value = next.upstreamUserAgents[core]?.trim();
-                            if (value) {
-                              perCore[core] = value;
-                            }
-                          }
-                          if (Object.keys(perCore).length > 0) {
-                            merged.upstreamUserAgents = perCore;
-                          } else {
-                            delete merged.upstreamUserAgents;
-                          }
-                        }
-                        // 空串 = 清除已保存的兼底请求头。
-                        if (next.upstreamUserAgent !== undefined) {
-                          if (next.upstreamUserAgent) {
-                            merged.upstreamUserAgent = next.upstreamUserAgent;
-                          } else {
-                            delete merged.upstreamUserAgent;
-                          }
-                        }
-                        void saveProxyBridgeSettings(merged);
-                      }}
-                      centerServerSyncVisible={centerServerSyncVisible}
-                      onSyncDomain={syncCenterServerConfigDomain}
-                    />
-                  ) : (
-                    <p className="settings-empty-hint">{t("settings.gateway.loading")}</p>
-                  ))}
-
                 {(settingsSection === "agentLibrary" || settingsSection === "orchestrationComponents") &&
-                  (proxyBridgeSettings ? (
+                  (settings !== emptySettings ? (
                     <LazyModelsSettingsPanel
                       settings={settings}
                       defaultCoreKind={defaultModelHarness}

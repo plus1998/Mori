@@ -104,7 +104,6 @@ export class MediaCandidateCatalog implements MediaCandidateService {
   constructor(
     private readonly providers: ProviderStore,
     private readonly db: DatabaseSync,
-    private readonly globalProxy: () => string | undefined = () => undefined,
     private readonly snapshotReady = true,
   ) {
     db.exec(`
@@ -150,7 +149,7 @@ export class MediaCandidateCatalog implements MediaCandidateService {
     // Secrets are requested only after the caller, endpoint and origin have been checked.
     const credentials = this.providers.getProviderWithSecret(provider.id);
     if (!credentials?.apiKey.trim()) throw new Error("服务商尚未配置可用密钥，请在本机配置或同步凭据。");
-    const proxyUrl = credentials.upstreamProxyUrl || this.globalProxy();
+    const proxyUrl = credentials.upstreamProxyUrl;
     return { ...option, apiKey: credentials.apiKey, ...(proxyUrl ? { proxyUrl } : {}) };
   }
 
@@ -195,7 +194,7 @@ export class MediaCandidateCatalog implements MediaCandidateService {
         route.endpoint !== endpoint ||
         route.apiKey !== apiKey ||
         capabilities.some((item) => !route.capabilities.includes(item)) ||
-        this.providers.getProviderWithSecret(route.providerId)?.upstreamProxyUrl
+        (route.proxyUrl && !this.providers.hasMigratedOutboundProxy(route.providerId))
       ) {
         throw new Error("原模型与已有绑定存在冲突，请手动选择。");
       }
@@ -217,7 +216,7 @@ export class MediaCandidateCatalog implements MediaCandidateService {
         isLocalMediaProvider(provider.id) !== (feature === "tts") ||
         provider.authMethod !== "api_key" ||
         provider.credentialError ||
-        provider.upstreamProxyUrl
+        (provider.upstreamProxyUrl && !this.providers.hasMigratedOutboundProxy(provider.id))
       )
         continue;
       for (const model of this.providers.listCandidateModels(provider.id)) {
@@ -298,7 +297,7 @@ export class MediaCandidateCatalog implements MediaCandidateService {
         provider.authMethod !== "api_key" ||
         !provider.hasApiKey ||
         provider.credentialError ||
-        provider.upstreamProxyUrl
+        (provider.upstreamProxyUrl && !this.providers.hasMigratedOutboundProxy(provider.id))
       ) {
         continue;
       }
@@ -316,7 +315,8 @@ export class MediaCandidateCatalog implements MediaCandidateService {
         });
         if (!routes.length) continue;
         const credentials = this.providers.getProviderWithSecret(provider.id);
-        if (credentials?.apiKey !== apiKey || credentials.upstreamProxyUrl) continue;
+        if (credentials?.apiKey !== apiKey ||
+            (credentials.upstreamProxyUrl && !this.providers.hasMigratedOutboundProxy(provider.id))) continue;
       } catch {
         continue;
       }

@@ -67,7 +67,7 @@ type AnthropicUsageRejectionReason =
 function buildAnthropicUpstreamHeaders(
   providerApiKey: string,
   clientHeaders: Headers,
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -75,7 +75,7 @@ function buildAnthropicUpstreamHeaders(
     "anthropic-version": clientHeaders.get("anthropic-version") ?? ANTHROPIC_VERSION,
     ...pickAnthropicClientHeaders(clientHeaders),
   };
-  applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
+  applyUpstreamUserAgent(headers, clientHeaders, userAgentFallback);
   return headers;
 }
 
@@ -332,7 +332,7 @@ export async function forwardAnthropicMessages(
   onLog: GatewayLogFn = () => undefined,
   onUsage?: GatewayUsageObserver,
   codexTurnMetadata?: GatewayCodexTurnMetadata,
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
   lifecycle?: RequestLifecycleContext,
   onToolWriteStarted?: GatewayToolWriteObserver,
 ): Promise<Response> {
@@ -367,7 +367,7 @@ export async function forwardAnthropicMessages(
     onUsage,
     codexTurnMetadata,
     toolContext,
-    upstreamUserAgent,
+    userAgentFallback,
     lifecycle,
     onToolWriteStarted,
   );
@@ -383,7 +383,7 @@ export async function forwardAnthropicMessagesBody(
   onUsage?: GatewayUsageObserver,
   codexTurnMetadata?: GatewayCodexTurnMetadata,
   toolContext: CodexToolContext = buildCodexToolContextFromRequest(undefined),
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
   lifecycle?: RequestLifecycleContext,
   onToolWriteStarted?: GatewayToolWriteObserver,
 ): Promise<Response> {
@@ -391,7 +391,7 @@ export async function forwardAnthropicMessagesBody(
   const upstreamHeaders = buildAnthropicUpstreamHeaders(
     route.provider.apiKey,
     clientHeaders,
-    upstreamUserAgent,
+    userAgentFallback,
   );
   const payload = JSON.stringify(anthropicBody);
   onLog(

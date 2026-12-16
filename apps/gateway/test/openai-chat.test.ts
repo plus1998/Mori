@@ -483,7 +483,7 @@ describe("openai-chat upstream", () => {
     });
   });
 
-  test("applies GatewayConfig upstreamUserAgent override on upstream fetch", async () => {
+  test("retains the native client User-Agent after translating Responses to Chat", async () => {
     const provider: GatewayProvider = {
       id: "ua-provider",
       name: "UA mock",
@@ -499,7 +499,7 @@ describe("openai-chat upstream", () => {
         host: "127.0.0.1",
         port: 0,
         providers: [provider],
-        upstreamUserAgent: "eco-custom-ua/1",
+        userAgentDefault: "Mori/9.0.0",
       },
       async (_input, init) => {
         const headers = new Headers(init?.headers);
@@ -532,6 +532,6 @@ describe("openai-chat upstream", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(seenUa).toBe("eco-custom-ua/1");
+    expect(seenUa).toBe("codex-client/9");
   });
 });

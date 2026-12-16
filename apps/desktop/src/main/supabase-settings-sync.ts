@@ -20,14 +20,12 @@ import type {
   CandidateModelInput,
   ProviderEndpoint,
   IntegratedWebSearchSettingsSnapshot,
-  ProxyBridgeSettingsSnapshot,
   RouteProfileInput,
 } from "../shared/ipc";
 import type { SshBookmarkPublic } from "../shared/ssh-bookmarks";
 import { defaultGitSettings, normalizeGitSettingsSnapshot } from "./git-settings-store";
 import { normalizeIntegratedWebSearchProvider } from "./integrated-web-search-settings-store";
 import { normalizePersonalizationSettingsSnapshot } from "./personalization-settings-store";
-import { resolveUpstreamUserAgentOverrides } from "./proxy-bridge-settings-store";
 import type { WorkflowSettingsSnapshot } from "./workflow-settings-store";
 
 export const ECO_SYNCED_SETTINGS_VERSION = 1 as const;
@@ -36,6 +34,7 @@ export type EcoSecretKind = "provider" | "provider-proxy" | "asr" | "image" | "w
 
 export const ECO_WORKFLOW_CURSOR_API_KEY_SECRET = "acp_cursor_api_key";
 export const ECO_CURSOR_API_KEYS_SECRET = "cursor_api_keys";
+/** Retired global gateway proxy. The server still understands this kind/key for old clients. */
 export const ECO_PROXY_URL_SECRET = "upstream_proxy_url";
 export const ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET = "integrated_web_search_api_key";
 
@@ -44,12 +43,12 @@ export type EcoSyncedIntegratedWebSearchSettings = Pick<
   "enabled" | "provider" | "approvalMode"
 >;
 
-export type EcoSyncedProxyBridgeSettings = Pick<
-  ProxyBridgeSettingsSnapshot,
-  "upstreamUserAgent" | "upstreamUserAgents"
-> & {
+export interface EcoSyncedProxyBridgeSettings {
   integratedWebSearch?: EcoSyncedIntegratedWebSearchSettings;
-};
+  /** Retired cloud fields: preserve existing same-account JSON during a CAS rewrite, never apply or validate. */
+  upstreamUserAgent?: unknown;
+  upstreamUserAgents?: unknown;
+}
 
 export interface EcoSyncedProvider {
   endpoints?: ProviderEndpoint[];
@@ -125,7 +124,7 @@ export interface EcoSyncedSettingsPayload {
   agentTemplates?: AgentTemplate[];
   candidateModels?: CandidateModelInput[];
   routeProfiles?: RouteProfileInput[];
-  /** Proxy UA + integrated web search metadata; proxy URL and search API keys stay in user_secrets. */
+  /** Integrated web search metadata; search API keys stay in user_secrets. */
   proxyBridge?: EcoSyncedProxyBridgeSettings;
   /** Git commit message preferences and instructions. */
   git?: EcoSyncedGitSettings;
@@ -214,21 +213,6 @@ function isEcoSyncedProxyBridgeSettings(value: unknown): value is EcoSyncedProxy
     return false;
   }
   const record = value as Record<string, unknown>;
-  if (record.upstreamUserAgent !== undefined && typeof record.upstreamUserAgent !== "string") {
-    return false;
-  }
-  if (record.upstreamUserAgents !== undefined) {
-    if (!record.upstreamUserAgents || typeof record.upstreamUserAgents !== "object") {
-      return false;
-    }
-    if (
-      Object.values(record.upstreamUserAgents as Record<string, unknown>).some(
-        (entry) => typeof entry !== "string",
-      )
-    ) {
-      return false;
-    }
-  }
   if (
     record.integratedWebSearch !== undefined &&
     !isEcoSyncedIntegratedWebSearchSettings(record.integratedWebSearch)
@@ -252,20 +236,14 @@ export function normalizeEcoSyncedIntegratedWebSearchSettings(
   };
 }
 
-export function normalizeEcoSyncedProxyBridgeSettings(value: unknown): EcoSyncedProxyBridgeSettings {
+export function normalizeEcoSyncedProxyBridgeSettings(
+  value: unknown,
+): Pick<EcoSyncedProxyBridgeSettings, "integratedWebSearch"> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return {};
   }
-  const record = value as EcoSyncedProxyBridgeSettings;
-  const result: EcoSyncedProxyBridgeSettings = {};
-  const ua = typeof record.upstreamUserAgent === "string" ? record.upstreamUserAgent.trim() : "";
-  if (ua) {
-    result.upstreamUserAgent = ua;
-  }
-  const upstreamUserAgents = resolveUpstreamUserAgentOverrides(record);
-  if (upstreamUserAgents) {
-    result.upstreamUserAgents = upstreamUserAgents;
-  }
+  const record = value as Record<string, unknown>;
+  const result: Pick<EcoSyncedProxyBridgeSettings, "integratedWebSearch"> = {};
   if (record.integratedWebSearch !== undefined) {
     result.integratedWebSearch = normalizeEcoSyncedIntegratedWebSearchSettings(record.integratedWebSearch);
   }
@@ -345,7 +323,9 @@ export async function pullUserSettings(
   if (error) {
     throw new Error(error.message);
   }
-  return data as UserSettingsRow | null;
+  const row = data as UserSettingsRow | null;
+  if (row && row.user_id !== userId) throw new Error("The settings snapshot belongs to a different account.");
+  return row;
 }
 
 export const SETTINGS_SYNC_CONFLICT_CODE = "settings_sync_conflict";
@@ -455,35 +435,70 @@ export function ecoSyncedSettingsPayloadEqual(left: EcoSyncedSettingsPayload, ri
     return false;
   }
   const forComparison = (payload: EcoSyncedSettingsPayload) => {
-    const { asrPrompt, ...normalized } = normalizeEcoSyncedSettingsPayload(activeMediaPayload(payload));
-    return { ...normalized, asrPrompt: asrPrompt ?? "" };
+    const { asrPrompt, proxyBridge, ...normalized } = normalizeEcoSyncedSettingsPayload(activeSettingsPayload(payload));
+    // Snapshots without a legacy bridge still compare the same as an empty bridge.
+    return { ...normalized, proxyBridge, asrPrompt: asrPrompt ?? "" };
   };
   return JSON.stringify(forComparison(left)) === JSON.stringify(forComparison(right));
 }
 
-/** Drop the retired slices before applying or comparing account configuration locally. */
-function activeMediaPayload(payload: EcoSyncedSettingsPayload): EcoSyncedSettingsPayload {
-  const { asr: _legacyAsr, imageGeneration: _legacyDrawing, asrPrompt: _prompt, ...current } = payload;
+/** Drop retired slices from the local apply and compare paths. */
+function activeSettingsPayload(payload: EcoSyncedSettingsPayload): EcoSyncedSettingsPayload {
+  const {
+    asr: _legacyAsr,
+    imageGeneration: _legacyDrawing,
+    asrPrompt: _prompt,
+    proxyBridge,
+    ...current
+  } = payload;
   const asrPrompt = readSyncedAsrSystemPrompt(payload);
-  return { ...current, ...(asrPrompt !== undefined ? { asrPrompt } : {}) };
+  return {
+    ...current,
+    ...(asrPrompt !== undefined ? { asrPrompt } : {}),
+    ...(proxyBridge !== undefined ? { proxyBridge: normalizeEcoSyncedProxyBridgeSettings(proxyBridge) } : {}),
+  };
 }
 
-/** The original RPC replaces the whole account snapshot. Only restore remote-owned legacy
- * values from the same CAS read; never copy a local profile or re-encrypt its ciphertext. */
-function preserveRemoteMedia(
+function hasRetiredUserAgents(proxyBridge: EcoSyncedProxyBridgeSettings | undefined): boolean {
+  return !!proxyBridge &&
+    (Object.hasOwn(proxyBridge, "upstreamUserAgent") || Object.hasOwn(proxyBridge, "upstreamUserAgents"));
+}
+
+/** Whole-snapshot CAS must carry legacy data from the same remote account unchanged.
+ * A local payload, including one from an older adapter, cannot opt into syncing it. */
+function preserveRemoteRetiredSettings(
   payload: EcoSyncedSettingsPayload,
   previous?: EcoSyncedSettingsPayload | null,
 ): EcoSyncedSettingsPayload {
-  const { asr: _legacyAsr, imageGeneration: _legacyDrawing, ...current } = payload;
+  const { asr: _legacyAsr, imageGeneration: _legacyDrawing, proxyBridge, ...current } = payload;
+  const { upstreamUserAgent: _localUa, upstreamUserAgents: _localUas, ...currentBridge } = proxyBridge ?? {};
+  const previousBridge = previous?.proxyBridge;
   return {
     ...current,
     ...(previous?.asr !== undefined ? { asr: previous.asr } : {}),
     ...(previous?.imageGeneration !== undefined ? { imageGeneration: previous.imageGeneration } : {}),
+    ...(proxyBridge !== undefined || hasRetiredUserAgents(previousBridge)
+      ? {
+          proxyBridge: {
+            ...currentBridge,
+            ...(previousBridge && Object.hasOwn(previousBridge, "upstreamUserAgent")
+              ? { upstreamUserAgent: previousBridge.upstreamUserAgent }
+              : {}),
+            ...(previousBridge && Object.hasOwn(previousBridge, "upstreamUserAgents")
+              ? { upstreamUserAgents: previousBridge.upstreamUserAgents }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 
-function isRetiredMediaSecret(kind: string): boolean {
-  return kind === "image" || kind === "asr";
+function isRetiredGatewayProxySecret(kind: string, key: string): boolean {
+  return kind === "proxy" && key === ECO_PROXY_URL_SECRET;
+}
+
+function isRetiredSyncedSecret(kind: string, key: string): boolean {
+  return kind === "image" || kind === "asr" || isRetiredGatewayProxySecret(kind, key);
 }
 
 function existingEncryptedSecret(row: UserSecretRow): EcoEncryptedSecretSnapshot | undefined {
@@ -593,13 +608,33 @@ export async function pushAccountConfigSnapshot(
     payload: EcoSyncedSettingsPayload;
     expectedRevision?: number;
     secrets: readonly EcoEncryptedSecretSnapshot[];
+    expectedUserId?: string;
   },
 ): Promise<UserSettingsRow> {
-  const { data, error } = await client.rpc("eco_replace_account_config", {
+  let accessToken: string | undefined;
+  if (input.expectedUserId && typeof client.auth?.getSession === "function") {
+    const { data, error } = await client.auth.getSession();
+    if (error || data.session?.user.id !== input.expectedUserId || !data.session.access_token)
+      throw new Error("The signed-in account changed during settings sync. Retry from the current account.");
+    accessToken = data.session.access_token;
+  }
+  if (!accessToken && input.secrets.some((row) => isRetiredGatewayProxySecret(row.secret_kind, row.secret_key))) {
+    throw new Error("Cannot preserve a legacy proxy without an account-bound session.");
+  }
+  if (!accessToken && hasRetiredUserAgents(input.payload.proxyBridge)) {
+    throw new Error("Cannot preserve retired headers without an account-bound session.");
+  }
+
+  const request = client.rpc("eco_replace_account_config", {
     p_payload: input.payload,
     p_expected_revision: input.expectedRevision ?? null,
     p_secrets: input.secrets,
   });
+  // The RPC derives its owner from Authorization, not from the previous user_settings row.
+  // Freeze it to the account whose opaque ciphertext this snapshot carries.
+  const { data, error } = await (accessToken
+    ? request.setHeader("Authorization", `Bearer ${accessToken}`)
+    : request);
   if (error) {
     if (
       error.code === "PT409" ||
@@ -614,18 +649,39 @@ export async function pushAccountConfigSnapshot(
   if (!row || typeof row !== "object") {
     throw new Error("eco_replace_account_config returned no settings row.");
   }
+  if (input.expectedUserId && (row as UserSettingsRow).user_id !== input.expectedUserId) {
+    throw new Error("The settings snapshot belongs to a different account.");
+  }
   return row as UserSettingsRow;
 }
 
 export async function pullUserSecrets(client: SupabaseClient, userId: string): Promise<UserSecretRow[]> {
-  const { data, error } = await client
+  return readUserSecretRows(client, userId, false);
+}
+
+/** Only a whole-snapshot replacement needs old rows, and only to pass through existing ciphertext. */
+async function readUserSecretRows(
+  client: SupabaseClient,
+  userId: string,
+  forReplacement: boolean,
+): Promise<UserSecretRow[]> {
+  const query = client
     .from("user_secrets")
     .select("id, user_id, secret_kind, secret_key, ciphertext, nonce, key_version, updated_at")
     .eq("user_id", userId);
+  const { data, error } = await (!forReplacement && typeof query.or === "function"
+    ? query.or(`secret_kind.neq.proxy,secret_key.neq.${ECO_PROXY_URL_SECRET}`)
+    : query);
   if (error) {
     throw new Error(error.message);
   }
-  return (data ?? []) as UserSecretRow[];
+  return ((data ?? []) as UserSecretRow[]).filter((row) => {
+    if (isRetiredGatewayProxySecret(row.secret_kind, row.secret_key)) {
+      // Do not carry opaque bytes obtained outside the exact authenticated account, or read on pulls.
+      return forReplacement && row.user_id === userId;
+    }
+    return true;
+  });
 }
 
 export async function upsertEncryptedSecret(
@@ -638,6 +694,9 @@ export async function upsertEncryptedSecret(
     plaintext: string;
   },
 ): Promise<UserSecretRow> {
+  if (isRetiredGatewayProxySecret(input.kind, input.key)) {
+    throw new Error("The legacy global gateway proxy no longer syncs.");
+  }
   const sealed = await encryptSecretWithVaultKey(input.vaultKey, input.plaintext);
   const now = new Date().toISOString();
   const { data, error } = await client
@@ -669,7 +728,7 @@ export async function decryptUserSecrets(
   const secrets: EcoPlainSecret[] = [];
   let attempted = 0;
   for (const row of rows) {
-    if (isRetiredMediaSecret(row.secret_kind)) continue;
+    if (isRetiredSyncedSecret(row.secret_kind, row.secret_key)) continue;
     const kind = parseSecretKind(row.secret_kind);
     if (!kind) {
       throw new Error(`Unsupported cloud secret kind: ${row.secret_kind}`);
@@ -748,8 +807,6 @@ export function isSparseEcoSyncedSettings(payload: EcoSyncedSettingsPayload): bo
     (payload.agentTemplates?.length ?? 0) === 0 &&
     (payload.candidateModels?.length ?? 0) === 0 &&
     (payload.routeProfiles?.length ?? 0) === 0 &&
-    !payload.proxyBridge?.upstreamUserAgent &&
-    !payload.proxyBridge?.upstreamUserAgents &&
     !payload.proxyBridge?.integratedWebSearch?.enabled
   );
 }
@@ -830,16 +887,13 @@ export async function syncAccountConfig(input: {
   if (vaultKey && secretsShouldBePulled) {
     const secretRows = await pullUserSecrets(input.client, input.userId);
     // Decrypt first so a bad vault key cannot partially apply settings without secrets.
-    const plain = await decryptUserSecrets(
-      vaultKey,
-      secretRows.filter((row) => !isRetiredMediaSecret(row.secret_kind)),
-    );
+    const plain = await decryptUserSecrets(vaultKey, secretRows);
     if (settingsShouldBePulled && remotePayload && input.hooks.applyCatalogBatch) {
-      await input.hooks.applyCatalogBatch(activeMediaPayload(remotePayload), plain.secrets);
+      await input.hooks.applyCatalogBatch(activeSettingsPayload(remotePayload), plain.secrets);
       settingsPulled = true;
     } else {
       if (settingsShouldBePulled && remotePayload) {
-        await input.hooks.applySettingsPayload(activeMediaPayload(remotePayload));
+        await input.hooks.applySettingsPayload(activeSettingsPayload(remotePayload));
         settingsPulled = true;
       }
       await input.hooks.applyPlainSecrets(plain.secrets);
@@ -848,24 +902,27 @@ export async function syncAccountConfig(input: {
     secretsSkipped += plain.skipped;
   } else if (vaultKey && settingsShouldBePulled && remotePayload) {
     // Settings-only pull path (no secret rows / secrets not requested).
-    await input.hooks.applySettingsPayload(activeMediaPayload(remotePayload));
+    await input.hooks.applySettingsPayload(activeSettingsPayload(remotePayload));
     settingsPulled = true;
   }
 
   if (snapshotShouldBePushed && vaultKey) {
-    const localPayload = preserveRemoteMedia(input.hooks.collectSettingsPayload(), remotePayload);
+    const localPayload = preserveRemoteRetiredSettings(input.hooks.collectSettingsPayload(), remotePayload);
     const secrets = input.hooks
       .collectPlainSecrets()
-      .filter((secret) => !isRetiredMediaSecret(secret.kind) && secret.value.trim());
-    // Preserve older media ciphertext even if it cannot be decrypted by this device.
-    const remoteSecrets = await pullUserSecrets(input.client, input.userId);
+      .filter((secret) => !isRetiredSyncedSecret(secret.kind, secret.key) && secret.value.trim());
+    // Preserve existing retired ciphertext even if it cannot be decrypted by this device.
+    const remoteSecrets = await readUserSecretRows(input.client, input.userId, true);
     const retained = remoteSecrets.flatMap((row) => {
-      const encrypted = isRetiredMediaSecret(row.secret_kind) ? existingEncryptedSecret(row) : undefined;
+      const encrypted = isRetiredSyncedSecret(row.secret_kind, row.secret_key)
+        ? existingEncryptedSecret(row)
+        : undefined;
       return encrypted ? [encrypted] : [];
     });
     const encryptedSecrets = [...(await encryptSecretSnapshot(vaultKey, secrets)), ...retained];
     await pushAccountConfigSnapshot(input.client, {
       payload: localPayload,
+      expectedUserId: input.userId,
       ...(remote ? { expectedRevision: remote.revision } : {}),
       secrets: encryptedSecrets,
     });
@@ -996,6 +1053,7 @@ export function filterSecretsForDomain(
 ): EcoPlainSecret[] {
   const kinds = new Set(secretKindsForDomain(domain));
   return secrets.filter((secret) => {
+    if (isRetiredSyncedSecret(secret.kind, secret.key)) return false;
     if (secret.kind === "workflow") {
       return secret.key === ECO_CURSOR_API_KEYS_SECRET ? domain === "providers" : domain === "defaultAgent";
     }
@@ -1011,7 +1069,9 @@ export function mergeDomainSecrets(
   const replaced = new Set(
     filterSecretsForDomain(cloudSecrets, domain).map((secret) => `${secret.kind}:${secret.key}`),
   );
-  const retained = cloudSecrets.filter((secret) => !replaced.has(`${secret.kind}:${secret.key}`));
+  const retained = cloudSecrets.filter(
+    (secret) => !isRetiredSyncedSecret(secret.kind, secret.key) && !replaced.has(`${secret.kind}:${secret.key}`),
+  );
   const domainLocal = filterSecretsForDomain(localSecrets, domain);
   return [...retained, ...domainLocal];
 }
@@ -1298,11 +1358,7 @@ function isDomainSliceEmpty(domain: EcoSettingsSyncDomain, slice: unknown): bool
     }
     case "proxyBridge": {
       const record = normalizeEcoSyncedProxyBridgeSettings(slice);
-      return (
-        !record.upstreamUserAgent?.trim() &&
-        !record.upstreamUserAgents &&
-        record.integratedWebSearch?.enabled !== true
-      );
+      return record.integratedWebSearch?.enabled !== true;
     }
     case "asr":
       return typeof slice !== "string" || !slice.trim();
@@ -1380,14 +1436,7 @@ export function buildDomainSyncSummary(
     }
     case "proxyBridge": {
       const record = normalizeEcoSyncedProxyBridgeSettings(normalized.proxyBridge);
-      const parts: string[] = [];
-      if (record.upstreamUserAgent?.trim() || record.upstreamUserAgents) {
-        parts.push("proxy");
-      }
-      if (record.integratedWebSearch?.enabled) {
-        parts.push("search");
-      }
-      return parts.join(" · ");
+      return record.integratedWebSearch?.enabled ? "search" : "";
     }
     case "asr":
       return readSyncedAsrSystemPrompt(normalized)?.trim() ? "1" : "";
@@ -1499,12 +1548,7 @@ export async function syncAccountConfigDomain(input: {
     // Verify the secure channel before modifying local bindings, just like a full pull.
     const plain =
       domainHasSecrets && vaultKey
-        ? await decryptUserSecrets(
-            vaultKey,
-            (await pullUserSecrets(input.client, input.userId)).filter(
-              (row) => !isRetiredMediaSecret(row.secret_kind),
-            ),
-          )
+        ? await decryptUserSecrets(vaultKey, await pullUserSecrets(input.client, input.userId))
         : undefined;
     const domainSecrets = plain && filterSecretsForDomain(plain.secrets, input.domain);
     let committed = false;
@@ -1554,15 +1598,15 @@ export async function syncAccountConfigDomain(input: {
     } else if (!isSecretsOnlySyncDomain(input.domain)) {
       next = mergeDomainIntoPayload(cloudBase, input.hooks.collectSettingsPayload(), input.domain);
     }
-    const mergedPayload = preserveRemoteMedia(next, remotePayload);
+    const mergedPayload = preserveRemoteRetiredSettings(next, remotePayload);
     if (!domainHasSecrets) {
       // Settings-only writes (including ASR prompt) never replace credential rows.
       await pushUserSettings(input.client, input.userId, mergedPayload, remote?.revision);
     } else {
       const localSecrets = filterSecretsForDomain(input.hooks.collectPlainSecrets(), input.domain).filter(
-        (secret) => !isRetiredMediaSecret(secret.kind) && secret.value.trim(),
+        (secret) => secret.value.trim(),
       );
-      const remoteRows = await pullUserSecrets(input.client, input.userId);
+      const remoteRows = await readUserSecretRows(input.client, input.userId, true);
       const retained = remoteRows.flatMap((row) => {
         const encrypted = existingEncryptedSecret(row);
         if (!encrypted) return [];
@@ -1576,6 +1620,7 @@ export async function syncAccountConfigDomain(input: {
       const secrets = [...(await encryptSecretSnapshot(vaultKey, localSecrets)), ...retained];
       await pushAccountConfigSnapshot(input.client, {
         payload: mergedPayload,
+        expectedUserId: input.userId,
         ...(remote ? { expectedRevision: remote.revision } : {}),
         secrets,
       });

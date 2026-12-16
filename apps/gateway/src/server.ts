@@ -1,12 +1,11 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import http from "node:http";
-import { buildProviderProxyRoutes, normalizeProvider } from "./provider-config.js";
+import { normalizeProvider } from "./provider-config.js";
 import { handlePostChatCompletions } from "./routes/chat-completions.js";
 import { handleGetModels, handlePostMessages, handlePostMessagesCountTokens } from "./routes/messages.js";
 import { handleHealth, handlePostResponses, handlePostResponsesCompact } from "./routes/responses.js";
 import type {
-  GatewayAgentCore,
   GatewayConfig,
   GatewayProvider,
   GatewayRequestLifecycleObserver,
@@ -14,13 +13,7 @@ import type {
   GatewayUpstreamErrorInfo,
   GatewayUsageObserver,
 } from "./types.js";
-import { GATEWAY_AGENT_CORES } from "./upstream/user-agent.js";
-import {
-  UPSTREAM_PROXY_URL,
-  createUpstreamFetchController,
-  parseUpstreamProxyUrl,
-  type UpstreamFetchController,
-} from "./upstream-proxy.js";
+import { createUpstreamFetchController } from "./upstream-proxy.js";
 
 export type GatewayLogFn = (message: string) => void;
 
@@ -33,14 +26,6 @@ export interface EcoGatewayServer {
   setProviders: (providers: GatewayProvider[]) => void;
   setCredentialResolver: (resolver: GatewayConfig["resolveCredential"]) => void;
   setCredentialReporter: (reporter: GatewayConfig["reportCredentialResult"]) => void;
-  setUpstreamUserAgent: (upstreamUserAgent: string | undefined) => void;
-  /** Per Harness UA overrides + Eco fallback UA (live update). */
-  setUpstreamUserAgents: (
-    upstreamUserAgents: Partial<Record<GatewayAgentCore, string>> | undefined,
-    userAgentDefault: string | undefined,
-  ) => void;
-  setUpstreamProxyUrl: (proxyUrl: string | undefined) => void;
-  getUpstreamProxyUrl: () => string | undefined;
 }
 
 export interface StartEcoGatewayOptions {
@@ -65,9 +50,11 @@ export interface StartEcoGatewayOptions {
   resolveEcoThreadIdFromCodex?: (codexThreadId: string) => string | undefined;
 }
 
+const defaultTransport = createUpstreamFetchController();
+
 export function createGatewayFetchHandler(
   config: GatewayConfig,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = defaultTransport.fetch,
   sharedLog: GatewayLogFn = defaultGatewayLog,
   onUsage?: GatewayUsageObserver,
   sharedLifecycle?: GatewayRequestLifecycleObserver,
@@ -76,7 +63,6 @@ export function createGatewayFetchHandler(
   onToolWriteStarted?: GatewayToolWriteObserver,
 ): (request: Request, provider?: GatewayProvider) => Response | Promise<Response> {
   const sharedConfig = config;
-  const sharedFetch = fetchImpl;
   return async (request: Request, provider?: GatewayProvider) => {
     request.signal.throwIfAborted();
     // Auxiliary requests (e.g. Git diffs) must not persist prompts or provider
@@ -100,13 +86,6 @@ export function createGatewayFetchHandler(
           report(result.error ? { ...result, error: errorMetadata(result.error, result.statusCode) } : result),
       };
     }
-    const fetchImpl = provider
-      ? (((input, init) =>
-          sharedFetch(input, {
-            ...init,
-            [UPSTREAM_PROXY_URL]: provider.upstreamProxyUrl || config.upstreamProxyUrl,
-          } as RequestInit)) as typeof fetch)
-      : sharedFetch;
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const startedAt = Date.now();
@@ -256,47 +235,21 @@ async function handlePutProviders(
   });
 }
 
-function resolveFetchImpl(
-  config: GatewayConfig,
-  options?: StartEcoGatewayOptions,
-): { fetchImpl: typeof fetch; proxyController?: UpstreamFetchController } {
-  if (options?.fetchImpl) {
-    return { fetchImpl: options.fetchImpl };
-  }
-  const proxyController = createUpstreamFetchController(config.upstreamProxyUrl);
-  return { fetchImpl: proxyController.fetch, proxyController };
-}
-
 /** Node http server — runs in Electron main / Node without Bun. */
 export async function startEcoGateway(
   config: GatewayConfig,
   options?: StartEcoGatewayOptions,
 ): Promise<EcoGatewayServer> {
-  if (config.upstreamProxyUrl) {
-    // Validate early so bad config fails before accept.
-    parseUpstreamProxyUrl(config.upstreamProxyUrl);
-  }
-  // Normalize (and validate) providers, including per-provider proxy URLs.
-  config.providers = config.providers.map((provider) => normalizeProvider(provider));
-  const { fetchImpl, proxyController } = resolveFetchImpl(config, options);
-  const onLog = options?.onLog ?? defaultGatewayLog;
-  if (proxyController) {
-    proxyController.setProxyRoutes(buildProviderProxyRoutes(config.providers));
-  }
-
-  // Mutable fetch slot so setUpstreamProxyUrl can re-point live traffic.
-  let activeFetch = fetchImpl;
+  // Normalize and validate provider configuration before accepting requests.
+  config.providers = config.providers.map(normalizeProvider);
+  const transport = options?.fetchImpl ? undefined : createUpstreamFetchController();
   const handler = createGatewayFetchHandler(
     config,
-    ((input, init) => activeFetch(input, init)) as typeof fetch,
-    onLog,
+    options?.fetchImpl ?? transport!.fetch,
+    options?.onLog ?? defaultGatewayLog,
     options?.onUsage,
     options?.onRequestLifecycle,
-    proxyController
-      ? (providers) => {
-          proxyController.setProxyRoutes(buildProviderProxyRoutes(providers));
-        }
-      : undefined,
+    undefined,
     options?.resolveEcoThreadIdFromCodex,
     options?.onToolWriteStarted,
   );
@@ -347,12 +300,11 @@ export async function startEcoGateway(
     handleRequest: handler,
     stop: () => {
       server?.close();
-      proxyController?.close();
+      transport?.close();
     },
     getProviders: () => config.providers,
     setProviders: (providers) => {
       config.providers = providers.map(normalizeProvider);
-      proxyController?.setProxyRoutes(buildProviderProxyRoutes(config.providers));
     },
     setCredentialResolver: (resolver) => {
       if (resolver) config.resolveCredential = resolver;
@@ -362,52 +314,6 @@ export async function startEcoGateway(
       if (reporter) config.reportCredentialResult = reporter;
       else delete config.reportCredentialResult;
     },
-    setUpstreamUserAgent: (upstreamUserAgent) => {
-      const trimmed = upstreamUserAgent?.trim();
-      if (trimmed) {
-        config.upstreamUserAgent = trimmed;
-      } else {
-        delete config.upstreamUserAgent;
-      }
-    },
-    setUpstreamUserAgents: (upstreamUserAgents, userAgentDefault) => {
-      const normalized: Partial<Record<GatewayAgentCore, string>> = {};
-      for (const core of GATEWAY_AGENT_CORES) {
-        const trimmed = upstreamUserAgents?.[core]?.trim();
-        if (trimmed) {
-          normalized[core] = trimmed;
-        }
-      }
-      if (Object.keys(normalized).length > 0) {
-        config.upstreamUserAgents = normalized;
-      } else {
-        delete config.upstreamUserAgents;
-      }
-      const fallback = userAgentDefault?.trim();
-      if (fallback) {
-        config.userAgentDefault = fallback;
-      } else {
-        delete config.userAgentDefault;
-      }
-    },
-    setUpstreamProxyUrl: (proxyUrl) => {
-      const parsed = parseUpstreamProxyUrl(proxyUrl);
-      if (parsed) {
-        config.upstreamProxyUrl = parsed;
-      } else {
-        delete config.upstreamProxyUrl;
-      }
-      if (proxyController) {
-        proxyController.setProxyUrl(parsed);
-        activeFetch = proxyController.fetch;
-        return;
-      }
-      // Custom fetchImpl from host — cannot apply proxy internally.
-      if (parsed) {
-        onLog("setUpstreamProxyUrl ignored because a custom fetchImpl was injected");
-      }
-    },
-    getUpstreamProxyUrl: () => config.upstreamProxyUrl,
   };
 }
 

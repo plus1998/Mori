@@ -73,8 +73,8 @@ test("SDK count_tokens preserves the real gateway HTTP failure and releases its 
   }
 });
 
-for (const override of [undefined, "configured-claude/1"] as const) {
-  test(`SDK count_tokens retains beta/version headers and Claude UA policy (${override ?? "SDK UA"})`, async () => {
+for (const sdkAgent of [undefined, "claude-code-sdk/1"] as const) {
+  test(`SDK count_tokens retains beta/version headers and the client UA or Mori default (${sdkAgent ?? "Mori fallback"})`, async () => {
     const { configureEcoGatewayLifecycle, resetGlobalEcoGatewayForTests } = await import("../src/main/eco-gateway-lifecycle");
     const { globalClaudeBridgeBindingRegistry: registry } = await import("../src/main/claude-bridge-binding");
     const { prepareClaudeBridgeMessagesRequest } = await import("../src/main/anthropic-proxy");
@@ -89,7 +89,7 @@ for (const override of [undefined, "configured-claude/1"] as const) {
     const modelProvider = provider({ baseUrl: `http://127.0.0.1:${upstream.port}`, tokenCountMode: "anthropic_messages" });
     const binding = registry.create({ routes: [{ role: "main", provider: modelProvider, modelId: "model-1", aliasModelId: "sdk-alias", apiCompat: "anthropic" }] });
     configureEcoGatewayLifecycle({ ecoDataDir: "/tmp/eco-counter-sdk-headers", gatewayPort: 0,
-      getUpstreamUserAgents: () => override ? { claude: override } : {},
+      getDefaultUpstreamUserAgent: () => "Mori/fixture",
       listProviders: () => [{ ...modelProvider, modelIds: ["model-1"] }] });
     try {
       const result = await prepareClaudeBridgeMessagesRequest({
@@ -97,7 +97,7 @@ for (const override of [undefined, "configured-claude/1"] as const) {
         requestUrl: "http://127.0.0.1/v1/messages/count_tokens?beta=true&local-only=private",
         headers: new Headers({
           "x-api-key": binding.credential, authorization: "Bearer local-only", cookie: "local=private",
-          "user-agent": "claude-code-sdk/1", "x-eco-agent-core": "claude",
+          ...(sdkAgent ? { "user-agent": sdkAgent } : {}), "x-eco-agent-core": "claude",
           "anthropic-version": "2023-06-01", "anthropic-beta": "interleaved-thinking-2025-05-14",
           "x-app": "cli", "x-stainless-lang": "js", "x-claude-code-session-id": "test-session",
         }),
@@ -108,7 +108,7 @@ for (const override of [undefined, "configured-claude/1"] as const) {
       expect(await result.response.json()).toEqual({ input_tokens: 42 });
       expect(requests).toHaveLength(1);
       expect(requests[0]!.path).toBe("/v1/messages/count_tokens?beta=true");
-      expect(requests[0]!.headers.get("user-agent")).toBe(override ?? "claude-code-sdk/1");
+      expect(requests[0]!.headers.get("user-agent")).toBe(sdkAgent ?? "Mori/fixture");
       expect(requests[0]!.headers.get("anthropic-version")).toBe("2023-06-01");
       expect(requests[0]!.headers.get("x-app")).toBe("cli");
       expect(requests[0]!.headers.get("x-stainless-lang")).toBe("js");

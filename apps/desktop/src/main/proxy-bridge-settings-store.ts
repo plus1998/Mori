@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import { ProviderCredentials, type ProviderCredentialRow, type ProviderSecretCodec } from "./provider-credentials";
+import { isLoopbackEndpoint } from "./provider-models";
 import {
   type ProxyBridgeSettingsSnapshot,
   UPSTREAM_AGENT_CORES,
@@ -9,21 +11,31 @@ import {
 
 const PROXY_BRIDGE_SETTINGS_KEY = "proxy_bridge";
 const MAX_UPSTREAM_USER_AGENT_LENGTH = 512;
+const PROXY_RETIREMENT_ERROR = "旧出站代理迁移未完成，请恢复系统安全存储后重启，或为服务商单独配置代理。";
+type RetiredProxyConsumer = "desktop-update" | "chatgpt-subscription" | "disabled";
+export interface ProxyRetirementResult {
+  migratedProviderCount: number;
+  blockedProviderIds: string[];
+  blocked: boolean;
+}
 
 export function defaultProxyBridgeSettings(): ProxyBridgeSettingsSnapshot {
   return {};
 }
 
-export async function createProxyBridgeSettingsStore(dbPath: string): Promise<ProxyBridgeSettingsStore> {
+export async function createProxyBridgeSettingsStore(dbPath: string, codec?: ProviderSecretCodec): Promise<ProxyBridgeSettingsStore> {
   await fs.mkdir(path.dirname(dbPath), { recursive: true });
   const sqlite = await import("node:sqlite");
-  const store = new ProxyBridgeSettingsStore(new sqlite.DatabaseSync(dbPath));
+  const store = new ProxyBridgeSettingsStore(new sqlite.DatabaseSync(dbPath), codec);
   store.initialize();
   return store;
 }
 
 export class ProxyBridgeSettingsStore {
-  constructor(private readonly db: DatabaseSyncType) {}
+  constructor(
+    private readonly db: DatabaseSyncType,
+    private readonly codec?: ProviderSecretCodec,
+  ) {}
 
   initialize(): void {
     this.db.exec(`
@@ -32,25 +44,143 @@ export class ProxyBridgeSettingsStore {
         value_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS retired_outbound_proxy_routes (
+        consumer TEXT PRIMARY KEY,
+        encrypted_proxy_url TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS provider_proxy_migration_protection (
+        provider_id TEXT PRIMARY KEY
+      );
     `);
   }
 
-  get(): ProxyBridgeSettingsSnapshot {
+  private getRawSettings(): Record<string, unknown> {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
       .get(PROXY_BRIDGE_SETTINGS_KEY) as { value_json: string } | undefined;
-    if (!row) {
-      return defaultProxyBridgeSettings();
-    }
+    if (!row) return {};
     try {
-      return normalizeProxyBridgeSettingsSnapshot(JSON.parse(row.value_json) as unknown);
+      const parsed = JSON.parse(row.value_json) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown>
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  get(): ProxyBridgeSettingsSnapshot {
+    try {
+      return normalizeProxyBridgeSettingsSnapshot(this.getRawSettings());
     } catch {
       return defaultProxyBridgeSettings();
     }
   }
 
+  /** One local, atomic retirement: only providers that already inherited the old route are materialized. */
+  retireLegacyOutboundProxy(): ProxyRetirementResult {
+    const legacy = this.get();
+    const proxy = legacy.upstreamProxyUrl;
+    // User-Agent controls are retired. Preserve their historical storage values verbatim,
+    // alongside any unrelated legacy fields; remove only the old proxy keys during migration.
+    const { enabled: _legacyEnabled, upstreamProxyUrl: _legacyUrl, ...retained } = this.getRawSettings();
+    if (!proxy) {
+      if (_legacyEnabled !== undefined || _legacyUrl !== undefined) this.saveRawSettings(retained);
+      return { migratedProviderCount: 0, blockedProviderIds: [], blocked: false };
+    }
+    const enabled = legacy.enabled !== false;
+    type ProxyMigrationProvider = ProviderCredentialRow & { base_url: string; api_compat: string; endpoints_json: string };
+    const candidates = enabled ? this.db.prepare(`
+      SELECT id, api_key, encrypted_api_key, upstream_proxy_url, encrypted_upstream_proxy_url, base_url, api_compat, endpoints_json
+        FROM provider_configs
+       WHERE enabled = 1 AND auth_method <> 'auth_json'
+         AND trim(upstream_proxy_url) = '' AND trim(encrypted_upstream_proxy_url) = ''
+    `).all() as unknown as ProxyMigrationProvider[] : [];
+    const inherited = candidates.filter(provider => {
+      if (provider.api_compat !== "openai_embeddings" || !isLoopbackEndpoint(provider.base_url)) return true;
+      try {
+        const endpoints = JSON.parse(provider.endpoints_json || "[]") as Array<{ apiCompat?: string; baseUrl?: string }>;
+        if (endpoints.some(endpoint => endpoint.apiCompat !== "openai_embeddings" ||
+            !isLoopbackEndpoint(endpoint.baseUrl || provider.base_url))) return true;
+      } catch {
+        // Retain the network route for a provider with unreadable legacy endpoint metadata.
+        return true;
+      }
+      // An embedding-only provider on loopback already bypassed the old global proxy.
+      return !!this.db.prepare(`
+        SELECT 1 FROM provider_candidate_models WHERE provider_id = ?
+          AND api_compat NOT IN ('', 'openai_embeddings') LIMIT 1
+      `).get(provider.id);
+    });
+    try {
+      if (!this.codec?.isAvailable()) throw new Error(PROXY_RETIREMENT_ERROR);
+      const encrypted = this.codec.encrypt(proxy);
+      if (!encrypted) throw new Error(PROXY_RETIREMENT_ERROR);
+      const credentials = new ProviderCredentials(this.db, this.codec);
+      this.db.exec("SAVEPOINT outbound_proxy_retirement");
+      try {
+        const keep = this.db.prepare(`
+          INSERT OR IGNORE INTO retired_outbound_proxy_routes (consumer, encrypted_proxy_url) VALUES (?, ?)
+        `);
+        if (enabled) {
+          keep.run("desktop-update", encrypted);
+          keep.run("chatgpt-subscription", encrypted);
+        } else keep.run("disabled", encrypted);
+        const protect = this.db.prepare(
+          "INSERT OR IGNORE INTO provider_proxy_migration_protection (provider_id) VALUES (?)",
+        );
+        for (const row of inherited) {
+          credentials.save(row.id, row, undefined, proxy);
+          protect.run(row.id);
+        }
+        this.saveRawSettings(retained);
+        this.db.exec("RELEASE outbound_proxy_retirement");
+      } catch (error) {
+        this.db.exec("ROLLBACK TO outbound_proxy_retirement; RELEASE outbound_proxy_retirement");
+        throw error;
+      }
+      return { migratedProviderCount: inherited.length, blockedProviderIds: [], blocked: false };
+    } catch {
+      // Never print the old address/credentials or allow formerly proxied traffic to slip to direct.
+      return { migratedProviderCount: 0, blockedProviderIds: inherited.map(row => row.id), blocked: enabled };
+    }
+  }
+
+  getDesktopUpdateProxyUrl(): string | undefined {
+    return this.readRetiredProxy("desktop-update");
+  }
+
+  getLegacyChatGptSubscriptionProxy(): string | undefined {
+    return this.readRetiredProxy("chatgpt-subscription");
+  }
+
+  finishLegacyChatGptSubscriptionProxyMigration(): void {
+    this.db.prepare("DELETE FROM retired_outbound_proxy_routes WHERE consumer = ?").run("chatgpt-subscription");
+  }
+
+  private readRetiredProxy(consumer: RetiredProxyConsumer): string | undefined {
+    const legacy = this.get();
+    if (legacy.enabled !== false && legacy.upstreamProxyUrl) throw new Error(PROXY_RETIREMENT_ERROR);
+    const row = this.db.prepare("SELECT encrypted_proxy_url FROM retired_outbound_proxy_routes WHERE consumer = ?")
+      .get(consumer) as { encrypted_proxy_url: string } | undefined;
+    if (!row) return undefined;
+    try {
+      if (!this.codec?.isAvailable()) throw new Error(PROXY_RETIREMENT_ERROR);
+      const value = this.codec.decrypt(row.encrypted_proxy_url);
+      const validated = normalizeProxyBridgeSettingsSnapshot({ upstreamProxyUrl: value }).upstreamProxyUrl;
+      if (!validated) throw new Error(PROXY_RETIREMENT_ERROR);
+      return validated;
+    } catch {
+      throw new Error(PROXY_RETIREMENT_ERROR);
+    }
+  }
+
   save(snapshot: ProxyBridgeSettingsSnapshot): ProxyBridgeSettingsSnapshot {
-    const normalized = normalizeProxyBridgeSettingsSnapshot(snapshot);
+    this.saveRawSettings(normalizeProxyBridgeSettingsSnapshot(snapshot) as Record<string, unknown>);
+    return this.get();
+  }
+
+  private saveRawSettings(settings: Record<string, unknown>): void {
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -58,8 +188,7 @@ export class ProxyBridgeSettingsStore {
          VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
-      .run(PROXY_BRIDGE_SETTINGS_KEY, JSON.stringify(normalized), now);
-    return this.get();
+      .run(PROXY_BRIDGE_SETTINGS_KEY, JSON.stringify(settings), now);
   }
 }
 
@@ -130,66 +259,4 @@ export function normalizeProxyBridgeSettingsSnapshot(value: unknown): ProxyBridg
   }
 
   return result;
-}
-
-export function isProxyBridgeSettingsSnapshot(value: unknown): value is ProxyBridgeSettingsSnapshot {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  if (record.enabled !== undefined && typeof record.enabled !== "boolean") {
-    return false;
-  }
-  if (record.upstreamUserAgent !== undefined && typeof record.upstreamUserAgent !== "string") {
-    return false;
-  }
-  if (record.upstreamUserAgents !== undefined) {
-    if (!record.upstreamUserAgents || typeof record.upstreamUserAgents !== "object") {
-      return false;
-    }
-    for (const value of Object.values(record.upstreamUserAgents as Record<string, unknown>)) {
-      if (value !== undefined && typeof value !== "string") {
-        return false;
-      }
-    }
-  }
-  if (record.upstreamProxyUrl !== undefined && typeof record.upstreamProxyUrl !== "string") {
-    return false;
-  }
-  return true;
-}
-
-/** Resolved override for upstream requests; undefined means passthrough SDK UA. */
-export function resolveUpstreamUserAgentOverride(settings: ProxyBridgeSettingsSnapshot): string | undefined {
-  const trimmed = settings.upstreamUserAgent?.trim();
-  return trimmed ? trimmed : undefined;
-}
-
-/**
- * 按 Harness 解析出的 UA 覆盖表；空表返回 undefined。
- * 单个 core 缺省（或清空）= 该项目使用 SDK 自己的 UA。
- */
-export function resolveUpstreamUserAgentOverrides(
-  settings: ProxyBridgeSettingsSnapshot,
-): Partial<Record<UpstreamAgentCore, string>> | undefined {
-  const resolved: Partial<Record<UpstreamAgentCore, string>> = {};
-  for (const core of UPSTREAM_AGENT_CORES) {
-    const trimmed = settings.upstreamUserAgents?.[core]?.trim();
-    if (trimmed) {
-      resolved[core] = trimmed;
-    }
-  }
-  return Object.keys(resolved).length > 0 ? resolved : undefined;
-}
-
-/**
- * 生效的出站代理 URL。开关默认视为开启（enabled !== false）；关闭时返回 undefined。
- * 关闭不会清除已保存的 URL，方便重新开启。
- */
-export function resolveOutboundProxyUrl(settings: ProxyBridgeSettingsSnapshot): string | undefined {
-  if (settings.enabled === false) {
-    return undefined;
-  }
-  const raw = settings.upstreamProxyUrl?.trim();
-  return raw ? raw : undefined;
 }

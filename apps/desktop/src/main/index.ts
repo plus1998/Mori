@@ -1075,12 +1075,7 @@ import { reconcileProxyAttributionContexts } from "./proxy-attribution-context-r
 import { ProxyBillingStampRegistry } from "./proxy-billing-stamp";
 import {
   createProxyBridgeSettingsStore,
-  isProxyBridgeSettingsSnapshot,
-  normalizeProxyBridgeSettingsSnapshot,
   type ProxyBridgeSettingsStore,
-  resolveOutboundProxyUrl,
-  resolveUpstreamUserAgentOverride,
-  resolveUpstreamUserAgentOverrides,
 } from "./proxy-bridge-settings-store";
 import { resolveProxyUsageBilling } from "./proxy-usage-billing";
 import { REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE } from "./remote-thread-list";
@@ -1409,7 +1404,7 @@ app.on("will-quit", () => {
 const desktopUpdateService = new DesktopUpdateService({
   manifestPath: path.join(__dirname, "../release-manifest.json"),
   onStateChange: broadcastDesktopUpdateState,
-  getOutboundProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
+  getOutboundProxyUrl: () => proxyBridgeSettingsStore.getDesktopUpdateProxyUrl(),
   installMonitor: desktopUpdateInstallMonitor,
 });
 
@@ -3030,9 +3025,7 @@ app
     app.once("will-quit", () => mediaCatalogDb.close());
     const snapshotReady = captureMediaMigrationSnapshot(mediaCatalogDb, providerCodec);
     providerStore = await createProviderStore(dbPath, providerCodec);
-    mediaCatalog = new MediaCandidateCatalog(providerStore, mediaCatalogDb, () =>
-      proxyBridgeSettingsStore ? resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()) : undefined,
-      snapshotReady);
+    mediaCatalog = new MediaCandidateCatalog(providerStore, mediaCatalogDb, snapshotReady);
     agentOrchestrationStore = await createAgentOrchestrationStore(dbPath);
     // Bind legacy accounts before loading settings, sessions or scheduled work.
     await getOpenAIAccountService();
@@ -3430,7 +3423,12 @@ app
       path.join(app.getPath("userData"), "package-script-args.json"),
     );
     await packageScriptArgsStore.warmCache();
-    proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath);
+    proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath, providerCodec);
+    const oldProxyRetirement = proxyBridgeSettingsStore.retireLegacyOutboundProxy();
+    providerStore.setBlockedLegacyProxyProviderIds(oldProxyRetirement.blockedProviderIds);
+    if (oldProxyRetirement.blocked) {
+      process.stderr.write("[eco] Legacy outbound proxy retirement blocked by local protected storage; affected routes are paused.\n");
+    }
     const integratedWebSearchSecretCodec = {
       isAvailable: () => safeStorage.isEncryptionAvailable(),
       encrypt: (value: string) => `safe-v1:${safeStorage.encryptString(value).toString("base64")}`,
@@ -3517,7 +3515,6 @@ app
         imageGenerationStore,
         workflowSettingsStore,
         agentOrchestrationStore,
-        proxyBridgeSettingsStore,
         integratedWebSearchSettingsStore,
         gitSettingsStore,
         personalizationSettingsStore,
@@ -3642,10 +3639,7 @@ app
             }),
         );
       },
-      getUpstreamUserAgent: () => resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-      getUpstreamUserAgents: () => resolveUpstreamUserAgentOverrides(proxyBridgeSettingsStore.get()),
       getDefaultUpstreamUserAgent: () => defaultUpstreamUserAgent,
-      getUpstreamProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
       getGatewayCredentialResolver:
         () =>
         async ({ provider, request }) => {
@@ -4929,11 +4923,13 @@ async function getChatGptSubscriptionService(): Promise<ChatGptSubscriptionServi
       const service = new ChatGptSubscriptionService(
         app.getPath("userData"),
         codec,
-        createChatGptSubscriptionFetch(() => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get())),
+        createChatGptSubscriptionFetch(() => undefined),
         createChatGptSubscriptionFetchForProxy,
         recordAccountUsage,
       );
-      await service.initialize();
+      const legacyProxyUrl = proxyBridgeSettingsStore.getLegacyChatGptSubscriptionProxy();
+      await service.initialize(legacyProxyUrl ? { legacyProxyUrl } : {});
+      proxyBridgeSettingsStore.finishLegacyChatGptSubscriptionProxyMigration();
       chatgptSubscriptionService = service;
       return service;
     })().finally(() => {
@@ -6488,8 +6484,6 @@ async function testManagedCandidate(id: string, confirmed: boolean, expectedProv
   }
   return testSavedCandidateConnection(providerStore, mediaCatalog, id, {
     confirmedBillable: !expectedProviderId && confirmed === true,
-    userAgent: resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-    globalProxyUrl: resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
   });
 }
 
@@ -6587,8 +6581,6 @@ async function listModelProviderUpstreamModels(payload: ListUpstreamModelsReques
   return listProviderUpstreamModels(
     providerStore,
     payload,
-    resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-    resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
   );
 }
 
@@ -6600,8 +6592,6 @@ async function testModelProvider(payload: TestProviderConnectionRequest) {
     providerStore,
     payload,
     fetch,
-    resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-    resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
   );
 }
 
@@ -9876,10 +9866,8 @@ async function registerIpcHandlers(): Promise<void> {
         return parts.join("；");
       },
       listEmbeddingModels: () => providerStore.listEmbeddingModels(),
-      resolveEmbeddingProvider: (candidateModelId, model, baseURL) => {
-        const { apiKey, proxyUrl } = providerStore.resolveEmbeddingProvider(candidateModelId, model, baseURL);
-        return { apiKey, proxyUrl: proxyUrl || resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()) };
-      },
+      resolveEmbeddingProvider: (candidateModelId, model, baseURL) =>
+        providerStore.resolveEmbeddingProvider(candidateModelId, model, baseURL),
       listTriageModelOptions: () => {
         const options: import("../shared/im-operator").OperatorTriageModelOption[] = [];
         for (const provider of providerStore.listProviders()) {
@@ -9971,7 +9959,6 @@ async function registerIpcHandlers(): Promise<void> {
       resolveAuxiliaryChatRoute: policy => resolveReceptionRoute(
         providerStore, getAssistantSettings(), policy.dispatchDefaults, workflowSettingsStore.get().defaultAuxiliaryModel,
       ),
-      getGlobalProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
       projectDispatch: {
         startProjectThread: async (request) => {
           const baseConfig = buildTaskRuntimeDefaults(request.coreKind, request.workspacePath);
@@ -11723,8 +11710,6 @@ async function registerIpcHandlers(): Promise<void> {
       providerStore,
       payload,
       fetch,
-      resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-      resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
     );
   });
 
@@ -13712,22 +13697,6 @@ async function registerIpcHandlers(): Promise<void> {
     }
     desktopEventCenter.publishGitRemoteFetched(workspacePath);
     return { output: result.output };
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.proxyBridgeSettingsGet, async () => proxyBridgeSettingsStore.get());
-
-  registerDesktopCommand(IPC_CHANNELS.proxyBridgeSettingsSave, async (payload: unknown) => {
-    if (!isProxyBridgeSettingsSnapshot(payload)) {
-      throw new Error("Invalid proxy bridge settings.");
-    }
-    const saved = proxyBridgeSettingsStore.save(normalizeProxyBridgeSettingsSnapshot(payload));
-    // Hot-apply to running gateway/bridge.
-    try {
-      await ensureGlobalEcoGateway();
-    } catch {
-      // Gateway may not be up yet; settings apply on next ensure.
-    }
-    return saved;
   });
 
   registerDesktopCommand(IPC_CHANNELS.integratedWebSearchSettingsGet, async () =>
@@ -26979,7 +26948,6 @@ function startRuntimeProxy(
       pricingCache,
       workflowSettingsStore.get().contextWindowLimitTokens,
     );
-    const upstreamUserAgent = resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get());
     const threadId = context?.threadId?.trim();
     const runAttemptId = context?.runAttemptId?.trim() || proxyThreadOptions?.runAttemptId?.trim();
     const options: AnthropicProxyStartOptions = {
@@ -26989,7 +26957,6 @@ function startRuntimeProxy(
       } } : {}),
       ...(threadId && { threadId }),
       ...(runAttemptId && { runAttemptId }),
-      ...(upstreamUserAgent && { upstreamUserAgent }),
       ...(attachments && attachments.length > 0 && { pendingImages: attachments }),
       ...(threadId && {
         onMessagesRequest: ({ role, requestHeaders }) => {

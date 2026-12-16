@@ -15,7 +15,6 @@ import {
   extractUpstreamErrorInfo,
   formatUpstreamHttpError,
 } from "./upstream-error.js";
-import { UPSTREAM_PROXY_URL } from "../upstream-proxy.js";
 
 export interface FetchUpstreamWithRetryOptions {
   fetchImpl: RequestFetch;
@@ -28,8 +27,6 @@ export interface FetchUpstreamWithRetryOptions {
   baseDelayMs?: number | undefined;
   maxDelayMs?: number | undefined;
   maxElapsedMs?: number | undefined;
-  /** Optional account-level proxy selected after credential resolution. */
-  upstreamProxyUrl?: string | undefined;
   /** Adds provider/model/url context to per-attempt HTTP lifecycle failures. */
   httpFailureContext?: {
     route: ResolvedProviderRoute;
@@ -58,10 +55,7 @@ export async function fetchUpstreamWithRetry(options: FetchUpstreamWithRetryOpti
   const signal = fetchImpl.requestSignal
     ? combineSignals(fetchImpl.requestSignal, attemptSignal)
     : attemptSignal ?? undefined;
-  const requestInit = {
-    ...(signal ? { ...init, signal } : init),
-    ...(options.upstreamProxyUrl ? { [UPSTREAM_PROXY_URL]: options.upstreamProxyUrl } : {}),
-  } as RequestInit;
+  const requestInit = signal ? { ...init, signal } : init;
 
   let currentAttemptIsSubscriptionQuotaFailure = false;
   const formatFailure = (status: number, bodyText: string): string =>

@@ -1,9 +1,9 @@
 /* Codex 26.1029.61003: AWNZ (SettingsRow), ZEx5 (row group), BSnr
- * (section), jxU8 (page). Mori's connection, gateway and runtime content
+ * (section), jxU8 (page). Mori's connection and runtime content
  * has no exact Codex equivalent; only these verified primitives are adapted.
  * Desktop text-sm = 13px, text-xs = 12px; row labels remain medium (500).
  */
-:is(.cs, .gateway-settings, .runtime-settings) {
+:is(.cs, .runtime-settings) {
   min-width: 0;
   max-width: 768px;
   margin-inline: auto;
@@ -142,10 +142,6 @@
   & .cs-dot--online { box-shadow: none; }
 }
 
-.gateway-settings {
-  & .gateway-tab-panel .mcp-field + .mcp-field { margin-top: 24px; }
-}
-
 .runtime-settings {
   /* Resource editor backdrops are rendered inside this root. Keep fixed
    * dialogs relative to the viewport; contain only the responsive row group. */
@@ -182,5 +178,5 @@
   }
 
   .runtime-settings .settings-global-orchestration-row > .composer-route-prompt-control > * { grid-column: 1; }
-  :is(.cs, .gateway-settings, .runtime-settings) :is(.cs-card-row, .cs-list-item, .mcp-server-row) { gap: 12px; }
+  :is(.cs, .runtime-settings) :is(.cs-card-row, .cs-list-item, .mcp-server-row) { gap: 12px; }
 }

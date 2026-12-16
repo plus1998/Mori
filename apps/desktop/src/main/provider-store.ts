@@ -143,6 +143,7 @@ export async function createProviderStore(
 
 export class ProviderStore {
   private readonly credentials: ProviderCredentials;
+  private blockedLegacyProxyProviderIds = new Set<string>();
   constructor(
     private readonly db: DatabaseSyncType,
     codec?: ProviderSecretCodec,
@@ -206,6 +207,9 @@ export class ProviderStore {
 
   private initializeSchema(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS provider_proxy_migration_protection (
+        provider_id TEXT PRIMARY KEY
+      );
       CREATE TABLE IF NOT EXISTS provider_configs (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -260,7 +264,24 @@ export class ProviderStore {
   }
 
   private providerView(row: ProviderRow): ProviderConfigView {
-    return { ...providerRowToView(row), ...this.credentials.view(row) };
+    const result = { ...providerRowToView(row), ...this.credentials.view(row) };
+    if (!result.credentialError && !row.upstream_proxy_url && this.blockedLegacyProxyProviderIds.has(row.id)) {
+      return { ...result, credentialError: "旧出站代理迁移未完成，请恢复系统安全存储后重启，或为此服务商单独配置代理。" };
+    }
+    return result;
+  }
+
+  setBlockedLegacyProxyProviderIds(ids: readonly string[]): void {
+    this.blockedLegacyProxyProviderIds = new Set(ids);
+  }
+
+  /** A legacy cloud snapshot lacks this per-provider proxy. Absence alone cannot clear the migration. */
+  hasMigratedOutboundProxy(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM provider_proxy_migration_protection WHERE provider_id = ?").get(id);
+  }
+
+  private forgetMigratedOutboundProxy(id: string): void {
+    this.db.prepare("DELETE FROM provider_proxy_migration_protection WHERE provider_id = ?").run(id);
   }
 
   getProvider(id: string): ProviderConfigView | undefined {
@@ -426,6 +447,9 @@ export class ProviderStore {
         authMethod === "chatgpt_subscription" ? "" : input.apiKey?.trim() || undefined,
         input.upstreamProxyUrl,
       );
+      if (input.upstreamProxyUrl !== undefined && input.upstreamProxyUrl.trim() !== existing?.upstream_proxy_url) {
+        this.forgetMigratedOutboundProxy(id);
+      }
       if (input.endpoints !== undefined) {
         const endpoints = normalizeEndpoints(input.endpoints);
         const used = this.db
@@ -489,6 +513,7 @@ export class ProviderStore {
       }
       this.db.prepare("DELETE FROM provider_candidate_models WHERE provider_id = ?").run(id);
       this.db.prepare("DELETE FROM provider_configs WHERE id = ?").run(id);
+      this.forgetMigratedOutboundProxy(id);
     });
   }
 
@@ -696,7 +721,7 @@ export class ProviderStore {
     this.db.exec(`UPDATE provider_configs SET version = 'v1' WHERE version IS NULL OR TRIM(version) = ''`);
   }
 
-  /** Per-provider outbound proxy URL. Empty means the global proxy setting applies. */
+  /** Per-provider outbound proxy URL. Empty means Mori does not add a proxy. */
   private migrateProviderUpstreamProxy(): void {
     const columns = this.db.prepare("PRAGMA table_info(provider_configs)").all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "upstream_proxy_url")) {

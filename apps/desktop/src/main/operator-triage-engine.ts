@@ -406,7 +406,6 @@ export interface RunTriageInput {
   batchId?: string;
   isDryRun?: boolean;
   replayOfTriageId?: string;
-  globalProxyUrl?: string;
   timeoutMs?: number;
   fetcher?: typeof fetch;
 }
@@ -448,7 +447,6 @@ export async function runTriageOnce(input: RunTriageInput): Promise<TriageRunRec
         state: input.state,
         questions,
         signal: controller.signal,
-        ...(input.globalProxyUrl ? { globalProxyUrl: input.globalProxyUrl } : {}),
         ...(input.fetcher ? { fetcher: input.fetcher } : {}),
       });
       rawResponseText = JSON.stringify(detailed.rawBody, null, 2);
@@ -654,7 +652,6 @@ export async function replayTriageRunsWithPolicy(input: {
   modelId: string;
   policy: OperatorPolicyBundle;
   policyRevision: number;
-  globalProxyUrl?: string;
   fetcher?: typeof fetch;
 }): Promise<OperatorReplayTriageDiffResult> {
   const items: OperatorReplayDiffItem[] = [];
@@ -674,7 +671,6 @@ export async function replayTriageRunsWithPolicy(input: {
       policyRevision: input.policyRevision,
       isDryRun: true,
       replayOfTriageId: original.id,
-      ...(input.globalProxyUrl ? { globalProxyUrl: input.globalProxyUrl } : {}),
       ...(input.fetcher ? { fetcher: input.fetcher } : {}),
     });
 

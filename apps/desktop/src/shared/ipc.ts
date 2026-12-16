@@ -369,8 +369,6 @@ export const IPC_CHANNELS = {
   projectOrchestrationSettingsSave: "project-orchestration-settings:save",
   workflowSettingsGet: "workflow-settings:get",
   workflowSettingsSave: "workflow-settings:save",
-  proxyBridgeSettingsGet: "proxy-bridge-settings:get",
-  proxyBridgeSettingsSave: "proxy-bridge-settings:save",
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
   integratedWebSearchSettingsSave: "integrated-web-search-settings:save",
   integratedWebSearchTest: "integrated-web-search:test",
@@ -2004,8 +2002,7 @@ export interface ProviderConfigInput {
   authJsonContent?: string;
   apiKey?: string;
   /**
-   * Per-provider upstream proxy (http/https/socks5). Empty/missing means this
-   * provider follows the global outbound proxy setting.
+   * Per-provider upstream proxy (http/https/socks5). Empty/missing means Mori does not add its own proxy.
    */
   upstreamProxyUrl?: string;
   defaultModel: string;

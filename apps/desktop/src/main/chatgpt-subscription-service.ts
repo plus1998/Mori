@@ -161,6 +161,7 @@ export interface ChatGptSubscriptionAccountView {
   displayName: string;
   email?: string;
   proxyUrl?: string;
+  usesMigratedProxy?: boolean;
   subject?: string;
   status: ChatGptSubscriptionStatus;
   enabled: boolean;
@@ -204,6 +205,7 @@ interface StoredAccount {
   issuer?: string;
   email?: string;
   proxyUrl?: string;
+  migratedProxyUrl?: string;
   idToken?: string;
   accessToken?: string;
   refreshToken?: string;
@@ -277,7 +279,7 @@ export class ChatGptSubscriptionService {
     private readonly onUsage?: (record: AccountUsageRecord) => void,
   ) {}
 
-  async initialize(): Promise<void> {
+  async initialize({ legacyProxyUrl }: { legacyProxyUrl?: string } = {}): Promise<void> {
     if (this.initialized) return;
     if (!this.codec.isAvailable()) {
       throw new Error("系统安全存储不可用，无法安全保存 ChatGPT 订阅凭据");
@@ -287,12 +289,21 @@ export class ChatGptSubscriptionService {
       const raw = await fs.readFile(filePath, "utf8");
       this.state = JSON.parse(this.codec.decrypt(raw)) as PersistedState;
       this.validateState();
+      const inheritedProxy = normalizeAccountProxyUrl(legacyProxyUrl);
+      let migratedProxy = false;
       for (const account of this.state.accounts) {
+        // Preserve only the old authorizations' effective program route. It is
+        // not an application-wide fallback and never applies to new records.
+        if (inheritedProxy && !account.proxyUrl && !account.migratedProxyUrl) {
+          account.migratedProxyUrl = inheritedProxy;
+          migratedProxy = true;
+        }
         if (account.subscriptionUsagePause || account.subscriptionUsagePausedAt) {
           account.subscriptionUsagePausedAt ??= account.updatedAt || Date.now();
           account.status = account.enabled ? "subscription_usage_paused" : "disabled";
         }
       }
+      if (migratedProxy) await this.persist();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       await this.persist();
@@ -330,6 +341,7 @@ export class ChatGptSubscriptionService {
   async setProxyUrl(accountId: string, proxyUrl?: string): Promise<ChatGptSubscriptionAccountView> {
     const account = this.findRequiredAccount(accountId);
     const normalizedProxyUrl = normalizeAccountProxyUrl(proxyUrl);
+    delete account.migratedProxyUrl;
     if (normalizedProxyUrl) {
       account.proxyUrl = normalizedProxyUrl;
     } else {
@@ -523,10 +535,11 @@ export class ChatGptSubscriptionService {
     refreshed.lastUsedAt = Date.now();
     refreshed.updatedAt = Date.now();
     await this.persist();
+    const accountProxy = refreshed.proxyUrl || (!provider.upstreamProxyUrl ? refreshed.migratedProxyUrl : undefined);
     return {
       accessToken: refreshed.accessToken!,
       accountId: refreshed.accountId,
-      ...(refreshed.proxyUrl ? { upstreamProxyUrl: refreshed.proxyUrl } : {}),
+      ...(accountProxy ? { upstreamProxyUrl: accountProxy } : {}),
     };
   }
 
@@ -1126,6 +1139,7 @@ export class ChatGptSubscriptionService {
       displayName: account.displayName,
       ...(account.email ? { email: account.email } : {}),
       ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
+      ...(account.migratedProxyUrl ? { usesMigratedProxy: true } : {}),
       ...(account.subject ? { subject: account.subject } : {}),
       status: account.status,
       enabled: account.enabled,
@@ -1148,15 +1162,15 @@ export class ChatGptSubscriptionService {
   }
 
   private fetchFor(account: StoredAccount): typeof fetch {
-    if (account.proxyUrl && this.explicitProxyFetchFactory) {
-      let fetcher = this.explicitProxyFetches.get(account.proxyUrl);
-      if (!fetcher) {
-        fetcher = this.explicitProxyFetchFactory(account.proxyUrl);
-        this.explicitProxyFetches.set(account.proxyUrl, fetcher);
-      }
-      return fetcher;
+    const proxyUrl = account.proxyUrl || account.migratedProxyUrl;
+    if (!proxyUrl) return this.fetchImpl;
+    if (!this.explicitProxyFetchFactory) throw new Error("ChatGPT OAuth 授权的代理不可用");
+    let fetcher = this.explicitProxyFetches.get(proxyUrl);
+    if (!fetcher) {
+      fetcher = this.explicitProxyFetchFactory(proxyUrl);
+      this.explicitProxyFetches.set(proxyUrl, fetcher);
     }
-    return this.fetchImpl;
+    return fetcher;
   }
 
   private releaseLogin(pending: PendingLogin): boolean {

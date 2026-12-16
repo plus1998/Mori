@@ -257,7 +257,6 @@ export interface OperatorHostDeps {
   resolveTriageModelRoute?: (selection: ApprovalModelSelection) => TriageModelRoute;
   /** Resolve a stateless chat LLM route (never SystemOne) for external reception. */
   resolveAuxiliaryChatRoute?: (policy: OperatorPolicyBundle) => AnthropicProxyRoute | undefined;
-  getGlobalProxyUrl?: () => string | undefined;
   /** Optional custom fetch for unit tests. */
   triageFetcher?: typeof fetch;
   /** Optional low-level override hook (bypassing default Gate 1 triage, mainly for tests). */
@@ -3752,7 +3751,6 @@ export class OperatorHost {
       attachmentSummary: [],
     });
 
-    const proxyUrl = this.deps.getGlobalProxyUrl?.();
     const run = await runTriageOnce({
       route,
       providerId,
@@ -3761,7 +3759,6 @@ export class OperatorHost {
       policy,
       policyRevision,
       isDryRun: true,
-      ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
 
@@ -3798,7 +3795,6 @@ export class OperatorHost {
       throw new Error("暂无可供重放的历史分诊样本，请先执行一次 Dry-Run 测试或接收一条消息。");
     }
 
-    const proxyUrl = this.deps.getGlobalProxyUrl?.();
     const result = await replayTriageRunsWithPolicy({
       runs: sourceRuns,
       route,
@@ -3806,7 +3802,6 @@ export class OperatorHost {
       modelId,
       policy,
       policyRevision,
-      ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
 
@@ -4720,7 +4715,6 @@ export class OperatorHost {
         return;
       }
 
-      const proxyUrl = this.deps.getGlobalProxyUrl?.();
       const run = await runTriageOnce({
         route,
         providerId,
@@ -4730,7 +4724,6 @@ export class OperatorHost {
         policyRevision,
         batchId: batch.id,
         isDryRun: false,
-        ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
         ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
       });
       this.store.saveTriageRun(run);

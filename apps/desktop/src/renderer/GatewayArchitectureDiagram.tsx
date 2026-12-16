@@ -70,7 +70,6 @@ export function GatewayArchitectureDiagram() {
       <div className="gateway-arch-outbound">
         <span className="gateway-arch-outbound-chip">
           <span className="gateway-arch-outbound-title">{t("settings.aboutMori.gateway.outbound")}</span>
-          <span className="gateway-arch-outbound-hint">{t("settings.aboutMori.gateway.outboundHint")}</span>
         </span>
       </div>
 

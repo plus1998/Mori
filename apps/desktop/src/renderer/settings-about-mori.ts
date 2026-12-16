@@ -28,6 +28,8 @@ export function aboutMoriNavSection(t: (key: I18nKey) => string) {
       "capabilities",
       "architecture",
       "架构",
+      "gateway",
+      "网关",
       "gateway architecture",
       "网关架构",
       "ACP",
@@ -51,11 +53,16 @@ export function aboutMoriLocationForSearch(query: string): AboutMoriLocation | u
 
 export function aboutMoriLocationForHash(hash: string): AboutMoriLocation | undefined {
   const anchor = hash.replace(/^#/, "");
-  if (anchor === "gateway-tab-architecture" || anchor === "gateway-tabpanel-architecture") {
+  if (/^gateway-(?:tab|tabpanel)-(?:architecture|headers)$/.test(anchor)) {
     return { chapter: "architecture", expandGateway: true };
   }
   for (const chapter of Object.keys(ABOUT_MORI_ANCHORS) as AboutMoriChapter[]) {
     if (ABOUT_MORI_ANCHORS[chapter] === anchor) return { chapter };
   }
   return undefined;
+}
+
+/** Retired global-proxy links lead to the per-provider settings, never a form submission. */
+export function isRetiredGatewayProxyHash(hash: string): boolean {
+  return /^#gateway-(?:tab|tabpanel)-proxy$/.test(hash);
 }

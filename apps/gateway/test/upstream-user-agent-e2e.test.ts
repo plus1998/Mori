@@ -1,190 +1,112 @@
-/**
- * End-to-end: the User-Agent that actually reaches the upstream depends on which
- * Harness issued the request (Codex / Claude Code / PI), and clearing a core
- * falls back to the SDK's own UA.
- */
-import { describe, expect, test } from "bun:test";
-import { GATEWAY_PROVIDER_ID_HEADER, GATEWAY_REQUESTED_MODEL_HEADER } from "../src/provider-router.js";
-import type { GatewayConfig, GatewayProvider } from "../src/types.js";
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import http, { type IncomingHttpHeaders } from "node:http";
+import { GATEWAY_PROVIDER_ID_HEADER } from "../src/provider-router.js";
+import { startEcoGateway } from "../src/server.js";
+import type { GatewayProvider } from "../src/types.js";
 import { GATEWAY_AGENT_CORE_HEADER } from "../src/upstream/user-agent.js";
-import { createTestGatewayFetchHandler } from "./test-bridge-rewrite.js";
 
-const provider: GatewayProvider = {
-  id: "anthropic",
-  name: "Anthropic",
-  upstreamKind: "anthropic-messages",
-  baseUrl: "http://mock.anthropic.test",
-  apiKey: "sk-test",
-  upstreamModelId: "claude-test",
-  models: ["claude-test"],
+const messages = [{ role: "user", content: "fixture" }];
+const mockReplies: Record<string, object> = {
+  "/v1/messages": {
+    id: "msg_fixture", type: "message", role: "assistant", model: "fixture",
+    content: [{ type: "text", text: "ok" }], stop_reason: "end_turn",
+  },
+  "/v1/messages/count_tokens": { input_tokens: 1 },
+  "/v1/responses": { id: "response-fixture", object: "response", status: "completed", output: [] },
+  "/v1/responses/compact": { output: [{ type: "compaction", encrypted_content: "fixture" }] },
+  "/v1/chat/completions": { id: "chat-fixture", choices: [{ message: { content: "ok" } }] },
 };
 
-function captureUpstreamUserAgent(): { fetch: typeof fetch; seen: () => string | undefined } {
-  let seen: string | undefined;
-  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    // Upstream callers pass either (url, init) or a prepared Request.
-    const headers =
-      typeof input === "object" && "headers" in input
-        ? new Headers((input as Request).headers)
-        : new Headers(init?.headers);
-    seen = headers.get("user-agent") ?? undefined;
-    return Response.json({
-      id: "msg_1",
-      type: "message",
-      role: "assistant",
-      model: "claude-test",
-      content: [{ type: "text", text: "ok" }],
-      stop_reason: "end_turn",
-      usage: { input_tokens: 1, output_tokens: 1 },
+function post(port: number, path: string, body: object, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const request = http.request({
+      host: "127.0.0.1", port, path, method: "POST", signal: AbortSignal.timeout(2_000),
+      headers: { "content-type": "application/json", ...headers },
+    }, response => {
+      response.on("error", reject);
+      response.resume();
+      response.on("end", () => resolve(response.statusCode ?? 0));
     });
-  }) as typeof fetch;
-  return { fetch: fetchImpl, seen: () => seen };
+    request.on("error", reject);
+    request.end(JSON.stringify(body));
+  });
 }
 
-async function postMessages(
-  config: GatewayConfig,
-  fetchImpl: typeof fetch,
-  headers: Record<string, string>,
-): Promise<Response> {
-  const handler = createTestGatewayFetchHandler(config, fetchImpl);
-  return handler(
-    new Request("http://127.0.0.1/v1/messages", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        [GATEWAY_PROVIDER_ID_HEADER]: "anthropic",
-        [GATEWAY_REQUESTED_MODEL_HEADER]: "claude-test",
-        ...headers,
-      },
-      body: JSON.stringify({
-        model: "claude-test",
-        max_tokens: 16,
-        stream: false,
-        messages: [{ role: "user", content: "hi" }],
-      }),
-    }),
-  );
-}
+test("Gateway relays native UA or only the host fallback, without changing API auth or protocol headers", async () => {
+  const seen: { path: string; headers: IncomingHttpHeaders }[] = [];
+  const upstream = http.createServer((req, res) => {
+    const path = req.url ?? "";
+    seen.push({ path, headers: req.headers });
+    req.resume();
+    const reply = mockReplies[path];
+    res.writeHead(reply ? 200 : 404, { "content-type": "application/json" });
+    res.end(JSON.stringify(reply ?? { error: "unknown fixture" }));
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const address = upstream.address();
+  assert(address && typeof address !== "string");
+  const providers = (["anthropic-messages", "responses", "openai-chat"] as const).map((upstreamKind): GatewayProvider => ({
+    id: upstreamKind, name: upstreamKind, upstreamKind, baseUrl: `http://127.0.0.1:${address.port}`,
+    apiKey: "fixture-provider-key", upstreamModelId: "fixture", models: ["fixture"],
+  }));
+  const fallback = "Mori/1.2.3 (darwin 1.2.3; arm64)";
+  // A startup object can still contain obsolete keys (e.g. persisted settings in older installs).
+  // They must not be read by the runtime, whether the client is identified or not.
+  const obsolete = {
+    upstreamUserAgent: "retired-global/9",
+    upstreamUserAgents: { codex: "retired-codex/9", claude: "retired-claude/9", pi: "retired-pi/9" },
+  };
+  const server = await startEcoGateway({
+    host: "127.0.0.1", port: 0, providers, userAgentDefault: fallback, ...obsolete,
+  }, { onLog: () => {} });
 
-describe("per-core upstream User-Agent", () => {
-  test("each core sends its own configured User-Agent", async () => {
-    const config: GatewayConfig = {
-      host: "127.0.0.1",
-      port: 0,
-      providers: [provider],
-      upstreamUserAgents: { codex: "codex-ua/1", claude: "claude-ua/1", pi: "pi-ua/1" },
-    };
-
-    for (const [core, expected] of [
-      ["codex", "codex-ua/1"],
-      ["claude", "claude-ua/1"],
-      ["pi", "pi-ua/1"],
-    ] as const) {
-      const upstream = captureUpstreamUserAgent();
-      const response = await postMessages(config, upstream.fetch, {
-        "user-agent": "sdk-client/1.0",
-        [GATEWAY_AGENT_CORE_HEADER]: core,
+  const cases = [
+    { path: "/v1/messages", id: "anthropic-messages", core: "claude", ua: "Claude SDK/1", body: { messages, max_tokens: 10 } },
+    { path: "/v1/messages/count_tokens", id: "anthropic-messages", core: "claude", body: { messages } },
+    { path: "/v1/responses", id: "responses", core: "codex", ua: "Codex SDK/2", body: { input: "fixture" } },
+    { path: "/v1/responses/compact", id: "responses", body: { input: "fixture" } },
+    { path: "/v1/chat/completions", id: "openai-chat", core: "pi", ua: "Pi SDK/3", body: { messages } },
+    { path: "/v1/chat/completions", id: "openai-chat", ua: "Other SDK/4", body: { messages } },
+    { path: "/v1/chat/completions", id: "openai-chat", core: "unknown", ua: "  ", body: { messages } },
+  ];
+  try {
+    assert.equal("setUpstreamUserAgent" in server, false);
+    assert.equal("setUpstreamUserAgents" in server, false);
+    for (const item of cases) {
+      const status = await post(server.port, item.path, { model: "fixture", ...item.body }, {
+        [GATEWAY_PROVIDER_ID_HEADER]: item.id,
+        ...(item.core ? { [GATEWAY_AGENT_CORE_HEADER]: item.core } : {}),
+        ...(item.ua === undefined ? {} : { "user-agent": item.ua }),
+        "x-eco-upstream-user-agent": "retired-header/9",
+        "x-api-key": "fixture-client-key",
+        "authorization": "Bearer fixture-client-key",
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "fixture-beta",
+        "openai-project": "fixture-project",
       });
-      expect(response.status).toBe(200);
-      expect(upstream.seen()).toBe(expected);
+      assert.equal(status, 200, item.path);
+      const request = seen.at(-1);
+      assert.equal(request?.path, item.path);
+      const headers = request?.headers ?? {};
+      assert.equal(headers["user-agent"], item.ua?.trim() || fallback);
+      assert.equal(headers[GATEWAY_AGENT_CORE_HEADER], undefined);
+      assert.equal(headers["x-eco-upstream-user-agent"], undefined);
+      if (item.id === "anthropic-messages") {
+        assert.equal(headers["x-api-key"], "fixture-provider-key");
+        assert.equal(headers["anthropic-version"], "2023-06-01");
+        assert.equal(headers["anthropic-beta"], "fixture-beta");
+      } else {
+        assert.equal(headers.authorization, "Bearer fixture-provider-key");
+        assert.equal(headers["openai-project"], "fixture-project");
+      }
     }
-  });
-
-  test("a cleared core sends the SDK's own User-Agent", async () => {
-    const config: GatewayConfig = {
-      host: "127.0.0.1",
-      port: 0,
-      providers: [provider],
-      upstreamUserAgents: { codex: "codex-ua/1" },
-    };
-
-    const upstream = captureUpstreamUserAgent();
-    await postMessages(config, upstream.fetch, {
-      "user-agent": "claude-sdk/9.9",
-      [GATEWAY_AGENT_CORE_HEADER]: "claude",
-    });
-    expect(upstream.seen()).toBe("claude-sdk/9.9");
-  });
-
-  test("without a core header the gateway falls back to the Eco UA", async () => {
-    const config: GatewayConfig = {
-      host: "127.0.0.1",
-      port: 0,
-      providers: [provider],
-      userAgentDefault: "Eco-Coding/1.2.3 (darwin 24.6.0; arm64)",
-      upstreamUserAgents: { codex: "codex-ua/1" },
-    };
-
-    const upstream = captureUpstreamUserAgent();
-    await postMessages(config, upstream.fetch, {});
-    expect(upstream.seen()).toBe("Eco-Coding/1.2.3 (darwin 24.6.0; arm64)");
-  });
-
-  test("the global override still covers unidentified callers", async () => {
-    const config: GatewayConfig = {
-      host: "127.0.0.1",
-      port: 0,
-      providers: [provider],
-      upstreamUserAgent: "global-ua/1",
-    };
-
-    const upstream = captureUpstreamUserAgent();
-    await postMessages(config, upstream.fetch, { "user-agent": "someone-else/1" });
-    expect(upstream.seen()).toBe("global-ua/1");
-  });
-});
-
-describe("live refresh (the path desktop uses after saving settings)", () => {
-  test("setUpstreamUserAgents hot-applies overrides and the Eco fallback", async () => {
-    const { startEcoGateway } = await import("../src/server.js");
-    const upstream = captureUpstreamUserAgent();
-    const server = await startEcoGateway(
-      { host: "127.0.0.1", port: 0, providers: [provider] },
-      { fetchImpl: upstream.fetch },
-    );
-    try {
-      server.setUpstreamUserAgents(
-        { codex: "  codex-ua/1  ", claude: "" },
-        "Eco-Coding/9.9.9 (darwin 1.0.0; arm64)",
-      );
-
-      // Empty string models an SDK that sends no UA header at all.
-      const send = async (core?: string, userAgent = "sdk-client/1.0") =>
-        fetch(`http://127.0.0.1:${server.port}/v1/messages`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "user-agent": userAgent,
-            [GATEWAY_PROVIDER_ID_HEADER]: "anthropic",
-            [GATEWAY_REQUESTED_MODEL_HEADER]: "claude-test",
-            ...(core ? { [GATEWAY_AGENT_CORE_HEADER]: core } : {}),
-          },
-          body: JSON.stringify({
-            model: "claude-test",
-            max_tokens: 16,
-            stream: false,
-            messages: [{ role: "user", content: "hi" }],
-          }),
-        });
-
-      expect((await send("codex")).status).toBe(200);
-      expect(upstream.seen()).toBe("codex-ua/1");
-      // claude was cleared → the SDK's own UA
-      expect((await send("claude")).status).toBe(200);
-      expect(upstream.seen()).toBe("sdk-client/1.0");
-      // An SDK that sends no UA gets the injected Eco fallback.
-      expect((await send("claude", "")).status).toBe(200);
-      expect(upstream.seen()).toBe("Eco-Coding/9.9.9 (darwin 1.0.0; arm64)");
-
-      // Clearing everything again drops the overrides.
-      server.setUpstreamUserAgents(undefined, undefined);
-      expect((await send("codex")).status).toBe(200);
-      expect(upstream.seen()).toBe("sdk-client/1.0");
-      // The injected default is gone too, so the bare Eco constant is the floor.
-      expect((await send("codex", "")).status).toBe(200);
-      expect(upstream.seen()).toBe("Mori/0.0.0");
-    } finally {
-      server.stop();
-    }
-  });
+    assert.equal(seen.length, cases.length);
+  } finally {
+    server.stop();
+    upstream.closeAllConnections();
+    upstream.close();
+  }
 });

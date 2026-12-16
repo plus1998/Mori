@@ -1,195 +1,184 @@
-import { describe, expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { createServer, request as httpRequest } from "node:http";
+import { connect, type AddressInfo, type Socket } from "node:net";
+import { DatabaseSync } from "node:sqlite";
+import { ProxyBridgeSettingsStore } from "../src/main/proxy-bridge-settings-store";
+import { setDefaultUpstreamUserAgent } from "../src/main/upstream-request-headers";
 import { listProviderUpstreamModels, testProviderConnection } from "../src/main/provider-models";
 import type { ProviderStore } from "../src/main/provider-store";
-import { resolveOutboundProxyUrl } from "../src/main/proxy-bridge-settings-store";
-
-interface FakeProxyAgent {
-  url: string;
-  close(): void;
-}
-
-const undiciCalls: Array<{ url: string; dispatcherUrl?: string }> = [];
-const closedDispatchers: string[] = [];
-
-mock.module("undici", () => ({
-  fetch: async (input: RequestInfo | URL, init?: { dispatcher?: FakeProxyAgent }) => {
-    undiciCalls.push({
-      url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
-      dispatcherUrl: init?.dispatcher?.url,
-    });
-    if (input.toString().includes("/v1/models")) {
-      return new Response(JSON.stringify({ data: [{ id: "model-a" }] }));
-    }
-    return new Response(
-      JSON.stringify({
-        type: "message",
-        role: "assistant",
-        model: "model-a",
-        content: [{ type: "text", text: "hi" }],
-        stop_reason: "end_turn",
-        usage: { input_tokens: 1, output_tokens: 1 },
-      }),
-      { status: 200 },
-    );
-  },
-  ProxyAgent: class {
-    constructor(public url: string) {}
-    close() {
-      closedDispatchers.push(this.url);
-    }
-  },
-}));
 
 function providerStore(overrides: Record<string, unknown> = {}): ProviderStore {
   return {
     getProviderWithSecret: () => ({
-      id: "p1",
-      name: "P1",
-      baseUrl: "https://api.example.com",
-      requestPath: "",
-      version: "v1",
-      apiCompat: "anthropic",
-      apiKey: "k",
-      enabled: true,
+      id: "p1", name: "P1", baseUrl: "http://127.0.0.1:2",
+      requestPath: "", version: "v1", apiCompat: "anthropic", apiKey: "test-key", enabled: true,
       ...overrides,
     }),
   } as unknown as ProviderStore;
 }
 
-describe("provider test / model list proxy routing", () => {
-  test("disabled global proxy keeps its saved URL but model listing and testing connect directly", async () => {
-    const settings = { enabled: false, upstreamProxyUrl: "socks5://saved.example:1080" };
-    const requests: string[] = [];
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(request) {
-        requests.push(new URL(request.url).pathname);
-        return Response.json(
-          request.method === "GET"
-            ? { data: [{ id: "model-a" }] }
-            : {
-                type: "message",
-                role: "assistant",
-                model: "model-a",
-                content: [{ type: "text", text: "hi" }],
-                stop_reason: "end_turn",
-                usage: { input_tokens: 1, output_tokens: 1 },
-              },
-        );
-      },
-    });
-    undiciCalls.length = 0;
-    try {
-      const store = providerStore({ baseUrl: server.url.origin });
-      const proxyUrl = resolveOutboundProxyUrl(settings);
-      expect(await listProviderUpstreamModels(store, { providerId: "p1" }, undefined, proxyUrl)).toEqual({
-        ok: true,
-        models: [{ id: "model-a" }],
-      });
-      expect(
-        await testProviderConnection(
-          store,
-          { providerId: "p1", defaultModel: "model-a" },
-          fetch,
-          undefined,
-          proxyUrl,
-        ),
-      ).toEqual({ ok: true, reply: "hi" });
-      expect(requests).toEqual(["/v1/models", "/v1/messages"]);
-      expect(undiciCalls).toEqual([]);
-      expect(settings.upstreamProxyUrl).toBe("socks5://saved.example:1080");
-      expect(resolveOutboundProxyUrl({ ...settings, enabled: true })).toBe(settings.upstreamProxyUrl);
-    } finally {
-      server.stop(true);
+const answer = {
+  type: "message", role: "assistant", model: "model-a",
+  content: [{ type: "text", text: "hi" }], stop_reason: "end_turn",
+  usage: { input_tokens: 1, output_tokens: 1 },
+};
+
+function startUpstream() {
+  const paths: string[] = [];
+  const receivedHeaders: Headers[] = [];
+  const app = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      paths.push(new URL(request.url).pathname);
+      receivedHeaders.push(new Headers(request.headers));
+      return Response.json(request.method === "GET" ? { data: [{ id: "model-a" }] } : answer);
+    },
+  });
+  return { app, paths, receivedHeaders };
+}
+
+async function startTestProxy(targetPort: number, reject = false) {
+  const sockets = new Set<Socket>();
+  const endpoints: string[] = [];
+  const expected = "127.0.0.1:" + targetPort;
+  const proxy = createServer((request, response) => {
+    const target = URL.parse(request.url ?? "");
+    endpoints.push(target?.host ?? "");
+    if (reject || target?.host !== expected) {
+      response.writeHead(407).end();
+      return;
     }
+    const upstream = httpRequest({
+      hostname: "127.0.0.1", port: targetPort, method: request.method,
+      path: target.pathname + target.search, headers: { ...request.headers, host: expected },
+    }, forwarded => {
+      response.writeHead(forwarded.statusCode ?? 502, forwarded.headers);
+      forwarded.pipe(response);
+    });
+    upstream.on("error", () => response.writeHead(502).end());
+    request.pipe(upstream);
   });
-
-  test("no proxy: injected fetcher is used, undici dispatchers are not created", async () => {
-    const captured: string[] = [];
-    const fetcher = (async (input: RequestInfo | URL) => {
-      captured.push(input.toString());
-      return new Response(
-        JSON.stringify({
-          type: "message",
-          role: "assistant",
-          model: "model-a",
-          content: [{ type: "text", text: "hi" }],
-          stop_reason: "end_turn",
-          usage: { input_tokens: 1, output_tokens: 1 },
-        }),
-        { status: 200 },
-      );
-    }) as typeof fetch;
-
-    undiciCalls.length = 0;
-    const result = await testProviderConnection(
-      providerStore(),
-      { providerId: "p1", defaultModel: "model-a" },
-      fetcher,
-    );
-    expect(result.ok).toBe(true);
-    expect(captured).toEqual(["https://api.example.com/v1/messages"]);
-    expect(undiciCalls).toEqual([]);
-    expect(closedDispatchers).toEqual([]);
+  proxy.on("connection", socket => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
   });
-
-  test("global proxy is used when the provider has none", async () => {
-    undiciCalls.length = 0;
-    const result = await testProviderConnection(
-      providerStore(),
-      { providerId: "p1", defaultModel: "model-a" },
-      async () => {
-        throw new Error("injected fetcher must not be used when a proxy is set");
-      },
-      undefined,
-      "socks5://global.example:1080",
-    );
-    expect(result.ok).toBe(true);
-    expect(undiciCalls.map((call) => call.dispatcherUrl)).toEqual(["socks5://global.example:1080"]);
+  proxy.on("connect", (request, incoming, first) => {
+    endpoints.push(request.url ?? "");
+    if (reject || request.url !== "127.0.0.1:" + targetPort) {
+      incoming.end("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    const upstream = connect(targetPort, "127.0.0.1");
+    sockets.add(upstream);
+    upstream.on("close", () => sockets.delete(upstream));
+    upstream.once("error", () => incoming.destroy());
+    incoming.on("error", () => upstream.destroy());
+    upstream.once("connect", () => {
+      incoming.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (first.length) upstream.write(first);
+      incoming.pipe(upstream).pipe(incoming);
+    });
   });
-
-  test("per-provider proxy wins over the global proxy", async () => {
-    undiciCalls.length = 0;
-    const result = await testProviderConnection(
-      providerStore({ upstreamProxyUrl: "socks5://per.example:7890" }),
-      { providerId: "p1", defaultModel: "model-a" },
-      async () => {
-        throw new Error("injected fetcher must not be used when a proxy is set");
-      },
-      undefined,
-      "socks5://global.example:1080",
-    );
-    expect(result.ok).toBe(true);
-    expect(undiciCalls.map((call) => call.dispatcherUrl)).toEqual(["socks5://per.example:7890"]);
+  await new Promise<void>((resolve, rejectBind) => {
+    proxy.once("error", rejectBind);
+    proxy.listen(0, "127.0.0.1", () => resolve());
   });
+  return {
+    url: "http://127.0.0.1:" + (proxy.address() as AddressInfo).port,
+    endpoints,
+    stop: () => {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+    },
+  };
+}
 
-  test("model listing uses per-provider proxy and closes the dispatcher afterwards", async () => {
-    undiciCalls.length = 0;
-    closedDispatchers.length = 0;
-    const result = await listProviderUpstreamModels(
-      providerStore({ upstreamProxyUrl: "socks5://per.example:7890" }),
-      { providerId: "p1" },
-    );
-    expect(result).toEqual({ ok: true, models: [{ id: "model-a" }] });
-    expect(undiciCalls.map((call) => call.dispatcherUrl)).toEqual(["socks5://per.example:7890"]);
-    expect(closedDispatchers).toEqual(["socks5://per.example:7890"]);
-  });
+test("with no provider proxy, discovery and connection test both access only the direct target", async () => {
+  const { app, paths } = startUpstream();
+  try {
+    const provider = providerStore({ baseUrl: app.url.origin });
+    expect(await listProviderUpstreamModels(provider, { providerId: "p1" }))
+      .toEqual({ ok: true, models: [{ id: "model-a" }] });
+    expect(await testProviderConnection(provider, { providerId: "p1", defaultModel: "model-a" }))
+      .toEqual({ ok: true, reply: "hi" });
+    expect(paths).toEqual(["/v1/models", "/v1/messages"]);
+  } finally {
+    app.stop(true);
+  }
+});
 
-  test("inline request proxy is honored without a stored provider", async () => {
-    undiciCalls.length = 0;
-    const result = await testProviderConnection(
-      providerStore({ id: undefined }),
-      {
-        baseUrl: "https://inline.example.com",
-        defaultModel: "model-a",
-        upstreamProxyUrl: "socks5://inline.example:7890",
-      },
-      async () => {
-        throw new Error("injected fetcher must not be used when a proxy is set");
-      },
-    );
-    expect(result.ok).toBe(true);
-    expect(undiciCalls.map((call) => call.dispatcherUrl)).toEqual(["socks5://inline.example:7890"]);
-  });
+test("a saved provider uses one independent proxy for discovery and connection test", async () => {
+  const { app, paths } = startUpstream();
+  const proxy = await startTestProxy(app.port!);
+  try {
+    const provider = providerStore({ baseUrl: app.url.origin, upstreamProxyUrl: proxy.url });
+    expect(await listProviderUpstreamModels(provider, { providerId: "p1" }))
+      .toEqual({ ok: true, models: [{ id: "model-a" }] });
+    expect(await testProviderConnection(provider, { providerId: "p1", defaultModel: "model-a" }))
+      .toEqual({ ok: true, reply: "hi" });
+    expect(paths).toEqual(["/v1/models", "/v1/messages"]);
+    expect(proxy.endpoints).toEqual(["127.0.0.1:" + app.port, "127.0.0.1:" + app.port]);
+  } finally {
+    proxy.stop();
+    app.stop(true);
+  }
+});
+
+test("an inline proxy is used for testing a draft and failure never retries directly", async () => {
+  const { app, paths } = startUpstream();
+  const proxy = await startTestProxy(app.port!, true);
+  try {
+    const result = await testProviderConnection(providerStore(), {
+      baseUrl: app.url.origin, defaultModel: "model-a", upstreamProxyUrl: proxy.url,
+    });
+    expect(result.ok).toBe(false);
+    expect(proxy.endpoints).toEqual(["127.0.0.1:" + app.port]);
+    expect(paths).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain(proxy.url);
+  } finally {
+    proxy.stop();
+    app.stop(true);
+  }
+});
+
+test("an injected test fetcher is preserved when no proxy is selected", async () => {
+  const calls: string[] = [];
+  const fetcher = (async (input: RequestInfo | URL) => {
+    calls.push(input.toString());
+    return Response.json(answer);
+  }) as typeof fetch;
+  const result = await testProviderConnection(
+    providerStore(), { providerId: "p1", defaultModel: "model-a" }, fetcher,
+  );
+  expect(result).toEqual({ ok: true, reply: "hi" });
+  expect(calls).toEqual(["http://127.0.0.1:2/v1/messages"]);
+});
+
+test("discovery and connection testing retain the software UA and credential headers despite a saved legacy override", async () => {
+  const connection = new DatabaseSync(":memory:");
+  const legacy = new ProxyBridgeSettingsStore(connection);
+  legacy.initialize();
+  const oldValues = {
+    upstreamUserAgent: "fixture-old-header",
+    upstreamUserAgents: { codex: "fixture-old-codex", claude: "fixture-old-claude", pi: "fixture-old-pi" },
+  };
+  legacy.save(oldValues);
+  const { app, receivedHeaders } = startUpstream();
+  setDefaultUpstreamUserAgent("Mori/fixture-release");
+  try {
+    const model = providerStore({ baseUrl: app.url.origin });
+    expect((await listProviderUpstreamModels(model, { providerId: "p1" })).ok).toBe(true);
+    expect((await testProviderConnection(model, { providerId: "p1", defaultModel: "model-a" })).ok).toBe(true);
+    expect(receivedHeaders).toHaveLength(2);
+    for (const headers of receivedHeaders) {
+      expect(headers.get("user-agent")).toBe("Mori/fixture-release");
+      expect(headers.get("x-api-key")).toBe("test-key");
+      expect(headers.get("anthropic-version")).toBe("2023-06-01");
+    }
+    expect(legacy.get()).toEqual(oldValues);
+  } finally {
+    setDefaultUpstreamUserAgent(undefined);
+    app.stop(true);
+    connection.close();
+  }
 });

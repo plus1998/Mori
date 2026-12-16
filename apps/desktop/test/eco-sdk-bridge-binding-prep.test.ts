@@ -28,8 +28,6 @@ function stubGateway(onRequest: (request: Request) => void | Promise<void>): Eco
     stop: () => undefined,
     getProviders: () => [],
     setProviders: () => undefined,
-    setUpstreamUserAgent: () => undefined,
-    setUpstreamUserAgents: () => undefined,
     setUpstreamProxyUrl: () => undefined,
     getUpstreamProxyUrl: () => undefined,
   };

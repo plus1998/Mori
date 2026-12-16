@@ -9,8 +9,8 @@ import { testProviderCodec } from "./helpers/provider-secret-codec";
 
 const noMedia = { resolve(): never { throw new Error("Expected an embedding, not a media route"); } };
 
-for (const scope of ["global", "provider"]) {
-  test("local embedding discovery, probes and memory/document requests bypass the " + scope + " proxy", async () => {
+for (const scope of ["direct", "provider"]) {
+  test("local embedding discovery, probes and memory/document requests force direct (" + scope + " configuration)", async () => {
     let proxyConnections = 0;
     const proxy = Bun.listen({
       hostname: "127.0.0.1",
@@ -35,10 +35,8 @@ for (const scope of ["global", "provider"]) {
     const db = new DatabaseSync(":memory:");
     const providers = new ProviderStore(db, testProviderCodec);
     providers.initialize();
-    const memory = new OperatorStore(":memory:", testProviderCodec, false, (id, model, url) => {
-      const saved = providers.resolveEmbeddingProvider(id, model, url);
-      return { apiKey: saved.apiKey, proxyUrl: saved.proxyUrl || proxyUrl };
-    });
+    const memory = new OperatorStore(":memory:", testProviderCodec, false, (id, model, url) =>
+      providers.resolveEmbeddingProvider(id, model, url));
     // A process-wide transport may itself be proxied, even without a Mori override.
     const originalFetch = globalThis.fetch;
     let inheritedCalls = 0;
@@ -53,14 +51,13 @@ for (const scope of ["global", "provider"]) {
       });
       const providerId = provider.id;
       const candidate = providers.saveCandidateModel({ providerId, modelId: "vec", endpointId: "default" });
-      const globalProxyUrl = scope === "global" ? proxyUrl : undefined;
       const options = providers.listEmbeddingModels();
       expect(options).toHaveLength(1);
-      expect(await listProviderUpstreamModels(providers, { providerId }, undefined, globalProxyUrl))
+      expect(await listProviderUpstreamModels(providers, { providerId }))
         .toEqual({ ok: true, models: [{ id: "vec" }] });
-      expect(await testProviderConnection(providers, { providerId, defaultModel: "vec" }, fetch, undefined, globalProxyUrl))
+      expect(await testProviderConnection(providers, { providerId, defaultModel: "vec" }))
         .toEqual({ ok: true, reply: "Embedding · 2" });
-      expect(await testSavedCandidateConnection(providers, noMedia, candidate.id, { globalProxyUrl }))
+      expect(await testSavedCandidateConnection(providers, noMedia, candidate.id))
         .toEqual({ ok: true, reply: "Embedding · 2" });
       await memory.mem0.configure(options[0]!);
       const client = memory.mem0.embeddingClient(new AbortController().signal);

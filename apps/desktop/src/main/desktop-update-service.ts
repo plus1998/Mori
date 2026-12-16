@@ -359,8 +359,9 @@ export class DesktopUpdateService {
       } else {
         await netSession.setProxy({});
       }
-    } catch (error: unknown) {
-      this.writeLog("warn", `apply update proxy failed: ${formatDesktopUpdateError(error)}`);
+    } catch {
+      // An explicitly configured updater network must never leak to a fallback route.
+      throw new Error("Unable to apply the desktop update proxy settings.");
     }
   }
 

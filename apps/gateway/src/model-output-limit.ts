@@ -7,6 +7,7 @@ import {
   inputTokenCountUpstreamErrorResponse,
 } from "@eco/shared";
 import { coalesceResponsesCompactionInput } from "./compaction-input.js";
+import { bindUpstreamProxy } from "./upstream-proxy.js";
 import { bindRequestSignal } from "./upstream/request-signal.js";
 import type { GatewayLogFn } from "./server.js";
 import type { GatewayConfig, ResolvedProviderRoute } from "./types.js";
@@ -66,6 +67,9 @@ export function withDynamicOutputBudget(
   signal: AbortSignal,
   onLog: GatewayLogFn,
 ): typeof fetch {
+  // Generation, any retry/rectifier, and the dynamic counter use the same
+  // resolved account/provider transport. Never choose a proxy by target URL.
+  fetcher = bindUpstreamProxy(fetcher, route.provider.upstreamProxyUrl);
   // The ChatGPT subscription Responses preview rejects max_output_tokens. The
   // Responses and Messages→Responses routes strip that field before calling
   // this fetcher, so there is no output budget for this wrapper to enforce.

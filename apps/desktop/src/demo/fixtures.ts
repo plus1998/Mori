@@ -10,7 +10,6 @@ import type {
   ModelSettingsSnapshot,
   PersonalizationSettingsSnapshot,
   ProviderConfigView,
-  ProxyBridgeSettingsSnapshot,
   RouteProfileView,
   ThreadBillingSnapshot,
   ThreadContextSnapshot,
@@ -531,7 +530,6 @@ export const demoCenterServerSettings: CenterServerSettingsSnapshot = {
   },
 };
 
-export const demoProxyBridgeSettings: ProxyBridgeSettingsSnapshot = {};
 
 export const demoIntegratedWebSearchSettings: IntegratedWebSearchSettingsSnapshot = {
   enabled: false,

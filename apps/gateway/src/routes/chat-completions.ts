@@ -28,7 +28,6 @@ import type {
   ResolvedProviderRoute,
 } from "../types.js";
 import { forwardOpenAIChatPassthrough } from "../upstream/openai-chat-passthrough.js";
-import { resolveUpstreamUserAgent } from "../upstream/user-agent.js";
 
 export async function handlePostChatCompletions(
   request: Request,
@@ -104,11 +103,7 @@ export async function handlePostChatCompletions(
     fetchImpl,
     onLog,
     onUsage,
-    resolveUpstreamUserAgent(request.headers, {
-      override: config.upstreamUserAgent,
-      byCore: config.upstreamUserAgents,
-      fallback: config.userAgentDefault,
-    }),
+    config.userAgentDefault,
     lifecycle,
   );
   if (!request.signal.aborted) await reportRouteCredentialResult(route, config, response);

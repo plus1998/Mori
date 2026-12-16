@@ -81,7 +81,7 @@ export interface ListUpstreamModelsRequest {
   version?: string;
   apiCompat?: UpstreamApiCompat;
   apiKey?: string;
-  /** Per-provider upstream proxy override (draft form value); falls back to global proxy. */
+  /** Per-provider upstream proxy override (draft form value); an empty value uses no Mori proxy. */
   upstreamProxyUrl?: string;
 }
 
@@ -111,7 +111,7 @@ export interface TestProviderConnectionRequest {
   version?: string;
   apiCompat?: UpstreamApiCompat;
   apiKey?: string;
-  /** Per-provider upstream proxy override (draft form value); falls back to global proxy. */
+  /** Per-provider upstream proxy override (draft form value); an empty value uses no Mori proxy. */
   upstreamProxyUrl?: string;
   defaultModel?: string;
   thinkingEffort?: typeof ROUTE_TEST_THINKING_EFFORT;
