@@ -14,7 +14,15 @@ import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialo
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
 import type { AntigravityAccountInput, AntigravityAccountQuota, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
-type AccountFilter = "all" | "ready" | "missing";
+import {
+  ACCOUNT_LOGIN_FILTERS,
+  type AccountLoginFilter,
+  antigravityAccountLoginState,
+  countAccountLoginFilters,
+  matchesAccountLoginFilter,
+} from "./account-login-filters";
+import { AccountListFilterControls } from "./components/AccountListFilterControls";
+
 type AccountMenu = { id: string; kind: "web" | "cli" | "more" };
 type QuotaState = { loading: boolean; quota?: AntigravityAccountQuota; error?: string };
 
@@ -36,7 +44,7 @@ export function AntigravityAccountsPanel({
   const [accounts, setAccounts] = useState<AntigravityAccountView[]>([]);
   const [quotas, setQuotas] = useState<Record<string, QuotaState>>({});
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<AccountFilter>("all");
+  const [filter, setFilter] = useState<AccountLoginFilter>("all");
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<AccountMenu>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<AntigravityAccountView>();
@@ -203,17 +211,13 @@ export function AntigravityAccountsPanel({
   }
 
   const locked = busy || Boolean(login);
-  const readyCount = accounts.filter(account => account.connected || account.webHasSession).length;
+  const loginCounts = countAccountLoginFilters(accounts, antigravityAccountLoginState);
+  const unknownWebCount = loginCounts.all - loginCounts.webIn - loginCounts.webOut;
   const search = query.trim().toLocaleLowerCase();
   const visibleAccounts = accounts.filter(account =>
-    (filter === "all" || (account.connected || account.webHasSession) === (filter === "ready")) &&
+    matchesAccountLoginFilter(antigravityAccountLoginState(account), filter) &&
     account.name.toLocaleLowerCase().includes(search),
   );
-  const filters = [
-    { id: "all", label: t("settings.openaiAccounts.filterAll"), count: accounts.length },
-    { id: "ready", label: t("settings.openaiAccounts.filterReady"), count: readyCount },
-    { id: "missing", label: t("settings.openaiAccounts.filterMissing"), count: accounts.length - readyCount },
-  ] as const;
   const cliLabel = "CLI";
   const externalLabel = zh ? "外部授权" : "External authorization";
   const refreshTokenLabel = zh ? "用刷新令牌登录" : "Sign in with refresh token";
@@ -273,24 +277,22 @@ export function AntigravityAccountsPanel({
       </div>
       {!available && <div className="codex-account-sync-error" role="status">{zh ? "使用 CLI 前请先安装 Antigravity CLI（agy），然后重新打开此页面。" : "To use the CLI, install Antigravity CLI (agy) and reopen this page."}</div>}
       {!editor && !externalAccount && !signOut && error && <div className="codex-account-sync-error" role="alert">{error}</div>}
-      {accounts.length > 0 && (
-        <div className="codex-account-controls">
-          <div className="codex-account-filters" role="group" aria-label={t("settings.openaiAccounts.filterAria")}>
-            {filters.map(({ id, label, count }) => (
-              <button key={id} type="button" aria-pressed={filter === id} className={filter === id ? "is-selected" : ""}
-                onClick={() => { setMenu(undefined); setFilter(id); }}>
-                {label}<span>{count}</span>
-              </button>
-            ))}
+      {!loading && (
+        <>
+          <div className="codex-accounts-toolbar account-login-summary">
+            <span>{t("settings.openaiAccounts.accountCount", { count: loginCounts.all })}</span>
+            <span>{t("settings.openaiAccounts.webSignedInCount", { total: loginCounts.webIn })}</span>
+            <span>{t("settings.openaiAccounts.cliSignedInCount", { total: loginCounts.cliIn })}</span>
+            {unknownWebCount > 0 && <span>{t("settings.openaiAccounts.webStatusUnknownCount", { total: unknownWebCount })}</span>}
           </div>
-          <div className="codex-accounts-search">
-            <Search size={14} className="search-input-icon" aria-hidden="true" />
-            <input type="search" className="mcp-field-input search-input"
-              aria-label={t("settings.openaiAccounts.searchPlaceholder")}
-              placeholder={t("settings.openaiAccounts.searchPlaceholder")} value={query}
-              onChange={event => { setMenu(undefined); setQuery(event.target.value); }} />
-          </div>
-        </div>
+          <AccountListFilterControls
+            value={filter}
+            options={ACCOUNT_LOGIN_FILTERS.map(({ value, labelKey }) => ({ value, label: t(labelKey), count: loginCounts[value] }))}
+            onChange={(value) => { setMenu(undefined); setFilter(value); }}
+            search={query}
+            onSearchChange={(value) => { setMenu(undefined); setQuery(value); }}
+          />
+        </>
       )}
       {loading ? (
         <div className="codex-empty-state" role="status"><Loader2 size={20} className="mcp-spin" /><p>{t("common.loading")}</p></div>
@@ -321,8 +323,10 @@ export function AntigravityAccountsPanel({
             const moreLabel = t("settings.openaiAccounts.moreActionsAria", { name: account.name });
             const loginLabel = `${cliLabel} · ${account.name}`;
             const webLabel = `Web · ${account.name}`;
-            const webTone = account.webHasSession ? "ready" : "danger";
-            const webStatus = t(account.webHasSession ? "settings.openaiAccounts.webLoggedIn" : "settings.openaiAccounts.webNotLoggedIn");
+            const webTone = account.webHasSession === undefined ? "warning" : account.webHasSession ? "ready" : "danger";
+            const webStatus = t(account.webHasSession === undefined
+              ? "settings.openaiAccounts.webStatusUnknown"
+              : account.webHasSession ? "settings.openaiAccounts.webLoggedIn" : "settings.openaiAccounts.webNotLoggedIn");
             const proxyLabel = t(account.proxyMode === "manual" ? "settings.openaiAccounts.proxyOwn" :
               account.proxyMode === "direct" ? "settings.openaiAccounts.proxyDirect" : "settings.openaiAccounts.proxySystem");
             return (

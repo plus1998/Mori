@@ -650,7 +650,8 @@ export interface AntigravityAccountDetails {
 }
 
 export interface AntigravityAccountView extends AntigravityAccount {
-  webHasSession: boolean;
+  /** Unset until this account's Gemini Web session has been observed. */
+  webHasSession?: boolean;
 }
 
 export type AntigravityLoginMode = "cloakbrowser" | "code" | "refresh-token";

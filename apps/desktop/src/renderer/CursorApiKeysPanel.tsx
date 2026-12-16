@@ -6,6 +6,13 @@ import type { AccountWebBrowserEngine, CursorAccountQuotaResult, CursorApiKeyInp
 import type { OpenAIAccountProxyMode } from "../shared/openai-account";
 import { isCloakBrowserReadyForAccount, useCloakBrowserState } from "./cloakbrowser-store";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
+import { AccountListFilterControls, type AccountListFilterOption } from "./components/AccountListFilterControls";
+import {
+  type GrokAccountFilter,
+  countAccountLoginFilters,
+  grokAccountLoginState,
+  matchesGrokAccountFilter,
+} from "./account-login-filters";
 import { AccountStatusPopover } from "./components/AccountStatusPopover";
 import { AccountTerminalDialog } from "./components/AccountTerminalDialog";
 import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
@@ -64,7 +71,7 @@ export function CursorApiKeysPanel({
   const [externalAccount, setExternalAccount] = useState<CursorApiKeyView>();
   const [authorizingId, setAuthorizingId] = useState<string>();
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "enabled" | "disabled">("all");
+  const [statusFilter, setStatusFilter] = useState<GrokAccountFilter>("all");
   const [quotas, setQuotas] = useState<Record<string, QuotaState>>({});
   const [, setQuotaCacheVersion] = useState(0);
   const [accountMenu, setAccountMenu] = useState<AccountMenu>();
@@ -77,11 +84,21 @@ export function CursorApiKeysPanel({
   const refreshableAccounts = accounts.filter(
     (account) => account.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt !== 0,
   );
+  const now = Date.now();
+  const loginCounts = countAccountLoginFilters(accounts, (account) => grokAccountLoginState(account, now));
   const enabledCount = accounts.filter((account) => account.enabled).length;
+  const filters: readonly AccountListFilterOption<GrokAccountFilter>[] = [
+    { value: "all", label: t("settings.openaiAccounts.filterAll"), count: loginCounts.all },
+    { value: "cliIn", label: t("settings.openaiAccounts.filterCliReady"), count: loginCounts.cliIn },
+    { value: "cliOut", label: t("settings.openaiAccounts.filterCliMissing"), count: loginCounts.cliOut },
+    { value: "apiKey", label: "API Key", count: loginCounts.all - loginCounts.cliIn - loginCounts.cliOut },
+    { value: "enabled", label: t("settings.cursorApiKeys.stateEnabled"), count: enabledCount },
+    { value: "disabled", label: t("settings.cursorApiKeys.stateDisabled"), count: loginCounts.all - enabledCount },
+  ];
   const query = searchQuery.trim().toLocaleLowerCase();
   const filteredAccounts = accounts.filter((account) =>
-    (statusFilter === "all" || account.enabled === (statusFilter === "enabled"))
-    && (!query || account.name.toLocaleLowerCase().includes(query)),
+    matchesGrokAccountFilter(account, statusFilter, now) &&
+    (!query || account.name.toLocaleLowerCase().includes(query)),
   );
 
   useEffect(() => {
@@ -319,24 +336,19 @@ export function CursorApiKeysPanel({
       {error && !dialog ? <div className="codex-account-sync-error" role="alert">{error}</div> : null}
       {message ? <div className="openai-import-result" role="status">{message}</div> : null}
 
-      <div className="codex-accounts-toolbar">
-        <span>{t("settings.cursorApiKeys.count", { count: accounts.length })}<span className="codex-toolbar-divider">·</span>{t("settings.cursorApiKeys.enabledCount", { count: enabledCount })}</span>
+      <div className="codex-accounts-toolbar account-login-summary">
+        <span>{t("settings.openaiAccounts.accountCount", { count: loginCounts.all })}</span>
+        <span>{t("settings.openaiAccounts.cliSignedInCount", { total: loginCounts.cliIn })}</span>
+        <span>{t("settings.cursorApiKeys.enabledCount", { count: enabledCount })}</span>
+        <span>{t("settings.cursorApiKeys.webStatusUnavailable")}</span>
       </div>
-      <div className="codex-account-controls">
-        <div className="codex-account-filters" role="group" aria-label={t("settings.cursorApiKeys.filter")}>
-          {([
-            ["all", t("settings.cursorApiKeys.all"), accounts.length],
-            ["enabled", t("settings.cursorApiKeys.stateEnabled"), enabledCount],
-            ["disabled", t("settings.cursorApiKeys.stateDisabled"), accounts.length - enabledCount],
-          ] as const).map(([value, label, count]) => (
-            <button type="button" key={value} aria-pressed={statusFilter === value} className={statusFilter === value ? "is-selected" : ""} onClick={() => setStatusFilter(value)}>{label}<span>{count}</span></button>
-          ))}
-        </div>
-        <div className="codex-accounts-search">
-          <Search size={14} className="search-input-icon" />
-          <input type="search" className="mcp-field-input search-input" aria-label={t("settings.cursorApiKeys.search")} placeholder={t("settings.cursorApiKeys.search")} value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} />
-        </div>
-      </div>
+      <AccountListFilterControls
+        value={statusFilter}
+        options={filters}
+        onChange={(value) => { setAccountMenu(undefined); setStatusFilter(value); }}
+        search={searchQuery}
+        onSearchChange={(value) => { setAccountMenu(undefined); setSearchQuery(value); }}
+      />
 
       {loading ? (
         <div className="codex-empty-state" role="status"><Loader2 size={20} className="mcp-spin" /><p>{t("settings.cursorApiKeys.loading")}</p></div>
@@ -350,7 +362,7 @@ export function CursorApiKeysPanel({
       ) : filteredAccounts.length === 0 ? (
         <div className="codex-empty-state">
           <Search size={22} />
-          <strong>{t("settings.cursorApiKeys.noResults")}</strong>
+          <strong>{t(query ? "settings.openaiAccounts.noMatch" : "settings.openaiAccounts.filterEmpty")}</strong>
         </div>
       ) : (
         <div className="codex-account-list">
@@ -369,16 +381,14 @@ export function CursorApiKeysPanel({
               : undefined;
             const usesOAuth = account.oauthExpiresAt !== undefined;
             const canRefreshQuota = usesOAuth && account.enabled && account.oauthExpiresAt !== 0;
-            const expired = account.oauthExpiresAt !== undefined && account.oauthExpiresAt <= Date.now();
+            const expired = account.oauthExpiresAt !== undefined && account.oauthExpiresAt <= now;
             const statusTone = !account.enabled ? "danger" : expired ? "warning" : "ready";
             const cliLabel = usesOAuth ? "CLI" : "API Key";
-            const cliStatus = !account.enabled
-              ? t("settings.cursorApiKeys.stateDisabled")
-              : account.oauthExpiresAt === 0
-                ? t("settings.cursorApiKeys.oauthNotAuthorized")
-                : expired
-                  ? t("settings.cursorApiKeys.oauthExpired")
-                  : t(usesOAuth ? "settings.cursorApiKeys.oauthAuthorized" : "settings.cursorApiKeys.stateEnabled");
+            const cliStatus = !usesOAuth
+              ? t(account.enabled ? "settings.cursorApiKeys.stateEnabled" : "settings.cursorApiKeys.stateDisabled")
+              : t(account.oauthExpiresAt === 0
+                ? "settings.cursorApiKeys.oauthNotAuthorized"
+                : expired ? "settings.cursorApiKeys.oauthExpired" : "settings.cursorApiKeys.oauthAuthorized");
             const moreLabel = t("settings.openaiAccounts.moreActionsAria", { name: account.name });
             const menu = accountMenu?.id === account.id ? accountMenu.kind : undefined;
             return (
@@ -395,7 +405,7 @@ export function CursorApiKeysPanel({
                         ? account.apiKeyPreview
                         : account.oauthExpiresAt === 0
                           ? t("settings.cursorApiKeys.oauthNotAuthorized")
-                          : account.oauthExpiresAt <= Date.now()
+                          : account.oauthExpiresAt <= now
                             ? t("settings.cursorApiKeys.oauthExpired")
                             : t("settings.cursorApiKeys.oauthExpires", { date: new Date(account.oauthExpiresAt).toLocaleDateString() })}
                     </span>
@@ -432,6 +442,7 @@ export function CursorApiKeysPanel({
                           <AccountStatusPopover aria-label="Web">
                             <div className="codex-account-status-popover-header">
                               <span>Web</span>
+                              <strong>{t("settings.cursorApiKeys.webStatusUnavailable")}</strong>
                             </div>
                             <AccountWebEngineMenuItems
                               provider="cursor"
@@ -457,7 +468,9 @@ export function CursorApiKeysPanel({
                           <AccountStatusPopover aria-label={cliLabel}>
                             <div className="codex-account-status-popover-header">
                               <span>{cliLabel}</span>
-                              <strong className={`is-${statusTone}`}><i />{cliStatus}</strong>
+                              <strong className={`is-${statusTone}`}><i />{cliStatus}
+                                {usesOAuth && !account.enabled ? " · " + t("settings.cursorApiKeys.stateDisabled") : ""}
+                              </strong>
                             </div>
                             {account.enabled && account.oauthExpiresAt !== 0 && !expired ? (
                               <button

@@ -10705,8 +10705,8 @@ async function registerIpcHandlers(): Promise<void> {
           [geminiWebUrl],
           hasGeminiWebSessionCookies,
         );
-        const webHasSession = live ?? cloakRuntime.getCachedWebSessionFlag("antigravity", account.id) ?? false;
-        return { ...account, webHasSession };
+        const webHasSession = live ?? cloakRuntime.getCachedWebSessionFlag("antigravity", account.id);
+        return webHasSession === undefined ? account : { ...account, webHasSession };
       }));
     },
     async () => {
