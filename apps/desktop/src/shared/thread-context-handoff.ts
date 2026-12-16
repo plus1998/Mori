@@ -169,6 +169,19 @@ export function resolveHarnessBindingKey(input: {
   return input.coreKind;
 }
 
+export function isSameHandoffHarness(
+  from: Pick<ContextHandoffEndpoint, "coreKind" | "acpAgentId">,
+  to: Pick<ContextHandoffEndpoint, "coreKind" | "acpAgentId">,
+): boolean {
+  if (from.coreKind !== to.coreKind) return false;
+  if (from.coreKind === "acp") {
+    const fromAgent = from.acpAgentId === "antigravity" ? "antigravity" : "cursor";
+    const toAgent = to.acpAgentId === "antigravity" ? "antigravity" : "cursor";
+    return fromAgent === toAgent;
+  }
+  return true;
+}
+
 export function buildContextHandoffEndpoint(input: {
   coreKind: CoreKind;
   acpAgentId?: AcpAgentId;

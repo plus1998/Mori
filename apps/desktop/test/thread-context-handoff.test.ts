@@ -18,12 +18,16 @@ import {
 } from "../src/main/context-handoff-builder";
 import { ConversationStore } from "../src/main/conversation-store";
 import { decideAcpResume } from "../src/main/acp-runtime-run";
-import { ThreadContextHandoffService } from "../src/main/thread-context-handoff-service";
+import {
+  formatContextHandoffMessage,
+  ThreadContextHandoffService,
+} from "../src/main/thread-context-handoff-service";
 import { resolveQuotaPoolSwitchPolicy } from "../src/renderer/quota-pool";
 import { buildThreadRunTurnFeedSections } from "../src/renderer/conversation-v2-turn-feed";
 import type { ThreadRunProjectionMainFeedEntry } from "../src/renderer/conversation-v2-projection-view";
 import {
   buildContextHandoffEndpoint,
+  isSameHandoffHarness,
   resolveHarnessBindingKey,
 } from "../src/shared/thread-context-handoff";
 
@@ -934,5 +938,117 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
       }),
     ).toBe("acp:cursor:cursor:key:acctA");
+  });
+
+  test("renders Harness names without account labels for cross-Harness handoffs and keeps account labels for same-Harness switches", () => {
+    const grokA = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctA",
+      accountLabel: "CarlyBlack1394@outlook.com",
+    });
+    const grokB = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctB",
+      accountLabel: "SecondGrok@outlook.com",
+    });
+    const grokNoLabelA = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctA",
+    });
+    const grokNoLabelB = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctB",
+    });
+    const codexLogin = buildContextHandoffEndpoint({
+      coreKind: "codex",
+      codexAuthMode: "login",
+    });
+    const codexApi = buildContextHandoffEndpoint({
+      coreKind: "codex",
+      codexAuthMode: "api",
+      codexProviderId: "openrouter",
+      accountLabel: "OpenRouter",
+    });
+    const agyNoLabel = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      accountId: "agy_1",
+    });
+    const claude = buildContextHandoffEndpoint({ coreKind: "claude" });
+
+    expect(isSameHandoffHarness(grokA, codexLogin)).toBe(false);
+    expect(isSameHandoffHarness(grokA, agyNoLabel)).toBe(false);
+    expect(isSameHandoffHarness(grokA, grokB)).toBe(true);
+    expect(isSameHandoffHarness(codexLogin, codexApi)).toBe(true);
+
+    const { db, store } = makeStore();
+    try {
+      const now = "2026-12-16T02:00:00.000Z";
+      store.saveThread({
+        id: "thr_handoff_labels",
+        title: "Handoff labels",
+        prompt: "hi",
+        workspacePath: "/tmp/ws",
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "acp",
+        acpAgentId: "cursor",
+        message: "",
+      });
+      const v2 = store.conversationV2();
+      v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_handoff_labels",
+        clientCommandId: "cmd_label_1",
+        text: "hello",
+      });
+      const baseState = installConversationV2Bootstrap(v2.bootstrap("thr_handoff_labels"));
+
+      const renderPending = (from: typeof grokA, to: typeof grokA) =>
+        renderToStaticMarkup(
+          createElement(ActivityLogView, {
+            conversationV2: baseState,
+            pendingContextHandoff: {
+              from,
+              to,
+              strategy: "full",
+              switchedAt: now,
+            },
+          }),
+        ).replace(/<[^>]+>/g, "");
+
+      // Cross-Harness: show Harness names only, never account emails or auth mode labels.
+      expect(renderPending(grokA, codexLogin)).toContain("Grok的上下文将由Codex接管");
+      expect(renderPending(grokA, codexLogin)).not.toContain("CarlyBlack1394@outlook.com");
+      expect(renderPending(grokA, codexLogin)).not.toContain("ChatGPT");
+      expect(renderPending(grokA, codexApi)).toContain("Grok的上下文将由Codex接管");
+      expect(renderPending(grokA, codexApi)).not.toContain("OpenRouter");
+      expect(renderPending(grokA, agyNoLabel)).toContain("Grok的上下文将由Antigravity接管");
+      expect(renderPending(agyNoLabel, claude)).toContain("Antigravity的上下文将由Claude Code接管");
+      expect(renderPending(agyNoLabel, claude)).not.toContain("原账号");
+
+      // Same-Harness: show account / auth-mode / provider labels.
+      expect(renderPending(grokA, grokB)).toContain("CarlyBlack1394@outlook.com的上下文将由SecondGrok@outlook.com接管");
+      expect(renderPending(grokNoLabelA, grokNoLabelB)).toContain("原账号的上下文将由新账号接管");
+      expect(renderPending(codexLogin, codexApi)).toContain("ChatGPT的上下文将由OpenRouter接管");
+
+      // Main-process persisted message formatting matches cross- vs same-Harness rule.
+      expect(formatContextHandoffMessage({ stage: "completed", from: grokA, to: codexLogin })).toBe(
+        "Grok 的上下文已由 Codex 接管",
+      );
+      expect(formatContextHandoffMessage({ stage: "completed", from: grokA, to: grokB })).toBe(
+        "Grok (CarlyBlack1394@outlook.com) 的上下文已由 Grok (SecondGrok@outlook.com) 接管",
+      );
+      expect(formatContextHandoffMessage({ stage: "completed", from: codexLogin, to: codexApi })).toBe(
+        "Codex (ChatGPT) 的上下文已由 Codex (OpenRouter) 接管",
+      );
+    } finally {
+      db.close();
+    }
   });
 });

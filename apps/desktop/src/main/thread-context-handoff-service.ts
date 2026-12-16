@@ -3,6 +3,7 @@ import path from "node:path";
 import type { CodexInjectHistoryOptions } from "@eco/runtime/codex-app-server-driver";
 import {
   buildContextHandoffEndpoint,
+  isSameHandoffHarness,
   type ContextHandoffDeliveryMode,
   type ContextHandoffDetailPayload,
   type ContextHandoffEndpoint,
@@ -52,18 +53,30 @@ export type PrepareContextHandoffResult =
   | { kind: "deferred" }
   | { kind: "ready"; prepared: PreparedContextHandoff };
 
-function endpointDisplayName(endpoint: ContextHandoffEndpoint): string {
+function endpointDisplayName(
+  endpoint: ContextHandoffEndpoint,
+  options: { showAccount: boolean; source: boolean },
+): string {
   const base =
     endpoint.coreKind === "acp"
       ? endpoint.acpAgentId === "antigravity"
         ? "Antigravity"
-        : "Cursor"
+        : "Grok"
       : endpoint.coreKind === "claude"
         ? "Claude Code"
         : endpoint.coreKind === "codex"
           ? "Codex"
           : "Pi";
-  return endpoint.accountLabel ? `${base} (${endpoint.accountLabel})` : base;
+  if (!options.showAccount) return base;
+  let detail = endpoint.accountLabel?.trim();
+  if (!detail && endpoint.coreKind === "codex") {
+    if (endpoint.codexAuthMode === "login") detail = "ChatGPT";
+    if (endpoint.codexAuthMode === "api") detail = "API 提供商";
+  }
+  if (!detail && endpoint.coreKind === "acp") {
+    detail = options.source ? "原账号" : "新账号";
+  }
+  return detail ? `${base} (${detail})` : base;
 }
 
 export function formatContextHandoffMessage(input: {
@@ -72,8 +85,9 @@ export function formatContextHandoffMessage(input: {
   to: ContextHandoffEndpoint;
   reason?: string;
 }): string {
-  const fromName = endpointDisplayName(input.from);
-  const toName = endpointDisplayName(input.to);
+  const showAccount = isSameHandoffHarness(input.from, input.to);
+  const fromName = endpointDisplayName(input.from, { showAccount, source: true });
+  const toName = endpointDisplayName(input.to, { showAccount, source: false });
   if (input.stage === "failed") {
     return input.reason
       ? `${fromName} 的上下文交接至 ${toName} 失败：${input.reason}`

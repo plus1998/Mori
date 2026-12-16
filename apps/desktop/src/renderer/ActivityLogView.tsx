@@ -164,6 +164,7 @@ import {
   type ThreadRunCodemodeMetadata,
 } from "../shared/thread-run-events";
 import {
+  isSameHandoffHarness,
   parseContextHandoffDetailPayload,
   type ContextHandoffDetailPayload,
   type ContextHandoffEndpoint,
@@ -5842,20 +5843,38 @@ function DetailBlock({
   );
 }
 
-function HandoffEndpoint({ endpoint, source }: { endpoint: ContextHandoffEndpoint; source: boolean }) {
+function HandoffEndpoint({
+  endpoint,
+  source,
+  showAccount,
+}: {
+  endpoint: ContextHandoffEndpoint;
+  source: boolean;
+  showAccount: boolean;
+}) {
   const core = coreDisplayName(endpoint.coreKind, endpoint.acpAgentId);
-  let label = endpoint.accountLabel?.trim();
-  if (!label && endpoint.coreKind === "acp" && endpoint.acpAgentId === "antigravity") {
-    label = i18n.t(source ? "handoff.previousAccount" : "handoff.newAccount");
+  let accountDetail = endpoint.accountLabel?.trim();
+  if (!accountDetail && endpoint.coreKind === "codex") {
+    if (endpoint.codexAuthMode === "login") accountDetail = "ChatGPT";
+    if (endpoint.codexAuthMode === "api") accountDetail = i18n.t("handoff.apiProvider");
   }
-  if (!label && endpoint.coreKind === "codex") {
-    if (endpoint.codexAuthMode === "login") label = "ChatGPT";
-    if (endpoint.codexAuthMode === "api") label = i18n.t("handoff.apiProvider");
+  let displayLabel = core;
+  if (showAccount) {
+    if (accountDetail) {
+      displayLabel = accountDetail;
+    } else if (endpoint.coreKind === "acp") {
+      displayLabel = i18n.t(source ? "handoff.previousAccount" : "handoff.newAccount");
+    }
   }
+  const titleDetail =
+    accountDetail ??
+    (showAccount && endpoint.coreKind === "acp"
+      ? i18n.t(source ? "handoff.previousAccount" : "handoff.newAccount")
+      : undefined);
   return (
-    <span className="context-handoff-endpoint" title={label ? `${core} (${label})` : core}>
+    <span className="context-handoff-endpoint" title={titleDetail ? `${core} (${titleDetail})` : core}>
       <img className="context-handoff-icon" src={coreIconSrc(endpoint.coreKind, endpoint.acpAgentId)} alt="" />
-      <span className="context-handoff-label">{label || core}</span>
+      <span className="context-handoff-label">{displayLabel}</span>
     </span>
   );
 }
@@ -5867,6 +5886,7 @@ function ContextHandoffDivider(
 ) {
   const { stage } = props;
   const { from, to } = stage === "pending" ? props.pending : props.handoff;
+  const showAccount = isSameHandoffHarness(from, to);
   const midText =
     stage === "pending"
       ? i18n.t("handoff.pendingMid")
@@ -5889,9 +5909,9 @@ function ContextHandoffDivider(
       <div className="context-handoff-divider-row">
         <span className="context-handoff-divider-line" aria-hidden="true" />
         <div className="context-handoff-pill">
-          <HandoffEndpoint endpoint={from} source />
+          <HandoffEndpoint endpoint={from} source showAccount={showAccount} />
           <span className="context-handoff-verb">{midText}</span>
-          <HandoffEndpoint endpoint={to} source={false} />
+          <HandoffEndpoint endpoint={to} source={false} showAccount={showAccount} />
           {suffixText ? <span className="context-handoff-verb">{suffixText}</span> : null}
         </div>
         <span className="context-handoff-divider-line" aria-hidden="true" />
