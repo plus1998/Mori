@@ -690,6 +690,7 @@ import {
 import "./themes.css";
 import "./styles.css";
 import "./theme-overrides.css";
+import "./tab-states.css";
 
 const TASK_PANEL_WIDTH_STORAGE_KEY = "eco.task-panel.width";
 
