@@ -28,6 +28,7 @@ import {
 } from "@eco/shared";
 import type { UpstreamAgentCore } from "../shared/ipc";
 import { isEcoSdkModelAlias } from "../shared/model-id";
+import { fingerprintGitCommitRoute, GIT_COMMIT_ROUTE_LOCK_HEADER } from "./git-commit-route-lock";
 import {
   ECO_BRIDGE_BINDING_ID_HEADER,
   ECO_BRIDGE_RUN_ATTEMPT_ID_HEADER,
@@ -211,9 +212,10 @@ export function buildEcoBridgeCompactInterceptResponse(requestBody?: { model?: u
 export function createEcoSdkBridgeHandler(
   options: EcoSdkBridgeOptions,
 ): (request: Request) => Promise<Response> {
-  const onLog = options.onLog ?? defaultLog;
+  const log = options.onLog ?? defaultLog;
 
   return async (request: Request) => {
+    const onLog = request.headers.get("x-eco-omit-log-content") === "1" ? () => {} : log;
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
@@ -294,6 +296,12 @@ async function forwardWithResolvedRoute(
 
   const model = typeof body.model === "string" ? body.model : undefined;
   const headers = new Headers(request.headers);
+  const gitRouteLock = headers.get(GIT_COMMIT_ROUTE_LOCK_HEADER);
+  headers.delete(GIT_COMMIT_ROUTE_LOCK_HEADER);
+  const staleGitRoute = () => Response.json(
+    { error: { code: "bound_model_changed", message: "The selected commit model changed." } },
+    { status: 409 },
+  );
   // Stamp the issuing Harness so the gateway can apply a per-core User-Agent.
   stampAgentCoreHeader(headers, face);
   let clientModel = model?.trim();
@@ -316,12 +324,16 @@ async function forwardWithResolvedRoute(
     try {
       candidateRoute = await options.resolveCandidateModel(candidateId!);
     } catch (error) {
+      if (gitRouteLock !== null) return staleGitRoute();
       return Response.json(
         { error: { message: error instanceof Error ? error.message : String(error) } },
         { status: 400 },
       );
     }
   }
+  if (gitRouteLock !== null && (!candidateRoute || gitRouteLock !== fingerprintGitCommitRoute({
+    provider: candidateRoute.provider, modelId: candidateRoute.candidate.modelId, apiCompat: candidateRoute.candidate.apiCompat,
+  }))) return staleGitRoute();
   const freshResolution = candidateRoute
     ? {
         providerId: candidateRoute.provider.id,
@@ -387,8 +399,10 @@ async function forwardWithResolvedRoute(
         `bridge → gateway face=messages provider=${prepared.resolution.providerId} model=${prepared.resolution.upstreamModelId}${prepared.threadId?.trim() ? ` thread=${prepared.threadId.trim()}` : ""}${prepared.bridgeBindingId?.trim() ? ` binding=${redactClaudeBridgeSecret(prepared.bridgeBindingId)}` : ""}`,
       );
       try {
+        request.signal.throwIfAborted();
         const response = await options.gateway.handleRequest(
           new Request(request.url, {
+            signal: request.signal,
             method: request.method,
             headers,
             body: JSON.stringify(body),
@@ -449,8 +463,10 @@ async function forwardWithResolvedRoute(
         `bridge → gateway face=${face} provider=${prepared.resolution.providerId} model=${prepared.resolution.upstreamModelId}${prepared.bridgeBindingId?.trim() ? ` binding=${redactClaudeBridgeSecret(prepared.bridgeBindingId)}` : ""}`,
       );
       try {
+        request.signal.throwIfAborted();
         const response = await options.gateway.handleRequest(
           new Request(request.url, {
+            signal: request.signal,
             method: request.method,
             headers,
             body: JSON.stringify(body),
@@ -548,7 +564,9 @@ async function forwardWithResolvedRoute(
   // Avoid confusing gateway with partial client content-length after rewrite.
   headers.delete("content-length");
 
+  request.signal.throwIfAborted();
   const rewritten = new Request(request.url, {
+    signal: request.signal,
     method: request.method,
     headers,
     body: JSON.stringify(body),

@@ -1073,7 +1073,10 @@ export async function collectCommitDiffContext(
       run(["git", "diff", "--name-status"], cwd),
       run(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd),
     ]);
-    if (unstagedName.exitCode === 0 && unstagedName.stdout.trim()) {
+    if (unstagedName.exitCode !== 0) {
+      throw new Error("git diff --name-status failed");
+    }
+    if (unstagedName.stdout.trim()) {
       unstagedNameStatus = unstagedName.stdout.trim();
       const unstagedPatchRaw = await runGitOk(run, cwd, ["git", "diff"]);
       unstagedPatch = truncatePatch(unstagedPatchRaw, COMMIT_DIFF_MAX_CHARS);

@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import http from "node:http";
 import { buildProviderProxyRoutes, normalizeProvider } from "./provider-config.js";
@@ -10,6 +11,7 @@ import type {
   GatewayProvider,
   GatewayRequestLifecycleObserver,
   GatewayToolWriteObserver,
+  GatewayUpstreamErrorInfo,
   GatewayUsageObserver,
 } from "./types.js";
 import { GATEWAY_AGENT_CORES } from "./upstream/user-agent.js";
@@ -66,9 +68,9 @@ export interface StartEcoGatewayOptions {
 export function createGatewayFetchHandler(
   config: GatewayConfig,
   fetchImpl: typeof fetch = fetch,
-  onLog: GatewayLogFn = defaultGatewayLog,
+  sharedLog: GatewayLogFn = defaultGatewayLog,
   onUsage?: GatewayUsageObserver,
-  onRequestLifecycle?: GatewayRequestLifecycleObserver,
+  sharedLifecycle?: GatewayRequestLifecycleObserver,
   onProvidersChanged?: (providers: readonly GatewayProvider[]) => void,
   resolveEcoThreadIdFromCodex?: (codexThreadId: string) => string | undefined,
   onToolWriteStarted?: GatewayToolWriteObserver,
@@ -76,7 +78,28 @@ export function createGatewayFetchHandler(
   const sharedConfig = config;
   const sharedFetch = fetchImpl;
   return async (request: Request, provider?: GatewayProvider) => {
-    const config = provider ? { ...sharedConfig, providers: [normalizeProvider(provider)] } : sharedConfig;
+    request.signal.throwIfAborted();
+    // Auxiliary requests (e.g. Git diffs) must not persist prompts or provider
+    // error bodies. Consume this local marker before any upstream header copy.
+    const omitContent = request.headers.get("x-eco-omit-log-content") === "1";
+    if (request.headers.has("x-eco-omit-log-content")) {
+      const headers = new Headers(request.headers);
+      headers.delete("x-eco-omit-log-content");
+      request = new Request(request, { headers, signal: request.signal });
+    }
+    const onLog: GatewayLogFn = omitContent ? () => {} : sharedLog;
+    const onRequestLifecycle = omitContent && sharedLifecycle ? metadataOnly(sharedLifecycle) : sharedLifecycle;
+    let config = provider ? { ...sharedConfig, providers: [normalizeProvider(provider)] } : sharedConfig;
+    // Account state can persist subscription errors. Keep the machine code
+    // for cooldown / quota policy, not a provider's echo of the request.
+    const report = config.reportCredentialResult;
+    if (omitContent && report) {
+      config = {
+        ...config,
+        reportCredentialResult: (result) =>
+          report(result.error ? { ...result, error: errorMetadata(result.error, result.statusCode) } : result),
+      };
+    }
     const fetchImpl = provider
       ? (((input, init) =>
           sharedFetch(input, {
@@ -168,6 +191,27 @@ export function createGatewayFetchHandler(
 
     onLog(`${request.method} ${path} → 404`);
     return Response.json({ error: { message: "Not found" } }, { status: 404 });
+  };
+}
+
+function errorMetadata(error?: GatewayUpstreamErrorInfo, status?: number): GatewayUpstreamErrorInfo {
+  const code = error?.code;
+  return {
+    message: status ? `HTTP ${status}` : "Request failed",
+    ...(code && /^[a-zA-Z0-9_.-]{1,80}$/.test(code) ? { code } : {}),
+  };
+}
+
+function metadataOnly(observer: GatewayRequestLifecycleObserver): GatewayRequestLifecycleObserver {
+  return (event) => {
+    if (event.type === "upstream.failed" || event.type === "logical.failed") {
+      const errorInfo = errorMetadata(event.errorInfo, event.statusCode);
+      return observer({ ...event, error: errorInfo.message, errorInfo });
+    }
+    if (event.type === "upstream.cancelled" || event.type === "logical.cancelled") {
+      return observer({ ...event, reason: "Cancelled" });
+    }
+    return observer(event);
   };
 }
 
@@ -372,12 +416,36 @@ export async function dispatchNodeRequest(
   res: ServerResponse,
   handler: (request: Request) => Response | Promise<Response>,
 ): Promise<void> {
-  const webRequest = await nodeRequestToWebRequest(req);
-  const webResponse = await handler(webRequest);
-  await writeWebResponseToNode(webResponse, res);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const abort = () => controller.abort();
+  // IncomingMessage closes after a normal POST body, before generation starts.
+  // The response socket is authoritative while waiting for headers or streaming.
+  const onClose = () => {
+    if (!res.writableFinished) abort();
+  };
+  req.once("aborted", abort);
+  res.once("close", onClose);
+  try {
+    if (req.aborted || res.destroyed) return;
+    const webRequest = await nodeRequestToWebRequest(req, signal);
+    signal.throwIfAborted();
+    const webResponse = await handler(webRequest);
+    if (signal.aborted) {
+      void webResponse.body?.cancel(signal.reason).catch(() => {});
+      return;
+    }
+    await writeWebResponseToNode(webResponse, res, signal);
+  } catch (error) {
+    // Both HTTP listeners would otherwise try to send a 500 to a closed socket.
+    if (!signal.aborted && !res.destroyed) throw error;
+  } finally {
+    req.off("aborted", abort);
+    res.off("close", onClose);
+  }
 }
 
-async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
+async function nodeRequestToWebRequest(req: IncomingMessage, signal: AbortSignal): Promise<Request> {
   const host = req.headers.host ?? "127.0.0.1";
   const url = `http://${host}${req.url ?? "/"}`;
   const method = (req.method ?? "GET").toUpperCase();
@@ -397,7 +465,7 @@ async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
 
   const hasBody = method !== "GET" && method !== "HEAD";
   if (!hasBody) {
-    return new Request(url, { method, headers });
+    return new Request(url, { method, headers, signal });
   }
 
   const chunks: Buffer[] = [];
@@ -406,18 +474,23 @@ async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
   }
   const body = Buffer.concat(chunks);
   if (body.length === 0) {
-    return new Request(url, { method, headers });
+    return new Request(url, { method, headers, signal });
   }
   return new Request(url, {
     method,
     headers,
+    signal,
     body: new Uint8Array(body),
     // Node fetch requires duplex when a body is present on Request init.
     duplex: "half",
   } as RequestInit);
 }
 
-async function writeWebResponseToNode(webResponse: Response, res: ServerResponse): Promise<void> {
+async function writeWebResponseToNode(
+  webResponse: Response,
+  res: ServerResponse,
+  signal: AbortSignal,
+): Promise<void> {
   res.statusCode = webResponse.status;
   webResponse.headers.forEach((value, key) => {
     if (key.toLowerCase() === "transfer-encoding") {
@@ -432,29 +505,30 @@ async function writeWebResponseToNode(webResponse: Response, res: ServerResponse
   }
 
   const reader = webResponse.body.getReader();
+  const cancel = () => void reader.cancel(signal.reason).catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (signal.aborted) return;
       if (done) {
         break;
       }
       if (value) {
         const canContinue = res.write(Buffer.from(value));
         if (!canContinue) {
-          await onceDrain(res);
+          await once(res, "drain", { signal });
         }
       }
     }
     res.end();
   } catch (error) {
-    res.destroy(error instanceof Error ? error : undefined);
+    if (!signal.aborted) {
+      cancel();
+      res.destroy(error instanceof Error ? error : undefined);
+    }
   } finally {
+    signal.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
-}
-
-function onceDrain(res: ServerResponse): Promise<void> {
-  return new Promise((resolve) => {
-    res.once("drain", () => resolve());
-  });
 }

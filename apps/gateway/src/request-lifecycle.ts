@@ -17,6 +17,20 @@ export type LogicalRequestTerminal = "completed" | "failed" | "cancelled";
 
 export class RequestLifecycleTracker {
   private logicalTerminal: LogicalRequestTerminal | null = null;
+  private unwatchAbort?: () => void;
+
+  /** Headers are not terminal: cancellation can interrupt a buffered body or retry delay. */
+  watchAbort(signal: AbortSignal, onAbort: () => void): void {
+    if (this.logicalTerminal) return;
+    this.unwatchAbort?.();
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    this.unwatchAbort = () => signal.removeEventListener("abort", onAbort);
+  }
+
   private readonly upstreamTerminalByAttempt = new Map<number, GatewayUpstreamResultType>();
   private upstreamStartedAtMs: number | null = null;
   private firstHeadersAtMs: number | null = null;
@@ -56,6 +70,8 @@ export class RequestLifecycleTracker {
       return false;
     }
     this.logicalTerminal = terminal;
+    this.unwatchAbort?.();
+    delete this.unwatchAbort;
     return true;
   }
 
@@ -427,12 +443,14 @@ export function tryEmitLogicalFailed(
 export function tryEmitLogicalCancelled(
   ctx: RequestLifecycleContext | undefined,
   input?: { reason?: string; providerRequestId?: string; responseId?: string; statusCode?: number },
+  clientAborted = false,
 ): boolean {
   if (!ctx) {
     return false;
   }
   const terminal = ctx.tracker.upstreamTerminalFor(ctx.attemptIndex);
-  if (terminal && terminal !== "cancelled") {
+  // Keep an already failed attempt intact if the client cancels during backoff.
+  if (terminal && terminal !== "cancelled" && !(clientAborted && terminal === "failed")) {
     return false;
   }
   if (!ctx.tracker.trySetLogicalTerminal("cancelled")) {
@@ -537,10 +555,15 @@ export async function fetchWithRequestLifecycle(
     },
     ctx.onLog,
   );
+  if (init.signal) {
+    ctx.tracker.watchAbort(init.signal, () => tryEmitLogicalCancelled(ctx, { reason: "Request cancelled" }, true));
+  }
   let response: Response;
   try {
+    init.signal?.throwIfAborted();
     response = await fetchImpl(url, init);
   } catch (error) {
+    if (init.signal?.aborted) throw error;
     // Do not mark logical failure here — callers / fetchUpstreamWithRetry may retry.
     const message = formatLifecycleError(error);
     tryEmitUpstreamFailed(ctx, { stage: "transport", error: message });

@@ -111,6 +111,6 @@ export async function handlePostChatCompletions(
     }),
     lifecycle,
   );
-  await reportRouteCredentialResult(route, config, response);
+  if (!request.signal.aborted) await reportRouteCredentialResult(route, config, response);
   return response;
 }

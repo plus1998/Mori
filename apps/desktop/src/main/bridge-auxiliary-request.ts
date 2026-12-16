@@ -7,7 +7,6 @@ import {
   GATEWAY_PROVIDER_ID_HEADER,
   GATEWAY_REQUESTED_MODEL_HEADER,
   GATEWAY_UPSTREAM_KIND_HEADER,
-  IncrementalSseParser,
   mapApiCompatToUpstreamKind,
 } from "@eco/gateway";
 import { isCandidateModelId } from "@eco/shared";
@@ -17,6 +16,14 @@ import type { AnthropicProxyRoute } from "./anthropic-proxy";
 import { OAUTH_ACCOUNT_ID_HEADER } from "./chatgpt-gateway-account";
 import { ensureGlobalEcoGateway, getGlobalEcoBridgeBaseUrl } from "./eco-gateway-lifecycle";
 import { applyProxyCchToAnthropicMessagesBody } from "./proxy-cch-audit";
+import { fingerprintGitCommitRoute, GIT_COMMIT_ROUTE_LOCK_HEADER } from "./git-commit-route-lock";
+import {
+  classifyStatelessError,
+  parseStatelessErrorBody,
+  readStatelessModelReply,
+  type StatelessModelFailure,
+  StatelessModelResponseError,
+} from "./stateless-model-response";
 import { headersToLoggable, logUpstream, logUpstreamError, truncateForLog } from "./upstream-log";
 
 type Fetcher = typeof fetch;
@@ -32,120 +39,12 @@ export interface StatelessModelPrompt {
   jsonSchema?: Record<string, unknown>;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function nativeResponseText(value: unknown, protocol: UpstreamApiCompat): string {
-  const body = record(value);
-  if (body.error) throw new Error(String(record(body.error).message ?? body.error));
-  if (protocol === "openai_responses") {
-    if (body.status === "failed" || body.status === "incomplete") {
-      throw new Error(
-        `Responses 请求未完成：${JSON.stringify(body.error ?? body.incomplete_details ?? body.status)}`,
-      );
-    }
-    if (typeof body.output_text === "string") return body.output_text;
-    return (Array.isArray(body.output) ? body.output : [])
-      .flatMap((item) => {
-        const content = record(item).content;
-        return (Array.isArray(content) ? content : []).flatMap((part) => {
-          const block = record(part);
-          if (block.type === "refusal") throw new Error(String(block.refusal ?? "模型拒绝了请求"));
-          return block.type === "output_text" && typeof block.text === "string" ? [block.text] : [];
-        });
-      })
-      .join("\n");
-  }
-  if (protocol === "openai_chat_completions") {
-    const choice = record(Array.isArray(body.choices) ? body.choices[0] : undefined);
-    if (choice.finish_reason === "length") throw new Error("模型输出预算已耗尽，请提高输出上限后重试。");
-    const message = record(choice.message);
-    if (message.refusal) throw new Error(String(message.refusal));
-    return typeof message.content === "string" ? message.content : "";
-  }
-  if (body.stop_reason === "max_tokens") throw new Error("模型输出预算已耗尽，请提高输出上限后重试。");
-  return (Array.isArray(body.content) ? body.content : [])
-    .flatMap((part) => {
-      const block = record(part);
-      return block.type === "text" && typeof block.text === "string" ? [block.text] : [];
-    })
-    .join("\n");
-}
-
 export async function readStatelessModelText(
   response: Response,
   protocol: UpstreamApiCompat,
   onTextDelta?: (delta: string, text: string) => void,
 ): Promise<string> {
-  if (!response.headers.get("content-type")?.includes("text/event-stream") || !response.body) {
-    const text = nativeResponseText(await response.json(), protocol).trim();
-    if (text) onTextDelta?.(text, text);
-    return text;
-  }
-  const reader = response.body.getReader();
-  let text = "";
-  let completed = false;
-  const consume = (data: string) => {
-    if (data === "[DONE]") {
-      if (protocol === "openai_responses" && !completed) throw new Error("Responses 响应流缺少完成事件。");
-      completed = true;
-      return;
-    }
-    const event = record(JSON.parse(data));
-    if (event.type === "error" || event.type === "response.failed" || event.type === "response.incomplete") {
-      throw new Error(JSON.stringify(event.error ?? record(event.response).error ?? event));
-    }
-    let delta = "";
-    if (protocol === "openai_responses") {
-      if (event.type === "response.output_text.delta" && typeof event.delta === "string") delta = event.delta;
-      if (event.type === "response.completed") {
-        completed = true;
-        const finalText = nativeResponseText(event.response, protocol);
-        if (!text && finalText) delta = finalText;
-      }
-    } else if (protocol === "anthropic") {
-      const block = record(event.delta);
-      if (
-        event.type === "content_block_delta" &&
-        block.type === "text_delta" &&
-        typeof block.text === "string"
-      )
-        delta = block.text;
-      if (event.type === "message_delta" && block.stop_reason === "max_tokens")
-        throw new Error("模型输出预算已耗尽。");
-      if (event.type === "message_stop") completed = true;
-    } else {
-      const choice = record(Array.isArray(event.choices) ? event.choices[0] : undefined);
-      const content = record(choice.delta).content;
-      if (typeof content === "string") delta = content;
-      if (choice.finish_reason === "length") throw new Error("模型输出预算已耗尽。");
-      if (choice.finish_reason === "stop") completed = true;
-    }
-    if (delta) {
-      text += delta;
-      onTextDelta?.(delta, text);
-    }
-  };
-  const parser = new IncrementalSseParser();
-  const consumeFrames = (frames: ReturnType<IncrementalSseParser["push"]>) => {
-    for (const frame of frames) if (frame.data.trim()) consume(frame.data);
-  };
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      consumeFrames(parser.push(value));
-    }
-    consumeFrames(parser.finish());
-    if (!completed) throw new Error("模型响应流意外结束，未收到完成事件。");
-    return text.trim();
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+  return (await readStatelessModelReply(response, protocol, onTextDelta)).text;
 }
 
 export function buildStatelessModelRequest(route: AnthropicProxyRoute, prompt: StatelessModelPrompt) {
@@ -280,6 +179,7 @@ export interface PostAuxiliaryBridgeRequestInput {
   anthropicExtraHeaders?: Record<string, string>;
   logEventPrefix: string;
   omitLogContent?: boolean;
+  lockGitCommitCandidate?: boolean;
   fetcher?: Fetcher;
   onTextDelta?: (delta: string, text: string) => void;
 }
@@ -287,6 +187,7 @@ export interface PostAuxiliaryBridgeRequestInput {
 export interface PostAuxiliaryBridgeRequestResult {
   ok: boolean;
   text?: string;
+  failure?: StatelessModelFailure;
   upstreamError?: string;
   status?: number;
   error?: string;
@@ -301,122 +202,113 @@ export async function postAuxiliaryBridgeRequest(
     apiCompat as "anthropic" | "openai_responses" | "openai_chat_completions",
   );
 
-  let bridgeBaseUrl = "http://eco-bridge.test";
-  try {
-    await ensureGlobalEcoGateway({
-      requiredProviderIds: [input.route.provider.id],
-    });
-    bridgeBaseUrl = getGlobalEcoBridgeBaseUrl();
-  } catch (error) {
-    if (!input.fetcher) {
-      const message = error instanceof Error ? error.message : String(error);
-      logUpstreamError(`${input.logEventPrefix}-gateway-unavailable`, {
-        role: input.route.role,
-        provider: input.route.provider.name,
-        modelId: input.route.modelId,
-        error: message,
+  const diagnostics = input.omitLogContent
+    ? { apiCompat }
+    : { apiCompat, role: input.route.role, provider: input.route.provider.name, modelId: input.route.modelId };
+  const fail = (failure: StatelessModelFailure, status?: number, error?: string): PostAuxiliaryBridgeRequestResult => {
+    if (failure !== "cancelled") {
+      logUpstreamError(`${input.logEventPrefix}-failure`, {
+        ...diagnostics, failure, ...(status === undefined ? {} : { status }),
+        ...(!input.omitLogContent && error ? { error } : {}),
       });
-      return { ok: false, error: message };
     }
-  }
-
-  if (input.route.provider.authMethod === "chatgpt_subscription" && !input.route.accountId?.trim()) {
-    return { ok: false, error: "ChatGPT OAuth 模型尚未选择账号，请先选择账号和模型。" };
-  }
-  const native = buildStatelessModelRequest(
-    {
-      ...input.route,
-      modelId:
-        input.route.candidateModelId && isCandidateModelId(input.route.candidateModelId)
-          ? input.route.candidateModelId
-          : input.route.modelId,
-    },
-    input.prompt,
-  );
-  const requestUrl = `${bridgeBaseUrl}${native.path}`;
-  const body = native.body;
-
-  // real upstream model only — never synthetic eco-aux-* (must not participate in resolution)
-  const headers: Record<string, string> = {
-    ...input.headers,
-    "content-type": "application/json",
-    [GATEWAY_PROVIDER_ID_HEADER]: input.route.provider.id,
-    [GATEWAY_UPSTREAM_KIND_HEADER]: upstreamKind,
-    [GATEWAY_REQUESTED_MODEL_HEADER]: input.route.modelId,
-    "x-eco-route-role": input.route.role,
-    ...(input.route.accountId ? { [OAUTH_ACCOUNT_ID_HEADER]: input.route.accountId } : {}),
+    return { ok: false, failure, ...(status === undefined ? {} : { status }), ...(!input.omitLogContent && error ? { error } : {}) };
   };
-  if (input.anthropicExtraHeaders) {
-    for (const [key, value] of Object.entries(input.anthropicExtraHeaders)) {
-      if (value.trim()) {
-        headers[key] = value;
+
+  try {
+    input.signal?.throwIfAborted();
+    let bridgeBaseUrl = "http://eco-bridge.test";
+    try {
+      await ensureGlobalEcoGateway({ requiredProviderIds: [input.route.provider.id] });
+      bridgeBaseUrl = getGlobalEcoBridgeBaseUrl();
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      if (!input.fetcher) return fail("model_not_ready", undefined, error instanceof Error ? error.message : String(error));
+    }
+    input.signal?.throwIfAborted();
+    if (input.route.provider.authMethod === "chatgpt_subscription" && !input.route.accountId?.trim()) {
+      return fail("model_not_ready", undefined, "ChatGPT OAuth 模型尚未选择账号，请先选择账号和模型。");
+    }
+    const native = buildStatelessModelRequest(
+      {
+        ...input.route,
+        modelId:
+          input.route.candidateModelId && isCandidateModelId(input.route.candidateModelId)
+            ? input.route.candidateModelId
+            : input.route.modelId,
+      },
+      input.prompt,
+    );
+    const requestUrl = `${bridgeBaseUrl}${native.path}`;
+    const headers: Record<string, string> = {
+      ...input.headers,
+      "content-type": "application/json",
+      [GATEWAY_PROVIDER_ID_HEADER]: input.route.provider.id,
+      [GATEWAY_UPSTREAM_KIND_HEADER]: upstreamKind,
+      [GATEWAY_REQUESTED_MODEL_HEADER]: input.route.modelId,
+      "x-eco-route-role": input.route.role,
+      ...(input.omitLogContent ? { "x-eco-omit-log-content": "1" } : {}),
+      ...(input.lockGitCommitCandidate && isCandidateModelId(input.route.candidateModelId)
+        ? { [GIT_COMMIT_ROUTE_LOCK_HEADER]: fingerprintGitCommitRoute(input.route) }
+        : {}),
+      ...(input.route.accountId ? { [OAUTH_ACCOUNT_ID_HEADER]: input.route.accountId } : {}),
+    };
+    if (input.anthropicExtraHeaders) {
+      for (const [key, value] of Object.entries(input.anthropicExtraHeaders)) {
+        if (value.trim()) headers[key] = value;
       }
     }
-  }
-
-  logUpstream(`${input.logEventPrefix}-request`, {
-    role: input.route.role,
-    provider: input.route.provider.name,
-    modelId: input.route.modelId,
-    apiCompat,
-    via: "eco-bridge",
-    url: requestUrl,
-    headers: headersToLoggable(headers),
-    ...(input.omitLogContent ? {} : { body }),
-  });
-
-  try {
+    logUpstream(`${input.logEventPrefix}-request`, {
+      ...diagnostics, via: "eco-bridge",
+      ...(input.omitLogContent ? {} : { url: requestUrl, headers: headersToLoggable(headers), body: native.body }),
+    });
+    input.signal?.throwIfAborted();
     const response = await fetcher(requestUrl, {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(native.body),
       ...(input.signal && { signal: input.signal }),
     });
-
+    input.signal?.throwIfAborted();
     if (!response.ok) {
-      const raw = await response.text();
-      logUpstreamError(`${input.logEventPrefix}-response-error`, {
-        role: input.route.role,
-        provider: input.route.provider.name,
-        modelId: input.route.modelId,
-        apiCompat,
-        status: response.status,
-        statusText: response.statusText,
-        ...(input.omitLogContent ? {} : { body: truncateForLog(raw) }),
-      });
-      return { ok: false, status: response.status, error: truncateForLog(raw) };
+      const raw = input.omitLogContent ? await readSmallErrorBody(response) : await response.text();
+      const reason = classifyStatelessError(parseStatelessErrorBody(raw), response.status,
+        response.headers.get("x-eco-error-origin") === "eco.context_budget");
+      input.signal?.throwIfAborted();
+      return fail(reason, response.status, input.omitLogContent ? undefined : truncateForLog(raw));
     }
-
-    const text = await readStatelessModelText(response, apiCompat, input.onTextDelta);
-    if (!text) {
-      logUpstreamError(`${input.logEventPrefix}-invalid`, {
-        role: input.route.role,
-        provider: input.route.provider.name,
-        modelId: input.route.modelId,
-        apiCompat,
-        reason: "empty-reply",
-      });
-      return { ok: false };
-    }
-
+    const reply = await readStatelessModelReply(response, apiCompat, input.onTextDelta);
+    input.signal?.throwIfAborted();
+    if (!reply.text) return fail(reply.reasoning ? "reasoning_only" : "no_text");
     logUpstream(`${input.logEventPrefix}-response`, {
-      role: input.route.role,
-      provider: input.route.provider.name,
-      modelId: input.route.modelId,
-      apiCompat,
-      via: "eco-bridge",
-      ...(input.omitLogContent ? {} : { text }),
+      ...diagnostics, via: "eco-bridge", ...(input.omitLogContent ? {} : { text: reply.text }),
     });
-    return { ok: true, text };
+    return { ok: true, text: reply.text };
   } catch (error) {
-    logUpstreamError(`${input.logEventPrefix}-fetch-error`, {
-      role: input.route.role,
-      provider: input.route.provider.name,
-      modelId: input.route.modelId,
-      apiCompat,
-      url: requestUrl,
-      ...(input.omitLogContent ? {} : { error: error instanceof Error ? error.message : String(error) }),
-    });
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    const reason = input.signal?.aborted ? "cancelled"
+      : error instanceof StatelessModelResponseError ? error.reason : "request_failed";
+    return fail(reason, undefined, input.omitLogContent ? undefined : (error instanceof Error ? error.message : String(error)));
+  }
+}
+
+async function readSmallErrorBody(response: Response): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const limit = 16_384;
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    while (bytes < limit) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      const room = limit - bytes;
+      text += decoder.decode(value.subarray(0, room), { stream: true });
+      bytes += value.byteLength;
+    }
+    return text + decoder.decode();
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }

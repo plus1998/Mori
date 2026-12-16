@@ -55,7 +55,6 @@ test("commit without a message rejects a missing Git commit model before touchin
 
 test("commit message generation accepts untracked-only workspaces when includeUnstaged is true", async () => {
   const workspacePath = await mkdtemp(join(tmpdir(), "eco-git-service-untracked-"));
-  const originalFetch = globalThis.fetch;
   let capturedUserPrompt = "";
   try {
     await writeFile(join(workspacePath, "notes.md"), "# New notes\n", "utf8");
@@ -65,6 +64,20 @@ test("commit message generation accepts untracked-only workspaces when includeUn
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     };
+    const fetcher = (async (_input: unknown, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ content?: string }>;
+      };
+      capturedUserPrompt = parsed.messages?.[0]?.content ?? "";
+      return new Response(
+        JSON.stringify({
+          type: "message",
+          content: [{ type: "text", text: "docs: add initial notes" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
     const deps = {
       providerStore: {
         listProvidersWithSecrets: () => [
@@ -95,21 +108,8 @@ test("commit message generation accepts untracked-only workspaces when includeUn
         get: () => ({}),
       },
       run,
+      fetcher,
     } as unknown as Parameters<typeof handleGitGenerateCommitMessage>[1];
-
-    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
-      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
-        messages?: Array<{ content?: string }>;
-      };
-      capturedUserPrompt = parsed.messages?.[0]?.content ?? "";
-      return new Response(
-        JSON.stringify({
-          type: "message",
-          content: [{ type: "text", text: "docs: add initial notes" }],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }) as typeof fetch;
 
     const result = await handleGitGenerateCommitMessage(
       {
@@ -143,7 +143,6 @@ test("commit message generation accepts untracked-only workspaces when includeUn
       ),
     ).rejects.toThrow("没有可提交的变更。");
   } finally {
-    globalThis.fetch = originalFetch;
     await rm(workspacePath, { recursive: true, force: true });
   }
 });

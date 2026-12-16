@@ -227,3 +227,31 @@ describe("fetchUpstreamWithRetry", () => {
     ).toEqual([0, 1]);
   });
 });
+
+test("cancelling during retry delay keeps the failed attempt, but cancels the logical request", async () => {
+  const controller = new AbortController();
+  const reason = new Error("user cancelled");
+  const { observer, events } = collectLifecycle(() => {});
+  const lifecycle = buildRequestLifecycleContext(anthropicRoute, "messages", () => {}, observer);
+  let calls = 0;
+  const pending = fetchUpstreamWithRetry({
+    fetchImpl: async () => {
+      calls++;
+      return new Response("unavailable", { status: 503 });
+    },
+    url: "http://127.0.0.1:0/v1/messages",
+    init: { method: "POST", body: "{}", signal: new AbortController().signal },
+    signal: controller.signal,
+    lifecycle,
+    baseDelayMs: 10_000,
+    maxDelayMs: 10_000,
+    onLog: line => {
+      if (line.includes("upstream retry")) queueMicrotask(() => controller.abort(reason));
+    },
+  });
+  await expect(pending).rejects.toBe(reason);
+  expect(calls).toBe(1);
+  expect(events.map(event => event.type)).toEqual([
+    "upstream.started", "upstream.headers", "upstream.failed", "logical.cancelled",
+  ]);
+});

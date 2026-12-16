@@ -380,6 +380,7 @@ export async function handlePostResponsesCompact(
   try {
     upstreamResponse = await fetchUpstreamWithRetry({
       fetchImpl,
+      signal: request.signal,
       url: upstreamUrl,
       init: {
         method: "POST",

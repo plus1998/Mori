@@ -434,6 +434,7 @@ export const IPC_CHANNELS = {
   gitCreateBranch: "git:create-branch",
   gitGenerateCommitMessage: "git:generate-commit-message",
   gitGenerateCommitMessageDelta: "git:generate-commit-message-delta",
+  gitCancelCommitMessage: "git:cancel-commit-message",
   gitListCommitModelOptions: "git:list-commit-model-options",
   approvalListModelOptions: "approval:list-model-options",
   gitSaveCommitModelPreference: "git:save-commit-model-preference",
@@ -1698,6 +1699,18 @@ export interface GitGenerateCommitMessageResult {
   /** @deprecated Always "explore" for commit message generation */
   role?: RuntimeAgentRole;
 }
+
+export type GitCommitMessageFailureCode =
+  | "model_not_ready" | "no_changes" | "git_read_failed"
+  | "no_text" | "reasoning_only" | "invalid_message"
+  | "context_limit" | "output_truncated" | "incomplete_response"
+  | "timeout" | "cancelled" | "authentication" | "rate_limited" | "request_failed";
+
+export type GitGenerateCommitMessageReply = GitGenerateCommitMessageResult | {
+  ok: false;
+  code: GitCommitMessageFailureCode;
+  httpStatus?: number;
+};
 
 export interface GitCommitRequest {
   modelSelection?: AuxiliaryModelSelection;

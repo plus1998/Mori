@@ -325,6 +325,7 @@ export async function handlePostMessagesCountTokens(
   try {
     return await fetchUpstreamWithRetry({
       fetchImpl,
+      signal: request.signal,
       url: upstreamUrl,
       init: {
         method: "POST",

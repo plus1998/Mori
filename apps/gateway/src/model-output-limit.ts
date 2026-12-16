@@ -7,6 +7,7 @@ import {
   inputTokenCountUpstreamErrorResponse,
 } from "@eco/shared";
 import { coalesceResponsesCompactionInput } from "./compaction-input.js";
+import { bindRequestSignal } from "./upstream/request-signal.js";
 import type { GatewayLogFn } from "./server.js";
 import type { GatewayConfig, ResolvedProviderRoute } from "./types.js";
 
@@ -68,13 +69,15 @@ export function withDynamicOutputBudget(
   // The ChatGPT subscription Responses preview rejects max_output_tokens. The
   // Responses and Messages→Responses routes strip that field before calling
   // this fetcher, so there is no output budget for this wrapper to enforce.
-  if (route.provider.authMethod === "chatgpt_subscription") return fetcher;
-  if (route.provider.modelContextTokens === undefined) return fetcher;
-  return (async (url, init) => {
+  if (route.provider.authMethod === "chatgpt_subscription" || route.provider.modelContextTokens === undefined) {
+    return bindRequestSignal(fetcher, signal);
+  }
+  const budgeted = (async (url, init) => {
     const requestSignal = init?.signal ?? signal;
     try {
       requestSignal.throwIfAborted();
       const boundLimits = await config.resolveModelLimits?.(route);
+      requestSignal.throwIfAborted();
       const configuredWindow = route.provider.modelContextTokens?.[route.upstreamModelId];
       const window =
         boundLimits?.compactionContextTokens ??
@@ -102,7 +105,7 @@ export function withDynamicOutputBudget(
           upstreamUrl: url instanceof Request ? url.url : String(url),
           body,
           headers: new Headers(init.headers),
-          fetcher,
+          fetcher: bindRequestSignal(fetcher, requestSignal),
           signal: requestSignal,
         });
         if (!Number.isSafeInteger(count.tokens) || count.tokens < 0) {
@@ -125,6 +128,7 @@ export function withDynamicOutputBudget(
         onLog(
           `dynamic output count unavailable provider=${route.provider.id} model=${route.upstreamModelId} fixed=${body[field]} reason=${reason}`,
         );
+        requestSignal.throwIfAborted();
         return fetcher(url, { ...init, body: JSON.stringify(body) });
       }
       requestSignal.throwIfAborted();
@@ -173,6 +177,7 @@ export function withDynamicOutputBudget(
       onLog(
         `dynamic output provider=${route.provider.id} model=${route.upstreamModelId} window=${window} input=${count.tokens} precision=${count.precision} source=${count.source} reserve=${reserve} remaining=${remaining} applied=${body[field]}`,
       );
+      requestSignal.throwIfAborted();
       return fetcher(url, { ...init, body: JSON.stringify(body) });
     } catch (error) {
       // Cancellation belongs to the caller, never to local budget validation.
@@ -188,4 +193,5 @@ export function withDynamicOutputBudget(
       );
     }
   }) as typeof fetch;
+  return bindRequestSignal(budgeted, signal);
 }

@@ -725,3 +725,77 @@ for (const [kind, field] of [
     });
   }
 }
+
+const abortProvider: GatewayProvider = {
+  id: "mock", name: "Mock", upstreamKind: "responses", baseUrl: "http://127.0.0.1:0",
+  apiKey: "test-only", upstreamModelId: "m", models: ["m"],
+};
+const abortRoute = {
+  provider: abortProvider, upstreamKind: "responses" as const, upstreamModelId: "m", requestedModel: "m",
+};
+const mockConfig = { host: "127.0.0.1", port: 0, providers: [abortProvider] };
+const mockInit = { method: "POST", body: JSON.stringify({ model: "m", input: "fixture" }) };
+
+for (const mode of ["fixed", "subscription", "dynamic", "fallback"] as const) {
+  test(`${mode} generation respects caller cancellation AND an existing attempt signal`, async () => {
+    const provider: GatewayProvider = {
+      ...abortProvider,
+      ...(mode === "subscription" && { authMethod: "chatgpt_subscription" as const }),
+      ...(mode !== "fixed" && { modelContextTokens: { m: 128_000 } }),
+    };
+    for (const cancel of ["caller", "attempt"]) {
+      const caller = new AbortController();
+      const attempt = new AbortController();
+      const seen: AbortSignal[] = [];
+      const budgeted = withDynamicOutputBudget(async (_url, init) => {
+        if (init?.signal) seen.push(init.signal);
+        return Response.json({});
+      }, { ...abortRoute, provider }, {
+        ...mockConfig,
+        countInputTokens: async () => {
+          if (mode === "fallback") throw new Error("mock counter unavailable");
+          return { tokens: 100, precision: "provider_exact", source: "fixture" };
+        },
+      }, caller.signal, () => {});
+      await budgeted(provider.baseUrl, { ...mockInit, signal: attempt.signal });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.aborted).toBe(false);
+      const reason = new Error(cancel);
+      (cancel === "caller" ? caller : attempt).abort(reason);
+      expect(seen[0]?.reason).toBe(reason);
+      await expect(budgeted(provider.baseUrl, { ...mockInit, signal: attempt.signal })).rejects.toBe(reason);
+      expect(seen).toHaveLength(1);
+    }
+  });
+}
+
+for (const step of ["limits", "counter", "counter-error"] as const) {
+  test(`aborting during ${step} never starts a later network request`, async () => {
+    const caller = new AbortController();
+    const reason = new Error("cancel generation");
+    let calls = 0;
+    let counters = 0;
+    const budgeted = withDynamicOutputBudget(async () => {
+      calls++;
+      return Response.json({});
+    }, { ...abortRoute, provider: { ...abortProvider, modelContextTokens: { m: 128_000 } } }, {
+      ...mockConfig,
+      resolveModelLimits: async () => {
+        if (step === "limits") caller.abort(reason);
+        return {};
+      },
+      countInputTokens: async ({ fetcher, signal }) => {
+        counters++;
+        caller.abort(reason);
+        expect(signal?.aborted).toBe(true);
+        if (step === "counter-error") return await fetcher(abortProvider.baseUrl).then(() => {
+          throw new Error("counter should never send");
+        });
+        return { tokens: 100, precision: "provider_exact", source: "fixture" };
+      },
+    }, caller.signal, () => {});
+    await expect(budgeted(abortProvider.baseUrl, mockInit)).rejects.toBe(reason);
+    expect(counters).toBe(step === "limits" ? 0 : 1);
+    expect(calls).toBe(0);
+  });
+}

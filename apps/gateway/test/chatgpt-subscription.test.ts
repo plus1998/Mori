@@ -794,3 +794,25 @@ describe("ChatGPT subscription gateway adapter", () => {
     expect(upstreamBody).not.toHaveProperty("max_output_tokens");
   });
 });
+
+test("private auxiliary requests keep subscription quota codes without logging the raw error", async () => {
+  const code = "subscription_sharing_usage_limit_exceeded";
+  const message = "fixture-diff-not-for-logs";
+  const errors: GatewayCredentialResult["error"][] = [];
+  const events: GatewayRequestLifecycleEvent[] = [];
+  const logs: string[] = [];
+  const handler = createGatewayFetchHandler({
+    host: "127.0.0.1", port: 0, providers: [{ ...provider, baseUrl: "http://127.0.0.1:0" }],
+    resolveCredential: async () => ({ accessToken: "mock", accountId: "fixture" }),
+    reportCredentialResult: result => { errors.push(result.error); },
+  }, async () => Response.json({ error: { code, message, param: message } }, { status: 429 }),
+    line => logs.push(line), undefined, event => { events.push(event); });
+  const response = await handler(new Request("http://127.0.0.1/v1/responses", {
+    method: "POST",
+    headers: { [GATEWAY_PROVIDER_ID_HEADER]: provider.id, "x-eco-omit-log-content": "1" },
+    body: JSON.stringify(validBody),
+  }));
+  expect(response.status).toBe(429);
+  expect(errors).toEqual([{ message: "HTTP 429", code }]);
+  expect(JSON.stringify([errors, events, logs])).not.toContain(message);
+});

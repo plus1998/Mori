@@ -225,7 +225,7 @@ import {
   type GitFetchResult,
   type GitGenerateCommitMessageDeltaPayload,
   type GitGenerateCommitMessageRequest,
-  type GitGenerateCommitMessageResult,
+  type GitGenerateCommitMessageReply,
   type GitGetWorkspaceFileDiffRequest,
   type GitListCommitModelOptionsRequest,
   type GitListCommitModelOptionsResult,
@@ -1932,8 +1932,8 @@ const api = {
   generateGitCommitMessage(
     request: GitGenerateCommitMessageRequest,
     options?: { onDelta?: (text: string) => void },
-  ): Promise<GitGenerateCommitMessageResult> {
-    const requestId = `commit-msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  ): Promise<GitGenerateCommitMessageReply> {
+    const requestId = request.requestId ?? globalThis.crypto.randomUUID();
     const listener = (_event: Electron.IpcRendererEvent, payload: GitGenerateCommitMessageDeltaPayload) => {
       if (payload.requestId === requestId) {
         options?.onDelta?.(payload.text);
@@ -1949,6 +1949,9 @@ const api = {
           ipcRenderer.off(IPC_CHANNELS.gitGenerateCommitMessageDelta, listener);
         }
       });
+  },
+  cancelGitCommitMessage(request: { requestId: string }): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNELS.gitCancelCommitMessage, request);
   },
   listGitCommitModelOptions(
     request: GitListCommitModelOptionsRequest,

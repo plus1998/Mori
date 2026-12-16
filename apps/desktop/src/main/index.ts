@@ -957,6 +957,7 @@ import {
   handleGitSaveCommitModelPreference,
   listGitCommits,
 } from "./git-service";
+import { asGitCommitMessageReply, GitCommitGenerationRegistry, isGitCommitRequestId } from "./git-commit-generation";
 import {
   createGitSettingsStore,
   type GitSettingsStore,
@@ -1629,12 +1630,7 @@ desktopEventCenter.subscribe(
   }),
 );
 
-function broadcastGitCommitMessageDelta(requestId: string, text: string): void {
-  const payload = { requestId, text };
-  BrowserWindow.getAllWindows().forEach((window) => {
-    sendToLiveRenderer(window, IPC_CHANNELS.gitGenerateCommitMessageDelta, payload);
-  });
-}
+const gitCommitGenerations = new GitCommitGenerationRegistry();
 function broadcastPackageScriptTerminalLaunch(payload: {
   workspacePath: string;
   sessionId: string;
@@ -13768,23 +13764,47 @@ async function registerIpcHandlers(): Promise<void> {
     return getGitWorkingTreeStatus(record.workspacePath, runGitCommand);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.gitGenerateCommitMessage, async (payload: unknown) => {
-    if (!isGitGenerateCommitMessageRequest(payload)) {
-      throw new Error("Invalid git generate commit message request.");
-    }
-    const requestId = payload.requestId?.trim();
-    return handleGitGenerateCommitMessage(payload, {
-      providerStore,
-      agentOrchestrationStore,
-      gitSettingsStore,
-      pricingCache,
-      run: runGitCommand,
-      ...(requestId && {
-        onCommitMessageDelta: (text) => {
-          broadcastGitCommitMessageDelta(requestId, text);
-        },
-      }),
-    });
+  // Remote callers keep generation, but no remote command can cancel a local window's job.
+  desktopEventCenter.registerCommand(IPC_CHANNELS.gitGenerateCommitMessage, ([payload]) =>
+    asGitCommitMessageReply(async () => {
+      if (!isGitGenerateCommitMessageRequest(payload)) throw new Error("Invalid git generation request.");
+      return handleGitGenerateCommitMessage(payload, {
+        providerStore, agentOrchestrationStore, gitSettingsStore, pricingCache, run: runGitCommand,
+      });
+    }),
+  );
+  ipcMain.handle(IPC_CHANNELS.gitGenerateCommitMessage, (event, payload: unknown) =>
+    asGitCommitMessageReply(async () => {
+      if (!isGitGenerateCommitMessageRequest(payload) || !isGitCommitRequestId(payload.requestId)) {
+        throw new Error("Invalid git generation request.");
+      }
+      const requestId = payload.requestId;
+      const sender = event.sender;
+      const job = gitCommitGenerations.start(sender.id, requestId);
+      if (!job) throw new Error("Duplicate git generation request.");
+      const cancelOnDestroy = () => { job.cancel(); };
+      sender.once("destroyed", cancelOnDestroy);
+      sender.once("render-process-gone", cancelOnDestroy);
+      try {
+        return await handleGitGenerateCommitMessage(payload, {
+          providerStore, agentOrchestrationStore, gitSettingsStore, pricingCache, run: runGitCommand,
+          signal: job.signal,
+          onCommitMessageDelta(text) {
+            if (job.signal.aborted || sender.isDestroyed()) return;
+            const ownerWindow = BrowserWindow.fromWebContents(sender);
+            if (ownerWindow) sendToLiveRenderer(ownerWindow, IPC_CHANNELS.gitGenerateCommitMessageDelta, { requestId, text });
+          },
+        });
+      } finally {
+        sender.off("destroyed", cancelOnDestroy);
+        sender.off("render-process-gone", cancelOnDestroy);
+        job.finish();
+      }
+    }),
+  );
+  ipcMain.handle(IPC_CHANNELS.gitCancelCommitMessage, (event, payload: unknown) => {
+    if (!isRecord(payload) || !isGitCommitRequestId(payload.requestId)) return false;
+    return gitCommitGenerations.cancel(event.sender.id, payload.requestId);
   });
 
   const listChatModelOptions = async (payload: unknown) =>

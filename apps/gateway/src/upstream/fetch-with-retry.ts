@@ -7,6 +7,7 @@ import {
 } from "../request-lifecycle.js";
 import type { GatewayLogFn } from "../server.js";
 import type { GatewayUpstreamErrorInfo, ResolvedProviderRoute } from "../types.js";
+import { combineSignals, type RequestFetch } from "./request-signal.js";
 import { readUpstreamRequestId } from "./request-id-headers.js";
 import {
   extractUpstreamErrorCode,
@@ -17,7 +18,7 @@ import {
 import { UPSTREAM_PROXY_URL } from "../upstream-proxy.js";
 
 export interface FetchUpstreamWithRetryOptions {
-  fetchImpl: typeof fetch;
+  fetchImpl: RequestFetch;
   url: string;
   init: RequestInit;
   lifecycle?: RequestLifecycleContext | undefined;
@@ -47,13 +48,16 @@ export async function fetchUpstreamWithRetry(options: FetchUpstreamWithRetryOpti
     init,
     lifecycle,
     onLog = () => undefined,
-    signal,
     maxAttempts = GATEWAY_UPSTREAM_RETRY.maxAttempts,
     baseDelayMs = GATEWAY_UPSTREAM_RETRY.baseDelayMs,
     maxDelayMs = GATEWAY_UPSTREAM_RETRY.maxDelayMs,
     maxElapsedMs = GATEWAY_UPSTREAM_RETRY.maxElapsedMs,
   } = options;
 
+  const attemptSignal = options.signal ? combineSignals(options.signal, init.signal) : init.signal;
+  const signal = fetchImpl.requestSignal
+    ? combineSignals(fetchImpl.requestSignal, attemptSignal)
+    : attemptSignal ?? undefined;
   const requestInit = {
     ...(signal ? { ...init, signal } : init),
     ...(options.upstreamProxyUrl ? { [UPSTREAM_PROXY_URL]: options.upstreamProxyUrl } : {}),
