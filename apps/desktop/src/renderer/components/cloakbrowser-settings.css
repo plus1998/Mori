@@ -1,0 +1,165 @@
+/* These rules belong to the persistent settings card, not the per-account setup dialog. */
+.cloakbrowser-settings-card :is(.cloakbrowser-status-summary, .cloakbrowser-key-summary) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.cloakbrowser-settings-card .cloakbrowser-version {
+  font-variant-numeric: tabular-nums;
+}
+
+.cloakbrowser-settings-card .cloakbrowser-status-row > .settings-ui-row-control {
+  max-width: 64%;
+}
+
+.cloakbrowser-settings-card .cloakbrowser-field-row > .settings-ui-row-control {
+  width: min(58%, 400px);
+  max-width: none;
+}
+
+.cloakbrowser-settings-card :is(.cloakbrowser-controls, .cloakbrowser-input-row) button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding-inline: 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.cloakbrowser-settings-card .cloakbrowser-input-row {
+  flex-wrap: nowrap;
+}
+
+.cloakbrowser-settings-card
+  :is(.cloakbrowser-input-row input, summary, .cloakbrowser-inline-link):focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+
+.cloakbrowser-settings-card .cloakbrowser-status-row:has(+ .cloakbrowser-progress-row)::after {
+  display: none;
+}
+
+.cloakbrowser-progress-row {
+  margin-inline: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.cloakbrowser-progress-row .cloakbrowser-progress {
+  margin-top: 0;
+}
+
+.cloakbrowser-progress-row .cloakbrowser-progress-meta {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+.cloakbrowser-settings-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 46px;
+  margin-inline: 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  outline-offset: -2px;
+}
+
+.cloakbrowser-settings-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cloakbrowser-settings-details > summary:hover {
+  background: var(--popover-hover, color-mix(in srgb, var(--text-primary) 5%, transparent));
+}
+
+.cloakbrowser-settings-details > summary > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.cloakbrowser-settings-details[open] > summary > svg {
+  transform: rotate(180deg);
+}
+
+.cloakbrowser-details-body {
+  display: grid;
+  gap: 14px;
+  padding: 5px 16px 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cloakbrowser-details-body :is(p, dl, dd, ul) {
+  margin: 0;
+}
+
+.cloakbrowser-paths {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 12px;
+}
+
+.cloakbrowser-paths dd code {
+  overflow-wrap: anywhere;
+}
+
+.cloakbrowser-advanced-fields {
+  padding: 0;
+  list-style: none;
+}
+
+.cloakbrowser-advanced-fields > .settings-ui-row {
+  padding: 0;
+}
+
+.cloakbrowser-release {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  min-width: 0;
+}
+
+.cloakbrowser-action-error {
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 520px) {
+  .cloakbrowser-settings-card .settings-ui-row[data-stack-narrow="true"] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .cloakbrowser-settings-card
+    :is(.cloakbrowser-status-row, .cloakbrowser-field-row)
+    > .settings-ui-row-control {
+    width: 100%;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .cloakbrowser-settings-card .cloakbrowser-controls {
+    justify-content: flex-start;
+  }
+}
+
+@container (max-width: 340px) {
+  .cloakbrowser-settings-card :is(.cloakbrowser-controls, .cloakbrowser-input-row) button {
+    padding-inline: 7px;
+  }
+}
