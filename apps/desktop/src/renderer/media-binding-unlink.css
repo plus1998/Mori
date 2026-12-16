@@ -1,0 +1,24 @@
+.media-binding-confirmation {
+  box-sizing: border-box;
+  width: 100%;
+  min-inline-size: 0;
+  margin: 3px 0;
+  padding: 0;
+  border: 0;
+}
+
+.media-binding-confirmation > legend {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.media-binding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px 8px;
+}

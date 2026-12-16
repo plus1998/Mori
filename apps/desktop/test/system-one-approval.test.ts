@@ -7,6 +7,7 @@ import { resolveAuxiliaryModelRoute } from "../src/main/auxiliary-model-route";
 import { resolveTriageModelRoute } from "../src/main/operator-triage-model-route";
 import { fetchUpstreamModelsFromCredentials, testProviderConnection } from "../src/main/provider-models";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { parseSystemOneChoiceAnswer } from "../src/main/system-one-request";
 import { resolveVisionModelRoute } from "../src/main/vision-model-route";
 import { createWorkflowSettingsStore } from "../src/main/workflow-settings-store";
@@ -94,7 +95,7 @@ test("SystemOne is excluded from model options and legacy approvals while IM tri
   expect(() => resolveUpstreamApiCompat("anthropic", "system_one")).toThrow("不支持聊天");
   const directory = await mkdtemp(path.join(os.tmpdir(), "eco-system-one-"));
   try {
-    const store = await createProviderStore(path.join(directory, "providers.sqlite"));
+    const store = await createProviderStore(path.join(directory, "providers.sqlite"), testProviderCodec);
     const provider = store.saveProvider({
       name: "Jev",
       baseUrl: "https://api.typesafe.test",
@@ -126,7 +127,7 @@ test("SystemOne is excluded from model options and legacy approvals while IM tri
 test("mixed providers expose only chat endpoints for approval while triage retains SystemOne", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "eco-mixed-protocol-"));
   try {
-    const store = await createProviderStore(path.join(directory, "providers.sqlite"));
+    const store = await createProviderStore(path.join(directory, "providers.sqlite"), testProviderCodec);
     const provider = store.saveProvider({
       name: "Mixed",
       baseUrl: "https://responses.test",
@@ -161,6 +162,13 @@ test("mixed providers expose only chat endpoints for approval while triage retai
     expect(candidates.map((c) => c.modelId)).toEqual([chat.modelId]);
     expect(resolveApprovalModelRoute(candidates[0], store).apiCompat).toBe("openai_responses");
     expect(() => resolveApprovalModelRoute(decisionModel, store)).toThrow("不支持作为审批模型");
+    expect(() => resolveTriageModelRoute(decisionModel, store)).toThrow("未授权");
+    const current = store.getProvider(provider.id)!;
+    store.saveProvider({
+      ...current,
+      endpoints: current.endpoints!.map((endpoint) =>
+        endpoint.id === review.endpointId ? { ...endpoint, credentialOrigin: "https://review.test" } : endpoint),
+    });
     expect(resolveTriageModelRoute(decisionModel, store)).toMatchObject({
       kind: "system_one",
       provider: { baseUrl: "https://review.test", requestPath: "/review", version: "v2" },

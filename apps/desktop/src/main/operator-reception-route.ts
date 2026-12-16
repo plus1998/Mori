@@ -1,3 +1,4 @@
+import { uniqueLegacyCandidate } from "./candidate-model-defaults";
 import type { AuxiliaryModelSelection } from "../shared/auxiliary-model";
 import type { OperatorDispatchDefaults } from "../shared/im-operator";
 import type { MoriAssistantSettings } from "../shared/mori-assistant";
@@ -14,8 +15,8 @@ export function resolveReceptionRoute(
   const selected = (providerId: string, modelId: string, accountId?: string) => {
     const candidate = providerId === "eco-coding-chatgpt"
       ? { id: `account:${providerId}:${encodeURIComponent(modelId)}`, modelId }
-      : store.listStatelessModelCandidates(providerId)
-        .find(c => c.id === modelId || c.modelId === modelId);
+      : store.listStatelessModelCandidates(providerId).find((c) => c.id === modelId)
+        ?? uniqueLegacyCandidate(store.listCandidateModels?.(providerId) ?? store.listStatelessModelCandidates(providerId), modelId);
     if (!candidate) throw new Error(`同事接待模型未找到：${providerId} / ${modelId}`);
     return resolveAuxiliaryModelRoute({
       providerId, modelId: candidate.modelId, candidateModelId: candidate.id, ...(accountId ? { accountId } : {}),

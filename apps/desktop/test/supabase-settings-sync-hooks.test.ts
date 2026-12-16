@@ -12,6 +12,7 @@ import { createLocalSecretCodec } from "../src/main/local-secret-codec";
 import { createPackageScriptArgsStore } from "../src/main/package-script-args-store";
 import { createPersonalizationSettingsStore } from "../src/main/personalization-settings-store";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { createProxyBridgeSettingsStore } from "../src/main/proxy-bridge-settings-store";
 import { createSshBookmarkStore } from "../src/main/ssh-bookmark-store";
 import {
@@ -67,7 +68,7 @@ test.skipIf(!sqliteAvailable)(
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-proxy-sync-"));
     const dbPath = path.join(dir, "eco-coding.sqlite");
     const codec = createLocalSecretCodec();
-    const providerStore = await createProviderStore(dbPath);
+    const providerStore = await createProviderStore(dbPath, testProviderCodec);
     const imageGenerationStore = await createImageGenerationStore(dbPath);
     const cursorApiKeyStore = await createCursorApiKeyStore(dbPath);
     const cursorKey = cursorApiKeyStore.save({ name: "Work", apiKey: "cursor-key", enabled: false });
@@ -135,7 +136,7 @@ test.skipIf(!sqliteAvailable)(
     expect(providerStore.listProviders()[0]?.endpoints).toEqual([]);
 
     const imageProfile = imageGenerationStore.saveProfile({
-      name: "Synced Codex models",
+      name: "Local Codex models",
       provider: "codex",
       endpoint: "",
       model: "gpt-image-2.5-sunburst",
@@ -143,40 +144,30 @@ test.skipIf(!sqliteAvailable)(
     });
     imageGenerationStore.setApprovalMode("always_allow");
     const imagePayload = hooks.collectSettingsPayload();
-    expect(imagePayload.imageGeneration.approvalMode).toBe("always_allow");
-    expect(imagePayload.imageGeneration.profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
+    expect(imagePayload.imageGeneration).toBeUndefined();
+    await hooks.applySettingsPayload({
+      ...imagePayload,
+      imageGeneration: {
+        enabled: true,
+        approvalMode: "always_ask",
+        activeProfileId: imageProfile.id,
+        profiles: [
+          {
+            id: imageProfile.id,
+            name: imageProfile.name,
+            provider: "codex",
+            model: "gpt-image-2.5-flare",
+            chatModel: "gpt-5.6-sol",
+          },
+        ],
+      },
+    });
+    expect(imageGenerationStore.getSettings().approvalMode).toBe("always_allow");
+    expect(
+      imageGenerationStore.getSettings().profiles.find((row) => row.id === imageProfile.id),
+    ).toMatchObject({
       model: "gpt-image-2.5-sunburst",
       chatModel: "gpt-6-luna",
-    });
-    await hooks.applySettingsPayload({
-      ...imagePayload,
-      imageGeneration: {
-        ...imagePayload.imageGeneration,
-        approvalMode: "always_ask",
-        profiles: imagePayload.imageGeneration.profiles.map((row) => row.id === imageProfile.id
-          ? { ...row, model: "gpt-image-2.5-flare", chatModel: "gpt-5.6-sol" }
-          : row),
-      },
-    });
-    expect(imageGenerationStore.getSettings().approvalMode).toBe("always_ask");
-    expect(imageGenerationStore.getSettings().profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
-      model: "gpt-image-2.5-flare",
-      chatModel: "gpt-5.6-sol",
-    });
-    await hooks.applySettingsPayload({
-      ...imagePayload,
-      imageGeneration: {
-        ...imagePayload.imageGeneration,
-        profiles: imagePayload.imageGeneration.profiles.map((row) => {
-          if (row.id !== imageProfile.id) return row;
-          const { chatModel, ...legacy } = row;
-          return { ...legacy, model: "gpt-image-2" };
-        }),
-      },
-    });
-    expect(imageGenerationStore.getSettings().profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
-      model: "gpt-image-2.6-flare",
-      chatModel: "gpt-5.6-sol",
     });
 
     // Collect: provider key + provider-proxy secret.
@@ -267,7 +258,7 @@ test.skipIf(!sqliteAvailable)("desktop sync hooks carry package script args and 
   const codec = createLocalSecretCodec();
   const packageScriptArgsStore = createPackageScriptArgsStore(path.join(dir, "package-script-args.json"));
   const hooks = createDesktopSettingsSyncHooks({
-    providerStore: await createProviderStore(dbPath),
+    providerStore: await createProviderStore(dbPath, testProviderCodec),
     asrSettingsStore: await createAsrSettingsStore(dbPath),
     imageGenerationStore: await createImageGenerationStore(dbPath),
     workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
@@ -322,7 +313,7 @@ test.skipIf(!sqliteAvailable)(
     const codec = createLocalSecretCodec();
     const proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath);
     const hooks = createDesktopSettingsSyncHooks({
-      providerStore: await createProviderStore(dbPath),
+      providerStore: await createProviderStore(dbPath, testProviderCodec),
       asrSettingsStore: await createAsrSettingsStore(dbPath),
       imageGenerationStore: await createImageGenerationStore(dbPath),
       workflowSettingsStore: await createWorkflowSettingsStore(dbPath),

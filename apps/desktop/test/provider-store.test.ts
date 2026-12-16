@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { removeTempDirectory } from "./helpers/temp-directory";
 
 const sqliteAvailable = await (async () => {
@@ -19,7 +20,7 @@ test.skipIf(!sqliteAvailable)("legacy route protocol conflict requires model con
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-candidate-protocol-migration-"));
   const filename = path.join(dir, "eco.sqlite");
   try {
-    let store = await createProviderStore(filename);
+    let store = await createProviderStore(filename, testProviderCodec);
     const provider = store.saveProvider({
       name: "Mixed",
       baseUrl: "https://api.test",
@@ -40,12 +41,12 @@ test.skipIf(!sqliteAvailable)("legacy route protocol conflict requires model con
     });
     const db = new DatabaseSync(filename);
     try {
-      db.exec("ALTER TABLE provider_candidate_models DROP COLUMN endpoint_id");
+      db.exec("DROP INDEX provider_candidate_identity; ALTER TABLE provider_candidate_models DROP COLUMN endpoint_id");
       db.prepare("UPDATE provider_candidate_models SET api_compat = NULL WHERE id = ?").run(candidate.id);
     } finally {
       db.close();
     }
-    store = await createProviderStore(filename);
+    store = await createProviderStore(filename, testProviderCodec);
     expect(store.listCandidateModels(provider.id)[0]?.apiCompat).toBeUndefined();
     expect(() =>
       store.saveCandidateModel({ id: candidate.id, providerId: provider.id, modelId: "model" }),
@@ -68,7 +69,7 @@ test.skipIf(!sqliteAvailable)(
     const { DatabaseSync } = await import("node:sqlite");
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-candidate-remote-compaction-"));
     const filename = path.join(dir, "eco.sqlite");
-    let store = await createProviderStore(filename);
+    let store = await createProviderStore(filename, testProviderCodec);
     const provider = store.saveProvider({
       name: "Responses",
       baseUrl: "https://example.test",
@@ -86,14 +87,14 @@ test.skipIf(!sqliteAvailable)(
     try {
       // Simulate the pre-upgrade schema with a real candidate row.
       db.exec("ALTER TABLE provider_candidate_models DROP COLUMN manual_supports_remote_compaction");
-      store = await createProviderStore(filename);
+      store = await createProviderStore(filename, testProviderCodec);
       expect(store.listCandidateModels(provider.id)[0]?.manualSpec).toEqual(legacy.manualSpec);
       const remote = store.saveCandidateModel({
         providerId: provider.id,
         modelId: "remote",
         manualSpec: { supportsRemoteCompaction: true },
       });
-      store = await createProviderStore(filename);
+      store = await createProviderStore(filename, testProviderCodec);
       expect(
         store.listCandidateModels(provider.id).find((model) => model.id === remote.id)?.manualSpec
           ?.supportsRemoteCompaction,
@@ -132,7 +133,7 @@ test.skipIf(!sqliteAvailable)(
 
 test.skipIf(!sqliteAvailable)("provider version defaults to v1 and persists custom value", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-version-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const defaulted = store.saveProvider({
     name: "DefaultVersion",
@@ -172,7 +173,7 @@ test.skipIf(!sqliteAvailable)(
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-model-endpoints-"));
     try {
-      const store = await createProviderStore(path.join(dir, "eco.sqlite"));
+      const store = await createProviderStore(path.join(dir, "eco.sqlite"), testProviderCodec);
       const provider = store.saveProvider({
         name: "Mixed",
         baseUrl: "http://localhost:8000",
@@ -232,7 +233,7 @@ test.skipIf(!sqliteAvailable)(
       // Endpoint references keep following supplier changes after reopening storage.
       const updated = store.listProviders().find((entry) => entry.id === provider.id)!;
       store.saveProvider({ ...updated, baseUrl: "https://new.example.test", requestPath: "", version: "" });
-      const reopened = await createProviderStore(path.join(dir, "eco.sqlite"));
+      const reopened = await createProviderStore(path.join(dir, "eco.sqlite"), testProviderCodec);
       expect(
         reopened.listCandidateModels(provider.id).find((model) => model.id === response.id),
       ).toMatchObject({
@@ -249,7 +250,7 @@ test.skipIf(!sqliteAvailable)(
 
 test.skipIf(!sqliteAvailable)("fresh provider store does not auto-seed providers or routes", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-store-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const settings = store.getSettings();
   expect(settings.providers).toHaveLength(0);
@@ -260,7 +261,7 @@ test.skipIf(!sqliteAvailable)(
   "provider lookup and partial saves preserve subscription authentication",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-subscription-auth-"));
-    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
     const input = {
       id: "eco-coding-chatgpt",
       name: "ChatGPT OAuth",
@@ -305,7 +306,7 @@ test.skipIf(!sqliteAvailable)(
 
 test.skipIf(!sqliteAvailable)("route profiles have no active flag semantics", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-profiles-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const provider = store.saveProvider({
     name: "P",
@@ -344,7 +345,7 @@ test.skipIf(!sqliteAvailable)(
   "settings expose built-in agents without derived saved orchestrations",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-orchestration-"));
-    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
     const provider = store.saveProvider({
       name: "P",
@@ -378,7 +379,7 @@ test.skipIf(!sqliteAvailable)(
 
 test.skipIf(!sqliteAvailable)("provider token count mode is persisted explicitly", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-token-count-mode-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const provider = store.saveProvider({
     name: "P",
@@ -408,7 +409,7 @@ test.skipIf(!sqliteAvailable)("legacy local counting is read as native server co
   const { DatabaseSync } = await import("node:sqlite");
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-native-count-migration-"));
   const filename = path.join(dir, "eco.sqlite");
-  const store = await createProviderStore(filename);
+  const store = await createProviderStore(filename, testProviderCodec);
   const provider = store.saveProvider({
     name: "P",
     baseUrl: "https://example.test",
@@ -443,7 +444,7 @@ test.skipIf(!sqliteAvailable)("legacy local counting is read as native server co
 
 test.skipIf(!sqliteAvailable)("candidate model manual pricing preserves zero values", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-candidate-zero-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const provider = store.saveProvider({
     name: "P",
@@ -479,7 +480,7 @@ test.skipIf(!sqliteAvailable)(
   "upstream model sync adds candidates without overwriting manual metadata",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-candidate-sync-"));
-    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
     const provider = store.saveProvider({
       id: "eco-coding-chatgpt",
       name: "ChatGPT OAuth",
@@ -518,7 +519,7 @@ test.skipIf(!sqliteAvailable)(
 
 test.skipIf(!sqliteAvailable)("deletes the only unreferenced provider and its candidate models", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-delete-only-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const provider = store.saveProvider({
     name: "Only",
@@ -542,7 +543,7 @@ test.skipIf(!sqliteAvailable)(
   "deleting a provider removes legacy route profiles that reference it",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-delete-route-"));
-    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
     const provider = store.saveProvider({
       name: "Referenced",
@@ -577,7 +578,7 @@ test.skipIf(!sqliteAvailable)(
 
 test.skipIf(!sqliteAvailable)("deleting an unreferenced provider does not rewrite routes", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-delete-unreferenced-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const retained = store.saveProvider({
     name: "Retained",
@@ -614,14 +615,14 @@ test.skipIf(!sqliteAvailable)("deleting an unreferenced provider does not rewrit
 
 test.skipIf(!sqliteAvailable)("rejects deleting an unknown provider", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-delete-missing-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   expect(() => store.deleteProvider("missing")).toThrow("找不到 Provider：missing");
 });
 
 test.skipIf(!sqliteAvailable)("per-provider upstream proxy persists, validates, and clears", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-proxy-"));
-  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"));
+  const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
 
   const saved = store.saveProvider({
     name: "ProxyProvider",
@@ -686,7 +687,7 @@ test.skipIf(!sqliteAvailable)(
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-endpoint-rollback-"));
     try {
-      const store = await createProviderStore(path.join(dir, "eco.sqlite"));
+      const store = await createProviderStore(path.join(dir, "eco.sqlite"), testProviderCodec);
       const provider = store.saveProvider({
         name: "Rollback",
         baseUrl: "https://old.test",
@@ -716,7 +717,7 @@ test.skipIf(!sqliteAvailable)(
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-endpoint-reference-migration-"));
     const filename = path.join(dir, "eco.sqlite");
     try {
-      let store = await createProviderStore(filename);
+      let store = await createProviderStore(filename, testProviderCodec);
       const provider = store.saveProvider({
         name: "Migration",
         baseUrl: "https://supplier.test",
@@ -730,14 +731,14 @@ test.skipIf(!sqliteAvailable)(
       const two = store.saveCandidateModel({ providerId: provider.id, modelId: "two" });
       const db = new DatabaseSync(filename);
       try {
-        db.exec("ALTER TABLE provider_candidate_models DROP COLUMN endpoint_id");
+        db.exec("DROP INDEX provider_candidate_identity; ALTER TABLE provider_candidate_models DROP COLUMN endpoint_id");
         db.prepare(
           "UPDATE provider_candidate_models SET base_url = ?, request_path = ?, version = 'v1', api_compat = 'openai_responses'",
         ).run(provider.baseUrl, "/default");
         db.prepare(
           "UPDATE provider_candidate_models SET request_path = '/anthropic', api_compat = 'anthropic' WHERE id IN (?, ?)",
         ).run(one.id, two.id);
-        store = await createProviderStore(filename);
+        store = await createProviderStore(filename, testProviderCodec);
         const candidates = store.listCandidateModels(provider.id);
         expect(candidates.find((model) => model.id === original.id)?.endpointId).toBe("default");
         expect(candidates.find((model) => model.id === one.id)?.endpointId).toBe(
@@ -757,7 +758,7 @@ test.skipIf(!sqliteAvailable)(
           )
           .get(one.id);
         expect(row).toMatchObject({ base_url: null, request_path: null, version: null, api_compat: null });
-        const reopened = await createProviderStore(filename);
+        const reopened = await createProviderStore(filename, testProviderCodec);
         expect(reopened.getCandidateModel(two.id)?.endpointId).toBe(
           store.getCandidateModel(one.id)?.endpointId,
         );

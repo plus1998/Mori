@@ -1273,6 +1273,17 @@ const api = {
   deleteRouteProfile(profileId: string): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.modelRouteProfileDelete, profileId);
   },
+  listMediaCandidates(
+    capability: import("../shared/media-candidates").MediaCapability,
+  ): Promise<import("../shared/media-candidates").MediaCandidateOption[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.mediaCandidatesList, capability);
+  },
+  listCandidateReferences(candidateModelId: string): Promise<string[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelReferences, candidateModelId);
+  },
+  testCandidateConnection(candidateModelId: string, confirmedBillable = false): Promise<TestProviderConnectionResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelTest, candidateModelId, confirmedBillable);
+  },
   listCandidateModels(providerId: string): Promise<CandidateModelView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelList, providerId);
   },
@@ -1285,8 +1296,8 @@ const api = {
   reorderCandidateModels(providerId: string, orderedIds: string[]): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelReorder, providerId, orderedIds);
   },
-  bulkImportCandidateModels(providerId: string, modelIds: string[]): Promise<CandidateModelView[]> {
-    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelBulkImport, providerId, modelIds);
+  bulkImportCandidateModels(providerId: string, modelIds: string[], endpointId?: string): Promise<CandidateModelView[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelBulkImport, providerId, modelIds, endpointId);
   },
   getCodexModelCatalog(): Promise<CodexModelCatalogSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexModelCatalogGet);
@@ -1885,6 +1896,9 @@ const api = {
   },
   saveAsrInputDevice(settings: AsrInputDeviceSaveInput): Promise<AsrProfilesSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.asrInputDeviceSave, settings);
+  },
+  cancelAsrTranscription(requestId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.asrTranscribeCancel, requestId);
   },
   transcribeAsr(request: AsrTranscribeRequest): Promise<AsrTranscribeResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.asrTranscribe, request);

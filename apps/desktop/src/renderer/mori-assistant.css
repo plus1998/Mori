@@ -3503,6 +3503,11 @@
   gap: 8px;
 }
 
+.mori-mem-editor-head strong,
+.mori-mem-editor .mori-mem-desc {
+  overflow-wrap: anywhere;
+}
+
 .mori-mem-editor-head strong {
   font-size: 13px;
   font-weight: 600;

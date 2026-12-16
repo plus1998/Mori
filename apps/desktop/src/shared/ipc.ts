@@ -412,6 +412,9 @@ export const IPC_CHANNELS = {
   billingRouteCapabilities: "billing:route-capabilities",
   billingModelsDevList: "billing:models-dev-list",
   candidateModelList: "candidate-model:list",
+  candidateModelReferences: "candidate-model:references",
+  candidateModelTest: "candidate-model:test",
+  mediaCandidatesList: "candidate-model:list-media",
   candidateModelSave: "candidate-model:save",
   candidateModelDelete: "candidate-model:delete",
   candidateModelReorder: "candidate-model:reorder",
@@ -451,6 +454,7 @@ export const IPC_CHANNELS = {
   asrProfileActivate: "asr-profile:activate",
   asrInputDeviceSave: "asr-input-device:save",
   asrTranscribe: "asr:transcribe",
+  asrTranscribeCancel: "asr:transcribe-cancel",
   asrSettingsGetStatus: "asr-settings:get-status",
   asrSettingsGetClientConfig: "asr-settings:get-client-config",
   storageGetUsage: "storage:get-usage",
@@ -941,7 +945,17 @@ export type ImageViewReadResult =
 /** ASR upstream protocol: Qwen-style chat completions, OpenAI audio transcriptions, or Doubao Voice. */
 export type AsrApiMode = "chat_completions" | "audio_transcriptions" | "doubao";
 
-export interface AsrSettingsSnapshot {
+/** Display metadata only. Never send a resolved credential or proxy to the renderer. */
+export interface AsrBindingSummary {
+  candidateModelId?: string;
+  providerName?: string;
+  apiCompat?: import("./asr").AsrCandidateProtocol;
+  bindingState?: "ready" | "unbound" | "pending" | "unavailable";
+  /** Opaque, credential-independent target identity captured before recording. */
+  targetId?: string;
+}
+
+export interface AsrSettingsSnapshot extends AsrBindingSummary {
   endpoint: string;
   apiMode: AsrApiMode;
   model: string;
@@ -963,23 +977,22 @@ export interface AsrSettingsStatus {
 }
 
 export interface AsrSettingsInput {
-  endpoint: string;
-  apiMode?: AsrApiMode;
-  model: string;
+  candidateModelId?: string;
+  /** Edit the current prompt without choosing, enabling, or changing any model. */
+  promptOnly?: true;
+  /** Explicitly disable this binding without restoring legacy credentials. */
+  disconnect?: boolean;
   systemPrompt: string;
-  /** Empty means keep the existing key. */
+  /** Legacy import only. The IPC save handlers accept a candidate binding instead. */
+  endpoint?: string;
+  apiMode?: AsrApiMode;
+  model?: string;
   apiKey?: string;
 }
 
-export interface AsrClientConfig {
-  endpoint: string;
-  apiMode: AsrApiMode;
-  model: string;
-  systemPrompt: string;
-  apiKey: string;
-}
-
-export interface AsrProfileSnapshot {
+export interface AsrProfileSnapshot extends AsrBindingSummary {
+  /** Explicitly detached; different from an old profile that has yet to migrate. */
+  disconnected?: boolean;
   id: string;
   name: string;
   endpoint: string;
@@ -998,16 +1011,10 @@ export interface AsrProfilesSnapshot {
   apiKeyEncryptionAvailable: boolean;
 }
 
-export interface AsrProfileSaveInput {
+export interface AsrProfileSaveInput extends AsrSettingsInput {
   /** Omit to create a new profile. */
   id?: string;
   name: string;
-  endpoint: string;
-  apiMode?: AsrApiMode;
-  model: string;
-  systemPrompt: string;
-  /** Empty means keep the key of this same profile; a new profile remains keyless. */
-  apiKey?: string;
 }
 
 export interface AsrProfileDeleteRequest {
@@ -1027,6 +1034,9 @@ export interface AsrTranscribeRequest {
   audioWavBase64: string;
   /** Pins transcription to the profile selected when recording started. */
   profileId?: string;
+  candidateModelId?: string;
+  targetId?: string;
+  requestId?: string;
 }
 
 export interface AsrTranscribeResult {
@@ -1865,7 +1875,7 @@ export interface IntegratedWebSearchTestResult {
 }
 
 import type { AgentTemplate } from "./agent-orchestration";
-import type { UpstreamApiCompat } from "./api-compat";
+import type { ModelCapability, UpstreamApiCompat } from "./api-compat";
 import type { WebSearchApprovalMode } from "./integrated-web-search";
 import type { ProviderTokenCountMode } from "./provider-token-count";
 import type { ThreadRuntimeConfig, ThreadRuntimeConfigInput } from "./thread-runtime-config";
@@ -1940,6 +1950,9 @@ export interface CursorApiKeyImportResult {
 
 /** Additional supplier-owned endpoints. An omitted baseUrl follows the supplier address. */
 export interface ProviderEndpoint {
+  /** Device-local consent for sending this provider's credentials to an alternative origin. */
+  credentialOrigin?: string;
+  versionPolicy?: "append" | "none";
   id: string;
   name: string;
   baseUrl?: string;
@@ -1950,6 +1963,8 @@ export interface ProviderEndpoint {
 }
 
 export interface ProviderConfigInput {
+  /** Transient approval for reusing a saved credential after editing the provider's origin. */
+  confirmedCredentialOrigin?: string;
   endpoints?: ProviderEndpoint[];
   id?: string;
   name: string;
@@ -1982,6 +1997,7 @@ export interface ProviderConfigInput {
 }
 
 export interface ProviderConfigView {
+  credentialError?: string;
   endpoints?: ProviderEndpoint[];
   id: string;
   name: string;
@@ -2005,6 +2021,7 @@ export interface ProviderConfigView {
 }
 
 export type ProviderDeleteReferenceKind =
+  | "candidate_binding"
   | "route_profile"
   | "subagent_orchestration"
   | "active_thread";
@@ -2055,6 +2072,7 @@ export interface RouteManualSpec {
 }
 
 export interface CandidateModelInput {
+  capabilities?: ModelCapability[];
   /** Supplier endpoint reference; "default" follows its default endpoint. */
   endpointId?: string;
   id?: string;
@@ -2073,6 +2091,8 @@ export interface CandidateModelInput {
 }
 
 export interface CandidateModelView {
+  capabilities?: ModelCapability[];
+  versionPolicy?: "append" | "none";
   endpointId?: string;
   id: string;
   providerId: string;

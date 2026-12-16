@@ -11,6 +11,9 @@ import type {
   RoutePricingHint,
   RuntimeRoleRouteConfig,
 } from "../shared/ipc";
+import { isChatApiCompat, normalizeModelCapabilities, type ModelCapability } from "../shared/api-compat";
+import { CandidateCapabilities } from "./CandidateCapabilities";
+import { endpointLabel, providerErrorText, referenceList } from "./candidate-model-controls";
 import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
 import {
   isRateFormValueValid,
@@ -21,7 +24,6 @@ import {
   tryFormToManualSpec,
 } from "./agent-resource-manual-spec-form";
 import { shortcutMatches } from "./keyboard-shortcuts";
-import { CustomSelect } from "./components/CustomSelect";
 import { ModelCascadeSelect } from "./ModelCascadeSelect";
 import { ModelManualSpecPanel } from "./ModelManualSpecPanel";
 
@@ -37,7 +39,8 @@ interface CandidateModelEditorProps {
   modelsDevOptions: readonly ModelsDevModelOption[];
   modelsDevLoading: boolean;
   busy?: boolean | undefined;
-  beforeSave: () => Promise<unknown>;
+  onSavingChange: (busy: boolean) => void;
+  error?: string | undefined;
   onClose: () => void;
   onSaved: (candidateId: string) => void;
   onError: (message: string) => void;
@@ -78,8 +81,9 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
       candidate,
       modelsDevOptions,
       modelsDevLoading,
-      busy,
-      beforeSave,
+      busy: parentBusy,
+      error,
+      onSavingChange,
       onClose,
       onSaved,
       onError,
@@ -88,8 +92,11 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
   ) {
     const { t } = useTranslation();
     const [modelId, setModelId] = useState(candidate.modelId);
-    const [endpointId, setEndpointId] = useState(candidate.endpointId ?? "default");
+    const endpointId = candidate.endpointId ?? "default";
     const endpoint = endpoints.find((entry) => entry.id === endpointId);
+    const [capabilities, setCapabilities] = useState<ModelCapability[] | undefined>(candidate.capabilities);
+    const chatProtocol = isChatApiCompat(endpoint?.apiCompat);
+    const showChatSpec = chatProtocol && (!capabilities || capabilities.includes("chat"));
     const [displayName, setDisplayName] = useState(candidate.displayName ?? "");
     const [mapping, setMapping] = useState<ModelsDevMapping | undefined>(candidate.modelsDevMapping);
     const [form, setForm] = useState<ManualSpecFormFields>(() =>
@@ -98,6 +105,9 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
     const [autoCapability, setAutoCapability] = useState<RouteCapabilityHint | undefined>(undefined);
     const [autoPricing, setAutoPricing] = useState<RoutePricingHint | undefined>(undefined);
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
+    const specEdited = useRef(false);
+    const busy = parentBusy || saving;
     const candidateRef = useRef(candidate);
     candidateRef.current = candidate;
 
@@ -135,15 +145,15 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
           }
           setAutoCapability(hints.capability);
           setAutoPricing(hints.pricing);
-          if (replaceForm) {
+          if (replaceForm && !specEdited.current) {
             setForm((current) => ({
               ...prefillManualSpecFormFromHints(hints.capability, hints.pricing),
               supportsNativeWebSearch: current.supportsNativeWebSearch,
               supportsRemoteCompaction: current.supportsRemoteCompaction,
             }));
           }
-        } catch (error) {
-          console.error("Failed to resolve candidate model hints:", error);
+        } catch {
+          // Optional reference data should not prevent manual editing or expose upstream errors.
         }
       },
       [providerId],
@@ -155,51 +165,72 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
     // 外层用 key={candidate.id} 挂载，切换编辑对象会重新挂载；这里只拉一次 catalog 参考值。
     useEffect(() => {
       const target = candidateRef.current;
-      void loadHintsRef.current(target.id, target.modelId, target.modelsDevMapping, !target.manualSpec);
-    }, []);
+      if (chatProtocol) void loadHintsRef.current(target.id, target.modelId, target.modelsDevMapping, !target.manualSpec);
+    }, [chatProtocol]);
 
     const handleMappingChange = async (next: ModelsDevMapping | undefined) => {
+      specEdited.current = false;
       setMapping(next);
       await loadHints(candidate.id, modelId.trim() || candidate.modelId, next, true);
     };
 
     const modelIdMissing = !modelId.trim();
     const hasInvalidField =
-      !endpoint ||
-      !isTokenFormValueValid(form.contextTokens) ||
+      showChatSpec && (!isTokenFormValueValid(form.contextTokens) ||
       !isTokenFormValueValid(form.maxOutputTokens) ||
       !isRateFormValueValid(form.inputPerM) ||
       !isRateFormValueValid(form.outputPerM) ||
       !isRateFormValueValid(form.cacheReadPerM) ||
       !isRateFormValueValid(form.cacheWritePerM) ||
-      !isRateFormValueValid(form.priceMultiplier);
+      !isRateFormValueValid(form.priceMultiplier));
 
     const persist = useCallback(async () => {
-      if (modelIdMissing) {
-        throw new Error(t("modelSpec.modelIdRequired"));
-      }
+      if (savingRef.current || parentBusy) throw new Error(t("common.loading"));
+      if (!endpoint) throw new Error(t("candidateModels.missingEndpoint"));
+      if (modelIdMissing) throw new Error(t("modelSpec.modelIdRequired"));
       if (hasInvalidField) {
         throw new Error(t("modelSpec.validation.positiveNumber", { field: t("modelSpec.pricingPerM") }));
       }
+      const nextCapabilities = normalizeModelCapabilities(endpoint.apiCompat, capabilities);
+      const priorCapabilities = candidate.capabilities ?? normalizeModelCapabilities(endpoint.apiCompat);
       const input: CandidateModelInput = {
         id: candidate.id,
         providerId,
         modelId: modelId.trim(),
         endpointId,
+        capabilities: nextCapabilities,
         sortOrder: candidate.sortOrder,
       };
       const trimmedDisplayName = displayName.trim();
       if (trimmedDisplayName) input.displayName = trimmedDisplayName;
       if (mapping) input.modelsDevMapping = mapping;
-      const manualSpec = tryFormToManualSpec(form);
+      const manualSpec = chatProtocol && specEdited.current ? tryFormToManualSpec(form) : candidate.manualSpec;
       if (manualSpec) input.manualSpec = manualSpec;
-      await beforeSave();
-      await window.eco!.saveCandidateModel(input);
-      onSaved(candidate.id);
+
+      savingRef.current = true;
+      setSaving(true);
+      onSavingChange(true);
+      try {
+        if (input.modelId !== candidate.modelId || priorCapabilities.some((item) => !nextCapabilities.includes(item))) {
+          const references = await window.eco!.listCandidateReferences(candidate.id);
+          if (references.length) {
+            throw new Error(t("candidateModels.inUse", {
+              references: referenceList(references, t),
+            }));
+          }
+        }
+        await window.eco!.saveCandidateModel(input);
+        onSaved(candidate.id);
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+        onSavingChange(false);
+      }
     }, [
-      candidate.id,
-      candidate.sortOrder,
-      beforeSave,
+      candidate,
+      capabilities,
+      chatProtocol,
+      endpoint,
       endpointId,
       displayName,
       form,
@@ -208,30 +239,30 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
       modelId,
       modelIdMissing,
       onSaved,
+      onSavingChange,
+      parentBusy,
       providerId,
       t,
     ]);
 
     const handleSave = useCallback(async () => {
-      setSaving(true);
       try {
         await persist();
       } catch (error) {
-        onError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setSaving(false);
+        onError(providerErrorText(error));
       }
     }, [onError, persist]);
 
     useImperativeHandle(
       ref,
       () => ({
-        hasPendingEdits: () => true,
+        hasPendingEdits: () => modelId !== candidate.modelId || displayName !== (candidate.displayName ?? "") ||
+          specEdited.current || mapping !== candidate.modelsDevMapping || capabilities !== candidate.capabilities,
         savePendingEdits: async () => {
           await persist();
         },
       }),
-      [persist],
+      [candidate, capabilities, displayName, mapping, modelId, persist],
     );
 
     // ⌘/Ctrl + S 保存，Esc 取消（只在弹窗内部生效，且优先于弹窗自身的 Esc 关闭）
@@ -244,18 +275,18 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
         if (shortcutMatches(event, "model-save")) {
           event.preventDefault();
           event.stopPropagation();
-          void handleSave();
+          if (!busy) void handleSave();
           return;
         }
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          if (!busy) onClose();
         }
       };
       document.addEventListener("keydown", onKeyDown, true);
       return () => document.removeEventListener("keydown", onKeyDown, true);
-    }, [handleSave, onClose]);
+    }, [busy, handleSave, onClose]);
 
     const autoResolvedMapping = autoCapability?.resolvedModelsDevMapping;
     const autoResolvedLabel = autoCapability?.resolvedModelsDevLabel;
@@ -285,6 +316,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
             type="button"
             className="mcp-icon-button"
             onClick={onClose}
+            disabled={busy}
             aria-label={t("candidateModels.cancelEdit")}
             title={t("candidateModels.cancelEdit")}
           >
@@ -297,7 +329,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
             <h4 className="provider-form-section-title">{t("candidateModels.sectionIdentity")}</h4>
             <label className="mcp-field">
               <span className="mcp-field-label">
-                Model ID
+                {endpoint?.apiCompat.startsWith("doubao_") ? t("candidateModels.resourceId") : "Model ID"}
                 <span className="candidate-editor-required" aria-hidden>
                   *
                 </span>
@@ -325,105 +357,98 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
             </label>
           </section>
 
-          <section className="provider-form-section">
-            <h4 className="provider-form-section-title">{t("candidateModels.sectionEndpoint")}</h4>
-            <label className="mcp-field">
-              <span className="mcp-field-label">{t("candidateModels.supplierEndpoint")}</span>
-              <CustomSelect
-                className="mcp-field-input"
-                value={endpointId}
+          {endpoint && (
+            <section className="candidate-editor-section">
+              <h4 className="candidate-editor-section-title">{t("candidateModels.capabilities")}</h4>
+              <span className="mcp-field-hint">{endpointLabel(endpoint)}</span>
+              <CandidateCapabilities
+                protocol={endpoint.apiCompat}
+                capabilities={capabilities}
                 disabled={busy}
-                onChange={(event) => setEndpointId(event.target.value)}
-              >
-                {endpoints.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.name} · {entry.apiCompat}
-                  </option>
-                ))}
-              </CustomSelect>
-              <span className="mcp-field-hint">{t("candidateModels.endpointReferenceHint")}</span>
-              {endpoint ? (
-                <code className="mcp-field-hint">
-                  {endpoint.baseUrl}
-                  {endpoint.requestPath}/{endpoint.version}
-                </code>
-              ) : null}
-            </label>
-          </section>
+                onChange={setCapabilities}
+              />
+            </section>
+          )}
 
-          <section className="candidate-editor-section">
-            <h4 className="candidate-editor-section-title">{t("modelSpec.modelsDevMapping")}</h4>
-            <ModelCascadeSelect
-              value={
-                mapping
-                  ? {
-                      key: `${mapping.providerKey}::${mapping.modelId}`,
-                      providerId: mapping.providerKey,
-                      modelId: mapping.modelId,
-                    }
-                  : undefined
-              }
-              secondaryValue={
-                autoResolvedMapping
-                  ? {
-                      key: `${autoResolvedMapping.providerKey}::${autoResolvedMapping.modelId}`,
-                      providerId: autoResolvedMapping.providerKey,
-                      modelId: autoResolvedMapping.modelId,
-                    }
-                  : undefined
-              }
-              options={cascadeOptions}
-              loading={modelsDevLoading}
-              disabled={busy}
-              clearable
-              clearLabel={
-                autoMatchSummary
-                  ? `${t("modelsDevSelect.auto")}${t("modelsDevSelect.currentMatch", { model: autoMatchSummary })}`
-                  : `${t("modelsDevSelect.auto")}${t("modelsDevSelect.inferFromId")}`
-              }
-              placeholder={t("modelsDevSelect.placeholder")}
-              renderExtra={
-                autoMatchedKey && !hasManualMapping
-                  ? (option) =>
-                      option.key === autoMatchedKey ? (
-                        <span className="model-cascade-model-extra">
-                          {t("modelsDevSelect.autoMatchedSuffix")}
-                        </span>
-                      ) : null
-                  : undefined
-              }
-              footer={
-                manualLabel ? (
-                  <p className="model-cascade-hint">
-                    {t("modelsDevSelect.manualMapping", { model: manualLabel })}
-                  </p>
-                ) : autoMatchSummary ? (
-                  <p className="model-cascade-hint">
-                    {t("modelsDevSelect.autoMatch", { model: autoMatchSummary })}
-                  </p>
-                ) : (
-                  <p className="model-cascade-hint is-unresolved">{t("modelsDevSelect.unresolved")}</p>
-                )
-              }
-              onChange={(selection) =>
-                void handleMappingChange(
-                  selection ? { providerKey: selection.providerId, modelId: selection.modelId } : undefined,
-                )
-              }
+          {showChatSpec && <>
+            <section className="candidate-editor-section">
+              <h4 className="candidate-editor-section-title">{t("modelSpec.modelsDevMapping")}</h4>
+              <ModelCascadeSelect
+                value={
+                  mapping
+                    ? {
+                        key: `${mapping.providerKey}::${mapping.modelId}`,
+                        providerId: mapping.providerKey,
+                        modelId: mapping.modelId,
+                      }
+                    : undefined
+                }
+                secondaryValue={
+                  autoResolvedMapping
+                    ? {
+                        key: `${autoResolvedMapping.providerKey}::${autoResolvedMapping.modelId}`,
+                        providerId: autoResolvedMapping.providerKey,
+                        modelId: autoResolvedMapping.modelId,
+                      }
+                    : undefined
+                }
+                options={cascadeOptions}
+                loading={modelsDevLoading}
+                disabled={busy}
+                clearable
+                clearLabel={
+                  autoMatchSummary
+                    ? `${t("modelsDevSelect.auto")}${t("modelsDevSelect.currentMatch", { model: autoMatchSummary })}`
+                    : `${t("modelsDevSelect.auto")}${t("modelsDevSelect.inferFromId")}`
+                }
+                placeholder={t("modelsDevSelect.placeholder")}
+                renderExtra={
+                  autoMatchedKey && !hasManualMapping
+                    ? (option) =>
+                        option.key === autoMatchedKey ? (
+                          <span className="model-cascade-model-extra">
+                            {t("modelsDevSelect.autoMatchedSuffix")}
+                          </span>
+                        ) : null
+                    : undefined
+                }
+                footer={
+                  manualLabel ? (
+                    <p className="model-cascade-hint">
+                      {t("modelsDevSelect.manualMapping", { model: manualLabel })}
+                    </p>
+                  ) : autoMatchSummary ? (
+                    <p className="model-cascade-hint">
+                      {t("modelsDevSelect.autoMatch", { model: autoMatchSummary })}
+                    </p>
+                  ) : (
+                    <p className="model-cascade-hint is-unresolved">{t("modelsDevSelect.unresolved")}</p>
+                  )
+                }
+                onChange={(selection) =>
+                  void handleMappingChange(
+                    selection ? { providerKey: selection.providerId, modelId: selection.modelId } : undefined,
+                  )
+                }
+              />
+            </section>
+
+            <ModelManualSpecPanel
+              variant="editor"
+              value={form}
+              {...(autoCapability ? { autoCapability } : {})}
+              {...(autoPricing ? { autoPricing } : {})}
+              {...(mapping ? { mapping } : {})}
+              {...(busy !== undefined ? { disabled: busy } : {})}
+              onChange={(patch) => {
+                specEdited.current = true;
+                setForm((prev) => ({ ...prev, ...patch }));
+              }}
             />
-          </section>
-
-          <ModelManualSpecPanel
-            variant="editor"
-            value={form}
-            {...(autoCapability ? { autoCapability } : {})}
-            {...(autoPricing ? { autoPricing } : {})}
-            {...(mapping ? { mapping } : {})}
-            {...(busy !== undefined ? { disabled: busy } : {})}
-            onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
-          />
+          </>}
         </div>
 
+        {error && <div className="provider-form-error candidate-editor-save-error" role="alert">{error}</div>}
         <footer className="candidate-editor-footer">
           <span className="candidate-editor-hint">{t("modelSpec.shortcutHint")}</span>
           <div className="candidate-editor-actions">
@@ -433,7 +458,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
             <button
               type="button"
               className="mcp-save-button candidate-editor-save"
-              disabled={busy || saving || modelIdMissing || hasInvalidField}
+              disabled={busy || !endpoint || capabilities?.length === 0 || modelIdMissing || hasInvalidField}
               onClick={() => void handleSave()}
             >
               {t("common.save")}

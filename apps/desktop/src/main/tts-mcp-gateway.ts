@@ -19,7 +19,7 @@ import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser
 import { BrowserMcpToolClaimRouter } from "./browser-mcp-router";
 import { buildEcoHttpCodexServer, buildEcoHttpInjection } from "./mcp-http-descriptor";
 import { handleMcpStreamableHttpRequest, type McpToolDefinition } from "./mcp-streamable-http";
-import { generateSpeechToWorkspace, normalizeTtsToolInput } from "./tts-client";
+import { generateSpeechToWorkspace, normalizeTtsToolInput, validateTtsDelivery } from "./tts-client";
 import type { TtsStore } from "./tts-store";
 
 const CONTROL_SECRET_HEADER = "X-Eco-Tts-Control-Secret";
@@ -59,7 +59,7 @@ export class TtsMcpGateway {
 
   /** Stable process-global definition written to Codex config.toml. */
   async resolveGlobalCodexServer(): Promise<CodexMcpServerForConfigSync | undefined> {
-    if (!this.deps.store.getSettings().enabled) {
+    if (!this.deps.store.isGenerationAvailable()) {
       return undefined;
     }
     await this.start();
@@ -74,8 +74,7 @@ export class TtsMcpGateway {
   }
 
   async resolveInjection(input: { threadId: string; sessionEnabled: boolean }): Promise<TtsMcpInjection> {
-    const settings = this.deps.store.getSettings();
-    if (!settings.enabled || !input.sessionEnabled) {
+    if (!input.sessionEnabled || !this.deps.store.isGenerationEnabled()) {
       this.auth.revokeThread(input.threadId);
       return { enabled: false, serverName: ECO_TTS_MCP_SERVER };
     }
@@ -109,6 +108,7 @@ export class TtsMcpGateway {
         promptAppend: buildTtsPromptAppend(config),
       };
     } catch (error) {
+      this.auth.revokeThread(input.threadId);
       return {
         enabled: false,
         serverName: ECO_TTS_MCP_SERVER,
@@ -308,18 +308,9 @@ export class TtsMcpGateway {
     const { threadId, workspacePath, generationRoot, toolUseId } = context;
     const { signal } = options;
     signal?.throwIfAborted();
-    if (!this.deps.store.getSettings().enabled) throw new Error("语音生成集成已关闭。");
-    const config = this.deps.store.getActiveClientConfig();
-    const currentProfile = options.profileUpdatedAt
-      ? this.deps.store.getSettings().profiles.find((profile) => profile.id === config.profileId)
-      : undefined;
-    if (
-      (options.profileId && options.profileId !== config.profileId) ||
-      (options.profileUpdatedAt && options.profileUpdatedAt !== currentProfile?.updatedAt)
-    ) {
-      throw new Error("生成配置已改变，请刷新工具后重试。");
-    }
+    const config = this.deps.store.getGenerationClientConfig(options);
     const normalized = normalizeTtsToolInput(rawInput);
+    validateTtsDelivery(config, normalized);
     const { text, ...parameters } = normalized;
     const artifact = this.deps.store.createArtifact({
       threadId,

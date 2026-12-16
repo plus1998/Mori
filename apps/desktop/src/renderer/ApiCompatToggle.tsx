@@ -8,12 +8,8 @@ import {
   type UpstreamApiCompat,
 } from "../shared/api-compat";
 
-const API_COMPAT_ICONS: Record<UpstreamApiCompat, string> = {
-  system_one: "./provider-icons/system-one.png",
-  anthropic: "./provider-icons/claude.ico",
-  openai_responses: "./provider-icons/openai.svg",
-  openai_chat_completions: "./provider-icons/openai.svg",
-};
+import { useTranslation } from "react-i18next";
+import { protocolIcon } from "./EndpointCompatSelect";
 
 interface ApiCompatToggleProps {
   /** Runtime may still carry legacy `openai`; normalized before render. */
@@ -30,6 +26,7 @@ function apiCompatOption(value: UpstreamApiCompat | string | undefined) {
 }
 
 export function ApiCompatToggle({ value, onChange, getNextCompat, disabled }: ApiCompatToggleProps) {
+  const { t, i18n } = useTranslation();
   const wrapRef = useRef<HTMLSpanElement>(null);
   const [hovered, setHovered] = useState(false);
   const [tooltipPos, setTooltipPos] = useState({ top: 0, left: 0 });
@@ -40,8 +37,8 @@ export function ApiCompatToggle({ value, onChange, getNextCompat, disabled }: Ap
     : toggleUpstreamApiCompat(normalizedValue);
   const currentOption = apiCompatOption(normalizedValue);
   const nextOption = apiCompatOption(nextValue);
-  const currentLabel = currentOption?.label ?? normalizedValue;
-  const nextLabel = nextOption?.label ?? nextValue;
+  const currentLabel = currentOption?.label ?? API_COMPAT_THEME[normalizedValue].label;
+  const nextLabel = nextOption?.label ?? API_COMPAT_THEME[nextValue].label;
   const shortLabel = API_COMPAT_THEME[normalizedValue]?.label ?? normalizedValue;
 
   const updateTooltipPosition = useCallback(() => {
@@ -79,22 +76,22 @@ export function ApiCompatToggle({ value, onChange, getNextCompat, disabled }: Ap
         }}
       >
         <span className="api-compat-toggle-tooltip-line">
-          <strong>当前：</strong>
+          <strong>{t("candidateModels.currentProtocol")}</strong>
           {currentLabel}
         </span>
-        {currentOption?.hint ? (
+        {i18n.language.startsWith("zh") && currentOption?.hint ? (
           <span className="api-compat-toggle-tooltip-line api-compat-toggle-tooltip-hint">
             {currentOption.hint}
           </span>
         ) : null}
         <span className="api-compat-toggle-tooltip-line api-compat-toggle-tooltip-action">
-          点击切换为 {nextLabel}
+          {t("candidateModels.switchProtocol", { protocol: nextLabel })}
         </span>
       </span>,
       document.body,
     );
 
-    return (
+  return (
     <>
       <span
         ref={wrapRef}
@@ -108,12 +105,12 @@ export function ApiCompatToggle({ value, onChange, getNextCompat, disabled }: Ap
           type="button"
           className={`api-compat-tag api-compat-tag--${normalizedValue.replace(/_/g, "-")}`}
           disabled={disabled}
-          aria-label={`当前是 ${currentLabel}，点击切换为 ${nextLabel}`}
+          aria-label={[currentLabel, t("candidateModels.switchProtocol", { protocol: nextLabel })].join(", ")}
           onClick={() => onChange(nextValue)}
         >
           <img
             className="api-compat-tag-icon"
-            src={API_COMPAT_ICONS[normalizedValue]}
+            src={protocolIcon(normalizedValue)}
             alt=""
             aria-hidden="true"
             loading="lazy"

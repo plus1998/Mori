@@ -1,15 +1,19 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import { parseUpstreamProxyUrl } from "@eco/gateway";
 import {
   DOUBAO_ASR_DEFAULT_ENDPOINT,
   DOUBAO_ASR_REALTIME_MODEL,
+  type AsrCandidateProtocol,
+  asrProtocol,
   isAsrApiMode,
+  legacyAsrProtocol,
+  normalizeAsrSystemPrompt,
 } from "../shared/asr";
 import type {
   AsrApiMode,
-  AsrClientConfig,
   AsrInputDeviceSaveInput,
   AsrProfileSaveInput,
   AsrProfileSnapshot,
@@ -18,6 +22,85 @@ import type {
   AsrSettingsSnapshot,
   AsrSettingsStatus,
 } from "../shared/ipc";
+import type { MediaCandidateService, ResolvedMediaCandidate } from "./media-candidates";
+
+/** Private to main. Not an IPC response, a persistent profile or a cloud payload. */
+export interface AsrClientConfig {
+  endpoint: string;
+  apiMode: AsrApiMode;
+  model: string;
+  systemPrompt: string;
+  apiKey: string;
+  apiCompat?: AsrCandidateProtocol;
+  candidateModelId?: string;
+  targetId?: string;
+  proxyUrl?: string;
+}
+
+export function normalizeAsrProxyUrl(raw?: string): string | undefined {
+  try {
+    const value = parseUpstreamProxyUrl(raw);
+    if (!value) return undefined;
+    const proxy = new URL(value);
+    if ((proxy.pathname && proxy.pathname !== "/") || proxy.hash || proxy.search) {
+      throw new Error("invalid proxy path");
+    }
+    decodeURIComponent(proxy.username);
+    decodeURIComponent(proxy.password);
+    return value;
+  } catch {
+    // The generic proxy parser may include raw credentials in its error.
+    throw new Error("语音识别代理地址无效，请检查服务商代理设置。");
+  }
+}
+
+/** Accept only a provider-resolved root. Do not infer the transport from a newly bound model name. */
+export function asrCandidateConfig(route: ResolvedMediaCandidate, systemPrompt = ""): AsrClientConfig {
+  const { apiMode, apiCompat } = asrProtocol(route.apiCompat);
+  if (!route.capabilities.includes("asr") || !route.candidateModelId.trim()) {
+    throw new Error("该候选模型尚未声明语音识别能力，请检查服务商配置。");
+  }
+  if (!route.apiKey.trim()) throw new Error("语音识别服务商密钥不可用，请前往服务商设置。");
+  let url: URL;
+  try {
+    url = new URL(route.endpoint);
+  } catch {
+    throw new Error("语音识别端点地址无效，请检查服务商设置。");
+  }
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("语音识别端点必须使用不含凭据和查询参数的 HTTP(S) 地址。");
+  }
+  const endpoint = url.toString().replace(/\/+$/, "");
+  const model = normalizeAsrModel(route.modelId, apiMode);
+  const proxyUrl = normalizeAsrProxyUrl(route.proxyUrl);
+  const proxy = proxyUrl && new URL(proxyUrl);
+  const proxyTarget = proxy ? proxy.protocol + "//" + proxy.host : null;
+  // A credential rotation should work between capture and submit; a changed upstream or proxy destination should not.
+  const targetId = createHash("sha256")
+    .update(
+      JSON.stringify([
+        route.providerId,
+        route.candidateModelId,
+        route.endpointId,
+        endpoint,
+        apiCompat,
+        model,
+        proxyTarget,
+      ]),
+    )
+    .digest("hex");
+  return {
+    endpoint,
+    apiMode,
+    apiCompat,
+    model,
+    systemPrompt: normalizeAsrSystemPrompt(systemPrompt),
+    apiKey: route.apiKey,
+    candidateModelId: route.candidateModelId,
+    targetId,
+    ...(proxyUrl ? { proxyUrl } : {}),
+  };
+}
 
 export const ASR_MODEL = "qwen3-asr-flash";
 export const MAX_ASR_MODEL_LENGTH = 256;
@@ -31,7 +114,6 @@ const DOUBAO_ASR_MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 export type {
   AsrApiMode,
-  AsrClientConfig,
   AsrInputDeviceSaveInput,
   AsrProfileSaveInput,
   AsrProfileSnapshot,
@@ -48,6 +130,8 @@ export interface AsrSecretCodec {
 }
 
 interface AsrProfileRow {
+  /** NULL is a legacy/unassigned row; "" is an explicit disconnect and never migrates. */
+  candidate_model_id: string | null;
   id: string;
   name: string;
   endpoint: string;
@@ -85,6 +169,9 @@ export function normalizeAsrEndpoint(value: unknown, apiMode?: AsrApiMode): stri
   } catch {
     throw new Error("ASR Base URL 无效。");
   }
+  if (parsed.username || parsed.password) {
+    throw new Error("ASR Base URL 不得包含登录凭据。");
+  }
   parsed.search = "";
   parsed.hash = "";
   if (apiMode === "doubao") {
@@ -106,10 +193,6 @@ export function normalizeAsrEndpoint(value: unknown, apiMode?: AsrApiMode): stri
   }
   parsed.pathname = pathname || "/";
   return parsed.toString().replace(/\/+$/, "");
-}
-
-function normalizeSystemPrompt(value: unknown): string {
-  return typeof value === "string" ? value.trim().slice(0, 8_000) : "";
 }
 
 export function normalizeAsrModel(value: unknown, apiMode?: AsrApiMode): string {
@@ -171,18 +254,26 @@ export function defaultAsrSettings(encryptionAvailable = false): AsrSettingsSnap
 export async function createAsrSettingsStore(
   dbPath: string,
   secretCodec?: AsrSecretCodec,
+  candidates?: MediaCandidateService,
 ): Promise<AsrSettingsStore> {
   await fs.mkdir(path.dirname(dbPath), { recursive: true });
   const sqlite = await import("node:sqlite");
-  const store = new AsrSettingsStore(new sqlite.DatabaseSync(dbPath), secretCodec);
-  store.initialize();
-  return store;
+  const db = new sqlite.DatabaseSync(dbPath);
+  const store = new AsrSettingsStore(db, secretCodec, candidates);
+  try {
+    store.initialize();
+    return store;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export class AsrSettingsStore {
   constructor(
     private readonly db: DatabaseSyncType,
     private readonly secretCodec?: AsrSecretCodec,
+    private readonly candidates?: MediaCandidateService,
   ) {}
 
   initialize(): void {
@@ -204,6 +295,7 @@ export class AsrSettingsStore {
           model TEXT NOT NULL,
           system_prompt TEXT NOT NULL,
           encrypted_api_key TEXT NOT NULL DEFAULT '',
+          candidate_model_id TEXT,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
@@ -216,6 +308,12 @@ export class AsrSettingsStore {
         );
       `);
 
+      const schema = this.db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'asr_profiles'")
+        .get() as { sql: string } | undefined;
+      if (schema?.sql && !/\bcandidate_model_id\b/i.test(schema.sql)) {
+        this.db.exec("ALTER TABLE asr_profiles ADD COLUMN candidate_model_id TEXT");
+      }
       const profileCount = Number(
         (
           this.db.prepare("SELECT COUNT(*) AS count FROM asr_profiles").get() as
@@ -247,6 +345,77 @@ export class AsrSettingsStore {
       throw error;
     }
     this.ensureDoubaoApiMode();
+    this.archiveInactiveProfiles();
+    this.migrateCandidateBindings();
+  }
+
+  private archiveInactiveProfiles(): void {
+    if (!this.candidates) return;
+    this.db.prepare(`UPDATE asr_profiles SET candidate_model_id = ''
+      WHERE id <> (SELECT active_profile_id FROM asr_global_settings WHERE singleton = 1)
+        AND (candidate_model_id IS NULL OR candidate_model_id <> '')`).run();
+  }
+
+  /** Run after COMMIT: the provider store owns a different SQLite connection.
+   * The migration ledger is restartable; the original encrypted record stays intact for rollback. */
+  private migrateCandidateBindings(): void {
+    const candidates = this.candidates;
+    if (!candidates) return;
+    const rows = this.db
+      .prepare("SELECT * FROM asr_profiles WHERE id = ? AND candidate_model_id IS NULL")
+      .all(this.readGlobalSettings().active_profile_id) as unknown as AsrProfileRow[];
+    for (const row of rows) {
+      // A pristine default or a legacy sync waiting for its separate secret has nothing to migrate.
+      if (!row.encrypted_api_key) {
+        if (this.isInvalidInitialLegacyProfile(row)) candidates.markPending("asr", row.id);
+        continue;
+      }
+      try {
+        const apiMode = validateAsrApiMode(row.api_mode);
+        const endpoint = normalizeAsrEndpoint(row.endpoint, apiMode);
+        const modelId = normalizeAsrModel(row.model, apiMode);
+        const apiCompat = legacyAsrProtocol(apiMode, modelId);
+        const apiKey = this.decryptApiKey(row.encrypted_api_key);
+        if (!apiKey.trim()) throw new Error("ASR 凭据不可用。");
+        const candidateModelId = candidates.migrate({
+          feature: "asr",
+          profileId: row.id,
+          name: row.name,
+          endpoint,
+          modelId,
+          apiCompat,
+          apiKey,
+          capabilities: ["asr"],
+        });
+        const verified = this.resolveCandidate(candidateModelId, row.system_prompt);
+        if (
+          verified.config.apiCompat !== apiCompat ||
+          verified.config.model !== modelId ||
+          verified.config.endpoint !== endpoint ||
+          verified.config.apiKey !== apiKey
+        ) {
+          throw new Error("语音识别候选模型与原配置不匹配。");
+        }
+        // The feature lookup is the commit gate. A restart after writing the ledger but before
+        // updating the profile reuses the verified candidate and retries the update.
+        candidates.markBound("asr", row.id, candidateModelId);
+        const result = this.db
+          .prepare(
+            "UPDATE asr_profiles SET candidate_model_id = ? WHERE id = ? AND candidate_model_id IS NULL AND updated_at = ?",
+          )
+          .run(candidateModelId, row.id, row.updated_at);
+        if (!result.changes) throw new Error("语音配置已更改，请重试。");
+      } catch {
+        candidates.markPending("asr", row.id);
+      }
+    }
+  }
+
+  private resolveCandidate(id: string, systemPrompt: string) {
+    if (!this.candidates) throw new Error("语音识别候选目录不可用，请检查服务商设置。");
+    const route = this.candidates.resolve(id, "asr");
+    if (route.candidateModelId !== id) throw new Error("候选模型引用不一致，请重新选择语音识别模型。");
+    return { config: asrCandidateConfig(route, systemPrompt), providerName: route.providerName };
   }
 
   /** SQLite cannot alter CHECK constraints: rebuild asr_profiles to accept the doubao api_mode. */
@@ -289,7 +458,7 @@ export class AsrSettingsStore {
     const globalSettings = this.readGlobalSettings();
     const profiles = this.db
       .prepare(
-        `SELECT id, name, endpoint, api_mode, model, system_prompt, encrypted_api_key, created_at, updated_at
+        `SELECT id, name, endpoint, api_mode, model, system_prompt, encrypted_api_key, created_at, updated_at, candidate_model_id
          FROM asr_profiles
          ORDER BY name COLLATE NOCASE, created_at, id`,
       )
@@ -311,34 +480,102 @@ export class AsrSettingsStore {
     };
   }
 
+  /** The only ASR preference that may be synchronized across devices. No routing or key access. */
+  getActiveSystemPrompt(): string {
+    const row = this.db
+      .prepare(
+        `SELECT p.system_prompt FROM asr_profiles p
+         JOIN asr_global_settings g ON g.active_profile_id = p.id AND g.singleton = 1`,
+      )
+      .get() as { system_prompt: string } | undefined;
+    return normalizeAsrSystemPrompt(row?.system_prompt);
+  }
+
+  /** Cloud data can update the text only; it cannot select, create, or modify a profile or credentials. */
+  saveActiveSystemPrompt(prompt: string): void {
+    if (typeof prompt !== "string") return;
+    this.db
+      .prepare(
+        `UPDATE asr_profiles SET system_prompt = ?
+         WHERE id = (SELECT active_profile_id FROM asr_global_settings WHERE singleton = 1)`,
+      )
+      .run(normalizeAsrSystemPrompt(prompt));
+  }
+
   getStatus(): AsrSettingsStatus {
     const profile = this.readProfile(this.readGlobalSettings().active_profile_id);
+    const snapshot = this.toProfileSnapshot(profile);
     return {
       activeProfileId: profile.id,
       activeProfileName: profile.name,
-      hasApiKey: profile.encrypted_api_key.length > 0,
+      hasApiKey: snapshot.hasApiKey,
       apiKeyEncryptionAvailable: this.secretCodec?.isAvailable() ?? false,
-      model: normalizeAsrModel(profile.model),
+      model: snapshot.model,
     };
   }
 
-  getClientConfig(profileId?: string): AsrClientConfig | undefined {
-    const id =
-      profileId === undefined ? this.readGlobalSettings().active_profile_id : normalizeProfileId(profileId);
+  getClientConfig(
+    profileId?: string,
+    expected?: { candidateModelId?: string; targetId?: string },
+  ): AsrClientConfig | undefined {
+    const activeId = this.readGlobalSettings().active_profile_id;
+    const id = profileId === undefined ? activeId : normalizeProfileId(profileId);
+    if (this.candidates && id !== activeId)
+      throw new Error("录音期间语音识别配置已改变，音频未发送。请确认配置后重新录音。");
     const profile = this.readProfile(id);
+    if (
+      expected?.candidateModelId !== undefined &&
+      profile.candidate_model_id !== expected.candidateModelId
+    ) {
+      throw new Error("录音期间识别模型已更改，音频未发送。请确认配置后重新录音。");
+    }
+    if (profile.candidate_model_id === "") return undefined;
+    if (profile.candidate_model_id) {
+      const { config } = this.resolveCandidate(profile.candidate_model_id, profile.system_prompt);
+      if (expected?.targetId !== undefined && config.targetId !== expected.targetId) {
+        throw new Error("录音期间识别端点或代理已更改，音频未发送。请确认配置后重新录音。");
+      }
+      return config;
+    }
+    if (this.candidates || expected?.targetId !== undefined) {
+      if (profile.encrypted_api_key) throw new Error("原语音配置待迁移，请在语音输入中重新选择识别模型。");
+      return undefined;
+    }
     if (!profile.encrypted_api_key) return undefined;
     const apiMode = validateAsrApiMode(profile.api_mode);
     return {
       endpoint: normalizeAsrEndpoint(profile.endpoint, apiMode),
       apiMode,
       model: normalizeAsrModel(profile.model, apiMode),
-      systemPrompt: normalizeSystemPrompt(profile.system_prompt),
+      systemPrompt: normalizeAsrSystemPrompt(profile.system_prompt),
       apiKey: this.decryptApiKey(profile.encrypted_api_key),
     };
   }
 
+  /** For the legacy sync codec only: resolve metadata without keychain access or an IPC DTO. */
+  getLegacyProfileForSync(
+    profileId: string,
+  ): { endpoint: string; apiMode: AsrApiMode; model: string } | undefined {
+    const id = normalizeProfileId(profileId);
+    if (this.candidates && id !== this.readGlobalSettings().active_profile_id) return undefined;
+    const profile = this.readProfileOptional(id);
+    if (!profile || profile.candidate_model_id != null || !profile.endpoint.trim() || !profile.model.trim()) {
+      return undefined;
+    }
+    try {
+      const apiMode = validateAsrApiMode(profile.api_mode);
+      const endpoint = normalizeAsrEndpoint(profile.endpoint, apiMode);
+      const url = new URL(endpoint);
+      if (url.username || url.password) return undefined;
+      return { endpoint, apiMode, model: normalizeAsrModel(profile.model, apiMode) };
+    } catch {
+      return undefined;
+    }
+  }
+
   clearProfileApiKey(profileId: string): void {
     const id = normalizeProfileId(profileId);
+    if (this.readProfile(id).candidate_model_id != null) return; // Legacy sync never modifies provider credentials.
     const result = this.db
       .prepare("UPDATE asr_profiles SET encrypted_api_key = '', updated_at = ? WHERE id = ?")
       .run(new Date().toISOString(), id);
@@ -350,27 +587,30 @@ export class AsrSettingsStore {
   save(input: AsrSettingsInput): AsrSettingsSnapshot {
     const activeProfile = this.readProfile(this.readGlobalSettings().active_profile_id);
     this.saveProfile({
+      ...input,
       id: activeProfile.id,
       name: activeProfile.name,
-      endpoint: input.endpoint,
-      ...(input.apiMode ? { apiMode: input.apiMode } : {}),
-      model: input.model,
-      systemPrompt: input.systemPrompt,
-      ...(typeof input.apiKey === "string" ? { apiKey: input.apiKey } : {}),
     });
     return this.get();
   }
 
-  saveProfile(input: AsrProfileSaveInput): AsrProfileSnapshot {
+  saveProfile(
+    input: AsrProfileSaveInput,
+    options: { fromSync?: boolean; activeSelection?: boolean } = {},
+  ): AsrProfileSnapshot {
     const id = input.id === undefined ? randomUUID() : normalizeProfileId(input.id);
-    // Upsert: cloud sync may introduce a profile id that does not exist locally yet.
+    if (input.promptOnly === true) {
+      if (id !== this.readGlobalSettings().active_profile_id) {
+        throw new Error("只能编辑当前语音输入的提示词。");
+      }
+      this.saveActiveSystemPrompt(input.systemPrompt);
+      return this.toProfileSnapshot(this.readProfile(id));
+    }
+    // Upsert used by legacy adapters and local import.
     const existing = this.readProfileOptional(id);
     const name = normalizeAsrProfileName(input.name);
     const nameKey = name.toLocaleLowerCase();
-    const apiMode = validateAsrApiMode(input.apiMode);
-    const endpoint = normalizeAsrEndpoint(input.endpoint, apiMode);
-    const model = normalizeAsrModel(input.model, apiMode);
-    const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
+    const systemPrompt = normalizeAsrSystemPrompt(input.systemPrompt);
     const duplicate = this.db
       .prepare("SELECT id FROM asr_profiles WHERE name_key = ? AND id <> ?")
       .get(nameKey, id) as { id: string } | undefined;
@@ -378,9 +618,75 @@ export class AsrSettingsStore {
       throw new Error(`ASR profile 名称已存在：${name}`);
     }
 
+    const requestedId = input.candidateModelId?.trim();
+    if (input.candidateModelId !== undefined && (!requestedId || requestedId.length > 512)) {
+      throw new Error("请选择有效的语音识别候选模型。");
+    }
+    if (input.disconnect && (requestedId || (!existing && !options.fromSync))) {
+      throw new Error("只能解除已有语音配置的绑定。");
+    }
+    const archive = this.candidates && id !== this.readGlobalSettings().active_profile_id
+      && !(options.fromSync && options.activeSelection);
+    if (archive && !options.fromSync) throw new Error("只能配置当前选用的语音识别模型。");
+    const candidateModelId = input.disconnect || archive
+      ? ""
+      : (requestedId ?? (options.fromSync ? existing?.candidate_model_id : undefined));
+    if (candidateModelId != null) {
+      if (candidateModelId && !options.fromSync) this.resolveCandidate(candidateModelId, systemPrompt);
+      const now = new Date().toISOString();
+      // Legacy columns remain untouched on old rows. A new preference stores only the binding and prompt.
+      this.db
+        .prepare(
+          `INSERT INTO asr_profiles
+           (id, name, name_key, endpoint, api_mode, model, system_prompt, candidate_model_id, created_at, updated_at)
+         VALUES (?, ?, ?, '', 'chat_completions', '', ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name, name_key = excluded.name_key, system_prompt = excluded.system_prompt,
+           candidate_model_id = excluded.candidate_model_id, updated_at = excluded.updated_at`,
+        )
+        .run(id, name, nameKey, systemPrompt, candidateModelId, now, now);
+      return this.toProfileSnapshot(this.readProfile(id));
+    }
+    if (existing?.candidate_model_id != null || (this.candidates && !options.fromSync)) {
+      throw new Error("请先在语音输入中选择服务商提供的识别模型。");
+    }
+
+    if (options.fromSync && !input.model?.trim() && !input.endpoint?.trim() && !input.apiKey?.trim()) {
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `INSERT INTO asr_profiles
+           (id, name, name_key, endpoint, api_mode, model, system_prompt, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key,
+           system_prompt = excluded.system_prompt, updated_at = excluded.updated_at`,
+        )
+        .run(
+          id,
+          name,
+          nameKey,
+          this.candidates ? "" : DEFAULT_ASR_ENDPOINT,
+          DEFAULT_ASR_API_MODE,
+          this.candidates ? "" : ASR_MODEL,
+          systemPrompt,
+          now,
+          now,
+        );
+      return this.toProfileSnapshot(this.readProfile(id));
+    }
+    const apiMode = validateAsrApiMode(input.apiMode);
+    const endpoint = normalizeAsrEndpoint(input.endpoint, apiMode);
+    const model = normalizeAsrModel(input.model, apiMode);
     const requestedKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
     let encryptedApiKey = existing?.encrypted_api_key ?? "";
     if (encryptedApiKey && !requestedKey) {
+      if (
+        this.candidates &&
+        existing &&
+        (existing.api_mode !== apiMode || existing.endpoint !== endpoint || existing.model !== model)
+      ) {
+        throw new Error("旧语音配置的目标发生变化，请手动重新绑定，不能沿用原密钥。");
+      }
       this.decryptApiKey(encryptedApiKey);
     }
     if (requestedKey) {
@@ -409,6 +715,7 @@ export class AsrSettingsStore {
         )
         .run(id, name, nameKey, endpoint, apiMode, model, systemPrompt, encryptedApiKey, now, now);
     }
+    if (this.candidates && requestedKey) this.migrateCandidateBindings();
     return this.toProfileSnapshot(this.readProfile(id));
   }
 
@@ -436,9 +743,17 @@ export class AsrSettingsStore {
   activateProfile(profileId: string): AsrSettingsSnapshot {
     const id = normalizeProfileId(profileId);
     this.readProfile(id);
-    this.db
-      .prepare("UPDATE asr_global_settings SET active_profile_id = ?, updated_at = ? WHERE singleton = 1")
-      .run(id, new Date().toISOString());
+    this.db.exec("SAVEPOINT asr_activate_profile");
+    try {
+      this.db
+        .prepare("UPDATE asr_global_settings SET active_profile_id = ?, updated_at = ? WHERE singleton = 1")
+        .run(id, new Date().toISOString());
+      this.archiveInactiveProfiles();
+      this.db.exec("RELEASE SAVEPOINT asr_activate_profile");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO SAVEPOINT asr_activate_profile; RELEASE SAVEPOINT asr_activate_profile");
+      throw error;
+    }
     return this.get();
   }
 
@@ -451,12 +766,26 @@ export class AsrSettingsStore {
   }
 
   private createInitialProfile(): void {
-    const legacy = this.readLegacySnapshot();
-    const apiMode = validateAsrApiMode(legacy?.apiMode);
-    const endpoint = normalizeAsrEndpoint(legacy?.endpoint, apiMode);
-    const model = normalizeAsrModel(legacy?.model, apiMode);
-    const systemPrompt = normalizeSystemPrompt(legacy?.systemPrompt);
-    const encryptedApiKey = typeof legacy?.apiKey === "string" ? legacy.apiKey : "";
+    let legacy: Record<string, unknown> | undefined;
+    let apiMode: AsrApiMode = DEFAULT_ASR_API_MODE;
+    let endpoint = "";
+    let model = "";
+    let encryptedApiKey = "";
+    try {
+      legacy = this.readLegacySnapshot();
+      apiMode = validateAsrApiMode(legacy?.apiMode);
+      if (legacy || !this.candidates) {
+        endpoint = normalizeAsrEndpoint(legacy?.endpoint, apiMode);
+        model = normalizeAsrModel(legacy?.model, apiMode);
+      }
+      encryptedApiKey = typeof legacy?.apiKey === "string" ? legacy.apiKey : "";
+    } catch (error) {
+      if (!this.candidates) throw error;
+      // Preserve the original snapshot verbatim. Unknown protocols must never get the default transport.
+      endpoint = "";
+      model = "";
+    }
+    const systemPrompt = normalizeAsrSystemPrompt(legacy?.systemPrompt);
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -485,10 +814,23 @@ export class AsrSettingsStore {
       .run(DEFAULT_ASR_PROFILE_ID, now);
   }
 
-  private readLegacySnapshot(): Record<string, unknown> | undefined {
-    const row = this.db.prepare("SELECT value_json FROM asr_settings WHERE key = ?").get("snapshot") as
+  private legacySnapshotRow(): { value_json: string } | undefined {
+    return this.db.prepare("SELECT value_json FROM asr_settings WHERE key = ?").get("snapshot") as
       | { value_json: string }
       | undefined;
+  }
+
+  private isInvalidInitialLegacyProfile(profile: AsrProfileRow): boolean {
+    return (
+      profile.id === DEFAULT_ASR_PROFILE_ID &&
+      !profile.endpoint &&
+      !profile.model &&
+      !!this.legacySnapshotRow()
+    );
+  }
+
+  private readLegacySnapshot(): Record<string, unknown> | undefined {
+    const row = this.legacySnapshotRow();
     if (!row) return undefined;
     try {
       const value = JSON.parse(row.value_json);
@@ -496,8 +838,8 @@ export class AsrSettingsStore {
         throw new Error("ASR 设置数据无效。");
       }
       return value as Record<string, unknown>;
-    } catch (error) {
-      throw new Error(`ASR 设置无法迁移：${error instanceof Error ? error.message : "数据格式无效。"}`);
+    } catch {
+      throw new Error("ASR 设置无法迁移：数据格式无效。");
     }
   }
 
@@ -516,7 +858,7 @@ export class AsrSettingsStore {
   private readProfileOptional(profileId: string): AsrProfileRow | undefined {
     return this.db
       .prepare(
-        `SELECT id, name, endpoint, api_mode, model, system_prompt, encrypted_api_key, created_at, updated_at
+        `SELECT id, name, endpoint, api_mode, model, system_prompt, encrypted_api_key, created_at, updated_at, candidate_model_id
          FROM asr_profiles WHERE id = ?`,
       )
       .get(profileId) as AsrProfileRow | undefined;
@@ -529,6 +871,46 @@ export class AsrSettingsStore {
   }
 
   private toProfileSnapshot(profile: AsrProfileRow): AsrProfileSnapshot {
+    if (profile.candidate_model_id != null || this.candidates) {
+      const candidateModelId = profile.candidate_model_id;
+      const disconnected = candidateModelId === "";
+      const base: AsrProfileSnapshot = {
+        id: profile.id,
+        name: profile.name,
+        createdAt: profile.created_at,
+        updatedAt: profile.updated_at,
+        systemPrompt: normalizeAsrSystemPrompt(profile.system_prompt),
+        hasApiKey: false,
+        endpoint: "",
+        model: "",
+        apiMode: DEFAULT_ASR_API_MODE,
+        bindingState: candidateModelId
+          ? "unavailable"
+          : !disconnected && (profile.encrypted_api_key || this.isInvalidInitialLegacyProfile(profile))
+            ? "pending"
+            : "unbound",
+        ...(candidateModelId ? { candidateModelId } : {}),
+        ...(disconnected ? { disconnected: true } : {}),
+      };
+      if (!candidateModelId) return base;
+      try {
+        const { config, providerName } = this.resolveCandidate(candidateModelId, profile.system_prompt);
+        return {
+          ...base,
+          hasApiKey: true,
+          bindingState: "ready",
+          providerName,
+          apiMode: config.apiMode,
+          model: config.model,
+          endpoint: config.endpoint,
+          ...(config.apiCompat ? { apiCompat: config.apiCompat } : {}),
+          ...(config.targetId ? { targetId: config.targetId } : {}),
+        };
+      } catch {
+        // A missing key, disabled provider or invalid endpoint affects only its own profile.
+        return base;
+      }
+    }
     const apiMode = validateAsrApiMode(profile.api_mode);
     return {
       id: profile.id,
@@ -536,7 +918,7 @@ export class AsrSettingsStore {
       endpoint: normalizeAsrEndpoint(profile.endpoint, apiMode),
       apiMode,
       model: normalizeAsrModel(profile.model, apiMode),
-      systemPrompt: normalizeSystemPrompt(profile.system_prompt),
+      systemPrompt: normalizeAsrSystemPrompt(profile.system_prompt),
       hasApiKey: profile.encrypted_api_key.length > 0,
       createdAt: profile.created_at,
       updatedAt: profile.updated_at,
@@ -544,16 +926,18 @@ export class AsrSettingsStore {
   }
 
   private toProfileSettingsSnapshot(profile: AsrProfileRow): AsrSettingsSnapshot {
-    const apiMode = validateAsrApiMode(profile.api_mode);
+    const {
+      id,
+      name,
+      createdAt: _created,
+      updatedAt: _updated,
+      ...snapshot
+    } = this.toProfileSnapshot(profile);
     return {
-      endpoint: normalizeAsrEndpoint(profile.endpoint, apiMode),
-      apiMode,
-      model: normalizeAsrModel(profile.model, apiMode),
-      systemPrompt: normalizeSystemPrompt(profile.system_prompt),
-      hasApiKey: profile.encrypted_api_key.length > 0,
+      ...snapshot,
       apiKeyEncryptionAvailable: this.secretCodec?.isAvailable() ?? false,
-      profileId: profile.id,
-      profileName: profile.name,
+      profileId: id,
+      profileName: name,
     };
   }
 
@@ -563,10 +947,8 @@ export class AsrSettingsStore {
     }
     try {
       return this.secretCodec.decrypt(stored);
-    } catch (error) {
-      throw new Error(
-        `ASR API key 解密失败：${error instanceof Error ? error.message : "系统密钥链不可用。"}`,
-      );
+    } catch {
+      throw new Error("ASR API key 解密失败，请检查系统密钥链。");
     }
   }
 }

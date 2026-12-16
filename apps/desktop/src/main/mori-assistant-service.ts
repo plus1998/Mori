@@ -389,6 +389,7 @@ export interface MoriAssistantDeps {
   manageModels(name: string, args: Record<string, unknown>): Promise<unknown>;
   defaultScheduleProfile(coreKind?: CoreKind, workspacePath?: string): ScheduleExecutionProfile;
   customProviders(): MoriAssistantSnapshot["customProviders"];
+  resolveDispatchModel?(providerId: string, selection: string): NonNullable<ThreadRuntimeConfig["mainAgentModelOverride"]>;
   prepareCustomProvider(providerId: string): Promise<AssistantCustomProviderRoute>;
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   currentProject(): string | undefined;
@@ -3818,7 +3819,7 @@ export class MoriAssistantService {
         config = await this.bindWorkAccount(coreKind, config, accountId, providerId, modelId);
       } else if (modelId) {
         if (!providerId) throw new Error("指定模型时必须同时指定 providerId，请先读取模型配置。");
-        config.mainAgentModelOverride = { providerId, modelId };
+        config.mainAgentModelOverride = this.deps.resolveDispatchModel?.(providerId, modelId) ?? { providerId, modelId };
       }
 
       if (isBashReviewMode(args.bashReviewMode)) {
@@ -4023,7 +4024,8 @@ export class MoriAssistantService {
           ...envelope(target.id),
           runtimeConfig: {
             ...target.runtimeConfig,
-            mainAgentModelOverride: { providerId: str("providerId"), modelId: str("modelId") },
+            mainAgentModelOverride: this.deps.resolveDispatchModel?.(str("providerId"), str("modelId")) ??
+              { providerId: str("providerId"), modelId: str("modelId") },
           },
         },
       ]);

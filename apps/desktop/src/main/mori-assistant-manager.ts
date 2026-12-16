@@ -850,6 +850,36 @@ export class MoriAssistantManager {
     return this.requireInstance(PERSONAL_ASSISTANT_ID);
   }
 
+  /** Check each mounted assistant against its own stores, without exporting knowledge or memory data. */
+  candidateReferences(id: string, providerId: string, modelId: string | undefined): string[] {
+    const references: string[] = [];
+    for (const profile of this.registry.list()) {
+      const instance = this.instances.get(profile.id);
+      if (!instance) continue;
+      if (instance.operator.store.mem0.settings().candidateModelId === id) references.push(profile.name + " · 记忆与知识库");
+      const uses = (provider: string | undefined, model: string | undefined) =>
+        provider === providerId && !!model && (model === id || model === modelId);
+      const { store } = instance.operator;
+      for (const policy of [store.getPublishedPolicy().bundle, store.getDraftPolicy()?.bundle]) {
+        if (policy?.triageModel?.candidateModelId === id) references.push(profile.name + " · 分诊");
+        if (uses(policy?.dispatchDefaults?.providerId, policy?.dispatchDefaults?.modelId)) {
+          references.push(profile.name + " · 派发");
+        }
+      }
+      if (store.listProjectProfiles().some((project) => uses(project.defaultProviderId, project.defaultModelId))) {
+        references.push(profile.name + " · 项目派发");
+      }
+      const settings = instance.service.settings;
+      if (settings.modelSource === "custom" && uses(settings.providerId, settings.model)) {
+        references.push(profile.name + " · 主模型");
+      }
+      if (settings.subtaskProfiles.some((worker) => worker.modelSource === "custom" && uses(worker.providerId, worker.model))) {
+        references.push(profile.name + " · 分身");
+      }
+    }
+    return references;
+  }
+
   listSummaries(): AssistantProfileSummary[] {
     return this.registry.list().map((profile) => {
       const inst = this.instances.get(profile.id);

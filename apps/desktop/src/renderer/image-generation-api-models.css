@@ -1,0 +1,84 @@
+.image-api-models {
+  box-sizing: border-box;
+  container-type: inline-size;
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+  padding: 0 16px;
+  min-width: 0;
+}
+
+.image-api-model {
+  display: grid;
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding: 16px 0;
+  position: relative;
+}
+
+.image-api-model + .image-api-model {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.image-api-model > legend {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 550;
+  padding: 0;
+  float: inline-start;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.image-api-model > p {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  margin: 3px 0 0;
+}
+
+.image-api-model-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.image-api-model-controls > div {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.image-api-model-controls label {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.image-api-model-controls .settings-ui-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.image-api-model > .image-api-model-status {
+  margin-top: 9px;
+}
+
+.image-api-model-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 7px -5px 0;
+}
+
+@container (max-width: 370px) {
+  .image-api-model-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1065,7 +1065,7 @@ export function CenterServerSettingsPanel({
               ) : (
                 <div className="cs-sync-status-card">
                   <ul className="cs-list cs-sync-status-list">
-                    {(syncStatus?.domains ?? []).map((entry) => (
+                    {(syncStatus?.domains ?? []).filter((entry) => entry.domain !== "imageGeneration").map((entry) => (
                       <li key={entry.domain} className="cs-list-item cs-sync-status-item">
                         <div className="cs-sync-status-copy">
                           <span className="cs-sync-status-label">{domainSyncLabel(entry.domain)}</span>
@@ -1896,11 +1896,8 @@ function formatDomainSyncSummary(domain: CenterServerSyncDomain, summary: string
     return i18n.t("settings.center.syncStatus.summary.configured");
   }
 
-  if (domain === "asr" || domain === "imageGeneration") {
-    const count = Number(trimmed);
-    if (Number.isFinite(count) && count > 0) {
-      return i18n.t("settings.center.syncStatus.summary.profileCount", { count });
-    }
+  if (domain === "asr") {
+    return i18n.t("settings.center.syncStatus.summary.configured");
   }
 
   if (domain === "orchestration") {

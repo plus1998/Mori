@@ -39,6 +39,8 @@ import {
 } from "../src/renderer/AsrRecorder";
 import {
   AsrSettingsPanel,
+  asrCandidateMenuOptions,
+  profileToDraft,
   isAsrProfileDraftDirty,
   profileStatusLine,
   resolveAsrLoadErrorDetail,
@@ -142,6 +144,10 @@ test("contains all visible ASR settings catalog keys in both locales", () => {
     "asr.emptyTitle",
     "asr.emptyHint",
     "asr.editorSubtitle",
+    "asr.candidateModel",
+    "asr.candidateUnavailable",
+    "asr.candidatePending",
+    "asr.candidateRequired",
     "asr.editProfileAction",
     "asr.inactive",
     "asr.saving",
@@ -217,153 +223,123 @@ test("renders an ASR settings load error detail or localized unknown fallback", 
   expect(resolveAsrLoadErrorDetail(undefined, "Unknown error")).toBeUndefined();
 });
 
-test("detects dirty ASR drafts and builds compact profile status lines", () => {
+test("dirty voice input drafts compare only candidate ID and context prompt", () => {
   const work = {
     id: "profile-1",
     name: "Work",
-    endpoint: "https://example.com/v1",
+    providerName: "Provider",
+    candidateModelId: "first",
+    endpoint: "https://example.test/v1",
     apiMode: "chat_completions" as const,
-    model: "custom-asr-model",
+    model: "speech",
     systemPrompt: "",
     hasApiKey: true,
-    createdAt: "2026-08-03T00:00:00.000Z",
-    updatedAt: "2026-08-03T00:00:00.000Z",
+    createdAt: "old",
+    updatedAt: "new",
   };
-  expect(
-    isAsrProfileDraftDirty(
-      {
-        id: work.id,
-        name: work.name,
-        endpoint: work.endpoint,
-        apiMode: work.apiMode,
-        model: work.model,
-        systemPrompt: work.systemPrompt,
-        apiKey: "",
-      },
-      work,
-    ),
-  ).toBe(false);
-  expect(
-    isAsrProfileDraftDirty(
-      {
-        id: work.id,
-        name: "Office",
-        endpoint: work.endpoint,
-        apiMode: work.apiMode,
-        model: work.model,
-        systemPrompt: work.systemPrompt,
-        apiKey: "",
-      },
-      work,
-    ),
-  ).toBe(true);
-  expect(
-    isAsrProfileDraftDirty(
-      {
-        name: "",
-        endpoint: "",
-        apiMode: "chat_completions",
-        model: "",
-        systemPrompt: "",
-        apiKey: "",
-      },
-      undefined,
-    ),
-  ).toBe(false);
-  expect(profileStatusLine(work, { notSet: "Not set" })).toBe("Chat Completions · custom-asr-model");
-  expect(profileStatusLine({ apiMode: "chat_completions", model: "  " }, { notSet: "Not set" })).toBe(
-    "Chat Completions · Not set",
-  );
+  const draft = profileToDraft(work);
+  expect(isAsrProfileDraftDirty(draft, work)).toBe(false);
+  expect(isAsrProfileDraftDirty({ ...draft, candidateModelId: "other" }, work)).toBe(true);
+  expect(isAsrProfileDraftDirty({ ...draft, systemPrompt: "Names" }, work)).toBe(true);
+  expect(isAsrProfileDraftDirty({ ...draft, candidateModelId: "" }, work)).toBe(true);
+  expect(isAsrProfileDraftDirty({ ...draft, disabled: true }, work)).toBe(true);
+  expect(profileStatusLine(work, { notSet: "Not set" })).toBe("Provider · Chat Completions · speech");
 });
 
-test("renders voice profiles with active metadata and disables editing while busy", () => {
+test("ASR choices are keyed by candidate, disambiguate endpoints and never include ordinary chat", () => {
+  const base = {
+    candidateModelId: "realtime",
+    providerId: "provider",
+    providerName: "Provider",
+    modelId: "speech",
+    displayName: "Voice",
+    endpointId: "a",
+    endpointName: "Real-time",
+    endpoint: "https://example.test/a",
+    apiCompat: "doubao_asr_realtime" as const,
+    capabilities: ["asr" as const],
+  };
+  expect(
+    asrCandidateMenuOptions([
+      base,
+      { ...base, candidateModelId: "file", endpointName: "File", apiCompat: "doubao_asr_file" },
+      { ...base, candidateModelId: "chat", capabilities: ["chat"] },
+      { ...base, candidateModelId: "invalid-protocol", apiCompat: "openai_audio_speech" },
+      { ...base, candidateModelId: "other", modelId: "whisper", displayName: "Whisper" },
+      base,
+    ]),
+  ).toEqual([
+    { id: "realtime", label: "Provider · Voice (speech) · Real-time", mode: "doubao" },
+    { id: "file", label: "Provider · Voice (speech) · File", mode: "doubao" },
+    { id: "other", label: "Provider · Whisper (whisper)", mode: "doubao" },
+  ]);
+  const same = asrCandidateMenuOptions([
+    base,
+    {
+      ...base,
+      candidateModelId: "copy",
+      endpoint: "https://placeholder:sample-secret@example.test/b?doNotShow=1",
+    },
+  ]);
+  expect(same.map((item) => item.label)).toEqual([
+    "Provider · Voice (speech) · Real-time · example.test/a",
+    "Provider · Voice (speech) · Real-time · example.test/b",
+  ]);
+});
+
+test("voice input shows only its current preference and no legacy service or binding management", () => {
+  const ready = {
+    id: "primary",
+    name: "Primary",
+    endpoint: "",
+    apiMode: "chat_completions" as const,
+    model: "speech",
+    hasApiKey: true,
+    systemPrompt: "existing context",
+    candidateModelId: "shared-candidate",
+    bindingState: "ready" as const,
+    createdAt: "old",
+    updatedAt: "new",
+  };
   const props = {
     snapshot: {
       profiles: [
+        ready,
         {
-          id: "profile-1",
-          name: "Work",
-          endpoint: "https://example.com/v1",
-          apiMode: "chat_completions" as const,
-          model: "custom-asr-model",
-          systemPrompt: "",
-          hasApiKey: true,
-          createdAt: "2026-08-03T00:00:00.000Z",
-          updatedAt: "2026-08-03T00:00:00.000Z",
-        },
-        {
-          id: "profile-2",
-          name: "百炼 API",
-          endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-          apiMode: "chat_completions" as const,
-          model: "qwen3-asr-flash",
-          systemPrompt: "",
+          ...ready,
+          id: "history",
+          name: "Old ASR binding",
           hasApiKey: false,
-          createdAt: "2026-08-03T01:00:00.000Z",
-          updatedAt: "2026-08-03T01:00:00.000Z",
+          bindingState: "pending" as const,
         },
       ],
-      activeProfileId: "profile-1",
+      activeProfileId: "primary",
       apiKeyEncryptionAvailable: true,
     },
-    onSave: async (input: { id?: string }) => ({
-      ...input,
-      id: input.id ?? "profile-1",
-      name: "Work",
-      endpoint: "https://example.com/v1",
-      apiMode: "chat_completions" as const,
-      model: "custom-asr-model",
-      systemPrompt: "",
-      hasApiKey: true,
-      createdAt: "2026-08-03T00:00:00.000Z",
-      updatedAt: "2026-08-03T00:00:00.000Z",
-    }),
-    onDelete: async () => {},
-    onActivate: async () => {},
+    onSave: async () => ready,
     onInputDeviceChange: async () => {},
   };
   const markup = renderLocalized(createElement(AsrSettingsPanel, props), "en-US");
   expect(markup).toContain("<h1>Voice Input</h1>");
-  expect(markup).toContain("Choose a microphone and manage the service profiles used for recording.");
+  expect(markup).toContain("Recognition model");
   expect(markup).toContain("Microphone");
   expect(markup).toContain("System default");
-  expect(markup).toContain("Voice profiles");
-  expect(markup).toContain("2 profiles · 1 active");
-  expect(markup).toContain("Add profile");
-  expect(markup).toContain("Work");
-  expect(markup).toContain("Chat Completions · custom-asr-model");
-  // A saved key is the normal case and stays out of the card; only a missing key is surfaced.
-  expect(markup).not.toContain("Key saved");
-  expect(markup).toContain("Active");
-  expect(markup).toContain("Not active");
-  expect(markup).toContain("Set active");
-  // The state chip is the activation control: active profile is pressed + disabled,
-  // inactive profile stays clickable. No separate "Set active" button exists.
-  const stateButtons = markup.match(/<button\b[^>]*aria-pressed="(?:true|false)"[^>]*>/g) ?? [];
-  expect(stateButtons).toHaveLength(2);
-  expect(stateButtons[0]).toContain('aria-pressed="true"');
-  expect(stateButtons[0]).toContain('disabled=""');
-  expect(stateButtons[1]).toContain('aria-pressed="false"');
-  expect(stateButtons[1]).not.toContain("disabled");
-  expect(markup).toContain("Edit");
-  expect(markup).toContain("Chat Completions · qwen3-asr-flash");
-  expect(markup).toContain("No API key");
-  // Brand marks come from the vendor name / model, not from a generic icon.
-  expect(markup).toContain('src="./provider-icons/bailian.png"');
-  // The editor moved into a modal, so its fields stay out of the page markup.
-  expect(markup).not.toContain('placeholder="qwen3-asr-flash"');
-  expect(markup).not.toContain("Audio Transcriptions");
-  const busyMarkup = renderLocalized(createElement(AsrSettingsPanel, { ...props, busy: true }), "en-US");
-  const busyButtons = busyMarkup.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
-  const editButtons = busyButtons.filter((button) => button.endsWith("Edit</button>"));
-  expect(editButtons).toHaveLength(2);
-  expect(editButtons.every((button) => /<button\b[^>]*disabled=""/.test(button))).toBe(true);
-  const addButton = busyButtons.find((button) => button.endsWith("Add profile</button>"));
-  expect(addButton).toBeDefined();
-  expect(addButton).toMatch(/<button\b[^>]*disabled=""/);
-  const busyStateButtons = busyButtons.filter((button) => button.includes("aria-pressed="));
-  expect(busyStateButtons).toHaveLength(2);
-  expect(busyStateButtons.every((button) => /<button\b[^>]*disabled=""/.test(button))).toBe(true);
+  expect(markup).toContain("Context prompt");
+  expect(markup).toContain("existing context");
+  expect(markup.match(/Go to Providers/g)).toHaveLength(1);
+  expect(markup).not.toContain("asr-settings-history");
+  expect(markup).not.toContain("Binding and previous settings");
+  expect(markup).not.toContain("Use these settings");
+  expect(markup).not.toContain("Disconnect model");
+  expect(markup).not.toContain("Old ASR binding");
+  expect(markup).not.toContain("Add profile");
+  expect(markup).not.toContain("Voice profiles");
+  expect(markup).not.toContain("Configure provider");
+  expect(markup).not.toContain('type="password"');
+  expect(markup).not.toContain('type="url"');
+  expect(markup).toMatch(/<button[^>]*disabled=""[^>]*type="submit"[^>]*>Save<\/button>/);
+  const busy = renderLocalized(createElement(AsrSettingsPanel, { ...props, busy: true }), "en-US");
+  expect(busy).toMatch(/<button[^>]*disabled=""[^>]*>Go to Providers<\/button>/);
 });
 
 test("builds exact input constraints and never treats a missing saved device as available", () => {
@@ -392,8 +368,6 @@ test("marks a saved input device unavailable instead of falling back to system d
       onSave: async () => {
         throw new Error("not used");
       },
-      onDelete: async () => {},
-      onActivate: async () => {},
       onInputDeviceChange: async () => {},
     }),
     "en-US",
@@ -672,11 +646,25 @@ test("ASR cancellation preserves caller cancellation instead of reporting timeou
   const controller = new AbortController();
   const reason = new Error("caller cancelled");
   controller.abort(reason);
-  await expect(transcribeAsr(
-    { endpoint: "https://asr.example/v1", model: "asr", apiKey: "secret", systemPrompt: "", apiMode: "audio_transcriptions" },
-    { audioWavBase64: "YXVkaW8=" },
-    { signal: controller.signal, fetch: (async (_url, init) => { init!.signal!.throwIfAborted(); throw new Error("unreachable"); }) as typeof fetch },
-  )).rejects.toBe(reason);
+  await expect(
+    transcribeAsr(
+      {
+        endpoint: "https://asr.example/v1",
+        model: "asr",
+        apiKey: "secret",
+        systemPrompt: "",
+        apiMode: "audio_transcriptions",
+      },
+      { audioWavBase64: "YXVkaW8=" },
+      {
+        signal: controller.signal,
+        fetch: (async (_url, init) => {
+          init!.signal!.throwIfAborted();
+          throw new Error("unreachable");
+        }) as typeof fetch,
+      },
+    ),
+  ).rejects.toBe(reason);
 });
 
 test("normalizes Doubao ASR endpoints, models, brand icons, and status lines", () => {
@@ -685,9 +673,9 @@ test("normalizes Doubao ASR endpoints, models, brand icons, and status lines", (
   expect(
     normalizeAsrEndpoint("wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime", "doubao"),
   ).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
-  expect(
-    normalizeAsrEndpoint("https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit", "doubao"),
-  ).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
+  expect(normalizeAsrEndpoint("https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit", "doubao")).toBe(
+    DOUBAO_ASR_DEFAULT_ENDPOINT,
+  );
   expect(
     normalizeAsrEndpoint("https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash/", "doubao"),
   ).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
@@ -937,7 +925,7 @@ test("transcribeAsr surfaces Doubao realtime session.failed and handshake errors
   }
 });
 
-test("renders Doubao ASR profile card with Doubao brand icon and localized protocol label", () => {
+test("renders the localized Doubao context hint without a separate vendor editor", () => {
   const markup = renderLocalized(
     createElement(AsrSettingsPanel, {
       snapshot: {
@@ -950,6 +938,8 @@ test("renders Doubao ASR profile card with Doubao brand icon and localized proto
             model: DOUBAO_ASR_REALTIME_MODEL,
             systemPrompt: "",
             hasApiKey: true,
+            bindingState: "ready",
+            candidateModelId: "doubao",
             createdAt: "2026-12-07T00:00:00.000Z",
             updatedAt: "2026-12-07T00:00:00.000Z",
           },
@@ -960,14 +950,13 @@ test("renders Doubao ASR profile card with Doubao brand icon and localized proto
       onSave: async () => {
         throw new Error("not used");
       },
-      onDelete: async () => {},
-      onActivate: async () => {},
       onInputDeviceChange: async () => {},
     }),
     "zh-CN",
   );
-  expect(markup).toContain(`豆包语音 · ${DOUBAO_ASR_REALTIME_MODEL}`);
-  expect(markup).toContain('src="./provider-icons/doubao.png"');
+  expect(markup).toContain("作为豆包语音识别的上下文提示发送");
+  expect(markup).toContain("识别模型");
+  expect(markup).not.toContain("添加配置");
 });
 
 test("Doubao realtime and file polling preserve caller AbortSignal cancellation", async () => {

@@ -121,6 +121,7 @@ export type TestProviderConnectionResult = { ok: true; reply: string } | Provide
 
 export interface TestRoleRouteItem {
   role: string;
+  candidateModelId?: string;
   providerId: string;
   modelId: string;
   apiCompat?: UpstreamApiCompat;

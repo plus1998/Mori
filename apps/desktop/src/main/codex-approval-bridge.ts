@@ -251,6 +251,8 @@ export interface CodexApprovalBridgeDeps {
    * elicitations for mori_image_generation when mode is always_allow.
    */
   getImageGenerationApprovalMode?: () => ImageGenerationApprovalMode;
+  /** Authorize only local tool dispatch; the drawing gateway will handle the actual request. */
+  delegateImageGenerationApprovalToGateway?: boolean;
   /**
    * Codex image MCP has no per-thread auth token. Register a claim when the
    * elicitation is accepted so create_image can bind to this Eco thread.
@@ -659,6 +661,15 @@ async function handleMcpServerElicitationRequest(
     ? buildMcpToolApprovalMessage(nestedHubCall.serverName, nestedHubCall.toolName, nestedHubCall.arguments)
     : rawMessage;
   const parsedToolName = mode === "form" ? parseMcpToolRunElicitationMessage(serverName, message) : undefined;
+  if (deps.delegateImageGenerationApprovalToGateway &&
+      rawServerName.trim().toLowerCase() === ECO_IMAGE_GENERATION_MCP_SERVER &&
+      parsedToolName?.endsWith(`__${ECO_IMAGE_GENERATION_TOOL}`)) {
+    if (!deps.getThread(ecoThreadId) || !deps.noteUpcomingImageGenerationTool) return { action: "decline" };
+    deps.noteUpcomingImageGenerationTool(
+      ecoThreadId, ECO_IMAGE_GENERATION_TOOL, readString(params, "itemId") || createMcpElicitationToolUseId(serverName),
+    );
+    return { action: "accept", content: {} };
+  }
   const approvalMode = deps.getApprovalMode?.(ecoThreadId) ?? "always";
   const mcpToolApproval = parsedToolName
     ? deps.getMcpToolApprovalTarget?.(serverName, parsedToolName)

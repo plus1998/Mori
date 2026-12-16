@@ -1,0 +1,110 @@
+.asr-settings-form,
+.asr-settings-candidate {
+  min-width: 0;
+}
+
+.asr-settings-form .asr-settings-model-row > .settings-ui-row-control {
+  width: min(330px, 48%);
+  max-width: none;
+}
+
+.asr-settings-form .asr-settings-prompt-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.asr-settings-form .asr-settings-prompt-row > .settings-ui-row-control {
+  max-width: none;
+}
+
+.asr-settings-form .asr-settings-prompt-row textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+
+.asr-settings-form :is(.asr-mic-control, .asr-mic-select),
+.asr-settings-candidate > .settings-ui-select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.asr-settings-candidate {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  justify-items: stretch;
+}
+
+.asr-settings-candidate > .settings-ui-button {
+  justify-self: start;
+}
+
+.asr-settings-field-note,
+.asr-settings-info,
+.asr-settings-confirm legend {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.asr-settings-info {
+  margin: 10px 0;
+}
+
+.asr-settings-info[role="alert"] {
+  color: var(--tone-danger-text, var(--text-primary));
+}
+
+.asr-settings-footer,
+.asr-settings-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.asr-settings-footer {
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.asr-settings-actions {
+  justify-content: flex-end;
+}
+
+.asr-settings-confirm {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+}
+
+@container (max-width: 420px) {
+  .asr-settings-form .asr-settings-model-row > .settings-ui-row-control {
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
+.asr-settings-candidate .custom-select-trigger-label,
+.asr-settings-candidate-menu .custom-select-option-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
+.asr-settings-candidate > .custom-select-trigger {
+  min-height: 36px;
+  height: auto;
+  padding-block: 7px;
+}

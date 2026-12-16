@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import type { MediaApiCompat } from "../shared/api-compat";
 import {
   defaultImageGenerationChatModel,
   defaultImageGenerationEndpoint,
@@ -12,6 +13,7 @@ import {
   type ImageGenerationApprovalMode,
   type ImageGenerationArtifact,
   type ImageGenerationArtifactStatus,
+  type ImageGenerationCapability,
   type ImageGenerationProfileSaveInput,
   type ImageGenerationProfileSnapshot,
   type ImageGenerationProvider,
@@ -20,11 +22,19 @@ import {
   type ImageGenerationSourceInput,
   type ImageGenerationToolInput,
   imageGenerationImageModelOptions,
+  imageProviderForProtocol,
   isImageGenerationApprovalMode,
   isImageGenerationLoginProvider,
   isImageGenerationProvider,
   remapLegacyImageGenerationModel,
 } from "../shared/image-generation";
+import type { MediaCandidateService, ResolvedMediaCandidate } from "./media-candidates";
+
+const IMAGE_PROTOCOL = {
+  openai: "openai_images",
+  openai_compatible: "openai_compatible_images",
+  gemini: "gemini_generate_content",
+} as const;
 
 export const DEFAULT_IMAGE_PROFILE_ID = "00000000-0000-4000-8000-000000000002";
 
@@ -37,6 +47,9 @@ export interface ImageGenerationSecretCodec {
 interface ProfileRow {
   id: string;
   name: string;
+  candidate_model_id: string | null;
+  edit_candidate_model_id: string | null;
+  candidate_detached: number;
   provider: string;
   endpoint: string;
   model: string;
@@ -78,6 +91,13 @@ interface ArtifactRow {
 export interface ImageGenerationClientConfig {
   profileId: string;
   profileName: string;
+  candidateModelId?: string;
+  providerId?: string;
+  apiCompat?: MediaApiCompat;
+  endpointId?: string;
+  proxyUrl?: string;
+  editProvider?: ImageGenerationProvider;
+  editModel?: string;
   provider: ImageGenerationProvider;
   endpoint: string;
   model: string;
@@ -94,18 +114,27 @@ export interface ImageGenerationProfileSecret {
 export async function createImageGenerationStore(
   dbPath: string,
   secretCodec?: ImageGenerationSecretCodec,
+  candidates?: MediaCandidateService,
 ): Promise<ImageGenerationStore> {
   await fs.mkdir(path.dirname(dbPath), { recursive: true });
   const sqlite = await import("node:sqlite");
-  const store = new ImageGenerationStore(new sqlite.DatabaseSync(dbPath), secretCodec);
-  store.initialize();
-  return store;
+  const db = new sqlite.DatabaseSync(dbPath);
+  const store = new ImageGenerationStore(db, secretCodec, candidates);
+  try {
+    store.initialize();
+    return store;
+  } catch (error) {
+    // Match the other feature stores: an initialization failure must not leave a database lock.
+    db.close();
+    throw error;
+  }
 }
 
 export class ImageGenerationStore {
   constructor(
     private readonly db: DatabaseSyncType,
     private readonly secretCodec?: ImageGenerationSecretCodec,
+    private readonly candidates?: MediaCandidateService,
   ) {}
 
   initialize(): void {
@@ -114,6 +143,9 @@ export class ImageGenerationStore {
       CREATE TABLE IF NOT EXISTS image_generation_profiles (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        candidate_model_id TEXT,
+        edit_candidate_model_id TEXT,
+        candidate_detached INTEGER NOT NULL DEFAULT 0 CHECK(candidate_detached IN (0, 1)),
         provider TEXT NOT NULL CHECK(provider IN ('openai', 'gemini', 'openai_compatible', 'codex', 'chatgpt_web')),
         endpoint TEXT NOT NULL,
         model TEXT NOT NULL,
@@ -199,10 +231,10 @@ export class ImageGenerationStore {
           DEFAULT_IMAGE_PROFILE_ID,
           "Default OpenAI",
           "openai",
-          defaultImageGenerationEndpoint("openai"),
-          defaultImageGenerationModel("openai"),
+          this.candidates ? "" : defaultImageGenerationEndpoint("openai"),
+          this.candidates ? "" : defaultImageGenerationModel("openai"),
           defaultImageGenerationChatModel("openai"),
-          defaultSupportsImageToImage("openai") ? 1 : 0,
+          !this.candidates && defaultSupportsImageToImage("openai") ? 1 : 0,
           now,
           now,
         );
@@ -214,7 +246,12 @@ export class ImageGenerationStore {
         .run(DEFAULT_IMAGE_PROFILE_ID, now);
     }
     const defaultProfile = this.readProfileOptional(DEFAULT_IMAGE_PROFILE_ID);
-    if (defaultProfile?.provider === "openai" && defaultProfile.model === "gpt-image-1") {
+    if (
+      defaultProfile?.provider === "openai" &&
+      defaultProfile.model === "gpt-image-1" &&
+      !defaultProfile.candidate_model_id &&
+      !(this.candidates && defaultProfile.encrypted_api_key)
+    ) {
       this.db
         .prepare("UPDATE image_generation_profiles SET model = ?, updated_at = ? WHERE id = ?")
         .run(defaultImageGenerationModel("openai"), new Date().toISOString(), DEFAULT_IMAGE_PROFILE_ID);
@@ -233,21 +270,34 @@ export class ImageGenerationStore {
         .run(first.id, new Date().toISOString());
     }
     const active = this.readProfile(this.requireSettingsRow().active_profile_id);
-    const rememberedColumn = isImageGenerationLoginProvider(normalizeProvider(active.provider))
-      ? "last_login_profile_id"
-      : "last_api_profile_id";
+    const rememberedColumn = isLoginRow(active) ? "last_login_profile_id" : "last_api_profile_id";
     this.db
       .prepare(
         `UPDATE image_generation_settings SET ${rememberedColumn} = active_profile_id WHERE singleton = 1`,
       )
       .run();
+    this.archiveInactiveApiProfiles();
+    this.migrateApiProfiles();
+  }
+
+  private archiveInactiveApiProfiles(): void {
+    if (!this.candidates) return;
+    this.db.prepare(`UPDATE image_generation_profiles
+      SET candidate_model_id = NULL, edit_candidate_model_id = NULL,
+        candidate_detached = CASE WHEN provider IN ('codex', 'chatgpt_web') THEN 0 ELSE 1 END
+      WHERE
+        (provider IN ('codex', 'chatgpt_web')
+          AND (candidate_model_id IS NOT NULL OR edit_candidate_model_id IS NOT NULL OR candidate_detached <> 0))
+        OR (provider NOT IN ('codex', 'chatgpt_web')
+          AND id <> (SELECT active_profile_id FROM image_generation_settings WHERE singleton = 1)
+          AND (candidate_model_id IS NOT NULL OR edit_candidate_model_id IS NOT NULL OR candidate_detached = 0))`).run();
   }
 
   getSettings(): ImageGenerationSettingsSnapshot {
     const settings = this.requireSettingsRow();
     const profiles = this.db
       .prepare(
-        `SELECT id, name, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at
+        `SELECT id, name, candidate_model_id, edit_candidate_model_id, candidate_detached, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at
          FROM image_generation_profiles ORDER BY name COLLATE NOCASE, created_at, id`,
       )
       .all() as unknown as ProfileRow[];
@@ -258,7 +308,7 @@ export class ImageGenerationStore {
         : "always_ask",
       activeProfileId: settings.active_profile_id,
       profiles: profiles.map((row) => this.toProfileSnapshot(row)),
-      apiKeyEncryptionAvailable: this.secretCodec?.isAvailable() ?? false,
+      apiKeyEncryptionAvailable: this.canReadLegacySecret(),
     };
   }
 
@@ -266,7 +316,11 @@ export class ImageGenerationStore {
     enabled: boolean,
     options?: { /** Cloud sync may flip enabled before secrets are applied. */ skipApiKeyCheck?: boolean },
   ): ImageGenerationSettingsSnapshot {
-    if (enabled && !options?.skipApiKeyCheck) this.getActiveClientConfig();
+    if (enabled) {
+      const active = this.readProfile(this.requireSettingsRow().active_profile_id);
+      if (active.candidate_detached) throw new Error("请先重新选择创意绘画生成模型。");
+      if (!options?.skipApiKeyCheck) this.requireClientConfig(active);
+    }
     this.db
       .prepare("UPDATE image_generation_settings SET enabled = ?, updated_at = ? WHERE singleton = 1")
       .run(enabled ? 1 : 0, new Date().toISOString());
@@ -302,13 +356,74 @@ export class ImageGenerationStore {
     return this.getSettings();
   }
 
-  saveProfile(input: ImageGenerationProfileSaveInput): ImageGenerationProfileSnapshot {
+  saveProfile(
+    input: ImageGenerationProfileSaveInput,
+    options: { fromSync?: boolean; placeholder?: boolean; activeSelection?: boolean } = {},
+  ): ImageGenerationProfileSnapshot {
     const id = input.id ? normalizeUuid(input.id) : randomUUID();
     const name = normalizeName(input.name);
-    const provider = normalizeProvider(input.provider);
-    const endpoint = normalizeEndpoint(input.endpoint, provider);
-    const model = normalizeImageModel(input.model, provider);
     const existing = this.readProfileOptional(id);
+    const incomingProvider = normalizeProvider(input.provider);
+    const apiProfile = !isImageGenerationLoginProvider(incomingProvider);
+    const selected = this.requireSettingsRow().active_profile_id === id;
+    // Cloud may stage the final selected profile before switching the singleton in
+    // the same transaction. Old profiles and v1 secret packets never stage a route.
+    const stagedSelection = options.fromSync && options.activeSelection;
+    if (this.candidates && apiProfile && !selected && !stagedSelection && !options.placeholder) {
+      if (!options.fromSync) throw new Error("只能配置当前选用的创意绘画模型。");
+      return this.disconnectCandidateProfile(
+        id, name, { provider: incomingProvider, endpoint: "", model: "", name }, existing, true,
+      );
+    }
+    if (input.disconnect !== undefined && typeof input.disconnect !== "boolean")
+      throw new Error("创意绘画解绑请求无效。");
+    if (input.disconnect) {
+      if (!input.id || options.placeholder) throw new Error("请选择要解除绑定的创意绘画配置。");
+      return this.disconnectCandidateProfile(id, name, input, existing, options.fromSync === true);
+    }
+    if (
+      (existing?.candidate_model_id || existing?.candidate_detached) &&
+      options.fromSync &&
+      !input.candidateModelId
+    )
+      return this.toProfileSnapshot(existing); // A v1 record cannot erase a v2 binding or revive a detached profile.
+    if (input.candidateModelId !== undefined || input.editCandidateModelId !== undefined) {
+      return this.saveCandidateProfile(id, name, input, existing, options.fromSync === true);
+    }
+    if (existing?.candidate_model_id) throw new Error("请重新选择创意绘画候选模型。");
+    const provider = normalizeProvider(input.provider);
+    if (
+      this.candidates &&
+      !isImageGenerationLoginProvider(provider) &&
+      !options.fromSync &&
+      !options.placeholder
+    )
+      throw new Error("请在服务商中配置图片生成模型，再选择候选模型。");
+    if (existing && this.candidates && isLoginRow(existing) !== isImageGenerationLoginProvider(provider))
+      throw new Error("API 和登录配置不能互相覆盖，请切换生成来源。");
+    const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+    const legacyPull = this.candidates && options.fromSync && !isImageGenerationLoginProvider(provider);
+    // A v1 credential can arrive separately, after the API target. Never invent a target for it.
+    const keyOnly = legacyPull && apiKey && !input.endpoint && !input.model;
+    if (keyOnly && (!existing?.endpoint || !existing.model || existing.provider !== provider)) {
+      throw new Error("找不到旧版创意绘画凭据对应的目标，请手动绑定模型。");
+    }
+    const placeholder =
+      this.candidates &&
+      !isImageGenerationLoginProvider(provider) &&
+      (options.placeholder || (legacyPull && !input.endpoint && !input.model && !apiKey));
+    const endpoint = placeholder
+      ? ""
+      : normalizeEndpoint(keyOnly ? existing?.endpoint : input.endpoint, provider);
+    const model = placeholder ? "" : normalizeImageModel(keyOnly ? existing?.model : input.model, provider);
+    if (
+      legacyPull &&
+      existing?.encrypted_api_key &&
+      !apiKey &&
+      (provider !== existing.provider || endpoint !== existing.endpoint || model !== existing.model)
+    ) {
+      throw new Error("旧绘画配置的模型或地址已改变。请手动绑定模型，不能沿用原密钥。");
+    }
     const chatModel = normalizeChatModel(
       input.chatModel ?? (existing?.provider === provider ? existing.chat_model : undefined),
       provider,
@@ -324,10 +439,9 @@ export class ImageGenerationStore {
       .get(name, id) as { id: string } | undefined;
     if (duplicate) throw new Error(`创意绘画 Profile 名称已存在：${name}`);
     let encryptedApiKey = existing?.encrypted_api_key ?? "";
-    const apiKey = input.apiKey?.trim();
     if (provider === "codex" || provider === "chatgpt_web") encryptedApiKey = "";
     else if (apiKey) {
-      if (!this.secretCodec?.isAvailable()) {
+      if (!this.secretCodec || !this.canReadLegacySecret()) {
         throw new Error("系统加密不可用，无法保存创意绘画 API Key。");
       }
       encryptedApiKey = this.secretCodec.encrypt(apiKey);
@@ -370,6 +484,8 @@ export class ImageGenerationStore {
           now,
         );
     }
+    if (options.fromSync && this.candidates && apiKey && !isImageGenerationLoginProvider(provider))
+      this.migrateApiProfiles(id);
     return this.toProfileSnapshot(this.readProfile(id));
   }
 
@@ -383,12 +499,20 @@ export class ImageGenerationStore {
     if (!options?.skipApiKeyCheck) {
       this.requireClientConfig(profile);
     }
-    this.db
-      .prepare(
-        `UPDATE image_generation_settings SET active_profile_id = ?, updated_at = ?,
-         ${isImageGenerationLoginProvider(normalizeProvider(profile.provider)) ? "last_login_profile_id" : "last_api_profile_id"} = ? WHERE singleton = 1`,
-      )
-      .run(profile.id, new Date().toISOString(), profile.id);
+    this.db.exec("SAVEPOINT image_generation_activate");
+    try {
+      this.db
+        .prepare(
+          `UPDATE image_generation_settings SET active_profile_id = ?, updated_at = ?,
+           ${isLoginRow(profile) ? "last_login_profile_id" : "last_api_profile_id"} = ? WHERE singleton = 1`,
+        )
+        .run(profile.id, new Date().toISOString(), profile.id);
+      this.archiveInactiveApiProfiles();
+      this.db.exec("RELEASE SAVEPOINT image_generation_activate");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO SAVEPOINT image_generation_activate; RELEASE SAVEPOINT image_generation_activate");
+      throw error;
+    }
     return this.getSettings();
   }
 
@@ -434,18 +558,24 @@ export class ImageGenerationStore {
         let suffix = 2;
         const names = new Set(profiles.map((item) => item.name.toLowerCase()));
         while (names.has(name.toLowerCase())) name = `${baseName} (${suffix++})`;
-        profile = this.saveProfile({
-          name,
-          provider,
-          endpoint: defaultImageGenerationEndpoint(provider),
-          model: defaultImageGenerationModel(provider),
-          chatModel: defaultImageGenerationChatModel(provider),
-        });
+        profile = this.saveProfile(
+          {
+            name,
+            provider,
+            endpoint: defaultImageGenerationEndpoint(provider),
+            model: defaultImageGenerationModel(provider),
+            chatModel: defaultImageGenerationChatModel(provider),
+          },
+          { placeholder: true },
+        );
       }
       // An unconfigured API can be selected for editing, but must not leave drawing enabled:
       // enabled integrations also read their config when constructing the agent prompt.
       this.activateProfile(profile.id, { skipApiKeyCheck: true });
-      if (input.source === "api" && (!profile.hasApiKey || !settings.apiKeyEncryptionAvailable))
+      if (
+        input.source === "api" &&
+        (!profile.hasApiKey || (!profile.candidateModelId && !settings.apiKeyEncryptionAvailable))
+      )
         this.setEnabled(false);
       else if (settings.enabled) this.getActiveClientConfig();
       const result = this.getSettings();
@@ -473,17 +603,58 @@ export class ImageGenerationStore {
     return this.getSettings();
   }
 
-  getActiveClientConfig(): ImageGenerationClientConfig {
-    const settings = this.requireSettingsRow();
-    return this.requireClientConfig(this.readProfile(settings.active_profile_id));
+  isGenerationAvailable(): boolean {
+    if (!this.requireSettingsRow().enabled) return false;
+    try {
+      this.getActiveClientConfig();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  /** Decrypt every configured profile key for account snapshot sync. */
+  getActiveClientConfig(
+    capability: ImageGenerationCapability = "image_generation",
+  ): ImageGenerationClientConfig {
+    const settings = this.requireSettingsRow();
+    return this.requireClientConfig(this.readProfile(settings.active_profile_id), capability);
+  }
+
+  /** For the legacy sync envelope only. The renderer never receives a pending target or retained key. */
+  getLegacyProfileForSync(profileId: string) {
+    const id = normalizeUuid(profileId);
+    if (this.candidates && id !== this.requireSettingsRow().active_profile_id) return undefined;
+    const row = this.readProfileOptional(id);
+    if (
+      !row ||
+      row.candidate_model_id ||
+      row.candidate_detached ||
+      isLoginRow(row) ||
+      !row.endpoint ||
+      !row.model
+    )
+      return undefined;
+    try {
+      const provider = normalizeProvider(row.provider);
+      return {
+        provider,
+        endpoint: normalizeEndpoint(row.endpoint, provider),
+        model: normalizeImageModel(row.model, provider),
+        chatModel: row.chat_model,
+        supportsImageToImage: row.supports_image_to_image === 1,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The candidate store owns credentials after migration. Never export retained rollback copies. */
   listProfileSecrets(): ImageGenerationProfileSecret[] {
+    if (this.candidates) return [];
     const rows = this.db
       .prepare(
         `SELECT id, encrypted_api_key FROM image_generation_profiles
-         WHERE encrypted_api_key <> '' ORDER BY id`,
+         WHERE encrypted_api_key <> '' AND candidate_model_id IS NULL AND candidate_detached = 0 ORDER BY id`,
       )
       .all() as unknown as Array<Pick<ProfileRow, "id" | "encrypted_api_key">>;
     return rows.map((row) => ({
@@ -494,6 +665,8 @@ export class ImageGenerationStore {
 
   clearProfileApiKey(profileId: string): void {
     const id = normalizeUuid(profileId);
+    const existing = this.readProfileOptional(id);
+    if (existing?.candidate_model_id || existing?.candidate_detached) return;
     const result = this.db
       .prepare("UPDATE image_generation_profiles SET encrypted_api_key = '', updated_at = ? WHERE id = ?")
       .run(new Date().toISOString(), id);
@@ -609,6 +782,13 @@ export class ImageGenerationStore {
       name: string;
     }>;
     const names = new Set(columns.map((column) => column.name));
+    for (const column of ["candidate_model_id", "edit_candidate_model_id"]) {
+      if (!names.has(column)) this.db.exec(`ALTER TABLE image_generation_profiles ADD COLUMN ${column} TEXT`);
+    }
+    if (!names.has("candidate_detached")) {
+      this.db.exec(`ALTER TABLE image_generation_profiles
+        ADD COLUMN candidate_detached INTEGER NOT NULL DEFAULT 0 CHECK(candidate_detached IN (0, 1))`);
+    }
     if (!names.has("supports_image_to_image")) {
       this.db.exec(
         `ALTER TABLE image_generation_profiles
@@ -642,7 +822,231 @@ export class ImageGenerationStore {
     }
   }
 
-  private requireClientConfig(row: ProfileRow): ImageGenerationClientConfig {
+  /** Resolve each operation independently. An edit must never reuse a generation-only credential. */
+  private candidateRoute(id: string | null, capability: ImageGenerationCapability): ResolvedMediaCandidate {
+    if (!id || !this.candidates)
+      throw new Error(
+        capability === "image_edit" ? "请在创意绘画中选择图片编辑模型。" : "请在创意绘画中选择图片生成模型。",
+      );
+    const route = this.candidates.resolve(id, capability);
+    if (route.candidateModelId !== id || !route.capabilities.includes(capability))
+      throw new Error("创意绘画候选模型能力不匹配，请重新选择。");
+    const provider = imageProviderForProtocol(route.apiCompat);
+    if (!route.apiKey?.trim()) throw new Error("请先在服务商中配置创意绘画模型的 API Key。");
+    if (!route.endpoint || normalizeEndpoint(route.endpoint, provider) !== route.endpoint.replace(/\/+$/, ""))
+      throw new Error("创意绘画端点无效，请重新配置服务商地址。");
+    normalizeModel(route.modelId);
+    return route;
+  }
+
+  private displayRoute(
+    id: string | null,
+    capability: ImageGenerationCapability,
+  ): ResolvedMediaCandidate | undefined {
+    if (!id) return undefined;
+    try {
+      return this.candidateRoute(id, capability);
+    } catch {
+      // A broken reference remains visible and repairable. Never return error text containing credentials.
+      return undefined;
+    }
+  }
+
+  private disconnectCandidateProfile(
+    id: string,
+    name: string,
+    input: ImageGenerationProfileSaveInput,
+    existing: ProfileRow | undefined,
+    fromSync: boolean,
+  ): ImageGenerationProfileSnapshot {
+    const provider = normalizeProvider(input.provider);
+    if ((existing && isLoginRow(existing)) || isImageGenerationLoginProvider(provider))
+      throw new Error("登录配置没有需要解除的 API 模型绑定。");
+    if (input.apiKey !== undefined || input.editCandidateModelId !== undefined)
+      throw new Error("创意绘画解绑请求无效。");
+    if (
+      !fromSync &&
+      (!existing ||
+        (!existing.candidate_model_id && !existing.edit_candidate_model_id) ||
+        input.candidateModelId !== (existing.candidate_model_id ?? undefined) ||
+        input.expectedUpdatedAt !== existing.updated_at)
+    ) {
+      throw new Error("创意绘画绑定已改变，请刷新重试。");
+    }
+    if (
+      fromSync &&
+      existing?.candidate_detached &&
+      !existing.candidate_model_id &&
+      !existing.edit_candidate_model_id
+    )
+      return this.toProfileSnapshot(existing);
+
+    const now = new Date().toISOString();
+    this.db.exec("SAVEPOINT image_generation_disconnect");
+    try {
+      if (existing) {
+        const result = this.db
+          .prepare(`UPDATE image_generation_profiles
+            SET candidate_model_id = NULL, edit_candidate_model_id = NULL, candidate_detached = 1, updated_at = ?
+            WHERE id = ? AND updated_at = ?`)
+          .run(now, id, existing.updated_at);
+        if (Number(result.changes) !== 1) throw new Error("创意绘画绑定已改变，请刷新重试。");
+      } else {
+        this.db
+          .prepare(`INSERT INTO image_generation_profiles
+            (id, name, provider, endpoint, model, candidate_detached, created_at, updated_at)
+            VALUES (?, ?, ?, '', '', 1, ?, ?)`)
+          .run(id, name, provider, now, now);
+      }
+      this.db
+        .prepare(`UPDATE image_generation_settings SET enabled = 0, updated_at = ?
+          WHERE singleton = 1 AND active_profile_id = ? AND enabled = 1`)
+        .run(now, id);
+      this.db.exec("RELEASE SAVEPOINT image_generation_disconnect");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO SAVEPOINT image_generation_disconnect");
+      this.db.exec("RELEASE SAVEPOINT image_generation_disconnect");
+      throw error;
+    }
+    return this.toProfileSnapshot(this.readProfile(id));
+  }
+
+  private saveCandidateProfile(
+    id: string,
+    name: string,
+    input: ImageGenerationProfileSaveInput,
+    existing: ProfileRow | undefined,
+    fromSync: boolean,
+  ): ImageGenerationProfileSnapshot {
+    if (input.apiKey?.trim()) throw new Error("请在服务商中配置 API Key。");
+    if (
+      !fromSync &&
+      input.expectedUpdatedAt !== undefined &&
+      input.expectedUpdatedAt !== existing?.updated_at
+    )
+      throw new Error("创意绘画绑定已改变，请刷新重试。");
+    if (isImageGenerationLoginProvider(input.provider) || (existing && isLoginRow(existing)))
+      throw new Error("登录配置不能绑定 API 候选模型。");
+    const generation = normalizeCandidateId(input.candidateModelId);
+    const edit =
+      input.editCandidateModelId === undefined ? null : normalizeCandidateId(input.editCandidateModelId);
+    // Resolve changed bindings before the single write. Changing one purpose must not revalidate or
+    // remove the other purpose's saved reference, e.g. when its provider is temporarily disabled.
+    const route =
+      fromSync || generation === existing?.candidate_model_id
+        ? this.displayRoute(generation, "image_generation")
+        : this.candidateRoute(generation, "image_generation");
+    if (edit && !fromSync && edit !== existing?.edit_candidate_model_id)
+      this.candidateRoute(edit, "image_edit");
+    const provider = route ? imageProviderForProtocol(route.apiCompat) : normalizeProvider(input.provider);
+    const duplicate = this.db
+      .prepare("SELECT id FROM image_generation_profiles WHERE name = ? COLLATE NOCASE AND id <> ?")
+      .get(name, id);
+    if (duplicate) throw new Error(`创意绘画 Profile 名称已存在：${name}`);
+    const now = new Date().toISOString();
+    // The v1 columns are NOT NULL. Leave them empty for new references; preserve legacy rows for rollback.
+    this.db
+      .prepare(`INSERT INTO image_generation_profiles
+      (id, name, candidate_model_id, edit_candidate_model_id, provider, endpoint, model, chat_model,
+       supports_image_to_image, encrypted_api_key, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, '', '', '', ?, '', ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, candidate_model_id = excluded.candidate_model_id,
+        edit_candidate_model_id = excluded.edit_candidate_model_id, candidate_detached = 0, updated_at = excluded.updated_at`)
+      .run(id, name, generation, edit, provider, edit ? 1 : 0, now, now);
+    return this.toProfileSnapshot(this.readProfile(id));
+  }
+
+  /** Credentials stay encrypted in the legacy row. No migration step contacts a model. */
+  private migrateApiProfiles(onlyId?: string): void {
+    if (!this.candidates) return;
+    const profiles = this.db
+      .prepare(`SELECT * FROM image_generation_profiles
+      WHERE provider NOT IN ('codex', 'chatgpt_web') AND candidate_model_id IS NULL AND candidate_detached = 0
+      AND id = (SELECT active_profile_id FROM image_generation_settings WHERE singleton = 1)
+      AND (? IS NULL OR id = ?)`)
+      .all(onlyId ?? null, onlyId ?? null) as unknown as ProfileRow[];
+    for (const row of profiles) {
+      // A pristine install has one empty placeholder. It must not create or select a provider.
+      if (!row.encrypted_api_key && row.id === DEFAULT_IMAGE_PROFILE_ID) continue;
+      let boundId: string | undefined;
+      try {
+        const provider = normalizeProvider(row.provider);
+        if (isImageGenerationLoginProvider(provider)) continue;
+        if (!row.encrypted_api_key) throw new Error("Missing image credential");
+        const apiKey = this.decryptStoredApiKey(row.encrypted_api_key);
+        const endpoint = normalizeEndpoint(row.endpoint, provider);
+        if (!apiKey.trim() || !row.endpoint || row.endpoint.replace(/\/+$/, "") !== endpoint)
+          throw new Error("Invalid image configuration");
+        const edit = row.supports_image_to_image === 1;
+        const candidateModelId = this.candidates.migrate({
+          feature: "image",
+          profileId: row.id,
+          name: row.name,
+          endpoint,
+          modelId: normalizeModel(row.model),
+          apiCompat: IMAGE_PROTOCOL[provider],
+          apiKey,
+          capabilities: edit ? ["image_generation", "image_edit"] : ["image_generation"],
+        });
+        const route = this.candidateRoute(candidateModelId, "image_generation");
+        if (
+          route.apiKey !== apiKey ||
+          route.endpoint.replace(/\/+$/, "") !== endpoint ||
+          route.modelId !== row.model ||
+          route.apiCompat !== IMAGE_PROTOCOL[provider] ||
+          (edit && !route.capabilities.includes("image_edit"))
+        )
+          throw new Error("Migrated image route did not match");
+        const result = this.db
+          .prepare(`UPDATE image_generation_profiles
+          SET candidate_model_id = ?, edit_candidate_model_id = ?
+          WHERE id = ? AND candidate_model_id IS NULL AND candidate_detached = 0 AND updated_at = ?`)
+          .run(candidateModelId, edit ? candidateModelId : null, row.id, row.updated_at);
+        if (Number(result.changes) !== 1) throw new Error("Image profile changed during migration");
+        boundId = candidateModelId;
+        this.candidates.markBound("image", row.id, candidateModelId);
+      } catch {
+        if (boundId)
+          this.db
+            .prepare(`UPDATE image_generation_profiles SET candidate_model_id = NULL,
+          edit_candidate_model_id = NULL WHERE id = ? AND candidate_model_id = ? AND updated_at = ?`)
+            .run(row.id, boundId, row.updated_at);
+        this.candidates.markPending("image", row.id);
+      }
+    }
+  }
+
+  private requireClientConfig(
+    row: ProfileRow,
+    capability: ImageGenerationCapability = "image_generation",
+  ): ImageGenerationClientConfig {
+    if (row.candidate_model_id || row.candidate_detached || (this.candidates && !isLoginRow(row))) {
+      const editing = capability === "image_edit";
+      const route = this.candidateRoute(
+        editing ? row.edit_candidate_model_id : row.candidate_model_id,
+        capability,
+      );
+      const edit = editing ? route : this.displayRoute(row.edit_candidate_model_id, "image_edit");
+      return {
+        profileId: row.id,
+        // New history and approval labels should name the actual provider, not the old profile card.
+        profileName: route.providerName,
+        candidateModelId: route.candidateModelId,
+        providerId: route.providerId,
+        apiCompat: route.apiCompat,
+        endpointId: route.endpointId,
+        provider: imageProviderForProtocol(route.apiCompat),
+        endpoint: route.endpoint.replace(/\/+$/, ""),
+        model: route.modelId,
+        chatModel: "",
+        supportsImageToImage: Boolean(edit),
+        ...(edit ? { editProvider: imageProviderForProtocol(edit.apiCompat), editModel: edit.modelId } : {}),
+        apiKey: route.apiKey,
+        ...(route.proxyUrl ? { proxyUrl: route.proxyUrl } : {}),
+      };
+    }
+    if (capability === "image_edit" && !row.supports_image_to_image)
+      throw new Error("当前创意绘画配置未开启图片编辑。");
     if (row.provider !== "codex" && row.provider !== "chatgpt_web" && !row.encrypted_api_key)
       throw new Error(`创意绘画 Profile “${row.name}” 尚未配置 API Key。`);
     const apiKey =
@@ -661,14 +1065,22 @@ export class ImageGenerationStore {
     };
   }
 
+  private canReadLegacySecret(): boolean {
+    try {
+      return this.secretCodec?.isAvailable() ?? false;
+    } catch {
+      return false;
+    }
+  }
+
   private decryptStoredApiKey(stored: string): string {
-    if (!this.secretCodec?.isAvailable()) {
+    if (!this.secretCodec || !this.canReadLegacySecret()) {
       throw new Error("系统加密不可用，无法读取创意绘画 API Key。");
     }
     try {
       return this.secretCodec.decrypt(stored);
-    } catch (error) {
-      throw new Error(`创意绘画 API Key 解密失败：${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      throw new Error("创意绘画 API Key 解密失败，请在服务商中重新配置。");
     }
   }
 
@@ -681,6 +1093,9 @@ export class ImageGenerationStore {
     const columns = [
       "id",
       "name",
+      "candidate_model_id",
+      "edit_candidate_model_id",
+      "candidate_detached",
       "provider",
       "endpoint",
       "model",
@@ -733,7 +1148,7 @@ export class ImageGenerationStore {
   private readProfileOptional(id: string): ProfileRow | undefined {
     return this.db
       .prepare(
-        `SELECT id, name, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at
+        `SELECT id, name, candidate_model_id, edit_candidate_model_id, candidate_detached, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at
          FROM image_generation_profiles WHERE id = ?`,
       )
       .get(id) as unknown as ProfileRow | undefined;
@@ -746,6 +1161,40 @@ export class ImageGenerationStore {
   }
 
   private toProfileSnapshot(row: ProfileRow): ImageGenerationProfileSnapshot {
+    if (row.candidate_model_id || row.candidate_detached || (this.candidates && !isLoginRow(row))) {
+      const generation = this.displayRoute(row.candidate_model_id, "image_generation");
+      const edit = this.displayRoute(row.edit_candidate_model_id, "image_edit");
+      // Unknown v1 protocols are non-routable. The API placeholder exists only to render a repair action.
+      const provider = isImageGenerationProvider(row.provider) ? row.provider : "openai_compatible";
+      return {
+        id: row.id,
+        name: row.name,
+        ...(row.candidate_model_id ? { candidateModelId: row.candidate_model_id } : {}),
+        ...(row.edit_candidate_model_id ? { editCandidateModelId: row.edit_candidate_model_id } : {}),
+        ...(generation
+          ? { providerName: generation.providerName }
+          : row.candidate_detached
+            ? { disconnected: true }
+            : { candidateUnavailable: true }),
+        ...(edit
+          ? {
+              editProviderName: edit.providerName,
+              editProvider: imageProviderForProtocol(edit.apiCompat),
+              editModel: edit.modelId,
+            }
+          : row.edit_candidate_model_id
+            ? { editCandidateUnavailable: true }
+            : {}),
+        provider: generation ? imageProviderForProtocol(generation.apiCompat) : provider,
+        endpoint: generation?.endpoint ?? "",
+        model: generation?.modelId ?? "",
+        chatModel: "",
+        supportsImageToImage: Boolean(edit),
+        hasApiKey: Boolean(generation),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    }
     return {
       id: row.id,
       name: row.name,
@@ -759,6 +1208,16 @@ export class ImageGenerationStore {
       updatedAt: row.updated_at,
     };
   }
+}
+
+function isLoginRow(row: ProfileRow): boolean {
+  return isImageGenerationProvider(row.provider) && isImageGenerationLoginProvider(row.provider);
+}
+
+function normalizeCandidateId(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 512)
+    throw new Error("请选择有效的创意绘画候选模型。");
+  return value.trim();
 }
 
 function normalizeUuid(value: unknown): string {
@@ -802,6 +1261,7 @@ function normalizeEndpoint(value: unknown, provider: ImageGenerationProvider): s
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("创意绘画 Base URL 必须使用 HTTP 或 HTTPS。");
   }
+  if (parsed.username || parsed.password) throw new Error("创意绘画地址不能包含登录凭据。");
   parsed.search = "";
   parsed.hash = "";
   return parsed.toString().replace(/\/+$/, "");

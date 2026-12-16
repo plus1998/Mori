@@ -68,6 +68,7 @@ export interface AcpPermissionBridgeDeps {
    * MCP tools skip auxiliary review / human park.
    */
   getImageGenerationApprovalMode?: () => ImageGenerationApprovalMode;
+  delegateImageGenerationApprovalToGateway?: boolean;
   getCwd: () => string;
   getWorkspacePath: () => string;
   getPlannerAgentId: () => string | undefined;
@@ -292,7 +293,9 @@ export function createAcpPermissionHandler(
       });
     }
     const imageGenerationApprovalMode = deps.getImageGenerationApprovalMode?.() ?? "always_ask";
+    const imageTool = toolName.trim().toLowerCase().replace(/^mcp__/, "");
     if (
+      (deps.delegateImageGenerationApprovalToGateway && imageTool === "mori_image_generation__create_image") ||
       shouldAutoAllowAcpEcoImageGenerationTool({
         toolName,
         approvalMode: imageGenerationApprovalMode,

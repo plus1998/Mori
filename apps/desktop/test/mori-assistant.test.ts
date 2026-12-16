@@ -11,6 +11,7 @@ import { buildCodexGatewayModelAlias, buildCodexModelProviderSlug } from "@eco/r
 import { defaultSubagentAvailability } from "@eco/runtime/subagent-availability";
 import { ConversationStore } from "../src/main/conversation-store";
 import { ProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { ModelManagementService } from "../src/main/model-management-service";
 import { MORI_ASSISTANT_TOOLS, MoriAssistantService, type MoriAssistantDeps } from "../src/main/mori-assistant-service";
 import { MORI_TOOL_ACTIVITIES, MORI_COMPUTER_ACTIVITIES, moriToolActivity } from "../src/main/mori-assistant-activity";
@@ -408,7 +409,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const conversations = new ConversationStore(db);
   conversations.initialize();
   const todos = new ProjectTodoStore(db, (bytes) => `data:image/png;base64,${bytes.toString("base64")}`);
-  const providers = new ProviderStore(db);
+  const providers = new ProviderStore(db, testProviderCodec);
   providers.initialize();
   providers.saveProvider({ id: "custom", name: "Custom", baseUrl: "https://example.test", enabled: true, defaultModel: "", apiKey: "existing-model-key", apiCompat: "openai_chat_completions" });
   const modelManagement = new ModelManagementService({

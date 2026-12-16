@@ -44,8 +44,10 @@ export class KnowledgeVectors {
   }
 
   private target() {
-    const { baseURL, model, dimension } = this.store.mem0.settings();
-    return { fingerprint: baseURL ? digest(JSON.stringify([baseURL, model, dimension])) : "", dimension };
+    const { baseURL, model, dimension, candidateModelId } = this.store.mem0.settings();
+    // Manual bindings keep their v1 fingerprint. A different candidate at the same URL may be another account.
+    const identity = candidateModelId ? [baseURL, model, dimension, candidateModelId] : [baseURL, model, dimension];
+    return { fingerprint: baseURL ? digest(JSON.stringify(identity)) : "", dimension };
   }
 
   private current(): Generation {
@@ -57,7 +59,7 @@ export class KnowledgeVectors {
 
   status(failed: string[]): KnowledgeIndexStatus {
     const { fingerprint, generation, error } = this.state();
-    const { baseURL, model } = this.store.mem0.settings();
+    const { baseURL, model, candidateModelId, dimension } = this.store.mem0.settings();
     const total = Number(this.db.prepare("SELECT count(*) n FROM operator_knowledge_docs").get()!.n);
     const row = this.db
       .prepare(`SELECT count(*) n,count(*) FILTER(WHERE c.generation<>?) pending
@@ -71,7 +73,8 @@ export class KnowledgeVectors {
       pending: fingerprint ? Number(row.pending) : 0,
       chunks: Number(row.n),
       ...(error ? { error } : {}),
-      ...(baseURL ? { endpoint: baseURL, model } : {}),
+      ...(baseURL ? { endpoint: baseURL, model, dimension } : {}),
+      ...(candidateModelId ? { candidateModelId } : {}),
     };
   }
 
@@ -85,10 +88,12 @@ export class KnowledgeVectors {
       this.schedule(true);
   }
 
-  configure(enable: boolean, expected?: { endpoint: string; model: string }) {
+  configure(enable: boolean, expected?: { endpoint: string; model: string; dimension?: number; candidateModelId?: string }) {
     const target = this.target();
-    const { baseURL, model } = this.store.mem0.settings();
-    if (enable && (!target.fingerprint || expected?.endpoint !== baseURL || expected.model !== model))
+    const { baseURL, model, candidateModelId, dimension } = this.store.mem0.settings();
+    if (enable && (!target.fingerprint || expected?.endpoint !== baseURL || expected.model !== model ||
+        expected.candidateModelId !== candidateModelId ||
+        ((candidateModelId || expected.dimension !== undefined) && expected.dimension !== dimension)))
       throw new Error("Embedding 配置已变化，请重新确认。");
     this.abort.abort();
     this.abort = new AbortController();

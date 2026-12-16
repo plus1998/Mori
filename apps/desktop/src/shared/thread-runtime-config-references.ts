@@ -15,15 +15,29 @@ type ThreadRuntimeConfigFallbacks = Pick<
   "defaultOrchestrationSelection" | "defaultAuxiliaryModel" | "defaultApprovalModel" | "defaultVisionModel"
 >;
 
+/** A blocked reference is retained for explicit repair. It is never a usable fallback. */
+export type ThreadModelAvailability = (model: ModelRef) => boolean | "blocked";
+
 /** Repair deleted selections from the current global defaults when those defaults are usable. */
 export function pruneThreadRuntimeConfigReferences(
   settings: ModelSettingsSnapshot,
   config: ThreadRuntimeConfig,
-  isModelAvailable: (model: ModelRef) => boolean = () => true,
+  isModelAvailable: ThreadModelAvailability = () => true,
   fallbacks?: ThreadRuntimeConfigFallbacks,
 ): ThreadRuntimeConfig {
   const next = structuredClone(config);
   let selection = next.orchestrationSelection;
+  const legacyMainId = selection?.mainAgentConfigId;
+  const legacyMain = legacyMainId
+    ? settings.mainAgentConfigs.find((entry) => entry.id === legacyMainId)?.modelRef
+    : undefined;
+  // Never rebuild the effective main route while its saved selection is ambiguous.
+  // A second stale selection in the same legacy thread must not trigger fallback.
+  if ([
+    next.mainAgentModelOverride, selection?.mainModel, legacyMain, next.resolvedOrchestrationSnapshot?.mainAgent.modelRef,
+  ].some((ref) => ref && isModelAvailable(ref) === "blocked")) {
+    return normalizeThreadRuntimeConfig(next);
+  }
   const hadMainModel = Boolean(selection?.mainModel);
   const hadMainAgentConfig = Boolean(selection?.mainAgentConfigId);
   let mainModelAvailable = !hadMainModel;
@@ -35,7 +49,7 @@ export function pruneThreadRuntimeConfigReferences(
     stableHash(next.resolvedOrchestrationSnapshot.selection) === stableHash(selection);
   if (selection) {
     if (selection.mainModel) {
-      mainModelAvailable = isModelAvailable(selection.mainModel);
+      mainModelAvailable = isModelAvailable(selection.mainModel) !== false;
       if (!mainModelAvailable) delete selection.mainModel;
     }
     if (selection.mainAgentConfigId) {
@@ -71,7 +85,7 @@ export function pruneThreadRuntimeConfigReferences(
     const current = next[key];
     if (!current || isModelAvailable(current)) continue;
     const fallback = fallbackForStatelessModel(key, fallbacks);
-    if (fallback && isModelAvailable(fallback)) {
+    if (fallback && isModelAvailable(fallback) === true) {
       next[key] = structuredClone(fallback);
     } else {
       delete next[key];
@@ -96,7 +110,7 @@ export function pruneThreadRuntimeConfigReferences(
 export function pruneThreadRuntimeSubagentReferences(
   settings: ModelSettingsSnapshot,
   config: ThreadRuntimeConfig,
-  isModelAvailable: (model: ModelRef) => boolean,
+  isModelAvailable: ThreadModelAvailability,
 ): ThreadRuntimeConfig {
   const next = structuredClone(config);
   pruneSubagentSelection(settings, next, isModelAvailable);
@@ -107,7 +121,7 @@ export function pruneThreadRuntimeSubagentReferences(
 function pruneSubagentSelection(
   settings: ModelSettingsSnapshot,
   next: ThreadRuntimeConfig,
-  isModelAvailable: (model: ModelRef) => boolean,
+  isModelAvailable: ThreadModelAvailability,
 ): void {
   const selection = next.orchestrationSelection;
   if (!selection) return;
@@ -125,7 +139,7 @@ function pruneSubagentSelection(
 
 function pruneSubagentSnapshot(
   next: ThreadRuntimeConfig,
-  isModelAvailable: (model: ModelRef) => boolean,
+  isModelAvailable: ThreadModelAvailability,
 ): void {
   const selection = next.orchestrationSelection;
   const snapshot = next.resolvedOrchestrationSnapshot;
@@ -153,7 +167,7 @@ export function resolveThreadRuntimeConfigEdit(
   settings: ModelSettingsSnapshot,
   existing: ThreadRuntimeConfig | undefined,
   incoming: ThreadRuntimeConfig,
-  isModelAvailable: (model: ModelRef) => boolean,
+  isModelAvailable: ThreadModelAvailability,
   options: { refreshSnapshot?: boolean } = {},
   fallbacks?: ThreadRuntimeConfigFallbacks,
 ): ThreadRuntimeConfig {
@@ -175,15 +189,15 @@ function fallbackForStatelessModel(
 function resolveAvailableGlobalOrchestrationSelection(
   settings: ModelSettingsSnapshot,
   fallbacks: ThreadRuntimeConfigFallbacks | undefined,
-  isModelAvailable: (model: ModelRef) => boolean,
+  isModelAvailable: ThreadModelAvailability,
 ) {
   const selection = fallbacks?.defaultOrchestrationSelection;
   if (!hasCompleteOrchestrationSelection(selection)) return undefined;
   const mainModel = selection.mainModel;
-  if (mainModel && !isModelAvailable(mainModel)) return undefined;
+  if (mainModel && isModelAvailable(mainModel) !== true) return undefined;
   if (!mainModel && selection.mainAgentConfigId) {
     const main = settings.mainAgentConfigs.find(entry => entry.id === selection.mainAgentConfigId);
-    if (!main || !isModelAvailable(main.modelRef)) return undefined;
+    if (!main || isModelAvailable(main.modelRef) !== true) return undefined;
   }
   const candidateSelection = structuredClone(selection);
   if (candidateSelection.subagents.mode === "orchestration") {
@@ -191,7 +205,7 @@ function resolveAvailableGlobalOrchestrationSelection(
     const resource = settings.subagentOrchestrations.find(
       (entry) => entry.id === orchestrationId,
     );
-    if (!resource || !resource.agents.some((agent) => isModelAvailable(agent.modelRef))) {
+    if (!resource || !resource.agents.some((agent) => isModelAvailable(agent.modelRef) === true)) {
       candidateSelection.subagents = { mode: "none" };
     }
   }

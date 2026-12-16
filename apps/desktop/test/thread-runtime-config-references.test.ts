@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import { buildResourcesFromRouteProfile } from "../src/shared/agent-orchestration";
-import type { ModelSettingsSnapshot, ThreadRuntimeConfig } from "../src/shared/ipc";
+import type { CandidateModelView, ModelSettingsSnapshot, ThreadRuntimeConfig } from "../src/shared/ipc";
 import {
   buildAcpThreadRuntimeConfig,
   isThreadRuntimeConfig,
@@ -13,6 +13,7 @@ import {
   runtimeRoleRoutesFromOrchestrationSnapshot,
 } from "../src/shared/thread-runtime-config";
 import { pruneThreadRuntimeConfigReferences, resolveThreadRuntimeConfigEdit } from "../src/shared/thread-runtime-config-references";
+import { isAmbiguousLegacyCandidateReference, resolveCandidateModelRouteDefaults } from "../src/main/candidate-model-defaults";
 import { ConversationV2Store } from "../src/main/conversation-v2-store";
 import { executeRuntimeConfigMutationCommand } from "../src/main/conversation-runtime-config-command";
 
@@ -192,4 +193,65 @@ test("a partial edit is durably completed and can be repaired in a second comman
     expect(repaired.thread.runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef).toEqual(validModel);
     expect(v2.getCommandJob("user", "thread", "choose-model")?.status).toBe("completed");
   } finally { db.close(); }
+});
+
+
+test("legacy same-name routes remain selected on read and cannot retarget to another provider", () => {
+  const { settings, validModel } = fixture();
+  const legacy = { providerId: "previous-provider", modelId: "same-name" };
+  const alternative = { ...validModel, providerId: "global-default-provider" };
+  const candidates: CandidateModelView[] = [
+    { ...legacy, id: "cand-chat", endpointId: "default", baseUrl: "https://previous.invalid/v1",
+      apiCompat: "openai_responses", capabilities: ["chat"], sortOrder: 0, createdAt: "1", updatedAt: "1" },
+    { ...legacy, id: "cand-vector", endpointId: "embedding", baseUrl: "https://previous.invalid/v1",
+      apiCompat: "openai_embeddings", capabilities: ["embedding"], sortOrder: 1, createdAt: "2", updatedAt: "2" },
+  ];
+  const source = { isBuiltInCodexProvider: () => false, isChatGptSubscriptionProvider: () => false,
+    listCandidateModels: (providerId: string) => providerId === legacy.providerId ? candidates : [] };
+  const selection = { mainModel: legacy, mainPrompt: { mode: "builtin" as const },
+    subagents: { mode: "none" as const } };
+  const stored = { ...buildAcpThreadRuntimeConfig(), ...materializeThreadOrchestrationSnapshot(settings, selection) };
+  const fallbacks = { defaultOrchestrationSelection: { ...selection, mainModel: alternative } };
+  const available = (model: typeof legacy) => isAmbiguousLegacyCandidateReference(model, source) ? "blocked" as const : true;
+  const onRead = pruneThreadRuntimeConfigReferences(settings, stored, available, fallbacks);
+  expect(onRead.orchestrationSelection?.mainModel).toEqual(legacy);
+  expect(onRead.resolvedOrchestrationSnapshot?.mainAgent.modelRef).toEqual(legacy);
+  const onContinue = resolveThreadRuntimeConfigEdit(settings, stored, onRead, available, {}, fallbacks);
+  const snapshot = onContinue.resolvedOrchestrationSnapshot;
+  if (!snapshot) throw new Error("The protected binding and its snapshot must survive.");
+  const routes = runtimeRoleRoutesFromOrchestrationSnapshot(snapshot);
+  expect(() => resolveCandidateModelRouteDefaults(routes, source)).toThrow("多个端点");
+  const chosen = resolveCandidateModelRouteDefaults([{ ...routes[0]!, candidateModelId: "cand-chat" }], source);
+  expect(chosen[0]).toMatchObject({ providerId: legacy.providerId, candidateModelId: "cand-chat", baseUrl: "https://previous.invalid/v1" });
+});
+
+test("an ambiguous legacy model is not a usable global fallback for a deleted model", () => {
+  const { settings, available, validModel } = fixture();
+  const candidate = { ...validModel, providerId: "ambiguous", candidateModelId: undefined };
+  const stale = { providerId: "vendor", modelId: "deleted", candidateModelId: "deleted-candidate" };
+  const selection = { mainModel: stale, mainPrompt: { mode: "builtin" as const }, subagents: { mode: "none" as const } };
+  const config = { ...buildAcpThreadRuntimeConfig(), ...materializeThreadOrchestrationSnapshot(settings, selection) };
+  const result = pruneThreadRuntimeConfigReferences(settings, config,
+    (model) => model.providerId === "ambiguous" ? "blocked" : available(model),
+    { defaultOrchestrationSelection: { ...selection, mainModel: { providerId: candidate.providerId, modelId: candidate.modelId } } },
+  );
+  expect(result.orchestrationSelection?.mainModel).toBeUndefined();
+});
+
+
+test("a blocked override survives even when the old underlying main model was deleted", () => {
+  const { settings, available, validModel } = fixture();
+  const oldMain = { providerId: "vendor", modelId: "deleted", candidateModelId: "deleted-candidate" };
+  const selection = { mainModel: oldMain, mainPrompt: { mode: "builtin" as const }, subagents: { mode: "none" as const } };
+  const blocked = { providerId: "previous-provider", modelId: "same-name" };
+  const config = {
+    ...buildAcpThreadRuntimeConfig(), ...materializeThreadOrchestrationSnapshot(settings, selection),
+    mainAgentModelOverride: blocked,
+  };
+  const result = pruneThreadRuntimeConfigReferences(settings, config,
+    (model) => model.providerId === blocked.providerId ? "blocked" : available(model),
+    { defaultOrchestrationSelection: { ...selection, mainModel: { ...validModel, providerId: "different-provider" } } },
+  );
+  expect(result.mainAgentModelOverride).toEqual(blocked);
+  expect(result.orchestrationSelection?.mainModel).toEqual(oldMain);
 });

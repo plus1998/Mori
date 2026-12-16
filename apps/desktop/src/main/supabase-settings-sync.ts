@@ -6,6 +6,7 @@
  */
 
 import { decryptSecretWithVaultKey, encryptSecretWithVaultKey, generateVaultKey } from "@eco/shared";
+import { readSyncedAsrSystemPrompt } from "./asr-prompt-sync";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
   AgentTemplate,
@@ -13,10 +14,7 @@ import type {
   MainAgentPromptResource,
   SubagentOrchestrationResource,
 } from "../shared/agent-orchestration";
-import {
-  type ImageGenerationApprovalMode,
-  isImageGenerationApprovalMode,
-} from "../shared/image-generation";
+import type { ImageGenerationApprovalMode } from "../shared/image-generation";
 import { isWebSearchApprovalMode } from "../shared/integrated-web-search";
 import type {
   CandidateModelInput,
@@ -71,18 +69,25 @@ export interface EcoSyncedProvider {
 export interface EcoSyncedAsrProfile {
   id: string;
   name: string;
-  endpoint: string;
-  apiMode: string;
-  model: string;
+  /** Only v2 can explicitly detach. A missing field never means deletion. */
+  candidateModelId?: string | null;
+  /** Legacy v1 fields; omitted from v2 bindings. */
+  endpoint?: string;
+  apiMode?: string;
+  model?: string;
   systemPrompt: string;
 }
 
 export interface EcoSyncedImageProfile {
   id: string;
   name: string;
+  /** Only a v2 payload can record an explicit detach. Missing means no new binding information. */
+  disconnected?: true;
+  candidateModelId?: string;
+  editCandidateModelId?: string;
   provider: string;
-  endpoint: string;
-  model: string;
+  endpoint?: string;
+  model?: string;
   /** Absent on older cloud snapshots; the provider default applies. */
   chatModel?: string;
   /** Absent on older cloud snapshots; treat as false. */
@@ -93,13 +98,20 @@ export interface EcoSyncedImageProfile {
 export type EcoSyncedWorkflowSettings = Omit<WorkflowSettingsSnapshot, "acpCursorApiKey">;
 
 export interface EcoSyncedSettingsPayload {
+  /** Separate from the v1 account envelope: a legacy writer cannot authoritatively delete v2 bindings. */
+  providerCatalogVersion?: 2;
   version: typeof ECO_SYNCED_SETTINGS_VERSION;
   providers: EcoSyncedProvider[];
-  asr: {
+  /** The sole live ASR sync field. An empty string explicitly clears it. */
+  asrPrompt?: string;
+  /** Read-only fields left by older clients. Never collected from device settings. */
+  asr?: {
+    bindingVersion?: 2;
     activeProfileId: string;
     profiles: EcoSyncedAsrProfile[];
   };
-  imageGeneration: {
+  imageGeneration?: {
+    bindingVersion?: 2;
     enabled: boolean;
     approvalMode?: ImageGenerationApprovalMode;
     activeProfileId: string;
@@ -170,6 +182,12 @@ export interface UserSecretRow {
 export interface SettingsSyncHooks {
   collectSettingsPayload: () => EcoSyncedSettingsPayload;
   applySettingsPayload: (payload: EcoSyncedSettingsPayload) => void | Promise<void>;
+  /** Desktop can atomically commit catalog metadata, feature bindings and their separately encrypted secrets. */
+  applyCatalogBatch?: (
+    payload: EcoSyncedSettingsPayload,
+    secrets: EcoPlainSecret[],
+    domain?: "providers" | "asr",
+  ) => Promise<void>;
   collectPlainSecrets: () => EcoPlainSecret[];
   applyPlainSecrets: (secrets: EcoPlainSecret[]) => void | Promise<void>;
 }
@@ -261,16 +279,9 @@ export function isEcoSyncedSettingsPayload(value: unknown): value is EcoSyncedSe
   const record = value as EcoSyncedSettingsPayload;
   return (
     record.version === ECO_SYNCED_SETTINGS_VERSION &&
+    (record.providerCatalogVersion === undefined || record.providerCatalogVersion === 2) &&
+    (record.asrPrompt === undefined || typeof record.asrPrompt === "string") &&
     Array.isArray(record.providers) &&
-    Boolean(record.asr) &&
-    Array.isArray(record.asr.profiles) &&
-    typeof record.asr.activeProfileId === "string" &&
-    Boolean(record.imageGeneration) &&
-    Array.isArray(record.imageGeneration.profiles) &&
-    typeof record.imageGeneration.activeProfileId === "string" &&
-    typeof record.imageGeneration.enabled === "boolean" &&
-    (record.imageGeneration.approvalMode === undefined ||
-      isImageGenerationApprovalMode(record.imageGeneration.approvalMode)) &&
     (record.candidateModels === undefined || Array.isArray(record.candidateModels)) &&
     (record.routeProfiles === undefined || Array.isArray(record.routeProfiles)) &&
     (record.proxyBridge === undefined || isEcoSyncedProxyBridgeSettings(record.proxyBridge)) &&
@@ -297,8 +308,6 @@ export function emptyEcoSyncedSettingsPayload(): EcoSyncedSettingsPayload {
   return {
     version: ECO_SYNCED_SETTINGS_VERSION,
     providers: [],
-    asr: { activeProfileId: "", profiles: [] },
-    imageGeneration: { enabled: false, activeProfileId: "", profiles: [] },
     mainAgentConfigs: [],
     mainAgentPrompts: [],
     subagentOrchestrations: [],
@@ -445,10 +454,48 @@ export function ecoSyncedSettingsPayloadEqual(left: EcoSyncedSettingsPayload, ri
   if (!isEcoSyncedSettingsPayload(right)) {
     return false;
   }
-  return (
-    JSON.stringify(normalizeEcoSyncedSettingsPayload(left)) ===
-    JSON.stringify(normalizeEcoSyncedSettingsPayload(right))
-  );
+  const forComparison = (payload: EcoSyncedSettingsPayload) => {
+    const { asrPrompt, ...normalized } = normalizeEcoSyncedSettingsPayload(activeMediaPayload(payload));
+    return { ...normalized, asrPrompt: asrPrompt ?? "" };
+  };
+  return JSON.stringify(forComparison(left)) === JSON.stringify(forComparison(right));
+}
+
+/** Drop the retired slices before applying or comparing account configuration locally. */
+function activeMediaPayload(payload: EcoSyncedSettingsPayload): EcoSyncedSettingsPayload {
+  const { asr: _legacyAsr, imageGeneration: _legacyDrawing, asrPrompt: _prompt, ...current } = payload;
+  const asrPrompt = readSyncedAsrSystemPrompt(payload);
+  return { ...current, ...(asrPrompt !== undefined ? { asrPrompt } : {}) };
+}
+
+/** The original RPC replaces the whole account snapshot. Only restore remote-owned legacy
+ * values from the same CAS read; never copy a local profile or re-encrypt its ciphertext. */
+function preserveRemoteMedia(
+  payload: EcoSyncedSettingsPayload,
+  previous?: EcoSyncedSettingsPayload | null,
+): EcoSyncedSettingsPayload {
+  const { asr: _legacyAsr, imageGeneration: _legacyDrawing, ...current } = payload;
+  return {
+    ...current,
+    ...(previous?.asr !== undefined ? { asr: previous.asr } : {}),
+    ...(previous?.imageGeneration !== undefined ? { imageGeneration: previous.imageGeneration } : {}),
+  };
+}
+
+function isRetiredMediaSecret(kind: string): boolean {
+  return kind === "image" || kind === "asr";
+}
+
+function existingEncryptedSecret(row: UserSecretRow): EcoEncryptedSecretSnapshot | undefined {
+  const kind = parseSecretKind(row.secret_kind);
+  if (!kind) return undefined;
+  return {
+    secret_kind: kind,
+    secret_key: row.secret_key,
+    ciphertext: row.ciphertext,
+    nonce: row.nonce,
+    key_version: row.key_version,
+  };
 }
 
 /** Fill optional orchestration fields so older cloud payloads compare stably. */
@@ -459,14 +506,23 @@ export function normalizeEcoSyncedSettingsPayload(
   let workflow = payload.workflow;
   if (legacySelection?.mainAgentConfigId && !legacySelection.mainModel) {
     const config = payload.mainAgentConfigs?.find((entry) => entry.id === legacySelection.mainAgentConfigId);
-    const selectedModel = config?.modelRef ??
+    const selectedModel =
+      config?.modelRef ??
       (legacySelection.mainAgentConfigId === "__openai_official__"
-        ? payload.workflow?.codexAuthModel : undefined);
+        ? payload.workflow?.codexAuthModel
+        : undefined);
     if (!selectedModel) {
-      throw new Error(`云端默认模型引用已删除的主代理配置 ${legacySelection.mainAgentConfigId}，请先在原设备重新选择模型并同步。`);
+      throw new Error(
+        `云端默认模型引用已删除的主代理配置 ${legacySelection.mainAgentConfigId}，请先在原设备重新选择模型并同步。`,
+      );
     }
-    const candidate = payload.candidateModels?.find((entry) =>
-      entry.providerId === selectedModel.providerId && entry.modelId === selectedModel.modelId);
+    const matches = payload.candidateModels?.filter(
+      (entry) => entry.providerId === selectedModel.providerId && entry.modelId === selectedModel.modelId,
+    );
+    if (!selectedModel.candidateModelId && matches && matches.length > 1) {
+      throw new Error("云端旧模型引用匹配到多个端点，请在原设备重新选择具体候选后同步。");
+    }
+    const candidate = selectedModel.candidateModelId ? undefined : matches?.[0];
     const { mainAgentConfigId: _removed, ...restSelection } = legacySelection;
     workflow = {
       ...payload.workflow!,
@@ -486,8 +542,13 @@ export function normalizeEcoSyncedSettingsPayload(
     mainAgentPrompts: payload.mainAgentPrompts ?? [],
     subagentOrchestrations: payload.subagentOrchestrations ?? [],
     agentTemplates: payload.agentTemplates ?? [],
-    candidateModels: payload.candidateModels ?? [],
-    routeProfiles: payload.routeProfiles ?? [],
+    // For an authoritative v2 snapshot, omitted catalog data is not an empty replacement.
+    ...(payload.providerCatalogVersion !== 2 || payload.candidateModels !== undefined
+      ? { candidateModels: payload.candidateModels ?? [] }
+      : {}),
+    ...(payload.providerCatalogVersion !== 2 || payload.routeProfiles !== undefined
+      ? { routeProfiles: payload.routeProfiles ?? [] }
+      : {}),
     proxyBridge: normalizeEcoSyncedProxyBridgeSettings(payload.proxyBridge),
     ...(payload.git !== undefined ? { git: payload.git } : {}),
     ...(payload.personalization !== undefined ? { personalization: payload.personalization } : {}),
@@ -608,6 +669,7 @@ export async function decryptUserSecrets(
   const secrets: EcoPlainSecret[] = [];
   let attempted = 0;
   for (const row of rows) {
+    if (isRetiredMediaSecret(row.secret_kind)) continue;
     const kind = parseSecretKind(row.secret_kind);
     if (!kind) {
       throw new Error(`Unsupported cloud secret kind: ${row.secret_kind}`);
@@ -680,8 +742,7 @@ export interface SyncAccountConfigResult {
 export function isSparseEcoSyncedSettings(payload: EcoSyncedSettingsPayload): boolean {
   return (
     payload.providers.length === 0 &&
-    payload.asr.profiles.length === 0 &&
-    payload.imageGeneration.profiles.length === 0 &&
+    !readSyncedAsrSystemPrompt(payload)?.trim() &&
     (payload.mainAgentPrompts?.length ?? 0) === 0 &&
     (payload.subagentOrchestrations?.length ?? 0) === 0 &&
     (payload.agentTemplates?.length ?? 0) === 0 &&
@@ -769,24 +830,40 @@ export async function syncAccountConfig(input: {
   if (vaultKey && secretsShouldBePulled) {
     const secretRows = await pullUserSecrets(input.client, input.userId);
     // Decrypt first so a bad vault key cannot partially apply settings without secrets.
-    const plain = await decryptUserSecrets(vaultKey, secretRows);
-    if (settingsShouldBePulled && remotePayload) {
-      await input.hooks.applySettingsPayload(remotePayload);
+    const plain = await decryptUserSecrets(
+      vaultKey,
+      secretRows.filter((row) => !isRetiredMediaSecret(row.secret_kind)),
+    );
+    if (settingsShouldBePulled && remotePayload && input.hooks.applyCatalogBatch) {
+      await input.hooks.applyCatalogBatch(activeMediaPayload(remotePayload), plain.secrets);
       settingsPulled = true;
+    } else {
+      if (settingsShouldBePulled && remotePayload) {
+        await input.hooks.applySettingsPayload(activeMediaPayload(remotePayload));
+        settingsPulled = true;
+      }
+      await input.hooks.applyPlainSecrets(plain.secrets);
     }
-    await input.hooks.applyPlainSecrets(plain.secrets);
     secretsPulled = plain.secrets.length;
     secretsSkipped += plain.skipped;
   } else if (vaultKey && settingsShouldBePulled && remotePayload) {
     // Settings-only pull path (no secret rows / secrets not requested).
-    await input.hooks.applySettingsPayload(remotePayload);
+    await input.hooks.applySettingsPayload(activeMediaPayload(remotePayload));
     settingsPulled = true;
   }
 
   if (snapshotShouldBePushed && vaultKey) {
-    const localPayload = input.hooks.collectSettingsPayload();
-    const secrets = input.hooks.collectPlainSecrets().filter((secret) => secret.value.trim());
-    const encryptedSecrets = await encryptSecretSnapshot(vaultKey, secrets);
+    const localPayload = preserveRemoteMedia(input.hooks.collectSettingsPayload(), remotePayload);
+    const secrets = input.hooks
+      .collectPlainSecrets()
+      .filter((secret) => !isRetiredMediaSecret(secret.kind) && secret.value.trim());
+    // Preserve older media ciphertext even if it cannot be decrypted by this device.
+    const remoteSecrets = await pullUserSecrets(input.client, input.userId);
+    const retained = remoteSecrets.flatMap((row) => {
+      const encrypted = isRetiredMediaSecret(row.secret_kind) ? existingEncryptedSecret(row) : undefined;
+      return encrypted ? [encrypted] : [];
+    });
+    const encryptedSecrets = [...(await encryptSecretSnapshot(vaultKey, secrets)), ...retained];
     await pushAccountConfigSnapshot(input.client, {
       payload: localPayload,
       ...(remote ? { expectedRevision: remote.revision } : {}),
@@ -854,7 +931,6 @@ export const ECO_SETTINGS_SYNC_DOMAINS: readonly EcoSettingsSyncDomain[] = [
   "providers",
   "proxyBridge",
   "asr",
-  "imageGeneration",
   "orchestration",
   "agentLibrary",
   "git",
@@ -893,9 +969,8 @@ export function secretKindsForDomain(domain: EcoSettingsSyncDomain): readonly Ec
     case "providers":
       return ["provider", "provider-proxy", "workflow"];
     case "asr":
-      return ["asr"];
     case "imageGeneration":
-      return ["image"];
+      return [];
     case "defaultAgent":
       return ["workflow"];
     case "proxyBridge":
@@ -933,7 +1008,9 @@ export function mergeDomainSecrets(
   localSecrets: readonly EcoPlainSecret[],
   domain: EcoSettingsSyncDomain,
 ): EcoPlainSecret[] {
-  const replaced = new Set(filterSecretsForDomain(cloudSecrets, domain).map((secret) => `${secret.kind}:${secret.key}`));
+  const replaced = new Set(
+    filterSecretsForDomain(cloudSecrets, domain).map((secret) => `${secret.kind}:${secret.key}`),
+  );
   const retained = cloudSecrets.filter((secret) => !replaced.has(`${secret.kind}:${secret.key}`));
   const domainLocal = filterSecretsForDomain(localSecrets, domain);
   return [...retained, ...domainLocal];
@@ -947,6 +1024,9 @@ export function extractDomainPayloadSlice(
   switch (domain) {
     case "providers":
       return {
+        ...(normalized.providerCatalogVersion
+          ? { providerCatalogVersion: normalized.providerCatalogVersion }
+          : {}),
         providers: normalized.providers,
         candidateModels: normalized.candidateModels,
         routeProfiles: normalized.routeProfiles,
@@ -954,9 +1034,9 @@ export function extractDomainPayloadSlice(
     case "proxyBridge":
       return normalized.proxyBridge ?? {};
     case "asr":
-      return normalized.asr;
+      return readSyncedAsrSystemPrompt(normalized);
     case "imageGeneration":
-      return normalized.imageGeneration;
+      return undefined;
     case "defaultAgent":
       return normalized.workflow ?? {};
     case "orchestration":
@@ -990,28 +1070,38 @@ export function mergeDomainIntoPayload(
   const normalizedBase = normalizeEcoSyncedSettingsPayload(base);
   const normalizedSource = normalizeEcoSyncedSettingsPayload(domainSource);
   switch (domain) {
-    case "providers":
+    case "providers": {
+      const {
+        providerCatalogVersion: _oldVersion,
+        candidateModels: _oldCandidates,
+        routeProfiles: _oldRoutes,
+        ...rest
+      } = normalizedBase;
       return {
-        ...normalizedBase,
+        ...rest,
+        ...(normalizedSource.providerCatalogVersion
+          ? { providerCatalogVersion: normalizedSource.providerCatalogVersion }
+          : {}),
         providers: normalizedSource.providers,
-        candidateModels: normalizedSource.candidateModels ?? [],
-        routeProfiles: normalizedSource.routeProfiles ?? [],
+        ...(normalizedSource.candidateModels !== undefined
+          ? { candidateModels: normalizedSource.candidateModels }
+          : {}),
+        ...(normalizedSource.routeProfiles !== undefined
+          ? { routeProfiles: normalizedSource.routeProfiles }
+          : {}),
       };
+    }
     case "proxyBridge":
       return {
         ...normalizedBase,
         proxyBridge: normalizedSource.proxyBridge ?? {},
       };
-    case "asr":
-      return {
-        ...normalizedBase,
-        asr: normalizedSource.asr,
-      };
+    case "asr": {
+      const asrPrompt = readSyncedAsrSystemPrompt(normalizedSource);
+      return asrPrompt === undefined ? normalizedBase : { ...normalizedBase, asrPrompt };
+    }
     case "imageGeneration":
-      return {
-        ...normalizedBase,
-        imageGeneration: normalizedSource.imageGeneration,
-      };
+      throw new Error("创意绘画设置仅保存在本机，已停止云同步。");
     case "defaultAgent":
       return {
         ...normalizedBase,
@@ -1122,24 +1212,10 @@ export function canonicalizeDomainPayloadSlice(domain: EcoSettingsSyncDomain, sl
     case "proxyBridge": {
       return normalizeEcoSyncedProxyBridgeSettings(slice);
     }
-    case "asr": {
-      const record = slice as EcoSyncedSettingsPayload["asr"];
-      return {
-        activeProfileId: record.activeProfileId,
-        profiles: sortById(record.profiles ?? []),
-      };
-    }
-    case "imageGeneration": {
-      const record = slice as EcoSyncedSettingsPayload["imageGeneration"];
-      return {
-        enabled: record.enabled,
-        approvalMode: isImageGenerationApprovalMode(record.approvalMode)
-          ? record.approvalMode
-          : "always_ask",
-        activeProfileId: record.activeProfileId,
-        profiles: sortById(record.profiles ?? []),
-      };
-    }
+    case "asr":
+      return typeof slice === "string" ? slice : undefined;
+    case "imageGeneration":
+      return undefined;
     case "defaultAgent": {
       const record = { ...(slice as Record<string, unknown>) };
       delete record.acpCursorApiKey;
@@ -1229,9 +1305,9 @@ function isDomainSliceEmpty(domain: EcoSettingsSyncDomain, slice: unknown): bool
       );
     }
     case "asr":
-      return ((slice as EcoSyncedSettingsPayload["asr"]).profiles?.length ?? 0) === 0;
+      return typeof slice !== "string" || !slice.trim();
     case "imageGeneration":
-      return ((slice as EcoSyncedSettingsPayload["imageGeneration"]).profiles?.length ?? 0) === 0;
+      return true;
     case "defaultAgent":
       return isDefaultAgentSliceEmpty(slice);
     case "orchestration": {
@@ -1239,10 +1315,7 @@ function isDomainSliceEmpty(domain: EcoSettingsSyncDomain, slice: unknown): bool
         mainAgentPrompts: unknown[];
         subagentOrchestrations: unknown[];
       };
-      return (
-        canonical.mainAgentPrompts.length === 0 &&
-        canonical.subagentOrchestrations.length === 0
-      );
+      return canonical.mainAgentPrompts.length === 0 && canonical.subagentOrchestrations.length === 0;
     }
     case "agentLibrary":
       return (
@@ -1317,17 +1390,14 @@ export function buildDomainSyncSummary(
       return parts.join(" · ");
     }
     case "asr":
-      return normalized.asr.profiles.length > 0 ? String(normalized.asr.profiles.length) : "";
+      return readSyncedAsrSystemPrompt(normalized)?.trim() ? "1" : "";
     case "imageGeneration":
-      return normalized.imageGeneration.profiles.length > 0
-        ? String(normalized.imageGeneration.profiles.length)
-        : "";
+      return "";
     case "defaultAgent":
       return normalized.workflow?.defaultCoreKind ? "1" : "";
     case "orchestration": {
       const count =
-        (normalized.mainAgentPrompts?.length ?? 0) +
-        (normalized.subagentOrchestrations?.length ?? 0);
+        (normalized.mainAgentPrompts?.length ?? 0) + (normalized.subagentOrchestrations?.length ?? 0);
       return count > 0 ? String(count) : "";
     }
     case "agentLibrary": {
@@ -1368,6 +1438,8 @@ export function buildDomainSyncSummary(
 }
 
 export interface DomainSettingsSyncHooks extends SettingsSyncHooks {
+  collectAsrSystemPrompt?: () => string;
+  applyAsrSystemPrompt?: (prompt: string) => void | Promise<void>;
   applyDomainPlainSecrets: (secrets: EcoPlainSecret[], domain: EcoSettingsSyncDomain) => void | Promise<void>;
 }
 
@@ -1389,6 +1461,7 @@ export async function syncAccountConfigDomain(input: {
   allowCreateVaultKey: boolean;
   mode: "pull" | "push";
 }): Promise<SyncAccountConfigDomainResult> {
+  if (input.domain === "imageGeneration") throw new Error("创意绘画设置仅保存在本机，已停止云同步。");
   const syncedAt = new Date().toISOString();
   let settingsPulled = false;
   let settingsPushed = false;
@@ -1396,7 +1469,6 @@ export async function syncAccountConfigDomain(input: {
   let secretsPushed = 0;
   let vaultKeyCreated = false;
 
-  const localFull = input.hooks.collectSettingsPayload();
   const remote = await pullUserSettings(input.client, input.userId);
   const remotePayload = remote && isEcoSyncedSettingsPayload(remote.payload) ? remote.payload : null;
 
@@ -1424,21 +1496,45 @@ export async function syncAccountConfigDomain(input: {
     if (domainHasSecrets && !vaultKey) {
       throw new SettingsSyncVaultRequiredError();
     }
-    if (!isSecretsOnlySyncDomain(input.domain)) {
-      const mergedForApply = mergeDomainIntoPayload(localFull, remotePayload, input.domain);
-      await input.hooks.applySettingsPayload(mergedForApply);
+    // Verify the secure channel before modifying local bindings, just like a full pull.
+    const plain =
+      domainHasSecrets && vaultKey
+        ? await decryptUserSecrets(
+            vaultKey,
+            (await pullUserSecrets(input.client, input.userId)).filter(
+              (row) => !isRetiredMediaSecret(row.secret_kind),
+            ),
+          )
+        : undefined;
+    const domainSecrets = plain && filterSecretsForDomain(plain.secrets, input.domain);
+    let committed = false;
+    if (input.domain === "asr") {
+      const prompt = readSyncedAsrSystemPrompt(remotePayload);
+      if (prompt !== undefined) {
+        if (!input.hooks.applyAsrSystemPrompt) throw new Error("此客户端不支持单独同步语音输入提示词。");
+        await input.hooks.applyAsrSystemPrompt(prompt);
+        settingsPulled = true;
+      }
+    } else if (!isSecretsOnlySyncDomain(input.domain)) {
+      const mergedForApply = mergeDomainIntoPayload(
+        input.hooks.collectSettingsPayload(),
+        remotePayload,
+        input.domain,
+      );
+      if (domainSecrets && input.hooks.applyCatalogBatch && input.domain === "providers") {
+        await input.hooks.applyCatalogBatch(mergedForApply, domainSecrets, input.domain);
+        committed = true;
+      } else {
+        await input.hooks.applySettingsPayload(mergedForApply);
+      }
       settingsPulled = true;
     }
-
-    if (domainHasSecrets && vaultKey) {
-      const secretRows = await pullUserSecrets(input.client, input.userId);
-      const plain = await decryptUserSecrets(vaultKey, secretRows);
-      const domainSecrets = filterSecretsForDomain(plain.secrets, input.domain);
-      await input.hooks.applyDomainPlainSecrets(domainSecrets, input.domain);
+    if (domainSecrets) {
+      if (!committed) await input.hooks.applyDomainPlainSecrets(domainSecrets, input.domain);
       secretsPulled = domainSecrets.length;
     }
   } else {
-    if (!vaultKey && input.allowCreateVaultKey) {
+    if (!vaultKey && domainHasSecrets && input.allowCreateVaultKey) {
       const ensured = await ensureLocalVaultKey(input.getVaultKey, input.saveVaultKey);
       vaultKey = ensured.vaultKey;
       vaultKeyCreated = ensured.created;
@@ -1448,35 +1544,48 @@ export async function syncAccountConfigDomain(input: {
     }
 
     const cloudBase = remotePayload ?? emptyEcoSyncedSettingsPayload();
-    const mergedPayload = isSecretsOnlySyncDomain(input.domain)
-      ? cloudBase
-      : mergeDomainIntoPayload(cloudBase, localFull, input.domain);
-    let encryptedSecrets: EcoEncryptedSecretSnapshot[] = [];
-
-    if (vaultKey) {
-      const localSecrets = input.hooks.collectPlainSecrets().filter((secret) => secret.value.trim());
-      let mergedSecrets = filterSecretsForDomain(localSecrets, input.domain);
-      if (remotePayload) {
-        const secretRows = await pullUserSecrets(input.client, input.userId);
-        const plain =
-          secretRows.length > 0
-            ? await decryptUserSecrets(vaultKey, secretRows)
-            : { secrets: [], skipped: 0 };
-        mergedSecrets = mergeDomainSecrets(plain.secrets, localSecrets, input.domain);
-      }
-      encryptedSecrets = await encryptSecretSnapshot(vaultKey, mergedSecrets);
-      secretsPushed = filterSecretsForDomain(mergedSecrets, input.domain).length;
+    let next = cloudBase;
+    if (input.domain === "asr") {
+      // Do not normalize unrelated cloud fields or even read local provider/playback settings.
+      const prompt =
+        input.hooks.collectAsrSystemPrompt?.() ??
+        readSyncedAsrSystemPrompt(input.hooks.collectSettingsPayload());
+      if (prompt !== undefined) next = { ...cloudBase, asrPrompt: prompt };
+    } else if (!isSecretsOnlySyncDomain(input.domain)) {
+      next = mergeDomainIntoPayload(cloudBase, input.hooks.collectSettingsPayload(), input.domain);
     }
-
-    await pushAccountConfigSnapshot(input.client, {
-      payload: mergedPayload,
-      ...(remote ? { expectedRevision: remote.revision } : {}),
-      secrets: encryptedSecrets,
-    });
+    const mergedPayload = preserveRemoteMedia(next, remotePayload);
+    if (!domainHasSecrets) {
+      // Settings-only writes (including ASR prompt) never replace credential rows.
+      await pushUserSettings(input.client, input.userId, mergedPayload, remote?.revision);
+    } else {
+      const localSecrets = filterSecretsForDomain(input.hooks.collectPlainSecrets(), input.domain).filter(
+        (secret) => !isRetiredMediaSecret(secret.kind) && secret.value.trim(),
+      );
+      const remoteRows = await pullUserSecrets(input.client, input.userId);
+      const retained = remoteRows.flatMap((row) => {
+        const encrypted = existingEncryptedSecret(row);
+        if (!encrypted) return [];
+        const belongsHere =
+          filterSecretsForDomain(
+            [{ kind: encrypted.secret_kind, key: encrypted.secret_key, value: "" }],
+            input.domain,
+          ).length > 0;
+        return belongsHere ? [] : [encrypted];
+      });
+      const secrets = [...(await encryptSecretSnapshot(vaultKey, localSecrets)), ...retained];
+      await pushAccountConfigSnapshot(input.client, {
+        payload: mergedPayload,
+        ...(remote ? { expectedRevision: remote.revision } : {}),
+        secrets,
+      });
+      secretsPushed = localSecrets.length;
+    }
     settingsPushed = !isSecretsOnlySyncDomain(input.domain);
   }
 
   if (
+    domainHasSecrets &&
     vaultKey &&
     (settingsPushed || secretsPushed > 0 || vaultKeyCreated || secretsPulled > 0 || settingsPulled)
   ) {

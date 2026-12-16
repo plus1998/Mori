@@ -1,5 +1,6 @@
 import { KnowledgeIndex, knowledgeScope } from "./knowledge-index";
 import { prepareKnowledge } from "./knowledge-chunks";
+import type { ResolveEmbeddingProvider } from "./embedding-client";
 import { Mem0Index } from "./mem0-index";
 import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operator-memory-service";
 import { EXECUTION_LABELS, WORK_ACTIONS, WORK_EVENTS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
@@ -460,6 +461,7 @@ export class OperatorStore {
     dbOrPath: string | DatabaseSync,
     private readonly secretCodec: OperatorSecretCodec,
     private readonly trackDispatchWork = false,
+    resolveEmbeddingProvider?: ResolveEmbeddingProvider,
   ) {
     if (typeof dbOrPath === "string") {
       if (dbOrPath !== ":memory:") {
@@ -481,7 +483,7 @@ export class OperatorStore {
     }
     this.knowledgeDbPath = typeof dbOrPath === "string" && dbOrPath !== ":memory:" ? dbOrPath : undefined;
     this.knowledgeIndex = new KnowledgeIndex(this.db, (id) => this.getKnowledgeDoc(id));
-    this.mem0 = new Mem0Index(this.db, this.secretCodec);
+    this.mem0 = new Mem0Index(this.db, this.secretCodec, resolveEmbeddingProvider);
   }
 
   private initializeSchema(): void {

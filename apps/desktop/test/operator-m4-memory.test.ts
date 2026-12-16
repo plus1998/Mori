@@ -31,6 +31,9 @@ function makeTestLlmRoute(providerId = "p1", modelId = "m1"): AnthropicProxyRout
   };
 }
 import { runIsolatedExternalReception } from "../src/main/operator-external-reception";
+import { testProviderConnection } from "../src/main/provider-models";
+import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { OperatorHost } from "../src/main/operator-host";
 import { OperatorMemoryService, PUBLIC_MEMORY_PREVIEW, shouldRecallMemory } from "../src/main/operator-memory-service";
 import { OperatorStore, type OperatorSecretCodec } from "../src/main/operator-store";
@@ -92,6 +95,74 @@ function embeddingServer(onInput?: (text: string) => void) {
 }
 
 describe("Mem0 OSS assistant memory", () => {
+  test("provider embeddings stay separate from chat and resolve credentials for every request", async () => {
+    const api = embeddingServer();
+    const providers = await createProviderStore(":memory:", testProviderCodec);
+    const provider = providers.saveProvider({
+      name: "Local",
+      baseUrl: api.settings.baseURL,
+      apiKey: "first-secret",
+      defaultModel: "",
+      enabled: true,
+      apiCompat: "openai_chat_completions",
+    });
+    const [chat, original] = providers.bulkImportCandidateModels(provider.id, ["chat", "test"]);
+    const endpointId = "protocol:openai_embeddings";
+    providers.saveCandidateModel({
+      id: original!.id, providerId: provider.id, modelId: "test", endpointId, sortOrder: 1,
+    });
+    providers.bulkImportCandidateModels(provider.id, ["bad"], endpointId);
+    const host = new OperatorHost({
+      dataDir: "/tmp",
+      dbPath: ":memory:",
+      secretCodec: createTestSecretCodec(),
+      desktopProjects: () => [],
+      listEmbeddingModels: () => providers.listEmbeddingModels(),
+      resolveEmbeddingProvider: (id, model, url) => providers.resolveEmbeddingProvider(id, model, url),
+    });
+    try {
+      await host.initialize();
+      expect(providers.listCandidateModels(provider.id)).toHaveLength(3);
+      expect(providers.listRouteCandidates(provider.id)).toEqual([chat!]);
+      const options = host.getSnapshot().embeddingModelOptions!;
+      expect(options.map((option) => option.model)).toEqual(["test", "bad"]);
+      expect(JSON.stringify(options)).not.toContain("first-secret");
+      await host.saveMem0Settings(options[0]!);
+      expect(api.headers).toEqual(["Bearer first-secret"]);
+      expect(host.getSnapshot().mem0.candidateModelId).toBe(original!.id);
+      const probe = await testProviderConnection(providers, {
+        providerId: provider.id, defaultModel: "test", apiCompat: "openai_embeddings",
+      });
+      expect(probe).toEqual({ ok: true, reply: "Embedding · 2" });
+      await expect(host.saveMem0Settings(options[1]!)).rejects.toThrow("401");
+      expect(host.getSnapshot().mem0.model).toBe("test");
+
+      const client = host.store.mem0.embeddingClient(new AbortController().signal);
+      providers.saveProvider({ ...provider, apiKey: "second-secret" });
+      expect(providers.listEmbeddingModels()).toEqual(options);
+      await client.embedQuery("after rotation");
+      expect(api.headers.at(-1)).toBe("Bearer second-secret");
+      const sent = api.headers.length;
+      providers.saveProvider({ ...provider, baseUrl: "https://changed.example" });
+      await expect(client.embedQuery("private")).rejects.toThrow("地址已变更");
+      providers.saveProvider({ ...provider, enabled: false });
+      expect(providers.listEmbeddingModels()).toEqual([]);
+      await expect(client.embedQuery("private")).rejects.toThrow("不可用");
+      providers.saveProvider(provider);
+      providers.saveCandidateModel({
+        id: original!.id, providerId: provider.id, modelId: "test", endpointId: "default",
+      });
+      expect(providers.listEmbeddingModels().map((model) => model.model)).toEqual(["bad"]);
+      await expect(client.embedQuery("private")).rejects.toThrow("不可用");
+      expect(api.headers).toHaveLength(sent);
+      await host.saveMem0Settings({ baseURL: "", model: "" });
+      expect(host.getSnapshot().mem0.candidateModelId).toBeUndefined();
+    } finally {
+      await host.close();
+      api.close();
+    }
+  });
+
   test("semantic recall is scoped before ranking, skips short/secret queries, and never auto-searches history", async () => {
     const api = embeddingServer();
     const store = new OperatorStore(":memory:", createTestSecretCodec());

@@ -37,7 +37,6 @@ const UI_ATTRIBUTE_NAMES = new Set([
 const HARDCODED_COPY_BASELINE: Record<string, number> = {
   "src/renderer/CommitModelPricingCompact.tsx": 3,
   "src/renderer/ComposerPlanModeToggle.tsx": 3,
-  "src/renderer/ApiCompatToggle.tsx": 2,
   "src/renderer/RoutePricingDisplay.tsx": 2,
   "src/renderer/ComposerSkillsSlashMenu.tsx": 1,
   "src/renderer/SubagentSettingsSection.tsx": 1,

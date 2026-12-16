@@ -226,6 +226,8 @@ function KnowledgeLibrary(props: Props) {
       {
         action,
         ...(index?.endpoint && index.model ? { endpoint: index.endpoint, model: index.model } : {}),
+        ...(index?.candidateModelId ? { candidateModelId: index.candidateModelId } : {}),
+        ...(index?.dimension !== undefined ? { dimension: index.dimension } : {}),
       },
       assistantId,
     );

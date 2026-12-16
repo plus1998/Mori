@@ -267,7 +267,14 @@ ensureDesktopPath();
 import { repairActivityText } from "../shared/activity-text";
 import { isOrchestrationSelection, orchestrationConfigFromSnapshot } from "../shared/agent-orchestration";
 import { buildAgentTemplateArchive, parseAgentTemplateArchive } from "../shared/agent-template-archive";
-import { resolveUpstreamApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
+import { API_COMPAT_THEME, isChatApiCompat, supportsModelCapability, resolveUpstreamApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
+import { assertEndpointCredentialOrigin } from "../shared/provider-endpoints";
+import { permittedChatCandidates, resolveDispatchModelReference, uniqueLegacyCandidate } from "./candidate-model-defaults";
+import { MediaCandidateCatalog } from "./media-candidates";
+import { assertCandidateUnbound, candidateMeaningChanged, checkProviderEdit, mediaBindings, reconcilePreparedMigrations } from "./candidate-bindings";
+import { testSavedCandidateConnection } from "./candidate-connection-test";
+import { captureMediaMigrationSnapshot, sealMediaMigrationSnapshot } from "./media-migration-snapshot";
+import { createProviderSecretCodec } from "./provider-credentials";
 import {
   deriveBashApprovalRememberPrefix,
   formatBashApprovalDenyMessage,
@@ -481,7 +488,7 @@ import {
   withAgentSessionMode,
 } from "../shared/ipc";
 import { materializeThreadOrchestrationSnapshot, resolveThreadRuntimeConfigUpdate } from "../shared/thread-runtime-config";
-import { pruneThreadRuntimeConfigReferences, resolveThreadRuntimeConfigEdit } from "../shared/thread-runtime-config-references";
+import { pruneThreadRuntimeConfigReferences, resolveThreadRuntimeConfigEdit, type ThreadModelAvailability } from "../shared/thread-runtime-config-references";
 import {
   type AppLocale,
   type AppLocalePreference,
@@ -638,7 +645,7 @@ import {
 import { resolveApprovalModelRoute } from "./approval-model-route";
 import { resolveTriageModelRoute } from "./operator-triage-model-route";
 import { transcribeAsr } from "./asr-client";
-import { type AsrSecretCodec, type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
+import { type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
 import { resolveReceptionRoute } from "./operator-reception-route";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
 import { BackgroundTerminalTaskRegistry } from "./background-terminal-tasks";
@@ -963,10 +970,9 @@ import { createImageDisplayStore, ImageDisplayError, type ImageDisplayStore } fr
 import { createImageLibraryStore, type ImageLibraryStore } from "./image-library-store";
 import { registerImageLibraryCommands, notifyImageLibraryChanged } from "./image-library-ipc";
 import { imageGenerationAvailability } from "./image-generation-availability";
-import { ImageGenerationMcpGateway } from "./image-generation-mcp-gateway";
+import { ImageGenerationMcpGateway, type ImageGenerationApprovalInput } from "./image-generation-mcp-gateway";
 import {
   createImageGenerationStore,
-  type ImageGenerationSecretCodec,
   type ImageGenerationStore,
 } from "./image-generation-store";
 import { ImageViewMcpGateway } from "./image-view-mcp-gateway";
@@ -1229,6 +1235,7 @@ import {
   codexCatalogCandidateId,
   resolveCandidateModelRouteDefaults,
   isCandidateModelReferenceAvailable,
+  isAmbiguousLegacyCandidateReference,
 } from "./candidate-model-defaults";
 import { ThreadRuntimeCoordinator } from "./thread-runtime-coordinator";
 import {
@@ -1786,6 +1793,8 @@ const threadWorktrees = new ThreadWorktreeService({
 let worktreeSettingsStore: WorktreeSettingsStore;
 let currentWorkspace: WorkspaceInfo | undefined;
 let providerStore: ProviderStore;
+let mediaCatalog: MediaCandidateCatalog;
+let mediaCatalogDb: import("node:sqlite").DatabaseSync;
 let chatgptSubscriptionService: ChatGptSubscriptionService | undefined;
 let chatgptSubscriptionServicePromise: Promise<ChatGptSubscriptionService> | undefined;
 let agentOrchestrationStore: AgentOrchestrationStore;
@@ -3110,7 +3119,14 @@ app
     app.once("will-quit", () => accountUsageStore.close());
     projectTodoStore = new ProjectTodoStore(new todoSqlite.DatabaseSync(dbPath), createProjectTodoThumbnail);
     app.once("will-quit", () => projectTodoStore.close());
-    providerStore = await createProviderStore(dbPath);
+    const providerCodec = createProviderSecretCodec(safeStorage);
+    mediaCatalogDb = new todoSqlite.DatabaseSync(dbPath);
+    app.once("will-quit", () => mediaCatalogDb.close());
+    const snapshotReady = captureMediaMigrationSnapshot(mediaCatalogDb, providerCodec);
+    providerStore = await createProviderStore(dbPath, providerCodec);
+    mediaCatalog = new MediaCandidateCatalog(providerStore, mediaCatalogDb, () =>
+      proxyBridgeSettingsStore ? resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()) : undefined,
+      snapshotReady);
     agentOrchestrationStore = await createAgentOrchestrationStore(dbPath);
     // Bind legacy accounts before loading settings, sessions or scheduled work.
     await getOpenAIAccountService();
@@ -3260,8 +3276,9 @@ app
     });
     workflowSettingsStore = await createWorkflowSettingsStore(dbPath);
     cursorApiKeyStore = await createCursorApiKeyStore(dbPath);
-    const migratedCursorProvider = providerStore.getProviderWithSecret("cursor");
-    if (migratedCursorProvider?.baseUrl === "https://api.cursor.com") {
+    const cursorView = providerStore.getProvider("cursor");
+    if (cursorView?.baseUrl === "https://api.cursor.com" && !cursorView.credentialError) {
+      const migratedCursorProvider = providerStore.getProviderWithSecret("cursor")!;
       cursorApiKeyStore.migrateLegacy(migratedCursorProvider.apiKey);
       providerStore.deleteProvider("cursor");
     }
@@ -3375,15 +3392,7 @@ app
         },
       }),
     });
-    const imageSecretCodec: ImageGenerationSecretCodec = {
-      isAvailable: () => safeStorage.isEncryptionAvailable(),
-      encrypt: (value) => `safe-v1:${safeStorage.encryptString(value).toString("base64")}`,
-      decrypt: (value) => {
-        if (!value.startsWith("safe-v1:")) throw new Error("创意绘画 API Key 存储格式无效。");
-        return safeStorage.decryptString(Buffer.from(value.slice("safe-v1:".length), "base64"));
-      },
-    };
-    imageGenerationStore = await createImageGenerationStore(dbPath, imageSecretCodec);
+    imageGenerationStore = await createImageGenerationStore(dbPath, providerCodec, mediaCatalog);
     imageLibraryStore = await createImageLibraryStore(dbPath, path.join(app.getPath("userData"), "image-library"), bytes => {
       const image = nativeImage.createFromBuffer(bytes);
       if (image.isEmpty()) throw new Error("无法解码生成图片。");
@@ -3392,6 +3401,7 @@ app
     app.once("will-quit", () => imageLibraryStore.close());
     imageGenerationGateway = new ImageGenerationMcpGateway({
       store: imageGenerationStore,
+      authorize: approveGatewayImageGeneration,
       library: imageLibraryStore,
       generateCodex: (input, images, options) => codexImages.generate(input, images, options),
       resolveWorkspacePath: (threadId) => conversationStore.getThread(threadId)?.workspacePath,
@@ -3407,7 +3417,7 @@ app
         });
       },
     });
-    ttsStore = await createTtsStore(dbPath, imageSecretCodec);
+    ttsStore = await createTtsStore(dbPath, providerCodec, mediaCatalog);
     // Chromium follows OS proxy/PAC and certificate settings, as the desktop
     // model catalog does. Node fetch bypasses those system settings.
     const ttsFetch = net.fetch.bind(net) as typeof fetch;
@@ -3501,17 +3511,9 @@ app
         });
       },
     });
-    const asrSecretCodec: AsrSecretCodec = {
-      isAvailable: () => safeStorage.isEncryptionAvailable(),
-      encrypt: (value) => `safe-v1:${safeStorage.encryptString(value).toString("base64")}`,
-      decrypt: (value) => {
-        if (!value.startsWith("safe-v1:")) {
-          throw new Error("ASR API key 存储格式无效。");
-        }
-        return safeStorage.decryptString(Buffer.from(value.slice("safe-v1:".length), "base64"));
-      },
-    };
-    asrSettingsStore = await createAsrSettingsStore(dbPath, asrSecretCodec);
+    asrSettingsStore = await createAsrSettingsStore(dbPath, providerCodec, mediaCatalog);
+    reconcilePreparedMigrations(mediaCatalogDb);
+    if (snapshotReady) sealMediaMigrationSnapshot(mediaCatalogDb, providerCodec);
     asrGateway = new AsrMcpGateway({
       store: asrSettingsStore,
       fetchImpl: net.fetch.bind(net) as typeof fetch,
@@ -3602,6 +3604,7 @@ app
     (await getOpenAIAccountService()).setSharedAccountProvider(codexAccountSharing);
     centerServerClient.setSettingsSyncHooks(
       createDesktopSettingsSyncHooks({
+        catalogSync: { db: mediaCatalogDb, codec: providerCodec, snapshotReady, references: listCandidateReferences },
         providerStore,
         cursorApiKeyStore,
         asrSettingsStore,
@@ -3635,8 +3638,11 @@ app
         const provider = providerStore.getProviderWithSecret(providerId);
         if (!provider) throw new Error(`供应商 ${providerId} 已不存在。`);
         if (provider.authMethod === "chatgpt_subscription") return undefined;
-        const candidate = providerStore.listCandidateModels(providerId).find((model) => model.modelId === modelId);
-        if (!candidate) throw new Error(`候选模型 ${providerId}/${modelId} 已不存在，请重新选择。`);
+        const candidate = uniqueLegacyCandidate(providerStore.listCandidateModels(providerId), modelId);
+        if (!candidate || !supportsModelCapability(candidate, "chat")) {
+          throw new Error(`候选模型 ${providerId}/${modelId} 已不存在或不支持对话，请重新选择。`);
+        }
+        assertEndpointCredentialOrigin(provider, candidate);
         return candidate.id;
       },
       ecoDataDir: app.getPath("userData"),
@@ -3660,23 +3666,29 @@ app
         return Promise.all(
           providerStore
             .listProvidersWithSecrets()
-            .filter((provider) => provider.apiCompat !== "system_one" || providerStore.listCandidateModels(provider.id).some((model) => model.apiCompat !== "system_one"))
+            .filter((provider) => provider.enabled && (isChatApiCompat(provider.apiCompat) ||
+              permittedChatCandidates(provider, providerStore.listCandidateModels(provider.id)).length > 0))
             .map(async (provider) => {
-              const candidates: Array<Pick<CandidateModelView, "modelId"> & Partial<CandidateModelView>> = provider.authMethod === "chatgpt_subscription"
-                ? (await getChatGptModelCatalogService().listModels()).map((model) => ({ modelId: model.modelId }))
-                : providerStore.listCandidateModels(provider.id);
-              const gatewayCandidates = candidates.filter((model) => model.apiCompat !== "system_one");
-              const gatewayDefault = provider.apiCompat === "system_one" ? gatewayCandidates[0] : undefined;
+              const stored = provider.authMethod === "chatgpt_subscription" ? [] : providerStore.listCandidateModels(provider.id);
+              const gatewayCandidates: Array<Pick<CandidateModelView, "modelId"> & Partial<CandidateModelView>> =
+                provider.authMethod === "chatgpt_subscription"
+                  ? (await getChatGptModelCatalogService().listModels()).map((model) => ({ modelId: model.modelId }))
+                  : permittedChatCandidates(provider, stored);
+              const excluded = new Set(stored.map((model) => model.modelId)
+                .filter((id) => !gatewayCandidates.some((model) => model.modelId === id)));
+              const gatewayDefault = !isChatApiCompat(provider.apiCompat) ? gatewayCandidates[0] : undefined;
               const modelIds = [
                 ...new Set([
-                  ...(provider.apiCompat !== "system_one" ? [provider.defaultModel] : []),
+                  ...(isChatApiCompat(provider.apiCompat) ? [provider.defaultModel] : []),
                   ...gatewayCandidates.map((model) => model.modelId),
-                  ...(provider.apiCompat !== "system_one" ? routeModels.get(provider.id) ?? [] : []),
+                  ...(isChatApiCompat(provider.apiCompat) ? routeModels.get(provider.id) ?? [] : []),
                 ]),
-              ].filter(Boolean);
+              ].filter((id) => id && !excluded.has(id));
               const models = await Promise.all(
                 modelIds.map(async (modelId) => {
-                  const candidate = gatewayCandidates.find((model) => model.modelId === modelId);
+                  const choices = gatewayCandidates.filter((model) => model.modelId === modelId);
+                  // Multi-endpoint routes are resolved by candidate ID, never by first/last matching name.
+                  const candidate = choices.length === 1 ? choices[0] : undefined;
                   const resolved = await pricingCache.resolveContextLimit(
                     candidate?.baseUrl ?? provider.baseUrl,
                     modelId,
@@ -3717,9 +3729,9 @@ app
                 ...(provider.upstreamProxyUrl ? { upstreamProxyUrl: provider.upstreamProxyUrl } : {}),
                 apiCompat: resolveUpstreamApiCompat(undefined, gatewayDefault?.apiCompat ?? provider.apiCompat),
                 ...(provider.tokenCountMode && { tokenCountMode: provider.tokenCountMode }),
-                defaultModel: gatewayDefault?.modelId ?? provider.defaultModel,
+                defaultModel: gatewayDefault?.modelId ?? (excluded.has(provider.defaultModel) ? "" : provider.defaultModel),
                 models,
-                modelIds: routeModels.get(provider.id) ?? [],
+                modelIds,
               };
             }),
         );
@@ -3949,7 +3961,10 @@ app
     configureCodexRuntimeRun({
       resolveCandidateModel: (id) => {
         const candidate = providerStore.getCandidateModel(id);
-        if (!candidate || !candidate.apiCompat || candidate.apiCompat === "system_one") return undefined;
+        if (!candidate || !isChatApiCompat(candidate.apiCompat) || !supportsModelCapability(candidate, "chat")) return undefined;
+        const provider = providerStore.getProvider(candidate.providerId);
+        if (!provider?.enabled || provider.credentialError) return undefined;
+        assertEndpointCredentialOrigin(provider, candidate);
         return { providerId: candidate.providerId, upstreamModelId: candidate.modelId, apiCompat: candidate.apiCompat };
       },
       onImageGenerationResult: async ({ codexThreadId, itemId, item }) => {
@@ -3975,7 +3990,10 @@ app
         const byId = new Map(providers.map((provider) => [provider.id, provider]));
         const enriched: CodexGatewayCatalogRoute[] = [];
         for (const originalRoute of routes) {
-          const candidateIdentity = providerStore.listCandidateModels(originalRoute.providerId).find((model) => originalRoute.candidateModelId ? model.id === originalRoute.candidateModelId : model.modelId === originalRoute.modelId);
+          const matches = providerStore.listCandidateModels(originalRoute.providerId).filter((model) =>
+            originalRoute.candidateModelId ? model.id === originalRoute.candidateModelId : model.modelId === originalRoute.modelId);
+          if (matches.length > 1 || (matches[0] && !supportsModelCapability(matches[0], "chat"))) continue;
+          const candidateIdentity = matches[0];
           const route = candidateIdentity ? { ...originalRoute, candidateModelId: candidateIdentity.id } : originalRoute;
           if (typeof route.manualSpec?.contextTokens === "number" && route.manualSpec.contextTokens > 0) {
             enriched.push(route);
@@ -3986,9 +4004,7 @@ app
             enriched.push(route);
             continue;
           }
-          const candidate = providerStore
-            .listCandidateModels(provider.id)
-            .find((model) => model.modelId === route.modelId);
+          const candidate = candidateIdentity;
           const manualContext = candidate?.manualSpec?.contextTokens;
           const mapping = candidate?.modelsDevMapping;
           let contextTokens: number | undefined =
@@ -4020,14 +4036,19 @@ app
       listProviders: () =>
         providerStore
           .listProviders()
-          .filter((provider) => provider.apiCompat !== "system_one")
-          .map((provider) => ({
+          .flatMap((provider) => {
+            const models = permittedChatCandidates(provider, providerStore.listCandidateModels(provider.id));
+            const apiCompat = isChatApiCompat(provider.apiCompat) ? provider.apiCompat : models[0]?.apiCompat;
+            if (!isChatApiCompat(apiCompat)) return [];
+            return [{ provider, apiCompat, models }];
+          })
+          .map(({ provider, apiCompat, models }) => ({
             id: provider.id,
             name: provider.name,
             enabled: provider.enabled,
-            apiCompat: resolveUpstreamApiCompat(undefined, provider.apiCompat),
+            apiCompat,
             defaultModel: provider.defaultModel,
-            models: providerStore.listCandidateModels(provider.id).filter((model) => model.apiCompat !== "system_one").map((model) => ({
+            models: models.map((model) => ({
               candidateModelId: model.id,
               ...(model.apiCompat ? { apiCompat: resolveUpstreamApiCompat(undefined, model.apiCompat) } : {}),
               modelId: model.modelId,
@@ -4062,13 +4083,19 @@ app
         for (const profile of providerStore.listRouteProfiles()) {
           for (const route of profile.routes) {
             const provider = providerStore.listProviders().find((p) => p.id === route.providerId);
-            if (!provider || !route.modelId.trim()) {
-              continue;
-            }
+            if (!provider || !provider.enabled || !route.modelId.trim()) continue;
+            const matches = providerStore.listCandidateModels(provider.id).filter((model) =>
+              route.candidateModelId ? model.id === route.candidateModelId : model.modelId === route.modelId);
+            if (matches.length > 1 || (route.candidateModelId && !matches.length)) continue;
+            const resolved = matches[0];
+            if (resolved && !permittedChatCandidates(provider, [resolved]).length) continue;
+            const protocol = resolved?.apiCompat ?? route.apiCompat ?? provider.apiCompat;
+            if (!isChatApiCompat(protocol)) continue;
             routes.push({
               providerId: route.providerId,
               modelId: route.modelId,
-              apiCompat: resolveUpstreamApiCompat(route.apiCompat, provider.apiCompat),
+              apiCompat: protocol,
+              ...(resolved ? { candidateModelId: resolved.id } : {}),
               displayName: `${provider.name} / ${route.modelId}`,
               ...(route.manualSpec
                 ? {
@@ -4363,6 +4390,7 @@ app
       getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
       getWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
       getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
+      delegateImageGenerationApprovalToGateway: true,
       noteUpcomingImageGenerationTool: (threadId, toolName, toolUseId) => {
         imageGenerationGateway.noteUpcomingTool(threadId, toolName, toolUseId);
         ttsGateway.noteUpcomingTool(threadId, toolName, toolUseId);
@@ -4675,8 +4703,8 @@ app
       listUpstreamModels: providerId => listModelProviderUpstreamModels({ providerId, ...(isBuiltInCodexCatalogProvider(providerId) ? { authMethod: "auth_json" as const } : {}) }),
       saveModel: saveManagedCandidateModel,
       deleteModel: deleteManagedCandidateModel,
-      importModels: (providerId, modelIds) => {
-        const result = providerStore.bulkImportCandidateModels(providerId, modelIds);
+      importModels: (providerId, modelIds, endpointId) => {
+        const result = providerStore.bulkImportCandidateModels(providerId, modelIds, endpointId);
         emitSettingsUpdated();
         return result;
       },
@@ -4684,7 +4712,9 @@ app
         providerStore.reorderCandidateModels(providerId, ids);
         emitSettingsUpdated();
       },
-      testProvider: (providerId, modelId) => testModelProvider({ providerId, defaultModel: modelId, thinkingEffort: "off" }),
+      testProvider: (providerId, modelId, candidateId) => candidateId
+        ? testManagedCandidate(candidateId, false, providerId)
+        : testModelProvider({ providerId, defaultModel: modelId, thinkingEffort: "off" }),
       saveCatalogModel: async (source, input) => {
         const catalog = source === "codex_catalog" ? getCodexModelCatalogService() : getChatGptModelCatalogService();
         await catalog.addManualModel(input);
@@ -5163,13 +5193,15 @@ function collectCodexCatalogRoutesFromModelRefs(
   const providerById = new Map(providers.map((provider) => [provider.id, provider]));
   return refs.flatMap((ref) => {
     const providerId = ref.providerId.trim();
-    const candidate = providerStore.listCandidateModels(providerId).find((model) =>
+    const matches = providerStore.listCandidateModels(providerId).filter((model) =>
       ref.candidateModelId ? model.id === ref.candidateModelId : model.modelId === ref.modelId);
+    if (matches.length > 1 || (matches[0] && !supportsModelCapability(matches[0], "chat"))) return [];
+    const candidate = matches[0];
     if (ref.candidateModelId && !candidate && !isBuiltInCodexCatalogProvider(providerId) && providerId !== "eco-coding-chatgpt") return [];
     const modelId = (candidate?.modelId || ref.modelId).trim();
     const manualSpec = mergeRouteManualSpec(candidate?.manualSpec, ref.manualSpec);
     const provider = providerById.get(providerId);
-    if (!providerId || !modelId || !provider) {
+    if (!providerId || !modelId || !provider || !isChatApiCompat(candidate?.apiCompat ?? ref.apiCompat ?? provider.apiCompat)) {
       return [];
     }
     return [
@@ -5265,8 +5297,11 @@ function ensureThreadRuntimeConfig(thread: ThreadSummary): ThreadSummary {
   return thread;
 }
 
-function threadModelReferenceIsAvailable(model: import("../shared/agent-orchestration").ModelRef): boolean {
+const threadModelReferenceIsAvailable: ThreadModelAvailability = (model) => {
   const source = candidateModelRouteSource();
+  // Rendering or reopening a legacy thread must not rewrite its provider when the
+  // same name gains a second endpoint. Runtime resolution will ask for an explicit ID.
+  if (isAmbiguousLegacyCandidateReference(model, source)) return "blocked";
   const provider = providerStore.listProviders().find((entry) => entry.id === model.providerId);
   if (!source.isBuiltInCodexProvider(model.providerId) && (!provider || !provider.enabled)) {
     return false;
@@ -5287,13 +5322,13 @@ function threadModelReferenceIsAvailable(model: import("../shared/agent-orchestr
       candidateModelId === `account:${encodeURIComponent(model.providerId)}:${encodeURIComponent(model.modelId)}`
     ));
   if (candidateModelId && !catalogSelection) {
-    const candidate = providerStore.listCandidateModels(model.providerId).find((entry) => entry.id === candidateModelId);
+    const candidate = providerStore.listRouteCandidates(model.providerId).find((entry) => entry.id === candidateModelId);
     if (!candidate || candidate.modelId.trim() !== model.modelId.trim()) {
       return false;
     }
   }
   return isCandidateModelReferenceAvailable(model, source);
-}
+};
 
 function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSummary {
   const config = thread.runtimeConfig;
@@ -5467,6 +5502,7 @@ function candidateModelRouteSource() {
       providerStore
         .listProviders()
         .some((provider) => provider.id === providerId && provider.authMethod === "chatgpt_subscription"),
+    getProvider: (id: string) => providerStore.getProvider(id),
     listCandidateModels: (providerId: string) => providerStore.listCandidateModels(providerId),
   };
 }
@@ -6512,8 +6548,50 @@ async function approveThreadPlan(payload: unknown) {
   );
 }
 
+function listCandidateReferences(id: string, transactionalStore?: ProviderStore): string[] {
+  if (typeof id !== "string" || !id.trim()) throw new Error("请选择候选模型。");
+  const store = transactionalStore ?? providerStore;
+  const candidate = store.getCandidateModel(id);
+  if (!candidate) return [];
+  const references = new Set(mediaBindings(mediaCatalogDb, id));
+  const settings = getModelSettingsSnapshot();
+  for (const profile of store.listRouteProfiles()) {
+    if (profile.routes.some((route) => route.candidateModelId ? route.candidateModelId === id :
+      route.providerId === candidate.providerId && route.modelId === candidate.modelId &&
+      supportsModelCapability(candidate, "chat"))) references.add("路由 · " + profile.name);
+  }
+  for (const agent of settings.subagentOrchestrations) {
+    if (agent.agents.some((entry) => entry.modelRef.candidateModelId === id)) references.add("编排 · " + agent.name);
+  }
+  for (const label of moriAssistantManager?.candidateReferences(id, candidate.providerId, supportsModelCapability(candidate, "chat") ? candidate.modelId : undefined) ?? []) references.add(label);
+  const workflow = workflowSettingsStore.get();
+  if (workflow.defaultOrchestrationSelection?.mainModel?.candidateModelId === id) references.add("默认主模型");
+  if (workflow.defaultAuxiliaryModel?.candidateModelId === id) references.add("辅助模型");
+  if (workflow.defaultApprovalModel?.candidateModelId === id) references.add("审批模型");
+  if (workflow.defaultVisionModel?.candidateModelId === id) references.add("视觉模型");
+  if (Object.values(workflow.harnessSelections ?? {}).some((entry) => entry?.mainModel?.candidateModelId === id)) {
+    references.add("工作流模型");
+  }
+  return [...references];
+}
+
+async function testManagedCandidate(id: string, confirmed: boolean, expectedProviderId?: string) {
+  const model = typeof id === "string" && providerStore.getCandidateModel(id);
+  if (!model || (expectedProviderId && expectedProviderId !== model.providerId)) {
+    return { ok: false, error: "候选模型不存在或不属于当前服务商。" } as const;
+  }
+  return testSavedCandidateConnection(providerStore, mediaCatalog, id, {
+    confirmedBillable: !expectedProviderId && confirmed === true,
+    userAgent: resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
+    globalProxyUrl: resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
+  });
+}
+
 async function saveModelProvider(payload: ProviderConfigInput) {
+  const current = payload.id && providerStore.getProvider(payload.id);
+  if (current) checkProviderEdit(current, payload, providerStore.listCandidateModels(current.id), listCandidateReferences);
   const provider = providerStore.saveProvider(payload);
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return provider;
 }
@@ -6523,7 +6601,7 @@ async function deleteModelProvider(providerId: unknown) {
     throw new Error("Provider id is required.");
   }
   const trimmedProviderId = providerId.trim();
-  if (!providerStore.getProviderWithSecret(trimmedProviderId)) {
+  if (!providerStore.getProvider(trimmedProviderId)) {
     return {
       ok: false as const,
       reason: "not_found" as const,
@@ -6535,6 +6613,11 @@ async function deleteModelProvider(providerId: unknown) {
     getModelSettingsSnapshot(),
     conversationStore.listThreads(),
   );
+  for (const model of providerStore.listCandidateModels(trimmedProviderId)) {
+    for (const name of listCandidateReferences(model.id)) {
+      references.push({ kind: "candidate_binding", id: model.id, name });
+    }
+  }
   const { blocking, cascadeSubagentOrchestrations } =
     partitionProviderDeleteReferences(references);
   if (blocking.length > 0) {
@@ -6554,6 +6637,7 @@ async function deleteModelProvider(providerId: unknown) {
   }
 
   providerStore.deleteProvider(trimmedProviderId);
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return { ok: true as const };
 }
@@ -6658,7 +6742,11 @@ async function saveManagedCandidateModel(payload: unknown) {
   if (!payload || typeof payload !== "object") {
     throw new Error("Invalid candidate model input.");
   }
-  const result = providerStore.saveCandidateModel(payload as CandidateModelInput);
+  const input = payload as CandidateModelInput;
+  const current = input.id && providerStore.getCandidateModel(input.id);
+  if (current && candidateMeaningChanged(current, input)) assertCandidateUnbound(listCandidateReferences(current.id));
+  const result = providerStore.saveCandidateModel(input);
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return result;
 }
@@ -6667,7 +6755,9 @@ async function deleteManagedCandidateModel(id: unknown) {
   if (typeof id !== "string" || !id.trim()) {
     throw new Error("Candidate model id is required.");
   }
+  assertCandidateUnbound(listCandidateReferences(id.trim()));
   providerStore.deleteCandidateModel(id.trim());
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return { ok: true as const };
 }
@@ -9766,48 +9856,43 @@ async function registerIpcHandlers(): Promise<void> {
         routeProfiles: settings.routeProfiles,
       };
     },
-    customProviders: () =>
-      providerStore
-        .listProviders()
-        .filter((provider) => provider.enabled && provider.apiCompat !== "system_one" && provider.id !== "openai")
-        .map((provider) => {
-          const candidates = providerStore.listCandidateModels(provider.id);
-          const modelIds = [
-            ...new Set([
-              provider.defaultModel,
-              ...candidates.map((model) => model.modelId),
-              ...providerStore
-                .listRouteProfiles()
-                .flatMap((profile) =>
-                  profile.routes.filter((route) => route.providerId === provider.id).map((route) => route.modelId),
-                ),
-            ]),
-          ].filter(Boolean);
-          return {
-            id: provider.id,
-            name: provider.name,
-            models: modelIds.map((id) => ({
-              id,
-              label: candidates.find((model) => model.modelId === id)?.displayName || id,
-            })),
-          };
-        }),
+    resolveDispatchModel: (providerId: string, model: string) => resolveDispatchModelReference(providerStore, providerId, model),
+    customProviders: () => providerStore.listProviders().flatMap((provider) => {
+      if (!provider.enabled || provider.credentialError || provider.id === "openai") return [];
+      const all = providerStore.listCandidateModels(provider.id);
+      const chat = permittedChatCandidates(provider, all);
+      if (!chat.length && (all.length || !isChatApiCompat(provider.apiCompat))) return [];
+      const models = chat.map((candidate) => {
+        const ambiguous = all.filter((other) => other.modelId === candidate.modelId).length > 1;
+        return {
+          id: ambiguous ? candidate.id : candidate.modelId,
+          label: (candidate.displayName || candidate.modelId) + (ambiguous ? " · " + candidate.endpointId : ""),
+        };
+      });
+      if (!all.length && provider.defaultModel) models.push({ id: provider.defaultModel, label: provider.defaultModel });
+      return [{ id: provider.id, name: provider.name, models }];
+    }),
     prepareCustomProvider: async (providerId: string) => {
-      const provider = providerStore.listProviders().find((item) => item.id === providerId);
-      if (!provider?.enabled || provider.apiCompat === "system_one" || providerId === "openai")
+      const provider = providerStore.getProvider(providerId);
+      if (!provider?.enabled || provider.credentialError || providerId === "openai") {
         throw new Error("选择的自定义模型服务商已删除、禁用或不支持对话，请重新选择。");
+      }
+      const all = providerStore.listCandidateModels(provider.id);
+      const chat = permittedChatCandidates(provider, all);
+      const apiCompat = isChatApiCompat(provider.apiCompat) ? provider.apiCompat : chat[0]?.apiCompat;
+      if (!isChatApiCompat(apiCompat)) throw new Error("此服务商没有可用的对话候选模型。");
       await ensureGlobalEcoGateway({ requiredProviderIds: [providerId] });
       return {
         providerId,
-        apiCompat: provider.apiCompat,
+        apiCompat,
         gatewayBaseUrl: `${getGlobalEcoBridgeBaseUrl()}/v1`,
-        ...(provider.authMethod !== "chatgpt_subscription"
-          ? {
-              candidateModelIds: Object.fromEntries(
-                providerStore.listCandidateModels(providerId).map((model) => [model.modelId, model.id]),
-              ),
-            }
-          : {}),
+        ...(provider.authMethod === "chatgpt_subscription" ? {} : {
+          candidateModelIds: Object.fromEntries(chat.flatMap((candidate) => [
+            [candidate.id, candidate.id],
+            ...(all.filter((entry) => entry.modelId === candidate.modelId).length === 1
+              ? [[candidate.modelId, candidate.id]] : []),
+          ])),
+        }),
       };
     },
     invoke: async (channel: string, args: unknown[]) => {
@@ -9911,18 +9996,28 @@ async function registerIpcHandlers(): Promise<void> {
         }
         return parts.join("；");
       },
+      listEmbeddingModels: () => providerStore.listEmbeddingModels(),
+      resolveEmbeddingProvider: (candidateModelId, model, baseURL) => {
+        const { apiKey, proxyUrl } = providerStore.resolveEmbeddingProvider(candidateModelId, model, baseURL);
+        return { apiKey, proxyUrl: proxyUrl || resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()) };
+      },
       listTriageModelOptions: () => {
         const options: import("../shared/im-operator").OperatorTriageModelOption[] = [];
         for (const provider of providerStore.listProviders()) {
-          if (!provider.enabled) continue;
+          if (!provider.enabled || provider.credentialError) continue;
           const candidates = providerStore.listCandidateModels(provider.id);
           for (const candidate of candidates) {
+            const sameName = candidates.filter((row) => row.modelId === candidate.modelId).length > 1;
+            const displayName = (candidate.displayName || candidate.modelId) +
+              (sameName ? " · " + candidate.modelId + " · " + candidate.endpointId : "");
             const compat = candidate.apiCompat ?? provider.apiCompat;
+            if (!supportsModelCapability(candidate, "triage", provider.apiCompat)) continue;
+            try { assertEndpointCredentialOrigin(provider, candidate); } catch { continue; }
             options.push({
               providerId: provider.id,
               providerName: provider.name,
               modelId: candidate.modelId,
-              displayName: candidate.displayName || candidate.modelId,
+              displayName,
               candidateModelId: candidate.id,
               backend: compat === "system_one" ? "system_one" : "llm",
             });
@@ -9933,16 +10028,21 @@ async function registerIpcHandlers(): Promise<void> {
       listDispatchModelOptions: () => {
         const options: import("../shared/im-operator").OperatorDispatchModelOption[] = [];
         for (const provider of providerStore.listProviders()) {
-          if (!provider.enabled) continue;
+          if (!provider.enabled || provider.credentialError) continue;
           const candidates = providerStore.listCandidateModels(provider.id);
           for (const candidate of candidates) {
+            const sameName = candidates.filter((row) => row.modelId === candidate.modelId).length > 1;
+            const displayName = (candidate.displayName || candidate.modelId) +
+              (sameName ? " · " + candidate.modelId + " · " + candidate.endpointId : "");
             const compat = candidate.apiCompat ?? provider.apiCompat;
-            if (compat === "system_one") continue;
+            if (!isChatApiCompat(compat) || !supportsModelCapability(candidate, "chat", provider.apiCompat)) continue;
+            try { assertEndpointCredentialOrigin(provider, candidate); } catch { continue; }
             options.push({
               providerId: provider.id,
               providerName: provider.name,
-              modelId: candidate.modelId,
-              displayName: candidate.displayName || candidate.modelId,
+              // Persist the stable ID in the existing dispatch selection slot when names collide.
+              modelId: sameName ? candidate.id : candidate.modelId,
+              displayName,
               apiCompat: compat,
             });
           }
@@ -10040,16 +10140,14 @@ async function registerIpcHandlers(): Promise<void> {
                   },
                 };
               } else if (request.providerId && request.modelId) {
-                runtimeConfig.mainAgentModelOverride = {
-                  providerId: request.providerId,
-                  modelId: request.modelId,
-                };
+                runtimeConfig.mainAgentModelOverride = resolveDispatchModelReference(
+                  providerStore, request.providerId, request.modelId,
+                );
               }
             } else if (request.providerId && request.modelId) {
-              runtimeConfig.mainAgentModelOverride = {
-                providerId: request.providerId,
-                modelId: request.modelId,
-              };
+              runtimeConfig.mainAgentModelOverride = resolveDispatchModelReference(
+                providerStore, request.providerId, request.modelId,
+              );
             }
           }
           const result = await startNewThread({
@@ -11782,6 +11880,12 @@ async function registerIpcHandlers(): Promise<void> {
   // ─── Candidate Models ─────────────────────────────────────────────────────────
 
   registerDesktopCommand(IPC_CHANNELS.candidateModelList, listManagedCandidateModels);
+  // Paid probes and device-local configuration consent are deliberately not remote RPC endpoints.
+  ipcMain.handle(IPC_CHANNELS.candidateModelTest, (_event, id: string, confirmed: unknown) =>
+    testManagedCandidate(id, confirmed === true));
+  ipcMain.handle(IPC_CHANNELS.candidateModelReferences, (_event, id: string) => listCandidateReferences(id));
+  ipcMain.handle(IPC_CHANNELS.mediaCandidatesList,
+    (_event, capability: import("../shared/media-candidates").MediaCapability) => mediaCatalog.list(capability));
 
   registerDesktopCommand(IPC_CHANNELS.candidateModelSave, saveManagedCandidateModel);
 
@@ -11804,14 +11908,15 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(
     IPC_CHANNELS.candidateModelBulkImport,
-    async (providerId: unknown, modelIds: unknown) => {
+    async (providerId: unknown, modelIds: unknown, endpointId?: string) => {
       if (typeof providerId !== "string" || !providerId.trim()) {
         throw new Error("Provider id is required.");
       }
       if (!Array.isArray(modelIds) || !modelIds.every((id) => typeof id === "string")) {
         throw new Error("Model ids must be a string array.");
       }
-      const results = providerStore.bulkImportCandidateModels(providerId.trim(), modelIds as string[]);
+      const results = providerStore.bulkImportCandidateModels(providerId.trim(), modelIds as string[], endpointId);
+      moriAssistantManager?.notifyAllOperatorsChanged();
       emitSettingsUpdated();
       return results;
     },
@@ -13134,48 +13239,47 @@ async function registerIpcHandlers(): Promise<void> {
   });
 
   registerDesktopCommand(IPC_CHANNELS.asrSettingsGet, async () => asrSettingsStore.get());
-  registerDesktopCommand(IPC_CHANNELS.asrSettingsSave, async (payload: unknown) => {
+  function asrPreference(payload: unknown) {
     if (!payload || typeof payload !== "object") throw new Error("Invalid ASR settings.");
     const value = payload as Record<string, unknown>;
-    if (
-      value.apiMode !== undefined &&
-      value.apiMode !== "chat_completions" &&
-      value.apiMode !== "audio_transcriptions" &&
-      value.apiMode !== "doubao"
-    ) {
-      throw new Error("Invalid ASR API mode.");
+    if (value.promptOnly === true) {
+      if (
+        typeof value.systemPrompt !== "string" ||
+        ["candidateModelId", "disconnect", "endpoint", "model", "apiMode", "apiKey"].some(
+          (key) => value[key] !== undefined,
+        )
+      ) {
+        throw new Error("Invalid ASR prompt-only request.");
+      }
+      return { promptOnly: true as const, systemPrompt: value.systemPrompt };
     }
-    const saved = asrSettingsStore.save({
-      endpoint: typeof value.endpoint === "string" ? value.endpoint : "",
-      ...(value.apiMode ? { apiMode: value.apiMode } : {}),
-      model: typeof value.model === "string" ? value.model : "",
-      systemPrompt: typeof value.systemPrompt === "string" ? value.systemPrompt : "",
-      ...(typeof value.apiKey === "string" ? { apiKey: value.apiKey } : {}),
-    });
-    return saved;
-  });
+    const systemPrompt = typeof value.systemPrompt === "string" ? value.systemPrompt : "";
+    if (value.disconnect === true && value.candidateModelId === undefined) return { disconnect: true, systemPrompt };
+    if (value.disconnect !== undefined && value.disconnect !== false) {
+      throw new Error("Invalid ASR disconnect request.");
+    }
+    if (typeof value.candidateModelId !== "string" || !value.candidateModelId.trim()) {
+      throw new Error("请先在语音输入中选择服务商提供的识别模型。");
+    }
+    // Never accept renderer-supplied credentials, endpoints or protocol overrides.
+    return {
+      candidateModelId: value.candidateModelId.trim(),
+      systemPrompt,
+    };
+  }
+  registerDesktopCommand(IPC_CHANNELS.asrSettingsSave, async (payload: unknown) =>
+    asrSettingsStore.save(asrPreference(payload)),
+  );
   registerDesktopCommand(IPC_CHANNELS.asrProfilesList, async () => asrSettingsStore.listProfiles());
   registerDesktopCommand(IPC_CHANNELS.asrProfileSave, async (payload: unknown) => {
-    if (!payload || typeof payload !== "object") throw new Error("Invalid ASR profile.");
+    const preference = asrPreference(payload);
     const value = payload as Record<string, unknown>;
-    if (
-      value.apiMode !== undefined &&
-      value.apiMode !== "chat_completions" &&
-      value.apiMode !== "audio_transcriptions" &&
-      value.apiMode !== "doubao"
-    ) {
-      throw new Error("Invalid ASR API mode.");
-    }
-    const saved = asrSettingsStore.saveProfile({
+    if (value.id !== undefined && typeof value.id !== "string") throw new Error("Invalid ASR profile ID.");
+    return asrSettingsStore.saveProfile({
       ...(typeof value.id === "string" ? { id: value.id } : {}),
       name: typeof value.name === "string" ? value.name : "",
-      endpoint: typeof value.endpoint === "string" ? value.endpoint : "",
-      ...(value.apiMode ? { apiMode: value.apiMode } : {}),
-      model: typeof value.model === "string" ? value.model : "",
-      systemPrompt: typeof value.systemPrompt === "string" ? value.systemPrompt : "",
-      ...(typeof value.apiKey === "string" ? { apiKey: value.apiKey } : {}),
+      ...preference,
     });
-    return saved;
   });
   registerDesktopCommand(IPC_CHANNELS.asrProfileDelete, async (payload: unknown) => {
     if (
@@ -13208,21 +13312,36 @@ async function registerIpcHandlers(): Promise<void> {
     return asrSettingsStore.saveInputDevice(inputDeviceId === undefined ? {} : { inputDeviceId });
   });
   registerDesktopCommand(IPC_CHANNELS.asrSettingsGetStatus, async () => asrSettingsStore.getStatus());
-  registerDesktopCommand(IPC_CHANNELS.asrSettingsGetClientConfig, async () => {
-    const config = asrSettingsStore.getClientConfig();
-    if (!config) throw new Error("ASR 尚未配置 API key。");
-    return config;
+  // Client configs contain credentials and deliberately have no IPC handler.
+  const asrRequests = new Map<string, AbortController>();
+  registerDesktopCommand(IPC_CHANNELS.asrTranscribeCancel, async (requestId: unknown) => {
+    if (typeof requestId !== "string") throw new Error("Invalid ASR request ID.");
+    asrRequests.get(requestId)?.abort();
   });
   registerDesktopCommand(IPC_CHANNELS.asrTranscribe, async (payload: unknown) => {
     const value = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : undefined;
     const audioWavBase64 = typeof value?.audioWavBase64 === "string" ? value.audioWavBase64 : "";
-    if (value?.profileId !== undefined && typeof value.profileId !== "string") {
-      throw new Error("Invalid ASR profile ID.");
+    for (const field of ["profileId", "candidateModelId", "targetId", "requestId"]) {
+      const id = value?.[field];
+      if (id !== undefined && (typeof id !== "string" || !id.trim() || id.length > 512)) {
+        throw new Error(`Invalid ASR ${field}.`);
+      }
     }
+    const requestId = typeof value?.requestId === "string" ? value.requestId : undefined;
+    if (requestId && asrRequests.has(requestId)) throw new Error("Duplicate ASR request ID.");
     const profileId = typeof value?.profileId === "string" ? value.profileId : undefined;
-    const config = asrSettingsStore.getClientConfig(profileId);
-    if (!config) throw new Error("请先在设置中配置 ASR API key。");
-    return transcribeAsr(config, { audioWavBase64 });
+    const config = asrSettingsStore.getClientConfig(profileId, {
+      ...(typeof value?.candidateModelId === "string" ? { candidateModelId: value.candidateModelId } : {}),
+      ...(typeof value?.targetId === "string" ? { targetId: value.targetId } : {}),
+    });
+    if (!config) throw new Error("请先在语音输入设置中选择识别模型。");
+    const controller = new AbortController();
+    if (requestId) asrRequests.set(requestId, controller);
+    try {
+      return await transcribeAsr(config, { audioWavBase64 }, { signal: controller.signal });
+    } finally {
+      if (requestId) asrRequests.delete(requestId);
+    }
   });
 
   registerDesktopCommand(IPC_CHANNELS.storageGetUsage, async () => {
@@ -14965,7 +15084,7 @@ async function resolveSelectedModelOutputOptions(
   const candidate = providerStore
     .listStatelessModelCandidates(selection.providerId)
     .find((entry) => entry.id === selection.candidateModelId);
-  if (!provider || !candidate || candidate.apiCompat === "system_one") return baseOptions;
+  if (!provider || !candidate || !supportsModelCapability(candidate, "chat", provider.apiCompat)) return baseOptions;
   const resolved = await pricingCache.resolveContextLimit(
     candidate.baseUrl ?? provider.baseUrl,
     candidate.modelId,
@@ -16246,6 +16365,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
         getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
+        delegateImageGenerationApprovalToGateway: true,
         getCwd: () =>
           activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ||
           conversationStore.getThread(threadId)?.sdkCwd ||
@@ -16858,11 +16978,11 @@ async function startCodexThreadRun(
       computerUseSettingsStore.get().agentIntegrationEnabled &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "computerUse");
     const sessionImageGenerationEnabled =
-      imageGenerationStore.getSettings().enabled &&
+      imageGenerationStore.isGenerationAvailable() &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "imageGeneration");
     const sessionAsrEnabled = integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "asr");
     const sessionTtsEnabled =
-      ttsStore.getSettings().enabled &&
+      ttsStore.isGenerationAvailable() &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "tts");
     const codexAgentRegistry = resolveAgentRuntimeConfigForThreadId(input.thread.id);
     const codexPlannerRoute = resolveRoleRoutesForThread(input.thread.id).find(
@@ -17409,11 +17529,11 @@ async function resolvePiSessionResourcesForThread(
     computerUseSettingsStore.get().agentIntegrationEnabled &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "computerUse");
   const sessionImageGenerationEnabled =
-    imageGenerationStore.getSettings().enabled &&
+    imageGenerationStore.isGenerationAvailable() &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "imageGeneration");
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
-    ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
+    ttsStore.isGenerationAvailable() && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
 
   const [
     skillPaths,
@@ -21186,13 +21306,13 @@ function buildDesktopSdkRunInput(
         "computerUse",
       );
     sessionImage =
-      imageGenerationStore.getSettings().enabled &&
+      imageGenerationStore.isGenerationAvailable() &&
       integrationEnabled(
         thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.integrationsEnabled : undefined,
         "imageGeneration",
       );
     sessionTts =
-      ttsStore.getSettings().enabled &&
+      ttsStore.isGenerationAvailable() &&
       integrationEnabled(
         thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.integrationsEnabled : undefined,
         "tts",
@@ -23693,11 +23813,11 @@ async function resolveIntegrationAvailability() {
   const asrStatus = asrSettingsStore.getStatus();
   const ttsSettings = ttsStore.getSettings();
   const ttsProfile = ttsSettings.profiles.find((profile) => profile.id === ttsSettings.activeProfileId);
-  const ttsReason = !ttsProfile?.hasApiKey
+  const ttsReason = ttsProfile?.unavailableReason ?? (!ttsProfile?.hasApiKey
     ? "当前语音生成 Profile 尚未配置 API Key。"
     : !ttsSettings.apiKeyEncryptionAvailable
       ? "系统加密不可用，无法读取语音生成 API Key。"
-      : undefined;
+      : undefined);
   const imageSettings = imageGenerationStore.getSettings();
   const activeImageProfile = imageSettings.profiles.find(
     (profile) => profile.id === imageSettings.activeProfileId,
@@ -23768,11 +23888,11 @@ async function buildSdkSessionOptions(
     computerUseSettingsStore.get().agentIntegrationEnabled &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "computerUse");
   const sessionImageGenerationEnabled =
-    imageGenerationStore.getSettings().enabled &&
+    imageGenerationStore.isGenerationAvailable() &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "imageGeneration");
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
-    ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
+    ttsStore.isGenerationAvailable() && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
   const browserInject = await requireBrowserHost().resolveAgentBrowserMcpInjection({
     threadId,
     sessionEnabled: sessionEcoBrowserEnabled,
@@ -25806,11 +25926,58 @@ function createWebSearchToolPermissionHandler(
   };
 }
 
+async function approveGatewayImageGeneration({ context, capability, target, input, signal }: ImageGenerationApprovalInput) {
+  signal?.throwIfAborted();
+  const { threadId, generationRoot } = context;
+  const thread = conversationStore.getThread(threadId);
+  if (!thread) throw new Error("创意绘画会话不存在；未发送数据。");
+  const toolUseId = `drawing-approval-${randomUUID()}`;
+  const count = input.count ?? 1;
+  const action = capability === "image_edit" ? "编辑图片" : "生成图片";
+  const approval: BashApprovalRequest = {
+    toolUseId, threadId,
+    agentId: agentLifecycle.usagePlannerAgentId(threadId) ?? `${threadId}:main`,
+    command: `${action} · ${count} 张${input.size ? ` · ${input.size}` : ""}`,
+    cwd: generationRoot || thread.sdkCwd || thread.workspacePath,
+    reason: input.prompt ? `Agent 请求${action}：${input.prompt.slice(0, 500)}` : `Agent 请求${action}。`,
+    description: [target.profileName, target.model || target.chatModel, target.apiCompat ? API_COMPAT_THEME[target.apiCompat].label : undefined, target.endpoint,
+      ...(input.input_images?.length ? [`参考图 ${input.input_images.length} 张`] : [])].filter(Boolean).join(" · "),
+    riskScore: 55, riskLevel: "medium", kind: "image_generation",
+    defaultToNo: true, suppressAlwaysAllowRule: true,
+  };
+  const pending = registerPendingBashApproval(threadId, approval);
+  const cancel = () => { resolvePendingBashApproval(toolUseId, { decision: "cancelled" }); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal?.aborted) cancel();
+    emitThreadEvent(threadId, "bash_approval.requested", "等待确认创意绘画请求", "tool", false,
+      bashApprovalEventExtras(approval, "bash_approval.requested"));
+    const resolution = await pending;
+    signal?.throwIfAborted();
+    if (resolution.decision !== "approved") {
+      emitThreadEvent(threadId, "bash_approval.rejected", "已拒绝本次创意绘画", "tool", false,
+        bashApprovalEventExtras(approval, "bash_approval.rejected"));
+      throw new Error(resolution.feedback?.trim() || "用户未允许本次创意绘画。");
+    }
+    emitThreadEvent(threadId, "bash_approval.approved", "已确认本次创意绘画目标", "tool", false,
+      bashApprovalEventExtras(approval, "bash_approval.approved"));
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    cancel();
+  }
+}
+
 function createImageGenerationToolPermissionHandler(
   threadId: string,
 ): (request: SdkToolPermissionRequest) => Promise<SdkToolPermissionDecision> {
   return async (request) => {
     if (!isEcoImageGenerationToolName(request.toolName)) {
+      return { behavior: "allow", updatedInput: request.input };
+    }
+    const name = request.toolName.trim().toLowerCase().replace(/^mcp__/, "");
+    if (name === "mori_image_generation__create_image") {
+      // SDK permission only admits the local gateway; that gateway owns the one user approval.
+      sdkHintApprovalsHandled.add(request.toolUseId);
       return { behavior: "allow", updatedInput: request.input };
     }
     const mode = imageGenerationStore.getSettings().approvalMode;
@@ -25835,7 +26002,9 @@ function createImageGenerationToolPermissionHandler(
     }
     const prompt = typeof request.input.prompt === "string" ? request.input.prompt.trim() : "";
     const count = typeof request.input.count === "number" ? request.input.count : 1;
-    const config = imageGenerationStore.getActiveClientConfig();
+    const config = imageGenerationStore.getActiveClientConfig(
+      Array.isArray(request.input.input_images) && request.input.input_images.length ? "image_edit" : "image_generation",
+    );
     const approvalRequest: BashApprovalRequest = {
       toolUseId: request.toolUseId,
       ...sdkPermissionApprovalHints(request),

@@ -10,6 +10,7 @@ import {
   IMAGE_GENERATION_CODEX_TOOL_TIMEOUT_SEC,
   IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS,
   type ImageGenerationArtifact,
+  type ImageGenerationCapability,
   ImageGenerationError,
   type ImageGenerationToolInput,
   shouldAutoApproveEcoImageGenerationTools,
@@ -19,7 +20,7 @@ import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser
 import { BrowserMcpToolClaimRouter } from "./browser-mcp-router";
 import { generateImagesToWorkspace, normalizeImageGenerationToolInput, type ImagePayload } from "./image-generation-client";
 import type { ImageLibraryStore } from "./image-library-store";
-import type { ImageGenerationStore } from "./image-generation-store";
+import type { ImageGenerationClientConfig, ImageGenerationStore } from "./image-generation-store";
 import { buildEcoHttpCodexServer, buildEcoHttpInjection } from "./mcp-http-descriptor";
 import { handleMcpStreamableHttpRequest, type McpToolDefinition } from "./mcp-streamable-http";
 
@@ -35,6 +36,26 @@ export interface ImageGenerationMcpInjection {
   unavailableReason?: string;
 }
 
+export interface ImageGenerationApprovalInput {
+  context: GenerationExecutionContext;
+  capability: ImageGenerationCapability;
+  target: Pick<ImageGenerationClientConfig, "profileName" | "provider" | "endpoint" | "model" | "chatModel" | "apiCompat">;
+  input: Pick<ImageGenerationToolInput, "prompt" | "count" | "size" | "input_images">;
+  signal?: AbortSignal;
+}
+
+function imageCapability(input: ImageGenerationToolInput): ImageGenerationCapability {
+  return Array.isArray(input.input_images) && input.input_images.length ? "image_edit" : "image_generation";
+}
+
+/** Main-process only: compare the complete execution route, not a mutable display name or key. */
+function paintTarget(config: ImageGenerationClientConfig, capability: ImageGenerationCapability) {
+  return JSON.stringify([
+    capability, config.profileId, config.candidateModelId, config.providerId, config.endpointId,
+    config.apiCompat, config.provider, config.endpoint, config.model, config.chatModel, config.proxyUrl,
+  ]);
+}
+
 export interface ImageGenerationGatewayDeps {
   generateCodex?: Parameters<typeof generateImagesToWorkspace>[0]["generateCodex"];
   store: ImageGenerationStore;
@@ -42,6 +63,7 @@ export interface ImageGenerationGatewayDeps {
   resolveWorkspacePath(threadId: string): string | undefined;
   resolveGenerationRoot(threadId: string): string | undefined;
   onArtifactChanged(artifact: ImageGenerationArtifact): void;
+  authorize?(request: ImageGenerationApprovalInput): Promise<void>;
 }
 
 export class ImageGenerationMcpGateway {
@@ -111,7 +133,8 @@ export class ImageGenerationMcpGateway {
 
   /** Stable process-global definition written to Codex config.toml. */
   async resolveGlobalCodexServer(): Promise<CodexMcpServerForConfigSync | undefined> {
-    if (!this.deps.store.getSettings().enabled) {
+    const settings = this.deps.store.getSettings();
+    if (!settings.enabled || settings.profiles?.find((row) => row.id === settings.activeProfileId)?.candidateUnavailable) {
       return undefined;
     }
     await this.start();
@@ -160,7 +183,8 @@ export class ImageGenerationMcpGateway {
           requestTimeoutMs: IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS,
         },
         codexServer: http.codexServer,
-        autoApproveTools: shouldAutoApproveEcoImageGenerationTools(settings.approvalMode),
+        // The desktop gate sees the final tool arguments and route, regardless of the harness.
+        autoApproveTools: Boolean(this.deps.authorize) || shouldAutoApproveEcoImageGenerationTools(settings.approvalMode),
         promptAppend: buildImageGenerationPromptAppend(config),
       };
     } catch (error) {
@@ -287,10 +311,18 @@ export class ImageGenerationMcpGateway {
       }
       const name = typeof body.name === "string" ? body.name : "";
       const rawArgs = isRecord(body.arguments) ? body.arguments : {};
-      const result = await this.executeToolCall(name, rawArgs, authToken);
-      sendJson(response, 200, { result });
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      response.once("close", cancel);
+      try {
+        if (response.destroyed) controller.abort();
+        const result = await this.executeToolCall(name, rawArgs, authToken, controller.signal);
+        if (!response.destroyed) sendJson(response, 200, { result });
+      } finally {
+        response.off("close", cancel);
+      }
     } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      if (!response.destroyed) sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -313,7 +345,7 @@ export class ImageGenerationMcpGateway {
     const result = await this.generate(
       { ...claim, workspacePath, generationRoot },
       rawArgs as unknown as ImageGenerationToolInput,
-      { ...(signal ? { signal } : {}) },
+      { requireMcpApproval: true, ...(signal ? { signal } : {}) },
     );
     const { artifact, providerStatus, requestId } = result;
     const structuredContent =
@@ -356,13 +388,15 @@ export class ImageGenerationMcpGateway {
   async generate(
     context: GenerationExecutionContext,
     rawInput: ImageGenerationToolInput,
-    options: { signal?: AbortSignal; profileId?: string; profileUpdatedAt?: string } = {},
+    options: { signal?: AbortSignal; profileId?: string; profileUpdatedAt?: string; requireMcpApproval?: boolean } = {},
   ): Promise<{ artifact: ImageGenerationArtifact; providerStatus?: number; requestId?: string }> {
     const { threadId, workspacePath, generationRoot, toolUseId } = context;
     const { signal } = options;
     signal?.throwIfAborted();
-    if (!this.deps.store.getSettings().enabled) throw new Error("创意绘画集成已关闭。");
-    const config = this.deps.store.getActiveClientConfig();
+    const settings = this.deps.store.getSettings();
+    if (!settings.enabled) throw new Error("创意绘画集成已关闭。");
+    const capability = imageCapability(rawInput);
+    let config = this.deps.store.getActiveClientConfig(capability);
     const currentProfile = options.profileUpdatedAt
       ? this.deps.store.getSettings().profiles.find((profile) => profile.id === config.profileId)
       : undefined;
@@ -373,6 +407,24 @@ export class ImageGenerationMcpGateway {
       throw new Error("生成配置已改变，请刷新工具后重试。");
     }
     const normalized = normalizeImageGenerationToolInput(rawInput, config);
+    if (options.requireMcpApproval && settings.approvalMode !== "always_allow") {
+      if (!this.deps.authorize) throw new Error("无法确认创意绘画请求；未读取参考图或发送数据。");
+      const approvedTarget = paintTarget(config, capability);
+      const { profileName, provider, endpoint, model, chatModel, apiCompat } = config;
+      await this.deps.authorize({
+        context, capability,
+        target: { profileName, provider, endpoint, model, chatModel, ...(apiCompat ? { apiCompat } : {}) },
+        input: normalized, ...(signal ? { signal } : {}),
+      });
+      signal?.throwIfAborted();
+      if (!this.deps.store.getSettings().enabled) throw new Error("创意绘画集成已关闭。");
+      // Refresh the key at the current approved target; never reuse approval for another target.
+      const current = this.deps.store.getActiveClientConfig(capability);
+      if (paintTarget(current, capability) !== approvedTarget) {
+        throw new Error("创意绘画的模型、端点或代理已改变。未发送数据，请重新发起并确认。");
+      }
+      config = current;
+    }
     const { prompt, ...parameters } = normalized;
     const artifact = this.deps.store.createArtifact({
       threadId,
@@ -434,7 +486,7 @@ function imageGenerationToolDefinition(): McpToolDefinition {
   return {
     name: ECO_IMAGE_GENERATION_TOOL,
     description:
-      "Create or edit images with Mori's active Creative Drawing provider and save originals automatically to Mori’s image library. Returned paths are independent temporary working copies. Pass input_images for image-to-image edits when the active profile supports it. Every call requires user approval.",
+      "Create or edit images with Mori's active Creative Drawing provider and save originals automatically to Mori’s image library. Returned paths are independent temporary working copies. Pass input_images for image-to-image edits when the active profile supports it. Every call follows the current Mori approval policy.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

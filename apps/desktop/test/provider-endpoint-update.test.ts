@@ -5,6 +5,7 @@ import path from "node:path";
 import { resolveCandidateModelRouteDefaults } from "../src/main/candidate-model-defaults";
 import { testProviderConnection } from "../src/main/provider-models";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { resolveThreadRuntimeConfig } from "../src/main/thread-runtime-routes";
 import { removeTempDirectory } from "./helpers/temp-directory";
 
@@ -32,7 +33,7 @@ test("saved model selection sends subsequent requests to the edited provider por
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-request-update-"));
   try {
     const filename = path.join(dir, "eco.sqlite");
-    let store = await createProviderStore(filename);
+    let store = await createProviderStore(filename, testProviderCodec);
     const provider = store.saveProvider({
       name: "Local",
       baseUrl: oldServer.url.origin,
@@ -73,7 +74,7 @@ test("saved model selection sends subsequent requests to the edited provider por
     await send();
     store.saveProvider({ ...provider, baseUrl: newServer.url.origin, requestPath: "/new", version: "v2" });
     // The same saved model selection resolves current configuration after reopening storage.
-    store = await createProviderStore(filename);
+    store = await createProviderStore(filename, testProviderCodec);
     await send();
     expect(requests).toEqual([
       `${oldServer.url.origin}/old/v1/messages`,

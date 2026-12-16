@@ -18,6 +18,11 @@ async function verify() {
       decrypt() {
         throw Error();
       },
+    }, false, (id, model, baseURL) => {
+      assert.ok(["candidate-a", "candidate-b"].includes(id));
+      assert.equal(model, "new");
+      assert.equal(baseURL, "https://example.invalid/v1");
+      return { apiKey: "mock-" + id, proxyUrl: undefined };
     });
   let store = open();
   let kb = new OperatorKnowledgeService({
@@ -143,6 +148,23 @@ async function verify() {
     kb.vectors.configure(true, { endpoint: cfg.baseURL, model: "new" });
     await until(() => kb.status().pending === 0);
     assert.equal((await kb.search("owner", { query: "私有资料" })).mode, "hybrid");
+    // A different provider account can expose exactly the same address, name and dimension.
+    // Its knowledge grant must not be inherited from the previous candidate or a manual configuration.
+    const signed = { ...cfg, model: "new", candidateModelId: "candidate-a" };
+    await store.mem0.configure(signed);
+    kb.vectors.settingsChanged();
+    assert.equal(kb.status().enabled, false);
+    const grant = { endpoint: cfg.baseURL, model: "new", candidateModelId: "candidate-a", dimension: 4 };
+    assert.throws(() => kb.vectors.configure(true, { ...grant, dimension: 3 }), /重新确认/);
+    kb.vectors.configure(true, grant);
+    await until(() => kb.status().pending === 0);
+    const beforeSwitch = calls.length;
+    await store.mem0.configure({ ...signed, candidateModelId: "candidate-b" });
+    kb.vectors.settingsChanged();
+    assert.equal(kb.status().enabled, false);
+    assert.throws(() => kb.vectors.configure(true, grant), /重新确认/);
+    assert.deepEqual(calls.slice(beforeSwitch), ["Mori"]);
+    assert.ok(!calls.some((t) => t.includes("本机绝密")));
     kb.vectors.configure(false);
     await until(
       () =>

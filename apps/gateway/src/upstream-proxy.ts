@@ -69,6 +69,20 @@ type ProxiedFetchFn = (
   init?: RequestInit & { dispatcher?: unknown },
 ) => Promise<Response>;
 
+/** An explicit plain dispatcher also bypasses a process-wide or environment proxy.
+ * Keep it alive until the caller has consumed the response, never change the global dispatcher. */
+export async function withDirectUpstreamFetch<T>(run: (fetcher: typeof fetch) => Promise<T>): Promise<T> {
+  // Use the package's full Agent API in both Electron and Bun, not a runtime shim.
+  const { Agent, fetch: directFetch } = await import("undici/index.js");
+  const dispatcher = new Agent({ pipelining: 0 });
+  try {
+    const request = directFetch as unknown as ProxiedFetchFn;
+    return await run((input, init) => request(input, { ...init, dispatcher }));
+  } finally {
+    await dispatcher.destroy();
+  }
+}
+
 function targetOrigin(input: RequestInfo | URL): string | undefined {
   try {
     const url =

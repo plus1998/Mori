@@ -75,7 +75,7 @@ export class AsrMcpGateway {
     }
     try {
       const config = this.deps.store.getClientConfig();
-      if (!config) throw new Error("当前语音识别 Profile 尚未配置 API Key。");
+      if (!config) throw new Error("请先在语音输入设置中选择识别模型。");
       const globalCodexServer = await this.resolveGlobalCodexServer();
       if (!globalCodexServer) {
         return { enabled: false, serverName: ECO_ASR_MCP_SERVER };
@@ -258,8 +258,12 @@ export class AsrMcpGateway {
     const { threadId } = this.resolveThread(authToken);
     if (!this.deps.isSessionEnabled(threadId)) throw new Error("本会话未开启语音识别集成。");
     signal?.throwIfAborted();
-    const config = this.deps.store.getClientConfig();
-    if (!config) throw new Error("当前语音识别 Profile 尚未配置 API Key。");
+    const settings = this.deps.store.get();
+    if (!settings.profileId || !settings.hasApiKey) {
+      // Resolve once for the actionable reason; do not read a file for an unusable binding.
+      this.deps.store.getClientConfig(settings.profileId);
+      throw new Error("请先在语音输入设置中选择识别模型。");
+    }
     const workspace = this.deps.resolveWorkspacePath(threadId);
     const inputPath = typeof rawArgs.path === "string" ? rawArgs.path.trim() : "";
     if (!inputPath) throw new Error("必须提供音频文件路径。");
@@ -302,6 +306,11 @@ export class AsrMcpGateway {
     } finally {
       await file.close();
     }
+    signal?.throwIfAborted();
+    if (!this.deps.isSessionEnabled(threadId)) throw new Error("本会话未开启语音识别集成。");
+    // Re-resolve after reading the file. Honor a rotated key but never forward audio to a new target.
+    const config = this.deps.store.getClientConfig(settings.profileId, settings);
+    if (!config) throw new Error("请先在语音输入设置中选择识别模型。");
     const result = await transcribeAsr(
       config,
       { audioWavBase64: bytes.toString("base64"), mimeType, filename: path.basename(audioPath) },

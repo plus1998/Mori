@@ -88,6 +88,7 @@ export {
 export {
   createUpstreamFetchController,
   parseUpstreamProxyUrl,
+  withDirectUpstreamFetch,
   type UpstreamFetchController,
   type UpstreamProxyRoute,
 } from "./upstream-proxy.js";

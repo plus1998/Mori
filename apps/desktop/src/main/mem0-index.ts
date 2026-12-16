@@ -3,7 +3,7 @@ import type { Memory } from "mem0ai/oss";
 import type { Mem0Settings, OperatorMemoryRecord, SaveMem0SettingsInput } from "../shared/im-operator";
 import { detectMemorySecretViolation, memoryReadScope, type MemoryReader, type MemoryFilters } from "./operator-memory-service";
 import type { OperatorSecretCodec } from "./operator-store";
-import { type Config, embeddings, normalizeEndpoint } from "./embedding-client";
+import { type Config, type ResolveEmbeddingProvider, embeddings, normalizeEndpoint } from "./embedding-client";
 
 /**
  * Mem0 owns the derived vector index. Mori owns IDs, access control and edits.
@@ -21,6 +21,7 @@ export class Mem0Index {
   constructor(
     private db: DatabaseSync,
     private codec: OperatorSecretCodec,
+    private resolveProvider?: ResolveEmbeddingProvider,
   ) {
     // Copy ACL metadata in the same transaction as the index or record change.
     // Scope edits never need to send the text back to the embedding provider.
@@ -79,6 +80,7 @@ export class Mem0Index {
     return {
       baseURL: this.config?.baseURL ?? "",
       model: this.config?.model ?? "",
+      ...(this.config?.candidateModelId ? { candidateModelId: this.config.candidateModelId } : {}),
       hasApiKey: Boolean(this.config?.encryptedKey),
       dimension: this.config?.dimension ?? 0,
       indexed: Number(this.db.prepare("SELECT COUNT(*) AS n FROM vectors").get()!.n),
@@ -115,9 +117,18 @@ export class Mem0Index {
     return this.codec.decrypt(config.encryptedKey);
   }
 
+  private createClient(config: Config, signal: AbortSignal) {
+    // The SDK caches the embedder. Resolve credentials on every outbound request.
+    return embeddings(config, () => {
+      if (!config.candidateModelId) return { apiKey: this.key(config) };
+      if (!this.resolveProvider) throw new Error("无法读取 Embedding 服务商配置。");
+      return this.resolveProvider(config.candidateModelId, config.model, config.baseURL);
+    }, signal);
+  }
+
   embeddingClient(signal: AbortSignal) {
     if (!this.config) throw new Error("请先配置 Embedding 服务。");
-    return embeddings(this.config, this.key(this.config), signal);
+    return this.createClient(this.config, signal);
   }
 
   configure(input: SaveMem0SettingsInput): Promise<void> {
@@ -128,7 +139,9 @@ export class Mem0Index {
       let next: Config | undefined;
       if (baseURL) {
         next = { baseURL, model, dimension: 0 };
-        if (input.apiKey?.trim()) {
+        if (input.candidateModelId) {
+          next.candidateModelId = input.candidateModelId;
+        } else if (input.apiKey?.trim()) {
           if (!this.codec.isAvailable()) throw new Error("系统安全存储不可用，无法保存 API Key。");
           next.encryptedKey = this.codec.encrypt(input.apiKey.trim());
         } else if (
@@ -138,7 +151,7 @@ export class Mem0Index {
         ) {
           next.encryptedKey = this.config.encryptedKey;
         }
-        const probe = await embeddings(next, this.key(next), this.abort.signal).embedQuery("Mori");
+        const probe = await this.createClient(next, this.abort.signal).embedQuery("Mori");
         next.dimension = probe.length;
       }
       this.db.exec("SAVEPOINT mem0_settings");
@@ -152,6 +165,7 @@ export class Mem0Index {
           !next ||
           next.baseURL !== this.config?.baseURL ||
           next.model !== this.config.model ||
+          next.candidateModelId !== this.config.candidateModelId ||
           next.dimension !== this.config.dimension
         )
           this.db.exec("DELETE FROM vectors");
@@ -170,7 +184,7 @@ export class Mem0Index {
     if (this.sdk) return this.sdk;
     if (!this.config) throw new Error("请先在当前助理的记忆页配置 Mem0 Embedding 服务。");
     const { Memory } = await import("mem0ai/oss");
-    const embedder = embeddings(this.config, this.key(this.config), this.abort.signal);
+    const embedder = this.createClient(this.config, this.abort.signal);
     const memory = new Memory({
       disableHistory: true,
       embedder: { provider: "langchain", config: { model: embedder } },

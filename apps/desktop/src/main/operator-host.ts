@@ -37,6 +37,7 @@ import {
   type KnowledgeConfig,
   type KnowledgeDocRecord,
   isMemoryType,
+  type EmbeddingModelOption,
   type SaveMem0SettingsInput,
   type MemoryProposalStatus,
   type MemoryVisibilityScope,
@@ -246,6 +247,8 @@ export interface OperatorHostDeps {
   ) => Promise<ExternalDocumentWriteResult>;
   /** List enabled SystemOne (Jev) and LLM models selectable for Gate 1 triage. */
   listTriageModelOptions?: () => OperatorTriageModelOption[];
+  listEmbeddingModels?: () => EmbeddingModelOption[];
+  resolveEmbeddingProvider?: import("./embedding-client").ResolveEmbeddingProvider;
   /** List enabled chat-capable providers/models selectable for dispatching work Agents. */
   listDispatchModelOptions?: () => OperatorDispatchModelOption[];
   /** List logged-in Codex ChatGPT / Antigravity / Cursor accounts selectable for dispatching work Agents. */
@@ -467,7 +470,7 @@ export class OperatorHost {
     this.deps = deps;
     const { searchConversationHistory } = deps;
     const dbPath = deps.dbPath ?? path.join(deps.dataDir, "mori-operator.sqlite");
-    this.store = new OperatorStore(dbPath, deps.secretCodec, this.assistantKind === "work");
+    this.store = new OperatorStore(dbPath, deps.secretCodec, this.assistantKind === "work", deps.resolveEmbeddingProvider);
     this.memory = new OperatorMemoryService({
       store: this.store,
       reportError: (error) => this.deps.reportError?.(error),
@@ -954,6 +957,7 @@ export class OperatorHost {
       pendingDraftJobs: this.store.listDispatchJobsByStatus(["awaiting_reply_review"]),
       memories: this.store.listMemories(),
       mem0: this.store.mem0.settings(),
+      embeddingModelOptions: this.deps.listEmbeddingModels?.() ?? [],
       memoryProposals: this.store.listMemoryProposals({ limit: 80 }),
       knowledgeDocs: this.store.listKnowledgeDocs(100),
       knowledgeIndex: this.knowledge.status(),
@@ -2014,6 +2018,8 @@ export class OperatorHost {
       this.knowledge.vectors.configure(input.action === "enable", {
         endpoint: input.endpoint ?? "",
         model: input.model ?? "",
+        ...(input.candidateModelId ? { candidateModelId: input.candidateModelId } : {}),
+        ...(input.dimension !== undefined ? { dimension: input.dimension } : {}),
       });
     }
     this.notifyChanged();

@@ -43,7 +43,7 @@ export function partitionProviderDeleteReferences(references: readonly ProviderD
   const cascadeSubagentOrchestrations: ProviderDeleteReference[] = [];
 
   for (const reference of references) {
-    if (reference.kind === "active_thread") {
+    if (reference.kind === "active_thread" || reference.kind === "candidate_binding") {
       blocking.push(reference);
       continue;
     }

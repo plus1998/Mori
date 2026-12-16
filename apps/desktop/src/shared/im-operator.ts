@@ -801,6 +801,8 @@ export interface KnowledgeMatch {
 }
 
 export interface KnowledgeIndexStatus {
+  candidateModelId?: string;
+  dimension?: number;
   total: number;
   indexed: number;
   failed: string[];
@@ -812,7 +814,13 @@ export interface KnowledgeIndexStatus {
   model?: string;
 }
 
-export type KnowledgeConfig = { action: "enable" | "disable" | "retry"; endpoint?: string; model?: string };
+export type KnowledgeConfig = {
+  action: "enable" | "disable" | "retry";
+  endpoint?: string;
+  model?: string;
+  dimension?: number;
+  candidateModelId?: string;
+};
 export type KnowledgeCitation = {
   title: string;
   heading?: string;
@@ -999,7 +1007,16 @@ export interface OperatorSaveMemoryInput {
   sourceBatchId?: string;
 }
 
+export interface EmbeddingModelOption {
+  candidateModelId: string;
+  providerName: string;
+  displayName: string;
+  baseURL: string;
+  model: string;
+}
+
 export interface Mem0Settings {
+  candidateModelId?: string;
   baseURL: string;
   model: string;
   hasApiKey: boolean;
@@ -1009,6 +1026,7 @@ export interface Mem0Settings {
 }
 
 export interface SaveMem0SettingsInput {
+  candidateModelId?: string;
   baseURL: string;
   model: string;
   /** Omit to keep the current key on the same endpoint. Empty string clears it. */
@@ -1340,6 +1358,7 @@ export interface OperatorSnapshot {
   pendingDraftJobs: DispatchJobRecord[];
   memories: OperatorMemoryRecord[];
   mem0: Mem0Settings;
+  embeddingModelOptions?: EmbeddingModelOption[];
   memoryProposals: OperatorMemoryProposalRecord[];
   knowledgeDocs: KnowledgeDocRecord[];
   knowledgeIndex?: KnowledgeIndexStatus;

@@ -17,10 +17,12 @@ import { useMemo, useState } from "react";
 import {
   MEMORY_TYPES,
   MEMORY_VISIBILITY_SCOPES,
+  type EmbeddingModelOption,
   type MemoryType,
   type MemoryVisibilityScope,
   type OperatorMemoryRecord,
   type OperatorSnapshot,
+  type SaveMem0SettingsInput,
 } from "../shared/im-operator";
 import {
   SettingsButton,
@@ -858,6 +860,10 @@ export function MoriOperatorMemoryTab({
   );
 }
 
+function embeddingOptionKey({ candidateModelId, model, baseURL }: EmbeddingModelOption) {
+  return JSON.stringify([candidateModelId, model, baseURL]);
+}
+
 function Mem0Panel({ assistantId, snapshot, onReload }: {
   assistantId: string | undefined;
   snapshot: OperatorSnapshot;
@@ -866,21 +872,20 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
   const { t } = useTranslation();
   const { mem0 } = snapshot;
   const [editing, setEditing] = useState(false);
-  const [baseURL, setBaseURL] = useState(mem0.baseURL);
-  const [model, setModel] = useState(mem0.model);
-  const [apiKey, setApiKey] = useState("");
-  const [clearKey, setClearKey] = useState(false);
+  const options = snapshot.embeddingModelOptions ?? [];
+  const current = options.find((option) => option.candidateModelId === mem0.candidateModelId &&
+    option.model === mem0.model && option.baseURL === mem0.baseURL);
+  const [selection, setSelection] = useState("");
+  const selected = options.find((option) => embeddingOptionKey(option) === selection);
+  const label = current?.providerName ?? (mem0.candidateModelId ? t("moriUi.assistant.embedding") : t("moriUi.assistant.embeddingManual"));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  async function save(disable = false) {
+  async function save(input: SaveMem0SettingsInput) {
     setSaving(true);
     setError("");
     try {
-      await desktopApi().moriOperatorSaveMem0Settings(disable ? { baseURL: "", model: "" } : {
-        baseURL, model, ...(clearKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
-      }, assistantId);
-      setApiKey("");
+      await desktopApi().moriOperatorSaveMem0Settings(input, assistantId);
       setEditing(false);
       await onReload();
     } catch (err) {
@@ -893,43 +898,49 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
   return (
     <div className="mori-mem-editor">
       <div className="mori-mem-editor-head">
-        <strong>Mem0 · {mem0.model ? `${mem0.model} · 已索引 ${mem0.indexed}/${snapshot.memories.length} 条` : "未配置，当前仅保存本地记录"}</strong>
+        <strong>Mem0 · {mem0.model ? `${label} · ${mem0.model} · 已索引 ${mem0.indexed}/${snapshot.memories.length} 条` : "未配置，当前仅保存本地记录"}</strong>
         <SettingsButton type="button" variant="ghost" disabled={saving} onClick={() => {
-          setBaseURL(mem0.baseURL);
-          setModel(mem0.model);
-          setApiKey("");
-          setClearKey(false);
+          setSelection(current ? embeddingOptionKey(current) : "");
           setError("");
           setEditing(!editing);
         }}>{editing ? "取消" : "配置 Embedding"}</SettingsButton>
       </div>
+      {mem0.candidateModelId && !current && <span role="alert" className="mori-error">
+        {t("moriUi.assistant.embeddingChanged")}
+      </span>}
       {editing && <>
-        <span className="mori-mem-desc">
-          {t("moriUi.assistant.privacy")}
-          {mem0.model && (baseURL.trim() !== mem0.baseURL || model.trim() !== mem0.model) && "保存后将重建索引。"}
-        </span>
-        <div className="mori-mem-editor-fields">
-          <label className="mori-mem-field">
-            <span className="mori-mem-field-label" title={t("moriUi.assistant.endpoints")}>Base URL</span>
-            <SettingsInput value={baseURL} placeholder="http://localhost:11434/v1" onChange={e => setBaseURL(e.target.value)} />
-          </label>
+        {options.length ? (
           <label className="mori-mem-field">
             <span className="mori-mem-field-label">{t("moriUi.assistant.embedding")}</span>
-            <SettingsInput value={model} placeholder={t("moriUi.assistant.example")} onChange={e => setModel(e.target.value)} />
+            <SettingsSelect value={selected ? selection : ""} disabled={saving}
+              onChange={(event) => { setSelection(event.target.value); setError(""); }}>
+              <option value="" disabled>{t("moriUi.assistant.embeddingSelect")}</option>
+              {options.map((option) => (
+                <option key={embeddingOptionKey(option)} value={embeddingOptionKey(option)}>
+                  {[option.providerName, option.displayName !== option.model ? option.displayName : null,
+                    option.model, option.baseURL].filter(Boolean).join(" · ")}
+                </option>
+              ))}
+            </SettingsSelect>
           </label>
-          <label className="mori-mem-field">
-            <span className="mori-mem-field-label">{t("moriUi.assistant.apiKey")}</span>
-            <SettingsInput type="password" autoComplete="new-password" disabled={clearKey} value={apiKey}
-              placeholder={mem0.hasApiKey && baseURL === mem0.baseURL ? "留空保留现有密钥" : "无鉴权时留空"}
-              onChange={e => setApiKey(e.target.value)} />
-          </label>
-        </div>
+        ) : <div className="mori-mem-desc">
+          <span>{t("moriUi.assistant.embeddingEmpty")}</span>
+          <SettingsButton type="button" variant="ghost"
+            onClick={() => window.dispatchEvent(new Event("mori:configure-providers"))}>{t("mediaCatalog.manage")}</SettingsButton>
+        </div>}
+        {mem0.model && !mem0.candidateModelId && !selected && <span className="mori-mem-desc">
+          {label} · {mem0.baseURL}
+        </span>}
+        {selected && <span className="mori-mem-desc">
+          {t("moriUi.assistant.privacy", { url: selected.baseURL })}
+          {mem0.model && (selected.baseURL !== mem0.baseURL || selected.model !== mem0.model || selected.candidateModelId !== mem0.candidateModelId) &&
+            ` · ${t("moriUi.assistant.embeddingRebuild")}`}
+        </span>}
         <div className="mori-mem-editor-foot">
-          {mem0.hasApiKey && <label className="mori-mem-field-label">
-            <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} />{t("moriUi.assistant.clearKey")}
-          </label>}
-          {mem0.model && <SettingsButton type="button" variant="ghost" disabled={saving} onClick={() => void save(true)}>{t("moriUi.assistant.disable")}</SettingsButton>}
-          <SettingsButton type="button" variant="primary" disabled={saving || !model.trim() || !baseURL.trim()} onClick={() => void save()}>
+          {mem0.model && <SettingsButton type="button" variant="ghost" disabled={saving} onClick={() => void save({ baseURL: "", model: "" })}>{t("moriUi.assistant.disable")}</SettingsButton>}
+          <SettingsButton type="button" variant="primary" disabled={saving || !selected} onClick={() => {
+            if (selected) void save({ candidateModelId: selected.candidateModelId, model: selected.model, baseURL: selected.baseURL });
+          }}>
             {saving ? "正在验证并建立索引…" : "验证并保存"}
           </SettingsButton>
         </div>

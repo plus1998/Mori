@@ -1011,6 +1011,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
     domain: CenterServerSyncDomain,
     mode: "pull" | "push",
   ): Promise<CenterServerSyncDomainResult> {
+    if (domain === "imageGeneration") throw new Error("创意绘画设置仅保存在本机，已停止云同步。");
     const settings = this.store.getSettingsWithSecrets();
     const client = this.requireClient(settings);
     await this.ensureAccessToken(settings, client);
@@ -1022,14 +1023,16 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       throw new Error("Settings sync hooks are not configured.");
     }
 
-    const { error: _previousError, ...currentVaultStatus } = this.getVaultStatus();
-    this.setVaultStatus({
-      ...currentVaultStatus,
-      state: "syncing",
-    });
+    const isPromptOnly = domain === "asr";
+    if (!isPromptOnly) {
+      const { error: _previousError, ...currentVaultStatus } = this.getVaultStatus();
+      this.setVaultStatus({
+        ...currentVaultStatus,
+        state: "syncing",
+      });
+    }
 
     try {
-      const hasVaultKey = this.store.getVaultKey().length > 0;
       const result = await syncAccountConfigDomain({
         client,
         userId,
@@ -1039,7 +1042,10 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
         saveVaultKey: (vaultKey) => this.store.saveVaultKey(vaultKey),
         hooks: this.settingsSyncHooks,
         allowCreateVaultKey:
-          mode !== "pull" && (hasVaultKey || (await this.shouldBootstrapVaultKey(client, settings.deviceId))),
+          !isPromptOnly &&
+          mode !== "pull" &&
+          (this.store.getVaultKey().length > 0 ||
+            (await this.shouldBootstrapVaultKey(client, settings.deviceId))),
         mode,
       });
 
@@ -1052,19 +1058,22 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
         this.store.markDomainSynced(domain, result.syncedAt);
       }
 
-      const wrapRow = await fetchUserVaultWrap(client, userId).catch(() => null);
-      const hasVaultKeyNow = this.store.getVaultKey().length > 0;
-      const status = {
-        ...this.buildVaultStatusAfterSync(),
-        hasPasswordWrap: Boolean(wrapRow),
-        needsPasswordWrap: hasVaultKeyNow && !wrapRow,
-        ...(hasVaultKeyNow && !wrapRow
-          ? {
-              hint: "Enter your login password once to wrap the vault key so other devices can unlock sync.",
-            }
-          : {}),
-      };
-      this.setVaultStatus(status);
+      let status = this.getVaultStatus();
+      if (!isPromptOnly) {
+        const wrapRow = await fetchUserVaultWrap(client, userId).catch(() => null);
+        const hasVaultKeyNow = this.store.getVaultKey().length > 0;
+        status = {
+          ...this.buildVaultStatusAfterSync(),
+          hasPasswordWrap: Boolean(wrapRow),
+          needsPasswordWrap: hasVaultKeyNow && !wrapRow,
+          ...(hasVaultKeyNow && !wrapRow
+            ? {
+                hint: "Enter your login password once to wrap the vault key so other devices can unlock sync.",
+              }
+            : {}),
+        };
+        this.setVaultStatus(status);
+      }
       this.onStatusChange?.(this.getSnapshot());
       return {
         domain: result.domain,
@@ -1078,6 +1087,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
         ...(result.cloudEmpty ? { cloudEmpty: true } : {}),
       };
     } catch (error) {
+      if (isPromptOnly) throw error;
       if (error instanceof SettingsSyncVaultRequiredError) {
         const wrapRow = await fetchUserVaultWrap(client, userId).catch(() => null);
         this.setVaultStatus({

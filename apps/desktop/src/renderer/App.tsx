@@ -101,7 +101,6 @@ import {
   Maximize2,
   MessageCirclePlus,
   MessageSquare,
-  Mic,
   Minimize2,
   Monitor,
   Palette,
@@ -470,7 +469,6 @@ import { ComposerSurface } from "./ComposerSurface";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import {
   LazyActivityLogView,
-  LazyAsrSettingsPanel,
   LazyBrowserSettingsPanel,
   LazyBrowserWebviewLayer,
   LazyCodexQuotaPoolDialog,
@@ -500,10 +498,17 @@ import {
   LazyUsageSettingsPanel,
   LazySubagentTaskDrawer,
   LazyTerminalPanel,
-  LazyTtsSettingsPanel,
+  LazyVoiceSettingsPanel,
   SuspensePanel,
 } from "./lazy-app-panels";
 import type { ModelsSettingsTab } from "./ModelsSettingsPanel";
+import {
+  type VoiceSettingsDestination,
+  type VoiceSettingsTab,
+  voiceSettingsSearchKeywords,
+  voiceSettingsTabForDestination,
+  voiceSettingsTabForSearch,
+} from "./voice-settings-navigation";
 import {
   diagnoseOrchestrationSnapshotReadiness,
   invalidOrchestrationFieldsFromIssues,
@@ -808,7 +813,7 @@ type SettingsSectionId =
   | "browser"
   | "computerUse"
   | "imageGeneration"
-  | "tts"
+  | "voice"
   | "integratedWebSearch"
   | "providers"
   | "usage"
@@ -821,8 +826,7 @@ type SettingsSectionId =
   | "orchestrationComponents"
   | "multiAgents"
   | "skills"
-  | "git"
-  | "asr";
+  | "git";
 
 interface SettingsSection {
   id: SettingsSectionId;
@@ -1448,6 +1452,7 @@ function App() {
     requestId: number;
   }>();
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("preferences");
+  const [voiceSettingsTab, setVoiceSettingsTab] = useState<VoiceSettingsTab>("input");
   const multiAgents = useMultiAgentsSnapshot();
   const [settingsSearch, setSettingsSearch] = useState("");
   const [appTheme, setAppTheme] = useState<AppTheme>(() => readStoredAppTheme());
@@ -1704,12 +1709,11 @@ function App() {
             ],
           },
           {
-            id: "tts",
-            label: t("settings.tts.title"),
+            id: "voice",
+            label: t("settings.tts.settingsTitle"),
             icon: Volume2,
-            keywords: ["TTS", "语音", "Gemini", "OpenRouter"],
+            keywords: voiceSettingsSearchKeywords(t),
           },
-          { id: "asr", label: t("asr.title"), icon: Mic },
           {
             id: "integratedWebSearch",
             label: t("settings.integratedWebSearch.title"),
@@ -5641,6 +5645,35 @@ function App() {
         setAsrBusy(false);
       });
   }, []);
+
+  // Provider edits, activation changes and sync all replace the catalog snapshot. Refresh
+  // derived availability without selecting a different candidate or enabling a feature.
+  useEffect(() => {
+    const eco = window.eco;
+    if (!eco || settings === emptySettings) return;
+    let stale = false;
+    window.dispatchEvent(new Event("mori:catalog-updated"));
+    void eco.listAsrProfiles().then((snapshot) => {
+      if (stale || asrBusyRef.current) return;
+      setAsrProfiles(snapshot);
+      setAsrSettingsLoadError(undefined);
+    }).catch((error: unknown) => {
+      if (!stale) setAsrSettingsLoadError(errorMessage(error));
+    });
+    void Promise.all([
+      eco.getTtsSettings?.(),
+      eco.getImageGenerationSettings?.(),
+      eco.getIntegrationAvailability?.(),
+    ]).then(([tts, image, availability]) => {
+      if (stale) return;
+      if (tts) setTtsSettings(tts);
+      if (image) setImageGenerationSettings(image);
+      if (availability) setIntegrationAvailability(availability);
+    }).catch((error: unknown) => {
+      if (!stale) setError(errorMessage(error));
+    });
+    return () => { stale = true; };
+  }, [settings]);
 
   useEffect(() => {
     if (!settingsOpen || settingsSection !== "skills" || !window.eco) {
@@ -11093,6 +11126,16 @@ function App() {
     setSettingsOpen(true);
   }
 
+  useEffect(() => {
+    const configure = () => {
+      setModelsSettingsTab("providers");
+      setSettingsSection("providers");
+      setSettingsOpen(true);
+    };
+    window.addEventListener("mori:configure-providers", configure);
+    return () => window.removeEventListener("mori:configure-providers", configure);
+  }, []);
+
   const openConversationModelPicker = useCallback(() => setModelPickerOpenRequest(current => current + 1), []);
   const openChatGptSubscriptionAccounts = useCallback((accountId?: string) => {
     setModelsSettingsChatGptAccountId(accountId?.trim() || undefined);
@@ -11100,6 +11143,12 @@ function App() {
     setSettingsSection("agentLibrary");
     setSettingsOpen(true);
   }, []);
+
+  function openVoiceSettings(destination: VoiceSettingsDestination) {
+    setVoiceSettingsTab(voiceSettingsTabForDestination(destination));
+    setSettingsSection("voice");
+    setSettingsOpen(true);
+  }
 
   function openSettings() {
     setSettingsSection("preferences");
@@ -11275,21 +11324,6 @@ function App() {
       asrBusyRef.current = false;
       setAsrBusy(false);
     }
-  }
-
-  async function deleteAsrProfile(profileId: string) {
-    const eco = window.eco;
-    if (!eco) throw new Error(t("asr.apiUnavailable"));
-    await runAsrProfilesMutation(() => eco.deleteAsrProfile({ id: profileId }));
-  }
-
-  async function activateAsrProfile(profileId: string) {
-    const eco = window.eco;
-    if (!eco) throw new Error(t("asr.apiUnavailable"));
-    await runAsrProfilesMutation(async () => {
-      await eco.activateAsrProfile({ id: profileId });
-      return eco.listAsrProfiles();
-    });
   }
 
   async function saveAsrInputDevice(inputDeviceId: string) {
@@ -14068,8 +14102,12 @@ function App() {
             }}
             generationToolsActive={!settingsOpen}
             onOpenGenerationSettings={(kind) => {
-              setSettingsSection(kind === "image" ? "imageGeneration" : "tts");
-              setSettingsOpen(true);
+              if (kind === "image") {
+                setSettingsSection("imageGeneration");
+                setSettingsOpen(true);
+              } else {
+                openVoiceSettings("tts");
+              }
             }}
             onSelectGenerationTool={(tabId) => {
               setTaskPanelActiveTab(tabId);
@@ -15918,10 +15956,7 @@ function App() {
                         threadId={activeThread.id}
                         wechatFollowEnabled={activeThread.wechatFollowEnabled === true}
                         onWechatFollowChange={updateThreadWechatFollow}
-                        onOpenSettings={() => {
-                          setSettingsSection("tts");
-                          setSettingsOpen(true);
-                        }}
+                        onOpenSettings={() => openVoiceSettings("readAloud")}
                       />
                       {(usesChatGptLogin(activeThread)
                         ? (activeThread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP
@@ -16566,7 +16601,10 @@ function App() {
                           className={
                             settingsSection === section.id ? "settings-nav-item active" : "settings-nav-item"
                           }
-                          onClick={() => setSettingsSection(section.id)}
+                          onClick={() => {
+                            if (section.id === "voice") openVoiceSettings(voiceSettingsTabForSearch(settingsSearch, t) ?? voiceSettingsTab);
+                            else setSettingsSection(section.id);
+                          }}
                         >
                             {section.id === "moriAssistant" ? <MoriAssistantAvatar size={18} /> : <Icon size={16} />}
                           {section.label}
@@ -16720,13 +16758,25 @@ function App() {
                     );
                   })()}
 
-                {settingsSection === "tts" && (
-                  <LazyTtsSettingsPanel
-                    settings={ttsSettings}
-                    onError={setError}
-                    onChange={(snapshot) => {
-                      setTtsSettings(snapshot);
-                      void window.eco?.getIntegrationAvailability().then(setIntegrationAvailability);
+                {settingsSection === "voice" && (
+                  <LazyVoiceSettingsPanel
+                    tab={voiceSettingsTab}
+                    onTabChange={setVoiceSettingsTab}
+                    inputSettings={{
+                      snapshot: asrProfiles,
+                      busy: asrBusy,
+                      ...(asrSettingsLoadError !== undefined ? { loadError: asrSettingsLoadError } : {}),
+                      onSave: saveAsrProfile,
+                      onInputDeviceChange: saveAsrInputDevice,
+                      centerServerSyncVisible,
+                      onSyncDomain: syncCenterServerConfigDomain,
+                    }}
+                    generationSettings={{
+                      settings: ttsSettings,
+                      onChange: (snapshot) => {
+                        setTtsSettings(snapshot);
+                        void window.eco?.getIntegrationAvailability().then(setIntegrationAvailability);
+                      },
                     }}
                   />
                 )}
@@ -16743,8 +16793,6 @@ function App() {
                       void window.eco?.getIntegrationAvailability().then(setIntegrationAvailability);
                     }}
                     onError={setError}
-                    centerServerSyncVisible={centerServerSyncVisible}
-                    onSyncDomain={syncCenterServerConfigDomain}
                   />
                 )}
 
@@ -16863,20 +16911,6 @@ function App() {
                     onEcoConnectLinkDismiss={() => setEcoConnectLink(undefined)}
                     onPrepareSelfHostDeployment={prepareSelfHostDeployment}
                     onSshBookmarksChange={setSshBookmarks}
-                  />
-                )}
-
-                {settingsSection === "asr" && (
-                  <LazyAsrSettingsPanel
-                    snapshot={asrProfiles}
-                    busy={asrBusy}
-                    {...(asrSettingsLoadError !== undefined ? { loadError: asrSettingsLoadError } : {})}
-                    onSave={saveAsrProfile}
-                    onDelete={deleteAsrProfile}
-                    onActivate={activateAsrProfile}
-                    onInputDeviceChange={saveAsrInputDevice}
-                    centerServerSyncVisible={centerServerSyncVisible}
-                    onSyncDomain={syncCenterServerConfigDomain}
                   />
                 )}
 

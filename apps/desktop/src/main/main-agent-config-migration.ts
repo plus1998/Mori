@@ -13,8 +13,11 @@ export function migrateMainAgentConfigs(db: DatabaseSyncType): void {
     ? db.prepare("SELECT id, value_json FROM main_agent_configs").all() as
         Array<{ id: string; value_json: string }>
     : [];
+  // A name is not an identity once one upstream model has several endpoint bindings.
+  // Preserve explicit references and leave ambiguous legacy selections for re-selection.
   const candidateIds = new Map<string, string>(hasTable(db, "provider_candidate_models")
-    ? (db.prepare("SELECT id, provider_id, model_id FROM provider_candidate_models").all() as
+    ? (db.prepare(`SELECT MIN(id) AS id, provider_id, model_id FROM provider_candidate_models
+        GROUP BY provider_id, model_id HAVING COUNT(*) = 1`).all() as
         Array<{ id: string; provider_id: string; model_id: string }>).map((row) =>
         [`${row.provider_id}\0${row.model_id}`, row.id])
     : []);
@@ -23,7 +26,7 @@ export function migrateMainAgentConfigs(db: DatabaseSyncType): void {
     const config = parseObject(row.value_json, `主代理配置 ${row.id}`);
     const ref = config.modelRef;
     if (!isModelRef(ref)) throw new Error(`主代理配置 ${row.id} 缺少模型，无法迁移。`);
-    const candidateId = candidateIds.get(`${ref.providerId}\0${ref.modelId}`);
+    const candidateId = ref.candidateModelId ?? candidateIds.get(`${ref.providerId}\0${ref.modelId}`);
     models.set(row.id, { ...ref, ...(candidateId ? { candidateModelId: candidateId } : {}) });
   }
   const codexPreference = hasTable(db, "workflow_settings")
@@ -112,7 +115,7 @@ function migrateNested(
     if (id && !isModelRef(record.mainModel)) {
       const model = (snapshotModel && {
         ...snapshotModel,
-        ...(candidateIds.get(`${snapshotModel.providerId}\0${snapshotModel.modelId}`)
+        ...(!snapshotModel.candidateModelId && candidateIds.get(`${snapshotModel.providerId}\0${snapshotModel.modelId}`)
           ? { candidateModelId: candidateIds.get(`${snapshotModel.providerId}\0${snapshotModel.modelId}`) }
           : {}),
         ...(snapshotModel.providerId === "openai" && !snapshotModel.accountId &&

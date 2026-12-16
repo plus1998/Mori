@@ -676,3 +676,28 @@ for (const method of [
     });
   }
 }
+
+
+test("Codex dispatches the local photo tool to the gateway, which owns per-call human approval", async () => {
+  const claims: string[][] = [];
+  const deps: CodexApprovalBridgeDeps = {
+    resolveEcoThreadId: () => "drawing-test",
+    getThread: () => ({ prompt: "fixture", workspacePath: "/workspace" }),
+    getWorktreePath: () => "/workspace",
+    getPlannerAgentId: () => "planner",
+    getRoutesJson: () => "[]",
+    savePendingPlan() {},
+    emitThreadLive() { throw new Error("The outer bridge must not prompt a second time."); },
+    updateThreadStatus() {},
+    getApprovalMode: () => "allow_all",
+    getImageGenerationApprovalMode: () => "always_ask",
+    delegateImageGenerationApprovalToGateway: true,
+    noteUpcomingImageGenerationTool(threadId, name, id) { claims.push([threadId, name, id ?? ""]); },
+  };
+  await expect(handleCodexServerRequest(deps, CODEX_MCP_SERVER_ELICITATION_REQUEST, {
+    threadId: "native-thread", turnId: "turn", itemId: "native-image-item",
+    serverName: "mori_image_generation", mode: "form",
+    message: 'Allow the MCP server to run tool "create_image"', requestedSchema: {},
+  })).resolves.toEqual({ action: "accept", content: {} });
+  expect(claims).toEqual([["drawing-test", "create_image", "native-image-item"]]);
+});

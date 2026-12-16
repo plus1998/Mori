@@ -48,7 +48,10 @@ async function stopPermissionStream(streamPromise: Promise<MediaStream>): Promis
   });
 }
 
-export function useAsrInputDevices(fallbackLabel: (index: number) => string): AsrInputDevicesState {
+export function useAsrInputDevices(
+  fallbackLabel: (index: number) => string,
+  active = true,
+): AsrInputDevicesState {
   const [devices, setDevices] = useState<AsrInputDevice[]>([]);
   const [error, setError] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
@@ -98,14 +101,17 @@ export function useAsrInputDevices(fallbackLabel: (index: number) => string): As
   );
 
   const refresh = useCallback(async () => {
+    if (!active) return;
     const shouldRequestPermission = !requestedPermissionRef.current;
     requestedPermissionRef.current = true;
     await refreshDevices(shouldRequestPermission);
-  }, [refreshDevices]);
+  }, [active, refreshDevices]);
 
   useEffect(() => {
-    mountedRef.current = true;
-    void refresh();
+    mountedRef.current = active;
+    if (!active) return;
+    // Opening settings only enumerates devices. Ask for capture permission on explicit refresh/record.
+    void refreshDevices(false);
     const mediaDevices = navigator.mediaDevices;
     const handleDeviceChange = () => void refreshDevices(false);
     mediaDevices?.addEventListener?.("devicechange", handleDeviceChange);
@@ -114,7 +120,7 @@ export function useAsrInputDevices(fallbackLabel: (index: number) => string): As
       requestTokenRef.current = nextAsrAsyncToken(requestTokenRef.current);
       mediaDevices?.removeEventListener?.("devicechange", handleDeviceChange);
     };
-  }, [refresh, refreshDevices]);
+  }, [active, refreshDevices]);
 
   return {
     devices,

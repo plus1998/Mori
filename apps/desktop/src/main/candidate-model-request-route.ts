@@ -1,3 +1,5 @@
+import { supportsModelCapability, isChatApiCompat } from "../shared/api-compat";
+import { assertEndpointCredentialOrigin } from "../shared/provider-endpoints";
 import { type GatewayProvider, mapApiCompatToUpstreamKind, normalizeProvider } from "@eco/gateway";
 import {
   type GlobalMaxOutputTokens,
@@ -59,7 +61,12 @@ export function resolveCandidateModelRequestRoute(
   if (!supplier.enabled) throw new Error(`供应商 ${supplier.name} 已停用。`);
   if (!candidate.baseUrl || !candidate.apiCompat)
     throw new Error(`模型 ${candidate.modelId} 缺少端点或协议，请重新选择供应商端点。`);
+  if (candidate.apiCompat === "openai_embeddings") throw new Error("Embedding 端点不能用于对话。");
   if (candidate.apiCompat === "system_one") throw new Error("SystemOne 模型不能发起聊天请求。");
+  if (!isChatApiCompat(candidate.apiCompat) || !supportsModelCapability(candidate, "chat")) {
+    throw new Error("此端点不支持对话，请选择聊天模型。");
+  }
+  assertEndpointCredentialOrigin(supplier, candidate);
   const provider = {
     ...supplier,
     baseUrl: candidate.baseUrl,

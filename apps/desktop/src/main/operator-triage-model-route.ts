@@ -1,3 +1,5 @@
+import { supportsModelCapability } from "../shared/api-compat";
+import { assertEndpointCredentialOrigin } from "../shared/provider-endpoints";
 import type { ApprovalModelSelection } from "../shared/approval-model";
 import type { AnthropicProxyRoute } from "./anthropic-proxy";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
@@ -27,6 +29,8 @@ export function resolveTriageModelRoute(
       `分诊模型配置已发生变化：预期 ${selection.modelId}，当前 ${candidate.modelId}。请重新选择。`,
     );
   }
+  if (!supportsModelCapability(candidate, "triage", provider.apiCompat)) throw new Error("候选模型未启用分诊能力。");
+  assertEndpointCredentialOrigin(provider, candidate);
   if (candidate.apiCompat === "system_one") {
     if (!candidate.baseUrl) throw new Error(`分诊模型 ${candidate.modelId} 缺少端点地址。`);
     return {
@@ -41,5 +45,5 @@ export function resolveTriageModelRoute(
       modelId: candidate.modelId,
     };
   }
-  return resolveAuxiliaryModelRoute(selection, providerStore);
+  return resolveAuxiliaryModelRoute(selection, providerStore, undefined, "分诊模型");
 }

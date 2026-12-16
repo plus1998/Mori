@@ -11,6 +11,7 @@ import { createConversationStore } from "../src/main/conversation-store";
 import { createEcoSdkBridgeHandler } from "../src/main/eco-sdk-bridge";
 import { classifyGatewayUsageEvent } from "../src/main/gateway-usage-dispatch";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { resolveSingleUsageBillingOrchestration } from "../src/main/single-usage-billing-orchestration";
 import {
   applySingleUsageBillingEffects,
@@ -39,7 +40,7 @@ test.each<ChatApiCompat>([
   const agentId = "main:attempt_billing";
   const at = "2026-11-06T00:00:00.000Z";
   const dbPath = path.join(dir, "eco.sqlite");
-  const providers = await createProviderStore(dbPath);
+  const providers = await createProviderStore(dbPath, testProviderCodec);
   const store = await createConversationStore(dbPath);
   const provider = providers.saveProvider({
     name: "Offline billing",

@@ -16,7 +16,7 @@ import {
   resolveAppliedMaxOutputTokens,
   resolveEcoGatewayPort,
 } from "@eco/runtime";
-import type { UpstreamApiCompat } from "../shared/api-compat";
+import { isChatApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
 import type { UpstreamAgentCore } from "../shared/ipc";
 import { normalizeProviderTokenCountMode, type ProviderTokenCountMode } from "../shared/provider-token-count";
 import { appendUpstreamLogLine } from "./upstream-log";
@@ -409,6 +409,8 @@ export async function probeLocalBridgeHealth(port: number): Promise<boolean> {
 
 export function mapApiCompatToUpstreamKind(apiCompat: UpstreamApiCompat): GatewayUpstreamKind {
   switch (apiCompat) {
+    case "openai_embeddings":
+      throw new Error("Embedding 端点不能注册到聊天 Gateway。");
     case "system_one":
       throw new Error("SystemOne 供应商不能注册到聊天 Gateway。");
     case "anthropic":
@@ -418,8 +420,7 @@ export function mapApiCompatToUpstreamKind(apiCompat: UpstreamApiCompat): Gatewa
     case "openai_chat_completions":
       return "openai-chat";
     default: {
-      const _exhaustive: never = apiCompat;
-      return _exhaustive;
+      throw new Error("语音和绘画端点不能注册到聊天 Gateway。");
     }
   }
 }
@@ -475,6 +476,7 @@ export function buildGatewayProvidersFromEcoProviders(
   const out: GatewayProviderPayload[] = [];
 
   for (const provider of enabled) {
+    if (!isChatApiCompat(provider.apiCompat ?? "anthropic")) continue;
     const id = provider.id.trim();
     const version = normalizeGatewayApiVersion(provider.version);
     const baseUrl = normalizeGatewayBaseUrl(provider.baseUrl, version);
@@ -487,7 +489,7 @@ export function buildGatewayProvidersFromEcoProviders(
       incompleteProviderIds.push(id || provider.id || "(unknown)");
       continue;
     }
-    const gatewayModels = (provider.models ?? []).filter((model) => model.apiCompat !== "system_one");
+    const gatewayModels = (provider.models ?? []).filter((model) => isChatApiCompat(model.apiCompat ?? provider.apiCompat ?? "anthropic"));
     const upstreamModels = uniqueNonEmpty([
       defaultModel,
       ...gatewayModels.map((model) => model.modelId),
@@ -503,7 +505,7 @@ export function buildGatewayProvidersFromEcoProviders(
     out.push({
       id,
       name: provider.name.trim() || id,
-      upstreamKind: mapApiCompatToUpstreamKind(provider.apiCompat),
+      upstreamKind: mapApiCompatToUpstreamKind(provider.apiCompat ?? "anthropic"),
       baseUrl,
       ...(requestPath ? { requestPath } : {}),
       version,

@@ -38,7 +38,7 @@ export class TtsReadAloudService {
 
   constructor(
     private readonly store: Pick<TtsStore, "getReadAloudConfig"> &
-      Partial<Pick<TtsStore, "getReadAloudSettings">>,
+      Partial<Pick<TtsStore, "getReadAloudSettings" | "refreshReadAloudRoute">>,
     private readonly synthesize = synthesizeSpeech,
     private readonly cacheLimit = CACHE_BYTES,
   ) {
@@ -47,22 +47,24 @@ export class TtsReadAloudService {
   }
 
   status(): ReadAloudStatus {
-    const settings = this.store.getReadAloudSettings?.();
-    const profile = settings?.profiles.find((entry) => entry.id === settings.profileId);
-    const summary =
-      profile && settings
-        ? {
-            profileId: profile.id,
-            profileName: profile.name,
-            voice: settings.voice,
-            style: settings.style,
-          }
-        : {};
     try {
       const { config, voice, style } = this.store.getReadAloudConfig();
       return { available: true, profileId: config.profileId, profileName: config.profileName, voice, style };
     } catch (error) {
-      return { ...summary, available: false, reason: error instanceof Error ? error.message : String(error) };
+      const settings = this.store.getReadAloudSettings?.();
+      const profile = settings?.profiles.find((entry) => entry.id === settings.profileId);
+      return {
+        available: false,
+        reason: error instanceof Error ? error.message : String(error),
+        ...(profile && settings
+          ? {
+              profileId: profile.id,
+              profileName: profile.name,
+              voice: settings.voice,
+              style: settings.style,
+            }
+          : {}),
+      };
     }
   }
 
@@ -94,7 +96,12 @@ export class TtsReadAloudService {
     if (!text) throw new TtsError("empty_text", "正文中没有可朗读的内容。");
     this.sweep();
     if (this.sessions.size >= 128) throw new TtsError("busy", "朗读任务过多，请稍后再试。");
-    const config = this.store.getReadAloudConfig();
+    const selected = this.store.getReadAloudConfig();
+    // Catalog sessions keep the target and delivery preferences, not a stale credential.
+    const config =
+      selected.config.candidateModelId && this.store.refreshReadAloudRoute
+        ? { ...selected, config: { ...selected.config, apiKey: "" } }
+        : selected;
     const texts = splitSpeechText(text);
     this.sessions.set(input.requestId, {
       input: { ...input },
@@ -174,7 +181,8 @@ export class TtsReadAloudService {
   }
 
   private async generate(session: Session, index: number): Promise<ReadAloudSegmentResult> {
-    const { config, voice, style, version } = session.config;
+    const { config: pinned, voice, style, version } = session.config;
+    const config = this.store.refreshReadAloudRoute?.(pinned) ?? pinned;
     const text = session.texts[index];
     if (text === undefined) throw new TtsError("invalid_input", "朗读段号无效。");
     const key = createHash("sha256")

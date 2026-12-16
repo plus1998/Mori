@@ -32,6 +32,21 @@ export const IMAGE_GENERATION_PROVIDERS = [
   "chatgpt_web",
 ] as const;
 export type ImageGenerationProvider = (typeof IMAGE_GENERATION_PROVIDERS)[number];
+export type ImageGenerationCapability = "image_generation" | "image_edit";
+
+/** API routing is protocol-driven. A model's name never grants drawing or editing. */
+export function imageProviderForProtocol(protocol: string): ImageGenerationProvider {
+  switch (protocol) {
+    case "openai_images":
+      return "openai";
+    case "openai_compatible_images":
+      return "openai_compatible";
+    case "gemini_generate_content":
+      return "gemini";
+    default:
+      throw new Error("当前候选模型的端点不支持创意绘画，请重新选择。");
+  }
+}
 
 export type ImageGenerationLoginRoute = "chatgpt_web" | "codex";
 export type ImageGenerationSource = "api" | "chatgpt_login";
@@ -68,6 +83,17 @@ export const IMAGE_GENERATION_CODEX_IMAGE_MODELS = [
 export interface ImageGenerationProfileSnapshot {
   id: string;
   name: string;
+  /** Only these references are persisted for new API profiles. Route details below are live display data. */
+  candidateModelId?: string;
+  editCandidateModelId?: string;
+  /** Explicitly detached; an old configuration must not be imported again. */
+  disconnected?: true;
+  providerName?: string;
+  editProviderName?: string;
+  editProvider?: ImageGenerationProvider;
+  editModel?: string;
+  candidateUnavailable?: boolean;
+  editCandidateUnavailable?: boolean;
   provider: ImageGenerationProvider;
   endpoint: string;
   /** Image model. Empty on the Web route, where the server chooses the image model. */
@@ -84,6 +110,12 @@ export interface ImageGenerationProfileSnapshot {
 export interface ImageGenerationProfileSaveInput {
   id?: string;
   name: string;
+  candidateModelId?: string;
+  editCandidateModelId?: string;
+  /** Unlinks both API drawing operations without deleting the profile or artifacts. */
+  disconnect?: boolean;
+  /** Optional optimistic revision for rebinds, required for an interactive unlink. */
+  expectedUpdatedAt?: string;
   provider: ImageGenerationProvider;
   endpoint: string;
   model: string;
@@ -98,10 +130,7 @@ export type ImageGenerationApprovalMode = "always_allow" | "always_ask";
 export const IMAGE_GENERATION_APPROVAL_MODES = ["always_ask", "always_allow"] as const;
 
 export function isImageGenerationApprovalMode(value: unknown): value is ImageGenerationApprovalMode {
-  return (
-    typeof value === "string" &&
-    (IMAGE_GENERATION_APPROVAL_MODES as readonly string[]).includes(value)
-  );
+  return typeof value === "string" && (IMAGE_GENERATION_APPROVAL_MODES as readonly string[]).includes(value);
 }
 
 export function shouldAutoApproveEcoImageGenerationTools(mode: ImageGenerationApprovalMode): boolean {
@@ -248,13 +277,16 @@ export function buildImageGenerationPromptAppend(input: {
   model: string;
   chatModel?: string;
   supportsImageToImage: boolean;
+  editProvider?: ImageGenerationProvider;
+  editModel?: string;
 }): string {
-  const providerParameters =
-    input.provider === "gemini"
+  const parameters = (provider: ImageGenerationProvider) =>
+    provider === "gemini"
       ? "Gemini accepts size=1K|2K|4K, aspect_ratio, and count=1; quality is unsupported."
       : "OpenAI-style providers accept size, quality, and count=1..4; aspect_ratio is unsupported.";
+  const editProvider = input.editProvider ?? input.provider;
   const imageToImage = input.supportsImageToImage
-    ? input.provider === "gemini"
+    ? editProvider === "gemini"
       ? "Image-to-image is enabled: pass input_images (1..3 local absolute or workspace-relative PNG/JPEG/WebP paths, including outside the workspace) with the edit prompt."
       : "Image-to-image is enabled: pass input_images (1..16 local absolute or workspace-relative PNG/JPEG/WebP paths, including outside the workspace) with the edit prompt."
     : "Image-to-image is disabled on this profile; do not pass input_images.";
@@ -264,7 +296,12 @@ export function buildImageGenerationPromptAppend(input: {
     input.provider === "codex" || input.provider === "chatgpt_web"
       ? `Active profile: ${input.profileName}; provider=${input.provider}; chat model=${input.chatModel ?? ""}; image model=${input.model || "server-selected"}.`
       : `Active profile: ${input.profileName}; provider=${input.provider}; model=${input.model}.`,
-    providerParameters,
+    parameters(input.provider),
+    ...(input.supportsImageToImage && input.editProvider
+      ? [
+          `For edits with input_images: provider=${editProvider}; model=${input.editModel}. ${parameters(editProvider)}`,
+        ]
+      : []),
     imageToImage,
     "Generated originals are saved automatically in Mori’s image library. Returned file paths are independent temporary working copies; you may edit or move them without changing the saved originals. Do not modify or clean Mori’s internal image-library storage; users manage originals through the library.",
     "Drawing approvals follow the current Mori settings. After an error, changes to provider, model, size, quality, count or aspect ratio require the user's decision.",

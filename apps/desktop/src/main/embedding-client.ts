@@ -1,7 +1,21 @@
+import { withModelFetch } from "./provider-models";
+
+export function embeddingBaseURL(baseUrl: string, requestPath = "", version = "v1", versionPolicy?: "append" | "none") {
+  const root = normalizeEndpoint(baseUrl.replace(/\/+$/, "") + requestPath);
+  return versionPolicy === "none" || root.endsWith("/" + version) ? root : normalizeEndpoint(root + "/" + version);
+}
+
+export type ResolveEmbeddingProvider = (
+  candidateModelId: string,
+  model: string,
+  baseURL: string,
+) => { apiKey: string; proxyUrl: string | undefined };
+
 export interface Config {
   baseURL: string;
   model: string;
   dimension: number;
+  candidateModelId?: string;
   encryptedKey?: string;
 }
 
@@ -37,39 +51,48 @@ type EmbeddingRow = { index: number; embedding: number[] };
 
 // The SDK's LangChain adapter accepts these two methods. Use fetch so a local
 // endpoint needs no dummy authorization and cannot inherit OPENAI_API_KEY.
-export function embeddings(config: Config, key: string, signal: AbortSignal) {
+export function embeddings(
+  config: Config,
+  credentials: () => { apiKey: string; proxyUrl?: string | undefined },
+  signal: AbortSignal,
+  fetcherOverride?: typeof fetch,
+) {
   const endpoint = embeddingEndpoint(config);
+  const target = { apiCompat: "openai_embeddings" as const, baseUrl: endpoint.url };
   async function embed(input: string | string[]): Promise<number[][]> {
     const texts = Array.isArray(input) ? input : [input];
     const body = endpoint.multimodal
       ? { model: config.model, input: { contents: texts.map((text) => ({ text })) } }
       : { model: config.model, input, encoding_format: "float" };
-    const response = await fetch(endpoint.url, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        "Content-Type": "application/json",
-        ...(key ? { Authorization: "Bearer " + key } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    const { apiKey: key, proxyUrl } = credentials();
+    const result = await withModelFetch(target, proxyUrl, fetcherOverride ?? fetch, async (fetcher) => {
+      const response = await fetcher(endpoint.url, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          "Content-Type": "application/json",
+          ...(key ? { Authorization: "Bearer " + key } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      });
+      if (!response.ok) {
+        // Error messages may echo the submitted memory or API key.
+        const error = (await response.json().catch(() => null)) as {
+          code?: unknown;
+          error?: { code?: unknown };
+        } | null;
+        const code = error?.code ?? error?.error?.code;
+        const detail =
+          typeof code === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(code) && !code.startsWith("sk-")
+            ? ` · ${code}`
+            : "";
+        throw new Error(`Embedding 请求失败（HTTP ${response.status}${detail}）`);
+      }
+      return (await response.json().catch(() => {
+        throw new Error("Embedding 服务未返回有效 JSON。");
+      })) as { data?: EmbeddingRow[]; output?: { embeddings?: EmbeddingRow[] } };
     });
-    if (!response.ok) {
-      // Error messages may echo the submitted memory or API key.
-      const error = (await response.json().catch(() => null)) as {
-        code?: unknown;
-        error?: { code?: unknown };
-      } | null;
-      const code = error?.code ?? error?.error?.code;
-      const detail =
-        typeof code === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(code) && !code.startsWith("sk-")
-          ? ` · ${code}`
-          : "";
-      throw new Error(`Embedding 请求失败（HTTP ${response.status}${detail}）`);
-    }
-    const result = (await response.json().catch(() => {
-      throw new Error("Embedding 服务未返回有效 JSON。");
-    })) as { data?: EmbeddingRow[]; output?: { embeddings?: EmbeddingRow[] } };
     const data = endpoint.multimodal ? result?.output?.embeddings : result?.data;
     if (!Array.isArray(data) || data.length !== texts.length)
       throw new Error("Embedding 服务返回的向量数量异常。");

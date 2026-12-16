@@ -65,7 +65,7 @@ import {
   withCodexRemoteCompaction,
   withCodexSkillConfig,
 } from "@eco/runtime";
-import { resolveUpstreamApiCompat } from "../shared/api-compat";
+import { isChatApiCompat, resolveUpstreamApiCompat } from "../shared/api-compat";
 import { resolveCodexSkillExtraRoots } from "./codex-skills-config";
 import type { SkillsEnabledSettings } from "../shared/composer-skills-settings";
 import type { CodexModelCatalogEntryView } from "../shared/models";
@@ -2404,7 +2404,7 @@ export function registerCodexGatewayTurnRoute(
   const providerId = input.providerId.trim();
   const upstreamModelId = input.upstreamModelId.trim();
   const apiCompat = input.apiCompat;
-  if (!providerId || !upstreamModelId || apiCompat === "system_one") {
+  if (!providerId || !upstreamModelId || (apiCompat !== undefined && !isChatApiCompat(apiCompat))) {
     return false;
   }
   const alias = parseCodexGatewayModelAlias(input.requestedModel);

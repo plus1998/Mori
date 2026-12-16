@@ -13,6 +13,7 @@ import { globalClaudeBridgeBindingRegistry } from "../src/main/claude-bridge-bin
 import { createEcoSdkBridgeHandler } from "../src/main/eco-sdk-bridge";
 import { handleGatewayRequestLifecycleEvent } from "../src/main/gateway-request-lifecycle";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { removeTempDirectory } from "./helpers/temp-directory";
 
 function modelResponse(url: string, model: string): Response {
@@ -90,7 +91,7 @@ test("same candidate ID uses edited supplier address, path, protocol and key wit
     { embedded: true, onLog: () => {} },
   );
   try {
-    const store = await createProviderStore(path.join(dir, "eco.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco.sqlite"), testProviderCodec);
     const provider = store.saveProvider({
       name: "Live",
       baseUrl: server.url.origin,
@@ -180,7 +181,7 @@ test("concurrent requests retain their captured endpoint while later requests se
     },
   );
   try {
-    const store = await createProviderStore(path.join(dir, "eco.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco.sqlite"), testProviderCodec);
     const provider = store.saveProvider({
       name: "Snapshot",
       baseUrl: "https://old.test",
@@ -245,7 +246,7 @@ test("Claude and PI bindings read current candidate endpoints and keep shared-mo
     },
   );
   try {
-    const store = await createProviderStore(path.join(dir, "eco.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco.sqlite"), testProviderCodec);
     const provider = store.saveProvider({
       name: "Bound",
       baseUrl: "https://before.test",

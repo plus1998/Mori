@@ -24,6 +24,7 @@ import {
   DOUBAO_TTS_3_TEXT_LIMIT,
   DOUBAO_TTS_3_VOICES,
   isDoubaoTts3,
+  isTtsVoiceCompatible,
   type TtsArtifact,
   type TtsSettingsSnapshot,
   type TtsToolInput,
@@ -180,9 +181,12 @@ type Props = { context: GenerationToolContext; active: boolean; onOpenSettings()
 export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Props) {
   const { t } = useTranslation();
   const tool = useGenerationTool(imageApi, context, active);
-  const profile = tool.settings?.profiles.find((item) => item.id === tool.settings?.activeProfileId);
+  const selected = tool.settings?.profiles.find((item) => item.id === tool.settings?.activeProfileId);
   const [prompt, setPrompt] = useState("");
   const [inputImages, setInputImages] = useState<{ path: string; name: string; previewUrl?: string }[]>([]);
+  const profile = inputImages.length && selected?.editProvider && selected.editModel
+    ? { ...selected, provider: selected.editProvider, model: selected.editModel }
+    : selected;
   const [resolution, setResolution] = useState<ImageResolutionPreset | "">("");
   const [moreRatios, setMoreRatios] = useState(false);
   const referenceOperation = useRef(0);
@@ -209,23 +213,28 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
     !!preset &&
     (profile?.provider === "openai" || profile?.provider === "codex") &&
     !isValidCustomImageSize(preset.size);
-  const headerProfile = profile && {
-    name: profile.name,
-    model: profile.provider === "chatgpt_web" ? profile.chatModel : profile.model,
-  };
+  const headerProfile = !profile || profile.candidateUnavailable
+    ? undefined
+    : {
+        name: (inputImages.length ? profile.editProviderName : profile.providerName) ?? profile.name,
+        model: profile.provider === "chatgpt_web" ? profile.chatModel : profile.model,
+      };
   const id = useId();
-  const profileKey = profile
-    ? `${profile.id}:${profile.provider}:${profile.model}:${profile.supportsImageToImage}`
+  const profileKey = selected
+    ? JSON.stringify([selected.id, selected.candidateModelId, selected.provider, selected.model,
+        selected.supportsImageToImage, selected.editCandidateModelId, selected.editProvider, selected.editModel])
     : "";
-  // Provider-specific controls start at their documented defaults after a profile switch.
+  // A switch to a different edit protocol resets its options, never the reference that triggered it.
   useEffect(() => {
-    if (!profileKey) return;
     setSize("");
     setQuality("auto");
     setAspectRatio("");
     setCount(1);
-    setInputImages([]);
     setResolution("");
+  }, [profileKey, profile?.provider, profile?.model]);
+  useEffect(() => {
+    if (!profileKey) return;
+    setInputImages([]);
     setPickError(undefined);
     setPicking(false);
     const owned = ownedReferences.current;
@@ -241,7 +250,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
     };
   }, [profileKey]);
   // Focus refreshes keep the current form usable; disabling here would swallow the activating click.
-  const disabled = tool.running || !tool.settings?.enabled || !profile || !context.workspacePath;
+  const disabled = tool.running || !tool.settings?.enabled || !profile || !!profile.candidateUnavailable || !context.workspacePath;
   async function addReferences(files?: File[]) {
     if (disabled || picking || !profile?.supportsImageToImage) return;
     const operation = ++referenceOperation.current;
@@ -250,7 +259,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
     setPickError(undefined);
     setPicking(true);
     try {
-      const limit = gemini ? 3 : 16;
+      const limit = (profile.editProvider ?? profile.provider) === "gemini" ? 3 : 16;
       if (files) {
         if (inputImages.length + files.length > limit)
           throw new Error(t("generation.imageLimit", { count: limit }));
@@ -342,6 +351,11 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
       {!context.workspacePath ? <p className="generation-notice">{t("generation.chooseProject")}</p> : null}
       {!tool.loading && !tool.settings?.enabled ? (
         <p className="generation-notice">{t("generation.enableImage")}</p>
+      ) : null}
+      {profile?.candidateUnavailable || profile?.editCandidateUnavailable ? (
+        <p className="generation-notice" role="status">
+          {t(profile.candidateUnavailable ? "settings.imageGeneration.candidateUnavailable" : "settings.imageGeneration.editUnavailable")}
+        </p>
       ) : null}
       <form
         className="generation-form"
@@ -566,13 +580,18 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
   const [voice, setVoice] = useState("");
   const [style, setStyle] = useState(() => t("generation.defaultStyle"));
   const id = useId();
-  const doubao3 = isDoubaoTts3(profile?.provider, profile?.model);
-  const defaultVoice = profile ? defaultReadAloudVoice(profile.provider, profile.model) : "";
+  const doubao3 = isDoubaoTts3(profile?.provider, profile?.model, profile?.apiCompat);
+  const defaultVoice = profile ? defaultReadAloudVoice(profile.provider, profile.model, profile.apiCompat) : "";
+  const deliveryKey = JSON.stringify([profile?.id, profile?.candidateModelId, profile?.model, profile?.apiCompat]);
+  const previousDelivery = useRef(deliveryKey);
   useEffect(() => {
     setVoice(defaultVoice);
-  }, [defaultVoice]);
+    if (previousDelivery.current !== deliveryKey) setStyle(t("generation.defaultStyle"));
+    previousDelivery.current = deliveryKey;
+  }, [defaultVoice, deliveryKey, t]);
+  const invalidVoice = Boolean(voice.trim()) && !isTtsVoiceCompatible(voice, profile?.apiCompat);
   const disabled =
-    tool.loading || tool.running || !tool.settings?.enabled || !profile || !context.workspacePath;
+    tool.loading || tool.running || !tool.settings?.enabled || !profile?.hasApiKey || !context.workspacePath;
   const voices =
     profile?.provider === "doubao"
       ? [
@@ -600,11 +619,16 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
       {!tool.loading && !tool.settings?.enabled ? (
         <p className="generation-notice">{t("generation.enableSpeech")}</p>
       ) : null}
+      {profile?.unavailableReason ? (
+        <p className="generation-error" role="alert">
+          {t(profile.migrationPending ? "settings.tts.migrationPending" : "mediaCatalog.unavailable")}
+        </p>
+      ) : null}
       <form
         className="generation-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!disabled && text.trim() && voice.trim() && style.trim())
+          if (!disabled && !invalidVoice && text.trim() && voice.trim() && style.trim())
             void tool.submit({ text, voice, style });
         }}
       >
@@ -629,6 +653,7 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
             placeholder={t("generation.voicePlaceholder")}
             options={doubao3 ? DOUBAO_TTS_3_VOICES : voices.map((value) => ({ value }))}
           />
+          {invalidVoice ? <p role="alert" className="generation-error">{t("readAloud.incompatibleVoice")}</p> : null}
           <label htmlFor={`${id}-style`}>{t("task.tts.style")}</label>
           <textarea
             id={`${id}-style`}
@@ -647,7 +672,7 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
         <button
           className="settings-primary-button generation-submit"
           type="submit"
-          disabled={disabled || !text.trim() || !voice.trim() || !style.trim()}
+          disabled={disabled || invalidVoice || !text.trim() || !voice.trim() || !style.trim()}
         >
           {tool.running ? (
             <LoaderCircle size={15} className="generation-spinner" aria-hidden />
