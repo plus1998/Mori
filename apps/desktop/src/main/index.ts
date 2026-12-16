@@ -246,7 +246,7 @@ import {
   requiredConversationV2String,
 } from "./conversation-v2-request";
 import { getAntigravityVersionAsync, getClaudeVersionAsync, getCursorVersionAsync } from "./core-version";
-import { applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
+import { applyDesktopActivationPolicy, applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
 import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
 import { buildApplicationMenuTemplate } from "./native-menu";
@@ -3062,6 +3062,9 @@ app
     protocol.handle("eco-workspace", (request) => workspaceFileStreams.respond(request));
     if (!hasSingleInstanceLock) {
       return;
+    }
+    if (!e2eMode) {
+      applyDesktopActivationPolicy();
     }
     // Read the saved frame before any window exists: the boot window has to open
     // where the last one closed, and an async read would show it centered first.

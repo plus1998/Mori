@@ -12,6 +12,7 @@
     "dev:electron": "node scripts/dev.mjs",
     "dev:demo": "node scripts/dev-demo.mjs",
     "test:knowledge-vector": "node scripts/test-knowledge-vector.mjs",
+    "test:cua-drag-helper": "node scripts/test-cua-drag-helper.mjs",
     "test:e2e": "playwright test --config playwright.config.ts",
     "test:e2e:ui": "playwright test --config playwright.config.ts --ui",
     "smoke:update-monitor": "bun scripts/smoke-desktop-update-monitor.ts",

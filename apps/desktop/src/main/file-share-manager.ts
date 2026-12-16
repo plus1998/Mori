@@ -52,6 +52,7 @@ export class FileShareManager {
     private workerPath: string,
     private tail: () => Promise<{ host: string }>,
     private center: SupabaseCenterDesktopClient,
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {}
   private async networks(): Promise<ShareNetworks> {
     const addresses = lanAddresses();
@@ -64,12 +65,15 @@ export class FileShareManager {
     }
   }
   private async checkStore() {
-    if (
-      !(await safeStorage.isAsyncEncryptionAvailable()) ||
-      (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")
-    )
-      throw Error("系统密钥存储不可用，无法安全保存分享");
     if (this.failure) throw Error(this.failure);
+    // Electron 45 uses the same Keychain-backed v10 format on macOS for both
+    // APIs, but initializes each key provider separately. Reuse the sync
+    // provider used by the other stores until they can all migrate together.
+    const available = this.platform === "darwin"
+      ? safeStorage.isEncryptionAvailable()
+      : await safeStorage.isAsyncEncryptionAvailable();
+    if (!available || (this.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text"))
+      throw Error("系统密钥存储不可用，无法安全保存分享");
   }
   private writes = Promise.resolve();
   private save() {
@@ -77,7 +81,10 @@ export class FileShareManager {
       const rows = [...this.records.values()].filter((record) => !record.temporary);
       if (!rows.length && !existsSync(this.store)) return;
       await this.checkStore();
-      const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(rows));
+      const content = JSON.stringify(rows);
+      const encrypted = this.platform === "darwin"
+        ? safeStorage.encryptString(content)
+        : await safeStorage.encryptStringAsync(content);
       const tmp = this.store + "." + randomUUID();
       writeFileSync(tmp, encrypted, { mode: 0o600, flag: "wx" });
       renameSync(tmp, this.store);
@@ -96,9 +103,11 @@ export class FileShareManager {
     if (!existsSync(this.store)) return;
     try {
       await this.checkStore();
-      const rows: RecordItem[] = JSON.parse(
-        (await safeStorage.decryptStringAsync(readFileSync(this.store))).result,
-      );
+      const encrypted = readFileSync(this.store);
+      const content = this.platform === "darwin"
+        ? safeStorage.decryptString(encrypted)
+        : (await safeStorage.decryptStringAsync(encrypted)).result;
+      const rows: RecordItem[] = JSON.parse(content);
       for (const record of rows) {
         const { item, local } = record;
         delete item.bytes;
@@ -124,7 +133,7 @@ export class FileShareManager {
           item.detail = message(e);
         }
       }
-      this.persist();
+      await this.save();
     } catch (e) {
       this.failure = message(e);
     }

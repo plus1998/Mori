@@ -62,4 +62,18 @@ export function applyDesktopDisplayName(application = app): void {
   application.setAboutPanelOptions({ applicationName: displayName });
 }
 
+/**
+ * The installed macOS client is a standard application, even if AppKit started
+ * it as an accessory. Apply this once on startup; window/tray behavior remains
+ * owned by the existing close handling.
+ */
+export function applyDesktopActivationPolicy(
+  application: Pick<typeof app, "isPackaged" | "setActivationPolicy"> = app,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (platform === "darwin" && application.isPackaged) {
+    application.setActivationPolicy("regular");
+  }
+}
+
 export { DEFAULT_DEV_USER_DATA_SUFFIX, resolveDevUserDataSuffix };

@@ -14,25 +14,18 @@ let cachedAsset: CachedCuaDragAsset | undefined;
 let helperWindow: BrowserWindow | undefined;
 let helperHtmlPath: string | undefined;
 
-const FALLBACK_ICON_SVG =
-  `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">` +
-  `<rect width="64" height="64" rx="14" fill="#18181b"/>` +
-  `<circle cx="32" cy="32" r="16" fill="none" stroke="#ffffff" stroke-width="4"/>` +
-  `<circle cx="32" cy="32" r="5" fill="#ffffff"/>` +
-  `</svg>`;
-
 function fallbackDragIcon(): NativeImage {
-  return nativeImage.createFromDataURL(
-    `data:image/svg+xml;base64,${Buffer.from(FALLBACK_ICON_SVG, "utf8").toString("base64")}`,
-  );
+  // NativeImage does not decode SVG data URLs on macOS.
+  return nativeImage.createFromNamedImage("NSApplicationIcon");
 }
 
-export async function primeCuaDragAsset(explicitAppBundlePath?: string): Promise<CachedCuaDragAsset | undefined> {
+export async function primeCuaDragAsset(
+  explicitAppBundlePath?: string,
+): Promise<CachedCuaDragAsset | undefined> {
   if (process.platform !== "darwin") {
     return undefined;
   }
-  const appBundlePath =
-    explicitAppBundlePath?.trim() || resolveCuaDriverBinary().appBundlePath;
+  const appBundlePath = explicitAppBundlePath?.trim() || resolveCuaDriverBinary().appBundlePath;
   if (!appBundlePath || !fs.existsSync(appBundlePath)) {
     cachedAsset = undefined;
     return undefined;
@@ -43,7 +36,8 @@ export async function primeCuaDragAsset(explicitAppBundlePath?: string): Promise
 
   let icon: NativeImage | undefined;
   try {
-    const fileIcon = await app.getFileIcon(appBundlePath, { size: "large" });
+    // Electron 45's macOS icon loader traps on "large" in a native worker; a JS catch cannot recover it.
+    const fileIcon = await app.getFileIcon(appBundlePath, { size: "normal" });
     if (!fileIcon.isEmpty()) {
       icon = fileIcon;
     }
@@ -96,7 +90,7 @@ export function startCuaAppNativeDrag(sender: WebContents): boolean {
     }
   }
   if (!icon || icon.isEmpty()) {
-    icon = fallbackDragIcon();
+    icon = fallbackDragIcon().resize({ width: 64, height: 64 });
   }
   sender.startDrag({
     file: resolvedPath,
