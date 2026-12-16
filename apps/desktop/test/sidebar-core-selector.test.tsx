@@ -112,6 +112,48 @@ test("ACP Cursor row stays selectable when last probe failed", () => {
   expect(markup).not.toMatch(/menuitemradio[\s\S]*Cursor[\s\S]*disabled/);
 });
 
+test("Antigravity shares the version tooltip without borrowing Grok's version", () => {
+  function renderOpenMenu(antigravityVersion?: string): string {
+    return renderLocalized(
+      createElement(SidebarCoreSelector, {
+        coreKind: "acp",
+        locked: false,
+        busy: false,
+        codexAvailable: true,
+        cursorAvailable: true,
+        cursorVersion: "2.4.6",
+        antigravitySelected: true,
+        ...(antigravityVersion ? { antigravityVersion } : {}),
+        onSelectAntigravity: () => undefined,
+        initialMenuOpen: true,
+        attentionItems: [],
+        onChange: () => undefined,
+        onOpenSearch: () => undefined,
+        onSelectAttentionThread: () => undefined,
+        onDismissAttentionItems: () => undefined,
+      }),
+      "zh-CN",
+    );
+  }
+
+  const version = "agy 1.2.3";
+  const selectedRow = (markup: string) =>
+    markup.match(/<button [^>]*role="menuitemradio"[^>]*aria-checked="true"[^>]*>[\s\S]*?<\/button>/)?.[0];
+
+  const known = selectedRow(renderOpenMenu(version));
+  expect(known).toContain(">Antigravity<");
+  expect(known).toContain('title="agy 1.2.3"');
+  expect(known).not.toContain("2.4.6");
+  expect(known).not.toContain("disabled");
+
+  const unknownMenu = renderOpenMenu();
+  expect(unknownMenu).toContain('title="2.4.6"');
+  const unknown = selectedRow(unknownMenu);
+  expect(unknown).toContain(">Antigravity<");
+  expect(unknown).not.toContain("title=");
+  expect(unknown).not.toContain("disabled");
+});
+
 test("locked ACP thread heading shows ACP tag when acpCoreVisible is false", async () => {
   const previousLanguage = i18n.resolvedLanguage ?? i18n.language;
   try {

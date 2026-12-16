@@ -13,6 +13,7 @@ import {
 import type { I18nKey } from "../shared/i18n-catalogs";
 import { AcpModelTags, describeAcpModel, describeAcpModelId } from "./acp-model-display";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
+import { ComposerModelPickerTopbar, type ComposerHarnessControl } from "./ComposerHarnessPicker";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
 import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
@@ -45,6 +46,7 @@ export interface ComposerAcpModelTriggerProps {
   panelZIndex?: number | undefined;
   /** Compact toolbar hides the account in the label; hover shows it instead. */
   showTooltip?: boolean;
+  harness?: ComposerHarnessControl | undefined;
 }
 
 const VENDOR_LABEL_KEYS: Record<AcpModelVendor, I18nKey> = {
@@ -83,6 +85,7 @@ export function ComposerAcpModelTrigger({
   onChange,
   panelZIndex,
   showTooltip = true,
+  harness,
 }: ComposerAcpModelTriggerProps) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -264,17 +267,19 @@ export function ComposerAcpModelTrigger({
           minHeight={PANEL_FIXED_HEIGHT}
           onClose={() => setOpen(false)}
         >
-          <div className="composer-main-model-picker-search">
-            <Search size={15} aria-hidden />
-            <input
-              data-panel-autofocus
-              value={query}
-              disabled={disabled || loading}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("settings.acpModel.searchPlaceholder")}
-              aria-label={t("settings.acpModel.searchPlaceholder")}
-            />
-          </div>
+          <ComposerModelPickerTopbar harness={harness} onSwitched={() => setOpen(false)}>
+            <div className="composer-main-model-picker-search">
+              <Search size={15} aria-hidden />
+              <input
+                data-panel-autofocus
+                value={query}
+                disabled={disabled || loading}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("settings.acpModel.searchPlaceholder")}
+                aria-label={t("settings.acpModel.searchPlaceholder")}
+              />
+            </div>
+          </ComposerModelPickerTopbar>
           {!antigravity && <button
             type="button"
             className={`model-cascade-clear${!selectedModelId ? " is-active" : ""}`}

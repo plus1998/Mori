@@ -9,6 +9,7 @@ import type { CodexModelCatalogSnapshot } from "../shared/models";
 import type { OpenAIAccountQuota } from "../shared/openai-account";
 import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
+import { ComposerModelPickerTopbar, type ComposerHarnessControl } from "./ComposerHarnessPicker";
 import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
 import { FastModeIcon } from "./FastModeIcon";
 import { ComposerModelLabel, formatComposerModelName } from "./ComposerModelLabel";
@@ -134,6 +135,7 @@ export function ComposerMainModelPicker({
   onManageAccounts,
   allowModelRefresh = true,
   providerOptions,
+  harness,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   model?: ModelRef | undefined;
@@ -151,6 +153,7 @@ export function ComposerMainModelPicker({
   allowModelRefresh?: boolean;
   /** A caller-owned catalog whose accounts are managed outside the Composer. */
   providerOptions?: readonly ComposerModelProviderOption[] | undefined;
+  harness?: ComposerHarnessControl | undefined;
   openRequest?: number;
   disabled?: boolean | undefined;
   readOnly?: boolean | undefined;
@@ -642,11 +645,13 @@ export function ComposerMainModelPicker({
       className="composer-main-model-picker" label={selectionLabel}
       width={Math.max(476, anchorRef.current?.getBoundingClientRect().width ?? 476)}
       zIndex={panelZIndex} fixedHeight={420} minHeight={420} onClose={() => setOpen(false)}>
-      <div className="composer-main-model-picker-search">
-        <Search size={15} aria-hidden />
-        <input data-panel-autofocus value={query} onChange={(event) => setQuery(event.target.value)}
-          placeholder={t("composer.mainPicker.searchAccounts")} aria-label={t("composer.mainPicker.searchAccounts")} />
-      </div>
+      <ComposerModelPickerTopbar harness={harness} onSwitched={() => setOpen(false)}>
+        <div className="composer-main-model-picker-search">
+          <Search size={15} aria-hidden />
+          <input data-panel-autofocus value={query} onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("composer.mainPicker.searchAccounts")} aria-label={t("composer.mainPicker.searchAccounts")} />
+        </div>
+      </ComposerModelPickerTopbar>
       {onClear ? <button type="button" className="model-cascade-clear" disabled={readOnly}
         onClick={() => { void Promise.resolve(onClear()).then(() => setOpen(false)).catch((cause: unknown) => setError(String(cause))); }}>{t("common.clear")}</button> : null}
       <div className="composer-main-model-picker-body">

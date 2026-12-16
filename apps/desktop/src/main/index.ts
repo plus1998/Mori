@@ -71,6 +71,8 @@ import {
   resolveCodexProviderId,
   resolveHarnessBindingKey,
   type ThreadHarnessSwitchRequest,
+  matchesPreparedHarnessModel,
+  PREPARED_HARNESS_ERROR,
 } from "../shared/thread-context-handoff";
 import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import { BrowserSelectionService } from "./browser-selection-service";
@@ -6885,8 +6887,10 @@ async function registerIpcHandlers(): Promise<void> {
   };
   registerDesktopCommand(
     IPC_CHANNELS.antigravityModelsList,
-    (id: unknown, modelId?: unknown, force?: unknown) =>
-      listAntigravityCatalog(id, modelId, force === true),
+    (id: unknown, modelId?: unknown, force?: unknown, options?: unknown) =>
+      isRecord(options) && options.cacheOnly === true
+        ? antigravityAccounts.readCachedHarnessModels(id, options.loginGeneration)
+        : listAntigravityCatalog(id, modelId, force === true),
     (id: unknown, modelId?: unknown) => listAntigravityCatalog(id, modelId, false),
   );
   registerDesktopCommand(IPC_CHANNELS.antigravityModelsRefresh, async (id: unknown) => {
@@ -9151,6 +9155,7 @@ async function registerIpcHandlers(): Promise<void> {
       ...(acpAgentId ? { acpAgentId } : {}),
       runtimeConfig: parseThreadRuntimeConfigInput(payload.runtimeConfig),
       expectedHistoryRevision: expectedHistoryRevision as number,
+      ...(payload.requirePreparedTarget === true ? { requirePreparedTarget: true } : {}),
     };
     return executeRuntimeConfigMutationCommand(
       {
@@ -9162,6 +9167,7 @@ async function registerIpcHandlers(): Promise<void> {
           coreKind: request.coreKind,
           ...(request.acpAgentId ? { acpAgentId: request.acpAgentId } : {}),
           runtimeConfig: request.runtimeConfig,
+          ...(request.requirePreparedTarget ? { requirePreparedTarget: true } : {}),
         },
       },
       {
@@ -9188,6 +9194,14 @@ async function registerIpcHandlers(): Promise<void> {
           }
           const settings = getModelSettingsSnapshot();
           let incoming: ThreadRuntimeConfig = { ...request.runtimeConfig };
+          const preparedModel = request.requirePreparedTarget && request.coreKind !== "acp"
+            ? incoming.mainAgentModelOverride ?? incoming.orchestrationSelection?.mainModel ??
+              resolveThreadOrchestrationSnapshot(settings, incoming)?.mainAgent.modelRef
+            : undefined;
+          if (request.requirePreparedTarget && request.coreKind !== "acp" &&
+            (!preparedModel || threadModelReferenceIsAvailable(preparedModel) !== true)) {
+            throw new Error(PREPARED_HARNESS_ERROR.modelUnavailable);
+          }
           let targetAcpAgentId: AcpAgentId | undefined;
           let targetAccountLabel: string | undefined;
           let outgoingAccountLabel: string | undefined;
@@ -9203,7 +9217,19 @@ async function registerIpcHandlers(): Promise<void> {
               if (incoming.sessionMode === "ask") {
                 throw new Error("Antigravity 不支持 Ask 模式。");
               }
+              if (request.requirePreparedTarget && !incoming.antigravityModelId?.trim()) {
+                throw new Error(PREPARED_HARNESS_ERROR.antigravityNotReady);
+              }
               const generation = await antigravityAccounts.assertReady(requestedAgyAccountId);
+              if (request.requirePreparedTarget) {
+                if (incoming.antigravityLoginGeneration && incoming.antigravityLoginGeneration !== generation) {
+                  throw new Error(PREPARED_HARNESS_ERROR.antigravityNotReady);
+                }
+                const cached = await antigravityAccounts.readCachedHarnessModels(requestedAgyAccountId, generation);
+                if (cached?.modelId?.trim() !== incoming.antigravityModelId?.trim()) {
+                  throw new Error(PREPARED_HARNESS_ERROR.antigravityNotReady);
+                }
+              }
               if (generation) incoming.antigravityLoginGeneration = generation;
               else delete incoming.antigravityLoginGeneration;
               incoming = await resolvePersistedAntigravityRuntimeConfig({
@@ -9227,6 +9253,10 @@ async function registerIpcHandlers(): Promise<void> {
               delete incoming.antigravityThinkingLevel;
               const requestedCursorAccountId = incoming.cursorAccountId?.trim();
               const cursorAccounts = cursorApiKeyStore.list();
+              if (request.requirePreparedTarget &&
+                !cursorAccounts.some((account) => account.enabled && account.id === requestedCursorAccountId)) {
+                throw new Error(PREPARED_HARNESS_ERROR.grokNotReady);
+              }
               if (requestedCursorAccountId) {
                 cursorApiKeyStore.credentialForAccount(requestedCursorAccountId);
                 incoming.cursorAccountId = requestedCursorAccountId;
@@ -9276,6 +9306,11 @@ async function registerIpcHandlers(): Promise<void> {
               ? normalizeThreadRuntimeConfig(cleaned)
               : materializeThreadRuntimeConfig(settings, cleaned);
           if (request.coreKind !== "acp") {
+            if (preparedModel && !matchesPreparedHarnessModel(preparedModel,
+              nextRuntimeConfig.mainAgentModelOverride ??
+              resolveThreadOrchestrationSnapshot(settings, nextRuntimeConfig)?.mainAgent.modelRef)) {
+              throw new Error(PREPARED_HARNESS_ERROR.routeChanged);
+            }
             assertThreadCodexLoginSubagents(request.coreKind, settings, nextRuntimeConfig);
             const roleRoutes = roleRoutesForThreadConfig(settings, nextRuntimeConfig);
             const resolved = resolveRuntimeConfigForThreadConfig(settings, nextRuntimeConfig, roleRoutes);

@@ -385,6 +385,8 @@ import { useComposerIconOnlyToolbar } from "./ComposerHoverTooltip";
 import { ComposerIntegrations } from "./ComposerIntegrations";
 import { ComposerMcpServers } from "./ComposerMcpServers";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
+import type { ComposerHarnessControl } from "./ComposerHarnessPicker";
+import { buildComposerHarnessChoices, composerHarnessId, type ComposerHarnessId } from "./composer-harness-options";
 import type { ComposerModelOption } from "./composer-model-availability";
 import { ComposerPlusMenu, ComposerSessionModeTag } from "./ComposerPlusMenu";
 import { ComposerRoutePopover } from "./ComposerRoutePopover";
@@ -2473,6 +2475,8 @@ function App() {
     error?: string;
   }>());
   const [antigravityCatalogs, setAntigravityCatalogs] = useState(antigravityCatalogsRef.current);
+  const antigravityCacheReadsRef = useRef(new Set<string>());
+  const [antigravityPickerLookupKey, setAntigravityPickerLookupKey] = useState<string>();
   const [newThreadCoreKind, setNewThreadCoreKind] = useState<CoreKind>(DEFAULT_CORE_KIND);
   const applyDefaultHarnessToDraft = useCallback((workflow: WorkflowSettingsSnapshot) => {
     setDraftAntigravityAccountId(workflow.defaultCoreKind === "acp" && workflow.defaultAcpAgentId === "antigravity"
@@ -11790,6 +11794,12 @@ function App() {
     }
   }
 
+  function resolveComposerTargetOrchestration(coreKind: CoreKind) {
+    return (projectModelSettings
+      ? resolveHarnessOrchestrationSelection(coreKind, settings, projectModelSettings)
+      : undefined) ?? globalSelectionForHarness(workflowSettings, coreKind);
+  }
+
   function buildTargetHarnessRuntimeConfig(
     targetCoreKind: CoreKind,
     targetAcpAgentId?: AcpAgentId,
@@ -11817,12 +11827,7 @@ function App() {
       });
       return { ...baseAcp, ...overrides };
     }
-    const targetSelection =
-      (projectModelSettings
-        ? resolveHarnessOrchestrationSelection(targetCoreKind, settings, projectModelSettings)
-        : undefined) ??
-      globalSelectionForHarness(workflowSettings, targetCoreKind) ??
-      emptyOrchestrationSelection();
+    const targetSelection = resolveComposerTargetOrchestration(targetCoreKind) ?? emptyOrchestrationSelection();
     const baseConfig = buildThreadRuntimeConfigFromDefaults({
       settings,
       workflowDefaults: {
@@ -11846,6 +11851,7 @@ function App() {
     coreKind: CoreKind;
     acpAgentId?: AcpAgentId;
     runtimeConfig?: ThreadRuntimeConfig;
+    requirePreparedTarget?: boolean;
     throwOnError?: boolean;
   }): Promise<ThreadSummary | boolean> {
     if (!activeThread || !window.eco?.switchThreadHarness) {
@@ -11864,13 +11870,14 @@ function App() {
         await buildV2CommandEnvelope(activeThread.id, "switch-harness", {
           coreKind: input.coreKind,
           ...(input.acpAgentId ? { acpAgentId: input.acpAgentId } : {}),
+          ...(input.requirePreparedTarget ? { requirePreparedTarget: true as const } : {}),
           runtimeConfig: nextConfig,
         }),
       );
       setThreads((current) =>
         current.map((thread) => (thread.id === result.thread.id ? result.thread : thread)),
       );
-      if (result.thread.runtimeConfig) {
+      if (result.thread.runtimeConfig && selectedThreadIdRef.current === result.thread.id) {
         setComposerRuntimeConfig(result.thread.runtimeConfig);
       }
       return result.thread;
@@ -14523,6 +14530,118 @@ function App() {
     activeThread?.status === "running" || activeThread?.status === "queued" ||
     activeThread?.status === "awaiting_plan";
   const floatingConversationStatus = showComposerDockApproval ? "attention" : composerModelReadOnly ? "running" : "ready";
+  const currentComposerHarness = composerHarnessId(composerCoreKind, composerAntigravity ? "antigravity" : undefined);
+  const connectedAntigravityAccounts = antigravityAccounts.filter((account) => account.connected);
+  const preferredComposerAntigravityAccount = draftAntigravityAccountId ?? workflowSettings.defaultAntigravityAccountId;
+  const preparedComposerAntigravityAccount = preferredComposerAntigravityAccount
+    ? connectedAntigravityAccounts.find((account) => account.id === preferredComposerAntigravityAccount)
+    : connectedAntigravityAccounts.length === 1 ? connectedAntigravityAccounts[0] : undefined;
+  const preparedComposerAntigravityKey = preparedComposerAntigravityAccount
+    ? JSON.stringify([preparedComposerAntigravityAccount.id, preparedComposerAntigravityAccount.loginGeneration, undefined])
+    : undefined;
+  const preparedComposerAntigravityCatalog = preparedComposerAntigravityKey
+    ? antigravityCatalogs.get(preparedComposerAntigravityKey)
+    : undefined;
+  const preparedComposerAntigravityModel = !preparedComposerAntigravityCatalog?.loading &&
+    !preparedComposerAntigravityCatalog?.error
+    ? preparedComposerAntigravityCatalog?.catalog?.modelId?.trim()
+    : undefined;
+  const composerHarnessChoices = buildComposerHarnessChoices({
+    availability: coreAvailability,
+    loading: cursorProbeLoading,
+    hasGrokAccount: Boolean(defaultUsableCursorAccountId),
+    hasAntigravityAccount: Boolean(preparedComposerAntigravityAccount),
+    hasAntigravityModel: Boolean(preparedComposerAntigravityModel),
+    checkingAntigravity: preparedComposerAntigravityKey !== undefined &&
+      antigravityPickerLookupKey === preparedComposerAntigravityKey,
+    hasConfiguredModel: (kind) => {
+      if (!activeThread) return true;
+      const selection = resolveComposerTargetOrchestration(kind);
+      if (!hasCompleteOrchestrationSelection(selection)) return false;
+      const model = selection.mainModel ??
+        settings.mainAgentConfigs.find((entry) => entry.id === selection.mainAgentConfigId)?.modelRef;
+      return Boolean(model && supportsComposerModel(kind, model.providerId) &&
+        (isCodexLoginProvider(model.providerId, settings.providers) ||
+          settings.providers.some((provider) => provider.id === model.providerId && provider.enabled)));
+    },
+    t,
+  });
+  const composerHarnessBlocked = (activeThread && !window.eco?.switchThreadHarness)
+    ? t("composer.harness.saveUnavailable")
+    : (isStarting || isSavingSettings || Boolean(activeThread &&
+      (!canSwitchActiveThreadHarness || pendingBashApproval || pendingClarification)))
+      ? t("composer.harness.blocked")
+      : undefined;
+
+  async function changeComposerHarness(choiceId: ComposerHarnessId): Promise<void> {
+    const target = composerHarnessChoices.find((choice) => choice.id === choiceId);
+    if (choiceId === currentComposerHarness) return;
+    if (composerHarnessBlocked || target?.unavailableReason || !target) {
+      throw new Error(composerHarnessBlocked ?? target?.unavailableReason ?? t("composer.harness.unavailable"));
+    }
+    antigravitySwitchRequestRef.current += 1;
+    if (!activeThread) {
+      setDraftAntigravityAccountId(target.acpAgentId === "antigravity" ? preparedComposerAntigravityAccount?.id : undefined);
+      setNewThreadCoreKind(target.coreKind);
+      return;
+    }
+    const accountOverrides = target.acpAgentId === "antigravity" && preparedComposerAntigravityAccount && preparedComposerAntigravityModel
+      ? {
+          antigravityAccountId: preparedComposerAntigravityAccount.id,
+          antigravityModelId: preparedComposerAntigravityModel,
+          ...(preparedComposerAntigravityAccount.loginGeneration
+            ? { antigravityLoginGeneration: preparedComposerAntigravityAccount.loginGeneration } : {}),
+          ...(preparedComposerAntigravityCatalog?.catalog?.currentThinkingLevel
+            ? { antigravityThinkingLevel: preparedComposerAntigravityCatalog.catalog.currentThinkingLevel } : {}),
+        }
+      : target.acpAgentId === "cursor" && defaultUsableCursorAccountId
+        ? { cursorAccountId: defaultUsableCursorAccountId }
+        : undefined;
+    const saved = await switchActiveThreadHarness({
+      coreKind: target.coreKind,
+      ...(target.acpAgentId ? { acpAgentId: target.acpAgentId } : {}),
+      runtimeConfig: buildTargetHarnessRuntimeConfig(target.coreKind, target.acpAgentId, accountOverrides),
+      requirePreparedTarget: true,
+      throwOnError: true,
+    });
+    if (typeof saved === "boolean") throw new Error(t("composer.harness.saveUnavailable"));
+  }
+
+  function readPreparedComposerHarnessCatalog() {
+    const eco = window.eco;
+    const account = preparedComposerAntigravityAccount;
+    const key = preparedComposerAntigravityKey;
+    if (!eco?.getCachedAntigravityModels || !account || !key || composerHarnessBlocked ||
+      !coreAvailability?.antigravity?.available || antigravityCatalogsRef.current.has(key) ||
+      antigravityCacheReadsRef.current.has(key)) return;
+    antigravityCacheReadsRef.current.add(key);
+    setAntigravityPickerLookupKey(key);
+    // Read only a model catalog already stored for this signed-in account; no CLI probe or network.
+    void eco.getCachedAntigravityModels(account.id, account.loginGeneration).then((catalog) => {
+      if (!catalog || antigravityCatalogsRef.current.has(key)) return;
+      const next = new Map(antigravityCatalogsRef.current).set(key, { catalog, loading: false });
+      antigravityCatalogsRef.current = next;
+      setAntigravityCatalogs(next);
+    }).catch(() => {
+      // A missing/stale catalog remains visibly unavailable until the user loads it in Antigravity.
+    }).finally(() => {
+      antigravityCacheReadsRef.current.delete(key);
+      setAntigravityPickerLookupKey((current) => current === key ? undefined : current);
+    });
+  }
+
+  const composerHarnessControl: ComposerHarnessControl = {
+    current: currentComposerHarness,
+    choices: composerHarnessChoices,
+    existingConversation: Boolean(activeThread),
+    unavailableReason: composerHarnessBlocked,
+    onSelect: changeComposerHarness,
+    onOpen: readPreparedComposerHarnessCatalog,
+  };
+  const composerCompatibleProviderIds = useMemo(() => new Set(composerUsableProviders
+    .filter((provider) => provider.enabled && supportsComposerModel(composerCoreKind, provider.id))
+    .map((provider) => provider.id)), [composerCoreKind, composerUsableProviders, supportsComposerModel]);
+
   const renderComposerModelControl = (anchorRef = composerAnchorRef, disabled = false, floatingMenu = false) =>
     composerAntigravity ? (
       <ComposerAcpModelTrigger
@@ -14530,6 +14649,7 @@ function App() {
         anchorRef={anchorRef}
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
+        harness={composerHarnessControl}
         models={antigravityCatalog?.catalog?.models ?? emptyCursorModels}
         selectedModelId={composerAntigravitySelectedModelId}
         thinking={{
@@ -14541,7 +14661,7 @@ function App() {
           onChange: value => void selectComposerAntigravityModel(composerAntigravityModelId ?? antigravityDefaultModelId, value),
         }}
         disabled={disabled || isStarting || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
-        readOnly={!canEditComposerModel}
+        readOnly={isSavingSettings || !canEditComposerModel}
         loading={Boolean(composerAntigravityAccountId) && (antigravityCatalog?.loading ?? true)}
         {...(antigravityCatalogError ? { error: antigravityCatalogError } : {})}
         openRequest={modelPickerOpenRequest}
@@ -14580,11 +14700,12 @@ function App() {
         anchorRef={anchorRef}
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
+        harness={composerHarnessControl}
         models={cursorModels}
         knownModels={knownCursorModels}
         selectedModelId={composerAcpSelectedModelId ?? configuredCursorModelId}
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
-        readOnly={!canEditComposerModel}
+        readOnly={isSavingSettings || !canEditComposerModel}
         loading={cursorModelsLoading}
         {...(cursorModelsError ? { error: cursorModelsError } : {})}
         openRequest={modelPickerOpenRequest}
@@ -14621,14 +14742,16 @@ function App() {
         key={composerCoreKind}
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
+        harness={composerHarnessControl}
         anchorRef={anchorRef}
         model={composerPickerModel && supportsComposerModel(composerCoreKind, composerPickerModel.providerId) ? composerPickerModel : undefined}
         compactLabel
         allowModelRefresh
+        allowedCustomProviderIds={composerCompatibleProviderIds}
         openRequest={modelPickerOpenRequest}
         coreKind={composerCoreKind}
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
-        readOnly={!canEditComposerModel}
+        readOnly={isSavingSettings || !canEditComposerModel}
         onSelect={selectComposerMainModel}
         onAddProvider={openProviderSettings}
       />
@@ -15620,6 +15743,9 @@ function App() {
             {...(coreAvailability?.pi.version ? { piVersion: coreAvailability.pi.version } : {})}
             cursorAvailable={coreAvailability?.cursor.available === true}
             antigravitySelected={composerAntigravity}
+            {...(coreAvailability?.antigravity?.version
+              ? { antigravityVersion: coreAvailability.antigravity.version }
+              : {})}
             onSelectAntigravity={() => void selectAntigravityHarness()}
             cursorProbeLoading={cursorProbeLoading || acpEnableInFlight}
             {...(coreAvailability?.cursor.reason && {

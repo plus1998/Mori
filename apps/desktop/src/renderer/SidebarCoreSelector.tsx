@@ -21,6 +21,7 @@ interface SidebarCoreSelectorProps {
   piVersion?: string;
   cursorAvailable?: boolean;
   antigravitySelected?: boolean;
+  antigravityVersion?: string;
   onSelectAntigravity?: () => void;
   cursorUnavailableReason?: string;
   cursorVersion?: string;
@@ -175,6 +176,7 @@ export function SidebarCoreSelector({
   piVersion,
   cursorAvailable = false,
   antigravitySelected = false,
+  antigravityVersion,
   onSelectAntigravity,
   cursorUnavailableReason,
   cursorVersion,
@@ -351,6 +353,7 @@ export function SidebarCoreSelector({
                 role="menuitemradio"
                 aria-checked={antigravitySelected}
                 className={antigravitySelected ? "is-selected" : ""}
+                {...(antigravityVersion ? { version: antigravityVersion } : {})}
                 onClick={() => {
                   onSelectAntigravity();
                   setOpen(false);

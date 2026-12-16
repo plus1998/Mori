@@ -1,4 +1,5 @@
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
+import type { ModelRef } from "./agent-orchestration";
 import type { ThreadRuntimeConfig, ThreadRuntimeConfigInput } from "./thread-runtime-config";
 
 export type CodexAuthMode = "login" | "api";
@@ -56,6 +57,13 @@ export interface ContextHandoffDetailPayload {
   reason?: string;
 }
 
+export const PREPARED_HARNESS_ERROR = {
+  modelUnavailable: "PREPARED_HARNESS_MODEL_UNAVAILABLE",
+  routeChanged: "PREPARED_HARNESS_ROUTE_CHANGED",
+  antigravityNotReady: "PREPARED_HARNESS_ANTIGRAVITY_NOT_READY",
+  grokNotReady: "PREPARED_HARNESS_GROK_NOT_READY",
+} as const;
+
 export interface ThreadHarnessSwitchRequest {
   principalId: string;
   clientCommandId: string;
@@ -64,10 +72,20 @@ export interface ThreadHarnessSwitchRequest {
   acpAgentId?: AcpAgentId;
   runtimeConfig: ThreadRuntimeConfigInput;
   expectedHistoryRevision: number;
+  /** The picker never hydrates a remote catalog or substitutes a different target route. */
+  requirePreparedTarget?: true;
 }
 
 export interface ThreadHarnessSwitchResult {
   thread: import("./ipc").ThreadSummary;
+}
+
+/** A prepared switch may resolve a unique candidate ID, but never change the model, provider, or account. */
+export function matchesPreparedHarnessModel(expected: ModelRef, actual: ModelRef | undefined): boolean {
+  return Boolean(actual && actual.providerId === expected.providerId &&
+    actual.modelId.trim() === expected.modelId.trim() &&
+    actual.accountId === expected.accountId &&
+    (!expected.candidateModelId || actual.candidateModelId === expected.candidateModelId));
 }
 
 export function resolveCodexProviderId(

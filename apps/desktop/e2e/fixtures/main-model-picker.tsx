@@ -2,13 +2,25 @@ import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ComposerAcpModelTrigger } from "../../src/renderer/ComposerAcpModelTrigger";
 import { ComposerMainModelPicker } from "../../src/renderer/ComposerMainModelPicker";
+import type { ComposerHarnessControl } from "../../src/renderer/ComposerHarnessPicker";
+import { buildComposerHarnessChoices, type ComposerHarnessId } from "../../src/renderer/composer-harness-options";
 import { i18n } from "../../src/renderer/i18n";
 import type { CodexModelCatalogSnapshot } from "../../src/shared/models";
 import type { ModelRef } from "../../src/shared/agent-orchestration";
 import "../../src/renderer/styles.css";
 import "../../src/renderer/themes.css";
 
-const pending = new URLSearchParams(location.search).get("pending");
+const fixtureParams = new URLSearchParams(location.search);
+const pending = fixtureParams.get("pending");
+const harnessFixture = fixtureParams.has("harness");
+const harnessDraft = fixtureParams.has("harnessDraft");
+const harnessCalls: { threadId: string; target: ComposerHarnessId }[] = [];
+let finishHarnessSwitch: ((error?: Error) => void) | undefined;
+const completeHarnessSwitch = (target: ComposerHarnessId) =>
+  new Promise<void>((resolve, reject) => {
+    harnessCalls.push({ threadId: "fixture-thread", target });
+    finishHarnessSwitch = (error) => error ? reject(error) : resolve();
+  });
 let rejectOauthCatalog: ((error: Error) => void) | undefined;
 let holdCatalogs = false;
 let remoteModelReads = 0;
@@ -87,14 +99,66 @@ Object.assign(window, {
   pickerRemoteModelReads: () => remoteModelReads,
   pickerSelections: () => selections,
   pickerLastSelection: () => lastSelection,
+  pickerHarnessCalls: () => harnessCalls,
+  finishHarnessSwitch: (fail: boolean) => finishHarnessSwitch?.(fail ? new Error("Fixture handoff refused") : undefined),
 });
 
-await i18n.changeLanguage("en-US");
-document.documentElement.dataset.theme = "light";
+await i18n.changeLanguage(fixtureParams.get("lang") === "zh" ? "zh-CN" : "en-US");
+document.documentElement.dataset.theme = fixtureParams.get("theme") === "dark" ? "dark" : "light";
 function Fixture() {
   const anchorRef = useRef<HTMLDivElement>(null);
   const [model, setModel] = useState<ModelRef>({ providerId: "openai", modelId: "Login local model", accountId: "login-account" });
   const [cursorModel, setCursorModel] = useState({ id: "gpt-test", displayName: "GPT test" });
+  const [harness, setHarness] = useState<ComposerHarnessId>(fixtureParams.has("acp") ? "acp" : "codex");
+  const [agyCacheReady, setAgyCacheReady] = useState(false);
+  if (harnessFixture) {
+    const control: ComposerHarnessControl = {
+      current: harness,
+      choices: buildComposerHarnessChoices({
+        availability: {
+          codex: { available: true }, claude: { available: true }, pi: { available: false },
+          cursor: { available: true }, antigravity: { available: true },
+        },
+        hasGrokAccount: true,
+        hasAntigravityAccount: true,
+        hasAntigravityModel: agyCacheReady,
+        hasConfiguredModel: () => true,
+        loading: false,
+        t: i18n.t,
+      }),
+      unavailableReason: fixtureParams.has("harnessBlocked") ? i18n.t("composer.harness.blocked") : undefined,
+      existingConversation: !harnessDraft,
+      onOpen: () => {
+        if (fixtureParams.has("harnessAgyLocalCache")) setAgyCacheReady(true);
+      },
+      onSelect: async (target) => {
+        if (!harnessDraft) await completeHarnessSwitch(target);
+        setHarness(target);
+      },
+    };
+    return <>
+      <p data-fixture-history>Previous turn stays in this conversation</p>
+      <div ref={anchorRef} style={{ position: "fixed", bottom: 20, left: 20, width: "min(860px, calc(100% - 40px))" }}>
+        {harness === "acp" || harness === "antigravity" ? <ComposerAcpModelTrigger
+          anchorRef={anchorRef}
+          antigravity={harness === "antigravity"}
+          harness={control}
+          models={[cursorModel]}
+          selectedModelId={cursorModel.id}
+          onChange={() => { selections += 1; }}
+        /> : <ComposerMainModelPicker
+          key={harness}
+          anchorRef={anchorRef}
+          coreKind={harness}
+          harness={control}
+          model={harness === "codex" ? { ...model, thinkingEffort: model.thinkingEffort ?? "low" }
+            : { providerId: "custom-provider", modelId: "Login local model", candidateModelId: "custom-model", thinkingEffort: "low" }}
+          allowedCustomProviderIds={new Set(["custom-provider"])}
+          onSelect={() => { selections += 1; }}
+        />}
+      </div>
+    </>;
+  }
   return <>
     <div ref={anchorRef} style={{ position: "fixed", bottom: 20, left: 20, width: 900 }}>
       <ComposerMainModelPicker anchorRef={anchorRef} coreKind="codex"

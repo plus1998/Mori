@@ -663,6 +663,9 @@ const api = {
   listAntigravityModels(id: string, modelId?: string, force?: boolean): Promise<import("../shared/ipc").AntigravityModelCatalog> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityModelsList, id, modelId, force);
   },
+  getCachedAntigravityModels(id: string, loginGeneration?: string): Promise<import("../shared/ipc").AntigravityModelCatalog | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityModelsList, id, undefined, false, { cacheOnly: true, loginGeneration });
+  },
   onAntigravityModelsRefreshed(callback: (event: { accountId: string }) => void): () => void {
     const listener = (_event: Electron.IpcRendererEvent, payload: { accountId: string }) => callback(payload);
     ipcRenderer.on(IPC_CHANNELS.antigravityModelsRefreshed, listener);

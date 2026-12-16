@@ -1161,6 +1161,19 @@ export class AntigravityAccounts {
     }
   }
 
+  /** Local-only lookup for a Harness switch. Never starts a CLI or refreshes credentials/catalogs. */
+  async readCachedHarnessModels(id: unknown, loginGeneration?: unknown): Promise<AntigravityModelCatalog | null> {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    const generation = await this.assertReady(id);
+    if (typeof loginGeneration === "string" && loginGeneration !== generation) return null;
+    const cacheFile = this.modelCatalogCacheFile(id, generation);
+    const cached = this.catalogCache.get(cacheFile) ?? await this.readModelCatalogCache(cacheFile);
+    if (!cached?.modelId || !cached.models.some((model) => model.id === cached.modelId)) return null;
+    await this.assertThreadReady(id, generation);
+    this.catalogCache.set(cacheFile, cached);
+    return cached;
+  }
+
   async listModels(id: unknown, modelId?: unknown, force = false): Promise<AntigravityModelCatalog> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     if (modelId !== undefined && (typeof modelId !== "string" || !modelId.trim() || modelId.length > 256)) {
