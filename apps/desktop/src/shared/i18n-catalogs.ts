@@ -2359,7 +2359,7 @@ export const i18nCatalogs = {
       "codexModels.pricingUpdated": "价格更新 {{time}}",
       "codexModels.pricingNote":
         "按官方 Standard API 单价估算，美元 / 百万 tokens；上方首行显示短上下文单价。模型和价格仅在手动刷新时更新。",
-      "settings.chatgptAccounts.description": "官方 OAuth 授权，使用 ChatGPT 订阅与 Agent 对话。",
+      "settings.chatgptAccounts.description": "用自己的浏览器完成官方 OAuth 授权，再用 ChatGPT 订阅与 Agent 对话。",
       "settings.chatgptAccounts.availableCount": "{{total}} 个可用",
       "settings.chatgptAccounts.addAccount": "添加账号",
       "settings.chatgptAccounts.syncModels": "同步模型",
@@ -2379,7 +2379,7 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.neverUsed": "尚未成功调用",
       "settings.chatgptAccounts.lastSuccess": "最近成功 {{time}}",
       "settings.chatgptAccounts.authFailed": "ChatGPT 授权失败",
-      "settings.chatgptAccounts.clipboardUnsupported": "当前环境不支持复制到剪贴板，请使用内置授权窗口",
+      "settings.chatgptAccounts.clipboardUnsupported": "当前环境不支持复制到剪贴板，请用默认浏览器继续授权。",
       "settings.chatgptAccounts.linkCopied":
         "授权链接已复制，请在已登录 ChatGPT 的浏览器中打开；完成授权后返回 Mori。",
       "settings.chatgptAccounts.authUrlGenerateFailed": "授权链接生成失败",
@@ -2396,6 +2396,8 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.authorizationBrowser": "授权浏览器",
       "settings.chatgptAccounts.builtinBrowser": "内置浏览器",
       "settings.chatgptAccounts.proxyGlobal": "全局代理",
+      "settings.chatgptAccounts.continueInBrowser": "在浏览器继续授权",
+      "settings.chatgptAccounts.browserOpened": "已在默认浏览器打开，请完成授权后返回 Mori。",
       "settings.chatgptAccounts.notEligibleWarning":
         "当前账号不具备订阅共享资格，可在 ChatGPT 中检查套餐与工作区，或通过更多操作重新检测。",
       "settings.chatgptAccounts.usagePausedWarning":
@@ -2418,7 +2420,7 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.addDialogTitle": "添加 ChatGPT OAuth 账号",
       "settings.chatgptAccounts.deleteDialogTitle": "删除 ChatGPT OAuth 账号",
       "settings.chatgptAccounts.displayNameField": "账号显示名称",
-      "settings.chatgptAccounts.addDialogHint": "创建后会打开官方 OAuth 授权窗口。",
+      "settings.chatgptAccounts.addDialogHint": "在默认浏览器完成授权，也可以复制链接到已登录 ChatGPT 的浏览器。",
       "settings.chatgptAccounts.proxyFieldLabel": "账号代理",
       "settings.chatgptAccounts.optionalSuffix": "可选",
       "settings.chatgptAccounts.proxyPlaceholder": "留空则使用全局代理",
@@ -2427,9 +2429,9 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.deleteConfirmHint": "删除后需要重新登录才能使用此账号。",
       "settings.chatgptAccounts.addAndCopyLink": "添加并复制链接",
       "settings.chatgptAccounts.processing": "处理中…",
-      "settings.chatgptAccounts.addAndLogin": "添加并登录",
+      "settings.chatgptAccounts.addAndLogin": "添加并打开",
       "settings.chatgptAccounts.proxyUrlField": "代理 URL",
-      "settings.chatgptAccounts.proxyModalHint": "此账号的官方授权和 API 请求都会使用该代理。",
+      "settings.chatgptAccounts.proxyModalHint": "用于该授权在 Mori 中的请求，不改变浏览器的代理设置。",
       "settings.chatgptAccounts.saveProxy": "保存代理",
       "settings.models.provider.oauthDeviceCodeLabel": "请在浏览器中登录并输入以下验证码：",
       "settings.models.provider.keepKey": "留空则保留已保存的 Key",
@@ -7123,7 +7125,7 @@ export const i18nCatalogs = {
       "codexModels.pricingUpdated": "Prices updated {{time}}",
       "codexModels.pricingNote":
         "Estimated at official Standard API rates in USD per 1M tokens; the first line shows short-context rates. Models and prices update only on manual refresh.",
-      "settings.chatgptAccounts.description": "Official OAuth; talk to Agent with your ChatGPT subscription.",
+      "settings.chatgptAccounts.description": "Authorize with your own browser, then use your ChatGPT subscription to talk to Agent.",
       "settings.chatgptAccounts.availableCount": "{{total}} available",
       "settings.chatgptAccounts.addAccount": "Add account",
       "settings.chatgptAccounts.syncModels": "Sync models",
@@ -7162,6 +7164,8 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.authorizationBrowser": "Authorization browser",
       "settings.chatgptAccounts.builtinBrowser": "Built-in browser",
       "settings.chatgptAccounts.proxyGlobal": "Global proxy",
+      "settings.chatgptAccounts.continueInBrowser": "Continue in browser",
+      "settings.chatgptAccounts.browserOpened": "Opened in your default browser. Return to Mori after authorizing.",
       "settings.chatgptAccounts.notEligibleWarning":
         "This account is not eligible for subscription sharing. Check Plans & workspace in ChatGPT, or re-check from More actions.",
       "settings.chatgptAccounts.usagePausedWarning":
@@ -7197,7 +7201,7 @@ export const i18nCatalogs = {
         "You will need to sign in again before this account can be used.",
       "settings.chatgptAccounts.addAndCopyLink": "Add and copy link",
       "settings.chatgptAccounts.processing": "Working…",
-      "settings.chatgptAccounts.addAndLogin": "Add and sign in",
+      "settings.chatgptAccounts.addAndLogin": "Add and open",
       "settings.chatgptAccounts.proxyUrlField": "Proxy URL",
       "settings.chatgptAccounts.proxyModalHint":
         "Official authorization and API requests for this account use this proxy.",

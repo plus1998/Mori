@@ -1,9 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { get } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { GatewayCredentialResult, GatewayProvider } from "@eco/gateway";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { ChatGptSubscriptionAuthorization } from "../src/main/chatgpt-subscription-authorization";
 import { ChatGptSubscriptionService } from "../src/main/chatgpt-subscription-service";
 
 const codec = {
@@ -133,6 +136,124 @@ describe("ChatGptSubscriptionService", () => {
       expect(service.listAccounts()[0]?.loginPending).toBeUndefined();
     } finally {
       service.cancelLogin(accountId);
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("uses the same hint-free PKCE link for copy and the default browser, then handles the real local callback", async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-oauth-browser-"));
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const jwk = { ...await exportJWK(publicKey), kid: "local-test" };
+    const discoveryUrls: string[] = [];
+    const joseFetch = spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = String(input);
+      discoveryUrls.push(url);
+      if (url !== "https://auth.openai.com/.well-known/jwks.json") throw new Error("Unexpected network request");
+      return Response.json({ keys: [jwk] });
+    });
+    const tokenCalls: URLSearchParams[] = [];
+    let idToken: string;
+    const service = new ChatGptSubscriptionService(dataDir, codec, async (input, init) => {
+      expect(String(input)).toBe("https://auth.openai.com/api/accounts/oauth/token");
+      tokenCalls.push(new URLSearchParams(String(init?.body)));
+      return Response.json({
+        id_token: idToken,
+        refresh_token: "fake-refresh",
+        access_token: "fake-access",
+        expires_in: 3600,
+        scope: "openid chatgpt.tokens.use.direct",
+      });
+    });
+    const opened: string[] = [];
+    let completed: (result: unknown) => void = () => {};
+    const result = new Promise(resolve => { completed = resolve; });
+    const browser = new ChatGptSubscriptionAuthorization(
+      (accountId, options) => service.beginLogin(accountId, options),
+      async url => { opened.push(url); },
+      completed,
+    );
+    let accountId: string | undefined;
+    async function callback(url: URL): Promise<number | undefined> {
+      return new Promise((resolve, reject) => {
+        get(url, { agent: false, timeout: 1_000 }, response => {
+          response.resume();
+          response.on("end", () => resolve(response.statusCode));
+        }).on("error", reject).on("timeout", function () { this.destroy(new Error("OAuth callback timed out")); });
+      });
+    }
+    try {
+      await service.initialize();
+      ({ accountId } = await service.createAccount("Local browser smoke test"));
+      authorizeAccount(service);
+      const state = service as unknown as { state: { accounts: Array<Record<string, unknown>> } };
+      Object.assign(state.state.accounts[0]!, {
+        idToken: "must-not-appear-in-url",
+        email: "fixture@example.test",
+        subject: "local-test-subject",
+      });
+      const [copied] = await Promise.all([browser.link(accountId), browser.open(accountId)]);
+      expect(opened).toEqual([copied]);
+      expect(await browser.link(accountId)).toBe(copied);
+      const destination = new URL(copied);
+      expect(destination.origin).toBe("https://auth.openai.com");
+      const params = destination.searchParams;
+      expect(params.has("id_token_hint")).toBe(false);
+      expect(params.has("login_hint")).toBe(false);
+      expect(params.get("code_challenge_method")).toBe("S256");
+      const callbackUrl = new URL(params.get("redirect_uri")!);
+      expect(callbackUrl.hostname).toBe("127.0.0.1");
+      callbackUrl.searchParams.set("state", "incorrect");
+      callbackUrl.searchParams.set("code", "fake-code");
+      expect(await callback(callbackUrl)).toBe(400);
+      expect(tokenCalls).toHaveLength(0);
+      idToken = await new SignJWT({ nonce: params.get("nonce") })
+        .setProtectedHeader({ alg: "RS256", kid: "local-test" })
+        .setIssuer("https://auth.openai.com")
+        .setAudience("oaiapp_test")
+        .setSubject("local-test-subject")
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(privateKey);
+      callbackUrl.searchParams.set("state", params.get("state")!);
+      expect(await callback(callbackUrl)).toBe(200);
+      expect(await result).toMatchObject({ success: true, account: { accountId, hasCredentials: true } });
+      expect(tokenCalls).toHaveLength(1);
+      expect(tokenCalls[0]?.get("code")).toBe("fake-code");
+      const verifier = tokenCalls[0]?.get("code_verifier") ?? "";
+      expect(createHash("sha256").update(verifier).digest("base64url")).toBe(params.get("code_challenge")!);
+      expect(discoveryUrls).toEqual(["https://auth.openai.com/.well-known/jwks.json"]);
+      expect(service.listAccounts()[0]?.loginPending).toBeUndefined();
+    } finally {
+      if (accountId) await browser.cancel(accountId);
+      joseFetch.mockRestore();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps the link copyable after default-browser failure and cancels only that authorization", async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-oauth-browser-failure-"));
+    const service = new ChatGptSubscriptionService(dataDir, codec);
+    await service.initialize();
+    const first = await service.createAccount("One");
+    const second = await service.createAccount("Two");
+    let opened: string | undefined;
+    const replies: boolean[] = [];
+    const browser = new ChatGptSubscriptionAuthorization(
+      (accountId, options) => service.beginLogin(accountId, options),
+      async url => { opened = url; throw new Error("Test OS could not open a browser"); },
+      result => { replies.push(result.success); },
+    );
+    try {
+      await expect(browser.open(first.accountId)).rejects.toThrow("could not open");
+      expect(await browser.link(first.accountId)).toBe(opened!);
+      const secondUrl = await browser.link(second.accountId);
+      expect(secondUrl).not.toBe(opened!);
+      await browser.cancel(first.accountId);
+      expect(await browser.link(second.accountId)).toBe(secondUrl);
+      expect(replies).toEqual([false]);
+      expect(await browser.link(first.accountId)).not.toBe(opened!);
+    } finally {
+      await Promise.all([browser.cancel(first.accountId), browser.cancel(second.accountId)]);
       await fs.rm(dataDir, { recursive: true, force: true });
     }
   });

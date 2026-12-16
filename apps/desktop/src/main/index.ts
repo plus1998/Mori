@@ -25,6 +25,7 @@ import { assertCodexLoginSubagentPolicy, isCodexLoginProvider } from "../shared/
 import { createAccountUsagePricingLookup } from "./account-usage-pricing";
 import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import { ChatGptModelCatalogService, resolveChatGptModelCatalogCachePath } from "./chatgpt-model-catalog";
+import { ChatGptSubscriptionAuthorization } from "./chatgpt-subscription-authorization";
 import { ProjectTodoStore } from "./project-todo-store";
 import { moveQueuedFollowUpToTodo } from "./thread-follow-up-todo";
 import { ProjectTodoAgentService } from "./project-todo-agent-service";
@@ -199,7 +200,6 @@ import {
   type WorktreePlan,
 } from "@eco/workspace";
 import {
-  type AuthInfo,
   app,
   BrowserWindow,
   type BrowserWindowConstructorOptions,
@@ -207,7 +207,6 @@ import {
   ClipboardItem,
   dialog,
   globalShortcut,
-  type Event,
   ipcMain,
   Menu,
   type NativeImage,
@@ -222,7 +221,6 @@ import {
   screen,
   session,
   shell,
-  type WebContents,
 } from "electron";
 import { ClaudeMidTurnPortRegistry } from "./claude-mid-turn-port";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
@@ -1455,103 +1453,6 @@ function getMainWindow(): BrowserWindow | undefined {
   return BrowserWindow.getAllWindows().find(
     (window) => !window.isDestroyed() && !startupSplashWindows.has(window) && !isMoriAssistantWindow(window) && !isBrowserWindow(window) && !isOpenAIAccountBackgroundWindow(window),
   );
-}
-
-/**
- * Create the OAuth browser window with native close controls.
- *
- * Electron renders a parented modal BrowserWindow as a sheet on macOS. Sheets
- * do not expose the traffic-light buttons, so the login window must be a
- * normal child window on that platform; otherwise users have no way to cancel
- * an in-progress login.
- */
-function createOAuthAuthWindow(parent?: BrowserWindow, partition: string | Electron.Session = "oauth-auth-session"): BrowserWindow {
-  const isMac = process.platform === "darwin";
-  return new BrowserWindow({
-    width: 900,
-    height: 700,
-    title: "Mori · ChatGPT 授权",
-    ...(appIcon ? { icon: appIcon } : {}),
-    ...(parent ? { parent } : {}),
-    modal: Boolean(parent) && !isMac,
-    closable: true,
-    ...(isMac ? { titleBarStyle: "default" as const } : {}),
-    autoHideMenuBar: true,
-    webPreferences: {
-      ...(typeof partition === "string" ? { partition } : { session: partition }),
-      nodeIntegration: false,
-      contextIsolation: true,
-    },
-  });
-}
-
-/** Configure the shared embedded OAuth session with the desktop outbound proxy. */
-async function configureChatGptOAuthSessionProxy(
-  authSession: ReturnType<typeof session.fromPartition>,
-  rawProxyUrl?: string,
-): Promise<() => void> {
-  const proxyUrl = rawProxyUrl?.trim();
-  let socksBridge: { close: () => void } | undefined;
-  let proxyAuthListener:
-    | ((
-        event: Event,
-        webContents: WebContents,
-        request: string,
-        authInfo: AuthInfo,
-        callback: (username?: string, password?: string) => void,
-      ) => void)
-    | undefined;
-  try {
-    if (!proxyUrl) {
-      await authSession.setProxy({ mode: "direct" });
-      return () => {};
-    }
-
-    const parsed = new URL(proxyUrl);
-    let proxyHost = parsed.host;
-    if (parsed.protocol === "socks:" || parsed.protocol === "socks5:") {
-      const { startSocksToHttpBridge } = await import("./openai-account-service");
-      const bridge = await startSocksToHttpBridge(proxyUrl);
-      socksBridge = { close: bridge.close };
-      proxyHost = `127.0.0.1:${bridge.port}`;
-    } else if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error(`OAuth 不支持此代理协议：${parsed.protocol}`);
-    }
-
-    const pacContent = `function FindProxyForURL(url, host) {
-      if (host === "127.0.0.1") return "DIRECT";
-      return "PROXY ${proxyHost}";
-    }`;
-    const pacDataUri =
-      "data:application/x-ns-proxy-autoconfig;base64," + Buffer.from(pacContent, "utf8").toString("base64");
-    if (parsed.username || parsed.password) {
-      const username = decodeURIComponent(parsed.username);
-      const password = decodeURIComponent(parsed.password);
-      const proxyHostname = parsed.hostname.toLowerCase();
-      const proxyPort = parsed.port ? Number(parsed.port) : undefined;
-      proxyAuthListener = (_event, _webContents, _request, authInfo, callback) => {
-        if (_webContents?.session !== authSession) return;
-        if (!authInfo.isProxy || authInfo.host.toLowerCase() !== proxyHostname) return;
-        if (proxyPort !== undefined && authInfo.port !== proxyPort) return;
-        callback(username, password);
-      };
-      // Electron's current type declarations omit the app-level `login`
-      // event even though it is still the supported hook for proxy auth.
-      app.on("login" as any, proxyAuthListener as any);
-    }
-    await authSession.setProxy({ mode: "pac_script", pacScript: pacDataUri });
-    let closed = false;
-    return () => {
-      if (closed) return;
-      closed = true;
-      if (proxyAuthListener) app.off("login" as any, proxyAuthListener as any);
-      socksBridge?.close();
-    };
-  } catch (error) {
-    if (proxyAuthListener) app.off("login" as any, proxyAuthListener as any);
-    socksBridge?.close();
-    throw error;
-  }
 }
 
 function getStartupSplashWindow(): BrowserWindow | undefined {
@@ -9649,9 +9550,8 @@ async function registerIpcHandlers(): Promise<void> {
     IPC_CHANNELS.chatGptSubscriptionAccountDelete,
     async (payload: { accountId: string }) => {
       const service = await getChatGptSubscriptionService();
+      await chatGptSubscriptionAuthorization.cancel(payload.accountId);
       await service.deleteAccount(payload.accountId);
-      await chatGptSubscriptionBrowserLogins.get(payload.accountId);
-      await cloakRuntime.removeAccount("chatgpt-subscription", payload.accountId);
       await getChatGptModelCatalogService().clearAccountModels(payload.accountId).catch(() => {});
       emitSettingsUpdated();
       return { success: true };
@@ -9674,16 +9574,16 @@ async function registerIpcHandlers(): Promise<void> {
     },
   );
 
-  const chatGptSubscriptionBrowserLogins = new Map<string, Promise<void>>();
-  const observeChatGptSubscriptionLogin = (
-    login: Awaited<ReturnType<ChatGptSubscriptionService["beginLogin"]>>,
-    closeBrowser?: () => Promise<void>,
-  ): Promise<void> =>
-    login.result.then(
-      (account) => ({ success: true as const, account }),
-      (error: unknown) => ({ success: false as const, message: errorMessage(error) }),
-    ).then(async result => {
-      await closeBrowser?.();
+  const chatGptSubscriptionAuthorization = new ChatGptSubscriptionAuthorization(
+    async (accountId, options) => (await getChatGptSubscriptionService()).beginLogin(accountId, options),
+    async (url) => {
+      try {
+        await shell.openExternal(url);
+      } catch {
+        throw new Error("无法打开默认浏览器，请复制授权链接后继续。");
+      }
+    },
+    (result) => {
       if (result.success) {
         void getChatGptModelCatalogService().clearAccountModels(result.account.accountId).catch(() => {});
         emitSettingsUpdated();
@@ -9691,88 +9591,31 @@ async function registerIpcHandlers(): Promise<void> {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) win.webContents.send("chatgpt-subscription:login-result", result);
       }
-    });
+    },
+  );
 
   registerDesktopCommand(
     IPC_CHANNELS.chatGptSubscriptionAccountAuthorizationUrl,
     async (payload: { accountId: string }) => {
       try {
-        const service = await getChatGptSubscriptionService();
-        // Do not put id_token_hint in a copied URL. The user can select the
-        // already logged-in browser account, and the ID token stays out of
-        // clipboard/history. The saved client ID still preserves its workspace
-        // binding during the code exchange.
-        const login = await service.beginLogin(payload.accountId, { includeAccountHints: false });
-        void observeChatGptSubscriptionLogin(login);
+        const authorizationUrl = await chatGptSubscriptionAuthorization.link(payload.accountId);
         return {
           success: true,
-          message: "授权链接已生成，打开后请完成 ChatGPT 授权。",
-          authorizationUrl: login.authorizationUrl,
+          message: "授权链接已生成，请在你自己的浏览器中完成 ChatGPT 授权。",
+          authorizationUrl,
         };
       } catch (error) {
-        return { success: false, message: error instanceof Error ? error.message : String(error) };
+        return { success: false, message: errorMessage(error) };
       }
     },
   );
 
   registerDesktopCommand(
     IPC_CHANNELS.chatGptSubscriptionAccountLogin,
-    async (payload: { accountId: string; engine?: AccountWebBrowserEngine }) => {
-      const { accountId, engine = "builtin" } = payload;
+    async (payload: { accountId: string }) => {
       try {
-        if (!isAccountWebBrowserEngine(engine)) throw new Error("ChatGPT OAuth 浏览器参数无效。");
-        const service = await getChatGptSubscriptionService();
-        if (!service.listAccounts().find(account => account.accountId === accountId)?.loginPending) {
-          await chatGptSubscriptionBrowserLogins.get(accountId);
-        }
-        const context = await resolveCloakLaunchContext("chatgpt-subscription", accountId);
-        const login = await service.beginLogin(accountId, { includeAccountHints: engine === "builtin" });
-        const opening = (async () => {
-          if (engine === "cloakbrowser") {
-            return cloakRuntime.openAuthorizationSession(context, login.authorizationUrl, {
-              onClosed: () => login.cancel(),
-            });
-          }
-          const authPartition = `oauth-chatgpt-${accountId}`;
-          const authSession = session.fromPartition(authPartition);
-          const closeProxy = await configureChatGptOAuthSessionProxy(authSession, context.proxyUrl);
-          let authWindow: BrowserWindow | undefined;
-          const close = async () => {
-            closeProxy();
-            if (authWindow && !authWindow.isDestroyed()) authWindow.destroy();
-          };
-          try {
-            authWindow = createOAuthAuthWindow(getMainWindow(), authPartition);
-            authWindow.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-            authWindow.once("closed", () => login.cancel());
-            await authWindow.loadURL(login.authorizationUrl);
-            return { close };
-          } catch (error) {
-            login.cancel(`打开 ChatGPT 登录页面失败：${errorMessage(error)}`);
-            await close();
-            throw error;
-          }
-        })().catch(error => {
-          const message = `打开 ChatGPT 登录页面失败：${errorMessage(error)}`;
-          login.cancel(message);
-          throw new Error(message);
-        });
-        const settled = observeChatGptSubscriptionLogin(login, async () => {
-          const browser = await opening.catch(() => undefined);
-          await browser?.close().catch(error => {
-            logEcoDiag("chatgpt-subscription.login-browser-close.failed", { error: errorMessage(error) });
-          });
-        }).finally(() => {
-          if (chatGptSubscriptionBrowserLogins.get(accountId) === settled) {
-            chatGptSubscriptionBrowserLogins.delete(accountId);
-          }
-        });
-        chatGptSubscriptionBrowserLogins.set(accountId, settled);
-        await opening;
-        return {
-          success: true,
-          message: engine === "cloakbrowser" ? "ChatGPT OAuth 登录已在 CloakBrowser 打开" : "ChatGPT OAuth 登录已在内置窗口打开",
-        };
+        await chatGptSubscriptionAuthorization.open(payload.accountId);
+        return { success: true, message: "ChatGPT OAuth 授权已在默认浏览器打开。" };
       } catch (error) {
         return { success: false, message: errorMessage(error) };
       }
@@ -9782,9 +9625,7 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(
     IPC_CHANNELS.chatGptSubscriptionAccountCancelLogin,
     async (payload: { accountId: string }) => {
-      const service = await getChatGptSubscriptionService();
-      service.cancelLogin(payload.accountId);
-      await chatGptSubscriptionBrowserLogins.get(payload.accountId);
+      await chatGptSubscriptionAuthorization.cancel(payload.accountId);
     },
   );
 
@@ -10474,19 +10315,6 @@ async function registerIpcHandlers(): Promise<void> {
     accountId: string,
   ): Promise<CloakAccountLaunchContext> => {
     switch (provider) {
-      case "chatgpt-subscription": {
-        const service = await getChatGptSubscriptionService();
-        const account = service.listAccounts().find(entry => entry.accountId === accountId);
-        if (!account) throw new Error("找不到 ChatGPT 账号。");
-        const proxyUrl = account.proxyUrl || resolveOutboundProxyUrl(proxyBridgeSettingsStore.get());
-        return {
-          provider,
-          accountId,
-          accountName: account.displayName,
-          proxyMode: proxyUrl ? "manual" : "direct",
-          ...(proxyUrl ? { proxyUrl } : {}),
-        };
-      }
       case "antigravity": {
         const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(accountId);
         return {

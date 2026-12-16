@@ -1052,6 +1052,7 @@ const api = {
     displayName: string;
     email?: string;
     proxyUrl?: string;
+    loginPending?: boolean;
     status: string;
     enabled: boolean;
     hasCredentials: boolean;
@@ -1090,8 +1091,8 @@ const api = {
   chatGptSubscriptionAccountTest(accountId: string, modelId: string): Promise<{ success: boolean; message: string }> {
     return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountTest, { accountId, modelId });
   },
-  chatGptSubscriptionAccountLogin(accountId: string, engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine): Promise<{ success: boolean; message: string }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountLogin, { accountId, engine });
+  chatGptSubscriptionAccountLogin(accountId: string): Promise<{ success: boolean; message: string }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountLogin, { accountId });
   },
   chatGptSubscriptionAccountCancelLogin(accountId: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountCancelLogin, { accountId });

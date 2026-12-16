@@ -7,6 +7,7 @@ import {
   statusLabel,
 } from "../src/renderer/ChatGPTSubscriptionAccountsPanel";
 import { i18nCatalogs } from "../src/shared/i18n-catalogs";
+import { isAccountBrowserProvider } from "../src/shared/ipc";
 import type { AppLocale } from "../src/shared/locale";
 import { renderLocalized } from "./i18n-test";
 
@@ -38,6 +39,8 @@ test("ChatGPT accounts panel renders no Chinese in en-US", () => {
   expect(markup).not.toMatch(CJK);
   expect(markup).toContain("ChatGPT OAuth");
   expect(markup).toContain("Add account");
+  expect(markup).toContain("Authorize with your own browser");
+  expect(markup).not.toContain("CloakBrowser");
   expect(markup).not.toContain("Models &amp; pricing");
   expect(markup).toContain("Plans &amp; workspace");
   // The count line interpolates: 0 accounts (plural form) · 0 available.
@@ -49,6 +52,8 @@ test("ChatGPT accounts panel keeps Chinese copy in zh-CN", () => {
 
   expect(markup).toContain("ChatGPT OAuth");
   expect(markup).not.toContain("模型与价格");
+  expect(markup).toContain("用自己的浏览器完成官方 OAuth 授权");
+  expect(markup).not.toContain("CloakBrowser");
   expect(markup).toMatch(/0 个账号<span[^>]*>·<\/span>0 个可用/u);
 });
 
@@ -80,4 +85,11 @@ test("account row labels and timestamp follow the app locale, not the OS locale"
 
   expect(formatLastUsed(undefined, en, "en-US")).toBe("Never used successfully");
   expect(formatLastUsed(undefined, zh, "zh-CN")).toBe("尚未成功调用");
+});
+
+test("ChatGPT OAuth is not an app-managed browser account domain", () => {
+  expect(isAccountBrowserProvider("chatgpt-subscription")).toBe(false);
+  for (const provider of ["codex", "claude", "cursor", "antigravity"]) {
+    expect(isAccountBrowserProvider(provider)).toBe(true);
+  }
 });

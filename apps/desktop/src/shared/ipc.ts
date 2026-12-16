@@ -28,7 +28,7 @@ import type {
   TtsSettingsSnapshot,
 } from "./tts";
 
-const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "cursor", "antigravity", "chatgpt-subscription"] as const;
+const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "cursor", "antigravity"] as const;
 export type AccountBrowserProvider = typeof ACCOUNT_BROWSER_PROVIDERS[number];
 
 export function isAccountBrowserProvider(value: unknown): value is AccountBrowserProvider {
