@@ -2240,6 +2240,12 @@ const api = {
   forgetManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForget, request);
   },
+  prepareManagedWorktreeForceDelete(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<import("../shared/thread-worktree").ManagedWorktreeForceReview> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForceReview, request);
+  },
+  forceDeleteManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForceDelete, request);
+  },
   cleanupManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedCleanup, request);
   },

@@ -603,3 +603,124 @@ test("a switched checkout cannot discard unmerged commits on the Mori-owned bran
   expect(status.canClean).toBe(false);
   expect(status.blockingReasons?.join()).toContain("Mori 创建的分支仍有未并入的提交");
 });
+
+function fixtureTrash(f: Awaited<ReturnType<typeof fixture>>, trashItem?: (src: string) => Promise<void>) {
+  const trashed = path.join(f.root, "trash-snapshot");
+  return {
+    trashed,
+    service: new ThreadWorktreeService(f.store, runner, {
+      ...f.worktreeOptions, trashItem: trashItem ?? (async src => { await fs.rename(src, trashed); }),
+    }),
+  };
+}
+
+test("only actual project node_modules pass; manual recheck sees the last ignored path disappear", async () => {
+  const f = await fixture();
+  await fs.mkdir(path.join(f.repo, "apps", "web"), { recursive: true });
+  for (const name of ["package.json", "apps/web/package.json", "bun.lock"])
+    await fs.writeFile(path.join(f.repo, name), "{}\n");
+  await fs.writeFile(path.join(f.repo, ".gitignore"), "node_modules/\nnode_modules-backup/\ndata/\nscratch/\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "test dependency roots");
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const at = (relative: string) => path.join(record.worktreePath, relative);
+  for (const d of ["node_modules", "apps/web/node_modules", "data", "node_modules-backup", "scratch/node_modules"]) {
+    await fs.mkdir(at(d), { recursive: true });
+    await fs.writeFile(at(d + "/fixture"), "sample");
+  }
+  const previous = (await service.listManaged())[0]!;
+  expect(previous.dependencyDirs?.sort()).toEqual(["apps/web/node_modules/", "node_modules/"]);
+  expect(previous.protectedIgnoredFiles?.sort()).toEqual(["data/", "node_modules-backup/", "scratch/"]);
+  expect(previous.canClean).toBe(false);
+  // A Finder/terminal-like external change has no operation on the service itself.
+  for (const d of ["data", "node_modules-backup", "scratch"]) await fs.rename(at(d), path.join(f.root, d));
+  const refreshed = (await service.listManaged())[0]!;
+  expect(refreshed.protectedIgnoredFiles).toEqual([]);
+  expect(refreshed.canClean).toBe(true);
+  await service.cleanupManaged({ threadId: f.thread.id, worktreeId: record.id });
+  expect(await fs.exists(record.worktreePath)).toBe(false);
+  expect(await fs.readFile(path.join(trashed, "node_modules/fixture"), "utf8")).toBe("sample");
+  expect(await fs.readFile(path.join(f.root, "data/fixture"), "utf8")).toBe("sample");
+  expect(await fs.exists(f.repo)).toBe(true);
+});
+
+test("force requires a fresh complete review, retains a detached commit and preserves local files in Trash", async () => {
+  const f = await fixture();
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  await git(wt, "checkout", "--detach");
+  await commitEdit(wt, "detached.txt");
+  await fs.writeFile(path.join(wt, "draft.txt"), "one");
+  await fs.writeFile(path.join(wt, ".gitignore"), "data/\n");
+  await fs.mkdir(path.join(wt, "data"));
+  for (let i = 0; i < 12; i++) await fs.writeFile(path.join(wt, "data", String(i)), "sample");
+  const request = { threadId: f.thread.id, worktreeId: record.id };
+  const from = calls.length;
+  const review = await service.prepareManagedForceDelete(request);
+  expect(review.changedFiles).toContain("draft.txt");
+  expect(review.ignoredFiles).toHaveLength(13);
+  expect(review.ignoredFiles).toContain("data/11");
+  await fs.writeFile(path.join(wt, "draft.txt"), "two (updated externally)");
+  await expect(service.forceDeleteManaged({ ...request, expectedForceReview: review.token })).rejects.toThrow("已变化");
+  expect(await fs.exists(wt)).toBe(true);
+  const confirmed = await service.prepareManagedForceDelete(request);
+  const result = await service.forceDeleteManaged({ ...request, expectedForceReview: confirmed.token });
+  expect(result.location?.worktree?.state).toBe("removed");
+  expect(await fs.exists(wt)).toBe(false);
+  expect(await git(f.repo, "rev-parse", "refs/heads/" + confirmed.branch)).toBe(confirmed.head);
+  expect(await git(f.repo, "rev-parse", "refs/heads/" + record.branchName)).toBe(record.baseCommit);
+  expect(await fs.readFile(path.join(trashed, "draft.txt"), "utf8")).toBe("two (updated externally)");
+  expect(await fs.readFile(path.join(trashed, "data", "11"), "utf8")).toBe("sample");
+  expect(calls.slice(from).filter(a => a.includes("--force"))).toEqual([]);
+});
+
+test("force cannot bypass a Git lock and a failed Trash request restores the original working tree", async () => {
+  const f = await fixture();
+  const { service } = fixtureTrash(f, async () => { throw new Error("fixture Trash denied"); });
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const request = { threadId: f.thread.id, worktreeId: record.id };
+  await fs.writeFile(path.join(record.worktreePath, "file.txt"), "local draft");
+  await git(f.repo, "worktree", "lock", record.worktreePath);
+  await expect(service.prepareManagedForceDelete(request)).rejects.toThrow("不能强制删除");
+  await git(f.repo, "worktree", "unlock", record.worktreePath);
+  const review = await service.prepareManagedForceDelete(request);
+  await expect(service.forceDeleteManaged({ ...request, expectedForceReview: review.token })).rejects.toThrow("fixture Trash denied");
+  expect(await fs.readFile(path.join(record.worktreePath, "file.txt"), "utf8")).toBe("local draft");
+  expect(await git(record.worktreePath, "rev-parse", "HEAD")).toBe(review.head);
+});
+
+test("a directory symlink named node_modules remains a protected ignored entry", async () => {
+  const f = await fixture();
+  for (const name of ["package.json", "bun.lock"]) await fs.writeFile(path.join(f.repo, name), "{}\n");
+  await fs.writeFile(path.join(f.repo, ".gitignore"), "node_modules\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "test ignored link");
+  const { service } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const external = path.join(f.root, "external");
+  await fs.mkdir(external);
+  await fs.writeFile(path.join(external, "keep"), "outside");
+  await fs.symlink(external, path.join(record.worktreePath, "node_modules"), "dir");
+  const status = (await service.listManaged())[0]!;
+  expect(status.canClean).toBe(false);
+  expect(status.dependencyDirs).toEqual([]);
+  expect(status.protectedIgnoredFiles).toEqual(["node_modules"]);
+  expect(await fs.readFile(path.join(external, "keep"), "utf8")).toBe("outside");
+});
+
+test("a worktree that becomes normally deletable rejects an old force review", async () => {
+  const f = await fixture();
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  await commitEdit(record.worktreePath, "merged-later.txt");
+  const request = { threadId: f.thread.id, worktreeId: record.id };
+  const review = await service.prepareManagedForceDelete(request);
+  await git(f.repo, "merge", "--no-ff", record.branchName, "-m", "merge fixture");
+  expect((await service.listManaged())[0]?.canClean).toBe(true);
+  await expect(service.forceDeleteManaged({ ...request, expectedForceReview: review.token })).rejects.toThrow("普通清理");
+  await expect(service.prepareManagedForceDelete(request)).rejects.toThrow("普通清理");
+  expect(await fs.exists(record.worktreePath)).toBe(true);
+  expect(await fs.exists(trashed)).toBe(false);
+});

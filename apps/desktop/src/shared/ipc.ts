@@ -334,6 +334,8 @@ export const IPC_CHANNELS = {
   worktreeSettingsSave: "worktree:settings-save",
   worktreeManagedList: "worktree:managed-list",
   worktreeManagedCleanup: "worktree:managed-cleanup",
+  worktreeManagedForceReview: "worktree:managed-force-review",
+  worktreeManagedForceDelete: "worktree:managed-force-delete",
   worktreeManagedForget: "worktree:managed-forget",
   worktreeManagedConfirmMerged: "worktree:managed-confirm-merged",
   terminalList: "terminal:list",

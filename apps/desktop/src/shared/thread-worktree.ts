@@ -40,6 +40,9 @@ export interface ThreadWorktreeStatus {
   worktreePath: string;
   changedFiles: string[];
   ignoredFiles?: string[];
+  protectedIgnoredFiles?: string[];
+  dependencyDirs?: string[];
+  canForceDelete?: boolean;
   location?: ThreadWorkLocation;
   branchExists?: boolean;
   merged?: "git" | "confirmed" | "unmerged";
@@ -59,6 +62,15 @@ export interface ThreadWorktreeActionRequest {
   worktreeId: string;
   expectedBranchCommit?: string;
   expectedTargetCommit?: string;
+  expectedForceReview?: string;
+}
+
+export interface ManagedWorktreeForceReview {
+  token: string;
+  changedFiles: string[];
+  ignoredFiles: string[];
+  branch: string;
+  head: string;
 }
 
 export interface ThreadWorkLocationRequest {

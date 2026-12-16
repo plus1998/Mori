@@ -1787,7 +1787,11 @@ const threadWorktrees = new ThreadWorktreeService({
   listWorktrees: () => conversationStore.listWorktrees(),
   saveWorktree: (record) => conversationStore.saveWorktree(record),
   listWorktreeThreads: (id) => conversationStore.listWorktreeThreads(id),
-}, gitRunner, { rootPath: () => worktreeSettingsStore.resolvedRootPath() });
+}, gitRunner, {
+  rootPath: () => worktreeSettingsStore.resolvedRootPath(),
+  trashItem: (absolutePath) => shell.trashItem(absolutePath),
+  assertIdle: (worktreeId) => assertWorktreeIdle(worktreeId),
+});
 let worktreeSettingsStore: WorktreeSettingsStore;
 let currentWorkspace: WorkspaceInfo | undefined;
 let providerStore: ProviderStore;
@@ -13935,7 +13939,10 @@ async function registerIpcHandlers(): Promise<void> {
             contextMonitor.isCompactInFlight(thread.id)) };
     });
   });
+  registerDesktopCommand(IPC_CHANNELS.worktreeManagedForceReview, async (payload: unknown) =>
+    threadWorktrees.prepareManagedForceDelete(parseWorktreeActionRequest(payload)));
   for (const [channel, action] of [
+    [IPC_CHANNELS.worktreeManagedForceDelete, "force"],
     [IPC_CHANNELS.worktreeManagedCleanup, "cleanup"],
     [IPC_CHANNELS.worktreeManagedForget, "forget"],
     [IPC_CHANNELS.worktreeManagedConfirmMerged, "confirm"],
@@ -13945,7 +13952,8 @@ async function registerIpcHandlers(): Promise<void> {
       return withThreadWorkLocationMutation(request.threadId, async () => {
         await assertWorktreeIdle(request.worktreeId);
         try {
-          return action === "cleanup" ? await threadWorktrees.cleanupManaged(request)
+          return action === "force" ? await threadWorktrees.forceDeleteManaged(request)
+            : action === "cleanup" ? await threadWorktrees.cleanupManaged(request)
             : action === "forget" ? await threadWorktrees.forgetManaged(request)
             : await threadWorktrees.confirmManagedMerged(request);
         } finally {
@@ -15001,6 +15009,7 @@ function parseWorktreeActionRequest(payload: unknown): ThreadWorktreeActionReque
     worktreeId: readRequiredString(payload.worktreeId, "Worktree id is required."),
     ...(typeof payload.expectedBranchCommit === "string" ? { expectedBranchCommit: payload.expectedBranchCommit } : {}),
     ...(typeof payload.expectedTargetCommit === "string" ? { expectedTargetCommit: payload.expectedTargetCommit } : {}),
+    ...(typeof payload.expectedForceReview === "string" ? { expectedForceReview: payload.expectedForceReview } : {}),
   };
 }
 function assertThreadWorkLocationIdle(threadId: string, allowDeleted = false): void {
