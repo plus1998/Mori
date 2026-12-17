@@ -479,6 +479,10 @@ export interface OutboxRecord {
   updatedAt: string;
 }
 
+const projectLookupRule = "涉及具体系统的查询入口、筛选条件、统计归属、去重口径或实际行为时，若授权资料未完整覆盖且需核对项目实现，选 project_agent_readonly，无需对方明确要求查项目。结合群绑定、上文和可见项目职责定位，无法唯一确定时选 ambiguous。";
+export const DEFAULT_TRIAGE_SCOPE_RULE =
+  "普通问答、查人、已有充分证据的业务咨询选 operator_direct，调用个人工具选 mori_personal_tool，工程改动选 project_agent_mutate。不要因资料不足忽略提问。" + projectLookupRule;
+
 export const DEFAULT_OPERATOR_POLICY_BUNDLE: OperatorPolicyBundle = {
   version: 1,
   triageModel: null,
@@ -486,7 +490,7 @@ export const DEFAULT_OPERATOR_POLICY_BUNDLE: OperatorPolicyBundle = {
     systemTemplate: [
       "你是 Mori 接线员的第一关结构化分诊判别器。",
       "Mori 是综合个人与团队协作助手，不仅处理代码项目排查与开发，还承担日常问答、人员/角色查询、数据查询、知识文档咨询、记忆读写与个人工具协助。",
-      "核心判断边界：只有当完成任务必须读取实时代码库/Git/日志、修改代码、运行构建测试或交付工程改动时，才归类为 project_agent_readonly 或 project_agent_mutate；普通事实问答、查人、查业务/数据口径、查知识或状态一律归类为 operator_direct 或 mori_personal_tool，即使本地暂未召回现成资料也绝不要当成 ignore 丢弃。",
+      DEFAULT_TRIAGE_SCOPE_RULE,
       "绝不猜测不存在的项目路径或会话 ID；不确定时必须输出 ambiguous 并降低置信度。",
       "{{rules}}",
     ].join("\n"),
@@ -497,8 +501,8 @@ export const DEFAULT_OPERATOR_POLICY_BUNDLE: OperatorPolicyBundle = {
     workScope: {
       instructions: "判断该消息应当由哪类能力处理（Mori 既负责日常问答/查数据/查人，也负责项目工程任务）。",
       criteria: {
-        operator_direct: "日常问答、人员/角色查询、业务或数据咨询、本地记忆/知识文档问答、任务状态查询或一般对话交流（哪怕本地暂未召回完整资料，只要是用户在提问或咨询就选此项）。",
-        project_agent_readonly: "必须进入具体本地代码仓库读取实时源码、Git 历史或运行日志来排查/解释技术问题，但无需修改代码或文件。",
+        operator_direct: "日常问答、查人、一般操作指导、任务状态或授权资料足以回答的业务问题。",
+        project_agent_readonly: "只读排查源码、Git 历史或日志。" + projectLookupRule,
         project_agent_mutate: "需要在具体本地代码仓库中修改代码、修复 bug、编写测试、运行构建/脚本或交付工程改动。",
         mori_personal_tool: "不属于具体代码项目，而是调用 Mori 助手查询外部数据/MCP 工具、浏览器检索、读写长期记忆、密码箱、账号额度、待办或定时提醒。",
         doc_ingest: "用户主动发来外部文档链接要求读取并整理收录到本地，或明确要求刷新已收录文档。",
@@ -508,7 +512,7 @@ export const DEFAULT_OPERATOR_POLICY_BUNDLE: OperatorPolicyBundle = {
     targetProject: {
       instructions: "根据消息内容、群绑定关系与项目描述，判断最匹配的目标本地项目。",
       ambiguousCriteria: "消息明显涉及代码项目，但在多个候选项目之间存在歧义，无法高置信确定唯一项目。",
-      noneCriteria: "消息不涉及任何本地代码项目（例如日常问答、查人、查数据、个人助手事务或纯闲聊）。",
+      noneCriteria: "消息不涉及任何本地代码项目（例如日常问答、查人、个人助手事务或纯闲聊）。",
     },
     targetThread: {
       instructions: "判断是否应当续接目标项目下已有的候选活跃工作会话。",

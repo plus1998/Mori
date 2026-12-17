@@ -6,6 +6,8 @@ import {
 } from "../src/shared/im-operator";
 import type { TriageModelRoute } from "../src/main/operator-triage-model-route";
 import {
+  buildSystemOneTriageQuestions,
+  renderLlmTriagePrompt,
   evaluateTriageGate,
   parseLlmTriageDecision,
   replayTriageRunsWithPolicy,
@@ -384,5 +386,40 @@ describe("SystemOne noul contract & OperatorTriageEngine", () => {
       DEFAULT_OPERATOR_POLICY_BUNDLE,
     );
     expect(engClarifyGate.gateOutcome).toBe("clarify");
+  });
+});
+
+test("both triage backends request readonly investigation for undocumented business rules", () => {
+  const state = sampleState();
+  state.sender.role = "trusted";
+  state.message.combinedText = "一个人在两个系列群，应该算哪个系列的可触达用户？";
+  const policy = structuredClone(DEFAULT_OPERATOR_POLICY_BUNDLE);
+  const { system } = renderLlmTriagePrompt(policy, state);
+  const { questions } = buildSystemOneTriageQuestions(policy, state);
+  expect(system).toContain("选 project_agent_readonly，无需对方明确要求查项目");
+  expect(questions.work_scope).toMatchObject({
+    criteria: {
+      project_agent_readonly: expect.stringContaining("统计归属"),
+      operator_direct: expect.stringContaining("授权资料足以回答"),
+    },
+  });
+});
+
+test("published defaults upgrade at render time without overwriting custom criteria", () => {
+  const policy = structuredClone(DEFAULT_OPERATOR_POLICY_BUNDLE);
+  policy.llmPrompt.systemTemplate = "核心判断边界：只有当完成任务必须读取实时代码库/Git/日志、修改代码、运行构建测试或交付工程改动时，才归类为 project_agent_readonly 或 project_agent_mutate；普通事实问答、查人、查业务/数据口径、查知识或状态一律归类为 operator_direct 或 mori_personal_tool，即使本地暂未召回现成资料也绝不要当成 ignore 丢弃。";
+  const criteria = policy.systemOneQuestions.workScope.criteria;
+  criteria.operator_direct = "日常问答、人员/角色查询、业务或数据咨询、本地记忆/知识文档问答、任务状态查询或一般对话交流（哪怕本地暂未召回完整资料，只要是用户在提问或咨询就选此项）。";
+  criteria.project_agent_readonly = "必须进入具体本地代码仓库读取实时源码、Git 历史或运行日志来排查/解释技术问题，但无需修改代码或文件。";
+  const state = sampleState();
+  const original = structuredClone(policy);
+  expect(renderLlmTriagePrompt(policy, state).system).toContain("查询入口");
+  expect(buildSystemOneTriageQuestions(policy, state).questions.work_scope).toMatchObject({
+    criteria: DEFAULT_OPERATOR_POLICY_BUNDLE.systemOneQuestions.workScope.criteria,
+  });
+  expect(policy).toEqual(original);
+  criteria.operator_direct = "自定义问答范围";
+  expect(buildSystemOneTriageQuestions(policy, state).questions.work_scope).toMatchObject({
+    criteria: { operator_direct: "自定义问答范围" },
   });
 });
