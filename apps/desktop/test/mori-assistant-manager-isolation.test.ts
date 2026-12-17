@@ -85,7 +85,8 @@ function createTestManager(
   const conversations = new ConversationStore(convDb);
   conversations.initialize();
   const schedules = new SchedulingStore(path.join(dataDir, "schedules.sqlite"));
-  const mcpStore = new McpStore(path.join(dataDir, "mcp.sqlite"), noopSecretCodec);
+  const mcpStore = new McpStore(new DatabaseSync(path.join(dataDir, "mcp.sqlite")));
+  mcpStore.initialize();
 
   const manager = new MoriAssistantManager({
     dataDir,
@@ -746,6 +747,63 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
     expect(sent[2]?.attachments).toHaveLength(1);
     expect(fs.readFileSync(sent[2]!.attachments[0]!)).toEqual(png);
     expect(sent[2]?.context).toEqual([]);
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("飞书周期余额检查沿用同一条跟进事项，未触发提醒也能记录并推进下次巡检", async () => {
+  const dataDir = makeTempDir("mori-followup-monitor-");
+  const { manager, schedules } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
+    const { service, operator } = manager.requireInstance(id);
+    Object.assign(service.settings, { enabled: true });
+    const feishu = {
+      channelId: operator.defaultFeishuChannelId,
+      chatId: "oc_balance",
+      chatType: "group" as const,
+      mentionPlatformUserId: "ou_owner",
+    };
+    const objective = "每天 17:00（Asia/Shanghai）查余额，低于 50 元才提醒我";
+    const due = new Date();
+    due.setUTCHours(9, 0, 0, 0);
+    if (due.getTime() > Date.now()) due.setUTCDate(due.getUTCDate() - 1);
+    const next = new Date(due.getTime() + 86_400_000).toISOString();
+    await operator.executeMoriWorkTool("mori_work_upsert", {
+      title: "每日余额检查",
+      objective,
+      nextAction: "只读查询余额",
+      followUpPolicy: "check_only",
+      nextFollowUpAt: due.toISOString(),
+    }, { channel: "feishu", feishu });
+
+    service.send = async (prompt, source, _commandId, _images, options) => {
+      expect(source).toBe("feishu");
+      expect(options?.imMeta?.chatId).toBe(feishu.chatId);
+      expect(options?.imMeta?.requireFeishuReply).not.toBe(true);
+      expect(prompt).toContain(objective);
+      expect(prompt).toContain("未满足提醒条件的只记日志");
+      expect(prompt).toContain("按原时区和周期推进");
+      expect(prompt).toContain("mori_work_log");
+      await operator.executeMoriWorkTool("mori_work_log", {
+        workItemId: "W-001",
+        eventType: "check_result",
+        summary: "余额 50 元，未低于阈值",
+        nextFollowUpAt: next,
+      });
+    };
+    expect((await operator.runDueWorkFollowUpSweep("scheduled_scan")).triggered).toBe(true);
+    const { item, logs } = operator.getWorkItemDetail("W-001");
+    expect(logs[0]?.summary).toBe("余额 50 元，未低于阈值");
+    expect(item.nextFollowUpAt).toBe(next);
+    expect(item.notifyTarget?.feishu).toEqual(feishu);
+    expect(item.status).toBe("active");
+    expect(operator.listWorkItems()).toHaveLength(1);
+    expect(operator.listWorkItems({ dueOnly: true })).toHaveLength(0);
+    expect(schedules.list()).toHaveLength(0);
   } finally {
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

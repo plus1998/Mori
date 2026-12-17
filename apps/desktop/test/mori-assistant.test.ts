@@ -697,6 +697,29 @@ test("只允许本轮实际命中的知识引用，用户伪造的提示标记�
   }
 });
 
+test("飞书助理对周期条件检查优先使用跟进清单，区分一次性提醒和工作会话定时任务", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  f.service.isOperatorActivated = () => true;
+  f.service.onImToolCall = async () => ({});
+  f.service.onWorkToolCall = async () => ({});
+  try {
+    await f.service.send("每天下午5点查一次余额，不够50元就提醒我", "feishu");
+    const request = JSON.parse((await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8")).trim());
+    expect(request.taskTools).toContain("mori_work_upsert");
+    expect(request.developerInstructions).toContain("周期检查和持续监控优先使用跟进清单");
+    expect(request.developerInstructions).toContain("followUpPolicy=check_only");
+    expect(request.developerInstructions).toContain("不要先安排今天一次");
+    expect(request.developerInstructions).toContain("mori_create_assistant_schedule");
+    expect(request.developerInstructions).toContain("Mori 桌面端定时任务");
+    const { input } = JSON.parse((await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8")).trim());
+    expect(input.at(-1).text).toContain("未触发的事项只记日志");
+    expect(input.at(-1).text).toContain("回复原飞书会话");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
 test("飞书补点 Get 工具只携带当前 @ 轮次的候选范围", async () => {
   const f = await fixture({ assistantKind: "work" });
   const calls: unknown[] = [];

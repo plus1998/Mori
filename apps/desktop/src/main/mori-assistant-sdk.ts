@@ -10,6 +10,7 @@ import {
   type AssistantSession,
   type AssistantSessionHost,
   AssistantSteerError,
+  FEISHU_TURN_INSTRUCTIONS,
   assistantInstructions,
 } from "./mori-assistant-session";
 import { checkAssistantTools, requiredAssistantTools, waitForAssistantTools } from "./mori-assistant-tool-readiness";
@@ -140,7 +141,7 @@ export class AssistantSdkSession implements AssistantSession {
     if (paths.length) throw new Error("当前 SDK 助理仅接入文字消息，未发送附件。");
     this.abort.signal.throwIfAborted();
     const required = requiredAssistantTools(this.host.tools, source);
-    const prompt = source === "feishu" ? "通过 mori_im_send_message 回复原飞书会话。\n" + text : text;
+    const prompt = source === "feishu" ? FEISHU_TURN_INSTRUCTIONS + "\n" + text : text;
     const id = randomUUID();
     if (this.pi) {
       checkAssistantTools("Pi", required, this.pi.getActiveToolNames());

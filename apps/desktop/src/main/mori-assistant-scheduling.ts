@@ -71,13 +71,13 @@ type ExecutionFields = z.infer<typeof schemas.mori_update_schedule>;
 const descriptions: Record<SchedulingToolName, string> = {
   mori_retry_schedule_notification: "仅重发失败或状态不确定的定时操作通知，不重新执行任务。occurrenceId 从 mori_read_schedule 的近期执行记录读取。状态不确定时重发可能产生重复通知，应向用户说明。",
   mori_create_assistant_schedule:
-    "按用户要求安排 Mori 自身的一次性提醒、检查任务或延时执行。多久后用 delaySeconds，指定时间用含时区的 at，两者必须选一个。action.type=reminder 直接提醒，不调用模型；check_task 必须给明确 taskThreadId，届时只读检查一次；execute 保存完整执行要求，可固定 projectPath 或 agentThreadId。自动绑定当前 Mori 会话，通知严格默认沿用请求来源渠道（飞书里叫就回原飞书会话提醒、微信里叫就回微信、桌面端叫才走桌面通知），不强走桌面通知；仅在用户明确指定时才改 channel。固定提醒默认允许迟到 5 分钟，其余默认 1 小时；应用退出或休眠不能保证准时。使用稳定 requestId 重试，只有成功返回才能说已安排。已有定时安排继续用 list/read/update/delete 管理。",
+    "仅安排 Mori 助理的一次性提醒、检查任务或延时执行。持续跟进、周期检查和条件监控优先用 mori_work_upsert，不要拆成单次定时或逐次续约。多久后用 delaySeconds，指定时间用含时区的 at，两者必须选一个。action.type=reminder 直接提醒，不调用模型；check_task 必须给明确 taskThreadId，届时只读检查一次；execute 保存完整执行要求，可固定 projectPath 或 agentThreadId。自动绑定当前 Mori 会话，通知严格默认沿用请求来源渠道（飞书里叫就回原飞书会话提醒、微信里叫就回微信、桌面端叫才走桌面通知），不强走桌面通知；仅在用户明确指定时才改 channel。固定提醒默认允许迟到 5 分钟，其余默认 1 小时；应用退出或休眠不能保证准时。使用稳定 requestId 重试，只有成功返回才能说已安排。已有定时安排继续用 list/read/update/delete 管理。",
   mori_list_schedules:
     "查看全局定时任务和定时消息，包含设置页面或其他会话创建的项目。可按项目、启停状态、类型和名称/指令关键词筛选、分页。返回最新 revision、规则、下次运行时间和指令预览；完整配置与近期执行记录用 mori_read_schedule。",
   mori_read_schedule:
     "读取指定定时项目的最新 revision、完整运行配置，以及全局最近 200 次执行中该项目最多 10 条记录。指令长文按 offset/limit 分页。修改、删除前先读取；附图仅返回元数据，不读取图片原文。",
   mori_create_schedule:
-    "按用户要求创建定时项目。默认 scheduled_task，每次运行新建独立工作会话，须明确 projectPath，或用 sourceThreadId 继承工作会话的项目及运行配置；否则使用桌面默认 Harness/Agent 配置，可明确指定模型。session_message 则须明确目标工作会话 threadId，沿用该会话配置。支持含时区 ISO 时间、至少 60 秒的固定间隔、带 IANA 时区的五字段 cron。requestId 使用唯一值，重试同一配置复用原值以避免重复创建。",
+    "按用户要求创建 Mori 桌面端的 Agent 定时任务或定时消息。助理的周期跟进、条件监控优先用 mori_work_upsert。默认 scheduled_task，每次运行新建独立工作会话，须明确 projectPath，或用 sourceThreadId 继承工作会话的项目及运行配置；否则使用桌面默认 Harness/Agent 配置，可明确指定模型。session_message 则须明确目标工作会话 threadId，沿用该会话配置。支持含时区 ISO 时间、至少 60 秒的固定间隔、带 IANA 时区的五字段 cron。requestId 使用唯一值，重试同一配置复用原值以避免重复创建。",
   mori_update_schedule:
     "按用户要求部分修改定时项目的名称、指令、规则、启停状态和补跑窗口；独立任务还可改项目、Harness、模型或从工作会话重新取得运行配置。必须提供最新 expectedRevision，冲突时重新读取。未指定字段保留原值；定时消息不能改目标会话或运行配置；已批准的定时计划保留原有内容限制。",
   mori_delete_schedule:
@@ -94,7 +94,10 @@ export function isMoriSchedulingTool(name: string): boolean {
   return MORI_SCHEDULING_TOOLS.some((tool) => tool.name === name);
 }
 export const MORI_SCHEDULING_INSTRUCTIONS =
-  "定时管理使用 mori_scheduling MCP 工具。用户说多久后提醒、明天几点提醒我、多久后看看某任务、多久后帮我做事（一次性/闹钟式提醒或延时操作）时，用 mori_create_assistant_schedule 创建 Mori 定时操作，分别选择 reminder、check_task、execute；不要改成即时执行或独立 Agent 定时任务，也不要为纯闹钟提醒重复建跟进清单。反之，如果事项已在跟进清单（mori_work_*）中设置了 nextFollowUpAt，由跟进清单巡检负责，不要再重复创建定时提醒。检查必须绑定准确任务 ID，只检查一次；执行要求保存完整，明确项目或指定 Agent 时一并保存。通知严格默认沿用请求来源渠道（飞书里发起默认在原飞书群/私聊提醒，微信里发起默认在微信提醒，桌面端发起才在桌面提醒，绝不擅自改回桌面通知）。仅按用户要求创建或变更；修改和删除前读取最新 revision。普通 Agent 定时任务继续用 mori_create_schedule。创建成功只表示已安排；告知准确触发时间、实际通知渠道及应用运行且电脑唤醒的条件，不得承诺唤醒休眠电脑。";
+  "先区分持续跟进与单次操作。每天、每周等周期检查或持续监控（包括满足条件才提醒）优先用跟进清单 mori_work_upsert，由 nextFollowUpAt 驱动巡检。不要先安排今天一次、用倒计时反复续约或再建定时任务。\n" +
+  "一次性提醒、检查指定任务或延时执行才用 mori_scheduling 的 mori_create_assistant_schedule，分别选择 reminder、check_task、execute。检查必须绑定准确任务 ID，只检查一次。执行要求保存完整，明确项目或指定 Agent 时一并保存。不要即时执行或重复建跟进事项。\n" +
+  "用户要求定时运行独立 Agent 任务或向工作会话定时发消息时用 mori_create_schedule。向用户称为 Mori 桌面端定时任务或定时消息，用自然语言说明时间，除非被问及技术细节，无需展示 cron 表达式。\n" +
+  "助理通知默认沿用请求来源渠道（原飞书群或私聊、微信、桌面），不得擅自改成桌面通知。仅按用户要求创建或变更，修改和删除前读取最新 revision。创建成功只表示已安排，告知触发时间、实际通知渠道及应用运行且电脑唤醒的条件，不得承诺唤醒休眠电脑。";
 
 interface SchedulingAccess {
   invoke(channel: string, args: unknown[]): Promise<unknown>;

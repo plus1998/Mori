@@ -12,6 +12,7 @@ import {
   type AssistantSession,
   type AssistantSessionHost,
   AssistantSteerError,
+  FEISHU_TURN_INSTRUCTIONS,
   assistantInstructions,
   assistantImageInstructions,
 } from "./mori-assistant-session";
@@ -146,9 +147,7 @@ export class AssistantAcpSession implements AssistantSession {
     const required = requiredAssistantTools(this.host.tools, source);
     const prompt = [
       this.instructions,
-      source === "feishu"
-        ? "通过 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 回复原飞书会话。"
-        : "",
+      source === "feishu" ? FEISHU_TURN_INSTRUCTIONS : "",
       ...(paths.length ? [assistantImageInstructions(messageId)] : []),
       text,
     ].join("\n");

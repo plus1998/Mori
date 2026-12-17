@@ -21,7 +21,7 @@ import type { ChatApiCompat } from "../shared/api-compat";
 import type { MoriAssistantSettings, MoriAssistantState } from "../shared/mori-assistant";
 import { checkAssistantTools, requiredAssistantTools, waitForAssistantTools } from "./mori-assistant-tool-readiness";
 import { reviewerInstructions } from "./mori-assistant-review";
-import { assistantImageInstructions, assistantInstructions, assistantSubtaskInstructions, type AssistantSession, type AssistantSessionHost, type AssistantTool } from "./mori-assistant-session";
+import { FEISHU_TURN_INSTRUCTIONS, assistantImageInstructions, assistantInstructions, assistantSubtaskInstructions, type AssistantSession, type AssistantSessionHost, type AssistantTool } from "./mori-assistant-session";
 export type { AssistantTool } from "./mori-assistant-session";
 import { CodexAccountUsageTracker } from "./codex-account-usage-tracker";
 import { moriCodexClientInfo } from "./codex-client-info";
@@ -504,7 +504,7 @@ export class MoriAssistantRuntime implements AssistantSession {
           source === "wechat"
             ? "[Mori 本轮通道上下文] 当前请求来自微信。可使用 mori_send_wechat 直接向用户回复文字或图片，无需再次索要微信发送授权；创建工作任务时可设置 notifyWechat=true 将结果回复微信。只有发送成功后才能确认已发送。"
             : source === "feishu"
-              ? "[Mori 本轮通道上下文] 当前请求来自飞书。用户正在飞书里等待你的回复，程序绝不会把你的桌面端纯文本自动转发回飞书！除非用户明确说明无需在飞书回复，否则本轮必须主动调用 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 将回复发回原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。只有工具返回成功后才能确认已发送。"
+              ? FEISHU_TURN_INSTRUCTIONS
               : this.deps.tools.some((tool) => tool.name === "mori_send_wechat")
                 ? `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`
                 : `[Mori 本轮通道上下文] 当前请求来源：${source}。当前为工作助理实例，不具备微信通知通道。`,

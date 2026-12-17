@@ -1591,9 +1591,9 @@ function buildWorkTrackerFollowUpPrompt(
       : `[助理跟进清单 · 到期主动巡检] 当前时间：${now}`;
   const deliveryRule =
     delivery.channel === "feishu" && delivery.feishu
-      ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。整理好提醒/跟进结论后，必须调用 mori_im_send_message 或 mori_im_send_card 发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
+      ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。仅对需要通知的事项调用 mori_im_send_message 或 mori_im_send_card 发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
       : delivery.channel === "wechat"
-        ? "4. 回传渠道（必读）：本批事项来自微信。整理好提醒/跟进结论后，必须通过 mori_send_wechat 将结果发回微信，不要只在桌面端输出！"
+        ? "4. 回传渠道（必读）：本批事项来自微信。仅对需要通知的事项通过 mori_send_wechat 将结果发回微信，不要只在桌面端输出！"
         : "4. 回传渠道：本批事项来自桌面端，在当前对话清晰汇报即可。";
   const blocks = entries.map(({ item, parent, recentLogs }) => {
     const waitInfo =
@@ -1628,10 +1628,10 @@ function buildWorkTrackerFollowUpPrompt(
     "请逐项跟进下方事项，并严格遵守以下规则：",
     "1. 遵循每项的 followUpPolicy 权限边界：",
     "   - remind_owner：整理现状、已等待时长与建议下一步向主人提醒，绝不擅自对外发催办消息。",
-    "   - check_only：优先使用可用只读工具（如 mori_im_list_recent_messages、mori_list_threads、mori_read_thread、mori_knowledge_search 等）核查真实进展并向主人汇报，绝不对外发催办消息。",
+    "   - check_only：优先使用可用只读工具（如 mori_im_list_recent_messages、mori_list_threads、mori_read_thread、mori_knowledge_search 等）核查真实进展，按事项的通知条件汇报给主人，绝不对外发催办消息。",
     "   - auto_nudge：先核查是否已有新回复；若仍无回复且 nudgeCount < maxNudges，可礼貌发跟进消息并在 mori_work_log 传 eventType=\"nudge_sent\"；若已达 maxNudges，禁止继续催办，改为 status=\"waiting_owner\" 升级回报主人。",
-    "2. 无论核查或跟进结果如何，必须为每项调用 mori_work_log 记录真实结论，并更新 nextAction 与新的 nextFollowUpAt（或明确传 null 停止自动巡检），防止下轮重复触发。",
-    "3. 只依据真实工具返回作答，严禁编造进展或不存在的回复。",
+    '2. 每项都必须调用 mori_work_log 记录真实结论，更新 nextAction 和 nextFollowUpAt。周期事项按原时区和周期推进到下一个未来时间点，即使未触发提醒或本次核查失败也要继续。不要另建定时任务。仅在停止跟进时传 nextFollowUpAt=""。',
+    "3. 逐项判断是否需要通知。没有附加条件的照常汇报。已核实未满足提醒条件的只记日志，不发消息，也不要混入其他事项的通知。无法核实时如实说明失败原因，严禁猜测或当作正常结果。",
     deliveryRule,
     "",
     ...blocks,
