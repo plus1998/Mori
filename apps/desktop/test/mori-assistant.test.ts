@@ -277,7 +277,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  if(m.method==='model/list')result={data:[{model:'gpt-6-luna'}]};
  if(m.method==='thread/read'){
   const fs=require('node:fs');
-  const pFile=${JSON.stringify(path.join(root, "runtime-thread-providers.json"))};
+  const pFile=${JSON.stringify(path.join(root, "runtime-thread-provider-"))}+encodeURIComponent(m.params.threadId||thread)+".json";
   const providers=fs.existsSync(pFile)?JSON.parse(fs.readFileSync(pFile,'utf8')):{};
   result={thread:{id:m.params.threadId,status:{type:'notLoaded'},modelProvider:providers[m.params.threadId]||'openai'}};
  }
@@ -287,7 +287,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  }
  if(m.method==='thread/start'||m.method==='thread/resume'){
   const fs=require('node:fs');
-  const pFile=${JSON.stringify(path.join(root, "runtime-thread-providers.json"))};
+  const pFile=${JSON.stringify(path.join(root, "runtime-thread-provider-"))}+encodeURIComponent(m.params.threadId||thread)+".json";
   const providers=fs.existsSync(pFile)?JSON.parse(fs.readFileSync(pFile,'utf8')):{};
   if(m.method==='thread/resume'){
    const savedProvider=providers[m.params.threadId];
@@ -4003,6 +4003,109 @@ test("工作助理默认向 Codex 说明派发时机，关闭后恢复会话仅�
     expect(resumed.taskTools).toContain("mori_steer_subtask");
   } finally {
     await f.service.close();
+    f.db.close();
+  }
+});
+
+test("后台分身默认继承工作助理的工具，在授权项目执行 Bash，不能递归派发或访问未导入目录", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const { service } = f;
+  try {
+    const projectPath = await fs.realpath(await temp());
+    service["deps"].desktopProjects = () => [{ path: projectPath, name: "项目" }];
+    service.onKnowledgeToolCall = async () => ({ docs: [] });
+    service.onWorkToolCall = async () => ({ items: [] });
+    for (const [index, dir] of [projectPath, path.dirname(projectPath)].entries()) {
+      const request = { name: "mori_run_project_bash", args: { projectPath: dir, command: "pwd" } };
+      await assistantTool(f, "mori_start_subtask", {
+        key: "project" + index, title: "核对项目", prompt: "mcp-tool:" + JSON.stringify(request),
+      });
+      const task = async () => (await service.snapshot()).subtasks?.[index];
+      for (let i = 0; i < 300 && !(await task())?.report; i++) await Bun.sleep(10);
+      expect((await task())?.status).toBe("completed");
+    }
+    const logs = async (file: string) => (await fs.readFile(path.join(f.root, file), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line));
+    const [parent, worker] = await logs("runtime-workspaces.jsonl");
+    expect(worker.taskTools).toEqual(expect.arrayContaining(
+      parent.taskTools.filter((name: string) => !name.includes("_subtask")),
+    ));
+    expect(worker.taskTools).toEqual(expect.arrayContaining([
+      "mori_run_project_bash", "mori_list_ssh_bookmarks", "mori_knowledge_save_local",
+      "mori_work_list", "mori_start_task", "mori_list_skills", "mori_vault_list",
+    ]));
+    expect(worker.taskTools).not.toContain("mori_start_subtask");
+    expect(worker.taskTools).not.toContain("mori_send_wechat");
+    expect(worker.schedulingTools).toEqual(parent.schedulingTools);
+    const results = (await logs("runtime-tool-results.jsonl")).filter(t => t.name === "mori_run_project_bash");
+    expect(results).toHaveLength(2);
+    expect(results[0].result.content[0].text).toContain(projectPath);
+    expect(results[1].result.isError).toBe(true);
+    expect(results[1].result.content[0].text).toContain("项目列表");
+  } finally {
+    await service.close();
+    f.db.close();
+  }
+});
+
+test("分身执行项目命令时按密码箱权限独立审批，工具返回值脱敏", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const { service } = f;
+  try {
+    const secret = "worker-test-secret-1234";
+    await service.saveVaultEntry({ key: "demo", name: "测试", value: secret, approvalMode: "always_ask" });
+    await assistantTool(f, "mori_start_subtask", {
+      key: "vault", title: "测试密码箱",
+      prompt: "mcp-tool:" + JSON.stringify({
+        name: "mori_run_project_bash", args: { command: 'printf "%s" "$MORI_VAULT_DEMO"', vaultKeys: ["demo"] },
+      }),
+    });
+    const task = async () => (await service.snapshot()).subtasks?.[0];
+    for (let i = 0; i < 200 && !(await task())?.approvalDetail; i++) await Bun.sleep(10);
+    const current = (await task())!;
+    expect(current.approvalDetail).toContain("MORI_VAULT_DEMO");
+    expect(current.approvalDetail).not.toContain(secret);
+    expect((await service.snapshot()).pendingInput).toBeUndefined();
+    await service.controlSubtask({
+      taskId: current.taskId, runId: current.runId, questionId: current.questionId!,
+      commandId: "approve", action: "approve",
+    });
+    for (let i = 0; i < 200 && !(await task())?.report; i++) await Bun.sleep(10);
+    const logs = await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8");
+    expect(logs).toContain("[已隐藏:vault:demo]");
+    expect(logs).not.toContain(secret);
+  } finally {
+    await service.close();
+    f.db.close();
+  }
+});
+
+test("飞书派发的分身在本体回到桌面后仍以原发起人身份查询记忆", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const { service } = f;
+  const callers: unknown[] = [];
+  service.onMemoryToolCall = async caller => {
+    callers.push(caller);
+    return { count: 0, memories: [] };
+  };
+  service.sendSubtaskReport = async () => {};
+  try {
+    const channelId = "feishu:test";
+    const chatId = "chat";
+    const senderPlatformId = "ou_owner";
+    const targetThreadId = await service.resolveOrCreateImSession(channelId + "::" + chatId, chatId, "feishu");
+    const prompt = "mcp-tool:" + JSON.stringify({ name: "mori_memory_search", args: { query: "规范" } });
+    await service.send("mcp-tool:" + JSON.stringify({
+      name: "mori_start_subtask", args: { key: "memory", title: "查询规范", prompt },
+    }), "feishu", "memory", [], {
+      targetThreadId,
+      imMeta: { channelId, chatId, senderPlatformId, senderIsOwner: true, platform: "feishu", chatType: "group" },
+    });
+    await service.send("桌面消息", "desktop", "foreground");
+    for (let i = 0; i < 200 && !callers.length; i++) await Bun.sleep(10);
+    expect(callers).toEqual([{ channelId, senderPlatformId, expectedPrincipalId: "owner", group: true }]);
+  } finally {
+    await service.close();
     f.db.close();
   }
 });

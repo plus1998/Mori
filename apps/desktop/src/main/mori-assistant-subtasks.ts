@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SubtaskAction, SubtaskView, WorkerResource } from "../shared/assistant-subtask";
-import type { MoriAssistantSettings, MoriAssistantRequester } from "../shared/mori-assistant";
+import type { MoriAssistantSettings, MoriAssistantRequester, MoriAssistantImMessageMeta, MoriAssistantMessageSource } from "../shared/mori-assistant";
 import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action";
 import type { AssistantSession } from "./mori-assistant-session";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
@@ -12,6 +12,12 @@ export class SubtaskReportBlocked extends Error {}
 
 export interface SubtaskOrigin {
   requester?: MoriAssistantRequester;
+  source?: MoriAssistantMessageSource;
+  commandId?: string;
+  imMeta?: MoriAssistantImMessageMeta;
+  wechatAuthorized?: boolean;
+  knowledgeRefs?: string[];
+  notification?: { channel: "desktop" | "wechat" | "feishu"; messageId?: string; feishu?: MoriScheduledFeishuTarget };
   threadId: string;
   feishu?: MoriScheduledFeishuTarget;
 }
@@ -22,6 +28,8 @@ export type WorkerBinding = Pick<
   accountId?: string;
   generation?: string;
   profile?: string;
+  // Persist the dispatch-time ceiling. Old tasks and automatic rework keep their limited tools.
+  assistantTools?: string[];
   resources?: WorkerResource[];
   mcpIds?: string[];
 };
@@ -343,12 +351,13 @@ export class AssistantSubtasks {
           verdict.text,
         ].join("\n");
         // Rework cannot repeat desktop, MCP or file writes without a new user request.
+        const { assistantTools: _tools, ...reworkBinding } = target.binding;
         const next = this.start(
           target.origin,
           "revise:" + target.runId,
           target.title,
           prompt,
-          { ...target.binding, resources: target.binding.resources?.filter((r) => r === "browser") ?? [] },
+          { ...reworkBinding, resources: target.binding.resources?.filter((r) => r === "browser") ?? [] },
           target.taskId,
           target.workItemId,
           target.batch,

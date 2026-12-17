@@ -154,6 +154,33 @@ test("分身专属标签页、MCP 调用授权和等待审批时撤权", async (
   expect(calls).toBe(2);
 });
 
+test("继承浏览器工具后分身可以审批执行脚本，列表和操作仅限自己的标签页", async () => {
+  const signal = new AbortController().signal;
+  const approvals: string[] = [];
+  const access = workerToolAccess({
+    deps: {
+      callBrowserTool: async (name: string) => {
+        if (name === "agent_browser_tab_new") return JSON.stringify({ tabId: "mine" });
+        if (name === "agent_browser_tab_list") return "[other] private\n[mine] example";
+        return "ok";
+      },
+    } as unknown as MoriAssistantDeps,
+    settings: () => ({ ...settings, builtInBrowserEnabled: true }),
+    inherited: true, resources: ["browser"], scopeId: "test", key: "worker", mcpIds: [],
+    outputDir: tmpdir(), viewScreenshot: async () => ({}),
+    events: { signal, ask: async (title: string) => { approvals.push(title); return "允许"; } } as WorkerEvents,
+    browser: ["tab_new", "tab_list", "eval"].map(name => ({
+      name: "agent_browser_" + name, description: "", inputSchema: {},
+    })),
+    tools: [],
+  });
+  await access.call("agent_browser_tab_new", {}, signal);
+  expect(await access.call("agent_browser_tab_list", {}, signal)).toBe("[mine] example");
+  await expect(access.call("agent_browser_eval", { tabId: "other" }, signal)).rejects.toThrow("专用");
+  expect(await access.call("agent_browser_eval", { tabId: "mine", script: "1" }, signal)).toBe("ok");
+  expect(approvals).toHaveLength(1);
+});
+
 test("本体验收按来源分组，返工限制写入权限，同组最终只汇报一次", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "mori-review-"));
   const host = makeHost(dir);
@@ -163,7 +190,10 @@ test("本体验收按来源分组，返工限制写入权限，同组最终只�
     groups.push(items.map((t) => t.title));
     const a = items.find((t) => t.title === "A");
     if (a && !a.revision) return { decision: "rework", taskId: a.taskId, text: "补全来源" };
-    if (a) expect(a.binding.resources).toEqual(["browser"]);
+    if (a) {
+      expect(a.binding.resources).toEqual(["browser"]);
+      expect(a.binding.assistantTools).toBeUndefined();
+    }
     return {
       decision: "accept",
       text: items
@@ -183,7 +213,7 @@ test("本体验收按来源分组，返工限制写入权限，同组最终只�
         title,
         title,
         title,
-        { ...binding, resources: ["computer", "mcp", "files", "browser"] },
+        { ...binding, assistantTools: ["mori_run_project_bash"], resources: ["computer", "mcp", "files", "browser"] },
         undefined,
         undefined,
         "same",

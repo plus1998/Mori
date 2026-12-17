@@ -759,8 +759,8 @@ export class MoriAssistantManager {
     service.bindKnowledgeCitation = (messageId, ref) => operator.knowledge.bindCitation(messageId, ref);
     service.onKnowledgeToolCall = (caller, name, args) =>
       operator.executeMoriKnowledgeTool(caller, name, args);
-    service.onWorkToolCall = (name, args) =>
-      operator.executeMoriWorkTool(name, args, service.getActiveOriginContext());
+    service.onWorkToolCall = (name, args, origin) =>
+      operator.executeMoriWorkTool(name, args, origin);
     service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
     service.resolveTaskDispatchDefaults = (projectPath) => operator.resolveDispatchDefaultsForProject(projectPath);

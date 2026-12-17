@@ -279,7 +279,7 @@ export function AssistantAgentSettings({
         </div>
         <div className="ma-hint">
           {settings.subtasksEnabled
-            ? "调研、整理等耗时工作可交给分身。你可以继续和本体聊天。"
+            ? "分身继承当前助理已授权的工具，可执行项目命令。需要审批的操作仍会请你确认。"
             : "已暂停派发和排队任务。正在执行的分身仍可继续工作。"}
         </div>
         <div className="ma-fields">

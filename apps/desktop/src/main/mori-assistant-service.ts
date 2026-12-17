@@ -98,6 +98,7 @@ import {
   type SubtaskOrigin,
   SubtaskReportBlocked,
   type WorkerBinding,
+  type WorkerEvents,
 } from "./mori-assistant-subtasks";
 import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
 import type { WechatNotification } from "./mori-assistant-wechat";
@@ -174,10 +175,18 @@ const tool = (
 const MORI_BROWSER_TOOLS: AssistantTool[] = agentBrowserCoreToolsCatalog()
   .filter(tool => !["agent_browser_files_get", "agent_browser_cdp"].includes(tool.name));
 
+interface WorkerToolContext {
+  origin: SubtaskOrigin;
+  events: WorkerEvents;
+  access: ReturnType<typeof workerToolAccess>;
+  knowledgeRefs: Set<string>;
+  accountId?: string;
+}
+
 export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   tool(
     "mori_start_subtask",
-    "派发独立非项目后台分身。可指定 agent 或 profile。需要合并验收时传相同 group。resources 只申请任务所需的 browser、computer、mcp 或 files。仅 Codex 开放内置网页搜索。需要中途追加时传 requireSteer=true，仅可选已验证的 codex 或 pi。只返回接单状态，不要轮询。相同派发重试使用相同 key。",
+    "派发独立非项目后台分身。可指定 agent 或 profile。需要合并验收时传相同 group。分身继承当前助理的工具与权限，无需传 resources。仅 Codex 开放内置网页搜索。需要中途追加时传 requireSteer=true，仅可选已验证的 codex 或 pi。只返回接单状态，不要轮询。相同派发重试使用相同 key。",
     {
       title: text,
       prompt: text,
@@ -563,7 +572,11 @@ export class MoriAssistantService {
   recallDynamicKnowledge?: (query: string) => Promise<TriageState["recalledKnowledge"]>;
   /** Memory and session tools use the current sender resolved by the operator host. */
   onMemoryToolCall?: (caller: MemoryCaller, name: string, args: Record<string, unknown>) => Promise<unknown>;
-  onWorkToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  onWorkToolCall?: (
+    name: string,
+    args: Record<string, unknown>,
+    origin: ReturnType<MoriAssistantService["getActiveOriginContext"]>,
+  ) => Promise<unknown>;
   recallDynamicMemories?: (query: string) => Promise<Array<{ memoryId: string; type: string; summary: string }>>;
   /** Optional project/global work Agent dispatch defaults (Harness + Provider + Model + Account + bashReviewMode). */
   workTracking?: {
@@ -671,12 +684,11 @@ export class MoriAssistantService {
       },
       create: async (task, events) => {
         const binding = task.binding;
-        const knowledge = this.onKnowledgeToolCall;
-        const allowed = new Set(["mori_knowledge_search", "mori_knowledge_read"]);
-        const tools = knowledge ? MORI_KNOWLEDGE_TOOLS.filter((t) => allowed.has(t.name)) : [];
-        tools.push(
-          tool("mori_ask_subtask", "需要主人补充信息时提问并等待回复。", { question: text }, ["question"]),
+        const allowed = new Set(binding.assistantTools ?? ["mori_knowledge_search", "mori_knowledge_read"]);
+        const available = () => this.assistantTools().tools.filter(
+          ({ name }) => allowed.has(name) && !name.includes("_subtask"),
         );
+        const inherited = available();
         const access = workerToolAccess({
           deps: this.deps,
           settings: () => this.settings,
@@ -686,27 +698,38 @@ export class MoriAssistantService {
           key: task.runId,
           outputDir: path.join(dir, "outputs"),
           events,
-          browser: MORI_BROWSER_TOOLS,
-          tools: MORI_ASSISTANT_TOOLS,
+          inherited: !!binding.assistantTools,
+          browser: binding.assistantTools ? inherited.filter(t => t.name.startsWith("agent_browser_")) : MORI_BROWSER_TOOLS,
+          tools: binding.assistantTools ? inherited : MORI_ASSISTANT_TOOLS,
           viewScreenshot: (path, prompt, signal) =>
             this.viewComputerScreenshot(path, prompt, signal, { key: task.runId, threadId: task.threadId }),
         });
-        tools.push(...access.tools);
+        const tools = [
+          ...inherited.filter(t => !/^(agent_browser_|mori_computer_|mori_mcp_)/.test(t.name)),
+          ...access.tools,
+          tool("mori_ask_subtask", "需要主人补充信息时提问并等待回复。", { question: text }, ["question"]),
+        ];
+        const worker: WorkerToolContext = {
+          origin: task.origin, events, access, knowledgeRefs: new Set(task.origin.knowledgeRefs),
+          ...(binding.accountId ? { accountId: binding.accountId } : {}),
+        };
         const host: AssistantSessionHost = {
           worker: true,
           assistantKind: this.assistantKind,
           cwd: path.join(dir, task.taskId, "workspace"),
           tools,
-          callTool: async (name, args, _id, signal) => {
+          callTool: async (name, args, id, signal) => {
             const combined = signal ? AbortSignal.any([signal, events.signal]) : events.signal;
             combined.throwIfAborted();
+            if (!this.settings.enabled || !tools.some(t => t.name === name))
+              throw new Error("分身没有此工具的权限。");
             if (name === "mori_ask_subtask" && typeof args.question === "string")
               return events.ask(args.question, combined);
-            if (allowed.has(name) && knowledge) {
-              if (!task.origin.requester) throw new Error("无法确认分身任务发起人。");
-              return knowledge(task.origin.requester, name, args);
-            }
-            return access.call(name, args, combined);
+            if (name === "mori_write_subtask_file") return access.call(name, args, combined);
+            if (!binding.assistantTools && access.tools.some(t => t.name === name))
+              return access.call(name, args, combined);
+            if (!available().some(t => t.name === name)) throw new Error("分身工具授权已失效。");
+            return this.callRedactedTool(name, args, task.runId + "-" + id, combined, worker);
           },
           onText: events.text,
           onActivity: events.activity,
@@ -2611,58 +2634,13 @@ export class MoriAssistantService {
     }
   }
 
-  private async ensureRuntime(
-    threadId: string,
-    connection: AssistantRuntimeDeps["connection"] | undefined,
-    handoffTurn?: {
-      rawPrompt: string;
-      modelPrompt: string;
-      userId: string;
-      imageCount: number;
-    },
-  ): Promise<{ effectivePrompt?: string; handoff?: PreparedContextHandoff }> {
-    const custom = connection?.type === "custom";
-    const accountId = connection?.type === "chatgpt" ? connection.accountId : undefined;
-    const targetEndpoint = this.resolveAssistantHandoffEndpoint(this.settings);
-    const targetModelProvider = connection ? this.targetCodexModelProvider(connection) : undefined;
+  private assistantTools() {
     const browserEnabled = this.settings.builtInBrowserEnabled && Boolean(this.deps.callBrowserTool) &&
       this.deps.browserSettings?.().agentIntegrationEnabled !== false;
     const computerEnabled = this.settings.computerUseEnabled;
     const operatorEnabled = this.isOperatorActivated ? this.isOperatorActivated() : true;
     const knowledgeEnabled = Boolean(this.onKnowledgeToolCall);
     const workTrackerEnabled = Boolean(this.onWorkToolCall);
-    const configuration = JSON.stringify([
-      targetEndpoint.bindingKey,
-      this.settings.agyModel,
-      this.settings.cursorModel,
-      this.settings.name,
-      this.settings.roleTitle,
-      this.settings.roleDescription,
-      this.settings.instructions,
-      this.settings.model,
-      this.settings.modelSource,
-      this.settings.providerId,
-      custom ? connection : undefined,
-      browserEnabled,
-      computerEnabled,
-      operatorEnabled,
-      knowledgeEnabled,
-      workTrackerEnabled,
-      this.settings.subtasksEnabled,
-    ]);
-    this.clearIdleReleaseTimer();
-    const pendingBeforeReuse = this.deps.conversations.getThread(threadId)?.pendingContextHandoff;
-    if (
-      !pendingBeforeReuse &&
-      this.runtime &&
-      this.runtimeAccount === accountId &&
-      this.runtimeThread === threadId &&
-      this.runtimeConfiguration === configuration
-    )
-      return {};
-    await this.releaseRuntime();
-    const executable = this.deps.executable();
-    if (connection && !executable) throw new Error("未找到 Codex CLI，请检查工作区依赖。");
     const baseTools = MORI_ASSISTANT_TOOLS.filter((tool) => {
       if (
         !this.settings.subtasksEnabled &&
@@ -2679,10 +2657,59 @@ export class MoriAssistantService {
       }
       return true;
     });
+    return {
+      tools: browserEnabled ? [...baseTools, ...MORI_BROWSER_TOOLS] : baseTools,
+      capabilities: [browserEnabled, computerEnabled, operatorEnabled, knowledgeEnabled, workTrackerEnabled],
+    };
+  }
+
+  private async ensureRuntime(
+    threadId: string,
+    connection: AssistantRuntimeDeps["connection"] | undefined,
+    handoffTurn?: {
+      rawPrompt: string;
+      modelPrompt: string;
+      userId: string;
+      imageCount: number;
+    },
+  ): Promise<{ effectivePrompt?: string; handoff?: PreparedContextHandoff }> {
+    const custom = connection?.type === "custom";
+    const accountId = connection?.type === "chatgpt" ? connection.accountId : undefined;
+    const targetEndpoint = this.resolveAssistantHandoffEndpoint(this.settings);
+    const targetModelProvider = connection ? this.targetCodexModelProvider(connection) : undefined;
+    const { tools, capabilities } = this.assistantTools();
+    const configuration = JSON.stringify([
+      targetEndpoint.bindingKey,
+      this.settings.agyModel,
+      this.settings.cursorModel,
+      this.settings.name,
+      this.settings.roleTitle,
+      this.settings.roleDescription,
+      this.settings.instructions,
+      this.settings.model,
+      this.settings.modelSource,
+      this.settings.providerId,
+      custom ? connection : undefined,
+      ...capabilities,
+      this.settings.subtasksEnabled,
+    ]);
+    this.clearIdleReleaseTimer();
+    const pendingBeforeReuse = this.deps.conversations.getThread(threadId)?.pendingContextHandoff;
+    if (
+      !pendingBeforeReuse &&
+      this.runtime &&
+      this.runtimeAccount === accountId &&
+      this.runtimeThread === threadId &&
+      this.runtimeConfiguration === configuration
+    )
+      return {};
+    await this.releaseRuntime();
+    const executable = this.deps.executable();
+    if (connection && !executable) throw new Error("未找到 Codex CLI，请检查工作区依赖。");
     const host: AssistantSessionHost = {
       assistantKind: this.assistantKind,
       cwd: this.workspacePath,
-      tools: browserEnabled ? [...baseTools, ...MORI_BROWSER_TOOLS] : baseTools,
+      tools,
       callTool: (name, args, callId, signal) => this.executeTool(name, args, callId, signal),
       onText: (id, text, final) => this.persistText(id, text, final),
       onThinking: (id, text, final, startedAt) => this.persistThinking(id, text, final, startedAt),
@@ -3004,7 +3031,7 @@ export class MoriAssistantService {
       this.pendingInput = undefined;
       if (this.pendingVaultSaveValue?.id === input.id) this.pendingVaultSaveValue = undefined;
       pending.resolve(JSON.stringify({ saved: false, cancelled: true, key }));
-      this.status = "running";
+      this.status = this.runId ? "running" : "idle";
       this.emit();
       return { saved: false };
     }
@@ -3031,7 +3058,7 @@ export class MoriAssistantService {
     this.pendingInput = undefined;
     if (this.pendingVaultSaveValue?.id === input.id) this.pendingVaultSaveValue = undefined;
     pending.resolve(JSON.stringify(formatVaultSaveToolResult(entry)));
-    this.status = "running";
+    this.status = this.runId ? "running" : "idle";
     this.emit();
     return { saved: true, entry };
   }
@@ -3055,9 +3082,8 @@ export class MoriAssistantService {
     return this.activeSource === "wechat" || explicitlyRequestsWechat(this.activePrompt);
   }
 
-  private taskImageAttachments(messageId: string): PromptImageAttachment[] {
+  private taskImageAttachments(messageId: string, threadId: string | undefined): PromptImageAttachment[] {
     if (!messageId) return [];
-    const threadId = this.activeThreadId;
     const source = this.store.state.sourceByMessage[messageId];
     const message = threadId && (source === "wechat" || source === "feishu" || source === "desktop")
       ? this.deps.conversations.conversationV2().getMessage(threadId, messageId)
@@ -3230,6 +3256,12 @@ export class MoriAssistantService {
     const requester = this.activeRequester();
     const origin: SubtaskOrigin = {
       threadId,
+      source: this.activeSource,
+      commandId: this.activeCommand,
+      notification: this.getActiveOriginContext(),
+      wechatAuthorized: this.wechatAuthorizedForActiveTurn(),
+      knowledgeRefs: [...this.knowledgeRefs],
+      ...(this.activeImMeta ? { imMeta: { ...this.activeImMeta } } : {}),
       ...(requester ? { requester } : {}),
       ...(feishu ? { feishu } : {}),
     };
@@ -3247,7 +3279,15 @@ export class MoriAssistantService {
       const steering = assistantSteering[binding.agent];
       if (args.requireSteer === true && (steering === "unsupported" || steering === "experimental"))
         throw new Error("当前分身尚未验证原生插话，请指定已配置的 Codex 或 Pi。");
-      binding.resources = requestedResources(args.resources, this.settings, this.deps);
+      // Older callers can still declare required resources for preflight checks.
+      requestedResources(args.resources, this.settings, this.deps);
+      binding.assistantTools = this.assistantTools().tools
+        .map(({ name }) => name)
+        .filter(name => !name.includes("_subtask"));
+      binding.resources = ["files"];
+      if (this.settings.builtInBrowserEnabled) binding.resources.push("browser");
+      if (this.settings.computerUseEnabled) binding.resources.push("computer");
+      if (this.settings.mcpServerIds.length) binding.resources.push("mcp");
       if (binding.resources.includes("mcp")) binding.mcpIds = [...this.settings.mcpServerIds];
       if (str("workItemId") && !this.workTracking) throw new Error("当前助理不支持工作事项。");
       const workItemId = str("workItemId") ? this.workTracking!.validate(str("workItemId")) : undefined;
@@ -3286,20 +3326,63 @@ export class MoriAssistantService {
       origin,
     );
   }
+  private async callRedactedTool(
+    name: string,
+    args: Record<string, unknown>,
+    callId: string,
+    signal: AbortSignal,
+    worker?: WorkerToolContext,
+  ): Promise<unknown> {
+    const secrets: MoriVaultResolvedSecret[] = [];
+    try {
+      const raw = await this.callTool(name, args, callId, signal, secrets, worker);
+      const result = secrets.length ? redactVaultValue(raw, secrets) : raw;
+      if (result && typeof result === "object" && "isError" in result && result.isError)
+        throw new Error(JSON.stringify(result));
+      return result;
+    } catch (error) {
+      if (!secrets.length) throw error;
+      throw new Error(redactVaultText(error instanceof Error ? error.message : String(error), secrets));
+    }
+  }
+
   private async callTool(
     name: string,
     args: Record<string, unknown>,
     callId: string,
     signal: AbortSignal,
     usedSecrets: MoriVaultResolvedSecret[] = [],
+    worker?: WorkerToolContext,
   ): Promise<unknown> {
     signal.throwIfAborted();
-    this.feishuReply?.checkTool(name);
-    const requester = this.activeRequester();
+    // A worker can outlive its parent turn. Never borrow another turn's sender or reply channel.
+    const origin = worker?.origin;
+    if (origin?.source === "feishu" && origin.feishu &&
+        this.store.state.imSessionByKey?.[origin.feishu.channelId + "::" + origin.feishu.chatId] !== origin.threadId)
+      throw new Error("原飞书会话已解绑。");
+    const requester = origin ? origin.requester : this.activeRequester();
+    const sourceThreadId = origin ? origin.threadId : this.activeThreadId;
+    const source = origin ? origin.source : this.activeSource;
+    const commandId = origin ? origin.commandId ?? callId : this.activeCommand;
+    const imMeta = origin ? origin.imMeta : this.activeImMeta;
+    const schedule = worker ? undefined : this.activeSchedule;
+    const notification = origin ? origin.notification ?? { channel: "desktop" as const } : this.getActiveOriginContext();
+    const knowledgeRefs = worker ? worker.knowledgeRefs : this.knowledgeRefs;
+    const wechatAuthorized = origin ? origin.wechatAuthorized === true : this.wechatAuthorizedForActiveTurn();
+    const reply = worker ? FeishuReplyDelivery.forMessage(imMeta) : this.feishuReply;
+    reply?.checkTool(name);
+    const feishuSource = this.workTracking && source === "feishu" && imMeta?.senderIsOwner &&
+      sourceThreadId && notification.feishu
+      ? { channel: "feishu" as const, feishu: notification.feishu, sourceThreadId }
+      : undefined;
+    const requestInput = (input: MoriAssistantPendingInput, abort: AbortSignal) => {
+      if (!worker || input.kind === "vault_save") return this.requestInput(input, abort, origin);
+      return worker.events.ask(input.title, abort, input.kind === "approval" ? input.detail ?? "" : undefined);
+    };
     if (this.assistantKind !== "personal" && isMoriModelTool(name) && !isMoriAccountTool(name)) {
       throw new Error("模型和供应商管理仅供 Mori 个人助理使用。");
     }
-    const action = this.activeSchedule?.occurrence.definition.action;
+    const action = schedule?.occurrence.definition.action;
     if (action?.type === "check_task") {
       if (!["mori_read_thread", "mori_read_thread_errors"].includes(name) || args.threadId !== action.taskThreadId)
         throw new Error("本次定时检查只允许读取指定任务，不能执行、重启或修改任务。");
@@ -3321,7 +3404,7 @@ export class MoriAssistantService {
     ) => {
       if (entries.length === 0) return;
       const summary = entries.map((entry) => `${entry.name}（${moriVaultPlaceholder(entry.key)}）`).join("、");
-      const decision = await this.requestInput({
+      const decision = await requestInput({
         id: `${callId}-vault`,
         kind: "approval",
         title: `允许 Mori 在 ${name} 中使用密码箱条目「${summary}」吗？`,
@@ -3336,6 +3419,11 @@ export class MoriAssistantService {
       return resolved.args;
     };
 
+    if (worker?.access.tools.some(tool => tool.name === name)) {
+      if (preparedVault?.approvalEntries.length)
+        await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify(args, null, 2));
+      return worker.access.call(name, args, signal, resolveArgs);
+    }
     if (this.deps.callBrowserTool && MORI_BROWSER_TOOLS.some(tool => tool.name === name)) {
       if (!this.settings.builtInBrowserEnabled) throw new Error("Mori 助手设置中的内置浏览器已关闭。");
       const runSignal = this.runAbort?.signal;
@@ -3346,7 +3434,7 @@ export class MoriAssistantService {
         await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify(args, null, 2));
       }
       if (settings?.openApprovalMode === "always_ask" && requiresBrowserOpenApproval(name)) {
-        const decision = await this.requestInput({
+        const decision = await requestInput({
           id: callId,
           kind: "approval",
           title: "允许 Mori 打开网页吗？",
@@ -3366,7 +3454,7 @@ export class MoriAssistantService {
     if (name.includes("_subtask")) return this.handleSubtask(name, args, callId);
     if (name === MORI_ACCOUNT_LIST_TOOL) {
       try {
-        return await this.listAccountChoices(args, signal);
+        return await this.listAccountChoices(args, signal, worker);
       } catch (error) {
         // Only fixed host messages may leave this credential-adjacent boundary.
         if (error instanceof AccountSelectionError) throw error;
@@ -3384,7 +3472,10 @@ export class MoriAssistantService {
         throw new Error("只读账号额度查询未完成；未通过此工具更新凭据或设置。");
       }
     }
-    if (isMoriSchedulingTool(name)) return this.scheduling.call(name, args, signal);
+    if (isMoriSchedulingTool(name)) {
+      const context = origin ? { ...notification, threadId: origin.threadId } : undefined;
+      return this.scheduling.call(name, args, signal, context);
+    }
     if (isMoriModelTool(name)) {
       if (preparedVault?.approvalEntries.length) {
         await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify(modelManagementToolInput(name, args), null, 2));
@@ -3500,11 +3591,12 @@ export class MoriAssistantService {
         this.emit();
         return formatVaultSaveToolResult(entry);
       }
+      if (this.pendingAnswer) throw new Error("Mori 正在等待另一项确认，请先完成当前问题。");
       if (providedValue !== undefined) {
         this.pendingVaultSaveValue = { id: callId, value: providedValue };
       }
       try {
-        const raw = await this.requestInput({
+        const raw = await requestInput({
           id: callId,
           kind: "vault_save",
           title: `请安全录入密码箱条目「${request.name}」`,
@@ -3523,7 +3615,7 @@ export class MoriAssistantService {
       }
     }
     if (name === "mori_mcp_search_tools" || name === "mori_mcp_call_tool") {
-      const threadId = this.activeThreadId;
+      const threadId = sourceThreadId;
       if (!threadId) throw new Error("MCP 调用的助手会话已结束。");
       if (name === "mori_mcp_search_tools")
         return this.deps.mcp.search(threadId, this.settings.mcpServerIds, typeof args.query === "string" ? args.query : "", signal);
@@ -3534,7 +3626,7 @@ export class MoriAssistantService {
         await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify({ name: toolId, arguments: input }, null, 2));
       }
       if (this.settings.mcpApprovalModes[target.serverId] !== "always_allow") {
-        const decision = await this.requestInput(
+        const decision = await requestInput(
           { id: callId, kind: "approval", title: `允许 Mori 调用 ${toolId} 吗？`, detail: JSON.stringify(input, null, 2) },
           signal,
         );
@@ -3578,7 +3670,7 @@ export class MoriAssistantService {
         await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify({ name: str("name"), arguments: input }, null, 2));
       }
       if (isMoriComputerAction(str("name")) && status.actionApprovalMode === "always_ask") {
-        const decision = await this.requestInput(
+        const decision = await requestInput(
           {
             id: callId,
             kind: "approval",
@@ -3593,7 +3685,7 @@ export class MoriAssistantService {
       const resolvedArgs = resolveArgs();
       return withAssistantResource("desktop", signal, () =>
         this.deps.computerUse.callTool(
-          this.activeThreadId ?? "",
+          sourceThreadId ?? "",
           str("name"),
           (resolvedArgs.arguments ?? {}) as Record<string, unknown>,
           signal,
@@ -3747,13 +3839,13 @@ export class MoriAssistantService {
     if (name === "mori_open_project") return this.deps.invoke("workspace:open-path", [str("projectPath")]);
     if (name === "mori_start_task") {
       const todo = str("todoId") ? await this.todos.task(str("todoId"), str("prompt"), signal) : undefined;
-      const attachments = this.taskImageAttachments(str("wechatImageMessageId"));
+      const attachments = this.taskImageAttachments(str("wechatImageMessageId"), sourceThreadId);
       if (!todo && (!str("projectPath") || !str("prompt")))
         throw new Error("普通任务必须提供 projectPath 和 prompt；执行待办请提供 todoId。");
       if (todo && str("projectPath") && this.taskProjectPath(str("projectPath")) !== todo.projectPath)
         throw new Error("待办任务必须在原待办所属项目执行。");
       const projectPath = todo?.projectPath ?? this.taskProjectPath(str("projectPath"));
-      if (args.notifyWechat === true && !this.wechatAuthorizedForActiveTurn())
+      if (args.notifyWechat === true && !wechatAuthorized)
         throw new Error("只有当前请求来自微信或用户明确要求完成后发微信时，才能启用微信通知。");
       if (args.notifyWechat === true && !this.canNotifyWechat?.())
         throw new Error("请先连接微信，并从微信向 Mori 发一条消息后再设置微信通知。");
@@ -3828,7 +3920,7 @@ export class MoriAssistantService {
         config = { ...config, bashReviewMode: dispatchDefaults.bashReviewMode };
       }
       signal.throwIfAborted();
-      const feishuOrigin = this.feishuTaskSource();
+      const feishuOrigin = feishuSource;
       const result = (await this.deps.invoke("thread:start", [
         {
           workspacePath: projectPath,
@@ -3847,17 +3939,17 @@ export class MoriAssistantService {
       const requestId = feishuOrigin && this.deps.conversations.conversationV2().latestUserMessageId(result.thread.id);
       this.store.state.taskOrigins[result.thread.id] =
         feishuOrigin && requestId ? { ...feishuOrigin, requestId } :
-        this.activeSource === "wechat" && args.notifyWechat === true
-          ? { channel: "wechat", messageId: this.activeCommand }
+        source === "wechat" && args.notifyWechat === true
+          ? { channel: "wechat", messageId: commandId }
           : { channel: args.notifyWechat === true ? "wechat" : "desktop" };
       await this.store.save();
-      this.activeSchedule?.agent(result.thread.id);
+      schedule?.agent(result.thread.id);
       this.emit();
       const current = this.deps.conversations.getThread(result.thread.id) ?? result.thread;
       const currentError = currentThreadError(current);
       const workItem = this.workTracking?.sync({
         ...this.executionFor(current),
-        ...(this.activeThreadId ? { sourceThreadId: this.activeThreadId } : {}),
+        ...(sourceThreadId ? { sourceThreadId } : {}),
         ...(todo ? { todoId: todo.todoId } : {}),
       }, {
         title: current.title || todo?.prompt || str("prompt"),
@@ -3875,7 +3967,7 @@ export class MoriAssistantService {
       };
     }
     if (name === "mori_send_wechat") {
-      if (!this.wechatAuthorizedForActiveTurn())
+      if (!wechatAuthorized)
         throw new Error("只有当前请求来自微信或用户明确要求发微信时，才能调用微信发送能力。");
       if (!this.canNotifyWechat?.()) throw new Error("微信通知不可用，请先连接微信并向 Mori 发一条消息。");
       const text = typeof args.text === "string" ? args.text.trim() : "";
@@ -3890,8 +3982,8 @@ export class MoriAssistantService {
           : {}),
       };
       if (!this.onWechatNotification) throw new Error("微信发送能力尚未就绪。");
-      await this.onWechatNotification(notification, this.activeSource === "wechat" ? this.activeCommand : undefined,
-        wechatNotificationId(`${this.activeThreadId}:${this.activeCommand}`, notification));
+      await this.onWechatNotification(notification, source === "wechat" ? commandId : undefined,
+        wechatNotificationId(`${sourceThreadId}:${commandId}`, notification));
       return { sent: true, hasImage: Boolean(imagePath || imageUrl) };
     }
     if (MORI_IM_TOOL_NAME_SET.has(name)) {
@@ -3901,10 +3993,10 @@ export class MoriAssistantService {
       const call = this.onImToolCall;
       const invoke = (toolName: string, input: Record<string, unknown>) => {
         if (
-          this.knowledgeRefs.size &&
+          knowledgeRefs.size &&
           (toolName === "mori_im_send_message" || toolName === "mori_im_send_card" || toolName === "mori_im_send_image")
         ) {
-          const meta = this.activeImMeta;
+          const meta = imMeta;
           const samePrivateChat =
             meta?.chatType === "direct" &&
             meta.channelId === input.channelId &&
@@ -3913,8 +4005,8 @@ export class MoriAssistantService {
             (!input.chatId || meta.chatId === input.chatId) &&
             (!input.replyToMessageId || meta.platformMessageId === input.replyToMessageId);
           if (!requester) throw new Error("缺少知识库访问身份。");
-          this.verifyKnowledge?.(requester, [...this.knowledgeRefs]);
-          if (!samePrivateChat) this.verifyKnowledge?.(PUBLIC_MEMORY_PREVIEW, [...this.knowledgeRefs]);
+          this.verifyKnowledge?.(requester, [...knowledgeRefs]);
+          if (!samePrivateChat) this.verifyKnowledge?.(PUBLIC_MEMORY_PREVIEW, [...knowledgeRefs]);
           if (
             toolName !== "mori_im_send_image" &&
             /【知识[:：]|kdoc_[0-9a-f-]+|[a-zA-Z]:\\Users\\|\/Users\//u.test(
@@ -3923,9 +4015,9 @@ export class MoriAssistantService {
           )
             throw new Error("对外回复请移除知识库内部编号和本机路径。");
         }
-        return call(toolName, input, this.activeSource === "feishu" ? this.activeImMeta : undefined);
+        return call(toolName, input, source === "feishu" ? imMeta : undefined);
       };
-      return this.feishuReply ? this.feishuReply.call(name, args, (input) => invoke(name, input)) : invoke(name, args);
+      return reply ? reply.call(name, args, (input) => invoke(name, input)) : invoke(name, args);
     }
     if (MORI_KNOWLEDGE_TOOL_NAME_SET.has(name)) {
       if (!this.onKnowledgeToolCall) {
@@ -3934,14 +4026,14 @@ export class MoriAssistantService {
       if (!requester) throw new Error("当前轮次缺少可验证的知识库访问身份。");
       const run = this.runId;
       const result = await this.onKnowledgeToolCall(requester, name, args);
-      if (run !== this.runId) throw new Error("知识查询轮次已结束。");
+      if (signal.aborted || (!worker && run !== this.runId)) throw new Error("知识查询轮次已结束。");
       if (name === "mori_knowledge_read") {
         const reference = (result as { reference?: string })?.reference;
-        if (reference) this.knowledgeRefs.add(reference);
+        if (reference) knowledgeRefs.add(reference);
       }
       if (name === "mori_knowledge_search") {
         for (const d of (result as { docs?: { reference?: string }[] })?.docs ?? [])
-          if (d.reference) this.knowledgeRefs.add(d.reference);
+          if (d.reference) knowledgeRefs.add(d.reference);
       }
       return result;
     }
@@ -3956,20 +4048,20 @@ export class MoriAssistantService {
       if (!this.onWorkToolCall) {
         throw new Error("助理跟进清单服务尚未初始化，无法读写跟进清单。");
       }
-      return this.onWorkToolCall(name, args);
+      return this.onWorkToolCall(name, args, notification);
     }
     if (name === "mori_send_to_task") {
       const target = thread();
       const todo = str("todoId") ? await this.todos.task(str("todoId"), str("text"), signal) : undefined;
-      const attachments = this.taskImageAttachments(str("wechatImageMessageId"));
+      const attachments = this.taskImageAttachments(str("wechatImageMessageId"), sourceThreadId);
       if (!todo && !str("text") && !attachments.length) throw new Error("请提供 text、wechatImageMessageId 或 todoId。");
       if (todo && this.taskProjectPath(target.workspacePath) !== todo.projectPath)
         throw new Error("待办与目标 Agent 会话不属于同一项目，请选择原项目中的会话。");
-      if (args.notifyWechat === true && !this.wechatAuthorizedForActiveTurn())
+      if (args.notifyWechat === true && !wechatAuthorized)
         throw new Error("只有当前请求来自微信或用户明确要求完成后发微信时，才能启用微信通知。");
       if (args.notifyWechat === true && !this.canNotifyWechat?.())
         throw new Error("请先连接微信，并从微信向 Mori 发一条消息后再设置微信通知。");
-      const feishuOrigin = this.feishuTaskSource();
+      const feishuOrigin = feishuSource;
       const receipt = await this.deps.invoke("conversation:send-message", [
         {
           principalId: "mori-assistant",
@@ -3985,8 +4077,8 @@ export class MoriAssistantService {
       const requestId = (receipt as { messageId?: string }).messageId;
       if (feishuOrigin && requestId) {
         this.store.state.taskOrigins[target.id] = { ...feishuOrigin, requestId };
-      } else if (this.activeSource === "wechat" && args.notifyWechat !== false) {
-        this.store.state.taskOrigins[target.id] = { channel: "wechat", messageId: this.activeCommand };
+      } else if (source === "wechat" && args.notifyWechat !== false) {
+        this.store.state.taskOrigins[target.id] = { channel: "wechat", messageId: commandId };
       } else if (args.notifyWechat === true) {
         this.store.state.taskOrigins[target.id] = { channel: "wechat" };
       } else if (!this.store.state.taskOrigins[target.id] || this.store.state.taskOrigins[target.id]?.channel === "feishu") {
@@ -3994,12 +4086,12 @@ export class MoriAssistantService {
       }
       await this.store.save();
       this.emit();
-      if (this.activeSchedule) {
+      if (schedule) {
         if (!requestId) {
-          this.activeSchedule.uncertain("Agent 未返回消息接收回执，不能确认定时任务是否送达；请检查任务，不要重复发送。");
+          schedule.uncertain("Agent 未返回消息接收回执，不能确认定时任务是否送达；请检查任务，不要重复发送。");
           throw new Error("Agent 未返回消息接收回执，不能确认定时任务是否送达。");
         }
-        this.activeSchedule.agent(target.id, requestId);
+        schedule.agent(target.id, requestId);
       }
       return receipt;
     }
@@ -4040,16 +4132,16 @@ export class MoriAssistantService {
       return { updated: true, appliesTo: "next_turn" };
     }
     if (name === "mori_ask_user")
-      return this.requestInput({ id: callId, kind: "question", title: str("question") }, signal);
+      return requestInput({ id: callId, kind: "question", title: str("question") }, signal);
     throw new Error("尚未实现的桌面工具。");
   }
 
-  private async listAccountChoices(args: Record<string, unknown>, signal: AbortSignal) {
+  private async listAccountChoices(args: Record<string, unknown>, signal: AbortSignal, worker?: WorkerToolContext) {
     if (Object.keys(args).length) throw new AccountSelectionError("账号列表工具不接受参数。");
     const service = await this.deps.accounts();
     const choices = service.listAccountChoicesReadonly();
     signal.throwIfAborted();
-    const runningAccountId = this.runId ? this.runtimeAccount ?? null : null;
+    const runningAccountId = worker ? worker.accountId ?? null : this.runId ? this.runtimeAccount ?? null : null;
     return { runningAccountId,
       assistantAccountIds: [...this.settings.accountIds],
       assistantAutoSwitchAccounts: this.settings.autoSwitchAccounts,
@@ -4081,7 +4173,7 @@ export class MoriAssistantService {
     return next;
   }
 
-  private async requestInput(input: MoriAssistantPendingInput, signal: AbortSignal): Promise<string> {
+  private async requestInput(input: MoriAssistantPendingInput, signal: AbortSignal, origin?: SubtaskOrigin): Promise<string> {
     signal.throwIfAborted();
     if (this.pendingAnswer) throw new Error("Mori 正在等待另一项确认，请先完成当前问题。");
     this.pendingInput = input;
@@ -4096,14 +4188,14 @@ export class MoriAssistantService {
     signal.addEventListener("abort", abort, { once: true });
     this.emit();
     try {
-      if (this.activeSource === "wechat" && this.onWechatReply) {
+      if ((origin ? origin.source : this.activeSource) === "wechat" && this.onWechatReply) {
         const text =
           input.kind === "approval"
             ? `${input.title}\n${input.detail ?? ""}\n请回复「允许」或「拒绝」。`
             : input.kind === "vault_save"
               ? `${input.title}${input.detail ? `\n${input.detail}` : ""}\n请回到电脑端 Mori 窗口安全录入，切勿在微信中直接发送密码或密钥。`
               : input.title;
-        await this.onWechatReply(text, this.activeCommand, `mori-question-${input.id}`);
+        await this.onWechatReply(text, origin ? origin.commandId : this.activeCommand, `mori-question-${input.id}`);
       }
       return await answer;
     } finally {
@@ -4116,6 +4208,7 @@ export class MoriAssistantService {
         this.pendingVaultSaveValue = undefined;
       }
       if (this.runId && !this.stopped && !this.closed) this.status = "running";
+      else if (origin && this.status === "waiting") this.status = "idle";
       this.emit();
     }
   }
@@ -4167,19 +4260,12 @@ export class MoriAssistantService {
     this.activeTools.set(callId, this.activity);
     this.emit();
     append("tool.started", { input: sanitizeVaultToolInput(name, modelManagementToolInput(name, args)) });
-    const usedSecrets: MoriVaultResolvedSecret[] = [];
     try {
-      const rawResult = await this.callTool(name, args, callId, signal, usedSecrets);
-      const result = usedSecrets.length > 0 ? redactVaultValue(rawResult, usedSecrets) : rawResult;
-      if (result && typeof result === "object" && (result as { isError?: boolean }).isError)
-        throw new Error(JSON.stringify(result));
+      const result = await this.callRedactedTool(name, args, callId, signal);
       append("tool.completed", { output: result });
       return result;
     } catch (error) {
-      const rawMessage = error instanceof Error ? error.message : String(error);
-      const safeMessage = usedSecrets.length > 0 ? redactVaultText(rawMessage, usedSecrets) : rawMessage;
-      append("tool.failed", { output: { error: safeMessage } });
-      if (usedSecrets.length > 0) throw new Error(safeMessage);
+      append("tool.failed", { output: { error: error instanceof Error ? error.message : String(error) } });
       throw error;
     } finally {
       if (this.runId === runId) {
@@ -4188,13 +4274,6 @@ export class MoriAssistantService {
         this.emit();
       }
     }
-  }
-
-  private feishuTaskSource() {
-    if (!this.workTracking || this.activeSource !== "feishu" || !this.activeImMeta?.senderIsOwner || !this.activeThreadId)
-      return;
-    const { feishu } = this.getActiveOriginContext();
-    if (feishu) return { channel: "feishu" as const, feishu, sourceThreadId: this.activeThreadId };
   }
 
   private executionFor(thread: ThreadSummary) {

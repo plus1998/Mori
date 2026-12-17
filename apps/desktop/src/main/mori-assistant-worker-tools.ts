@@ -7,6 +7,7 @@ import type { MoriAssistantSettings } from "../shared/mori-assistant";
 import type { MoriAssistantDeps } from "./mori-assistant-service";
 import type { AssistantTool } from "./mori-assistant-session";
 import type { WorkerEvents } from "./mori-assistant-subtasks";
+import { agentBrowserToolRequiresTabId } from "./agent-browser-core-tools";
 import { isMoriComputerAction } from "./mori-computer-use";
 
 // The main process owns desktop input across all assistants. Never hold a lock while asking for approval.
@@ -154,13 +155,14 @@ export function workerToolAccess(opts: {
   outputDir: string;
   events: WorkerEvents;
   viewScreenshot(path: string, prompt: string, signal: AbortSignal): Promise<Record<string, unknown>>;
+  inherited?: boolean;
   browser: AssistantTool[];
   tools: AssistantTool[];
 }) {
   const { deps, settings, resources, scopeId, key, events } = opts;
   const tabs = new Set<string>();
   const tools = [
-    ...(resources.includes("browser") ? opts.browser.filter((t) => browserAllowed.has(t.name)) : []),
+    ...(resources.includes("browser") ? opts.browser.filter((t) => opts.inherited || browserAllowed.has(t.name)) : []),
     ...opts.tools.filter(
       (t) =>
         (resources.includes("mcp") && t.name.startsWith("mori_mcp_")) ||
@@ -173,7 +175,9 @@ export function workerToolAccess(opts: {
     if (!settings().enabled || !resources.includes(resource)) throw new Error("分身授权已失效。");
     requestedResources([resource], settings(), deps);
   };
-  const call = async (name: string, args: Record<string, unknown>, signal: AbortSignal) => {
+  const call = async (
+    name: string, args: Record<string, unknown>, signal: AbortSignal, resolveArgs = () => args,
+  ) => {
     if (!tools.some((t) => t.name === name)) throw new Error("分身没有此工具的权限。");
     const target = typeof args.name === "string" ? args.name.trim() : "";
     const approve = async (title: string, details: unknown) => {
@@ -192,10 +196,10 @@ export function workerToolAccess(opts: {
       check("browser", signal);
       const newTab = name === "agent_browser_tab_new";
       const id = typeof args.tabId === "string" ? args.tabId.trim() : "";
-      if (!newTab && !tabs.has(id)) throw new Error("请先新建分身专用标签页，不能操作其他会话的页面。");
+      if (agentBrowserToolRequiresTabId(name) && !tabs.has(id)) throw new Error("请先新建分身专用标签页，不能操作其他会话的页面。");
       const needsApproval = () =>
         (deps.browserSettings?.().openApprovalMode === "always_ask" && requiresBrowserOpenApproval(name)) ||
-        browserWrites.has(name);
+        browserWrites.has(name) || name === "agent_browser_eval";
       const approved = needsApproval();
       if (approved) await approve("允许分身操作浏览器吗？", { name, args });
       return withAssistantResource(
@@ -204,8 +208,19 @@ export function workerToolAccess(opts: {
         async () => {
           check("browser", signal);
           if (!approved && needsApproval()) throw new Error("浏览器审批设置已变更，请重新请求操作。");
-          if (!newTab && !tabs.has(id)) throw new Error("分身标签页已关闭。");
-          const result = await deps.callBrowserTool!(name, args, signal, events.signal, scopeId);
+          if (agentBrowserToolRequiresTabId(name) && !tabs.has(id)) throw new Error("分身标签页已关闭。");
+          const resolved = resolveArgs();
+          if (agentBrowserToolRequiresTabId(name) && resolved.tabId !== args.tabId)
+            throw new Error("不能替换分身专用标签页编号。");
+          const result = await deps.callBrowserTool!(name, resolved, signal, events.signal, scopeId);
+          if (name === "agent_browser_tab_list") {
+            // The browser host lists all assistant tabs as "[id] URL". Expose only this run's tabs.
+            const own = result.split("\n").filter(line => {
+              const tab = /^\[([^\]]+)\] /.exec(line)?.[1];
+              return tab && tabs.has(tab);
+            });
+            return own.length ? own.join("\n") : "(no tabs)";
+          }
           if (newTab) {
             const tab = JSON.parse(result).tabId;
             if (typeof tab !== "string" || !tab) throw new Error("新建标签页没有返回可核验的编号。");
@@ -220,7 +235,7 @@ export function workerToolAccess(opts: {
     if (typeof input !== "object" || Array.isArray(input)) throw new Error("工具参数必须是对象。");
     if (name.startsWith("mori_computer_")) {
       check("computer", signal);
-      if (name === "mori_computer_tools") return deps.computerUse.listTools(signal);
+      if (name === "mori_computer_tools") return { ...deps.computerUse.status(), ...(await deps.computerUse.listTools(signal)) };
       if (name === "mori_computer_view")
         return opts.viewScreenshot(String(args.path), String(args.prompt), signal);
       const needsApproval = () =>
@@ -233,7 +248,7 @@ export function workerToolAccess(opts: {
         async () => {
           check("computer", signal);
           if (!approved && needsApproval()) throw new Error("电脑审批设置已变更，请重新请求操作。");
-          return deps.computerUse.callTool(key, target, input as Record<string, unknown>, signal);
+          return deps.computerUse.callTool(key, target, (resolveArgs().arguments ?? {}) as Record<string, unknown>, signal);
         },
         wait,
       );
@@ -252,7 +267,7 @@ export function workerToolAccess(opts: {
         check("mcp", signal);
         if (!approved && settings().mcpApprovalModes[tool.serverId] !== "always_allow")
           throw new Error("MCP 审批设置已变更，请重新请求操作。");
-        return deps.mcp.call(key, ids(), target, input as Record<string, unknown>, tool, signal);
+        return deps.mcp.call(key, ids(), target, (resolveArgs().arguments ?? {}) as Record<string, unknown>, tool, signal);
       },
       wait,
     );

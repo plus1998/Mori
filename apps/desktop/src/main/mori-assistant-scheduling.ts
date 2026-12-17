@@ -115,7 +115,10 @@ interface SchedulingAccess {
 export class MoriAssistantScheduling {
   constructor(private readonly access: SchedulingAccess) {}
 
-  async call(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+  async call(
+    name: string, args: Record<string, unknown>, signal: AbortSignal,
+    origin?: ReturnType<NonNullable<SchedulingAccess["assistantContext"]>>,
+  ): Promise<unknown> {
     signal.throwIfAborted();
     if (name === "mori_retry_schedule_notification") {
       const input = schemas.mori_retry_schedule_notification.parse(args);
@@ -125,7 +128,7 @@ export class MoriAssistantScheduling {
     if (name === "mori_create_assistant_schedule") {
       const input = schemas.mori_create_assistant_schedule.parse(args);
       if ((input.delaySeconds === undefined) === (input.at === undefined)) throw new Error("delaySeconds 和 at 必须且只能提供一个。");
-      const context = this.access.assistantContext?.();
+      const context = origin ?? this.access.assistantContext?.();
       if (!context) throw new Error("缺少当前 Mori 会话，无法安排提醒。");
       if (input.action.type === "check_task") this.requireThread(input.action.taskThreadId);
       if (input.action.type === "execute") {

@@ -29,7 +29,7 @@ function makeTempDir(prefix: string): string {
 }
 
 describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () => {
-  test("SDK 和 ACP 助理收到周期跟进规则，分身和验收会话不接管跟进", () => {
+  test("SDK 和 ACP 助理及授权分身收到周期跟进规则，验收和无权限会话不接管跟进", () => {
     const host: AssistantSessionHost = {
       cwd: os.tmpdir(),
       tools: MORI_WORK_TOOLS,
@@ -40,7 +40,8 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
     const instructions = (overrides: Partial<AssistantSessionHost>) =>
       assistantInstructions({ ...host, ...overrides }, DEFAULT_MORI_ASSISTANT_SETTINGS, "test");
     expect(instructions({})).toContain("周期检查和持续监控优先使用跟进清单");
-    for (const variant of [{ worker: true }, { reviewer: true }, { tools: [] }]) {
+    expect(instructions({ worker: true })).toContain("mori_work_upsert");
+    for (const variant of [{ reviewer: true }, { worker: true, tools: [] }, { tools: [] }]) {
       expect(instructions(variant)).not.toContain("mori_work_upsert");
     }
   });
