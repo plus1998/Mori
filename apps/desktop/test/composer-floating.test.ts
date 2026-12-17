@@ -81,3 +81,21 @@ test("below preference moves above only when the remaining lower space is too sh
     expect(style.maxHeight).toBe(684);
   });
 });
+
+test("a short SubAgents picker leaves the native toolbar accessible and the model list usable", () => {
+  withGlobalWindow({ innerWidth: 730, innerHeight: 410 }, () => {
+    const origin = {
+      ownerDocument: { querySelector: () => ({ getBoundingClientRect: () => ({ bottom: 40 }) }) },
+      getBoundingClientRect: () => ({ top: 227, bottom: 255, left: 90, width: 85, right: 175 }),
+    } as unknown as HTMLElement;
+    const menu = composerFloatingStyleForAnchor(origin, { fitWindow: true, prefer: "above", minHeight: 180 });
+    expect(menu.maxHeight).toBe(171);
+    expect(menu.bottom).toBe(191);
+    const picker = composerFloatingStyleForAnchor(origin, {
+      fitWindow: true, prefer: "above", minHeight: 420, fixedHeight: 420, width: 476,
+    });
+    expect(picker.height).toBe(354);
+    expect(picker.top).toBe(48);
+    expect(picker.bottom).toBeUndefined();
+  });
+});

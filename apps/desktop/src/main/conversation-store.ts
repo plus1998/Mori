@@ -4406,7 +4406,7 @@ export class ConversationStore {
     });
   }
 
-  deleteThread(threadId: string): boolean {
+  deleteThread(threadId: string, beforeCommit?: (db: DatabaseSyncType) => void): boolean {
     const id = threadId.trim();
     if (!id || !this.getThread(id)) {
       return false;
@@ -4429,6 +4429,7 @@ export class ConversationStore {
       this.deleteAuxiliaryThreadRowsInCurrentTransaction(id);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(id);
       this.planExecutions.threadDeleted(id);
+      beforeCommit?.(this.db);
       this.db.exec("COMMIT");
       this.invalidateThreadRunEventCaches(id);
       return true;
@@ -4588,7 +4589,7 @@ export class ConversationStore {
     };
   }
 
-  completeThreadDeleteCommand(input: ThreadDeleteCommandInput): ThreadDeleteCommandReceipt {
+  completeThreadDeleteCommand(input: ThreadDeleteCommandInput, beforeCommit?: (db: DatabaseSyncType) => void): ThreadDeleteCommandReceipt {
     const receipt = this.acceptThreadDeleteCommand(input);
     if (receipt.status === "completed") return receipt;
     const result = { ok: true as const, deleted: true as const, threadId: receipt.threadId };
@@ -4637,6 +4638,7 @@ export class ConversationStore {
           "Thread delete receipt terminal transition was not atomic.",
         );
       }
+      beforeCommit?.(this.db);
       this.db.exec("COMMIT");
       this.invalidateThreadRunEventCaches(receipt.threadId);
     } catch (error) {

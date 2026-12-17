@@ -1,5 +1,5 @@
-import { Check, ChevronRight, Clock3, Image, LayoutTemplate, Plus, X } from "lucide-react";
-import { type ReactNode, type RefObject } from "react";
+import { Check, ChevronRight, Clock3, Image, LayoutTemplate, Plus, Users, X } from "lucide-react";
+import { type ReactNode, type RefObject, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { type SessionMode, togglePlusMenuSessionMode } from "../shared/session-mode";
 import { sessionModeUi } from "../shared/session-mode-ui";
@@ -18,6 +18,8 @@ interface MenuActions {
   onSelectMode: (sessionMode: SessionMode) => void;
   onPickImage: () => void;
   onOpenRoute: () => void;
+  onOpenSubagents?: (() => void) | undefined;
+  focusSubagents?: boolean | undefined;
   onAddScheduledMessage?: (() => void) | undefined;
   newConversation?: boolean | undefined;
 }
@@ -78,6 +80,7 @@ export function ComposerPlusMenu({
             }
             onPickImage={() => select(actions.onPickImage)}
             onOpenRoute={() => select(actions.onOpenRoute)}
+            onOpenSubagents={actions.onOpenSubagents ? () => select(actions.onOpenSubagents!) : undefined}
             onAddScheduledMessage={
               actions.onAddScheduledMessage ? () => select(actions.onAddScheduledMessage!) : undefined
             }
@@ -98,6 +101,8 @@ export function ComposerPlusMenuPanel({
   onSelectMode,
   onPickImage,
   onOpenRoute,
+  onOpenSubagents,
+  focusSubagents,
   onAddScheduledMessage,
   newConversation,
 }: MenuActions) {
@@ -160,19 +165,27 @@ export function ComposerPlusMenuPanel({
           onSelect={onAddScheduledMessage}
         />
       ) : null}
-      {showRoute ? (
+      {showRoute || onOpenSubagents ? (
         <>
           <li className="composer-plus-menu-section" role="presentation">
             {t("composer.plus.route")}
           </li>
-          <PlusMenuRow
+          {showRoute ? <PlusMenuRow
             icon={<LayoutTemplate size={18} aria-hidden />}
             label={t("composer.route.profiles")}
             description={t("composer.plus.routeHint")}
             next
             disabled={!canOpenRoute}
             onSelect={onOpenRoute}
-          />
+          /> : null}
+          {onOpenSubagents ? <PlusMenuRow
+            icon={<Users size={18} aria-hidden />}
+            label={t("composer.subagents")}
+            description={t("composer.plus.subagentsHint")}
+            next
+            autoFocus={focusSubagents}
+            onSelect={onOpenSubagents}
+          /> : null}
         </>
       ) : null}
     </ul>
@@ -186,26 +199,32 @@ function PlusMenuRow({
   selected = false,
   disabled = false,
   next,
+  autoFocus,
   toggle,
   onSelect,
 }: {
   icon: ReactNode;
   label: string;
-  description: string;
+  description?: string;
   selected?: boolean;
   disabled?: boolean;
   next?: boolean;
+  autoFocus?: boolean | undefined;
   toggle?: boolean;
   onSelect(): void;
 }) {
   const { t } = useTranslation();
+  const descriptionId = useId();
   return (
     <li role="none">
       <button
         type="button"
         role={toggle ? "menuitemcheckbox" : "menuitem"}
+        aria-label={label}
+        aria-describedby={description ? descriptionId : undefined}
         className={`composer-plus-menu-item${selected ? " is-selected" : ""}`}
         disabled={disabled}
+        data-panel-autofocus={autoFocus ? true : undefined}
         aria-checked={toggle ? selected : undefined}
         onClick={onSelect}
       >
@@ -213,7 +232,7 @@ function PlusMenuRow({
           {icon}
         </span>
         <span className="composer-plus-menu-item-label">{label}</span>
-        <span className="composer-plus-menu-item-description">{description}</span>
+        {description ? <span id={descriptionId} className="composer-plus-menu-item-description">{description}</span> : null}
         {selected ? (
           <span className="composer-plus-menu-item-check">
             <Check size={14} aria-hidden />

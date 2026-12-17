@@ -1,5 +1,8 @@
+import { isCodexNativeSubagent } from "./codex-native-subagents.js";
+export { CODEX_NATIVE_SUBAGENTS } from "./codex-native-subagents.js";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type { CodexGatewayApiCompat } from "../../shared/src";
 import type {
   EcoAgentInstanceConfig,
@@ -38,6 +41,34 @@ import { isThreadSubagentRoleEnabledForCodex } from "./subagent-availability.js"
 export const CODEX_EXPLORE_ROLE_ID = "explore";
 const CODEX_EXPLORE_TEMPLATE_ID = "builtin.coding.explore";
 const ECO_ROLE_BUNDLES_DIRNAME = "eco-agent-bundles";
+const ECO_SESSION_ROLE_DIRNAME = "mori-thread-agent-bundles";
+
+export const CODEX_SUBAGENT_DISABLED_FEATURES = ["shell_tool", "apps", "plugins"] as const;
+export type CodexSubagentDisabledFeature = (typeof CODEX_SUBAGENT_DISABLED_FEATURES)[number];
+
+export function resolveCodexSessionRoleBundleRoot(codexHomeDir: string, threadId: string): string {
+  if (!threadId.trim() || threadId.length > 512) throw new Error("A stable Mori thread ID is required for Codex role files.");
+  const scope = createHash("sha256").update(threadId).digest("hex").slice(0, 32);
+  return path.join(codexHomeDir, ECO_SESSION_ROLE_DIRNAME, scope);
+}
+
+async function requireOwnedDirectory(directory: string): Promise<void> {
+  const entry = await fs.lstat(directory);
+  if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error("Unsafe Codex role directory; no files were changed.");
+}
+
+export async function removeCodexSessionRoleBundles(codexHomeDir: string, threadId: string): Promise<void> {
+  const directory = resolveCodexSessionRoleBundleRoot(codexHomeDir, threadId);
+  try {
+    await requireOwnedDirectory(codexHomeDir);
+    await requireOwnedDirectory(path.dirname(directory));
+    await requireOwnedDirectory(directory);
+  } catch (error) {
+    if (isNodeError(error) && error.code === "ENOENT") return;
+    throw error;
+  }
+  await fs.rm(directory, { recursive: true, force: true });
+}
 
 const BUILTIN_EXPLORE_TOOL_POLICY: EcoToolPolicy = {
   sandboxMode: "read-only",
@@ -48,6 +79,12 @@ const BUILTIN_EXPLORE_TOOL_POLICY: EcoToolPolicy = {
 
 export interface SyncOrchestrationAgentsToCodexRolesInput {
   codexHomeDir: string;
+  /** Opt-in, conversation-owned derived files. Legacy/shared callers leave this unset. */
+  sessionRoleOwnerId?: string;
+  /** Only proven native reductions, keyed by Mori's exact agentKey. */
+  disabledRoleFeatures?: Readonly<Record<string, readonly CodexSubagentDisabledFeature[]>>;
+  /** Native account-verified role options. null deliberately inherits from the parent. */
+  nativeRoleReasoningEfforts?: Readonly<Record<string, string | null>>;
   orchestration: EcoOrchestrationConfig;
   templates: readonly EcoAgentTemplateConfig[];
   /** Global MCP definitions inherited by the thread before actor-specific policy is applied. */
@@ -87,7 +124,12 @@ export interface CodexMcpServerThreadDefinition extends Partial<CodexMcpServerVi
 }
 
 export interface CodexThreadConfigOverrides extends Record<string, unknown> {
-  model_providers?: Record<string, { capabilities: { remote_compaction: CodexRemoteCompactionSupport } }>;
+  model_providers?: Record<string, {
+    capabilities: { remote_compaction: CodexRemoteCompactionSupport };
+    http_headers?: Record<string, string>;
+    request_max_retries?: number;
+    stream_max_retries?: number;
+  }>;
   features?: {
     multi_agent: boolean;
     hooks: boolean;
@@ -299,6 +341,8 @@ export async function syncOrchestrationAgentsToCodexRoles(
         input.mcpServers ?? [],
         exploreToolPolicy,
         input.resolveSupportsImageInput?.(exploreAgent!.modelRef),
+        input.disabledRoleFeatures?.[exploreAgent!.agentKey],
+        input.nativeRoleReasoningEfforts?.[exploreAgent!.agentKey],
       ),
     });
   }
@@ -338,20 +382,35 @@ export async function syncOrchestrationAgentsToCodexRoles(
         input.mcpServers ?? [],
         toolPolicy,
         input.resolveSupportsImageInput?.(agent.modelRef),
+        input.disabledRoleFeatures?.[agent.agentKey],
+        input.nativeRoleReasoningEfforts?.[agent.agentKey],
       ),
     });
   }
 
   const bundleFingerprint = await fingerprintRoleBundle(drafts);
-  const agentsDir = path.join(input.codexHomeDir, ECO_ROLE_BUNDLES_DIRNAME, bundleFingerprint);
+  const sessionRoot = input.sessionRoleOwnerId
+    ? resolveCodexSessionRoleBundleRoot(input.codexHomeDir, input.sessionRoleOwnerId) : undefined;
+  const agentsDir = path.join(sessionRoot ?? path.join(input.codexHomeDir, ECO_ROLE_BUNDLES_DIRNAME), bundleFingerprint);
   const roles: SyncedCodexRole[] = [];
 
-  await removeLegacyDiscoveredEcoRoles(input.codexHomeDir);
-  await fs.mkdir(agentsDir, { recursive: true });
+  if (sessionRoot) {
+    // Publish a complete immutable generation at once. A failed write never
+    // leaves a partially registered roster; existing sessions keep their old paths.
+    const base = path.dirname(sessionRoot);
+    await fs.mkdir(base, { recursive: true, mode: 0o700 });
+    await requireOwnedDirectory(base);
+    await fs.mkdir(sessionRoot, { recursive: true, mode: 0o700 });
+    await requireOwnedDirectory(sessionRoot);
+    await publishSessionRoleBundle(sessionRoot, agentsDir, drafts);
+  } else {
+    await removeLegacyDiscoveredEcoRoles(input.codexHomeDir);
+    await fs.mkdir(agentsDir, { recursive: true });
+  }
 
   for (const draft of drafts) {
     const rolePath = path.join(agentsDir, `${draft.roleId}.toml`);
-    await writeImmutableRoleFile(rolePath, draft.toml);
+    if (!sessionRoot) await writeImmutableRoleFile(rolePath, draft.toml);
     roles.push({
       agentKey: draft.agentKey,
       roleId: draft.roleId,
@@ -363,11 +422,11 @@ export async function syncOrchestrationAgentsToCodexRoles(
       providerId: draft.providerId,
       ...(draft.apiCompat && { apiCompat: draft.apiCompat }),
       sandboxMode: draft.sandboxMode,
-      // Native children inherit the live parent turn's sandbox/approval policy.
-      // Keep role files stable across composer mode switches; only resumed
-      // child turns need the current mode in their per-turn runtime policy.
+      // Native children inherit the live parent turn's policy. Mori's role
+      // gate uses the configured ceiling; resumed children also need a
+      // per-turn sandbox that cannot be widened by the parent's approval mode.
       toolPolicy: input.executionConfirmationMode
-        ? applyCodexExecutionConfirmation(draft.toolPolicy, input.executionConfirmationMode)
+        ? constrainRoleExecutionConfirmation(draft.toolPolicy, input.executionConfirmationMode)
         : cloneEcoToolPolicy(draft.toolPolicy),
     });
   }
@@ -657,6 +716,38 @@ async function fingerprintRoleBundle(drafts: readonly CodexRoleDraft[]): Promise
   return hash.digest("hex").slice(0, 24);
 }
 
+async function publishSessionRoleBundle(root: string, target: string, drafts: readonly CodexRoleDraft[]): Promise<void> {
+  const verify = async () => {
+    await requireOwnedDirectory(target);
+    for (const draft of drafts) {
+      const rolePath = path.join(target, `${draft.roleId}.toml`);
+      const stat = await fs.lstat(rolePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || await fs.readFile(rolePath, "utf8") !== draft.toml) {
+        throw new Error("Codex 会话角色文件与快照不一致；不会覆盖或改用旧配置。");
+      }
+    }
+  };
+  try {
+    await requireOwnedDirectory(target);
+  } catch (error) {
+    if (!isNodeError(error) || error.code !== "ENOENT") throw error;
+    const staged = await fs.mkdtemp(path.join(root, ".prepare-"));
+    try {
+      for (const draft of drafts) {
+        await fs.writeFile(path.join(staged, `${draft.roleId}.toml`), draft.toml, { flag: "wx", mode: 0o600 });
+      }
+      try {
+        await fs.rename(staged, target);
+      } catch (renameError) {
+        if (!isNodeError(renameError) || !["EEXIST", "ENOTEMPTY"].includes(renameError.code ?? "")) throw renameError;
+      }
+    } finally {
+      await fs.rm(staged, { recursive: true, force: true });
+    }
+  }
+  await verify();
+}
+
 async function writeImmutableRoleFile(rolePath: string, contents: string): Promise<void> {
   try {
     await fs.writeFile(rolePath, contents, { encoding: "utf8", flag: "wx" });
@@ -680,13 +771,14 @@ export function buildCodexRoleToml(input: {
   candidateModelId?: string;
   roleId: string;
   description: string;
-  developerInstructions: string;
+  developerInstructions?: string;
   modelId: string;
   providerId: string;
   apiCompat?: CodexGatewayApiCompat;
   reasoningEffort?: string;
   serviceTier?: "fast" | "ultrafast" | "default";
   supportsImageInput?: boolean;
+  disabledNativeFeatures?: readonly CodexSubagentDisabledFeature[];
   toolPolicy: EcoToolPolicy;
   mcpVisibility?: Readonly<Record<string, CodexMcpServerVisibilityOverride>>;
   mcpServers?: readonly CodexMcpServerForConfigSync[];
@@ -705,7 +797,8 @@ export function buildCodexRoleToml(input: {
     "# Generated by Mori. Upstream secrets stay in ProviderStore / eco-gateway.",
     `name = ${tomlString(input.roleId)}`,
     `description = ${tomlString(input.description)}`,
-    `developer_instructions = ${tomlString(input.developerInstructions)}`,
+    ...(input.developerInstructions !== undefined
+      ? [`developer_instructions = ${tomlString(input.developerInstructions)}`] : []),
     `model = ${tomlString(modelValue)}`,
     `model_provider = ${tomlString(modelProviderValue)}`,
     `sandbox_mode = ${tomlString(permission.sandbox_mode)}`,
@@ -725,6 +818,9 @@ export function buildCodexRoleToml(input: {
     "[features]",
     `view_image = ${isBuiltInOpenAi && input.supportsImageInput !== false ? "true" : "false"}`,
   );
+  for (const feature of CODEX_SUBAGENT_DISABLED_FEATURES) {
+    if (input.disabledNativeFeatures?.includes(feature)) lines.push(`${feature} = false`);
+  }
   if (permission.sandbox_workspace_write) {
     lines.push(
       "",
@@ -789,9 +885,13 @@ function buildCodexRole(
   mcpServers: readonly CodexMcpServerForConfigSync[],
   toolPolicy: EcoToolPolicy,
   supportsImageInput?: boolean,
+  disabledNativeFeatures?: readonly CodexSubagentDisabledFeature[],
+  nativeReasoningEffort?: string | null,
 ): BuiltCodexRole {
   const description = redactKnownSecrets(buildRoleDescription(agent, template), secretsToRedact);
-  const developerInstructions = redactKnownSecrets(
+  // Keep the parent's native instructions for these roles, even when Mori
+  // supplies a per-session override to pin the chosen model and tool limits.
+  const developerInstructions = isCodexNativeSubagent(template.id, agent.agentKey) ? undefined : redactKnownSecrets(
     buildDeveloperInstructions(agent, template, roleId),
     secretsToRedact,
   );
@@ -809,13 +909,14 @@ function buildCodexRole(
     toml: buildCodexRoleToml({
       roleId,
       description,
-      developerInstructions,
+      ...(developerInstructions !== undefined ? { developerInstructions } : {}),
       ...(agent.modelRef.candidateModelId ? { candidateModelId: agent.modelRef.candidateModelId } : {}),
       modelId: redactKnownSecrets(modelId, secretsToRedact),
       providerId: redactKnownSecrets(providerId, secretsToRedact),
       ...(apiCompat && { apiCompat }),
       ...(supportsImageInput !== undefined && { supportsImageInput }),
-      ...withCodexReasoningEffort(agent.modelRef.thinkingEffort),
+      ...(disabledNativeFeatures?.length ? { disabledNativeFeatures } : {}),
+      ...withCodexReasoningEffort(nativeReasoningEffort === null ? undefined : nativeReasoningEffort ?? agent.modelRef.thinkingEffort),
       ...(agent.modelRef.serviceTier ? { serviceTier: agent.modelRef.serviceTier } : {}),
       toolPolicy,
       mcpVisibility,
@@ -831,6 +932,8 @@ function buildExploreCodexRole(
   mcpServers: readonly CodexMcpServerForConfigSync[],
   toolPolicy: EcoToolPolicy = BUILTIN_EXPLORE_TOOL_POLICY,
   supportsImageInput?: boolean,
+  disabledNativeFeatures?: readonly CodexSubagentDisabledFeature[],
+  nativeReasoningEffort?: string | null,
 ): BuiltCodexRole {
   const modelId = requireModelId(modelRef.modelId, CODEX_EXPLORE_ROLE_ID);
   const providerId = requireProviderId(modelRef.providerId, CODEX_EXPLORE_ROLE_ID);
@@ -853,9 +956,10 @@ function buildExploreCodexRole(
       modelId: redactKnownSecrets(modelId, secretsToRedact),
       providerId: redactKnownSecrets(providerId, secretsToRedact),
       ...(apiCompat && { apiCompat }),
-      ...withCodexReasoningEffort(modelRef.thinkingEffort),
+      ...withCodexReasoningEffort(nativeReasoningEffort === null ? undefined : nativeReasoningEffort ?? modelRef.thinkingEffort),
       ...(modelRef.serviceTier ? { serviceTier: modelRef.serviceTier } : {}),
       ...(supportsImageInput !== undefined && { supportsImageInput }),
+      ...(disabledNativeFeatures?.length ? { disabledNativeFeatures } : {}),
       toolPolicy,
       mcpVisibility,
       mcpServers,
@@ -930,6 +1034,25 @@ function resolveEffectiveAgentToolPolicy(
 ): EcoToolPolicy {
   const basePolicy = hasConfiguredToolPolicy(agent.tools) ? agent.tools : template.defaultTools;
   return normalizeEcoToolPolicy(basePolicy, { allowSpawnDefault: template.allowDelegation });
+}
+
+function constrainRoleExecutionConfirmation(
+  rolePolicy: EcoToolPolicy,
+  mode: CodexExecutionConfirmationMode,
+): EcoToolPolicy {
+  const parentMode = applyCodexExecutionConfirmation(rolePolicy, mode);
+  const { networkAccess: roleNetwork, ...role } = cloneEcoToolPolicy(rolePolicy);
+  const sandboxMode = role.sandboxMode === "read-only" || parentMode.sandboxMode === "danger-full-access"
+    ? role.sandboxMode : parentMode.sandboxMode;
+  return {
+    ...role,
+    sandboxMode,
+    approvalPolicy: sandboxMode === "read-only" || role.approvalPolicy === "never" || parentMode.approvalPolicy === "never"
+      ? "never" : "on-request",
+    ...(sandboxMode === "workspace-write" ? {
+      networkAccess: roleNetwork === true && parentMode.sandboxMode === "danger-full-access",
+    } : {}),
+  };
 }
 
 function hasConfiguredToolPolicy(policy: unknown): boolean {

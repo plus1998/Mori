@@ -64,3 +64,28 @@ test("spawn payload queue purges failed-call leftovers after the TTL", async () 
   expect(purgeExpiredCodexSpawnPayloadsSync(codexHomeDir, 3_601_001)).toBe(1);
   expect(await fs.readdir(codexSpawnRoleQueuePath(codexHomeDir))).toHaveLength(1);
 });
+
+test("project receipts isolate the native parent session, turn and tool call without consuming legacy leftovers", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "mori-project-spawn-queue-"));
+  try {
+    const call = { toolUseId: "reused-native-call-id" };
+    const old = { ...call, sessionId: "same-parent", turnId: "old-parent-turn" };
+    const current = { ...call, sessionId: "same-parent", turnId: "new-parent-turn" };
+    const other = { ...call, sessionId: "different-parent", turnId: "new-parent-turn" };
+    writeCodexSpawnPayloadSync(home, { ...call, agentRole: "legacy" });
+    writeCodexSpawnPayloadSync(home, { ...old, agentRole: "stale" });
+    writeCodexSpawnPayloadSync(home, { ...current, agentRole: "coder" });
+    writeCodexSpawnPayloadSync(home, { ...other, agentRole: "explorer" });
+    expect(() => writeCodexSpawnPayloadSync(home, { ...current, agentRole: "duplicate" })).toThrow();
+    expect(dequeueCodexSpawnPayloadMatchingSync(home, {
+      ...call, sessionId: "same-parent", turnId: "unknown-turn", projectOnly: true,
+    })).toBeUndefined();
+    expect(dequeueCodexSpawnPayloadMatchingSync(home, { ...old, projectOnly: true })).toEqual({ ...old, agentRole: "stale" });
+    expect(dequeueCodexSpawnPayloadMatchingSync(home, { ...old, projectOnly: true })).toBeUndefined();
+    expect(dequeueCodexSpawnPayloadMatchingSync(home, { ...current, projectOnly: true })).toEqual({ ...current, agentRole: "coder" });
+    expect(dequeueCodexSpawnPayloadMatchingSync(home, { ...other, projectOnly: true })).toEqual({ ...other, agentRole: "explorer" });
+    expect(dequeueCodexSpawnPayloadMatchingSync(home, call)).toEqual({ ...call, agentRole: "legacy" });
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});

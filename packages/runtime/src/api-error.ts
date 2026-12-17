@@ -270,7 +270,7 @@ export function formatApiErrorUserMessage(info: ThreadApiErrorInfo): string {
     normalized.includes("unsupported input item type: agent_message") ||
     normalized.includes("unsupported content part type: encrypted_content")
   ) {
-    return "当前 Provider 不支持 Codex 子代理的加密 agent_message；请改用 PI/Claude 或支持 Codex Multi-Agent 的 Responses Provider。";
+    return "当前 Provider 不支持 Codex SubAgents 的加密 agent_message；请改用 PI/Claude 或支持 Codex Multi-Agent 的 Responses Provider。";
   }
 
   if (code === "upstream_error" || (status === 502 && !info.message)) {

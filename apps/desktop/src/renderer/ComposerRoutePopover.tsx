@@ -78,7 +78,7 @@ export function MainModelControl({ model, coreKind, disabled, invalid, invalidLa
   </div>;
 }
 
-interface ComposerRoutePopoverProps extends CompositionControlHandlers {
+interface ComposerRoutePopoverProps extends Omit<CompositionControlHandlers, "onSelectSubagents"> {
   open: boolean;
   settings: ModelSettingsSnapshot;
   runtimeConfig?: ThreadRuntimeConfig | undefined;
@@ -136,7 +136,6 @@ export function ComposerRoutePopover({
   onSelectMainModel,
   onAddProvider,
   onSelectMainPrompt,
-  onSelectSubagents,
   onSelectAuxiliaryModel,
   onSelectApprovalModel,
   onSelectVisionModel,
@@ -194,7 +193,6 @@ export function ComposerRoutePopover({
         onManageAccounts={onManageAccounts}
         onSelectMainModel={onSelectMainModel}
         onSelectMainPrompt={onSelectMainPrompt}
-        onSelectSubagents={onSelectSubagents}
         onSelectAuxiliaryModel={onSelectAuxiliaryModel}
         onSelectApprovalModel={onSelectApprovalModel}
         onSelectVisionModel={onSelectVisionModel}
@@ -288,7 +286,7 @@ function ComposerRouteCompositionControls({
   coreKind?: string | undefined;
   onAddProvider: () => void;
   onManageAccounts: () => void;
-} & CompositionControlHandlers) {
+} & Omit<CompositionControlHandlers, "onSelectSubagents"> & Partial<Pick<CompositionControlHandlers, "onSelectSubagents">>) {
   const { t } = useTranslation();
   const mainAgentPrompts = (settings.mainAgentPrompts ?? []).filter(
     (prompt) => prompt.mode === "custom_append",
@@ -408,7 +406,7 @@ function ComposerRouteCompositionControls({
               ))}
             </ComposerFieldSelect>
           </div>
-          <div className="composer-route-prompt-control">
+          {onSelectSubagents ? <div className="composer-route-prompt-control">
             <span className="composer-route-prompt-label">{t("composer.route.subagentOrchestration")}</span>
             <ComposerFieldSelect
               value={subagentOrchestrationId}
@@ -435,7 +433,7 @@ function ComposerRouteCompositionControls({
                 </option>
               ))}
             </ComposerFieldSelect>
-          </div>
+          </div> : null}
         </>
       ) : null}
     </div>

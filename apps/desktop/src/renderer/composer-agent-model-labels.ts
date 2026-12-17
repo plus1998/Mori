@@ -24,6 +24,7 @@ export interface ComposerAgentModelLabel {
   role: RuntimeAgentRole;
   displayName: string;
   modelId?: string | undefined;
+  nativeCodex?: boolean;
   title: string;
   main: boolean;
   subagentRole?: SubagentRole | undefined;

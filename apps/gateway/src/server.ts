@@ -20,13 +20,24 @@ export type GatewayLogFn = (message: string) => void;
 export interface EcoGatewayServer {
   port: number;
   /** In-process request handler (Bridge / embedded callers). */
-  handleRequest: (request: Request, provider?: GatewayProvider) => Response | Promise<Response>;
+  handleRequest: GatewayFetchHandler;
   stop: () => void;
   getProviders: () => GatewayProvider[];
   setProviders: (providers: GatewayProvider[]) => void;
   setCredentialResolver: (resolver: GatewayConfig["resolveCredential"]) => void;
   setCredentialReporter: (reporter: GatewayConfig["reportCredentialResult"]) => void;
 }
+
+/** The binding is provided by the local Bridge after candidate/actor resolution, never by public HTTP. */
+export interface CodexGatewayRequestBoundary {
+  accountId?: string;
+  /** Ordinary (non-lease) turn with an identity matched against the native host registry. */
+  scoped?: false;
+  verifiedReasoningThreadId?: string;
+}
+export type GatewayFetchHandler = (
+  request: Request, provider?: GatewayProvider, candidateId?: string, codexBoundary?: CodexGatewayRequestBoundary,
+) => Response | Promise<Response>;
 
 export interface StartEcoGatewayOptions {
   fetchImpl?: typeof fetch;
@@ -61,9 +72,9 @@ export function createGatewayFetchHandler(
   onProvidersChanged?: (providers: readonly GatewayProvider[]) => void,
   resolveEcoThreadIdFromCodex?: (codexThreadId: string) => string | undefined,
   onToolWriteStarted?: GatewayToolWriteObserver,
-): (request: Request, provider?: GatewayProvider) => Response | Promise<Response> {
+): GatewayFetchHandler {
   const sharedConfig = config;
-  return async (request: Request, provider?: GatewayProvider) => {
+  return async (request, provider, candidateId, codexBoundary) => {
     request.signal.throwIfAborted();
     // Auxiliary requests (e.g. Git diffs) must not persist prompts or provider
     // error bodies. Consume this local marker before any upstream header copy.
@@ -78,6 +89,15 @@ export function createGatewayFetchHandler(
     let config = provider ? { ...sharedConfig, providers: [normalizeProvider(provider)] } : sharedConfig;
     // Account state can persist subscription errors. Keep the machine code
     // for cooldown / quota policy, not a provider's echo of the request.
+    const accountId = codexBoundary?.accountId;
+    const scoped = codexBoundary !== undefined && codexBoundary.scoped !== false;
+    if (scoped) config = { ...config, scopedCodexGeneration: true };
+    const resolveCredential = config.resolveCredential;
+    if (accountId && resolveCredential)
+      config = { ...config, resolveCredential: input => resolveCredential({ ...input, boundAccountId: accountId }) };
+    const routeFetch: typeof fetch = scoped
+      ? (input, init) => fetchImpl(input, { ...init, redirect: "error" })
+      : fetchImpl;
     const report = config.reportCredentialResult;
     if (omitContent && report) {
       config = {
@@ -112,12 +132,14 @@ export function createGatewayFetchHandler(
       const response = await handlePostResponses(
         request,
         config,
-        fetchImpl,
+        routeFetch,
         onLog,
         onUsage,
         onRequestLifecycle,
         resolveEcoThreadIdFromCodex,
         onToolWriteStarted,
+        candidateId,
+        codexBoundary?.verifiedReasoningThreadId,
       );
       onLog(`POST ${path} → ${response.status} (${Date.now() - startedAt}ms)`);
       return response;
@@ -127,7 +149,7 @@ export function createGatewayFetchHandler(
       const response = await handlePostResponsesCompact(
         request,
         config,
-        fetchImpl,
+        routeFetch,
         onLog,
         onUsage,
         onRequestLifecycle,

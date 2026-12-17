@@ -9,8 +9,16 @@ import {
   enrichResolvedRouteWithCodexTurnIdentity,
   parseCodexTurnMetadataHeader,
 } from "../codex-turn-metadata.js";
+import {
+  classifyCodexDelegationFailure,
+  safeCodexDelegationError,
+  safeCodexDelegationLifecycleEvent,
+  startCodexDelegationDiagnostic,
+} from "../codex-delegation-diagnostics.js";
+import { createCodexAnthropicReasoningProof, prepareCodexProtectedReasoning } from "../codex-reasoning-provenance.js";
 import { resolveEcoMcpHubNamespace } from "../mori-mcp-hub-fixup.js";
 import { rejectDisabledModelImageInput } from "../image-input-policy.js";
+import { unsupportedCodexHistoryType, type CodexUnsupportedHistoryType } from "../codex-history-compatibility.js";
 import { applyModelOutputLimit, withDynamicOutputBudget } from "../model-output-limit.js";
 import {
   buildResolveProviderRouteOptions,
@@ -71,6 +79,8 @@ export async function handlePostResponses(
   onRequestLifecycle?: GatewayRequestLifecycleObserver,
   resolveEcoThreadIdFromCodex?: (codexThreadId: string) => string | undefined,
   onToolWriteStarted?: GatewayToolWriteObserver,
+  verifiedCandidateId?: string,
+  verifiedReasoningThreadId?: string,
 ): Promise<Response> {
   let body: ResponsesRequest;
   try {
@@ -126,19 +136,70 @@ export async function handlePostResponses(
     }
     throw error;
   }
+  const delegationDiagnostic = startCodexDelegationDiagnostic({
+    requestInput: body.input,
+    metadata: codexTurnMetadata,
+    upstreamKind: route.upstreamKind,
+    candidateId: verifiedCandidateId,
+    emit: config.observeCodexDelegation,
+  });
+  // Provider errors can echo task content. Do not dump them to the usual
+  // debug log for observed V2 delegations; keep only the diagnostic summary.
+  if (delegationDiagnostic) onLog = () => undefined;
   const imageRejection = rejectDisabledModelImageInput(route, body);
-  if (imageRejection) return imageRejection;
+  if (imageRejection) {
+    delegationDiagnostic?.blocked("protocol");
+    return imageRejection;
+  }
   route = enrichResolvedRouteWithCodexTurnIdentity(route, codexTurnMetadata);
+  if (config.scopedCodexGeneration) route.singleUpstreamAttempt = true;
   try {
     route = await resolveRouteCredential(route, config, request);
     onUsage = withCredentialUsageAccount(route, onUsage);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     onLog(`credential resolution failed provider=${route.provider.id}: ${message}`);
-    return credentialResolutionErrorResponse(error);
+    const rejection = credentialResolutionErrorResponse(error);
+    const code = rejection.headers.get("x-eco-upstream-error-code");
+    delegationDiagnostic?.blocked(classifyCodexDelegationFailure(
+      rejection.status, "admission", code ? { code, message: "" } : undefined,
+    ));
+    return rejection;
+  }
+  const convertsCodexHistory = Boolean(config.scopedCodexGeneration || codexTurnMetadata) &&
+    (route.upstreamKind === "openai-chat" || route.upstreamKind === "anthropic-messages");
+  const reasoningProof = createCodexAnthropicReasoningProof({
+    key: config.codexReasoningKey, nativeThreadId: verifiedReasoningThreadId,
+    candidateId: verifiedCandidateId, route, headers: request.headers,
+  });
+  const protectedHistory = prepareCodexProtectedReasoning(body.input, reasoningProof, convertsCodexHistory);
+  if ("unsupported" in protectedHistory) {
+    delegationDiagnostic?.blocked("protocol");
+    return unsupportedCodexAdaptationResponse(route, "reasoning.encrypted_content", body.stream === true);
+  }
+  if (protectedHistory.changed) {
+    body = { ...body, input: protectedHistory.input as ResponsesRequest["input"] };
+    // Do not retry without the reasoning, follow redirects to another origin,
+    // or retain an upstream error that might echo this protected state.
+    route.singleUpstreamAttempt = true;
+    const forward = fetchImpl;
+    fetchImpl = (input, init) => forward(input, { ...init, redirect: "error" });
+    onLog = () => undefined;
+  }
+  if (convertsCodexHistory) {
+    const delegatedInput = adaptCodexDelegationInput(body.input);
+    if ("unsupported" in delegatedInput) {
+      delegationDiagnostic?.blocked("protocol");
+      return unsupportedCodexAdaptationResponse(route, delegatedInput.unsupported, body.stream === true);
+    }
+    if (delegatedInput.changed) body = { ...body, input: delegatedInput.input as ResponsesRequest["input"] };
   }
   applyModelOutputLimit(body as unknown as Record<string, unknown>, route, "max_output_tokens");
-  fetchImpl = withDynamicOutputBudget(fetchImpl, route, config, request.signal, onLog);
+  const { countInputTokens: _counter, ...noProviderCount } = config;
+  // Protected state is returned only to the verified generation endpoint,
+  // not even to its optional token-counting endpoint.
+  fetchImpl = withDynamicOutputBudget(fetchImpl, route,
+    protectedHistory.containsProtected ? noProviderCount : config, request.signal, onLog);
   // The ChatGPT subscription Responses preview rejects max_output_tokens.
   // Pi/Codex send native Responses requests with this field, so remove it
   // after routing (where authMethod is known) before applying the preview
@@ -148,6 +209,7 @@ export async function handlePostResponses(
   }
   const policyError = validateChatGptResponsesRequest(route.provider, body);
   if (policyError) {
+    delegationDiagnostic?.blocked("protocol");
     onLog(`ChatGPT subscription request rejected provider=${route.provider.id}: ${policyError}`);
     return Response.json({ error: { message: policyError, type: "unsupported_request" } }, { status: 400 });
   }
@@ -160,6 +222,7 @@ export async function handlePostResponses(
     hasCompactionTrigger(body.input) &&
     (route.upstreamKind === "openai-chat" || route.upstreamKind === "anthropic-messages")
   ) {
+    delegationDiagnostic?.blocked("protocol");
     onLog(
       `responses compaction trigger unsupported provider=${route.provider.id} kind=${route.upstreamKind}`,
     );
@@ -178,10 +241,18 @@ export async function handlePostResponses(
     route,
     "responses",
     onLog,
-    onRequestLifecycle,
-    config.reportCredentialResult,
+    delegationDiagnostic || protectedHistory.containsProtected
+      ? (event) => {
+          delegationDiagnostic?.observe(event);
+          return onRequestLifecycle?.(safeCodexDelegationLifecycleEvent(event));
+        }
+      : onRequestLifecycle,
+    (delegationDiagnostic || protectedHistory.containsProtected) && config.reportCredentialResult
+      ? (result) => config.reportCredentialResult?.(result.error
+        ? { ...result, error: safeCodexDelegationError(result.statusCode, "response", result.error) }
+        : result)
+      : config.reportCredentialResult,
   );
-
 
   let upstreamResponse: Response;
   switch (route.upstreamKind) {
@@ -197,6 +268,7 @@ export async function handlePostResponses(
         config.userAgentDefault,
         lifecycle,
         onToolWriteStarted,
+        { proof: reasoningProof, privateInput: protectedHistory.containsProtected },
       );
       break;
     case "responses":
@@ -313,6 +385,11 @@ export async function handlePostResponsesCompact(
     }
     throw error;
   }
+  // A locally sealed Anthropic item cannot be submitted to native Responses
+  // compaction, even if the client changes the generation protocol.
+  if ("unsupported" in prepareCodexProtectedReasoning(body.input, undefined, false)) {
+    return unsupportedCodexAdaptationResponse(route, "reasoning.encrypted_content", false);
+  }
   const imageRejection = rejectDisabledModelImageInput(route, body);
   if (imageRejection) return imageRejection;
   route = enrichResolvedRouteWithCodexTurnIdentity(route, codexTurnMetadata);
@@ -324,7 +401,8 @@ export async function handlePostResponsesCompact(
     return credentialResolutionErrorResponse(error);
   }
 
-  if (route.upstreamKind !== "responses" && route.upstreamKind !== "gateway-delegated") {
+  if ((route.upstreamKind !== "responses" && route.upstreamKind !== "gateway-delegated") ||
+      route.provider.authMethod === "chatgpt_subscription") {
     onLog(`POST /v1/responses/compact unsupported provider=${route.provider.id} kind=${route.upstreamKind}`);
     return unsupportedCompactionResponse(
       route,
@@ -380,6 +458,7 @@ export async function handlePostResponsesCompact(
       },
       lifecycle,
       onLog,
+      ...(config.scopedCodexGeneration ? { maxAttempts: 1 } : {}),
       httpFailureContext: { route, upstreamUrl },
     });
   } catch (error) {
@@ -572,6 +651,65 @@ function hasCompactionTrigger(input: unknown): boolean {
     Array.isArray(parsedInput) &&
     parsedInput.some((item) => isRecord(item) && item.type === "compaction_trigger")
   );
+}
+
+type CodexAdaptationError = CodexUnsupportedHistoryType | "agent_message" | "agent_message.encrypted_content" |
+  "reasoning.encrypted_content" | "encrypted_content" | "compaction";
+
+function adaptCodexDelegationInput(input: unknown):
+  { input: unknown; changed: boolean } | { unsupported: CodexAdaptationError } {
+  let items = input;
+  if (typeof input === "string") {
+    try { items = JSON.parse(input) as unknown; } catch { /* ordinary Responses text input */ }
+    if (!Array.isArray(items)) return {
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: input }] }],
+      changed: true,
+    };
+  }
+  if (!Array.isArray(items)) return { input, changed: false };
+  const converted: unknown[] = [];
+  let changed = false;
+  for (const item of items) {
+    if (!isRecord(item)) { converted.push(item); continue; }
+    const content = Array.isArray(item.content) ? item.content : undefined;
+    const opaqueContent = Boolean(item.encrypted_content) || content?.some(part => isRecord(part) &&
+      (part.type === "encrypted_content" || Boolean(part.encrypted_content)));
+    if (item.type === "agent_message") {
+      if (opaqueContent) return { unsupported: "agent_message.encrypted_content" };
+      // This deliberately handles only a text-only message with no extra
+      // nonstandard fields. Never drop sender/recipient data silently.
+      if (!content?.length || Object.keys(item).some(key => !["type", "id", "role", "status", "content"].includes(key)) ||
+          !content.every(part => isRecord(part) && ["input_text", "output_text", "text"].includes(String(part.type)) &&
+            typeof part.text === "string" && Object.keys(part).every(key => key === "type" || key === "text")))
+        return { unsupported: "agent_message" };
+      converted.push({ type: "message", role: "user",
+        content: content.map(part => ({ type: "input_text", text: part.text })) });
+      changed = true;
+    } else {
+      if (item.type === "compaction") return { unsupported: "compaction" };
+      if (opaqueContent && item.type !== "reasoning") return { unsupported: "encrypted_content" };
+      // Both compatibility request converters can silently skip native tool
+      // history (e.g. an already completed web_search_call). Do not send a
+      // rewritten transcript when that history has no lossless mapping.
+      const historyError = unsupportedCodexHistoryType(item);
+      if (historyError) return { unsupported: historyError };
+      converted.push(item);
+    }
+  }
+  return { input: changed ? converted : input, changed };
+}
+
+function unsupportedCodexAdaptationResponse(route: ResolvedProviderRoute, item: CodexAdaptationError, stream: boolean): Response {
+  const code = "codex_incompatible_item";
+  const message = item === "reasoning.encrypted_content"
+    ? `Provider ${route.provider.id} · model ${route.upstreamModelId}: cannot verify and restore Codex item ${item} on this connection.`
+    : `Provider ${route.provider.id} · model ${route.upstreamModelId}: ${route.upstreamKind} cannot convert Codex item ${item} without losing data.`;
+  const headers = { "x-eco-upstream-error-code": code, "x-eco-error-origin": "gateway" };
+  if (stream) return new Response(responsesFailedSse(message, code), {
+    headers: { ...headers, "content-type": "text/event-stream", "cache-control": "no-cache" },
+  });
+  return Response.json({ error: { code, type: "unsupported_error", message,
+    providerId: route.provider.id, model: route.upstreamModelId, item } }, { status: 400, headers });
 }
 
 function unsupportedCompactionResponse(route: ResolvedProviderRoute, reason: string): Response {

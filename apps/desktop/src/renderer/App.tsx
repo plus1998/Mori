@@ -87,7 +87,6 @@ import {
   Activity,
   UsersRound,
   ArrowUp,
-  BookOpen,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -377,7 +376,15 @@ import { useClarificationComposer } from "./use-clarification-composer";
 import { ComposerAcpModelTrigger } from "./ComposerAcpModelTrigger";
 import { formatAcpModelLabel } from "./acp-model-display";
 import type { AntigravityModelCatalog } from "../shared/ipc";
-import { ComposerAgentModels } from "./ComposerAgentModels";
+import { ComposerSubagentsPanel, ComposerSubagentsTrigger, useSubagentRosterStatus } from "./ComposerAgentModels";
+import { projectSubagentReferences, useProjectSubagentControls } from "./project-subagent-controls";
+import {
+  insertPickedSubagentDraft,
+  matchExplicitProjectSubagents,
+  readPickedSubagentDraft,
+  readPickedSubagentsDraft,
+} from "../shared/mori-subagent-mention";
+import { MoriSubagentsRoleSettings } from "./MoriSubagentsRoleSettings";
 import { ComposerBashReviewToggle } from "./ComposerBashReviewToggle";
 import { ComposerFloatingSettings } from "./ComposerFloatingSettings";
 import { FloatingConversation } from "./FloatingConversation";
@@ -827,7 +834,7 @@ type SettingsSectionId =
   | "centerServer"
   | "defaultAgent"
   | "contextWindow"
-  | "agentLibrary"
+  | "projectSubagents"
   | "orchestrationComponents"
   | "multiAgents"
   | "skills"
@@ -1393,7 +1400,7 @@ function App() {
     const offProject = window.eco?.onMoriAssistantProjectOpenRequested?.(path => moriProjectOpenRef.current(path));
     return () => { offOpen?.(); offTask?.(); offProject?.(); };
   }, []);
-  const { t } = useTranslation();
+  const { t, i18n: uiI18n } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moriSettingsTabRequest, setMoriSettingsTabRequest] = useState<{
     tab?: MoriAssistantSettingsTab;
@@ -1461,6 +1468,10 @@ function App() {
       if (location) {
         setSettingsSearch("");
         openAboutMori(location);
+      } else if (/^#(?:settings[-/])?(?:agent-?library|project-?subagents|subagents)$/i.test(hash)) {
+        setSettingsSection("projectSubagents");
+        setSettingsSearch("");
+        setSettingsOpen(true);
       } else if (isRetiredGatewayProxyHash(hash)) {
         setModelsSettingsTab("providers");
         setSettingsSection("providers");
@@ -1669,6 +1680,7 @@ function App() {
           },
           { id: "defaultAgent", label: t("settings.defaultAgent"), icon: Cpu },
           { id: "multiAgents", label: "Multi-Agents", icon: UsersRound, keywords: ["multi agents", "多代理", "多会话"] },
+          { id: "projectSubagents", label: t("settings.subagents"), icon: UsersRound, keywords: ["子代理", "子 Agent", "子Agents", "Agent 库", "Agent库", "agent library", "agentLibrary", "subagent"] },
           {
             id: "contextWindow",
             label: t("settings.contextWindow"),
@@ -1728,7 +1740,6 @@ function App() {
       {
         label: t("settings.group.coding"),
         sections: [
-          { id: "agentLibrary", label: t("settings.agentLibrary"), icon: BookOpen },
           { id: "skills", label: t("settings.skills.store"), icon: Sparkles },
           { id: "git", label: "Git", icon: GitBranch },
           {
@@ -1860,6 +1871,9 @@ function App() {
   const [isSavingIntegratedWebSearchSettings, setIsSavingIntegratedWebSearchSettings] = useState(false);
   const [composerPlusMenuOpen, setComposerPlusMenuOpen] = useState(false);
   const [composerRoutePopoverOpen, setComposerRoutePopoverOpen] = useState(false);
+  const [composerSubagentsOrigin, setComposerSubagentsOrigin] = useState<"plus" | "toolbar">();
+  const [composerPlusReturnToSubagents, setComposerPlusReturnToSubagents] = useState(false);
+  const composerSubagentsButtonRef = useRef<HTMLButtonElement>(null);
   const [modelsSettingsTab, setModelsSettingsTab] = useState<ModelsSettingsTab>("subagents");
   const [modelsSettingsChatGptAccountId, setModelsSettingsChatGptAccountId] = useState<string>();
   const composerPlusButtonRef = useRef<HTMLButtonElement>(null);
@@ -1878,6 +1892,7 @@ function App() {
   const [composerAttachments, setComposerAttachments] = useState<ComposerImageAttachment[]>([]);
   const [plannerCapability, setPlannerCapability] = useState<RouteCapabilityHint>();
   const [composerImageNotice, setComposerImageNotice] = useState<string>();
+  const [subagentSendProblem, setSubagentSendProblem] = useState<{ contextKey?: string | undefined; message: string }>();
   const [isOpening, setIsOpening] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const composerWorktreeCheckPendingRef = useRef(false);
@@ -5773,6 +5788,8 @@ function App() {
     setComposerPlusMenuOpen(false);
     setComposerRoutePopoverOpen(false);
     setScheduledMessageEditor(undefined);
+    setComposerSubagentsOrigin(undefined);
+    setComposerPlusReturnToSubagents(false);
   }, [activeThread?.id, currentProjectPath]);
 
   // Cursor ACP is available when CLI probe succeeds (legacy acpAgentsEnabled switch has no UI).
@@ -6636,7 +6653,10 @@ function App() {
   ): void {
     if (contextKey) {
       draftWorktreeBindingsRef.current[contextKey] = null;
-      if (options?.releaseAttachments !== false) window.localStorage.removeItem(`plan-handoff:${contextKey}`);
+      if (options?.releaseAttachments !== false) {
+        window.localStorage.removeItem(`plan-handoff:${contextKey}`);
+        window.localStorage.removeItem(`codex-login-pending-intent:${contextKey}`);
+      }
     }
     clearComposerDraft(composerDraftsByKeyRef.current, contextKey);
     if (!contextKey) {
@@ -8530,6 +8550,7 @@ function App() {
       }
       setComposerPlusMenuOpen(false);
       setScheduledMessageEditor(undefined);
+      setComposerSubagentsOrigin(undefined);
       setComposerRoutePopoverOpen(true);
     },
     [canOpenComposerRoute],
@@ -8583,9 +8604,67 @@ function App() {
   const lastActivityFeedLayoutScrollAtRef = useRef(0);
   const activityUserMessageJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const composerRef = useRef<ComposerSkillsInputHandle>(null);
+  const selectedComposerMainModel = composerRuntimeConfig?.orchestrationSelection?.mainModel ??
+    selectedOrchestrationSnapshot?.selection.mainModel;
+  const composerPickerModel = composerMainAgentModelOverride
+    ? {
+        ...composerMainAgentModelOverride,
+        ...(selectedComposerMainModel?.providerId === composerMainAgentModelOverride.providerId &&
+          selectedComposerMainModel.accountId ? { accountId: selectedComposerMainModel.accountId } : {}),
+      }
+    : selectedComposerMainModel;
+  const zhProjectSubagents = uiI18n.language === "zh-CN";
+  const [moriSubagentRoleRevision, setMoriSubagentRoleRevision] = useState(0);
+  const projectSubagentsRefreshEpoch = useMemo(
+    () => ({ settings, moriSubagentRoleRevision, status: activeThread?.status }),
+    [settings, moriSubagentRoleRevision, activeThread?.status],
+  );
+  const onMoriSubagentsChanged = useCallback(() => {
+    setMoriSubagentRoleRevision(value => value + 1);
+  }, []);
+  const draftSubagentSelection = composerRuntimeConfig?.orchestrationSelection?.subagents;
+  const projectSubagents = useProjectSubagentControls({
+    workspacePath: activeThread?.workspacePath || currentProjectPath || undefined,
+    coreKind: composerCoreKind,
+    threadId: activeThread?.id,
+    // An existing conversation is resolved from its saved binding by the host.
+    // Renderer display/model projections must not invalidate its roster scope.
+    previewModel: activeThread ? undefined : composerPickerModel,
+    orchestrationId: !activeThread && draftSubagentSelection?.mode === "orchestration"
+      ? draftSubagentSelection.orchestrationId : undefined,
+    enabled: composerCoreKind === "codex",
+    refreshEpoch: projectSubagentsRefreshEpoch,
+    zh: zhProjectSubagents,
+  });
+  const composerUsesCodexLogin = composerCoreKind === "codex" && Boolean(
+    composerPickerModel && isCodexLoginProvider(composerPickerModel.providerId, settings.providers));
+  const composerNeedsProjectSubagentState = Boolean(
+    composerNeedsOrchestration && composerCoreKind === "codex" &&
+    (activeThread?.workspacePath || currentProjectPath),
+  );
+  const composerSubagentsEnabledCount = composerNeedsProjectSubagentState
+    ? projectSubagents.view?.roles.filter(role => role.enabled).length
+    : agentModelLabels.filter(role => !role.main && (!role.subagentRole ||
+      (composerRuntimeConfig?.subagentEnabled ?? defaultSubagentAvailability())[role.subagentRole])).length;
+  const composerSubagentsStatus = useSubagentRosterStatus({
+    enabledCount: composerSubagentsEnabledCount,
+    loading: projectSubagents.recovering,
+    error: projectSubagents.error,
+  });
+  useEffect(() => {
+    if (!composerNeedsOrchestration || settingsOpen || answerRequest) {
+      setComposerSubagentsOrigin(undefined);
+    }
+  }, [composerNeedsOrchestration, settingsOpen, answerRequest]);
+  const canPickProjectSubagent = composerNeedsProjectSubagentState && canEditComposerConfig &&
+    !answerRequest && !settingsOpen && !composerFollowUpMode && !activeComposerRewindTarget &&
+    !projectSubagents.pending && !projectSubagents.error;
+  const scopedSubagentReferences = useMemo(() => canPickProjectSubagent
+    ? projectSubagentReferences(projectSubagents.view, zhProjectSubagents)
+    : [], [canPickProjectSubagent, projectSubagents.view, zhProjectSubagents]);
   const composerCapabilityReferences = useMemo(
     () =>
-      buildComposerCapabilityReferences({
+      [...buildComposerCapabilityReferences({
         availability: integrationAvailability,
         integrationsEnabled: composerIntegrationSettings,
         integrationLabels: {
@@ -8598,7 +8677,7 @@ function App() {
         mcpServers: mcpSettings.servers,
         mcpServersEnabled: composerMcpSettings,
         agents:
-          composerCoreKind === "acp" || !selectedOrchestrationSnapshot
+          composerNeedsProjectSubagentState || composerCoreKind === "acp" || !selectedOrchestrationSnapshot
             ? []
             : agentModelLabels
                 .filter((agent) => !agent.main)
@@ -8615,8 +8694,10 @@ function App() {
                         agent.subagentRole
                       ] === true),
                 })),
-      }),
+      }), ...scopedSubagentReferences],
     [
+      composerNeedsProjectSubagentState,
+      scopedSubagentReferences,
       integrationAvailability,
       composerIntegrationSettings,
       mcpSettings.servers,
@@ -8638,11 +8719,19 @@ function App() {
     onCursorChange: setComposerCursor,
     capabilities: composerCapabilityReferences,
     projects,
+    resolveSelection: (reference, draft, start, end) => {
+      if (reference.kind !== "subagent" || !composerNeedsProjectSubagentState) return undefined;
+      const exact = scopedSubagentReferences.find(role => role.id === reference.id);
+      return exact ? insertPickedSubagentDraft(
+        exact, draft, zhProjectSubagents, { start, end }, composerCoreKind === "codex",
+      ) ?? null : null;
+    },
   });
   useEffect(() => {
     if (composerReferencesMenu.open) {
       setComposerPlusMenuOpen(false);
       setComposerRoutePopoverOpen(false);
+      setComposerSubagentsOrigin(undefined);
       setScheduledMessageEditor(undefined);
     }
   }, [composerReferencesMenu.open]);
@@ -9987,6 +10076,10 @@ function App() {
     attachments?: PromptImageAttachment[];
     commandScope: string;
     historyRevision?: number;
+    projectSubagentSelectionRevision?: number;
+    projectSubagentPickedRoleId?: string;
+    projectSubagentPickedRoleIds?: string[];
+    codexLoginDispatchClientId?: string;
   }): Promise<ThreadSummary | undefined> {
     const eco = window.eco;
     if (
@@ -10002,12 +10095,17 @@ function App() {
       }),
     );
     try {
-      const clientCommandId = `conversation_send_${input.commandScope}_${crypto.randomUUID()}`;
+      const clientCommandId = `conversation_send_${input.commandScope}_${input.codexLoginDispatchClientId ?? crypto.randomUUID()}`;
       await eco.conversationV2SendMessage({
         principalId: "desktop-local",
         conversationId: input.thread.id,
         clientCommandId,
         text: input.prompt,
+        ...(input.projectSubagentSelectionRevision !== undefined
+          ? { projectSubagentSelectionRevision: input.projectSubagentSelectionRevision } : {}),
+        ...(input.projectSubagentPickedRoleIds?.length
+          ? { projectSubagentPickedRoleIds: input.projectSubagentPickedRoleIds }
+          : input.projectSubagentPickedRoleId ? { projectSubagentPickedRoleId: input.projectSubagentPickedRoleId } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       });
       clearPendingPlanForThread(input.thread.id);
@@ -10346,6 +10444,24 @@ function App() {
 
   async function sendComposerMessage(followUpDeliveryMode?: FollowUpDeliveryMode): Promise<boolean> {
     if (composerImageDropPending || composerWorktreeCheckPendingRef.current) return false;
+    if (composerNeedsProjectSubagentState) {
+      if (projectSubagents.hasPendingMutation() || !projectSubagents.view || projectSubagents.error) {
+        setError(projectSubagents.error ?? (zhProjectSubagents
+          ? "SubAgents 选择还没准备好，草稿已保留。"
+          : "SubAgents selections are not ready. Your draft is still here."));
+        return false;
+      }
+      // A broken child never starts a new conversation. In an existing Codex
+      // thread it cannot block a turn that does not request it.
+      if (projectSubagents.view.issues.length && !(activeThread && composerCoreKind === "codex")) {
+        const role = projectSubagents.labels.find(label => label.role === projectSubagents.view?.issues[0]?.roleId);
+        const label = role ? `「${role.displayName}」` : "";
+        setError(zhProjectSubagents
+          ? `SubAgents${label}不可用。请重新选择模型或取消勾选，草稿已保留。`
+          : `SubAgents ${label} is unavailable. Choose a model or disable the role. Your draft is still here.`);
+        return false;
+      }
+    }
     if (
       !currentProjectPath ||
       !window.eco ||
@@ -10412,10 +10528,48 @@ function App() {
       return false;
     }
     // The composer stays editable while the worktree check is in flight.
-    const messagePrompt = composerPromptRef.current.trim();
+    const rawDraft = composerPromptRef.current.trim();
+    const isCodex = composerCoreKind === "codex";
+    const pickedCodex = isCodex ? readPickedSubagentsDraft(rawDraft) : undefined;
+    const pickedSingle = !isCodex ? readPickedSubagentDraft(rawDraft) : undefined;
+    const pickedRoles = pickedCodex?.roles ?? (pickedSingle ? [pickedSingle.role] : []);
+    const references = pickedRoles.length ? projectSubagentReferences(projectSubagents.view, zhProjectSubagents) : [];
+    if (pickedRoles.some(picked => !references.some(role =>
+      role.id === picked.id && role.label.trim() === picked.label.trim()
+    ))) {
+      setError(t("composer.subagentsMentionUnavailable"));
+      return false;
+    }
+    const messagePrompt = (pickedCodex?.prompt ?? pickedSingle?.prompt)?.trim() ?? rawDraft;
+    const viewForDispatch = projectSubagents.view;
+    const dispatchEnabled = new Set(viewForDispatch?.roles.filter(role => role.enabled).map(role => role.roleId));
+    const pickedCodexIds = pickedCodex?.roles.map(role => role.id);
+    // Only the picker carries exact role identities. Ordinary message text is
+    // for Codex to interpret and does not change queueing or retry behavior.
+    const pickedCodexRoles = pickedCodexIds?.length ? matchExplicitProjectSubagents(messagePrompt,
+      (viewForDispatch?.definitions ?? [])
+        .filter(role => dispatchEnabled.has(role.roleId))
+        .map(role => ({ roleId: role.agentKey, selectionId: role.roleId, names: [role.name] })), pickedCodexIds,
+    ) : [];
+    if (pickedCodexIds?.length && activeThread && (composerFollowUpMode || activeComposerRewindTarget)) {
+      // These paths can't preserve the picked role IDs. Keep the chips and
+      // attachments rather than silently converting them to ordinary text.
+      setSubagentSendProblem({ contextKey: composerContextKey, message: t(activeComposerRewindTarget
+        ? "composer.subagentsPickedRewindDraft" : "composer.subagentsPickedQueueDraft") });
+      if (composerContextKey) {
+        try {
+          saveComposerDraftInBackground(composerContextKey, rawDraft, composerAttachmentsRef.current);
+        } catch (caught) {
+          // Even a local staging error cannot discard what's still in the editor.
+          console.error("[eco] Could not persist the blocked SubAgents draft", caught);
+        }
+      }
+      return false;
+    }
+    setSubagentSendProblem(undefined);
     const attachmentsForSend = composerAttachmentsRef.current;
     if (!messagePrompt && attachmentsForSend.length === 0) return false;
-    const attachments =
+    let attachments =
       attachmentsForSend.length > 0 ? toPromptImageAttachments(attachmentsForSend) : undefined;
     setError(undefined);
     requestActivityFeedForceScroll();
@@ -10502,20 +10656,54 @@ function App() {
               : {}),
           }
         : undefined;
-    const restorePrompt = messagePrompt;
+    const restorePrompt = rawDraft;
     const restoreAttachments = [...attachmentsForSend];
+    const projectSubagentPickedRoleId = pickedSingle?.role.id;
+    const projectSubagentPickedRoleIds = pickedCodexRoles.length ? pickedCodexIds : undefined;
     const handoffDraftKey = !activeThread ? composerContextKey : undefined;
     const planExecutionId = handoffDraftKey
       ? planHandoffForSend(messagePrompt, window.localStorage.getItem(`plan-handoff:${handoffDraftKey}`) ?? undefined)
       : undefined;
-    removeComposerDraft(composerContextKey, { releaseAttachments: false });
-    setPrompt("");
-    setComposerRewindTarget(undefined);
-    setComposerAttachments([]);
-    setComposerImageNotice(undefined);
+    const needsCodexDraftNonce = isCodex && !planExecutionId && !rewindTarget &&
+      (!continuable || pickedCodexRoles.length > 0);
+    const keepCodexDraftUntilAccepted = isCodex && !rewindTarget;
+    const dispatchKey = needsCodexDraftNonce && composerContextKey ? `codex-login-pending-intent:${composerContextKey}` : undefined;
+    let codexClientId: string | undefined;
+    const clearAcceptedDraft = () => {
+      if (dispatchKey) window.localStorage.removeItem(dispatchKey);
+      if (keepCodexDraftUntilAccepted && (composerContextKey !== composerContextKeyRef.current ||
+          composerPromptRef.current.trim() !== rawDraft ||
+          composerAttachmentsRef.current.some((item, index) => item.id !== restoreAttachments[index]?.id) ||
+          composerAttachmentsRef.current.length !== restoreAttachments.length)) return;
+      removeComposerDraft(composerContextKey, { releaseAttachments: false });
+      setPrompt("");
+      setComposerRewindTarget(undefined);
+      setComposerAttachments([]);
+      setComposerImageNotice(undefined);
+    };
+    if (!keepCodexDraftUntilAccepted) clearAcceptedDraft();
     requestActivityFeedForceScroll();
     let sent = false;
     try {
+      if (dispatchKey && composerContextKey) {
+        // Keep the original draft including any @ chips and image references until local acceptance.
+        // Hash canonical content identity, not a staging path that can change on reload.
+        const durableDraft = await window.eco.saveComposerDraft({
+          contextKey: composerContextKey, prompt: rawDraft,
+          ...(attachments?.length ? { attachments } : {}),
+          ...(composerContextKey.startsWith("landing:") && composerContextKey in draftWorktreeBindingsRef.current
+            ? { managedWorktreeId: draftWorktreeBindingsRef.current[composerContextKey] } : {}),
+        });
+        attachments = durableDraft?.attachments ?? attachments;
+        const imageIds = attachments?.map(item => [item.mediaType, item.contentRef ?? item.data ?? item.path]) ?? [];
+        const keyData = new TextEncoder().encode(JSON.stringify([rawDraft, imageIds]));
+        const signatureBytes = await crypto.subtle.digest("SHA-256", keyData);
+        const signature = Array.from(new Uint8Array(signatureBytes), b => b.toString(16).padStart(2, "0")).join("");
+        let old: { signature?: string; id?: string } | undefined;
+        try { old = JSON.parse(window.localStorage.getItem(dispatchKey) ?? "null") ?? undefined; } catch { /* a stale nonce is optional */ }
+        codexClientId = old?.signature === signature && old?.id ? old.id : crypto.randomUUID();
+        window.localStorage.setItem(dispatchKey, JSON.stringify({ signature, id: codexClientId }));
+      }
       if (continuable && activeThread) {
         if (rewindTarget) {
           const result = await rewriteUserMessage({
@@ -10534,8 +10722,14 @@ function App() {
             prompt: messagePrompt,
             runtimeConfig: runtimeConfigForSend,
             ...(attachments ? { attachments } : {}),
+            ...(composerNeedsProjectSubagentState && projectSubagents.view
+              ? { projectSubagentSelectionRevision: projectSubagents.view.revision } : {}),
+            ...(projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
+            ...(projectSubagentPickedRoleIds?.length ? { projectSubagentPickedRoleIds } : {}),
+            ...(codexClientId ? { codexLoginDispatchClientId: codexClientId } : {}),
             commandScope: "composer",
           });
+          if (keepCodexDraftUntilAccepted) clearAcceptedDraft();
         }
         requestActivityFeedForceScroll();
       } else {
@@ -10543,12 +10737,18 @@ function App() {
           workspacePath: currentProjectPath,
           prompt: messagePrompt,
           coreKind: newThreadCoreKind,
+          ...(codexClientId ? { projectSubagentDispatchClientId: codexClientId } : {}),
+          ...(!planExecutionId && composerNeedsProjectSubagentState && projectSubagents.view
+            ? { projectSubagentSelectionRevision: projectSubagents.view.revision } : {}),
+          ...(!planExecutionId && projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
+          ...(!planExecutionId && projectSubagentPickedRoleIds?.length ? { projectSubagentPickedRoleIds } : {}),
           ...(planExecutionId ? { planExecutionId } : {}),
           developmentMode: newThreadWorktree ? "direct" : newThreadDevelopmentMode,
           ...(newThreadWorktree ? { managedWorktreeId: newThreadWorktree.id } : {}),
           runtimeConfig: runtimeConfigForSend,
           ...(attachments && { attachments }),
         });
+        if (keepCodexDraftUntilAccepted) clearAcceptedDraft();
         if (handoffDraftKey) window.localStorage.removeItem(`plan-handoff:${handoffDraftKey}`);
         adoptLandingTaskPanelUiRef.current = true;
         setThreads((current) => [
@@ -10563,10 +10763,13 @@ function App() {
         requestActivityFeedForceScroll();
       }
       sent = true;
-      revokeComposerAttachmentPreviews(restoreAttachments);
+      if (!needsCodexDraftNonce || composerContextKey !== composerContextKeyRef.current || !composerAttachmentsRef.current.length)
+        revokeComposerAttachmentPreviews(restoreAttachments);
     } catch (caught) {
-      setPrompt(restorePrompt);
-      setComposerAttachments(restoreAttachments);
+      if (!keepCodexDraftUntilAccepted) {
+        setPrompt(restorePrompt);
+        setComposerAttachments(restoreAttachments);
+      }
       setError(errorMessage(caught));
       if (isWaitForRunError(caught) && activeThread) {
         void resyncThreadSummaryAfterWaitForRun(activeThread.id);
@@ -11117,7 +11320,7 @@ function App() {
 
   function openModelsSettings(tab: ModelsSettingsTab = "subagents") {
     setModelsSettingsTab(tab);
-    setSettingsSection(tab === "compositionParts" ? "orchestrationComponents" : "agentLibrary");
+    setSettingsSection(tab === "compositionParts" ? "orchestrationComponents" : "projectSubagents");
     setSettingsOpen(true);
   }
 
@@ -11141,7 +11344,7 @@ function App() {
   const openChatGptSubscriptionAccounts = useCallback((accountId?: string) => {
     setModelsSettingsChatGptAccountId(accountId?.trim() || undefined);
     setModelsSettingsTab("chatgptAccounts");
-    setSettingsSection("agentLibrary");
+    setSettingsSection("providers");
     setSettingsOpen(true);
   }, []);
 
@@ -12011,10 +12214,6 @@ function App() {
 
   async function selectComposerMainPrompt(selection: MainAgentPromptSelection) {
     await applyComposerOrchestrationSelection({ mainPrompt: selection });
-  }
-
-  async function selectComposerSubagents(selection: SubagentSelection) {
-    await applyComposerOrchestrationSelection({ subagents: selection });
   }
 
   async function selectComposerAuxiliaryModel(selection: AuxiliaryModelSelection | undefined) {
@@ -13176,6 +13375,7 @@ function App() {
     const leavingThread = Boolean(selectedThreadIdRef.current);
     const editingThreadId = editingFollowUpThreadIdRef.current;
     setComposerRoutePopoverOpen(false);
+    setComposerSubagentsOrigin(undefined);
     const landingKey = composerContextKeyFromParts(undefined, currentProjectPath);
     removeComposerDraft(landingKey);
     commitSidebarThreadSelection(undefined);
@@ -14415,7 +14615,35 @@ function App() {
     if (!asrSession.active) return;
     setComposerPlusMenuOpen(false);
     if (composerRoutePopoverOpen) setComposerRoutePopoverOpen(false);
+    setComposerSubagentsOrigin(undefined);
   }, [asrSession.active, composerRoutePopoverOpen]);
+
+  const mentionComposerSubagent = (_name: string, roleId: string) => {
+    const exact = scopedSubagentReferences.find(role => role.id === roleId);
+    if (!exact || composerDisabled) return;
+    const picked = insertPickedSubagentDraft(
+      exact, composerEditorTextRef.current, zhProjectSubagents, undefined, composerCoreKind === "codex",
+    );
+    if (!picked) return;
+    const contextKey = composerContextKeyRef.current;
+    const editorKey = composerEditorKeyRef.current;
+    setComposerEditorText(picked.prompt);
+    setComposerSubagentsOrigin(undefined);
+    window.requestAnimationFrame(() => {
+      if (composerContextKeyRef.current !== contextKey || composerEditorKeyRef.current !== editorKey ||
+          composerEditorTextRef.current !== picked.prompt) return;
+      composerRef.current?.focus();
+      composerRef.current?.setCursor(picked.cursor);
+      setComposerCursor(picked.cursor);
+    });
+  };
+  const openMultiAgentsFromSubagents = () => {
+    setComposerSubagentsOrigin(undefined);
+    setComposerRoutePopoverOpen(false);
+    setComposerPlusMenuOpen(false);
+    setSettingsSection("multiAgents");
+    setSettingsOpen(true);
+  };
 
   const renderComposerRouteControl = () => (
     <ComposerRoutePopover
@@ -14435,7 +14663,6 @@ function App() {
       onAddProvider={openProviderSettings}
       onSelectMainModel={selectComposerMainModel}
       onSelectMainPrompt={selectComposerMainPrompt}
-      onSelectSubagents={selectComposerSubagents}
       onSelectAuxiliaryModel={selectComposerAuxiliaryModel}
       onSelectApprovalModel={selectComposerApprovalModel}
       onSelectVisionModel={selectComposerVisionModel}
@@ -14446,18 +14673,58 @@ function App() {
     />
   );
 
-  const renderComposerAgentModelsControl = () => (
-    <div>
-      <ComposerAgentModels
-        labels={agentModelLabels}
-        subagentSettings={composerRuntimeConfig?.subagentEnabled ?? defaultSubagentAvailability()}
-        canEditSubagents={canEditComposerConfig}
-        subagentSaving={isSavingSettings}
-        compact={composerCompact}
-        onToggleSubagent={(role, enabled) => void toggleComposerSubagent(role, enabled)}
-      />
-    </div>
-  );
+
+  const openComposerSubagents = (origin: "plus" | "toolbar") => {
+    setComposerPlusMenuOpen(false);
+    setComposerRoutePopoverOpen(false);
+    setScheduledMessageEditor(undefined);
+    setComposerSubagentsOrigin(current => current === origin ? undefined : origin);
+  };
+  const closeComposerSubagents = () => {
+    const trigger = composerSubagentsOrigin === "toolbar" ? composerSubagentsButtonRef : composerPlusButtonRef;
+    if (document.activeElement?.closest("#composer-subagents-menu")) trigger.current?.focus({ preventScroll: true });
+    setComposerSubagentsOrigin(undefined);
+  };
+  const returnToComposerPlusFromSubagents = () => {
+    setComposerSubagentsOrigin(undefined);
+    setComposerPlusReturnToSubagents(true);
+    setComposerPlusMenuOpen(true);
+  };
+
+  const renderComposerAgentModelsControl = () => <ComposerSubagentsTrigger
+    buttonRef={composerSubagentsButtonRef}
+    open={composerSubagentsOrigin === "toolbar"}
+    status={composerSubagentsStatus}
+    onOpen={() => openComposerSubagents("toolbar")}
+  />;
+
+  const renderComposerSubagentsControl = () => composerSubagentsOrigin && composerNeedsOrchestration && !settingsOpen ? (
+    <ComposerSubagentsPanel
+      anchorRef={composerSubagentsOrigin === "toolbar" ? composerSubagentsButtonRef : composerAnchorRef}
+      triggerRef={composerSubagentsOrigin === "toolbar" ? composerSubagentsButtonRef : composerPlusButtonRef}
+      onClose={closeComposerSubagents}
+      onBack={composerSubagentsOrigin === "plus" ? returnToComposerPlusFromSubagents : undefined}
+      enabledCount={composerSubagentsEnabledCount}
+      labels={composerNeedsProjectSubagentState ? projectSubagents.labels : agentModelLabels}
+      modelControls={projectSubagents.modelControls}
+      subagentSettings={composerNeedsProjectSubagentState ? null :
+        composerRuntimeConfig?.subagentEnabled ?? defaultSubagentAvailability()}
+      canEditSubagents={canEditComposerConfig}
+      subagentSaving={isSavingSettings || projectSubagents.pending}
+      readOnly={projectSubagents.modelControls?.codexRosterReadOnly}
+      sessionScope={projectSubagents.view?.capability.canEditExistingCodexSession}
+      error={projectSubagents.error}
+      loading={projectSubagents.recovering}
+      onReload={projectSubagents.refresh}
+      onOpenMultiAgents={openMultiAgentsFromSubagents}
+      {...(canPickProjectSubagent ? { onMentionSubagent: mentionComposerSubagent } : {})}
+      codexLogin={composerUsesCodexLogin}
+      canContinueWithoutUnavailable={Boolean(activeThread && composerUsesCodexLogin)}
+      showCodexProjectScope={!activeThread && composerCoreKind === "codex"}
+      {...(!composerNeedsProjectSubagentState ? { onToggleSubagent: (role, enabled) =>
+        void toggleComposerSubagent(role, enabled) } : {})}
+    />
+  ) : null;
 
   const renderComposerMcpControl = () => (
     <div>
@@ -14499,15 +14766,6 @@ function App() {
     </div>
   );
 
-  const selectedComposerMainModel = composerRuntimeConfig?.orchestrationSelection?.mainModel ??
-    selectedOrchestrationSnapshot?.selection.mainModel;
-  const composerPickerModel = composerMainAgentModelOverride
-    ? {
-        ...composerMainAgentModelOverride,
-        ...(selectedComposerMainModel?.providerId === composerMainAgentModelOverride.providerId &&
-          selectedComposerMainModel.accountId ? { accountId: selectedComposerMainModel.accountId } : {}),
-      }
-    : selectedComposerMainModel;
   const composerModelReadOnly =
     activeThread?.status === "running" || activeThread?.status === "queued" ||
     activeThread?.status === "awaiting_plan";
@@ -14757,6 +15015,9 @@ function App() {
     >
 
       {composerEditorNotice && <p className="composer-image-notice" role="status">{composerEditorNotice}</p>}
+      {!answerRequest && (composerFollowUpMode || activeComposerRewindTarget) && composerContextKey &&
+        subagentSendProblem?.contextKey === composerContextKey &&
+        <p className="composer-image-notice composer-subagent-send-notice" role="status">{subagentSendProblem.message}</p>}
       <div className="composer-feed-notices">
         {!activeThread?.pendingContextHandoff && composerPromptCacheHint ? (
           <FeedStatusDivider message={composerPromptCacheHint} />
@@ -14987,7 +15248,9 @@ function App() {
                         buttonRef={composerPlusButtonRef}
                         anchorRef={composerAnchorRef}
                         open={composerPlusMenuOpen}
-                        panelActive={composerPlusMenuOpen || composerRoutePopoverOpen || scheduledMessageEditorOnComposer}
+                        panelActive={composerPlusMenuOpen || composerRoutePopoverOpen || composerSubagentsOrigin === "plus" ||
+                          scheduledMessageEditorOnComposer}
+                        focusSubagents={composerPlusReturnToSubagents}
                         sessionMode={
                           composerAntigravity
                             ? composerRuntimeConfig?.sessionMode === "plan"
@@ -15011,9 +15274,12 @@ function App() {
                         onOpenRoute={() => {
                           openComposerRoutePopover();
                         }}
+                        onOpenSubagents={composerNeedsOrchestration ? () => openComposerSubagents("plus") : undefined}
                         onOpenChange={(open) => {
                           setComposerPlusMenuOpen(open);
+                          setComposerPlusReturnToSubagents(false);
                           setComposerRoutePopoverOpen(false);
+                          setComposerSubagentsOrigin(undefined);
                           setScheduledMessageEditor(undefined);
                         }}
                       />
@@ -15043,6 +15309,7 @@ function App() {
                     </div>
                     <div className="composer-footer-spacer" aria-hidden />
                     {!answerRequest ? renderComposerRouteControl() : null}
+                    {!answerRequest ? renderComposerSubagentsControl() : null}
                     <input
                       ref={composerImageInputRef}
                       type="file"
@@ -16381,6 +16648,14 @@ function App() {
                   onRefreshSchedules={scheduling.refresh}
                   onScheduledMessageActionError={(message) => showAppMessageErrorRef.current(message)}
                   agentModelLabels={activeThread?.coreKind === "acp" ? [] : agentModelLabels}
+                  {...(composerNeedsProjectSubagentState && {
+                    projectSubagents: {
+                      view: projectSubagents.view,
+                      mainModel: composerPickerModel,
+                      issues: projectSubagents.issueLabels,
+                      error: projectSubagents.error,
+                    },
+                  })}
                   {...(activeThread?.coreKind === "acp" &&
                   activeThread.acpAgentId !== "antigravity" &&
                   cursorAgentsSnapshot
@@ -16994,6 +17269,8 @@ function App() {
                       currentProjectPath={currentProjectPath}
                       onOpenConnection={openCenterServerSettings}
                       initialTab={modelsSettingsTab}
+                      {...(modelsSettingsChatGptAccountId && {initialChatGptAccountId: modelsSettingsChatGptAccountId})}
+                      onInitialChatGptAccountHandled={() => setModelsSettingsChatGptAccountId(undefined)}
                       busy={isSavingSettings}
                       onSettingsChange={setSettings}
                       onSavingChange={setIsSavingSettings}
@@ -17003,9 +17280,12 @@ function App() {
                   </div>
                 )}
 
+                {settingsSection === "projectSubagents" && (
+                  <MoriSubagentsRoleSettings onChange={onMoriSubagentsChanged} revision={moriSubagentRoleRevision} />
+                )}
                 {settingsSection === "aboutMori" && <LazyAboutMoriSettingsPanel location={aboutMoriLocation} />}
 
-                {(settingsSection === "agentLibrary" || settingsSection === "orchestrationComponents") &&
+                {settingsSection === "orchestrationComponents" &&
                   (settings !== emptySettings ? (
                     <LazyModelsSettingsPanel
                       settings={settings}
@@ -17013,25 +17293,11 @@ function App() {
                       onDefaultModelHarnessChange={setGlobalModelHarness}
                       mcpServers={mcpSettings.servers}
                       skillsSnapshot={skillsSnapshot}
-                      initialTab={
-                        settingsSection === "orchestrationComponents"
-                          ? "compositionParts"
-                          : modelsSettingsTab
-                      }
-                      {...(modelsSettingsChatGptAccountId && {
-                        initialChatGptAccountId: modelsSettingsChatGptAccountId,
-                      })}
-                      onInitialChatGptAccountHandled={() =>
-                        setModelsSettingsChatGptAccountId(undefined)
-                      }
+                      initialTab="compositionParts"
                       mode="agentBuilder"
                       onOpenConnection={() => setSettingsSection("centerServer")}
                       hideCategoryTabs
-                      heading={
-                        settingsSection === "orchestrationComponents"
-                          ? t("settings.orchestrationComponents")
-                          : t("settings.agentLibrary")
-                      }
+                      heading={t("settings.orchestrationComponents")}
                       busy={isSavingSettings}
                       {...(effectiveDefaultOrchestrationSelection && {
                         defaultOrchestrationSelection: effectiveDefaultOrchestrationSelection,
@@ -17053,12 +17319,8 @@ function App() {
                       onDefaultAuxiliaryModelChange={(selection) => void saveDefaultAuxiliaryModel(selection)}
                       onDefaultApprovalModelChange={(selection) => void saveDefaultApprovalModel(selection)}
                       onDefaultVisionModelChange={(selection) => void saveDefaultVisionModel(selection)}
-                      {...(settingsSection === "orchestrationComponents" || settingsSection === "agentLibrary"
-                        ? {
-                            centerServerSyncVisible,
-                            onSyncDomain: syncCenterServerConfigDomain,
-                          }
-                        : {})}
+                      centerServerSyncVisible={centerServerSyncVisible}
+                      onSyncDomain={syncCenterServerConfigDomain}
                     />
                   ) : (
                     <p className="settings-empty-hint">{t("settings.loadingModels")}</p>

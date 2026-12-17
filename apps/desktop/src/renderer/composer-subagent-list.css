@@ -1,0 +1,379 @@
+.composer-role-search.model-cascade-search {
+  flex: 0 1 162px;
+  min-width: 0;
+  height: 27px;
+  padding: 0 8px;
+  gap: 5px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--popover-hover);
+}
+.composer-role-search.model-cascade-search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.composer-codex-popover.composer-role-picker {
+  gap: 3px;
+  padding: 6px;
+  border-radius: 14px;
+  outline: none;
+}
+.composer-role-picker .composer-agents-popover-header {
+  flex: none;
+  min-height: 37px;
+  padding: 1px 7px 5px 10px;
+  gap: 7px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.composer-role-picker .composer-agents-popover-header > span:first-child {
+  color: var(--popover-text);
+  font-size: 13px;
+  letter-spacing: normal;
+}
+.composer-role-picker .composer-agents-popover-header > span:nth-child(2) {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.composer-role-picker .composer-agents-list {
+  max-height: 286px;
+  min-height: 0;
+  scrollbar-width: auto !important;
+  scroll-padding-block: 3px;
+}
+.composer-role-picker:has(.composer-role-search) .composer-agents-list { height: 286px; }
+.composer-role-empty {
+  padding: 22px 10px;
+  text-align: center;
+  color: var(--popover-muted);
+  font-size: 12px;
+}
+.composer-role-note {
+  margin: 0;
+  padding: 0 8px 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--popover-muted);
+}
+/* Keep the name, model and switch on ONE line in both the new chat picker
+   and the existing chat's run configuration. */
+.composer-agents-list .composer-agent-row:has(.composer-agent-row-meta) {
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 42%) auto;
+  min-height: 35px;
+  gap: 6px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 8px;
+  color: var(--popover-text);
+}
+.composer-agents-list .composer-agent-row:is(:hover, :focus-within) {
+  background-color: var(--popover-hover);
+}
+.composer-agents-list .composer-agent-row-meta {
+  grid-column: 3;
+  grid-row: 1;
+  min-width: 28px;
+}
+.composer-agents-list .composer-agent-row-main {
+  flex-direction: column;
+  align-items: start;
+  gap: 1px;
+}
+.composer-agents-list .composer-agent-row-main:has(+ .composer-agent-row-meta) { grid-column: 1 / 3; }
+.composer-agents-list .composer-agent-row-role,
+.composer-agents-list .composer-agent-row-hint,
+.composer-agents-list .composer-agent-row-role.is-ambiguous > span,
+.composer-agents-list .composer-agent-row-main .composer-agent-row-model {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-agents-list .composer-agent-row-role { font-size: 13px; font-weight: 500; }
+.composer-agents-list .composer-agent-row-role.is-ambiguous { display: flex; align-items: center; gap: 4px; }
+.composer-agents-list .is-ambiguous svg { flex: none; color: var(--popover-muted); }
+.composer-agents-list .composer-agent-row-hint { color: var(--popover-muted); font-size: 11px; }
+.composer-agents-list .composer-agent-model-edit {
+  display: flex;
+  align-items: end;
+  flex-direction: column;
+  gap: 2px;
+  overflow: visible;
+}
+.composer-agents-list .composer-agent-model-edit small {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  color: var(--danger);
+}
+.composer-agents-list .composer-agent-model-edit .composer-model-selector,
+.composer-agents-list .composer-agent-model-edit .composer-model-trigger {
+  min-width: 0;
+  max-width: 100%;
+}
+.composer-agents-list .composer-agent-model-edit .composer-model-trigger {
+  gap: 4px;
+  height: 26px;
+  min-height: 26px;
+  padding: 3px 4px;
+  font-size: 12px;
+  color: var(--popover-muted);
+}
+.composer-agents-list .composer-agent-model-edit .composer-model-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.composer-role-picker .composer-subagents-multiagents { flex: none; }
+
+.composer-agents-list .composer-agent-model-edit[data-has-effort="false"] .composer-model-label-effort {
+  display: none;
+}
+.composer-agents-list .composer-model-picker-selection > span:only-child:not(.composer-model-label),
+.composer-agents-list .composer-model-empty-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-main-model-picker.is-subagent-picker {
+  min-height: 0;
+}
+
+.composer-agents-list .composer-model-picker-chevron {
+  display: block;
+  flex: none;
+  color: var(--popover-muted);
+}
+.composer-role-picker .composer-agents-list::-webkit-scrollbar {
+  display: block !important;
+  width: 5px !important;
+}
+.composer-role-picker .composer-agents-list::-webkit-scrollbar-thumb {
+  display: block !important;
+  background: color-mix(in srgb, var(--popover-text) 23%, transparent) !important;
+  border-radius: 5px;
+}
+.composer-role-picker .composer-subagents-multiagents {
+  align-self: stretch;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  margin: 0;
+  padding: 7px 8px 3px;
+}
+
+.composer-role-retry {
+  color: inherit;
+  font: inherit;
+  padding: 2px 4px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.composer-agents-list .composer-subagent-login-model {
+  max-width: 100%;
+  min-width: 0;
+  height: 26px;
+  color: var(--popover-text);
+  background: var(--popover-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding-inline: 5px;
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.composer-agents-list .composer-subagent-login-model:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.composer-role-switch-group {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.composer-role-shell-limit {
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 2px 5px;
+  background: transparent;
+  color: var(--popover-muted);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.composer-role-shell-limit:hover,
+.composer-role-shell-limit:focus-visible {
+  background: var(--popover-hover);
+  color: var(--popover-text);
+}
+
+.composer-role-shell-limit[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--popover-text) 12%, transparent);
+  color: var(--popover-text);
+  border-color: color-mix(in srgb, var(--popover-text) 30%, transparent);
+}
+
+.composer-subagent-application {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 4px;
+}
+.composer-subagent-login-effort {
+  margin-top: 3px;
+}
+
+.composer-role-group-title {
+  flex: none;
+  margin: 4px 0 0;
+  padding: 6px 8px 2px;
+  color: var(--popover-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.composer-agent-row + .composer-role-group-title { border-top: 1px solid var(--border-subtle); }
+
+.composer-subagents-pane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.composer-subagents-pane-header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  min-height: 33px;
+  padding: 0 4px 5px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.composer-subagents-pane-header h2 {
+  flex: 1 0 auto;
+  margin: 0 0 0 3px;
+  outline: none;
+  color: var(--popover-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.composer-subagents-pane-state {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  color: var(--popover-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-subagents-pane-state [data-roster-status="enabled"] {
+  color: var(--popover-text);
+  font-weight: 550;
+}
+
+.composer-subagents-state-label {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--popover-hover);
+  white-space: nowrap;
+}
+
+.composer-subagents-icon-button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--popover-muted);
+  cursor: pointer;
+}
+
+.composer-subagents-icon-button:is(:hover, [aria-expanded="true"]) {
+  background: var(--popover-hover);
+  color: var(--popover-text);
+}
+
+.composer-subagents-icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.composer-subagents-pane-search {
+  flex: none;
+  padding: 2px 4px;
+}
+
+.composer-subagents-pane .composer-agents-list {
+  max-height: min(342px, 100%);
+}
+
+.composer-subagents-pane-note {
+  margin: 2px 5px;
+  padding: 8px 9px;
+  background: var(--popover-hover);
+  border-radius: 7px;
+  color: var(--popover-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.composer-subagents-pane-note p { margin: 0; }
+.composer-subagents-pane-note p + p { margin-top: 5px; }
+.composer-subagents-pane .composer-subagent-application[data-phase="failed"] {
+  padding-block: 6px;
+  color: var(--danger);
+}
+
+.composer-subagents-pane .composer-agent-row:has(.composer-agent-row-meta) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 46%) auto;
+}
+.composer-subagents-pane .composer-agent-row-main { grid-column: 1; }
+.composer-subagents-pane .composer-agent-row-meta { min-width: 0; }
+.composer-subagents-pane .composer-agent-row-meta:empty { display: none; }
+.composer-subagents-pane .composer-subagents-row-model {
+  grid-column: 2;
+  min-width: 0;
+  text-align: end;
+}
+.composer-subagents-pane .composer-agent-row:has(.composer-agent-row-meta:empty) .composer-subagents-row-model {
+  grid-column: 2 / -1;
+}
+.composer-subagents-pane .composer-agent-row.is-disabled .composer-agent-row-role,
+.composer-subagents-pane .composer-agent-row.is-disabled .composer-subagents-row-model {
+  color: var(--popover-muted);
+}
+.composer-subagents-loading {
+  display: grid;
+  gap: 12px;
+  padding: 11px 8px 12px;
+}
+.composer-subagents-loading > i {
+  display: block;
+  height: 7px;
+  width: min(104px, 40%);
+  border-radius: 6px;
+  background: var(--popover-hover);
+}
+.composer-subagents-loading > i:nth-child(2) { width: min(82px, 35%); }

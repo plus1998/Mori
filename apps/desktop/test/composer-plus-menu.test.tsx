@@ -68,3 +68,20 @@ test("plus menu hides Ask mode when showAskMode is false (Antigravity)", () => {
   expect(markup).toContain("Plan");
   expect(markup).not.toContain("Ask");
 });
+
+test("SubAgents is a sibling of runtime configuration under Configuration", () => {
+  for (const language of ["zh-CN", "en-US"] as const) {
+    const markup = renderLocalized(createElement(ComposerPlusMenuPanel, {
+      sessionMode: "agent", canEditMode: true, canOpenRoute: true,
+      onSelectMode: () => {}, onPickImage: () => {}, onOpenRoute: () => {}, onOpenSubagents: () => {},
+      focusSubagents: true,
+    }), language);
+    expect(markup).toMatch(language === "zh-CN"
+      ? /class="composer-plus-menu-section"[^>]*>配置<.*运行配置.*data-panel-autofocus="true".*SubAgents/
+      : /class="composer-plus-menu-section"[^>]*>Configuration<.*Runtime config.*data-panel-autofocus="true".*SubAgents/);
+    const hint = language === "zh-CN" ? "查看角色与可用设置" : "View roles and available settings";
+    expect(markup).toMatch(new RegExp(
+      `aria-label="SubAgents" aria-describedby="([^"]+)"[^>]*>.*<span id="\\1" class="composer-plus-menu-item-description">${hint}</span>`,
+    ));
+  }
+});

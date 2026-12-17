@@ -1,3 +1,5 @@
+import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
+import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsUpdate, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import type { TailscaleAction, TailscaleSnapshot } from "../shared/tailscale-control";
 import type { ConversationFeedWindow, ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import type {
@@ -1446,6 +1448,21 @@ const api = {
   ): Promise<ProjectOrchestrationSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.projectOrchestrationSettingsSave, snapshot);
   },
+  listMoriSubagentRoles(): Promise<MoriSubagentRole[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.moriSubagentRoleList);
+  },
+  saveMoriSubagentRole(input: MoriSubagentRoleInput): Promise<MoriSubagentRole> {
+    return ipcRenderer.invoke(IPC_CHANNELS.moriSubagentRoleSave, input);
+  },
+  deleteMoriSubagentRole(id: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.moriSubagentRoleDelete, id);
+  },
+  getProjectSubagentSettings(input: ProjectSubagentSettingsRequest): Promise<ProjectSubagentSettingsView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.projectSubagentSettingsGet, input);
+  },
+  saveProjectSubagentSettings(input: ProjectSubagentSettingsUpdate): Promise<ProjectSubagentSettingsView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.projectSubagentSettingsSave, input);
+  },
   getWorkflowSettings(): Promise<WorkflowSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.workflowSettingsGet);
   },
@@ -2409,6 +2426,9 @@ const api = {
     turnId?: string;
     messageId?: string;
     attachments?: PromptImageAttachment[];
+    projectSubagentSelectionRevision?: number;
+    projectSubagentPickedRoleId?: string;
+    projectSubagentPickedRoleIds?: string[];
   }): Promise<ConversationSendMessageResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.conversationSendMessage, request);
   },

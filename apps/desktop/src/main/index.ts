@@ -1,3 +1,24 @@
+import { CODEX_SUBAGENT_QUEUE_DRAFT_MESSAGE, matchExplicitProjectSubagents } from "../shared/mori-subagent-mention";
+import { MoriSubagentRoleStore, projectBuiltinMoriRoles } from "./mori-subagent-role-store";
+import { codexSubagentModelsFromMainCatalog, createCodexSharedCatalogWarmup } from "./codex-login-subagent-models";
+import { withMoriSubagentRoleTemplates } from "./mori-subagent-role-runtime";
+import { isMoriSubagentRoleId } from "../shared/mori-subagent-roles";
+import { ProjectSubagentSettingsStore, type StoredSubagentSelection, type SubagentScope } from "./project-subagent-settings-store";
+import {
+  canDisableUnavailableCodexSubagents, resolveExistingCodexProjectSubagentTurn, type ProjectSubagentTurnIntent,
+  freezeCodexSessionRoleDefinitions, mergeCodexSessionRoleDefinitions,
+  emittedProjectMainModel, inspectProjectSubagents, listCodexGatewaySubagentChoices, listEligibleProjectSubagentCandidates,
+  sameCodexGatewaySubagentChoice, codexGatewaySubagentReasoningEfforts, withProjectSubagentCandidateSnapshot,
+  materializeProjectSubagents,
+  mergeCodexNativeSubagentDefaults, projectSubagentCapability, rebindCodexLoginFollowingRoles,
+  projectSubagentDefinitions, projectSubagentEndpointFingerprint, projectSubagentIssueMessage,
+  seedProjectSubagentRoles, type ProjectSubagentCatalog,
+} from "./project-subagent-runtime";
+import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
+import { parseProjectSubagentRoles } from "../shared/project-subagent-config";
+import { codexProjectTurnAuthority } from "./codex-project-subagents";
+import { codexProjectGatewayRoutes, type CodexProjectGatewayActor, type CodexProjectGatewayBinding } from "./codex-project-gateway-routes";
+import { createCodexEnabledProjectSubagentGate, createProjectSubagentTurnGate, type ProjectSubagentTurnGate } from "./project-subagent-turn-gate";
 import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import { shouldDeliverFeedEvent } from "./renderer-feed-subscription";
 import { AsrMcpGateway } from "./asr-mcp-gateway";
@@ -151,6 +172,7 @@ import {
   readFilesystemPath,
   resolveAcpHostUiFeatures,
   resolveCodexHomeDir,
+  removeCodexSessionRoleBundles,
   buildCodexGatewayModelAlias,
   buildCodexModelProviderSlug,
   resolveEffectiveContextLimit,
@@ -237,6 +259,8 @@ import {
   buildAcceptedConversationMessageSchedule,
   parseConversationV2Request,
   parseConversationV2SendMessageRequest,
+  parseProjectSubagentPickedRoleId,
+  parseProjectSubagentPickedRoleIds,
   readOptionalConversationV2String,
   readOptionalInteger,
   readPositiveInteger,
@@ -786,6 +810,7 @@ import {
   getCodexRuntimeClientForThread,
   getOwnedCodexRuntimeClientForThread,
   retainCodexRuntimeClient,
+  registerCodexRuntimeProcessExitObserver,
   getCodexRuntimeClients,
   setCodexRuntimeBackgroundTerminalWork,
   parseElectronProxyResolution,
@@ -806,6 +831,8 @@ import {
   isCodexCliAvailable,
   probeCodexCliAsync,
   queryCodexThreadStatusForEcoThread,
+  prepareCodexSubagentRosterReload,
+  proveTrackedNativeCodexRosterReleased,
   registerResolvedCodexGatewayTurnRoute,
   resolveCodexExecutable,
   runThreadRequestWithRuntimeProxy as runCodexThreadRequest,
@@ -880,6 +907,9 @@ import {
   type ThreadListCursor,
 } from "./conversation-store";
 import { ConversationStoreCodexThreadMap } from "./conversation-store-codex-thread-map";
+import { CodexLoginLifecycleStore, codexDispatchRoleFingerprintPart, codexLoginIntentFingerprint, type CodexLoginDispatchReceipt } from "./codex-login-lifecycle-store";
+import { CodexLiveQueueRosters, type CodexLiveQueueRoster } from "./codex-live-queue-roster";
+import { CodexRosterRuntimeEvidence, readCodexRosterBootIdentity } from "./codex-roster-runtime-evidence";
 import { createThreadDeleteCommandCoordinator } from "./conversation-thread-delete-command";
 import { listDiscoveredAntigravityAgents } from "./antigravity-agents-discovery";
 import { listDiscoveredCursorAgents } from "./cursor-agents-discovery";
@@ -1911,6 +1941,8 @@ let cursorApiKeyStore: CursorApiKeyStore;
 let projectMcpSettingsStore: ProjectMcpSettingsStore;
 let projectIntegrationsSettingsStore: ProjectIntegrationsSettingsStore;
 let projectOrchestrationSettingsStore: ProjectOrchestrationSettingsStore;
+let moriSubagentRoleStore: MoriSubagentRoleStore;
+let projectSubagentSettingsStore: ProjectSubagentSettingsStore;
 let projectSkillsSettingsStore: ProjectSkillsSettingsStore;
 let projectTerminalSettingsStore: ProjectTerminalSettingsStore;
 let startupScriptStore: StartupScriptStore;
@@ -2022,7 +2054,7 @@ const codexSubagentRuntimeLimit = new CodexSubagentRuntimeLimitController({
     await client.request("turn/interrupt", { threadId: agentId, turnId });
   },
   onTimeout: ({ threadId, agentId, maxRuntimeMs }) => {
-    const message = `Codex 子代理 ${agentId} 已运行 ${Math.round(maxRuntimeMs / 60_000)} 分钟，已单独停止。`;
+    const message = `Codex SubAgents ${agentId} 已运行 ${Math.round(maxRuntimeMs / 60_000)} 分钟，已单独停止。`;
     emitThreadEvent(threadId, "thread.subagent_runtime_limit", message, "system");
     logEcoDiag("codex.subagent_runtime_limit", {
       threadId: shortThreadId(threadId),
@@ -2032,7 +2064,7 @@ const codexSubagentRuntimeLimit = new CodexSubagentRuntimeLimitController({
   },
   onInterruptError: ({ threadId, agentId, turnId, error }) => {
     const detail = errorMessage(error);
-    const message = `Codex 子代理 ${agentId} 已超时，但停止失败：${detail}`;
+    const message = `Codex SubAgents ${agentId} 已超时，但停止失败：${detail}`;
     emitThreadEvent(threadId, "thread.subagent_runtime_limit_error", message, "system");
     process.stderr.write(
       `[eco-codex] timed-out subagent interrupt failed thread=${threadId} agent=${agentId} turn=${turnId}: ${detail}\n`,
@@ -2171,6 +2203,11 @@ let contextScheduler: ContextSnapshotScheduler;
 let contextLifecycle: ContextLifecycleService;
 
 interface ThreadCoreStartRunInput {
+  projectSubagentUserText?: string;
+  projectSubagentPickedRoleId?: string;
+  projectSubagentPickedRoleIds?: readonly string[];
+  codexLoginDispatchRequestId?: string;
+  liveCodexQueueRoster?: CodexLiveQueueRoster;
   thread: ThreadSummary;
   workspace: WorkspaceInfo;
   runtimeConfig: RuntimeConfig;
@@ -2405,6 +2442,7 @@ function finishActiveRun(threadId: string): void {
   threadLiveRequestRegistry.clearThread(threadId);
   proxyBillingStampRegistry.clearThread(threadId);
   syncSystemSleepBlocker();
+  if (codexLoginLifecycleStore?.hasPendingCleanupForThread(threadId)) queueCodexRosterCleanup();
 }
 
 function getThreadSubagentConcurrencyGate(threadId: string): SubagentConcurrencyGate {
@@ -3046,6 +3084,18 @@ app
     // Run reconciliation happens per conversation (conversationBootstrap and
     // repairConversationV2OnLoad). The startup sweep that walked every thread was
     // redundant with it.
+    codexLoginLifecycleStore = new CodexLoginLifecycleStore(mediaCatalogDb);
+    codexLoginLifecycleStore.initialize();
+    codexRosterEvidence = new CodexRosterRuntimeEvidence(codexLoginLifecycleStore);
+    const rosterBoot = readCodexRosterBootIdentity();
+    const stopRosterRuntimeObserver = registerCodexRuntimeProcessExitObserver((client, process) => {
+      try {
+        if (codexRosterEvidence.onProcessExit(client, process.nativeExecutable)) queueCodexRosterCleanup();
+      } catch (error) {
+        logEcoDiag("codex-roster-runtime-proof-not-recorded", { error: errorMessage(error) });
+      }
+    });
+    app.once("will-quit", stopRosterRuntimeObserver);
     const startupToolRecovery = conversationStore.reconcileAllConversationV2TerminalRunTools();
     if (startupToolRecovery.settled > 0) {
       logEcoDiag("conversation-v2.startup-terminal-run-tool-recovery", startupToolRecovery);
@@ -3074,9 +3124,13 @@ app
       conversationStore,
       cleanupExternalState: (threadId) =>
         cleanupThreadExternalState(threadId, pendingThreadDeleteOptions.get(threadId)),
+      onPermanentInTransaction: (db, threadId) => new CodexLoginLifecycleStore(db).markPermanent(threadId),
       onDeleted: ({ threadId, workspacePath }) => {
         const options = pendingThreadDeleteOptions.get(threadId);
         schedulingService?.threadDeleted(threadId);
+        // The receipt is completed here, unlike archive or pending delete.
+        // Only the private, conversation-owned subtree can be cleaned.
+        finishLocalCodexDeletion(threadId);
         clearThreadRuntimeMemory(threadId);
         if (!options?.deferPostDeleteHousekeeping) {
           // Coalesce prompt-image CAS GC so rapid or bulk deletions never pile up
@@ -3190,6 +3244,14 @@ app
     projectMcpSettingsStore = await createProjectMcpSettingsStore(dbPath);
     projectIntegrationsSettingsStore = await createProjectIntegrationsSettingsStore(dbPath);
     projectOrchestrationSettingsStore = await createProjectOrchestrationSettingsStore(dbPath);
+    projectSubagentSettingsStore = new ProjectSubagentSettingsStore(mediaCatalogDb);
+    projectSubagentSettingsStore.initialize();
+    const roleBootIdentity = await rosterBoot;
+    if (roleBootIdentity) codexRosterEvidence.recordBoot(roleBootIdentity);
+    queueCodexRosterCleanup();
+    moriSubagentRoleStore = new MoriSubagentRoleStore(mediaCatalogDb);
+    moriSubagentRoleStore.initialize();
+    moriSubagentRoleStore.importLegacyTemplates(agentOrchestrationStore.listAgentTemplates());
     projectSkillsSettingsStore = await createProjectSkillsSettingsStore(dbPath);
     projectTerminalSettingsStore = await createProjectTerminalSettingsStore(dbPath);
     startupScriptStore = await createStartupScriptStore(dbPath);
@@ -3575,7 +3637,7 @@ app
               const stored = provider.authMethod === "chatgpt_subscription" ? [] : providerStore.listCandidateModels(provider.id);
               const gatewayCandidates: Array<Pick<CandidateModelView, "modelId"> & Partial<CandidateModelView>> =
                 provider.authMethod === "chatgpt_subscription"
-                  ? (await getChatGptModelCatalogService().listModels()).map((model) => ({ modelId: model.modelId }))
+                  ? listChatGptGatewayModels().map((model) => ({ modelId: model.modelId }))
                   : permittedChatCandidates(provider, stored);
               const excluded = new Set(stored.map((model) => model.modelId)
                 .filter((id) => !gatewayCandidates.some((model) => model.modelId === id)));
@@ -3642,15 +3704,42 @@ app
       getDefaultUpstreamUserAgent: () => defaultUpstreamUserAgent,
       getGatewayCredentialResolver:
         () =>
-        async ({ provider, request }) => {
+        async ({ provider, request, boundAccountId }) => {
           const accountId = resolveChatGptGatewayAccountId(
             request?.headers,
             (threadId) => conversationStore.getThread(threadId),
             (codexThreadId) => resolveCodexThreadAttribution(codexThreadMap, codexThreadId),
           );
+          // Both identities must agree: the trusted Bridge grant and the host's
+          // persisted main/role binding. Neither is taken from a caller account header.
+          if (boundAccountId && (boundAccountId !== accountId || provider.id !== "eco-coding-chatgpt" ||
+              provider.authMethod !== "chatgpt_subscription" || provider.upstreamKind !== "responses" ||
+              provider.baseUrl !== "https://api.openai.com" || (provider.requestPath ?? "") !== "" || provider.version !== "v1")) {
+            throw new Error("Codex SubAgents 的 OAuth 账号或端点与已保存的绑定不一致。");
+          }
           const service = await getChatGptSubscriptionService();
           return service.resolveCredential(provider, accountId);
         },
+      admitCodexProjectRoute: (input) => codexProjectGatewayRoutes.admit({
+        ...input,
+        threads: codexThreadMap,
+        revision: (id) => {
+          const thread = conversationStore.getThread(id);
+          return thread?.coreKind === "codex" ? projectSubagentSettingsStore.get({
+            threadId: id, workspacePath: thread.workspacePath, coreKind: "codex",
+          })?.revision : undefined;
+        },
+        matchesHostTurn: (nativeId, turnId, main) => {
+          const route = getCodexTurnRouteRegistry().peek(nativeId, turnId);
+          return Boolean(route && route.aliasModelId === main.wireModel &&
+            route.providerId === main.providerId && route.upstreamModelId === main.modelId);
+        },
+        matchesOrdinaryMainTurn: (nativeId, turnId, model) =>
+          getCodexTurnRouteRegistry().peek(nativeId, turnId)?.aliasModelId === model,
+        childCapabilityStillValid: actor => !actor.accountId || !actor.childReasoningEffort ||
+          getChatGptModelCatalogService().getLoadedRemoteAccountModels(actor.accountId)
+            ?.some(model => model.modelId === actor.modelId && model.reasoningEfforts.includes(actor.childReasoningEffort!)) === true,
+      }),
       getGatewayCredentialReporter:
         () =>
         async (result) => {
@@ -3858,7 +3947,16 @@ app
       },
       onStderr: (chunk) => process.stderr.write(chunk.endsWith("\n") ? chunk : `${chunk}\n`),
     });
+    app.once("will-quit", () => codexProjectTurnAuthority.close());
     configureCodexRuntimeRun({
+      isProjectSubagentThread: isManagedCodexSubagentThread,
+      buildProjectGatewayBinding: buildCodexProjectGatewayBinding,
+      projectSubagentFileScope: codexSessionSubagentFileScope,
+      beginProjectRosterUse: (threadId, client, nativeId) => {
+        const thread = conversationStore.getThread(threadId);
+        if (!thread) throw new Error("此 Codex 会话已删除；没有发送角色配置。");
+        return codexRosterEvidence.begin(threadId, thread.workspacePath, client, nativeId);
+      },
       resolveCandidateModel: (id) => {
         const candidate = providerStore.getCandidateModel(id);
         if (!candidate || !isChatApiCompat(candidate.apiCompat) || !supportsModelCapability(candidate, "chat")) return undefined;
@@ -4122,7 +4220,14 @@ app
         scheduleThreadRunProjectionUpdated(threadId, { streaming: false });
       },
       scheduleThreadRunProjectionUpdated,
-      onCodexThreadMapped: flushPendingCodexGatewayUsage,
+      onCodexThreadMapped: (nativeId) => {
+        const threadId = codexThreadMap.getEcoThreadId(nativeId);
+        if (threadId) codexProjectGatewayRoutes.notifyHostEvidence(threadId);
+        flushPendingCodexGatewayUsage(nativeId);
+      },
+      onCodexNativeTurnEnded: (nativeId) => {
+        if (codexLoginLifecycleStore.hasPendingCleanupForNative(nativeId)) queueCodexRosterCleanup();
+      },
       onCodexThreadName: (threadId, name) => {
         const thread = conversationStore.getThread(threadId);
         if (!thread || !usesCodexNativeTitle(ensureThreadRuntimeConfig(thread))) return;
@@ -4660,6 +4765,7 @@ app
       return result;
     });
     app.once("will-quit", () => shares.shutdown());
+    await recoverInterruptedCodexLoginDispatches();
     await registerIpcHandlers();
     schedulingService.start();
     void tailscaleControl.restore();
@@ -4872,6 +4978,7 @@ installApplicationShutdownHook(
     },
     clearCodexSubagentRuntimeLimit: () => {
       codexSubagentRuntimeLimit.clear();
+      codexProjectGatewayRoutes.clear();
     },
     flushAllThreadMetrics: () => {
       flushAllThreadMetrics();
@@ -5042,10 +5149,23 @@ async function codexModelCatalogSnapshot(): Promise<CodexModelCatalogSnapshot> {
   return { models, status };
 }
 
+function listChatGptGatewayModels(): CodexCatalogModelView[] {
+  const catalog = getChatGptModelCatalogService();
+  const models = new Map(catalog.getLoadedModels().map(model => [model.modelId, model]));
+  for (const account of chatgptSubscriptionService?.listAccounts() ?? []) {
+    if (!account.enabled || !account.hasCredentials) continue;
+    for (const model of catalog.getLoadedRemoteAccountModels(account.accountId) ?? [])
+      models.set(model.modelId, model);
+  }
+  return [...models.values()];
+}
+
 function listCodexCatalogRoutesFromSettings(): CodexGatewayCatalogRoute[] {
   const settings = getModelSettingsSnapshot();
   const workflow = workflowSettingsStore.get();
   const refs = [
+    ...listChatGptGatewayModels().map(model => ({ providerId: "eco-coding-chatgpt", modelId: model.modelId,
+      apiCompat: "openai_responses" as const })),
     ...[workflow.defaultOrchestrationSelection, ...Object.values(workflow.harnessSelections ?? {})]
       .flatMap((selection) => selection?.mainModel ? [selection.mainModel] : []),
     ...settings.subagentOrchestrations.flatMap((orchestration) =>
@@ -5232,6 +5352,39 @@ const threadModelReferenceIsAvailable: ThreadModelAvailability = (model) => {
   return isCandidateModelReferenceAvailable(model, source);
 };
 
+const CODEX_MAIN_BINDING_UNAVAILABLE = "此 Codex 对话原来使用的主模型或账号已不可用。请明确重选主模型或账号；未发送消息。";
+
+function codexMainBindingIsUnavailable(settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig): boolean {
+  const main = emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, config), config);
+  if (!main) return true;
+  if (threadModelReferenceIsAvailable(main) === false) return true;
+  // Missing/disabled credentials may not be re-bound to another OAuth account.
+  if (main.accountId && candidateModelRouteSource().isChatGptSubscriptionProvider(main.providerId) &&
+      chatgptSubscriptionService) {
+    return !chatgptSubscriptionService.listAccounts()
+      .some(account => account.accountId === main.accountId && account.enabled && account.hasCredentials);
+  }
+  return false;
+}
+
+function codexMainBindingFingerprint(settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig): string {
+  const main = emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, config), config);
+  const candidate = main?.candidateModelId ? providerStore.getCandidateModel(main.candidateModelId) : undefined;
+  return codexLoginIntentFingerprint([
+    main?.providerId, main?.modelId, main?.candidateModelId, main?.accountId, main?.apiCompat,
+    main?.thinkingEffort, main?.persistentMode, main?.serviceTier, main?.baseUrl, main?.requestPath, main?.version,
+    candidate?.endpointId ? projectSubagentEndpointFingerprint(candidate) : undefined,
+  ]);
+}
+
+function threadReferenceRepairOptions(thread: ThreadSummary) {
+  const codex = thread.coreKind === "codex";
+  return {
+    preserveUnavailableMain: codex,
+    preserveManagedSubagents: codex && projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, thread.id),
+  };
+}
+
 function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSummary {
   const config = thread.runtimeConfig;
   if (!config || thread.status === "running" || thread.status === "queued") {
@@ -5244,6 +5397,7 @@ function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSumma
     config,
     threadModelReferenceIsAvailable,
     workflow,
+    threadReferenceRepairOptions(thread),
   );
   if (JSON.stringify(normalizeThreadRuntimeConfig(config)) === JSON.stringify(repaired)) {
     return thread;
@@ -5260,7 +5414,9 @@ async function repairThreadRuntimeConfigReferencesForDisplay(thread: ThreadSumma
       // The provider's local account state is optional for non-OAuth routes.
     }
   }
-  return repairThreadRuntimeConfigReferences(thread);
+  // Opening a Codex conversation (including via the pet) is a read, not a
+  // migration or a configuration edit. Invalid bindings are guarded at send.
+  return thread.coreKind === "codex" ? thread : repairThreadRuntimeConfigReferences(thread);
 }
 
 function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
@@ -5315,6 +5471,568 @@ function buildTaskRuntimeDefaults(
   });
 }
 
+function projectSubagentCatalog(settings = getModelSettingsSnapshot()): ProjectSubagentCatalog {
+  // Scoped to this single view/check, never shared across turns or writes.
+  const providers = new Map(settings.providers.map(provider => [provider.id, provider]));
+  const candidates = new Map<string, CandidateModelView | undefined>();
+  const loginAccounts = new Map<string, boolean | undefined>();
+  return {
+    getProvider: (id) => providers.get(id),
+    getCandidateModel: (id) => {
+      if (!candidates.has(id)) candidates.set(id, providerStore.getCandidateModel(id));
+      return candidates.get(id);
+    },
+    isCodexLoginSubagentAccountAvailable: (id) => {
+      if (!loginAccounts.has(id)) loginAccounts.set(id, openaiAccountService?.isLoginSubagentAccountAvailable(id));
+      return loginAccounts.get(id);
+    },
+    getCodexLoginSubagentModels: () => {
+      const models = getCodexModelCatalogService().getLoadedModels();
+      return models.length ? codexSubagentModelsFromMainCatalog(models) : undefined;
+    },
+    oauthAccountAvailable: (id) => (chatgptSubscriptionService?.listAccounts() ?? [])
+      .some((account) => account.accountId === id && account.enabled && account.hasCredentials && account.status === "ready"),
+    listOAuthSubagentAccounts: () => (chatgptSubscriptionService?.listAccounts() ?? [])
+      .filter(account => account.enabled && account.hasCredentials && account.status === "ready")
+      .map(account => ({ id: account.accountId, name: account.displayName })),
+    getOAuthSubagentModels: (id) => getChatGptModelCatalogService().getLoadedRemoteAccountModels(id),
+  };
+}
+
+function parseProjectSubagentSettingsRequest(payload: unknown): ProjectSubagentSettingsRequest {
+  if (!isRecord(payload) || typeof payload.workspacePath !== "string" || !path.isAbsolute(payload.workspacePath) ||
+      payload.workspacePath.length > 4096 || payload.workspacePath.includes("\0") || !isCoreKind(payload.coreKind)) {
+    throw new Error("无效的项目 SubAgents 范围。");
+  }
+  const workspacePath = path.resolve(payload.workspacePath);
+  const threadId = payload.threadId;
+  if (threadId !== undefined) {
+    const thread = typeof threadId === "string" && threadId.length <= 256
+      ? conversationStore.getThread(threadId) : undefined;
+    if (!thread || path.resolve(thread.workspacePath) !== workspacePath || thread.coreKind !== payload.coreKind) {
+      throw new Error("此对话不属于当前项目或 Harness。");
+    }
+  }
+  const draftModel = payload.mainModel;
+  const mainModel = !threadId && isRecord(draftModel) && typeof draftModel.providerId === "string" &&
+    typeof draftModel.modelId === "string" && draftModel.providerId.length <= 512 && draftModel.modelId.length <= 512
+    ? {
+      providerId: draftModel.providerId, modelId: draftModel.modelId,
+      ...(typeof draftModel.candidateModelId === "string" ? { candidateModelId: draftModel.candidateModelId.slice(0, 512) } : {}),
+      ...(typeof draftModel.accountId === "string" ? { accountId: draftModel.accountId.slice(0, 512) } : {}),
+    } : undefined;
+  return {
+    workspacePath, coreKind: payload.coreKind,
+    ...(typeof threadId === "string" ? { threadId } : {}),
+    ...(mainModel ? { mainModel } : {}),
+    ...(!threadId && typeof payload.orchestrationId === "string" && payload.orchestrationId.length <= 512
+      ? { orchestrationId: payload.orchestrationId } : {}),
+  };
+}
+
+function getProjectSubagentSelection(key: SubagentScope): StoredSubagentSelection | undefined {
+  if (key.coreKind !== "codex") return undefined;
+  return projectSubagentSettingsStore.get(key) ??
+    (key.threadId && projectSubagentSettingsStore.hasManagedThread(key.workspacePath, key.threadId)
+      ? { revision: 0, roles: [] } : undefined);
+}
+
+const CAN_EDIT_NATIVE_CODEX_SESSION_ROLES = true;
+const CAN_RESTRICT_NATIVE_CODEX_SESSION_ROLES = true;
+const codexSubagentRosterEdits = new Set<string>();
+let codexLoginLifecycleStore: CodexLoginLifecycleStore;
+let codexRosterEvidence: CodexRosterRuntimeEvidence<import("@eco/runtime").CodexAppServerClient>;
+let codexRosterCleanupBusy = false;
+let codexRosterCleanupRequested = false;
+
+function queueCodexRosterCleanup() {
+  codexRosterCleanupRequested = true;
+  void retryCodexRosterCleanup().catch(error => logEcoDiag("codex-session-role-cleanup-failed", { error: errorMessage(error) }));
+}
+
+function finishLocalCodexDeletion(threadId: string) {
+  codexProjectGatewayRoutes.retire(threadId);
+  queueCodexRosterCleanup();
+}
+
+async function retryCodexRosterCleanup(): Promise<void> {
+  if (codexRosterCleanupBusy || !projectSubagentSettingsStore) return;
+  codexRosterCleanupBusy = true;
+  try {
+    do {
+      codexRosterCleanupRequested = false;
+      for (const receipt of codexLoginLifecycleStore.cleanupReceipts()) {
+        const id = receipt.thread_id;
+        if (conversationStore.getThread(id) || activeRunRuntimeState.hasRun(id) ||
+            threadRunPreparations.has(id) || codexSubagentRosterEdits.has(id)) continue;
+        if (!receipt.permanent) {
+          // Compatibility with an earlier release that could crash between
+          // the V2 tombstone transaction and updating the cleanup receipt.
+          if (!codexLoginLifecycleStore.hasCompletedDeleteCommand(id)) continue;
+          codexLoginLifecycleStore.markPermanent(id);
+        }
+        try {
+          const boot = codexRosterEvidence.currentBoot;
+          if (boot) codexLoginLifecycleStore.releaseRosterUsesFromEarlierBoot(id, boot);
+          for (const use of codexLoginLifecycleStore.rosterUses(id)) {
+            const client = codexRosterEvidence.getExactClient(use.runtime_id);
+            if (client && use.native_thread_id &&
+                await proveTrackedNativeCodexRosterReleased(client, use.native_thread_id)) {
+              codexLoginLifecycleStore.releaseRosterUse(id, use.runtime_id, use.native_thread_id);
+            }
+          }
+          if (!codexLoginLifecycleStore.markTrackedCleanupReady(id, boot)) continue;
+          // A permanent tombstone and a zero-owner proof precede deletion.
+          // Repeated removal after a crash is harmless; no other scope is scanned.
+          await removeCodexSessionRoleBundles(resolveCodexHomeDir(app.getPath("userData")), id);
+          codexLoginLifecycleStore.finishCleanup(id, () => projectSubagentSettingsStore.deleteThreadScope(id));
+        } catch (error) {
+          logEcoDiag("codex-session-role-cleanup-still-deferred", { error: errorMessage(error) });
+        }
+      }
+    } while (codexRosterCleanupRequested);
+  } finally {
+    codexRosterCleanupBusy = false;
+  }
+}
+
+function codexSubagentSessionIsIdle(thread: ThreadSummary) {
+  return thread.status !== "running" && thread.status !== "queued" && thread.status !== "awaiting_plan" &&
+    !threadRunPreparations.has(thread.id) && !activeRunRuntimeState.hasRun(thread.id) &&
+    !conversationStore.conversationV2().agentsOf(thread.id).some(agent =>
+      agent.kind === "subagent" && !agent.endedAt &&
+      !["completed", "stopped", "failed", "cancelled", "interrupted", "idle", "closed"].includes(agent.status));
+}
+
+async function assertPinnedCodexSubagentCapabilities(): Promise<void> {
+  const probe = await probeCodexCliAsync();
+  if (!probe.version?.match(/(?:^|\s)0\.177\.4(?:$|\s)/u))
+    throw new Error("当前 Codex 版本尚未验证会话名单重载或独立关闭 Shell；配置未改变。");
+}
+
+function codexSessionSubagentFileScope(threadId: string) {
+  const thread = conversationStore.getThread(threadId);
+  if (thread?.coreKind !== "codex") return undefined;
+  const selected = projectSubagentSettingsStore.get({
+    workspacePath: thread.workspacePath, coreKind: "codex", threadId,
+  });
+  if (!selected?.codexRoleDefinitions) return undefined;  // preserve the shared bundle for older sessions
+  codexLoginLifecycleStore.assertRosterOpen(threadId);
+  const byKey = new Map(selected.codexRoleDefinitions.map(def => [def.roleId, def.agentKey]));
+  return { sessionRoleOwnerId: threadId,
+    nativeRoleReasoningEfforts: Object.fromEntries(selected.roles.flatMap<readonly [string, string | null]>(role => {
+      const agentKey = byKey.get(role.roleId);
+      if (!agentKey || !role.enabled) return [];
+      if (role.selection.mode === "follow-main") return usesChatGptLogin(thread) ? [[agentKey, null] as const] : [];
+      if (usesChatGptLogin(thread)) {
+        const effort = role.selection.model.codexReasoningEffort;
+        return effort ? [[agentKey, effort] as const] : [];
+      }
+      // The routed role setting was validated for the exact candidate or
+      // account. A model-default role intentionally writes no override.
+      return [[agentKey, role.selection.model.codexGatewayReasoningEffort ?? null] as const];
+    })),
+    disabledRoleFeatures: Object.fromEntries(
+    CAN_RESTRICT_NATIVE_CODEX_SESSION_ROLES ? selected.roles.flatMap(role => {
+      const agentKey = byKey.get(role.roleId);
+      return agentKey && role.enabled && role.disabledCodexFeatures?.length ? [[agentKey, role.disabledCodexFeatures]] : [];
+    }) : [],
+  ) };
+}
+
+/** Explicit picker references are stable identities, not the delegation allowlist. */
+function selectedExplicitCodexRoles(text: string, roles: readonly import("../shared/project-subagent-config").ProjectSubagentRole[],
+  definitions: ProjectSubagentSettingsView["definitions"], pickedIds?: readonly string[]) {
+  const enabled = new Set(roles.filter(role => role.enabled).map(role => role.roleId));
+  const available = definitions.filter(role => enabled.has(role.roleId));
+  const refs = matchExplicitProjectSubagents(text, available.map(role =>
+    ({ roleId: role.roleId, selectionId: role.roleId, names: [role.name, role.agentKey] })), pickedIds);
+  return refs.map(id => available.find(role => role.roleId === id)!);
+}
+
+function pickedCodexRoles(one?: string, group?: readonly string[]): readonly string[] | undefined {
+  return group ?? (one !== undefined ? [one] : undefined);
+}
+
+function enabledCodexTurnRoleIds(prepared: Pick<ReturnType<typeof configureProjectSubagentsForRun>, "config" | "definitions">): string[] {
+  const active = new Set(prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled).map(role => role.agentKey));
+  return prepared.definitions.filter(def => active.has(def.agentKey)).map(def => def.roleId);
+}
+
+const codexLiveQueueRosters = new CodexLiveQueueRosters();
+
+function captureCodexLiveQueueRoster(thread: ThreadSummary): CodexLiveQueueRoster | undefined {
+  if (thread.coreKind !== "codex" || !thread.runtimeConfig) return;
+  const key = { workspacePath: thread.workspacePath, coreKind: "codex" as const, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected?.revision) return;
+  const settings = getModelSettingsSnapshot();
+  try {
+    const roleIds = enabledCodexTurnRoleIds(configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, { userText: "" }));
+    return { threadId: thread.id, revision: selected.revision, mainBindingFingerprint: codexMainBindingFingerprint(settings, thread.runtimeConfig), roleIds };
+  } catch {
+    return;
+  }
+}
+
+function currentCodexLiveQueueRoster(thread: ThreadSummary, scope: CodexLiveQueueRoster | undefined) {
+  if (!scope || scope.threadId !== thread.id || !thread.runtimeConfig || thread.coreKind !== "codex") return;
+  const current = captureCodexLiveQueueRoster(thread);
+  if (current?.revision !== scope.revision || current.mainBindingFingerprint !== scope.mainBindingFingerprint ||
+      !scope.roleIds.every(id => current.roleIds.includes(id))) return;
+  return scope;
+}
+
+function assertCodexSubagentMayNotQueue(thread: ThreadSummary, pickedIds?: readonly string[]) {
+  // The original menu identities cannot be retained by the legacy queue.
+  // Ordinary user text, including a natural-language delegation, may queue.
+  if (thread.coreKind === "codex" && pickedIds?.length)
+    throw new Error(CODEX_SUBAGENT_QUEUE_DRAFT_MESSAGE);
+}
+
+async function sealCodexIntentAttachments(attachments: readonly PromptImageAttachment[]): Promise<PromptImageAttachment[]> {
+  return Promise.all(attachments.map(async attachment => {
+    // Copy into content-addressed storage before acceptance. Never consume the
+    // compose draft's original staged file in a fallible preparation step.
+    const data = await promptImageFileStore.readAttachmentData(attachment);
+    const descriptor = await promptImageFileStore.persistImageBytes(Buffer.from(data, "base64"), attachment.mediaType);
+    return { mediaType: attachment.mediaType, contentRef: descriptor.contentRef, byteLength: descriptor.byteLength };
+  }));
+}
+
+function settleCodexLoginDispatch(requestId: string, threadId: string): CodexLoginDispatchReceipt | undefined {
+  const receipt = codexLoginLifecycleStore.settleLocalFailure(requestId, threadId);
+  if (!receipt || receipt.threadId !== threadId || receipt.status === "confirmed") return;
+  if (receipt.messageId) failAcceptedV2Messages(threadId, [receipt.messageId], codexLoginDispatchFailureMessage(receipt));
+  return receipt;
+}
+
+function codexLoginDispatchFailureMessage(receipt: CodexLoginDispatchReceipt): string {
+  return receipt.status === "unknown"
+    ? "Codex 未确认收到这一轮，结果未知。已保留消息和附件；不会自动重发、另开会话或换角色。"
+    : "这一轮未发给 Codex。消息和附件仍在原对话；确认后可重新发送。";
+}
+
+async function recoverInterruptedCodexLoginDispatches() {
+  const confirmed = codexLoginLifecycleStore.confirmedUnfinalized();
+  for (const receipt of confirmed) {
+    if (receipt.messageId) {
+      try { await finalizeAcceptedV2Messages(receipt.threadId, [receipt.messageId]); }
+      catch (error) { logEcoDiag("codex-login-dispatch-message-finalize-failed", { error: errorMessage(error) }); }
+    }
+  }
+  for (const row of codexLoginLifecycleStore.interrupted()) {
+    try {
+      const thread = conversationStore.getThread(row.threadId);
+      if (!thread || thread.coreKind !== "codex") continue;
+      const receipt = settleCodexLoginDispatch(row.requestId, row.threadId);
+      if (!receipt) continue;
+      const message = codexLoginDispatchFailureMessage(receipt);
+      updateThread(thread.id, { status: "failed", message });
+      emitThreadEvent(thread.id, "thread.api_error", message, "system");
+    } catch (error) {
+      logEcoDiag("codex-login-dispatch-recovery-failed", { error: errorMessage(error) });
+    }
+  }
+}
+
+function isManagedCodexSubagentThread(threadId: string): boolean {
+  const thread = conversationStore.getThread(threadId);
+  return thread?.coreKind === "codex" &&
+    projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, threadId);
+}
+
+function buildCodexProjectGatewayBinding(threadId: string, routes: readonly RuntimeRoute[],
+  authorizedRoles?: readonly string[]): CodexProjectGatewayBinding | undefined {
+  const thread = conversationStore.getThread(threadId);
+  const primary = routes.find(route => route.role === "main");
+  if (!thread || !primary || thread.coreKind !== "codex" || primary.provider.id === "openai") return;
+  const selected = projectSubagentSettingsStore.get({ workspacePath: thread.workspacePath, coreKind: "codex", threadId });
+  if (!selected?.codexRoleDefinitions) return;
+  const enabled = new Map(selected.roles.filter(role => role.enabled).flatMap(role => {
+    const def = selected.codexRoleDefinitions!.find(entry => entry.roleId === role.roleId);
+    return def ? [[sanitizeCodexRoleId(def.agentKey), role.selection] as const] : [];
+  }));
+  const roleRoutes = routes.filter(route => route.role !== "main" && enabled.has(sanitizeCodexRoleId(route.role)));
+  const hasIndependent = roleRoutes.some(route => enabled.get(sanitizeCodexRoleId(route.role))?.mode === "explicit");
+  const authorizedKeys = new Set(authorizedRoles?.map(sanitizeCodexRoleId));
+  const authorizedFollowMain = roleRoutes.some(route => {
+    const key = sanitizeCodexRoleId(route.role);
+    return authorizedKeys.has(key) && enabled.get(key)?.mode === "follow-main";
+  });
+  const scope = codexProjectGatewayRoutes.scopeForRun(threadId, {
+    hasIndependent, hasRoles: roleRoutes.length > 0, authorizedFollowMain,
+  });
+  if (scope === "ordinary") return;
+  if (scope === "busy") throw new Error("上一次 Codex SubAgents 尚未结束，请等它完成或停止后再继续。");
+  const admittedRoleRoutes = scope === "rescope"
+    ? roleRoutes.filter(route => authorizedKeys.has(sanitizeCodexRoleId(route.role))) : roleRoutes;
+  const catalog = projectSubagentCatalog();
+  function actor(route: RuntimeRoute, frozenFingerprint?: string): CodexProjectGatewayActor {
+    const providerId = route.provider.id;
+    const modelId = route.modelId;
+    const apiCompat = resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat);
+    if (!isChatApiCompat(apiCompat)) throw new Error("这条 Codex SubAgents 线路不是对话端点。");
+    const wireModel = buildCodexGatewayModelAlias(providerId, modelId, apiCompat, route.candidateModelId);
+    if (route.provider.authMethod === "chatgpt_subscription") {
+      if (!route.accountId || providerId !== "eco-coding-chatgpt" || apiCompat !== "openai_responses" || route.candidateModelId ||
+          !catalog.oauthAccountAvailable?.(route.accountId))
+        throw new Error("Codex SubAgents 的 ChatGPT OAuth 账号需要重新确认授权。");
+      return { providerId, modelId, wireModel, apiCompat, accountId: route.accountId };
+    }
+    const candidate = route.candidateModelId ? catalog.getCandidateModel(route.candidateModelId) : undefined;
+    if (!candidate || route.accountId || candidate.providerId !== providerId ||
+        candidate.modelId !== modelId || candidate.apiCompat !== apiCompat ||
+        !["api_key", undefined].includes(route.provider.authMethod))
+      throw new Error("找不到已保存的 Codex SubAgents API 端点。");
+    const endpointFingerprint = projectSubagentEndpointFingerprint(candidate);
+    if (frozenFingerprint && frozenFingerprint !== endpointFingerprint)
+      throw new Error("Codex SubAgents 的候选端点已经变化。请重新选择，未使用旧凭据地址。");
+    return { providerId, modelId, wireModel, apiCompat, candidateId: candidate.id, endpointFingerprint };
+  }
+  const main = actor(primary);
+  const agents = Object.fromEntries(admittedRoleRoutes.map(route => {
+    const key = sanitizeCodexRoleId(route.role);
+    const choice = enabled.get(key);
+    const expected = choice?.mode === "explicit" ? choice.model : undefined;
+    if (!expected) {
+      // A follow-main child must actually use the same provider, model, candidate and OAuth account.
+      if (route.provider.id !== main.providerId || route.modelId !== main.modelId ||
+          route.candidateModelId !== main.candidateId || route.accountId !== main.accountId ||
+          resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat) !== main.apiCompat)
+        throw new Error("Codex SubAgents 跟随主模型的线路不一致。");
+      return [key, main];
+    }
+    if (expected.providerId !== route.provider.id || expected.modelId !== route.modelId ||
+        expected.candidateModelId !== route.candidateModelId || expected.accountId !== route.accountId ||
+        (!main.accountId && route.accountId))
+      throw new Error("Codex SubAgents 线路与此会话保存的模型配置不一致。");
+    const effort = expected.codexGatewayReasoningEffort;
+    if (effort && !codexGatewaySubagentReasoningEfforts(expected, catalog).includes(effort))
+      throw new Error("Codex SubAgents 的推理档位已不可用，请改为模型默认或重新选择。");
+    return [key, { ...actor(route, expected.endpointFingerprint), childReasoningEffort: effort ?? null }];
+  }));
+  return { revision: selected.revision, main, agents };
+}
+
+function moriSubagentRuntimeTemplates(legacy: ModelSettingsSnapshot["agentTemplates"]) {
+  return withMoriSubagentRoleTemplates(
+    legacy, moriSubagentRoleStore.list(), moriSubagentRoleStore.retiredIds(), moriSubagentRoleStore.localCompatibilityTemplates(),
+  );
+}
+
+function moriSubagentCanonicalRoles() {
+  return new Map(moriSubagentRoleStore.list().map(role => [role.id, role]));
+}
+
+function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest): ProjectSubagentSettingsView {
+  const { workspacePath, coreKind, threadId } = input;
+  const settings = getModelSettingsSnapshot();
+  const catalog = projectSubagentCatalog(settings);
+  const stored = getProjectSubagentSelection(input);
+  const thread = threadId ? conversationStore.getThread(threadId) : undefined;
+  let config = thread?.runtimeConfig;
+  const spec = !threadId && input.orchestrationId
+    ? settings.subagentOrchestrations.find(({ id }) => id === input.orchestrationId)
+    : undefined;
+  let snapshot: ReturnType<typeof resolveThreadOrchestrationSnapshot>;
+  try {
+    if (!threadId) config = buildTaskRuntimeDefaults(coreKind, workspacePath);
+    if (config && spec && config.orchestrationSelection) {
+      const { resolvedOrchestrationSnapshot: _previous, ...rest } = config;
+      snapshot = resolveThreadOrchestrationSnapshot(settings, {
+        ...rest,
+        orchestrationSelection: { ...config.orchestrationSelection, subagents: { mode: "orchestration", orchestrationId: spec.id } },
+      });
+    } else if (config) {
+      snapshot = resolveThreadOrchestrationSnapshot(settings, config);
+    }
+  } catch {
+    // New project with no usable main configuration: still show the reusable template library.
+  }
+  const mainModel = input.mainModel ?? emittedProjectMainModel(snapshot, config);
+  const canEditExistingCodexSession = Boolean(coreKind === "codex" && CAN_EDIT_NATIVE_CODEX_SESSION_ROLES &&
+    threadId && stored?.revision && thread && codexSubagentSessionIsIdle(thread));
+  const loginAccountId = coreKind === "codex" && (!threadId || canEditExistingCodexSession) && mainModel?.providerId === "openai" &&
+    isCodexLoginProvider("openai", settings.providers) ? mainModel.accountId : undefined;
+  const codexLoginChoices = loginAccountId
+    ? { accountId: loginAccountId, models: [...(catalog.getCodexLoginSubagentModels?.() ?? [])] }
+    : undefined;
+  const gatewayCandidates = coreKind === "codex" && (!threadId || canEditExistingCodexSession) && !codexLoginChoices
+    ? settings.providers.filter(provider => provider.enabled && provider.authMethod !== "auth_json" &&
+        provider.authMethod !== "chatgpt_subscription").flatMap(provider => providerStore.listCandidateModels(provider.id))
+    : undefined;
+  const viewCatalog = gatewayCandidates ? withProjectSubagentCandidateSnapshot(catalog, gatewayCandidates) : catalog;
+  const codexGatewayChoices = gatewayCandidates && listCodexGatewaySubagentChoices(mainModel, viewCatalog, gatewayCandidates);
+  const codexGatewayOAuthPending = codexGatewayChoices && mainModel?.providerId === "eco-coding-chatgpt"
+    ? (catalog.listOAuthSubagentAccounts?.() ?? []).filter(account =>
+        !catalog.getOAuthSubagentModels?.(account.id)?.length)
+    : undefined;
+  const baseCapability = projectSubagentCapability(coreKind);
+  const capability = coreKind === "codex"
+    ? { ...baseCapability, canSelectRoles: !threadId || canEditExistingCodexSession,
+        canEditModels: Boolean(codexLoginChoices || codexGatewayChoices?.length),
+        canEditExistingCodexSession,
+        canRestrictCodexFeatures: CAN_RESTRICT_NATIVE_CODEX_SESSION_ROLES && (!threadId || canEditExistingCodexSession),
+        canDisableUnavailableRoles: Boolean(threadId && stored?.revision && !canEditExistingCodexSession) }
+    : baseCapability;
+  const allDefinitions = coreKind === "acp" ? [] : mergeCodexSessionRoleDefinitions(projectSubagentDefinitions(snapshot,
+    capability.canDispatch ? moriSubagentRuntimeTemplates(settings.agentTemplates) : settings.agentTemplates,
+    capability.canDispatch ? moriSubagentCanonicalRoles() : undefined, coreKind), stored?.codexRoleDefinitions);
+  // New projects don't opt in just by inheriting a legacy orchestration. When
+  // opening an existing conversation, leave its saved history/roster intact.
+  const chosen = new Set(stored?.roles.map(role => role.roleId));
+  const definitions = threadId && coreKind !== "codex" ? allDefinitions :
+    threadId && !canEditExistingCodexSession ? allDefinitions.filter(role => role.source === "codex-native" || chosen.has(role.roleId)) :
+      allDefinitions.filter(role => role.source === "mori" || role.template?.builtIn || chosen.has(role.roleId));
+  const roles = mergeCodexNativeSubagentDefaults(input, definitions, stored?.revision ?? 0,
+    stored?.roles ?? (threadId ? seedProjectSubagentRoles(definitions, snapshot, catalog, config?.subagentEnabled) : []));
+  const codexApplication = coreKind === "codex" && threadId
+    ? projectSubagentSettingsStore.getCodexApplication(input, codexThreadMap.getCodexThreadId(threadId))
+    : undefined;
+  return {
+    workspacePath, coreKind, ...(threadId ? { threadId } : {}), revision: stored?.revision ?? 0,
+    roles, definitions, capability, ...(codexLoginChoices ? { codexLoginChoices } : {}),
+    ...(codexGatewayChoices ? { codexGatewayChoices } : {}),
+    ...(codexGatewayOAuthPending?.length ? { codexGatewayOAuthPending } : {}),
+    ...(codexApplication ? { codexApplication: { ...codexApplication,
+      canRestorePrevious: codexApplication.canRestorePrevious && canEditExistingCodexSession,
+    } } : {}),
+    eligibleCandidateIds: listEligibleProjectSubagentCandidates(coreKind, mainModel, viewCatalog,
+      mainModel && coreKind !== "codex" ? providerStore.listCandidateModels(mainModel.providerId) : []),
+    // Legacy selections are intentionally not enforced by the added feature until saved.
+    issues: stored || (coreKind === "codex" && !threadId && mainModel) ? inspectProjectSubagents({
+      coreKind, roles, definitions, catalog: viewCatalog, ...(mainModel ? { mainModel } : {}),
+    }) : [],
+  };
+}
+
+async function loadSavedCodexLoginMainCatalog(
+  coreKind: SubagentScope["coreKind"], config: ThreadRuntimeConfig, settings: ModelSettingsSnapshot, selected: StoredSubagentSelection,
+) {
+  if (coreKind !== "codex" ||
+      !selected.roles.some(role => role.enabled && role.selection.mode === "explicit")) return;
+  const main = emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, config), config);
+  if (!main?.accountId || !isCodexLoginProvider(main.providerId, settings.providers)) return;
+  // Use the same locally cached list as the main model picker, never a second
+  // account/model query. Native Codex still validates this account at dispatch.
+  try { await getCodexModelCatalogService().listModels(); }
+  catch { /* The normal role validation names the blocked role and retains the draft. */ }
+}
+
+const hydrateSharedCodexCatalogForSubagents = createCodexSharedCatalogWarmup(
+  () => getCodexModelCatalogService().listModels(),
+  () => emitSettingsUpdated(),
+  error => logEcoDiag("codex-shared-catalog-load-failed", { error: errorMessage(error) }),
+);
+
+function configureProjectSubagentsForRun(
+  key: SubagentScope,
+  settings: ModelSettingsSnapshot,
+  config: ThreadRuntimeConfig,
+  selected: StoredSubagentSelection,
+  turn?: ProjectSubagentTurnIntent,
+) {
+  if (!projectSubagentCapability(key.coreKind).canDispatch) {
+    throw new Error("当前 Harness 不支持项目 SubAgents。");
+  }
+  const snapshot = resolveThreadOrchestrationSnapshot(settings, config);
+  const definitions = mergeCodexSessionRoleDefinitions(projectSubagentDefinitions(
+    snapshot, moriSubagentRuntimeTemplates(settings.agentTemplates), moriSubagentCanonicalRoles(), key.coreKind,
+  ), selected.codexRoleDefinitions);
+  const catalog = projectSubagentCatalog(settings);
+  const mainModel = emittedProjectMainModel(snapshot, config);
+  // Apply precisely the landing defaults used by the picker before freezing
+  // them for this conversation; seeding never mints a turn authorization.
+  const roles = mergeCodexNativeSubagentDefaults(key, definitions, selected.revision, selected.roles);
+  const issues = inspectProjectSubagents({
+    coreKind: key.coreKind, roles, definitions, catalog, ...(mainModel ? { mainModel } : {}),
+  });
+  const existing = key.coreKind === "codex" && key.threadId && turn
+    ? resolveExistingCodexProjectSubagentTurn(roles, definitions, issues, turn) : undefined;
+  const first = existing ? existing.issue : issues[0];
+  if (first) {
+    const name = definitions.find((definition) => definition.roleId === first.roleId)?.name ?? first.roleId;
+    const remedy = first.code === "role-disabled" ? "请开启该角色或移除点名"
+      : first.code === "role-missing" || first.code === "role-reference-mismatch"
+        ? "请从菜单重新点名或移除引用"
+        : "请重选模型或取消勾选";
+    throw new Error(`SubAgents「${name}」：${projectSubagentIssueMessage(first)}。${remedy}；未发送消息。`);
+  }
+  if (!snapshot || !mainModel) throw new Error("主模型未配置；未发送消息。");
+  const next = materializeProjectSubagents(snapshot, definitions, existing?.roles ?? roles, mainModel, key.coreKind, catalog);
+  const activeKeys = new Set(next.agents.filter(({ enabled }) => enabled).map(({ agentKey }) => agentKey));
+  const subagentEnabled = Object.fromEntries(Object.keys(config.subagentEnabled).map(
+    (role) => [role, activeKeys.has(role)],
+  )) as ThreadRuntimeConfig["subagentEnabled"];
+  return { config: { ...config, subagentEnabled, resolvedOrchestrationSnapshot: next }, definitions, roles, catalog, mainModel };
+}
+
+function createScopedProjectSubagentGate(
+  thread: ThreadSummary, userText: string, signal?: AbortSignal,
+  options?: { approvedRoleId?: string | undefined; pickedRoleId?: string | undefined; pickedRoleIds?: readonly string[] | undefined; enabledCodexRoster?: boolean | undefined; rosterRoleIds?: readonly string[] | undefined },
+): ProjectSubagentTurnGate | undefined {
+  const coreKind = thread.coreKind;
+  if (!coreKind || !projectSubagentCapability(coreKind).canDispatch || !thread.runtimeConfig) return undefined;
+  const key = { workspacePath: thread.workspacePath, coreKind, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected) return undefined;
+  const settings = getModelSettingsSnapshot();
+  const turn = { userText, ...options };
+  const p = configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, turn);
+  const enabled = new Set(coreKind === "codex"
+    ? enabledCodexTurnRoleIds(p).filter(id => options?.rosterRoleIds === undefined || options.rosterRoleIds.includes(id))
+    : selected.roles.filter(role => role.enabled).map(role => role.roleId));
+  const roles = p.definitions.filter((x) => enabled.has(x.roleId)).map(
+    (x) => ({ roleId: x.agentKey, selectionId: x.roleId, names: [x.name] }),
+  );
+  const gate = coreKind === "codex" && options?.enabledCodexRoster && !options.approvedRoleId
+    ? createCodexEnabledProjectSubagentGate({ roles, ...(signal ? { signal } : {}) })
+    : createProjectSubagentTurnGate({
+      userText: coreKind === "codex" && !options?.approvedRoleId ? "" : userText,
+      ...(options?.approvedRoleId !== undefined ? { approvedRoleId: options.approvedRoleId } : {}),
+      ...(coreKind !== "codex" && options?.pickedRoleId !== undefined ? { pickedRoleId: options.pickedRoleId } : {}),
+      roles,
+      ...(signal ? { signal } : {}),
+    });
+  return {
+    authorizedRoleIds: gate.authorizedRoleIds,
+    close: () => gate.close(),
+    claim: (roleId) => {
+      const claim = gate.claim(roleId);
+      if (!claim.ok) return claim;
+      try {
+        const current = getProjectSubagentSelection(key);
+        if (current?.revision !== selected.revision) throw new Error();
+        const latest = getModelSettingsSnapshot();
+        const checked = configureProjectSubagentsForRun(key, latest, thread.runtimeConfig!, selected, turn);
+        if (coreKind === "codex") {
+          const currentRuntime = conversationStore.getThread(thread.id)?.runtimeConfig;
+          const active = enabledCodexTurnRoleIds(checked);
+          if (!currentRuntime || codexMainBindingFingerprint(latest, currentRuntime) !==
+            codexMainBindingFingerprint(settings, thread.runtimeConfig!) || !checked.definitions.some(def =>
+              def.agentKey === roleId && active.includes(def.roleId))) throw new Error();
+        }
+        return claim;
+      } catch {
+        return { ok: false, reason: "SubAgents 的绑定已改变或失效，本轮不会切换模型或账号。" };
+      }
+    },
+  };
+}
+
+function applyThreadProjectSubagents(thread: ThreadSummary, settings: ModelSettingsSnapshot,
+  turn?: ProjectSubagentTurnIntent): ThreadSummary {
+  const coreKind = thread.coreKind;
+  if (!coreKind || !projectSubagentCapability(coreKind).canDispatch || !thread.runtimeConfig) return thread;
+  const key = { workspacePath: thread.workspacePath, coreKind, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected) return thread;
+  const applied = configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, turn).config;
+  conversationStore.saveThreadRuntimeConfig(thread.id, applied);
+  return { ...thread, runtimeConfig: applied };
+}
+
 /**
  * Materialize component selection + resolved snapshot for persistence.
  * Callers that only change bashReviewMode while a snapshot already exists should
@@ -5327,22 +6045,39 @@ function materializeThreadRuntimeConfig(
   return resolveThreadRuntimeConfigUpdate(settings, undefined, config);
 }
 
+function rebindEditedCodexLoginFollowers(
+  settings: ModelSettingsSnapshot, thread: ThreadSummary, existing: ThreadRuntimeConfig | undefined,
+  proposed: ThreadRuntimeConfig,
+): ThreadRuntimeConfig {
+  if (thread.coreKind !== "codex" || !existing) return proposed;
+  const roles = projectSubagentSettingsStore.get({ workspacePath: thread.workspacePath, coreKind: "codex",
+    threadId: thread.id })?.roles;
+  if (!roles?.length) return proposed;
+  return rebindCodexLoginFollowingRoles(proposed,
+    emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, existing), existing),
+    emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, proposed), proposed), roles);
+}
+
 function resolveContinueThreadRuntimeConfig(
   settings: ModelSettingsSnapshot,
   existing: ThreadRuntimeConfig | undefined,
   incoming: ThreadRuntimeConfig,
   coreKind: string | undefined,
+  thread?: ThreadSummary,
 ): ThreadRuntimeConfig {
   const fallbacks = workflowDefaultsForThreadHarness(settings, coreKind);
+  const repair = thread ? threadReferenceRepairOptions(thread) : { preserveUnavailableMain: coreKind === "codex" };
   const cleaned = pruneThreadRuntimeConfigReferences(
     settings,
     incoming,
     threadModelReferenceIsAvailable,
     fallbacks,
+    repair,
   );
-  const config = resolveThreadRuntimeConfigUpdate(settings, existing, cleaned);
+  const resolved = resolveThreadRuntimeConfigUpdate(settings, existing, cleaned);
+  const config = thread ? rebindEditedCodexLoginFollowers(settings, thread, existing, resolved) : resolved;
   assertThreadCodexLoginSubagents(coreKind, settings, config);
-  return pruneThreadRuntimeConfigReferences(settings, config, threadModelReferenceIsAvailable, fallbacks);
+  return pruneThreadRuntimeConfigReferences(settings, config, threadModelReferenceIsAvailable, fallbacks, repair);
 }
 
 function assertHarnessOrchestrationSelection(
@@ -5460,6 +6195,8 @@ function resolveRuntimeConfigForThreadId(
   if (!config) {
     throw new Error("Thread runtime configuration is missing.");
   }
+  if (thread.coreKind === "codex" && codexMainBindingIsUnavailable(settings, config))
+    throw new Error(CODEX_MAIN_BINDING_UNAVAILABLE);
   assertThreadCodexLoginSubagents(thread.coreKind, settings, config);
   return resolveThreadRuntimeConfig(
     settings,
@@ -5555,8 +6292,14 @@ function resolveAgentRuntimeConfigForThread(thread: ThreadSummary): EcoAgentRunt
     mainAgent: { ...savedConfig.mainAgent, modelRef: resolveModelRef(savedConfig.mainAgent.modelRef, "main") },
     agents: savedConfig.agents.map((agent) => ({ ...agent, modelRef: resolveModelRef(agent.modelRef, agent.agentKey) })),
   };
+  const selected = thread.coreKind && projectSubagentCapability(thread.coreKind).canDispatch
+    ? getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind: thread.coreKind, threadId: thread.id })
+    : undefined;
+  const pinnedTemplates = new Map(selected?.codexRoleDefinitions?.flatMap(
+    def => def.template ? [[def.templateId, def.template] as const] : []));
+  const availableTemplates = selected ? moriSubagentRuntimeTemplates(settings.agentTemplates) : settings.agentTemplates;
   const resolved: EcoAgentRuntimeConfig = {
-    templates: settings.agentTemplates,
+    templates: [...availableTemplates.filter(template => !pinnedTemplates.has(template.id)), ...pinnedTemplates.values()],
     orchestration:
       systemPromptPreset === snapshot.mainAgent.systemPromptPreset
         ? config
@@ -6050,6 +6793,7 @@ async function approveThreadPlan(payload: unknown) {
                 coreKind: "codex",
                 target: forcedTarget,
                 plan: pendingPlan.plan,
+                scopedCodex: isManagedCodexSubagentThread(threadId),
               })
             : undefined;
           let result: ThreadContinueResult;
@@ -6465,6 +7209,7 @@ function listCandidateReferences(id: string, transactionalStore?: ProviderStore)
   for (const agent of settings.subagentOrchestrations) {
     if (agent.agents.some((entry) => entry.modelRef.candidateModelId === id)) references.add("编排 · " + agent.name);
   }
+  if (projectSubagentSettingsStore?.referencesCandidate(id)) references.add("Codex SubAgents（项目默认或会话）");
   for (const label of moriAssistantManager?.candidateReferences(id, candidate.providerId, supportsModelCapability(candidate, "chat") ? candidate.modelId : undefined) ?? []) references.add(label);
   const workflow = workflowSettingsStore.get();
   if (workflow.defaultOrchestrationSelection?.mainModel?.candidateModelId === id) references.add("默认主模型");
@@ -8743,10 +9488,116 @@ async function registerIpcHandlers(): Promise<void> {
     return conversationStore.conversationV2().getDetail(request.conversationId, request.itemId);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.conversationSendMessage, async (payload: unknown) => {
+  const sendConversationMessage = async (payload: unknown, directComposer: boolean) => {
     const request = parseConversationV2SendMessageRequest(payload);
+    const canAuthorizeSubagent = directComposer && request.principalId === "desktop-local";
     requireConversationV2Thread(request.conversationId);
-    const { attachments, turnId, messageId } = request;
+    const current = conversationStore.getThread(request.conversationId);
+    if (canAuthorizeSubagent && request.projectSubagentPickedRoleIds !== undefined && current?.coreKind !== "codex")
+      throw new Error("当前 Harness 不支持同时点名多个 SubAgents；草稿未清除。");
+    const pickedIds = canAuthorizeSubagent
+      ? pickedCodexRoles(request.projectSubagentPickedRoleId, request.projectSubagentPickedRoleIds) : undefined;
+    const codexCommandId = canAuthorizeSubagent && current?.coreKind === "codex"
+      ? codexLoginIntentFingerprint(["codex-login-continuation", request.conversationId, request.principalId, request.clientCommandId])
+      : undefined;
+    const originalEnvelope = {
+      principalId: request.principalId, conversationId: request.conversationId, clientCommandId: request.clientCommandId,
+      text: request.text,
+    };
+    const replay = async () => {
+      if (!codexCommandId) return undefined;
+      const prior = codexLoginLifecycleStore.get(codexCommandId);
+      if (!prior) return conversationStore.conversationV2().replayAcceptedSendMessage({
+        ...originalEnvelope, attachments: request.attachments,
+      }, pickedIds ? codexLoginIntentFingerprint(["unrecorded-picker", pickedIds]) : undefined);
+      if (prior.start || prior.threadId !== request.conversationId)
+        throw new Error("无法确认原 Codex 发送请求；不会自动重发。");
+      const originalAttachments = request.attachments.length ? await sealCodexIntentAttachments(request.attachments) : [];
+      const fingerprint = codexLoginIntentFingerprint([
+        request.text, originalAttachments,
+        prior.scope === "roster" ? ["enabled-roster", prior.roleIds, pickedIds ?? []]
+          : codexDispatchRoleFingerprintPart(prior.roleIds),
+        prior.rosterRevision, prior.mainBindingFingerprint,
+      ]);
+      if (fingerprint !== prior.requestFingerprint)
+        throw new Error("这条 Codex 请求已被用于另一份消息、附件或角色引用；不会改变原会话。");
+      const accepted = conversationStore.conversationV2().replayAcceptedSendMessage({
+        ...originalEnvelope, attachments: originalAttachments,
+      }, prior.requestFingerprint);
+      if (!accepted) throw new Error("找不到原 Codex 发送记录；不会自动重发。");
+      return accepted;
+    };
+    // A local acknowledgement may have been lost while the original native
+    // turn is already working. An idempotent replay is not a new turn or queue.
+    const prior = await replay();
+    if (prior) return prior;
+    if (current?.coreKind === "codex" && current.runtimeConfig &&
+        codexMainBindingIsUnavailable(getModelSettingsSnapshot(), current.runtimeConfig))
+      throw new Error(CODEX_MAIN_BINDING_UNAVAILABLE);
+    let codexRosterIntent: { roleIds: readonly string[]; revision: number; mainBindingFingerprint: string } | undefined;
+    if (current && (codexSubagentRosterEdits.has(current.id) || threadWorkLocationMutations.has(current.id) ||
+        (current.workLocation?.worktree && threadWorkLocationMutations.has(current.workLocation.worktree.threadId))))
+      throw new Error("工作位置或会话角色正在修改，请稍后重试。");
+    if (current?.coreKind && current.runtimeConfig && projectSubagentCapability(current.coreKind).canDispatch) {
+      const key = { workspacePath: current.workspacePath, coreKind: current.coreKind, threadId: current.id };
+      const selected = getProjectSubagentSelection(key);
+      if (request.projectSubagentSelectionRevision !== undefined &&
+          request.projectSubagentSelectionRevision !== (selected?.revision ?? 0)) {
+        throw new Error("SubAgents 选择已经改变。请刷新选择后再发送；草稿不会清除。");
+      }
+      if (selected) {
+        const settings = getModelSettingsSnapshot();
+        const intent = { userText: canAuthorizeSubagent ? request.text : "",
+          pickedRoleId: canAuthorizeSubagent ? request.projectSubagentPickedRoleId : undefined,
+          pickedRoleIds: canAuthorizeSubagent ? request.projectSubagentPickedRoleIds : undefined };
+        if (current.coreKind === "codex" && canAuthorizeSubagent && selected.roles.some(role => role.enabled))
+          await loadSavedCodexLoginMainCatalog(current.coreKind, current.runtimeConfig, settings, selected);
+        const concurrentlyAccepted = await replay();
+        if (concurrentlyAccepted) return concurrentlyAccepted;
+        if (codexSubagentRosterEdits.has(current.id) || getProjectSubagentSelection(key)?.revision !== selected.revision)
+          throw new Error("SubAgents 选择正在保存或已经改变，请重新确认后发送；草稿不会清除。");
+        const configured = configureProjectSubagentsForRun(key, settings, current.runtimeConfig, selected, intent);
+        if (current.coreKind === "codex" && canAuthorizeSubagent && selected.revision) {
+          const roleIds = enabledCodexTurnRoleIds(configured);
+          if (pickedIds && (!selectedExplicitCodexRoles(intent.userText, selected.roles, configured.definitions, pickedIds).length ||
+            !pickedIds.every(id => roleIds.includes(id))))
+            throw new Error("引用与可用 SubAgents 不一致。请重新选择；草稿和附件仍在。");
+          if (roleIds.length) codexRosterIntent = { roleIds, revision: selected.revision,
+            mainBindingFingerprint: codexMainBindingFingerprint(settings, current.runtimeConfig) };
+        }
+      }
+    }
+    if (canAuthorizeSubagent && current?.coreKind === "codex" &&
+        pickedIds !== undefined && !codexRosterIntent)
+      throw new Error("点名的 SubAgents 已不可用，或引用与角色不一致。请从菜单重新点名；草稿和附件仍在。");
+    const codexQueueAtAcceptance = current?.coreKind === "codex" &&
+      (!codexSubagentSessionIsIdle(current) || current.followUpQueuePaused || contextMonitor.isCompactInFlight(current.id));
+    if (canAuthorizeSubagent && current && codexQueueAtAcceptance)
+      assertCodexSubagentMayNotQueue(current, pickedIds);
+    // Live sends use a durable receipt. Ordinary queued messages retain their
+    // existing queue, separate from work waiting for a native acknowledgment.
+    const codexRunIntent = codexQueueAtAcceptance ? undefined : codexRosterIntent;
+    const { turnId, messageId } = request;
+    let attachments = request.attachments;
+    const codexDispatchId = codexRunIntent ? codexCommandId : undefined;
+    if (codexRunIntent) {
+      if (attachments.length) attachments = await sealCodexIntentAttachments(attachments);
+      const concurrentlyAccepted = await replay();
+      if (concurrentlyAccepted) return concurrentlyAccepted;
+      const latest = conversationStore.getThread(request.conversationId);
+      if (!latest?.runtimeConfig || latest.coreKind !== "codex" ||
+          codexMainBindingFingerprint(getModelSettingsSnapshot(), latest.runtimeConfig) !== codexRunIntent.mainBindingFingerprint)
+        throw new Error("主模型或账号已改变，请重新确认后发送；草稿和附件仍在。");
+      if (!codexSubagentSessionIsIdle(latest) ||
+          latest.followUpQueuePaused || contextMonitor.isCompactInFlight(latest.id) ||
+          codexSubagentRosterEdits.has(latest.id) ||
+          getProjectSubagentSelection({ workspacePath: latest.workspacePath, coreKind: "codex", threadId: latest.id })?.revision !== codexRunIntent.revision)
+        throw new Error("发送时会话状态或 SubAgents 配置改变了，草稿和附件仍在；请重新发送。");
+    }
+    const fingerprint = codexRunIntent ? codexLoginIntentFingerprint([
+      request.text, attachments, ["enabled-roster", codexRunIntent.roleIds, pickedIds ?? []], codexRunIntent.revision, codexRunIntent.mainBindingFingerprint,
+    ]) : undefined;
+    let acceptedCodexDispatch = false;
     const accepted = conversationStore.conversationV2().sendMessage({
       principalId: request.principalId,
       conversationId: request.conversationId,
@@ -8755,12 +9606,26 @@ async function registerIpcHandlers(): Promise<void> {
       ...(turnId ? { turnId } : {}),
       ...(messageId ? { messageId } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
-    });
+    }, codexRunIntent && codexDispatchId && fingerprint ? { localIntentFingerprint: fingerprint,
+      onAccepted: (db, result) => {
+        new CodexLoginLifecycleStore(db).accept({
+          start: false, threadId: result.conversationId, requestId: codexDispatchId,
+          requestFingerprint: fingerprint, rosterRevision: codexRunIntent!.revision,
+          roleId: codexRunIntent!.roleIds[0]!, roleIds: codexRunIntent!.roleIds, scope: "roster", messageId: result.messageId,
+          mainBindingFingerprint: codexRunIntent!.mainBindingFingerprint,
+        });
+        acceptedCodexDispatch = true;
+      },
+    } : undefined);
+    if (codexDispatchId && !acceptedCodexDispatch) return accepted;
     void scheduleAcceptedConversationMessage({
       ...accepted,
       text: request.text,
       ...(attachments.length > 0 ? { attachments } : {}),
-    }).catch((error) => {
+    }, canAuthorizeSubagent ? request.text : undefined, canAuthorizeSubagent ? request.projectSubagentPickedRoleId : undefined,
+    codexDispatchId, canAuthorizeSubagent ? request.projectSubagentPickedRoleIds : undefined,
+    current && codexQueueAtAcceptance && codexRosterIntent ? { threadId: current.id, ...codexRosterIntent } : undefined).catch((error) => {
+      if (codexDispatchId) settleCodexLoginDispatch(codexDispatchId, request.conversationId);
       process.stderr.write(
         `[eco] failed to schedule accepted V2 message (${accepted.conversationId}): ${errorMessage(error)}\n`,
       );
@@ -8771,7 +9636,10 @@ async function registerIpcHandlers(): Promise<void> {
         .catch((error) => logEcoDiag("mori-operator.desktop-takeover.failed", { error: errorMessage(error) }));
     }
     return accepted;
-  });
+  };
+  registerDesktopCommand(IPC_CHANNELS.conversationSendMessage,
+    (payload: unknown) => sendConversationMessage(payload, true),
+    (payload: unknown) => sendConversationMessage(payload, false));
 
   registerDesktopCommand(IPC_CHANNELS.threadDelete, async (payload: unknown) => {
     if (!isRecord(payload)) {
@@ -8837,8 +9705,9 @@ async function registerIpcHandlers(): Promise<void> {
           const workflow = workflowDefaultsForThreadHarness(settings, thread.coreKind);
           const isModelAvailable = threadModelReferenceIsAvailable;
           const stored = ensureThreadRuntimeConfig(thread).runtimeConfig;
+          const repair = threadReferenceRepairOptions(thread);
           const clean = (config: ThreadRuntimeConfig) => busyThread
-            ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow);
+            ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow, repair);
           let incoming = clean(request.runtimeConfig);
           if (thread.acpAgentId === "antigravity" && stored?.antigravityAccountId) {
             if (incoming.sessionMode === "ask") {
@@ -8884,6 +9753,7 @@ async function registerIpcHandlers(): Promise<void> {
           } else {
             runtimeConfig = resolveThreadRuntimeConfigEdit(settings, existing, incoming, isModelAvailable, {
               refreshSnapshot: request.refreshOrchestrationSnapshot === true,
+              ...repair,
             }, workflow);
           }
           if (thread.coreKind === "codex") {
@@ -8917,6 +9787,7 @@ async function registerIpcHandlers(): Promise<void> {
             }
             return { thread: updatedThread };
           }
+          runtimeConfig = rebindEditedCodexLoginFollowers(settings, thread, existing, runtimeConfig);
           const snapshot = resolveThreadOrchestrationSnapshot(settings, runtimeConfig);
           if (snapshot) assertThreadCodexLoginSubagents(thread.coreKind, settings, runtimeConfig);
           const rawRoutes = snapshot ? runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, runtimeConfig.mainAgentModelOverride) : [];
@@ -8936,6 +9807,8 @@ async function registerIpcHandlers(): Promise<void> {
             thread.coreKind === "codex"
               ? resolveHarnessBindingKey({ coreKind: "codex", runtimeConfig })
               : undefined;
+          const codexRouteChanged = !busyThread && thread.coreKind === "codex" && existing &&
+            codexMainBindingFingerprint(settings, existing) !== codexMainBindingFingerprint(settings, runtimeConfig);
           if (
             !busyThread &&
             thread.coreKind === "codex" &&
@@ -8969,6 +9842,7 @@ async function registerIpcHandlers(): Promise<void> {
                 ...(outgoingProviderLabel ? { outgoingAccountLabel: outgoingProviderLabel } : {}),
               }),
             );
+            if (codexRouteChanged) codexProjectGatewayRoutes.cancelTurn(threadId);
             if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
               noteSdkSessionRouteChange(threadId, roleRoutes);
             }
@@ -8984,6 +9858,7 @@ async function registerIpcHandlers(): Promise<void> {
             return { thread: switchedThread };
           }
           conversationStore.saveThreadRuntimeConfig(threadId, runtimeConfig);
+          if (codexRouteChanged) codexProjectGatewayRoutes.cancelTurn(threadId);
           if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
             noteSdkSessionRouteChange(threadId, roleRoutes);
           }
@@ -9085,6 +9960,10 @@ async function registerIpcHandlers(): Promise<void> {
           }
           if (hasPendingBlockingClarificationForThread(thread.id)) {
             throw new Error("当前有待回答的提问，请先处理后再切换 Harness。");
+          }
+          if (request.coreKind === "codex" && thread.coreKind !== "codex" &&
+              projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, thread.id)) {
+            throw new Error("此对话已使用项目 SubAgents；Codex 的按轮控制尚未验证。请另开 Codex 对话，不会把角色或授权跨 Harness 转移。");
           }
           const settings = getModelSettingsSnapshot();
           let incoming: ThreadRuntimeConfig = { ...request.runtimeConfig };
@@ -12234,6 +13113,180 @@ async function registerIpcHandlers(): Promise<void> {
     return projectOrchestrationSettingsStore.save({ workspacePath, ...(coreKind ? { coreKind } : {}), orchestrationSelection });
   });
 
+  // Only the primary Mori renderer can manage user roles through these IPC channels.
+  for (const [channel, handler] of [
+    [IPC_CHANNELS.moriSubagentRoleList, () => [
+      ...moriSubagentRoleStore.list(), ...projectBuiltinMoriRoles(providerStore.getSettings().agentTemplates),
+    ]],
+    [IPC_CHANNELS.moriSubagentRoleSave, (value: unknown) => {
+      const saved = moriSubagentRoleStore.save(value);
+      emitSettingsUpdated();
+      return saved;
+    }],
+    [IPC_CHANNELS.moriSubagentRoleDelete, (id: unknown) => {
+      moriSubagentRoleStore.delete(id);
+      emitSettingsUpdated();
+    }],
+  ] as const) {
+    ipcMain.handle(channel, (event, input: unknown) => {
+      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error("SubAgents roles can only be managed from the main Mori window.");
+      }
+      return handler(input);
+    });
+  }
+  registerDesktopCommand(IPC_CHANNELS.projectSubagentSettingsGet, async (payload: unknown) => {
+    const request = parseProjectSubagentSettingsRequest(payload);
+    if (request.coreKind !== "codex") throw new Error("此 Harness 尚未启用新的项目 SubAgents 设置。");
+    // The visible roster and prior choices come from SQLite immediately. A
+    // cold main-model disk cache is hydrated independently of this IPC reply.
+    if (request.coreKind === "codex" && !getCodexModelCatalogService().getLoadedModels().length)
+      hydrateSharedCodexCatalogForSubagents();
+    return readProjectSubagentSettings(request);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.projectSubagentSettingsSave, async (payload: unknown) => {
+    const request = parseProjectSubagentSettingsRequest(payload);
+    if (request.coreKind !== "codex") throw new Error("此 Harness 尚未启用新的项目 SubAgents 设置。");
+    if (!isRecord(payload) || typeof payload.expectedRevision !== "number") throw new Error("SubAgents 配置缺少版本。");
+    const nativeId = request.threadId && request.coreKind === "codex" ? codexThreadMap.getCodexThreadId(request.threadId) : undefined;
+    const restoring = payload.restoreAppliedCodex === true;
+    const priorApplied = restoring && nativeId
+      ? projectSubagentSettingsStore.getPreviousAppliedCodex(request, nativeId) : undefined;
+    if (restoring && !priorApplied) throw new Error("没有可以恢复的上一次 Codex SubAgents 配置；当前配置没有改变。");
+    const roles = priorApplied?.roles ?? parseProjectSubagentRoles(payload.roles);
+    const capability = projectSubagentCapability(request.coreKind);
+    if (!roles || (request.coreKind === "codex" ? !capability.canSelectRoles : !capability.canEditModels)) {
+      throw new Error("此对话不支持这项 SubAgents 修改；未更改原有配置。");
+    }
+    const thread = request.threadId ? conversationStore.getThread(request.threadId) : undefined;
+    if (thread && (thread.status === "running" || thread.status === "queued" ||
+        thread.status === "awaiting_plan" || threadRunPreparations.has(thread.id))) {
+      throw new Error("请等待当前运行结束后再修改 SubAgents。");
+    }
+    const view = readProjectSubagentSettings(request);
+    if (request.coreKind === "codex" && request.threadId && !view.capability.canEditExistingCodexSession) {
+      // Cutting off a failed child is safe on a live native roster: its TOML
+      // and session identity do not change, but future gates never grant it.
+      // No additions, re-enabling, model changes, or unrelated row edits.
+      if (!view.capability.canDisableUnavailableRoles ||
+          !canDisableUnavailableCodexSubagents(view.roles, roles, view.issues)) {
+        throw new Error("已开始的 Codex 对话只能停用不可用的角色。更换角色模型请在新对话中设置。");
+      }
+    }
+    if (priorApplied && !view.capability.canEditExistingCodexSession)
+      throw new Error("请等 Codex 会话和子代理都空闲后再恢复 SubAgents。");
+    const existing = new Set(view.roles.map(({ roleId }) => roleId));
+    const definitions = new Set(view.definitions.map(({ roleId }) => roleId));
+    if (!priorApplied && roles.some((r) => !definitions.has(r.roleId) && !existing.has(r.roleId))) {
+      throw new Error("未知的 SubAgents 角色。");
+    }
+    const catalog = projectSubagentCatalog();
+    const eligible = new Set(view.eligibleCandidateIds ?? []);
+    const normalized = roles.map((r) => {
+      const before = view.roles.find(old => old.roleId === r.roleId);
+      if (request.coreKind !== "codex" && r.disabledCodexFeatures?.length ||
+          (!view.capability.canRestrictCodexFeatures &&
+           JSON.stringify(r.disabledCodexFeatures) !== JSON.stringify(before?.disabledCodexFeatures))) {
+        throw new Error("当前会话不支持修改这项 SubAgents 能力。配置未改变。");
+      }
+      if (r.selection.mode !== "explicit") return r;
+      const model = r.selection.model;
+      if (request.coreKind === "codex") {
+        const other = view.roles.find(old => old.roleId === r.roleId);
+        const unchanged = other?.selection.mode === "explicit" &&
+          JSON.stringify(other.selection.model) === JSON.stringify(model) && (!r.enabled || other.enabled);
+        const choice = view.codexLoginChoices;
+        if (!choice && model.providerId !== "openai") {
+          const approved = view.codexGatewayChoices?.find(option => sameCodexGatewaySubagentChoice(option.model, model));
+          if (unchanged) return r;
+          if (!approved) {
+            throw new Error("该 Codex SubAgents 线路不兼容或授权已变化。请选择可用的对话模型；API 主模型不能混用登录账号。");
+          }
+          const effort = model.codexGatewayReasoningEffort;
+          if (effort && !approved.reasoningEfforts?.includes(effort))
+            throw new Error("Codex SubAgents 的推理档位未获此候选端点或账号确认。");
+          // Preserve only a host-approved effort and the exact route.
+          return { ...r, selection: { mode: "explicit" as const, model: {
+            ...approved.model, ...(effort ? { codexGatewayReasoningEffort: effort } : {}),
+          } } };
+        }
+        const candidate = choice?.models.find(entry => entry.id === model.candidateModelId && entry.modelId === model.modelId);
+        if (!unchanged && (model.providerId !== "openai" || !choice || choice.accountId !== model.accountId ||
+            model.endpointId || model.endpointFingerprint || model.thinkingEffort || !candidate)) {
+          throw new Error("请选择主模型列表里的 Codex 模型。SubAgents 只能使用本对话的 Login 账号。");
+        }
+        if (!unchanged && (candidate?.supportedReasoningEfforts?.length
+          ? !model.codexReasoningEffort || !candidate.supportedReasoningEfforts.includes(model.codexReasoningEffort)
+          : model.codexReasoningEffort !== undefined)) {
+          throw new Error("请为此 Codex SubAgent 选择可确认的推理档位；不会沿用其他模型的档位。");
+        }
+        return r;
+      }
+      if (model.codexReasoningEffort !== undefined || model.codexGatewayReasoningEffort !== undefined)
+        throw new Error("此 Harness 不支持 Codex 子模型推理档位。");
+      const provider = catalog.getProvider(model.providerId);
+      if (provider?.authMethod === "auth_json" || provider?.authMethod === "chatgpt_subscription") {
+        // Project API subagent routes are the only verified execution route so far.
+        const saved = view.roles.find((old) => old.roleId === r.roleId);
+        if (JSON.stringify(r.selection) !== JSON.stringify(saved?.selection) || (r.enabled && !saved?.enabled)) {
+          throw new Error("此项目的 SubAgents 登录线路尚不可用，不能混配账号。");
+        }
+      }
+      const saved = view.roles.find((old) => old.roleId === r.roleId);
+      const sameSelection = saved?.selection.mode === "explicit" &&
+        saved.selection.model.providerId === model.providerId &&
+        saved.selection.model.modelId === model.modelId &&
+        saved.selection.model.candidateModelId === model.candidateModelId &&
+        saved.selection.model.endpointId === model.endpointId &&
+        saved.selection.model.endpointFingerprint === model.endpointFingerprint &&
+        saved.selection.model.accountId === model.accountId &&
+        saved.selection.model.thinkingEffort === model.thinkingEffort;
+      if (!sameSelection && (!model.candidateModelId || !eligible.has(model.candidateModelId))) {
+        throw new Error("该模型尚未验证可以用于当前主线路，请选择同一兼容端点的候选。");
+      }
+      const candidate = model.candidateModelId && catalog.getCandidateModel(model.candidateModelId);
+      // New picker input contains the candidate ID; only the host may capture its
+      // current endpoint identity. Other edits retain the previous fingerprint.
+      if (!model.endpointId && !model.endpointFingerprint && candidate && candidate.providerId === model.providerId &&
+          candidate.modelId === model.modelId && candidate.endpointId) {
+        return { ...r, selection: { mode: "explicit" as const, model: {
+          ...model, endpointId: candidate.endpointId, endpointFingerprint: projectSubagentEndpointFingerprint(candidate),
+        } } };
+      }
+      return r;
+    });
+    const prior = request.threadId && request.coreKind === "codex" ? projectSubagentSettingsStore.get(request) : undefined;
+    const frozen = request.threadId && request.coreKind === "codex"
+      ? priorApplied?.codexRoleDefinitions ?? freezeCodexSessionRoleDefinitions(normalized, view.definitions, prior?.codexRoleDefinitions)
+      : undefined;
+    const changedFeatures = normalized.some(role =>
+      JSON.stringify(role.disabledCodexFeatures) !== JSON.stringify(view.roles.find(previous => previous.roleId === role.roleId)?.disabledCodexFeatures));
+    if (thread && request.coreKind === "codex" && view.capability.canEditExistingCodexSession) {
+      if (codexSubagentRosterEdits.has(thread.id)) throw new Error("这个会话的 SubAgents 正在保存，请稍后再试。");
+      codexSubagentRosterEdits.add(thread.id);
+      try {
+        if (view.revision !== payload.expectedRevision) throw new Error("SubAgents 已改变，请重新打开。");
+        await assertPinnedCodexSubagentCapabilities();
+        await prepareCodexSubagentRosterReload(thread.id);
+        const latest = conversationStore.getThread(thread.id);
+        if (!latest || !codexSubagentSessionIsIdle(latest) || latest.coreKind !== "codex" ||
+            JSON.stringify(latest.runtimeConfig) !== JSON.stringify(thread.runtimeConfig) ||
+            (priorApplied && codexThreadMap.getCodexThreadId(thread.id) !== nativeId))
+          throw new Error("Codex 会话或模型配置已改变；这次没有保存名单。");
+        projectSubagentSettingsStore.save(request, normalized, payload.expectedRevision, frozen);
+      } finally {
+        codexSubagentRosterEdits.delete(thread.id);
+      }
+    } else {
+      if (changedFeatures && request.coreKind === "codex") await assertPinnedCodexSubagentCapabilities();
+      projectSubagentSettingsStore.save(request, normalized, payload.expectedRevision, frozen);
+    }
+    const saved = readProjectSubagentSettings(request);
+    emitSettingsUpdated();
+    return saved;
+  });
+
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => workflowSettingsStore.get());
 
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsSave, async (payload: unknown) => {
@@ -13463,7 +14516,8 @@ async function registerIpcHandlers(): Promise<void> {
               }
               const thread = conversationStore.getThread(threadId);
               await cleanupThreadExternalState(threadId, options);
-              conversationStore.deleteThread(threadId);
+              conversationStore.deleteThread(threadId, (db) => new CodexLoginLifecycleStore(db).markPermanent(threadId));
+              finishLocalCodexDeletion(threadId);
               schedulingService?.threadDeleted(threadId);
               clearThreadRuntimeMemory(threadId);
               emitThreadEvent(
@@ -14008,7 +15062,9 @@ async function registerIpcHandlers(): Promise<void> {
     return centerServerClient.getVaultStatus();
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadStart, (payload: ThreadStartRequest) => startNewThread(payload));
+  registerDesktopCommand(IPC_CHANNELS.threadStart,
+    (payload: ThreadStartRequest) => startNewThread(payload, { fromInteractiveComposer: true, allowSubagentMention: true }),
+    (payload: ThreadStartRequest) => startNewThread(payload, { fromInteractiveComposer: true }));
 
   registerDesktopCommand(IPC_CHANNELS.clarificationGetPending, async (threadId: unknown) => {
     if (typeof threadId !== "string" || !threadId.trim()) {
@@ -14346,6 +15402,8 @@ function enqueueThreadFollowUpCommand(
           !contextMonitor.isCompactInFlight(thread.id) &&
           (request.priority === "escalated" ||
             (coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId) && deliveryMode === "steer"));
+        const queueRoster = request.principalId === "desktop-local" && !isAsyncAnswer
+          ? captureCodexLiveQueueRoster(conversationStore.getThread(thread.id) ?? thread) : undefined;
         const followUp = conversationStore.enqueueThreadFollowUp({
           threadId: thread.id,
           prompt: request.prompt,
@@ -14363,6 +15421,7 @@ function enqueueThreadFollowUpCommand(
           ...metadata,
         });
 
+        codexLiveQueueRosters.remember(followUp.id, queueRoster);
         if (contextMonitor.isCompactInFlight(thread.id) || (queuePaused && !isAsyncAnswer) || deliveryMode === "queue") {
           // Compaction accepts messages, but delivery waits for a safe boundary.
           emitThreadFollowUpEvent(followUp, "thread.follow_up.queued", formatFollowUpQueuedMessage(followUp));
@@ -14376,6 +15435,7 @@ function enqueueThreadFollowUpCommand(
           if (current.status === "queued") {
             emitThreadFollowUpEvent(current, "thread.follow_up.queued", formatFollowUpQueuedMessage(current));
           }
+          if (current.status !== "queued") codexLiveQueueRosters.forget(followUp.id);
           return buildThreadFollowUpMutationResult(current);
         }
 
@@ -14387,6 +15447,7 @@ function enqueueThreadFollowUpCommand(
           emitThreadFollowUpEvent(settled, "thread.follow_up.queued", formatFollowUpQueuedMessage(settled));
           if (isAsyncAnswer) void drainQueuedThreadFollowUpsAfterRun(thread.id);
         }
+        if (settled.status !== "queued") codexLiveQueueRosters.forget(followUp.id);
         return buildThreadFollowUpMutationResult(settled);
       },
     },
@@ -14607,6 +15668,7 @@ function registerRemainingDesktopCommands(): void {
             editingThreadFollowUpByThread.delete(request.threadId);
             void drainQueuedThreadFollowUpsAfterRun(request.threadId);
           }
+          codexLiveQueueRosters.forget(followUp.id);
           emitThreadFollowUpEvent(followUp, "thread.follow_up.cancelled", "已取消排队的后续消息。");
           return buildThreadFollowUpMutationResult(followUp);
         },
@@ -14675,6 +15737,10 @@ function registerRemainingDesktopCommands(): void {
           if (!followUp) {
             throw new Error("Pending follow-up was not found or cannot be updated.");
           }
+          codexLiveQueueRosters.forget(followUp.id);
+          if (request.principalId === "desktop-local")
+            codexLiveQueueRosters.remember(followUp.id,
+              captureCodexLiveQueueRoster(conversationStore.getThread(thread.id) ?? thread));
           if (editingThreadFollowUpByThread.get(request.threadId) === followUp.id) {
             editingThreadFollowUpByThread.delete(request.threadId);
             void drainQueuedThreadFollowUpsAfterRun(request.threadId);
@@ -15490,6 +16556,7 @@ async function drainPreparedNextQueuedThreadFollowUp(
     return;
   }
 
+  const liveRoster = codexLiveQueueRosters.take(threadId, claimed.map(row => row.id));
   const prompt = buildThreadFollowUpDrainPrompt(claimed);
   const displayPrompt = buildThreadFollowUpDisplayPrompt(claimed);
   const attachments = collectThreadFollowUpAttachments(claimed);
@@ -15509,6 +16576,7 @@ async function drainPreparedNextQueuedThreadFollowUp(
       preparationSignal,
       prompt,
       displayPrompt,
+      ...(liveRoster ? { liveCodexQueueRoster: liveRoster } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(v2AcceptedMessageIds.length > 0 ? { v2AcceptedMessageIds } : {}),
       requireResumeForInterrupted:
@@ -16617,11 +17685,19 @@ async function startCodexThreadContinuation(
     throw new Error("Thread was not found.");
   }
   requireThreadCore(thread, "codex", "continue with Codex");
+  if (codexSubagentRosterEdits.has(thread.id)) throw new Error("SubAgents 正在保存，请稍后再发；不会切换会话。");
   if (thread.status === "running" || thread.status === "queued") {
     throw new Error("Wait for the current run to finish.");
   }
   const binding = conversationStore.getThreadCoreSession(thread.id);
   const hasBinding = binding?.coreKind === "codex" && Boolean(binding.externalSessionId.trim());
+  const subagentKey = { workspacePath: thread.workspacePath, coreKind: "codex" as const, threadId: thread.id };
+  const roster = getProjectSubagentSelection(subagentKey);
+  if (roster?.codexRoleDefinitions && !hasBinding &&
+      (roster.revision > 1 || projectSubagentSettingsStore.hasPreviouslyAppliedCodex(subagentKey))) {
+    projectSubagentSettingsStore.markCodexApplicationFailed(subagentKey, roster.revision);
+    throw new Error("此 SubAgents 名单只能用于原 Codex 会话，但原绑定不可用。未另开对话。");
+  }
   if (input.codexEmptyInput && !hasBinding) {
     throw new Error("Codex 会话绑定已丢失，无法继续原有上下文。");
   }
@@ -16653,11 +17729,24 @@ async function startCodexThreadContinuation(
       thread.runtimeConfig,
       parseThreadRuntimeConfigInput(input.runtimeConfigInput),
       thread.coreKind,
+      thread,
     );
     roleRoutesForThreadConfig(settings, next);
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
   }
-  const activeThread = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread);
+  const retainedThread = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread);
+  if (retainedThread.runtimeConfig && codexMainBindingIsUnavailable(settings, retainedThread.runtimeConfig))
+    throw new Error(CODEX_MAIN_BINDING_UNAVAILABLE);
+  const selected = getProjectSubagentSelection({ workspacePath: thread.workspacePath, threadId: thread.id, coreKind: "codex" });
+  const forced = forcedPlanDelegationStore.get(thread.id);
+  const namedIntent = input.codexLoginDispatchRequestId !== undefined;
+  const intent = { userText: namedIntent ? input.projectSubagentUserText ?? "" : "",
+    pickedRoleId: namedIntent ? input.projectSubagentPickedRoleId : undefined,
+    pickedRoleIds: namedIntent ? input.projectSubagentPickedRoleIds : undefined,
+    approvedRoleId: forced?.status === "armed" ? forced.agentKey : undefined };
+  if (selected && retainedThread.runtimeConfig && (namedIntent || input.liveCodexQueueRoster || intent.approvedRoleId))
+    await loadSavedCodexLoginMainCatalog("codex", retainedThread.runtimeConfig, settings, selected);
+  const activeThread = applyThreadProjectSubagents(retainedThread, settings, intent);
   const threadConfig = activeThread.runtimeConfig;
   if (!threadConfig) {
     throw new Error("Thread runtime configuration is missing.");
@@ -16713,7 +17802,8 @@ async function startCodexThreadContinuation(
   }
   const updated = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? activeThread);
   input.preparationSignal?.throwIfAborted();
-  await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
+  if (!input.codexLoginDispatchRequestId)
+    await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
   const codexRuntimePromise = startCodexThreadRun({
     thread: updated,
     workspace,
@@ -16722,6 +17812,13 @@ async function startCodexThreadContinuation(
     ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
     roleRoutes,
     continuation,
+    ...(input.liveCodexQueueRoster ? { liveCodexQueueRoster: input.liveCodexQueueRoster } : {}),
+    ...(input.codexLoginDispatchRequestId ? { codexLoginDispatchRequestId: input.codexLoginDispatchRequestId } : {}),
+    ...(input.projectSubagentUserText !== undefined && !input.rewindTarget
+      ? { projectSubagentUserText: input.projectSubagentUserText,
+          ...(input.projectSubagentPickedRoleId ? { projectSubagentPickedRoleId: input.projectSubagentPickedRoleId } : {}),
+          ...(input.projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds: input.projectSubagentPickedRoleIds } : {}) }
+      : {}),
     ...(!rewindCompletedEarly && input.rewindTarget ? { rewindTarget: input.rewindTarget } : {}),
     ...(input.displayPrompt?.trim() ? { displayPrompt: input.displayPrompt.trim() } : {}),
     ...(input.preparedRuntimeDispatch ? { runtimeDispatch: input.preparedRuntimeDispatch } : {}),
@@ -16814,6 +17911,28 @@ async function startCodexThreadRun(
   const hadCodexBinding = Boolean(codexThreadMap.getCodexThreadId(input.thread.id));
   let shouldDropUnstartedCodexBinding = !hadCodexBinding;
   let codexTurnStarted = false;
+  const rosterKey = { workspacePath: input.thread.workspacePath, coreKind: "codex" as const, threadId: input.thread.id };
+  const desiredRoster = projectSubagentSettingsStore.get(rosterKey);
+  const dispatchId = input.codexLoginDispatchRequestId;
+  const dispatchReceipt = dispatchId ? codexLoginLifecycleStore.get(dispatchId) : undefined;
+  // A historical "applied" receipt is never a claim that a changed generation
+  // has loaded. Partial registration (e.g. an unavailable role) isn't applied.
+  const awaitingRoster = desiredRoster?.codexRoleDefinitions &&
+    projectSubagentSettingsStore.getCodexApplication(rosterKey, codexThreadMap.getCodexThreadId(input.thread.id))?.phase !== "applied"
+      ? desiredRoster : undefined;
+  let fullRosterPrepared = false;
+  const markRosterFailed = () => {
+    if (!awaitingRoster || codexTurnStarted) return;
+    try {
+      if (projectSubagentSettingsStore.markCodexApplicationFailed(rosterKey, awaitingRoster.revision))
+        emitSettingsUpdated();
+    } catch (error) {
+      logEcoDiag("codex-subagent-receipt-write-failed", { error: errorMessage(error) });
+    }
+  };
+  let releaseProjectScope: (() => void) | undefined;
+  const forced = forcedPlanDelegationStore.get(input.thread.id);
+  let projectGate: ProjectSubagentTurnGate | undefined;
 
   let worktreePlan = createSessionPlan(input.workspace.path, input.thread.id);
   let cwd = input.workspace.path;
@@ -16829,9 +17948,46 @@ async function startCodexThreadRun(
       activeRunRuntimeState.setWorktreePlan(input.thread.id, worktreePlan);
     }
 
-    const threadRuntimeForIntegrations = ensureThreadRuntimeConfig(
-      conversationStore.getThread(input.thread.id) ?? input.thread,
-    ).runtimeConfig;
+    const currentThread = ensureThreadRuntimeConfig(conversationStore.getThread(input.thread.id) ?? input.thread);
+    // A fresh user send receives the exact current roster, not authority
+    // derived from message text. Recovered/unsourced work never borrows it.
+    if (dispatchId && (!dispatchReceipt || dispatchReceipt.status !== "accepted" ||
+        dispatchReceipt.threadId !== input.thread.id || currentThread.coreKind !== "codex" ||
+        dispatchReceipt.rosterRevision !== desiredRoster?.revision ||
+        (dispatchReceipt.mainBindingFingerprint && (!currentThread.runtimeConfig ||
+          codexMainBindingFingerprint(getModelSettingsSnapshot(), currentThread.runtimeConfig) !==
+            dispatchReceipt.mainBindingFingerprint)))) {
+      throw new Error("Codex 会话或 SubAgents 配置已经改变，未发送此轮。");
+    }
+    const queuedRoster = !dispatchReceipt ? currentCodexLiveQueueRoster(currentThread, input.liveCodexQueueRoster) : undefined;
+    const usesFreshRoster = dispatchReceipt?.scope === "roster" || queuedRoster !== undefined;
+    const approvedRoleId = forced?.status === "armed" ? forced.agentKey : undefined;
+    const pickedIds = pickedCodexRoles(input.projectSubagentPickedRoleId, input.projectSubagentPickedRoleIds);
+    const dispatchIntent = {
+      userText: dispatchReceipt && pickedIds ? input.projectSubagentUserText ?? "" : "",
+      pickedRoleId: dispatchReceipt ? input.projectSubagentPickedRoleId : undefined,
+      pickedRoleIds: dispatchReceipt ? input.projectSubagentPickedRoleIds : undefined,
+      approvedRoleId: usesFreshRoster ? undefined : approvedRoleId,
+    };
+    const dispatchRoles = dispatchReceipt && desiredRoster && currentThread.runtimeConfig ? (usesFreshRoster
+      ? enabledCodexTurnRoleIds(configureProjectSubagentsForRun(
+          rosterKey, getModelSettingsSnapshot(), currentThread.runtimeConfig, desiredRoster, dispatchIntent))
+      : selectedExplicitCodexRoles(input.projectSubagentUserText ?? "", desiredRoster.roles,
+          desiredRoster.codexRoleDefinitions ?? readProjectSubagentSettings(rosterKey).definitions, pickedIds).map(role => role.roleId))
+      : undefined;
+    const receiptRoleIds = dispatchReceipt?.roleIds;
+    if (dispatchId && (!dispatchRoles?.length || receiptRoleIds?.length !== dispatchRoles.length ||
+      dispatchRoles.some((role, index) => receiptRoleIds[index] !== role))) {
+      throw new Error("Codex 无法确认本轮 SubAgents 配置，未发送此轮。");
+    }
+    projectGate = createScopedProjectSubagentGate(currentThread, dispatchIntent.userText, controller.signal, {
+      ...dispatchIntent, enabledCodexRoster: usesFreshRoster, rosterRoleIds: queuedRoster?.roleIds,
+      ...(dispatchReceipt && !usesFreshRoster ? { approvedRoleId: desiredRoster?.codexRoleDefinitions
+        ?.find(def => def.roleId === dispatchRoles?.[0])?.agentKey } : {}),
+    });
+    if (dispatchReceipt?.scope === "roster" && projectGate?.authorizedRoleIds.length !== dispatchRoles?.length)
+      throw new Error("Codex 无法确认本轮的有效角色，未发送此轮。");
+    const threadRuntimeForIntegrations = currentThread.runtimeConfig;
     const sessionEcoBrowserEnabled = codexBrowserEnabled(threadRuntimeForIntegrations);
     const codexSkills = await resolveCodexThreadSkills({
       workspacePath: cwd,
@@ -16882,10 +18038,14 @@ async function startCodexThreadRun(
           ...(input.roleRoutes ? { routesOverride: input.roleRoutes } : {}),
           signal: controller.signal,
         });
+        const namedRoles = projectGate?.authorizedRoleIds;
         return runCodexThreadRequest({
           threadId: input.thread.id,
-          resolveAccountId: () => conversationStore.getThread(input.thread.id)?.runtimeConfig
-            ?.orchestrationSelection?.mainModel?.accountId,
+          ...(namedRoles?.length ? { authorizedProjectRoles: namedRoles } : {}),
+          resolveAccountId: () => {
+            const thread = conversationStore.getThread(input.thread.id);
+            return thread && codexAccountIdForThread(thread);
+          },
           signal: controller.signal,
           resolveRuntimeConfig: () => resolveRuntimeConfigForThreadId(input.thread.id, input.roleRoutes),
           resolveAgentRegistry: () => resolveAgentRuntimeConfigForThreadId(input.thread.id),
@@ -17080,7 +18240,15 @@ async function startCodexThreadRun(
             enabled,
           })),
           skillDiscoveryCwd: cwd,
-          onPrepared: async () => {
+          onPrepared: async (prepared) => {
+            if (awaitingRoster?.codexRoleDefinitions && !input.rewindTarget) {
+              const registered = new Set(prepared.roleIds);
+              const defs = new Map(awaitingRoster.codexRoleDefinitions.map(def => [def.roleId, def.agentKey]));
+              fullRosterPrepared = awaitingRoster.roles.filter(role => role.enabled).every(role => {
+                const key = defs.get(role.roleId);
+                return key !== undefined && registered.has(sanitizeCodexRoleId(key));
+              });
+            }
             if (input.rewindTarget) {
               const targetItemId = input.rewindTarget.userMessageId?.trim();
               if (!targetItemId) {
@@ -17120,18 +18288,62 @@ async function startCodexThreadRun(
               message: "",
             });
           },
-          run: async ({ routes }) => {
+          run: async ({ routes, recordProjectGatewaySpawn }) => {
             const armedCodexHandoff = threadContextHandoffService?.getArmedHandoff(input.thread.id);
             const createDriver = () =>
               createCodexRuntimeDriver(input.thread.id, mode, {
                 enableMidTurnPort: true,
+                ...(dispatchReceipt && dispatchRoles ? { beforeTurnDispatch: (nativeId: string) => {
+                  const activeConfig = conversationStore.getThread(input.thread.id)?.runtimeConfig;
+                  const lastMainBinding = activeConfig
+                    ? codexMainBindingFingerprint(getModelSettingsSnapshot(), activeConfig) : undefined;
+                  if (codexThreadMap.getCodexThreadId(input.thread.id) !== nativeId ||
+                      projectSubagentSettingsStore.get(rosterKey)?.revision !== dispatchReceipt.rosterRevision ||
+                      !codexLoginLifecycleStore.attempt(dispatchReceipt.requestId, input.thread.id,
+                        dispatchReceipt.rosterRevision, dispatchReceipt.roleIds, nativeId, lastMainBinding, dispatchReceipt.scope))
+                    throw new Error("Codex 无法保存本轮发送状态，未发送此轮。");
+                } } : {}),
                 ...(armedCodexHandoff
                   ? { injectHistory: armedCodexHandoff.codexInjectOptions(mainPrompt) }
                   : {}),
                 onTurnBound: ({ ecoThreadId, codexThreadId, turnId, client }) => {
                   codexTurnStarted = true;
+                  if (dispatchReceipt) {
+                    // Native accepted the request. Persist the exact native turn
+                    // before installing the ability to actually invoke this child.
+                    if (!codexLoginLifecycleStore.confirm(dispatchReceipt.requestId, ecoThreadId, codexThreadId, turnId))
+                      throw new Error("Codex 已响应，但无法保存该轮确认；没有授权子代理。");
+                    if (dispatchReceipt.messageId) void finalizeAcceptedV2Messages(ecoThreadId, [dispatchReceipt.messageId])
+                      .catch(error => logEcoDiag("codex-login-dispatch-message-finalize-failed", { error: errorMessage(error) }));
+                  }
                   if (!activeRunRuntimeState.bindCodexTurn(ecoThreadId, controller, turnId)) {
                     return;
+                  }
+                  if (awaitingRoster && fullRosterPrepared &&
+                      codexThreadMap.getCodexThreadId(ecoThreadId) === codexThreadId) {
+                    try {
+                      if (projectSubagentSettingsStore.markCodexApplied(rosterKey, awaitingRoster.revision, codexThreadId))
+                        emitSettingsUpdated();
+                    } catch (error) {
+                      logEcoDiag("codex-subagent-receipt-write-failed", { error: errorMessage(error) });
+                    }
+                  }
+                  if (projectGate) {
+                    const gate = projectGate;
+                    const forcedClaim = !usesFreshRoster && forced?.status === "armed" ? (role: string, call: string) => {
+                      if (sanitizeCodexRoleId(forced.agentKey) !== role || !gate.claim(forced.agentKey).ok)
+                        return { ok: false as const };
+                      const claim = forcedPlanDelegationStore.claimSpawn({
+                        threadId: ecoThreadId, agentKey: forced.agentKey, toolUseId: call, runAttemptId: forced.runAttemptId,
+                      });
+                      return claim.ok
+                        ? { ok: true as const, task: forced.canonicalTask }
+                        : { ok: false as const };
+                    } : undefined;
+                    releaseProjectScope = codexProjectTurnAuthority.bind(codexThreadId, turnId, gate, forcedClaim,
+                      recordProjectGatewaySpawn ? (role, callId) => recordProjectGatewaySpawn({
+                        parentId: codexThreadId, parentTurnId: turnId, owner: client, role, callId,
+                      }) : undefined);
                   }
                   codexMidTurnPorts.open(ecoThreadId, {
                     client,
@@ -17148,6 +18360,7 @@ async function startCodexThreadRun(
                   retryGuidedThreadFollowUp(ecoThreadId);
                 },
                 onTurnClosing: async ({ ecoThreadId, turnId }) => {
+                  releaseProjectScope?.();
                   if (turnId) await codexMidTurnPorts.closeIngress(ecoThreadId, turnId);
                 },
                 onTurnClosed: ({ ecoThreadId, turnId }) => {
@@ -17205,6 +18418,7 @@ async function startCodexThreadRun(
                   !input.rewindTarget &&
                   !isCompactCommand(input.prompt) &&
                   !controller.signal.aborted &&
+                  !desiredRoster?.codexRoleDefinitions && !dispatchReceipt &&
                   isCodexZeroTurnRolloutMissingError(error)
                 ) {
                   process.stderr.write(
@@ -17240,6 +18454,7 @@ async function startCodexThreadRun(
               }
               return { ok: false, reason: errorMessage(error) };
             } finally {
+              releaseProjectScope?.();
               driver.dispose();
             }
           },
@@ -17260,6 +18475,7 @@ async function startCodexThreadRun(
 
     const forcedDelegationActive = !isCompactCommand(input.prompt) && Boolean(forcedPlanDelegationStore.get(input.thread.id));
     if (!outcome.ok) {
+      if (!outcome.aborted) markRosterFailed();
       if (isCompactCommand(input.prompt)) {
         emitContextCompactionStatus(input.thread.id, { stage: "failed", trigger: "manual", detail: outcome.reason });
       }
@@ -17315,6 +18531,7 @@ async function startCodexThreadRun(
       updateThread(input.thread.id, { status: "idle", message: "" });
     }
   } catch (error) {
+    if (!controller.signal.aborted) markRosterFailed();
     if (forcedPlanDelegationStore.get(input.thread.id)) {
       settleForcedPlanDelegation(input.thread.id, {
         ok: false,
@@ -17323,6 +18540,19 @@ async function startCodexThreadRun(
     }
     markThreadInterrupted(input.thread.id, errorMessage(error));
   } finally {
+    projectGate?.close();
+    if (dispatchId) {
+      try {
+        const unfinished = settleCodexLoginDispatch(dispatchId, input.thread.id);
+        if (unfinished) {
+          const message = codexLoginDispatchFailureMessage(unfinished);
+          updateThread(input.thread.id, { status: "failed", message });
+          emitThreadEvent(input.thread.id, "thread.api_error", message, "system");
+        }
+      } catch (error) {
+        logEcoDiag("codex-login-dispatch-finalize-failed", { error: errorMessage(error) });
+      }
+    }
     await finalizeMainThreadRunCleanup({
       threadId: input.thread.id,
       worktreePath: cwd,
@@ -18352,6 +19582,8 @@ function recoverQueuedConversationV2Messages(): void {
     // Scheduler accepted prompts are recovered from its persisted queue receipt.
     // A crash between acceptance and enqueue must remain unknown, never start a second run here.
     if (message.messageId.startsWith("message_occ_")) continue;
+    // A named Codex send, including a gateway turn, is recovered by its proof ledger and never replayed here.
+    if (codexLoginLifecycleStore.forMessage(message.conversationId, message.messageId)) continue;
     if (conversationRecoveryGate.isBlocked(message.conversationId)) continue;
     let input: AcceptedConversationMessageSchedule;
     try {
@@ -18380,6 +19612,11 @@ function recoverQueuedConversationV2Messages(): void {
 
 async function scheduleAcceptedConversationMessage(
   input: AcceptedConversationMessageSchedule,
+  projectSubagentUserText?: string,
+  projectSubagentPickedRoleId?: string,
+  codexLoginDispatchRequestId?: string,
+  projectSubagentPickedRoleIds?: readonly string[],
+  freshQueueRoster?: CodexLiveQueueRoster,
 ): Promise<ClarificationAsyncDelivery> {
   conversationRecoveryGate.assertReady(input.conversationId);
   const thread = conversationStore.getThread(input.conversationId);
@@ -18387,6 +19624,14 @@ async function scheduleAcceptedConversationMessage(
   // case the durable acceptance is still correct; another execution owner
   // may consume it.
   if (!thread) return { state: "unknown", message: "对话不存在，回答未确认投递。" };
+  const namedIntent = codexLoginLifecycleStore.forMessage(input.conversationId, input.messageId);
+  if (namedIntent && (namedIntent.requestId !== codexLoginDispatchRequestId || namedIntent.status !== "accepted")) {
+    // A prior V2 recovery/duplicate callback supplies the text, not the
+    // original live grant. An acknowledged turn can be reflected, never resent.
+    const confirmed = namedIntent.status === "confirmed";
+    return { state: confirmed ? "delivered" : "unknown", followUpMessageId: input.messageId,
+      message: confirmed ? "原 Codex 轮次已接收，不会重发。" : codexLoginDispatchFailureMessage(namedIntent) };
+  }
   const currentMessage = conversationStore.conversationV2().getMessage(input.conversationId, input.messageId);
   const isAsyncAnswer = conversationStore
     .conversationV2()
@@ -18416,6 +19661,20 @@ async function scheduleAcceptedConversationMessage(
     Boolean(thread.followUpQueuePaused) ||
     isAsyncAnswer;
   if (queueIt) {
+    // A send committed for a live native turn is not a legacy queue row. If
+    // something becomes active between acceptance and dispatch, stop before RPC.
+    if (codexLoginDispatchRequestId)
+      throw new Error("Codex 会话在发送前变为忙碌。消息和附件仍在原对话，可重新发送。");
+    // The desktop path rejects before acceptance above. This is a second guard
+    // against state changing at acceptance or new callers using this scheduler.
+    if (projectSubagentUserText !== undefined) {
+      try {
+        assertCodexSubagentMayNotQueue(thread, pickedCodexRoles(projectSubagentPickedRoleId, projectSubagentPickedRoleIds));
+      } catch (error) {
+        markAcceptedConversationMessageFailed(input, errorMessage(error));
+        throw error;
+      }
+    }
     if (!threadAcceptsLiveFollowUp(thread.id, thread.status, isAsyncAnswer)) {
       throw new Error("Thread cannot accept a queued conversation message.");
     }
@@ -18433,6 +19692,7 @@ async function scheduleAcceptedConversationMessage(
       deliveryMode: "queued",
       conversationMessageId: input.messageId,
     });
+    if (!isAsyncAnswer) codexLiveQueueRosters.remember(followUp.id, freshQueueRoster);
     if (isAsyncAnswer) {
       const pushed = await tryDeliverFollowUpViaMidTurn(thread, followUp);
       const settled = pushed ?? conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
@@ -18452,6 +19712,11 @@ async function scheduleAcceptedConversationMessage(
       prompt: input.text,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       v2AcceptedMessageIds: [input.messageId],
+      ...(codexLoginDispatchRequestId ? { codexLoginDispatchRequestId } : {}),
+      ...(freshQueueRoster ? { liveCodexQueueRoster: freshQueueRoster } : {}),
+      ...(projectSubagentUserText !== undefined ? { projectSubagentUserText,
+        ...(projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
+        ...(projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds } : {}) } : {}),
       ...(thread.status === "failed" || thread.status === "blocked"
         ? { requireResumeForInterrupted: true }
         : {}),
@@ -18702,7 +19967,7 @@ function createSchedulingService(dbPath: string): SchedulingService {
 
 async function startNewThread(
   payload: ThreadStartRequest,
-  options: { scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string; multiAgentsBaseline?: string } = {},
+  options: { scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string; multiAgentsBaseline?: string; fromInteractiveComposer?: boolean; allowSubagentMention?: boolean } = {},
 ): Promise<ThreadStartResult> {
   if (payload.developmentMode !== undefined && payload.developmentMode !== "direct" && payload.developmentMode !== "isolated") throw new Error("无效的开发方式。");
   if (payload.managedWorktreeId !== undefined &&
@@ -18762,17 +20027,50 @@ async function startNewThread(
       rememberedBrowser,
     );
   }
-  const threadRuntime =
+  let threadRuntime =
     coreKind === "acp" || options.scheduled
       ? normalizeThreadRuntimeConfig(parsedRuntimeConfig)
       : materializeThreadRuntimeConfig(settings, parsedRuntimeConfig);
+  const projectSubagentKey = { workspacePath: workspace.path, coreKind };
+  let projectSubagentSelection = options.fromInteractiveComposer && !payload.planExecutionId &&
+    projectSubagentCapability(coreKind).canDispatch
+    ? projectSubagentSettingsStore.get(projectSubagentKey) ?? { roles: [], revision: 0 } : undefined;
+  if (payload.projectSubagentSelectionRevision !== undefined &&
+    (!projectSubagentSelection || payload.projectSubagentSelectionRevision !== projectSubagentSelection.revision)) {
+    throw new Error("SubAgents 选择已经改变。请刷新选择后再发送；草稿不会清除。");
+  }
+  const canAuthorizeSubagent = projectSubagentSelection && options.allowSubagentMention === true;
+  const projectSubagentPickedRoleId = canAuthorizeSubagent
+    ? parseProjectSubagentPickedRoleId(payload.projectSubagentPickedRoleId) : undefined;
+  const projectSubagentPickedRoleIds = canAuthorizeSubagent
+    ? parseProjectSubagentPickedRoleIds(payload.projectSubagentPickedRoleIds, projectSubagentPickedRoleId) : undefined;
+  if (projectSubagentPickedRoleIds !== undefined && coreKind !== "codex")
+    throw new Error("当前 Harness 不支持同时点名多个 SubAgents；草稿未清除。");
+  const pickedIds = pickedCodexRoles(projectSubagentPickedRoleId, projectSubagentPickedRoleIds);
+  let frozenCodexRoles: ProjectSubagentSettingsView["definitions"] | undefined;
+  let firstRosterRoleIds: string[] = [];
+  if (projectSubagentSelection) {
+    await loadSavedCodexLoginMainCatalog(coreKind, threadRuntime, settings, projectSubagentSelection);
+    if ((projectSubagentSettingsStore.get(projectSubagentKey)?.revision ?? 0) !== projectSubagentSelection.revision)
+      throw new Error("SubAgents 选择已经改变。请重新确认后发送；草稿不会清除。");
+    const prepared = configureProjectSubagentsForRun(projectSubagentKey, settings, threadRuntime, projectSubagentSelection);
+    threadRuntime = prepared.config;
+    projectSubagentSelection = { ...projectSubagentSelection, roles: prepared.roles };
+    if (coreKind === "codex") {
+      frozenCodexRoles = freezeCodexSessionRoleDefinitions(projectSubagentSelection.roles, prepared.definitions);
+      if (canAuthorizeSubagent) firstRosterRoleIds = enabledCodexTurnRoleIds(prepared);
+      if (pickedIds !== undefined && (!selectedExplicitCodexRoles(prompt, projectSubagentSelection.roles,
+          frozenCodexRoles, pickedIds).length || !pickedIds.every(id => firstRosterRoleIds.includes(id))))
+        throw new Error("点名的 SubAgents 已不可用，或引用与角色不一致。请从菜单重新点名；草稿和附件仍在。");
+    }
+  }
   if (coreKind !== "acp") assertThreadCodexLoginSubagents(coreKind, settings, threadRuntime);
   const roleRoutes = coreKind === "acp" ? [] : roleRoutesForThreadConfig(settings, threadRuntime);
   const resolvedRuntimeConfig =
     coreKind === "acp"
       ? { ok: true as const, routes: [] as RuntimeRoute[] }
       : resolveRuntimeConfigForThreadConfig(settings, threadRuntime, roleRoutes);
-  if (options.scheduled && !resolvedRuntimeConfig.ok) throw new Error(resolvedRuntimeConfig.reason);
+  if ((options.scheduled || projectSubagentSelection) && !resolvedRuntimeConfig.ok) throw new Error(resolvedRuntimeConfig.reason);
   const status: ThreadSummary["status"] = resolvedRuntimeConfig.ok ? "running" : "blocked";
   const now = new Date().toISOString();
   const acpAgentId = coreKind === "acp" ? (antigravityAccountId ? "antigravity" as const : "cursor" as const) : undefined;
@@ -18795,9 +20093,53 @@ async function startNewThread(
     runtimeConfig: threadRuntime,
   };
 
-  // Persist the new conversation and its plan link atomically, before preparation can fail.
-  conversationStore.saveThread(thread, () => {
+  const firstClientId = firstRosterRoleIds.length ? parseProjectSubagentPickedRoleId(payload.projectSubagentDispatchClientId) ?? randomUUID() : undefined;
+  const firstDispatchId = firstClientId ? codexLoginIntentFingerprint(["codex-login-first", workspace.path, firstClientId]) : undefined;
+  const sealedInitialAttachments = firstDispatchId && attachmentsForHandOff?.length
+    ? await sealCodexIntentAttachments(attachmentsForHandOff) : [];
+  const firstMainBinding = firstDispatchId ? codexMainBindingFingerprint(settings, threadRuntime) : undefined;
+  const firstFingerprint = firstDispatchId ? codexLoginIntentFingerprint([
+    prompt, sealedInitialAttachments, ["enabled-roster", firstRosterRoleIds, pickedIds ?? []], projectSubagentSelection?.revision, firstMainBinding,
+  ]) : undefined;
+  if (firstDispatchId && (projectSubagentSettingsStore.get(projectSubagentKey)?.revision ?? 0) !== projectSubagentSelection?.revision)
+    throw new Error("SubAgents 选择已改变，请重新确认后发送；草稿和附件仍在。");
+  if (firstDispatchId) {
+    const prior = codexLoginLifecycleStore.get(firstDispatchId);
+    if (prior) {
+      if (!prior.start || prior.requestFingerprint !== firstFingerprint)
+        throw new Error("这条 Codex 发送请求已被用于另一份配置；不会改变原会话。");
+      const existing = conversationStore.getThread(prior.threadId);
+      if (!existing) throw new Error("原 Codex 请求对应的对话已删除；不会自动重发。");
+      return { thread: existing };
+    }
+  }
+  let firstMessageId: string | undefined;
+  // One local transaction owns the new conversation, frozen project revision,
+  // accepted text/imageRefs and the stable Codex turn intent. It does not send.
+  conversationStore.saveThread(thread, (db) => {
     if (payload.planExecutionId) conversationStore.reservePlanExecution(payload.planExecutionId, thread.id);
+    if (projectSubagentSelection) {
+      new ProjectSubagentSettingsStore(db).snapshot({ ...projectSubagentKey, threadId: thread.id }, {
+        ...projectSubagentSelection,
+        ...(frozenCodexRoles ? { codexRoleDefinitions: frozenCodexRoles } : {}),
+      });
+      if (frozenCodexRoles) new CodexLoginLifecycleStore(db).registerRosterScope(thread.id, thread.workspacePath, true);
+    }
+    if (firstDispatchId && firstFingerprint && firstRosterRoleIds.length) {
+      const accept = conversationStore.conversationV2().sendMessage({
+        principalId: "desktop-local", conversationId: thread.id, clientCommandId: firstDispatchId,
+        text: prompt, ...(sealedInitialAttachments.length ? { attachments: sealedInitialAttachments } : {}),
+      }, { inCurrentTransaction: true, localIntentFingerprint: firstFingerprint,
+        onAccepted: (_db, reply) => {
+          new CodexLoginLifecycleStore(db).accept({
+            threadId: thread.id, requestId: firstDispatchId, start: true, requestFingerprint: firstFingerprint,
+            rosterRevision: 1, roleId: firstRosterRoleIds[0]!, roleIds: firstRosterRoleIds, scope: "roster", messageId: reply.messageId,
+            ...(firstMainBinding ? { mainBindingFingerprint: firstMainBinding } : {}),
+          });
+        },
+      });
+      firstMessageId = accept.messageId;
+    }
   });
   publishPlanExecutionChanges(thread.id);
   try {
@@ -18831,15 +20173,17 @@ async function startNewThread(
     const recorded = await recordUserPrompt(
       thread.id,
       prompt,
-      attachmentsForHandOff,
-      scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
+      firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff,
+      firstMessageId ? [firstMessageId] : scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
+      { finalizeAcceptedMessages: !firstDispatchId },
     );
     const attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
-      recorded.storedAttachments ?? attachmentsForHandOff,
+      recorded.storedAttachments ?? (firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff),
     );
     if (thread.status === "blocked") {
       conversationStore.failQueuedPlanExecution(thread.id, thread.message);
       publishPlanExecutionChanges(thread.id);
+      if (firstDispatchId) settleCodexLoginDispatch(firstDispatchId, thread.id);
     }
     emitThreadEvent(thread.id, thread.status === "blocked" ? "thread.blocked" : "thread.started", thread.message);
 
@@ -18867,8 +20211,13 @@ async function startNewThread(
           prompt,
           ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
           roleRoutes,
+          ...(firstDispatchId ? { codexLoginDispatchRequestId: firstDispatchId } : {}),
+          ...(canAuthorizeSubagent ? { projectSubagentUserText: prompt,
+            ...(projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
+            ...(projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds } : {}) } : {}),
         })
         .catch((error) => {
+          if (firstDispatchId) settleCodexLoginDispatch(firstDispatchId, thread.id);
           conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
           updateThread(thread.id, { status: "failed", message: errorMessage(error) });
           publishPlanExecutionChanges(thread.id);
@@ -18877,6 +20226,15 @@ async function startNewThread(
 
     return { thread };
   } catch (error) {
+    if (firstDispatchId) {
+      settleCodexLoginDispatch(firstDispatchId, thread.id);
+      conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
+      updateThread(thread.id, { status: "failed", message: errorMessage(error) });
+      publishPlanExecutionChanges(thread.id);
+      // After local acceptance the caller stays on this same conversation,
+      // rather than restoring a landing draft and opening a second thread.
+      return { thread: conversationStore.getThread(thread.id) ?? thread };
+    }
     conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
     updateThread(thread.id, { status: "failed", message: errorMessage(error) });
     publishPlanExecutionChanges(thread.id);
@@ -18885,6 +20243,12 @@ async function startNewThread(
 }
 
 interface StartThreadContinuationInput {
+  /** Set only at the direct desktop user send boundary. No recovery or machine-generated text. */
+  projectSubagentUserText?: string;
+  projectSubagentPickedRoleId?: string;
+  projectSubagentPickedRoleIds?: readonly string[];
+  codexLoginDispatchRequestId?: string;
+  liveCodexQueueRoster?: CodexLiveQueueRoster;
   threadId: string;
   preparationSignal?: AbortSignal;
   prompt: string;
@@ -20611,6 +21975,18 @@ async function retryThreadFromFailedRequest(input: {
   if (!thread) {
     throw new Error("Thread was not found.");
   }
+  if (thread.coreKind === "codex") {
+    const named = codexLoginLifecycleStore.latestForThread(thread.id);
+    const namedMessage = named?.messageId && conversationStore.conversationV2().getMessage(thread.id, named.messageId);
+    const targetsNamed = namedMessage && (namedMessage.body.trim() === input.prompt.trim() ||
+      namedMessage.historyTarget?.activityLineId === input.activityLineId && !!input.activityLineId);
+    if (targetsNamed && (named?.status === "unknown" || named?.status === "attempted"))
+      throw new Error("这条 Codex 消息是否送达仍未知，不能一键重发。原消息和附件仍保留。");
+    if (targetsNamed && named)
+      throw new Error(named.status === "not_sent"
+        ? "这条消息未发给 Codex。原消息和附件仍在；你可以重新发送。"
+        : "Codex 已接收这条消息。若要再试，请手动发送新消息；不会重放原轮次。");
+  }
   if (!supportsOneClickRequestRetry(thread.coreKind) && !thread.pendingContextHandoff) {
     throw new Error("当前 Harness 不支持一键重试失败请求。");
   }
@@ -21460,6 +22836,10 @@ async function cleanupThreadExternalState(
   options?: ThreadDeleteOptions,
 ): Promise<void> {
   const thread = conversationStore.getThread(threadId);
+  if (thread && projectSubagentSettingsStore.get({ workspacePath: thread.workspacePath, coreKind: "codex", threadId })?.codexRoleDefinitions) {
+    const nativeId = codexThreadMap.getCodexThreadId(threadId);
+    codexLoginLifecycleStore.beginCleanup(threadId, thread.workspacePath, nativeId);
+  }
   const allBindings = conversationStore.listThreadHarnessBindings(threadId);
   const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
   disposeAcpThread(threadId);

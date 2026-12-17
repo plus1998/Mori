@@ -13,6 +13,8 @@ export interface ComposerFloatingOptions {
   align?: "center" | "start" | "end";
   /** Fixed popover height, clamped to available viewport space. */
   fixedHeight?: number;
+  /** Avoid the native window toolbar and let a tall nested dialog cover its anchor on short screens. */
+  fitWindow?: boolean;
 }
 
 export interface ComposerFloatingViewport {
@@ -86,7 +88,10 @@ export function composerFloatingStyleForAnchor(
         : rect.left + rect.width / 2 - width / 2;
   const left = clamp(rawLeft, viewport.left, viewport.right - width);
   const windowHeight = readWindowHeight();
-  const spaceAbove = rect.top - margin - gap;
+  const chrome = options.fitWindow
+    ? anchor.ownerDocument?.querySelector(".macos-window-toolbar, .window-sidebar-toolbar")?.getBoundingClientRect().bottom ?? 0
+    : 0;
+  const spaceAbove = rect.top - chrome - margin - gap;
   const spaceBelow = windowHeight - rect.bottom - margin - gap;
   const minHeight = options.minHeight ?? 96;
   const prefer = options.prefer ?? "auto";
@@ -97,9 +102,14 @@ export function composerFloatingStyleForAnchor(
         ? spaceBelow < minHeight && spaceAbove > spaceBelow
         : spaceBelow < minHeight && spaceAbove > spaceBelow;
   const availableSpace = Math.max(MIN_FLOATING_HEIGHT, Math.floor(placeAbove ? spaceAbove : spaceBelow));
+  // Two-column model choosers have their own search, shortcuts and effort bar.
+  // When neither side fits, give them the full safe area instead of a zero-height list.
+  const overlay = options.fitWindow && options.fixedHeight !== undefined &&
+    availableSpace < Math.min(options.fixedHeight, 330);
+  const safeHeight = Math.max(MIN_FLOATING_HEIGHT, viewport.height - chrome);
   const fixedHeight =
     options.fixedHeight !== undefined
-      ? Math.min(Math.max(options.fixedHeight, MIN_FLOATING_HEIGHT), availableSpace)
+      ? Math.min(Math.max(options.fixedHeight, MIN_FLOATING_HEIGHT), overlay ? safeHeight : availableSpace)
       : undefined;
 
   return {
@@ -111,7 +121,9 @@ export function composerFloatingStyleForAnchor(
     maxHeight: fixedHeight ?? availableSpace,
     ...(fixedHeight !== undefined ? { height: fixedHeight } : {}),
     zIndex: 10000,
-    ...(placeAbove ? { bottom: windowHeight - rect.top + gap } : { top: rect.bottom + gap }),
+    ...(overlay && fixedHeight !== undefined
+      ? { top: chrome + margin + Math.floor((safeHeight - fixedHeight) / 2) }
+      : placeAbove ? { bottom: windowHeight - rect.top + gap } : { top: rect.bottom + gap }),
   };
 }
 

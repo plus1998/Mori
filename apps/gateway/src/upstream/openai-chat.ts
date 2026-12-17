@@ -159,6 +159,7 @@ export async function forwardOpenAIChat(
       },
       lifecycle,
       onLog,
+      ...(route.singleUpstreamAttempt ? { maxAttempts: 1 } : {}),
       httpFailureContext: { route, upstreamUrl },
     });
   } catch (error) {

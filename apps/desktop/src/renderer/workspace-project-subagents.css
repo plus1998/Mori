@@ -1,0 +1,35 @@
+.workspace-project-subagent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.workspace-project-subagent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  padding: 7px 4px;
+}
+.workspace-project-subagent-row + .workspace-project-subagent-row { border-top: 1px solid var(--border-subtle); }
+.workspace-project-subagent-name,
+.workspace-project-subagent-name small,
+.workspace-project-subagent-model {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workspace-project-subagent-name { font-size: 13px; font-weight: 500; color: var(--popover-text); }
+.workspace-project-subagent-name small { margin-block-start: 2px; font-size: 10px; font-weight: 400; }
+.workspace-project-subagent-model { font-size: 12px; text-align: end; }
+.workspace-project-subagent-name small,
+.workspace-project-subagent-model,
+.workspace-project-subagent-note { color: var(--popover-muted); }
+.workspace-project-subagent-note { margin: 0; padding: 6px 4px; font-size: 12px; line-height: 1.45; }
+.workspace-project-subagent-issue {
+  grid-column: 1 / -1;
+  color: var(--text-danger, #ba4545);
+  font-size: 11px;
+}

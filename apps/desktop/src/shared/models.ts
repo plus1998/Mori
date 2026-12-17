@@ -1,4 +1,8 @@
+import type { CodexGatewayReasoningEffort } from "./codex-gateway-reasoning";
+
 export interface UpstreamModelOption {
+  /** Explicit on this upstream/account's own model entry. */
+  codexGatewayReasoningEfforts?: CodexGatewayReasoningEffort[];
   id: string;
   displayName?: string;
 }

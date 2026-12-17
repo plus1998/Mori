@@ -1,0 +1,50 @@
+.composer-subagent-mention,
+.composer-subagents-multiagents {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.composer-subagent-mention {
+  padding: 0;
+  min-width: 0;
+}
+
+.composer-subagent-mention > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.composer-subagent-mention svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.composer-subagent-mention:hover,
+.composer-subagents-multiagents:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.composer-subagent-mention:focus-visible,
+.composer-subagents-multiagents:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.composer-subagents-multiagents {
+  align-self: end;
+  margin: 1px 5px 4px;
+  padding: 3px 6px;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+}

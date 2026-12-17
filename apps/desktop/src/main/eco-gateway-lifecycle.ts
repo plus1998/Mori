@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { loadCodexReasoningKey } from "./codex-reasoning-key";
 import {
   type EcoGatewayServer,
   type GatewayCredentialResult,
@@ -83,6 +85,7 @@ export interface GatewayProviderPayload {
 export interface EcoGatewayLifecycleOptions {
   ecoDataDir: string;
   resolveCandidateModel?: EcoSdkBridgeOptions["resolveCandidateModel"];
+  admitCodexProjectRoute?: EcoSdkBridgeOptions["admitCodexProjectRoute"];
   resolveLegacyCandidateId?: EcoSdkBridgeOptions["resolveLegacyCandidateId"];
   listProviders: () => readonly EcoProviderForGateway[] | Promise<readonly EcoProviderForGateway[]>;
   /** Eco fallback UA (`Eco-Coding/<version> (<platform> <release>; <arch>)`). */
@@ -92,6 +95,7 @@ export interface EcoGatewayLifecycleOptions {
     | ((input: {
         provider: GatewayProvider;
         request?: Request;
+        boundAccountId?: string;
       }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string | undefined }>)
     | undefined;
   getGatewayCredentialReporter?: () => ((input: GatewayCredentialResult) => void | Promise<void>) | undefined;
@@ -198,11 +202,16 @@ export class EcoGatewayLifecycle {
     };
 
     if (!this.gateway) {
+      const codexReasoningKey = await loadCodexReasoningKey(this.options.ecoDataDir).catch(() => {
+        log("Codex protected reasoning verifier storage unavailable; using a process-local key.");
+        return randomBytes(32);
+      });
       this.gateway = await startEcoGateway(
         {
           host: "127.0.0.1",
           port: this.port,
           providers: gatewayProviders,
+          codexReasoningKey,
           resolveModelLimits: async (route) => {
             const { resolveGatewayBindingModelLimits } = await import("./anthropic-proxy");
             return resolveGatewayBindingModelLimits(route);
@@ -216,6 +225,10 @@ export class EcoGatewayLifecycle {
           ...(userAgentDefault ? { userAgentDefault } : {}),
           ...(credentialResolver ? { resolveCredential: credentialResolver } : {}),
           ...(credentialReporter ? { reportCredentialResult: credentialReporter } : {}),
+          observeCodexDelegation: (summary) => {
+            // Local daily upstream log only; this observer has no telemetry sink.
+            appendUpstreamLogLine(`[codex-delegation] ${JSON.stringify(summary)}\n`);
+          },
         },
         {
           embedded: true,
@@ -244,6 +257,7 @@ export class EcoGatewayLifecycle {
       try {
         this.bridge = await startEcoSdkBridge("127.0.0.1", this.port, {
           gateway: this.gateway,
+          ...(this.options.admitCodexProjectRoute ? { admitCodexProjectRoute: this.options.admitCodexProjectRoute } : {}),
           ...(this.options.resolveLegacyCandidateId
             ? { resolveLegacyCandidateId: this.options.resolveLegacyCandidateId }
             : {}),

@@ -8,6 +8,9 @@ import { ForcedPlanDelegationStore } from "./forced-plan-delegation-store.js";
 export const forcedPlanDelegationStore = new ForcedPlanDelegationStore();
 
 let resolveCodexHomeDir: (() => string | undefined) | undefined;
+// Project-managed Codex uses per-turn memory; it must never consume an older
+// unscoped plan file belonging to another conversation.
+let legacyCodexPlanOwner: string | undefined;
 
 /** Host wiring: how to locate CODEX_HOME for the Codex forced-delegation hook file. */
 export function configureForcedPlanDelegationCodexHome(resolver: () => string | undefined): void {
@@ -28,7 +31,9 @@ function sanitizeCodexRoleId(agentKey: string): string {
   return sanitized || agentKey.trim().toLowerCase();
 }
 
-function clearCodexForcedDelegationSideEffects(): void {
+function clearCodexForcedDelegationSideEffects(threadId?: string): void {
+  if (threadId !== undefined && legacyCodexPlanOwner !== threadId) return;
+  legacyCodexPlanOwner = undefined;
   const codexHome = codexHomeDirOrUndefined();
   if (codexHome) {
     clearCodexForcedPlanDelegationsSync(codexHome);
@@ -41,6 +46,7 @@ export function armForcedPlanDelegation(input: {
   coreKind: string;
   target: Extract<PlanExecutionTarget, { kind: "subagent" }>;
   plan: string;
+  scopedCodex?: boolean;
 }): ForcedPlanDelegationAttempt {
   const canonicalTask = buildForcedPlanDelegationTask({
     plan: input.plan,
@@ -55,7 +61,8 @@ export function armForcedPlanDelegation(input: {
     canonicalTask,
   });
   const codexHome = codexHomeDirOrUndefined();
-  if (input.coreKind === "codex" && codexHome) {
+  if (input.coreKind === "codex" && codexHome && !input.scopedCodex) {
+    legacyCodexPlanOwner = input.threadId;
     // Clear stale arms first, then write exactly one one-shot file for this role.
     clearCodexForcedPlanDelegationsSync(codexHome);
     writeCodexForcedPlanDelegationSync(codexHome, {
@@ -165,7 +172,7 @@ export function confirmForcedPlanDelegationFromRuntimeEvent(input: {
 
 export function releaseForcedPlanDelegation(threadId: string): void {
   forcedPlanDelegationStore.release(threadId);
-  clearCodexForcedDelegationSideEffects();
+  clearCodexForcedDelegationSideEffects(threadId);
 }
 
 /**
@@ -198,32 +205,32 @@ export function settleForcedPlanDelegation(
   if (attempt.status === "failed" || attempt.status === "violated") {
     const reason = attempt.failureReason ?? input.reason ?? "计划委派失败。";
     forcedPlanDelegationStore.release(threadId);
-    clearCodexForcedDelegationSideEffects();
+    clearCodexForcedDelegationSideEffects(threadId);
     return { outcome: "failed", reason };
   }
   if (attempt.status === "claimed") {
     forcedPlanDelegationStore.resetUnstartedClaim(threadId);
     return {
       outcome: "failed",
-      reason: input.reason ?? `指定的子代理「${attempt.agentKey}」未能启动；已保留批准计划，可直接重试。`,
+      reason: input.reason ?? `指定的 SubAgents「${attempt.agentKey}」未能启动；已保留批准计划，可直接重试。`,
     };
   }
   if (input.ok) {
     if (attempt.status !== "spawned" && attempt.status !== "completed") {
-      const reason = `指定的子代理「${attempt.agentKey}」没有实际执行计划（终态：${attempt.status}）。`;
+      const reason = `指定的 SubAgents「${attempt.agentKey}」没有实际执行计划（终态：${attempt.status}）。`;
       forcedPlanDelegationStore.fail(threadId, reason);
       forcedPlanDelegationStore.release(threadId);
-      clearCodexForcedDelegationSideEffects();
+      clearCodexForcedDelegationSideEffects(threadId);
       return { outcome: "failed", reason };
     }
     forcedPlanDelegationStore.complete(threadId);
     forcedPlanDelegationStore.release(threadId);
-    clearCodexForcedDelegationSideEffects();
+    clearCodexForcedDelegationSideEffects(threadId);
     return { outcome: "completed" };
   }
   const reason = input.reason ?? "计划委派失败。";
   forcedPlanDelegationStore.fail(threadId, reason);
   forcedPlanDelegationStore.release(threadId);
-  clearCodexForcedDelegationSideEffects();
+  clearCodexForcedDelegationSideEffects(threadId);
   return { outcome: "failed", reason };
 }

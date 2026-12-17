@@ -516,3 +516,33 @@ test("readCodexThreadStatus sends thread/read without turns", async () => {
     },
   ]);
 });
+
+test("owned Codex role configuration refuses a changed provider without forking", async () => {
+  const calls: string[] = [];
+  const client = { request: async <T>(method: string) => {
+    calls.push(method);
+    return { thread: { id: "original", modelProvider: "first", status: { type: "idle" } } } as T;
+  } };
+  await expect(resumeCodexThread(client, {
+    threadId: "original", modelProvider: "second", forkOnProviderChange: true, requireSameThreadForConfig: true,
+    config: { agents: { coder: { config_file: "/fixture/session/role.toml" } } },
+  })).rejects.toThrow("不会切换原 Codex 会话");
+  expect(calls).toEqual(["thread/read"]);
+});
+
+test("owned Codex role configuration validates the same ID and route even on a cold original thread", async () => {
+  const calls: Array<[string, unknown]> = [];
+  const config = { agents: { coder: { config_file: "/fixture/session/new-role.toml" } } };
+  const probe = (id: string, model = "selected-model") => resumeCodexThread({
+    request: async <T>(method: string, params?: unknown) => {
+      calls.push([method, params]);
+      return { model, modelProvider: "openai",
+        thread: { id: method === "thread/read" ? "original" : id, status: { type: "notLoaded" } } } as T;
+    },
+  }, { threadId: "original", model: "selected-model", modelProvider: "openai", config, requireSameThreadForConfig: true });
+  await expect(probe("original")).resolves.toMatchObject({ thread: { id: "original" } });
+  expect(calls.map(([method]) => method)).toEqual(["thread/read", "thread/resume"]);
+  expect(calls.at(-1)?.[1]).toMatchObject({ threadId: "original", config });
+  await expect(probe("unexpected-fork")).rejects.toThrow("已停止继续执行");
+  await expect(probe("original", "wrong-model")).rejects.toThrow("已停止继续执行");
+});

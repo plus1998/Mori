@@ -1732,6 +1732,8 @@ test("collabAgentToolCall completed matches queued payload over stale attributio
   expect(matchingInputs).toEqual([
     {
       toolUseId: "item_spawn_stale_attribution",
+      sessionId: CODEX_THREAD,
+      turnId: "turn_spawn_stale_attribution",
     },
   ]);
   expect(events).toHaveLength(1);

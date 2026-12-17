@@ -584,3 +584,16 @@
     flex-wrap: wrap;
   }
 }
+
+.candidate-editor-codex-efforts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  margin-block: 0.4rem 0.2rem;
+}
+
+.candidate-editor-codex-efforts > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}

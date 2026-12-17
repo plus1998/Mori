@@ -436,7 +436,9 @@ describe("ChatGptSubscriptionService", () => {
         return Response.json({ models: [
           { slug: "gpt-5", display_name: "GPT-5", visibility: "list" },
           { slug: "gpt-5", display_name: "GPT-5", visibility: "list" },
-          { slug: "gpt-5-mini", display_name: "GPT-5 mini", visibility: "list" },
+          { slug: "gpt-5-mini", display_name: "GPT-5 mini", visibility: "list", supported_reasoning_levels: [
+            { effort: "medium" }, { effort: "low" }, { effort: "medium" }, { effort: "not-a-codex-value" },
+          ] },
           { slug: "internal-preview", display_name: "Internal", visibility: "hidden" },
         ] });
       }
@@ -462,7 +464,7 @@ describe("ChatGptSubscriptionService", () => {
     expect(authorization).toBe("Bearer test-access");
     expect(models).toEqual([
       { id: "gpt-5", displayName: "GPT-5" },
-      { id: "gpt-5-mini", displayName: "GPT-5 mini" },
+      { id: "gpt-5-mini", displayName: "GPT-5 mini", codexGatewayReasoningEfforts: ["low", "medium"] },
     ]);
     expect(service.listAccounts()[0]?.accountId).toBe(created.accountId);
   });

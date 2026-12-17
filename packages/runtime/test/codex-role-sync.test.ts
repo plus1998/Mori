@@ -135,7 +135,7 @@ test("syncOrchestrationAgentsToCodexRoles writes role toml for explore and enabl
   await expect(fs.stat(path.join(result.agentsDir, "architect.toml"))).rejects.toThrow();
 });
 
-test("execution mode changes per-turn role policy without changing immutable role configs", async () => {
+test("approval mode cannot lift a role sandbox, and does not change immutable role configs", async () => {
   const ecoDataDir = await makeTempEcoDataDir();
   const initial = await syncOrchestrationAgentsToCodexRoles({
     codexHomeDir: resolveCodexHomeDir(ecoDataDir),
@@ -151,10 +151,10 @@ test("execution mode changes per-turn role policy without changing immutable rol
     executionConfirmationMode: "allow_all",
   });
 
-  for (const role of result.roles) {
-    expect(role.toolPolicy.sandboxMode).toBe("danger-full-access");
-    expect(role.toolPolicy.approvalPolicy).toBe("never");
-  }
+  expect(result.roles.map((role) => role.toolPolicy.sandboxMode)).toEqual([
+    "read-only", "read-only", "workspace-write",
+  ]);
+  expect(result.roles.every((role) => role.toolPolicy.approvalPolicy === "never")).toBe(true);
   expect(result.agentsDir).toBe(initial.agentsDir);
   expect(result.threadConfig).toEqual(initial.threadConfig);
   expect(result.roleThreadConfigs).toEqual(initial.roleThreadConfigs);
@@ -168,7 +168,15 @@ test("execution mode changes per-turn role policy without changing immutable rol
     executionConfirmationMode: "auto",
   });
   expect(restored.threadConfig).toEqual(initial.threadConfig);
-  expect(restored.roles.every((role) => role.toolPolicy.approvalPolicy === "on-request")).toBe(true);
+  for (const prepared of [initial, result, restored]) {
+    expect(prepared.roles.map((role) => role.toolPolicy.sandboxMode)).toEqual([
+      "read-only", "read-only", "workspace-write",
+    ]);
+    expect(prepared.roles.slice(0, 2).map((role) => role.toolPolicy.approvalPolicy)).toEqual(["never", "never"]);
+    expect(prepared.roles[2]?.toolPolicy.networkAccess).toBe(false);
+  }
+  expect(initial.roles[2]?.toolPolicy.approvalPolicy).toBe("on-request");
+  expect(restored.roles[2]?.toolPolicy.approvalPolicy).toBe("on-request");
 });
 
 test("syncOrchestrationAgentsToCodexRoles keeps bundles outside discovery and removes legacy Eco roles", async () => {
@@ -933,4 +941,51 @@ test("Login role files keep their own speed preference instead of inheriting the
   const researcher = await fs.readFile(path.join(result.agentsDir, "researcher.toml"), "utf8");
   expect(coder).toContain('service_tier = "fast"');
   expect(researcher).toContain('service_tier = "default"');
+});
+
+test("Codex A and B own complete immutable role bundles; a new A generation or deletion never alters B or legacy", async () => {
+  const { resolveCodexSessionRoleBundleRoot, removeCodexSessionRoleBundles } = await import("../src/codex-role-sync");
+  const ecoDataDir = await makeTempEcoDataDir();
+  const codexHomeDir = resolveCodexHomeDir(ecoDataDir);
+  const roles = { codexHomeDir, orchestration: buildOrchestration({ agents: [firstOrchestrationAgent()] }), templates: [researchTemplate] };
+  const legacy = await syncOrchestrationAgentsToCodexRoles(roles);
+  const [a, b] = await Promise.all([
+    syncOrchestrationAgentsToCodexRoles({ ...roles, sessionRoleOwnerId: "first", disabledRoleFeatures: { researcher: ["shell_tool"] } }),
+    syncOrchestrationAgentsToCodexRoles({ ...roles, sessionRoleOwnerId: "second" }),
+  ]);
+  const roleA = a.roles[0]!;
+  const roleB = b.roles[0]!;
+  const oldA = await fs.readFile(roleA.rolePath, "utf8");
+  const beforeB = await fs.readFile(roleB.rolePath, "utf8");
+  expect(oldA).toContain("\nshell_tool = false\n");
+  expect(oldA).not.toContain("shell_tool = true");
+  expect(beforeB).not.toContain("shell_tool =");
+  expect(a.agentsDir).toStartWith(resolveCodexSessionRoleBundleRoot(codexHomeDir, "first"));
+  expect(b.agentsDir).not.toBe(a.agentsDir);
+  const revised = await syncOrchestrationAgentsToCodexRoles({ ...roles, sessionRoleOwnerId: "first" });
+  expect(revised.agentsDir).not.toBe(a.agentsDir);
+  expect(revised.roles[0]?.rolePath).not.toBe(roleB.rolePath);
+  expect(await fs.readFile(roleA.rolePath, "utf8")).toBe(oldA);
+  expect(await fs.readFile(revised.roles[0]!.rolePath, "utf8")).toBe(beforeB);
+  await fs.writeFile(revised.roles[0]!.rolePath, "# wrong locally changed file");
+  await expect(syncOrchestrationAgentsToCodexRoles({ ...roles, sessionRoleOwnerId: "first" })).rejects.toThrow("与快照不一致");
+  await removeCodexSessionRoleBundles(codexHomeDir, "first");
+  await expect(fs.stat(a.agentsDir)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(roleB.rolePath, "utf8")).toBe(beforeB);
+  expect(await fs.readFile(legacy.roles[0]!.rolePath, "utf8")).toBe(beforeB);
+});
+
+test("an explicit native role effort is serialized without changing the parent; follow-main leaves the role override out", async () => {
+  const cfg = buildOrchestration({ agents: [firstOrchestrationAgent()] });
+  const agent = cfg.agents[0]!;
+  agent.modelRef = { modelId: "child-fixture", providerId: "openai", thinkingEffort: "high" };
+  cfg.mainAgent.modelRef = { modelId: "parent-fixture", providerId: "openai", thinkingEffort: "max" };
+  const base = { codexHomeDir: resolveCodexHomeDir(await makeTempEcoDataDir()), sessionRoleOwnerId: "fixture-a",
+    templates: [researchTemplate], orchestration: cfg };
+  const fixed = await syncOrchestrationAgentsToCodexRoles({ ...base, nativeRoleReasoningEfforts: { [agent.agentKey]: "medium" } });
+  const inherit = await syncOrchestrationAgentsToCodexRoles({ ...base, nativeRoleReasoningEfforts: { [agent.agentKey]: null } });
+  expect(await fs.readFile(fixed.roles[0]!.rolePath, "utf8")).toContain('model_reasoning_effort = "medium"');
+  expect(await fs.readFile(inherit.roles[0]!.rolePath, "utf8")).not.toContain("model_reasoning_effort");
+  expect(cfg.mainAgent.modelRef.thinkingEffort).toBe("max");
+  expect(fixed.agentsDir).not.toBe(inherit.agentsDir);
 });

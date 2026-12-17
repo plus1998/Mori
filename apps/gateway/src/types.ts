@@ -1,4 +1,5 @@
 import type { ToolWriteKind } from "@eco/shared";
+import type { CodexDelegationDiagnosticObserver } from "./codex-delegation-diagnostics.js";
 import type { ParsedUsage } from "./usage-normalize.js";
 
 export type UpstreamKind = "anthropic-messages" | "responses" | "openai-chat" | "gateway-delegated";
@@ -65,6 +66,8 @@ export interface ResolvedProviderRoute {
   logicalRequestId?: string;
   /** Local account selected for a chatgpt_subscription provider. */
   credentialAccountId?: string;
+  /** Scoped Codex generation must not be replayed after an uncertain acceptance. */
+  singleUpstreamAttempt?: true;
 }
 
 export type GatewayUpstreamResultType = "completed" | "failed" | "cancelled";
@@ -103,6 +106,10 @@ export interface GatewayConfig {
   host: string;
   port: number;
   providers: GatewayProvider[];
+  /** Set only by the trusted embedded bridge, not an incoming header. */
+  scopedCodexGeneration?: true;
+  /** Local verifier for the Responses representation of Anthropic protected reasoning. */
+  codexReasoningKey?: Uint8Array;
   /** Trusted per-role model limits from the product's request binding. */
   resolveModelLimits?: (route: ResolvedProviderRoute) => Promise<
     | {
@@ -131,6 +138,8 @@ export interface GatewayConfig {
   resolveCredential?: (input: {
     provider: GatewayProvider;
     request?: Request;
+    /** Provided only by the local, already-authorized Codex Bridge. */
+    boundAccountId?: string;
   }) => Promise<{
     accessToken: string;
     accountId?: string;
@@ -139,6 +148,8 @@ export interface GatewayConfig {
   }>;
   /** Reports the real upstream attempt terminal back to the local account pool. */
   reportCredentialResult?: (input: GatewayCredentialResult) => void | Promise<void>;
+  /** Optional in-process, sanitized observer. No logging or export by default. */
+  observeCodexDelegation?: CodexDelegationDiagnosticObserver;
   /** Host's startup Mori identity (app version and OS), only when the client sends no UA. */
   userAgentDefault?: string;
 }

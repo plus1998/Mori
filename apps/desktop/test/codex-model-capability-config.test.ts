@@ -63,7 +63,7 @@ test("Codex rejects mixed native subagent compaction settings instead of inherit
     "统一远程压缩开关",
   );
   expect(() => assertCodexSubagentCompactionCompatible("unsupported", [remoteRole], resolve)).toThrow(
-    "关闭该子代理",
+    "关闭该 SubAgents",
   );
   expect(() => assertCodexSubagentCompactionCompatible("v2", [remoteRole], resolve)).not.toThrow();
   expect(() => assertCodexSubagentCompactionCompatible("unsupported", [localRole], resolve)).not.toThrow();

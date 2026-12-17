@@ -17,6 +17,12 @@ type ThreadRuntimeConfigFallbacks = Pick<
 
 /** A blocked reference is retained for explicit repair. It is never a usable fallback. */
 export type ThreadModelAvailability = (model: ModelRef) => boolean | "blocked";
+interface ThreadReferenceRepairOptions {
+  /** A session that owns an external Codex thread is not a replaceable draft. */
+  preserveUnavailableMain?: boolean;
+  /** The session's SQLite roster owns these materialized roles, not the legacy selection. */
+  preserveManagedSubagents?: boolean;
+}
 
 /** Repair deleted selections from the current global defaults when those defaults are usable. */
 export function pruneThreadRuntimeConfigReferences(
@@ -24,6 +30,7 @@ export function pruneThreadRuntimeConfigReferences(
   config: ThreadRuntimeConfig,
   isModelAvailable: ThreadModelAvailability = () => true,
   fallbacks?: ThreadRuntimeConfigFallbacks,
+  options?: ThreadReferenceRepairOptions,
 ): ThreadRuntimeConfig {
   const next = structuredClone(config);
   let selection = next.orchestrationSelection;
@@ -33,9 +40,15 @@ export function pruneThreadRuntimeConfigReferences(
     : undefined;
   // Never rebuild the effective main route while its saved selection is ambiguous.
   // A second stale selection in the same legacy thread must not trigger fallback.
+  const snapshotMain = next.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
+  const proposedMain = selection?.mainModel ?? legacyMain;
   if ([
-    next.mainAgentModelOverride, selection?.mainModel, legacyMain, next.resolvedOrchestrationSnapshot?.mainAgent.modelRef,
-  ].some((ref) => ref && isModelAvailable(ref) === "blocked")) {
+    next.mainAgentModelOverride, proposedMain, snapshotMain,
+  ].some((ref) => ref && isModelAvailable(ref) === "blocked") ||
+      (options?.preserveUnavailableMain &&
+        ([next.mainAgentModelOverride, proposedMain ?? snapshotMain].some(
+          ref => ref && isModelAvailable(ref) === false,
+        ) || (legacyMainId && !proposedMain && !snapshotMain)))) {
     return normalizeThreadRuntimeConfig(next);
   }
   const hadMainModel = Boolean(selection?.mainModel);
@@ -63,7 +76,7 @@ export function pruneThreadRuntimeConfigReferences(
       !settings.mainAgentPrompts.some(entry => entry.id === prompt.promptId)) {
       selection.mainPrompt = { mode: "builtin" };
     }
-    pruneSubagentSelection(settings, next, isModelAvailable);
+    if (!options?.preserveManagedSubagents) pruneSubagentSelection(settings, next, isModelAvailable);
   }
   const hasAvailableMainSource = (hadMainModel && mainModelAvailable) ||
     (hadMainAgentConfig && mainAgentConfigAvailable);
@@ -98,7 +111,7 @@ export function pruneThreadRuntimeConfigReferences(
   if (snapshot && selection) {
     snapshot.selection = structuredClone(selection);
   }
-  pruneSubagentSnapshot(next, isModelAvailable);
+  if (!options?.preserveManagedSubagents) pruneSubagentSnapshot(next, isModelAvailable);
   if (snapshot && selection &&
     (!hasCompleteOrchestrationSelection(selection) || !isModelAvailable(snapshot.mainAgent.modelRef))) {
     delete next.resolvedOrchestrationSnapshot;
@@ -168,13 +181,13 @@ export function resolveThreadRuntimeConfigEdit(
   existing: ThreadRuntimeConfig | undefined,
   incoming: ThreadRuntimeConfig,
   isModelAvailable: ThreadModelAvailability,
-  options: { refreshSnapshot?: boolean } = {},
+  options: { refreshSnapshot?: boolean } & ThreadReferenceRepairOptions = {},
   fallbacks?: ThreadRuntimeConfigFallbacks,
 ): ThreadRuntimeConfig {
-  const cleaned = pruneThreadRuntimeConfigReferences(settings, incoming, isModelAvailable, fallbacks);
+  const cleaned = pruneThreadRuntimeConfigReferences(settings, incoming, isModelAvailable, fallbacks, options);
   if (!hasCompleteOrchestrationSelection(cleaned.orchestrationSelection)) return cleaned;
   const resolved = resolveThreadRuntimeConfigUpdate(settings, existing, cleaned, options);
-  return pruneThreadRuntimeConfigReferences(settings, resolved, isModelAvailable, fallbacks);
+  return pruneThreadRuntimeConfigReferences(settings, resolved, isModelAvailable, fallbacks, options);
 }
 
 function fallbackForStatelessModel(

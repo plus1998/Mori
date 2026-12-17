@@ -31,6 +31,7 @@ export function useComposerReferences({
   capabilities,
   projects,
   browserScopeId,
+  resolveSelection,
 }: {
   prompt: string;
   cursor: number;
@@ -40,6 +41,9 @@ export function useComposerReferences({
   capabilities: readonly ComposerCapabilityReference[];
   projects: readonly { path: string; name: string; searchTerms?: readonly string[] }[];
   browserScopeId: string;
+  /** Undefined uses a normal reference chip; null refuses a stale scoped selection. */
+  resolveSelection?(reference: ComposerReference, prompt: string, start: number, end: number):
+    { prompt: string; cursor: number } | null | undefined;
 }) {
   const query = useMemo(() => parseMentionQuery(prompt, cursor), [prompt, cursor]);
   const queryKey = query ? JSON.stringify(query) : "";
@@ -79,6 +83,9 @@ export function useComposerReferences({
   }, [queryKey]);
   useEffect(() => {
     if (!open || !query) return;
+    // SubAgents are supplied by the current conversation/project snapshot, not by
+    // the common remote reference search. Do not hide a local result behind it.
+    if (selectedKind === "subagent") return;
     let cancelled = false;
     const timer = setTimeout(() => {
       const api = window.eco;
@@ -99,7 +106,7 @@ export function useComposerReferences({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, searchKey, searchRequest]);
+  }, [open, searchKey, searchRequest, selectedKind]);
   const referenced = useMemo(
     () => new Set(composerReferences(prompt).map((item) => `${item.kind}:${item.id}`)),
     [prompt],
@@ -132,9 +139,11 @@ export function useComposerReferences({
   const close = useCallback(() => setDismissed(queryKey), [queryKey]);
   const select = (reference: ComposerReference) => {
     if (!query) return;
-    const replacement = `${composerReferenceToken(reference)} `;
-    const next = prompt.slice(0, query.start) + replacement + prompt.slice(cursor);
-    const nextCursor = query.start + replacement.length;
+    const scoped = resolveSelection?.(reference, prompt, query.start, cursor);
+    if (scoped === null) return;
+    const replacement = scoped ? "" : `${composerReferenceToken(reference)} `;
+    const next = scoped?.prompt ?? prompt.slice(0, query.start) + replacement + prompt.slice(cursor);
+    const nextCursor = scoped?.cursor ?? query.start + replacement.length;
     pendingSelection.current = { prompt: next, cursor: nextCursor };
     onChange(next);
     onCursorChange(nextCursor);
@@ -177,8 +186,8 @@ export function useComposerReferences({
     select,
     close,
     onKeyDown,
-    loading: open && result.key !== searchKey,
-    error: result.key === searchKey ? result.error : undefined,
+    loading: open && selectedKind !== "subagent" && result.key !== searchKey && items.length === 0,
+    error: selectedKind !== "subagent" && result.key === searchKey && items.length === 0 ? result.error : undefined,
     hasMore: matchingProjects.length > 12 || (result.key === searchKey && result.hasMore),
   };
 }

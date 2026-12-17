@@ -86,7 +86,7 @@ export function parseMentionQuery(
     return null;
   }
   const category =
-    /^(Multi-Agents|multi_agents|多代理|多智能体|项目|project|SSH|待办|todo|计划|plan|网页|会话|集成|工具|子代理|MCP|web|conversation|chat|integration|subagent)[:：]?/i.exec(raw);
+    /^(Multi-Agents|multi_agents|多代理|多智能体|项目|project|SSH|待办|todo|计划|plan|网页|会话|集成|工具|子代理|MCP|web|conversation|chat|integration|subagents?)[:：]?/i.exec(raw);
   const name = category?.[1]?.toLowerCase();
   const categories: Record<string, ComposerReferenceKind> = {
     项目: "project",
@@ -106,6 +106,7 @@ export function parseMentionQuery(
     integration: "integration",
     子代理: "subagent",
     subagent: "subagent",
+    subagents: "subagent",
     "multi-agents": "multi_agents",
     multi_agents: "multi_agents",
     多代理: "multi_agents",

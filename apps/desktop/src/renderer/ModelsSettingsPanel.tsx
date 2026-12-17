@@ -93,7 +93,6 @@ import {
 } from "./provider-presets";
 import { ProviderPresetTabs } from "./ProviderPresetTabs";
 import { SettingsSyncControl } from "./SettingsSyncControl";
-import { SubagentSettingsSection } from "./SubagentSettingsSection";
 import { ToolCapabilityPanel } from "./ToolCapabilityPanel";
 import "./provider-settings.css";
 import "./runtime-settings.css";
@@ -360,7 +359,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   const resolvedInitialTab =
     mode === "providerSettings"
       ? providerSettingsTabItems.some((tab) => tab.id === initialTab) ? initialTab : "providers"
-      : initialTab === "providers" ? "subagents" : initialTab;
+      : initialTab === "providers" || initialTab === "subagents" ? "compositionParts" : initialTab;
   const [activeTab, setActiveTab] = useState<ModelsSettingsTab>(resolvedInitialTab);
   useEffect(() => {
     if (antigravityAvailableProp !== undefined || mode !== "providerSettings" || activeTab !== "antigravityAccounts") return;
@@ -394,9 +393,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       ? "providers"
       : activeTab === "compositionParts"
         ? "orchestration"
-        : activeTab === "subagents"
-          ? "agentLibrary"
-          : undefined;
+        : undefined;
   const syncControl =
     syncDomain && onSyncDomain ? (
       <SettingsSyncControl
@@ -761,7 +758,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
         </header>
       ) : (
         <header className="settings-page-header settings-page-header-with-action">
-          <h1>{heading ?? t("settings.agentLibrary")}</h1>
+          <h1>{heading ?? t("settings.orchestrationComponents")}</h1>
           {syncControl}
         </header>
       )}
@@ -797,16 +794,6 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       )}
 
       {panelError && <p className="settings-form-error mcp-list-error">{panelError}</p>}
-
-      {activeTab === "subagents" && (
-        <SubagentSettingsSection
-          templates={settings.agentTemplates}
-          mcpServers={mcpServers}
-          registryDisabled={busy}
-          onRegistryChange={refreshSettings}
-          onSavingChange={onSavingChange}
-        />
-      )}
 
       {activeTab === "providers" && (
         <section className="provider-list-panel providers-list-section">

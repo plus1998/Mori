@@ -12,6 +12,7 @@ import type {
   RuntimeRoleRouteConfig,
 } from "../shared/ipc";
 import { isChatApiCompat, normalizeModelCapabilities, type ModelCapability } from "../shared/api-compat";
+import { CODEX_GATEWAY_REASONING_EFFORTS, type CodexGatewayReasoningEffort } from "../shared/codex-gateway-reasoning";
 import { CandidateCapabilities } from "./CandidateCapabilities";
 import { endpointLabel, providerErrorText, referenceList } from "./candidate-model-controls";
 import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
@@ -98,6 +99,8 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
     const chatProtocol = isChatApiCompat(endpoint?.apiCompat);
     const showChatSpec = chatProtocol && (!capabilities || capabilities.includes("chat"));
     const [displayName, setDisplayName] = useState(candidate.displayName ?? "");
+    const [codexEfforts, setCodexEfforts] = useState<CodexGatewayReasoningEffort[]>(candidate.codexGatewayReasoningEfforts ?? []);
+    const codexEffortsEdited = useRef(false);
     const [mapping, setMapping] = useState<ModelsDevMapping | undefined>(candidate.modelsDevMapping);
     const [form, setForm] = useState<ManualSpecFormFields>(() =>
       prefillManualSpecFormFromCandidate(candidate),
@@ -206,6 +209,8 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
       if (mapping) input.modelsDevMapping = mapping;
       const manualSpec = chatProtocol && specEdited.current ? tryFormToManualSpec(form) : candidate.manualSpec;
       if (manualSpec) input.manualSpec = manualSpec;
+      if (endpoint.apiCompat === "openai_responses" && (codexEffortsEdited.current || manualSpec?.supportsReasoning === false))
+        input.codexGatewayReasoningEfforts = manualSpec?.supportsReasoning === false ? [] : codexEfforts;
 
       savingRef.current = true;
       setSaving(true);
@@ -230,6 +235,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
       candidate,
       capabilities,
       chatProtocol,
+      codexEfforts,
       endpoint,
       endpointId,
       displayName,
@@ -257,7 +263,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
       ref,
       () => ({
         hasPendingEdits: () => modelId !== candidate.modelId || displayName !== (candidate.displayName ?? "") ||
-          specEdited.current || mapping !== candidate.modelsDevMapping || capabilities !== candidate.capabilities,
+          specEdited.current || codexEffortsEdited.current || mapping !== candidate.modelsDevMapping || capabilities !== candidate.capabilities,
         savePendingEdits: async () => {
           await persist();
         },
@@ -338,7 +344,11 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
                 className="mcp-field-input"
                 value={modelId}
                 disabled={busy}
-                onChange={(event) => setModelId(event.target.value)}
+                onChange={(event) => {
+                  setModelId(event.target.value);
+                  setCodexEfforts([]);
+                  codexEffortsEdited.current = true;
+                }}
               />
               <span className="mcp-field-hint">
                 {modelIdMissing ? t("modelSpec.modelIdRequired") : t("candidateModels.upstreamModelIdHint")}
@@ -371,6 +381,24 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
           )}
 
           {showChatSpec && <>
+            {endpoint?.apiCompat === "openai_responses" && form.supportsReasoning !== "no" && (
+              <details className="candidate-editor-section">
+                <summary className="candidate-editor-section-title">{t("gatewayReasoning.label")}</summary>
+                <p className="mcp-field-hint">{t("gatewayReasoning.providerHint")}</p>
+                <div className="candidate-editor-codex-efforts">
+                  {CODEX_GATEWAY_REASONING_EFFORTS.map(level => (
+                    <label key={level}>
+                      <input type="checkbox" checked={codexEfforts.includes(level)} disabled={busy}
+                        onChange={event => {
+                          codexEffortsEdited.current = true;
+                          const checked = event.currentTarget.checked;
+                          setCodexEfforts(values => checked ? [...values, level] : values.filter(value => value !== level));
+                        }} /> {t("gatewayReasoning.effort." + level)}
+                    </label>
+                  ))}
+                </div>
+              </details>
+            )}
             <section className="candidate-editor-section">
               <h4 className="candidate-editor-section-title">{t("modelSpec.modelsDevMapping")}</h4>
               <ModelCascadeSelect

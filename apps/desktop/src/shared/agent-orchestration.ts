@@ -73,6 +73,8 @@ export interface ToolPolicy {
 
 export interface AgentTemplate {
   id: string;
+  /** Runtime-only marker for canonical roles without a local compatibility grant. */
+  moriReadOnly?: true;
   name: string;
   description: string;
   prompt: string;

@@ -141,9 +141,16 @@ export interface CodexAppServerDriverOptions {
   threadConfig?: Record<string, unknown>;
   existingCodexThreadId?: string;
   forkOnProviderChange?: boolean;
+  requireSameThreadForConfig?: boolean;
   /** Exact immutable role config is known to own the existing child on this client. */
   threadConfigAlreadyApplied?: boolean;
+  /** Record possible config ownership before an RPC, then bind its exact native result. */
+  beforeThreadConfig?: (nativeThreadId?: string) => ((resolvedId: string) => void) | undefined;
   onThreadMapped?: (ecoThreadId: string, codexThreadId: string) => void;
+  /** Fail closed on missing thread-scoped controls before sending any user text to Codex. */
+  beforeTurnStart?: (client: CodexAppServerClient, codexThreadId: string) => Promise<void>;
+  /** Persist the owned intent immediately before the actual turn/start RPC, not before resume. */
+  beforeTurnDispatch?: (codexThreadId: string) => void;
   /** Reports the native rollout JSONL path for a started or resumed thread. */
   onThreadRolloutPath?: (input: {
     ecoThreadId: string;
@@ -224,10 +231,14 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
   private readonly existingCodexThreadId: string | undefined;
   private readonly threadConfigAlreadyApplied: boolean;
   private readonly forkOnProviderChange: boolean;
+  private readonly requireSameThreadForConfig: boolean;
   private readonly onThreadMapped: ((ecoThreadId: string, codexThreadId: string) => void) | undefined;
   private readonly onThreadRolloutPath: CodexAppServerDriverOptions["onThreadRolloutPath"];
   private readonly onThreadName: CodexAppServerDriverOptions["onThreadName"];
   private readonly onTurnBound: CodexAppServerDriverOptions["onTurnBound"];
+  private readonly beforeThreadConfig: CodexAppServerDriverOptions["beforeThreadConfig"];
+  private readonly beforeTurnStart: CodexAppServerDriverOptions["beforeTurnStart"];
+  private readonly beforeTurnDispatch: CodexAppServerDriverOptions["beforeTurnDispatch"];
   private readonly onTurnClosing:
     | ((input: { ecoThreadId: string; codexThreadId: string; turnId?: string }) => void | Promise<void>)
     | undefined;
@@ -254,10 +265,14 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     this.existingCodexThreadId = options.existingCodexThreadId;
     this.threadConfigAlreadyApplied = options.threadConfigAlreadyApplied ?? false;
     this.forkOnProviderChange = options.forkOnProviderChange === true;
+    this.requireSameThreadForConfig = options.requireSameThreadForConfig === true;
     this.onThreadMapped = options.onThreadMapped;
     this.onThreadRolloutPath = options.onThreadRolloutPath;
     this.onThreadName = options.onThreadName;
     this.onTurnBound = options.onTurnBound;
+    this.beforeThreadConfig = options.beforeThreadConfig;
+    this.beforeTurnStart = options.beforeTurnStart;
+    this.beforeTurnDispatch = options.beforeTurnDispatch;
     this.onTurnClosing = options.onTurnClosing;
     this.onTurnClosed = options.onTurnClosed;
     this.onItemNotification = options.onItemNotification;
@@ -438,10 +453,12 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
 
     if (codexThreadId) {
       // Existing map → thread/resume (never silently thread/start a new thread).
+      const bindConfig = this.beforeThreadConfig?.(codexThreadId);
       const resumed = await resumeCodexThread(this.client, {
         threadId: codexThreadId,
         cwd,
         forkOnProviderChange: this.forkOnProviderChange,
+        requireSameThreadForConfig: this.requireSameThreadForConfig,
         model: codexGatewayModel,
         ...(modelProvider ? { modelProvider } : {}),
         ...(this.developerInstructions ? { developerInstructions: this.developerInstructions } : {}),
@@ -453,6 +470,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
         signal: input.signal,
       });
       codexThreadId = resumed.thread.id.trim() || codexThreadId;
+      bindConfig?.(codexThreadId);
       const resumedRolloutPath = resumed.thread.path?.trim();
       if (resumedRolloutPath) {
         this.onThreadRolloutPath?.({
@@ -478,8 +496,10 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
         payload: { codexThreadId, resumed: true },
       });
     } else {
-      const thread = await startCodexThreadSerially(this.client, () =>
-        this.client.request<CodexThreadStartResult>(
+      let bindConfig: ((nativeId: string) => void) | undefined;
+      const thread = await startCodexThreadSerially(this.client, () => {
+        bindConfig = this.beforeThreadConfig?.();
+        return this.client.request<CodexThreadStartResult>(
           "thread/start",
           {
             cwd,
@@ -489,9 +509,10 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
             ...(this.threadConfig ? { config: this.threadConfig } : {}),
           } satisfies CodexThreadStartParams,
           { timeoutMs: turnStartTimeoutMs },
-        ),
-      );
+        );
+      });
       codexThreadId = thread.thread.id;
+      bindConfig?.(codexThreadId);
       const startedRolloutPath = thread.thread.path?.trim();
       if (startedRolloutPath) {
         this.onThreadRolloutPath?.({
@@ -519,6 +540,9 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     if (input.signal.aborted) {
       throw input.signal.reason ?? new Error("aborted");
     }
+
+    await this.beforeTurnStart?.(this.client, codexThreadId);
+    input.signal.throwIfAborted();
 
     if (!manualCompact && this.injectHistory && this.injectHistory.items.length > 0) {
       await this.injectHistory.onBeforeInject?.(codexThreadId);
@@ -617,6 +641,8 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     let routeBound = false;
 
     try {
+      input.signal?.throwIfAborted();
+      this.beforeTurnDispatch?.(codexThreadId);
       await this.client.request<unknown>(
         "turn/start",
         {

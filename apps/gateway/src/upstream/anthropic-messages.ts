@@ -17,6 +17,7 @@ import {
   resolveAnthropicStreamUsage,
   trackAnthropicStreamUsage,
 } from "../anthropic-stream-usage.js";
+import type { CodexAnthropicReasoningProof } from "../codex-reasoning-provenance.js";
 import { applyModelOutputLimit } from "../model-output-limit.js";
 import { buildUpstreamUrl } from "../provider-router.js";
 import {
@@ -57,6 +58,22 @@ import { applyUpstreamUserAgent } from "./user-agent.js";
 import { pickAnthropicClientHeaders } from "./anthropic-request.js";
 
 const ANTHROPIC_VERSION = "2023-06-01";
+
+interface ProtectedReasoningOptions {
+  proof: CodexAnthropicReasoningProof | undefined;
+  privateInput: boolean;
+}
+
+function safeProtectedReasoningHttpError(response: Response): Response {
+  const contextOverflow = response.headers.get("x-eco-upstream-error-code") === "context_length_exceeded";
+  const message = contextOverflow ? "The selected endpoint's context window was exceeded." :
+    "The selected endpoint failed while receiving previously protected reasoning; the response details were withheld.";
+  const headers = new Headers({ "x-eco-error-origin": "upstream" });
+  if (contextOverflow) headers.set("x-eco-upstream-error-code", "context_length_exceeded");
+  return Response.json({ error: { message, type: "upstream_error",
+    ...(contextOverflow ? { code: "context_length_exceeded" } : {}),
+  } }, { status: response.status, headers });
+}
 
 type AnthropicUsageRejectionReason =
   | AnthropicStreamUsageRejectionReason
@@ -106,6 +123,7 @@ async function postAnthropicWithRetry(
     },
     lifecycle,
     onLog,
+    ...(route.singleUpstreamAttempt ? { maxAttempts: 1 } : {}),
     httpFailureContext: { route, upstreamUrl },
   });
 }
@@ -177,7 +195,7 @@ export async function fetchWithThinkingRectifiers(
   onLog(`upstream error body: ${text.slice(0, 300)}`);
   const errorMessage = extractUpstreamErrorMessage(text);
 
-  if (shouldRectifyThinkingSignature(errorMessage)) {
+  if (!route.singleUpstreamAttempt && shouldRectifyThinkingSignature(errorMessage)) {
     const rectified = cloneAnthropicBody(bodyForUpstream);
     const result = rectifyAnthropicRequest(rectified);
     if (result.applied) {
@@ -239,7 +257,7 @@ export async function fetchWithThinkingRectifiers(
     );
   }
 
-  if (shouldRectifyThinkingBudget(errorMessage)) {
+  if (!route.singleUpstreamAttempt && shouldRectifyThinkingBudget(errorMessage)) {
     const rectified = cloneAnthropicBody(bodyForUpstream);
     const result = rectifyThinkingBudget(rectified);
     applyModelOutputLimit(rectified, route, "max_tokens");
@@ -335,6 +353,7 @@ export async function forwardAnthropicMessages(
   userAgentFallback?: string,
   lifecycle?: RequestLifecycleContext,
   onToolWriteStarted?: GatewayToolWriteObserver,
+  protectedReasoning?: ProtectedReasoningOptions,
 ): Promise<Response> {
   const toolContext = buildCodexToolContextFromRequest(responsesBody);
   let anthropicBody: AnthropicRequest;
@@ -370,6 +389,7 @@ export async function forwardAnthropicMessages(
     userAgentFallback,
     lifecycle,
     onToolWriteStarted,
+    protectedReasoning,
   );
 }
 
@@ -386,6 +406,7 @@ export async function forwardAnthropicMessagesBody(
   userAgentFallback?: string,
   lifecycle?: RequestLifecycleContext,
   onToolWriteStarted?: GatewayToolWriteObserver,
+  protectedReasoning?: ProtectedReasoningOptions,
 ): Promise<Response> {
   const upstreamUrl = buildUpstreamUrl(route.provider, "anthropic-messages");
   const upstreamHeaders = buildAnthropicUpstreamHeaders(
@@ -411,7 +432,7 @@ export async function forwardAnthropicMessagesBody(
   // Error responses from rectifier path are already formatted.
   if (!upstreamResponse.ok) {
     onLog(`upstream response ${upstreamUrl} status=${upstreamResponse.status}`);
-    return upstreamResponse;
+    return protectedReasoning?.privateInput ? safeProtectedReasoningHttpError(upstreamResponse) : upstreamResponse;
   }
 
   onLog(`upstream response ${upstreamUrl} status=${upstreamResponse.status}`);
@@ -419,11 +440,18 @@ export async function forwardAnthropicMessagesBody(
   const contentType = upstreamResponse.headers.get("content-type") ?? "";
   const isEventStream = contentType.includes("text/event-stream");
   const providerRequestId = readUpstreamRequestId(upstreamResponse.headers);
+  // An ordinary generation may have followed a redirect; its reply is not
+  // evidence about the original endpoint. Never mint a proof for that reply.
+  const seal = upstreamResponse.redirected ? undefined : protectedReasoning?.proof?.seal;
 
   if (!isEventStream) {
     const text = await upstreamResponse.text();
     try {
-      const anthropicMessage = JSON.parse(text) as AnthropicResponse;
+      const parsed = JSON.parse(text) as AnthropicResponse;
+      const anthropicMessage: AnthropicResponse = !seal ? parsed : { ...parsed,
+        content: parsed.content.map(block => block.type === "redacted_thinking" && typeof block.data === "string" && block.data
+          ? { ...block, data: seal(block.data) } : block),
+      };
       const responsesJson = anthropicToResponsesResponse(anthropicMessage, toolContext);
       const responseId = readNonEmptyString(anthropicMessage.id);
       const responseModelId = readNonEmptyString(anthropicMessage.model);
@@ -565,13 +593,16 @@ export async function forwardAnthropicMessagesBody(
         }
         streamFailed = true;
         settleUsage();
+        const safeMessage = protectedReasoning?.privateInput
+          ? "The selected endpoint failed while receiving previously protected reasoning; the response details were withheld."
+          : message;
         reportLogicalUpstreamFailure(lifecycle, {
           stage: "stream",
-          error: message,
+          error: safeMessage,
           ...(providerRequestId ? { providerRequestId } : {}),
         });
         try {
-          controller.enqueue(encoder.encode(responsesFailedSse(message)));
+          controller.enqueue(encoder.encode(responsesFailedSse(safeMessage)));
         } catch {
           // downstream already closed
         }
@@ -626,7 +657,11 @@ export async function forwardAnthropicMessagesBody(
             ...(name && { name }),
           });
         }
-        const responsesEvents = anthropicEventToResponsesEvents(anthropicEvent, state);
+        const block = anthropicEvent.type === "content_block_start" ? anthropicEvent.content_block : undefined;
+        const eventForConversion = seal && block?.type === "redacted_thinking" && typeof block.data === "string" && block.data
+          ? { ...anthropicEvent, content_block: { ...block, data: seal(block.data) } }
+          : anthropicEvent;
+        const responsesEvents = anthropicEventToResponsesEvents(eventForConversion, state);
         trackAnthropicStreamUsage(usageTracker, anthropicEvent);
         writeResponsesEvents(responsesEvents);
         if (anthropicEvent.type === "message_stop") {

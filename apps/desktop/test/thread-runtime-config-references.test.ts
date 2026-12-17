@@ -255,3 +255,34 @@ test("a blocked override survives even when the old underlying main model was de
   expect(result.mainAgentModelOverride).toEqual(blocked);
   expect(result.orchestrationSelection?.mainModel).toEqual(oldMain);
 });
+
+test("external Codex session retains its unavailable main binding and history until explicitly reselected", () => {
+  const { settings, original, available, validModel } = fixture();
+  const disabled = original.resolvedOrchestrationSnapshot!.mainAgent.modelRef;
+  const alternate = { ...validModel, providerId: "another-service" };
+  const workflow = { defaultOrchestrationSelection: {
+    mainModel: alternate, mainPrompt: { mode: "builtin" as const }, subagents: { mode: "none" as const },
+  } };
+  const protect = { preserveUnavailableMain: true };
+  const opened = pruneThreadRuntimeConfigReferences(settings, original, available, workflow, protect);
+  expect(opened.resolvedOrchestrationSnapshot?.mainAgent.modelRef).toEqual(disabled);
+  expect(opened.orchestrationSelection).toEqual(original.orchestrationSelection);
+  const savedWithoutChangingModel = resolveThreadRuntimeConfigEdit(settings, original, opened, available, protect, workflow);
+  expect(savedWithoutChangingModel.resolvedOrchestrationSnapshot?.mainAgent.modelRef).toEqual(disabled);
+  const reselected = resolveThreadRuntimeConfigEdit(settings, original, {
+    ...opened, orchestrationSelection: { mainModel: validModel, mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+  }, available, protect, workflow);
+  expect(reselected.resolvedOrchestrationSnapshot?.mainAgent.modelRef).toEqual(validModel);
+  expect(pruneThreadRuntimeConfigReferences(settings, original, available, workflow)
+    .resolvedOrchestrationSnapshot?.mainAgent.modelRef).toEqual(alternate);
+});
+
+test("external Codex session keeps a removed explicit model override instead of falling back", () => {
+  const { settings, original, available, validModel } = fixture();
+  const selectedModel = { providerId: validModel.providerId, modelId: validModel.modelId };
+  const selection = { mainModel: selectedModel, mainPrompt: { mode: "builtin" as const }, subagents: { mode: "none" as const } };
+  const active = { ...original, ...materializeThreadOrchestrationSnapshot(settings, selection),
+    mainAgentModelOverride: { ...selectedModel, modelId: "removed", candidateModelId: "deleted-candidate" } };
+  expect(pruneThreadRuntimeConfigReferences(settings, active, available, undefined, { preserveUnavailableMain: true })
+    .mainAgentModelOverride).toEqual(active.mainAgentModelOverride);
+});

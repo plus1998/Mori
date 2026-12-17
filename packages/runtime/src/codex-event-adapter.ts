@@ -192,8 +192,12 @@ export interface CodexEventAdapterOptions {
     codexThreadId: string,
     turnId: string,
   ) => Pick<CodexTurnRouteIdentity, "providerId" | "upstreamModelId"> | undefined;
-  /** Persist `parentThreadId` + `agentRole` when spawn / `thread/started` arrives (§6.4). */
-  recordThreadAttribution?: (codexThreadId: string, record: CodexThreadAttributionRecord) => void;
+  /** Persist attribution. Only a native spawn item supplies its parent turn as live routing proof. */
+  recordThreadAttribution?: (
+    codexThreadId: string,
+    record: CodexThreadAttributionRecord,
+    parentSpawnTurnId?: string,
+  ) => void;
   /** Read persisted attribution (parent codex id + agentRole) for lifecycle close events. */
   getThreadAttributionRecord?: (codexThreadId: string) => CodexThreadAttributionRecord | undefined;
   /** Consume a queued spawn payload only by the official spawn call id. */
@@ -2476,7 +2480,9 @@ function handleSubAgentActivityLifecycle(
   const existingOrchestrationRole = resolveChosenOrchestrationRole(ctx, existingRole);
   const taskName = taskNameFromAgentPath(agentPath);
   const queuedPayload =
-    kind === "started" && itemId ? ctx.dequeueSpawnPayloadMatching?.({ toolUseId: itemId }) : undefined;
+    kind === "started" && itemId
+      ? ctx.dequeueSpawnPayloadMatching?.({ toolUseId: itemId, sessionId: parentThreadId, ...(turnId && { turnId }) })
+      : undefined;
   const queuedRole = queuedPayload?.agentRole;
   const pathRoleHint = agentRoleFromAgentPath(ctx, agentPath);
   const chosenOrchestrationRole = resolveChosenOrchestrationRole(
@@ -2505,7 +2511,7 @@ function handleSubAgentActivityLifecycle(
     agentRole: displayRole,
     ...(kind === "started" && itemId && { spawnCallId: itemId }),
     ...(spawnPrompt && { spawnMessage: spawnPrompt }),
-  });
+  }, turnId && queuedPayload?.sessionId === parentThreadId && queuedPayload.turnId === turnId ? turnId : undefined);
 
   if (kind === "started") {
     emitAgentLifecycle(ctx, {
@@ -2710,6 +2716,8 @@ function handleCollabToolCallLifecycle(
     newThreadId && parentThreadId && newThreadId !== parentThreadId
       ? ctx.dequeueSpawnPayloadMatching?.({
           toolUseId: itemId,
+          sessionId: parentThreadId,
+          ...(turnId && { turnId }),
         })
       : undefined;
   const existingOrchestrationRole = resolveChosenOrchestrationRole(ctx, existingRecord?.agentRole);
@@ -2739,7 +2747,7 @@ function handleCollabToolCallLifecycle(
       spawnCallId: itemId,
       ...(agentNickname && { agentNickname }),
       ...(spawnPrompt && { spawnMessage: spawnPrompt }),
-    });
+    }, turnId && queuedPayload?.sessionId === parentThreadId && queuedPayload.turnId === turnId ? turnId : undefined);
   }
 
   if (phase === "started") {

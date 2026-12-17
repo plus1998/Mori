@@ -1962,3 +1962,35 @@ test("Codex Login validates persistent mode and restores both effort overrides o
     client.close();
   }
 });
+
+test("Codex does not send a turn or inject context when the native SubAgents gate cannot be verified", async () => {
+  const stdin = new PassThrough(), stdout = new PassThrough();
+  const client = new CodexAppServerClient(stdin, stdout);
+  const methods: string[] = [];
+  stdin.on("data", chunk => {
+    for (const line of String(chunk).trim().split("\n")) {
+      const item = JSON.parse(line);
+      if (!item.id) continue;
+      methods.push(item.method);
+      writeResponse(stdout, { id: item.id, result: item.method === "thread/start" ? { thread: { id: "native-fixture" } } : {} });
+    }
+  });
+  await client.initialize();
+  const driver = new CodexAppServerDriver({ client, beforeTurnStart: async (candidate, threadId) => {
+    expect(candidate).toBe(client);
+    expect(threadId).toBe("native-fixture");
+    throw new Error("Unverified native dispatch controls.");
+  } });
+  try {
+    await expect((async () => {
+      for await (const _event of driver.run({
+        threadId: "fixture", prompt: "do not transmit", workspacePath: "/fixture",
+        routes: [plannerRoute()], signal: new AbortController().signal,
+      })) { /* drain */ }
+    })()).rejects.toThrow("Unverified native dispatch controls.");
+    expect(methods).toEqual(["initialize", "thread/start"]);
+  } finally {
+    driver.dispose();
+    client.close();
+  }
+});

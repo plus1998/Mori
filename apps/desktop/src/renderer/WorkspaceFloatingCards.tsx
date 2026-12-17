@@ -79,6 +79,7 @@ import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtim
 import { type RuntimeAgentThemes, resolveSubagentRowThemeStyle } from "./runtime-agent-theme";
 import type { ThreadRunProjectionSubagentCard } from "./conversation-v2-projection-view";
 import { WorkspaceGitCommitGraph } from "./WorkspaceGitCommitGraph";
+import { WorkspaceProjectSubagents, type WorkspaceProjectSubagentsProps } from "./WorkspaceProjectSubagents";
 import { WorkspaceGitSection } from "./WorkspaceGitSection";
 import { persistCardExpanded, readCardExpanded } from "./workspace-floating-card-storage";
 import { resolveWorkspacePlanTitle } from "./workspace-plan-title";
@@ -141,6 +142,7 @@ export interface WorkspaceFloatingCardsProps {
   onRefreshSchedules?: () => Promise<void>;
   onScheduledMessageActionError?: (message: string) => void;
   agentModelLabels?: ComposerAgentModelLabel[];
+  projectSubagents?: WorkspaceProjectSubagentsProps;
   /** ACP Cursor: read-only roster from `.cursor/agents` (no toggles). */
   cursorAgentsRoster?: {
     agents: readonly CursorAgentInfo[];
@@ -850,6 +852,7 @@ export function WorkspaceFloatingCards({
   onRefreshSchedules,
   onScheduledMessageActionError,
   agentModelLabels = [],
+  projectSubagents,
   cursorAgentsRoster,
   antigravityAgentsRoster,
   composerRuntimeConfig,
@@ -1162,7 +1165,7 @@ export function WorkspaceFloatingCards({
         {hasActiveThread && subagentRunCards.length > 0 ? (
           <WorkspacePanelSection
             id="workspace-subagent-runs"
-            title={t("workspaceCards.subagents")}
+            title={t("workspaceCards.subagentRuns")}
             defaultExpanded
             summary={
               <>
@@ -1358,7 +1361,22 @@ export function WorkspaceFloatingCards({
           </WorkspacePanelSection>
         ) : null}
 
-        {hasActiveThread && subagentLabels.length > 0 && !showCursorAgentsRoster ? (
+        {projectSubagents ? (
+          <WorkspacePanelSection
+            id="workspace-agents"
+            title={t("workspaceCards.subagentConfiguration")}
+            defaultExpanded
+            summary={
+              <>
+                <Users size={14} aria-hidden />
+                {projectSubagents.view && <span>{projectSubagents.view.roles.filter(role => role.enabled).length}</span>}
+              </>
+            }
+            maxBodyHeight={320}
+          >
+            <WorkspaceProjectSubagents {...projectSubagents} />
+          </WorkspacePanelSection>
+        ) : hasActiveThread && subagentLabels.length > 0 && !showCursorAgentsRoster ? (
           <WorkspacePanelSection
             id="workspace-agents"
             title={t("workspaceCards.orchestration")}

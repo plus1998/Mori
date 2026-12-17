@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
+import { codexProjectTurnAuthority } from "./codex-project-subagents";
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedModelRoute } from "@eco/model-router";
 import { readCodexRolloutTurnTiming } from "@eco/runtime/codex-rollout-timing";
+import type { CodexAppServerDriverOptions } from "@eco/runtime/codex-app-server-driver";
 import {
   applyCodexExecutionConfirmation,
   assertCodexRoleProvidersAvailable,
@@ -57,6 +59,7 @@ import {
   writeEcoCodexModelCatalog,
   type EcoCodexModelCatalogDocument,
   resumeCodexThread,
+  prepareLoadedCodexThreadForConfigReload,
   syncCodexConfigFromEcoProviders,
   syncEcoCodexModelCatalog,
   syncOrchestrationAgentsToCodexRoles,
@@ -92,6 +95,7 @@ import {
   getGlobalCodexRuntimeLifecycle,
   handoffCodexRuntimeThread,
   recordCodexRuntimeThreadOwner,
+  registerCodexRuntimeProcessExitObserver,
   replaceGlobalCodexRuntimeLifecycle,
   retainCodexRuntimeClient,
 } from "./codex-runtime-lifecycle";
@@ -104,7 +108,11 @@ import type { CodexThreadMap } from "./codex-thread-map";
 import { resolveCodexThreadAttribution } from "./codex-thread-map";
 import { normalizeCodexThreadRunEventForProjection } from "./codex-thread-run-event-normalizer";
 import { ensureGlobalEcoGateway } from "./eco-gateway-lifecycle";
+import {
+  CODEX_PROJECT_GATEWAY_HEADER, codexProjectGatewayRoutes, type CodexProjectGatewayBinding,
+} from "./codex-project-gateway-routes";
 import { assertEcoHttpMcpServersReachable } from "./mcp-streamable-http";
+import { resolveOrchestrationGuardrails } from "./orchestration-run-budget";
 import {
   probeCliVersionExecutable,
   readCliVersionOutputAsync,
@@ -121,12 +129,16 @@ export type ThreadRuntimeProxyResult = RequestAttemptResult & Record<string, unk
 
 export interface CodexRuntimeAttempt {
   routes: ResolvedModelRoute[];
+  /** Scoped traffic must record its hook grant before permitting native spawn. */
+  recordProjectGatewaySpawn?: ReturnType<typeof codexProjectGatewayRoutes.begin>["recordAuthorizedSpawn"];
   /** ThreadRuntimeConfig planner modelId (upstream), for logging / diagnostics. */
   plannerRoute?: { modelId: string };
 }
 
 export interface RunThreadRequestWithRuntimeProxyInput {
   threadId: string;
+  /** Locally validated, exact roles for this turn, not an HTTP or model guess. */
+  authorizedProjectRoles?: readonly string[];
   /** Exact ChatGPT Login account selected for this conversation. */
   resolveAccountId?: () => string | undefined;
   attachments?: unknown;
@@ -184,6 +196,13 @@ export interface EcoProviderForCodexCatalog extends EcoProviderForCodexConfig {
 }
 
 export interface CodexRuntimeRunDeps {
+  isProjectSubagentThread?: (ecoThreadId: string) => boolean;
+  buildProjectGatewayBinding?: (ecoThreadId: string, routes: readonly RuntimeRoute[], authorizedRoles?: readonly string[]) =>
+    CodexProjectGatewayBinding | undefined;
+  projectSubagentFileScope?: (ecoThreadId: string) => Pick<
+    Parameters<typeof syncOrchestrationAgentsToCodexRoles>[0], "sessionRoleOwnerId" | "disabledRoleFeatures" | "nativeRoleReasoningEfforts"
+  > | undefined;
+  beginProjectRosterUse?: (ecoThreadId: string, client: CodexAppServerClient, nativeId?: string) => (id: string) => void;
   resolveCandidateModel?: import("@eco/runtime").CodexEventAdapterOptions["resolveCandidateModel"];
   onImageGenerationResult?: (input: {
     codexThreadId: string;
@@ -254,6 +273,7 @@ export interface CodexRuntimeRunDeps {
   onCodexThreadAttributionRecorded?: (codexThreadId: string) => void;
   /** Runs only after the root Eco -> Codex thread mapping has been persisted successfully. */
   onCodexThreadMapped?: (codexThreadId: string) => void;
+  onCodexNativeTurnEnded?: (rootNativeThreadId: string) => void;
   /** Only the mapped root can supply the user-facing session title. */
   onCodexThreadName?: (ecoThreadId: string, name: string) => void;
   onCodexContextUpdated?: (resolution: CodexContextSnapshotResolution) => void;
@@ -290,6 +310,8 @@ export interface CodexRuntimeRunDeps {
 
 export interface PrepareCodexRuntimeInput {
   ecoThreadId?: string;
+  /** Private per-session Bridge marker, applied only at thread scope. */
+  projectGatewayToken?: string;
   accountId?: string;
   /** Reserve the selected generation until the request has created and disposed its driver. */
   reserveRuntime?: boolean;
@@ -352,8 +374,18 @@ export interface PreparedCodexRuntime {
   orchestrationToolPolicy?: CodexToolPolicy;
   roleIds: readonly string[];
   roleToolPolicies: Readonly<Record<string, CodexToolPolicy>>;
+  sessionOwnedRoleFiles?: boolean;
+  projectGuard?: Awaited<ReturnType<typeof codexProjectTurnAuthority.prepare>>;
   threadConfig: CodexThreadConfigOverrides;
   roleThreadConfigs: Readonly<Record<string, CodexThreadConfigOverrides>>;
+}
+
+function beginPrivateRosterUse(prepared: PreparedCodexRuntime, ecoThreadId: string,
+  client: CodexAppServerClient, nativeId?: string) {
+  if (!prepared.sessionOwnedRoleFiles) return undefined;
+  const begin = requireDeps().beginProjectRosterUse;
+  if (!begin) throw new Error("Codex 无法记录本会话的角色配置归属；没有发送。");
+  return begin(ecoThreadId, client, nativeId);
 }
 
 /** Prepared configs are scoped by Eco thread; concurrent orchestrations never share mutable state. */
@@ -407,6 +439,7 @@ let eventAdapter: CodexEventAdapter | undefined;
 let approvalBridge: CodexApprovalBridge | undefined;
 let modelCatalogService: CodexModelCatalogService | undefined;
 const turnRouteRegistry = new CodexTurnRouteRegistry();
+registerCodexRuntimeProcessExitObserver(client => codexProjectGatewayRoutes.closeOwner(client));
 /** Native Codex thread id → rollout JSONL path returned by thread/start/resume. */
 const codexRolloutPathByThreadId = new Map<string, string>();
 
@@ -544,14 +577,22 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
       });
     },
     resolveThreadAttribution: resolveAttribution,
-    recordThreadAttribution: (codexThreadId, record) => {
+    recordThreadAttribution: (codexThreadId, record, parentSpawnTurnId) => {
       config.threadMap.setThreadAttribution(codexThreadId, record);
+      if (parentSpawnTurnId) codexProjectGatewayRoutes.noteChildAttribution(codexThreadId, record, parentSpawnTurnId);
       config.onCodexThreadAttributionRecorded?.(codexThreadId);
       // Flush all pending: nested grandchildren may resolve only after an ancestor link lands.
       eventAdapter?.flushAllPendingEvents();
     },
     getThreadAttributionRecord: (codexThreadId) => config.threadMap.getThreadAttribution(codexThreadId),
-    dequeueSpawnPayloadMatching: (input) => dequeueCodexSpawnPayloadMatchingSync(codexHomeDir, input),
+    dequeueSpawnPayloadMatching: (input) => {
+      const { sessionId, turnId, toolUseId } = input;
+      const projectOnly = Boolean(sessionId && turnId && toolUseId && (
+        codexProjectTurnAuthority.hasTurn(sessionId, turnId) ||
+        codexProjectGatewayRoutes.hasSpawnGrant(sessionId, turnId, toolUseId)
+      ));
+      return dequeueCodexSpawnPayloadMatchingSync(codexHomeDir, { ...input, projectOnly });
+    },
     resolveOrchestrationRoleIds: () => [
       ...new Set([
         ...lastPreparedRoleIds,
@@ -746,13 +787,16 @@ export async function resumeCodexThreadForEcoThread(input: {
       },
     );
   }
+  const bindConfig = beginPrivateRosterUse(prepared, ecoThreadId, client, codexThreadId);
   const result = await resumeCodexThread(client, {
     threadId: codexThreadId,
+    ...(prepared.sessionOwnedRoleFiles ? { forkOnProviderChange: false, requireSameThreadForConfig: true } : {}),
     ...(input.cwd?.trim() && { cwd: input.cwd.trim() }),
     ...(input.model?.trim() && { model: input.model.trim() }),
     ...(input.modelProvider?.trim() && { modelProvider: input.modelProvider.trim() }),
     config: prepared.threadConfig,
   });
+  bindConfig?.(result.thread.id);
   rememberCodexRolloutPath(result.thread.id, result.thread.path);
   return result;
 }
@@ -782,6 +826,9 @@ export async function resumeCodexSubagentThread(input: {
   const parentEcoThreadId = attribution?.parentThreadId
     ? runtimeDeps.threadMap.getEcoThreadId(attribution.parentThreadId)
     : undefined;
+  if (parentEcoThreadId && runtimeDeps.isProjectSubagentThread?.(parentEcoThreadId)) {
+    throw projectSubagentResumeUnavailable();
+  }
   const roleId = attribution?.agentRole?.trim();
   const roleThreadConfig =
     parentEcoThreadId && roleId
@@ -834,6 +881,94 @@ export async function queryCodexThreadStatusForEcoThread(
     return undefined;
   }
   return readCodexThreadStatus(client, codexThreadId);
+}
+
+/** Prove an idle, live native session can release its config without
+ * restarting the shared server, discarding history, or forking. */
+export async function prepareCodexSubagentRosterReload(ecoThreadId: string): Promise<boolean> {
+  const codexThreadId = requireDeps().threadMap.getCodexThreadId(ecoThreadId);
+  if (!codexThreadId) throw new Error("找不到原 Codex 会话，无法应用新名单；不会另外开启会话。");
+  return proveNativeCodexRosterReleased(codexThreadId);
+}
+
+/** Exact previously-owned runtime only; never start an account just to delete files. */
+export async function proveNativeCodexRosterReleased(codexThreadId: string): Promise<boolean> {
+  const client = getOwnedCodexRuntimeClientForThread(codexThreadId);
+  // After desktop restart there's no live writer to unload. The next turn still
+  // must resume this precise durable ID rather than start or fork a different one.
+  if (!client?.isInitialized) return false;
+  // A parent's status can be idle while a native child still owns a running
+  // turn (in both V1 and V2). Query only that parent's descendants and never
+  // stop them or use historical spawn-item statuses as liveness evidence.
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.request<{ data: Array<{
+      parentThreadId?: string | null; status?: { type?: string };
+    }>; nextCursor?: string | null }>("thread/list", {
+      parentThreadId: codexThreadId, useStateDbOnly: true, limit: 100, ...(cursor ? { cursor } : {}),
+    }, { timeoutMs: 5000 });
+    if (!Array.isArray(page.data) || page.data.some(child => child.parentThreadId !== codexThreadId ||
+        !["idle", "systemError", "notLoaded"].includes(child.status?.type ?? ""))) {
+      throw new Error("此 Codex 会话仍有 SubAgents 在运行，或无法确认它们已经结束。配置未改变。");
+    }
+    cursor = page.nextCursor ?? undefined;
+    if (cursor && (seen.has(cursor) || seen.size >= 50))
+      throw new Error("无法完整确认此 Codex 会话的 SubAgents 已经结束。配置未改变。");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  await prepareLoadedCodexThreadForConfigReload(client, codexThreadId);
+  return true;
+}
+
+/** Deletion must release every known child too, without stopping a running
+ * child or querying a different app-server and mistaking notLoaded for proof. */
+export async function proveTrackedNativeCodexRosterReleased(
+  client: CodexAppServerClient, nativeId: string,
+): Promise<boolean> {
+  if (!client.isInitialized) return false;
+  const release = retainCodexRuntimeClient(client);
+  const descendants = async () => {
+    const found = new Map<string, string>();
+    const cursors = new Set<string>();
+    for (let cursor: string | undefined;;) {
+      const page: { data: Array<{ id?: string; parentThreadId?: string; status?: { type?: string } }>; nextCursor?: string } =
+        await client.request("thread/list", {
+          ancestorThreadId: nativeId, useStateDbOnly: true, limit: 100, ...(cursor ? { cursor } : {}),
+        }, { timeoutMs: 5000 });
+      if (!Array.isArray(page.data)) throw new Error("Codex 无法核验待清理会话的子线程。");
+      for (const item of page.data) {
+        if (!item.id || !item.parentThreadId || item.id === nativeId || found.has(item.id) ||
+            !["idle", "systemError", "notLoaded"].includes(item.status?.type ?? ""))
+          throw new Error("仍有子代理运行或归属不明，保留其会话角色文件。");
+        found.set(item.id, item.parentThreadId);
+      }
+      cursor = page.nextCursor ?? undefined;
+      if (!cursor) break;
+      if (cursors.has(cursor) || cursors.size >= 50) throw new Error("Codex 子线程列表不完整。");
+      cursors.add(cursor);
+    }
+    const depth = (id: string) => {
+      const chain = new Set<string>();
+      while (id !== nativeId) {
+        if (chain.has(id)) throw new Error("Codex 子线程归属不明。");
+        chain.add(id);
+        const parent = found.get(id);
+        if (!parent) throw new Error("Codex 子线程不在已确认的会话内。");
+        id = parent;
+      }
+      return chain.size;
+    };
+    return [...found.keys()].map(id => ({ id, depth: depth(id) })).sort((a, b) => a.depth - b.depth);
+  };
+  try {
+    await descendants(); // Fast refusal without changing the parent on active-child deletes.
+    await prepareLoadedCodexThreadForConfigReload(client, nativeId);
+    // Recheck after closing the only allowed spawner. Don't touch other roots.
+    for (const child of await descendants())
+      await prepareLoadedCodexThreadForConfigReload(client, child.id);
+    return true;
+  } finally { release(); }
 }
 
 /**
@@ -916,11 +1051,14 @@ export async function forkCodexThreadForEcoThread(input: {
   const { kind: status, modelProvider: savedProvider } = await readCodexThreadStatusSnapshot(client, codexThreadId);
   const providerChanged = Boolean(savedProvider && savedProvider !== prepared.mainThreadModel.modelProvider);
   if (status === "notLoaded" && !providerChanged) {
-    await resumeCodexThread(client, {
+    const bindConfig = beginPrivateRosterUse(prepared, ecoThreadId, client, codexThreadId);
+    const resumed = await resumeCodexThread(client, {
       threadId: codexThreadId,
       ...prepared.mainThreadModel,
       config: prepared.threadConfig,
+      ...(prepared.sessionOwnedRoleFiles ? { forkOnProviderChange: false, requireSameThreadForConfig: true } : {}),
     });
+    bindConfig?.(resumed.thread.id);
     const appliedByThread = controlPlaneAppliedConfigByClient.get(client) ?? new Map<string, object>();
     appliedByThread.set(codexThreadId, prepared.threadConfig);
     controlPlaneAppliedConfigByClient.set(client, appliedByThread);
@@ -934,6 +1072,7 @@ export async function forkCodexThreadForEcoThread(input: {
     runtimeDeps.resolveCodexForkTurnIndex?.(ecoThreadId, targetItemId) ??
     runtimeDeps.resolveCodexRollbackTurnIndex?.(ecoThreadId, targetItemId);
 
+  const bindForkConfig = beginPrivateRosterUse(prepared, ecoThreadId, client);
   const forkResult = await forkCodexThread(client, {
     threadId: codexThreadId,
     itemId: targetItemId,
@@ -942,6 +1081,8 @@ export async function forkCodexThreadForEcoThread(input: {
     ...(prepared.orchestrationAppend ? { developerInstructions: prepared.orchestrationAppend } : {}),
     ...(targetTurnIndex !== undefined ? { targetTurnIndex } : {}),
   });
+
+  if (forkResult.thread?.id) bindForkConfig?.(forkResult.thread.id);
 
   // Remap Eco ↔ Codex (or clear) before local prune so the next turn/start reads
   // the post-fork thread id. A malformed fork response must not strand the local
@@ -1369,10 +1510,12 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
         webSearch: input.webSearchOverride,
       }
     : confirmedToolPolicy;
+  const privateRoleScope = input.ecoThreadId ? runtimeDeps.projectSubagentFileScope?.(input.ecoThreadId) : undefined;
   const roleSync =
     input.agentRegistry && input.enableSubagents !== false
       ? await syncOrchestrationAgentsToCodexRoles({
           codexHomeDir,
+          ...privateRoleScope,
           orchestration: input.agentRegistry.orchestration,
           templates: input.agentRegistry.templates,
           mcpServers: threadMcpServers,
@@ -1394,6 +1537,10 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
   if (roleSync && roleSync.roles.length > 0) {
     assertCodexRoleProvidersAvailable(roleSync.roles, providers);
   }
+  const projectManaged = input.ecoThreadId && runtimeDeps.isProjectSubagentThread?.(input.ecoThreadId);
+  const projectGuard = projectManaged && roleSync?.roles.length
+    ? await codexProjectTurnAuthority.prepare(codexHomeDir, roleSync.roles)
+    : undefined;
   lastPreparedRoleIds = roleSync?.roleIds ?? [];
   const baseThreadConfig =
     roleSync?.threadConfig ??
@@ -1402,6 +1549,13 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
   // orchestrationToolPolicy alone does not register the native tool on the main actor.
   const threadConfigWithWebSearch = {
     ...baseThreadConfig,
+    ...(projectGuard ? {
+      hooks: projectGuard.hooks,
+      features: { multi_agent: false, ...baseThreadConfig.features, hooks: true },
+    } : projectManaged ? {
+      // An empty opt-in roster exposes no native delegation tools at all.
+      features: { ...baseThreadConfig.features, multi_agent: false, multi_agent_v2: false, hooks: false },
+    } : {}),
     web_search: orchestrationToolPolicy?.webSearch ?? DEFAULT_CODEX_TOOL_POLICY.webSearch,
   };
   const mainProviderId =
@@ -1429,9 +1583,12 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
           providerId: mainProviderId,
           modelId: mainModelId,
           ...(input.mainApiCompat ? { apiCompat: input.mainApiCompat } : {}),
+          ...(input.mainCandidateModelId ? { candidateModelId: input.mainCandidateModelId } : {}),
         })
       : "unsupported";
-  if (mainProviderId && mainModelId) {
+  if (mainProviderId === "openai" && mainModelId) {
+    // Login stays native. For Gateway routes, only an actual unsupported
+    // compaction operation is rejected, after the exact adapter is selected.
     assertCodexSubagentCompactionCompatible(
       mainRemoteCompaction,
       roleSync?.roles ?? [],
@@ -1460,6 +1617,8 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
     ...(orchestrationAppend ? { orchestrationAppend } : {}),
     ...(orchestrationToolPolicy ? { orchestrationToolPolicy } : {}),
     roleIds: roleSync?.roleIds ?? [],
+    ...(privateRoleScope?.sessionRoleOwnerId ? { sessionOwnedRoleFiles: true } : {}),
+    ...(projectGuard ? { projectGuard } : {}),
     roleToolPolicies: Object.fromEntries(
       (roleSync?.roles ?? []).map((role) => [role.roleId, role.toolPolicy]),
     ),
@@ -1491,6 +1650,23 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
       }),
     ),
   };
+
+  if (input.projectGatewayToken && mainProviderId && mainProviderId !== "openai") {
+    const slug = buildCodexModelProviderSlug(mainProviderId);
+    const entries = prepared.threadConfig.model_providers ?? {};
+    const selection = entries[slug] ?? { capabilities: { remote_compaction: mainRemoteCompaction } };
+    prepared.threadConfig.model_providers = {
+      ...entries,
+      [slug]: {
+        ...selection,
+        // Native retry/reconnect otherwise replays an unrecoverable child request
+        // (including a 403). The scoped HTTP route never changes credentials.
+        request_max_retries: 0,
+        stream_max_retries: 0,
+        http_headers: { ...selection.http_headers, [CODEX_PROJECT_GATEWAY_HEADER]: input.projectGatewayToken },
+      },
+    };
+  }
 
   runtimeDeps.onStderr?.(
     `[eco-codex] multi-agent roles=${roleSync?.roleIds.join(",") || "(none)"} orchestrationAppendChars=${orchestrationAppend?.length ?? 0}`,
@@ -2071,6 +2247,23 @@ async function startSharedCodexRuntimeLifecycle(
       }
       eventAdapter?.dispatch(method, params);
       approvalBridge?.handleNotification(method, params);
+      if ((method === "turn/started" || method === "turn/completed") && params && typeof params === "object") {
+        const evt = params as { threadId?: string; turn?: { id?: string } };
+        const { threadId, turn } = evt;
+        const turnId = turn?.id;
+        if (typeof threadId === "string" && typeof turnId === "string") {
+          // Compact also binds a host route from a notification handler.
+          // Observe the evidence after all handlers for this message ran.
+          queueMicrotask(() => codexProjectGatewayRoutes.noteNativeTurn(
+            notificationClient, threadId, turnId, method === "turn/completed",
+          ));
+        }
+      }
+      if (method === "turn/completed" && params && typeof params === "object") {
+        const id = (params as { threadId?: string }).threadId;
+        if (typeof id === "string" && id)
+          runtimeDeps.onCodexNativeTurnEnded?.(runtimeDeps.threadMap.getThreadAttribution(id)?.parentThreadId ?? id);
+      }
     },
     onRetryNotice: (notice) => eventAdapter?.observeRetryLog(notice),
     onStderr: (chunk) => {
@@ -2134,6 +2327,7 @@ export async function runThreadRequestWithRuntimeProxy(
   ];
 
   let prepared: PreparedCodexRuntime | undefined;
+  let projectGatewayLease: ReturnType<typeof codexProjectGatewayRoutes.begin> | undefined;
   try {
     try {
       const mcpServers = (await input.resolveMcpServers?.()) ?? [];
@@ -2179,8 +2373,16 @@ export async function runThreadRequestWithRuntimeProxy(
         throw new Error("此会话尚未选择 ChatGPT Login 账号，请先选择账号和模型。");
       }
       const webSearchOverride = input.resolveWebSearchOverride?.();
+      const projectGatewayBinding = requireDeps().buildProjectGatewayBinding?.(
+        input.threadId, freshConfig.routes, input.authorizedProjectRoles,
+      );
+      if (projectGatewayBinding) projectGatewayLease = codexProjectGatewayRoutes.begin(input.threadId, projectGatewayBinding, {
+        ...(input.signal ? { signal: input.signal } : {}),
+        childMaxRuntimeMs: resolveOrchestrationGuardrails().maxSubagentRuntimeMs,
+      });
       prepared = await prepareCodexRuntime({
         ecoThreadId: input.threadId,
+        ...(projectGatewayLease ? { projectGatewayToken: projectGatewayLease.token } : {}),
         ...(accountId ? { accountId } : {}),
         reserveRuntime: true,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -2217,6 +2419,13 @@ export async function runThreadRequestWithRuntimeProxy(
         requiredCatalogRoutes,
         ...(webSearchOverride ? { webSearchOverride } : {}),
       });
+      if (projectGatewayLease) {
+        const client = prepared.runtimeClient;
+        if (!client) throw new Error("无法确认 Codex SubAgents 的运行实例。");
+        projectGatewayLease.setOwner(client, async (threadId, turnId) => {
+          await client.request("turn/interrupt", { threadId, turnId }, { timeoutMs: 5_000 });
+        });
+      }
       // Wait for readiness AFTER prepare: reload (when it runs) restarts MCP processes.
       await input.ensureMcpReady?.();
       // The driver passes thread overrides to thread/start and thread/resume.
@@ -2241,12 +2450,35 @@ export async function runThreadRequestWithRuntimeProxy(
     const plannerRoute = freshConfig.routes.find((route) => route.role === "main");
     const attempt: CodexRuntimeAttempt = {
       routes,
+      ...(projectGatewayLease ? { recordProjectGatewaySpawn: projectGatewayLease.recordAuthorizedSpawn } : {}),
       ...(plannerRoute && { plannerRoute: { modelId: plannerRoute.modelId } }),
     };
 
     await input.onProxyReady?.(attempt);
-    return await input.run(attempt);
+    const result = await input.run(attempt);
+    if (!projectGatewayLease) return result;
+    const confirmStop = async (failure: Extract<RequestAttemptResult, { ok: false }>) =>
+      await projectGatewayLease!.confirmInterruption() ? failure : {
+        ...failure, interruptFailed: true,
+        reason: "已撤销 SubAgent 的出站线路，但原生 Codex 没有确认停止子任务。",
+      };
+    if (!result.ok) {
+      projectGatewayLease.release();
+      return await confirmStop(result);
+    }
+    // Keep this conversation's run and stop control active until its exact
+    // child reaches a terminal state. Other conversations are unaffected.
+    const drained = await projectGatewayLease.finishParent();
+    if (drained === "finished") return result;
+    if (input.signal?.aborted || drained === "cancelled")
+      return await confirmStop({ ok: false, reason: "Codex SubAgents 已停止。", aborted: true });
+    const reason = drained === "no-native-child" ? "Codex 没有确认该 SubAgent 启动，未自动重派。"
+      : drained === "child-timeout" ? "Codex SubAgent 已达到运行时间上限，未自动重派。"
+        : drained === "route-changed" ? "此会话的配置已改变，旧 SubAgent 线路已停止。"
+          : "Codex 运行实例已退出，未自动重派 SubAgent。";
+    return await confirmStop({ ok: false, reason });
   } finally {
+    projectGatewayLease?.release();
     prepared?.releaseRuntime?.();
   }
 }
@@ -2265,6 +2497,7 @@ export function createCodexRuntimeDriver(
      * Subagent spawn paths must leave this false — shared ecoThreadId would clobber ports.
      */
     enableMidTurnPort?: boolean;
+    beforeTurnDispatch?: (codexThreadId: string) => void;
     onTurnBound?: (input: {
       ecoThreadId: string;
       codexThreadId: string;
@@ -2315,11 +2548,13 @@ export function createCodexRuntimeDriver(
   // prepareCodexRuntime. Drivers must not register another dispatch path — each
   // extra handler appends the same incremental delta again (N× stutter).
   const enableMidTurn = options?.enableMidTurnPort === true;
-  const driverOptions = {
+  const ownedRoleFiles = Boolean(existingCodexThreadId && runtimeDeps.projectSubagentFileScope?.(threadId));
+  const driverOptions: CodexAppServerDriverOptions = {
     client,
     turnRouteRegistry,
     sessionMode,
-    forkOnProviderChange: !options?.existingCodexThreadId,
+    forkOnProviderChange: !options?.existingCodexThreadId && !ownedRoleFiles,
+    requireSameThreadForConfig: ownedRoleFiles,
     ...(existingCodexThreadId ? { existingCodexThreadId } : {}),
     ...(options?.threadConfigAlreadyApplied || controlPlaneConfigApplied
       ? { threadConfigAlreadyApplied: true }
@@ -2327,6 +2562,10 @@ export function createCodexRuntimeDriver(
     ...(orchestrationAppend ? { developerInstructions: orchestrationAppend } : {}),
     ...(orchestrationToolPolicy ? { orchestrationToolPolicy } : {}),
     ...(preparedThreadConfig ? { threadConfig: preparedThreadConfig } : {}),
+    ...(prepared.sessionOwnedRoleFiles ? { beforeThreadConfig: (nativeId?: string) =>
+      beginPrivateRosterUse(prepared, threadId, client, nativeId) } : {}),
+    ...(prepared.projectGuard ? { beforeTurnStart: prepared.projectGuard.verify } : {}),
+    ...(options?.beforeTurnDispatch ? { beforeTurnDispatch: options.beforeTurnDispatch } : {}),
     onResumeDiagnostic: (diagnostic: unknown) => {
       runtimeDeps.onStderr?.(`[eco-codex] resume diagnostic ${JSON.stringify(diagnostic)}`);
     },
@@ -2355,7 +2594,10 @@ export function createCodexRuntimeDriver(
         }, runtimeDeps.onCodexThreadName);
       }
     },
-    ...(enableMidTurn && options?.onTurnBound ? { onTurnBound: options.onTurnBound } : {}),
+    ...(enableMidTurn ? { onTurnBound: evidence => {
+      options?.onTurnBound?.(evidence);
+      codexProjectGatewayRoutes.notifyHostEvidence(evidence.ecoThreadId);
+    } } : {}),
     ...(enableMidTurn && options?.onTurnClosing ? { onTurnClosing: options.onTurnClosing } : {}),
     ...(enableMidTurn && options?.onTurnClosed ? { onTurnClosed: options.onTurnClosed } : {}),
     ...(options?.injectHistory ? { injectHistory: options.injectHistory } : {}),
@@ -2491,6 +2733,12 @@ export function registerResolvedCodexGatewayTurnRoute(
  * Driver for an interrupted subagent: requires attribution map, then
  * `thread/resume` + `turn/start` with followup_task prompt (never thread/start).
  */
+function projectSubagentResumeUnavailable(): CodexResumeNotAvailable {
+  return new CodexResumeNotAvailable("此对话不允许直接续派 SubAgents。", {
+    nextAction: "回到主对话发送新消息；需要指定角色时再用 @。",
+  });
+}
+
 export function createCodexSubagentResumeDriver(input: {
   /** Parent Eco thread id (Feed / billing attribution). */
   parentEcoThreadId: string;
@@ -2500,6 +2748,9 @@ export function createCodexSubagentResumeDriver(input: {
   orchestrationAppend?: string;
 }): { driver: CodexAppServerDriver; followupPromptFor: (task: string) => string; codexThreadId: string } {
   const runtimeDeps = requireDeps();
+  if (runtimeDeps.isProjectSubagentThread?.(input.parentEcoThreadId)) {
+    throw projectSubagentResumeUnavailable();
+  }
   const codexThreadId = requireCodexSubagentThreadId(
     (id) => runtimeDeps.threadMap.getThreadAttribution(id),
     input.agentId,

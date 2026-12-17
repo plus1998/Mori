@@ -1,3 +1,4 @@
+import type { CodexGatewayReasoningEffort } from "./codex-gateway-reasoning";
 import { isAuxiliaryModelSelection, type AuxiliaryModelSelection } from "./auxiliary-model";
 import type {
   ThreadRunProjectionRequestSpan,
@@ -367,6 +368,11 @@ export const IPC_CHANNELS = {
   projectIntegrationsSettingsSave: "project-integrations-settings:save",
   projectOrchestrationSettingsGet: "project-orchestration-settings:get",
   projectOrchestrationSettingsSave: "project-orchestration-settings:save",
+  moriSubagentRoleList: "mori-subagent-role:list",
+  moriSubagentRoleSave: "mori-subagent-role:save",
+  moriSubagentRoleDelete: "mori-subagent-role:delete",
+  projectSubagentSettingsGet: "project-subagent-settings:get",
+  projectSubagentSettingsSave: "project-subagent-settings:save",
   workflowSettingsGet: "workflow-settings:get",
   workflowSettingsSave: "workflow-settings:save",
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
@@ -2085,6 +2091,8 @@ export interface RouteManualSpec {
 }
 
 export interface CandidateModelInput {
+  /** User-verified Responses effort values for this candidate endpoint; [] clears. */
+  codexGatewayReasoningEfforts?: CodexGatewayReasoningEffort[];
   capabilities?: ModelCapability[];
   /** Supplier endpoint reference; "default" follows its default endpoint. */
   endpointId?: string;
@@ -2104,6 +2112,7 @@ export interface CandidateModelInput {
 }
 
 export interface CandidateModelView {
+  codexGatewayReasoningEfforts?: CodexGatewayReasoningEffort[];
   capabilities?: ModelCapability[];
   versionPolicy?: "append" | "none";
   endpointId?: string;
@@ -2529,6 +2538,14 @@ export interface ThreadClarificationNotificationResult {
 }
 
 export interface ThreadStartRequest {
+  /** Idempotent first-send identity for the desktop Codex Login intent. */
+  projectSubagentDispatchClientId?: string;
+  /** Last saved project × Harness selection acknowledged by the composer. */
+  projectSubagentSelectionRevision?: number;
+  /** Unambiguous result of picking a role. Text must still explicitly request it. */
+  projectSubagentPickedRoleId?: string;
+  /** Ordered stable IDs picked for a Codex turn. Do not combine with the single-role field. */
+  projectSubagentPickedRoleIds?: string[];
   /** Explicit new-session execution; ordinary plan references remain discussion context. */
   planExecutionId?: string;
   developmentMode?: import("./thread-worktree").ThreadDevelopmentMode;
@@ -3204,6 +3221,8 @@ export interface ThreadSubagentBillingSnapshot {
   ecoCostUsd: number;
   ecoCostBreakdown?: TokenCostBreakdown;
   modelId?: string;
+  /** Model from attributed invocation evidence, not pricing or configuration. */
+  observedModelId?: string;
 }
 
 export type ThreadBillingDiagnosticSeverity = "info" | "warning" | "error";

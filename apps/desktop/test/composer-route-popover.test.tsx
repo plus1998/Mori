@@ -53,7 +53,7 @@ test("a cleared main model leaves the model picker and subagent selector editabl
   );
   expect(markup).toContain("主模型");
   expect(markup).toContain('aria-label="主模型：未配置"');
-  expect(markup).toContain("不使用子 Agent");
+  expect(markup).toContain("不使用 SubAgents");
   expect(markup).not.toMatch(/<button[^>]*composer-field-select-trigger[^>]*\sdisabled/);
   expect(markup).not.toMatch(/<button[^>]*composer-model-trigger[^>]*\sdisabled/);
 });

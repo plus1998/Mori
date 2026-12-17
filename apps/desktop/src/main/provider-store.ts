@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { isCodexGatewayReasoningEffort, knownCodexGatewayReasoningEfforts } from "../shared/codex-gateway-reasoning";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import {
@@ -113,6 +115,8 @@ interface CandidateModelRow {
   manual_cache_read_per_m: number | null;
   manual_cache_write_per_m: number | null;
   manual_price_multiplier: number | null;
+  codex_effort_signature?: string | null;
+  codex_efforts_json?: string | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -248,6 +252,13 @@ export class ProviderStore {
     this.migrateCandidateEndpointReferences();
     this.migrateManualPriceMultiplier();
     this.migrateCandidateIdentity();
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS provider_candidate_codex_efforts (
+        candidate_id TEXT PRIMARY KEY REFERENCES provider_candidate_models(id) ON DELETE CASCADE,
+        endpoint_signature TEXT NOT NULL,
+        efforts_json TEXT NOT NULL
+      )
+    `);
     this.migrateRouteCandidateIds();
   }
 
@@ -553,7 +564,7 @@ export class ProviderStore {
   deleteRouteProfile(id: string): void {
     const profiles = this.listRouteProfileRows();
     if (profiles.length <= 1) {
-      throw new Error("至少保留一套子代理编排配置。");
+      throw new Error("至少保留一套 SubAgents 编排配置。");
     }
     const target = profiles.find((profile) => profile.id === id);
     if (!target) {
@@ -1250,8 +1261,16 @@ export class ProviderStore {
       view.capabilities = [];
       delete view.apiCompat;
     }
+    let codexEfforts: ReturnType<typeof knownCodexGatewayReasoningEfforts> = [];
+    if (view.apiCompat === "openai_responses" && view.manualSpec?.supportsReasoning !== false &&
+        typeof row.codex_efforts_json === "string" &&
+        row.codex_effort_signature === codexCandidateEndpointSignature(view.modelId, endpoint, provider.base_url)) {
+      try { codexEfforts = knownCodexGatewayReasoningEfforts(JSON.parse(row.codex_efforts_json)); }
+      catch { /* Corrupt local declaration is not route capability evidence. */ }
+    }
     return {
       ...view,
+      ...(codexEfforts.length ? { codexGatewayReasoningEfforts: codexEfforts } : {}),
       endpointId: endpoint.id,
       baseUrl: endpoint.baseUrl || provider.base_url,
       requestPath: endpoint.requestPath,
@@ -1262,9 +1281,12 @@ export class ProviderStore {
   }
 
   getCandidateModel(id: string): CandidateModelView | undefined {
-    const row = this.db.prepare("SELECT * FROM provider_candidate_models WHERE id = ?").get(id) as
-      | CandidateModelRow
-      | undefined;
+    const row = this.db.prepare(`
+      SELECT candidate.*, effort.endpoint_signature AS codex_effort_signature,
+             effort.efforts_json AS codex_efforts_json
+      FROM provider_candidate_models candidate LEFT JOIN provider_candidate_codex_efforts effort ON effort.candidate_id = candidate.id
+      WHERE candidate.id = ?
+    `).get(id) as CandidateModelRow | undefined;
     return row ? this.candidateToView(row) : undefined;
   }
 
@@ -1281,8 +1303,9 @@ export class ProviderStore {
                manual_supports_remote_compaction,
                manual_input_per_m, manual_output_per_m,
                manual_cache_read_per_m, manual_cache_write_per_m, manual_price_multiplier,
-               sort_order, created_at, updated_at
-        FROM provider_candidate_models
+               sort_order, created_at, updated_at,
+               effort.endpoint_signature AS codex_effort_signature, effort.efforts_json AS codex_efforts_json
+        FROM provider_candidate_models candidate LEFT JOIN provider_candidate_codex_efforts effort ON effort.candidate_id = candidate.id
         WHERE provider_id = ?
         ORDER BY sort_order ASC, model_id ASC, endpoint_id ASC, id ASC
       `)
@@ -1439,6 +1462,28 @@ export class ProviderStore {
         existing?.created_at ?? now,
         now,
       );
+    const endpointSignature = codexCandidateEndpointSignature(modelId, endpoint, provider.base_url);
+    if (input.codexGatewayReasoningEfforts !== undefined) {
+      const values = input.codexGatewayReasoningEfforts;
+      if (!Array.isArray(values) || values.some(value => !isCodexGatewayReasoningEffort(value)) ||
+          (values.length > 0 && (endpoint.apiCompat !== "openai_responses" || manual?.supportsReasoning === false))) {
+        throw new Error("请只登记该 Responses 端点实际支持的 Codex 推理档位。");
+      }
+      const chosen = knownCodexGatewayReasoningEfforts(values);
+      if (!chosen.length) {
+        this.db.prepare("DELETE FROM provider_candidate_codex_efforts WHERE candidate_id = ?").run(id);
+      } else {
+        this.db.prepare(`
+          INSERT INTO provider_candidate_codex_efforts (candidate_id, endpoint_signature, efforts_json)
+          VALUES (?, ?, ?) ON CONFLICT(candidate_id) DO UPDATE SET
+            endpoint_signature = excluded.endpoint_signature, efforts_json = excluded.efforts_json
+        `).run(id, endpointSignature, JSON.stringify(chosen));
+      }
+    } else {
+      this.db.prepare(`
+        DELETE FROM provider_candidate_codex_efforts WHERE candidate_id = ? AND endpoint_signature <> ?
+      `).run(id, endpointSignature);
+    }
     this.syncDefaultModelFromCandidates(providerId);
     return this.getCandidateModel(id) ?? fail("候选模型保存失败。");
   }
@@ -1449,6 +1494,7 @@ export class ProviderStore {
         .prepare("SELECT provider_id FROM provider_candidate_models WHERE id = ?")
         .get(id) as { provider_id: string } | undefined;
       if (!existing) throw new Error(`找不到候选模型：${id}`);
+      this.db.prepare("DELETE FROM provider_candidate_codex_efforts WHERE candidate_id = ?").run(id);
       this.db.prepare("DELETE FROM provider_candidate_models WHERE id = ?").run(id);
       this.syncDefaultModelFromCandidates(existing.provider_id, true);
     });
@@ -1915,6 +1961,11 @@ function candidateRowToView(row: CandidateModelRow): CandidateModelView {
   if (modelsDevMapping) view.modelsDevMapping = modelsDevMapping;
   if (manualSpec) view.manualSpec = manualSpec;
   return view;
+}
+
+function codexCandidateEndpointSignature(modelId: string, endpoint: ProviderEndpoint, providerBaseUrl: string): string {
+  return createHash("sha256").update(JSON.stringify([modelId, endpoint.id, endpoint.baseUrl || providerBaseUrl,
+    endpoint.requestPath, endpoint.version, endpoint.versionPolicy, endpoint.apiCompat])).digest("hex");
 }
 
 function createCandidateModelId(): string {

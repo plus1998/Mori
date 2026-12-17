@@ -722,6 +722,19 @@ export class OpenAIAccountService {
     this.onAccountsChanged?.();
   }
 
+  isLoginSubagentAccountAvailable(accountId: string): boolean | undefined {
+    if (isSharedCodexAccountId(accountId)) return undefined;
+    try {
+      const authJson = this.getStore().get(accountId)?.authJson;
+      return Boolean(authJson && readAuthAccountId(authJson) &&
+        !["missing", "expired", "reauthorization_required"].includes(this.accountAuthState(accountId, authJson)));
+    } catch {
+      // Credentials or the local keychain may be unreadable; that alone does
+      // not prove that the ChatGPT account became disconnected.
+      return undefined;
+    }
+  }
+
   async listUltrafastModels(accountId: string): Promise<string[]> {
     if (isSharedCodexAccountId(accountId)) {
       throw new Error("共享账号无法从本机确认超快模式资格。");
@@ -966,7 +979,7 @@ export class OpenAIAccountService {
 
   private async withAccountClient<T>(
     accountId: string,
-    operation: (client: CodexQuotaClient, refreshToken: boolean, expectedAccountId: string) => Promise<T>,
+    operation: (client: CodexQuotaClient, refreshToken: boolean, expectedAccountId: string, codexHomeDir: string) => Promise<T>,
   ): Promise<T> {
     const account = await this.requireAccount(accountId);
     if (!account.authJson) throw new Error("该账号没有登录凭据，请先登录。");
@@ -995,7 +1008,7 @@ export class OpenAIAccountService {
           result = await this.runAccountClient({
             executable, codexHomeDir,
             proxy: proxyUrl ? { mode: "proxy", url: proxyUrl } : { mode: "direct" },
-          }, (client) => operation(client, refreshToken, chatgptAccountId));
+          }, (client) => operation(client, refreshToken, chatgptAccountId, codexHomeDir));
         } catch (error) {
           const failure = bridge?.getLastFailure();
           if (!failure) throw error;

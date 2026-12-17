@@ -20,6 +20,7 @@ import {
   type SystemProxyResolver,
 } from "./codex-proxy";
 import { startSocksToHttpBridge } from "./socks-http-bridge";
+import { isDirectCodexNativeExecutable } from "./codex-roster-runtime-evidence";
 import { appendUpstreamLogLine } from "./upstream-log";
 
 export { type CodexProxyEnvironment, parseElectronProxyResolution, resolveCodexProxyUrl };
@@ -41,6 +42,14 @@ export interface CodexRuntimeLifecycleOptions {
 }
 
 let nextDiagnosticGeneration = 1;
+type RuntimeExitObserver = (client: CodexAppServerClient, process: { executable: string; nativeExecutable: boolean }) => void;
+const runtimeExitObservers = new Set<RuntimeExitObserver>();
+
+/** Exact process exit, not a client close, settings change, or restart request. */
+export function registerCodexRuntimeProcessExitObserver(listener: RuntimeExitObserver): () => void {
+  runtimeExitObservers.add(listener);
+  return () => { runtimeExitObservers.delete(listener); };
+}
 
 export interface CodexExternalAuth {
   accountId: string;
@@ -255,6 +264,7 @@ export class CodexRuntimeLifecycle {
       delete env.OPENAI_API_KEY;
       delete env.CODEX_API_KEY;
     }
+    const nativeExecutable = isDirectCodexNativeExecutable(executable);
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(executable, ["app-server", "--stdio", ...providerArgs, ...catalogArgs, ...buildCodexProxyArgs(proxyEnvironment), ...(externalAuthProvider ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : [])], {
@@ -308,6 +318,10 @@ export class CodexRuntimeLifecycle {
     child.stdin.on("error", () => client.close());
 
     child.on("exit", () => {
+      for (const observer of runtimeExitObservers) {
+        try { observer(client, { executable, nativeExecutable }); }
+        catch (error) { this.options.onStderr?.(`Codex runtime exit observer failed: ${String(error)}`); }
+      }
       if (this.child === child) {
         this.child = undefined;
         this.client = undefined;

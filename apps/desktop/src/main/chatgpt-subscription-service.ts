@@ -12,6 +12,8 @@ import {
   type GatewayUpstreamErrorInfo,
 } from "@eco/gateway";
 import type { AccountUsageRecord } from "./account-usage-store";
+import type { UpstreamModelOption } from "../shared/models";
+import { knownCodexGatewayReasoningEfforts } from "../shared/codex-gateway-reasoning";
 
 const AUTHORIZATION_ENDPOINT = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN_ENDPOINT = "https://auth.openai.com/api/accounts/oauth/token";
@@ -795,7 +797,7 @@ export class ChatGptSubscriptionService {
    * ChatGPT subscription providers must use this path instead of the generic
    * API-key model discovery request.
    */
-  async listModels(accountId?: string, signal?: AbortSignal): Promise<Array<{ id: string; displayName?: string }>> {
+  async listModels(accountId?: string, signal?: AbortSignal): Promise<UpstreamModelOption[]> {
     this.assertInitialized();
     let account: StoredAccount;
     if (accountId) {
@@ -847,7 +849,7 @@ export class ChatGptSubscriptionService {
       throw new Error(`官方模型列表获取失败（${response.status}）${errorCode === "subscription_sharing_user_not_eligible" ? "该账号当前不具备订阅共享资格" : responseBody.trim().slice(0, 240)}`);
     }
     const payload = JSON.parse(responseBody) as {
-      models?: Array<{ slug?: unknown; display_name?: unknown; visibility?: unknown }>;
+      models?: Array<{ slug?: unknown; display_name?: unknown; visibility?: unknown; supported_reasoning_levels?: unknown }>;
     };
     const models = Array.from(new Set(
       (payload.models ?? [])
@@ -855,9 +857,16 @@ export class ChatGptSubscriptionService {
         .map((model) => (typeof model.slug === "string" ? model.slug.trim() : ""))
         .filter(Boolean),
     )).map((id) => {
-      const model = payload.models?.find((entry) => entry.slug === id);
+      const namedEntries = payload.models?.filter(entry => entry.slug === id && entry.visibility === "list") ?? [];
+      const model = namedEntries[0];
+      // This endpoint's explicit per-account catalog can provide the Codex shape.
+      // A bare ID, duplicate entry, or a Login-side catalog is not evidence.
+      const levels = namedEntries.length === 1 && Array.isArray(model?.supported_reasoning_levels)
+        ? knownCodexGatewayReasoningEfforts(model.supported_reasoning_levels.filter(isRecord).map(level => level.effort))
+        : [];
       return {
         id,
+        ...(levels.length ? { codexGatewayReasoningEfforts: levels } : {}),
         ...(typeof model?.display_name === "string" && model.display_name.trim()
           ? { displayName: model.display_name.trim() }
           : {}),

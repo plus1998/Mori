@@ -6,6 +6,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import http from "node:http";
 import {
+  CODEX_PROJECT_GATEWAY_HEADER, codexProjectGatewayCandidateMatches, sanitizeBoundCodexChildBody,
+  type ProjectGatewayAdmission,
+} from "./codex-project-gateway-routes";
+import {
   CODEX_TURN_METADATA_HEADER,
   dispatchNodeRequest,
   type EcoGatewayServer,
@@ -123,6 +127,9 @@ export interface EcoSdkBridgeOptions {
   handleCompact?: (request: Request) => Response | Promise<Response>;
   /** Map Codex app-server thread id → Eco desktop thread id for gateway lifecycle / billing join. */
   resolveEcoThreadIdFromCodex?: (codexThreadId: string) => string | undefined;
+  admitCodexProjectRoute?: (input: {
+    token: string | null; headers: Headers; model: string | undefined; signal: AbortSignal;
+  }) => Promise<ProjectGatewayAdmission>;
   onLog?: BridgeLogFn;
 }
 
@@ -220,17 +227,20 @@ export function createEcoSdkBridgeHandler(
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (request.method === "POST" && (path === "/v1/responses/compact" || path === "/responses/compact")) {
-      onLog("POST compact intercepted (Mori Bridge owns compaction; Mori compact runs out-of-band)");
-      if (options.handleCompact) {
-        return options.handleCompact(request);
-      }
-      let body: { model?: unknown } | undefined;
-      try {
-        body = (await request.json()) as { model?: unknown };
-      } catch {
-        body = undefined;
-      }
-      return buildEcoBridgeCompactInterceptResponse(body);
+      // Keep the historical no-metadata probe/interception for old clients.
+      // An actual native compact operation must use its real route, not a fake success.
+      return forwardWithResolvedRoute(request, "responses", path, options, onLog, body => {
+        onLog("POST compact intercepted (Mori Bridge owns compaction; Mori compact runs out-of-band)");
+        if (options.handleCompact) {
+          const headers = new Headers(request.headers);
+          headers.delete(CODEX_PROJECT_GATEWAY_HEADER);
+          headers.delete("content-length");
+          return options.handleCompact(new Request(request.url, {
+            method: request.method, headers, body: JSON.stringify(body), signal: request.signal,
+          }));
+        }
+        return buildEcoBridgeCompactInterceptResponse(body);
+      });
     }
 
     // Claude SDK models catalog: product aliases, not gateway concrete models.
@@ -283,12 +293,15 @@ async function forwardWithResolvedRoute(
   path: string,
   options: EcoSdkBridgeOptions,
   onLog: BridgeLogFn,
+  legacyCompact?: (body: Record<string, unknown>) => Response | Promise<Response>,
 ): Promise<Response> {
   const bodyText = await request.text();
   let body: Record<string, unknown> = {};
   if (bodyText.trim()) {
     try {
-      body = JSON.parse(bodyText) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(bodyText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected a JSON object.");
+      body = parsed as Record<string, unknown>;
     } catch {
       return Response.json({ error: { message: "Invalid JSON body" } }, { status: 400 });
     }
@@ -296,6 +309,52 @@ async function forwardWithResolvedRoute(
 
   const model = typeof body.model === "string" ? body.model : undefined;
   const headers = new Headers(request.headers);
+  if (face === "responses") {
+    const token = headers.get(CODEX_PROJECT_GATEWAY_HEADER);
+    const admitted = await options.admitCodexProjectRoute?.({ token, headers, model, signal: request.signal });
+    if (admitted?.kind === "retired-main") headers.delete(CODEX_PROJECT_GATEWAY_HEADER);
+    else if (admitted?.kind === "denied" || (token && admitted?.kind !== "bound")) return projectGatewayDenial();
+    if (admitted?.kind === "bound") {
+      const { actor, child, signal, valid } = admitted;
+      let route: CandidateModelRequestRoute | undefined;
+      try {
+        if (actor.candidateId) route = await options.resolveCandidateModel?.(actor.candidateId);
+      } catch { return projectGatewayDenial(); }
+      if (!valid() || !codexProjectGatewayCandidateMatches(actor, route)) return projectGatewayDenial();
+      if (child && !sanitizeBoundCodexChildBody(body, actor.childReasoningEffort)) return projectGatewayDenial(
+        "A scoped Codex SubAgent cannot reuse a response or conversation from another connection.",
+      );
+
+      // Rebuild from known-safe fields: never forward A's authorization,
+      // workspace/project, session, cache, binding, or custom headers to B.
+      const isolated = child ? new Headers({ "content-type": "application/json" }) : headers;
+      const metadata = headers.get("x-codex-turn-metadata");
+      if (metadata) isolated.set("x-codex-turn-metadata", metadata);
+      isolated.delete(CODEX_PROJECT_GATEWAY_HEADER);
+      isolated.delete("authorization");
+      isolated.delete("x-api-key");
+      isolated.delete("content-length");
+      if (child) isolated.set("x-eco-omit-log-content", "1");
+      stampAgentCoreHeader(isolated, "responses");
+      isolated.set(GATEWAY_REQUESTED_MODEL_HEADER, actor.wireModel);
+      isolated.set(GATEWAY_PROVIDER_ID_HEADER, actor.providerId);
+      isolated.set(GATEWAY_UPSTREAM_KIND_HEADER, mapApiCompatToUpstreamKind(actor.apiCompat));
+      stampCodexTurnGatewayIdentity(isolated, options);
+      signal.throwIfAborted();
+      // Admission already matched this native actor and its parent/turn.
+      const verifiedReasoningThreadId = parseCodexTurnMetadataHeader(isolated)?.threadId;
+      return options.gateway.handleRequest(new Request(request.url, {
+        method: request.method, signal, headers: isolated,
+        body: JSON.stringify({ ...body, model: actor.modelId }),
+      }), route?.gatewayProvider, route?.candidate.id, {
+        ...(actor.accountId ? { accountId: actor.accountId } : {}),
+        ...(verifiedReasoningThreadId ? { verifiedReasoningThreadId } : {}),
+      });
+    }
+  }
+  // Never pass the local binding marker to any other protocol.
+  if (headers.has(CODEX_PROJECT_GATEWAY_HEADER)) return projectGatewayDenial();
+  if (legacyCompact && !parseCodexTurnMetadataHeader(headers)) return legacyCompact(body);
   const gitRouteLock = headers.get(GIT_COMMIT_ROUTE_LOCK_HEADER);
   headers.delete(GIT_COMMIT_ROUTE_LOCK_HEADER);
   const staleGitRoute = () => Response.json(
@@ -473,6 +532,7 @@ async function forwardWithResolvedRoute(
             duplex: "half",
           } as RequestInit),
           candidateRoute?.gatewayProvider,
+          candidateRoute?.candidate.id,
         );
         return wrapResponseReleasingLease(response, prepared.releaseLease);
       } catch (error) {
@@ -576,7 +636,30 @@ async function forwardWithResolvedRoute(
   onLog(
     `bridge → gateway face=${face} provider=${resolution.providerId} model=${resolution.upstreamModelId}`,
   );
-  return options.gateway.handleRequest(rewritten, candidateRoute?.gatewayProvider);
+  // An ordinary turn can start the Anthropic history before SubAgents are
+  // enabled. Match the native, host-registered main generation before minting
+  // provenance; do not trust a route/provider claim in the request.
+  const verifiedReasoningThreadId = face === "responses" && model
+    ? verifiedOrdinaryCodexReasoningThread(headers, model, resolution, options)
+    : undefined;
+  return options.gateway.handleRequest(rewritten, candidateRoute?.gatewayProvider, candidateRoute?.candidate.id,
+    verifiedReasoningThreadId ? { scoped: false, verifiedReasoningThreadId } : undefined);
+}
+
+function verifiedOrdinaryCodexReasoningThread(headers: Headers, wireModel: string, route: BridgeRouteResolution,
+  options: Pick<EcoSdkBridgeOptions, "getTurnRouteRegistry" | "turnRouteRegistry" | "resolveEcoThreadIdFromCodex">,
+): string | undefined {
+  const metadata = parseCodexTurnMetadataHeader(headers);
+  if (metadata?.requestKind !== "turn" || metadata.parentThreadId || metadata.subagentKind ||
+      !options.resolveEcoThreadIdFromCodex?.(metadata.threadId)) return undefined;
+  const native = (options.getTurnRouteRegistry?.() ?? options.turnRouteRegistry)?.peek(metadata.threadId, metadata.turnId);
+  if (native?.aliasModelId === wireModel && native.providerId === route.providerId &&
+      native.upstreamModelId === route.upstreamModelId) return metadata.threadId;
+}
+
+function projectGatewayDenial(message = "Codex SubAgents could not verify the saved model connection. No other connection was used."): Response {
+  return Response.json({ error: { type: "codex_project_route_rejected", code: "codex_project_route_rejected", message } },
+    { status: 400 });
 }
 
 function wrapResponseReleasingLease(response: Response, releaseLease: (() => void) | undefined): Response {

@@ -2220,7 +2220,50 @@ export class ConversationV2Store {
     }
   }
 
-  sendMessage(input: ConversationSendMessageInput): ConversationSendMessageResult {
+  /** Verified replay has no path to inserting another message. This must run
+   * before checking mutable busy state or current configuration for a new send. */
+  replayAcceptedSendMessage(
+    input: ConversationSendMessageInput, localIntentFingerprint?: string,
+  ): ConversationSendMessageResult | undefined {
+    this.ensureInitialized();
+    const principalId = requireText(input.principalId, "principalId");
+    const conversationId = requireText(input.conversationId, "conversationId");
+    const commandId = requireText(input.clientCommandId, "clientCommandId");
+    const receipt = this.db.prepare(
+      `SELECT request_hash, result_json, accepted_seq FROM conversation_command_receipts_v2
+       WHERE principal_id = ? AND conversation_id = ? AND client_command_id = ?`,
+    ).get(principalId, conversationId, commandId) as ReceiptRow | undefined;
+    if (!receipt) return undefined;
+    if (typeof input.text !== "string") throw v2Invalid("message text must be a string");
+    const origin = parseMessageOrigin(input.origin, "origin");
+    this.assertAcceptedSendMessageHash(receipt, input.text, sanitizeConversationV2Attachments(input.attachments),
+      origin, localIntentFingerprint);
+    return this.validateStoredSendMessageReceipt(receipt, conversationId, commandId);
+  }
+
+  private acceptedSendMessageHash(text: string, attachments: ReturnType<typeof sanitizeConversationV2Attachments>,
+    origin: ReturnType<typeof parseMessageOrigin>, localIntentFingerprint?: string): string {
+    return stableHash({
+      text, attachments, ...(origin ? { origin } : {}),
+      ...(localIntentFingerprint ? { localIntentFingerprint } : {}),
+    });
+  }
+
+  private assertAcceptedSendMessageHash(receipt: ReceiptRow, text: string,
+    attachments: ReturnType<typeof sanitizeConversationV2Attachments>, origin: ReturnType<typeof parseMessageOrigin>,
+    localIntentFingerprint?: string) {
+    if (receipt.request_hash !== this.acceptedSendMessageHash(text, attachments, origin, localIntentFingerprint)) {
+      throw new ConversationV2Error(CONVERSATION_V2_ERROR.idempotencyConflict,
+        "clientCommandId was already used with a different request.");
+    }
+  }
+
+  sendMessage(input: ConversationSendMessageInput, scope?: {
+    /** Only used while the enclosing new-thread SQLite write owns the transaction. */
+    inCurrentTransaction?: true;
+    localIntentFingerprint?: string;
+    onAccepted?: (db: DatabaseSyncType, result: ConversationSendMessageResult) => void;
+  }): ConversationSendMessageResult {
     this.ensureInitialized();
     const principalId = requireText(input.principalId, "principalId");
     const conversationId = requireText(input.conversationId, "conversationId");
@@ -2229,12 +2272,8 @@ export class ConversationV2Store {
     if (typeof text !== "string") throw v2Invalid("message text must be a string");
     const storedAttachments = sanitizeConversationV2Attachments(input.attachments);
     const origin = parseMessageOrigin(input.origin, "origin");
-    const requestHash = stableHash({
-      text,
-      attachments: storedAttachments,
-      ...(origin ? { origin } : {}),
-    });
-    this.beginWrite();
+    const requestHash = this.acceptedSendMessageHash(text, storedAttachments, origin, scope?.localIntentFingerprint);
+    if (!scope?.inCurrentTransaction) this.beginWrite();
     let appendResult: ConversationAppendResult;
     let response: ConversationSendMessageResult;
     try {
@@ -2252,7 +2291,7 @@ export class ConversationV2Store {
           );
         }
         const storedResult = this.validateStoredSendMessageReceipt(receipt, conversationId, commandId);
-        this.db.exec("ROLLBACK");
+        if (!scope?.inCurrentTransaction) this.db.exec("ROLLBACK");
         return storedResult;
       }
       const turnId = requireText(input.turnId ?? `turn_${this.idFactory()}`, "turnId");
@@ -2297,16 +2336,21 @@ export class ConversationV2Store {
           JSON.stringify(response),
           response.acceptedSeq,
         );
-      this.db.exec("COMMIT");
+      scope?.onAccepted?.(this.db, response);
+      if (!scope?.inCurrentTransaction) this.db.exec("COMMIT");
     } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Preserve the original storage error.
+      if (!scope?.inCurrentTransaction) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // Preserve the original storage error.
+        }
       }
       throw error;
     }
-    if (!appendResult!.duplicate) this.notifyCommitted(appendResult!);
+    // Only new conversations use the parent transaction. There are no
+    // listeners for their unopened thread; its bootstrap reads the committed event.
+    if (!scope?.inCurrentTransaction && !appendResult!.duplicate) this.notifyCommitted(appendResult!);
     return response!;
   }
 

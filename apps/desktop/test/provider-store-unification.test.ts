@@ -374,3 +374,24 @@ test("a partial schema failure rolls back both the legacy unique constraint and 
   expect(store.getCandidateModel("stable")?.displayName).toBe("Original");
   expect(db.prepare("SELECT api_key FROM provider_configs WHERE id='old'").get()?.api_key).toBe("");
 });
+
+test("Codex effort declarations stay with the exact Responses endpoint and do not survive a changed address", () => {
+  const { db, store, providerId } = fixture();
+  const base = { ...input, apiCompat: "openai_responses" as const };
+  store.saveProvider(base);
+  const one = store.saveCandidateModel({
+    providerId, modelId: "shared-name", endpointId: "default", codexGatewayReasoningEfforts: ["xhigh", "medium", "medium"],
+  });
+  const alias = store.saveCandidateModel({ providerId, modelId: "same-name-elsewhere", endpointId: "default" });
+  expect(one.codexGatewayReasoningEfforts).toEqual(["medium", "xhigh"]);
+  expect(alias.codexGatewayReasoningEfforts).toBeUndefined();
+  const restarted = new ProviderStore(db, codec);
+  restarted.initialize();
+  expect(restarted.getCandidateModel(one.id)?.codexGatewayReasoningEfforts).toEqual(["medium", "xhigh"]);
+  store.saveProvider({ ...base, requestPath: "/changed" });
+  expect(store.getCandidateModel(one.id)?.codexGatewayReasoningEfforts).toBeUndefined();
+  expect(() => store.saveCandidateModel({
+    id: one.id, providerId, modelId: one.modelId, endpointId: "default", codexGatewayReasoningEfforts: ["guess" as never],
+  })).toThrow("实际支持");
+  expect(store.getCandidateModel(one.id)?.codexGatewayReasoningEfforts).toBeUndefined();
+});
