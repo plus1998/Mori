@@ -56,6 +56,7 @@ import {
 } from "../shared/center-server";
 import { i18n } from "./i18n";
 import { ConnectionCard } from "./ConnectionCard";
+import { darkTabPointerFocus } from "./dark-tab-pointer-focus";
 import { TailscalePanel } from "./TailscalePanel";
 import { SupabaseDeploymentPanel } from "./SupabaseDeploymentPanel";
 import { SupabaseSelfHostDeploymentPanel } from "./SupabaseSelfHostDeploymentPanel";
@@ -948,6 +949,7 @@ export function CenterServerSettingsPanel({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === tab.id}
+                {...darkTabPointerFocus}
                 onClick={() => setActiveTab(tab.id)}
               >
                 {tab.id === "sync" ? <Cloud size={15} /> : tab.id === "devices" ? <Smartphone size={15} /> : <PanelsTopLeft size={15} />}

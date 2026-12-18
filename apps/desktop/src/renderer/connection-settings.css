@@ -160,6 +160,38 @@
 .cs-cloud-tabs button[aria-selected="true"] { border-color: currentColor; }
 .cs-cloud-tabs button:focus-visible { outline-offset: -3px; }
 
+/* The dark tab edge is drawn by the shared C style; don't also use the light underline. */
+:root[data-theme="dark"] .cs .cs-cloud-tabs {
+  gap: 6px;
+  padding: 3px 3px 7px;
+}
+
+:root[data-theme="dark"] .cs .cs-cloud-tabs > button[role="tab"] {
+  min-height: 34px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+}
+
+:root[data-theme="dark"] .cs .cs-cloud-tabs > button[role="tab"][aria-selected="false"]:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--tab-hover-bg) 60%, var(--bg-main));
+}
+
+:root[data-theme="dark"] .cs .cs-cloud-tabs > button[role="tab"]:focus-visible {
+  outline-offset: 1px;
+}
+
+:root[data-theme="dark"] .cs .cs-cloud-tabs > button[role="tab"][data-tab-pointer-focus] {
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  :root[data-theme="dark"] .cs .cs-cloud-tabs > button[role="tab"][data-tab-pointer-focus][aria-selected="true"] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
 .cs-sync-overview {
   border: 1px solid var(--border-subtle);
   background: var(--card-surface-bg, var(--bg-elevated));
