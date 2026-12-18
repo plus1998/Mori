@@ -25,6 +25,7 @@ export interface BillingAgentRow {
 
 export interface BillingModelRow {
   modelId: string;
+  billingRouteId?: string;
   label: string;
   roles: RuntimeAgentRole[];
   inputTokens: number;
@@ -176,7 +177,8 @@ function collectDisplayByModel(billing: ThreadBillingSnapshot): ThreadBillingMod
 function toModelRows(entries: ThreadBillingModelSnapshot[]): BillingModelRow[] {
   return entries.map((entry) => ({
     modelId: entry.modelId,
-    label: formatModelDisplayName(entry.modelId),
+    ...(entry.billingRoute && { billingRouteId: entry.billingRoute.id }),
+    label: [formatModelDisplayName(entry.modelId), entry.billingRoute?.providerName].filter(Boolean).join(" · "),
     roles: sortRoleKeys(entry.roles),
     inputTokens: entry.inputTokens,
     outputTokens: entry.outputTokens,

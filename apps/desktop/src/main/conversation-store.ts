@@ -67,7 +67,7 @@ import { parseThreadRuntimeConfigJson, serializeThreadRuntimeConfig } from "../s
 import { parseThreadRunGrepToolTarget, parseThreadRunReadToolTarget } from "../shared/tool-target.js";
 import { upgradeLegacyCursorCore } from "../shared/upgrade-legacy-cursor-core";
 import { withBillingDiagnostics } from "./billing-diagnostics";
-import { projectBillingFromUsageLedger } from "./billing-projector";
+import { observedSubagentModelsFromLedger, projectBillingFromUsageLedger } from "./billing-projector";
 import {
   classifyHistoryCommandRecovery,
   type HistoryCommandRecoveryDecision,
@@ -1220,6 +1220,19 @@ export class ConversationStore {
     const scope = requestIds ? new Set([...requestIds, ...Object.values(answerRequestIds)]) : undefined;
     const visibleSpans = scope ? derivedRequestSpans.filter(span => scope.has(span.requestId)).slice(-100) : derivedRequestSpans;
     const ledgerViews = this.listConversationV2UsageLedgerEventViews(ledgerEvents, derivedRequestSpans);
+    const billingView = billing === undefined ? undefined : normalizeBillingSnapshotRoles(
+      billing as NonNullable<ConversationV2ProjectionExtras["billing"]>,
+    );
+    if (billingView?.subagents?.length) {
+      // An old cached panel can still carry an outbound proxy label as
+      // observed evidence. Refresh just this field without rewriting the
+      // ledger, repricing, or dropping historical totals.
+      const models = observedSubagentModelsFromLedger(ledgerEvents);
+      billingView.subagents = billingView.subagents.map(({ observedModelId: _stale, ...row }) => {
+        const observedModelId = models.get(row.agentId);
+        return { ...row, ...(observedModelId && { observedModelId }) };
+      });
+    }
     return {
       requestSpans: visibleSpans,
       answerRequestIds,
@@ -1227,13 +1240,7 @@ export class ConversationStore {
       // Feed window IDs only scope request timing; they may be Mori run IDs
       // rather than the provider request IDs carried by ledger observations.
       ledgerEvents: ledgerViews,
-      ...(billing !== undefined
-        ? {
-            billing: normalizeBillingSnapshotRoles(
-              billing as NonNullable<ConversationV2ProjectionExtras["billing"]>,
-            ),
-          }
-        : {}),
+      ...(billingView && { billing: billingView }),
       ...(context !== undefined
         ? {
             context: normalizeContextSnapshotRoles(

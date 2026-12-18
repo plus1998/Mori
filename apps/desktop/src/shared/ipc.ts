@@ -3175,6 +3175,8 @@ export interface TokenCostBreakdown {
 
 export interface ThreadBillingModelSnapshot {
   modelId: string;
+  /** Safe display identity; same-name models on different endpoints stay separate. */
+  billingRoute?: { id: string; providerName?: string };
   roles: RuntimeAgentRole[];
   inputTokens: number;
   outputTokens: number;

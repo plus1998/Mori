@@ -15,6 +15,9 @@ export function normalizeRunAttemptPhase(value: unknown): RunAttemptPhase | unde
 export type RunAttemptStatus = "running" | "completed" | "failed" | "cancelled";
 export type AgentInstanceKind = "main" | "subagent";
 export type AgentInstanceStatus = "launching" | "active" | "stopped" | "abandoned";
+export const USAGE_LEDGER_OBSERVED_MODEL_ID = "observedInvocationModelId";
+export const USAGE_LEDGER_PROXY_REPORTED_MODEL_ID = "proxyResponseReportedModelId";
+
 export type UsageLedgerSource = "sdk" | "proxy" | "codex" | "pi" | "antigravity";
 export type UsageLedgerKind =
   | "request_final"

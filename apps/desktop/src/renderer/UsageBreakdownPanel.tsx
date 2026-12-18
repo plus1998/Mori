@@ -310,7 +310,7 @@ function BreakdownRows({
     >
       {breakdown.byModel.map((row) => (
         <BillingSummaryRow
-          key={row.modelId}
+          key={JSON.stringify([row.modelId, row.billingRouteId])}
           title={row.label}
           titleTooltip={row.modelId}
           meta={row.roles

@@ -1,3 +1,4 @@
+import { USAGE_LEDGER_OBSERVED_MODEL_ID, USAGE_LEDGER_PROXY_REPORTED_MODEL_ID } from "./usage-ledger";
 import {
   computeRequestBilling,
   computeThreadBillingTotals,
@@ -18,7 +19,11 @@ import type {
   ThreadBillingSourceSnapshot,
   ThreadSubagentBillingSnapshot,
 } from "../shared/ipc";
-import { ledgerEventDuplicateKey } from "../shared/ledger-events-display";
+import {
+  ledgerEventDuplicateKey,
+  MANAGED_CLAUDE_PROVIDER_REQUEST,
+  MANAGED_CLAUDE_SDK_DIAGNOSTIC,
+} from "../shared/ledger-events-display";
 import { isSubagentBillingRole } from "./billing-orchestration";
 import { resolveLedgerSourcePriority } from "./billing-source-priority";
 import { readRouteRole } from "./proxy-usage-pending-settlement";
@@ -111,7 +116,8 @@ export function selectBillableUsageLedgerEvents(events: readonly UsageLedgerEven
     if (
       event.usageKind === "request_partial" ||
       event.usageKind === "context" ||
-      event.usageKind === "session_total"
+      event.usageKind === "session_total" ||
+      isManagedClaudeSdkDiagnostic(event)
     ) {
       continue;
     }
@@ -148,6 +154,7 @@ interface MutableSourceState {
 
 interface MutableModelState {
   modelId: string;
+  billingRoute?: { id: string; providerName?: string };
   roles: RuntimeAgentRole[];
   usage: ParsedUsage;
   ecoCostUsd: number;
@@ -201,7 +208,8 @@ export function projectBillingFromUsageLedger(
   // A billable row observed twice for the same invocation (same source + usage kind +
   // usage fingerprint — e.g. legacy PI double usage emission) is counted once; the
   // first observation wins. Distinct models from one SDK result keep separate rows.
-  for (const event of selectBillableUsageLedgerEvents(input.events)) {
+  const billable = selectBillableUsageLedgerEvents(input.events);
+  for (const event of billable) {
     const usage = usageFromEvent(event);
     const billing = resolveEventBilling(event, input.resolveRates);
     if (!billing.pricingResolved) {
@@ -228,13 +236,26 @@ export function projectBillingFromUsageLedger(
   const sourceBreakdown = buildSourceBreakdown(sources);
   const priority = input.primarySourcePriority ?? resolveLedgerSourcePriority(sourceBreakdown);
   const nonVisionSources = new Set(
-    selectBillableUsageLedgerEvents(input.events)
+    billable
       .filter((event) => event.role !== "vision")
       .map((event) => event.source),
   );
   const primarySource =
     priority.find((source) => sourceBreakdown[source] && nonVisionSources.has(source)) ??
     priority.find((source) => sourceBreakdown[source]);
+  // Scope-specific Claude provider rows are physical requests, not SDK shadows.
+  // Keep the historical source priority elsewhere without dropping or duplicating
+  // these requests in a thread whose older runs used a different usage source.
+  const hasPhysicalClaude = billable.some(isManagedClaudeProviderRequest);
+  let headline: MutableSourceState | undefined;
+  if (primarySource && hasPhysicalClaude) {
+    headline = getOrCreateSource({}, primarySource);
+    for (const event of billable) {
+      const historicalClaude = primarySource === "proxy" && event.source === "sdk";
+      if (event.source !== primarySource && !historicalClaude && !isManagedClaudeProviderRequest(event)) continue;
+      addEventToSource(headline, event, usageFromEvent(event), resolveEventBilling(event, input.resolveRates));
+    }
+  }
   const agentRecords = new Map((input.agents ?? []).map((agent) => [agent.agentId, agent]));
   const agentSnapshots = finalizeAgents(byAgent, agentRecords);
   const runAttemptSnapshots = finalizeRunAttempts(byRunAttempt);
@@ -243,7 +264,10 @@ export function projectBillingFromUsageLedger(
         primarySource,
         sourceBreakdown,
         sources,
-        subagents: buildThreadSubagentSnapshots(agentSnapshots, input.existingSubagentContextByAgentId),
+        ...(headline && { headline }),
+        subagents: buildThreadSubagentSnapshots(
+          agentSnapshots, input.events, input.existingSubagentContextByAgentId,
+        ),
         ...(input.plannerModelLabel && { plannerModelLabel: input.plannerModelLabel }),
       })
     : undefined;
@@ -284,11 +308,14 @@ function buildThreadBillingSnapshot(input: {
   primarySource: UsageLedgerSource;
   sourceBreakdown: Partial<Record<UsageLedgerSource, ThreadBillingSourceSnapshot>>;
   sources: Partial<Record<UsageLedgerSource, MutableSourceState>>;
+  headline?: MutableSourceState;
   plannerModelLabel?: string;
   subagents: ThreadSubagentBillingSnapshot[];
 }): ThreadBillingSnapshot {
-  const primary = input.sourceBreakdown[input.primarySource];
-  const primaryState = input.sources[input.primarySource];
+  const primaryState = input.headline ?? input.sources[input.primarySource];
+  const primary = input.headline
+    ? buildSourceBreakdown({ [input.primarySource]: input.headline })[input.primarySource]
+    : input.sourceBreakdown[input.primarySource];
   if (!primary || !primaryState) {
     return {
       totalTokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
@@ -334,7 +361,14 @@ function addEventToSource(
   if (billing.plannerBreakdown) {
     state.plannerCostBreakdown = mergeCostBreakdowns(state.plannerCostBreakdown, billing.plannerBreakdown);
   }
-  const model = getOrCreateModel(state, event.modelId?.trim() || event.role);
+  const candidateId = event.metadata?.candidateModelId;
+  const endpointFingerprint = event.metadata?.endpointFingerprint;
+  const providerName = event.metadata?.providerName;
+  const billingRoute = isManagedClaudeProviderRequest(event) && typeof candidateId === "string" ? {
+    id: JSON.stringify([candidateId, endpointFingerprint ?? null]),
+    ...(typeof providerName === "string" && providerName && { providerName }),
+  } : undefined;
+  const model = getOrCreateModel(state, event.modelId?.trim() || event.role, billingRoute);
   addRole(model.roles, readRouteRole(event));
   model.usage = mergeUsageTotals(model.usage, usage);
   model.ecoCostUsd += billing.ecoCostUsd;
@@ -432,6 +466,7 @@ function buildModelSnapshot(byModel: Record<string, MutableModelState>): ThreadB
     .filter((entry) => usageTotal(entry.usage) > 0 || entry.ecoCostUsd > 0 || entry.reportedCostUsd > 0)
     .map((entry) => ({
       modelId: entry.modelId,
+      ...(entry.billingRoute && { billingRoute: entry.billingRoute }),
       roles: entry.roles,
       inputTokens: entry.usage.inputTokens,
       outputTokens: entry.usage.outputTokens,
@@ -499,16 +534,41 @@ function finalizeRunAttempts(
   return result;
 }
 
+export function observedSubagentModelsFromLedger(events: readonly UsageLedgerEvent[]): ReadonlyMap<string, string> {
+  const observedByAgent = new Map<string, Set<string>>();
+  for (const event of events) {
+    if (event.usageKind !== "request_final" || (event.source !== "pi" && event.source !== "proxy") ||
+      !event.agentId || event.attribution.status !== "attributed" ||
+      event.attribution.agentId !== event.agentId) continue;
+    const evidence = event.metadata?.[event.source === "proxy"
+      ? USAGE_LEDGER_PROXY_REPORTED_MODEL_ID : USAGE_LEDGER_OBSERVED_MODEL_ID];
+    if (typeof evidence !== "string" || !evidence.trim()) continue;
+    const observed = observedByAgent.get(event.agentId) ?? new Set<string>();
+    observed.add(evidence.trim());
+    observedByAgent.set(event.agentId, observed);
+  }
+  const result = new Map<string, string>();
+  for (const [agentId, models] of observedByAgent) {
+    // Conflicting provider reports must not collapse to an arbitrary label.
+    const model = models.size === 1 ? models.values().next().value : undefined;
+    if (model) result.set(agentId, model);
+  }
+  return result;
+}
+
 function buildThreadSubagentSnapshots(
   agents: Record<string, BillingProjectorAgentSnapshot>,
+  events: readonly UsageLedgerEvent[],
   existingSubagentContextByAgentId?: ReadonlyMap<string, number>,
 ): ThreadSubagentBillingSnapshot[] {
+  const observedByAgent = observedSubagentModelsFromLedger(events);
   return Object.values(agents)
     .filter((agent) => agent.kind === "subagent" || isSubagentBillingRole(agent.role))
     .map((agent): ThreadSubagentBillingSnapshot => {
       const status: ThreadSubagentBillingSnapshot["status"] =
         agent.status === "active" ? "active" : "stopped";
       const existingOccupied = existingSubagentContextByAgentId?.get(agent.agentId);
+      const observedModelId = observedByAgent.get(agent.agentId);
       return {
         agentId: agent.agentId,
         role: agent.role,
@@ -523,6 +583,8 @@ function buildThreadSubagentSnapshots(
         ecoCostUsd: agent.ecoCostUsd,
         ...(agent.ecoCostBreakdown && { ecoCostBreakdown: agent.ecoCostBreakdown }),
         ...(agent.modelIds[0] && { modelId: agent.modelIds[0] }),
+        // An ambiguous set of execution models must not collapse to an arbitrary label.
+        ...(observedModelId && { observedModelId }),
       };
     })
     .sort((left, right) => {
@@ -597,7 +659,7 @@ function collectReportedRequestCosts(
     }
   >();
   for (const event of events) {
-    if (event.usageKind === "session_total") continue;
+    if (event.usageKind === "session_total" || isManagedClaudeSdkDiagnostic(event)) continue;
     const scopedId =
       scope === "agent" ? event.agentId : scope === "runAttempt" ? event.runAttemptId : undefined;
     if (scope !== "source" && !scopedId) {
@@ -613,6 +675,10 @@ function collectReportedRequestCosts(
       ...(event.agentId && { agentId: event.agentId }),
       ...(event.runAttemptId && { runAttemptId: event.runAttemptId }),
     };
+    if (isManagedClaudeProviderRequest(event)) {
+      // Streaming observations are provisional; arrival order cannot suppress the settled cost.
+      if (event.usageKind !== "request_final" || cost.hasExplicit) continue;
+    }
     if (event.reportedCostUsd !== undefined && Number.isFinite(event.reportedCostUsd)) {
       cost.explicitSum += event.reportedCostUsd;
       cost.hasExplicit = true;
@@ -675,19 +741,23 @@ function getOrCreateSource(
   return created;
 }
 
-function getOrCreateModel(state: MutableSourceState, modelId: string): MutableModelState {
-  const existing = state.byModel[modelId];
+function getOrCreateModel(
+  state: MutableSourceState, modelId: string, billingRoute?: MutableModelState["billingRoute"],
+): MutableModelState {
+  const key = JSON.stringify([modelId, billingRoute?.id ?? null]);
+  const existing = state.byModel[key];
   if (existing) {
     return existing;
   }
   const created = {
     modelId,
+    ...(billingRoute && { billingRoute }),
     roles: [],
     usage: createEmptyUsage(),
     ecoCostUsd: 0,
     reportedCostUsd: 0,
   };
-  state.byModel[modelId] = created;
+  state.byModel[key] = created;
   return created;
 }
 
@@ -777,6 +847,16 @@ function readNumberMetadata(metadata: Record<string, unknown> | undefined, key: 
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+function isManagedClaudeSdkDiagnostic(event: UsageLedgerEvent): boolean {
+  return event.source === "sdk" && (event.metadata?.managedClaudeProviderUsage === true ||
+    (event.requestKey?.startsWith(MANAGED_CLAUDE_SDK_DIAGNOSTIC) ?? false));
+}
+
+function isManagedClaudeProviderRequest(event: UsageLedgerEvent): boolean {
+  return event.source === "proxy" && (event.metadata?.managedClaudeProviderUsage === true ||
+    (event.requestKey?.startsWith(MANAGED_CLAUDE_PROVIDER_REQUEST) ?? false));
+}
+
 interface ProxyBillableIndex {
   requestKeys: Set<string>;
   providerRequestIds: Set<string>;
@@ -788,7 +868,7 @@ function indexProxyBillableEvents(events: readonly UsageLedgerEvent[]): ProxyBil
   const providerRequestIds = new Set<string>();
   const usageFingerprints = new Set<string>();
   for (const event of events) {
-    if (event.source !== "proxy") {
+    if (event.source !== "proxy" || isManagedClaudeProviderRequest(event)) {
       continue;
     }
     if (

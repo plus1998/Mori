@@ -242,11 +242,16 @@ export interface AnthropicProxyMessagesRequestInfo {
 export type AnthropicProxyMessagesRequestResult = ClaudeBridgeMessagesRequestResult;
 
 export interface AnthropicProxyUsageInfo {
+  managedProviderUsage?: true;
+  managedBillingRoutes?: readonly ClaudeBridgeBindingRoute[];
+  candidateModelId?: string;
+  endpointFingerprint?: string;
   role: RuntimeAgentRole;
   providerId: string;
   providerName: string;
   providerBaseUrl: string;
   modelId: string;
+  responseReportedModelId?: string;
   apiCompat: UpstreamApiCompat;
   requestedModel?: string;
   aliasModelId?: string;

@@ -454,3 +454,60 @@ test("projectBillingFromUsageLedger keeps distinct calls that happen to share to
   expect(projection.snapshot?.sourceBreakdown?.pi?.totalTokens.input).toBe(100);
   expect(projection.snapshot?.sourceBreakdown?.proxy?.totalTokens.input).toBe(100);
 });
+
+
+test("managed Claude counts distinct physical requests once, separates same-name endpoints, and never bills SDK estimates", () => {
+  const usage = { inputTokens: 50, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 };
+  const proxy = (supplier: string, no: number, responseModel?: string) => buildSingleUsageLedgerEvent({
+    threadId: "claude-fixture", source: "proxy", sourceEventId: "physical:" + supplier + no,
+    requestKey: "managed-claude-provider:" + supplier + no, usage, modelId: "same-model",
+    providerRequestId: "identical-provider-id",
+    role: supplier === "B" ? "reviewer" : "main", agentId: supplier === "B" ? "native-child" : "main-fixture",
+    runAttemptId: "same-attempt", computedBilling: billingFor(usage, supplier === "B" ? haikuRates : sonnetRates),
+    metadata: { managedClaudeProviderUsage: true, candidateModelId: "fixture-" + supplier,
+      endpointFingerprint: "endpoint-" + supplier, providerName: supplier,
+      ...(responseModel && { proxyReportedModelId: responseModel }) },
+  });
+  const [diagnostic] = buildSdkUsageLedgerEvents({
+    threadId: "claude-fixture", requestKey: "managed-claude-sdk:native-summary", role: "main", totalCostUsd: 12345,
+    runAttemptId: "same-attempt", agentId: "main-fixture", metadata: { managedClaudeProviderUsage: true },
+    models: [{ modelId: "same-model", usage: { ...usage, inputTokens: 999 }, computedBilling: billingFor(usage) }],
+  });
+  const [historical] = buildSdkUsageLedgerEvents({
+    threadId: "claude-fixture", requestKey: "old-sdk", role: "main", totalCostUsd: 0.01,
+    agentId: "main-fixture", models: [{ modelId: "same-model", usage, computedBilling: billingFor(usage) }],
+  });
+  const a = proxy("A", 0);
+  const b1 = proxy("B", 1);
+  const b2 = proxy("B", 2);
+  const projection = projectBillingFromUsageLedger({
+    events: [historical!, a, b1, { ...b1, sourceEventId: "same-observation-replayed" }, b2, diagnostic!],
+  });
+  expect(projection.snapshot?.primarySource).toEqual("proxy");
+  expect(projection.snapshot?.totalTokens).toEqual({ input: 200, output: 20, cacheRead: 0, cacheCreation: 0 });
+  expect(projection.byRunAttempt["same-attempt"]?.inputTokens).toBe(150);
+  expect(projection.byRunAttempt["same-attempt"]?.reportedCostUsd).toBe(0);
+  expect(projection.byAgent["native-child"]?.inputTokens).toBe(100);
+  expect(projection.snapshot?.sourceBreakdown?.sdk?.reportedCostUsd).toBe(0.01);
+  expect(projection.snapshot?.byModel?.map(entry => [entry.modelId, entry.billingRoute?.providerName, entry.inputTokens]))
+    .toEqual([["same-model", "B", 100], ["same-model", undefined, 50], ["same-model", "A", 50]]);
+  expect(projection.snapshot?.subagents?.[0]?.observedModelId).toBeUndefined();
+});
+
+test("managed Claude attributes final request cost independent of streaming order", () => {
+  const threadId = "claude-cost-fixture";
+  const usage = { inputTokens: 40, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 };
+  const settled = buildSingleUsageLedgerEvent({
+    threadId, role: "main", source: "proxy", sourceEventId: "settled",
+    requestKey: "managed-claude-provider:fixture", agentId: "fixture-agent", runAttemptId: "fixture-run",
+    usage, reportedCostUsd: 0.25, computedBilling: billingFor(usage), modelId: "fixture",
+  });
+  const partial = { ...settled, sourceEventId: "streaming", usageKind: "request_partial" as const, reportedCostUsd: 0.1 };
+  for (const events of [[partial, settled], [settled, partial], [partial, settled, settled]]) {
+    const projection = projectBillingFromUsageLedger({ events });
+    expect(projection.snapshot?.sourceBreakdown?.proxy?.reportedCostUsd).toBe(0.25);
+    expect(projection.byAgent["fixture-agent"]?.reportedCostUsd).toBe(0.25);
+    expect(projection.byRunAttempt["fixture-run"]?.reportedCostUsd).toBe(0.25);
+    expect(projection.snapshot?.totalTokens.input).toBe(40);
+  }
+});

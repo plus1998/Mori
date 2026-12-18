@@ -1,5 +1,6 @@
 import { formatUsageBadge, type ParsedUsage } from "@eco/runtime";
 import type { RuntimeAgentRole, ThreadBillingSnapshot, ThreadUsageSnapshot } from "../shared/ipc";
+import { MANAGED_CLAUDE_SDK_DIAGNOSTIC } from "../shared/ledger-events-display";
 import { buildUsageSnapshotForRole } from "./billing-orchestration";
 import { readBillingRole, readRouteRole } from "./proxy-usage-pending-settlement";
 import type { SdkSessionUsageContext } from "./sdk-session-usage-ledger";
@@ -164,6 +165,7 @@ export async function applySingleUsageBillingEffects(
 }
 
 export interface ApplySdkRunBillingEffectsInput {
+  managedClaudeProviderUsage?: true;
   sdkSessionUsage?: SdkSessionUsageContext;
   threadId: string;
   role: RuntimeAgentRole;
@@ -188,7 +190,7 @@ export async function applySdkRunBillingEffects(
   const ledgerInput = {
     threadId: input.threadId,
     role: input.role,
-    requestKey: input.requestKey,
+    requestKey: input.managedClaudeProviderUsage ? MANAGED_CLAUDE_SDK_DIAGNOSTIC + input.requestKey : input.requestKey,
     models: input.models,
     ...(input.totalCostUsd !== undefined && { totalCostUsd: input.totalCostUsd }),
     ...(input.runAttemptId && { runAttemptId: input.runAttemptId }),
@@ -196,6 +198,7 @@ export async function applySdkRunBillingEffects(
     ...(input.parentToolUseId && { parentToolUseId: input.parentToolUseId }),
     metadata: {
       path: "processSdkRunBilling",
+      ...(input.managedClaudeProviderUsage && { managedClaudeProviderUsage: true }),
     },
   };
   if (input.sdkSessionUsage) {
