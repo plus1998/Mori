@@ -36,6 +36,15 @@ function parseSessionRoleDefinitions(value: unknown, roles: readonly ProjectSuba
   return value as ProjectSubagentDefinition[];
 }
 
+/** Authorizes only this schedule's original first message with this frozen session. */
+export interface ScheduledDraftSubagentLaunch {
+  threadId: string;
+  scheduleId: string;
+  rosterRevision: number;
+  mainBinding: string;
+  messageId?: string | null;
+}
+
 export class ProjectSubagentSettingsStore {
   constructor(private readonly db: DatabaseSync) {}
 
@@ -55,6 +64,13 @@ export class ProjectSubagentSettingsStore {
       );
       CREATE INDEX IF NOT EXISTS project_subagent_thread_scope
         ON project_subagent_settings(workspace_path, thread_id) WHERE thread_id <> '';
+      CREATE TABLE IF NOT EXISTS scheduled_draft_subagent_launch (
+        thread_id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL,
+        roster_revision INTEGER NOT NULL CHECK (roster_revision >= 1),
+        main_binding TEXT NOT NULL,
+        message_id TEXT
+      );
       CREATE TABLE IF NOT EXISTS codex_subagent_application (
         workspace_path TEXT NOT NULL,
         thread_id TEXT NOT NULL,
@@ -149,6 +165,40 @@ export class ProjectSubagentSettingsStore {
     return { revision: expectedRevision + 1, roles, ...(definitions && key.coreKind === "codex" ? { codexRoleDefinitions: definitions } : {}),
       ...(definitions && key.coreKind === "pi" ? { piRoleDefinitions: definitions } : {}),
       ...(definitions && key.coreKind === "claude" ? { claudeRoleDefinitions: definitions } : {}) };
+  }
+
+  saveScheduledDraftLaunch(launch: ScheduledDraftSubagentLaunch): void {
+    this.db.prepare(`
+      INSERT INTO scheduled_draft_subagent_launch(thread_id,schedule_id,roster_revision,main_binding)
+      VALUES (?,?,?,?)
+    `).run(launch.threadId, launch.scheduleId, launch.rosterRevision, launch.mainBinding);
+  }
+
+  bindScheduledDraftMessage(threadId: string, scheduleId: string, messageId: string): void {
+    this.db.prepare(`
+      UPDATE scheduled_draft_subagent_launch SET message_id = ?
+      WHERE thread_id = ? AND schedule_id = ? AND message_id IS NULL
+    `).run(messageId, threadId, scheduleId);
+  }
+
+  getScheduledDraftLaunch(threadId: string): ScheduledDraftSubagentLaunch | undefined {
+    const row = this.db.prepare(`
+      SELECT thread_id AS threadId, schedule_id AS scheduleId, roster_revision AS rosterRevision, main_binding AS mainBinding,
+        message_id AS messageId
+      FROM scheduled_draft_subagent_launch WHERE thread_id = ?
+    `).get(threadId) as unknown as ScheduledDraftSubagentLaunch | undefined;
+    return row ?? undefined;
+  }
+
+  consumeScheduledDraftLaunch(launch: ScheduledDraftSubagentLaunch): boolean {
+    return this.db.prepare(`
+      DELETE FROM scheduled_draft_subagent_launch
+      WHERE thread_id = ? AND schedule_id = ? AND roster_revision = ? AND main_binding = ? AND message_id = ?
+    `).run(launch.threadId, launch.scheduleId, launch.rosterRevision, launch.mainBinding, launch.messageId ?? "").changes === 1;
+  }
+
+  deleteScheduledDraftLaunch(threadId: string): void {
+    this.db.prepare("DELETE FROM scheduled_draft_subagent_launch WHERE thread_id = ?").run(threadId);
   }
 
   getCodexApplication(key: SubagentScope, nativeId: string | undefined): CodexSubagentApplication | undefined {

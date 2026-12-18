@@ -374,6 +374,9 @@ export const IPC_CHANNELS = {
   moriSubagentRoleDelete: "mori-subagent-role:delete",
   projectSubagentSettingsGet: "project-subagent-settings:get",
   projectSubagentSettingsSave: "project-subagent-settings:save",
+  threadSubagentSettingsGet: "thread:subagent-settings-get",
+  threadSubagentSettingsSave: "thread:subagent-settings-save",
+  threadSubagentDraft: "thread:subagent-draft",
   workflowSettingsGet: "workflow-settings:get",
   workflowSettingsSave: "workflow-settings:save",
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
@@ -2542,6 +2545,8 @@ export interface ThreadClarificationNotificationResult {
 }
 
 export interface ThreadStartRequest {
+  /** Paired compose-only override; the host revalidates it before freezing the new session. */
+  draftSubagents?: import("./project-subagent-settings").DraftSubagentSelection;
   /** Idempotent first-send identity for the desktop Codex Login intent. */
   projectSubagentDispatchClientId?: string;
   /** Last saved project × Harness selection acknowledged by the composer. */

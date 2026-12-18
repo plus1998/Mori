@@ -14,6 +14,7 @@ export function freezeSchedulingProfile(
   settings: ModelSettingsSnapshot,
   resolveRoutes: (config: ThreadRuntimeConfig) => RuntimeRoleRouteConfig[],
   isModelAvailable: (model: ModelRef) => boolean,
+  keepCandidateIdentity = false,
 ): ScheduleExecutionProfile {
   if (!profile || !isCoreKind(profile.coreKind)) throw new Error("请选择有效的 Harness。");
   if (!profile.runtimeConfig || typeof profile.runtimeConfig !== "object") throw new Error("任务缺少运行配置。");
@@ -46,8 +47,8 @@ export function freezeSchedulingProfile(
   const issue = schedulingMainModelIssue(profile.coreKind, main);
   if (issue) throw new Error(translateCatalog("zh-CN", issue));
   const pinModel = (route: RuntimeRoleRouteConfig) => {
-    const { candidateModelId: _candidate, role: _role, ...modelRef } = route;
-    return modelRef;
+    const { candidateModelId, role: _role, ...modelRef } = route;
+    return { ...modelRef, ...(keepCandidateIdentity && candidateModelId ? { candidateModelId } : {}) };
   };
   const { mainAgentModelOverride: _override, ...base } = config;
   return { coreKind: profile.coreKind, runtimeConfig: {

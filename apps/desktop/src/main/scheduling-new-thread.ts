@@ -8,6 +8,7 @@ export function saveNewScheduledMessageThread(
   definition: ScheduleDefinition, creationKey: string, input: ScheduledMessageNewThread,
   conversations: Pick<ConversationStore, "getThread" | "saveThread">,
   schedules: Pick<SchedulingStore, "insertInTransaction">,
+  saveScopedSettings?: (db: import("node:sqlite").DatabaseSync, thread: ThreadSummary) => void,
 ): ThreadSummary {
   if (definition.kind !== "session_message" || !definition.threadId) throw new Error("不是定时消息。");
   if (conversations.getThread(definition.threadId)) throw new Error("目标会话已存在，不能覆盖已有会话。");
@@ -18,6 +19,9 @@ export function saveNewScheduledMessageThread(
     createdAt: definition.createdAt, updatedAt: definition.createdAt, coreLockedAt: definition.createdAt,
     ...(input.executionProfile.coreKind === "acp" ? { acpAgentId: "cursor" as const } : {}),
   };
-  conversations.saveThread(thread, db => schedules.insertInTransaction(db, definition, creationKey));
+  conversations.saveThread(thread, db => {
+    schedules.insertInTransaction(db, definition, creationKey);
+    saveScopedSettings?.(db, thread);
+  });
   return thread;
 }

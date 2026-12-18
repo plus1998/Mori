@@ -93,3 +93,12 @@ export interface ProjectSubagentSettingsView {
 export function projectSubagentRoleId(templateId: string, agentKey: string): string {
   return `${encodeURIComponent(templateId)}/${encodeURIComponent(agentKey)}`;
 }
+
+/** No authority or server-side draft is created by previewing. A first send
+ * verifies this exact scope and the live model/role references again. */
+export interface DraftSubagentSelection {
+  draftId: string;
+  projectRevision: number;
+  binding: string;
+  roles: import("./project-subagent-config").ProjectSubagentRole[];
+}

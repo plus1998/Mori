@@ -76,6 +76,15 @@ export const REMOTE_COMMAND_DEFINITIONS = [
     objectArg(["workspacePath", "cursor"]),
   ]),
   command("thread:get", "Get thread", "read", RPC_INVOKE, [stringArg()]),
+  command("thread:subagent-settings-get", "Read SubAgents settings for one conversation", "read", RPC_INVOKE, [
+    objectArg(["threadId"]),
+  ]),
+  command("thread:subagent-settings-save", "Save SubAgents settings for one conversation", "write_safe", RPC_INVOKE, [
+    objectArg(["threadId", "expectedRevision", "roles"]),
+  ]),
+  command("thread:subagent-draft", "Preview or validate SubAgents for an unsent compose draft", "read", RPC_INVOKE, [
+    objectArg(["draftId", "workspacePath", "coreKind", "runtimeConfig"]),
+  ]),
   command("composer-draft:get", "Get composer draft", "read", RPC_INVOKE, [stringArg()]),
   command("composer-draft:delete", "Delete composer draft", "write_safe", RPC_INVOKE, [
     objectArg(["contextKey", "expectedRevision"]),
