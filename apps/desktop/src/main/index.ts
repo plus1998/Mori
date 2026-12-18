@@ -907,7 +907,8 @@ import {
   type ThreadListCursor,
 } from "./conversation-store";
 import { ConversationStoreCodexThreadMap } from "./conversation-store-codex-thread-map";
-import { CodexLoginLifecycleStore, codexDispatchRoleFingerprintPart, codexLoginIntentFingerprint, type CodexLoginDispatchReceipt } from "./codex-login-lifecycle-store";
+import { CodexLoginLifecycleStore, codexDispatchRoleFingerprintPart, codexLoginIntentFingerprint, sameCodexDispatchRoles, type CodexLoginDispatchReceipt } from "./codex-login-lifecycle-store";
+import { assertCodexManualRetryHistory, retryUnsentCodexDispatch, type CodexManualDispatchRetry } from "./codex-manual-dispatch-retry";
 import { CodexLiveQueueRosters, type CodexLiveQueueRoster } from "./codex-live-queue-roster";
 import { CodexRosterRuntimeEvidence, readCodexRosterBootIdentity } from "./codex-roster-runtime-evidence";
 import { createThreadDeleteCommandCoordinator } from "./conversation-thread-delete-command";
@@ -2207,6 +2208,7 @@ interface ThreadCoreStartRunInput {
   projectSubagentPickedRoleId?: string;
   projectSubagentPickedRoleIds?: readonly string[];
   codexLoginDispatchRequestId?: string;
+  codexManualDispatchRetry?: CodexManualDispatchRetry;
   liveCodexQueueRoster?: CodexLiveQueueRoster;
   thread: ThreadSummary;
   workspace: WorkspaceInfo;
@@ -5700,11 +5702,31 @@ async function sealCodexIntentAttachments(attachments: readonly PromptImageAttac
   }));
 }
 
-function settleCodexLoginDispatch(requestId: string, threadId: string): CodexLoginDispatchReceipt | undefined {
-  const receipt = codexLoginLifecycleStore.settleLocalFailure(requestId, threadId);
+function settleCodexLoginDispatch(requestId: string, threadId: string, retryKey?: string): CodexLoginDispatchReceipt | undefined {
+  const receipt = codexLoginLifecycleStore.settleLocalFailure(requestId, threadId, retryKey);
   if (!receipt || receipt.threadId !== threadId || receipt.status === "confirmed") return;
   if (receipt.messageId) failAcceptedV2Messages(threadId, [receipt.messageId], codexLoginDispatchFailureMessage(receipt));
   return receipt;
+}
+
+function settleCodexManualRetryPreparation(threadId: string, requestId: string, retryKey: string, error: unknown): void {
+  const current = codexLoginLifecycleStore.get(requestId);
+  if (current?.retryKey !== retryKey || (current.status !== "accepted" && current.status !== "attempted")) return;
+  const receipt = settleCodexLoginDispatch(requestId, threadId, retryKey);
+  if (!receipt) return;
+  const message = receipt.status === "unknown" ? codexLoginDispatchFailureMessage(receipt) : formatUserFacingRequestError(errorMessage(error));
+  updateThread(threadId, { status: "failed", message });
+  emitThreadEvent(threadId, "thread.api_error", message, "system");
+}
+
+async function finalizeConfirmedCodexLoginDispatch(receipt: CodexLoginDispatchReceipt): Promise<void> {
+  if (!receipt.messageId) return;
+  const commit = await prepareAcceptedV2Messages(receipt.threadId, [receipt.messageId], undefined,
+    receipt.retryKey ? (messageId) => {
+      const live = codexLoginLifecycleStore.forMessage(receipt.threadId, messageId);
+      return live?.requestId === receipt.requestId && live.retryKey === receipt.retryKey && live.status === "confirmed";
+    } : undefined);
+  commit();
 }
 
 function codexLoginDispatchFailureMessage(receipt: CodexLoginDispatchReceipt): string {
@@ -5717,7 +5739,7 @@ async function recoverInterruptedCodexLoginDispatches() {
   const confirmed = codexLoginLifecycleStore.confirmedUnfinalized();
   for (const receipt of confirmed) {
     if (receipt.messageId) {
-      try { await finalizeAcceptedV2Messages(receipt.threadId, [receipt.messageId]); }
+      try { await finalizeConfirmedCodexLoginDispatch(receipt); }
       catch (error) { logEcoDiag("codex-login-dispatch-message-finalize-failed", { error: errorMessage(error) }); }
     }
   }
@@ -5725,7 +5747,7 @@ async function recoverInterruptedCodexLoginDispatches() {
     try {
       const thread = conversationStore.getThread(row.threadId);
       if (!thread || thread.coreKind !== "codex") continue;
-      const receipt = settleCodexLoginDispatch(row.requestId, row.threadId);
+      const receipt = settleCodexLoginDispatch(row.requestId, row.threadId, row.retryKey);
       if (!receipt) continue;
       const message = codexLoginDispatchFailureMessage(receipt);
       updateThread(thread.id, { status: "failed", message });
@@ -10240,7 +10262,7 @@ async function registerIpcHandlers(): Promise<void> {
     );
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadRetryFromMessage, async (payload: unknown) => {
+  const handleThreadRetryFromMessage = async (payload: unknown, directDesktop: boolean) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid retry request.");
     }
@@ -10262,6 +10284,7 @@ async function registerIpcHandlers(): Promise<void> {
       clientCommandId,
       threadId,
       prompt,
+      directDesktop,
       expectedHistoryRevision,
       hasImages: request.hasImages === true,
       continueInterrupted: request.continueInterrupted === true,
@@ -10269,7 +10292,10 @@ async function registerIpcHandlers(): Promise<void> {
       ...(activityLineId ? { activityLineId } : {}),
       ...(request.runtimeConfig ? { runtimeConfig: request.runtimeConfig } : {}),
     });
-  });
+  };
+  registerDesktopCommand(IPC_CHANNELS.threadRetryFromMessage,
+    (payload: unknown) => handleThreadRetryFromMessage(payload, true),
+    (payload: unknown) => handleThreadRetryFromMessage(payload, false));
 
   registerDesktopCommand(IPC_CHANNELS.modelSettingsGet, async () => {
     ensureChatGptSubscriptionProvider();
@@ -17762,7 +17788,7 @@ async function startCodexThreadContinuation(
   const hasArmedHandoff = Boolean(threadContextHandoffService?.getArmedHandoff(thread.id));
   const runPrompt = input.codexEmptyInput
     ? ""
-    : strategy.kind === "cold_start" && !hasArmedHandoff
+    : strategy.kind === "cold_start" && !hasArmedHandoff && !input.codexManualDispatchRetry
       ? buildCodexThreadTurnPrompt(activeThread.prompt, prompt)
       : prompt;
 
@@ -17814,6 +17840,7 @@ async function startCodexThreadContinuation(
     continuation,
     ...(input.liveCodexQueueRoster ? { liveCodexQueueRoster: input.liveCodexQueueRoster } : {}),
     ...(input.codexLoginDispatchRequestId ? { codexLoginDispatchRequestId: input.codexLoginDispatchRequestId } : {}),
+    ...(input.codexManualDispatchRetry ? { codexManualDispatchRetry: input.codexManualDispatchRetry } : {}),
     ...(input.projectSubagentUserText !== undefined && !input.rewindTarget
       ? { projectSubagentUserText: input.projectSubagentUserText,
           ...(input.projectSubagentPickedRoleId ? { projectSubagentPickedRoleId: input.projectSubagentPickedRoleId } : {}),
@@ -17841,6 +17868,8 @@ async function startCodexThreadContinuation(
     });
   } else {
     void codexRuntimePromise.catch((error) => {
+      if (input.codexLoginDispatchRequestId && input.codexManualDispatchRetry)
+        settleCodexManualRetryPreparation(thread.id, input.codexLoginDispatchRequestId, input.codexManualDispatchRetry.key, error);
       process.stderr.write(`[eco] Codex runtime rejected (${thread.id}): ${errorMessage(error)}\n`);
     });
   }
@@ -17915,6 +17944,7 @@ async function startCodexThreadRun(
   const desiredRoster = projectSubagentSettingsStore.get(rosterKey);
   const dispatchId = input.codexLoginDispatchRequestId;
   const dispatchReceipt = dispatchId ? codexLoginLifecycleStore.get(dispatchId) : undefined;
+  const manualRetry = input.codexManualDispatchRetry;
   // A historical "applied" receipt is never a claim that a changed generation
   // has loaded. Partial registration (e.g. an unavailable role) isn't applied.
   const awaitingRoster = desiredRoster?.codexRoleDefinitions &&
@@ -17952,12 +17982,19 @@ async function startCodexThreadRun(
     // A fresh user send receives the exact current roster, not authority
     // derived from message text. Recovered/unsourced work never borrows it.
     if (dispatchId && (!dispatchReceipt || dispatchReceipt.status !== "accepted" ||
+        dispatchReceipt.retryKey !== manualRetry?.key ||
         dispatchReceipt.threadId !== input.thread.id || currentThread.coreKind !== "codex" ||
         dispatchReceipt.rosterRevision !== desiredRoster?.revision ||
         (dispatchReceipt.mainBindingFingerprint && (!currentThread.runtimeConfig ||
           codexMainBindingFingerprint(getModelSettingsSnapshot(), currentThread.runtimeConfig) !==
             dispatchReceipt.mainBindingFingerprint)))) {
       throw new Error("Codex 会话或 SubAgents 配置已经改变，未发送此轮。");
+    }
+    if (manualRetry) {
+      if (dispatchReceipt?.messageId !== manualRetry.messageId || currentThread.pendingContextHandoff ||
+          (codexThreadMap.getCodexThreadId(input.thread.id) ?? undefined) !== manualRetry.nativeThreadId)
+        throw new Error("原 Codex 会话绑定已改变，没有重发。");
+      assertCodexManualRetryHistory(conversationStore.conversationV2(), input.thread.id, manualRetry);
     }
     const queuedRoster = !dispatchReceipt ? currentCodexLiveQueueRoster(currentThread, input.liveCodexQueueRoster) : undefined;
     const usesFreshRoster = dispatchReceipt?.scope === "roster" || queuedRoster !== undefined;
@@ -17975,9 +18012,7 @@ async function startCodexThreadRun(
       : selectedExplicitCodexRoles(input.projectSubagentUserText ?? "", desiredRoster.roles,
           desiredRoster.codexRoleDefinitions ?? readProjectSubagentSettings(rosterKey).definitions, pickedIds).map(role => role.roleId))
       : undefined;
-    const receiptRoleIds = dispatchReceipt?.roleIds;
-    if (dispatchId && (!dispatchRoles?.length || receiptRoleIds?.length !== dispatchRoles.length ||
-      dispatchRoles.some((role, index) => receiptRoleIds[index] !== role))) {
+    if (dispatchReceipt && !sameCodexDispatchRoles(dispatchReceipt, dispatchRoles)) {
       throw new Error("Codex 无法确认本轮 SubAgents 配置，未发送此轮。");
     }
     projectGate = createScopedProjectSubagentGate(currentThread, dispatchIntent.userText, controller.signal, {
@@ -18297,10 +18332,15 @@ async function startCodexThreadRun(
                   const activeConfig = conversationStore.getThread(input.thread.id)?.runtimeConfig;
                   const lastMainBinding = activeConfig
                     ? codexMainBindingFingerprint(getModelSettingsSnapshot(), activeConfig) : undefined;
+                  if (manualRetry) {
+                    if (manualRetry.nativeThreadId && manualRetry.nativeThreadId !== nativeId)
+                      throw new Error("原 Codex 会话绑定已改变，没有重发。");
+                    assertCodexManualRetryHistory(conversationStore.conversationV2(), input.thread.id, manualRetry);
+                  }
                   if (codexThreadMap.getCodexThreadId(input.thread.id) !== nativeId ||
                       projectSubagentSettingsStore.get(rosterKey)?.revision !== dispatchReceipt.rosterRevision ||
                       !codexLoginLifecycleStore.attempt(dispatchReceipt.requestId, input.thread.id,
-                        dispatchReceipt.rosterRevision, dispatchReceipt.roleIds, nativeId, lastMainBinding, dispatchReceipt.scope))
+                        dispatchReceipt.rosterRevision, dispatchReceipt.roleIds, nativeId, lastMainBinding, dispatchReceipt.scope, manualRetry?.key))
                     throw new Error("Codex 无法保存本轮发送状态，未发送此轮。");
                 } } : {}),
                 ...(armedCodexHandoff
@@ -18311,9 +18351,9 @@ async function startCodexThreadRun(
                   if (dispatchReceipt) {
                     // Native accepted the request. Persist the exact native turn
                     // before installing the ability to actually invoke this child.
-                    if (!codexLoginLifecycleStore.confirm(dispatchReceipt.requestId, ecoThreadId, codexThreadId, turnId))
+                    if (!codexLoginLifecycleStore.confirm(dispatchReceipt.requestId, ecoThreadId, codexThreadId, turnId, manualRetry?.key))
                       throw new Error("Codex 已响应，但无法保存该轮确认；没有授权子代理。");
-                    if (dispatchReceipt.messageId) void finalizeAcceptedV2Messages(ecoThreadId, [dispatchReceipt.messageId])
+                    if (dispatchReceipt.messageId) void finalizeConfirmedCodexLoginDispatch(dispatchReceipt)
                       .catch(error => logEcoDiag("codex-login-dispatch-message-finalize-failed", { error: errorMessage(error) }));
                   }
                   if (!activeRunRuntimeState.bindCodexTurn(ecoThreadId, controller, turnId)) {
@@ -18543,7 +18583,7 @@ async function startCodexThreadRun(
     projectGate?.close();
     if (dispatchId) {
       try {
-        const unfinished = settleCodexLoginDispatch(dispatchId, input.thread.id);
+        const unfinished = settleCodexLoginDispatch(dispatchId, input.thread.id, manualRetry?.key);
         if (unfinished) {
           const message = codexLoginDispatchFailureMessage(unfinished);
           updateThread(input.thread.id, { status: "failed", message });
@@ -20248,6 +20288,7 @@ interface StartThreadContinuationInput {
   projectSubagentPickedRoleId?: string;
   projectSubagentPickedRoleIds?: readonly string[];
   codexLoginDispatchRequestId?: string;
+  codexManualDispatchRetry?: CodexManualDispatchRetry;
   liveCodexQueueRoster?: CodexLiveQueueRoster;
   threadId: string;
   preparationSignal?: AbortSignal;
@@ -20300,6 +20341,11 @@ async function startPreparedThreadContinuation(
   const priorThread = conversationStore.getThread(input.threadId);
   const priorBinding = conversationStore.getThreadCoreSession(input.threadId);
   const priorCwd = priorBinding?.cwd ?? conversationStore.getSdkSession(input.threadId)?.cwd;
+  if (input.codexManualDispatchRetry && (priorThread?.coreKind !== "codex" || priorThread.pendingContextHandoff ||
+      priorThread.workLocation?.contextResetPending ||
+      priorBinding?.externalSessionId !== input.codexManualDispatchRetry.nativeThreadId ||
+      (priorCwd && path.resolve(priorCwd) !== path.resolve(selectedLocation.cwd))))
+    throw new Error("原 Codex 会话或工作位置已改变，没有重发。");
   if (priorCwd && (priorThread?.workLocation?.contextResetPending || path.resolve(priorCwd) !== path.resolve(selectedLocation.cwd))) {
     conversationStore.saveThreadWorkLocation(input.threadId, {
       ...(priorThread?.workLocation ?? { mode: "direct" }), contextResetPending: true,
@@ -21962,6 +22008,7 @@ async function retryThreadFromFailedRequest(input: {
   principalId: string;
   clientCommandId: string;
   threadId: string;
+  directDesktop: boolean;
   activityLineId?: string;
   prompt: string;
   hasImages: boolean;
@@ -21975,17 +22022,46 @@ async function retryThreadFromFailedRequest(input: {
   if (!thread) {
     throw new Error("Thread was not found.");
   }
-  if (thread.coreKind === "codex") {
-    const named = codexLoginLifecycleStore.latestForThread(thread.id);
-    const namedMessage = named?.messageId && conversationStore.conversationV2().getMessage(thread.id, named.messageId);
-    const targetsNamed = namedMessage && (namedMessage.body.trim() === input.prompt.trim() ||
-      namedMessage.historyTarget?.activityLineId === input.activityLineId && !!input.activityLineId);
-    if (targetsNamed && (named?.status === "unknown" || named?.status === "attempted"))
-      throw new Error("这条 Codex 消息是否送达仍未知，不能一键重发。原消息和附件仍保留。");
-    if (targetsNamed && named)
-      throw new Error(named.status === "not_sent"
-        ? "这条消息未发给 Codex。原消息和附件仍在；你可以重新发送。"
-        : "Codex 已接收这条消息。若要再试，请手动发送新消息；不会重放原轮次。");
+  const activityLineId = input.activityLineId?.trim() ?? "";
+  if (thread.coreKind === "codex" && activityLineId) {
+    requireConversationV2Thread(input.threadId);
+    const v2 = conversationStore.conversationV2();
+    // Both current clients pass the durable V2 id. Only fall back to an exact
+    // saved activity identity, never the message's potentially repeated text.
+    const message = resolveNonRewindRetryUserMessage(v2, thread.id, activityLineId, false);
+    const receipt = codexLoginLifecycleStore.forMessage(thread.id, message.messageId);
+    if (receipt) {
+      if (input.continueInterrupted || input.sourceAttemptId || input.runtimeConfig)
+        throw new Error("这条 Codex 消息不能用继续或改配置的方式重发。");
+      return retryUnsentCodexDispatch({ receipt, message, principalId: input.principalId, clientCommandId: input.clientCommandId,
+        expectedHistoryRevision: input.expectedHistoryRevision, requestedPrompt: input.prompt,
+        hasImages: input.hasImages, desktopExplicitRetry: input.directDesktop,
+      }, {
+        ledger: codexLoginLifecycleStore,
+        v2,
+        getNativeThreadId: () => codexThreadMap.getCodexThreadId(thread.id) ?? undefined,
+        assertReady: (original) => {
+          if (!codexSubagentSessionIsIdle(thread) || thread.followUpQueuePaused || contextMonitor.isCompactInFlight(thread.id) ||
+              codexSubagentRosterEdits.has(thread.id) || forcedPlanDelegationStore.get(thread.id)?.status === "armed")
+            throw new Error("Codex 会话正在处理其他工作，请等它空闲后再重试原消息。");
+          if (thread.pendingContextHandoff || thread.workLocation?.contextResetPending ||
+              threadWorkLocationMutations.has(thread.id) || (thread.workLocation?.worktree &&
+              threadWorkLocationMutations.has(thread.workLocation.worktree.threadId)))
+            throw new Error("原 Codex 会话或工作位置已改变，没有重发。");
+          const selected = getProjectSubagentSelection({ coreKind: "codex", threadId: thread.id, workspacePath: thread.workspacePath });
+          if (!thread.runtimeConfig || selected?.revision !== original.rosterRevision ||
+              codexMainBindingFingerprint(getModelSettingsSnapshot(), thread.runtimeConfig) !== original.mainBindingFingerprint)
+            throw new Error("原 Codex 模型、账号或 SubAgents 配置已改变，没有重发。");
+        },
+        currentResult: () => ({ thread: conversationStore.getThread(thread.id) ?? thread }),
+        start: (retry, savedPrompt, attachments) => startThreadContinuation({
+          threadId: thread.id, prompt: savedPrompt, attachments, skipRecordUserPrompt: true,
+          codexLoginDispatchRequestId: receipt.requestId, codexManualDispatchRetry: retry,
+          ...(receipt.scope !== "roster" ? { projectSubagentUserText: savedPrompt, projectSubagentPickedRoleIds: receipt.roleIds } : {}),
+        }),
+        onPreparationFailure: (retry, error) => settleCodexManualRetryPreparation(thread.id, receipt.requestId, retry.key, error),
+      });
+    }
   }
   if (!supportsOneClickRequestRetry(thread.coreKind) && !thread.pendingContextHandoff) {
     throw new Error("当前 Harness 不支持一键重试失败请求。");
@@ -21993,7 +22069,6 @@ async function retryThreadFromFailedRequest(input: {
   if (input.continueInterrupted && (thread.coreKind !== "codex" || !input.sourceAttemptId?.trim())) {
     throw new Error("Codex 继续需要有效的原执行标识。");
   }
-  const activityLineId = input.activityLineId?.trim() ?? "";
   const prompt = input.prompt.trim();
 
   if (usesRewindOnRequestRetry(thread.coreKind) && !thread.pendingContextHandoff) {
@@ -26589,6 +26664,7 @@ function prepareAcceptedV2Messages(
   threadId: string,
   messageIds: readonly string[],
   signal?: AbortSignal,
+  hasConfirmedFailedDelivery?: (messageId: string) => boolean,
 ) {
   return prepareAcceptedConversationV2MessageFinalization({
     store: conversationStore.conversationV2(),
@@ -26597,6 +26673,7 @@ function prepareAcceptedV2Messages(
     resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
     createPreviews: createPromptImagePreviews,
     ...(signal ? { signal } : {}),
+    ...(hasConfirmedFailedDelivery ? { hasConfirmedFailedDelivery } : {}),
   });
 }
 

@@ -10,6 +10,8 @@ type AcceptedMessageFinalizationInput = {
   messageIds: readonly string[];
   resolveAttachments: (attachments: readonly PromptImageAttachment[]) => Promise<PromptImageAttachment[]>;
   createPreviews: (attachments: readonly PromptImageAttachment[]) => Array<PromptImagePreview | undefined>;
+  /** Only the exact native acknowledgment of a manual retry can promote a failed user bubble. */
+  hasConfirmedFailedDelivery?: (messageId: string) => boolean;
   signal?: AbortSignal;
 };
 
@@ -24,11 +26,12 @@ export async function prepareAcceptedConversationV2MessageFinalization(
   input: AcceptedMessageFinalizationInput,
 ): Promise<(occurredAt?: string) => void> {
   input.signal?.throwIfAborted();
+  const canFinalize = (message: ConversationMessage | undefined): message is ConversationMessage =>
+    !!message && !message.isDeleted && (message.status === "queued" ||
+      (message.role === "user" && message.status === "failed" && input.hasConfirmedFailedDelivery?.(message.messageId) === true));
   const messages = [...new Set(input.messageIds.map((id) => id.trim()).filter(Boolean))]
     .map((id) => input.store.getMessage(input.conversationId, id))
-    .filter((message): message is ConversationMessage =>
-      Boolean(message && !message.isDeleted && message.status === "queued"),
-    );
+    .filter(canFinalize);
   const prepared = await Promise.all(
     messages.map(async (message) => {
       const attachments = buildAcceptedConversationMessageSchedule(message).attachments ?? [];
@@ -53,7 +56,7 @@ export async function prepareAcceptedConversationV2MessageFinalization(
     input.signal?.throwIfAborted();
     for (const { message, attachments } of prepared) {
       const current = input.store.getMessage(input.conversationId, message.messageId);
-      if (!current || current.isDeleted || current.status !== "queued") continue;
+      if (!canFinalize(current)) continue;
       if (current.contentVersion !== message.contentVersion) {
         throw new Error("排队消息在图片预览准备期间被修改，无法确认投递。");
       }
@@ -63,9 +66,10 @@ export async function prepareAcceptedConversationV2MessageFinalization(
         eventId: `desktop_v2_user_finalize_mid_turn_${stableHash(sourceEventKey)}`,
         sourceEventKey,
         type: "message.finalized",
-        occurredAt,
+        occurredAt: current.status === "failed" ? current.occurredAt ?? occurredAt : occurredAt,
         messageId: message.messageId,
-        payload: { status: "final", ...(attachments.length ? { attachments } : {}) },
+        payload: { status: "final", ...(current.status === "failed" ? { authority: "maintenance" } : {}),
+          ...(attachments.length ? { attachments } : {}) },
       });
     }
   };

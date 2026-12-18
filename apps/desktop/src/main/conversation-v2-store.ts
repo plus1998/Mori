@@ -4196,6 +4196,14 @@ export class ConversationV2Store {
     });
   }
 
+  /** A replay of the saved turn must not silently adopt later runtime/approval choices. */
+  hasRetryRuntimeConfigChange(conversationId: string, afterSeq: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM conversation_events_v2
+      WHERE conversation_id=? AND seq>? AND type='noop'
+        AND json_extract(payload_json, '$.source.metadata.liveType')='thread.runtime_config_updated' LIMIT 1`)
+      .get(conversationId, afterSeq));
+  }
+
   /** Record a legacy history rewrite without deleting the V2 event log. */
   appendHistoryRewriteInCurrentTransaction(input: {
     conversationId: string;

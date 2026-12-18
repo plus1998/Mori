@@ -26,11 +26,14 @@ export interface CodexLoginDispatchReceipt extends CodexLoginDispatchIntent {
   status: CodexLoginDispatchStatus;
   nativeThreadId?: string;
   nativeTurnId?: string;
+  /** Identifies the current explicitly requested retry. Older callbacks cannot settle it. */
+  retryKey?: string;
 }
 type DispatchRow = {
   thread_id: string; request_id: string; first_send: number; request_fingerprint: string; roster_revision: number;
   role_id: string; role_ids_json: string | null; message_id: string | null; native_thread_id: string | null; native_turn_id: string | null;
   status: CodexLoginDispatchStatus; main_binding_fingerprint: string | null; role_scope: "roster" | null;
+  retry_key: string | null;
 };
 export interface CodexRosterCleanupReceipt {
   thread_id: string;
@@ -57,6 +60,16 @@ function validRoleIds(ids: readonly string[], scope?: "roster" | null): boolean 
 function encodedRoleGroup(ids: readonly string[]): string | null {
   return ids.length === 1 ? null : JSON.stringify(ids);
 }
+/** A full roster grants membership, not an invocation order. The recorded array is still
+ * used verbatim when claiming the receipt; legacy explicitly picked groups are ordered. */
+export function sameCodexDispatchRoles(receipt: Pick<CodexLoginDispatchReceipt, "roleIds" | "scope">,
+  current: readonly string[] | undefined): boolean {
+  if (!current || !validRoleIds(current, receipt.scope) || !validRoleIds(receipt.roleIds, receipt.scope) ||
+      receipt.roleIds.length !== current.length) return false;
+  if (receipt.scope !== "roster") return receipt.roleIds.every((id, index) => current[index] === id);
+  const membership = new Set(current);
+  return receipt.roleIds.every(id => membership.has(id));
+}
 /** Keep existing single-role idempotency hashes valid across upgrades. */
 export const codexDispatchRoleFingerprintPart = (roleIds: readonly string[]): string | readonly string[] =>
   roleIds.length === 1 ? roleIds[0]! : roleIds;
@@ -82,6 +95,11 @@ export class CodexLoginLifecycleStore {
       CREATE INDEX IF NOT EXISTS codex_login_dispatch_thread ON codex_login_dispatch_receipts(thread_id);
       CREATE UNIQUE INDEX IF NOT EXISTS codex_login_dispatch_message ON codex_login_dispatch_receipts(thread_id,message_id)
         WHERE message_id IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS codex_login_manual_retries (
+        retry_key TEXT PRIMARY KEY, request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+        FOREIGN KEY (request_id) REFERENCES codex_login_dispatch_receipts(request_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS codex_login_manual_retries_request ON codex_login_manual_retries(request_id);
       CREATE TABLE IF NOT EXISTS codex_roster_cleanup (
         thread_id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL, native_thread_id TEXT,
         verified_closed INTEGER NOT NULL DEFAULT 0 CHECK(verified_closed IN (0,1)),
@@ -111,6 +129,8 @@ export class CodexLoginLifecycleStore {
       this.db.exec("ALTER TABLE codex_login_dispatch_receipts ADD COLUMN role_ids_json TEXT");
     if (!columns.some(column => column.name === "role_scope"))
       this.db.exec("ALTER TABLE codex_login_dispatch_receipts ADD COLUMN role_scope TEXT CHECK(role_scope IS NULL OR role_scope='roster')");
+    if (!columns.some(column => column.name === "retry_key"))
+      this.db.exec("ALTER TABLE codex_login_dispatch_receipts ADD COLUMN retry_key TEXT");
     const cleanupColumns = this.db.prepare("PRAGMA table_info(codex_roster_cleanup)").all();
     if (!cleanupColumns.some(column => column.name === "ownership_proof"))
       this.db.exec("ALTER TABLE codex_roster_cleanup ADD COLUMN ownership_proof INTEGER NOT NULL DEFAULT 0 CHECK(ownership_proof IN (0,1))");
@@ -144,6 +164,7 @@ export class CodexLoginLifecycleStore {
       ...(row.message_id ? { messageId: row.message_id } : {}),
       ...(row.native_thread_id ? { nativeThreadId: row.native_thread_id } : {}),
       ...(row.native_turn_id ? { nativeTurnId: row.native_turn_id } : {}),
+      ...(row.retry_key ? { retryKey: row.retry_key } : {}),
     };
   }
   forMessage(threadId: string, messageId: string): CodexLoginDispatchReceipt | undefined {
@@ -151,37 +172,64 @@ export class CodexLoginLifecycleStore {
       .get(threadId, messageId) as { request_id: string } | undefined;
     return key && this.get(key.request_id);
   }
-  latestForThread(threadId: string): CodexLoginDispatchReceipt | undefined {
-    const key = this.db.prepare("SELECT request_id FROM codex_login_dispatch_receipts WHERE thread_id=? ORDER BY rowid DESC LIMIT 1")
-      .get(threadId) as { request_id: string } | undefined;
-    return key && this.get(key.request_id);
+  isManualRetryReplay(retryKey: string, requestId: string, fingerprint: string): boolean {
+    const row = this.db.prepare("SELECT request_id, request_fingerprint FROM codex_login_manual_retries WHERE retry_key=?")
+      .get(retryKey) as { request_id: string; request_fingerprint: string } | undefined;
+    if (!row) return false;
+    if (row.request_id !== requestId || row.request_fingerprint !== fingerprint)
+      throw new Error("这次 Codex 重试请求已用于另一条消息；没有重发。");
+    return true;
+  }
+  claimManualRetry(receipt: CodexLoginDispatchReceipt, retryKey: string, fingerprint: string): "claimed" | "replay" | "unavailable" {
+    this.db.exec("SAVEPOINT codex_manual_retry");
+    try {
+      this.assertRosterOpen(receipt.threadId);
+      let result: "claimed" | "replay" | "unavailable" = "unavailable";
+      if (this.isManualRetryReplay(retryKey, receipt.requestId, fingerprint)) result = "replay";
+      else if (receipt.messageId && receipt.status === "not_sent" &&
+          this.db.prepare(`UPDATE codex_login_dispatch_receipts SET status='accepted', retry_key=?
+            WHERE request_id=? AND thread_id=? AND message_id=? AND retry_key IS ? AND status='not_sent'
+              AND native_thread_id IS NULL AND native_turn_id IS NULL`)
+            .run(retryKey, receipt.requestId, receipt.threadId, receipt.messageId, receipt.retryKey ?? null).changes === 1) {
+        this.db.prepare("INSERT INTO codex_login_manual_retries (retry_key,request_id,request_fingerprint) VALUES (?,?,?)")
+          .run(retryKey, receipt.requestId, fingerprint);
+        result = "claimed";
+      }
+      this.db.exec("RELEASE codex_manual_retry");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO codex_manual_retry; RELEASE codex_manual_retry");
+      throw error;
+    }
   }
   attempt(requestId: string, threadId: string, rosterRevision: number, roleSelection: string | readonly string[], nativeThreadId: string,
-    mainBindingFingerprint?: string, scope?: "roster"): boolean {
+    mainBindingFingerprint?: string, scope?: "roster", retryKey?: string): boolean {
     const roles = typeof roleSelection === "string" ? [roleSelection] : roleSelection;
     if (!okToken(nativeThreadId) || !validRoleIds(roles, scope)) return false;
     return this.db.prepare(`UPDATE codex_login_dispatch_receipts SET native_thread_id=?, status='attempted'
       WHERE request_id=? AND thread_id=? AND roster_revision=? AND role_id=? AND role_ids_json IS ? AND role_scope IS ? AND status='accepted'
-        AND (main_binding_fingerprint IS NULL OR main_binding_fingerprint = ?)`)
-      .run(nativeThreadId, requestId, threadId, rosterRevision, roles[0]!, encodedRoleGroup(roles), scope ?? null, mainBindingFingerprint ?? null).changes === 1;
+        AND retry_key IS ? AND (main_binding_fingerprint IS NULL OR main_binding_fingerprint = ?)`)
+      .run(nativeThreadId, requestId, threadId, rosterRevision, roles[0]!, encodedRoleGroup(roles), scope ?? null, retryKey ?? null, mainBindingFingerprint ?? null).changes === 1;
   }
-  confirm(requestId: string, threadId: string, nativeThreadId: string, nativeTurnId: string): boolean {
+  confirm(requestId: string, threadId: string, nativeThreadId: string, nativeTurnId: string, retryKey?: string): boolean {
     if (!okToken(nativeTurnId)) return false;
     return this.db.prepare(`UPDATE codex_login_dispatch_receipts SET native_turn_id=?, status='confirmed'
-      WHERE request_id=? AND thread_id=? AND native_thread_id=? AND status='attempted'`)
-      .run(nativeTurnId, requestId, threadId, nativeThreadId).changes === 1;
+      WHERE request_id=? AND thread_id=? AND native_thread_id=? AND retry_key IS ? AND status='attempted'`)
+      .run(nativeTurnId, requestId, threadId, nativeThreadId, retryKey ?? null).changes === 1;
   }
-  settleLocalFailure(requestId: string, threadId: string): CodexLoginDispatchReceipt | undefined {
+  settleLocalFailure(requestId: string, threadId: string, retryKey?: string): CodexLoginDispatchReceipt | undefined {
     this.db.prepare(`UPDATE codex_login_dispatch_receipts
       SET status=CASE status WHEN 'accepted' THEN 'not_sent' ELSE 'unknown' END
-      WHERE request_id=? AND thread_id=? AND status IN ('accepted','attempted')`).run(requestId, threadId);
-    return this.get(requestId);
+      WHERE request_id=? AND thread_id=? AND retry_key IS ? AND status IN ('accepted','attempted')`).run(requestId, threadId, retryKey ?? null);
+    const receipt = this.get(requestId);
+    return receipt?.threadId === threadId && receipt.retryKey === retryKey ? receipt : undefined;
   }
   /** Absent native acknowledgment after restart never grants authority to replay. */
   confirmedUnfinalized(): CodexLoginDispatchReceipt[] {
     const rows = this.db.prepare(`SELECT receipt.request_id FROM codex_login_dispatch_receipts AS receipt
       INNER JOIN conversation_messages_v2 AS message ON message.conversation_id=receipt.thread_id AND message.message_id=receipt.message_id
-      WHERE receipt.status='confirmed' AND message.status='queued'`).all() as Array<{ request_id: string }>;
+      WHERE receipt.status='confirmed' AND message.is_deleted=0 AND
+        (message.status='queued' OR (receipt.retry_key IS NOT NULL AND message.status='failed'))`).all() as Array<{ request_id: string }>;
     return rows.flatMap(row => {
       const receipt = this.get(row.request_id);
       return receipt ? [receipt] : [];
@@ -326,6 +374,8 @@ export class CodexLoginLifecycleStore {
     }
   }
   removeDispatchHistory(threadId: string): void {
+    this.db.prepare(`DELETE FROM codex_login_manual_retries WHERE request_id IN
+      (SELECT request_id FROM codex_login_dispatch_receipts WHERE thread_id=?)`).run(threadId);
     this.db.prepare("DELETE FROM codex_login_dispatch_receipts WHERE thread_id=?").run(threadId);
   }
 }
