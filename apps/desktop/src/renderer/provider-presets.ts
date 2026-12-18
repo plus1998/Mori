@@ -1,3 +1,4 @@
+import { GEMINI_BASE_URL, GEMINI_CHAT, GEMINI_TTS } from "../shared/provider-endpoints";
 import type { ProviderConfigInput } from "../shared/ipc";
 import type { UpstreamApiCompat } from "../shared/api-compat";
 
@@ -105,6 +106,16 @@ const PROVIDER_PRESET_DEFINITIONS: ProviderPresetDefinition[] = [
       { requestPath: "/zen", apiCompat: "openai_responses" },
       { requestPath: "/zen", apiCompat: "openai_chat_completions" },
     ],
+  },
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    iconSrc: "./agent-icons/gemini.png",
+    baseUrl: GEMINI_BASE_URL,
+    ...GEMINI_CHAT,
+    endpointVariants: [GEMINI_CHAT, GEMINI_TTS],
+    defaultModel: "gemini-4-hydrogen",
+    apiKeyUrl: "https://aistudio.google.com/apikey",
   },
   {
     id: "deepseek",

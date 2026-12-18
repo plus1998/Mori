@@ -8,6 +8,14 @@ import {
 } from "./api-compat";
 import type { ProviderConfigInput, ProviderEndpoint } from "./ipc";
 
+export const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
+export const GEMINI_CHAT = {
+  apiCompat: "openai_chat_completions", requestPath: "/v1beta", version: "openai",
+} as const;
+export const GEMINI_TTS = {
+  apiCompat: "gemini_interactions", requestPath: "", version: "v1beta",
+} as const;
+
 const protocols: UpstreamApiCompat[] = [
   "anthropic",
   "openai_responses",
@@ -26,6 +34,22 @@ type Connection = Pick<
 export function protocolEndpoint(provider: Connection, id: string): ProviderEndpoint | undefined {
   const apiCompat = protocols.find((protocol) => id === "protocol:" + protocol);
   if (!apiCompat) return undefined;
+  // The official chat adapter adds /openai after the native API version.
+  if (provider.baseUrl.trim().replace(/\/+$/, "") === GEMINI_BASE_URL) {
+    const routes = [GEMINI_CHAT, GEMINI_TTS];
+    const route = routes.find((entry) => entry.apiCompat === apiCompat);
+    if (route && routes.some((entry) =>
+      entry.requestPath === (provider.requestPath ?? "") && entry.version === provider.version
+    )) {
+      return {
+        id,
+        name: API_COMPAT_THEME[apiCompat].label,
+        baseUrl: provider.baseUrl,
+        ...route,
+        ...(provider.tokenCountMode ? { tokenCountMode: provider.tokenCountMode } : {}),
+      };
+    }
+  }
   let requestPath = provider.requestPath ?? "";
   if (apiCompat !== "anthropic" && requestPath === "/anthropic") requestPath = "";
   if (apiCompat !== "anthropic" && requestPath === "/apps/anthropic") requestPath = "/compatible-mode";

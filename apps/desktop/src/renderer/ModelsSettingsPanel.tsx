@@ -182,6 +182,7 @@ const OFFICIAL_PROVIDER_HOSTS: Record<string, { label: string; iconSrc: string }
   "api.typesafe.ai": { label: "TypeSafe (Jev)", iconSrc: "./provider-icons/system-one.png" },
   "api.openai.com": { label: "OpenAI", iconSrc: "./provider-icons/openai.svg" },
   "api.anthropic.com": { label: "Anthropic", iconSrc: "./provider-icons/claude.ico" },
+  "generativelanguage.googleapis.com": { label: "Google Gemini", iconSrc: "./agent-icons/gemini.png" },
   "api.deepseek.com": { label: "DeepSeek", iconSrc: "./provider-icons/deepseek.ico" },
   "api.minimax.io": { label: "MiniMax", iconSrc: "./provider-icons/minimax.ico" },
   "api.moonshot.cn": { label: "Kimi", iconSrc: "./provider-icons/kimi.ico" },
@@ -1279,6 +1280,11 @@ function ProviderEditorModal({
         apiCompat: variant.apiCompat,
         requestPath: variant.requestPath,
         version: variant.version ?? selectedPreset.version,
+        ...(!isChatApiCompat(nextApiCompat)
+          ? { defaultModel: "" }
+          : !isChatApiCompat(current.apiCompat ?? "anthropic")
+            ? { defaultModel: selectedPreset.defaultModel }
+            : {}),
       }));
       return;
     }

@@ -11,8 +11,9 @@ import { synthesizeSpeech, testTtsCandidate } from "../src/main/tts-client";
 import { TtsMcpGateway } from "../src/main/tts-mcp-gateway";
 import { TtsReadAloudService } from "../src/main/tts-read-aloud";
 import { DEFAULT_TTS_PROFILE_ID, TtsStore } from "../src/main/tts-store";
-import { DOUBAO_TTS_3_MODEL, DOUBAO_TTS_3_VOICES, defaultReadAloudVoice } from "../src/shared/tts";
+import { DOUBAO_TTS_3_MODEL, DOUBAO_TTS_3_VOICES, defaultReadAloudVoice, defaultTtsModel } from "../src/shared/tts";
 import { createTestProviderSecretCodec } from "./helpers/provider-secret-codec";
+import { getProviderPresetById, findPresetEndpointVariant } from "../src/renderer/provider-presets";
 
 const cleanups: (() => void | Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -29,6 +30,32 @@ function fixture() {
   const store = new TtsStore(db, codec, catalog);
   return { db, codec, providers, catalog, store };
 }
+
+test("Google Gemini shares credentials across chat and native speech endpoints", () => {
+  const { providers, catalog } = fixture();
+  const preset = getProviderPresetById("gemini")!;
+  const speech = findPresetEndpointVariant(preset, "gemini_interactions")!;
+  expect(speech.version).toBe("v1beta");
+  for (const primary of [preset, speech]) {
+    const provider = providers.saveProvider({
+      name: preset.name, baseUrl: preset.baseUrl, enabled: true, apiKey: "test-key",
+      requestPath: primary.requestPath, version: primary.version ?? preset.version,
+      apiCompat: primary.apiCompat, defaultModel: primary === preset ? preset.defaultModel : "",
+    });
+    const reader = providers.saveCandidateModel({
+      providerId: provider.id, modelId: defaultTtsModel("gemini"),
+      endpointId: primary === preset ? "protocol:gemini_interactions" : "default",
+    });
+    expect(ttsCandidateConfig(catalog.resolve(reader.id, "tts"))).toMatchObject({
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "test-key",
+    });
+    const chat = providers.saveCandidateModel({
+      providerId: provider.id, modelId: preset.defaultModel,
+      endpointId: primary === preset ? "default" : "protocol:openai_chat_completions",
+    });
+    expect(chat).toMatchObject({ requestPath: "/v1beta", version: "openai" });
+  }
+});
 
 function candidate(
   endpoint: string,
