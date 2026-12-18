@@ -187,6 +187,13 @@ test("validates persisted cached quotas and rejects malformed payloads", () => {
   })).toBeUndefined();
 });
 
+// Cached and warm ACP queries require a discoverable CLI, but must never launch a cold process.
+async function installQuotaTestCli(root: string) {
+  const windows = process.platform === "win32";
+  await fs.writeFile(path.join(root, windows ? "agy.exe" : "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  process.env.PATH = root + path.delimiter + (process.env.PATH ?? "");
+}
+
 test("loads persisted quota in list() and serves aged cache on non-forced queryQuota()", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-quota-test-"));
   const accountId = "agy_00000000-0000-4000-8000-000000000001";
@@ -203,7 +210,9 @@ test("loads persisted quota in list() and serves aged cache on non-forced queryQ
       },
     ],
   };
+  const previousPath = process.env.PATH;
   try {
+    await installQuotaTestCli(root);
     const accountDir = path.join(root, accountId);
     const cliDir = path.join(accountDir, "antigravity-cli");
     await fs.mkdir(cliDir, { recursive: true, mode: 0o700 });
@@ -222,12 +231,12 @@ test("loads persisted quota in list() and serves aged cache on non-forced queryQ
     expect(listed).toHaveLength(1);
     expect(listed[0]?.quota).toEqual(agedQuota);
 
-    if (process.platform === "darwin") {
-      // Non-forced queryQuota returns the persisted cache even when older than 60s without invoking agy.
-      const queried = await manager.queryQuota(accountId, false, generation);
-      expect(queried).toEqual(agedQuota);
-    }
+    // Non-forced queryQuota returns the persisted cache even when older than 60s without invoking agy.
+    const queried = await manager.queryQuota(accountId, false, generation);
+    expect(queried).toEqual(agedQuota);
   } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
     await fs.rm(root, { recursive: true, force: true });
   }
 });
@@ -420,7 +429,9 @@ test("queryQuota prefers warm ACP /usage fast path and updates cache + broadcast
   const generation = "gen-fast-1";
   const broadcasted: unknown[] = [];
   let proxyCalls = 0;
+  const previousPath = process.env.PATH;
   try {
+    await installQuotaTestCli(root);
     const accountDir = path.join(root, accountId);
     const cliDir = path.join(accountDir, "antigravity-cli");
     await fs.mkdir(cliDir, { recursive: true, mode: 0o700 });
@@ -483,6 +494,8 @@ test("queryQuota prefers warm ACP /usage fast path and updates cache + broadcast
     expect(broadcasted).toHaveLength(2);
     await expect(manager.queryQuota(accountId, "dispatch", "another-generation")).rejects.toThrow("sign-in changed");
   } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
     await fs.rm(root, { recursive: true, force: true });
   }
 });
@@ -496,7 +509,9 @@ test("refreshQuotaAfterUsage enforces 3-minute cooldown, uses warm ACP only, and
   let warmCalls = 0;
   let warmShouldFail = false;
   let remainingPercent = 82;
+  const previousPath = process.env.PATH;
   try {
+    await installQuotaTestCli(root);
     const accountDir = path.join(root, accountId);
     const cliDir = path.join(accountDir, "antigravity-cli");
     await fs.mkdir(cliDir, { recursive: true, mode: 0o700 });
@@ -551,6 +566,8 @@ test("refreshQuotaAfterUsage enforces 3-minute cooldown, uses warm ACP only, and
     expect(proxyCalls).toBe(0);
     expect(broadcasted).toHaveLength(2);
   } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
     await fs.rm(root, { recursive: true, force: true });
   }
 });
