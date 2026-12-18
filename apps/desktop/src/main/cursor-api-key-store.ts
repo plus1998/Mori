@@ -408,7 +408,7 @@ export class CursorApiKeyStore {
       .get(id) as unknown as CursorApiKeyRow | undefined;
   }
 
-  private get(id: string): CursorApiKeyView {
+  get(id: string): CursorApiKeyView {
     const row = this.getRow(id);
     if (!row) throw new Error("找不到 Grok API Key。");
     return this.toView(row);

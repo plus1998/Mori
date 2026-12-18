@@ -1,3 +1,4 @@
+import { selectDispatch } from "../src/main/operator-dispatch-selection";
 import { describe, expect, test } from "bun:test";
 import type {
   ChannelAddress,
@@ -361,6 +362,47 @@ describe("OperatorDispatchService", () => {
     } finally {
       store.close();
     }
+  });
+
+  test("IM uses the next eligible cross-Harness candidate only for a new thread", async () => {
+    const store = new OperatorStore(":memory:", createTestSecretCodec());
+    const registry = new IMChannelRegistry({
+      onMessage: async () => {}, onCardAction: async () => ({}), onStatusChanged: () => {},
+    });
+    registry.register(new RecordingFeishuAdapter());
+    const requests: DispatchStartThreadRequest[] = [];
+    const projectPath = "/work/dispatch";
+    let selections = 0;
+    const dispatcher = new OperatorDispatchService({
+      store, registry, getPolicy: () => DEFAULT_OPERATOR_POLICY_BUNDLE,
+      getProjectProfile: path => store.getProjectProfile(path),
+      selectDispatch: path => {
+        selections++;
+        return selectDispatch({
+          coreKind: "codex", accountId: "a", bashReviewMode: "always",
+          additionalCandidates: [{ coreKind: "acp", antigravityAccountId: "b", modelId: "gemini" }],
+        }, path, store.getProjectProfile(path), async candidate => ({
+          candidate, quota: candidate.accountId ? { blocked: "周剩余额度低于 5%" } : { weekly: 50 },
+        }));
+      },
+      startProjectThread: async req => {
+        requests.push(req);
+        return { threadId: "new", title: "new", status: "running" };
+      },
+      sendToProjectThread: async () => ({}),
+      getThreadSnapshot: id => ({ id, workspacePath: projectPath, status: "running", title: "old", message: "" }),
+    });
+    try {
+      store.saveProjectProfile({ projectPath, displayName: "Dispatch", enabledForOperator: true });
+      const job = { principal: store.getPrincipal(OWNER_PRINCIPAL_ID)!, approvedByPrincipalId: OWNER_PRINCIPAL_ID,
+        originChannelId: "feishu:default", originAddress: SAMPLE_ADDRESS, projectPath, mode: "execute" as const, promptBrief: "检查" };
+      await dispatcher.enqueueAndMaybeStart(job);
+      expect(requests[0]).toMatchObject({ coreKind: "acp", antigravityAccountId: "b", modelId: "gemini", bashReviewMode: "always" });
+      expect(requests[0]?.accountId).toBeUndefined();
+      const reused = await dispatcher.enqueueAndMaybeStart({ ...job, targetThreadId: "old" });
+      expect(reused.status).toBe("running");
+      expect(selections).toBe(1);
+    } finally { store.close(); }
   });
 
   test("resolves Harness + Provider + Model + ACP/Codex Account + allow_all (完全访问) across policy global defaults and project overrides", async () => {

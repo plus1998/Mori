@@ -677,7 +677,7 @@ const api = {
   listAntigravityAgents(accountId?: string, workspacePath?: string): Promise<import("../shared/ipc").AntigravityAgentsListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAgentsList, accountId, workspacePath);
   },
-  queryAntigravityAccountQuota(id: string, force = true, loginGeneration?: string): Promise<import("../shared/ipc").AntigravityAccountQuota> {
+  queryAntigravityAccountQuota(id: string, force: boolean | "dispatch" = true, loginGeneration?: string): Promise<import("../shared/ipc").AntigravityAccountQuota> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityQuotaQuery, id, force, loginGeneration);
   },
   onAntigravityQuotaChanged(callback: (event: import("../shared/ipc").AntigravityQuotaChange) => void): () => void {
@@ -760,8 +760,8 @@ const api = {
   listCursorApiKeys(): Promise<CursorApiKeyView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeysList);
   },
-  queryCursorAccountQuota(id: string): Promise<CursorAccountQuotaResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountQueryQuota, id);
+  queryCursorAccountQuota(id: string, reason: "manual" | "dispatch" = "manual"): Promise<CursorAccountQuotaResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountQueryQuota, id, reason);
   },
   openCursorAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountOpenWeb, id, engine);
@@ -1202,7 +1202,7 @@ const api = {
   openAIAccountsUltrafastModels(accountId: string): Promise<string[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsUltrafastModels, { accountId });
   },
-  openAIAccountsQueryQuota(accountId: string, reason: "manual" | "view" | "switch" | "reset" = "manual"): Promise<OpenAIAccountQuota> {
+  openAIAccountsQueryQuota(accountId: string, reason: "manual" | "view" | "switch" | "reset" | "dispatch" = "manual"): Promise<OpenAIAccountQuota> {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsQueryQuota, { accountId, reason });
   },
 

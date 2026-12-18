@@ -138,3 +138,35 @@ test("an ordinary 401 remains retryable rather than permanently requiring login"
   now += 5 * 60_000;
   expect(policy.check("a", "auth", undefined, "view")).toBe("query");
 });
+
+test("dispatch keeps the latest quota even below 5%, bypasses cooldown at reset, and respects manual refresh", () => {
+  let now = start;
+  const policy = new CodexQuotaRefreshPolicy(() => now);
+  const cached = quota();
+  const short = cached.rateLimit.primaryWindow!;
+  short.resetAt = (start + 600_000) / 1000;
+  const week = { ...short, limitWindowSeconds: 604800, usedPercent: 90 };
+  cached.rateLimit.secondaryWindow = week;
+  const check = () => policy.check("a", "auth", cached, "dispatch");
+  now = start + 299_999;
+  expect(check()).toBe("cached");
+  now++;
+  expect(check()).toBe("cached");
+  week.usedPercent = 97;
+  now = start + 59_999;
+  expect(check()).toBe("cached");
+  expect(policy.check("a", "auth", cached, "manual")).toBe("query");
+  now++;
+  expect(check()).toBe("cached");
+  now = start + 5000;
+  policy.succeed("a", "auth");
+  short.resetAt = (start + 5000) / 1000;
+  expect(check()).toBe("query");
+  short.resetAt = 0;
+  short.resetAfterSeconds = 5;
+  expect(check()).toBe("query");
+  short.resetAfterSeconds = 6;
+  expect(check()).toBe("cached");
+  week.resetAt = (start + 5000) / 1000;
+  expect(check()).toBe("query");
+});

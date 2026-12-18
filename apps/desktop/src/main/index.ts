@@ -1,3 +1,5 @@
+import { CursorQuotaRequests } from "./dispatch-quota-refresh";
+import { createDispatchProbe } from "./operator-dispatch-probe";
 import { AcpChildObservationRecorder } from "./acp-child-observation";
 import { appendAgyChildObservation } from "./agy-child-observation";
 import { claudePickedRoleHint } from "./claude-subagent-picker-hint";
@@ -8192,7 +8194,7 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(
     IPC_CHANNELS.antigravityQuotaQuery,
     (id: unknown, force?: unknown, generation?: unknown) =>
-      antigravityAccounts.queryQuota(id, force !== false, typeof generation === "string" ? generation : undefined),
+      antigravityAccounts.queryQuota(id, force === "dispatch" ? "dispatch" : force !== false, typeof generation === "string" ? generation : undefined),
   );
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
     antigravityAccounts.start(id, mode, refreshToken));
@@ -11355,6 +11357,7 @@ async function registerIpcHandlers(): Promise<void> {
       ),
   });
 
+  const cursorQuotaRequests = new CursorQuotaRequests();
   moriAssistantManager = new MoriAssistantManager({
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
@@ -11457,6 +11460,51 @@ async function registerIpcHandlers(): Promise<void> {
         }
         return options;
       },
+      createDispatchProbe: () => {
+        let selectableCodexIds: Set<string> | undefined;
+        let codexCatalog: Promise<string[]> | undefined;
+        return createDispatchProbe({
+          defaults: buildTaskRuntimeDefaults,
+          checkRoute: (candidate, workspacePath) => {
+            const config = buildTaskRuntimeDefaults(candidate.coreKind, workspacePath);
+            if (candidate.providerId && candidate.modelId) {
+              config.mainAgentModelOverride = resolveDispatchModelReference(providerStore, candidate.providerId, candidate.modelId);
+            }
+            const settings = getModelSettingsSnapshot();
+            const resolved = resolveRuntimeConfigForThreadConfig(settings, materializeThreadRuntimeConfig(settings, config));
+            if (!resolved.ok) throw new Error(resolved.reason);
+          },
+          codex: async (id) => {
+            const service = await getOpenAIAccountService();
+            selectableCodexIds ??= new Set(service.listAccountChoicesReadonly().filter(a => a.selectable).map(a => a.accountId));
+            if (!selectableCodexIds.has(id)) throw new Error("Codex 账号不可用");
+            codexCatalog ??= getCodexModelCatalogService().listModels()
+              .then(models => models.filter(m => !m.hidden).map(m => m.modelId));
+            const [quota, models] = await Promise.all([service.queryQuota(id, "dispatch"), codexCatalog]);
+            return { quota, models };
+          },
+          agy: async (id) => {
+            const generation = await antigravityAccounts.assertReady(id);
+            const [quota, catalog] = await Promise.all([
+              antigravityAccounts.queryQuota(id, "dispatch", generation), listAntigravityCatalog(id),
+            ]);
+            await antigravityAccounts.assertThreadReady(id, generation);
+            return { quota, catalog };
+          },
+          defaultCursor: () => cursorApiKeyStore.firstCredential()?.accountId,
+          cursor: async (id) => {
+            const credential = cursorApiKeyStore.credentialForAccount(id);
+            if (credential.kind === "apiKey") return undefined;
+            const result = await queryCursorQuota(id, "dispatch");
+            if (!result.ok) throw new Error("Cursor 额度查询失败 · " + result.code);
+            return result.quota;
+          },
+          cursorModels: async (id) => {
+            const credential = cursorApiKeyStore.credentialForAccount(id);
+            return listCursorAcpModels({ env: await cursorCredentialEnv(credential) });
+          },
+        });
+      },
       listDispatchModelOptions: () => {
         const options: import("../shared/im-operator").OperatorDispatchModelOption[] = [];
         for (const provider of providerStore.listProviders()) {
@@ -11488,6 +11536,7 @@ async function registerIpcHandlers(): Promise<void> {
           for (const acc of openAiService.listAccountChoicesReadonly()) {
             options.push({
               kind: "codex_chatgpt",
+              unavailable: !acc.selectable,
               id: acc.accountId,
               label: `Codex: ${acc.label || acc.accountId}${acc.selectable ? "" : ` (${acc.authState})`}`,
             });
@@ -11500,6 +11549,8 @@ async function registerIpcHandlers(): Promise<void> {
           for (const acc of agyList) {
             options.push({
               kind: "antigravity",
+              unavailable: !acc.connected,
+              ...(acc.loginGeneration ? { loginGeneration: acc.loginGeneration } : {}),
               id: acc.id,
               label: `Antigravity: ${acc.name || acc.email || acc.id}${acc.connected ? " (已登录)" : " (未登录)"}`,
             });
@@ -11511,6 +11562,9 @@ async function registerIpcHandlers(): Promise<void> {
           for (const acc of cursorApiKeyStore.list()) {
             options.push({
               kind: "cursor",
+              unavailable: !acc.enabled || acc.oauthExpiresAt === 0,
+              version: acc.updatedAt,
+              quotaUnsupported: acc.oauthExpiresAt === undefined,
               id: acc.id,
               label: `Cursor: ${acc.name || acc.id}`,
             });
@@ -11562,19 +11616,11 @@ async function registerIpcHandlers(): Promise<void> {
                 request.providerId && request.modelId
                   ? { providerId: request.providerId, modelId: request.modelId }
                   : selection?.mainModel ?? runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
-              if (selection && targetModel && targetModel.providerId === "openai") {
-                runtimeConfig = {
-                  ...runtimeConfig,
-                  orchestrationSelection: {
-                    ...selection,
-                    mainModel: withCodexLoginAccount(targetModel, request.accountId),
-                  },
-                };
-              } else if (request.providerId && request.modelId) {
-                runtimeConfig.mainAgentModelOverride = resolveDispatchModelReference(
-                  providerStore, request.providerId, request.modelId,
-                );
-              }
+              if (!selection || targetModel?.providerId !== "openai") throw new Error("请为 Codex 登录账号选择可用模型。");
+              runtimeConfig.orchestrationSelection = {
+                ...selection, mainModel: withCodexLoginAccount(targetModel, request.accountId),
+              };
+              delete runtimeConfig.mainAgentModelOverride;
             } else if (request.providerId && request.modelId) {
               runtimeConfig.mainAgentModelOverride = resolveDispatchModelReference(
                 providerStore, request.providerId, request.modelId,
@@ -12234,10 +12280,9 @@ async function registerIpcHandlers(): Promise<void> {
         : cursorApiKeyStore.quotaSnapshot(),
     };
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
+  async function queryCursorQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
     if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
-    const account = cursorApiKeyStore.list().find((item) => item.id === id);
-    if (!account) throw new Error("找不到 Grok 账号。");
+    const account = cursorApiKeyStore.get(id);
     if (account.oauthExpiresAt === undefined) {
       return { ok: false as const, code: "quotaUnavailable" as const };
     }
@@ -12251,34 +12296,37 @@ async function registerIpcHandlers(): Promise<void> {
     if (credential.kind !== "oauth") {
       return { ok: false as const, code: "quotaUnavailable" as const };
     }
-    try {
-      const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
-        cursorOAuthCredentials.tokens(id),
-        cursorProxyEnv(credential.proxy),
-      ]);
-      const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
-      if (cliResult.ok) {
-        cursorApiKeyStore.saveQuota(id, cliResult.quota);
-        desktopEventCenter.publish({
-          kind: "grok-quota.changed",
-          payload: { accountId: id },
-          aggregateKey: "grok-accounts",
+    return cursorQuotaRequests.query(account, reason, async () => {
+      try {
+        const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
+          cursorOAuthCredentials.tokens(id),
+          cursorProxyEnv(credential.proxy),
+        ]);
+        const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
+        if (cliResult.ok) {
+          cursorApiKeyStore.saveQuota(id, cliResult.quota);
+          desktopEventCenter.publish({
+            kind: "grok-quota.changed",
+            payload: { accountId: id },
+            aggregateKey: "grok-accounts",
+          });
+          return cliResult;
+        }
+        logEcoDiag("cursor-account.cli-quota.non-ok", {
+          accountId: id,
+          code: cliResult.code,
         });
         return cliResult;
+      } catch (error) {
+        const message = errorMessage(error);
+        logEcoDiag("cursor-account.cli-quota.failed", { accountId: id, error: message });
+        return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
+          ? { ok: false as const, code: "quotaLoginRequired" as const }
+          : { ok: false as const, code: "quotaRequestFailed" as const };
       }
-      logEcoDiag("cursor-account.cli-quota.non-ok", {
-        accountId: id,
-        code: cliResult.code,
-      });
-      return cliResult;
-    } catch (error) {
-      const message = errorMessage(error);
-      logEcoDiag("cursor-account.cli-quota.failed", { accountId: id, error: message });
-      return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
-        ? { ok: false as const, code: "quotaLoginRequired" as const }
-        : { ok: false as const, code: "quotaRequestFailed" as const };
-    }
-  });
+    });
+  }
+  registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, queryCursorQuota);
   registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown, engine?: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
     if (engine === "builtin") {
@@ -13102,9 +13150,9 @@ async function registerIpcHandlers(): Promise<void> {
     return (await getOpenAIAccountService()).listUltrafastModels(payload.accountId.trim());
   });
 
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsQueryQuota, async (payload: { accountId: string; reason?: "manual" | "view" | "switch" | "reset" }) => {
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsQueryQuota, async (payload: { accountId: string; reason?: "manual" | "view" | "switch" | "reset" | "dispatch" }) => {
     if (!payload || typeof payload.accountId !== "string" || !payload.accountId.trim() ||
-      (payload.reason !== undefined && !["manual", "view", "switch", "reset"].includes(payload.reason))) {
+      (payload.reason !== undefined && !["manual", "view", "switch", "reset", "dispatch"].includes(payload.reason))) {
       throw new Error("额度查询参数无效。");
     }
     return (await getOpenAIAccountService()).queryQuota(payload.accountId, payload.reason ?? "manual");

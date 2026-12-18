@@ -452,7 +452,12 @@ test("queryQuota prefers warm ACP /usage fast path and updates cache + broadcast
       },
     );
 
-    const quota = await manager.queryQuota(accountId, true, generation);
+    const [quota, concurrent] = await Promise.all([
+      manager.queryQuota(accountId, "dispatch", generation),
+      manager.queryQuota(accountId, "dispatch", generation),
+    ]);
+    expect(concurrent).toEqual(quota);
+    expect(await manager.queryQuota(accountId, "dispatch", generation)).toEqual(quota);
     expect(proxyCalls).toBe(0);
     expect(quota.windows).toEqual([
       {
@@ -474,6 +479,9 @@ test("queryQuota prefers warm ACP /usage fast path and updates cache + broadcast
     ]);
     expect(broadcasted).toHaveLength(1);
     expect(broadcasted[0]).toMatchObject({ accountId, loginGeneration: generation, quota });
+    await manager.queryQuota(accountId, true, generation);
+    expect(broadcasted).toHaveLength(2);
+    await expect(manager.queryQuota(accountId, "dispatch", "another-generation")).rejects.toThrow("sign-in changed");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

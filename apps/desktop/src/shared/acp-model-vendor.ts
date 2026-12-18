@@ -97,3 +97,9 @@ export function resolveAcpComposerTriggerLabel(
   const currentName = current?.displayName?.trim();
   return currentName || defaultLabel;
 }
+
+export const antigravityQuotaGroups: Partial<Record<AcpModelVendor, string>> = {
+  google: "gemini models",
+  anthropic: "claude and gpt models",
+  gpt: "claude and gpt models",
+};

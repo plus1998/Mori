@@ -1,3 +1,4 @@
+import { projectDefaults, type DispatchSelection } from "./operator-dispatch-selection";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { CoreKind } from "@eco/runtime/core-runtime";
@@ -38,39 +39,7 @@ export function resolveProjectDispatchDefaults(
   policy: OperatorPolicyBundle,
   profile?: ProjectProfileRecord,
 ): OperatorDispatchDefaults {
-  const globalDefaults = policy.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS;
-  const coreKind: CoreKind = profile?.defaultCoreKind ?? globalDefaults.coreKind;
-  const sameHarnessAsGlobal = !profile?.defaultCoreKind || profile.defaultCoreKind === globalDefaults.coreKind;
-
-  const providerId =
-    profile?.defaultProviderId ?? (sameHarnessAsGlobal ? globalDefaults.providerId : undefined);
-  const modelId =
-    profile?.defaultModelId ??
-    (profile?.defaultProviderId
-      ? undefined
-      : sameHarnessAsGlobal
-        ? globalDefaults.modelId
-        : undefined);
-  const accountId =
-    profile?.defaultAccountId ?? (sameHarnessAsGlobal ? globalDefaults.accountId : undefined);
-  const antigravityAccountId =
-    profile?.defaultAntigravityAccountId ??
-    (sameHarnessAsGlobal ? globalDefaults.antigravityAccountId : undefined);
-  const cursorAccountId =
-    profile?.defaultCursorAccountId ??
-    (sameHarnessAsGlobal ? globalDefaults.cursorAccountId : undefined);
-  const bashReviewMode: BashReviewMode =
-    profile?.defaultBashReviewMode ?? globalDefaults.bashReviewMode ?? "allow_all";
-
-  return {
-    coreKind,
-    ...(providerId ? { providerId } : {}),
-    ...(modelId ? { modelId } : {}),
-    ...(accountId ? { accountId } : {}),
-    ...(antigravityAccountId ? { antigravityAccountId } : {}),
-    ...(cursorAccountId ? { cursorAccountId } : {}),
-    bashReviewMode,
-  };
+  return projectDefaults(policy.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS, profile);
 }
 
 export interface DispatchStartThreadResult {
@@ -99,6 +68,7 @@ export interface OperatorDispatchServiceDeps {
   store: OperatorStore;
   registry: IMChannelRegistry;
   getPolicy(): OperatorPolicyBundle;
+  selectDispatch?(projectPath: string): Promise<DispatchSelection>;
   getProjectProfile(projectPath: string): ProjectProfileRecord | undefined;
   startProjectThread(request: DispatchStartThreadRequest): Promise<DispatchStartThreadResult>;
   sendToProjectThread(input: {
@@ -386,7 +356,20 @@ export class OperatorDispatchService {
       } else {
         const useWorktree =
           current.mode === "execute" && (profile?.useWorktreeForIm ?? true);
-        const resolved = resolveProjectDispatchDefaults(this.deps.getPolicy(), profile);
+        const resolved = this.deps.selectDispatch
+          ? await this.deps.selectDispatch(current.projectPath)
+          : { ...resolveProjectDispatchDefaults(this.deps.getPolicy(), profile), skipped: [] };
+        // Account and model probes can outlive cancellation or an authorization change.
+        const active = this.deps.store.getDispatchJob(current.id);
+        if (active?.status !== "starting") return;
+        if (active.principalId !== current.principalId) throw new Error("授权该任务的账号已解除主人绑定。");
+        this.requireEnabledProject(current.projectPath);
+        if (resolved.additionalCandidates?.length) throw new Error("派发额度服务未就绪");
+        if (current.batchId) this.deps.store.appendTraceStep({
+          batchId: current.batchId, stage: "agent_exec", status: "ok",
+          summary: "已选择任务 Agent · " + resolved.coreKind,
+          detail: { jobId: current.id, ...resolved },
+        });
         const started = await this.deps.startProjectThread({
           workspacePath: current.projectPath,
           prompt: promptWithTodo,
@@ -502,6 +485,7 @@ export class OperatorDispatchService {
       }
       this.deps.onChanged?.();
     } catch (error) {
+      if (this.deps.store.getDispatchJob(current.id)?.status === "cancelled") return;
       const msg = error instanceof Error ? error.message : String(error);
       current = {
         ...current,

@@ -1,6 +1,6 @@
+import { OperatorDispatchEditor } from "./OperatorDispatchEditor";
 import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
 import { moriOperatorUiText } from "./mori-ui-copy";
-import type { CoreKind } from "@eco/runtime/core-runtime";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -27,7 +27,6 @@ import {
   X,
 } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BashReviewMode } from "../shared/bash-review-ui";
 import type { ChannelChatSummary } from "../shared/im-channel";
 import {
   DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
@@ -188,6 +187,7 @@ export function MoriOperatorSetupWizard({
   const publishedDispatch = publishedBundle.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS;
   const [dispatchForm, setDispatchForm] = useState<OperatorDispatchDefaults>(publishedDispatch);
   const dispatchDirtyRef = useRef(false);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
   useEffect(() => {
     if (!dispatchDirtyRef.current) {
       setDispatchForm(publishedBundle.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS);
@@ -1256,93 +1256,12 @@ export function MoriOperatorSetupWizard({
                 ) : null}
 
                 {/* Collapsible Dispatch Defaults */}
-                <details className="mori-op-wizard-details">
-                  <summary>
-                    {moriOperatorUiText("高级（可选）：任务 Agent 默认派发预设 · 当前")} {dispatchForm.coreKind} /{" "}
-                    {dispatchForm.bashReviewMode === "allow_all"
-                      ? "完全访问"
-                      : dispatchForm.bashReviewMode === "auto"
-                        ? "AI 自动审批"
-                        : "每次确认"}
-                  </summary>
-                  <div className="mori-op-wizard-form-grid" style={{ marginTop: 10 }}>
-                    <label className="mori-op-wizard-field">
-                      <span>{moriOperatorUiText("默认 Harness")}</span>
-                      <SettingsSelect
-                        value={dispatchForm.coreKind}
-                        onChange={(e) => {
-                          dispatchDirtyRef.current = true;
-                          setDispatchForm({
-                            coreKind: e.target.value as CoreKind,
-                            bashReviewMode: dispatchForm.bashReviewMode,
-                          });
-                        }}
-                      >
-                        <option value="codex">Codex (codex)</option>
-                        <option value="claude">Claude Code (claude)</option>
-                        <option value="pi">Pi (pi)</option>
-                        <option value="acp">ACP (Antigravity / Cursor)</option>
-                      </SettingsSelect>
-                    </label>
-                    <label className="mori-op-wizard-field">
-                      <span>{moriOperatorUiText("默认执行权限")}</span>
-                      <SettingsSelect
-                        value={dispatchForm.bashReviewMode}
-                        onChange={(e) => {
-                          dispatchDirtyRef.current = true;
-                          setDispatchForm((prev) => ({
-                            ...prev,
-                            bashReviewMode: e.target.value as BashReviewMode,
-                          }));
-                        }}
-                      >
-                        <option value="allow_all">{moriOperatorUiText("完全访问 (allow_all)")}</option>
-                        <option value="auto">{moriOperatorUiText("AI 自动审批 (auto)")}</option>
-                        <option value="always">{moriOperatorUiText("每次确认 (always)")}</option>
-                      </SettingsSelect>
-                    </label>
-                    {dispatchForm.coreKind !== "acp" ? (
-                      <label className="mori-op-wizard-field">
-                        <span>{moriOperatorUiText("默认服务商 + 模型")}</span>
-                        <SettingsSelect
-                          value={
-                            dispatchForm.providerId && dispatchForm.modelId
-                              ? `${dispatchForm.providerId}::${dispatchForm.modelId}`
-                              : ""
-                          }
-                          onChange={(e) => {
-                            dispatchDirtyRef.current = true;
-                            const val = e.target.value;
-                            if (!val) {
-                              setDispatchForm((prev) => {
-                                const next = { ...prev };
-                                delete next.providerId;
-                                delete next.modelId;
-                                return next;
-                              });
-                              return;
-                            }
-                            const sep = val.indexOf("::");
-                            setDispatchForm((prev) => ({
-                              ...prev,
-                              providerId: val.slice(0, sep),
-                              modelId: val.slice(sep + 2),
-                            }));
-                          }}
-                        >
-                          <option value="">{moriOperatorUiText("跟随桌面端默认模型")}</option>
-                          {operatorSnapshot.dispatchModelOptions.map((opt) => {
-                            const val = `${opt.providerId}::${opt.modelId}`;
-                            return (
-                              <option key={val} value={val}>
-                                {opt.providerName} / {opt.displayName}
-                              </option>
-                            );
-                          })}
-                        </SettingsSelect>
-                      </label>
-                    ) : null}
-                  </div>
+                <details className="mori-op-wizard-details" open={dispatchOpen} onToggle={e => setDispatchOpen(e.currentTarget.open)}>
+                  <summary>{moriOperatorUiText("任务 Agent 全局默认派发预设")} · {1 + (dispatchForm.additionalCandidates?.length ?? 0)}</summary>
+                  {dispatchOpen && <OperatorDispatchEditor snapshot={operatorSnapshot} value={dispatchForm} onChange={next => {
+                    dispatchDirtyRef.current = true;
+                    setDispatchForm(next);
+                  }}/>}
                 </details>
               </section>
             </div>

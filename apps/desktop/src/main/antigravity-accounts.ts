@@ -1,3 +1,4 @@
+import { canReuseDispatchQuota } from "./dispatch-quota-refresh";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
@@ -988,6 +989,8 @@ export class AntigravityAccounts {
       return undefined;
     }
     if (!parsed) return undefined;
+    const latest = this.quotaCache.get(key);
+    if (latest) return latest;
     this.quotaCache.set(key, parsed);
     return parsed;
   }
@@ -1007,7 +1010,7 @@ export class AntigravityAccounts {
     }
   }
 
-  async queryQuota(id: unknown, force = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
+  async queryQuota(id: unknown, force: boolean | "dispatch" = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     const generation = await this.assertReady(id);
     if (expectedGeneration !== undefined && generation !== expectedGeneration) {
@@ -1016,9 +1019,12 @@ export class AntigravityAccounts {
     const key = JSON.stringify([id, generation]);
     const existing = this.quotaRequests.get(key);
     if (existing) return existing;
-    if (!force) {
+    if (force !== true) {
       const cached = await this.readCachedQuota(id, generation);
-      if (cached) return cached;
+      // Another dispatch or a manual refresh may have started while reading the disk cache.
+      const pending = this.quotaRequests.get(key);
+      if (pending) return pending;
+      if (cached && (force === false || canReuseDispatchQuota(cached))) return cached;
     }
     const request = this.readQuota(id, generation).then(async quota => {
       this.quotaCache.set(key, quota);

@@ -63,7 +63,7 @@ export interface IMChannelPublicRecord {
   updatedAt: string;
 }
 
-export interface OperatorDispatchDefaults {
+export interface OperatorDispatchCandidate {
   coreKind: CoreKind;
   providerId?: string;
   modelId?: string;
@@ -73,8 +73,23 @@ export interface OperatorDispatchDefaults {
   antigravityAccountId?: string;
   /** Optional Cursor ACP accountId when coreKind === "acp". */
   cursorAccountId?: string;
+}
+
+export function hasCompatibleDispatchAccount(c: OperatorDispatchCandidate): boolean {
+  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.cursorAccountId);
+  return !c.antigravityAccountId && !c.cursorAccountId &&
+    (!c.accountId || (c.coreKind === "codex" && (!c.providerId || c.providerId === "openai")));
+}
+
+export interface OperatorDispatchDefaults extends OperatorDispatchCandidate {
+  /** The original fields remain the first candidate for existing policies and reception. */
+  additionalCandidates?: OperatorDispatchCandidate[];
   /** Permission mode for dispatched work Agents. Default "allow_all" (完全访问). */
   bashReviewMode: BashReviewMode;
+}
+
+export function dispatchCandidates({ bashReviewMode, additionalCandidates = [], ...first }: OperatorDispatchDefaults) {
+  return [first, ...additionalCandidates];
 }
 
 export const DEFAULT_OPERATOR_DISPATCH_DEFAULTS: OperatorDispatchDefaults = {
@@ -1290,6 +1305,10 @@ export interface OperatorDispatchModelOption {
 
 export interface OperatorDispatchAccountOption {
   kind: "codex_chatgpt" | "antigravity" | "cursor";
+  unavailable?: boolean;
+  loginGeneration?: string;
+  version?: string;
+  quotaUnsupported?: boolean;
   id: string;
   label: string;
 }

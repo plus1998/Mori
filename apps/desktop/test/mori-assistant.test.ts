@@ -1,3 +1,4 @@
+import { selectDispatch } from "../src/main/operator-dispatch-selection";
 import { automaticSubtask } from "../src/main/mori-assistant-routing";
 import { OperatorStore } from "../src/main/operator-store";
 import { afterEach, expect, test } from "bun:test";
@@ -926,6 +927,27 @@ async function accountSelectionFixture(options?: Parameters<typeof fixture>[0]) 
   accounts.ensureAccountCredentials = async () => { throw new Error("Unexpected refresh"); };
   return { ...f, accounts, choices };
 }
+
+test("mori_start_task binds the selected cross-Harness candidate and shared permission", async () => {
+  const f = await fixture();
+  try {
+    f.service.resolveTaskDispatchDefaults = (project, explicit) => selectDispatch({
+      coreKind: "codex", accountId: "a", bashReviewMode: "always",
+      additionalCandidates: [{ coreKind: "acp", antigravityAccountId: "b", modelId: "gemini" }],
+    }, project, undefined, async candidate => ({
+      candidate, quota: candidate.accountId ? { blocked: "周剩余额度低于 5%" } : { weekly: 50 },
+    }), explicit);
+    const task = { projectPath: "/test/project", prompt: "检查 Git 状态" };
+    const started = await assistantTool(f, "mori_start_task", task);
+    expect(started.output).toMatchObject({ dispatch: { coreKind: "acp", skipped: ["#1 codex · 周剩余额度低于 5%"] } });
+    expect(f.conversations.getThread("work-1")).toMatchObject({
+      coreKind: "acp", runtimeConfig: { antigravityAccountId: "b", antigravityModelId: "gemini", bashReviewMode: "always" },
+    });
+    const blocked = await assistantTool(f, "mori_start_task", { ...task, coreKind: "codex" });
+    expect(blocked.status).toBe("failed");
+    expect(f.commands).toHaveLength(1);
+  } finally { await f.service.close(); f.db.close(); }
+});
 
 test("Mori binds a selected Codex account to a work session without changing the assistant login", async () => {
   const f = await accountSelectionFixture({

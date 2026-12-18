@@ -22,7 +22,8 @@ import {
 } from "../shared/browser";
 import { codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
 import { PUBLIC_MEMORY_PREVIEW, type MemoryCaller } from "./operator-memory-service";
-import { OWNER_PRINCIPAL_ID, type AssistantWorkItemRecord, type OperatorDispatchDefaults } from "../shared/im-operator";
+import { OWNER_PRINCIPAL_ID, type AssistantWorkItemRecord, type OperatorDispatchCandidate } from "../shared/im-operator";
+import type { DispatchSelection } from "./operator-dispatch-selection";
 import type { FollowUpDeliveryMode, PromptImageAttachment, ThreadFollowUpPriority, ThreadFollowUpStatus, ThreadPendingFollowUp, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
 import type {
   MoriAssistantImMessageMeta,
@@ -302,7 +303,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_start_task",
-    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。未显式指定 coreKind / providerId / modelId / accountId / bashReviewMode 时，自动继承该项目或全局的派发预设（含默认 Harness、服务商、模型、账号与「完全访问」权限 allow_all）。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Cursor 可传 antigravityAccountId 或 cursorAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
+    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Cursor 可传 antigravityAccountId 或 cursorAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
     {
       todoId: text,
       workItemId: text,
@@ -604,7 +605,8 @@ export class MoriAssistantService {
       start?: { title: string; itemId?: string; feishu?: MoriScheduledFeishuTarget },
     ): AssistantWorkItemRecord | undefined;
   };
-  resolveTaskDispatchDefaults?: (projectPath: string) => Partial<OperatorDispatchDefaults> | undefined;
+  resolveTaskDispatchDefaults?: (projectPath: string, explicit: Partial<OperatorDispatchCandidate>) =>
+    Promise<DispatchSelection>;
 
   get isWaitingForInput(): boolean {
     return Boolean(this.pendingInput);
@@ -3936,35 +3938,17 @@ export class MoriAssistantService {
           !this.projects().some(project => path.resolve(project) === projectPath)) {
         throw new Error("目标项目未授权给当前工作助理。");
       }
-      const dispatchDefaults = this.resolveTaskDispatchDefaults?.(projectPath);
       if (str("workItemId") && !this.workTracking) throw new Error("当前助理不支持派发到工作事项。");
       const itemId = str("workItemId") ? this.workTracking!.validate(str("workItemId")) : undefined;
-      const coreKind = explicitCoreKind || dispatchDefaults?.coreKind || "codex";
-      if (!isCoreKind(coreKind)) throw new Error(`Unsupported Harness: ${coreKind}`);
-      const sameHarnessAsDefault = !explicitCoreKind || explicitCoreKind === dispatchDefaults?.coreKind;
-      const explicitProviderId = str("providerId");
-      const explicitModelId = str("modelId");
-      const explicitAccountId = str("accountId");
-      const explicitAntigravityAccountId = str("antigravityAccountId");
-      const explicitCursorAccountId = str("cursorAccountId");
-
-      const providerId =
-        explicitProviderId || (sameHarnessAsDefault ? (dispatchDefaults?.providerId ?? "") : "");
-      const modelId =
-        explicitModelId ||
-        (explicitProviderId
-          ? ""
-          : sameHarnessAsDefault
-            ? (dispatchDefaults?.modelId ?? "")
-            : "");
-      const accountId =
-        explicitAccountId || (sameHarnessAsDefault ? (dispatchDefaults?.accountId ?? "") : "");
-      const antigravityAccountId =
-        explicitAntigravityAccountId ||
-        (sameHarnessAsDefault ? (dispatchDefaults?.antigravityAccountId ?? "") : "");
-      const cursorAccountId =
-        explicitCursorAccountId ||
-        (sameHarnessAsDefault ? (dispatchDefaults?.cursorAccountId ?? "") : "");
+      if (explicitCoreKind && !isCoreKind(explicitCoreKind)) throw new Error(`Unsupported Harness: ${explicitCoreKind}`);
+      const explicit: Partial<OperatorDispatchCandidate> = {};
+      if (isCoreKind(explicitCoreKind)) explicit.coreKind = explicitCoreKind;
+      for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "cursorAccountId"] as const) {
+        if (str(key)) explicit[key] = str(key);
+      }
+      const dispatchDefaults = await this.resolveTaskDispatchDefaults?.(projectPath, explicit);
+      const { coreKind = "codex", providerId = "", modelId = "", accountId = "",
+        antigravityAccountId = "", cursorAccountId = "" } = { ...dispatchDefaults, ...explicit };
 
       let config = this.deps.defaultRuntimeConfig(coreKind, projectPath);
       if (coreKind === "acp") {
@@ -4044,6 +4028,7 @@ export class MoriAssistantService {
         title: result.thread.title,
         status: current.status,
         ...(savedAccountId ? { accountId: savedAccountId } : {}),
+        ...(dispatchDefaults ? { dispatch: dispatchDefaults } : {}),
         ...(currentError ? { currentError } : {}),
         ...(todo ? { todoId: todo.todoId } : {}),
       };

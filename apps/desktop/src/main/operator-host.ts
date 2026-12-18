@@ -1,3 +1,4 @@
+import { selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -47,8 +48,9 @@ import {
   type OperatorBatchTraceDetail,
   type OperatorBindOwnerIdentityInput,
   type OperatorDeleteWorkItemInput,
+  DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
+  type OperatorDispatchCandidate,
   type OperatorDispatchAccountOption,
-  type OperatorDispatchDefaults,
   type OperatorDispatchModelOption,
   type OperatorDryRunTriageInput,
   type OperatorIngestKnowledgeUrlInput,
@@ -252,6 +254,7 @@ export interface OperatorHostDeps {
   /** List enabled chat-capable providers/models selectable for dispatching work Agents. */
   listDispatchModelOptions?: () => OperatorDispatchModelOption[];
   /** List logged-in Codex ChatGPT / Antigravity / Cursor accounts selectable for dispatching work Agents. */
+  createDispatchProbe?: () => DispatchProbe;
   listDispatchAccountOptions?: () => Promise<OperatorDispatchAccountOption[]> | OperatorDispatchAccountOption[];
   /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */
   resolveTriageModelRoute?: (selection: ApprovalModelSelection) => TriageModelRoute;
@@ -580,6 +583,7 @@ export class OperatorHost {
         registry: this.registry,
         getPolicy: () => this.store.getPublishedPolicy().bundle,
         getProjectProfile: (projectPath) => this.store.getProjectProfile(projectPath),
+        selectDispatch: (projectPath) => this.resolveDispatchDefaultsForProject(projectPath),
         startProjectThread: deps.projectDispatch.startProjectThread,
         sendToProjectThread: deps.projectDispatch.sendToProjectThread,
         ...(deps.projectDispatch.cancelProjectThread
@@ -872,10 +876,16 @@ export class OperatorHost {
     return this.cachedDispatchAccounts;
   }
 
-  resolveDispatchDefaultsForProject(projectPath: string): OperatorDispatchDefaults {
+  async resolveDispatchDefaultsForProject(projectPath: string, explicit?: Partial<OperatorDispatchCandidate>) {
     const policy = this.store.getPublishedPolicy().bundle;
     const profile = projectPath ? this.store.getProjectProfile(projectPath) : undefined;
-    return resolveProjectDispatchDefaults(policy, profile);
+    const defaults = policy.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS;
+    const probe = this.deps.createDispatchProbe?.();
+    if (!probe) {
+      if (defaults.additionalCandidates?.length) throw new Error("派发额度服务未就绪");
+      return { ...resolveProjectDispatchDefaults(policy, profile), skipped: [] as string[] };
+    }
+    return selectDispatch(defaults, projectPath, profile, probe, explicit);
   }
 
   async onSystemResume(): Promise<void> {

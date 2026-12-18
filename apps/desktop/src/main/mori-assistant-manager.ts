@@ -773,7 +773,7 @@ export class MoriAssistantManager {
       operator.executeMoriWorkTool(name, args, origin);
     service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
-    service.resolveTaskDispatchDefaults = (projectPath) => operator.resolveDispatchDefaultsForProject(projectPath);
+    service.resolveTaskDispatchDefaults = (projectPath, explicit) => operator.resolveDispatchDefaultsForProject(projectPath, explicit);
 
     if (profile.kind === "work") {
       service.workTracking = {
@@ -872,7 +872,8 @@ export class MoriAssistantManager {
       const { store } = instance.operator;
       for (const policy of [store.getPublishedPolicy().bundle, store.getDraftPolicy()?.bundle]) {
         if (policy?.triageModel?.candidateModelId === id) references.push(profile.name + " · 分诊");
-        if (uses(policy?.dispatchDefaults?.providerId, policy?.dispatchDefaults?.modelId)) {
+        if (uses(policy?.dispatchDefaults?.providerId, policy?.dispatchDefaults?.modelId) ||
+            policy?.dispatchDefaults?.additionalCandidates?.some(c => uses(c.providerId, c.modelId))) {
           references.push(profile.name + " · 派发");
         }
       }

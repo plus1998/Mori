@@ -1,7 +1,7 @@
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { classifyAcpModelVendor, type AcpModelVendor } from "../shared/acp-model-vendor";
+import { classifyAcpModelVendor, antigravityQuotaGroups as quotaGroups } from "../shared/acp-model-vendor";
 import type { AntigravityAccountQuota, AntigravityQuotaChange } from "../shared/ipc";
 import { AccountQuotaCard, AccountQuotaWindowBar, CodexQuotaMiniBars } from "./CodexQuotaReminder";
 import { ThreadInfoFloatControl } from "./ThreadInfoPanel";
@@ -9,12 +9,6 @@ import { ThreadInfoFloatControl } from "./ThreadInfoPanel";
 const GEMINI_QUOTA_GROUP = "gemini models";
 
 export type AntigravityQuotaTab = "gemini" | "other";
-
-const quotaGroups: Partial<Record<AcpModelVendor, string>> = {
-  google: GEMINI_QUOTA_GROUP,
-  anthropic: "claude and gpt models",
-  gpt: "claude and gpt models",
-};
 
 function isGeminiQuotaGroup(group: string): boolean {
   return group.trim().toLowerCase() === GEMINI_QUOTA_GROUP;
