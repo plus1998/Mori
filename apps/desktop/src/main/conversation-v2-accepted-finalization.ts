@@ -10,6 +10,7 @@ type AcceptedMessageFinalizationInput = {
   messageIds: readonly string[];
   resolveAttachments: (attachments: readonly PromptImageAttachment[]) => Promise<PromptImageAttachment[]>;
   createPreviews: (attachments: readonly PromptImageAttachment[]) => Array<PromptImagePreview | undefined>;
+  deliveryKind?: "direct" | "queued";
   /** Only the exact native acknowledgment of a manual retry can promote a failed user bubble. */
   hasConfirmedFailedDelivery?: (messageId: string) => boolean;
   signal?: AbortSignal;
@@ -66,7 +67,11 @@ export async function prepareAcceptedConversationV2MessageFinalization(
         eventId: `desktop_v2_user_finalize_mid_turn_${stableHash(sourceEventKey)}`,
         sourceEventKey,
         type: "message.finalized",
-        occurredAt: current.status === "failed" ? current.occurredAt ?? occurredAt : occurredAt,
+        // Direct sends open the run before native confirmation arrives. Keep their
+        // original position, while queued follow-ups move to actual delivery time.
+        occurredAt: input.deliveryKind === "direct" || current.status === "failed"
+          ? current.occurredAt ?? occurredAt
+          : occurredAt,
         messageId: message.messageId,
         payload: { status: "final", ...(current.status === "failed" ? { authority: "maintenance" } : {}),
           ...(attachments.length ? { attachments } : {}) },

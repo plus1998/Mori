@@ -5715,11 +5715,15 @@ function settleCodexManualRetryPreparation(threadId: string, requestId: string, 
 
 async function finalizeConfirmedCodexLoginDispatch(receipt: CodexLoginDispatchReceipt): Promise<void> {
   if (!receipt.messageId) return;
-  const commit = await prepareAcceptedV2Messages(receipt.threadId, [receipt.messageId], undefined,
-    receipt.retryKey ? (messageId) => {
-      const live = codexLoginLifecycleStore.forMessage(receipt.threadId, messageId);
-      return live?.requestId === receipt.requestId && live.retryKey === receipt.retryKey && live.status === "confirmed";
-    } : undefined);
+  const commit = await prepareAcceptedV2Messages(receipt.threadId, [receipt.messageId], undefined, {
+    deliveryKind: "direct",
+    ...(receipt.retryKey && {
+      hasConfirmedFailedDelivery: (messageId) => {
+        const live = codexLoginLifecycleStore.forMessage(receipt.threadId, messageId);
+        return live?.requestId === receipt.requestId && live.retryKey === receipt.retryKey && live.status === "confirmed";
+      },
+    }),
+  });
   commit();
 }
 
@@ -27438,7 +27442,10 @@ function prepareAcceptedV2Messages(
   threadId: string,
   messageIds: readonly string[],
   signal?: AbortSignal,
-  hasConfirmedFailedDelivery?: (messageId: string) => boolean,
+  directDelivery?: {
+    deliveryKind: "direct";
+    hasConfirmedFailedDelivery?: (messageId: string) => boolean;
+  },
 ) {
   return prepareAcceptedConversationV2MessageFinalization({
     store: conversationStore.conversationV2(),
@@ -27447,7 +27454,7 @@ function prepareAcceptedV2Messages(
     resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
     createPreviews: createPromptImagePreviews,
     ...(signal ? { signal } : {}),
-    ...(hasConfirmedFailedDelivery ? { hasConfirmedFailedDelivery } : {}),
+    ...directDelivery,
   });
 }
 

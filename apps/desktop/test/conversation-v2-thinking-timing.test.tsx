@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import { stableHash } from "@eco/shared";
 import { createElement } from "react";
+import { prepareAcceptedConversationV2MessageFinalization } from "../src/main/conversation-v2-accepted-finalization";
 import { appendProviderEventToConversationV2 } from "../src/main/conversation-v2-provider-events";
 import { ConversationV2Store } from "../src/main/conversation-v2-store";
 import { ActivityLogView, buildConversationV2OnlyProjection } from "../src/renderer/ActivityLogView";
@@ -43,6 +44,42 @@ function renderFeed(store: ConversationV2Store) {
     "zh-CN",
   );
 }
+
+test("direct Codex delivery keeps the user above the running heading when confirmation arrives late", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new ConversationV2Store(db, { now: () => start });
+    store.initialize();
+    const prompt = "检查这两个改动";
+    const { messageId } = store.sendMessage({
+      principalId: "desktop-local", conversationId, clientCommandId: "direct", text: prompt,
+    });
+    store.appendRuntime({
+      conversationId, eventId: "started", type: "run.started", turnId: "run_1", runId: "run_1",
+      occurredAt: firstContent, payload: {},
+    });
+    const waiting = installConversationV2Bootstrap(store.bootstrap(conversationId));
+    const commit = await prepareAcceptedConversationV2MessageFinalization({
+      store, conversationId, messageIds: [messageId], deliveryKind: "direct",
+      resolveAttachments: async () => [], createPreviews: () => [],
+    });
+    expect(store.getMessage(conversationId, messageId)?.status).toBe("queued");
+    commit(end);
+    const live = applyConversationV2Effects(
+      waiting, store.sync(conversationId, waiting.storeEpoch, waiting.appliedSeq).effects,
+    );
+    store.rebuildReadModels(conversationId);
+    for (const conversationV2 of [live, installConversationV2Bootstrap(store.bootstrap(conversationId))]) {
+      const html = renderLocalized(createElement(ActivityLogView, { conversationV2 }), "zh-CN");
+      expect(html).toContain(prompt);
+      expect(html.indexOf(prompt)).toBeLessThan(html.indexOf("处理中"));
+      expect(html.indexOf("处理中")).toBeLessThan(html.indexOf("正在思考"));
+      expect(conversationV2.runs.get("run_1")?.startedAt).toBe(firstContent);
+    }
+  } finally {
+    db.close();
+  }
+});
 
 test("Mori shows its opening prompt before the run heading and uses one live status row", () => {
   const db = new DatabaseSync(":memory:");
