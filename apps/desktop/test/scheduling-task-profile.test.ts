@@ -91,22 +91,20 @@ test("scheduled tasks reject incompatible Login cores and missing Login or OAuth
   expect(schedulingMainModelIssue("acp", undefined)).toBeUndefined();
 });
 
-test("changing a scheduled task main model preserves frozen subagents instead of reloading deleted candidates", () => {
+test("changing a scheduled task main model does not revive retired subagents or deleted candidates", () => {
   const { settings, resolveRoutes, isModelAvailable, saved } = fixture();
   const before = structuredClone(saved);
   const edited = replaceSchedulingMainModel(saved, settings, nextSelection);
-  // This was the editor's old behavior: reload the global orchestration while
-  // changing the main model, resurrecting the deleted subagent references.
-  expect(() => resolveRoutes({ ...edited.runtimeConfig,
+  const rematerialized = resolveRoutes({ ...edited.runtimeConfig,
     ...materializeThreadOrchestrationSnapshot(settings, edited.runtimeConfig.orchestrationSelection!),
-  })).toThrow("模型 deleted-candidate 已不存在");
+  });
+  expect(rematerialized.map(route => route.role)).toEqual(["main"]);
   const frozen = freezeSchedulingProfile(edited, settings, resolveRoutes, isModelAvailable);
   expect(frozen.runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef).toMatchObject({
     providerId: nextModel.providerId, modelId: nextModel.modelId, apiCompat: "anthropic", baseUrl: nextModel.baseUrl,
   });
   expect(frozen.runtimeConfig.resolvedOrchestrationSnapshot?.agents).toEqual(saved.runtimeConfig.resolvedOrchestrationSnapshot?.agents);
-  expect(resolveRoutes(frozen.runtimeConfig).filter(route => route.role !== "main").every(route =>
-    route.baseUrl === "https://saved.example" && route.requestPath === "" && route.tokenCountMode === "provider_native" && !route.candidateModelId)).toBe(true);
+  expect(resolveRoutes(frozen.runtimeConfig).map(route => route.role)).toEqual(["main"]);
   expect(saved).toEqual(before);
 });
 
@@ -149,8 +147,8 @@ test("saving a new main model automatically clears subagents whose provider was 
   expect(edited).toEqual(before);
 });
 
-test("a mixed roster keeps valid frozen agents and the task's saved prompt and permissions", () => {
-  const { settings, resolveRoutes, isModelAvailable, saved } = fixture();
+test("retiring a mixed roster preserves the main model and the task's saved prompt and permissions", () => {
+  const { settings, resolveRoutes, isModelAvailable, initial: saved } = fixture();
   const snapshot = saved.runtimeConfig.resolvedOrchestrationSnapshot!;
   snapshot.mainAgent.prompt = "Saved custom prompt";
   snapshot.mainAgent.systemPromptPreset = "custom_append";
@@ -164,12 +162,13 @@ test("a mixed roster keeps valid frozen agents and the task's saved prompt and p
   const before = structuredClone(edited);
   const frozen = freezeSchedulingProfile(edited, settings, resolveRoutes, isModelAvailable);
   const result = frozen.runtimeConfig.resolvedOrchestrationSnapshot!;
-  expect(result.agents).toEqual([snapshot.agents[0]!]);
+  expect(result.agents).toEqual([]);
+  expect(result.selection.subagents).toEqual({ mode: "none" });
   expect(result.mainAgent.prompt).toBe(snapshot.mainAgent.prompt);
   expect(result.selection.mainPrompt).toEqual(snapshot.selection.mainPrompt);
   expect(frozen.runtimeConfig.mcpServersEnabled).toEqual({ saved: true });
   expect(frozen.runtimeConfig.bashReviewMode).toBe("allow_all");
-  expect(frozen.runtimeConfig.subagentEnabled.explore).toBe(true);
+  expect(frozen.runtimeConfig.subagentEnabled.explore).toBe(false);
   expect(frozen.runtimeConfig.subagentEnabled.coder).toBe(false);
   expect(edited).toEqual(before);
 });

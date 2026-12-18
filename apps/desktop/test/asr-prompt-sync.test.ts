@@ -103,7 +103,7 @@ function fakeCloud(payload: EcoSyncedSettingsPayload, secrets: UserSecretRow[] =
           return Response.json(state.settings);
         }
         case "GET /rest/v1/user_secrets":
-          return Response.json(state.secrets);
+          return Response.json(state.secrets, { headers: { "Content-Range": state.secrets.length ? `0-${state.secrets.length - 1}/${state.secrets.length}` : "*/0" } });
         case "GET /rest/v1/user_vault_wraps":
           return Response.json([]);
         case "POST /rest/v1/rpc/eco_mark_device_vault_synced":

@@ -103,7 +103,8 @@ test("builds Eco Composer config from the global default orchestration", () => {
   });
 
   expect(config?.sessionMode).toBe("agent");
-  expect(config?.orchestrationSelection).toEqual(globalEcoBundle.selection);
+  expect(config?.orchestrationSelection).toEqual({ ...globalEcoBundle.selection, subagents: { mode: "none" } });
+  expect(config?.resolvedOrchestrationSnapshot?.agents).toEqual([]);
   expect(config?.resolvedOrchestrationSnapshot?.mainAgent.modelRef.modelId).toBe("main-global");
   expect(config?.auxiliaryModel?.modelId).toBe("auxiliary-global");
   expect(config?.integrationsEnabled).toEqual({ browser: true, tts: true });

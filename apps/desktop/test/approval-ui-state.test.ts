@@ -120,7 +120,7 @@ test("BashApprovalPanel renders queue count and subagent provenance badges", () 
     expect(html).toContain('<details class="bash-approval-evidence"><summary>审查证据 (1)</summary>');
     expect(html).toContain("script.js · 已读取");
     expect(html).toContain("待确认 1 / 2");
-    expect(html).toContain("子代理 · 61a69a");
+    expect(html).toContain("SubAgents · 61a69a");
     expect(html).toContain("Run verification echo and sleep command");
   } finally {
     void i18n.changeLanguage(prevLang);

@@ -1,3 +1,4 @@
+import { CustomSelect } from "./components/CustomSelect";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import type { ModelRef } from "../shared/ipc";
 import { Switch } from "./components/Switch";
@@ -154,7 +155,7 @@ function CodexLoginSubagentModelChoice({ role, name, controls, disabled }: {
   const error = controls.issues?.[role];
   const unavailable = "unavailable";
   return <div className="composer-agent-row-model composer-agent-model-edit">
-    <select
+    <CustomSelect
       className="composer-model-trigger composer-subagent-login-model"
       value={active ? `model:${active.modelId}` : current ? unavailable : ""}
       aria-label={`${name} · ${t("composer.route.subagentModel")}`}
@@ -180,8 +181,8 @@ function CodexLoginSubagentModelChoice({ role, name, controls, disabled }: {
       {choices?.models.map(entry => <option key={entry.modelId} value={`model:${entry.modelId}`}>
         {entry.displayName}{!entry.supportedReasoningEfforts?.length ? (zh ? "（继承主推理档位）" : " (inherits main effort)") : ""}
       </option>)}
-    </select>
-    {!!active?.supportedReasoningEfforts?.length && <select
+    </CustomSelect>
+    {!!active?.supportedReasoningEfforts?.length && <CustomSelect
       className="composer-model-trigger composer-subagent-login-model composer-subagent-login-effort"
       aria-label={`${name} · ${zh ? "推理档位" : "Reasoning effort"}`}
       value={effort && active.supportedReasoningEfforts.includes(effort) ? effort : ""}
@@ -194,7 +195,7 @@ function CodexLoginSubagentModelChoice({ role, name, controls, disabled }: {
       {active.supportedReasoningEfforts.map(value => <option key={value} value={value}>
         {labelEffort(value)}{value === active.defaultReasoningEffort ? (zh ? "（模型默认）" : " (model default)") : ""}
       </option>)}
-    </select>}
+    </CustomSelect>}
     {error && <small role="status">{error}</small>}
   </div>;
 }
@@ -226,7 +227,7 @@ function CodexGatewaySubagentModelChoice({ role, name, controls, disabled }: {
   const invalidEffort = Boolean(effort && !efforts.includes(effort));
   const error = controls.issues?.[role];
   return <div className="composer-agent-row-model composer-agent-model-edit">
-    <select className="composer-model-trigger composer-subagent-login-model" value={selected ?? (current ? "unavailable" : "")}
+    <CustomSelect className="composer-model-trigger composer-subagent-login-model" value={selected ?? (current ? "unavailable" : "")}
       aria-label={name + " · " + t("composer.route.subagentModel")} aria-invalid={Boolean(error)}
       disabled={disabled} onChange={event => {
         const next = choices.find(choice => identity(choice.model) === event.currentTarget.value);
@@ -241,8 +242,8 @@ function CodexGatewaySubagentModelChoice({ role, name, controls, disabled }: {
           {options.map(choice => <option key={identity(choice.model)} value={identity(choice.model)}>{choice.label}</option>)}
         </optgroup>;
       })}
-    </select>
-    {active && (efforts.length || effort ? <select
+    </CustomSelect>
+    {active && (efforts.length || effort ? <CustomSelect
       className="composer-model-trigger composer-subagent-login-model"
       aria-label={name + " · " + t("gatewayReasoning.label")} aria-invalid={invalidEffort}
       value={invalidEffort ? "unavailable" : effort ?? ""} disabled={disabled}
@@ -256,7 +257,7 @@ function CodexGatewaySubagentModelChoice({ role, name, controls, disabled }: {
       <option value="">{t("gatewayReasoning.modelDefault")}</option>
       {invalidEffort && <option value="unavailable" disabled>{t("gatewayReasoning.unavailable")}</option>}
       {efforts.map(level => <option key={level} value={level}>{t("gatewayReasoning.effort." + level)}</option>)}
-    </select> : <small className="composer-agent-row-hint">{t("gatewayReasoning.unknown")}</small>)}
+    </CustomSelect> : <small className="composer-agent-row-hint">{t("gatewayReasoning.unknown")}</small>)}
     {error && <small role="status">{error}</small>}
   </div>;
 }

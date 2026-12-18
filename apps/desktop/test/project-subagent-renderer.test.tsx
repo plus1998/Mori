@@ -93,17 +93,17 @@ test("Codex follow-main roles can be picked and mentioned without offering a mod
 test("Codex Login presents only confirmed models for the selected account and keeps snapshots read-only", () => {
   const labels = [{ role: "review", displayName: "Reviewer", title: "Review", main: false }];
   const control = { coreKind: "codex", canMention: true, enabled: { review: true },
-    models: { review: { providerId: "openai", modelId: "codex-b", accountId: "fixture-account", candidateModelId: "b" } },
+    models: { review: { providerId: "openai", modelId: "codex-b", accountId: "fixture-account", candidateModelId: "b", codexReasoningEffort: "medium" } },
     onSelect: () => {}, onToggle: () => {} };
   const readonly = renderLocalized(<AgentModelRows labels={labels} subagentSettings={null} canEditSubagents modelControls={control} />);
   expect(readonly).toContain("Codex B");
-  expect(readonly).not.toContain("<select");
+  expect(readonly).not.toContain('role="combobox"');
   const next = renderLocalized(<AgentModelRows labels={labels} subagentSettings={null} canEditSubagents modelControls={{
     ...control, canResetCodexModel: true, codexLoginChoices: { accountId: "fixture-account",
       models: [{ id: "b", modelId: "codex-b", displayName: "Account B model",
         supportedReasoningEfforts: ["medium"], defaultReasoningEffort: "medium" }] },
   }} />);
-  expect(next).toContain("<select");
+  expect(next).toContain('role="combobox"');
   expect(next).toContain("Account B model");
   expect(next).toContain("model default");
   expect(next).not.toContain("OAuth");
@@ -123,7 +123,7 @@ test("the @ menu uses precise enabled project roles and distinguishes equal labe
   };
   const matches = projectSubagentReferences(view, true);
   expect(matches.map(({ id, detail }) => [id, detail])).toEqual([
-    ["builtin.coder", "内置 · 跟随主模型"], ["custom-coder", "数据库与迁移 · 跟随主模型"],
+    ["builtin.coder", "#1 · 跟随主模型"], ["custom-coder", "数据库与迁移 · 跟随主模型"],
   ]);
   expect(projectSubagentReferences({ ...view, capability: { canEditModels: false, canDispatch: false } }, true)).toEqual([]);
 });

@@ -74,7 +74,6 @@ const NOT_A_PLURAL_NOUN = new Set([
 
 const PLURAL_DEBT: readonly string[] = [
   "activity.codemode.callCount",
-  "activity.summary.agents",
   "activity.summary.browser",
   "activity.summary.commands",
   "activity.summary.computerUse",
@@ -93,7 +92,6 @@ const PLURAL_DEBT: readonly string[] = [
   "app.running.resourceCount",
   "asr.profileCount",
   "codexSwitch.queryFailed",
-  "composer.route.moreSubagents",
   "dialog.scripts.count",
   "dialog.stop.changedFiles",
   "fileBrowser.tableLimit",
@@ -112,8 +110,6 @@ const PLURAL_DEBT: readonly string[] = [
   "settings.mcp.json.error.tooMany",
   "settings.mcp.json.validMany",
   "settings.mcp.passedWithTools",
-  "settings.models.editor.rosterCountAria",
-  "settings.models.resources.agentCount",
   "settings.skills.installs",
   "settings.storage.deletedCount",
   "settings.storage.threadCount",

@@ -16,7 +16,7 @@ import {
 } from "../src/renderer/conversation-v2-renderer-state";
 import { corpusBootstrap, loadCorpus, WHOLE_CONVERSATION_MAX_BYTES } from "./support/v2-corpus";
 
-const projectionExtraFields = "requestSpans billing ledgerEvents context subagentTimings subagentMetrics answerRequestIds";
+const projectionExtraFields = "requestSpans billing ledgerEvents context subagentTimings subagentMetrics answerRequestIds observedAcpChildIds";
 
 // Explicit inventory: adding a wire field requires deciding how it survives each consumer.
 const fields = {
@@ -31,7 +31,7 @@ const fields = {
   ConversationToolCall:
     "toolCallId conversationId runId agentId agentInstanceId parentAgentInstanceId parentToolCallId name status createdSeq versionSeq occurredAt providerRole input output",
   ConversationAgent:
-    "agentId conversationId role kind status runId parentAgentInstanceId parentToolCallId startedAt endedAt mission taskName delegationSummary delegationPrompt todoId versionSeq",
+    "agentId conversationId role kind status runId parentAgentInstanceId parentToolCallId startedAt endedAt mission taskName delegationSummary delegationPrompt todoId codexNativeLaunch versionSeq",
 };
 
 test("scheduled message provenance survives replay and rebuild without changing provider text", () => {
