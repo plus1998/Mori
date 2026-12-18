@@ -1,3 +1,4 @@
+import { readAgyChildActivitySessionId } from "@eco/shared";
 import type { AuxiliaryModelSelection } from "../shared/auxiliary-model";
 import type { TtsArtifact } from "../shared/tts";
 import type { MultiAgentsRun } from "../shared/multi-agents";
@@ -361,7 +362,10 @@ function SubagentRunsCardBody({
       {cards.map((card) => {
         const roleLabel = subagentRoleLabel(card.agent.role, agentDisplayNames);
         const titleLabel = card.agent.nickname?.trim() || roleLabel;
-        const taskLabel = card.agent.taskName ? formatSubagentTaskNameLabel(card.agent.taskName) : "";
+
+        const taskLabel = card.agent.taskName
+          ? formatSubagentTaskNameLabel(card.agent.taskName)
+          : readAgyChildActivitySessionId(card.key) ? card.statusText ?? "" : "";
         const openable = card.openable !== false;
         const className = `workspace-subagent-run-item${selectedAgentId === card.key ? " is-active" : ""}${openable ? "" : " is-status-only"}`;
         const content = (

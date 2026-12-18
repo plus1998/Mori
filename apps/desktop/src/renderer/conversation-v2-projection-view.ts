@@ -1,7 +1,9 @@
+import { readAgyChildActivitySessionId } from "@eco/shared";
 import { isMainAgentRole } from "@eco/shared";
 import {
   isSubagentMissionEnvelope,
   parseSubagentMissionMessage,
+  readDisplayableDelegationText,
   resolveMissionDisplayText,
 } from "@eco/runtime/agent-mission";
 import { isSkillActivityLabel } from "@eco/runtime/skill-display";
@@ -3325,6 +3327,7 @@ function buildProjectionToolActionBlock(
   const subagent = resolveProjectionSubagent(item);
   const metadataTool = readProjectionToolMetadata(item);
   const subagentConversationId =
+    readAgyChildActivitySessionId(item.agentId) ? undefined :
     metadataTool?.subagentConversationId?.trim() ||
     parseAcpSubagentForwardedToolCallId(metadataTool?.toolUseId)?.subagentConversationId;
   const bashApproval = readProjectionBashApprovalMetadata(item);
@@ -3628,6 +3631,7 @@ function buildProjectionItemDetailBlock(
     const tool = resolveProjectionToolName(item);
     const metadataTool = readProjectionToolMetadata(item);
     const subagentConversationId =
+      readAgyChildActivitySessionId(item.agentId) ? undefined :
       metadataTool?.subagentConversationId?.trim() ||
       parseAcpSubagentForwardedToolCallId(metadataTool?.toolUseId)?.subagentConversationId;
     const command = tool === "Bash" ? metadataTool?.detail?.trim() : undefined;
@@ -4334,8 +4338,11 @@ function readProjectionDelegationMetadata(
   item: ThreadRunProjectionTimelineItem,
 ): { subagent: string; summary: string; prompt?: string } | undefined {
   const metadata = item.metadata;
-  const summary = typeof metadata?.delegationSummary === "string" ? metadata.delegationSummary.trim() : "";
-  const prompt = typeof metadata?.delegationPrompt === "string" ? metadata.delegationPrompt.trim() : "";
+  const rawPrompt = typeof metadata?.delegationPrompt === "string" ? metadata.delegationPrompt.trim() : "";
+  const prompt = readDisplayableDelegationText(rawPrompt);
+  const summary = rawPrompt && !prompt ? "" : readDisplayableDelegationText(
+    typeof metadata?.delegationSummary === "string" ? metadata.delegationSummary : undefined,
+  );
   const role = normalizeAgentDisplayRole(item.role) ?? item.role?.trim();
   if (!summary && !prompt) {
     return undefined;
@@ -4350,8 +4357,9 @@ function readProjectionDelegationMetadata(
 export function readProjectionAgentDelegation(
   agent: Pick<ThreadRunProjectionAgent, "role" | "delegationSummary" | "delegationPrompt">,
 ): { subagent: string; summary: string; prompt?: string } | undefined {
-  const summary = agent.delegationSummary?.trim() ?? "";
-  const prompt = agent.delegationPrompt?.trim() ?? "";
+  const rawPrompt = agent.delegationPrompt?.trim() ?? "";
+  const prompt = readDisplayableDelegationText(rawPrompt);
+  const summary = rawPrompt && !prompt ? "" : readDisplayableDelegationText(agent.delegationSummary);
   if (!summary && !prompt) {
     return undefined;
   }
@@ -4397,7 +4405,7 @@ export function resolveSubagentCardMissionText(
       if (item.agentId?.trim() && item.agentId.trim() !== agent.agentId) {
         continue;
       }
-      const text = resolveMissionDisplayText(mission.prompt || mission.summary);
+      const text = readDisplayableDelegationText(mission.prompt || mission.summary);
       if (text) {
         return text;
       }
@@ -4420,7 +4428,7 @@ export function resolveSubagentCardMissionText(
       if (mission.agentId?.trim() && mission.agentId.trim() !== agent.agentId) {
         break;
       }
-      const text = resolveMissionDisplayText(mission.prompt || mission.summary);
+      const text = readDisplayableDelegationText(mission.prompt || mission.summary);
       if (text) {
         return text;
       }

@@ -1,3 +1,5 @@
+import { AcpChildObservationRecorder } from "./acp-child-observation";
+import { appendAgyChildObservation } from "./agy-child-observation";
 import { CODEX_SUBAGENT_QUEUE_DRAFT_MESSAGE, matchExplicitProjectSubagents } from "../shared/mori-subagent-mention";
 import { MoriSubagentRoleStore, projectBuiltinMoriRoles } from "./mori-subagent-role-store";
 import { codexSubagentModelsFromMainCatalog, createCodexSharedCatalogWarmup } from "./codex-login-subagent-models";
@@ -625,7 +627,11 @@ import {
 import {
   type AcpRuntimePrompt,
   acpThreadHasInFlightTurn,
+  cancelAcpObservedSubagent,
   cancelAcpThread,
+  listCancellableAcpSubagents,
+  listLiveAcpObservedChildren,
+  currentAcpConnectionClaimsAgyAlias,
   disposeAcpThread,
   getAcpRuntimeProcesses,
   invalidateAcpAccountProcesses,
@@ -8756,6 +8762,20 @@ async function registerIpcHandlers(): Promise<void> {
     await stopCodexRuntimeProcess(payload.pid);
   });
 
+  registerDesktopCommand(IPC_CHANNELS.acpObservedSubagentsList, (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.threadId !== "string" || payload.threadId.length > 256) return [];
+    const thread = conversationStore.getThread(payload.threadId);
+    if (thread?.coreKind !== "acp" || thread.status !== "running") return [];
+    return listCancellableAcpSubagents(thread.id);
+  });
+  registerDesktopCommand(IPC_CHANNELS.acpObservedSubagentCancel, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.threadId !== "string" || payload.threadId.length > 256 ||
+        typeof payload.agentId !== "string" || payload.agentId.length > 256) return false;
+    const thread = conversationStore.getThread(payload.threadId);
+    if (thread?.coreKind !== "acp" || thread.status !== "running") return false;
+    return cancelAcpObservedSubagent(thread.id, payload.agentId);
+  });
+
   registerDesktopCommand(IPC_CHANNELS.acpProcessList, async () => {
     const processes = getAcpRuntimeProcesses();
     if (processes.length === 0) return [];
@@ -9411,12 +9431,13 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.conversationProjection, async (payload: unknown) => {
     const request = parseConversationV2Request(payload, ["conversationId"]);
     requireConversationV2Thread(request.conversationId);
-    return (
-      conversationStore.getConversationV2ProjectionExtras(request.conversationId,
-        request.requestIds === undefined ? undefined : readConversationFeedRequestIds(request.requestIds)) ?? {
-        requestSpans: [],
-      }
-    );
+    const extras = conversationStore.getConversationV2ProjectionExtras(request.conversationId,
+      request.requestIds === undefined ? undefined : readConversationFeedRequestIds(request.requestIds)) ?? {
+      requestSpans: [],
+    };
+    return process.env.ECO_EXPERIMENTAL_ACP_SUBAGENT_OBSERVATION === "1"
+      ? { ...extras, observedAcpChildIds: listLiveAcpObservedChildren(request.conversationId) }
+      : extras;
   });
 
   registerDesktopCommand(IPC_CHANNELS.conversationMessagesPage, async (payload: unknown) => {
@@ -9430,6 +9451,40 @@ async function registerIpcHandlers(): Promise<void> {
         readPositiveInteger(request.limit, 30),
         readPositiveInteger(request.maxBytes, undefined),
       );
+  });
+
+  // Desktop renderer only: no remote-command scope and no caller-chosen file or query.
+  ipcMain.handle(IPC_CHANNELS.conversationSubagentPage, (event, payload: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !isLocalRendererUrl(event.sender.getURL())) {
+      throw new Error("Subagent detail is only available to the desktop renderer.");
+    }
+    try {
+      const request = parseConversationV2Request(payload, ["conversationId", "agentInstanceId"]);
+      requireConversationV2Thread(request.conversationId);
+      return conversationStore.conversationV2().subagentPage(
+        request.conversationId, request.agentInstanceId,
+        readOptionalConversationV2String(request.beforeCursor, "beforeCursor"),
+      );
+    } catch (error) {
+      throw localizeExpectedIpcError(error);
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.conversationSubagentTextChunk, (event, payload: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !isLocalRendererUrl(event.sender.getURL())) {
+      throw new Error("Subagent detail is only available to the desktop renderer.");
+    }
+    try {
+      const request = parseConversationV2Request(payload, ["conversationId", "agentInstanceId", "textCursor"]);
+      requireConversationV2Thread(request.conversationId);
+      return conversationStore.conversationV2().subagentTextChunk(
+        request.conversationId, request.agentInstanceId, request.textCursor,
+      );
+    } catch (error) {
+      throw localizeExpectedIpcError(error);
+    }
   });
 
   registerDesktopCommand(IPC_CHANNELS.conversationDetailsPage, async (payload: unknown) => {
@@ -17078,6 +17133,8 @@ async function startAcpThreadContinuation(
   return { thread: activeThread };
 }
 
+const acpChildObservationRecorder = new AcpChildObservationRecorder();
+
 function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOrchestrationDeps {
   const captureSession = (threadId: string, sessionId: string, cwd: string): void => {
     const trimmedSessionId = sessionId.trim();
@@ -17098,7 +17155,25 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     resolveThreadWorktree,
     onMidTurnReady: (threadId) => retryGuidedThreadFollowUp(threadId),
     runThreadRequestOnce: (threadId, phase, signal, run, retryIndex, runtimeDispatch) =>
-      runThreadRequestOnce(threadId, phase, signal, () => run(), retryIndex, runtimeDispatch),
+      runThreadRequestOnce(threadId, phase, signal, run, retryIndex, runtimeDispatch),
+    recordObservedChildActivity: activity => {
+      try {
+        const thread = conversationStore.getThread(activity.threadId);
+        const session = conversationStore.getThreadCoreSession(activity.threadId);
+        if (thread?.coreKind !== "acp" || resolveAcpThreadAgentId(thread) !== activity.acpAgentId ||
+            session?.coreKind !== "acp" || session.externalSessionId !== activity.rootSessionId) return;
+        acpChildObservationRecorder.record(conversationStore.conversationV2(), activity);
+      } catch {
+        // The wire payload can contain user data; don't log the payload or diagnostic text.
+        logEcoDiagThrottled("acp.child-observation-persist-failed", "acp.child-observation-persist-failed", {}, 15_000);
+      } finally {
+        if (activity.event.kind === "detached") acpChildObservationRecorder.forget(activity.agentId);
+      }
+    },
+    hasPriorAgyAlias: (threadId, agentId) => {
+      try { return conversationStore.conversationV2().hasAgentInstance(threadId, agentId); }
+      catch { return true; }
+    },
     notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts, delayMs }) => {
       emitThreadEvent(
         threadId,
@@ -17131,6 +17206,8 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           }
         },
         onEvent: async (event) => {
+          if (event.type === "agent.started" && conversationStore.getThread(threadId)?.acpAgentId === "antigravity" &&
+              appendAgyChildObservation(conversationStore.conversationV2(), threadId, event)) return;
           if (event.type === "plan.ready" && isPlanReadyPayload(event.payload)) {
             const currentThread = conversationStore.getThread(threadId);
             if (
@@ -17186,7 +17263,19 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           const title = typeof event.payload.title === "string" ? event.payload.title : "";
           applyCoreSessionTitle(threadId, title);
         },
-        emitActivity: emitSdkStreamActivity,
+        emitActivity: (id, event) => {
+          if (process.env.ECO_EXPERIMENTAL_ACP_SUBAGENT_OBSERVATION === "1" &&
+              conversationStore.getThread(id)?.acpAgentId === "antigravity") {
+            try {
+              if (acpChildObservationRecorder.recordAgyRootMirror(conversationStore.conversationV2(), id, event,
+                (alias) => currentAcpConnectionClaimsAgyAlias(id, alias))) return;
+            } catch {
+              logEcoDiagThrottled("acp.child-observation-mirror-persist-failed", "acp.child-observation-mirror-persist-failed", {}, 15_000);
+              return; // Never replay a possibly committed child event into the foreground lane.
+            }
+          }
+          emitSdkStreamActivity(id, event);
+        },
       }),
     updateThread,
     markInterrupted: markThreadInterrupted,

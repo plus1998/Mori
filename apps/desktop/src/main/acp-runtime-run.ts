@@ -8,6 +8,7 @@ import {
   type AcpElicitationHandler,
   type AcpMcpServer,
   type AcpMidTurnSteerResult,
+  type AcpObservedChildActivity,
   type AcpPermissionHandler,
   type AgentEvent,
   isAcpProviderExhaustionMessage,
@@ -67,10 +68,12 @@ export interface AcpRuntimeOrchestrationDeps {
     threadId: string,
     phase: "execution" | "ask" | "planning" | "continuation",
     signal: AbortSignal,
-    run: () => Promise<RequestAttemptResult>,
+    run: (context?: { runAttemptId: string }) => Promise<RequestAttemptResult>,
     retryIndex?: number,
     runtimeDispatch?: PreparedConversationCommandDispatch,
   ) => Promise<RequestAttemptResult>;
+  recordObservedChildActivity?: (activity: AcpObservedChildActivity) => void;
+  hasPriorAgyAlias?: (threadId: string, agentId: string) => boolean;
   consumeEvents: (input: {
     events: AsyncIterable<AgentEvent>;
     threadId: string;
@@ -157,7 +160,10 @@ export interface AcpRuntimeOrchestrationDeps {
 }
 
 function createDefaultAcpDriver(): AcpAgentDriver {
-  return new AcpAgentDriver({ idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS });
+  return new AcpAgentDriver({
+    idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS,
+    observeStandardSubagents: process.env.ECO_EXPERIMENTAL_ACP_SUBAGENT_OBSERVATION === "1",
+  });
 }
 
 let activeDriver = createDefaultAcpDriver();
@@ -417,11 +423,12 @@ export async function startAcpThreadRunWithDriver(
       workspacePath: cwd,
       signal: controller.signal,
     });
-    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy } = deps;
+    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy, hasPriorAgyAlias } = deps;
+    const observationThreadId = input.thread.id;
     let cachedInitialAntigravityProxy = initialAntigravityProxy;
     let cachedInitialCursorProxy = initialCursorProxy;
     let usedInitialProxy = false;
-    const runOnce = async (retrySessionId?: string): Promise<RequestAttemptResult> => {
+    const runOnce = async (retrySessionId?: string, observedRunId?: string): Promise<RequestAttemptResult> => {
       const antigravityProxy =
         acpAgentId === "antigravity"
           ? !usedInitialProxy
@@ -460,6 +467,12 @@ export async function startAcpThreadRunWithDriver(
           : {}),
         sessionMode: mode,
         userPromptForPlan: input.prompt,
+        ...(observedRunId && deps.recordObservedChildActivity ? {
+          childObservation: {
+            runId: observedRunId, publish: deps.recordObservedChildActivity,
+            ...(hasPriorAgyAlias && { hasPriorAgyAlias: (agentId: string) => hasPriorAgyAlias(observationThreadId, agentId) }),
+          },
+        } : {}),
         resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
         ...(model ? { model } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
@@ -521,7 +534,7 @@ export async function startAcpThreadRunWithDriver(
         input.thread.id,
         phase,
         controller.signal,
-        () => runOnce(antigravityRetrySessionId),
+        (context) => runOnce(antigravityRetrySessionId, context?.runAttemptId),
         attemptsUsed - 1,
         attemptsUsed === 1 ? input.runtimeDispatch : undefined,
       );
@@ -678,6 +691,23 @@ export async function startAcpThreadRunWithDriver(
 export function cancelAcpThread(threadId: string): void {
   antigravityAutoRetries.get(threadId)?.abort("cancelled by user");
   activeDriver.cancel(threadId);
+}
+
+/** Live synthetic IDs only; ACP session IDs never cross the renderer boundary. */
+export function listCancellableAcpSubagents(threadId: string): string[] {
+  return activeDriver.listCancellableObservedSubagents(threadId);
+}
+
+export function currentAcpConnectionClaimsAgyAlias(threadId: string, sessionId: string): boolean {
+  return activeDriver.claimsObservedAgyAlias(threadId, sessionId);
+}
+
+export function listLiveAcpObservedChildren(threadId: string): string[] {
+  return activeDriver.listLiveObservedChildren(threadId);
+}
+
+export function cancelAcpObservedSubagent(threadId: string, agentId: string): Promise<boolean> {
+  return activeDriver.cancelObservedSubagent(threadId, agentId);
 }
 
 /** Whether the thread has an in-flight ACP prompt or a pending Antigravity retry. */

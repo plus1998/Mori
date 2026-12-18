@@ -224,6 +224,7 @@ function projectionAgentStableSignature(agent: ThreadRunProjectionAgent): string
   const isActive = agent.status === "active" || agent.status === "launching";
   return JSON.stringify({
     agentId: agent.agentId,
+    agentInstanceId: agent.agentInstanceId,
     role: agent.role,
     kind: agent.kind,
     status: agent.status,
@@ -237,6 +238,7 @@ function projectionAgentStableSignature(agent: ThreadRunProjectionAgent): string
     delegationPrompt: agent.delegationPrompt,
     taskName: agent.taskName,
     nickname: agent.nickname,
+    codexNativeLaunch: agent.codexNativeLaunch,
     todoId: agent.todoId,
     endedAt: agent.endedAt,
     latestActivity: agent.latestActivity,

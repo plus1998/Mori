@@ -1,7 +1,7 @@
 import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
 import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsUpdate, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import type { TailscaleAction, TailscaleSnapshot } from "../shared/tailscale-control";
-import type { ConversationFeedWindow, ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
+import type { ConversationFeedWindow, ConversationFeedWindowRequest, ConversationSubagentPage, ConversationSubagentTextChunk } from "../shared/conversation-feed-window";
 import type {
   ThreadHarnessSwitchRequest,
   ThreadHarnessSwitchResult,
@@ -954,6 +954,12 @@ const api = {
   },
   listAcpProcesses(): Promise<AcpProcessView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.acpProcessList);
+  },
+  listCancellableAcpSubagents(threadId: string): Promise<string[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.acpObservedSubagentsList, { threadId });
+  },
+  cancelAcpObservedSubagent(threadId: string, agentId: string): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNELS.acpObservedSubagentCancel, { threadId, agentId });
   },
   stopAcpProcess(pid: number): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.acpProcessStop, { pid });
@@ -2355,6 +2361,12 @@ const api = {
       conversationId,
       ...options,
     });
+  },
+  conversationV2SubagentPage(conversationId: string, agentInstanceId: string, beforeCursor?: string): Promise<ConversationSubagentPage> {
+    return ipcRenderer.invoke(IPC_CHANNELS.conversationSubagentPage, { conversationId, agentInstanceId, beforeCursor });
+  },
+  conversationV2SubagentTextChunk(conversationId: string, agentInstanceId: string, textCursor: string): Promise<ConversationSubagentTextChunk> {
+    return ipcRenderer.invoke(IPC_CHANNELS.conversationSubagentTextChunk, { conversationId, agentInstanceId, textCursor });
   },
   conversationV2DetailsPage(
     conversationId: string,

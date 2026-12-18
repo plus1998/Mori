@@ -130,6 +130,9 @@ export function installConversationV2ProjectionExtras(
     ...state,
     projectionExtras: {
       requestSpans: [...extras.requestSpans],
+      ...(Array.isArray(extras.observedAcpChildIds) && {
+        observedAcpChildIds: extras.observedAcpChildIds.filter(id => typeof id === "string"),
+      }),
       ...(extras.answerRequestIds ? { answerRequestIds: { ...extras.answerRequestIds } } : {}),
       ...(extras.billing ? { billing: extras.billing } : {}),
       ...(extras.ledgerEvents ? { ledgerEvents: [...extras.ledgerEvents] } : {}),

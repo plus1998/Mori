@@ -119,6 +119,8 @@ export const IPC_CHANNELS = {
   codexAppServerProcessStop: "codex-app-server:process-stop",
   acpProcessList: "acp:process-list",
   acpProcessStop: "acp:process-stop",
+  acpObservedSubagentsList: "acp:observed-subagents-list",
+  acpObservedSubagentCancel: "acp:observed-subagent-cancel",
   claudeBackgroundTaskList: "claude-background-task:list",
   claudeBackgroundTaskStop: "claude-background-task:stop",
   piBashTaskList: "pi-bash-task:list",
@@ -280,6 +282,8 @@ export const IPC_CHANNELS = {
   conversationProjection: "conversation:projection",
   conversationMessagesPage: "conversation:messages-page",
   conversationDetailsPage: "conversation:details-page",
+  conversationSubagentPage: "conversation:subagent-page",
+  conversationSubagentTextChunk: "conversation:subagent-text-chunk",
   conversationToolsPage: "conversation:tools-page",
   conversationSync: "conversation:sync",
   conversationHead: "conversation:head",
@@ -867,6 +871,8 @@ export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 /** V2-owned projection extras used by the desktop Feed panels. */
 export interface ConversationV2ProjectionExtras {
   requestSpans: ThreadRunProjectionRequestSpan[];
+  /** Ephemeral display IDs witnessed on the active ACP process; never stored or a control grant. */
+  observedAcpChildIds?: string[];
   /** Provider request IDs indexed by durable assistant answer message ID. */
   answerRequestIds?: Record<string, string>;
   billing?: ThreadBillingSnapshot;

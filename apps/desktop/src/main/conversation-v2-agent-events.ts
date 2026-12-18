@@ -1,4 +1,4 @@
-import { type ConversationEventInput, stableHash } from "@eco/shared";
+import { type ConversationEventInput, readCodexNativeAgentLaunch, stableHash } from "@eco/shared";
 import type { AgentInstanceRecord } from "./usage-ledger";
 
 /** Agent lifecycle and recovery facts share the same immutable V2 event. */
@@ -9,6 +9,7 @@ export function conversationV2AgentEvent(record: AgentInstanceRecord): Conversat
   const taskName = text("taskName");
   const delegationSummary = text("delegationSummary");
   const delegationPrompt = text("delegationPrompt");
+  const codexNativeLaunch = readCodexNativeAgentLaunch(record.metadata?.codexNativeLaunch);
   return {
     conversationId: record.threadId,
     eventId: `desktop_v2_agent_${stableHash(sourceEventKey)}`,
@@ -43,6 +44,7 @@ export function conversationV2AgentEvent(record: AgentInstanceRecord): Conversat
       ...(taskName !== undefined ? { taskName } : {}),
       ...(delegationSummary !== undefined ? { delegationSummary } : {}),
       ...(delegationPrompt !== undefined ? { delegationPrompt } : {}),
+      ...(codexNativeLaunch && { codexNativeLaunch }),
     },
   };
 }

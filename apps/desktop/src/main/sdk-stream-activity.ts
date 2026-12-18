@@ -1,3 +1,4 @@
+import { normalizeAgyChildSessionId } from "@eco/shared";
 import {
   type AgentEvent,
   createToolOutputPreview,
@@ -700,6 +701,23 @@ function readSdkSubagentConversationId(
   );
 }
 
+function readSdkAgyDelegation(
+  record: Record<string, unknown>,
+  input: unknown,
+): Pick<ThreadRunToolMetadata, "agyDelegatedSessionId" | "agyDelegationRole" | "agyDelegationPrompt"> {
+  if (record.delegation_observation !== "tool_activity_only") return {};
+  const session = record.agy_delegated_session_id === null ? null :
+    normalizeAgyChildSessionId(record.agy_delegated_session_id);
+  if (session === undefined) return {};
+  const role = isRecord(input) ? readString(input.subagent_type)?.slice(0, 140) : undefined;
+  const prompt = isRecord(input) ? readString(input.prompt)?.slice(0, 1800) : undefined;
+  return {
+    agyDelegatedSessionId: session,
+    ...(role && { agyDelegationRole: role }),
+    ...(prompt && { agyDelegationPrompt: prompt }),
+  };
+}
+
 function readSdkToolExitCode(record: Record<string, unknown>): { exitCode?: number } {
   const candidate = record.exit_code ?? record.exitCode;
   return typeof candidate === "number" && Number.isFinite(candidate)
@@ -833,6 +851,7 @@ function resolveSdkToolSummaryMetadata(payload: unknown): ThreadRunToolMetadata 
     ...(webSearch && { webSearch }),
     ...(parentToolCallId && { parentToolCallId }),
     ...(subagentConversationId && { subagentConversationId }),
+    ...readSdkAgyDelegation(record, toolInput),
     ...(codemode && { codemode }),
     ...readSdkToolExitCode(record),
     ...readSdkToolDuration(record),
@@ -906,6 +925,7 @@ function resolveSdkToolFailedMetadata(payload: unknown): ThreadRunToolMetadata |
     ...(nonExecutionKind && { nonExecutionKind }),
     ...(parentToolCallId && { parentToolCallId }),
     ...(subagentConversationId && { subagentConversationId }),
+    ...readSdkAgyDelegation(record, toolInput),
     ...(failedCodemode && { codemode: failedCodemode }),
     ...readSdkToolExitCode(record),
     ...readSdkToolDuration(record),
@@ -1121,6 +1141,7 @@ function resolveSdkToolUseMetadata(payload: unknown): ThreadRunToolMetadata | un
     ...(webSearch && { webSearch }),
     ...(parentToolCallId && { parentToolCallId }),
     ...(subagentConversationId && { subagentConversationId }),
+    ...readSdkAgyDelegation(record, toolInput),
     status: "started",
   };
 }

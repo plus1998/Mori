@@ -1,3 +1,4 @@
+import { readAgyChildActivitySessionId } from "@eco/shared";
 import {
   type AgentEvent,
   normalizeSdkSubagentType,
@@ -69,7 +70,7 @@ export function shouldOmitAcpRootActivityAgentId(input: {
   if (input.coreKind !== "acp") {
     return false;
   }
-  if (isAcpSubagentAgentId(input.eventAgentId)) {
+  if (isAcpSubagentAgentId(input.eventAgentId) || readAgyChildActivitySessionId(input.eventAgentId)) {
     return false;
   }
   if (typeof input.parentToolUseId === "string" && input.parentToolUseId.trim()) {
@@ -89,6 +90,9 @@ export function resolveActivityAgentId(
     coreKind?: string | null;
   },
 ): string | undefined {
+  if (options.coreKind === "acp" && event.agentId && readAgyChildActivitySessionId(event.agentId, threadId)) {
+    return event.agentId;
+  }
   const displayRole = inferActivityRole(event);
   const billingRole = readBillingRole(displayRole);
   const distinctExplicit = readDistinctSubagentSessionId(event.agentId, options.plannerSessionId?.trim());

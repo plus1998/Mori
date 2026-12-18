@@ -15425,6 +15425,17 @@ button.default-agent-option:focus-visible {
   white-space: nowrap;
 }
 
+.subagent-run-observed-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12em;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .subagent-run-duration {
   flex: 0 0 auto;
   color: #8a8a8a;

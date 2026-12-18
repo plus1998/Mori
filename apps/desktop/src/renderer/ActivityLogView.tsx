@@ -1,3 +1,7 @@
+import { readAgyChildActivitySessionId } from "@eco/shared";
+import { agyForwardedToolOwner, attachAgyActivityDelegations, collectAgyForwardedActivityAgents } from "../shared/agy-child-activity";
+import { buildSubagentUsageByAgentId } from "../shared/conversation-v2-projection";
+import { readObservedSubagentModel, readSubagentModelBadge } from "./subagent-observed-model";
 import { knowledgeAnswerBody, MoriKnowledgeCitations } from "./MoriKnowledgeCitations";
 import { createFeedEntryIdentityReconciler, createFeedSectionIdentityReconciler, feedEntryEntityKeys } from "./feed-reading-identity";
 import { useTurnDurationMs } from "./use-turn-duration";
@@ -22,7 +26,7 @@ import {
 } from "./clarification-history";
 import { isMainAgentRole, normalizeAgentRole } from "@eco/shared";
 import { ReadAloudButton, useReadAloudAutoRead } from "./ReadAloud";
-import { isSubagentMissionEnvelope, resolveMissionDisplayText } from "@eco/runtime/agent-mission";
+import { isSubagentMissionEnvelope, readDisplayableDelegationText, resolveMissionDisplayText } from "@eco/runtime/agent-mission";
 import { isSkillActivityLabel } from "@eco/runtime/skill-display";
 import {
   isReadToolName,
@@ -43,7 +47,7 @@ import type {
   ConversationRun,
   ConversationToolCall,
 } from "@eco/shared";
-import { isConversationMessageOrigin } from "@eco/shared";
+import { isConversationMessageOrigin, readCodexNativeAgentLaunch } from "@eco/shared";
 import {
   AppWindow,
   ArrowDownToLine,
@@ -748,6 +752,48 @@ export interface ActivityLogViewProps {
   thinkingDisplayMode?: ThinkingDisplayMode;
 }
 
+/** Convert an independently fetched child page using the same V2 display mapping as the main Feed. */
+export function conversationV2SubagentPageTimeline(
+  page: import("../shared/conversation-feed-window").ConversationSubagentPage,
+  startedAt: string,
+): ThreadRunProjectionTimelineItem[] {
+  const exact = (row: { conversationId: string; agentId?: string; agentInstanceId?: string }) =>
+    row.conversationId === page.conversationId && row.agentInstanceId === page.agentInstanceId &&
+    row.agentId === page.agentId;
+  const tools = page.tools.filter(exact);
+  const toolMap = new Map(tools.map(tool => [tool.toolCallId, tool]));
+  const details = page.details.filter(exact);
+  const clarification = new Map(details
+    .filter(item => item.type === "clarification.requested" && item.toolCallId)
+    .map(item => [item.toolCallId!, item]));
+  return [
+    ...page.messages.filter(message => exact(message) && !message.isDeleted && message.status !== "deleted")
+      .map(message => conversationV2MessageToTimelineItem(message, message.occurredAt ?? startedAt)),
+    ...tools.map(tool => conversationV2ToolToTimelineItem(tool, tool.occurredAt ?? startedAt, tool.createdSeq, true)),
+    ...details.flatMap(detail => {
+      try {
+        const item = isContextCompactionEventType(detail.type)
+          ? conversationV2CompactionToTimelineItem(detail)
+          : isContextHandoffEventType(detail.type)
+            ? conversationV2HandoffToTimelineItem(detail)
+            : detail.type === "clarification.requested" || detail.type === "clarification.resolved"
+              ? conversationV2ClarificationToTimelineItem(detail, { tools: toolMap, runs: new Map() },
+                  detail.toolCallId ? clarification.get(detail.toolCallId) : undefined)
+              : undefined;
+        return item ? [{ ...item,
+          metadata: { ...item.metadata, conversationV2VersionSeq: detail.versionSeq },
+        }] : [];
+      } catch {
+        // Malformed historical auxiliary detail must not hide a verified child reply.
+        return [];
+      }
+    }),
+  ].map((row): ThreadRunProjectionTimelineItem => ({
+    ...row, scope: "agent", agentId: page.agentId,
+    metadata: { ...row.metadata, conversationV2AgentInstanceId: page.agentInstanceId },
+  })).sort(compareConversationV2TimelinePosition);
+}
+
 function conversationV2MessageToTimelineItem(
   message: ConversationMessage,
   at: string,
@@ -1018,14 +1064,22 @@ export function buildConversationV2OnlyProjection(
     };
   });
   const attemptById = new Map(attempts.map((attempt) => [attempt.attemptId, attempt]));
+  const activeRunVersion = runs.filter(run => run.status === "running").at(-1)?.versionSeq;
 
   const sortedTools = [...conversationV2.tools.values()].sort(
     (left, right) => left.createdSeq - right.createdSeq || left.toolCallId.localeCompare(right.toolCallId),
   );
+  const registry = attachAgyActivityDelegations(
+    collectAgyForwardedActivityAgents(conversationV2.agents, sortedTools),
+    sortedTools,
+  );
   const toolsByOwner = new Map<string, ConversationToolCall[]>();
   const unownedTools: ConversationToolCall[] = [];
   for (const tool of sortedTools) {
-    const agentId = tool.agentId?.trim();
+    const exactOwner = tool.agentInstanceId ? registry.get(tool.agentInstanceId) : undefined;
+    const originalOwner = exactOwner?.agentId ?? tool.agentId?.trim();
+    const agentId = originalOwner && registry.get(originalOwner)?.kind === "subagent"
+      ? originalOwner : agyForwardedToolOwner(tool) ?? originalOwner;
     if (!agentId) {
       unownedTools.push(tool);
       continue;
@@ -1034,7 +1088,6 @@ export function buildConversationV2OnlyProjection(
     owned.push(tool);
     toolsByOwner.set(agentId, owned);
   }
-  const registry = new Map([...conversationV2.agents.values()].map((agent) => [agent.agentId, agent]));
   // Owner ids also identify auxiliary requests (for example image_view errors).
   // Only a durable agent record establishes an agent lifecycle and warrants a card.
   // Who gets a card, and therefore who owns rows. The Feed draws a card for a subagent,
@@ -1068,7 +1121,8 @@ export function buildConversationV2OnlyProjection(
     if (isQueuedConversationV2UserMessage(message) && !options?.showQueuedUserMessages) {
       continue;
     }
-    const ownerAgentId = message.agentId?.trim();
+    const exactOwner = message.agentInstanceId ? registry.get(message.agentInstanceId) : undefined;
+    const ownerAgentId = exactOwner?.agentId ?? message.agentId?.trim();
     const agentId = ownerAgentId && cardAgentIds.has(ownerAgentId) ? ownerAgentId : undefined;
     const item = conversationV2MessageToTimelineItem(
       message,
@@ -1115,9 +1169,16 @@ export function buildConversationV2OnlyProjection(
           ? conversationV2ClarificationToTimelineItem(detail, conversationV2, detail.toolCallId ? clarificationRequests.get(detail.toolCallId) : undefined)
           : undefined;
     if (!item) continue;
-    const agentId = detail.agentId && cardAgentIds.has(detail.agentId) ? detail.agentId : undefined;
+    const exactOwner = detail.agentInstanceId ? registry.get(detail.agentInstanceId) : undefined;
+    const ownerId = exactOwner?.agentId ?? detail.agentId;
+    const agentId = ownerId && cardAgentIds.has(ownerId) ? ownerId : undefined;
     if (agentId) {
       item.scope = "agent";
+      item.metadata = {
+        ...item.metadata,
+        conversationV2AgentInstanceId: detail.agentInstanceId ?? agentId,
+        conversationV2VersionSeq: detail.versionSeq,
+      };
       const owned = messagesByAgent.get(agentId) ?? [];
       owned.push(item);
       messagesByAgent.set(agentId, owned);
@@ -1128,14 +1189,20 @@ export function buildConversationV2OnlyProjection(
   }
 
   const agents: ThreadRunProjectionAgent[] = [];
+  const observedAcpChildIds = conversationV2.projectionExtras?.observedAcpChildIds;
+  const liveObservedAcpChildIds = observedAcpChildIds ? new Set(observedAcpChildIds) : undefined;
+  const usageByAgentId = buildSubagentUsageByAgentId(conversationV2.projectionExtras?.billing?.subagents);
   for (const [agentId, record] of registry) {
+    const kind = isMainAgentRole(record.kind) ? "main" : "subagent";
+    const usage = kind === "subagent" ? usageByAgentId.get(agentId) : undefined;
     const ownedTools = toolsByAgent.get(agentId) ?? [];
     const ownedMessages = messagesByAgent.get(agentId) ?? [];
+    const isAgyObservation = Boolean(readAgyChildActivitySessionId(agentId, conversationV2.conversationId));
     const timeline = [
       ...ownedTools.map((tool) => {
         const attempt = attemptById.get(tool.runId);
         return conversationV2ToolToTimelineItem(
-          tool,
+          isAgyObservation ? { ...tool, agentId, agentInstanceId: agentId } : tool,
           tool.occurredAt ?? attempt?.endedAt ?? attempt?.startedAt ?? at,
           tool.createdSeq,
           true,
@@ -1146,14 +1213,23 @@ export function buildConversationV2OnlyProjection(
     const startedAt = record?.startedAt ?? at;
     const endedAt = record?.endedAt;
     const activity = latestAgentActivity(timeline);
-    const durationMs = endedAt
+    // ACP v1 children can outlive the root turn. Only current connection evidence,
+    // never a persisted status alone, may keep an observed child active across turns.
+    const observedChild = isAgyObservation || isObservedStandardAcpChild(agentId);
+    const observationDetached = observedChild && (record.status === "running" || record.status === "requires_action") &&
+      (liveObservedAcpChildIds ? !liveObservedAcpChildIds.has(agentId) :
+        activeRunVersion === undefined || record.versionSeq < activeRunVersion);
+    const status = agentProjectionStatus(observationDetached ? "unknown" : record.status);
+    const durationMs = observedChild ? 0 : endedAt
       ? Math.max(0, Date.parse(endedAt) - Date.parse(startedAt))
       : Math.max(0, Date.now() - Date.parse(startedAt));
     agents.push({
       agentId,
+      agentInstanceId: record.agentId,
       role: record.role,
-      kind: isMainAgentRole(record.kind) ? "main" : "subagent",
-      status: agentProjectionStatus(record.status),
+      kind,
+      ...(usage && { usage }),
+      status,
       startedAt,
       durationMs,
       ...(record?.runId ? { runAttemptId: record.runId } : {}),
@@ -1164,6 +1240,7 @@ export function buildConversationV2OnlyProjection(
       // the line under it. Both used to reach the card straight from the legacy instance
       // row; without them a V2 card shows a bare role.
       ...(record?.taskName ? { taskName: record.taskName } : {}),
+      ...(record?.codexNativeLaunch && { codexNativeLaunch: record.codexNativeLaunch }),
       ...(record?.delegationSummary ? { delegationSummary: record.delegationSummary } : {}),
       ...(record?.delegationPrompt ? { delegationPrompt: record.delegationPrompt } : {}),
       ...(record?.todoId ? { todoId: record.todoId } : {}),
@@ -1318,6 +1395,10 @@ function agentProjectionStatus(status: string | undefined): ThreadRunProjectionA
     case "completed":
     case "stopped":
       return "stopped";
+    case "idle":
+      return "idle";
+    case "unknown":
+      return "unknown";
     case "failed":
     case "cancelled":
     case "interrupted":
@@ -1568,8 +1649,8 @@ export function subagentCardVisibleRows(
   } = {},
 ): ThreadRunProjectionTimelineItem[] {
   const delegation = readProjectionAgentDelegation(agent);
-  const missionDisplay = resolveMissionDisplayText(
-    options.missionText || delegation?.prompt || delegation?.summary || "",
+  const missionDisplay = readDisplayableDelegationText(
+    options.missionText || delegation?.prompt || delegation?.summary,
   );
   const prepared = filterSubagentDetailTimelineNoise(agent.timeline);
   const collapsed = filterProjectionTimelineForDetailFeed(
@@ -1578,7 +1659,7 @@ export function subagentCardVisibleRows(
     true,
     options.thinkingDisplayMode,
     agent.status === "active" || agent.status === "launching",
-  ).filter((item) => !shouldSuppressSubagentCardTimelineItem(item, missionDisplay));
+  ).filter((item) => !shouldSuppressSubagentCardTimelineItem(item, missionDisplay, agent));
   return collapseConsecutiveThinkingTimelineItems(collapsed);
 }
 
@@ -2839,6 +2920,7 @@ function RunLogTurnSection({
   turnKey,
   running,
   continuation = false,
+  observationOnly = false,
   expanded: controlledExpanded,
   onExpandedChange,
   stopping = false,
@@ -2857,6 +2939,7 @@ function RunLogTurnSection({
   turnKey: string;
   running: boolean;
   continuation?: boolean;
+  observationOnly?: boolean;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
   stopping?: boolean;
@@ -2873,8 +2956,8 @@ function RunLogTurnSection({
   className?: string;
 }) {
   const onLayoutChange = useActivityFeedLayoutChange();
-  const [userExpanded, setExpanded] = useState(false);
-  const expanded = running || (controlledExpanded ?? userExpanded);
+  const [userExpanded, setExpanded] = useState<boolean>();
+  const expanded = running || (controlledExpanded ?? userExpanded ?? observationOnly);
   const [animateExpansion, setAnimateExpansion] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | undefined>();
@@ -2884,9 +2967,9 @@ function RunLogTurnSection({
   const showHeading = !continuation || (!running && !processEmpty);
   const measuredDurationMs = useTurnDurationMs(startedAt, endedAt, running && !continuation);
   const durationMs = Math.max(measuredDurationMs, projectedDurationMs);
-  const headingLabel = continuation
-    ? i18n.t("activity.process")
-    : formatRunLogTurnHeading(running, status, durationMs, stopping);
+  const headingLabel = observationOnly && !running
+    ? i18n.t("activity.agyObservedActivity")
+    : continuation ? i18n.t("activity.process") : formatRunLogTurnHeading(running, status, durationMs, stopping);
   const contentId = `turn-process-${turnKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 
   useLayoutEffect(() => {
@@ -2905,14 +2988,15 @@ function RunLogTurnSection({
       className={[
         "run-log-turn",
         className,
-        running ? "is-running" : "is-completed",
+        running ? "is-running" : observationOnly ? "is-observation" : "is-completed",
         expanded ? "is-expanded" : "is-collapsed",
         animateExpansion ? "is-user-transitioning" : "",
         !showHeading ? "is-continuation" : "",
       ]
         .filter(Boolean)
         .join(" ")}
-      aria-label={running ? i18n.t("activity.process") : i18n.t("activity.turnResult")}
+      aria-label={observationOnly ? i18n.t("activity.agyObservedActivity") :
+        running ? i18n.t("activity.process") : i18n.t("activity.turnResult")}
     >
       {leading}
       {showHeading ? (
@@ -3679,6 +3763,13 @@ function ProjectionToolGroupBashChild({
           ...(block.command && { command: block.command }),
           ...(block.error && { output: block.error }),
         };
+  const lifecycle = block.kind === "tool-failed" ? "failed" : block.lifecycle;
+  const startedAt = block.kind === "action" ? block.startedAt : undefined;
+  const runningElapsedMs = useTurnDurationMs(
+    startedAt ?? "",
+    undefined,
+    startedAt !== undefined && lifecycle === "running",
+  );
   if (!bashRun) {
     return null;
   }
@@ -3688,14 +3779,7 @@ function ProjectionToolGroupBashChild({
     block.kind === "tool-failed"
       ? summarizeFailedTool(block.tool, block.command)
       : formatToolGroupChildDetail(block);
-  const lifecycle = block.kind === "tool-failed" ? "failed" : block.lifecycle;
   const icon = block.kind === "tool-failed" ? iconForToolName(block.tool) : block.icon;
-  const startedAt = block.kind === "action" ? block.startedAt : undefined;
-  const runningElapsedMs = useTurnDurationMs(
-    startedAt ?? "",
-    undefined,
-    startedAt !== undefined && lifecycle === "running",
-  );
   const subagentConversationId = block.subagentConversationId;
 
   return (
@@ -4358,6 +4442,14 @@ function groupSubagentDetailFeedEntries(
   return grouped;
 }
 
+function isObservedStandardAcpChild(agentId: string): boolean {
+  return agentId.startsWith("acp-observed:");
+}
+
+function isObservedAcpChild(agentId: string): boolean {
+  return isObservedStandardAcpChild(agentId) || Boolean(readAgyChildActivitySessionId(agentId));
+}
+
 function buildSubagentDetailTurns(
   entries: readonly SubagentDetailFeedEntry[],
   agent: ThreadRunProjectionAgent,
@@ -4395,7 +4487,8 @@ function buildSubagentDetailTurns(
 
   return rawTurns.map((turn, index) => {
     const turnRunning = running && index === rawTurns.length - 1;
-    const finalResult = turnRunning ? undefined : resolveSubagentTurnFinalResult(turn.entries);
+    const unconfirmedObservation = isObservedAcpChild(agent.agentId) && agent.status !== "stopped";
+    const finalResult = turnRunning || unconfirmedObservation ? undefined : resolveSubagentTurnFinalResult(turn.entries);
     const processEntries = (
       finalResult ? turn.entries.filter((entry) => entry.item.id !== finalResult.item.id) : turn.entries
     ).filter((entry) => !isDuplicateSubagentTurnResultPhase(entry, finalResult));
@@ -4582,10 +4675,12 @@ function ProjectionSubagentTurn({
   turn,
   requestSpansById,
   pendingThinking = false,
+  observationOnly = false,
 }: {
   turn: SubagentDetailTurn;
   requestSpansById: ProjectionRequestSpansById;
   pendingThinking?: boolean;
+  observationOnly?: boolean;
 }) {
   const waitingThinkingVisible =
     turn.running &&
@@ -4598,6 +4693,7 @@ function ProjectionSubagentTurn({
     <RunLogTurnSection
       turnKey={turn.key}
       running={turn.running}
+      observationOnly={observationOnly}
       startedAt={turn.startedAt}
       {...(turn.endedAt && { endedAt: turn.endedAt })}
       {...(turn.projectedDurationMs !== undefined && {
@@ -4616,7 +4712,7 @@ function ProjectionSubagentTurn({
             entry.kind === "tool-group" ? (
               <Fragment key={entry.key}>
                 {wrapRunLogFeedEntry(
-                  <ProjectionToolGroupEntry entry={entry} requestSpansById={requestSpansById} />,
+                  <ProjectionToolGroupEntry entry={entry} requestSpansById={requestSpansById} defaultExpanded={observationOnly} />,
                   { tight: true },
                 )}
               </Fragment>
@@ -4771,7 +4867,7 @@ function ProjectionSubagentRunRow({
 
   const roleLabel =
     resolveRuntimeAgentName(agent.role, agentDisplayNames) ?? resolveSubagentRunDisplayTitle(agent.role);
-  const titleLabel = resolveSubagentActivityTitle(roleLabel, agent.taskName);
+  const titleLabel = resolveSubagentActivityTitle(roleLabel, readDisplayableDelegationText(agent.taskName));
   const rawStatus = resolveProjectionAgentStatusText(agent);
   const statusText =
     rawStatus && rawStatus !== roleLabel && rawStatus !== titleLabel
@@ -4782,13 +4878,14 @@ function ProjectionSubagentRunRow({
           ? i18n.t("activity.viewDetails")
           : "";
   const elapsedMs = running ? liveDurationMs : agent.durationMs;
-  const elapsedLabel = formatDuration(elapsedMs);
+  const elapsedLabel = readAgyChildActivitySessionId(agent.agentId) ? "" : formatDuration(elapsedMs);
   const durationLabel = elapsedLabel
     ? running
       ? elapsedLabel
       : i18n.t("activity.duration", { duration: elapsedLabel })
     : undefined;
-  const missionText = useLatchedAgentText(agent.agentId, incomingMissionText);
+  const missionText = useLatchedAgentText(agent.agentId, readDisplayableDelegationText(incomingMissionText));
+  const modelBadge = readSubagentModelBadge(agent);
   return (
     <div
       className={`subagent-run-row-wrap has-agent-id${running ? " is-running" : ""}${selected ? " is-expanded" : ""}${openable ? "" : " is-status-only"}`}
@@ -4803,6 +4900,7 @@ function ProjectionSubagentRunRow({
         openable={openable}
         {...(missionText && { missionText })}
         {...(durationLabel && { durationLabel })}
+        {...(modelBadge && { modelBadge })}
         selected={selected}
         onOpen={onOpen}
       />
@@ -4816,6 +4914,8 @@ interface ProjectionSubagentDetailFeedProps {
   images?: readonly PromptImagePreview[];
   requestSpansById: ProjectionRequestSpansById;
   threadActive: boolean;
+  detailState?: "loading" | "error" | undefined;
+  extraPageEntries?: ReactNode;
   thinkingDisplayMode?: ThinkingDisplayMode;
 }
 
@@ -4828,6 +4928,7 @@ function projectionSubagentDetailAgentSignature(agent: ThreadRunProjectionAgent)
     agent.mission ?? "",
     agent.delegationPrompt ?? "",
     agent.delegationSummary ?? "",
+    JSON.stringify(agent.codexNativeLaunch) ?? "",
     agent.timeline.map(projectionTimelineItemRenderSignature).join("|"),
     usage
       ? [
@@ -4837,6 +4938,7 @@ function projectionSubagentDetailAgentSignature(agent: ThreadRunProjectionAgent)
           usage.cacheCreationTokens,
           usage.ecoCostUsd,
           usage.modelId ?? "",
+          usage.observedModelId ?? "",
         ].join("/")
       : "",
     agent.context?.occupancyPct ?? "",
@@ -4849,6 +4951,8 @@ function areProjectionSubagentDetailFeedPropsEqual(
 ): boolean {
   return (
     prev.missionText === next.missionText &&
+    prev.detailState === next.detailState &&
+    prev.extraPageEntries === next.extraPageEntries &&
     prev.thinkingDisplayMode === next.thinkingDisplayMode &&
     hasPendingAgentThinking(prev.agent, prev.requestSpansById) ===
       hasPendingAgentThinking(next.agent, next.requestSpansById) &&
@@ -4889,6 +4993,8 @@ export const ProjectionSubagentDetailFeed = memo(function ProjectionSubagentDeta
   images,
   requestSpansById,
   threadActive,
+  detailState,
+  extraPageEntries,
   thinkingDisplayMode,
 }: ProjectionSubagentDetailFeedProps) {
   void threadActive;
@@ -4897,8 +5003,8 @@ export const ProjectionSubagentDetailFeed = memo(function ProjectionSubagentDeta
   const scrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
   const delegation = readProjectionAgentDelegation(agent);
-  const missionDisplay = resolveMissionDisplayText(
-    missionText || delegation?.prompt || delegation?.summary || "",
+  const missionDisplay = readDisplayableDelegationText(
+    missionText || delegation?.prompt || delegation?.summary,
   );
   const running = agent.status === "active" || agent.status === "launching";
   const resolvedThinkingDisplayMode = thinkingDisplayMode ?? readStoredThinkingDisplayPreferences().mode;
@@ -4912,9 +5018,9 @@ export const ProjectionSubagentDetailFeed = memo(function ProjectionSubagentDeta
       true,
       resolvedThinkingDisplayMode,
       running,
-    ).filter((item) => !shouldSuppressSubagentCardTimelineItem(item, missionDisplay));
+    ).filter((item) => !shouldSuppressSubagentCardTimelineItem(item, missionDisplay, agent));
     return collapseConsecutiveThinkingTimelineItems(collapsed);
-  }, [agent.timeline, missionDisplay, requestSpansById, resolvedThinkingDisplayMode, running]);
+  }, [agent, missionDisplay, requestSpansById, resolvedThinkingDisplayMode, running]);
   const detailFeedEntries = useStableSubagentDetailFeedEntries(agent.agentId, visibleTimeline);
   const turns = useMemo(() => buildSubagentDetailTurns(detailFeedEntries, agent), [agent, detailFeedEntries]);
   const pendingThinking = running && hasPendingAgentThinking(agent, requestSpansById);
@@ -5023,6 +5129,7 @@ export const ProjectionSubagentDetailFeed = memo(function ProjectionSubagentDeta
                 />,
               )
             : null}
+          {extraPageEntries}
           {turns.length > 0 ? (
             turns.map((turn) => (
               <ProjectionSubagentTurn
@@ -5030,15 +5137,27 @@ export const ProjectionSubagentDetailFeed = memo(function ProjectionSubagentDeta
                 turn={turn}
                 requestSpansById={requestSpansById}
                 pendingThinking={pendingThinking && turn === turns.at(-1)}
+                observationOnly={isObservedAcpChild(agent.agentId) && !turn.running && !turn.finalResult}
               />
             ))
-          ) : running ? (
+          ) : detailState ? (
+            <p role="status" className="subagent-task-detail-empty">
+              {i18n.t(detailState === "loading" ? "activity.subagentLoading" : "activity.subagentLoadFailed")}
+            </p>
+          ) : extraPageEntries ? null : running ? (
             wrapRunLogFeedEntry(<WaitingThinkingBlock active />, {
               tight: true,
             })
-          ) : (
-            <p className="subagent-task-detail-empty">{i18n.t("activity.noDetails")}</p>
+          ) : isObservedAcpChild(agent.agentId) ? null : (
+            <p className="subagent-task-detail-empty">
+              {i18n.t(agent.status === "abandoned" ? "activity.subagentEndedWithoutDetails" : "activity.noDetails")}
+            </p>
           )}
+          {!running && !detailState && isObservedAcpChild(agent.agentId) &&
+            !turns.some(turn => turn.finalResult) && (
+              <p className="subagent-task-detail-empty">{i18n.t(isObservedStandardAcpChild(agent.agentId)
+                ? "activity.acpChildOutcomeUnreported" : "activity.agyChildOutcomeUnreported")}</p>
+            )}
         </div>
       </div>
       <ProjectionSubagentRunInstanceStrip agent={agent} />
@@ -5060,12 +5179,17 @@ function ProjectionSubagentRunInstanceStrip({ agent }: { agent: ThreadRunProject
     context && context.limit > 0
       ? `${formatTokenCount(context.occupied)} / ${formatTokenCount(context.limit)}`
       : undefined;
-  const modelId = agent.usage?.modelId ?? agent.context?.modelId;
+  const modelId = readObservedSubagentModel(agent);
   const modelLabel = modelId ? shortenModelId(modelId) : undefined;
   const costLabel = usage ? formatCostUsd(usage.ecoCostUsd) : undefined;
 
-  if (!usage && !contextLabel && !modelLabel) {
-    return null;
+  const codexLaunch = readCodexNativeAgentLaunch(agent.codexNativeLaunch);
+  if (!usage && !contextLabel && !modelLabel && !codexLaunch) {
+    return readAgyChildActivitySessionId(agent.agentId) ? (
+      <div className="subagent-run-instance-strip">
+        <span className="subagent-run-instance-label">{i18n.t("activity.modelNotReported")}</span>
+      </div>
+    ) : null;
   }
 
   return (
@@ -5139,23 +5263,39 @@ function ProjectionSubagentRunInstanceStrip({ agent }: { agent: ThreadRunProject
           </span>
         </div>
       ) : null}
+      {codexLaunch ? (
+        <div className="subagent-run-instance-metric" data-source="codex-native-launch">
+          <span className="subagent-run-instance-heading">
+            <Bot size={13} aria-hidden />
+            <span className="subagent-run-instance-label">{i18n.t("activity.codexLaunchModel")}</span>
+          </span>
+          <span className="subagent-run-instance-billing-model-values">
+            <strong title={codexLaunch.modelId}>
+              {codexLaunch.modelId ? shortenModelId(codexLaunch.modelId) : i18n.t("activity.modelNotReported")}
+            </strong>
+            {codexLaunch.reasoningEffort ? <small>{codexLaunch.reasoningEffort}</small> : null}
+          </span>
+        </div>
+      ) : null}
       {costLabel || modelLabel ? (
         <div
           className="subagent-run-instance-metric subagent-run-instance-metric--billing-model"
           title={[
             costLabel ? i18n.t("activity.billingTitle", { cost: costLabel }) : "",
-            modelId ? i18n.t("activity.modelTitle", { model: modelId }) : "",
+            modelId ? i18n.t("activity.subagentReportedModelTitle", { model: modelId }) : "",
           ]
             .filter(Boolean)
             .join(" / ")}
         >
           <span className="subagent-run-instance-heading">
             <CircleDollarSign size={13} aria-hidden />
-            <span className="subagent-run-instance-label">{i18n.t("activity.billingModel")}</span>
+            <span className="subagent-run-instance-label">
+              {i18n.t(codexLaunch && !modelLabel ? "activity.billingOnly" : "activity.billingModel")}
+            </span>
           </span>
           <span className="subagent-run-instance-billing-model-values">
             <strong>{costLabel ?? "-"}</strong>
-            <small>{modelLabel ?? "-"}</small>
+            {!codexLaunch || modelLabel ? <small>{modelLabel ?? i18n.t("activity.modelNotReported")}</small> : null}
           </span>
         </div>
       ) : null}
@@ -5456,6 +5596,7 @@ function ProjectionTimelineEntry({
 export function shouldSuppressSubagentCardTimelineItem(
   item: ThreadRunProjectionTimelineItem,
   missionText: string,
+  agent?: Pick<ThreadRunProjectionAgent, "codexNativeLaunch" | "delegationPrompt" | "mission">,
 ): boolean {
   if (
     item.eventType === "agent.started" ||
@@ -5467,6 +5608,13 @@ export function shouldSuppressSubagentCardTimelineItem(
   if (isSubagentMissionEnvelope(item.text)) {
     return true;
   }
+  // Legacy stores could replay the same opaque spawn input as a message. Never
+  // turn it into a reply (nor hide a differently sourced real assistant result).
+  const rawText = item.text.trim();
+  if (rawText && !readDisplayableDelegationText(rawText) && (
+    isProjectionSubagentPromptItem(item) ||
+    agent?.delegationPrompt?.trim() === rawText || agent?.mission?.trim() === rawText
+  )) return true;
   if (!missionText) {
     return false;
   }
@@ -5474,6 +5622,7 @@ export function shouldSuppressSubagentCardTimelineItem(
   if (block?.kind === "subagent-mission") {
     return true;
   }
+  if (block?.kind === "narrative" && agent?.codexNativeLaunch) return false;
   if (block?.kind !== "subagent-prompt" && block?.kind !== "narrative") {
     return false;
   }
@@ -5530,6 +5679,7 @@ function SubagentRunCardButton({
   statusText,
   missionText,
   durationLabel,
+  modelBadge,
   selected,
   openable = true,
   onOpen,
@@ -5539,11 +5689,12 @@ function SubagentRunCardButton({
   statusText: string;
   missionText?: string;
   durationLabel?: string;
+  modelBadge?: NonNullable<ReturnType<typeof readSubagentModelBadge>>;
   selected: boolean;
   openable?: boolean;
   onOpen: () => void;
 }) {
-  const resolvedMissionText = missionText ? resolveMissionDisplayText(missionText) : "";
+  const resolvedMissionText = readDisplayableDelegationText(missionText);
   const className = `subagent-run-row run-log-feed-surface${running ? " is-running" : ""}${selected ? " is-expanded" : ""}${openable ? "" : " is-status-only"}`;
   const body = (
     <div className="subagent-run-main">
@@ -5557,6 +5708,15 @@ function SubagentRunCardButton({
               <span className="subagent-run-title-role">{roleLabel}</span>
             )}
           </span>
+          {modelBadge ? (
+            <span
+              className="subagent-run-observed-model"
+              data-source={modelBadge.source}
+              title={i18n.t(modelBadge.source === "codex" ? "activity.codexLaunchModelTitle" : "activity.subagentReportedModelTitle", { model: modelBadge.modelId })}
+            >
+              {shortenModelId(modelBadge.modelId)}
+            </span>
+          ) : null}
           {durationLabel ? <span className="subagent-run-duration">{durationLabel}</span> : null}
         </span>
       </div>

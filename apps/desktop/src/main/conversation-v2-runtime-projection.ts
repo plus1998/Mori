@@ -1,4 +1,6 @@
-import { normalizeAgentRole } from "@eco/shared";
+import { buildSubagentUsageByAgentId } from "../shared/conversation-v2-projection";
+import { readDisplayableDelegationText } from "@eco/runtime/agent-mission";
+import { normalizeAgentRole, readCodexNativeAgentLaunch, type CodexNativeAgentLaunch } from "@eco/shared";
 import type {
   ThreadBillingSnapshot,
   ThreadContextSnapshot,
@@ -11,7 +13,6 @@ import type {
   ThreadRunProjectionRequestStatus,
   ThreadRunProjectionSnapshot,
   ThreadRunProjectionTimelineItem,
-  ThreadRunProjectionUsage,
   ThreadRunProjectionWritingTool,
   ThreadStatus,
   ThreadSubagentSessionTiming,
@@ -189,7 +190,7 @@ export function buildThreadRunProjection(input: BuildThreadRunProjectionInput): 
     }
   }
 
-  const usageByAgentId = buildUsageByAgentId(input.billing);
+  const usageByAgentId = buildSubagentUsageByAgentId(input.billing?.subagents);
   const contextByAgentId = buildContextByAgentId(input.context);
   const timingByAgentId = new Map((input.subagentTimings ?? []).map((timing) => [timing.agentId, timing]));
 
@@ -233,6 +234,7 @@ export function buildThreadRunProjection(input: BuildThreadRunProjectionInput): 
       ...(delegation.delegationPrompt && { delegationPrompt: delegation.delegationPrompt }),
       ...(identity.taskName && { taskName: identity.taskName }),
       ...(identity.nickname && { nickname: identity.nickname }),
+      ...(identity.codexNativeLaunch && { codexNativeLaunch: identity.codexNativeLaunch }),
       ...(agent.todoId && { todoId: agent.todoId }),
       ...(endedAt && { endedAt }),
       ...(activity && { latestActivity: activity }),
@@ -514,23 +516,6 @@ function applyLifecycleEventsToAgents(
     });
   }
   return [...byId.values()];
-}
-
-function buildUsageByAgentId(
-  billing: ThreadBillingSnapshot | undefined,
-): Map<string, ThreadRunProjectionUsage> {
-  const map = new Map<string, ThreadRunProjectionUsage>();
-  for (const row of billing?.subagents ?? []) {
-    map.set(row.agentId, {
-      inputTokens: row.inputTokens,
-      outputTokens: row.outputTokens,
-      cacheReadTokens: row.cacheReadTokens,
-      cacheCreationTokens: row.cacheCreationTokens,
-      ecoCostUsd: row.ecoCostUsd,
-      ...(row.modelId && { modelId: row.modelId }),
-    });
-  }
-  return map;
 }
 
 function buildContextByAgentId(
@@ -1105,8 +1090,11 @@ function resolveAgentDelegationFromEvents(
       continue;
     }
     const metadata = event.metadata;
-    const summary = typeof metadata?.delegationSummary === "string" ? metadata.delegationSummary.trim() : "";
-    const prompt = typeof metadata?.delegationPrompt === "string" ? metadata.delegationPrompt.trim() : "";
+    const rawPrompt = typeof metadata?.delegationPrompt === "string" ? metadata.delegationPrompt.trim() : "";
+    const prompt = readDisplayableDelegationText(rawPrompt);
+    const summary = rawPrompt && !prompt ? "" : readDisplayableDelegationText(
+      typeof metadata?.delegationSummary === "string" ? metadata.delegationSummary : undefined,
+    );
     if (summary) {
       delegationSummary = summary;
     }
@@ -1123,14 +1111,17 @@ function resolveAgentDelegationFromEvents(
 function resolveAgentCardIdentityFromEvents(
   events: readonly ThreadRunEvent[],
   agentId: string,
-): { taskName?: string; nickname?: string } {
+): { taskName?: string; nickname?: string; codexNativeLaunch?: CodexNativeAgentLaunch } {
   let taskName: string | undefined;
   let nickname: string | undefined;
+  let codexNativeLaunch: CodexNativeAgentLaunch | undefined;
   for (const event of events) {
     if (event.eventType !== "agent.started" || event.agentId !== agentId) {
       continue;
     }
     const metadata = event.metadata;
+    const launch = readCodexNativeAgentLaunch(metadata?.codexNativeLaunch);
+    if (launch) codexNativeLaunch = { ...codexNativeLaunch, ...launch };
     const nick =
       typeof metadata?.agentNickname === "string"
         ? metadata.agentNickname.trim()
@@ -1144,13 +1135,15 @@ function resolveAgentCardIdentityFromEvents(
     if (!nextTaskName && typeof metadata?.agentPath === "string") {
       nextTaskName = taskNameFromAgentPathMetadata(metadata.agentPath) ?? "";
     }
-    if (nextTaskName) {
-      taskName = nextTaskName;
+    const displayName = readDisplayableDelegationText(nextTaskName);
+    if (displayName) {
+      taskName = displayName;
     }
   }
   return {
     ...(taskName && { taskName }),
     ...(nickname && { nickname }),
+    ...(codexNativeLaunch && { codexNativeLaunch }),
   };
 }
 

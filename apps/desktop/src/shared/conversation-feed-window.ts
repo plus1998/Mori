@@ -3,9 +3,47 @@ import {
   encodeConversationCursor,
   estimateConversationBytes,
   type ConversationBootstrap,
+  type ConversationDetailItem,
   type ConversationMessage,
   type ConversationToolCall,
 } from "@eco/shared";
+
+/** On-demand desktop read model; never bulk-load it into the main Feed. */
+export interface ConversationSubagentPage {
+  conversationId: string;
+  agentInstanceId: string;
+  agentId: string;
+  readSeq: number;
+  historyRevision: number;
+  messages: ConversationMessage[];
+  tools: ConversationToolCall[];
+  details: ConversationDetailItem[];
+  oversized?: ConversationSubagentOversizedEntry[];
+  olderCursor?: string;
+}
+
+export interface ConversationSubagentOversizedEntry {
+  key: string;
+  kind: "message" | "detail" | "tool";
+  textCursor?: string;
+}
+
+export interface ConversationSubagentTextChunk {
+  conversationId: string;
+  agentInstanceId: string;
+  historyRevision: number;
+  text: string;
+  nextCursor?: string;
+}
+
+/** Only the main assistant can own the main Feed's one collapsed turn answer. */
+export function isMainFeedAnswer(message: Pick<ConversationMessage, "role" | "channel" | "agentId" | "agentInstanceId">,
+  subagentIds: ReadonlySet<string>): boolean {
+  return message.role === "assistant" && message.channel === "answer" &&
+    !subagentIds.has(message.agentId ?? "") && !subagentIds.has(message.agentInstanceId ?? "");
+}
+
+export const SUBAGENT_PAGE_LIMIT = 36;
 
 export const FEED_MESSAGE_LIMIT = 60;
 export const FEED_TOOL_LIMIT = 100;

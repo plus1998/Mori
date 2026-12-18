@@ -14202,6 +14202,7 @@ function App() {
             onToggleBrowserSplit={browserId => void toggleBrowserSplit(browserId)}
             open={taskPanelLayoutOpen}
             surfaceActive={taskPanelOpen && !taskPanelExiting}
+            liveAcpSubagents={activeThread?.coreKind === "acp" && !moriOpen}
             fullscreen={taskPanelFullscreenOpen}
             browserOnly={moriOpen}
             cards={moriOpen ? [] : activeSubagentCards}

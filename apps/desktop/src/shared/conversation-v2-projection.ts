@@ -1,9 +1,11 @@
-import { isMainAgentId, type ToolWriteKind } from "@eco/shared";
+import { isMainAgentId, type CodexNativeAgentLaunch, type ToolWriteKind } from "@eco/shared";
+import type { ThreadSubagentBillingSnapshot } from "./ipc";
 import type { ThreadRunEventScope, ThreadRunEventType } from "./thread-run-events";
+
 
 export type ThreadRunProjectionAgentKind = "main" | "subagent";
 
-export type ThreadRunProjectionAgentStatus = "launching" | "active" | "stopped" | "abandoned";
+export type ThreadRunProjectionAgentStatus = "launching" | "active" | "stopped" | "abandoned" | "idle" | "unknown";
 
 export type ThreadRunProjectionAttemptStatus = "running" | "completed" | "failed" | "cancelled";
 
@@ -28,6 +30,23 @@ export interface ThreadRunProjectionUsage {
   cacheCreationTokens: number;
   ecoCostUsd: number;
   modelId?: string;
+  /** Model from attributed invocation evidence, not pricing or configuration. */
+  observedModelId?: string;
+}
+
+/** Join on the durable agent instance ID, never a role or the parent model. */
+export function buildSubagentUsageByAgentId(
+  rows: readonly ThreadSubagentBillingSnapshot[] | undefined,
+): Map<string, ThreadRunProjectionUsage> {
+  return new Map((rows ?? []).map((row) => [row.agentId, {
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    cacheReadTokens: row.cacheReadTokens,
+    cacheCreationTokens: row.cacheCreationTokens,
+    ecoCostUsd: row.ecoCostUsd,
+    ...(row.modelId && { modelId: row.modelId }),
+    ...(row.observedModelId && { observedModelId: row.observedModelId }),
+  }]));
 }
 
 export interface ThreadRunProjectionContext {
@@ -72,6 +91,8 @@ export interface ThreadRunProjectionAttempt {
 
 export interface ThreadRunProjectionAgent {
   agentId: string;
+  /** Exact durable V2 identity for on-demand detail reads. */
+  agentInstanceId?: string;
   role: string;
   kind: ThreadRunProjectionAgentKind;
   status: ThreadRunProjectionAgentStatus;
@@ -83,6 +104,8 @@ export interface ThreadRunProjectionAgent {
   mission?: string;
   delegationSummary?: string;
   delegationPrompt?: string;
+  /** Native launch report, separate from configured models and ledger evidence. */
+  codexNativeLaunch?: CodexNativeAgentLaunch;
   /** Codex spawn `task_name` / agentPath label when present. */
   taskName?: string;
   /** Codex child-thread `agentNickname` when present. */

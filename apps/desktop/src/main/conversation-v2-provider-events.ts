@@ -2,6 +2,7 @@ import {
   type ConversationEventInput,
   type ConversationEventType,
   type ConversationMessage,
+  readCodexNativeAgentLaunch,
   stableHash,
 } from "@eco/shared";
 import { SUBAGENT_ROLES } from "../shared/ipc";
@@ -341,6 +342,7 @@ export function appendProviderEventToConversationV2(
     const delegationPrompt = optionalEventText(event.metadata?.delegationPrompt);
     const delegationSummary = optionalEventText(event.metadata?.delegationSummary);
     const taskName = optionalEventText(event.metadata?.taskName);
+    const codexNativeLaunch = readCodexNativeAgentLaunch(event.metadata?.codexNativeLaunch);
     emit(agentType, "agent", {
       agentInstanceId: event.agentId,
       // Role, kind, mission, task name and delegation are what an agent card is drawn
@@ -352,6 +354,7 @@ export function appendProviderEventToConversationV2(
       ...(delegationPrompt ? { delegationPrompt } : {}),
       ...(delegationSummary ? { delegationSummary } : {}),
       ...(taskName ? { taskName } : {}),
+      ...(codexNativeLaunch && { codexNativeLaunch }),
       ...(event.parentAgentId ? { parentAgentInstanceId: event.parentAgentId } : {}),
       ...(event.parentToolUseId ? { parentToolCallId: event.parentToolUseId } : {}),
       status: agentType === "agent.started" ? "running" : agentType.slice("agent.".length),
@@ -779,6 +782,9 @@ function mergeLegacyToolMetadata(
     "mcpDiscovery",
     "sendMessage",
     "subagentConversationId",
+    "agyDelegatedSessionId",
+    "agyDelegationRole",
+    "agyDelegationPrompt",
     "nonExecutionKind",
     "bashApproval",
     "clarification",
