@@ -18,6 +18,7 @@ import 'package:eco_mobile/core/widgets/eco_action_sheet.dart';
 import 'package:eco_mobile/core/widgets/eco_model_cascade.dart';
 import 'package:eco_mobile/features/composer/composer_context_ring.dart';
 import 'package:eco_mobile/features/composer/composer_controls.dart';
+import 'package:eco_mobile/features/composer/composer_subagent_settings.dart';
 import 'package:eco_mobile/features/composer/composer_quota_bars.dart';
 import 'package:eco_mobile/features/composer/composer_thinking_slider.dart';
 import 'package:eco_mobile/features/composer/composer_toolbar_icon.dart';
@@ -392,7 +393,7 @@ void main() {
         'Main agent',
         'Advanced',
         'Prompt',
-        'Subagents',
+        'SubAgents',
         'Aux',
         'Auxiliary model',
         'Approval model',
@@ -746,7 +747,7 @@ void main() {
         'prompt-1',
       );
 
-      expect(find.text('Subagents'), findsNothing);
+      expect(find.text('SubAgents'), findsNothing);
       expect(find.text('Coding Subagents'), findsNothing);
       expect(changes.last.orchestrationSelection?.subagents.mode, 'none');
     },
@@ -786,14 +787,14 @@ void main() {
 
       expect(find.text('MCP'), findsWidgets);
       expect(find.text('Skills'), findsNothing);
-      expect(find.text('Subagents'), findsNothing);
+      expect(find.text('SubAgents'), findsNothing);
       expect(find.text('Orchestration'), findsNothing);
       expect(find.text('Profile'), findsNothing);
     },
   );
 
   testWidgets(
-    'Subagents shows the current host-reported session roles without a preset or writable toggles',
+    'Subagents shows cached roles read-only while the desktop is disconnected',
     (tester) async {
       final current = ThreadRuntimeConfig.fromJson({
         ...modelRuntimeConfig.toJson(),
@@ -841,7 +842,11 @@ void main() {
       expect(find.text('Disabled role'), findsNothing);
       expect(find.text('Coding Subagents'), findsNothing);
       expect(find.byType(Switch), findsNothing);
-      expect(find.textContaining('on desktop'), findsOneWidget);
+      expect(
+        find.text('Connect to the desktop to change Subagents.'),
+        findsOneWidget,
+      );
+      expect(find.text('Last reported roles (read-only).'), findsOneWidget);
     },
   );
 
@@ -1038,7 +1043,7 @@ void main() {
         config.orchestrationSelection?.mainPrompt,
         isA<CustomAppendMainAgentPromptSelection>(),
       );
-      expect(find.text('Subagents'), findsNothing);
+      expect(find.text('SubAgents'), findsNothing);
       expect(find.text('Integrations'), findsNothing);
       expect(find.text('MCP Servers'), findsNothing);
       expect(find.text('Skills'), findsNothing);
@@ -1049,16 +1054,20 @@ void main() {
         (label: 'Integrations', value: ComposerRouteCategory.integrations),
         (label: 'MCP Servers', value: ComposerRouteCategory.mcp),
         (label: 'Skills', value: ComposerRouteCategory.skills),
-        (label: 'Subagents', value: ComposerRouteCategory.subagents),
+        (label: 'SubAgents', value: ComposerRouteCategory.subagents),
       ]) {
         await tester.ensureVisible(find.text(category.label));
         await tester.tap(find.text(category.label));
         await tester.pumpAndSettle();
-        final sheet = tester.widget<ComposerRouteSheet>(
-          find.byType(ComposerRouteSheet),
-        );
-        expect(sheet.initialCategory, category.value);
-        expect(sheet.lockCategory, isTrue);
+        if (category.value == ComposerRouteCategory.subagents) {
+          expect(find.byType(ComposerSubagentSettingsSheet), findsOneWidget);
+        } else {
+          final sheet = tester.widget<ComposerRouteSheet>(
+            find.byType(ComposerRouteSheet),
+          );
+          expect(sheet.initialCategory, category.value);
+          expect(sheet.lockCategory, isTrue);
+        }
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(find.text('Modes and session'), findsOneWidget);
@@ -1606,10 +1615,12 @@ void main() {
     expect(find.text('Add and actions'), findsOneWidget);
     expect(find.text('Configuration'), findsOneWidget);
     expect(find.text('Runtime config'), findsOneWidget);
+    expect(find.text('Main agent, prompt and models'), findsOneWidget);
+    expect(find.text('Main agent, prompt, subagents and models'), findsNothing);
     expect(find.text('Integrations'), findsOneWidget);
     expect(find.text('Skills'), findsOneWidget);
     expect(find.text('MCP Servers'), findsOneWidget);
-    expect(find.text('Subagents'), findsOneWidget);
+    expect(find.text('SubAgents'), findsOneWidget);
 
     await tester.tap(find.text('Plan'));
     await tester.pumpAndSettle();

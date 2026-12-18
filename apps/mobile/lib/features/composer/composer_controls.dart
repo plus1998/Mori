@@ -16,6 +16,7 @@ import '../../core/models/mcp_models.dart';
 import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/skill_models.dart';
 import '../../core/models/thread_models.dart';
+import '../../core/models/thread_subagent_settings.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_usage_models.dart';
@@ -38,6 +39,7 @@ import 'composer_context_ring.dart';
 import 'composer_quota_bars.dart';
 import 'composer_main_model_picker.dart';
 import 'composer_runtime_config_provider.dart';
+import 'composer_subagent_settings.dart';
 import 'composer_thinking_slider.dart';
 
 List<({String value, String label})> composerThinkingEffortOptions(
@@ -669,7 +671,26 @@ Future<void> showComposerRouteCategorySheet({
   required ValueChanged<ThreadRuntimeConfigInput> onChanged,
   required String workspacePath,
   required ComposerRouteCategory category,
+  ComposerSubagentDraftScope? subagentDraft,
+  String? coreKind,
 }) {
+  if (category == ComposerRouteCategory.subagents) {
+    return showEcoActionSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => ComposerSubagentSettingsSheet(
+        key: ValueKey(subagentDraft?.draftId ?? threadId),
+        threadId: threadId,
+        canEdit: canEdit,
+        draftScope: subagentDraft,
+        draftRuntime: runtimeConfig,
+        coreKind: coreKind,
+        cachedRoles: configuredOrchestrationSubagents(
+          runtimeConfig.resolvedOrchestrationSnapshot,
+        ),
+      ),
+    );
+  }
   return showEcoActionSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -798,11 +819,6 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
       runtimeConfig.skillsEnabled,
       projectSkillsSettings?.enabledByPath,
     );
-    final snapshot = resolveThreadOrchestrationSnapshot(
-      modelSettings,
-      runtimeConfig,
-    );
-
     final categories = [
       (
         value: ComposerRouteCategory.integrations,
@@ -823,14 +839,6 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
         summary:
             '${skillsEnabled.values.where((value) => value).length}/${skills.length}',
         icon: EcoIcons.skills,
-      ),
-      (
-        value: ComposerRouteCategory.subagents,
-        label: context.l10n.composerSubagents,
-        summary: configuredOrchestrationSubagents(
-          snapshot,
-        ).length.toString(),
-        icon: EcoIcons.subagents,
       ),
     ];
     final selected = categories.firstWhere(
@@ -932,32 +940,6 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                 key: ValueKey(_selectedCategory),
                 padding: const EdgeInsets.only(bottom: 8),
                 children: [
-                  if (_selectedCategory == ComposerRouteCategory.subagents)
-                    EcoGroupedSection(
-                      label: context.l10n.composerSubagents,
-                      topSpacing: 4,
-                      footer:
-                          context.l10n.composerSessionSubagentsReadOnly,
-                      child: Column(
-                        children: [
-                          if (configuredOrchestrationSubagents(snapshot).isEmpty)
-                            _ComposerRouteEmptyState(
-                              message: context.l10n.composerNoSubagents,
-                            ),
-                          for (final agent in configuredOrchestrationSubagents(snapshot))
-                              ListTile(
-                                title: Text(
-                                  agent.displayName?.trim().isNotEmpty == true
-                                      ? agent.displayName!
-                                      : agent.agentKey,
-                                ),
-                                subtitle: agent.modelRef.modelId.isEmpty
-                                    ? null
-                                    : Text(agent.modelRef.modelId),
-                              ),
-                        ],
-                      ),
-                    ),
                   if (_selectedCategory == ComposerRouteCategory.integrations &&
                       integrationsLoading)
                     _ComposerRouteEmptyState(

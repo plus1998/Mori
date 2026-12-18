@@ -771,8 +771,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Send the first message at a scheduled time';
 
   @override
-  String get composerPlusConfigHint =>
-      'Main agent, prompt, subagents and models';
+  String get composerPlusConfigHint => 'Main agent, prompt and models';
 
   @override
   String get composerPlusIntegrationsHint =>
@@ -786,7 +785,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerPlusSubagentsHint =>
-      'View roles reported for this session';
+      'Choose roles and models for this conversation';
 
   @override
   String get composerPlusEnabled => 'Enabled';
@@ -2701,7 +2700,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerOrchestration => 'Orchestration';
 
   @override
-  String get composerSubagents => 'Subagents';
+  String get composerSubagents => 'SubAgents';
 
   @override
   String get composerOrchestrationComponents => 'Orchestration components';
@@ -2798,7 +2797,131 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerSessionSubagentsReadOnly =>
-      'Read only here. Select this session’s subagents on desktop.';
+      'Last reported roles (read-only).';
+
+  @override
+  String get composerSubagentDraftChooseProject =>
+      'Choose a project to configure SubAgents for this draft.';
+
+  @override
+  String get composerSubagentDraftOnly =>
+      'Only this draft. Project defaults stay unchanged.';
+
+  @override
+  String get composerSubagentDraftSaved =>
+      'Saved to this draft. Applies to its first message.';
+
+  @override
+  String get composerSubagentDraftRestore => 'Use project defaults';
+
+  @override
+  String get composerSubagentDraftReview =>
+      'The project, SubAgents, or main model changed. Review and save these selections again.';
+
+  @override
+  String get composerSubagentDisconnected =>
+      'Connect to the desktop to change Subagents.';
+
+  @override
+  String get composerSubagentLoadFailed =>
+      'Could not read Subagents from the desktop.';
+
+  @override
+  String get composerSubagentUpgradeHost =>
+      'Update the desktop app to edit Subagents here.';
+
+  @override
+  String get composerSubagentHarnessManaged =>
+      'This Harness manages its own roles. They cannot be configured here.';
+
+  @override
+  String get composerSubagentWaitForIdle =>
+      'Wait for this conversation to finish its current run before editing.';
+
+  @override
+  String get composerSubagentCodexReadOnly =>
+      'This Codex conversation cannot reload its role list now. Wait for it to become idle or start a new conversation.';
+
+  @override
+  String get composerSubagentSavedNextTurn =>
+      'Saved. Codex will apply the changes on the next turn that can delegate.';
+
+  @override
+  String get composerSubagentPendingCodex =>
+      'The saved changes are waiting for a turn that can delegate.';
+
+  @override
+  String get composerSubagentApplyFailed =>
+      'Codex could not apply the saved configuration.';
+
+  @override
+  String get composerSubagentSaved => 'Saved to this conversation.';
+
+  @override
+  String get composerSubagentSaveFailed =>
+      'The desktop did not save these changes. Check the selection and try again.';
+
+  @override
+  String get composerSubagentSaveConflict =>
+      'The desktop has a newer configuration. Review it before making more changes.';
+
+  @override
+  String get composerSubagentSaveUncertain =>
+      'Could not verify the save. Reload from the desktop before editing again.';
+
+  @override
+  String get composerSubagentNoAvailableRoles =>
+      'No roles are available for this conversation.';
+
+  @override
+  String get composerSubagentLoginCatalogLoading =>
+      'The current Codex Login account’s model list is not loaded. Refresh or follow the main model.';
+
+  @override
+  String composerSubagentLoadOauth(String account) {
+    return 'Load models for $account';
+  }
+
+  @override
+  String get composerSubagentRestore =>
+      'Restore the last applied configuration';
+
+  @override
+  String get composerSubagentFollowMain => 'Follow main model';
+
+  @override
+  String get composerSubagentModel => 'Subagent model';
+
+  @override
+  String get composerSubagentModelDefault => 'Model default';
+
+  @override
+  String get composerSubagentDisableShell => 'Disable shell for this role';
+
+  @override
+  String get composerSubagentCodexBuiltin => 'Built into Codex';
+
+  @override
+  String get composerSubagentRemovedRole => 'Removed role';
+
+  @override
+  String get composerSubagentMinimal => 'Minimal';
+
+  @override
+  String get composerSubagentClaudeContext =>
+      'Claude requires at least 100k tokens of context on both models and in the global limit.';
+
+  @override
+  String get composerSubagentLoginAccount =>
+      'Use a model from this conversation’s Codex Login account.';
+
+  @override
+  String get composerSubagentEffortUnavailable =>
+      'Choose a reasoning level confirmed for this model.';
+
+  @override
+  String get composerSubagentRouteUnavailable =>
+      'This route is unavailable. Choose another one or turn off this role.';
 
   @override
   String get composerAgents => 'Agents';

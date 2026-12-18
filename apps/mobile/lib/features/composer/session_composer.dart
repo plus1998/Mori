@@ -14,6 +14,7 @@ import '../../core/locale/app_error_localizations.dart';
 import '../../core/models/asr_models.dart';
 import '../../core/models/scheduling_models.dart';
 import '../../core/models/thread_models.dart';
+import '../../core/models/thread_subagent_settings.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_usage_models.dart';
@@ -71,6 +72,7 @@ class SessionComposer extends ConsumerStatefulWidget {
     this.onHarnessChanged,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
     this.onScheduledThreadCreated,
+    this.subagentDraft,
   });
 
   final TextEditingController controller;
@@ -102,6 +104,7 @@ class SessionComposer extends ConsumerStatefulWidget {
   final ComposerHarnessChanged? onHarnessChanged;
   final AcpHostUiFeatures hostUiFeatures;
   final ValueChanged<String>? onScheduledThreadCreated;
+  final ComposerSubagentDraftScope? subagentDraft;
 
   @override
   ConsumerState<SessionComposer> createState() => _SessionComposerState();
@@ -206,7 +209,8 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       builder: (context) => ComposerPlusMenuPanel(
         runtimeConfig: widget.runtimeConfig,
         threadId: widget.threadId,
-        canEdit: !widget.isRunning,
+        canEdit: !widget.isRunning && !widget.sendBusy,
+        subagentDraft: widget.subagentDraft,
         canEditStatelessModels: true,
         onChanged: widget.onRuntimeConfigChanged,
         workspacePath: widget.workspacePath,
@@ -267,17 +271,27 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     final images = List<PromptImageAttachment>.of(widget.attachments);
     final isNew = widget.threadId.isEmpty;
     final threadId = isNew ? 'thr_${const Uuid().v4()}' : widget.threadId;
+    final scope = isNew ? widget.subagentDraft : null;
+    final selection = scope?.selection;
     _focusNode.unfocus();
     final editor = showScheduleEditor(
       context,
       threadId: threadId,
       initialPrompt: draft,
       initialAttachments: images,
+      isCurrentLandingDraft: selection == null
+          ? null
+          : () =>
+                mounted &&
+                scope!.isActive &&
+                identical(widget.subagentDraft, scope) &&
+                scope.hostId == ref.read(desktopRpcProvider)?.desktopDeviceId,
       newThread: isNew
           ? ScheduledMessageNewThread(
               workspacePath: widget.workspacePath,
               coreKind: widget.coreKind!,
               runtimeConfig: widget.runtimeConfig,
+              draftSubagents: selection,
             )
           : null,
     );

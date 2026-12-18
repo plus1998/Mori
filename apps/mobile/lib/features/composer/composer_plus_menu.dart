@@ -8,6 +8,7 @@ import '../../core/constants/session_mode.dart';
 import '../../core/constants/session_mode_ui.dart';
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/models/thread_models.dart';
+import '../../core/models/thread_subagent_settings.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
 import '../../core/widgets/eco_pressable.dart';
@@ -180,6 +181,7 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
     required this.canSchedule,
     required this.canReference,
     this.onPickFile,
+    this.subagentDraft,
     this.coreKind,
     this.acpAgentId,
   });
@@ -193,6 +195,7 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
   final bool canSchedule;
   final bool canReference;
   final Future<void> Function()? onPickFile;
+  final ComposerSubagentDraftScope? subagentDraft;
   final String? coreKind;
   final String? acpAgentId;
 
@@ -318,9 +321,7 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
         : '${harness.label} · ${harness.badge}';
     final isAntigravity =
         widget.coreKind == 'acp' && widget.acpAgentId == 'antigravity';
-    final sessionModes = isAntigravity
-        ? const ['plan']
-        : const ['plan', 'ask'];
+    final sessionModes = isAntigravity ? const ['plan'] : const ['plan', 'ask'];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -417,6 +418,8 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
               onChanged: widget.onChanged,
               workspacePath: widget.workspacePath,
               category: category,
+              subagentDraft: widget.subagentDraft,
+              coreKind: widget.coreKind,
             ),
           ),
       ],

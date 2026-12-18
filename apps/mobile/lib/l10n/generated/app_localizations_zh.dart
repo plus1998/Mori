@@ -704,7 +704,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerPlusFirstMessageHint => '让第一条消息在指定时间发送';
 
   @override
-  String get composerPlusConfigHint => '主 Agent、提示词、子代理与模型设置';
+  String get composerPlusConfigHint => '主 Agent、提示词与模型设置';
 
   @override
   String get composerPlusIntegrationsHint => '浏览器、电脑操作等内置能力';
@@ -716,7 +716,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerPlusSkillsHint => '选择当前对话可用的技能';
 
   @override
-  String get composerPlusSubagentsHint => '查看桌面端为此会话返回的角色';
+  String get composerPlusSubagentsHint => '选择本会话的角色和子模型';
 
   @override
   String get composerPlusEnabled => '当前开启';
@@ -2561,7 +2561,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerOrchestration => '编排';
 
   @override
-  String get composerSubagents => '子 Agent';
+  String get composerSubagents => 'SubAgents';
 
   @override
   String get composerOrchestrationComponents => '协作配置';
@@ -2648,7 +2648,111 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get composerSessionSubagentsReadOnly => '此处仅供查看。请在桌面端勾选此会话的子代理。';
+  String get composerSessionSubagentsReadOnly => '上次收到的会话角色，仅供查看。';
+
+  @override
+  String get composerSubagentDraftChooseProject => '选择项目后，即可为此草稿配置 SubAgents。';
+
+  @override
+  String get composerSubagentDraftOnly => '仅用于此草稿，不会修改项目默认设置。';
+
+  @override
+  String get composerSubagentDraftSaved => '已保存到此草稿，将在它的首条消息中应用。';
+
+  @override
+  String get composerSubagentDraftRestore => '恢复项目默认';
+
+  @override
+  String get composerSubagentDraftReview => '项目默认、角色或主模型已变化。请核对选择后重新保存。';
+
+  @override
+  String get composerSubagentDisconnected => '连接桌面端后可配置子代理。';
+
+  @override
+  String get composerSubagentLoadFailed => '无法从桌面读取子代理配置。';
+
+  @override
+  String get composerSubagentUpgradeHost => '更新桌面端后，可在这里配置子代理。';
+
+  @override
+  String get composerSubagentHarnessManaged => '此 Harness 自行管理角色，不能在这里配置。';
+
+  @override
+  String get composerSubagentWaitForIdle => '请等当前回合结束后再编辑。';
+
+  @override
+  String get composerSubagentCodexReadOnly =>
+      '这个 Codex 会话暂时无法重载角色。请等会话空闲，或在新会话中设置。';
+
+  @override
+  String get composerSubagentSavedNextTurn => '已保存，Codex 将在下一次可派发时应用。';
+
+  @override
+  String get composerSubagentPendingCodex => '已保存的改动等待下一次可派发时应用。';
+
+  @override
+  String get composerSubagentApplyFailed => 'Codex 未能应用已保存的配置。';
+
+  @override
+  String get composerSubagentSaved => '已保存到本会话。';
+
+  @override
+  String get composerSubagentSaveFailed => '桌面端未保存改动，请检查选择后重试。';
+
+  @override
+  String get composerSubagentSaveConflict => '桌面端配置已有更新。请确认新配置后再修改。';
+
+  @override
+  String get composerSubagentSaveUncertain => '无法确认是否保存成功。请重新从桌面读取后再编辑。';
+
+  @override
+  String get composerSubagentNoAvailableRoles => '本会话没有可配置的角色。';
+
+  @override
+  String get composerSubagentLoginCatalogLoading =>
+      '当前 Codex Login 账号的模型列表尚未加载，可刷新或选择跟随主模型。';
+
+  @override
+  String composerSubagentLoadOauth(String account) {
+    return '载入 $account 的模型';
+  }
+
+  @override
+  String get composerSubagentRestore => '恢复上次已应用的配置';
+
+  @override
+  String get composerSubagentFollowMain => '跟随主模型';
+
+  @override
+  String get composerSubagentModel => '子代理模型';
+
+  @override
+  String get composerSubagentModelDefault => '模型默认';
+
+  @override
+  String get composerSubagentDisableShell => '禁止此角色使用 Shell';
+
+  @override
+  String get composerSubagentCodexBuiltin => 'Codex 内置';
+
+  @override
+  String get composerSubagentRemovedRole => '已移除的角色';
+
+  @override
+  String get composerSubagentMinimal => '最少';
+
+  @override
+  String get composerSubagentClaudeContext =>
+      'Claude 要求主模型、子模型和全局上下文上限均至少为 100k tokens。';
+
+  @override
+  String get composerSubagentLoginAccount => '请选择此会话当前 Codex Login 账号的模型。';
+
+  @override
+  String get composerSubagentEffortUnavailable => '请选择此模型明确支持的推理档位。';
+
+  @override
+  String get composerSubagentRouteUnavailable => '这条线路不可用，请重选或取消勾选。';
 
   @override
   String get composerAgents => '代理';

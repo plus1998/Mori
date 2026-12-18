@@ -1433,7 +1433,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerPlusConfigHint.
   ///
   /// In en, this message translates to:
-  /// **'Main agent, prompt, subagents and models'**
+  /// **'Main agent, prompt and models'**
   String get composerPlusConfigHint;
 
   /// No description provided for @composerPlusIntegrationsHint.
@@ -1457,7 +1457,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerPlusSubagentsHint.
   ///
   /// In en, this message translates to:
-  /// **'View roles reported for this session'**
+  /// **'Choose roles and models for this conversation'**
   String get composerPlusSubagentsHint;
 
   /// No description provided for @composerPlusEnabled.
@@ -4715,7 +4715,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerSubagents.
   ///
   /// In en, this message translates to:
-  /// **'Subagents'**
+  /// **'SubAgents'**
   String get composerSubagents;
 
   /// No description provided for @composerOrchestrationComponents.
@@ -4877,8 +4877,206 @@ abstract class AppLocalizations {
   /// No description provided for @composerSessionSubagentsReadOnly.
   ///
   /// In en, this message translates to:
-  /// **'Read only here. Select this session’s subagents on desktop.'**
+  /// **'Last reported roles (read-only).'**
   String get composerSessionSubagentsReadOnly;
+
+  /// No description provided for @composerSubagentDraftChooseProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a project to configure SubAgents for this draft.'**
+  String get composerSubagentDraftChooseProject;
+
+  /// No description provided for @composerSubagentDraftOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Only this draft. Project defaults stay unchanged.'**
+  String get composerSubagentDraftOnly;
+
+  /// No description provided for @composerSubagentDraftSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved to this draft. Applies to its first message.'**
+  String get composerSubagentDraftSaved;
+
+  /// No description provided for @composerSubagentDraftRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Use project defaults'**
+  String get composerSubagentDraftRestore;
+
+  /// No description provided for @composerSubagentDraftReview.
+  ///
+  /// In en, this message translates to:
+  /// **'The project, SubAgents, or main model changed. Review and save these selections again.'**
+  String get composerSubagentDraftReview;
+
+  /// No description provided for @composerSubagentDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to the desktop to change Subagents.'**
+  String get composerSubagentDisconnected;
+
+  /// No description provided for @composerSubagentLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read Subagents from the desktop.'**
+  String get composerSubagentLoadFailed;
+
+  /// No description provided for @composerSubagentUpgradeHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Update the desktop app to edit Subagents here.'**
+  String get composerSubagentUpgradeHost;
+
+  /// No description provided for @composerSubagentHarnessManaged.
+  ///
+  /// In en, this message translates to:
+  /// **'This Harness manages its own roles. They cannot be configured here.'**
+  String get composerSubagentHarnessManaged;
+
+  /// No description provided for @composerSubagentWaitForIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait for this conversation to finish its current run before editing.'**
+  String get composerSubagentWaitForIdle;
+
+  /// No description provided for @composerSubagentCodexReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'This Codex conversation cannot reload its role list now. Wait for it to become idle or start a new conversation.'**
+  String get composerSubagentCodexReadOnly;
+
+  /// No description provided for @composerSubagentSavedNextTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved. Codex will apply the changes on the next turn that can delegate.'**
+  String get composerSubagentSavedNextTurn;
+
+  /// No description provided for @composerSubagentPendingCodex.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved changes are waiting for a turn that can delegate.'**
+  String get composerSubagentPendingCodex;
+
+  /// No description provided for @composerSubagentApplyFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Codex could not apply the saved configuration.'**
+  String get composerSubagentApplyFailed;
+
+  /// No description provided for @composerSubagentSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved to this conversation.'**
+  String get composerSubagentSaved;
+
+  /// No description provided for @composerSubagentSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop did not save these changes. Check the selection and try again.'**
+  String get composerSubagentSaveFailed;
+
+  /// No description provided for @composerSubagentSaveConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop has a newer configuration. Review it before making more changes.'**
+  String get composerSubagentSaveConflict;
+
+  /// No description provided for @composerSubagentSaveUncertain.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify the save. Reload from the desktop before editing again.'**
+  String get composerSubagentSaveUncertain;
+
+  /// No description provided for @composerSubagentNoAvailableRoles.
+  ///
+  /// In en, this message translates to:
+  /// **'No roles are available for this conversation.'**
+  String get composerSubagentNoAvailableRoles;
+
+  /// No description provided for @composerSubagentLoginCatalogLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'The current Codex Login account’s model list is not loaded. Refresh or follow the main model.'**
+  String get composerSubagentLoginCatalogLoading;
+
+  /// No description provided for @composerSubagentLoadOauth.
+  ///
+  /// In en, this message translates to:
+  /// **'Load models for {account}'**
+  String composerSubagentLoadOauth(String account);
+
+  /// No description provided for @composerSubagentRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore the last applied configuration'**
+  String get composerSubagentRestore;
+
+  /// No description provided for @composerSubagentFollowMain.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow main model'**
+  String get composerSubagentFollowMain;
+
+  /// No description provided for @composerSubagentModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Subagent model'**
+  String get composerSubagentModel;
+
+  /// No description provided for @composerSubagentModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Model default'**
+  String get composerSubagentModelDefault;
+
+  /// No description provided for @composerSubagentDisableShell.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable shell for this role'**
+  String get composerSubagentDisableShell;
+
+  /// No description provided for @composerSubagentCodexBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Built into Codex'**
+  String get composerSubagentCodexBuiltin;
+
+  /// No description provided for @composerSubagentRemovedRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed role'**
+  String get composerSubagentRemovedRole;
+
+  /// No description provided for @composerSubagentMinimal.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimal'**
+  String get composerSubagentMinimal;
+
+  /// No description provided for @composerSubagentClaudeContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Claude requires at least 100k tokens of context on both models and in the global limit.'**
+  String get composerSubagentClaudeContext;
+
+  /// No description provided for @composerSubagentLoginAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a model from this conversation’s Codex Login account.'**
+  String get composerSubagentLoginAccount;
+
+  /// No description provided for @composerSubagentEffortUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a reasoning level confirmed for this model.'**
+  String get composerSubagentEffortUnavailable;
+
+  /// No description provided for @composerSubagentRouteUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This route is unavailable. Choose another one or turn off this role.'**
+  String get composerSubagentRouteUnavailable;
 
   /// No description provided for @composerAgents.
   ///
