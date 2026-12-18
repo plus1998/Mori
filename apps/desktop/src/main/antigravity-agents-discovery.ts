@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -13,6 +14,7 @@ import {
 } from "../shared/antigravity-agents";
 
 export async function listDiscoveredAntigravityAgents(options: {
+  includeShadowed?: boolean;
   accountId?: string;
   accountDir?: string;
   workspacePath?: string;
@@ -42,7 +44,7 @@ export async function listDiscoveredAntigravityAgents(options: {
   return {
     ...(options.accountId ? { accountId: options.accountId } : {}),
     ...(resolvedWorkspace ? { workspacePath: resolvedWorkspace } : {}),
-    agents: mergeAntigravitySubagentsByPrecedence(ordered),
+    agents: options.includeShadowed ? ordered : mergeAntigravitySubagentsByPrecedence(ordered),
     builtins: ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES,
     scannedAt: new Date().toISOString(),
   };
@@ -52,7 +54,7 @@ export async function listDiscoveredAntigravityAgents(options: {
  * Walk from the workspace up to its enclosing Git repository root (if any) and
  * return directories from lowest precedence (repo root) to highest (workspace).
  */
-async function resolveWorkspaceDiscoveryChain(workspaceDir: string): Promise<string[]> {
+export async function resolveWorkspaceDiscoveryChain(workspaceDir: string): Promise<string[]> {
   const chain: string[] = [];
   let current = workspaceDir;
   for (;;) {
@@ -68,13 +70,17 @@ async function resolveWorkspaceDiscoveryChain(workspaceDir: string): Promise<str
   }
 }
 
-async function scanAntigravityAgentsDir(
+export async function scanAntigravityAgentsDir(
   directory: string,
   source: AntigravityAgentSource,
   rootRel: string,
 ): Promise<AntigravityAgentInfo[]> {
   let entries: import("node:fs").Dirent[];
   try {
+    for (const candidate of [path.dirname(directory), directory]) {
+      const entry = await fs.lstat(candidate);
+      if (!entry.isDirectory() || entry.isSymbolicLink()) return [];
+    }
     entries = await fs.readdir(directory, { withFileTypes: true });
   } catch (error) {
     if (isNotFound(error)) {
@@ -98,7 +104,15 @@ async function scanAntigravityAgentsDir(
 
     let content: string;
     try {
-      content = await fs.readFile(filePath, "utf8");
+      const file = await fs.open(filePath, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      try {
+        const info = await file.stat();
+        if (!info.isFile() || info.size > 1_000_000) continue;
+        const bytes = Buffer.alloc(info.size);
+        const result = await file.read(bytes, 0, bytes.length, 0);
+        if (result.bytesRead !== bytes.length) continue;
+        content = bytes.toString("utf8");
+      } finally { await file.close(); }
     } catch {
       continue;
     }

@@ -248,12 +248,3 @@ export function compareMoriSyncedRoles(
   const right = JSON.stringify([b.name, b.description, b.instructions]);
   return left === right ? 0 : left > right ? 1 : -1;
 }
-
-
-/** The unified settings list may display packaged roles, but cannot own them. */
-export function projectBuiltinMoriRoles(templates: readonly AgentTemplate[]): MoriSubagentRole[] {
-  return templates.flatMap(template => template.builtIn || template.source === "built_in"
-    ? [{ id: template.id, name: template.name, description: template.description,
-        instructions: template.prompt, updatedAt: template.updatedAt, builtIn: true as const }]
-    : []);
-}

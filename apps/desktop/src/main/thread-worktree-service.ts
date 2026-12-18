@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { CommandRunner, WorktreePlan } from "@eco/workspace";
 import type { ThreadSummary } from "../shared/ipc";
+import { ANTIGRAVITY_SESSION_AGENTS_MARKER } from "../shared/antigravity-agent-management";
+import { canReleaseAntigravitySessionRoles, type AntigravityRoleWriteGuard } from "./antigravity-agent-files";
 import { forceReviewFiles, hasWorktreeSubmodules, readCleanupFiles } from "./worktree-cleanup-files";
 import type {
   ThreadWorkLocation,
@@ -134,21 +136,136 @@ export class ThreadWorktreeService {
 
   attach(threadId: string, worktreeId: string): Promise<ThreadWorktreeStatus> {
     const record = this.store.getWorktree(worktreeId);
-    if (!record) throw new Error("找不到工作树管理记录。");
     return this.exclusiveThread(threadId, async () => {
       const thread = this.thread(threadId);
       if (thread.workLocation && (thread.workLocation.mode !== "needs_choice" || thread.workLocation.worktree))
         throw new Error("该对话已有工作位置。");
+      // A failed request for isolation must not silently turn into work on the project directory.
       this.store.saveThreadWorkLocation(threadId, { mode: "needs_choice" });
+      if (!record) throw new Error("找不到工作树管理记录。");
       const status = await this.managedStatusInner(worktreeId);
       if (status.record.state === "removed" || !status.exists || status.error)
         throw new Error(status.error || "工作树已清理或丢失，无法在其中新建聊天。");
       if (path.resolve(thread.workspacePath) !== path.resolve(status.record.workspacePath))
         throw new Error("工作树不属于所选项目。");
+      await this.assertAntigravitySessionOwner(status.record, threadId);
       this.save(threadId, { mode: "isolated", worktree: status.record });
       return this.statusInner(threadId);
-    }, record.threadId);
+    }, record?.threadId);
   }
+
+  /** Roles can be discovered in ancestor directories, so protect the whole exclusive checkout. */
+  async assertAntigravityProjectAccess(workspacePath: string, threadId?: string): Promise<void> {
+    const resolved = await fs.realpath(workspacePath);
+    for (const candidate of this.store.listWorktrees()) {
+      if (candidate.state === "removed" || !candidate.gitIdentity || !candidate.gitDirectory) continue;
+      const checkout = await fs.realpath(candidate.worktreePath).catch(() => undefined);
+      if (!checkout) continue;
+      const relative = path.relative(checkout, resolved);
+      if (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
+        await this.assertAntigravitySessionOwner(candidate, threadId);
+      }
+    }
+  }
+
+  private async assertAntigravitySessionOwner(record: ThreadWorktreeRecord, threadId?: string) {
+    if (!record.gitDirectory || !record.gitIdentity) return;
+    const marker = path.join(record.gitDirectory, ANTIGRAVITY_SESSION_AGENTS_MARKER);
+    const stat = await fs.lstat(marker).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!stat) return;
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 512 ||
+        await fs.readFile(marker, "utf8") !== threadId) {
+      throw new Error("这个工作树已有会话专用的 Antigravity 角色，不能给其他会话使用。");
+    }
+  }
+
+  /** Lock against attaching/cleaning this checkout while changing its session-only definitions. */
+  async withExclusiveAntigravityRoles<T>(
+    threadId: string,
+    expectedWorktreePath: string,
+    operation: (commitRoleWrite: AntigravityRoleWriteGuard) => Promise<T>,
+    assertProjectExclusive?: () => Promise<void>,
+  ): Promise<T> {
+    return this.exclusiveThread(threadId, async () => {
+      const status = await this.statusInner(threadId);
+      const record = status.location?.worktree;
+      if (status.location?.mode !== "isolated" || !status.exists || status.error || !record?.gitDirectory ||
+          !record.gitIdentity || await fs.realpath(record.worktreePath) !== expectedWorktreePath ||
+          this.store.listWorktreeThreads(record.id).some(thread => thread.id !== threadId)) {
+        throw new Error("会话专用角色需要此会话独占的工作树。");
+      }
+      const marker = path.join(record.gitDirectory, ANTIGRAVITY_SESSION_AGENTS_MARKER);
+      await this.assertAntigravitySessionOwner(record, threadId);
+      // Preflight and the file commit both hold the worktree lock. Do not reserve
+      // the worktree until a role file is actually about to change.
+      let releaseCandidate: Awaited<ReturnType<typeof fs.lstat>> | undefined;
+      const result = await operation(async (write, options) => {
+        // Store only the local owner in verified Git admin data, not in the worktree or its commits.
+        const created = await fs.writeFile(marker, threadId, { mode: 0o600, flag: "wx" })
+          .then(() => fs.lstat(marker), error => {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            return undefined;
+          });
+        await this.assertAntigravitySessionOwner(record, threadId);
+        const releaseUnusedReservation = async () => {
+          if (!created) return;
+          const current = await fs.lstat(marker).catch(() => undefined);
+          if (current?.isFile() && current.nlink === 1 &&
+              current.ino === created.ino && current.dev === created.dev &&
+              await fs.readFile(marker, "utf8").catch(() => undefined) === threadId) {
+            await fs.unlink(marker).catch(() => undefined);
+          }
+        };
+        try {
+          // A direct-edit conversation that started before the reservation must
+          // already be registered. A later one sees the reservation and stops.
+          await assertProjectExclusive?.();
+        } catch (error) {
+          await releaseUnusedReservation();
+          throw error;
+        }
+        try {
+          const owner = options?.recheckSessionReservation ? await fs.lstat(marker) : undefined;
+          const result = await write();
+          if (owner) releaseCandidate = owner;
+          return result;
+        } catch (error) {
+          // A failed atomic no-overwrite link cannot have published a role. Never
+          // remove pre-existing markers or unlock after an uncertain/partial write.
+          if (options?.atomicNoOverwrite && (error as NodeJS.ErrnoException).code === "EEXIST") {
+            await releaseUnusedReservation();
+          }
+          throw error;
+        }
+      });
+      // Keep the owner if anything is ambiguous. A successful file deletion
+      // remains a successful deletion even if we cannot prove it is shareable.
+      if (releaseCandidate) {
+        try {
+          await assertProjectExclusive?.();
+          const current = await this.statusInner(threadId);
+          const verified = current.location?.worktree;
+          const owner = await fs.lstat(marker);
+          if (current.exists && !current.error && verified?.gitDirectory === record.gitDirectory &&
+              verified.gitIdentity === record.gitIdentity &&
+              !this.store.listWorktreeThreads(record.id).some(thread => thread.id !== threadId) &&
+              owner.isFile() && owner.nlink === 1 && owner.size <= 512 && owner.ino === releaseCandidate.ino &&
+              owner.dev === releaseCandidate.dev && await fs.readFile(marker, "utf8") === threadId &&
+              await canReleaseAntigravitySessionRoles(expectedWorktreePath, record.repositoryRoot ?? record.workspacePath)) {
+            // Recheck after the directory walk so a replacement marker is never removed.
+            const final = await fs.lstat(marker);
+            if (final.isFile() && final.nlink === 1 && final.ino === owner.ino && final.dev === owner.dev &&
+                final.size === owner.size && final.ctimeMs === owner.ctimeMs) await fs.unlink(marker);
+          }
+        } catch { /* Leave the worktree exclusive when proof is missing. */ }
+      }
+      return result;
+    });
+  }
+
   private async createInner(threadId: string): Promise<ThreadWorktreeStatus> {
     const thread = this.thread(threadId);
     const previous = thread.workLocation;
@@ -728,6 +845,10 @@ export class ThreadWorktreeService {
     const record = status.location?.worktree;
     if (isolated && !record) throw new Error("隔离工作树缺少创建记录，无法启动运行时。");
     const cwd = isolated && record ? record.worktreePath : thread.workspacePath;
+    if (record && isolated) await this.assertAntigravitySessionOwner(record, threadId);
+    if (thread.coreKind === "acp" && thread.acpAgentId === "antigravity") {
+      await this.assertAntigravityProjectAccess(cwd, threadId);
+    }
     return {
       cwd,
       isolated,

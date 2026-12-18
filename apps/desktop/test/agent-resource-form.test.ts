@@ -3,7 +3,7 @@ import {
   buildMainAgentPromptFromForm,
   buildSubagentOrchestrationFromForm,
   createBlankMainAgentPromptForm,
-  createBlankSubagentOrchestrationForm,
+  createBlankSubagentOrchestrationForm, createResourceAgentFormFromTemplate,
   createCopiedSubagentOrchestrationForm,
 } from "../src/renderer/agent-resource-form";
 import { createBuiltInAgentTemplates } from "../src/shared/agent-orchestration";
@@ -17,8 +17,9 @@ test("custom main prompt remains independent of the selected model", () => {
 });
 
 test("subagent orchestration keeps its own candidate model", () => {
-  const templates = createBuiltInAgentTemplates();
+  const templates = [{ ...createBuiltInAgentTemplates()[0]!, id: "user.fixture.researcher", name: "Researcher", source: "user" as const, builtIn: false }];
   const form = createBlankSubagentOrchestrationForm({ templates });
+  form.agents.push(createResourceAgentFormFromTemplate(templates[0]!));
   const agent = form.agents[0]!;
   agent.providerId = "provider-1";
   agent.modelId = "model-1";
@@ -38,8 +39,9 @@ test("subagent orchestration keeps its own candidate model", () => {
 });
 
 test("OAuth subagent accounts survive editing and copying and are required before saving enabled roles", () => {
-  const templates = createBuiltInAgentTemplates();
+  const templates = [{ ...createBuiltInAgentTemplates()[0]!, id: "user.fixture.researcher", name: "Researcher", source: "user" as const, builtIn: false }];
   const form = createBlankSubagentOrchestrationForm({ templates });
+  form.agents.push(createResourceAgentFormFromTemplate(templates[0]!));
   for (const agent of form.agents) {
     agent.providerId = "eco-coding-chatgpt";
     agent.modelId = "gpt-6-luna";
@@ -61,8 +63,9 @@ test("OAuth subagent accounts survive editing and copying and are required befor
 });
 
 test("Login subagents save model and thinking effort without an account or provider candidate", () => {
-  const templates = createBuiltInAgentTemplates();
+  const templates = [{ ...createBuiltInAgentTemplates()[0]!, id: "user.fixture.researcher", name: "Researcher", source: "user" as const, builtIn: false }];
   const form = createBlankSubagentOrchestrationForm({ templates });
+  form.agents.push(createResourceAgentFormFromTemplate(templates[0]!));
   for (const agent of form.agents) Object.assign(agent, {
     providerId: "openai", modelId: "gpt-6.1-sol", candidateModelId: "",
     accountId: "old-independent-login-account", thinkingEffort: "high",

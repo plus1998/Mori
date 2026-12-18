@@ -1,15 +1,14 @@
+import { resolveAgentTemplateCatalog } from "../shared/agent-orchestration";
 import type {
   AgentTemplate,
   MainAgentPromptResource,
   ModelSettingsSnapshot,
   ProviderConfigView,
-  SubagentOrchestrationResource,
 } from "../shared/ipc";
 
 export interface AgentRegistrySettingsSource {
   listAgentTemplates(): AgentTemplate[];
   listMainAgentPrompts(): MainAgentPromptResource[];
-  listSubagentOrchestrations(): SubagentOrchestrationResource[];
 }
 
 /** Virtual built-in provider for Codex Auth (auth.json). */
@@ -38,10 +37,10 @@ export function mergeAgentRegistrySettings(
   return {
     ...base,
     providers: providersWithOpenAi,
-    agentTemplates: mergeUniqueById(base.agentTemplates, registry.listAgentTemplates()),
+    agentTemplates: resolveAgentTemplateCatalog(mergeUniqueById(base.agentTemplates, registry.listAgentTemplates())),
     mainAgentConfigs: [],
     mainAgentPrompts: registry.listMainAgentPrompts(),
-    subagentOrchestrations: registry.listSubagentOrchestrations(),
+    subagentOrchestrations: [], // Historical wire field only.
   };
 }
 

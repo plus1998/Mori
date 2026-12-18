@@ -8,20 +8,20 @@ function emptySettings(): ModelSettingsSnapshot {
     mainAgentConfigs: [], mainAgentPrompts: [], subagentOrchestrations: [] };
 }
 
-test("registry keeps prompts and subagent orchestration without main config resources", () => {
+test("registry keeps prompts and templates but never exposes retired subagent orchestration", () => {
   const template = createBuiltInAgentTemplates()[0]!;
+  const custom = { ...template, id: "custom.explore", builtIn: false, source: "user" as const };
   const prompt = { id: "prompt", name: "Prompt", mode: "custom_append" as const,
     prompt: "Do research", updatedAt: "", source: "user" as const };
   const orchestration = { id: "subagents", name: "Subagents", agents: [],
     strategy: { kind: "autonomous" as const }, updatedAt: "", source: "user" as const };
-  const merged = mergeAgentRegistrySettings(emptySettings(), {
-    listAgentTemplates: () => [template],
+  const merged = mergeAgentRegistrySettings({ ...emptySettings(), subagentOrchestrations: [orchestration] }, {
+    listAgentTemplates: () => [template, custom],
     listMainAgentPrompts: () => [prompt],
-    listSubagentOrchestrations: () => [orchestration],
   });
-  expect(merged.agentTemplates).toContain(template);
+  expect(merged.agentTemplates).toEqual([custom]);
   expect(merged.mainAgentPrompts).toEqual([prompt]);
-  expect(merged.subagentOrchestrations).toEqual([orchestration]);
+  expect(merged.subagentOrchestrations).toEqual([]);
   expect(merged.mainAgentConfigs).toEqual([]);
 });
 
@@ -29,8 +29,17 @@ test("Login provider is available for direct account selection", () => {
   const merged = mergeAgentRegistrySettings(emptySettings(), {
     listAgentTemplates: () => [],
     listMainAgentPrompts: () => [],
-    listSubagentOrchestrations: () => [],
   });
   expect(merged.providers[0]?.id).toBe("openai");
   expect(merged.mainAgentConfigs).toEqual([]);
+});
+
+test("an empty registry stays empty, and stale sync flags cannot make reserved Mori IDs selectable", async () => {
+  const { syncableAgentTemplates } = await import("../src/main/supabase-settings-sync");
+  const { resolveAgentTemplateCatalog } = await import("../src/shared/agent-orchestration");
+  const old = createBuiltInAgentTemplates().map(t => ({ ...t, source:"user" as const, builtIn:false }));
+  const sameName = { ...old[2]!, id:"user.owned.coder" };
+  expect(resolveAgentTemplateCatalog()).toEqual([]);
+  expect(resolveAgentTemplateCatalog([...old, sameName])).toEqual([sameName]);
+  expect(syncableAgentTemplates([...old, sameName])).toEqual([sameName]);
 });

@@ -1,3 +1,4 @@
+import { isRetiredMoriTemplateId } from "../shared/agent-orchestration";
 /**
  * Account-level settings + secrets sync against Supabase Center (Track E).
  *
@@ -1005,7 +1006,7 @@ export function isSecretsOnlySyncDomain(domain: EcoSettingsSyncDomain): boolean 
 export function syncableAgentTemplates(templates: readonly AgentTemplate[] | undefined): AgentTemplate[] {
   return (templates ?? []).filter(
     (template) =>
-      !template.builtIn &&
+      !isRetiredMoriTemplateId(template.id) && !template.builtIn &&
       template.source !== "built_in" &&
       template.source !== "derived" &&
       (template.source === "user" || template.source === undefined),

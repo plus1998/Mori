@@ -113,9 +113,15 @@ export function buildForcedPlanDelegationHookConfig(
       const result = forcedPlanDelegationStore.claimSpawn({
         threadId,
         agentKey,
+        runAttemptId: attempt.runAttemptId,
         ...(toolUseId ? { toolUseId } : {}),
       });
       return result.ok ? { ok: true } : { ok: false, reason: result.reason };
+    },
+    releaseUnstartedSpawn: ({ toolUseId }) => {
+      const current = forcedPlanDelegationStore.get(threadId);
+      if (current?.runAttemptId === attempt.runAttemptId && current.status === "claimed" &&
+          current.spawnToolUseId === toolUseId) forcedPlanDelegationStore.resetUnstartedClaim(threadId);
     },
     confirmSpawn: ({ agentKey, toolUseIds }) => {
       forcedPlanDelegationStore.confirmSpawn({ threadId, agentKey, toolUseIds });

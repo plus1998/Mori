@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { DatabaseSync } from "node:sqlite";
-import { MoriSubagentRoleStore, projectBuiltinMoriRoles } from "../src/main/mori-subagent-role-store";
+import { MoriSubagentRoleStore } from "../src/main/mori-subagent-role-store";
 import { runtimeTemplateForMoriSubagentRole, withMoriSubagentRoleTemplates } from "../src/main/mori-subagent-role-runtime";
 import { isMoriSubagentRoleId } from "../src/shared/mori-subagent-roles";
 import { createBuiltInAgentTemplates } from "../src/shared/agent-orchestration";
@@ -134,16 +134,11 @@ test("sync merging is deterministic, validates the whole envelope, and won't res
 });
 
 
-test("the unified settings list projects built-ins as three-field read-only records", () => {
+test("the unified settings list and sync preserve a same-name user role, never the retired template", () => {
   const db = new Database(":memory:");
   try {
     const builtin = createBuiltInAgentTemplates().find(template => template.id === "builtin.coding.architect")!;
     const user = { ...builtin, id: "a.user.role", builtIn: false, source: "user" as const };
-    const projected = projectBuiltinMoriRoles([builtin, user]);
-    expect(projected).toEqual([{
-      id: builtin.id, name: builtin.name, description: builtin.description, instructions: builtin.prompt,
-      updatedAt: builtin.updatedAt, builtIn: true,
-    }]);
     const store = new MoriSubagentRoleStore(db as unknown as DatabaseSync);
     store.initialize();
     store.importLegacyTemplates([builtin, user]);

@@ -1,4 +1,6 @@
 import { readAgyChildActivitySessionId } from "@eco/shared";
+import { ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES } from "../shared/antigravity-agents";
+import { AntigravityBuiltinAgentReference } from "./AntigravityAgentsRosterCardBody";
 import type { AuxiliaryModelSelection } from "../shared/auxiliary-model";
 import type { TtsArtifact } from "../shared/tts";
 import type { MultiAgentsRun } from "../shared/multi-agents";
@@ -37,8 +39,6 @@ import type {
 } from "../shared/integrations";
 import type { HtmlHostArtifact } from "../shared/html-host";
 import type {
-  AntigravityAgentInfo,
-  AntigravityBuiltinSubagentType,
   CoderTodoItem,
   AgentBashTask,
   PiBashTask,
@@ -73,7 +73,6 @@ import { ComposerAgentModelsCardBody } from "./ComposerAgentModels";
 import { ComposerIntegrationsCardBody } from "./ComposerIntegrations";
 import { ComposerMcpCardBody } from "./ComposerMcpServers";
 import { ComposerSkillsCardBody } from "./ComposerSkillsControl";
-import { AntigravityAgentsRosterCardBody } from "./AntigravityAgentsRosterCardBody";
 import { CursorAgentsRosterCardBody } from "./CursorAgentsRosterCardBody";
 import type { ComposerAgentModelLabel } from "./composer-agent-model-labels";
 import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtime-agent-display";
@@ -144,15 +143,12 @@ export interface WorkspaceFloatingCardsProps {
   onScheduledMessageActionError?: (message: string) => void;
   agentModelLabels?: ComposerAgentModelLabel[];
   projectSubagents?: WorkspaceProjectSubagentsProps;
+  /** Agy reference roster is independent of the run cards and of file discovery. */
+  showAntigravityBuiltinReference?: boolean;
   /** ACP Cursor: read-only roster from `.cursor/agents` (no toggles). */
   cursorAgentsRoster?: {
     agents: readonly CursorAgentInfo[];
     builtins: readonly CursorBuiltinSubagentType[];
-  };
-  /** ACP Antigravity: read-only roster from `.agents/agents` and account `--gemini-dir`. */
-  antigravityAgentsRoster?: {
-    agents: readonly AntigravityAgentInfo[];
-    builtins: readonly AntigravityBuiltinSubagentType[];
   };
   composerRuntimeConfig?: ThreadRuntimeConfig;
   subagentEnabled?: SubagentEnabledSettings;
@@ -857,8 +853,8 @@ export function WorkspaceFloatingCards({
   onScheduledMessageActionError,
   agentModelLabels = [],
   projectSubagents,
+  showAntigravityBuiltinReference,
   cursorAgentsRoster,
-  antigravityAgentsRoster,
   composerRuntimeConfig,
   subagentEnabled,
   canEditComposerConfig,
@@ -944,11 +940,6 @@ export function WorkspaceFloatingCards({
   const cursorAgentsCount =
     (cursorAgentsRoster?.agents.length ?? 0) + (cursorAgentsRoster?.builtins.length ?? 0);
   const showCursorAgentsRoster = Boolean(hasActiveThread && cursorAgentsRoster && cursorAgentsCount > 0);
-  const antigravityAgentsCount =
-    (antigravityAgentsRoster?.agents.length ?? 0) + (antigravityAgentsRoster?.builtins.length ?? 0);
-  const showAntigravityAgentsRoster = Boolean(
-    hasActiveThread && antigravityAgentsRoster && antigravityAgentsCount > 0,
-  );
   const subagentSettings = composerRuntimeConfig?.subagentEnabled ?? subagentEnabled;
   const composerConfigEditableInWorkspace = Boolean(canEditComposerConfig);
   const enabledSubagents = subagentLabels.filter(
@@ -1406,6 +1397,18 @@ export function WorkspaceFloatingCards({
           </WorkspacePanelSection>
         ) : null}
 
+        {hasActiveThread && showAntigravityBuiltinReference ? (
+          <WorkspacePanelSection
+            id="workspace-agy-agents"
+            title={t("workspaceCards.subagentConfiguration")}
+            defaultExpanded
+            summary={<><Users size={14} aria-hidden /><span>{ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES.length}</span></>}
+            maxBodyHeight={320}
+          >
+            <AntigravityBuiltinAgentReference builtins={ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES} />
+          </WorkspacePanelSection>
+        ) : null}
+
         {showCursorAgentsRoster && cursorAgentsRoster ? (
           <WorkspacePanelSection
             id="workspace-cursor-agents"
@@ -1422,26 +1425,6 @@ export function WorkspaceFloatingCards({
             <CursorAgentsRosterCardBody
               agents={cursorAgentsRoster.agents}
               builtins={cursorAgentsRoster.builtins}
-            />
-          </WorkspacePanelSection>
-        ) : null}
-
-        {showAntigravityAgentsRoster && antigravityAgentsRoster ? (
-          <WorkspacePanelSection
-            id="workspace-antigravity-agents"
-            title={t("workspaceCards.orchestration")}
-            defaultExpanded={defaultConfigSectionExpanded(antigravityAgentsCount)}
-            summary={
-              <>
-                <Users size={14} aria-hidden />
-                <span>{antigravityAgentsCount}</span>
-              </>
-            }
-            maxBodyHeight={320}
-          >
-            <AntigravityAgentsRosterCardBody
-              agents={antigravityAgentsRoster.agents}
-              builtins={antigravityAgentsRoster.builtins}
             />
           </WorkspacePanelSection>
         ) : null}

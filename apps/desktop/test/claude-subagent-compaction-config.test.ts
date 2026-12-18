@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { AgentOrchestrationStore } from "../src/main/agent-orchestration-store";
 import {
   buildSubagentOrchestrationFromForm,
-  createBlankSubagentOrchestrationForm,
+  createBlankSubagentOrchestrationForm, createResourceAgentFormFromTemplate,
   createCopiedSubagentOrchestrationForm,
   subagentOrchestrationToForm,
 } from "../src/renderer/agent-resource-form";
@@ -27,9 +27,10 @@ const provider: ProviderConfigView = {
   createdAt: "",
   updatedAt: "",
 };
-const templates = createBuiltInAgentTemplates();
+const templates = [{ ...createBuiltInAgentTemplates()[0]!, id: "user.fixture.researcher", name: "Researcher", source: "user" as const, builtIn: false }];
 function form() {
   const result = createBlankSubagentOrchestrationForm({ providers: [provider], templates });
+  result.agents.push(createResourceAgentFormFromTemplate(templates[0]!, { provider }));
   result.agents[0]!.candidateModelId = "candidate";
   return result;
 }

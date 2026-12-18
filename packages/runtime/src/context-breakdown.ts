@@ -32,7 +32,7 @@ export const CONTEXT_SEGMENT_LABELS: Record<ContextSegmentKey, string> = {
   rules: "规则",
   skills: "技能",
   mcp: "MCP",
-  subagentDefinitions: "子代理定义",
+  subagentDefinitions: "SubAgents 定义",
   conversation: "会话",
   unattributed: "其他",
 };

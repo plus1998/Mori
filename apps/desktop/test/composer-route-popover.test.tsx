@@ -18,7 +18,6 @@ const noopHandlers = {
   onManageAccounts: () => {},
   onSelectMainAgentConfig: async () => {},
   onSelectMainPrompt: async () => {},
-  onSelectSubagents: async () => {},
   onSelectAuxiliaryModel: async () => {},
   onSelectApprovalModel: async () => {},
   onSelectVisionModel: async () => {},
@@ -43,17 +42,22 @@ test("Codex Login hides the independent vision picker even with a saved selectio
   expect(render("custom")).toContain("视觉模型");
 });
 
-test("a cleared main model leaves the model picker and subagent selector editable", () => {
+test("a cleared main model stays editable without exposing the retired preset selector", () => {
   const markup = renderLocalized(
-    <ComposerRouteCardBody settings={emptySettings} canEdit runtimeConfig={{
+    <ComposerRouteCardBody settings={{ ...emptySettings, subagentOrchestrations: [{
+      id: "old-set", name: "Old set must not show", agents: [], strategy: { kind: "autonomous" },
+      source: "user", updatedAt: "",
+    }] }} canEdit runtimeConfig={{
       ...buildAcpThreadRuntimeConfig(),
-      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "orchestration", orchestrationId: "old-set" } },
     }} {...noopHandlers} />,
     "zh-CN",
   );
   expect(markup).toContain("主模型");
   expect(markup).toContain('aria-label="主模型：未配置"');
-  expect(markup).toContain("不使用 SubAgents");
+  expect(markup).not.toContain("不使用 SubAgents");
+  expect(markup).not.toContain("Old set must not show");
+  expect(markup).not.toContain("SubAgents 协作");
   expect(markup).not.toMatch(/<button[^>]*composer-field-select-trigger[^>]*\sdisabled/);
   expect(markup).not.toMatch(/<button[^>]*composer-model-trigger[^>]*\sdisabled/);
 });

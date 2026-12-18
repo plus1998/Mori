@@ -53,6 +53,8 @@ test("en-US catalog values contain no untranslated Chinese copy", () => {
 test("known application IPC errors localize without raw Chinese in en-US", () => {
   const messages = [
     "子代理模板名称不能为空。",
+    "SubAgents 模板名称不能为空。",
+    "内置 SubAgents 模板不可直接修改，请先复制为用户模板。",
     "导入文件没有包含 agent templates。",
     "内置子代理模板不可直接修改，请先复制为用户模板。",
     "没有可提交的变更。",

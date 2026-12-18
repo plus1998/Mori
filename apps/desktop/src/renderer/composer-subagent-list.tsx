@@ -6,7 +6,6 @@ import { useTranslation } from "react-i18next";
 /** Disambiguate only collisions, without exposing template IDs or collapsing records. */
 export function roleHints(
   roles: readonly { id: string; name: string; description?: string }[],
-  builtIn: string,
 ) {
   const groups = new Map<string, typeof roles[number][]>();
   for (const role of roles) {
@@ -18,7 +17,7 @@ export function roleHints(
   const hints = new Map<string, string>();
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    const details = group.map(r => r.id.startsWith("builtin.") ? builtIn : r.description?.trim() ?? "");
+    const details = group.map(r => r.description?.trim() ?? "");
     group.forEach((r, i) => {
       const detail = details[i];
       hints.set(r.id, detail && details.indexOf(detail) === details.lastIndexOf(detail) ? detail : "#" + (i + 1));

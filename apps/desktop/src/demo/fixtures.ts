@@ -1,4 +1,4 @@
-import { buildResourcesFromRouteProfile, resolveAgentTemplateCatalog } from "../shared/agent-orchestration";
+import { buildResourcesFromRouteProfile } from "../shared/agent-orchestration";
 import type {
   CandidateModelView,
   CenterServerSettingsSnapshot,
@@ -76,7 +76,7 @@ const demoBundle = buildResourcesFromRouteProfile(demoRouteProfile, {
 export const demoModelSettings: ModelSettingsSnapshot = {
   providers: [demoProvider],
   routeProfiles: [demoRouteProfile],
-  agentTemplates: resolveAgentTemplateCatalog(),
+  agentTemplates: [],
   mainAgentConfigs: [demoBundle.mainAgentConfig],
   mainAgentPrompts: demoBundle.mainAgentPrompt ? [demoBundle.mainAgentPrompt] : [],
   subagentOrchestrations: [demoBundle.subagentOrchestration],

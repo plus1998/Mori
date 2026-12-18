@@ -69,6 +69,22 @@ test("plus menu hides Ask mode when showAskMode is false (Antigravity)", () => {
   expect(markup).not.toContain("Ask");
 });
 
+test("existing Antigravity conversations expose SubAgents, not the API runtime configuration", () => {
+  for (const language of ["zh-CN", "en-US"] as const) {
+    const base = {
+      sessionMode: "agent" as const, canEditMode: true, canOpenRoute: false, showRoute: false,
+      onSelectMode: () => {}, onPickImage: () => {}, onOpenRoute: () => {},
+    };
+    const markup = renderLocalized(createElement(ComposerPlusMenuPanel, {
+      ...base, onOpenSubagents: () => {},
+    }), language);
+    expect(markup).toContain("SubAgents");
+    expect(markup).not.toContain("运行配置");
+    expect(markup).not.toContain("Runtime config");
+    expect(renderLocalized(createElement(ComposerPlusMenuPanel, base), language)).not.toContain("SubAgents");
+  }
+});
+
 test("SubAgents is a sibling of runtime configuration under Configuration", () => {
   for (const language of ["zh-CN", "en-US"] as const) {
     const markup = renderLocalized(createElement(ComposerPlusMenuPanel, {

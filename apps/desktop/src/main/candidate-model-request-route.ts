@@ -82,6 +82,7 @@ export function resolveCandidateModelRequestRoute(
     baseUrl: provider.baseUrl,
     requestPath: provider.requestPath,
     version: provider.version,
+    ...(candidate.versionPolicy && { versionPolicy: candidate.versionPolicy }),
     upstreamKind: mapApiCompatToUpstreamKind(candidate.apiCompat),
     apiKey: supplier.apiKey || "local-unused",
     ...(supplier.authMethod ? { authMethod: supplier.authMethod } : {}),

@@ -58,6 +58,7 @@ export type ProjectSubagentIssueCode =
   | "login-model-catalog-unavailable"
   | "login-reasoning-effort-required"
   | "gateway-reasoning-effort-unavailable"
+  | "claude-context-too-small"
   | "unverified-route"
   | "incompatible-route";
 

@@ -147,8 +147,6 @@ export function agentCapabilityPatchToAgentForm(
 
 export function createBlankAgentResourceForm(options: ResourceFormOptions = {}): AgentResourceFormState {
   const provider = selectDefaultProvider(options.providers ?? []);
-  const templates = resolveAgentTemplateCatalog(options.templates ?? []);
-  const exploreTemplate = templates.find((template) => template.id === CODING_AGENT_TEMPLATE_IDS.explore);
   const mainCapability = createDefaultToolCapabilityFields({
     writeCodebase: true,
     bash: true,
@@ -175,9 +173,7 @@ export function createBlankAgentResourceForm(options: ResourceFormOptions = {}):
       "Coordinate the task and call specialized agents only when they materially improve the result.",
     ...mainCapabilityToResourceFormFields(mainCapability),
     guidancePrompt: "Choose agents autonomously based on the user's task and the available agent roster.",
-    agents: exploreTemplate
-      ? [createResourceAgentFormFromTemplate(exploreTemplate, { ...(provider && { provider }) })]
-      : [],
+    agents: [],
   };
 }
 
@@ -201,7 +197,7 @@ export function createBlankSubagentOrchestrationForm(
   return {
     ...form,
     id: createUniqueResourceId("user.custom.orchestration", options.existingIds ?? []),
-    name: createUniqueResourceName("子代理编排", options.existingNames ?? []),
+    name: createUniqueResourceName("SubAgents 编排", options.existingNames ?? []),
     mainProviderId: "",
     mainModelId: "",
     mainCandidateModelId: "",

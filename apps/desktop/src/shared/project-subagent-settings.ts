@@ -9,7 +9,6 @@ export interface ProjectSubagentSettingsRequest {
   threadId?: string;
   /** Draft preview only. The host always revalidates from the actual run configuration. */
   mainModel?: ModelRef;
-  orchestrationId?: string;
 }
 
 export interface ProjectSubagentSettingsUpdate extends ProjectSubagentSettingsRequest {

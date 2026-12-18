@@ -9,7 +9,6 @@ import {
   type ProviderSecretCodec,
 } from "./provider-credentials";
 export { createProviderSecretCodec, type ProviderSecretCodec } from "./provider-credentials";
-import { createBuiltInAgentTemplates } from "../shared/agent-orchestration";
 import {
   isChatApiCompat,
   normalizeModelCapabilities,
@@ -263,11 +262,10 @@ export class ProviderStore {
   }
 
   getSettings(): ModelSettingsSnapshot {
-    const routeProfiles = this.listRouteProfiles();
     return {
       providers: this.listProviders(),
-      routeProfiles,
-      agentTemplates: createBuiltInAgentTemplates(),
+      routeProfiles: [], // Retired compatibility field, not desktop settings.
+      agentTemplates: [],
       mainAgentConfigs: [],
       mainAgentPrompts: [],
       subagentOrchestrations: [],
@@ -513,21 +511,48 @@ export class ProviderStore {
     }
 
     this.runInTransaction(() => {
-      // Route profiles are legacy configuration. A profile becomes invalid when any of its
-      // providers is removed, so remove the whole profile instead of leaving partial routes.
-      const referencedProfiles = this.db
-        .prepare("SELECT DISTINCT profile_id FROM role_routes WHERE provider_id = ?")
-        .all(id) as unknown as Array<{ profile_id: string }>;
-      for (const profile of referencedProfiles) {
-        this.db.prepare("DELETE FROM role_routes WHERE profile_id = ?").run(profile.profile_id);
-        this.db.prepare("DELETE FROM route_profiles WHERE id = ?").run(profile.profile_id);
-      }
+      this.archiveRetiredRoutesForProviderDeletion(id);
       this.db.prepare("DELETE FROM provider_candidate_models WHERE provider_id = ?").run(id);
       this.db.prepare("DELETE FROM provider_configs WHERE id = ?").run(id);
       this.forgetMigratedOutboundProxy(id);
     });
   }
 
+  /**
+   * Keep the old schema untouched on upgrade. A later, explicit provider deletion must
+   * unlink its original rows for SQLite foreign keys, so archive whole presets first.
+   * An archive has no provider FK and is never a model/role source.
+   */
+  private archiveRetiredRoutesForProviderDeletion(providerId: string): void {
+    const profiles = this.db.prepare(`
+      SELECT p.* FROM route_profiles p
+      WHERE EXISTS (SELECT 1 FROM role_routes r WHERE r.profile_id = p.id AND r.provider_id = ?)
+    `).all(providerId);
+    if (!profiles.length) return;
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS retired_model_route_profiles_archive (
+        archive_id INTEGER PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        archived_at TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL
+      )
+    `);
+    const snapshot = this.db.prepare("SELECT * FROM role_routes WHERE profile_id = ? ORDER BY role");
+    const archive = this.db.prepare(`
+      INSERT INTO retired_model_route_profiles_archive (profile_id, archived_at, snapshot_json)
+      VALUES (?, ?, ?)
+    `);
+    const deleteRoutes = this.db.prepare("DELETE FROM role_routes WHERE profile_id = ?");
+    const deleteProfile = this.db.prepare("DELETE FROM route_profiles WHERE id = ?");
+    for (const profile of profiles) {
+      const profileId = String(profile.id);
+      archive.run(profileId, new Date().toISOString(), JSON.stringify({ profile, routes: snapshot.all(profileId) }));
+      deleteRoutes.run(profileId);
+      deleteProfile.run(profileId);
+    }
+  }
+
+  /** Available to upgrade/rollback fixtures only; not read by live settings. */
   listRouteProfiles(): RouteProfileView[] {
     return this.listRouteProfileRows().map((row) => profileRowToView(row, this.listRoutesForProfile(row.id)));
   }
@@ -1311,6 +1336,24 @@ export class ProviderStore {
       `)
       .all(providerId)
       .map((row) => this.candidateToView(row as unknown as CandidateModelRow, provider));
+  }
+
+  /** The same candidate catalog as the main picker, read once for cross-provider filtering. */
+  listCandidateModelsForProviders(providerIds: readonly string[]): CandidateModelView[] {
+    if (!providerIds.length) return [];
+    const providers = new Map(this.listProviderRows().map(provider => [provider.id, provider]));
+    const rows = this.db.prepare(`
+      SELECT candidate.*, effort.endpoint_signature AS codex_effort_signature,
+             effort.efforts_json AS codex_efforts_json
+      FROM provider_candidate_models candidate
+      LEFT JOIN provider_candidate_codex_efforts effort ON effort.candidate_id = candidate.id
+      WHERE candidate.provider_id IN (SELECT value FROM json_each(?))
+      ORDER BY candidate.sort_order, candidate.model_id, candidate.endpoint_id, candidate.id
+    `).all(JSON.stringify(providerIds)) as unknown as CandidateModelRow[];
+    return rows.flatMap(row => {
+      const provider = providers.get(row.provider_id);
+      return provider ? [this.candidateToView(row, provider)] : [];
+    });
   }
 
   saveCandidateModel(input: CandidateModelInput): CandidateModelView {

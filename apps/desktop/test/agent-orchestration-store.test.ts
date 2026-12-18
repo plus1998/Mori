@@ -43,7 +43,7 @@ function customTemplate(): AgentTemplate {
 test("normalizeStoredAgentTemplate rejects built-in ids", () => {
   const builtIn = createBuiltInAgentTemplates()[0]!;
   expect(() => normalizeStoredAgentTemplate(builtIn)).toThrow(
-    /内置子代理模板不可写入用户配置|built-in subagent template cannot be written/i,
+    /内置 SubAgents 模板不可写入用户配置|built-in subagent template cannot be written/i,
   );
 });
 
@@ -73,14 +73,15 @@ test.skipIf(!sqliteAvailable)("deleteSubagentOrchestration ignores selection ref
 });
 
 test.skipIf(!sqliteAvailable)("saved OAuth subagent account bindings survive SQLite reload and runtime route resolution", async () => {
-  const { buildSubagentOrchestrationFromForm, createBlankSubagentOrchestrationForm, subagentOrchestrationToForm } = await import("../src/renderer/agent-resource-form");
+  const { buildSubagentOrchestrationFromForm, createBlankSubagentOrchestrationForm, createResourceAgentFormFromTemplate, subagentOrchestrationToForm } = await import("../src/renderer/agent-resource-form");
   const { resolveOrchestrationSnapshot } = await import("../src/shared/agent-orchestration");
   const { runtimeRoleRoutesFromOrchestrationSnapshot } = await import("../src/shared/thread-runtime-config");
   const { resolveCandidateModelRouteDefaults } = await import("../src/main/candidate-model-defaults");
   const { resolveThreadRuntimeConfig, roleRoutesFromRuntime } = await import("../src/main/thread-runtime-routes");
   const { runtimeRouteToProxyRoute } = await import("../src/main/anthropic-proxy");
-  const templates = createBuiltInAgentTemplates();
+  const templates = [customTemplate()];
   const form = createBlankSubagentOrchestrationForm({ templates });
+  form.agents.push(createResourceAgentFormFromTemplate(templates[0]!));
   for (const agent of form.agents) Object.assign(agent, {
     providerId: "eco-coding-chatgpt", modelId: "gpt-6-luna", accountId: `account-${agent.agentKey}`,
     candidateModelId: "account:eco-coding-chatgpt:gpt-6-luna", thinkingEffort: "high",
@@ -123,11 +124,12 @@ test.skipIf(!sqliteAvailable)("saved OAuth subagent account bindings survive SQL
 });
 
 test("legacy Login subagent account fields are removed from resources and frozen runtime routes", async () => {
-  const { buildSubagentOrchestrationFromForm, createBlankSubagentOrchestrationForm } = await import("../src/renderer/agent-resource-form");
+  const { buildSubagentOrchestrationFromForm, createBlankSubagentOrchestrationForm, createResourceAgentFormFromTemplate } = await import("../src/renderer/agent-resource-form");
   const { resolveOrchestrationSnapshot } = await import("../src/shared/agent-orchestration");
   const { runtimeRoleRoutesFromOrchestrationSnapshot } = await import("../src/shared/thread-runtime-config");
-  const templates = createBuiltInAgentTemplates();
+  const templates = [customTemplate()];
   const form = createBlankSubagentOrchestrationForm({ templates });
+  form.agents.push(createResourceAgentFormFromTemplate(templates[0]!));
   for (const agent of form.agents) Object.assign(agent, {
     providerId: "openai", modelId: "gpt-6.1-sol", candidateModelId: "", enabled: true,
   });

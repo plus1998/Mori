@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import process from "node:process";
@@ -16,7 +18,8 @@ const smokeScripts = {
   "subagent-drawer": ["apps/desktop/e2e/subagent-drawer.spec.ts"],
   "codex-approval": ["apps/desktop/e2e/codex-approval.spec.ts"],
   "codex-capabilities": ["apps/desktop/e2e/codex-capabilities.spec.ts"],
-  "codex-multi-agent": ["apps/desktop/e2e/codex-multi-agent.spec.ts"],
+  "codex-multi-agent": ["apps/desktop/test/codex-project-gateway-native.test.ts", { nativeCodex: true }],
+  "legacy-subagent-retirement": ["apps/desktop/e2e/legacy-subagent-preset-retirement.spec.ts", { isolatedRetirement: true }],
   "codex-session-modes": ["apps/desktop/e2e/codex-session-modes.spec.ts"],
   "browser-webview": ["apps/desktop/e2e/browser-webview.spec.ts"],
 };
@@ -138,21 +141,32 @@ function resolveCommand({ options, passthrough }) {
       throwUsageError("缺少 smoke 类型，例如 --smoke --feed-loading。");
     }
     const [script, config] = smokeScripts[smoke];
+    if (config?.nativeCodex) {
+      return { kind: "commands", commands: [{
+        argv: ["bun", "test", script, ...(passthrough[0] === "--" ? passthrough.slice(1) : passthrough)],
+        env: { ECO_CODEX_REAL_APP_SERVER_TEST: "1" },
+      }] };
+    }
     const commands = [];
     if (config?.build) {
       commands.push(["bun", "run", "--cwd", "apps/desktop", "build"]);
     }
     if (script.endsWith(".spec.ts")) {
-      commands.push([
-        "bun",
-        "run",
-        "--cwd",
-        "apps/desktop",
-        "test:e2e",
-        "--",
+      const argv = [
+        "bun", "run", "--cwd", "apps/desktop", "test:e2e", "--",
         script.replace(/^apps\/desktop\//, ""),
-        ...passthrough,
-      ]);
+        ...(passthrough[0] === "--" ? passthrough.slice(1) : passthrough),
+      ];
+      if (config?.isolatedRetirement) {
+        const suffix = `LegacyRetirement-${randomUUID().replaceAll("-", "")}`;
+        commands.push({ argv, env: {
+          ECO_DEV_USER_DATA_SUFFIX: suffix,
+          ECO_DEV_CDP: "0",
+          ECO_E2E_ENV_FILE: join(tmpdir(), `mori-${suffix}.json`),
+        } });
+      } else {
+        commands.push(argv);
+      }
     } else {
       commands.push(["node", script, ...passthrough]);
     }
@@ -251,20 +265,20 @@ async function run(command) {
 }
 
 function spawnCommand(command) {
-  const { argv, cwd, shell } = Array.isArray(command)
-    ? { argv: command, cwd: root, shell: undefined }
-    : { argv: command.argv, cwd: command.cwd ?? root, shell: command.shell };
+  const { argv, cwd, shell, env } = Array.isArray(command)
+    ? { argv: command, cwd: root, shell: undefined, env: process.env }
+    : { argv: command.argv, cwd: command.cwd ?? root, shell: command.shell, env: { ...process.env, ...command.env } };
   return new Promise((resolve, reject) => {
     // With shell: true Node concatenates args unescaped (and warns about it), so
     // pass a single pre-quoted command string rather than an argv array.
     const child = shell
       ? spawn(argv.map(quoteShellArg).join(" "), {
           cwd,
-          env: process.env,
+          env,
           stdio: "inherit",
           shell: true,
         })
-      : spawn(argv[0], argv.slice(1), { cwd, env: process.env, stdio: "inherit" });
+      : spawn(argv[0], argv.slice(1), { cwd, env, stdio: "inherit" });
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       if (signal) {

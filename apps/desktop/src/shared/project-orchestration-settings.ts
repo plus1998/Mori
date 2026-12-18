@@ -1,6 +1,7 @@
 import { CORE_KINDS, isCoreKind, type CoreKind } from "@eco/runtime/core-runtime";
 import { isCodexLoginProvider, supportsMainModelProvider } from "./codex-login-subagent-policy";
 import type { ModelSettingsSnapshot } from "./ipc";
+import { withoutRetiredSubagentSelection } from "./retired-subagent-preset";
 import { isOrchestrationSelection, type OrchestrationSelection } from "./agent-orchestration";
 
 export interface ProjectOrchestrationSettingsSnapshot {
@@ -73,6 +74,6 @@ export function resolveHarnessOrchestrationSelection(
   const model = selection.mainModel ??
     settings.mainAgentConfigs.find((config) => config.id === selection.mainAgentConfigId)?.modelRef;
   return model && supportsMainModelProvider(coreKind, model.providerId, (id) => isCodexLoginProvider(id, settings.providers))
-    ? selection
+    ? withoutRetiredSubagentSelection(selection)
     : undefined;
 }

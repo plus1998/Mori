@@ -23,7 +23,7 @@ export function WorkspaceProjectSubagents({ view, mainModel, issues, error }: Wo
   const hints = roleHints(enabled.flatMap(role => {
     const def = byId.get(role.roleId);
     return def ? [{ id: role.roleId, name: def.name, ...(def.description ? { description: def.description } : {}) }] : [];
-  }), t("workspaceCards.cursorAgents.builtin"));
+  }));
   const phase = view.codexApplication?.phase;
   return <div className="workspace-project-subagents">
     {phase && phase !== "applied" && <p className="workspace-project-subagent-note" role={phase === "failed" ? "alert" : "status"}>

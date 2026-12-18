@@ -226,7 +226,6 @@ export interface CodexRuntimeRunDeps {
    */
   enrichCatalogRoutes?: (routes: readonly CodexGatewayCatalogRoute[]) => Promise<CodexGatewayCatalogRoute[]>;
   /** Secret-free settings-level catalog expansion sources beyond provider defaults. */
-  listCatalogRouteConfigs?: () => readonly CodexGatewayCatalogRoute[];
   listCatalogOrchestrationAgents?: () => readonly CodexGatewayCatalogRoute[];
   /** Persisted thread snapshots retained so historical sessions can always resume. */
   listCatalogThreadRoutes?: () => readonly CodexGatewayCatalogRoute[];
@@ -562,13 +561,12 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
         config.scheduleThreadRunProjectionUpdated(projectionEvent.threadId, { streaming: false });
         return;
       }
-      config.appendConversationRuntimeEvent(
-        bindCodexThreadRunEventAttempt(
-          projectionEvent,
-          config.resolveRunAttemptId?.(projectionEvent.threadId),
-          config.resolvePersistedRunAttemptId,
-        ),
+      const boundEvent = bindCodexThreadRunEventAttempt(
+        projectionEvent,
+        config.resolveRunAttemptId?.(projectionEvent.threadId),
+        config.resolvePersistedRunAttemptId,
       );
+      config.appendConversationRuntimeEvent(boundEvent);
       // Pass the raw (un-normalized) event: projectionEvent renames
       // run.attempt.* to request.* and would bypass the terminal-turn gate.
       emitCodexTurnTokenUsage(config, event as ThreadRunEventInput);
@@ -2025,7 +2023,6 @@ async function collectCatalogRoutesForRuntime(
         ...(models.length > 0 ? { models } : {}),
       };
     }),
-    routeConfigs: runtimeDeps.listCatalogRouteConfigs?.() ?? [],
     orchestrationAgents: runtimeDeps.listCatalogOrchestrationAgents?.() ?? [],
     effectiveRoutes: runtimeDeps.listCatalogThreadRoutes?.() ?? [],
   });

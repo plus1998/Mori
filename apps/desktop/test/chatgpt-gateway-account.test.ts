@@ -12,7 +12,7 @@ import type { ProviderConfigSecret } from "../src/main/provider-store";
 import { runImageView } from "../src/main/vision-analysis";
 import { buildAcpThreadRuntimeConfig } from "../src/shared/thread-runtime-config";
 import { createBuiltInAgentTemplates, resolveOrchestrationSnapshot } from "../src/shared/agent-orchestration";
-import { createBlankSubagentOrchestrationForm, buildSubagentOrchestrationFromForm } from "../src/renderer/agent-resource-form";
+import { buildSubagentOrchestrationFromForm, createBlankSubagentOrchestrationForm, createResourceAgentFormFromTemplate } from "../src/renderer/agent-resource-form";
 
 const provider: ProviderConfigSecret = {
   id: "oauth",
@@ -310,8 +310,9 @@ test("an unavailable OAuth pool returns its real error without another credentia
 
 function codexThread() {
   const result = thread(false);
-  const templates = createBuiltInAgentTemplates();
+  const templates = [{ ...createBuiltInAgentTemplates()[0]!, id: "user.researcher", builtIn: false, source: "user" as const }];
   const form = createBlankSubagentOrchestrationForm({ templates });
+  form.agents.push(createResourceAgentFormFromTemplate(templates[0]!));
   form.agents[0]!.agentKey = "Research_Agent";
   for (const agent of form.agents) {
     agent.providerId = "eco-coding-chatgpt";

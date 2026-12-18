@@ -175,7 +175,6 @@ export function MoriSubagentsRoleSettings({ onChange, revision = 0, sync }: {
                 disabled={Boolean(work) || syncing || listRefreshing || readError || (editor !== undefined && !selected)}
                 onClick={event => selected ? closeEditor() : open({ kind: "edit", role }, event.currentTarget)}>
                 <span>{role.name}
-                  {role.builtIn && <span className="mori-subagents-roles-built-in">{t(prefix + "builtIn")}</span>}
                   {(labelCounts.get(nameKey(role.name)) ?? 0) > 1 && role.description &&
                     <small className="mori-subagents-roles-same-name">{role.description}</small>}
                 </span><ChevronRight size={16} aria-hidden />
@@ -183,10 +182,10 @@ export function MoriSubagentsRoleSettings({ onChange, revision = 0, sync }: {
               {selected && editor.kind === "edit" && <>
                 <div className="mori-subagents-roles-detail" hidden={confirmingDelete}>
                   {renderEditor(role)}
-                  {!role.builtIn && <button ref={deleteTrigger} type="button" className="mori-subagents-roles-remove" disabled={Boolean(work)}
+                  <button ref={deleteTrigger} type="button" className="mori-subagents-roles-remove" disabled={Boolean(work)}
                     onClick={() => { setConfirmingDelete(true); setFailure(undefined); }}>
                     {t(prefix + "delete")}
-                  </button>}
+                  </button>
                 </div>
                 {confirmingDelete && (
                   <div className="mori-subagents-roles-detail mori-subagents-roles-confirm"
@@ -230,12 +229,11 @@ export function MoriSubagentRoleEditor({ role, busy, error, onSave, onCancel }: 
   const firstField = useRef<HTMLInputElement>(null);
   useEffect(() => { firstField.current?.focus(); }, []);
 
-  const readOnly = role?.builtIn === true;
   const valid = Boolean(name.trim() && (description.trim() || role?.description === description) && instructions.trim());
   const keepUnchanged = (value: string, stored?: string) => value === stored ? value : value.trim();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || readOnly || !valid) return;
+    if (busy || !valid) return;
     onSave({
       ...(role ? { id: role.id } : {}),
       name: keepUnchanged(name, role?.name),
@@ -244,7 +242,7 @@ export function MoriSubagentRoleEditor({ role, busy, error, onSave, onCancel }: 
     });
   }
 
-  return <form className="mori-subagents-roles-editor" aria-label={t(prefix + (readOnly ? "builtIn" : role ? "edit" : "new"))}
+  return <form className="mori-subagents-roles-editor" aria-label={t(prefix + (role ? "edit" : "new"))}
     aria-busy={busy} onSubmit={submit} onKeyDown={event => {
       if (event.key === "Escape" && !busy && !event.nativeEvent.isComposing) {
         event.stopPropagation();
@@ -253,24 +251,24 @@ export function MoriSubagentRoleEditor({ role, busy, error, onSave, onCancel }: 
     }}>
     <label className="mcp-field">
       <span className="mcp-field-label">{t(prefix + "name")}</span>
-      <input ref={firstField} className="mcp-field-input" required={!readOnly} maxLength={MORI_SUBAGENT_ROLE_LIMITS.name} value={name} disabled={busy} readOnly={readOnly}
+      <input ref={firstField} className="mcp-field-input" required maxLength={MORI_SUBAGENT_ROLE_LIMITS.name} value={name} disabled={busy}
         onChange={event => setName(event.currentTarget.value)} />
     </label>
     <label className="mcp-field">
       <span className="mcp-field-label">{t(prefix + "description")}</span>
-      <input className="mcp-field-input" required={!readOnly && role?.description !== ""} maxLength={MORI_SUBAGENT_ROLE_LIMITS.description} value={description} disabled={busy} readOnly={readOnly}
+      <input className="mcp-field-input" required={role?.description !== ""} maxLength={MORI_SUBAGENT_ROLE_LIMITS.description} value={description} disabled={busy}
         onChange={event => setDescription(event.currentTarget.value)} />
     </label>
     <label className="mcp-field">
       <span className="mcp-field-label">{t(prefix + "instructions")}</span>
-      <textarea className="mcp-field-input mcp-field-textarea" rows={5} required={!readOnly} maxLength={MORI_SUBAGENT_ROLE_LIMITS.instructions} value={instructions} disabled={busy} readOnly={readOnly}
+      <textarea className="mcp-field-input mcp-field-textarea" rows={5} required maxLength={MORI_SUBAGENT_ROLE_LIMITS.instructions} value={instructions} disabled={busy}
         onChange={event => setInstructions(event.currentTarget.value)} />
     </label>
-    <p className="mori-subagents-roles-note">{t(prefix + (readOnly ? "builtInNote" : role?.usesLocalCompatibility ? "retainedSettings" : "readOnly"))}</p>
+    <p className="mori-subagents-roles-note">{t(prefix + (role?.usesLocalCompatibility ? "retainedSettings" : "readOnly"))}</p>
     {error && <p className="settings-form-error" role="alert">{t(prefix + "saveError")}</p>}
     <div className="mori-subagents-roles-actions">
-      <button type="button" className="settings-secondary-button" onClick={onCancel} disabled={busy}>{t(readOnly ? "common.close" : "common.cancel")}</button>
-      {!readOnly && <button type="submit" className="mcp-save-button" disabled={busy || !valid}>{t("common.save")}</button>}
+      <button type="button" className="settings-secondary-button" onClick={onCancel} disabled={busy}>{t("common.cancel")}</button>
+      <button type="submit" className="mcp-save-button" disabled={busy || !valid}>{t("common.save")}</button>
     </div>
   </form>;
 }

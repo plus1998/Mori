@@ -335,14 +335,15 @@ test.skipIf(!sqliteAvailable)("route profiles have no active flag semantics", as
     routes: routes("m2"),
   });
 
-  const profiles = store.getSettings().routeProfiles;
+  const profiles = store.listRouteProfiles();
+  expect(store.getSettings().routeProfiles).toEqual([]);
   expect(profiles).toHaveLength(2);
   expect(profiles.every((profile) => !("isActive" in profile))).toBe(true);
   expect(first.id).not.toBe(second.id);
 });
 
 test.skipIf(!sqliteAvailable)(
-  "settings expose built-in agents without derived saved orchestrations",
+  "settings do not seed Mori roles or derived orchestrations",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-orchestration-"));
     const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
@@ -368,12 +369,12 @@ test.skipIf(!sqliteAvailable)(
     });
 
     const settings = store.getSettings();
-    expect(settings.agentTemplates.map((template) => template.id)).toContain("builtin.coding.coder");
+    expect(settings.agentTemplates).toEqual([]);
     expect(settings.mainAgentConfigs).toEqual([]);
     expect(settings.mainAgentPrompts).toEqual([]);
     expect(settings.subagentOrchestrations).toEqual([]);
-    expect(settings.routeProfiles).toHaveLength(1);
-    expect(settings.routeProfiles[0]?.name).toBe("默认编程");
+    expect(settings.routeProfiles).toEqual([]);
+    expect(store.listRouteProfiles()[0]?.name).toBe("默认编程");
   },
 );
 
@@ -540,7 +541,7 @@ test.skipIf(!sqliteAvailable)("deletes the only unreferenced provider and its ca
 });
 
 test.skipIf(!sqliteAvailable)(
-  "deleting a provider removes legacy route profiles that reference it",
+  "deleting a provider archives the complete retired preset before enforcing foreign keys",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-delete-route-"));
     const store = await createProviderStore(path.join(dir, "eco-coding.sqlite"), testProviderCodec);
@@ -573,6 +574,19 @@ test.skipIf(!sqliteAvailable)(
     expect(store.listProviders()).toEqual([]);
     expect(store.listCandidateModels(provider.id)).toEqual([]);
     expect(store.listRouteProfiles()).toEqual([]);
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(path.join(dir, "eco-coding.sqlite"), { readOnly: true });
+    try {
+      const archive = db.prepare("SELECT snapshot_json FROM retired_model_route_profiles_archive").all();
+      expect(archive).toHaveLength(1);
+      const snapshot = JSON.parse(String(archive[0]?.snapshot_json));
+      expect(snapshot.profile.name).toBe("Uses provider");
+      expect(snapshot.routes).toHaveLength(6);
+      expect(snapshot.routes.map((row: { provider_id: string }) => row.provider_id)).toEqual(Array(6).fill(provider.id));
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
   },
 );
 

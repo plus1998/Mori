@@ -5,7 +5,12 @@ export { explicitProjectSubagentName } from "../shared/mori-subagent-mention";
 export type ProjectSubagentTurnClaim = { ok: true } | { ok: false; reason: string };
 export interface ProjectSubagentTurnGate {
   readonly authorizedRoleIds: readonly string[];
+  readonly managedPiRoster?: true;
+  readonly managedClaudeRoster?: true;
+  readonly requestedClaudeRoleKey?: string;
   claim(roleId: string): ProjectSubagentTurnClaim;
+  /** Check the live roster, then finish registration before consuming a managed permit. */
+  claimAfterRegistration?(roleId: string, register: () => ProjectSubagentTurnClaim): ProjectSubagentTurnClaim;
   close(): void;
 }
 

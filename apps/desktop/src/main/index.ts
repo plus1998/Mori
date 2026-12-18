@@ -1,9 +1,11 @@
 import { AcpChildObservationRecorder } from "./acp-child-observation";
 import { appendAgyChildObservation } from "./agy-child-observation";
+import { claudePickedRoleHint } from "./claude-subagent-picker-hint";
 import { CODEX_SUBAGENT_QUEUE_DRAFT_MESSAGE, matchExplicitProjectSubagents } from "../shared/mori-subagent-mention";
-import { MoriSubagentRoleStore, projectBuiltinMoriRoles } from "./mori-subagent-role-store";
+import { MoriSubagentRoleStore } from "./mori-subagent-role-store";
 import { codexSubagentModelsFromMainCatalog, createCodexSharedCatalogWarmup } from "./codex-login-subagent-models";
 import { withMoriSubagentRoleTemplates } from "./mori-subagent-role-runtime";
+import { createBuiltInAgentTemplates, isRetiredMoriTemplateId } from "../shared/agent-orchestration";
 import { isMoriSubagentRoleId } from "../shared/mori-subagent-roles";
 import { ProjectSubagentSettingsStore, type StoredSubagentSelection, type SubagentScope } from "./project-subagent-settings-store";
 import {
@@ -13,10 +15,13 @@ import {
   sameCodexGatewaySubagentChoice, codexGatewaySubagentReasoningEfforts, withProjectSubagentCandidateSnapshot,
   materializeProjectSubagents,
   mergeCodexNativeSubagentDefaults, projectSubagentCapability, rebindCodexLoginFollowingRoles,
-  projectSubagentDefinitions, projectSubagentEndpointFingerprint, projectSubagentIssueMessage,
-  seedProjectSubagentRoles, type ProjectSubagentCatalog,
+  scopedProjectSubagentDefinitions, projectSubagentEndpointFingerprint, projectSubagentIssueMessage,
+  type ProjectSubagentCatalog,
 } from "./project-subagent-runtime";
-import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
+import {
+  createPiProjectSubagentTurnGate, freezePiSessionRoleDefinitions, mergePiSessionRoleChoices, resolvePiProjectSubagentTurn,
+} from "./pi-project-subagent-roster";
+import { projectSubagentRoleId, type ProjectSubagentSettingsRequest, type ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import { parseProjectSubagentRoles } from "../shared/project-subagent-config";
 import { codexProjectTurnAuthority } from "./codex-project-subagents";
 import { codexProjectGatewayRoutes, type CodexProjectGatewayActor, type CodexProjectGatewayBinding } from "./codex-project-gateway-routes";
@@ -26,7 +31,7 @@ import { shouldDeliverFeedEvent } from "./renderer-feed-subscription";
 import { AsrMcpGateway } from "./asr-mcp-gateway";
 import { ECO_ASR_MCP_SERVER, buildAsrPromptAppend } from "../shared/asr-tool";
 import { isCompactCommand } from "@eco/shared";
-import { resolveCandidateModelRequestRouteWithLimits } from "./candidate-model-request-route";
+import { resolveCandidateModelRequestRoute, resolveCandidateModelRequestRouteWithLimits } from "./candidate-model-request-route";
 import { buildThreadWorkLocationPrompt } from "./thread-work-location-context";
 import { ThreadWorktreeService } from "./thread-worktree-service";
 import { createWorktreeSettingsStore, type WorktreeSettingsStore } from "./worktree-settings-store";
@@ -451,20 +456,17 @@ import {
   parseGitListCommitModelOptionsRequest,
   parseGitSaveCommitModelPreferenceRequest,
   type RouteManualSpec,
-  type RouteProfileInput,
   type RuntimeAgentRole,
   type RuntimeRoleRouteConfig,
   resolveBusyThreadRuntimeConfigUpdate,
   resolveMainAgentSystemPromptPreset,
   resolveSessionMode,
-  resolveThreadOrchestrationSnapshot,
+  resolveThreadOrchestrationSnapshot as readThreadOrchestrationSnapshot,
   resolveThreadRuntimeMcpServerKeys,
   runtimeRoleRoutesFromOrchestrationSnapshot,
   SUBAGENT_ROLES,
-  type SubagentOrchestrationResource,
   type TerminalListRequest,
   type TestProviderConnectionRequest,
-  type TestRoleRoutesRequest,
   type ThreadActivityLine,
   type ThreadActivityRewindTarget,
   type ThreadAppliedDiffResult,
@@ -652,9 +654,11 @@ import { MultiAgentsService } from "./multi-agents-service";
 import { MultiAgentsWorkspace } from "./multi-agents-workspace";
 import { MULTI_AGENTS_CHANGED } from "../shared/multi-agents";
 import { mergeAgentRegistrySettings } from "./agent-registry-settings";
+import { isRetiredSubagentPreset, projectRetiredSubagentPreset, withoutRetiredSubagentSelection } from "../shared/retired-subagent-preset";
 import {
   type AnthropicProxyRoute,
   type AnthropicProxyStartOptions,
+  type StartedAnthropicProxy,
   type AnthropicProxyUsageHandler,
   type AnthropicProxyUsageInfo,
   emitClaudeGatewayUsageIfSession,
@@ -919,6 +923,7 @@ import { CodexLiveQueueRosters, type CodexLiveQueueRoster } from "./codex-live-q
 import { CodexRosterRuntimeEvidence, readCodexRosterBootIdentity } from "./codex-roster-runtime-evidence";
 import { createThreadDeleteCommandCoordinator } from "./conversation-thread-delete-command";
 import { listDiscoveredAntigravityAgents } from "./antigravity-agents-discovery";
+import { createAntigravityAgentsManagement } from "./antigravity-agent-management-main";
 import { listDiscoveredCursorAgents } from "./cursor-agents-discovery";
 import { DesktopNotificationRetainer } from "./desktop-notification-retainer";
 import { presentDesktopWindow } from "./desktop-single-instance";
@@ -1105,8 +1110,8 @@ import {
   PromptImageFileStore,
 } from "./prompt-image-file-store";
 import { ComposerFileStore } from "./composer-file-store";
-import { collectProviderDeleteReferences, partitionProviderDeleteReferences } from "./provider-deletion";
-import { listProviderUpstreamModels, testProviderConnection, testRoleRoutes, withUpstreamProxyFetch } from "./provider-models";
+import { collectProviderDeleteReferences } from "./provider-deletion";
+import { listProviderUpstreamModels, testProviderConnection, withUpstreamProxyFetch } from "./provider-models";
 import { createProviderStore, type ProviderStore } from "./provider-store";
 import { reconcileProxyAttributionContexts } from "./proxy-attribution-context-reconciliation";
 import { ProxyBillingStampRegistry } from "./proxy-billing-stamp";
@@ -1950,6 +1955,7 @@ let projectIntegrationsSettingsStore: ProjectIntegrationsSettingsStore;
 let projectOrchestrationSettingsStore: ProjectOrchestrationSettingsStore;
 let moriSubagentRoleStore: MoriSubagentRoleStore;
 let projectSubagentSettingsStore: ProjectSubagentSettingsStore;
+const claudeProjectSubagentTurnGates = new Map<string, ProjectSubagentTurnGate>();
 let projectSkillsSettingsStore: ProjectSkillsSettingsStore;
 let projectTerminalSettingsStore: ProjectTerminalSettingsStore;
 let startupScriptStore: StartupScriptStore;
@@ -2492,7 +2498,10 @@ const WINDOW_CONVERSATION_OVERLAY_COLOR_BY_THEME = {
 } as const;
 
 function createStartupWindowUrl(): string {
-  const iconPath = path.join(__dirname, "../renderer/splash-icon.png");
+  // Vite dev/Playwright do not prebuild dist/renderer on a clean checkout.
+  const iconPath = app.isPackaged
+    ? path.join(__dirname, "../renderer/splash-icon.png")
+    : path.join(app.getAppPath(), "public", "splash-icon.png");
   const iconDataUrl = `data:image/png;base64,${readFileSync(iconPath).toString("base64")}`;
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -3132,7 +3141,11 @@ app
       conversationStore,
       cleanupExternalState: (threadId) =>
         cleanupThreadExternalState(threadId, pendingThreadDeleteOptions.get(threadId)),
-      onPermanentInTransaction: (db, threadId) => new CodexLoginLifecycleStore(db).markPermanent(threadId),
+      onPermanentInTransaction: (db, threadId) => {
+        new CodexLoginLifecycleStore(db).markPermanent(threadId);
+        new ProjectSubagentSettingsStore(db).deletePiThreadScope(threadId);
+        new ProjectSubagentSettingsStore(db).deleteClaudeThreadScope(threadId);
+      },
       onDeleted: ({ threadId, workspacePath }) => {
         const options = pendingThreadDeleteOptions.get(threadId);
         schedulingService?.threadDeleted(threadId);
@@ -3628,14 +3641,6 @@ app
         // version. Migrate it before every Gateway sync so stale auth metadata
         // cannot bypass the subscription Responses contract.
         ensureChatGptSubscriptionProvider();
-        const routeModels = new Map<string, string[]>();
-        for (const profile of providerStore.listRouteProfiles()) {
-          for (const route of profile.routes) {
-            const models = routeModels.get(route.providerId) ?? [];
-            models.push(route.modelId);
-            routeModels.set(route.providerId, models);
-          }
-        }
         return Promise.all(
           providerStore
             .listProvidersWithSecrets()
@@ -3654,7 +3659,6 @@ app
                 ...new Set([
                   ...(isChatApiCompat(provider.apiCompat) ? [provider.defaultModel] : []),
                   ...gatewayCandidates.map((model) => model.modelId),
-                  ...(isChatApiCompat(provider.apiCompat) ? routeModels.get(provider.id) ?? [] : []),
                 ]),
               ].filter((id) => id && !excluded.has(id));
               const models = await Promise.all(
@@ -3674,6 +3678,7 @@ app
                     ...(candidate?.baseUrl ? { baseUrl: candidate.baseUrl } : {}),
                     ...(candidate?.requestPath !== undefined ? { requestPath: candidate.requestPath } : {}),
                     ...(candidate?.version ? { version: candidate.version } : {}),
+                    ...(candidate?.versionPolicy ? { versionPolicy: candidate.versionPolicy } : {}),
                     ...(candidate?.apiCompat ? { apiCompat: candidate.apiCompat } : {}),
                     ...(candidate?.tokenCountMode ? { tokenCountMode: candidate.tokenCountMode } : {}),
                     ...(candidate?.manualSpec?.supportsImageInput !== undefined && {
@@ -3761,10 +3766,12 @@ app
       onToolWriteStarted: (observation) => {
         emitCodexToolWriteActivity(observation);
       },
-      prepareClaudeMessages: async ({ path, body, model, headers, candidateRoute }) => {
+      prepareClaudeMessages: async ({ path, requestUrl, signal, body, model, headers, candidateRoute }) => {
         const { prepareClaudeBridgeMessagesRequest } = await import("./anthropic-proxy");
         return prepareClaudeBridgeMessagesRequest({
           path,
+          ...(requestUrl && { requestUrl }),
+          ...(signal && { signal }),
           body,
           requestedModel: model,
           headers,
@@ -3826,6 +3833,7 @@ app
               providerId: event.providerId,
               requestedModel: event.requestedModel,
               upstreamModelId: event.upstreamModelId,
+              ...(event.responseReportedModelId && { responseReportedModelId: event.responseReportedModelId }),
               usage: event.usage,
               ...(event.providerRequestId ? { requestId: event.providerRequestId } : {}),
               ...(event.bridgeBindingId ? { bridgeBindingId: event.bridgeBindingId } : {}),
@@ -4078,50 +4086,6 @@ app
                 : {}),
             })),
           })),
-      listCatalogRouteConfigs: () => {
-        const routes: {
-          providerId: string;
-          modelId: string;
-          apiCompat: import("../shared/api-compat").ChatApiCompat;
-          displayName?: string;
-          manualSpec?: { contextTokens?: number; supportsImageInput?: boolean };
-        }[] = [];
-        for (const profile of providerStore.listRouteProfiles()) {
-          for (const route of profile.routes) {
-            const provider = providerStore.listProviders().find((p) => p.id === route.providerId);
-            if (!provider || !provider.enabled || !route.modelId.trim()) continue;
-            const matches = providerStore.listCandidateModels(provider.id).filter((model) =>
-              route.candidateModelId ? model.id === route.candidateModelId : model.modelId === route.modelId);
-            if (matches.length > 1 || (route.candidateModelId && !matches.length)) continue;
-            const resolved = matches[0];
-            if (resolved && !permittedChatCandidates(provider, [resolved]).length) continue;
-            const protocol = resolved?.apiCompat ?? route.apiCompat ?? provider.apiCompat;
-            if (!isChatApiCompat(protocol)) continue;
-            routes.push({
-              providerId: route.providerId,
-              modelId: route.modelId,
-              apiCompat: protocol,
-              ...(resolved ? { candidateModelId: resolved.id } : {}),
-              displayName: `${provider.name} / ${route.modelId}`,
-              ...(route.manualSpec
-                ? {
-                    manualSpec: {
-                      ...(route.manualSpec.contextTokens !== undefined
-                        ? { contextTokens: route.manualSpec.contextTokens }
-                        : {}),
-                      ...(route.manualSpec.supportsImageInput !== undefined
-                        ? {
-                            supportsImageInput: route.manualSpec.supportsImageInput,
-                          }
-                        : {}),
-                    },
-                  }
-                : {}),
-            });
-          }
-        }
-        return routes;
-      },
       listCatalogOrchestrationAgents: () => listCodexCatalogRoutesFromSettings(),
       listCatalogThreadRoutes: () => listCodexCatalogRoutesFromThreadSnapshots(),
       listGlobalMcpServers: resolveCodexGlobalMcpServers,
@@ -4616,9 +4580,7 @@ app
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
       nativeAgentKeys: threadId => {
         const thread = conversationStore.getThread(threadId);
-        const config = thread && ensureThreadRuntimeConfig(thread).runtimeConfig;
-        const snapshot = config ? resolveThreadOrchestrationSnapshot(getModelSettingsSnapshot(), config) : undefined;
-        return listPlanDelegationAgents(snapshot).map(agent => agent.agentKey);
+        return thread ? managedThreadDelegationAgents(thread).map(agent => agent.agentKey) : [];
       },
       thread: id => conversationStore.getThread(id),
       busy: id => activeRunRuntimeState.hasRun(id) || threadRunPreparations.has(id),
@@ -5176,9 +5138,6 @@ function listCodexCatalogRoutesFromSettings(): CodexGatewayCatalogRoute[] {
       apiCompat: "openai_responses" as const })),
     ...[workflow.defaultOrchestrationSelection, ...Object.values(workflow.harnessSelections ?? {})]
       .flatMap((selection) => selection?.mainModel ? [selection.mainModel] : []),
-    ...settings.subagentOrchestrations.flatMap((orchestration) =>
-      orchestration.agents.map((agent) => agent.modelRef),
-    ),
   ];
   return collectCodexCatalogRoutesFromModelRefs(refs, settings.providers);
 }
@@ -5265,7 +5224,7 @@ function assertCanWriteAgentTemplateId(id: string): void {
   }
   const protectedIds = new Set(providerStore.getSettings().agentTemplates.map((template) => template.id));
   if (protectedIds.has(templateId)) {
-    throw new Error("内置子代理模板不可直接修改，请先复制为用户模板。");
+    throw new Error("内置 SubAgents 模板不可直接修改，请先复制为用户模板。");
   }
 }
 
@@ -5389,13 +5348,14 @@ function threadReferenceRepairOptions(thread: ThreadSummary) {
   const codex = thread.coreKind === "codex";
   return {
     preserveUnavailableMain: codex,
-    preserveManagedSubagents: codex && projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, thread.id),
+    preserveManagedSubagents: !!thread.coreKind && projectSubagentCapability(thread.coreKind).canDispatch &&
+      projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, thread.id),
   };
 }
 
 function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSummary {
   const config = thread.runtimeConfig;
-  if (!config || thread.status === "running" || thread.status === "queued") {
+  if (!config || isRetiredSubagentPreset(config) || thread.status === "running" || thread.status === "queued") {
     return thread;
   }
   const settings = getModelSettingsSnapshot();
@@ -5424,7 +5384,8 @@ async function repairThreadRuntimeConfigReferencesForDisplay(thread: ThreadSumma
   }
   // Opening a Codex conversation (including via the pet) is a read, not a
   // migration or a configuration edit. Invalid bindings are guarded at send.
-  return thread.coreKind === "codex" ? thread : repairThreadRuntimeConfigReferences(thread);
+  return thread.coreKind === "codex" || isRetiredSubagentPreset(thread.runtimeConfig)
+    ? thread : repairThreadRuntimeConfigReferences(thread);
 }
 
 function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
@@ -5434,12 +5395,26 @@ function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
   return normalizeThreadRuntimeConfig(value);
 }
 
+function liveHarnessSelections<T extends import("../shared/project-orchestration-settings").HarnessSelections | undefined>(value: T): T {
+  if (!value) return value;
+  return Object.fromEntries(Object.entries(value).map(([kind, selection]) =>
+    [kind, selection ? withoutRetiredSubagentSelection(selection) : selection])) as T;
+}
+
+function projectLiveWorkflowDefaults<T extends import("../shared/ipc").WorkflowSettingsSnapshot>(settings: T): T {
+  return { ...settings,
+    ...(settings.harnessSelections ? { harnessSelections: liveHarnessSelections(settings.harnessSelections) } : {}),
+    ...(settings.defaultOrchestrationSelection
+      ? { defaultOrchestrationSelection: withoutRetiredSubagentSelection(settings.defaultOrchestrationSelection) } : {}) };
+}
+
 function workflowDefaultsForThreadHarness(
   settings: ModelSettingsSnapshot,
   coreKind: string | undefined,
 ) {
   const { defaultOrchestrationSelection, harnessSelections, ...defaults } = workflowSettingsStore.get();
-  if (!coreKind) return { ...defaults, ...(defaultOrchestrationSelection ? { defaultOrchestrationSelection } : {}) };
+  if (!coreKind) return { ...defaults, ...(defaultOrchestrationSelection
+    ? { defaultOrchestrationSelection: withoutRetiredSubagentSelection(defaultOrchestrationSelection) } : {}) };
   const selection = resolveHarnessOrchestrationSelection(coreKind, settings, {
     harnessSelections,
     orchestrationSelection: defaultOrchestrationSelection,
@@ -5490,6 +5465,13 @@ function projectSubagentCatalog(settings = getModelSettingsSnapshot()): ProjectS
       if (!candidates.has(id)) candidates.set(id, providerStore.getCandidateModel(id));
       return candidates.get(id);
     },
+    claudeContextWindowLimit: workflowSettingsStore.get().contextWindowLimitTokens,
+    getClaudeCandidateContextTokens: (candidate) => {
+      const baseUrl = candidate.baseUrl || providers.get(candidate.providerId)?.baseUrl;
+      return baseUrl ? pricingCache.peekContextTokensForRoute({
+        baseUrl, modelId: candidate.modelId, ...(candidate.modelsDevMapping && { mapping: candidate.modelsDevMapping }),
+      }) : undefined;
+    },
     isCodexLoginSubagentAccountAvailable: (id) => {
       if (!loginAccounts.has(id)) loginAccounts.set(id, openaiAccountService?.isLoginSubagentAccountAvailable(id));
       return loginAccounts.get(id);
@@ -5533,13 +5515,10 @@ function parseProjectSubagentSettingsRequest(payload: unknown): ProjectSubagentS
     workspacePath, coreKind: payload.coreKind,
     ...(typeof threadId === "string" ? { threadId } : {}),
     ...(mainModel ? { mainModel } : {}),
-    ...(!threadId && typeof payload.orchestrationId === "string" && payload.orchestrationId.length <= 512
-      ? { orchestrationId: payload.orchestrationId } : {}),
   };
 }
 
 function getProjectSubagentSelection(key: SubagentScope): StoredSubagentSelection | undefined {
-  if (key.coreKind !== "codex") return undefined;
   return projectSubagentSettingsStore.get(key) ??
     (key.threadId && projectSubagentSettingsStore.hasManagedThread(key.workspacePath, key.threadId)
       ? { revision: 0, roles: [] } : undefined);
@@ -5663,8 +5642,9 @@ function pickedCodexRoles(one?: string, group?: readonly string[]): readonly str
 }
 
 function enabledCodexTurnRoleIds(prepared: Pick<ReturnType<typeof configureProjectSubagentsForRun>, "config" | "definitions">): string[] {
-  const active = new Set(prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled).map(role => role.agentKey));
-  return prepared.definitions.filter(def => active.has(def.agentKey)).map(def => def.roleId);
+  const active = new Set(prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled)
+    .map(role => projectSubagentRoleId(role.templateId, role.agentKey)));
+  return prepared.definitions.filter(def => active.has(def.roleId)).map(def => def.roleId);
 }
 
 const codexLiveQueueRosters = new CodexLiveQueueRosters();
@@ -5853,32 +5833,26 @@ function moriSubagentCanonicalRoles() {
   return new Map(moriSubagentRoleStore.list().map(role => [role.id, role]));
 }
 
+function projectSubagentSettingsModel(input: ProjectSubagentSettingsRequest, settings: ModelSettingsSnapshot, thread?: ThreadSummary) {
+  const { workspacePath, coreKind, threadId } = input;
+  let config = thread?.runtimeConfig;
+  let snapshot: ReturnType<typeof resolveThreadOrchestrationSnapshot>;
+  try {
+    if (!threadId) config = buildTaskRuntimeDefaults(coreKind, workspacePath);
+    if (config) snapshot = resolveThreadOrchestrationSnapshot(settings, config);
+  } catch {
+    // New project with no usable main configuration: still show the reusable template library.
+  }
+  return { snapshot, mainModel: input.mainModel ?? emittedProjectMainModel(snapshot, config) };
+}
+
 function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest): ProjectSubagentSettingsView {
   const { workspacePath, coreKind, threadId } = input;
   const settings = getModelSettingsSnapshot();
   const catalog = projectSubagentCatalog(settings);
   const stored = getProjectSubagentSelection(input);
   const thread = threadId ? conversationStore.getThread(threadId) : undefined;
-  let config = thread?.runtimeConfig;
-  const spec = !threadId && input.orchestrationId
-    ? settings.subagentOrchestrations.find(({ id }) => id === input.orchestrationId)
-    : undefined;
-  let snapshot: ReturnType<typeof resolveThreadOrchestrationSnapshot>;
-  try {
-    if (!threadId) config = buildTaskRuntimeDefaults(coreKind, workspacePath);
-    if (config && spec && config.orchestrationSelection) {
-      const { resolvedOrchestrationSnapshot: _previous, ...rest } = config;
-      snapshot = resolveThreadOrchestrationSnapshot(settings, {
-        ...rest,
-        orchestrationSelection: { ...config.orchestrationSelection, subagents: { mode: "orchestration", orchestrationId: spec.id } },
-      });
-    } else if (config) {
-      snapshot = resolveThreadOrchestrationSnapshot(settings, config);
-    }
-  } catch {
-    // New project with no usable main configuration: still show the reusable template library.
-  }
-  const mainModel = input.mainModel ?? emittedProjectMainModel(snapshot, config);
+  const { snapshot, mainModel } = projectSubagentSettingsModel(input, settings, thread);
   const canEditExistingCodexSession = Boolean(coreKind === "codex" && CAN_EDIT_NATIVE_CODEX_SESSION_ROLES &&
     threadId && stored?.revision && thread && codexSubagentSessionIsIdle(thread));
   const loginAccountId = coreKind === "codex" && (!threadId || canEditExistingCodexSession) && mainModel?.providerId === "openai" &&
@@ -5890,7 +5864,12 @@ function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest): Pro
     ? settings.providers.filter(provider => provider.enabled && provider.authMethod !== "auth_json" &&
         provider.authMethod !== "chatgpt_subscription").flatMap(provider => providerStore.listCandidateModels(provider.id))
     : undefined;
-  const viewCatalog = gatewayCandidates ? withProjectSubagentCandidateSnapshot(catalog, gatewayCandidates) : catalog;
+  const claudeCandidates = coreKind === "claude" && mainModel
+    ? providerStore.listCandidateModelsForProviders(settings.providers.filter(provider =>
+        provider.enabled && (!provider.authMethod || provider.authMethod === "api_key")).map(provider => provider.id))
+    : undefined;
+  const scopedCandidates = gatewayCandidates ?? claudeCandidates;
+  const viewCatalog = scopedCandidates ? withProjectSubagentCandidateSnapshot(catalog, scopedCandidates) : catalog;
   const codexGatewayChoices = gatewayCandidates && listCodexGatewaySubagentChoices(mainModel, viewCatalog, gatewayCandidates);
   const codexGatewayOAuthPending = codexGatewayChoices && mainModel?.providerId === "eco-coding-chatgpt"
     ? (catalog.listOAuthSubagentAccounts?.() ?? []).filter(account =>
@@ -5904,17 +5883,21 @@ function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest): Pro
         canRestrictCodexFeatures: CAN_RESTRICT_NATIVE_CODEX_SESSION_ROLES && (!threadId || canEditExistingCodexSession),
         canDisableUnavailableRoles: Boolean(threadId && stored?.revision && !canEditExistingCodexSession) }
     : baseCapability;
-  const allDefinitions = coreKind === "acp" ? [] : mergeCodexSessionRoleDefinitions(projectSubagentDefinitions(snapshot,
+  const liveDefinitions = coreKind === "acp" ? [] : scopedProjectSubagentDefinitions(snapshot,
     capability.canDispatch ? moriSubagentRuntimeTemplates(settings.agentTemplates) : settings.agentTemplates,
-    capability.canDispatch ? moriSubagentCanonicalRoles() : undefined, coreKind), stored?.codexRoleDefinitions);
+    moriSubagentCanonicalRoles(), coreKind, stored?.roles);
+  const mergedDefinitions = coreKind === "pi" ? mergePiSessionRoleChoices(liveDefinitions, stored?.piRoleDefinitions)
+    : coreKind === "claude" ? mergePiSessionRoleChoices(liveDefinitions, stored?.claudeRoleDefinitions)
+    : mergeCodexSessionRoleDefinitions(liveDefinitions, stored?.codexRoleDefinitions);
   // New projects don't opt in just by inheriting a legacy orchestration. When
   // opening an existing conversation, leave its saved history/roster intact.
   const chosen = new Set(stored?.roles.map(role => role.roleId));
+  const allDefinitions = mergedDefinitions.filter(def => !isRetiredMoriTemplateId(def.templateId) || chosen.has(def.roleId));
   const definitions = threadId && coreKind !== "codex" ? allDefinitions :
     threadId && !canEditExistingCodexSession ? allDefinitions.filter(role => role.source === "codex-native" || chosen.has(role.roleId)) :
-      allDefinitions.filter(role => role.source === "mori" || role.template?.builtIn || chosen.has(role.roleId));
+      allDefinitions.filter(role => role.source === "mori" || role.source === "codex-native" || chosen.has(role.roleId));
   const roles = mergeCodexNativeSubagentDefaults(input, definitions, stored?.revision ?? 0,
-    stored?.roles ?? (threadId ? seedProjectSubagentRoles(definitions, snapshot, catalog, config?.subagentEnabled) : []));
+    stored?.roles ?? []);
   const codexApplication = coreKind === "codex" && threadId
     ? projectSubagentSettingsStore.getCodexApplication(input, codexThreadMap.getCodexThreadId(threadId))
     : undefined;
@@ -5927,7 +5910,7 @@ function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest): Pro
       canRestorePrevious: codexApplication.canRestorePrevious && canEditExistingCodexSession,
     } } : {}),
     eligibleCandidateIds: listEligibleProjectSubagentCandidates(coreKind, mainModel, viewCatalog,
-      mainModel && coreKind !== "codex" ? providerStore.listCandidateModels(mainModel.providerId) : []),
+      claudeCandidates ?? (mainModel && coreKind !== "codex" ? providerStore.listCandidateModels(mainModel.providerId) : [])),
     // Legacy selections are intentionally not enforced by the added feature until saved.
     issues: stored || (coreKind === "codex" && !threadId && mainModel) ? inspectProjectSubagents({
       coreKind, roles, definitions, catalog: viewCatalog, ...(mainModel ? { mainModel } : {}),
@@ -5965,9 +5948,13 @@ function configureProjectSubagentsForRun(
     throw new Error("当前 Harness 不支持项目 SubAgents。");
   }
   const snapshot = resolveThreadOrchestrationSnapshot(settings, config);
-  const definitions = mergeCodexSessionRoleDefinitions(projectSubagentDefinitions(
-    snapshot, moriSubagentRuntimeTemplates(settings.agentTemplates), moriSubagentCanonicalRoles(), key.coreKind,
-  ), selected.codexRoleDefinitions);
+  const liveDefinitions = scopedProjectSubagentDefinitions(snapshot, moriSubagentRuntimeTemplates(settings.agentTemplates),
+    moriSubagentCanonicalRoles(), key.coreKind, selected.roles);
+  const managedPi = key.coreKind === "pi" && (!key.threadId || selected.piRoleDefinitions !== undefined);
+  const managedClaude = key.coreKind === "claude" && (!key.threadId || selected.claudeRoleDefinitions !== undefined);
+  const definitions = managedClaude && key.threadId ? [...(selected.claudeRoleDefinitions ?? [])]
+    : managedPi && key.threadId ? [...(selected.piRoleDefinitions ?? [])]
+    : mergeCodexSessionRoleDefinitions(liveDefinitions, selected.codexRoleDefinitions);
   const catalog = projectSubagentCatalog(settings);
   const mainModel = emittedProjectMainModel(snapshot, config);
   // Apply precisely the landing defaults used by the picker before freezing
@@ -5976,9 +5963,19 @@ function configureProjectSubagentsForRun(
   const issues = inspectProjectSubagents({
     coreKind: key.coreKind, roles, definitions, catalog, ...(mainModel ? { mainModel } : {}),
   });
+  if ((managedPi || managedClaude) && turn?.pickedRoleId && resolveSessionMode(config) !== "agent")
+    throw new Error("此 Harness 只在 Agent 模式执行 SubAgents。请切换模式或移除指定角色；未发送消息。");
   const existing = key.coreKind === "codex" && key.threadId && turn
-    ? resolveExistingCodexProjectSubagentTurn(roles, definitions, issues, turn) : undefined;
-  const first = existing ? existing.issue : issues[0];
+    ? resolveExistingCodexProjectSubagentTurn(roles, definitions, issues, turn)
+    : managedPi || managedClaude ? resolvePiProjectSubagentTurn({ roles, definitions, issues, ...turn })
+    : key.coreKind === "claude" ? resolvePiProjectSubagentTurn({
+      roles, definitions, issues: issues.filter(issue => issue.code === "claude-context-too-small"), ...turn,
+    }) : undefined;
+  // A pre-freeze Claude session keeps its legacy dispatch/permission policy.
+  // Only the new compaction incompatibility is optional in a plain turn.
+  const legacyClaudeIssue = key.coreKind === "claude" && !managedClaude
+    ? issues.find(issue => issue.code !== "claude-context-too-small") : undefined;
+  const first = legacyClaudeIssue ?? (existing ? existing.issue : issues[0]);
   if (first) {
     const name = definitions.find((definition) => definition.roleId === first.roleId)?.name ?? first.roleId;
     const remedy = first.code === "role-disabled" ? "请开启该角色或移除点名"
@@ -6008,8 +6005,12 @@ function createScopedProjectSubagentGate(
   const settings = getModelSettingsSnapshot();
   const turn = { userText, ...options };
   const p = configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, turn);
+  const activeClaudeKeys = coreKind === "claude" ? new Set(
+    p.config.resolvedOrchestrationSnapshot?.agents.filter(agent => agent.enabled).map(agent => agent.agentKey),
+  ) : undefined;
   const enabled = new Set(coreKind === "codex"
     ? enabledCodexTurnRoleIds(p).filter(id => options?.rosterRoleIds === undefined || options.rosterRoleIds.includes(id))
+    : activeClaudeKeys ? p.definitions.filter(role => activeClaudeKeys.has(role.agentKey)).map(role => role.roleId)
     : selected.roles.filter(role => role.enabled).map(role => role.roleId));
   const roles = p.definitions.filter((x) => enabled.has(x.roleId)).map(
     (x) => ({ roleId: x.agentKey, selectionId: x.roleId, names: [x.name] }),
@@ -6023,8 +6024,11 @@ function createScopedProjectSubagentGate(
       roles,
       ...(signal ? { signal } : {}),
     });
+  const requestedClaudeRoleKey = coreKind === "claude" && options?.pickedRoleId &&
+    roles.find(role => role.selectionId === options.pickedRoleId)?.roleId;
   return {
     authorizedRoleIds: gate.authorizedRoleIds,
+    ...(requestedClaudeRoleKey && { requestedClaudeRoleKey }),
     close: () => gate.close(),
     claim: (roleId) => {
       const claim = gate.claim(roleId);
@@ -6041,6 +6045,9 @@ function createScopedProjectSubagentGate(
             codexMainBindingFingerprint(settings, thread.runtimeConfig!) || !checked.definitions.some(def =>
               def.agentKey === roleId && active.includes(def.roleId))) throw new Error();
         }
+        if (coreKind === "claude" && !checked.config.resolvedOrchestrationSnapshot?.agents.some(
+          agent => agent.enabled && agent.agentKey === roleId,
+        )) throw new Error();
         return claim;
       } catch {
         return { ok: false, reason: "SubAgents 的绑定已改变或失效，本轮不会切换模型或账号。" };
@@ -6049,13 +6056,148 @@ function createScopedProjectSubagentGate(
   };
 }
 
+function preparePiProjectSubagentGate(thread: ThreadSummary, turn: {
+  userText?: string | undefined;
+  pickedRoleId?: string | undefined;
+  approvedRoleId?: string | undefined;
+}, signal?: AbortSignal): ProjectSubagentTurnGate | undefined {
+  if (thread.coreKind !== "pi" || !thread.runtimeConfig) return undefined;
+  const key = { workspacePath: thread.workspacePath, coreKind: "pi" as const, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (selected?.piRoleDefinitions === undefined) {
+    // Managed mode is activated only by a trusted new snapshot or an explicit
+    // settings save. Existing dialogues keep their original dispatch path.
+    return createScopedProjectSubagentGate(thread, turn?.userText ?? "", signal, { pickedRoleId: turn?.pickedRoleId });
+  }
+  const frozenRuntime = thread.runtimeConfig;
+  const intent: ProjectSubagentTurnIntent = { userText: turn?.userText ?? "", pickedRoleId: turn?.pickedRoleId,
+    approvedRoleId: turn?.approvedRoleId };
+  const settings = getModelSettingsSnapshot();
+  const prepared = configureProjectSubagentsForRun(key, settings, frozenRuntime, selected, intent);
+  const selectedAgents = prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled) ?? [];
+  const binding = (model: import("../shared/agent-orchestration").ModelRef, catalog: ProjectSubagentCatalog) => {
+    const candidate = model.candidateModelId ? catalog.getCandidateModel(model.candidateModelId) : undefined;
+    return JSON.stringify([model.providerId, model.modelId, model.candidateModelId, model.accountId,
+      model.thinkingEffort, candidate ? projectSubagentEndpointFingerprint(candidate) : null]);
+  };
+  const originalMain = binding(prepared.mainModel, prepared.catalog);
+  const originalRoutes = new Map(selectedAgents.map(role => [role.agentKey, binding(role.modelRef, prepared.catalog)]));
+  const executionMode = resolveSessionMode(frozenRuntime) === "agent";
+  return createPiProjectSubagentTurnGate({
+    keys: executionMode ? selectedAgents.map(agent => agent.agentKey) : [],
+    freshInteractiveExecution: executionMode && turn?.userText !== undefined,
+    ...(executionMode && turn?.approvedRoleId ? { approvedRoleKey: turn.approvedRoleId } : {}),
+    ...(signal ? { signal } : {}),
+    stillValid(role) {
+      try {
+        const current = conversationStore.getThread(thread.id);
+        const runtime = current?.runtimeConfig;
+        const live = projectSubagentSettingsStore.get(key);
+        if (current?.coreKind !== "pi" || !runtime || resolveSessionMode(runtime) !== "agent" ||
+            live?.revision !== selected.revision || live.piRoleDefinitions === undefined) return false;
+        const checked = configureProjectSubagentsForRun(key, getModelSettingsSnapshot(), runtime, live, intent);
+        const child = checked.config.resolvedOrchestrationSnapshot?.agents.find(agent => agent.enabled && agent.agentKey === role);
+        return !!child && binding(checked.mainModel, checked.catalog) === originalMain &&
+          binding(child.modelRef, checked.catalog) === originalRoutes.get(role);
+      } catch { return false; }
+    },
+  });
+}
+
+function makeManagedClaudeSubagentGate(thread: ThreadSummary, turn: {
+  userText?: string | undefined;
+  pickedRoleId?: string | undefined;
+  approvedRoleId?: string | undefined;
+}, signal?: AbortSignal): ProjectSubagentTurnGate | undefined {
+  if (thread.coreKind !== "claude" || !thread.runtimeConfig) return undefined;
+  const key = { workspacePath: thread.workspacePath, coreKind: "claude" as const, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (selected?.claudeRoleDefinitions === undefined) {
+    // Managed mode is activated only by a trusted new snapshot or an explicit
+    // settings save. Existing dialogues keep their original dispatch path.
+    return createScopedProjectSubagentGate(thread, turn?.userText ?? "", signal, { pickedRoleId: turn?.pickedRoleId });
+  }
+  const frozenRuntime = thread.runtimeConfig;
+  const intent: ProjectSubagentTurnIntent = { userText: turn?.userText ?? "", pickedRoleId: turn?.pickedRoleId,
+    approvedRoleId: turn?.approvedRoleId };
+  const settings = getModelSettingsSnapshot();
+  const prepared = configureProjectSubagentsForRun(key, settings, frozenRuntime, selected, intent);
+  const selectedAgents = prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled) ?? [];
+  const binding = (model: import("../shared/agent-orchestration").ModelRef, catalog: ProjectSubagentCatalog) => {
+    const candidate = model.candidateModelId ? catalog.getCandidateModel(model.candidateModelId) : undefined;
+    return JSON.stringify([model.providerId, model.modelId, model.candidateModelId, model.accountId,
+      model.thinkingEffort, candidate ? projectSubagentEndpointFingerprint(candidate) : null]);
+  };
+  const originalMain = binding(prepared.mainModel, prepared.catalog);
+  const originalRoutes = new Map(selectedAgents.map(role => [role.agentKey, binding(role.modelRef, prepared.catalog)]));
+  const executionMode = resolveSessionMode(frozenRuntime) === "agent";
+  const gate = createPiProjectSubagentTurnGate({
+    harnessLabel: "Claude",
+    keys: executionMode ? selectedAgents.map(agent => agent.agentKey) : [],
+    freshInteractiveExecution: executionMode && turn?.userText !== undefined,
+    ...(executionMode && turn?.approvedRoleId ? { approvedRoleKey: turn.approvedRoleId } : {}),
+    ...(signal ? { signal } : {}),
+    stillValid(role) {
+      try {
+        const current = conversationStore.getThread(thread.id);
+        const runtime = current?.runtimeConfig;
+        const live = projectSubagentSettingsStore.get(key);
+        if (current?.coreKind !== "claude" || !runtime || resolveSessionMode(runtime) !== "agent" ||
+            live?.revision !== selected.revision || live.claudeRoleDefinitions === undefined) return false;
+        const checked = configureProjectSubagentsForRun(key, getModelSettingsSnapshot(), runtime, live, intent);
+        const child = checked.config.resolvedOrchestrationSnapshot?.agents.find(agent => agent.enabled && agent.agentKey === role);
+        return !!child && binding(checked.mainModel, checked.catalog) === originalMain &&
+          binding(child.modelRef, checked.catalog) === originalRoutes.get(role);
+      } catch { return false; }
+    },
+  });
+  const requestedClaudeRoleKey = executionMode ? turn.approvedRoleId ??
+    prepared.definitions.find(def => def.roleId === turn.pickedRoleId)?.agentKey : undefined;
+  return { authorizedRoleIds: gate.authorizedRoleIds, claim: gate.claim, close: gate.close,
+    ...(gate.claimAfterRegistration ? { claimAfterRegistration: gate.claimAfterRegistration } : {}),
+    managedClaudeRoster: true as const, ...(requestedClaudeRoleKey && { requestedClaudeRoleKey }) };
+}
+
+const claudePickerSystemContext = new Map<string, string>();
+
+function clearClaudeProjectSubagentGate(threadId: string) {
+  claudeProjectSubagentTurnGates.get(threadId)?.close();
+  claudeProjectSubagentTurnGates.delete(threadId);
+  claudePickerSystemContext.delete(threadId);
+}
+
+/** Preserve the picker identity for the SDK without modifying Mori's saved user text. */
+function claudePickedRoleSystemContext(thread: ThreadSummary, pickedRoleId?: string) {
+  if (thread.coreKind !== "claude" || !pickedRoleId || resolveSessionMode(thread.runtimeConfig) !== "agent") return undefined;
+  const selected = getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind: "claude", threadId: thread.id });
+  const definition = selected?.claudeRoleDefinitions?.find(def => def.roleId === pickedRoleId);
+  if (!definition || !claudeProjectSubagentTurnGates.get(thread.id)?.authorizedRoleIds.includes(definition.agentKey))
+    return undefined;
+  return claudePickedRoleHint(sdkAgentKeyForOrchestrationAgent(definition.agentKey));
+}
+
+function prepareClaudeProjectSubagentGate(thread: ThreadSummary, userText: string | undefined, signal?: AbortSignal, pickedRoleId?: string) {
+  clearClaudeProjectSubagentGate(thread.id);
+  const forced = forcedPlanDelegationStore.get(thread.id);
+  const gate = makeManagedClaudeSubagentGate(thread, { userText, pickedRoleId, approvedRoleId: forced?.status === "armed" ? forced.agentKey : undefined }, signal);
+  if (gate) claudeProjectSubagentTurnGates.set(thread.id, gate);
+  const hint = claudePickedRoleSystemContext(thread, pickedRoleId);
+  if (hint) claudePickerSystemContext.set(thread.id, hint);
+}
+
 function applyThreadProjectSubagents(thread: ThreadSummary, settings: ModelSettingsSnapshot,
   turn?: ProjectSubagentTurnIntent): ThreadSummary {
   const coreKind = thread.coreKind;
   if (!coreKind || !projectSubagentCapability(coreKind).canDispatch || !thread.runtimeConfig) return thread;
   const key = { workspacePath: thread.workspacePath, coreKind, threadId: thread.id };
   const selected = getProjectSubagentSelection(key);
-  if (!selected) return thread;
+  if (!selected) {
+    if (turn?.pickedRoleId || turn?.approvedRoleId) {
+      throw new Error("旧 SubAgents 编排已停用；请在 SubAgents 菜单重新勾选角色，或移除旧引用后继续。");
+    }
+    const runtimeConfig = projectRetiredSubagentPreset(thread.runtimeConfig, true);
+    return runtimeConfig === thread.runtimeConfig ? thread : { ...thread, runtimeConfig };
+  }
   const applied = configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, turn).config;
   conversationStore.saveThreadRuntimeConfig(thread.id, applied);
   return { ...thread, runtimeConfig: applied };
@@ -6070,7 +6212,38 @@ function materializeThreadRuntimeConfig(
   settings: ModelSettingsSnapshot,
   config: ThreadRuntimeConfig,
 ): ThreadRuntimeConfig {
-  return resolveThreadRuntimeConfigUpdate(settings, undefined, config);
+  return resolveThreadRuntimeConfigUpdate(settings, undefined, projectRetiredSubagentPreset(config));
+}
+
+/** Live runtime always projects retired presets out; history reads remain unchanged on disk. */
+function resolveThreadOrchestrationSnapshot(settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig) {
+  return readThreadOrchestrationSnapshot(settings, projectRetiredSubagentPreset(config));
+}
+
+function liveSubagentAvailability(thread: ThreadSummary | undefined): ThreadRuntimeConfig["subagentEnabled"] {
+  const disabled = { explore: false, architect: false, coder: false, reviewer: false, tester: false };
+  const coreKind = thread?.coreKind;
+  if (!thread || !coreKind || !projectSubagentCapability(coreKind).canDispatch) return disabled;
+  const stored = getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind, threadId: thread.id });
+  if (!stored) return disabled;
+  const keys = new Set((thread.runtimeConfig?.resolvedOrchestrationSnapshot?.agents ?? [])
+    .filter(agent => agent.enabled).map(agent => agent.agentKey));
+  return Object.fromEntries(Object.keys(disabled).map(key => [key, keys.has(key)])) as ThreadRuntimeConfig["subagentEnabled"];
+}
+
+function managedThreadDelegationAgents(thread: ThreadSummary) {
+  const coreKind = thread.coreKind;
+  if (!coreKind || !projectSubagentCapability(coreKind).canDispatch || !thread.runtimeConfig) return [];
+  const key = { workspacePath: thread.workspacePath, coreKind, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected) return [];
+  try {
+    const prepared = configureProjectSubagentsForRun(key, getModelSettingsSnapshot(), thread.runtimeConfig, selected);
+    return listPlanDelegationAgents(prepared.config.resolvedOrchestrationSnapshot);
+  } catch {
+    // A stale role cannot block approval as main. Explicit role approval is revalidated separately.
+    return [];
+  }
 }
 
 function rebindEditedCodexLoginFollowers(
@@ -6097,12 +6270,13 @@ function resolveContinueThreadRuntimeConfig(
   const repair = thread ? threadReferenceRepairOptions(thread) : { preserveUnavailableMain: coreKind === "codex" };
   const cleaned = pruneThreadRuntimeConfigReferences(
     settings,
-    incoming,
+    projectRetiredSubagentPreset(incoming),
     threadModelReferenceIsAvailable,
     fallbacks,
     repair,
   );
-  const resolved = resolveThreadRuntimeConfigUpdate(settings, existing, cleaned);
+  const resolved = resolveThreadRuntimeConfigUpdate(settings,
+    existing ? projectRetiredSubagentPreset(existing) : undefined, cleaned);
   const config = thread ? rebindEditedCodexLoginFollowers(settings, thread, existing, resolved) : resolved;
   assertThreadCodexLoginSubagents(coreKind, settings, config);
   return pruneThreadRuntimeConfigReferences(settings, config, threadModelReferenceIsAvailable, fallbacks, repair);
@@ -6113,7 +6287,8 @@ function assertHarnessOrchestrationSelection(
   settings: ModelSettingsSnapshot,
   selection: OrchestrationSelection,
 ): void {
-  const { resolvedOrchestrationSnapshot: snapshot } = materializeThreadOrchestrationSnapshot(settings, selection);
+  const { resolvedOrchestrationSnapshot: snapshot } = materializeThreadOrchestrationSnapshot(
+    settings, withoutRetiredSubagentSelection(selection));
   assertCodexLoginSubagentPolicy({
     coreKind,
     snapshot,
@@ -6295,10 +6470,11 @@ function resolveRuntimeRoutesForThread(
 }
 
 function resolveAgentRuntimeConfigForThread(thread: ThreadSummary): EcoAgentRuntimeConfig | undefined {
-  const runtimeConfig = ensureThreadRuntimeConfig(thread).runtimeConfig;
-  if (!runtimeConfig) {
-    return undefined;
-  }
+  const raw = ensureThreadRuntimeConfig(thread).runtimeConfig;
+  if (!raw) return undefined;
+  const managed = thread.coreKind && projectSubagentCapability(thread.coreKind).canDispatch &&
+    getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind: thread.coreKind, threadId: thread.id });
+  const runtimeConfig = projectRetiredSubagentPreset(raw, !managed);
   const settings = getModelSettingsSnapshot();
   const snapshot = resolveThreadOrchestrationSnapshot(settings, runtimeConfig);
   if (!snapshot) {
@@ -6323,9 +6499,17 @@ function resolveAgentRuntimeConfigForThread(thread: ThreadSummary): EcoAgentRunt
   const selected = thread.coreKind && projectSubagentCapability(thread.coreKind).canDispatch
     ? getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind: thread.coreKind, threadId: thread.id })
     : undefined;
-  const pinnedTemplates = new Map(selected?.codexRoleDefinitions?.flatMap(
+  const frozenRoleDefinitions = thread.coreKind === "pi" ? selected?.piRoleDefinitions : thread.coreKind === "claude" ? selected?.claudeRoleDefinitions : selected?.codexRoleDefinitions;
+  const pinnedTemplates = new Map(frozenRoleDefinitions?.flatMap(
     def => def.template ? [[def.templateId, def.template] as const] : []));
   const availableTemplates = selected ? moriSubagentRuntimeTemplates(settings.agentTemplates) : settings.agentTemplates;
+  // Pre-freeze sessions may store the selected role IDs but not pinned templates.
+  const choices = new Set(selected?.roles.map(r => r.roleId));
+  const needed = new Set(config.agents.filter(a => isRetiredMoriTemplateId(a.templateId) &&
+    choices.has(projectSubagentRoleId(a.templateId, a.agentKey)) && !pinnedTemplates.has(a.templateId)).map(a => a.templateId));
+  if (needed.size) for (const template of createBuiltInAgentTemplates()) {
+    if (needed.has(template.id)) pinnedTemplates.set(template.id, template);
+  }
   const resolved: EcoAgentRuntimeConfig = {
     templates: [...availableTemplates.filter(template => !pinnedTemplates.has(template.id)), ...pinnedTemplates.values()],
     orchestration:
@@ -6707,6 +6891,36 @@ function showDesktopNotification(
   desktopNotificationRetainer.show(notification);
 }
 
+function isManagedClaudePlanThread(thread: ThreadSummary): boolean {
+  return thread.coreKind === "claude" && getProjectSubagentSelection({
+    threadId: thread.id, workspacePath: thread.workspacePath, coreKind: "claude",
+  })?.claudeRoleDefinitions !== undefined;
+}
+
+const managedClaudePlanCleanup = new Map<string, Promise<void>>();
+function beginManagedClaudePlanCleanup(thread: ThreadSummary): () => void {
+  if (!isManagedClaudePlanThread(thread)) return () => {};
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => { finish = resolve; });
+  managedClaudePlanCleanup.set(thread.id, done);
+  return () => {
+    if (managedClaudePlanCleanup.get(thread.id) === done) managedClaudePlanCleanup.delete(thread.id);
+    finish();
+  };
+}
+async function waitForManagedClaudePlanCleanup(threadId: string): Promise<void> {
+  const done = managedClaudePlanCleanup.get(threadId);
+  if (!done) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([done, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Claude 计划仍在收尾。计划已保留，请稍后再批准。")), 10_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function approveThreadPlan(payload: unknown) {
   const request = parseThreadApprovePlanPayload(payload);
   const { threadId } = request;
@@ -6740,13 +6954,7 @@ async function approveThreadPlan(payload: unknown) {
 
         // "指定子代理执行已批准计划": the renderer only sends the choice; the host re-reads
         // the thread, pending plan, and locked orchestration snapshot to validate it.
-        const approvalSnapshot = (() => {
-          const config = ensureThreadRuntimeConfig(approvalThread).runtimeConfig;
-          return config
-            ? resolveThreadOrchestrationSnapshot(getModelSettingsSnapshot(), config)
-            : undefined;
-        })();
-        const delegationAgents = listPlanDelegationAgents(approvalSnapshot);
+        const delegationAgents = managedThreadDelegationAgents(approvalThread);
         if (request.executionTarget?.kind === "multi_agents") {
           const multiTarget = request.executionTarget;
           const pendingPlan = conversationStore.getPendingPlan(threadId);
@@ -6754,9 +6962,9 @@ async function approveThreadPlan(payload: unknown) {
           const selected = multiAgentsService.configs().find(config => config.id === multiTarget.configId);
           if (!selected) throw new Error("Multi-Agents 配置已删除。");
           if (selected.mode === "subagents") {
-            if (!["claude", "codex", "pi"].includes(approvalThread.coreKind ?? "")) throw new Error("当前主会话 Harness 不支持原生子代理，请选择独立会话配置。");
+            if (!["claude", "codex", "pi"].includes(approvalThread.coreKind ?? "")) throw new Error("当前主会话 Harness 不支持原生 SubAgents，请选择独立会话配置。");
             for (const key of selected.agentKeys) {
-              if (!delegationAgents.some(agent => agent.agentKey === key)) throw new Error(`原生子代理「${key}」不在当前会话锁定的编排中。`);
+              if (!delegationAgents.some(agent => agent.agentKey === key)) throw new Error(`原生 SubAgents「${key}」不在当前会话锁定的编排中。`);
             }
           }
           await multiAgentsService.prepare(`multi_${request.clientCommandId}`, threadId, selected.id, pendingPlan,
@@ -6952,6 +7160,14 @@ async function approveThreadPlan(payload: unknown) {
         }
 
         const pendingBridge = getPendingPlanApprovalForThread(threadId);
+        const managedClaudeApproval = isManagedClaudePlanThread(approvalThread);
+        if (managedClaudeApproval) {
+          // The live managed planning query defers ExitPlanMode and should already be closing.
+          // Never approve an old parked query with a pre-upgrade roster.
+          if (pendingBridge) throw new Error("这份计划仍使用旧的 Claude 审批通道。请先停止当前运行，再批准保留的计划。");
+          await waitForManagedClaudePlanCleanup(threadId);
+          assertPlanResolutionContextCurrent(threadId, frozenContext);
+        }
         const approveRoute = resolveThreadApprovePlanRoute(
           definedProps({
             coreKind: approvalThread.coreKind,
@@ -7137,8 +7353,37 @@ async function approveThreadPlan(payload: unknown) {
         if (!currentConfig) {
           throw new Error("Thread runtime configuration is missing.");
         }
-        const agentRuntimeConfig = withAgentSessionMode(pendingRuntimeConfig ?? currentConfig, "agent");
+        let agentRuntimeConfig = withAgentSessionMode(pendingRuntimeConfig ?? currentConfig, "agent");
+        const settings = getModelSettingsSnapshot();
+        let managedResume: EcoSdkResumeOptions | undefined;
+        let executionRoutes = approval.roleRoutes;
+        let executionRuntime = approval.runtimeConfig;
+        if (managedClaudeApproval) {
+          const key = { threadId, workspacePath: approvalThread.workspacePath, coreKind: "claude" as const };
+          const selection = getProjectSubagentSelection(key);
+          if (selection?.claudeRoleDefinitions === undefined) throw new Error("Claude SubAgents 的会话配置已改变。");
+          agentRuntimeConfig = configureProjectSubagentsForRun(key, settings, agentRuntimeConfig, selection,
+            { userText: "", ...(forcedTarget ? { approvedRoleId: forcedTarget.agentKey } : {}) }).config;
+          executionRoutes = roleRoutesForThreadConfig(settings, agentRuntimeConfig);
+          const resolved = resolveRuntimeConfigForThreadConfig(settings, agentRuntimeConfig, executionRoutes);
+          if (!resolved.ok) throw new Error(resolved.reason);
+          executionRuntime = { routes: resolved.routes };
+          const native = evaluateClaudeResumeDecision(threadId, approval.pendingPlan.worktreePath);
+          if (native?.kind !== "resume" || native.resetPending) {
+            throw new Error("无法恢复原来的 Claude 计划会话；没有开始执行，计划仍保留。");
+          }
+          managedResume = { resumeSessionId: native.sessionId };
+        }
         const snapshot = await persistApprovedPlanForThread(threadId, approval.pendingPlan);
+        if (managedClaudeApproval) {
+          // Different client command IDs can race while the snapshot is being written.
+          // Recheck immediately before the synchronous transition that claims this plan.
+          assertPlanResolutionContextCurrent(threadId, frozenContext);
+          if (activeRunRuntimeState.hasRun(threadId) ||
+              conversationStore.getSdkSession(threadId)?.sessionId !== managedResume?.resumeSessionId) {
+            throw new Error("Claude 计划会话已变化；计划仍保留，没有重复启动。");
+          }
+        }
         checkpoint("plan.snapshot_persisted", approvedPlanCheckpointPayload(snapshot));
         conversationStore.saveThreadRuntimeConfigForPlanCommand(threadId, agentRuntimeConfig, request, {
           coreKind: "claude",
@@ -7177,8 +7422,9 @@ async function approveThreadPlan(payload: unknown) {
           conversationId: threadId,
           prepared: runtimeDispatch,
         });
-        const runtime = runCodingThreadExecution(threadId, approval.runtimeConfig, {
-          routesOverride: approval.roleRoutes,
+        const runtime = runCodingThreadExecution(threadId, executionRuntime, {
+          routesOverride: executionRoutes,
+          ...(managedResume ? { resume: managedResume, managedPlanApproval: true } : {}),
           ...(forcedAttempt && forcedContract ? { followUp: forcedContract } : {}),
           runtimeDispatch,
           ...(!forcedAttempt
@@ -7229,15 +7475,28 @@ function listCandidateReferences(id: string, transactionalStore?: ProviderStore)
   if (!candidate) return [];
   const references = new Set(mediaBindings(mediaCatalogDb, id));
   const settings = getModelSettingsSnapshot();
-  for (const profile of store.listRouteProfiles()) {
-    if (profile.routes.some((route) => route.candidateModelId ? route.candidateModelId === id :
-      route.providerId === candidate.providerId && route.modelId === candidate.modelId &&
-      supportsModelCapability(candidate, "chat"))) references.add("路由 · " + profile.name);
+  if (projectSubagentSettingsStore?.referencesCandidate(id)) references.add("SubAgents（项目默认或会话）");
+  for (const thread of conversationStore?.listThreads() ?? []) {
+    if (thread.status !== "queued" && thread.status !== "running") continue;
+    const active = thread.runtimeConfig && projectRetiredSubagentPreset(thread.runtimeConfig);
+    if (active?.mainAgentModelOverride?.candidateModelId === id ||
+        active?.resolvedOrchestrationSnapshot?.mainAgent.modelRef.candidateModelId === id ||
+        active?.resolvedOrchestrationSnapshot?.agents.some(agent => agent.enabled && agent.modelRef.candidateModelId === id) ||
+        active?.orchestrationSelection?.mainModel?.candidateModelId === id ||
+        [active?.auxiliaryModel, active?.approvalModel, active?.visionModel].some(model => model &&
+          "candidateModelId" in model && model.candidateModelId === id)) {
+      references.add("运行中对话 · " + thread.title);
+    }
   }
-  for (const agent of settings.subagentOrchestrations) {
-    if (agent.agents.some((entry) => entry.modelRef.candidateModelId === id)) references.add("编排 · " + agent.name);
+  for (const config of multiAgentsService?.configs() ?? []) {
+    if (config.mode !== "sessions") continue;
+    if (config.members.some(({ runtimeConfig }) =>
+      runtimeConfig.mainAgentModelOverride?.candidateModelId === id ||
+      runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef.candidateModelId === id ||
+      runtimeConfig.orchestrationSelection?.mainModel?.candidateModelId === id)) {
+      references.add("MultiAgents · " + config.name);
+    }
   }
-  if (projectSubagentSettingsStore?.referencesCandidate(id)) references.add("Codex SubAgents（项目默认或会话）");
   for (const label of moriAssistantManager?.candidateReferences(id, candidate.providerId, supportsModelCapability(candidate, "chat") ? candidate.modelId : undefined) ?? []) references.add(label);
   const workflow = workflowSettingsStore.get();
   if (workflow.defaultOrchestrationSelection?.mainModel?.candidateModelId === id) references.add("默认主模型");
@@ -7281,33 +7540,22 @@ async function deleteModelProvider(providerId: unknown) {
       references: [],
     };
   }
-  const references = collectProviderDeleteReferences(
-    trimmedProviderId,
-    getModelSettingsSnapshot(),
-    conversationStore.listThreads(),
-  );
+  const references = collectProviderDeleteReferences(trimmedProviderId, conversationStore.listThreads());
   for (const model of providerStore.listCandidateModels(trimmedProviderId)) {
     for (const name of listCandidateReferences(model.id)) {
       references.push({ kind: "candidate_binding", id: model.id, name });
     }
   }
-  const { blocking, cascadeSubagentOrchestrations } =
-    partitionProviderDeleteReferences(references);
-  if (blocking.length > 0) {
+  if (references.length > 0) {
     return {
       ok: false as const,
       reason: "in_use" as const,
-      references: blocking,
+      references,
     };
   }
 
   workflowSettingsStore.clearDefaultMainModelProviderReference(trimmedProviderId);
   projectOrchestrationSettingsStore.clearMainModelProviderReference(trimmedProviderId);
-  for (const reference of cascadeSubagentOrchestrations) {
-    workflowSettingsStore.clearDefaultSubagentOrchestrationReference(reference.id);
-    projectOrchestrationSettingsStore.clearSubagentOrchestrationReference(reference.id);
-    agentOrchestrationStore.deleteSubagentOrchestration(reference.id);
-  }
 
   providerStore.deleteProvider(trimmedProviderId);
   moriAssistantManager?.notifyAllOperatorsChanged();
@@ -7595,19 +7843,114 @@ async function registerIpcHandlers(): Promise<void> {
       currentThinkingLevel: catalog.currentThinkingLevel,
     };
   });
-  ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, (_event, accountId: unknown, workspacePath: unknown) => {
+  let desktopProjects: { path: string; name: string }[] | undefined;
+  let desktopProjectNames = new Map<string, string>();
+  ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, async (event, accountId: unknown, workspacePath: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw new Error("Antigravity role files can only be viewed in the main Mori window.");
     const validAccountId = isAntigravityAccountId(accountId) ? accountId : undefined;
     const accountDir = validAccountId ? antigravityAccounts.resolveAccountDir(validAccountId) : undefined;
-    const pathToScan =
-      typeof workspacePath === "string" && workspacePath.trim()
-        ? workspacePath.trim()
-        : currentWorkspace?.path;
+    // This legacy discovery-only bridge also accepts an explicit sidebar selection.
+    const key = workspacePath ?? currentWorkspace?.path;
+    const registered = typeof key === "string" && path.isAbsolute(key)
+      ? desktopProjects?.find(project => project.path === path.resolve(key)) : undefined;
+    if (key !== undefined && !registered) throw new Error("The selected Antigravity project is not registered.");
+    const projectPath = registered ? await fs.realpath(registered.path) : undefined;
+    if (projectPath) await threadWorktrees.assertAntigravityProjectAccess(projectPath);
     return listDiscoveredAntigravityAgents({
       ...(validAccountId ? { accountId: validAccountId } : {}),
       ...(accountDir ? { accountDir } : {}),
-      ...(pathToScan ? { workspacePath: pathToScan } : {}),
+      ...(projectPath ? { workspacePath: projectPath } : {}),
     });
   });
+  // File changes are local-only and accepted only from the top-level Mori renderer.
+  const antigravityAgentManagement = createAntigravityAgentsManagement({
+    registeredProject: (projectId) => desktopProjects?.find(project => project.path === projectId)?.path,
+    assertProjectAccess: (projectPath, threadId) => threadWorktrees.assertAntigravityProjectAccess(projectPath, threadId),
+    getThread: (id) => conversationStore.getThread(id),
+    resolveThreadWorktree: (id) => threadWorktrees.resolve(id),
+    worktreeIsExclusive: (thread) => {
+      const record = thread.workLocation?.mode === "isolated" && thread.workLocation.worktree
+        ? conversationStore.getWorktree(thread.workLocation.worktree.id) : undefined;
+      if (!record?.gitIdentity || !record.gitDirectory) return false;
+      const owners = conversationStore.listWorktreeThreads(record.id);
+      return owners.length === 1 && owners[0]?.id === thread.id &&
+        !conversationStore.listProjectThreads().some(other =>
+          other.id !== thread.id && isInsideWorktree(record.worktreePath, other.workspacePath));
+    },
+    getSessionCwd: (threadId) => conversationStore.getThreadCoreSession(threadId)?.cwd,
+    isIdle: (threadId) => {
+      try { assertThreadWorkLocationIdle(threadId); return true; } catch { return false; }
+    },
+    isProjectIdle: async (projectPath) => {
+      // The settings entry can have no selected thread; check all Agy conversations
+      // whose repository or native cwd can observe the file before changing it.
+      const busyAgyThreads = conversationStore.listProjectThreads().filter(thread => {
+        if (thread.coreKind !== "acp" || thread.acpAgentId !== "antigravity") return false;
+        try { assertThreadWorkLocationIdle(thread.id); return false; } catch { return true; }
+      });
+      for (const thread of busyAgyThreads) {
+        const cwd = conversationStore.getThreadCoreSession(thread.id)?.cwd;
+        const locations = [thread.workspacePath, ...(cwd ? [cwd] : [])];
+        const locationsInProject = await Promise.all(locations.map(async location =>
+          isInsideWorktree(projectPath, await fs.realpath(location).catch(() => location))));
+        if (locationsInProject.some(Boolean)) {
+          try { assertThreadWorkLocationIdle(thread.id); } catch { return false; }
+        }
+      }
+      return true;
+    },
+    accountDirectory: (id) => antigravityAccounts.resolveAccountDir(id),
+    agentTemplates: () => moriSubagentRuntimeTemplates(getModelSettingsSnapshot().agentTemplates),
+    withSessionChange: (threadId, cwd, run) => withThreadWorkLocationMutation(threadId, () => {
+      assertThreadWorkLocationIdle(threadId);
+      if (conversationStore.listProjectThreads().some(other =>
+        other.id !== threadId && isInsideWorktree(cwd, other.workspacePath))) {
+        throw new Error("另有会话使用这个工作目录，不能保存会话专用角色。");
+      }
+      return threadWorktrees.withExclusiveAntigravityRoles(threadId, cwd, run, async () => {
+        const roots = new Set(conversationStore.listProjectThreads()
+          .filter(other => other.id !== threadId).map(other => other.workspacePath));
+        for (const root of roots) {
+          const resolved = await fs.realpath(root).catch(() => undefined);
+          if (resolved && isInsideWorktree(cwd, resolved)) {
+            throw new Error("另有会话使用这个工作目录，不能保存会话专用角色。");
+          }
+        }
+      });
+    }),
+    reviewDelete: async (filePath) => {
+      const owner = getMainWindow();
+      if (!owner) return false;
+      const zh = !currentAppLocale().toLowerCase().startsWith("en");
+      const options: Electron.MessageBoxOptions = {
+        type: "warning",
+        buttons: zh ? ["取消", "删除项目文件"] : ["Cancel", "Delete project file"],
+        cancelId: 0, defaultId: 0, noLink: true,
+        message: zh ? "删除这个 Antigravity 角色文件？" : "Delete this Antigravity role file?",
+        detail: zh ? `${filePath}\n\n会删除项目里的文件。其他使用该项目的会话也可能受到影响。` :
+          `${filePath}\n\nThis removes a file from the project and can affect other conversations using it.`,
+      };
+      return (await dialog.showMessageBox(owner, options)).response === 1;
+    },
+    didChange: (scope, threadId, sessionOnly, nativeDiscoveryChanged) => {
+      // Inert drafts never touch the native connection. Native file changes can reload next turn.
+      if (threadId && nativeDiscoveryChanged) {
+        try { assertThreadWorkLocationIdle(threadId); disposeAcpThread(threadId); } catch { /* Running turns keep the existing session. */ }
+      }
+      scheduleWorkspaceGitStatusPublish(sessionOnly ? scope.workspacePath : scope.projectPath);
+    },
+  });
+  for (const [channel, handler] of [
+    [IPC_CHANNELS.antigravityManagedAgentsGet, antigravityAgentManagement.get],
+    [IPC_CHANNELS.antigravityManagedAgentApply, antigravityAgentManagement.apply],
+  ] as const) {
+    ipcMain.handle(channel, async (event, payload: unknown) => {
+      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame)
+        throw new Error("Antigravity role files can only be managed in the main Mori window.");
+      return handler(payload);
+    });
+  }
   registerDesktopCommand(
     IPC_CHANNELS.antigravityQuotaQuery,
     (id: unknown, force?: unknown, generation?: unknown) =>
@@ -9647,6 +9990,11 @@ async function registerIpcHandlers(): Promise<void> {
     if (canAuthorizeSubagent && current?.coreKind === "codex" &&
         pickedIds !== undefined && !codexRosterIntent)
       throw new Error("点名的 SubAgents 已不可用，或引用与角色不一致。请从菜单重新点名；草稿和附件仍在。");
+    if (canAuthorizeSubagent && current?.coreKind === "claude" && request.projectSubagentPickedRoleId &&
+        (current.status === "running" || current.status === "queued" || current.status === "awaiting_plan" ||
+         current.followUpQueuePaused || activeRunRuntimeState.hasRun(current.id) ||
+         threadRunPreparations.has(current.id) || contextMonitor.isCompactInFlight(current.id)))
+      throw new Error("指定 Claude SubAgents 的消息请在当前轮结束后发送；草稿和附件仍在。");
     const codexQueueAtAcceptance = current?.coreKind === "codex" &&
       (!codexSubagentSessionIsIdle(current) || current.followUpQueuePaused || contextMonitor.isCompactInFlight(current.id));
     if (canAuthorizeSubagent && current && codexQueueAtAcceptance)
@@ -10360,7 +10708,7 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.settingsDigest, async () =>
     computeGlobalSettingsDigest({
       modelSettings: getModelSettingsSnapshot(),
-      workflowSettings: workflowSettingsStore.get(),
+      workflowSettings: projectLiveWorkflowDefaults(workflowSettingsStore.get()),
     }),
   );
 
@@ -10590,11 +10938,9 @@ async function registerIpcHandlers(): Promise<void> {
     return { accountId: selectedId, ...await service.getExternalChatGptTokens(selectedId, previousAccessToken) };
   });
 
-  let desktopProjects: { path: string; name: string }[] | undefined;
-  let desktopProjectNames = new Map<string, string>();
   registerDesktopCommand(IPC_CHANNELS.workspaceGetProjectNames, () => Object.fromEntries(desktopProjectNames));
   ipcMain.on(IPC_CHANNELS.workspaceSyncProjectList, (event, value: unknown) => {
-    if (event.sender !== getMainWindow()?.webContents || !Array.isArray(value)) return;
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame || !Array.isArray(value)) return;
     desktopProjects = value.flatMap((project: unknown) => {
       if (!project || typeof project !== "object" ||
           !("path" in project) || typeof project.path !== "string" || !path.isAbsolute(project.path) ||
@@ -10682,7 +11028,11 @@ async function registerIpcHandlers(): Promise<void> {
           defaultModel: provider.defaultModel,
           enabled: provider.enabled,
         })),
-        routeProfiles: settings.routeProfiles,
+        models: settings.providers.filter(provider => provider.enabled).flatMap(provider =>
+          permittedChatCandidates(provider, providerStore.listCandidateModels(provider.id)).map(candidate => ({
+            candidateModelId: candidate.id, providerId: candidate.providerId,
+            modelId: candidate.modelId, endpointId: candidate.endpointId, apiCompat: candidate.apiCompat,
+          }))),
       };
     },
     resolveDispatchModel: (providerId: string, model: string) => resolveDispatchModelReference(providerStore, providerId, model),
@@ -12662,32 +13012,6 @@ async function registerIpcHandlers(): Promise<void> {
     return svc.importAccounts(payload.text);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.modelRouteProfileTest, async (payload: TestRoleRoutesRequest) => {
-    if (!payload || typeof payload !== "object" || !Array.isArray(payload.routes)) {
-      return { results: [], passed: 0, failed: 0 };
-    }
-    return testRoleRoutes(
-      providerStore,
-      payload,
-      fetch,
-    );
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.modelRouteProfileSave, async (payload: RouteProfileInput) => {
-    const profile = providerStore.saveRouteProfile(payload);
-    emitSettingsUpdated();
-    return profile;
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.modelRouteProfileDelete, async (profileId: unknown) => {
-    if (typeof profileId !== "string" || !profileId.trim()) {
-      throw new Error("Route profile id is required.");
-    }
-    providerStore.deleteRouteProfile(profileId.trim());
-    emitSettingsUpdated();
-    return { ok: true as const };
-  });
-
   // ─── Candidate Models ─────────────────────────────────────────────────────────
 
   registerDesktopCommand(IPC_CHANNELS.candidateModelList, listManagedCandidateModels);
@@ -12774,11 +13098,11 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateSave, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
-      throw new Error("子代理模板配置不能为空。");
+      throw new Error("SubAgents 模板配置不能为空。");
     }
     const template = payload as AgentTemplate;
     if (typeof template.id !== "string") {
-      throw new Error("子代理模板 id 不能为空。");
+      throw new Error("SubAgents 模板 id 不能为空。");
     }
     assertCanWriteAgentTemplateId(template.id);
     const saved = agentOrchestrationStore.saveAgentTemplate(template);
@@ -12788,7 +13112,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateDelete, async (templateId: unknown) => {
     if (typeof templateId !== "string" || !templateId.trim()) {
-      throw new Error("子代理模板 id 不能为空。");
+      throw new Error("SubAgents 模板 id 不能为空。");
     }
     assertCanWriteAgentTemplateId(templateId);
     agentOrchestrationStore.deleteAgentTemplate(templateId);
@@ -12808,10 +13132,10 @@ async function registerIpcHandlers(): Promise<void> {
       return !template.builtIn && template.source !== "built_in" && template.source !== "derived";
     });
     if (templates.length === 0) {
-      throw new Error("没有可导出的子代理模板。");
+      throw new Error("没有可导出的 SubAgents 模板。");
     }
     const result = await dialog.showSaveDialog({
-      title: "导出子代理模板",
+      title: "导出 SubAgents 模板",
       defaultPath: `eco-agent-templates-${new Date().toISOString().slice(0, 10)}.json`,
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -12833,7 +13157,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateImport, async () => {
     const result = await dialog.showOpenDialog({
-      title: "导入子代理模板",
+      title: "导入 SubAgents 模板",
       properties: ["openFile"],
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -12893,41 +13217,6 @@ async function registerIpcHandlers(): Promise<void> {
     workflowSettingsStore.clearDefaultMainAgentPromptReference(trimmed);
     projectOrchestrationSettingsStore.clearMainAgentPromptReference(trimmed);
     agentOrchestrationStore.deleteMainAgentPrompt(trimmed);
-    emitSettingsUpdated();
-    return { ok: true as const };
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.subagentOrchestrationSave, async (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
-      throw new Error("子代理编排不能为空。");
-    }
-    const orchestration = payload as SubagentOrchestrationResource;
-    if (typeof orchestration.id !== "string" || !orchestration.id.trim()) {
-      throw new Error("子代理编排 id 不能为空。");
-    }
-    for (const agent of orchestration.agents ?? []) {
-      if (agent.enabled &&
-        providerStore.getProviderWithSecret(agent.modelRef.providerId)?.authMethod === "chatgpt_subscription" &&
-        !agent.modelRef.accountId?.trim()) {
-        throw new Error(`${agent.displayName || agent.agentKey} 的 ChatGPT OAuth 模型尚未选择账号，请先选择账号和模型。`);
-      }
-      resolveUpstreamApiCompat(
-        agent.modelRef.apiCompat,
-        providerStore.getProviderWithSecret(agent.modelRef.providerId)?.apiCompat,
-      );
-    }
-    const saved = agentOrchestrationStore.saveSubagentOrchestration(orchestration);
-    emitSettingsUpdated();
-    return saved;
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.subagentOrchestrationDelete, async (orchestrationId: unknown) => {
-    if (typeof orchestrationId !== "string" || !orchestrationId.trim()) {
-      throw new Error("子代理编排 id 不能为空。");
-    }
-    agentOrchestrationStore.deleteSubagentOrchestration(orchestrationId);
-    workflowSettingsStore.clearDefaultSubagentOrchestrationReference(orchestrationId);
-    projectOrchestrationSettingsStore.clearSubagentOrchestrationReference(orchestrationId);
     emitSettingsUpdated();
     return { ok: true as const };
   });
@@ -13167,7 +13456,10 @@ async function registerIpcHandlers(): Promise<void> {
     if (typeof payload !== "string" || !payload.trim()) {
       throw new Error("Invalid project orchestration settings workspace path.");
     }
-    return projectOrchestrationSettingsStore.get(payload);
+    const settings = projectOrchestrationSettingsStore.get(payload);
+    return { ...settings, harnessSelections: liveHarnessSelections(settings.harnessSelections),
+      ...(settings.orchestrationSelection
+        ? { orchestrationSelection: withoutRetiredSubagentSelection(settings.orchestrationSelection) } : {}) };
   });
 
   registerDesktopCommand(IPC_CHANNELS.projectOrchestrationSettingsSave, async (payload: unknown) => {
@@ -13186,7 +13478,7 @@ async function registerIpcHandlers(): Promise<void> {
         !isOrchestrationSelection(payload.orchestrationSelection)) {
       throw new Error("Invalid project orchestration settings.");
     }
-    const orchestrationSelection = payload.orchestrationSelection;
+    const orchestrationSelection = withoutRetiredSubagentSelection(payload.orchestrationSelection);
     if (coreKind) {
       const settings = getModelSettingsSnapshot();
       assertHarnessOrchestrationSelection(coreKind, settings, orchestrationSelection);
@@ -13196,9 +13488,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   // Only the primary Mori renderer can manage user roles through these IPC channels.
   for (const [channel, handler] of [
-    [IPC_CHANNELS.moriSubagentRoleList, () => [
-      ...moriSubagentRoleStore.list(), ...projectBuiltinMoriRoles(providerStore.getSettings().agentTemplates),
-    ]],
+    [IPC_CHANNELS.moriSubagentRoleList, () => moriSubagentRoleStore.list()],
     [IPC_CHANNELS.moriSubagentRoleSave, (value: unknown) => {
       const saved = moriSubagentRoleStore.save(value);
       emitSettingsUpdated();
@@ -13218,7 +13508,6 @@ async function registerIpcHandlers(): Promise<void> {
   }
   registerDesktopCommand(IPC_CHANNELS.projectSubagentSettingsGet, async (payload: unknown) => {
     const request = parseProjectSubagentSettingsRequest(payload);
-    if (request.coreKind !== "codex") throw new Error("此 Harness 尚未启用新的项目 SubAgents 设置。");
     // The visible roster and prior choices come from SQLite immediately. A
     // cold main-model disk cache is hydrated independently of this IPC reply.
     if (request.coreKind === "codex" && !getCodexModelCatalogService().getLoadedModels().length)
@@ -13228,7 +13517,6 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.projectSubagentSettingsSave, async (payload: unknown) => {
     const request = parseProjectSubagentSettingsRequest(payload);
-    if (request.coreKind !== "codex") throw new Error("此 Harness 尚未启用新的项目 SubAgents 设置。");
     if (!isRecord(payload) || typeof payload.expectedRevision !== "number") throw new Error("SubAgents 配置缺少版本。");
     const nativeId = request.threadId && request.coreKind === "codex" ? codexThreadMap.getCodexThreadId(request.threadId) : undefined;
     const restoring = payload.restoreAppliedCodex === true;
@@ -13242,7 +13530,8 @@ async function registerIpcHandlers(): Promise<void> {
     }
     const thread = request.threadId ? conversationStore.getThread(request.threadId) : undefined;
     if (thread && (thread.status === "running" || thread.status === "queued" ||
-        thread.status === "awaiting_plan" || threadRunPreparations.has(thread.id))) {
+        thread.status === "awaiting_plan" || threadRunPreparations.has(thread.id) ||
+        (request.coreKind === "pi" && activeRunRuntimeState.hasRun(thread.id)))) {
       throw new Error("请等待当前运行结束后再修改 SubAgents。");
     }
     const view = readProjectSubagentSettings(request);
@@ -13307,6 +13596,23 @@ async function registerIpcHandlers(): Promise<void> {
       if (model.codexReasoningEffort !== undefined || model.codexGatewayReasoningEffort !== undefined)
         throw new Error("此 Harness 不支持 Codex 子模型推理档位。");
       const provider = catalog.getProvider(model.providerId);
+      if (request.coreKind === "pi") {
+        const previous = before?.selection.mode === "explicit" ? before.selection.model : undefined;
+        if (JSON.stringify(previous) === JSON.stringify(model) && (!r.enabled || before?.enabled)) return r;
+        const candidate = model.candidateModelId ? catalog.getCandidateModel(model.candidateModelId) : undefined;
+        const fingerprint = candidate ? projectSubagentEndpointFingerprint(candidate) : undefined;
+        if (!candidate?.endpointId || !eligible.has(candidate.id) || model.accountId ||
+          candidate.providerId !== model.providerId || candidate.modelId !== model.modelId ||
+          (model.endpointId && candidate.endpointId !== model.endpointId) ||
+          (model.endpointFingerprint && model.endpointFingerprint !== fingerprint) ||
+          provider?.authMethod === "auth_json" || provider?.authMethod === "chatgpt_subscription")
+          throw new Error("π SubAgents 只能选择当前主模型同一服务商、端点和协议的确切 API 候选。配置未改变。");
+        return { ...r, selection: { mode: "explicit" as const, model: {
+          providerId: candidate.providerId, modelId: candidate.modelId, candidateModelId: candidate.id,
+          endpointId: candidate.endpointId, endpointFingerprint: fingerprint!,
+          ...(model.thinkingEffort !== undefined ? { thinkingEffort: model.thinkingEffort } : {}),
+        } } };
+      }
       if (provider?.authMethod === "auth_json" || provider?.authMethod === "chatgpt_subscription") {
         // Project API subagent routes are the only verified execution route so far.
         const saved = view.roles.find((old) => old.roleId === r.roleId);
@@ -13324,7 +13630,7 @@ async function registerIpcHandlers(): Promise<void> {
         saved.selection.model.accountId === model.accountId &&
         saved.selection.model.thinkingEffort === model.thinkingEffort;
       if (!sameSelection && (!model.candidateModelId || !eligible.has(model.candidateModelId))) {
-        throw new Error("该模型尚未验证可以用于当前主线路，请选择同一兼容端点的候选。");
+        throw new Error("请选择可用的 API 候选。Claude 独立压缩要求主模型、子模型和全局上下文上限都至少为 100k tokens。配置未改变。");
       }
       const candidate = model.candidateModelId && catalog.getCandidateModel(model.candidateModelId);
       // New picker input contains the candidate ID; only the host may capture its
@@ -13337,10 +13643,26 @@ async function registerIpcHandlers(): Promise<void> {
       }
       return r;
     });
-    const prior = request.threadId && request.coreKind === "codex" ? projectSubagentSettingsStore.get(request) : undefined;
+    if (request.coreKind === "claude") {
+      const changedEnabled = normalized.filter(role => role.enabled && !view.roles.some(
+        old => old.roleId === role.roleId && old.enabled && JSON.stringify(old.selection) === JSON.stringify(role.selection),
+      ));
+      if (changedEnabled.length) {
+        const { mainModel } = projectSubagentSettingsModel(request, getModelSettingsSnapshot(), thread);
+        const issue = inspectProjectSubagents({
+          coreKind: "claude", roles: changedEnabled, definitions: view.definitions, catalog,
+          ...(mainModel && { mainModel }),
+        }).find(issue => issue.code === "claude-context-too-small");
+        if (issue) throw new Error(projectSubagentIssueMessage(issue) + "。配置未改变。");
+      }
+    }
+    const prior = request.threadId && (request.coreKind === "codex" || request.coreKind === "pi" || request.coreKind === "claude")
+      ? projectSubagentSettingsStore.get(request) : undefined;
     const frozen = request.threadId && request.coreKind === "codex"
       ? priorApplied?.codexRoleDefinitions ?? freezeCodexSessionRoleDefinitions(normalized, view.definitions, prior?.codexRoleDefinitions)
-      : undefined;
+      : request.threadId && request.coreKind === "pi"
+        ? freezePiSessionRoleDefinitions(normalized, view.definitions, prior?.piRoleDefinitions)
+        : request.threadId && request.coreKind === "claude" ? freezePiSessionRoleDefinitions(normalized, view.definitions, prior?.claudeRoleDefinitions) : undefined;
     const changedFeatures = normalized.some(role =>
       JSON.stringify(role.disabledCodexFeatures) !== JSON.stringify(view.roles.find(previous => previous.roleId === role.roleId)?.disabledCodexFeatures));
     if (thread && request.coreKind === "codex" && view.capability.canEditExistingCodexSession) {
@@ -13368,14 +13690,14 @@ async function registerIpcHandlers(): Promise<void> {
     return saved;
   });
 
-  registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => workflowSettingsStore.get());
+  registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => projectLiveWorkflowDefaults(workflowSettingsStore.get()));
 
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsSave, async (payload: unknown) => {
     if (!isWorkflowSettingsSnapshot(payload)) {
       throw new Error("Invalid workflow settings.");
     }
     const previous = workflowSettingsStore.get();
-    const normalized = normalizeWorkflowSettingsSnapshot(payload);
+    const normalized = projectLiveWorkflowDefaults(normalizeWorkflowSettingsSnapshot(payload));
     for (const selection of [normalized.defaultAuxiliaryModel, normalized.defaultVisionModel]) {
       if (selection)
         resolveUpstreamApiCompat(
@@ -13391,7 +13713,7 @@ async function registerIpcHandlers(): Promise<void> {
       for (const coreKind of ["codex", "claude", "pi"] as const) {
         const selection = normalized.harnessSelections[coreKind];
         if (!selection || JSON.stringify(selection) === JSON.stringify(previous.harnessSelections?.[coreKind])) continue;
-        assertHarnessOrchestrationSelection(coreKind, settings, selection);
+        assertHarnessOrchestrationSelection(coreKind, settings, withoutRetiredSubagentSelection(selection));
       }
     }
     // Older clients omit this device preference when saving other workflow settings.
@@ -14597,7 +14919,11 @@ async function registerIpcHandlers(): Promise<void> {
               }
               const thread = conversationStore.getThread(threadId);
               await cleanupThreadExternalState(threadId, options);
-              conversationStore.deleteThread(threadId, (db) => new CodexLoginLifecycleStore(db).markPermanent(threadId));
+              conversationStore.deleteThread(threadId, (db) => {
+                new CodexLoginLifecycleStore(db).markPermanent(threadId);
+                new ProjectSubagentSettingsStore(db).deletePiThreadScope(threadId);
+                new ProjectSubagentSettingsStore(db).deleteClaudeThreadScope(threadId);
+              });
               finishLocalCodexDeletion(threadId);
               schedulingService?.threadDeleted(threadId);
               clearThreadRuntimeMemory(threadId);
@@ -15448,7 +15774,7 @@ function enqueueThreadFollowUpCommand(
         if (!threadAcceptsLiveFollowUp(thread.id, thread.status)) {
           throw new Error("Thread is not accepting queued follow-up messages.");
         }
-        const followUpPendingActivityLineId = `follow-up:${randomUUID()}`;
+            const followUpPendingActivityLineId = `follow-up:${randomUUID()}`;
         const persistedAttachments = request.attachments?.length
           ? await promptImageFileStore.persistMessageAttachments(
               thread.id,
@@ -15854,6 +16180,7 @@ function registerRemainingDesktopCommands(): void {
         pendingEscalatedFollowUpDrain.delete(threadId);
         pendingMidTurnFollowUpGuides.delete(threadId);
         threadFollowUpQueueControl.stopped(threadId);
+        clearClaudeProjectSubagentGate(threadId);
         threadRunPreparations.cancel(threadId);
         autoPauseFollowUpQueueWhenQueuedRemain(threadId);
         const owner = conversationStore.getThread(threadId)?.coreKind;
@@ -16228,6 +16555,12 @@ function captureThreadPlanReady(input: {
     effects: {
       savePendingPlan: (plan) => {
         conversationStore.savePendingPlan(plan);
+        const thread = conversationStore.getThread(input.threadId);
+        if (plan.deferredExitPlanToolUseId && thread && isManagedClaudePlanThread(thread)) {
+          // Publish the same status the approval command will freeze. The old query
+          // cleanup can still be settling; approval waits on that specific run.
+          updateThread(input.threadId, { status: "awaiting_plan", message: "" });
+        }
       },
       emitAwaitingPlan: (event) => {
         emitThreadEvent(event.threadId, "thread.awaiting_plan", event.message, "main", false, {
@@ -16367,6 +16700,7 @@ async function retryDeferredRunCleanupIfNeeded(threadId: string): Promise<void> 
 }
 
 async function finalizeMainThreadRunCleanup(input: FinalizeThreadRunCleanupInput): Promise<void> {
+  clearClaudeProjectSubagentGate(input.threadId);
   await awaitThreadRunUserGates(input.threadId);
   // Async Codex questions are answerable after the run; they never gate the cleanup.
   if (
@@ -16848,6 +17182,7 @@ async function discardUnstartedAcpTurn(input: {
 
 function dispatchClaudeThreadStart(input: ThreadCoreStartRunInput): void {
   requireThreadCore(input.thread, "claude", "start a Claude thread");
+  prepareClaudeProjectSubagentGate(input.thread, input.projectSubagentUserText, undefined, input.projectSubagentPickedRoleId);
   const sessionMode = resolveSessionMode(input.thread.runtimeConfig);
   if (sessionMode === "ask") {
     void runAskThread(
@@ -16915,6 +17250,9 @@ async function startPreparedPiThreadRunFromCoordinator(
   );
   const agentRegistry = resolveAgentRuntimeConfigForThread(input.thread);
   signal.throwIfAborted();
+  const gate = preparePiProjectSubagentGate(input.thread, {
+    userText: input.projectSubagentUserText, pickedRoleId: input.projectSubagentPickedRoleId,
+  }, signal);
   await startPiThreadRun(
     {
       thread: input.thread,
@@ -16928,6 +17266,7 @@ async function startPreparedPiThreadRunFromCoordinator(
       ...(Object.keys(prepared.mcpServers).length > 0 ? { mcpServers: prepared.mcpServers } : {}),
       ...(prepared.appendSystemPrompt.length > 0 ? { appendSystemPrompt: prepared.appendSystemPrompt } : {}),
       ...(agentRegistry ? { agentRegistry } : {}),
+      ...(gate ? { projectSubagentTurnGate: gate } : {}),
     },
     piRuntimeOrchestrationDeps(),
   );
@@ -16959,7 +17298,14 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
     roleRoutesForThreadConfig(settings, next);
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
   }
-  const activeThread = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread);
+  const forced = forcedPlanDelegationStore.get(thread.id);
+  const approvedRoleId = forced?.status === "armed" ? forced.agentKey : undefined;
+  const turnIntent: ProjectSubagentTurnIntent = {
+    userText: input.projectSubagentUserText ?? "", pickedRoleId: input.projectSubagentPickedRoleId, approvedRoleId,
+  };
+  const activeThread = applyThreadProjectSubagents(
+    ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread), settings, turnIntent,
+  );
   const threadConfig = activeThread.runtimeConfig;
   if (!threadConfig) {
     throw new Error("Thread runtime configuration is missing.");
@@ -16997,6 +17343,9 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
   const agentRegistry = resolveAgentRuntimeConfigForThread(updated);
   input.preparationSignal?.throwIfAborted();
   await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
+  const gate = preparePiProjectSubagentGate(updated, {
+    userText: input.projectSubagentUserText, pickedRoleId: input.projectSubagentPickedRoleId, approvedRoleId,
+  }, input.preparationSignal);
   const piRuntimePromise = startPiThreadRun(
     {
       thread: updated,
@@ -17010,6 +17359,7 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
       ...(Object.keys(prepared.mcpServers).length > 0 ? { mcpServers: prepared.mcpServers } : {}),
       ...(prepared.appendSystemPrompt.length > 0 ? { appendSystemPrompt: prepared.appendSystemPrompt } : {}),
       ...(agentRegistry ? { agentRegistry } : {}),
+      ...(gate ? { projectSubagentTurnGate: gate } : {}),
       ...(input.preparedRuntimeDispatch ? { runtimeDispatch: input.preparedRuntimeDispatch } : {}),
     },
     piRuntimeOrchestrationDeps(),
@@ -17583,7 +17933,7 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
             if (settled?.outcome === "failed") {
               updateThread(input.threadId, {
                 status: "awaiting_plan",
-                message: `${planDelegationFailurePrefix}${settled.reason ?? "子代理未完成计划。"}`,
+                message: `${planDelegationFailurePrefix}${settled.reason ?? "SubAgents 未完成计划。"}`,
               });
               return;
             }
@@ -18224,8 +18574,7 @@ async function startCodexThreadRun(
             ensureThreadRuntimeConfig(conversationStore.getThread(input.thread.id) ?? input.thread)
               .runtimeConfig?.bashReviewMode ?? "always",
           resolveSubagentAvailability: () =>
-            ensureThreadRuntimeConfig(conversationStore.getThread(input.thread.id) ?? input.thread)
-              .runtimeConfig?.subagentEnabled,
+            liveSubagentAvailability(conversationStore.getThread(input.thread.id) ?? input.thread),
           resolveMcpServers: async () => {
             const configuredMcp = mcpStore.buildSdkConfig();
             const threadMcpKeys = resolveCodexThreadMcpServerKeys(input.thread.id);
@@ -19089,6 +19438,7 @@ async function runPlanThread(
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<void> {
   const controller = new AbortController();
+  const finishManagedPlanCleanup = beginManagedClaudePlanCleanup(thread);
   const cwd = worktreePath?.trim() || workspace.path;
 
   resetSubagentContextWindows(thread.id);
@@ -19278,12 +19628,16 @@ async function runPlanThread(
     markThreadInterrupted(thread.id, errorMessage(error));
   } finally {
     const worktreePathResolved = resolveThreadWorktreePath(thread.id);
-    await finalizeMainThreadRunCleanup({
-      threadId: thread.id,
-      worktreePath: worktreePathResolved,
-      cancelClarificationsReason: "run finished",
-      idleFallbackMessage: "",
-    });
+    try {
+      await finalizeMainThreadRunCleanup({
+        threadId: thread.id,
+        worktreePath: worktreePathResolved,
+        cancelClarificationsReason: "run finished",
+        idleFallbackMessage: "",
+      });
+    } finally {
+      finishManagedPlanCleanup();
+    }
   }
 }
 
@@ -19474,6 +19828,7 @@ async function runCodingThreadExecution(
     attachments?: PromptImageAttachment[];
     resume?: EcoSdkResumeOptions;
     runtimeDispatch?: PreparedHistoryRuntimeDispatch;
+    managedPlanApproval?: true;
     planCommand?: { principalId: string; clientCommandId: string };
   },
 ): Promise<void> {
@@ -19526,6 +19881,14 @@ async function runCodingThreadExecution(
 
   try {
     startActiveRun(threadId, { controller, worktreePlan });
+    if (options?.managedPlanApproval) {
+      const armed = forcedPlanDelegationStore.get(threadId);
+      prepareClaudeProjectSubagentGate(thread, undefined, controller.signal);
+      const gate = claudeProjectSubagentTurnGates.get(threadId);
+      if (!gate?.managedClaudeRoster || (armed?.status === "armed" && !gate.authorizedRoleIds.includes(armed.agentKey))) {
+        throw new Error("指定的 Claude SubAgent 未能在已批准的会话中启用；没有开始执行。");
+      }
+    }
     resetSubagentContextWindows(threadId);
 
     const workspace = await ensureWorkspace(pending.workspacePath);
@@ -19573,6 +19936,10 @@ async function runCodingThreadExecution(
                 throw new Error("Runtime driver does not support session continuation.");
               }
               const resume = options?.resume ?? resolveResumeOptions(threadId, executionCwd);
+              if (options?.managedPlanApproval &&
+                  (!resume?.resumeSessionId || conversationStore.getSdkSession(threadId)?.sessionId !== resume.resumeSessionId)) {
+                throw new Error("原来的 Claude 计划会话已改变；没有开启新会话。");
+              }
               const continuationPlanning = resume
                 ? planning
                 : {
@@ -19790,6 +20157,11 @@ async function scheduleAcceptedConversationMessage(
     Boolean(thread.followUpQueuePaused) ||
     isAsyncAnswer;
   if (queueIt) {
+    if (thread.coreKind === "claude" && projectSubagentPickedRoleId) {
+      const message = "Claude 会话在发送前变为忙碌。消息仍在原对话；请在当前轮结束后重新指定角色。";
+      markAcceptedConversationMessageFailed(input, message);
+      throw new Error(message);
+    }
     // A send committed for a live native turn is not a legacy queue row. If
     // something becomes active between acceptance and dispatch, stop before RPC.
     if (codexLoginDispatchRequestId)
@@ -20124,7 +20496,7 @@ async function startNewThread(
       throw new Error(pi.reason ?? "PI Harness 不可用。");
     }
   }
-  let parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
+  let parsedRuntimeConfig = projectRetiredSubagentPreset(parseThreadRuntimeConfigInput(payload.runtimeConfig), true);
   const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
   if (antigravityAccountId) {
     if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
@@ -20177,14 +20549,20 @@ async function startNewThread(
     throw new Error("当前 Harness 不支持同时点名多个 SubAgents；草稿未清除。");
   const pickedIds = pickedCodexRoles(projectSubagentPickedRoleId, projectSubagentPickedRoleIds);
   let frozenCodexRoles: ProjectSubagentSettingsView["definitions"] | undefined;
+  let frozenClaudeRoles: ProjectSubagentSettingsView["definitions"] | undefined;
+  let frozenPiRoles: ProjectSubagentSettingsView["definitions"] | undefined;
   let firstRosterRoleIds: string[] = [];
   if (projectSubagentSelection) {
     await loadSavedCodexLoginMainCatalog(coreKind, threadRuntime, settings, projectSubagentSelection);
     if ((projectSubagentSettingsStore.get(projectSubagentKey)?.revision ?? 0) !== projectSubagentSelection.revision)
       throw new Error("SubAgents 选择已经改变。请重新确认后发送；草稿不会清除。");
-    const prepared = configureProjectSubagentsForRun(projectSubagentKey, settings, threadRuntime, projectSubagentSelection);
+    const piIntent = (coreKind === "pi" || coreKind === "claude") && canAuthorizeSubagent
+      ? { userText: prompt, pickedRoleId: projectSubagentPickedRoleId } : undefined;
+    const prepared = configureProjectSubagentsForRun(projectSubagentKey, settings, threadRuntime, projectSubagentSelection, piIntent);
     threadRuntime = prepared.config;
     projectSubagentSelection = { ...projectSubagentSelection, roles: prepared.roles };
+    if (coreKind === "claude") frozenClaudeRoles = freezePiSessionRoleDefinitions(projectSubagentSelection.roles, prepared.definitions);
+    if (coreKind === "pi") frozenPiRoles = freezePiSessionRoleDefinitions(projectSubagentSelection.roles, prepared.definitions);
     if (coreKind === "codex") {
       frozenCodexRoles = freezeCodexSessionRoleDefinitions(projectSubagentSelection.roles, prepared.definitions);
       if (canAuthorizeSubagent) firstRosterRoleIds = enabledCodexTurnRoleIds(prepared);
@@ -20251,6 +20629,8 @@ async function startNewThread(
       new ProjectSubagentSettingsStore(db).snapshot({ ...projectSubagentKey, threadId: thread.id }, {
         ...projectSubagentSelection,
         ...(frozenCodexRoles ? { codexRoleDefinitions: frozenCodexRoles } : {}),
+        ...(frozenClaudeRoles ? { claudeRoleDefinitions: frozenClaudeRoles } : {}),
+        ...(frozenPiRoles ? { piRoleDefinitions: frozenPiRoles } : {}),
       });
       if (frozenCodexRoles) new CodexLoginLifecycleStore(db).registerRosterScope(thread.id, thread.workspacePath, true);
     }
@@ -20551,7 +20931,11 @@ async function startClaudeThreadContinuation(
     roleRoutesForThreadConfig(settings, nextConfig);
     conversationStore.saveThreadRuntimeConfig(input.threadId, nextConfig);
   }
-  const activeThread = ensureThreadRuntimeConfig(conversationStore.getThread(input.threadId) ?? thread);
+  const activeThread = applyThreadProjectSubagents(
+    ensureThreadRuntimeConfig(conversationStore.getThread(input.threadId) ?? thread), settings,
+    { userText: input.projectSubagentUserText ?? "", pickedRoleId: input.projectSubagentPickedRoleId,
+      approvedRoleId: forcedPlanDelegationStore.get(thread.id)?.status === "armed" ? forcedPlanDelegationStore.get(thread.id)?.agentKey : undefined },
+  );
   const activeRuntimeConfig = activeThread.runtimeConfig;
   if (!activeRuntimeConfig) {
     throw new Error("Thread runtime configuration is missing.");
@@ -20687,6 +21071,8 @@ async function startClaudeThreadContinuation(
 
   input.preparationSignal?.throwIfAborted();
   await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
+  prepareClaudeProjectSubagentGate(updated, input.projectSubagentUserText, input.preparationSignal,
+    input.projectSubagentPickedRoleId);
   void dispatchThreadContinueAction({
     threadId: input.threadId,
     action: continueAction,
@@ -22783,7 +23169,7 @@ function buildDesktopSdkRunInput(
 
 function createSdkDriver(
   threadId: string,
-  proxy: { apiKey: string; baseUrl: string },
+  proxy: Pick<StartedAnthropicProxy, "apiKey" | "baseUrl" | "managedClaudeRouting">,
   hookContextExtras?: SdkRunHookContextExtras,
   runPhase: SubagentRunPhase = "execution",
   onContextProbe?: (phase: string, detail: Record<string, unknown>) => void,
@@ -22803,6 +23189,8 @@ function createSdkDriver(
     throw new Error("Packaged Claude Code executable is missing from app.asar.unpacked.");
   }
   return new ClaudeAgentSdkDriver({
+    managedClaudeSession: isManagedClaudePlanThread(storedThread),
+    ...(proxy.managedClaudeRouting && { managedClaudeRouting: proxy.managedClaudeRouting }),
     apiKey: proxy.apiKey,
     baseUrl: proxy.baseUrl,
     ...(packagedClaudeExecutable && existsSync(packagedClaudeExecutable)
@@ -22836,6 +23224,9 @@ function createSdkDriver(
       // "指定子代理执行已批准计划": while armed, rewrite the parent's Agent/Task spawn to
       // the chosen role + canonical task and consume the one-shot attempt.
       resolveForcedPlanDelegation: () => buildForcedPlanDelegationHookConfig(threadId),
+      ...(getProjectSubagentSelection({ workspacePath: storedThread.workspacePath, coreKind: "claude", threadId })
+        ? { resolveProjectSubagentTurnGate: () => claudeProjectSubagentTurnGates.get(threadId) }
+        : {}),
       workspacePath: storedThread.workspacePath,
     },
     executionPermissionMode: bashReviewMode === "allow_all" ? "bypassPermissions" : "default",
@@ -23788,6 +24179,7 @@ async function runThreadContinuation(
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<void> {
   const controller = new AbortController();
+  const finishManagedPlanCleanup = mode === "planning" ? beginManagedClaudePlanCleanup(thread) : () => {};
   const manualCompact = isCompactCommand(followUp);
 
   resetSubagentContextWindows(thread.id);
@@ -23983,12 +24375,16 @@ async function runThreadContinuation(
     markThreadInterrupted(thread.id, errorMessage(error));
   } finally {
     const worktreePath = resolveThreadWorktreePath(thread.id);
-    await finalizeMainThreadRunCleanup({
-      threadId: thread.id,
-      worktreePath,
-      cancelClarificationsReason: "run finished",
-      idleFallbackMessage: "",
-    });
+    try {
+      await finalizeMainThreadRunCleanup({
+        threadId: thread.id,
+        worktreePath,
+        cancelClarificationsReason: "run finished",
+        idleFallbackMessage: "",
+      });
+    } finally {
+      finishManagedPlanCleanup();
+    }
   }
 }
 
@@ -24474,7 +24870,7 @@ async function emitProxyUsage(
   const runAttemptId = info.stampedRunAttemptId?.trim();
   const plannerAgentId = agentLifecycle.usagePlannerAgentId(info.threadId);
   const currentRequestSeq = activeRunBillingState.proxyRequestSeq(info.threadId);
-  const registryStamp = proxyBillingStampRegistry.resolveForRoute(info.threadId, info.role);
+  const registryStamp = info.managedProviderUsage ? undefined : proxyBillingStampRegistry.resolveForRoute(info.threadId, info.role);
   const stampedAgentId = info.stampedAgentId ?? registryStamp?.agentId;
   const stampedBillingRole = info.stampedBillingRole ?? registryStamp?.billingRole;
   const stampedParentToolUseId = info.stampedParentToolUseId ?? registryStamp?.parentToolUseId;
@@ -24526,7 +24922,12 @@ async function emitProxyUsage(
       firstHeadersMs: info.firstHeadersMs,
     }),
     ...(info.firstTokenMs !== undefined && { firstTokenMs: info.firstTokenMs }),
-  });
+  }, info.managedProviderUsage ? {
+    managedClaudeProviderUsage: true,
+    ...(info.candidateModelId && { candidateModelId: info.candidateModelId }),
+    ...(info.endpointFingerprint && { endpointFingerprint: info.endpointFingerprint }),
+    providerName: info.providerName,
+  } : undefined, info.managedBillingRoutes);
   usageLedgerCoordinator.trackUsageUpdate(
     info.threadId,
     billingTask.then(
@@ -24575,7 +24976,10 @@ function recordGatewayProviderUsage(event: import("@eco/gateway").GatewayUsageEv
     process.stderr.write(`[usage] OAuth usage missing account ownership: ${event.sourceEventId}\n`);
     return;
   }
-  const candidate = providerStore
+  const binding = globalClaudeBridgeBindingRegistry.getByBindingId(event.bridgeBindingId);
+  const bound = binding?.managedClaude && event.logicalRequestId
+    ? binding.requestRoutes.get(event.logicalRequestId) : undefined;
+  const candidate = binding?.managedClaude ? undefined : providerStore
     .listCandidateModels(event.providerId)
     .find((model) => model.modelId === event.upstreamModelId);
   let pricingRoute: Parameters<UsageBillingPricingLookup>[0] | undefined = provider
@@ -24586,11 +24990,16 @@ function recordGatewayProviderUsage(event: import("@eco/gateway").GatewayUsageEv
         ...(candidate?.manualSpec && { manualSpec: candidate.manualSpec }),
       }
     : undefined;
+  if (binding?.managedClaude) {
+    // Use the admitted physical endpoint, never another candidate with the same model name.
+    pricingRoute = bound?.provider.id === event.providerId && bound.modelId === event.upstreamModelId
+      ? bound : undefined;
+  }
   const attribution = event.codexTurnMetadata
     ? resolveCodexThreadAttribution(codexThreadMap, event.codexTurnMetadata.threadId)
     : undefined;
   const threadId = event.threadId ?? attribution?.ecoThreadId;
-  if (threadId && conversationStore.getThread(threadId)) {
+  if (!binding?.managedClaude && threadId && conversationStore.getThread(threadId)) {
     try {
       const routes = resolveRuntimeRoutesForThread(threadId).filter(
         (route) => route.provider.id === event.providerId,
@@ -24696,10 +25105,11 @@ function emitUsageUpdatedFromBillingEffects(event: UsageBillingUpdatedEvent): vo
 async function processUsageBilling(
   input: SingleUsageBillingRequest,
   ledgerMetadata?: Record<string, unknown>,
+  boundClaudeRoutes?: readonly RuntimeRoute[],
 ): Promise<UpstreamProxyCallBilling | null> {
   const isAntigravity = input.source === "antigravity";
-  const billingRuntime = isAntigravity
-    ? { runtimeRoutes: [], lookupPricing: lookupUsageBillingPricing }
+  const billingRuntime = isAntigravity || boundClaudeRoutes
+    ? { runtimeRoutes: boundClaudeRoutes ?? [], lookupPricing: lookupUsageBillingPricing }
     : await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
   const accountPlanner = isAntigravity ? undefined : resolveRoleRoutesForThread(input.threadId).find(
     (route) => route.role === "main" && isBuiltInCodexCatalogProvider(route.providerId),
@@ -25045,7 +25455,10 @@ function processSdkRunBilling(input: SdkRunUsageBillingInput): Promise<void> {
   return next;
 }
 async function processSdkRunBillingInOrder(input: SdkRunUsageBillingInput): Promise<void> {
-  const billingRuntime = await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
+  const gatewayOnly = isRecord(input.usagePayload) && input.usagePayload.managedClaudeProviderUsage === true;
+  const billingRuntime = gatewayOnly
+    ? { runtimeRoutes: [], lookupPricing: lookupUsageBillingPricing }
+    : await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
   const resolved = await resolveSdkRunBillingResolution({
     threadId: input.threadId,
     role: input.role,
@@ -25063,11 +25476,13 @@ async function processSdkRunBillingInOrder(input: SdkRunUsageBillingInput): Prom
     ...(input.parentToolUseId && { parentToolUseId: input.parentToolUseId }),
   });
 
-  for (const observation of resolved.observations) {
+  if (!gatewayOnly) for (const observation of resolved.observations) {
     noteUsageBillingObservation(input.threadId, observation);
   }
 
-  await applySdkRunBillingEffects(usageBillingEffectsServices(), resolved.effectsInput);
+  await applySdkRunBillingEffects(usageBillingEffectsServices(), {
+    ...resolved.effectsInput, ...(gatewayOnly && { managedClaudeProviderUsage: true as const }),
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -25421,7 +25836,7 @@ async function buildSdkSessionOptions(
   if (hubInjection) hubRuntimeConfig.mcpServers[MORI_MCP_HUB_SERVER] = hubInjection.sdkEntry;
   const runtimeMcp = prepareMcpSdkConfigForRuntime(hubRuntimeConfig);
   const runtimeMcpServers = [...(hubInjection ? [MORI_MCP_HUB_SERVER] : [])];
-  const enabledSubagents = hydrated?.runtimeConfig?.subagentEnabled ?? defaultSubagentAvailability();
+  const enabledSubagents = liveSubagentAvailability(hydrated);
   const workspacePath =
     thread?.workspacePath ??
     (currentWorkspace?.path && currentWorkspace.path.trim() ? currentWorkspace.path : undefined);
@@ -25465,7 +25880,15 @@ async function buildSdkSessionOptions(
       "Thread orchestration snapshot is missing; select a complete orchestration before running.",
     );
   }
-  const agentSkills = buildRuntimeAgentSkillAssignments(skillConfig.skills, snapshot);
+  // Content-only roles have no Skills grant, including implicit SDK preload from their parent.
+  const canonicalRoles = moriSubagentCanonicalRoles();
+  const legacySkillsSnapshot = snapshot && {
+    ...snapshot, agents: snapshot.agents.filter(({ templateId }) => {
+      const role = canonicalRoles.get(templateId);
+      return !isMoriSubagentRoleId(templateId) && (!role || role.usesLocalCompatibility);
+    }),
+  };
+  const agentSkills = buildRuntimeAgentSkillAssignments(skillConfig.skills, legacySkillsSnapshot);
   await auditThreadPromptCacheBeforeSdkSession({
     threadId,
     orchestrationKey,
@@ -25474,7 +25897,9 @@ async function buildSdkSessionOptions(
     ...(workspacePath ? { workspacePath } : {}),
     includeUserClaudeMd: skillConfig.settingSources.includes("user"),
   });
+  const claudePickerHint = thread?.coreKind === "claude" ? claudePickerSystemContext.get(threadId) : undefined;
   return {
+    ...(claudePickerHint ? { claudePickerHint } : {}),
     settingSources: skillConfig.settingSources,
     skills: skillConfig.skills,
     plugins: browserPlugin?.plugins ?? [],
@@ -28341,7 +28766,7 @@ function emitSettingsUpdated(): void {
   moriAssistantManager?.capabilitiesChangedAll();
   const { digest } = computeGlobalSettingsDigest({
     modelSettings: getModelSettingsSnapshot(),
-    workflowSettings: workflowSettingsStore.get(),
+    workflowSettings: projectLiveWorkflowDefaults(workflowSettingsStore.get()),
   });
   desktopEventCenter.publishSettingsUpdated({
     threadId: "settings",
@@ -28489,14 +28914,19 @@ function startRuntimeProxy(
   proxyThreadOptions?: { emitRequestActivity?: boolean; runAttemptId?: string },
 ): Promise<Awaited<ReturnType<typeof startAnthropicModelProxy>>> {
   return (async () => {
-    const contextByRole = await resolveContextTokensByRole(
-      routes,
-      pricingCache,
-      workflowSettingsStore.get().contextWindowLimitTokens,
-    );
+    const workflow = workflowSettingsStore.get();
+    const contextByRole = await resolveContextTokensByRole(routes, pricingCache, workflow.contextWindowLimitTokens);
     const threadId = context?.threadId?.trim();
     const runAttemptId = context?.runAttemptId?.trim() || proxyThreadOptions?.runAttemptId?.trim();
+    const thread = threadId ? conversationStore.getThread(threadId) : undefined;
+    const managedClaude = !!thread && isManagedClaudePlanThread(thread) &&
+      routes.some(route => route.role === "main") &&
+      routes.some(route => route.role !== "main" && route.role !== "vision");
     const options: AnthropicProxyStartOptions = {
+      ...(managedClaude && {
+        resolveManagedClaudeCandidate: (id: string) => resolveCandidateModelRequestRoute(providerStore, id),
+        managedClaudeDynamicOutput: workflow.maxOutputLimitTokens === "dynamic",
+      }),
       ...(threadId ? { resolveRequestRole: (headers: Headers) => {
         const agentId = headers.get("x-claude-code-agent-id")?.trim() || headers.get("x-eco-agent-id")?.trim();
         return agentId ? subagentMetricsRegistry.roleForAgentId(threadId, agentId) : undefined;
@@ -28505,8 +28935,8 @@ function startRuntimeProxy(
       ...(runAttemptId && { runAttemptId }),
       ...(attachments && attachments.length > 0 && { pendingImages: attachments }),
       ...(threadId && {
-        onMessagesRequest: ({ role, requestHeaders }) => {
-          const explicitAgentId = resolveExplicitBridgeRequestAgentId(role, requestHeaders);
+        onMessagesRequest: ({ role, requestHeaders, managedOwner }) => {
+          const explicitAgentId = managedOwner ? managedOwner.agentId : resolveExplicitBridgeRequestAgentId(role, requestHeaders);
           if (!explicitAgentId && isSubagentBillingRole(role)) {
             logEcoDiag("bridge.missing_claude_agent_id_header", {
               threadId: shortThreadId(threadId),
@@ -28543,8 +28973,8 @@ function startRuntimeProxy(
             ...(route.modelsDevMapping && { mapping: route.modelsDevMapping }),
           });
           const compactionContextTokens = route.manualSpec?.contextTokens ?? catalog?.limits.contextTokens;
-          return runtimeRouteToProxyRoute(route, {
-            globalMaxOutputTokens: workflowSettingsStore.get().maxOutputLimitTokens,
+          const proxyRoute = runtimeRouteToProxyRoute(route, {
+            globalMaxOutputTokens: workflow.maxOutputLimitTokens,
             ...(contextTokens !== undefined && { contextTokens }),
             ...(compactionContextTokens !== undefined && { compactionContextTokens }),
             contextTokensResolved: (route.manualSpec?.contextTokens ?? 0) > 0 || (catalog?.limits.contextTokens ?? 0) > 0,
@@ -28552,6 +28982,14 @@ function startRuntimeProxy(
               catalogMaxOutputTokens: catalog.limits.maxOutputTokens,
             }),
           });
+          if (!managedClaude) return proxyRoute;
+          const candidate = route.candidateModelId ? providerStore.getCandidateModel(route.candidateModelId) : undefined;
+          if (!candidate || candidate.providerId !== route.provider.id || candidate.modelId !== route.modelId ||
+              candidate.baseUrl !== route.provider.baseUrl ||
+              resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat) !== candidate.apiCompat) {
+            throw new Error("Claude 子代理的候选端点已改变或不完整。请重新选择；没有发送请求。");
+          }
+          return { ...proxyRoute, endpointFingerprint: projectSubagentEndpointFingerprint(candidate) };
         }),
       ),
       options,

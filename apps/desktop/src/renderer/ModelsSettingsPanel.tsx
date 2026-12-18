@@ -107,7 +107,7 @@ export type ModelsSettingsTab =
   | "cursorApiKeys"
   | "antigravityAccounts";
 
-type RuntimeConfigTab = "defaults" | "prompt" | "orchestration";
+type RuntimeConfigTab = "defaults" | "prompt";
 
 export interface ModelsSettingsPanelProps {
   settings: ModelSettingsSnapshot;
@@ -354,7 +354,6 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   const runtimeConfigTabItems: Array<{ id: RuntimeConfigTab; label: string }> = [
     { id: "defaults", label: t("settings.models.runtimeConfigTab.defaults") },
     { id: "prompt", label: t("settings.models.runtimeConfigTab.prompt") },
-    { id: "orchestration", label: t("settings.models.runtimeConfigTab.subagent") },
   ];
   const resolvedInitialTab =
     mode === "providerSettings"
@@ -1100,36 +1099,6 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
                       ))}
                   </ComposerFieldSelect>
                 </label>
-                <label className="settings-global-orchestration-row">
-                  <span className="settings-global-orchestration-label">
-                    {t("composer.route.subagentOrchestration")}
-                  </span>
-                  <ComposerFieldSelect
-                    value={
-                      defaultOrchestrationDraft.subagents.mode === "none"
-                        ? "__none__"
-                        : defaultOrchestrationDraft.subagents.orchestrationId
-                    }
-                    disabled={busy}
-                    searchable
-                    searchPlaceholder={t("composer.fieldSelect.searchSubagent")}
-                    onChange={(value) =>
-                      updateDefaultOrchestrationDraft({
-                        subagents:
-                          value === "__none__"
-                            ? { mode: "none" }
-                            : { mode: "orchestration", orchestrationId: value },
-                      })
-                    }
-                  >
-                    <option value="__none__">{t("composer.route.noSubagents")}</option>
-                    {settings.subagentOrchestrations.map((orchestration) => (
-                      <option key={orchestration.id} value={orchestration.id}>
-                        {orchestration.name} ({orchestration.agents.length})
-                      </option>
-                    ))}
-                  </ComposerFieldSelect>
-                </label>
               </div>
             </section>
           ) : (
@@ -1138,7 +1107,6 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
               mainModel={defaultOrchestrationDraft.mainModel}
               mcpServers={mcpServers}
               busy={busy}
-              activeScope={runtimeConfigTab}
               onRegistryChange={refreshSettings}
               onSavingChange={onSavingChange}
               onErrorMessage={(message: string) => showProviderTestMessage("error", message)}

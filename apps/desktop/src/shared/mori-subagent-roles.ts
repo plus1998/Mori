@@ -7,8 +7,6 @@ export interface MoriSubagentRole {
   updatedAt: string;
   /** Existing local template settings are kept locally and applied only where supported. */
   usesLocalCompatibility?: true;
-  /** Local read-only presentation of a built-in role; never part of sync. */
-  builtIn?: true;
 }
 
 export interface MoriSubagentRoleInput {

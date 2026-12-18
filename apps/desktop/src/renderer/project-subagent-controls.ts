@@ -26,7 +26,7 @@ export function projectSubagentReferences(view: Snapshot | undefined, zh: boolea
   const invalid = new Set(view.issues.map(issue => issue.roleId));
   const hints = roleHints(view.definitions.map(def => ({
     id: def.roleId, name: def.name, ...(def.description ? { description: def.description } : {}),
-  })), zh ? "内置" : "Built-in");
+  })));
   return view.definitions.flatMap(def => {
     const selected = enabled.get(def.roleId);
     if (!selected || invalid.has(def.roleId) || !canMentionSubagentName(def.name)) return [];
@@ -43,7 +43,6 @@ export function useProjectSubagentControls({
   coreKind,
   threadId,
   previewModel,
-  orchestrationId,
   enabled,
   refreshEpoch,
   zh,
@@ -52,7 +51,6 @@ export function useProjectSubagentControls({
   coreKind: Scope["coreKind"];
   threadId: string | undefined;
   previewModel: ModelRef | undefined;
-  orchestrationId?: string | undefined;
   enabled: boolean;
   refreshEpoch: object;
   zh: boolean;
@@ -60,7 +58,6 @@ export function useProjectSubagentControls({
   const payload = JSON.stringify(workspacePath ? {
     workspacePath, coreKind, ...(threadId ? { threadId } : {}),
     ...(previewModel ? { mainModel: previewModel } : {}),
-    ...(orchestrationId ? { orchestrationId } : {}),
   } : null);
   const scope = useMemo(() => JSON.parse(payload) as Scope | null, [payload]);
   const [staged, setStaged] = useState<{ scope: Scope; view: Snapshot }>();
@@ -225,6 +222,10 @@ export function subagentIssueText(code: string, zh: boolean): string {
     "account-missing": ["未选择所需的账号授权。", "The required account authorization is missing."],
     "unverified-route": ["当前主子模型组合尚未验证。", "This main model and SubAgents combination has not been verified."],
     "incompatible-route": ["此模型与当前主模型或 Harness 不兼容。", "This model is incompatible with the main model or Harness."],
+    "claude-context-too-small": [
+      "Claude 子代理的主子模型与全局上下文上限都须至少为 100k tokens。",
+      "Claude SubAgents need at least 100k context tokens on both models and in the global limit.",
+    ],
     "account-unavailable": ["绑定账号不可用。", "The selected account is unavailable."],
     "login-account-mismatch": ["此角色必须使用当前 Codex Login 账号。", "This role must use the current Codex Login account."],
     "login-provider-mismatch": ["Codex Login 的 SubAgents 不能使用其他提供商。", "Codex Login SubAgents cannot use another provider."],

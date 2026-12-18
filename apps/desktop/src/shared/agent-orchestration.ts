@@ -269,6 +269,7 @@ const MAIN_CODING_TOOLS: ToolPolicy = {
   network: { webSearch: true, webFetch: true },
 };
 
+/** Historical Mori templates. Only materialize by explicit stored reference, never as discovery. */
 export function createBuiltInAgentTemplates(): AgentTemplate[] {
   return [
     {
@@ -355,18 +356,16 @@ export function createBuiltInAgentTemplates(): AgentTemplate[] {
   ];
 }
 
-/** Merge store/user templates with built-ins without duplicate ids. User entries win. */
+/** Reserved Mori identities from older releases, not names or Harness roles. */
+const retiredMoriTemplateIds: ReadonlySet<string> = new Set(Object.values(CODING_AGENT_TEMPLATE_IDS));
+export function isRetiredMoriTemplateId(id: string): boolean {
+  return retiredMoriTemplateIds.has(id);
+}
+
+/** The selectable catalog never supplies compatibility presets, even from a stale registry. */
 export function resolveAgentTemplateCatalog(templates: readonly AgentTemplate[] = []): AgentTemplate[] {
-  const byId = new Map<string, AgentTemplate>();
-  for (const template of templates) {
-    byId.set(template.id, template);
-  }
-  for (const template of createBuiltInAgentTemplates()) {
-    if (!byId.has(template.id)) {
-      byId.set(template.id, template);
-    }
-  }
-  return [...byId.values()];
+  return [...new Map(templates.filter(template => !isRetiredMoriTemplateId(template.id))
+    .map(template => [template.id, template])).values()];
 }
 
 export function buildResourcesFromRouteProfile(

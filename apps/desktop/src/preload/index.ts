@@ -291,8 +291,6 @@ import {
   type ProviderDeleteResult,
   type RouteCapabilityHint,
   type RoutePricingHint,
-  type RouteProfileInput,
-  type RouteProfileView,
   type RunPackageScriptRequest,
   type RuntimeRoleRouteConfig,
   type SavePackageScriptArgsRequest,
@@ -309,7 +307,6 @@ import {
   type StorageCleanupResult,
   type StorageCleanupProgress,
   type StorageUsageSnapshot,
-  type SubagentOrchestrationResource,
   type TerminalInputRequest,
   type TerminalListRequest,
   type TerminalResizeRequest,
@@ -319,8 +316,6 @@ import {
   type TerminalStreamEvent,
   type TestProviderConnectionRequest,
   type TestProviderConnectionResult,
-  type TestRoleRoutesRequest,
-  type TestRoleRoutesResult,
   type ThreadAppliedDiffResult,
   type ThreadApprovalNotificationRequest,
   type ThreadApprovalNotificationResult,
@@ -672,6 +667,12 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, payload: { accountId: string }) => callback(payload);
     ipcRenderer.on(IPC_CHANNELS.antigravityModelsRefreshed, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.antigravityModelsRefreshed, listener);
+  },
+  getAntigravityManagedAgents(request: import("../shared/antigravity-agent-management").AntigravityAgentsViewRequest): Promise<import("../shared/antigravity-agent-management").AntigravityAgentsManagedView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityManagedAgentsGet, request);
+  },
+  manageAntigravityAgent(request: import("../shared/antigravity-agent-management").AntigravityAgentManagementRequest): Promise<import("../shared/antigravity-agent-management").AntigravityAgentManagementResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityManagedAgentApply, request);
   },
   listAntigravityAgents(accountId?: string, workspacePath?: string): Promise<import("../shared/ipc").AntigravityAgentsListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAgentsList, accountId, workspacePath);
@@ -1277,15 +1278,6 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.openAIAccountsWebLoginResult, listener);
     return () => ipcRenderer.off(IPC_CHANNELS.openAIAccountsWebLoginResult, listener);
   },
-  testRouteProfile(request: TestRoleRoutesRequest): Promise<TestRoleRoutesResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.modelRouteProfileTest, request);
-  },
-  saveRouteProfile(profile: RouteProfileInput): Promise<RouteProfileView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.modelRouteProfileSave, profile);
-  },
-  deleteRouteProfile(profileId: string): Promise<{ ok: true }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.modelRouteProfileDelete, profileId);
-  },
   listMediaCandidates(
     capability: import("../shared/media-candidates").MediaCapability,
   ): Promise<import("../shared/media-candidates").MediaCandidateOption[]> {
@@ -1356,14 +1348,6 @@ const api = {
   },
   deleteMainAgentPrompt(promptId: string): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.mainAgentPromptDelete, promptId);
-  },
-  saveSubagentOrchestration(
-    orchestration: SubagentOrchestrationResource,
-  ): Promise<SubagentOrchestrationResource> {
-    return ipcRenderer.invoke(IPC_CHANNELS.subagentOrchestrationSave, orchestration);
-  },
-  deleteSubagentOrchestration(orchestrationId: string): Promise<{ ok: true }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.subagentOrchestrationDelete, orchestrationId);
   },
   updateThreadRuntimeConfig(request: ThreadUpdateRuntimeConfigRequest): Promise<{ thread: ThreadSummary }> {
     return ipcRenderer.invoke(IPC_CHANNELS.threadUpdateRuntimeConfig, request);

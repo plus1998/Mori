@@ -20,10 +20,11 @@ export interface PromptCacheOrchestrationLabel {
   orchestrationName: string;
 }
 
-export type PromptCacheConfigDriftKind = "orchestration" | "main_model" | "system_prompt" | "mcp" | "skills";
+export type PromptCacheConfigDriftKind = "orchestration" | "subagents" | "main_model" | "system_prompt" | "mcp" | "skills";
 
 export interface PromptCacheRuntimeSignature {
   orchestrationKey: string;
+  subagentsKey: string;
   mainAgentModelKey: string;
   mainAgentSystemPromptPreset: ResolvedOrchestrationSnapshot["mainAgent"]["systemPromptPreset"] | "";
   mcpServerKeys: string[];
@@ -96,7 +97,12 @@ export function resolvePromptCacheRuntimeSignature(input: {
   availableMcpServerKeys: readonly string[];
 }): PromptCacheRuntimeSignature {
   const snapshot = resolveThreadOrchestrationSnapshot(input.settings, input.runtimeConfig);
-  const orchestrationKey = buildOrchestrationRuntimeKey(snapshot, input.runtimeConfig.orchestrationSelection);
+  // A change confined to enabled roles is not a model/provider switch.
+  // Dormant legacy rows are not part of the prompt sent to Codex.
+  const orchestrationKey = buildOrchestrationRuntimeKey(
+    snapshot ? { ...snapshot, agents: [] } : undefined, input.runtimeConfig.orchestrationSelection,
+  );
+  const subagentsKey = stableJson(JSON.parse(JSON.stringify(snapshot?.agents.filter(agent => agent.enabled) ?? [])));
   const mainAgentModelKey = buildMainAgentModelKey(
     resolveEffectiveMainAgentModel(snapshot, input.runtimeConfig),
   );
@@ -114,7 +120,7 @@ export function resolvePromptCacheRuntimeSignature(input: {
     .filter(([, enabled]) => enabled)
     .map(([key]) => key)
     .sort();
-  return { orchestrationKey, mainAgentModelKey, mainAgentSystemPromptPreset, mcpServerKeys, skillKeys };
+  return { orchestrationKey, subagentsKey, mainAgentModelKey, mainAgentSystemPromptPreset, mcpServerKeys, skillKeys };
 }
 
 function resolveEffectiveMainAgentModel(
@@ -140,6 +146,9 @@ export function diffPromptCacheRuntimeSignatures(
   const kinds: PromptCacheConfigDriftKind[] = [];
   if (baseline.orchestrationKey !== current.orchestrationKey) {
     kinds.push("orchestration");
+  }
+  if (baseline.subagentsKey !== current.subagentsKey) {
+    kinds.push("subagents");
   }
   if (baseline.mainAgentModelKey !== current.mainAgentModelKey) {
     kinds.push("main_model");
@@ -220,6 +229,9 @@ function formatPromptCacheDriftChangeParts(
     parts.push(
       orchestrationLabel ? formatPromptCacheOrchestrationSwitchPhrase(orchestrationLabel) : "编排组合已变更",
     );
+  }
+  if (kinds.includes("subagents")) {
+    parts.push("SubAgents 配置已变更");
   }
   if (kinds.includes("main_model")) {
     parts.push("主代理模型或思考强度已变更");

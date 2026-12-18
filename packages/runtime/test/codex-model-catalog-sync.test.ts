@@ -263,14 +263,6 @@ test("collectCodexGatewayCatalogRoutes expands providers and prioritizes effecti
         ],
       },
     ],
-    routeConfigs: [
-      {
-        providerId: "deepseek",
-        modelId: "deepseek-v4-flash",
-        apiCompat: "openai_chat_completions",
-        displayName: "route config",
-      },
-    ],
     effectiveRoutes: [
       {
         providerId: "deepseek",

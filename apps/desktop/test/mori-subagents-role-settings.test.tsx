@@ -60,17 +60,3 @@ test("migrated local permissions are preserved and not described as read-only", 
   expect(en).toContain("existing permissions and skills on this device");
   expect(en).not.toContain("only gets workspace read access");
 });
-
-test("built-in roles show their fields but cannot be edited or saved", () => {
-  const editor = <MoriSubagentRoleEditor role={{
-    id: "builtin-architect", name: "Architect", description: "Review structure", instructions: "Read before reporting.",
-    updatedAt: "2026-12-17T03:00:00.000Z", builtIn: true,
-  }} busy={false} error={false} onSave={() => {}} onCancel={() => {}} />;
-  const zh = renderLocalized(editor, "zh-CN");
-  const en = renderLocalized(editor, "en-US");
-  expect(zh).toContain("内置角色可以查看，不能修改或删除");
-  expect(en).toContain("Architect");
-  expect(en.match(/readonly=""/gi)).toHaveLength(3);
-  expect(en).not.toContain('type="submit"');
-  expect(en).not.toContain("builtin-architect");
-});

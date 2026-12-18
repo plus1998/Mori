@@ -644,11 +644,10 @@ export function buildResponsesInputTokensUrl(
   baseUrl: string,
   requestPath?: string,
   version?: string,
+  versionPolicy?: "append" | "none",
 ): string {
-  return `${buildProviderRequestBaseUrl(
-    baseUrl,
-    resolveRequestPathForApiCompat(requestPath, "openai_responses"),
-  )}/${normalizeApiVersion(version)}/responses/input_tokens`;
+  const root = buildProviderRequestBaseUrl(baseUrl, resolveRequestPathForApiCompat(requestPath, "openai_responses"));
+  return root + (versionPolicy === "none" ? "" : "/" + normalizeApiVersion(version)) + "/responses/input_tokens";
 }
 
 /** OpenAI Responses runtime/test URL. */

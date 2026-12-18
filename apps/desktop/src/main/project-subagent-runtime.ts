@@ -1,3 +1,5 @@
+import { CLAUDE_SUBAGENT_COMPACT_WINDOW_MIN } from "@eco/shared";
+import { createBuiltInAgentTemplates, isRetiredMoriTemplateId } from "../shared/agent-orchestration";
 import { isMoriSubagentRoleId } from "../shared/mori-subagent-roles";
 import { createHash } from "node:crypto";
 import type { CoreKind } from "@eco/runtime/core-runtime";
@@ -21,6 +23,8 @@ import { createProjectSubagentTurnGate } from "./project-subagent-turn-gate";
 export interface ProjectSubagentCatalog {
   getProvider(id: string): ProviderConfigView | undefined;
   getCandidateModel(id: string): CandidateModelView | undefined;
+  getClaudeCandidateContextTokens?(candidate: CandidateModelView): number | undefined;
+  claudeContextWindowLimit?: number;
   oauthAccountAvailable?(id: string): boolean;
   listOAuthSubagentAccounts?(): readonly { id: string; name: string }[];
   getOAuthSubagentModels?(id: string): readonly { modelId: string; displayName: string; reasoningEfforts?: readonly string[] }[] | undefined;
@@ -86,6 +90,25 @@ export function projectSubagentDefinitions(
     if (!existingTemplates.has(template.id)) add(template.id, templateKey(template));
   }
   return [...definitions.values()];
+}
+
+/** Only a persisted choice in this scope can bring back its precise historical
+ * definition. A default snapshot, a role name, or a stale UI is not a choice. */
+export function scopedProjectSubagentDefinitions(
+  snapshot: ResolvedOrchestrationSnapshot | undefined,
+  templates: readonly AgentTemplate[],
+  canonicalRoles: ReadonlyMap<string, { usesLocalCompatibility?: true }>,
+  coreKind: CoreKind,
+  savedRoles: readonly ProjectSubagentRole[] = [],
+): ProjectSubagentDefinition[] {
+  const catalog = templates.filter(t => !isRetiredMoriTemplateId(t.id));
+  const chosen = new Set(savedRoles.map(r => r.roleId));
+  const legacyIds = new Set(savedRoles.map(r => r.roleId.split("/")[0]!).filter(isRetiredMoriTemplateId));
+  if (legacyIds.size) catalog.push(...createBuiltInAgentTemplates().filter(t => legacyIds.has(t.id)));
+  const scopedSnapshot = snapshot && { ...snapshot, agents: snapshot.agents.filter(a =>
+    !isRetiredMoriTemplateId(a.templateId) || chosen.has(projectSubagentRoleId(a.templateId, a.agentKey))) };
+  return projectSubagentDefinitions(scopedSnapshot, catalog, canonicalRoles, coreKind)
+    .filter(d => !isRetiredMoriTemplateId(d.templateId) || chosen.has(d.roleId));
 }
 
 /**
@@ -163,27 +186,6 @@ function asProjectModel(ref: ModelRef, catalog: ProjectSubagentCatalog): Project
   };
 }
 
-export function seedProjectSubagentRoles(
-  definitions: readonly ProjectSubagentDefinition[],
-  snapshot: ResolvedOrchestrationSnapshot | undefined,
-  catalog: ProjectSubagentCatalog,
-  enabled: ThreadRuntimeConfig["subagentEnabled"] | undefined,
-): ProjectSubagentRole[] {
-  return definitions.map((def) => {
-    const existing = snapshot?.agents.find(
-      (agent) => agent.agentKey === def.agentKey && agent.templateId === def.templateId,
-    );
-    const previouslyEnabled = existing?.enabled === true &&
-      (!enabled || !(def.agentKey in enabled) || enabled[def.agentKey as keyof typeof enabled] === true);
-    return {
-      roleId: def.roleId, enabled: previouslyEnabled,
-      selection: existing
-        ? { mode: "explicit", model: asProjectModel(existing.modelRef, catalog) }
-        : { mode: "follow-main" },
-    };
-  });
-}
-
 function resolve(model: ProjectSubagentModelRef, catalog: ProjectSubagentCatalog): ProjectSubagentResolution {
   const provider = catalog.getProvider(model.providerId);
   if (!provider) return { issue: "provider-missing" };
@@ -239,6 +241,24 @@ export function rebindCodexLoginFollowingRoles(
       ? { ...agent, modelRef: { ...nextMain } }
       : agent);
   return { ...config, resolvedOrchestrationSnapshot: { ...snapshot, agents } };
+}
+
+function verifiedClaudeApiRoute(model: ProjectSubagentModelRef, catalog: ProjectSubagentCatalog): boolean {
+  const provider = catalog.getProvider(model.providerId);
+  return Boolean(provider?.enabled && !provider.credentialError &&
+    (!provider.authMethod || provider.authMethod === "api_key") && model.candidateModelId && !model.accountId);
+}
+
+function insufficientClaudeContext(
+  main: ProjectSubagentModelRef, child: ProjectSubagentModelRef, catalog: ProjectSubagentCatalog,
+): boolean {
+  const context = (ref: ProjectSubagentModelRef) => {
+    const candidate = ref.candidateModelId ? catalog.getCandidateModel(ref.candidateModelId) : undefined;
+    return candidate ? candidate.manualSpec?.contextTokens ?? candidate.resolvedContextTokens ??
+      catalog.getClaudeCandidateContextTokens?.(candidate) : undefined;
+  };
+  return [catalog.claudeContextWindowLimit, context(main), context(child)]
+    .some((tokens) => tokens !== undefined && tokens > 0 && tokens < CLAUDE_SUBAGENT_COMPACT_WINDOW_MIN);
 }
 
 function shareVerifiedApiEndpoint(
@@ -368,8 +388,11 @@ export function listEligibleProjectSubagentCandidates(
     const child = resolve(asProjectModel({
       providerId: candidate.providerId, modelId: candidate.modelId, candidateModelId: candidate.id,
     }, catalog), catalog);
-    return !("issue" in child) && child.source === "api" && shareVerifiedApiEndpoint(main.model, child.model, catalog)
-      ? [candidate.id] : [];
+    return !("issue" in child) && child.source === "api" &&
+      (coreKind === "claude"
+        ? verifiedClaudeApiRoute(main.model, catalog) && verifiedClaudeApiRoute(child.model, catalog) &&
+          !insufficientClaudeContext(main.model, child.model, catalog)
+        : shareVerifiedApiEndpoint(main.model, child.model, catalog)) ? [candidate.id] : [];
   });
 }
 
@@ -447,10 +470,16 @@ export function inspectProjectSubagents(input: {
           return compatibleCodexGatewayModels(main, child, catalog);
         }
         if (main.source !== "api" || child.source !== "api") return "unverified";
-        return shareVerifiedApiEndpoint(main.model, child.model, catalog) ? "verified" : "unverified";
+        const compatible = coreKind === "claude"
+          ? verifiedClaudeApiRoute(main.model, catalog) && verifiedClaudeApiRoute(child.model, catalog)
+          : shareVerifiedApiEndpoint(main.model, child.model, catalog);
+        return compatible ? "verified" : "unverified";
       },
     });
     if (issue) return [issue];
+    if (coreKind === "claude" && main && !("issue" in main) && insufficientClaudeContext(
+      main.model, role.selection.mode === "explicit" ? role.selection.model : main.model, catalog,
+    )) return [{ roleId: role.roleId, code: "claude-context-too-small" }];
     if (role.selection.mode === "explicit" && role.selection.model.codexGatewayReasoningEffort !== undefined) {
       const model = role.selection.model;
       const effort = model.codexGatewayReasoningEffort;
@@ -542,6 +571,7 @@ export function projectSubagentIssueMessage(issue: ProjectSubagentIssue): string
     "gateway-reasoning-effort-unavailable": "此子模型的已选推理档位无法核验，请改为模型默认或重选",
     "unverified-route": "当前模型组合还没有通过线路验证",
     "incompatible-route": "当前模型或协议不兼容",
+    "claude-context-too-small": `Claude 独立压缩要求主模型、子模型和全局上限都至少为 ${CLAUDE_SUBAGENT_COMPACT_WINDOW_MIN} tokens`,
   };
   return messages[issue.code];
 }

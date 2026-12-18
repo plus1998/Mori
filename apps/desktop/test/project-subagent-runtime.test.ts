@@ -4,7 +4,7 @@ import { createBuiltInAgentTemplates, type ResolvedOrchestrationSnapshot } from 
 import type { CandidateModelView, ProviderConfigView } from "../src/shared/ipc";
 import {
   inspectProjectSubagents, listCodexGatewaySubagentChoices, listEligibleProjectSubagentCandidates, materializeProjectSubagents, mergeCodexNativeSubagentDefaults, projectSubagentDefinitions,
-  projectSubagentEndpointFingerprint, seedProjectSubagentRoles, withProjectSubagentCandidateSnapshot, rebindCodexLoginFollowingRoles, type ProjectSubagentCatalog,
+  projectSubagentEndpointFingerprint, withProjectSubagentCandidateSnapshot, rebindCodexLoginFollowingRoles, type ProjectSubagentCatalog,
 } from "../src/main/project-subagent-runtime";
 import { type ProjectSubagentRole } from "../src/shared/project-subagent-config";
 
@@ -80,8 +80,6 @@ test("explicit override only changes the selected role and carries no main crede
   expect(next.agents.map(({ agentKey, modelRef }) => [agentKey, modelRef.candidateModelId])).toEqual([
     ["reviewer", child.id], ["coder", parent.id],
   ]);
-  const seeds = seedProjectSubagentRoles(definitions, next, scope([parent, child]), undefined);
-  expect(seeds.find(({ roleId }) => roleId === role.roleId)?.selection).toEqual(explicit.selection);
   expect(next.agents.every(({ tools }) => tools.delegation?.enabled === false)).toBeTrue();
   expect(next.agents.every(({ tools }) => tools.disallowed.includes("Write") && tools.disallowed.includes("SendMessage")
     && tools.bash?.enabled === false && tools.filesystem?.write === "none" && tools.network?.webSearch === false)).toBeTrue();
@@ -320,8 +318,6 @@ test("Codex defines three native roles separately; they stay off until selected 
   expect(native.every(def => def.template?.prompt === "" && def.template.builtIn)).toBe(true);
   expect(codex.some(def => def.agentKey === "explore" && def.source !== "codex-native")).toBe(true);
   expect(definitions.filter(def => def.source === "codex-native")).toEqual([]);
-  const seeded = seedProjectSubagentRoles(codex, undefined, scope([parent, child]), undefined);
-  expect(seeded.every(role => !role.enabled && role.selection.mode === "follow-main")).toBe(true);
   const worker = native[2]!;
   const enabled: ProjectSubagentRole = { roleId: worker.roleId, enabled: true, selection: { mode: "follow-main" } };
   expect(inspectProjectSubagents({
@@ -478,4 +474,60 @@ test("an implicit Codex role can be explicitly picked on the first turn without 
   expect(picked.claim("default").ok).toBe(false);
   expect(picked.claim("worker").ok).toBe(true);
   expect(picked.claim("worker").ok).toBe(false);
+});
+
+test("discovery ignores retired Mori IDs in stale inputs; only a saved exact reference gets its legacy definition", async () => {
+  const { scopedProjectSubagentDefinitions } = await import("../src/main/project-subagent-runtime");
+  const sameName = { ...templates[2]!, id: "user.mine", name: "Coder", source: "user" as const, builtIn: false };
+  const canonical = new Map([[sameName.id, {}]]);
+  const stale = [...templates, sameName];
+  const snapshot = { agents: templates.map(t => ({templateId:t.id, agentKey:t.id.split(".").at(-1)!})) } as ResolvedOrchestrationSnapshot;
+  for (const harness of ["codex", "claude", "pi"] as const) {
+    const fresh = scopedProjectSubagentDefinitions(snapshot, stale, canonical, harness);
+    expect(fresh.filter(d=>d.source === "codex-native").map(d=>d.name)).toEqual(harness === "codex" ? ["default","explorer","worker"] : []);
+    expect(fresh.filter(d=>d.source !== "codex-native").map(d=>d.templateId)).toEqual([sameName.id]);
+    const saved = { roleId:"builtin.coding.coder/coder", enabled:true, selection:{mode:"follow-main"} } as const;
+    const old = scopedProjectSubagentDefinitions(undefined, [sameName], canonical, harness, [saved]);
+    const picked = old.filter(d=>d.source === "legacy");
+    expect(picked.map(d=>[d.roleId,d.template?.prompt])).toEqual([[saved.roleId,templates[2]!.prompt]]);
+  }
+});
+
+test("Claude reuses compatible API candidates across suppliers with the same model name without changing Pi", () => {
+  const secondProvider = { ...provider, id: "supplier-b", baseUrl: "https://example.com", hasApiKey: true };
+  const secondary = { ...parent, id: "candidate-b", providerId: secondProvider.id, baseUrl: secondProvider.baseUrl,
+    apiCompat: "anthropic" as const };
+  const candidates = [parent, secondary];
+  const base = scope(candidates);
+  const cross = { ...explicit, selection: { mode: "explicit" as const, model: asRef(secondary) } };
+  const catalog = (enabled: boolean) => withProjectSubagentCandidateSnapshot({
+    ...base, getProvider: (id) => id === secondProvider.id ? { ...secondProvider, enabled } : base.getProvider(id),
+  }, candidates);
+  expect(listEligibleProjectSubagentCandidates("claude", asRef(parent), catalog(true), candidates)).toEqual([parent.id, secondary.id]);
+  expect(listEligibleProjectSubagentCandidates("claude", asRef(parent), catalog(false), candidates)).toEqual([parent.id]);
+  expect(inspectProjectSubagents({ coreKind: "claude", roles: [cross], definitions, mainModel: asRef(parent),
+    catalog: catalog(true) })).toEqual([]);
+  expect(inspectProjectSubagents({ coreKind: "claude", roles: [cross], definitions, mainModel: asRef(parent),
+    catalog: catalog(false) })).toEqual([{ roleId: role.roleId, code: "provider-disabled" }]);
+  expect(run(catalog(true), [cross])).toEqual([{ roleId: role.roleId, code: "unverified-route" }]);
+});
+
+test("Claude picker and saved-role inspection use the 100k floor without affecting Pi", () => {
+  const main = { ...parent, manualSpec: { contextTokens: 200_000 } };
+  const small = { ...child, manualSpec: { contextTokens: 32_000 }, resolvedContextTokens: 240_000 };
+  const boundary = { ...child, id: "at-floor" };
+  const candidates = [main, small, boundary];
+  const catalog = { ...scope(candidates), claudeContextWindowLimit: 150_000,
+    getClaudeCandidateContextTokens: () => 100_000 };
+  expect(listEligibleProjectSubagentCandidates("claude", asRef(main), catalog, candidates)).toEqual([main.id, boundary.id]);
+  expect(listEligibleProjectSubagentCandidates("pi", asRef(main), catalog, candidates)).toEqual(candidates.map(c => c.id));
+  const issues = (roles: ProjectSubagentRole[], limit = catalog.claudeContextWindowLimit) => inspectProjectSubagents({
+    coreKind: "claude", roles, definitions, mainModel: asRef(main), catalog: { ...catalog, claudeContextWindowLimit: limit },
+  });
+  const selection = (item: CandidateModelView): ProjectSubagentRole =>
+    ({ ...explicit, selection: { mode: "explicit", model: asRef(item) } });
+  expect(issues([selection(small)])).toEqual([{ roleId: role.roleId, code: "claude-context-too-small" }]);
+  expect(issues([selection(boundary)])).toEqual([]);
+  expect(issues([{ ...explicit, selection: { mode: "follow-main" } }], 99_999))
+    .toEqual([{ roleId: role.roleId, code: "claude-context-too-small" }]);
 });

@@ -54,6 +54,7 @@ export interface EcoProviderForGateway {
     baseUrl?: string;
     requestPath?: string;
     version?: string;
+    versionPolicy?: GatewayProvider["versionPolicy"];
     apiCompat?: UpstreamApiCompat;
     tokenCountMode?: ProviderTokenCountMode;
     maxOutputTokens?: number;
@@ -274,11 +275,12 @@ export class EcoGatewayLifecycle {
             })) ?? [],
           prepareClaudeMessages:
             this.options.prepareClaudeMessages ??
-            (async ({ path, requestUrl, body, model, headers, candidateRoute }) => {
+            (async ({ path, requestUrl, signal, body, model, headers, candidateRoute }) => {
               const { prepareClaudeBridgeMessagesRequest } = await import("./anthropic-proxy");
               return prepareClaudeBridgeMessagesRequest({
                 path,
                 ...(requestUrl ? { requestUrl } : {}),
+                ...(signal ? { signal } : {}),
                 body,
                 requestedModel: model,
                 candidateRoute,
@@ -514,11 +516,14 @@ export function buildGatewayProvidersFromEcoProviders(
           .map((model) => [
             model.modelId,
             {
-              baseUrl: normalizeGatewayBaseUrl(model.baseUrl!, model.version),
+              baseUrl: model.versionPolicy === "none"
+                ? model.baseUrl!.trim().replace(/\/+$/, "")
+                : normalizeGatewayBaseUrl(model.baseUrl!, model.version),
               ...(model.requestPath !== undefined
                 ? { requestPath: normalizeGatewayRequestPath(model.requestPath) }
                 : {}),
               version: normalizeGatewayApiVersion(model.version),
+              ...(model.versionPolicy && { versionPolicy: model.versionPolicy }),
               upstreamKind: mapApiCompatToUpstreamKind(model.apiCompat!),
               ...(model.tokenCountMode ? { tokenCountMode: model.tokenCountMode } : {}),
             },

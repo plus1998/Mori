@@ -85,6 +85,50 @@ describe("project subagent turn gate", () => {
   });
 });
 
+test("Pi's actual host dispatch requires the current turn permit before looking up routes", async () => {
+  const { createPiSubagentSpawnHandler } = await import("../src/main/pi-subagent-host");
+  const gate = createProjectSubagentTurnGate({ userText: "调用子代理「review」", roles });
+  let lookups = 0;
+  const tools = { allowed: [], disallowed: [] };
+  const spawn = createPiSubagentSpawnHandler({
+    threadId: "mori-turn-gate-test", ecoDataDir: "/tmp",
+    conversationStore: {} as never,
+    toolPermissionHandler: async () => { throw new Error("no external callers in this test"); },
+    getIntegratedWebSearchRuntime: () => { throw new Error("no external callers in this test"); },
+    getArmedBinding: () => { lookups += 1; return undefined; },
+    assertSubagentLaunchAllowed: () => {},
+    projectSubagentTurnGate: gate,
+    registry: {
+      templates: [{
+        id: "template", name: "Template", description: "", prompt: "", whenToUse: "",
+        defaultTools: tools, mcpServers: [], skills: [], allowDelegation: false,
+        builtIn: true, source: "built_in", updatedAt: "2026-01-01",
+      }],
+      orchestration: {
+        mainAgent: {
+          agentKey: "main", name: "Main", systemPromptPreset: "core_native", prompt: "",
+          modelRef: { providerId: "mock", modelId: "mock" }, tools, skills: [],
+        },
+        agents: ["review", "test"].map((roleId) => ({
+          agentKey: roleId, templateId: "template", modelRef: { providerId: "mock", modelId: "mock" },
+          tools, mcpServers: [], skills: [], enabled: true,
+        })),
+      },
+    } as never,
+  });
+  const call = (agentKey: string, callId: string) => spawn({
+    threadId: "mori-turn-gate-test", parentToolUseId: callId, agentKey,
+    task: "synthetic", emitEvent() {},
+  });
+  await expect(call("test", "wrong-role-call")).rejects.toThrow("本轮未明确授权");
+  expect(lookups).toBe(0);
+  await expect(call("review", "armed-call")).rejects.toThrow("binding is not armed");
+  expect(lookups).toBe(1);
+  await expect(call("review", "armed-call")).rejects.toThrow("已经处理");
+  await expect(call("review", "new-call")).rejects.toThrow("本轮未明确授权");
+  expect(lookups).toBe(1);
+});
+
 test("same-name picker grants the chosen stable role only if the current text names it", () => {
   const duplicates = [
     { roleId: "frontend", selectionId: "mori/f1", names: ["Review"] },

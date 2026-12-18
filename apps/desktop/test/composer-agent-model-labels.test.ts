@@ -41,7 +41,7 @@ const snapshot: ResolvedOrchestrationSnapshot = {
   resolvedAt: "2026-06-07T00:00:00.000Z",
 };
 
-test("buildComposerAgentModelLabels localizes legacy coding labels", async () => {
+test("buildComposerAgentModelLabels does not turn legacy route slots into available roles", async () => {
   const labels = buildComposerAgentModelLabels({
     routes: [
       { role: "main", providerId: "p1", modelId: "main-model" },
@@ -55,12 +55,7 @@ test("buildComposerAgentModelLabels localizes legacy coding labels", async () =>
     main: true,
     modelId: "main-model",
   });
-  expect(labels.find((label) => label.role === "coder")).toMatchObject({
-    displayName: "Coder",
-    subagentRole: "coder",
-    modelId: "coder-model",
-  });
-  expect(labels.find((label) => label.role === "coder")).not.toHaveProperty("required");
+  expect(labels.map(label => label.role)).toEqual(["main"]);
 });
 
 test("buildComposerAgentModelLabels renders resolved orchestration labels", async () => {

@@ -6,6 +6,7 @@ import type { ModelRef } from "../shared/agent-orchestration";
 import { pruneThreadRuntimeSubagentReferences } from "../shared/thread-runtime-config-references";
 import { normalizeThreadRuntimeConfig, resolveThreadOrchestrationSnapshot, type ThreadRuntimeConfig } from "../shared/thread-runtime-config";
 import { schedulingMainModelIssue } from "../shared/scheduling-model";
+import { projectRetiredSubagentPreset } from "../shared/retired-subagent-preset";
 import { translateCatalog } from "../shared/i18n-catalogs";
 
 export function freezeSchedulingProfile(
@@ -16,7 +17,7 @@ export function freezeSchedulingProfile(
 ): ScheduleExecutionProfile {
   if (!profile || !isCoreKind(profile.coreKind)) throw new Error("请选择有效的 Harness。");
   if (!profile.runtimeConfig || typeof profile.runtimeConfig !== "object") throw new Error("任务缺少运行配置。");
-  let config = normalizeThreadRuntimeConfig(profile.runtimeConfig);
+  let config = projectRetiredSubagentPreset(normalizeThreadRuntimeConfig(profile.runtimeConfig), true);
   if (profile.coreKind === "acp") {
     if (config.antigravityAccountId) {
       if (!isAntigravityAccountId(config.antigravityAccountId)) {

@@ -1,5 +1,5 @@
 import type { AgentResourceAgentFormState } from "../src/renderer/agent-resource-form";
-import { CODING_AGENT_TEMPLATE_IDS, resolveAgentTemplateCatalog } from "../src/shared/agent-orchestration";
+import { CODING_AGENT_TEMPLATE_IDS, createBuiltInAgentTemplates } from "../src/shared/agent-orchestration";
 import type {
   ProviderConfigView,
   ThreadBillingSnapshot,
@@ -23,7 +23,7 @@ export const demoProvider: ProviderConfigView = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-export const demoTemplates = resolveAgentTemplateCatalog();
+export const demoTemplates = createBuiltInAgentTemplates();
 
 function agentForm(
   input: Partial<AgentResourceAgentFormState> & Pick<AgentResourceAgentFormState, "agentKey" | "templateId">,

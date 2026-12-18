@@ -398,7 +398,7 @@ export function AgentModelRows({
 }: ComposerAgentModelsProps & { query?: string; rosterPanel?: boolean }) {
   const { t } = useTranslation();
   const hints = roleHints(labels.filter(item => !item.main).map(item =>
-    ({ id: item.role, name: item.displayName, description: item.title })), t("workspaceCards.cursorAgents.builtin"));
+    ({ id: item.role, name: item.displayName, description: item.title })));
   const filter = query.trim().toLowerCase();
   const nativeHeading = t("composer.subagentsCodexNative");
   const matching = filter ? labels.filter(item => !item.main &&

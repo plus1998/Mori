@@ -89,7 +89,7 @@ export class MultiAgentsService {
       kind: "multi_agents",
       id: config.id,
       label: config.name,
-      detail: `${config.mode === "sessions" ? "独立会话" : "原生子代理"} · ${
+      detail: `${config.mode === "sessions" ? "独立会话" : "原生 SubAgents"} · ${
         config.mode === "sessions" ? config.members.map(member => member.name).join(", ") : config.agentKeys.join(", ")
       } · 并发 ${config.maxConcurrency}`,
     }));
@@ -194,7 +194,7 @@ export class MultiAgentsService {
         raw.agentKeys.some((key) => typeof key !== "string" || !key.trim()) ||
         new Set(raw.agentKeys).size !== raw.agentKeys.length)
     )
-      throw new Error("请选择不同的原生子代理。");
+      throw new Error("请选择不同的原生 SubAgents。");
     const ids = new Set<string>();
     for (const member of raw.mode === "sessions" ? raw.members : []) {
       if (
@@ -221,7 +221,7 @@ export class MultiAgentsService {
         throw new Error(`请为 ${member.name} 指定账号。`);
       if (member.runtimeConfig.sessionMode !== "agent") throw new Error("成员必须使用 Agent 模式。");
       if (member.runtimeConfig.orchestrationSelection?.subagents.mode !== "none")
-        throw new Error("执行成员不能再派发子代理。");
+        throw new Error("执行成员不能再派发 SubAgents。");
     }
     const config = structuredClone({
       ...raw,
@@ -355,10 +355,10 @@ export class MultiAgentsService {
     if (config.mode === "subagents") {
       const thread = this.host.thread(sourceThreadId);
       if (!["claude", "codex", "pi"].includes(thread?.coreKind ?? ""))
-        throw new Error("当前主会话 Harness 不支持原生子代理，请选择独立会话配置。");
+        throw new Error("当前主会话 Harness 不支持原生 SubAgents，请选择独立会话配置。");
       const keys = this.host.nativeAgentKeys(sourceThreadId);
       for (const key of config.agentKeys)
-        if (!keys.includes(key)) throw new Error(`原生子代理「${key}」不在当前会话锁定的编排中。`);
+        if (!keys.includes(key)) throw new Error(`原生 SubAgents「${key}」不在当前会话锁定的编排中。`);
     }
     const run: MultiAgentsRun = {
       id,
@@ -414,7 +414,7 @@ export class MultiAgentsService {
       const run = this.runs().find((value) => value.id === args.runId && value.sourceThreadId === threadId);
       if (!run) throw new Error("只能停止当前主会话发起的 Multi-Agents 执行。");
       if (run.config.mode !== "sessions")
-        throw new Error("当前配置使用原生子代理，请通过 Harness 的子代理控制停止。");
+        throw new Error("当前配置使用原生 SubAgents，请通过 Harness 的 SubAgents 控制停止。");
       const stopped = await this.stopSessions(run.id, false);
       return {
         runId: stopped.id,

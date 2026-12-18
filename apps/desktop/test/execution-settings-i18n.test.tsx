@@ -23,13 +23,13 @@ test("Multi-Agents choices localize native member counts and unavailable states"
     />
   );
   const en = renderLocalized(choices, "en-US");
-  expect(en).toContain("Native subagents: 1");
+  expect(en).toContain("Native SubAgents: 1");
   expect(en).toContain("Members unavailable in this session");
   expect(en).toContain("Manage Multi-Agents configurations");
   expect(en).toMatch(/<button[^>]*disabled/);
   expect(en).not.toMatch(/[\u3400-\u9fff]|multiAgents\./u);
   const zh = renderLocalized(choices, "zh-CN");
-  expect(zh).toContain("原生子代理 1");
+  expect(zh).toContain("原生 SubAgents 1");
   expect(zh).toContain("当前会话缺少成员");
 });
 

@@ -15,7 +15,7 @@ import {
   mergeStreamText,
   resolveAcpHostUiFeatures,
 } from "@eco/runtime";
-import { CONVERSATION_V2_ERROR, ConversationV2Error, normalizeAgentRole, stableHash } from "@eco/shared";
+import { CONVERSATION_V2_ERROR, ConversationV2Error, normalizeAgentRole, readCodexNativeAgentLaunch, stableHash } from "@eco/shared";
 import { logSuspiciousActivityLine, repairActivityText } from "../shared/activity-text";
 import { CODEX_TITLE_LAST_STEP } from "../shared/codex-native-capabilities";
 import { normalizeBillingSnapshotRoles, normalizeContextSnapshotRoles } from "../shared/agent-role-snapshots";
@@ -11786,7 +11786,12 @@ function agentStartedIdentityEnrichment(
   if (incomingTaskName && incomingTaskName !== existingTaskName) {
     return true;
   }
-  return false;
+  const launch = readCodexNativeAgentLaunch(incoming.codexNativeLaunch);
+  const previous = readCodexNativeAgentLaunch(existing?.codexNativeLaunch);
+  return Boolean(launch && (
+    !previous || (launch.modelId && launch.modelId !== previous.modelId) ||
+    (launch.reasoningEffort && launch.reasoningEffort !== previous.reasoningEffort)
+  ));
 }
 
 function readMetadataString(metadata: Record<string, unknown> | undefined, key: string): string | undefined {
@@ -11805,6 +11810,11 @@ function mergeThreadRunEventMetadata(
     ...(existing ?? {}),
     ...(incoming ?? {}),
   };
+  const previousLaunch = readCodexNativeAgentLaunch(existing?.codexNativeLaunch);
+  const incomingLaunch = readCodexNativeAgentLaunch(incoming?.codexNativeLaunch);
+  if (previousLaunch || incomingLaunch) {
+    merged.codexNativeLaunch = { ...previousLaunch, ...incomingLaunch };
+  }
   const thinkingStartedAt =
     readMetadataString(existing, "thinkingStartedAt") ?? readMetadataString(incoming, "thinkingStartedAt");
   if (thinkingStartedAt) {

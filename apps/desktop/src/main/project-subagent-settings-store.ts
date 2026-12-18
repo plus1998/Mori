@@ -14,9 +14,12 @@ export interface StoredSubagentSelection {
   roles: ProjectSubagentRole[];
   /** Present (also for an empty list) only on a versioned Codex conversation. */
   codexRoleDefinitions?: ProjectSubagentDefinition[];
+  /** Present (including an empty roster) only after π adopted a stable session snapshot. */
+  piRoleDefinitions?: ProjectSubagentDefinition[];
+  claudeRoleDefinitions?: ProjectSubagentDefinition[];
 }
 
-function parseCodexRoleDefinitions(value: unknown, roles: readonly ProjectSubagentRole[]): ProjectSubagentDefinition[] | undefined {
+function parseSessionRoleDefinitions(value: unknown, roles: readonly ProjectSubagentRole[]): ProjectSubagentDefinition[] | undefined {
   if (!Array.isArray(value) || value.length > roles.length) return undefined;
   const ids = new Set(roles.map(role => role.roleId));
   const seen = new Set<string>();
@@ -46,6 +49,8 @@ export class ProjectSubagentSettingsStore {
         revision INTEGER NOT NULL CHECK (revision >= 1),
         roles_json TEXT NOT NULL,
         codex_role_definitions_json TEXT,
+        pi_role_definitions_json TEXT,
+        claude_role_definitions_json TEXT,
         PRIMARY KEY (workspace_path, core_kind, thread_id)
       );
       CREATE INDEX IF NOT EXISTS project_subagent_thread_scope
@@ -65,24 +70,45 @@ export class ProjectSubagentSettingsStore {
     if (!columns.some(column => column.name === "codex_role_definitions_json")) {
       this.db.exec("ALTER TABLE project_subagent_settings ADD COLUMN codex_role_definitions_json TEXT;");
     }
+    if (!columns.some(column => column.name === "pi_role_definitions_json")) {
+      this.db.exec("ALTER TABLE project_subagent_settings ADD COLUMN pi_role_definitions_json TEXT;");
+    }
+    if (!columns.some(column => column.name === "claude_role_definitions_json"))
+      this.db.exec("ALTER TABLE project_subagent_settings ADD COLUMN claude_role_definitions_json TEXT;");
   }
 
   get(key: SubagentScope): StoredSubagentSelection | undefined {
     const row = this.db.prepare(`
-      SELECT revision, roles_json, codex_role_definitions_json FROM project_subagent_settings
+      SELECT revision, roles_json, codex_role_definitions_json, pi_role_definitions_json, claude_role_definitions_json FROM project_subagent_settings
       WHERE workspace_path = ? AND core_kind = ? AND thread_id = ?
     `).get(...this.key(key)) as {
-      revision: number; roles_json: string; codex_role_definitions_json: string | null;
+      revision: number; roles_json: string; codex_role_definitions_json: string | null; pi_role_definitions_json: string | null; claude_role_definitions_json: string | null;
     } | undefined;
     if (!row) return undefined;
     const roles = parseProjectSubagentRoles(JSON.parse(row.roles_json));
     if (!roles) throw new Error("SubAgents 选择已损坏；不会套用其它配置。");
     if (row.codex_role_definitions_json !== null) {
-      const codexRoleDefinitions = parseCodexRoleDefinitions(JSON.parse(row.codex_role_definitions_json), roles);
+      const codexRoleDefinitions = parseSessionRoleDefinitions(JSON.parse(row.codex_role_definitions_json), roles);
       if (!key.threadId || key.coreKind !== "codex" || !codexRoleDefinitions) {
         throw new Error("此 Codex 会话的角色快照无效；不会回退到项目角色。");
       }
       return { revision: row.revision, roles, codexRoleDefinitions };
+    }
+    if (row.pi_role_definitions_json !== null) {
+      const piRoleDefinitions = parseSessionRoleDefinitions(JSON.parse(row.pi_role_definitions_json), roles);
+      if (!key.threadId || key.coreKind !== "pi" || !piRoleDefinitions ||
+        piRoleDefinitions.some(definition => definition.source === "codex-native")) {
+        throw new Error("此 π 会话的角色快照无效；不会回退到项目角色。");
+      }
+      return { revision: row.revision, roles, piRoleDefinitions };
+    }
+    if (row.claude_role_definitions_json !== null) {
+      const claudeRoleDefinitions = parseSessionRoleDefinitions(JSON.parse(row.claude_role_definitions_json), roles);
+      if (!key.threadId || key.coreKind !== "claude" || !claudeRoleDefinitions ||
+        claudeRoleDefinitions.some(definition => definition.source === "codex-native")) {
+        throw new Error("此 Claude 会话的角色快照无效；不会回退到项目角色。");
+      }
+      return { revision: row.revision, roles, claudeRoleDefinitions };
     }
     return { revision: row.revision, roles };
   }
@@ -93,27 +119,36 @@ export class ProjectSubagentSettingsStore {
     if (!roles || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
       throw new Error("SubAgents 配置无效。");
     }
-    const definitions = snapshot === undefined ? this.get(key)?.codexRoleDefinitions
-      : parseCodexRoleDefinitions(snapshot, roles);
-    if (snapshot !== undefined && (!key.threadId || key.coreKind !== "codex" || !definitions)) {
-      throw new Error("无效的 Codex 会话角色快照。");
-    }
-    if (definitions && !parseCodexRoleDefinitions(definitions, roles))
-      throw new Error("此 Codex 会话的角色名单和快照不匹配。");
+    const prior = snapshot === undefined ? this.get(key) : undefined;
+    const definitions = snapshot === undefined ? prior?.codexRoleDefinitions ?? prior?.piRoleDefinitions ?? prior?.claudeRoleDefinitions
+      : parseSessionRoleDefinitions(snapshot, roles);
+    const supportsFrozen = Boolean(key.threadId && (key.coreKind === "codex" || key.coreKind === "pi" || key.coreKind === "claude"));
+    if (snapshot !== undefined && (!supportsFrozen || !definitions))
+      throw new Error("无效的会话角色快照。");
+    if (definitions && (!parseSessionRoleDefinitions(definitions, roles) ||
+        (key.coreKind === "pi" || key.coreKind === "claude") && definitions.some(definition => definition.source === "codex-native")))
+      throw new Error("此会话的角色名单和快照不匹配。");
     const args = this.key(key);
     const json = JSON.stringify(roles);
-    const frozen = definitions ? JSON.stringify(definitions) : null;
+    const codex = definitions && key.coreKind === "codex" ? JSON.stringify(definitions) : null;
+    const pi = definitions && key.coreKind === "pi" ? JSON.stringify(definitions) : null;
+    const claude = definitions && key.coreKind === "claude" ? JSON.stringify(definitions) : null;
     const result = expectedRevision === 0
       ? this.db.prepare(`
-          INSERT INTO project_subagent_settings (workspace_path, core_kind, thread_id, revision, roles_json, codex_role_definitions_json)
-          VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT DO NOTHING
-        `).run(...args, json, frozen)
+          INSERT INTO project_subagent_settings (
+            workspace_path, core_kind, thread_id, revision, roles_json, codex_role_definitions_json, pi_role_definitions_json, claude_role_definitions_json
+          )
+          VALUES (?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+        `).run(...args, json, codex, pi, claude)
       : this.db.prepare(`
-          UPDATE project_subagent_settings SET revision = revision + 1, roles_json = ?, codex_role_definitions_json = ?
+          UPDATE project_subagent_settings SET revision = revision + 1, roles_json = ?,
+            codex_role_definitions_json = ?, pi_role_definitions_json = ?, claude_role_definitions_json = ?
           WHERE workspace_path = ? AND core_kind = ? AND thread_id = ? AND revision = ?
-        `).run(json, frozen, ...args, expectedRevision);
+        `).run(json, codex, pi, claude, ...args, expectedRevision);
     if (result.changes !== 1) throw new Error("SubAgents 配置已在其它窗口更改，请重新打开后再试。");
-    return { revision: expectedRevision + 1, roles, ...(definitions ? { codexRoleDefinitions: definitions } : {}) };
+    return { revision: expectedRevision + 1, roles, ...(definitions && key.coreKind === "codex" ? { codexRoleDefinitions: definitions } : {}),
+      ...(definitions && key.coreKind === "pi" ? { piRoleDefinitions: definitions } : {}),
+      ...(definitions && key.coreKind === "claude" ? { claudeRoleDefinitions: definitions } : {}) };
   }
 
   getCodexApplication(key: SubagentScope, nativeId: string | undefined): CodexSubagentApplication | undefined {
@@ -151,7 +186,7 @@ export class ProjectSubagentSettingsStore {
     const applied = this.readCodexApplication(key);
     if (!applied?.applied_revision || !applied.applied_roles_json || !applied.applied_definitions_json) return;
     const roles = parseProjectSubagentRoles(JSON.parse(applied.applied_roles_json));
-    const defs = roles && parseCodexRoleDefinitions(JSON.parse(applied.applied_definitions_json), roles);
+    const defs = roles && parseSessionRoleDefinitions(JSON.parse(applied.applied_definitions_json), roles);
     if (!roles || !defs) throw new Error("上一份已应用的 SubAgents 配置无效；当前配置没有改变。");
     return { revision: applied.applied_revision, roles, codexRoleDefinitions: defs };
   }
@@ -195,7 +230,7 @@ export class ProjectSubagentSettingsStore {
 
   /** Copy the accepted landing selection exactly; no live project default applies to old threads. */
   snapshot(key: SubagentScope & { threadId: string }, selected: StoredSubagentSelection): void {
-    this.save(key, selected.roles, 0, selected.codexRoleDefinitions);
+    this.save(key, selected.roles, 0, key.coreKind === "pi" ? selected.piRoleDefinitions : key.coreKind === "claude" ? selected.claudeRoleDefinitions : selected.codexRoleDefinitions);
   }
 
   referencesCandidate(candidateId: string): boolean {
@@ -203,10 +238,22 @@ export class ProjectSubagentSettingsStore {
     return Boolean(this.db.prepare(`
       SELECT 1 FROM project_subagent_settings AS scope,
         json_each(CASE WHEN json_valid(scope.roles_json) THEN scope.roles_json ELSE '[]' END) AS role
-      WHERE scope.core_kind = 'codex'
+      WHERE scope.core_kind IN ('codex', 'claude', 'pi')
         AND json_extract(role.value, '$.selection.model.candidateModelId') = ?
       LIMIT 1
     `).get(candidateId));
+  }
+
+  /** π snapshots own only SQLite rows, not native role files. Remove them
+   * atomically with permanent conversation deletion, not on archive. */
+  deletePiThreadScope(threadId: string): void {
+    if (!threadId) return;
+    this.db.prepare("DELETE FROM project_subagent_settings WHERE core_kind = 'pi' AND thread_id = ? AND thread_id <> ''").run(threadId);
+  }
+
+  deleteClaudeThreadScope(threadId: string): void {
+    if (!threadId) return;
+    this.db.prepare("DELETE FROM project_subagent_settings WHERE core_kind = 'claude' AND thread_id = ? AND thread_id <> ''").run(threadId);
   }
 
   deleteThreadScope(threadId: string): void {

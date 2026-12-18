@@ -1,3 +1,6 @@
+import type { AntigravityAgentsViewRequest, AntigravityAgentsManagedView } from "../shared/antigravity-agent-management";
+import type { AntigravityRosterAction } from "./AntigravityAgentsRosterCardBody";
+import { ComposerAntigravityAgents } from "./ComposerAntigravityAgents";
 import { FileShareHost, ThreadShares, showShares } from "./FileSharePanel";
 import { ConversationWorkspaceLayout } from "./ConversationWorkspaceLayout";
 import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
@@ -42,7 +45,7 @@ import { CONVERSATION_REFERENCE_DRAG_MIME, readConversationReferenceDrag } from 
 import { browserSelectionReference, type BrowserSelection } from "../shared/browser-selection";
 import { BrowserSelectionPreview } from "./BrowserSelectionPreview";
 import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
-import { ComposerPromptCacheBaseline } from "./composer-prompt-cache-baseline";
+import { committedComposerPromptCacheConfig, ComposerPromptCacheBaseline } from "./composer-prompt-cache-baseline";
 import { startTaskPanelResizeSession } from "./task-panel-resize-session";
 import { BROWSER_SELECTION_INSERT_EVENT, BROWSER_SELECTION_REVEAL_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { CodexQuotaReminder } from "./CodexQuotaReminder";
@@ -74,6 +77,7 @@ import {
   type PlanExecutionTarget,
 } from "@eco/runtime/forced-plan-delegation";
 import { defaultSubagentAvailability } from "@eco/runtime/subagent-availability";
+import { isRetiredSubagentPreset, projectRetiredSubagentPreset, withoutRetiredSubagentSelection } from "../shared/retired-subagent-preset";
 import {
   CONVERSATION_V2_DEFAULT_MAX_BYTES,
   CONVERSATION_V2_ERROR,
@@ -204,7 +208,6 @@ import {
   type ClaudeBackgroundTask,
   type CodexBackgroundTerminal,
   type CoreAvailabilitySnapshot,
-  type AntigravityAgentsListResult,
   type CursorAgentsListResult,
   type CursorApiKeyView,
   type CursorModelOption,
@@ -1859,7 +1862,11 @@ function App() {
   }, []);
   const [skillsSnapshot, setSkillsSnapshot] = useState<SkillsListResult>();
   const [cursorAgentsSnapshot, setCursorAgentsSnapshot] = useState<CursorAgentsListResult>();
-  const [antigravityAgentsSnapshot, setAntigravityAgentsSnapshot] = useState<AntigravityAgentsListResult>();
+  const antigravityAgentsRequestEpoch = useRef(0);
+  const [antigravityAgentsRevision, setAntigravityAgentsRevision] = useState(0);
+  const [antigravityAgentsSnapshot, setAntigravityAgentsSnapshot] = useState<{ scope: string; view: AntigravityAgentsManagedView }>();
+  const [antigravityAgentsOpenAt, setAntigravityAgentsOpenAt] = useState<string>();
+  const [antigravityAgentsFailure, setAntigravityAgentsFailure] = useState<{ scope: string; message: string }>();
   const [projectMcpSettings, setProjectMcpSettings] = useState<ProjectMcpSettingsSnapshot>();
   const [projectIntegrationsSettings, setProjectIntegrationsSettings] =
     useState<ProjectIntegrationsSettingsSnapshot>();
@@ -5871,21 +5878,55 @@ function App() {
       refreshAntigravityModels(composerAntigravityAccountId, antigravityLoginGeneration, antigravityEffortModelId);
     }
   }, [composerAntigravity, composerAntigravityAccountId, antigravityLoginGeneration, antigravityReadyCatalog, antigravityEffortModelId, refreshAntigravityModels]);
+  const antigravityAgentsThreadId = activeThread?.id;
+  const antigravityAgentsProjectPath = activeThread?.workspacePath ?? currentProjectPath;
+  const antigravityAgentsContext = useMemo((): AntigravityAgentsViewRequest => ({
+    ...(antigravityAgentsThreadId ? { threadId: antigravityAgentsThreadId } : {}),
+    ...(antigravityAgentsProjectPath ? { projectId: antigravityAgentsProjectPath, projectPath: antigravityAgentsProjectPath } : {}),
+    ...(composerAntigravityAccountId ? { accountId: composerAntigravityAccountId } : {}),
+  }), [antigravityAgentsThreadId, antigravityAgentsProjectPath, composerAntigravityAccountId]);
+  const antigravityAgentsSurface = JSON.stringify([antigravityAgentsContext, activeWorkspacePath, activeThread?.workLocation?.worktree?.id]);
+  const antigravityAgentsScope = JSON.stringify([antigravityAgentsSurface, activeThread?.status]);
+  const canOpenAntigravityAgents = Boolean(!settingsOpen && composerAntigravity && antigravityAgentsProjectPath);
+  const antigravityAgentsOpen = canOpenAntigravityAgents && antigravityAgentsOpenAt === antigravityAgentsSurface;
   useEffect(() => {
-    if (!composerAntigravity || !window.eco?.listAntigravityAgents) return;
-    let cancelled = false;
-    void window.eco
-      .listAntigravityAgents(composerAntigravityAccountId, currentProjectPath)
-      .then((snapshot) => {
-        if (!cancelled) setAntigravityAgentsSnapshot(snapshot);
+    setAntigravityAgentsOpenAt(current => (!canOpenAntigravityAgents || current !== antigravityAgentsSurface) ? undefined : current);
+  }, [canOpenAntigravityAgents, antigravityAgentsSurface]);
+  const refreshAntigravityAgentList = () => setAntigravityAgentsRevision(value => value + 1);
+  useEffect(() => {
+    if (!antigravityAgentsOpen) return;
+    const read = window.eco?.getAntigravityManagedAgents;
+    if (!read) {
+      setAntigravityAgentsFailure({ scope: antigravityAgentsScope, message: t("composer.antigravityRolesUnavailable") });
+      return;
+    }
+    const epoch = ++antigravityAgentsRequestEpoch.current;
+    setAntigravityAgentsFailure(undefined);
+    void read(antigravityAgentsContext)
+      .then(view => {
+        if (antigravityAgentsRequestEpoch.current === epoch) setAntigravityAgentsSnapshot({ scope: antigravityAgentsScope, view });
       })
-      .catch((caught) => {
-        console.warn("[eco] listAntigravityAgents failed", caught);
+      .catch(caught => {
+        if (antigravityAgentsRequestEpoch.current === epoch) setAntigravityAgentsFailure({ scope: antigravityAgentsScope, message: errorMessage(caught) });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [composerAntigravity, composerAntigravityAccountId, currentProjectPath]);
+    return () => { ++antigravityAgentsRequestEpoch.current; };
+  }, [antigravityAgentsOpen, antigravityAgentsContext, antigravityAgentsScope, antigravityAgentsRevision, t]);
+  const antigravityAgentReadError = antigravityAgentsFailure?.scope === antigravityAgentsScope
+    ? antigravityAgentsFailure.message : undefined;
+  const antigravityAgentsView = !antigravityAgentReadError && antigravityAgentsSnapshot?.scope === antigravityAgentsScope
+    ? antigravityAgentsSnapshot.view : undefined;
+  const manageAntigravityAgent = async (action: AntigravityRosterAction) => {
+    const request = action.kind === "export"
+      ? { context: antigravityAgentsContext, action: action.kind, roleId: action.roleId, scope: action.scope } as const
+      : { context: antigravityAgentsContext, action: action.kind, ref: action.ref } as const;
+    const bridge = window.eco;
+    if (!bridge?.manageAntigravityAgent) return;
+    const result = await bridge.manageAntigravityAgent(request);
+    // List reads have their own epochs. A concurrent refresh may affect which
+    // list is visible, but cannot turn a completed mutation into no result.
+    refreshAntigravityAgentList();
+    return result;
+  };
   useEffect(() => window.eco?.onAntigravityQuotaChanged(event => {
     if (!("quota" in event)) return;
     setAntigravityAccounts(current => {
@@ -6193,14 +6234,13 @@ function App() {
     composerCoreKind,
     settings.mainAgentConfigs,
     settings.mainAgentPrompts,
-    settings.subagentOrchestrations,
     workflowSettings.acpCursorModelId,
   ]);
 
   const selectedOrchestrationSnapshot = useMemo(
     () =>
       composerRuntimeConfig ? resolveThreadOrchestrationSnapshot(settings,
-        pruneThreadRuntimeConfigReferences(settings, composerRuntimeConfig)) : undefined,
+        pruneThreadRuntimeConfigReferences(settings, projectRetiredSubagentPreset(composerRuntimeConfig))) : undefined,
     [settings, composerRuntimeConfig],
   );
   // "指定子代理执行已批准计划": the delegation roster shown on the plan card comes from
@@ -6549,46 +6589,36 @@ function App() {
   const promptCacheBaselineByThreadRef = useRef(new ComposerPromptCacheBaseline());
   const [promptCacheBaselineVersion, setPromptCacheBaselineVersion] = useState(0);
   const latestPromptCacheAttemptId = runProjection?.attempts.at(-1)?.attemptId;
+  const promptCacheThreadId = activeThread?.id;
+  // The composer owns a separate draft and may still be adopting the target
+  // conversation when a desktop notification opens it. Compare only the
+  // committed configuration for the selected thread and its matching Feed.
+  const committedPromptCacheConfig = committedComposerPromptCacheConfig({
+    selectedThreadId, threadId: promptCacheThreadId, current: activeThread?.runtimeConfig,
+    projectedConversationId: activeConversationV2?.conversationId, timelineLength: runProjection?.timeline.length ?? 0,
+  });
 
   useEffect(() => {
-    const threadId = activeThread?.id;
-    const runtimeConfig = activeThread?.runtimeConfig;
-    if (!threadId || !runtimeConfig || !runProjection?.timeline.length) {
-      return;
-    }
-    if (!promptCacheBaselineByThreadRef.current.observe(threadId, runtimeConfig, latestPromptCacheAttemptId)) {
-      return;
-    }
-    setPromptCacheBaselineVersion((current) => current + 1);
-  }, [activeThread?.id, activeThread?.runtimeConfig, latestPromptCacheAttemptId, runProjection?.timeline.length]);
+    if (!promptCacheThreadId || !committedPromptCacheConfig) return;
+    if (promptCacheBaselineByThreadRef.current.observe(promptCacheThreadId, committedPromptCacheConfig,
+      latestPromptCacheAttemptId)) setPromptCacheBaselineVersion(current => current + 1);
+  }, [promptCacheThreadId, committedPromptCacheConfig, latestPromptCacheAttemptId]);
 
   const composerPromptCacheDrift = useMemo(() => {
-    const threadId = activeThread?.id;
-    if (!threadId || !composerRuntimeConfig || !runProjection?.timeline.length) {
-      return null;
-    }
-    const baseline = promptCacheBaselineByThreadRef.current.get(threadId);
-    if (!baseline) {
-      return null;
-    }
+    if (!promptCacheThreadId || !committedPromptCacheConfig) return null;
+    const baseline = promptCacheBaselineByThreadRef.current.get(promptCacheThreadId);
+    if (!baseline) return null;
     const drift = resolvePromptCacheConfigDrift({
       baseline,
-      current: composerRuntimeConfig,
+      current: committedPromptCacheConfig,
       settings,
       mcpServers: mcpSettings.servers,
     });
     return drift.length > 0 ? drift : null;
-  }, [
-    activeThread?.id,
-    composerRuntimeConfig,
-    mcpSettings.servers,
-    promptCacheBaselineVersion,
-    runProjection?.timeline.length,
-    settings,
-  ]);
+  }, [promptCacheThreadId, committedPromptCacheConfig, mcpSettings.servers, promptCacheBaselineVersion, settings]);
   const composerPromptCacheOrchestrationLabel =
-    composerPromptCacheDrift?.includes("orchestration") && composerRuntimeConfig
-      ? resolvePromptCacheOrchestrationLabel(settings, composerRuntimeConfig)
+    composerPromptCacheDrift?.includes("orchestration") && committedPromptCacheConfig
+      ? resolvePromptCacheOrchestrationLabel(settings, committedPromptCacheConfig)
       : undefined;
   const composerPromptCacheHint =
     !activeThread?.pendingContextHandoff &&
@@ -8621,8 +8651,8 @@ function App() {
   );
   const onMoriSubagentsChanged = useCallback(() => {
     setMoriSubagentRoleRevision(value => value + 1);
+    setAntigravityAgentsRevision(value => value + 1);
   }, []);
-  const draftSubagentSelection = composerRuntimeConfig?.orchestrationSelection?.subagents;
   const projectSubagents = useProjectSubagentControls({
     workspacePath: activeThread?.workspacePath || currentProjectPath || undefined,
     coreKind: composerCoreKind,
@@ -8630,16 +8660,14 @@ function App() {
     // An existing conversation is resolved from its saved binding by the host.
     // Renderer display/model projections must not invalidate its roster scope.
     previewModel: activeThread ? undefined : composerPickerModel,
-    orchestrationId: !activeThread && draftSubagentSelection?.mode === "orchestration"
-      ? draftSubagentSelection.orchestrationId : undefined,
-    enabled: composerCoreKind === "codex",
+    enabled: true,
     refreshEpoch: projectSubagentsRefreshEpoch,
     zh: zhProjectSubagents,
   });
   const composerUsesCodexLogin = composerCoreKind === "codex" && Boolean(
     composerPickerModel && isCodexLoginProvider(composerPickerModel.providerId, settings.providers));
   const composerNeedsProjectSubagentState = Boolean(
-    composerNeedsOrchestration && composerCoreKind === "codex" &&
+    composerNeedsOrchestration && composerCoreKind !== "acp" &&
     (activeThread?.workspacePath || currentProjectPath),
   );
   const composerSubagentsEnabledCount = composerNeedsProjectSubagentState
@@ -10451,9 +10479,10 @@ function App() {
           : "SubAgents selections are not ready. Your draft is still here."));
         return false;
       }
-      // A broken child never starts a new conversation. In an existing Codex
-      // thread it cannot block a turn that does not request it.
-      if (projectSubagents.view.issues.length && !(activeThread && composerCoreKind === "codex")) {
+      // π and Claude filter unavailable children at dispatch. A real mention is checked
+      // separately below and is never degraded to ordinary chat.
+      if (projectSubagents.view.issues.length && composerCoreKind !== "pi" && composerCoreKind !== "claude" &&
+          !(activeThread && composerCoreKind === "codex")) {
         const role = projectSubagents.labels.find(label => label.role === projectSubagents.view?.issues[0]?.roleId);
         const label = role ? `「${role.displayName}」` : "";
         setError(zhProjectSubagents
@@ -12122,7 +12151,7 @@ function App() {
     };
     const nextSelection = pruneThreadRuntimeConfigReferences(settings, {
       ...(composerRuntimeConfig ?? buildAcpThreadRuntimeConfig()),
-      orchestrationSelection: requestedSelection,
+      orchestrationSelection: withoutRetiredSubagentSelection(requestedSelection),
     }).orchestrationSelection!;
     if (!hasCompleteOrchestrationSelection(nextSelection)) {
       const partialBase = composerRuntimeConfig ?? {
@@ -12927,6 +12956,7 @@ function App() {
     }
     const eco = window.eco;
     const result = await eco.syncCenterServerConfigDomain(domain, mode);
+    if (domain === "agentLibrary" && result.settingsPulled) onMoriSubagentsChanged();
     await Promise.all([
       eco.getModelSettings().then(setSettings),
       eco.getMcpSettings().then(setMcpSettings),
@@ -13626,6 +13656,7 @@ function App() {
             mediaType: attachment.mediaType,
             data: attachment.data,
           });
+          if (!staged.path?.trim() && !staged.contentRef?.trim()) throw new Error("Image staging returned no file reference.");
           additions.push({
             id: attachment.id,
             mediaType: attachment.mediaType,
@@ -14617,6 +14648,7 @@ function App() {
     setComposerPlusMenuOpen(false);
     if (composerRoutePopoverOpen) setComposerRoutePopoverOpen(false);
     setComposerSubagentsOrigin(undefined);
+    setAntigravityAgentsOpenAt(undefined);
   }, [asrSession.active, composerRoutePopoverOpen]);
 
   const mentionComposerSubagent = (_name: string, roleId: string) => {
@@ -14674,10 +14706,41 @@ function App() {
     />
   );
 
+  const setAntigravityAgentsPanelOpen = (open: boolean) => {
+    if (open) {
+      setComposerPlusMenuOpen(false);
+      setComposerRoutePopoverOpen(false);
+      setComposerSubagentsOrigin(undefined);
+      setScheduledMessageEditor(undefined);
+    }
+    setAntigravityAgentsOpenAt(open ? antigravityAgentsSurface : undefined);
+  };
+
+  const renderComposerAntigravityAgentControl = (showTrigger: boolean) => (
+    <ComposerAntigravityAgents
+      key={antigravityAgentsSurface}
+      open={antigravityAgentsOpen}
+      showTrigger={showTrigger}
+      plusTriggerRef={composerPlusButtonRef}
+      dockAnchorRef={composerAnchorRef}
+      error={antigravityAgentReadError}
+      onOpenChange={setAntigravityAgentsPanelOpen}
+      onRefresh={refreshAntigravityAgentList}
+      roster={antigravityAgentsView ? {
+        ...antigravityAgentsView,
+        accountName: antigravityAccounts.find(account => account.id === antigravityAgentsView.accountId)?.name ?? "",
+        canEditSession: antigravityAgentsView.canWriteSession,
+        canEditProject: antigravityAgentsView.canWriteProject,
+        onAction: manageAntigravityAgent,
+        onRefresh: refreshAntigravityAgentList,
+      } : undefined}
+    />
+  );
 
   const openComposerSubagents = (origin: "plus" | "toolbar") => {
     setComposerPlusMenuOpen(false);
     setComposerRoutePopoverOpen(false);
+    setAntigravityAgentsOpenAt(undefined);
     setScheduledMessageEditor(undefined);
     setComposerSubagentsOrigin(current => current === origin ? undefined : origin);
   };
@@ -14720,7 +14783,7 @@ function App() {
       onOpenMultiAgents={openMultiAgentsFromSubagents}
       {...(canPickProjectSubagent ? { onMentionSubagent: mentionComposerSubagent } : {})}
       codexLogin={composerUsesCodexLogin}
-      canContinueWithoutUnavailable={Boolean(activeThread && composerUsesCodexLogin)}
+      canContinueWithoutUnavailable={composerCoreKind === "pi" || composerCoreKind === "claude" || Boolean(activeThread && composerUsesCodexLogin)}
       showCodexProjectScope={!activeThread && composerCoreKind === "codex"}
       {...(!composerNeedsProjectSubagentState ? { onToggleSubagent: (role, enabled) =>
         void toggleComposerSubagent(role, enabled) } : {})}
@@ -15064,7 +15127,8 @@ function App() {
             {showComposerContextOverlays ? (
               <div className="composer-context-bar">
                 {showLanding ? <>
-                  {composerNeedsOrchestration ? renderComposerAgentModelsControl() : null}
+                  {canOpenAntigravityAgents ? renderComposerAntigravityAgentControl(true) :
+                    composerNeedsOrchestration ? renderComposerAgentModelsControl() : null}
                   {renderComposerMcpControl()}
                   {renderComposerIntegrationsControl()}
                   {renderComposerSkillsControl()}
@@ -15250,7 +15314,7 @@ function App() {
                         anchorRef={composerAnchorRef}
                         open={composerPlusMenuOpen}
                         panelActive={composerPlusMenuOpen || composerRoutePopoverOpen || composerSubagentsOrigin === "plus" ||
-                          scheduledMessageEditorOnComposer}
+                          scheduledMessageEditorOnComposer || (!showLanding && antigravityAgentsOpen)}
                         focusSubagents={composerPlusReturnToSubagents}
                         sessionMode={
                           composerAntigravity
@@ -15275,8 +15339,10 @@ function App() {
                         onOpenRoute={() => {
                           openComposerRoutePopover();
                         }}
-                        onOpenSubagents={composerNeedsOrchestration ? () => openComposerSubagents("plus") : undefined}
+                        onOpenSubagents={(!showLanding && canOpenAntigravityAgents) ? () => setAntigravityAgentsPanelOpen(true)
+                          : composerNeedsOrchestration ? () => openComposerSubagents("plus") : undefined}
                         onOpenChange={(open) => {
+                          setAntigravityAgentsOpenAt(undefined);
                           setComposerPlusMenuOpen(open);
                           setComposerPlusReturnToSubagents(false);
                           setComposerRoutePopoverOpen(false);
@@ -15311,6 +15377,7 @@ function App() {
                     <div className="composer-footer-spacer" aria-hidden />
                     {!answerRequest ? renderComposerRouteControl() : null}
                     {!answerRequest ? renderComposerSubagentsControl() : null}
+                    {!answerRequest && !showLanding && canOpenAntigravityAgents ? renderComposerAntigravityAgentControl(false) : null}
                     <input
                       ref={composerImageInputRef}
                       type="file"
@@ -15452,6 +15519,9 @@ function App() {
                       </button>
                     </div>
                   </div>
+                  {!answerRequest && !composerFollowUpMode && isRetiredSubagentPreset(activeThread?.runtimeConfig) && (
+                    <p className="composer-hint" role="status">{t("composer.route.subagentPresetRetired")}</p>
+                  )}
                   {!answerRequest && !composerFollowUpMode && cursorModelHintIssue && (
                     <p className="composer-hint" role="status">{cursorModelHintIssue}</p>
                   )}
@@ -16657,6 +16727,7 @@ function App() {
                       error: projectSubagents.error,
                     },
                   })}
+                  showAntigravityBuiltinReference={activeThread?.coreKind === "acp" && activeThread.acpAgentId === "antigravity"}
                   {...(activeThread?.coreKind === "acp" &&
                   activeThread.acpAgentId !== "antigravity" &&
                   cursorAgentsSnapshot
@@ -16664,16 +16735,6 @@ function App() {
                         cursorAgentsRoster: {
                           agents: cursorAgentsSnapshot.agents,
                           builtins: cursorAgentsSnapshot.builtins,
-                        },
-                      }
-                    : {})}
-                  {...(activeThread?.coreKind === "acp" &&
-                  activeThread.acpAgentId === "antigravity" &&
-                  antigravityAgentsSnapshot
-                    ? {
-                        antigravityAgentsRoster: {
-                          agents: antigravityAgentsSnapshot.agents,
-                          builtins: antigravityAgentsSnapshot.builtins,
                         },
                       }
                     : {})}
@@ -16958,7 +17019,10 @@ function App() {
                     : "settings-content"
               }
             >
-                {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings} baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig} />}
+                {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings}
+                  baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig}
+                  nativeRoster={projectSubagents.error || projectSubagents.pending ? undefined : projectSubagents.view}
+                  nativeRosterLoading={projectSubagents.recovering || projectSubagents.pending} />}
               <SuspensePanel>
                 {settingsSection === "moriAssistant" && (
                   <MoriAssistantSettingsPanel
@@ -17282,7 +17346,8 @@ function App() {
                 )}
 
                 {settingsSection === "projectSubagents" && (
-                  <MoriSubagentsRoleSettings onChange={onMoriSubagentsChanged} revision={moriSubagentRoleRevision} />
+                  <MoriSubagentsRoleSettings onChange={onMoriSubagentsChanged} revision={moriSubagentRoleRevision}
+                    sync={{ visible: centerServerSyncVisible, disabled: isSavingSettings, onSync: syncCenterServerConfigDomain }} />
                 )}
                 {settingsSection === "aboutMori" && <LazyAboutMoriSettingsPanel location={aboutMoriLocation} />}
 

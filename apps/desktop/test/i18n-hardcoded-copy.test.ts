@@ -39,7 +39,6 @@ const HARDCODED_COPY_BASELINE: Record<string, number> = {
   "src/renderer/ComposerPlanModeToggle.tsx": 3,
   "src/renderer/RoutePricingDisplay.tsx": 2,
   "src/renderer/ComposerSkillsSlashMenu.tsx": 1,
-  "src/renderer/SubagentSettingsSection.tsx": 1,
   "src/renderer/components/CodexOAuthLogin.tsx": 1,
 };
 

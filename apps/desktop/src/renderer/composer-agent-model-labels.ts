@@ -1,24 +1,14 @@
 import type {
-  AgentRole,
   ModelSettingsSnapshot,
   ResolvedOrchestrationSnapshot,
   RuntimeAgentRole,
   RuntimeRoleRouteConfig,
   SubagentRole,
 } from "../shared/ipc";
-import { AGENT_ROLES, SUBAGENT_ROLES } from "../shared/ipc";
+import { SUBAGENT_ROLES } from "../shared/ipc";
 import { pickDisplayModelId } from "../shared/model-id";
 import { i18n } from "./i18n";
 import { localizeMainAgentConfigName } from "./main-agent-config-display";
-
-const LEGACY_ROLE_LABEL_KEYS: Record<AgentRole, Parameters<typeof i18n.t>[0]> = {
-  main: "agent.role.main",
-  explore: "agent.role.explore",
-  architect: "agent.role.architect",
-  coder: "agent.role.coder",
-  reviewer: "agent.role.reviewer",
-  tester: "agent.role.tester",
-};
 
 export interface ComposerAgentModelLabel {
   role: RuntimeAgentRole;
@@ -39,16 +29,13 @@ export function buildComposerAgentModelLabels(input: {
   if (input.snapshot) {
     return buildSnapshotAgentModelLabels({ ...input, snapshot: input.snapshot });
   }
-  return AGENT_ROLES.map((role) =>
-    buildLabelForRoute({
-      role,
-      displayName: i18n.t(LEGACY_ROLE_LABEL_KEYS[role]),
-      configuredModelId: input.routes.find((route) => route.role === role)?.modelId,
-      liveModelId: input.threadModelByRole?.[role],
-      main: role === "main",
-      subagentRole: isSubagentRole(role) ? role : undefined,
-    }),
-  );
+  // A legacy route profile contains five fixed model slots even without a
+  // single registered child. It is not evidence of a child roster.
+  return [buildLabelForRoute({
+    role: "main", displayName: i18n.t("agent.role.main"),
+    configuredModelId: input.routes.find(route => route.role === "main")?.modelId,
+    liveModelId: input.threadModelByRole?.main, main: true,
+  })];
 }
 
 function buildSnapshotAgentModelLabels(input: {
@@ -58,7 +45,7 @@ function buildSnapshotAgentModelLabels(input: {
   templates?: ModelSettingsSnapshot["agentTemplates"] | undefined;
 }): ComposerAgentModelLabel[] {
   const displayNames = snapshotDisplayNames(input.snapshot, input.templates ?? []);
-  return input.routes.map((route) =>
+  return input.routes.filter(route => displayNames.has(route.role)).map((route) =>
     buildLabelForRoute({
       role: route.role,
       displayName: displayNames.get(route.role) ?? formatRuntimeRoleLabel(route.role),

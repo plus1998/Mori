@@ -240,3 +240,49 @@ test("resolvePromptCacheConfigDrift returns empty when signatures match", () => 
     }),
   ).toEqual([]);
 });
+
+test("reopening a Codex conversation with an independent roster cannot erase roles or fake a model switch", async () => {
+  const { pruneThreadRuntimeConfigReferences, resolveThreadRuntimeConfigEdit } =
+    await import("../src/shared/thread-runtime-config-references");
+  const selection = { mainModel: { providerId: "openai", modelId: "gpt-6.1-terra", accountId: "synthetic-A" },
+    mainPrompt: { mode: "builtin" as const }, subagents: { mode: "none" as const } };
+  const baseline = config();
+  const nativeRole = structuredClone(baseline.resolvedOrchestrationSnapshot!.agents[0]!);
+  nativeRole.modelRef = selection.mainModel;
+  const requested: ThreadRuntimeConfig = {
+    ...baseline, orchestrationSelection: selection,
+    resolvedOrchestrationSnapshot: {
+      ...resolveOrchestrationSnapshot(selection, settings), agents: [nativeRole],
+    },
+  };
+  const wasPrunedOnRead = pruneThreadRuntimeConfigReferences(settings, requested);
+  expect(wasPrunedOnRead.resolvedOrchestrationSnapshot?.agents).toEqual([]);
+  expect(resolvePromptCacheConfigDrift({
+    baseline: requested, current: wasPrunedOnRead, settings, mcpServers,
+  })).toEqual(["subagents"]);
+  const options = { preserveUnavailableMain: true, preserveManagedSubagents: true };
+  const ordinary = resolveThreadRuntimeConfigEdit(settings, requested, requested, () => true, options);
+  expect(ordinary.resolvedOrchestrationSnapshot?.agents).toEqual([nativeRole]);
+  expect(resolvePromptCacheConfigDrift({ baseline: requested, current: ordinary, settings, mcpServers })).toEqual([]);
+  // A real model selection still changes the signature; a real roster edit has
+  // its own warning and cannot claim the chat moved to another provider.
+  const changed = { ...ordinary, mainAgentModelOverride: { ...selection.mainModel, modelId: "gpt-6.2-sol" } };
+  expect(resolvePromptCacheConfigDrift({ baseline: ordinary, current: changed, settings, mcpServers })).toEqual(["main_model"]);
+  const editedRoster = { ...ordinary, resolvedOrchestrationSnapshot: {
+    ...ordinary.resolvedOrchestrationSnapshot!, agents: [{ ...nativeRole, enabled: false }],
+  } };
+  const roleDrift = resolvePromptCacheConfigDrift({ baseline: ordinary, current: editedRoster, settings, mcpServers });
+  expect(roleDrift).toEqual(["subagents"]);
+  expect(formatPromptCacheConfigDriftHint(roleDrift)).toContain("SubAgents 配置已变更");
+  expect(formatPromptCacheConfigDriftHint(roleDrift)).not.toContain("已经变更为");
+});
+
+test("normalizing dormant legacy role rows is not effective prompt cache drift", () => {
+  const previous = config();
+  const row = previous.resolvedOrchestrationSnapshot!.agents[0]!;
+  row.enabled = false;
+  const next = { ...previous, resolvedOrchestrationSnapshot: {
+    ...previous.resolvedOrchestrationSnapshot!, agents: previous.resolvedOrchestrationSnapshot!.agents.slice(1),
+  } };
+  expect(resolvePromptCacheConfigDrift({ baseline: previous, current: next, settings, mcpServers })).toEqual([]);
+});

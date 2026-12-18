@@ -14,6 +14,7 @@ import {
 import {
   buildCodexGatewayModelAlias, buildCodexModelProviderSlug, CodexAppServerClient, syncOrchestrationAgentsToCodexRoles,
 } from "@eco/runtime";
+import { CodexEventAdapter, type CodexThreadAttributionRecord, type CodexThreadRunEventInput } from "../../../packages/runtime/src/codex-event-adapter";
 import { CodexProjectTurnAuthority } from "../src/main/codex-project-subagents";
 import { runtimeTemplateForMoriSubagentRole } from "../src/main/mori-subagent-role-runtime";
 import { createProjectSubagentTurnGate } from "../src/main/project-subagent-turn-gate";
@@ -176,7 +177,23 @@ for (const login of [true, false]) for (const v2 of [false, true]) for (const mo
       });
       await gate.verify(client, thread.id);
       const completed = new Map<string, string>();
+      const events: CodexThreadRunEventInput[] = [];
+      const attributions = new Map<string, CodexThreadAttributionRecord>();
+      const adapter = new CodexEventAdapter({
+        resolveEcoThreadId: (id) => id === thread.id ? "fixture-thread" : id,
+        resolveThreadAttribution: (id) => attributions.has(id) ? {
+          ecoThreadId: "fixture-thread", parentEcoThreadId: "fixture-thread",
+          billingRole: "reviewer", isSubagentThread: true, agentId: id,
+        } : undefined,
+        getThreadAttributionRecord: (id) => attributions.get(id),
+        recordThreadAttribution: (id, data) => {
+          attributions.set(id, data);
+          adapter.flushAllPendingEvents();
+        },
+        recordThreadRunEvent: (event) => events.push(event),
+      });
       client.addNotificationHandler((method, params) => {
+        adapter.dispatch(method, params);
         if (method === "error") diagnostics = (diagnostics + JSON.stringify(params)).slice(-2048);
         if (method !== "turn/completed" || !params || typeof params !== "object") return;
         const evt = params as { threadId: string; turn: { status: string } };
@@ -200,6 +217,31 @@ for (const login of [true, false]) for (const v2 of [false, true]) for (const mo
       expect(patchCall).toBeDefined();
       expect([...blocked]).toEqual([shellCall, patchCall]);
       expect(shellRan).toBe(false);
+      const nativeChild = [...completed.keys()].find((id) => id !== thread.id);
+      expect(nativeChild).toBeDefined();
+      expect(events.some((event) => event.agentId === nativeChild && event.eventType === "agent.started")).toBe(true);
+      expect(events.some((event) => event.agentId === nativeChild && event.eventType === "agent.stopped")).toBe(true);
+      expect(events.some((event) => event.agentId === nativeChild && event.scope === "agent" &&
+        event.metadata?.itemType === "agentMessage" && event.message === "Review fixture finished.")).toBe(true);
+      expect(events.some((event) => !event.agentId && event.scope === "main" &&
+        event.metadata?.itemType === "agentMessage" && event.message === "Parent fixture finished.")).toBe(true);
+      if (!v2) {
+        // The physical route and current thread settings are verifiable, but a
+        // legacy spawn does not report its launch model in native activity.
+        const read = await client.request<{ thread: { id: string; parentThreadId: string; model: string } }>(
+          "thread/read", { threadId: nativeChild, includeTurns: false },
+        );
+        expect(read.thread).toMatchObject({ id: nativeChild, parentThreadId: thread.id, model: wireModel(roleModel) });
+        for (const start of events.filter(event => event.agentId === nativeChild && event.eventType === "agent.started")) {
+          expect(start.metadata?.codexNativeLaunch).toEqual({});
+        }
+      } else {
+        const launch = events.find((event) => event.agentId === nativeChild &&
+          event.metadata?.itemType === "subAgentActivity" && event.eventType === "agent.started");
+        expect(launch?.metadata?.codexNativeLaunch).toMatchObject({
+          source: "subagent_activity_started", modelId: wireModel(roleModel),
+        });
+      }
     } finally {
       releaseParent();
       releaseGrant?.();
