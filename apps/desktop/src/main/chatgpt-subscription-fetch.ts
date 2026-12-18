@@ -4,12 +4,13 @@ import { startSocksToHttpBridge } from "./openai-account-service";
 /**
  * Fetch used by the ChatGPT subscription OAuth flow.
  *
- * The proxy is resolved for every request so changing the desktop proxy
- * setting also affects refresh/revocation without requiring a restart.
- * Chromium cannot consume SOCKS URLs directly, therefore SOCKS is bridged to
- * a loopback HTTP CONNECT endpoint before being passed to undici.
+ * Each OAuth request uses its authorization’s configured route. The browser
+ * doing the user-facing authorization is never configured here.
+ * The existing SOCKS adapter bridges SOCKS to a loopback HTTP CONNECT
+ * endpoint before handing the request to undici.
  */
 export function createChatGptSubscriptionFetch(getProxyUrl: () => string | undefined): typeof fetch {
+  const direct = createUpstreamFetchController();
   let activeProxy: string | undefined;
   let controller: ReturnType<typeof createUpstreamFetchController> | undefined;
   let socksBridge: { port: number; close: () => void } | undefined;
@@ -49,7 +50,7 @@ export function createChatGptSubscriptionFetch(getProxyUrl: () => string | undef
       });
     }
     await configureInFlight;
-    return controller ? controller.fetch(input, init) : fetch(input, init);
+    return (controller ?? direct).fetch(input, init);
   };
 }
 

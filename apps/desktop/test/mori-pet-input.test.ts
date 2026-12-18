@@ -144,6 +144,18 @@ function getPanel(windows: InstanceType<typeof MoriAssistantWindows>): PetWindow
   return (windows as unknown as { panel: PetWindow }).panel;
 }
 
+test("file sharing recognizes the live floating panel, never the pet or a closed panel", async () => {
+  const { windows, ball } = await setup();
+  expect(windows.isPanelSender(ball.webContents.id)).toBe(false);
+  await windows.showPanel();
+  const panel = getPanel(windows);
+  panel.webContents.id = 101;
+  expect(windows.isPanelSender(panel.webContents.id)).toBe(true);
+  expect(windows.isPanelSender(ball.webContents.id)).toBe(false);
+  panel.destroy();
+  expect(windows.isPanelSender(panel.webContents.id)).toBe(false);
+});
+
 test("the Mori global shortcut opens the floating conversation panel", async () => {
   const showMain = mock(async () => {});
   const { windows, ball } = await setup(0, showMain);

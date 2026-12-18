@@ -12,6 +12,9 @@ export function resolveBillingPrimarySource(
  * twice (e.g. legacy PI double usage emission) — collapsed to one, mirroring the
  * billing projector so the per-billing list sums to the snapshot total.
  */
+export const MANAGED_CLAUDE_PROVIDER_REQUEST = "managed-claude-provider:";
+export const MANAGED_CLAUDE_SDK_DIAGNOSTIC = "managed-claude-sdk:";
+
 export function ledgerEventDuplicateKey(event: {
   requestKey?: string | undefined;
   source: string;
@@ -24,6 +27,10 @@ export function ledgerEventDuplicateKey(event: {
   cacheReadTokens: number;
   cacheCreationTokens: number;
 }): string {
+  if (event.source === "proxy" && event.requestKey?.startsWith(MANAGED_CLAUDE_PROVIDER_REQUEST)) {
+    // Distinct physical requests can have identical model, role and token counts.
+    return JSON.stringify([event.source, event.requestKey]);
+  }
   if (event.source === "antigravity" && event.requestKey) {
     return JSON.stringify([event.source, event.requestKey]);
   }
@@ -66,7 +73,9 @@ export function partitionLedgerEventsForDisplay(
   const primaryEvents: ThreadUsageLedgerEventView[] = [];
   const shadowEvents: ThreadUsageLedgerEventView[] = [];
   for (const event of uniqueEvents) {
-    if (event.source === primarySource) {
+    if (!(event.source === "sdk" && event.requestKey?.startsWith(MANAGED_CLAUDE_SDK_DIAGNOSTIC)) &&
+        (event.source === primarySource ||
+          (event.source === "proxy" && event.requestKey?.startsWith(MANAGED_CLAUDE_PROVIDER_REQUEST)))) {
       primaryEvents.push(event);
     } else {
       shadowEvents.push(event);

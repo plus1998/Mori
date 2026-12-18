@@ -157,6 +157,27 @@ export function resolveMissionDisplayText(text: string): string {
   return trimmed;
 }
 
+/**
+ * Presentation-only compatibility guard for historical delegation records. A
+ * native spawn transport value is not a promise of readable task text.
+ */
+export function readDisplayableDelegationText(input: string | undefined): string {
+  const text = resolveMissionDisplayText(input ?? "");
+  if (!text) return "";
+  // A long ordinary task slug should not be treated like a transport blob.
+  // The envelope signatures below remain authoritative regardless of shape.
+  const descriptiveSlug = /^(?:[a-z]{2,24}_){3,}[a-z]{2,24}$/u.test(text);
+  if (
+    /^gAAAA[A-Za-z0-9_+/=-]*(?:[.…]{1,3})?$/u.test(text) ||
+    (!descriptiveSlug && /^[A-Za-z0-9_+/=-]{48,}$/u.test(text)) ||
+    /^[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]{12,}){2,}$/u.test(text) ||
+    (/^(?:\{|\[)/u.test(text) && /"(?:encrypted_?content|ciphertext|protected_?payload)"\s*:/iu.test(text))
+  ) {
+    return "";
+  }
+  return text;
+}
+
 const CHINESE_ROLE_TO_ID: Record<string, string> = {
   探索: "explore",
   架构: "architect",

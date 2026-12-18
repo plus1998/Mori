@@ -1,3 +1,4 @@
+import { buildChatCompletionsUrl, buildModelsListUrl } from "../src/main/provider-models";
 import { expect, test } from "bun:test";
 import {
   applyProviderPreset,
@@ -25,6 +26,7 @@ test("mainstream provider presets are sorted alphabetically by display name", ()
     "bailian",
     "chatgpt-subscription",
     "deepseek",
+    "gemini",
     "kimi",
     "minimax",
     "openai",
@@ -35,13 +37,25 @@ test("mainstream provider presets are sorted alphabetically by display name", ()
   ]);
 });
 
+test("Google Gemini uses the official OpenAI-compatible chat endpoint", () => {
+  const preset = getProviderPresetById("gemini")!;
+  expect(preset.apiCompat).toBe("openai_chat_completions");
+  expect(buildChatCompletionsUrl(preset.baseUrl, preset.requestPath, preset.version)).toBe(
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  );
+  expect(buildModelsListUrl(preset.baseUrl, preset.requestPath, preset.version)).toBe(
+    "https://generativelanguage.googleapis.com/v1beta/openai/models",
+  );
+  expect(findPresetForForm(preset)?.id).toBe("gemini");
+});
+
 test("default new provider preset stays OpenAI even when presets are sorted", () => {
   expect(getProviderPresetById(DEFAULT_NEW_PROVIDER_PRESET_ID)?.id).toBe("openai");
   expect(MAINSTREAM_PROVIDER_PRESETS[0]?.id).toBe("anthropic");
 });
 
 test("mainstream provider presets are valid service roots", () => {
-  expect(MAINSTREAM_PROVIDER_PRESETS).toHaveLength(11);
+  expect(MAINSTREAM_PROVIDER_PRESETS).toHaveLength(12);
 
   const ids = new Set<string>();
   for (const preset of MAINSTREAM_PROVIDER_PRESETS) {
@@ -49,7 +63,7 @@ test("mainstream provider presets are valid service roots", () => {
     ids.add(preset.id);
 
     expect(preset.name.trim()).not.toBe("");
-    expect(preset.iconSrc).toMatch(/^\.\/provider-icons\/.+\.(ico|svg|png)$/);
+    expect(preset.iconSrc).toMatch(/^\.\/(?:provider|agent)-icons\/.+\.(ico|svg|png)$/);
     expect(preset.defaultModel.trim()).not.toBe("");
     expect(preset.apiKeyUrl).toMatch(/^https:\/\//);
     expect(preset.baseUrl).toMatch(/^https:\/\//);

@@ -1,3 +1,4 @@
+import { isMoriSubagentRoleId } from "../shared/mori-subagent-roles";
 /**
  * Desktop host for PI Agent-tool subagents.
  * Spawns isolated PI sessions with per-agent Gateway model routes.
@@ -31,6 +32,7 @@ import { resolveUpstreamApiCompat } from "../shared/api-compat";
 import type { IntegratedWebSearchSettingsSnapshot, RouteManualSpec } from "../shared/ipc";
 import type { AgentLifecycleService } from "./agent-lifecycle-service.js";
 import type { ConversationStore } from "./conversation-store.js";
+import type { ProjectSubagentTurnGate } from "./project-subagent-turn-gate.js";
 import { forcedPlanDelegationStore } from "./forced-plan-delegation-runtime.js";
 import type { StartedGatewayRouteBinding } from "./gateway-route-binding";
 import { buildPiGatewayRequestHeaders } from "./gateway-route-binding";
@@ -55,6 +57,8 @@ export interface CreatePiSubagentSpawnHandlerInput {
   registry: EcoAgentRuntimeConfig;
   /** Revalidate the live thread policy immediately before each child launch. */
   assertSubagentLaunchAllowed: () => void;
+  projectSubagentTurnGate?: ProjectSubagentTurnGate;
+  parentSignal?: AbortSignal;
   conversationStore: ConversationStore;
   lifecycle?: AgentLifecycleService;
   metricsRegistry?: SubagentMetricsRegistry;
@@ -75,14 +79,24 @@ export function createPiSubagentSpawnHandler(
   }
   const agents = listEnabledPiSubagents(input.registry);
   const byKey = new Map(agents.map((agent) => [agent.agentKey, agent]));
+  const seenCalls = new Set<string>();
+  let active = false;
 
   const spawn: PiSubagentSpawnHandler = async (spawnInput): Promise<PiSubagentSpawnResult> => {
+    if (spawnInput.threadId !== input.threadId || spawnInput.signal?.aborted) {
+      throw new Error("SubAgents 请求与当前对话不匹配，或轮次已取消。");
+    }
     input.assertSubagentLaunchAllowed();
     const agent = byKey.get(spawnInput.agentKey);
     if (!agent) {
       throw new Error(
         `PI subagent "${spawnInput.agentKey}" is not enabled in this session's orchestration snapshot.`,
       );
+    }
+
+    if (input.projectSubagentTurnGate && (input.projectSubagentTurnGate.managedPiRoster || !forcedPlanDelegationStore.get(input.threadId))) {
+      const authorization = input.projectSubagentTurnGate.claim(agent.agentKey);
+      if (!authorization.ok) throw new Error(authorization.reason);
     }
 
     // "指定子代理执行已批准计划": when the host armed a one-shot delegation, the PI spawn
@@ -113,10 +127,14 @@ export function createPiSubagentSpawnHandler(
       );
     }
 
-    const bindingRoute =
-      armed.binding.routes.find((entry) => entry.role === agent.agentKey) ??
-      armed.binding.routes.find((entry) => entry.aliasModelId === route.primary.modelId);
-    if (!bindingRoute) {
+    const exactRoutes = armed.binding.routes.filter(entry => entry.role === agent.agentKey);
+    const bindingRoute = exactRoutes.length === 1 ? exactRoutes[0] :
+      !input.projectSubagentTurnGate?.managedPiRoster && exactRoutes.length === 0
+        ? armed.binding.routes.find(entry => entry.aliasModelId === route.primary.modelId) : undefined;
+    if (!bindingRoute || (input.projectSubagentTurnGate?.managedPiRoster &&
+        (bindingRoute.provider.id !== agent.modelRef.providerId ||
+         bindingRoute.modelId !== agent.modelRef.modelId ||
+         (agent.modelRef.candidateModelId !== undefined && bindingRoute.candidateModelId !== agent.modelRef.candidateModelId)))) {
       throw new Error(`PI Gateway binding is missing alias route for subagent "${agent.agentKey}".`);
     }
 
@@ -130,6 +148,7 @@ export function createPiSubagentSpawnHandler(
     const childKey = piChildSessionKey(input.threadId, agentId);
 
     const headers = buildPiGatewayRequestHeaders({
+      role: agent.agentKey,
       bindingId: armed.binding.bindingId,
       threadId: input.threadId,
       ...(armed.runAttemptId ? { runAttemptId: armed.runAttemptId } : {}),
@@ -160,23 +179,36 @@ export function createPiSubagentSpawnHandler(
     });
     const thinkingLevel = mapEcoThinkingEffortToPiThinkingLevel(route.thinkingEffort);
 
-    const childMcp = filterMcpServersForPiSubagent(input.parentMcpServers, agent.mcpServers);
+    const parentPolicy = materializeEcoToolPolicy(input.registry.orchestration.mainAgent.tools);
+    const childPolicy = materializeEcoToolPolicy(agent.tools);
+    const mayWrite = [parentPolicy, childPolicy].every(policy =>
+      resolvePiSubagentToolAllowlist(policy, false).includes("write"));
+    const permitsMcpServer = (name: string) =>
+      [parentPolicy.mcp, childPolicy.mcp].every(policy => !policy || policy.allowedServers.includes("*") || policy.allowedServers.includes(name));
+    const childMcp = input.projectSubagentTurnGate?.managedPiRoster && !mayWrite
+      ? undefined : filterMcpServersForPiSubagent(input.parentMcpServers, agent.mcpServers.filter(permitsMcpServer));
     const hasMcp = Boolean(childMcp && Object.keys(childMcp).length > 0);
     const integratedWebSearch = input.getIntegratedWebSearchRuntime();
     const plannerManualSpec = input.resolveRouteManualSpec?.(agent.agentKey);
     const webSearchSession = buildPiWebSearchSessionFields({
       ...(plannerManualSpec ? { plannerManualSpec } : {}),
-      networkWebSearch: materializeEcoToolPolicy(agent.tools).network?.webSearch,
+      networkWebSearch: parentPolicy.network?.webSearch !== false && childPolicy.network?.webSearch !== false,
       integratedSettings: integratedWebSearch.settings,
       ...(integratedWebSearch.apiKey ? { integratedApiKey: integratedWebSearch.apiKey } : {}),
     });
-    const toolsAllowlist = resolvePiSubagentToolAllowlist(
+    const roleTools = resolvePiSubagentToolAllowlist(
       agent.tools,
       hasMcp,
       webSearchSession.webSearchBackend === undefined
         ? {}
         : { webSearchBackend: webSearchSession.webSearchBackend },
     );
+
+    const parentTools = new Set(resolvePiSubagentToolAllowlist(parentPolicy, hasMcp, {
+      ...(webSearchSession.webSearchBackend !== undefined ? { webSearchBackend: webSearchSession.webSearchBackend } : {}),
+    }));
+    const toolsAllowlist = roleTools.filter(tool => parentTools.has(tool) &&
+      (!["bash", "codemode"].includes(tool) || mayWrite));
 
     const parentSession = globalPiSessionRegistry.get(piParentSessionKey(input.threadId));
     const cwd = parentSession?.cwd;
@@ -239,7 +271,9 @@ export function createPiSubagentSpawnHandler(
         apiCompat,
         bindingId: `${armed.binding.bindingId}:${agentId}`,
         routeFingerprint,
-        skillPaths: input.parentSkillPaths ?? [],
+        skillPaths: parentPolicy.skills?.enabled === false || childPolicy.skills?.enabled === false ||
+          (("moriReadOnly" in agent.template && agent.template.moriReadOnly === true) || isMoriSubagentRoleId(agent.template.id))
+          ? [] : (input.parentSkillPaths ?? []).filter(file => !input.projectSubagentTurnGate || agent.skills.includes(file)),
         ...(childMcp ? { mcpServers: childMcp } : {}),
         systemPromptOverride: [
           agent.prompt.trim(),
@@ -249,19 +283,34 @@ export function createPiSubagentSpawnHandler(
           .filter(Boolean)
           .join("\n\n"),
         toolsAllowlist,
+        ...(input.projectSubagentTurnGate?.managedPiRoster && {
+          workspaceFileScope: {
+            read: parentPolicy.filesystem?.read !== "extra_dirs" || childPolicy.filesystem?.read !== "extra_dirs",
+          },
+        }),
         eventRole: agent.agentKey,
         eventAgentId: agentId,
         replacePersistedSessions: true,
         ...buildPiSessionToolApprovalFields({
-          toolPermissionHandler: input.toolPermissionHandler,
+          toolPermissionHandler: async request => {
+            const aborted = () => spawnInput.signal?.aborted || request.signal.aborted;
+            const cancelled = { behavior: "deny" as const, message: "该 SubAgent 所属轮次已停止。", interrupt: true };
+            if (aborted()) return cancelled;
+            const decision = await input.toolPermissionHandler(request);
+            return aborted() ? cancelled : decision;
+          },
           agentId,
           agentType: agent.agentKey,
         }),
         ...webSearchSession,
       });
       globalPiSessionRegistry.set(childKey, childSession);
+      spawnInput.signal?.throwIfAborted();
 
       for await (const event of childSession.prompt(task, spawnInput.signal)) {
+        // The host already sent the authoritative start with parent tool-call proof.
+        // The child SDK's own start must not create a second task card.
+        if (event.type === "agent.started") continue;
         // Child run.terminal / thread.failed stay local; do not complete the parent run.
         if (event.type === "run.terminal" || event.type === "thread.failed") {
           if (event.type === "thread.failed") {
@@ -284,16 +333,18 @@ export function createPiSubagentSpawnHandler(
         }
       }
 
+      spawnInput.signal?.throwIfAborted();
       if (failedMessage) {
         throw new Error(failedMessage);
       }
 
       const rawText = collectPiSubagentFinalText(collected);
       const truncated = truncatePiSubagentResult(rawText);
-      sessionHooks.onStop?.({
+      await sessionHooks.onStop?.({
         agentId,
         agentType: agent.agentKey,
       });
+      spawnInput.signal?.throwIfAborted();
       spawnInput.emitEvent(
         createAgentEvent({
           id: `${input.threadId}:pi:subagent:stop:${agentId}`,
@@ -318,7 +369,7 @@ export function createPiSubagentSpawnHandler(
       await sessionHooks.onStop?.({
         agentId,
         agentType: agent.agentKey,
-        failed: true,
+        ...(spawnInput.signal?.aborted ? { cancelled: true } : { failed: true }),
       });
       spawnInput.emitEvent(
         createAgentEvent({
@@ -330,6 +381,7 @@ export function createPiSubagentSpawnHandler(
           payload: {
             source: "pi",
             agentKey: agent.agentKey,
+            ...(spawnInput.signal?.aborted ? { cancelled: true } : {}),
             error: error instanceof Error ? error.message : String(error),
           },
         }),
@@ -341,8 +393,15 @@ export function createPiSubagentSpawnHandler(
   };
 
   return async (spawnInput) => {
+    if (active || !spawnInput.parentToolUseId.trim() || seenCalls.has(spawnInput.parentToolUseId))
+      throw new Error("SubAgents 调用正在运行、缺少身份或已经处理。");
+    const signals = [input.parentSignal, spawnInput.signal].filter((value): value is AbortSignal => Boolean(value));
+    const signal = signals.length ? AbortSignal.any(signals) : undefined;
+    signal?.throwIfAborted();
+    active = true;
+    seenCalls.add(spawnInput.parentToolUseId);
     try {
-      return await spawn(spawnInput);
+      return await spawn({ ...spawnInput, ...(signal ? { signal } : {}) });
     } catch (error) {
       // The parent may finish normally after reporting an Agent tool error.
       // Preserve the child's failure so that does not clear the approved plan.
@@ -353,6 +412,8 @@ export function createPiSubagentSpawnHandler(
         );
       }
       throw error;
+    } finally {
+      active = false;
     }
   };
 }

@@ -135,6 +135,18 @@ export function decodeWorkspaceFileReference(value: string | undefined): Workspa
 const LOCAL_FILE_URL_PREFIX = /^file:\/\/(?:localhost)?\/(?!\/)/i;
 const FILE_LINE_FRAGMENT = /^#L([1-9]\d*)(?:C([1-9]\d*)|-L?([1-9]\d*))?$/;
 
+function parseFileLineFragment(path: string, hash: string): WorkspaceFileReference | undefined {
+  const fragment = FILE_LINE_FRAGMENT.exec(hash);
+  if (!fragment) return undefined;
+  const line = Number(fragment[1]);
+  const column = fragment[2] === undefined ? undefined : Number(fragment[2]);
+  const endLine = fragment[3] === undefined ? undefined : Number(fragment[3]);
+  if (!Number.isSafeInteger(line) ||
+    (column !== undefined && !Number.isSafeInteger(column)) ||
+    (endLine !== undefined && (!Number.isSafeInteger(endLine) || endLine < line))) return undefined;
+  return { path, line, ...(column !== undefined ? { column } : {}), ...(endLine !== undefined ? { endLine } : {}) };
+}
+
 export function parseWorkspaceFileUrl(href: string): WorkspaceFileReference | undefined {
   if (!LOCAL_FILE_URL_PREFIX.test(href) || /[\\\u0000-\u001f\u007f]/.test(href)) return undefined;
   try {
@@ -143,15 +155,7 @@ export function parseWorkspaceFileUrl(href: string): WorkspaceFileReference | un
     if (url.search || pathname.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(pathname)) return undefined;
     const path = /^\/[A-Za-z]:\//.test(pathname) ? pathname.slice(1) : pathname;
     if (!url.hash) return { path };
-    const fragment = FILE_LINE_FRAGMENT.exec(url.hash);
-    if (!fragment) return undefined;
-    const line = Number(fragment[1]);
-    const column = fragment[2] === undefined ? undefined : Number(fragment[2]);
-    const endLine = fragment[3] === undefined ? undefined : Number(fragment[3]);
-    if (!Number.isSafeInteger(line) ||
-      (column !== undefined && !Number.isSafeInteger(column)) ||
-      (endLine !== undefined && (!Number.isSafeInteger(endLine) || endLine < line))) return undefined;
-    return { path, line, ...(column !== undefined ? { column } : {}), ...(endLine !== undefined ? { endLine } : {}) };
+    return parseFileLineFragment(path, url.hash);
   } catch {
     return undefined;
   }
@@ -179,19 +183,28 @@ export function parseWorkspaceFileReferenceHref(
     ) {
       return undefined;
     }
-    const suffix = decoded.match(/:(\d+)(?::(\d+))?$/);
-    const path = suffix ? decoded.slice(0, -suffix[0].length) : decoded;
-    if (!path) {
-      return undefined;
-    }
-    return {
-      path,
-      ...(suffix ? { line: Number(suffix[1]) } : {}),
-      ...(suffix?.[2] ? { column: Number(suffix[2]) } : {}),
-    };
+    return parseWorkspaceFileLocation(decoded);
   } catch {
     return undefined;
   }
+}
+
+/** A decoded local path, optionally followed by a source location. */
+export function parseWorkspaceFileLocation(decoded: string): WorkspaceFileReference | undefined {
+  const hash = decoded.lastIndexOf("#L");
+  if (hash > 0 && FILE_LINE_FRAGMENT.test(decoded.slice(hash))) {
+    return parseFileLineFragment(decoded.slice(0, hash), decoded.slice(hash));
+  }
+  const suffix = decoded.match(/:(\d+)(?::(\d+))?$/);
+  const path = suffix ? decoded.slice(0, -suffix[0].length) : decoded;
+  if (!path) {
+    return undefined;
+  }
+  return {
+    path,
+    ...(suffix ? { line: Number(suffix[1]) } : {}),
+    ...(suffix?.[2] ? { column: Number(suffix[2]) } : {}),
+  };
 }
 
 type LinkifyPart =

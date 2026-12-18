@@ -1,5 +1,7 @@
+import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
+import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsUpdate, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import type { TailscaleAction, TailscaleSnapshot } from "../shared/tailscale-control";
-import type { ConversationFeedWindow, ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
+import type { ConversationFeedWindow, ConversationFeedWindowRequest, ConversationSubagentPage, ConversationSubagentTextChunk } from "../shared/conversation-feed-window";
 import type {
   ThreadHarnessSwitchRequest,
   ThreadHarnessSwitchResult,
@@ -25,6 +27,9 @@ import type {
   AssistantWorkItemRecord,
   IMChannelPublicRecord,
   KnowledgeDocDetail,
+  KnowledgePage,
+  KnowledgeCitation,
+  KnowledgeConfig,
   KnowledgeDocRecord,
   MemoryProposalStatus,
   MessageBatchRecord,
@@ -51,6 +56,7 @@ import type {
   OperatorResolveRequestCardInput,
   OperatorSaveFeishuChannelInput,
   OperatorSaveLocalKnowledgeInput,
+  SaveMem0SettingsInput,
   OperatorSaveMemoryInput,
   OperatorSaveProjectProfileInput,
   OperatorSaveWorkItemInput,
@@ -221,7 +227,7 @@ import {
   type GitFetchResult,
   type GitGenerateCommitMessageDeltaPayload,
   type GitGenerateCommitMessageRequest,
-  type GitGenerateCommitMessageResult,
+  type GitGenerateCommitMessageReply,
   type GitGetWorkspaceFileDiffRequest,
   type GitListCommitModelOptionsRequest,
   type GitListCommitModelOptionsResult,
@@ -283,10 +289,8 @@ import {
   type ProviderConfigInput,
   type ProviderConfigView,
   type ProviderDeleteResult,
-  type ProxyBridgeSettingsSnapshot,  type RouteCapabilityHint,
+  type RouteCapabilityHint,
   type RoutePricingHint,
-  type RouteProfileInput,
-  type RouteProfileView,
   type RunPackageScriptRequest,
   type RuntimeRoleRouteConfig,
   type SavePackageScriptArgsRequest,
@@ -303,7 +307,6 @@ import {
   type StorageCleanupResult,
   type StorageCleanupProgress,
   type StorageUsageSnapshot,
-  type SubagentOrchestrationResource,
   type TerminalInputRequest,
   type TerminalListRequest,
   type TerminalResizeRequest,
@@ -313,8 +316,6 @@ import {
   type TerminalStreamEvent,
   type TestProviderConnectionRequest,
   type TestProviderConnectionResult,
-  type TestRoleRoutesRequest,
-  type TestRoleRoutesResult,
   type ThreadAppliedDiffResult,
   type ThreadApprovalNotificationRequest,
   type ThreadApprovalNotificationResult,
@@ -439,6 +440,9 @@ const api = {
   moriAssistantSaveSettings(settings: MoriAssistantSettings, assistantId?: string): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.saveSettings, settings, assistantId); },
   moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[], deliveryMode?: import("../shared/ipc").FollowUpDeliveryMode, assistantId?: string): Promise<{ accepted: true; delivery?: "steered" | "queued" }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments, deliveryMode, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantCancel(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.cancel, assistantId); },
+  moriAssistantSubtask(id: string, input: import("../shared/assistant-subtask").SubtaskAction): Promise<import("../shared/assistant-subtask").SubtaskView> {
+    return ipcRenderer.invoke(MORI.subtask, id, input);
+  },
   moriAssistantFollowUpCancel(followUpId: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, followUpId, assistantId); },
   moriAssistantFollowUpEdit(followUpId: string, prompt: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, { followUpId, prompt, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantFollowUpReorder(followUpIds: string[], assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpReorder, followUpIds, assistantId); },
@@ -483,10 +487,13 @@ const api = {
   moriOperatorListRequestCards(limit?: number, assistantId?: string): Promise<RequestCardRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listRequestCards, limit, assistantId); },
   moriOperatorResolveRequestCard(input: OperatorResolveRequestCardInput, assistantId?: string): Promise<RequestCardRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveRequestCard, input, assistantId); },
   moriOperatorResolveDraftReply(input: OperatorResolveDraftReplyInput, assistantId?: string): Promise<DispatchJobRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDraftReply, input, assistantId); },
+  moriOperatorSaveMem0Settings(input: SaveMem0SettingsInput, assistantId?: string): Promise<void> {
+    return ipcRenderer.invoke(MORI_OPERATOR.saveMem0Settings, input, assistantId);
+  },
   moriOperatorListMemories(assistantId?: string): Promise<OperatorMemoryRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listMemories, assistantId); },
-  moriOperatorSaveMemory(input: OperatorSaveMemoryInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord; evictedCount: number }> { return ipcRenderer.invoke(MORI_OPERATOR.saveMemory, input, assistantId); },
+  moriOperatorSaveMemory(input: OperatorSaveMemoryInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord }> { return ipcRenderer.invoke(MORI_OPERATOR.saveMemory, input, assistantId); },
   moriOperatorDeleteMemory(id: string, assistantId?: string): Promise<boolean> { return ipcRenderer.invoke(MORI_OPERATOR.deleteMemory, id, assistantId); },
-  moriOperatorMergeMemories(input: OperatorMergeMemoriesInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord; removedIds: string[]; evictedCount: number }> { return ipcRenderer.invoke(MORI_OPERATOR.mergeMemories, input, assistantId); },
+  moriOperatorMergeMemories(input: OperatorMergeMemoriesInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord; removedIds: string[] }> { return ipcRenderer.invoke(MORI_OPERATOR.mergeMemories, input, assistantId); },
   moriOperatorSearchMemories(input: OperatorSearchMemoriesInput, assistantId?: string): Promise<OperatorMemoryRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.searchMemories, input, assistantId); },
   moriOperatorListMemoryProposals(status?: MemoryProposalStatus, assistantId?: string): Promise<OperatorMemoryProposalRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listMemoryProposals, status, assistantId); },
   moriOperatorResolveMemoryProposal(input: OperatorResolveMemoryProposalInput, assistantId?: string): Promise<{ proposal: OperatorMemoryProposalRecord; savedMemory?: OperatorMemoryRecord }> { return ipcRenderer.invoke(MORI_OPERATOR.resolveMemoryProposal, input, assistantId); },
@@ -497,6 +504,15 @@ const api = {
   moriOperatorRefreshKnowledgeDoc(id: string, channelId?: string, assistantId?: string): Promise<{ doc: KnowledgeDocDetail; alreadyExisted: boolean; fetchedRemote: boolean }> { return ipcRenderer.invoke(MORI_OPERATOR.refreshKnowledgeDoc, { id, ...(channelId ? { channelId } : {}) }, assistantId); },
   moriOperatorUpdateKnowledgeDocMeta(input: OperatorUpdateKnowledgeMetaInput, assistantId?: string): Promise<KnowledgeDocDetail> { return ipcRenderer.invoke(MORI_OPERATOR.updateKnowledgeDocMeta, input, assistantId); },
   moriOperatorDeleteKnowledgeDoc(docId: string, assistantId?: string): Promise<{ deleted: boolean }> { return ipcRenderer.invoke(MORI_OPERATOR.deleteKnowledgeDoc, docId, assistantId); },
+  moriKnowledgePage(input: OperatorSearchKnowledgeInput, id?: string): Promise<KnowledgePage> {
+    return ipcRenderer.invoke(MORI_OPERATOR.knowledgePage, input, id);
+  },
+  moriKnowledgeCitation(messageId: string, reference: string, id: string): Promise<KnowledgeCitation> {
+    return ipcRenderer.invoke(MORI_OPERATOR.knowledgeCitation, messageId, reference, id);
+  },
+  moriConfigureKnowledge(input: KnowledgeConfig, id?: string): Promise<void> {
+    return ipcRenderer.invoke(MORI_OPERATOR.configureKnowledge, input, id);
+  },
   moriOperatorSearchKnowledgeDocs(input: OperatorSearchKnowledgeInput, assistantId?: string): Promise<KnowledgeDocRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.searchKnowledgeDocs, input, assistantId); },
   moriOperatorWriteKnowledgeFeishu(input: OperatorWriteKnowledgeFeishuInput, assistantId?: string): Promise<OperatorWriteKnowledgeFeishuResult> { return ipcRenderer.invoke(MORI_OPERATOR.writeKnowledgeFeishu, input, assistantId); },
   moriOperatorResolveDocWriteRequest(input: OperatorResolveDocWriteRequestInput, assistantId?: string): Promise<{ request: DocWriteRequestRecord; writeResult?: OperatorWriteKnowledgeFeishuResult }> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDocWriteRequest, input, assistantId); },
@@ -644,15 +660,24 @@ const api = {
   listAntigravityModels(id: string, modelId?: string, force?: boolean): Promise<import("../shared/ipc").AntigravityModelCatalog> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityModelsList, id, modelId, force);
   },
+  getCachedAntigravityModels(id: string, loginGeneration?: string): Promise<import("../shared/ipc").AntigravityModelCatalog | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityModelsList, id, undefined, false, { cacheOnly: true, loginGeneration });
+  },
   onAntigravityModelsRefreshed(callback: (event: { accountId: string }) => void): () => void {
     const listener = (_event: Electron.IpcRendererEvent, payload: { accountId: string }) => callback(payload);
     ipcRenderer.on(IPC_CHANNELS.antigravityModelsRefreshed, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.antigravityModelsRefreshed, listener);
   },
+  getAntigravityManagedAgents(request: import("../shared/antigravity-agent-management").AntigravityAgentsViewRequest): Promise<import("../shared/antigravity-agent-management").AntigravityAgentsManagedView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityManagedAgentsGet, request);
+  },
+  manageAntigravityAgent(request: import("../shared/antigravity-agent-management").AntigravityAgentManagementRequest): Promise<import("../shared/antigravity-agent-management").AntigravityAgentManagementResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityManagedAgentApply, request);
+  },
   listAntigravityAgents(accountId?: string, workspacePath?: string): Promise<import("../shared/ipc").AntigravityAgentsListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAgentsList, accountId, workspacePath);
   },
-  queryAntigravityAccountQuota(id: string, force = true, loginGeneration?: string): Promise<import("../shared/ipc").AntigravityAccountQuota> {
+  queryAntigravityAccountQuota(id: string, force: boolean | "dispatch" = true, loginGeneration?: string): Promise<import("../shared/ipc").AntigravityAccountQuota> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityQuotaQuery, id, force, loginGeneration);
   },
   onAntigravityQuotaChanged(callback: (event: import("../shared/ipc").AntigravityQuotaChange) => void): () => void {
@@ -718,14 +743,25 @@ const api = {
   buildCodexTerminalCommand(accountId: string, workspacePath: string): Promise<string> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexBuildTerminalCommand, accountId, workspacePath);
   },
+  openCursorTerminal(
+    request: import("../shared/ipc").AccountTerminalLaunchRequest,
+  ): Promise<import("../shared/ipc").CursorTerminalLaunchResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cursorOpenTerminal, request);
+  },
+  buildCursorTerminalCommand(
+    accountId: string,
+    workspacePath: string,
+  ): Promise<import("../shared/ipc").CursorTerminalCommandResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cursorBuildTerminalCommand, accountId, workspacePath);
+  },
   listCursorModels(accountId?: string, threadId?: string): Promise<CursorModelOption[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorModelsList, accountId, threadId);
   },
   listCursorApiKeys(): Promise<CursorApiKeyView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeysList);
   },
-  queryCursorAccountQuota(id: string): Promise<CursorAccountQuotaResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountQueryQuota, id);
+  queryCursorAccountQuota(id: string, reason: "manual" | "dispatch" = "manual"): Promise<CursorAccountQuotaResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountQueryQuota, id, reason);
   },
   openCursorAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountOpenWeb, id, engine);
@@ -920,6 +956,12 @@ const api = {
   listAcpProcesses(): Promise<AcpProcessView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.acpProcessList);
   },
+  listCancellableAcpSubagents(threadId: string): Promise<string[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.acpObservedSubagentsList, { threadId });
+  },
+  cancelAcpObservedSubagent(threadId: string, agentId: string): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNELS.acpObservedSubagentCancel, { threadId, agentId });
+  },
   stopAcpProcess(pid: number): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.acpProcessStop, { pid });
   },
@@ -1019,6 +1061,8 @@ const api = {
     displayName: string;
     email?: string;
     proxyUrl?: string;
+    usesMigratedProxy?: boolean;
+    loginPending?: boolean;
     status: string;
     enabled: boolean;
     hasCredentials: boolean;
@@ -1057,8 +1101,8 @@ const api = {
   chatGptSubscriptionAccountTest(accountId: string, modelId: string): Promise<{ success: boolean; message: string }> {
     return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountTest, { accountId, modelId });
   },
-  chatGptSubscriptionAccountLogin(accountId: string, engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine): Promise<{ success: boolean; message: string }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountLogin, { accountId, engine });
+  chatGptSubscriptionAccountLogin(accountId: string): Promise<{ success: boolean; message: string }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountLogin, { accountId });
   },
   chatGptSubscriptionAccountCancelLogin(accountId: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountCancelLogin, { accountId });
@@ -1158,7 +1202,7 @@ const api = {
   openAIAccountsUltrafastModels(accountId: string): Promise<string[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsUltrafastModels, { accountId });
   },
-  openAIAccountsQueryQuota(accountId: string, reason: "manual" | "view" | "switch" | "reset" = "manual"): Promise<OpenAIAccountQuota> {
+  openAIAccountsQueryQuota(accountId: string, reason: "manual" | "view" | "switch" | "reset" | "dispatch" = "manual"): Promise<OpenAIAccountQuota> {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsQueryQuota, { accountId, reason });
   },
 
@@ -1234,14 +1278,16 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.openAIAccountsWebLoginResult, listener);
     return () => ipcRenderer.off(IPC_CHANNELS.openAIAccountsWebLoginResult, listener);
   },
-  testRouteProfile(request: TestRoleRoutesRequest): Promise<TestRoleRoutesResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.modelRouteProfileTest, request);
+  listMediaCandidates(
+    capability: import("../shared/media-candidates").MediaCapability,
+  ): Promise<import("../shared/media-candidates").MediaCandidateOption[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.mediaCandidatesList, capability);
   },
-  saveRouteProfile(profile: RouteProfileInput): Promise<RouteProfileView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.modelRouteProfileSave, profile);
+  listCandidateReferences(candidateModelId: string): Promise<string[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelReferences, candidateModelId);
   },
-  deleteRouteProfile(profileId: string): Promise<{ ok: true }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.modelRouteProfileDelete, profileId);
+  testCandidateConnection(candidateModelId: string, confirmedBillable = false): Promise<TestProviderConnectionResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelTest, candidateModelId, confirmedBillable);
   },
   listCandidateModels(providerId: string): Promise<CandidateModelView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelList, providerId);
@@ -1255,8 +1301,8 @@ const api = {
   reorderCandidateModels(providerId: string, orderedIds: string[]): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelReorder, providerId, orderedIds);
   },
-  bulkImportCandidateModels(providerId: string, modelIds: string[]): Promise<CandidateModelView[]> {
-    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelBulkImport, providerId, modelIds);
+  bulkImportCandidateModels(providerId: string, modelIds: string[], endpointId?: string): Promise<CandidateModelView[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelBulkImport, providerId, modelIds, endpointId);
   },
   getCodexModelCatalog(): Promise<CodexModelCatalogSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexModelCatalogGet);
@@ -1302,14 +1348,6 @@ const api = {
   },
   deleteMainAgentPrompt(promptId: string): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.mainAgentPromptDelete, promptId);
-  },
-  saveSubagentOrchestration(
-    orchestration: SubagentOrchestrationResource,
-  ): Promise<SubagentOrchestrationResource> {
-    return ipcRenderer.invoke(IPC_CHANNELS.subagentOrchestrationSave, orchestration);
-  },
-  deleteSubagentOrchestration(orchestrationId: string): Promise<{ ok: true }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.subagentOrchestrationDelete, orchestrationId);
   },
   updateThreadRuntimeConfig(request: ThreadUpdateRuntimeConfigRequest): Promise<{ thread: ThreadSummary }> {
     return ipcRenderer.invoke(IPC_CHANNELS.threadUpdateRuntimeConfig, request);
@@ -1399,6 +1437,21 @@ const api = {
     snapshot: ProjectOrchestrationSettingsUpdate,
   ): Promise<ProjectOrchestrationSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.projectOrchestrationSettingsSave, snapshot);
+  },
+  listMoriSubagentRoles(): Promise<MoriSubagentRole[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.moriSubagentRoleList);
+  },
+  saveMoriSubagentRole(input: MoriSubagentRoleInput): Promise<MoriSubagentRole> {
+    return ipcRenderer.invoke(IPC_CHANNELS.moriSubagentRoleSave, input);
+  },
+  deleteMoriSubagentRole(id: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.moriSubagentRoleDelete, id);
+  },
+  getProjectSubagentSettings(input: ProjectSubagentSettingsRequest): Promise<ProjectSubagentSettingsView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.projectSubagentSettingsGet, input);
+  },
+  saveProjectSubagentSettings(input: ProjectSubagentSettingsUpdate): Promise<ProjectSubagentSettingsView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.projectSubagentSettingsSave, input);
   },
   getWorkflowSettings(): Promise<WorkflowSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.workflowSettingsGet);
@@ -1667,6 +1720,14 @@ const api = {
   listHtmlHostArtifacts(threadId: string): Promise<import("../shared/html-host").HtmlHostArtifact[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.htmlHostArtifactsList, { threadId });
   },
+  onFileShareChanged(callback:(id?:string)=>void) {
+    const listener=(_:Electron.IpcRendererEvent,id?:string)=>callback(id);
+    ipcRenderer.on(IPC_CHANNELS.fileShareChanged,listener);
+    return ()=>{ipcRenderer.off(IPC_CHANNELS.fileShareChanged,listener);};
+  },
+  fileShare<T extends import("../shared/file-share").FileShareRequest>(request:T): Promise<import("../shared/file-share").FileShareResponse<T>> {
+    return ipcRenderer.invoke(IPC_CHANNELS.fileShare,request);
+  },
   shareConversation(threadId: string): Promise<import("../shared/conversation-share").ConversationShareResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.conversationShare, { threadId });
   },
@@ -1848,6 +1909,9 @@ const api = {
   saveAsrInputDevice(settings: AsrInputDeviceSaveInput): Promise<AsrProfilesSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.asrInputDeviceSave, settings);
   },
+  cancelAsrTranscription(requestId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.asrTranscribeCancel, requestId);
+  },
   transcribeAsr(request: AsrTranscribeRequest): Promise<AsrTranscribeResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.asrTranscribe, request);
   },
@@ -1877,8 +1941,8 @@ const api = {
   generateGitCommitMessage(
     request: GitGenerateCommitMessageRequest,
     options?: { onDelta?: (text: string) => void },
-  ): Promise<GitGenerateCommitMessageResult> {
-    const requestId = `commit-msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  ): Promise<GitGenerateCommitMessageReply> {
+    const requestId = request.requestId ?? globalThis.crypto.randomUUID();
     const listener = (_event: Electron.IpcRendererEvent, payload: GitGenerateCommitMessageDeltaPayload) => {
       if (payload.requestId === requestId) {
         options?.onDelta?.(payload.text);
@@ -1894,6 +1958,9 @@ const api = {
           ipcRenderer.off(IPC_CHANNELS.gitGenerateCommitMessageDelta, listener);
         }
       });
+  },
+  cancelGitCommitMessage(request: { requestId: string }): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNELS.gitCancelCommitMessage, request);
   },
   listGitCommitModelOptions(
     request: GitListCommitModelOptionsRequest,
@@ -1916,12 +1983,6 @@ const api = {
   },
   pullGitChanges(request: GitPullRequest): Promise<GitPullResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitPull, request);
-  },
-  getProxyBridgeSettings(): Promise<ProxyBridgeSettingsSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.proxyBridgeSettingsGet);
-  },
-  saveProxyBridgeSettings(settings: ProxyBridgeSettingsSnapshot): Promise<ProxyBridgeSettingsSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.proxyBridgeSettingsSave, settings);
   },
   getIntegratedWebSearchSettings(): Promise<IntegratedWebSearchSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.integratedWebSearchSettingsGet);
@@ -2026,10 +2087,10 @@ const api = {
   getCenterServerSyncStatus(): Promise<CenterServerSyncStatusSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.centerServerGetSyncStatus);
   },
-  unlockCenterServerVaultWithPassword(password: string): Promise<{
-    hasVaultKey: boolean;
-    vaultStatus: CenterServerVaultStatus;
-  }> {
+  diagnoseCenterServerVaultCredentials(): Promise<import("../shared/center-server").VaultCredentialCheckResult[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.centerServerDiagnoseVaultCredentials);
+  },
+  unlockCenterServerVaultWithPassword(password: string): Promise<import("../shared/center-server").CenterServerUnlockVaultResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.centerServerUnlockVaultWithPassword, password);
   },
   wrapCenterServerVaultWithPassword(password: string): Promise<{
@@ -2182,6 +2243,12 @@ const api = {
   forgetManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForget, request);
   },
+  prepareManagedWorktreeForceDelete(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<import("../shared/thread-worktree").ManagedWorktreeForceReview> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForceReview, request);
+  },
+  forceDeleteManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForceDelete, request);
+  },
   cleanupManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedCleanup, request);
   },
@@ -2279,6 +2346,12 @@ const api = {
       ...options,
     });
   },
+  conversationV2SubagentPage(conversationId: string, agentInstanceId: string, beforeCursor?: string): Promise<ConversationSubagentPage> {
+    return ipcRenderer.invoke(IPC_CHANNELS.conversationSubagentPage, { conversationId, agentInstanceId, beforeCursor });
+  },
+  conversationV2SubagentTextChunk(conversationId: string, agentInstanceId: string, textCursor: string): Promise<ConversationSubagentTextChunk> {
+    return ipcRenderer.invoke(IPC_CHANNELS.conversationSubagentTextChunk, { conversationId, agentInstanceId, textCursor });
+  },
   conversationV2DetailsPage(
     conversationId: string,
     runId: string,
@@ -2349,6 +2422,9 @@ const api = {
     turnId?: string;
     messageId?: string;
     attachments?: PromptImageAttachment[];
+    projectSubagentSelectionRevision?: number;
+    projectSubagentPickedRoleId?: string;
+    projectSubagentPickedRoleIds?: string[];
   }): Promise<ConversationSendMessageResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.conversationSendMessage, request);
   },

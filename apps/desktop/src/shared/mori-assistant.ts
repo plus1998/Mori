@@ -1,12 +1,13 @@
 import type { ConversationFeedWindow } from "./conversation-feed-window";
 import type { ConversationMessage } from "@eco/shared";
 import type { ComputerUseActionApprovalMode } from "./computer-use";
-import type { MoriAvatarSettings } from "./mori-avatar";
+import type { AssistantPortrait } from "./mori-avatar";
 import type { MoriPetActionOverrides } from "./mori-pet-actions";
 import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc";
 import type { PendingContextHandoffSummary } from "./thread-context-handoff";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
+import type { MoriScheduledFeishuTarget } from "./mori-scheduled-action";
 import type { MoriVaultApprovalMode, MoriVaultSavePromptRequest } from "./mori-vault";
 import {
   type AssistantGroupPeerCollaborationSettings,
@@ -22,10 +23,22 @@ export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
 
 export interface MoriAssistantSettings {
+  agent: import("./assistant-subtask").AssistantAgent;
+  subtaskAgent: import("./assistant-subtask").AssistantAgent | "inherit";
+  subtasksEnabled: boolean;
+  subtaskLimit: number;
+  subtaskProfiles: import("./assistant-subtask").WorkerProfile[];
+  defaultSubtaskProfile: string;
+  cursorAccountId: string;
+  cursorVersion: string;
+  cursorModel: string;
+  agyAccountId: string;
+  agyGeneration: string;
+  agyModel: string;
   enabled: boolean;
   builtInBrowserEnabled: boolean;
   name: string;
-  avatar: MoriAvatarSettings | null;
+  avatar: AssistantPortrait | null;
   instructions: string;
   workspaceGitRemote: string;
   modelSource: "chatgpt" | "custom";
@@ -74,6 +87,9 @@ export interface MoriAssistantSession {
 export type MoriAssistantMessageSource = "desktop" | "wechat" | "feishu" | "task" | "schedule";
 
 export interface MoriAssistantImMessageMeta {
+  /** Verified at ingress: direct, standalone text with no quote or attachment. */
+  standaloneFeishuText?: true;
+  requireFeishuReply?: boolean;
   platform: "feishu" | "wechat" | string;
   channelId?: string;
   chatType: "group" | "direct";
@@ -85,12 +101,17 @@ export interface MoriAssistantImMessageMeta {
   senderDisplayName?: string;
   senderIsOwner?: boolean;
   mentionedBot?: boolean;
+  mentionCandidateIds?: string[];
   gateOutcome?: string;
   workScope?: string;
   targetProjectName?: string;
   recalledMemoryCount?: number;
   recalledKnowledgeCount?: number;
 }
+
+export type MoriAssistantRequester =
+  | "owner"
+  | { channelId: string; senderPlatformId: string; expectedPrincipalId?: string; group?: true };
 
 export interface MoriAssistantState {
   version: 1;
@@ -99,11 +120,16 @@ export interface MoriAssistantState {
   currentThreadId?: string;
   draft: string;
   taskIds: string[];
-  taskOrigins?: Record<string, { channel: "desktop" | "wechat"; messageId?: string }>;
+  /** Requesters are independent of taskOrigins, which only controls notification delivery. */
+  taskRequesters?: Record<string, MoriAssistantRequester>;
+  taskOrigins?: Record<string,
+    | { channel: "desktop" | "wechat"; messageId?: string }
+    | { channel: "feishu"; feishu: MoriScheduledFeishuTarget; sourceThreadId: string; requestId: string }
+  >;
   wechatCompletionReceipts?: Record<string, string>;
   sourceByMessage: Record<string, MoriAssistantMessageSource>;
   imMessageMetaByMessage?: Record<string, MoriAssistantImMessageMeta>;
-  /** Maps an IM chat key (`channelId::chatId`) to its dedicated Codex conversation threadId. */
+  /** Maps an IM chat key (`channelId::chatId`) to its dedicated assistant conversation threadId. */
   imSessionByKey?: Record<string, string>;
   ballPosition?: { x: number; y: number };
 }
@@ -131,6 +157,7 @@ export interface MoriComputerUseStatus {
 }
 
 export interface MoriAssistantSnapshot {
+  subtasks?: import("./assistant-subtask").SubtaskView[];
   assistantId?: string;
   assistantKind?: AssistantKind;
   browserScopeId?: string;
@@ -189,6 +216,7 @@ export const MORI_ASSISTANT_CHANNELS = {
   followUpEdit: "mori-assistant:follow-up-edit",
   followUpReorder: "mori-assistant:follow-up-reorder",
   followUpPause: "mori-assistant:follow-up-pause",
+  subtask: "mori-assistant:subtask",
   followUpEscalate: "mori-assistant:follow-up-escalate",
   draft: "mori-assistant:draft",
   newSession: "mori-assistant:new-session",
@@ -222,6 +250,18 @@ export const MORI_ASSISTANT_CHANNELS = {
 } as const;
 
 export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
+  agent: "codex",
+  subtaskAgent: "inherit",
+  subtaskLimit: 3,
+  subtaskProfiles: [],
+  defaultSubtaskProfile: "",
+  cursorAccountId: "",
+  cursorVersion: "",
+  cursorModel: "",
+  agyAccountId: "",
+  agyGeneration: "",
+  agyModel: "",
+  subtasksEnabled: false,
   enabled: false,
   builtInBrowserEnabled: true,
   name: "Mori",
@@ -266,6 +306,7 @@ export function createDefaultWorkAssistantSettings(overrides?: {
   return {
     ...DEFAULT_MORI_ASSISTANT_SETTINGS,
     enabled: false,
+    subtasksEnabled: true,
     builtInBrowserEnabled: false,
     computerUseEnabled: false,
     floatingEnabled: false,

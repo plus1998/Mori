@@ -1,104 +1,188 @@
-import { SettingsResourceList, SettingsResourceRow } from "./components/SettingsResourceList";
-import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
-import "./capability-settings.css";
-import { CustomCombobox } from "./components/CustomCombobox";
-import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
-import { SettingsPage, SettingsSection } from "./components/SettingsPage";
-import { Switch } from "./components/Switch";
-import type { TFunction } from "i18next";
-import { Pencil, Plus, Trash2, Volume2, X } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { AudioLines, BookOpenText } from "lucide-react";
+import { type KeyboardEvent, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
-import {
-  defaultTtsEndpoint,
-  defaultTtsModel,
-  DOUBAO_TTS_3_MODEL,
-  resolveDoubaoTtsEndpoint,
-  type TtsProfileSaveInput,
-  type TtsProfileSnapshot,
-  type TtsProvider,
-  type TtsSettingsSnapshot,
-} from "../shared/tts";
+import type { TtsProfileSnapshot, TtsSettingsSnapshot } from "../shared/tts";
+import { SettingsButton } from "./components/SettingsControls";
+import { SettingsPage } from "./components/SettingsPage";
+import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
+import { Switch } from "./components/Switch";
+import { MediaBindingUnlink } from "./MediaBindingUnlink";
+import { MediaCandidateSelect } from "./MediaCandidateSelect";
+import { OnlineReadAloudConfiguration } from "./ReadAloud";
+import "./capability-settings.css";
+import "./tts-settings.css";
 
-const DOUBAO_MODELS = [
-  { value: DOUBAO_TTS_3_MODEL },
-  { value: "seed-tts-2.0" },
-  { value: "seed-tts-1.0" },
-  { value: "seed-icl-2.0" },
-];
+export type TtsSettingsTab = "generation" | "readAloud";
 
 interface Props {
   settings: TtsSettingsSnapshot;
+  tab: TtsSettingsTab;
+  onTabChange: (tab: TtsSettingsTab) => void;
   onChange: (settings: TtsSettingsSnapshot) => void;
-  onError: (message: string) => void;
 }
 
-function formFromProfile(profile: TtsProfileSnapshot): TtsProfileSaveInput {
-  return {
-    id: profile.id,
-    name: profile.name,
-    provider: profile.provider,
-    baseUrl: profile.baseUrl,
-    model: profile.model,
-  };
-}
+const TABS = [
+  { id: "generation", label: "settings.tts.title", icon: AudioLines },
+  { id: "readAloud", label: "readAloud.online", icon: BookOpenText },
+] as const;
 
-function providerLabel(provider: TtsProvider, t: TFunction): string {
-  if (provider === "gemini") return "Gemini";
-  if (provider === "doubao") return t("settings.tts.providerDoubaoShort");
-  return t("settings.tts.providerOpenAiCompatibleShort");
-}
-
-export function TtsSettingsPanel({ settings, onChange, onError }: Props) {
+export function TtsSettingsPanel({ settings, tab, onTabChange, onChange }: Props) {
   const { t } = useTranslation();
-  const modelId = useId();
-  const [selectedId, setSelectedId] = useState(settings.activeProfileId);
-  const selected = useMemo(
-    () => settings.profiles.find((profile) => profile.id === selectedId),
-    [selectedId, settings.profiles],
-  );
-  const [form, setForm] = useState<TtsProfileSaveInput>(() =>
-    selected ? formFromProfile(selected) : newProfileForm("gemini"),
-  );
-  const [busy, setBusy] = useState(false);
-  const [editorOpen, setEditorOpen] = useState(false);
+  const id = useId();
+  const buttons = useRef<Partial<Record<TtsSettingsTab, HTMLButtonElement | null>>>({});
 
-  useEffect(() => {
-    if (selected) setForm(formFromProfile(selected));
-  }, [selected]);
+  function selectTab(next: TtsSettingsTab) {
+    if (next === tab) return;
+    onTabChange(next);
+    // Both tabs share the settings scroller, so a long reader form must not open generation mid-page.
+    buttons.current[next]?.closest(".settings-main")?.scrollTo({ top: 0, behavior: "instant" });
+  }
 
-  async function run(action: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await action();
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
+  function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let target: number;
+    switch (event.key) {
+      case "ArrowLeft":
+        target = (index - 1 + TABS.length) % TABS.length;
+        break;
+      case "ArrowRight":
+        target = (index + 1) % TABS.length;
+        break;
+      case "Home":
+        target = 0;
+        break;
+      case "End":
+        target = TABS.length - 1;
+        break;
+      default:
+        return;
     }
-  }
-
-  function choose(profile: TtsProfileSnapshot) {
-    setSelectedId(profile.id);
-    setForm(formFromProfile(profile));
-    setEditorOpen(true);
-  }
-
-  function startNewProfile() {
-    setSelectedId("");
-    setForm(newProfileForm("gemini"));
-    setEditorOpen(true);
+    event.preventDefault();
+    const next = TABS[target]?.id;
+    if (!next) return;
+    selectTab(next);
+    buttons.current[next]?.focus({ preventScroll: true });
   }
 
   return (
     <SettingsPage
-      className="image-generation-settings capability-settings-page"
-      title={t("settings.tts.title")}
-      description={t("settings.tts.pageDesc")}
+      className="tts-settings-page capability-settings-page"
+      title={t("settings.tts.settingsTitle")}
     >
+      <div className="tts-settings-navigation">
+        <div
+          className="models-settings-tabs tts-settings-tabs"
+          role="tablist"
+          aria-label={t("settings.tts.settingsTitle")}
+        >
+          {TABS.map(({ id: key, label, icon: Icon }, index) => (
+            <button
+              key={key}
+              ref={(node) => {
+                buttons.current[key] = node;
+              }}
+              id={`${id}-tab-${key}`}
+              type="button"
+              role="tab"
+              className={`models-settings-tab${tab === key ? " active" : ""}`}
+              tabIndex={tab === key ? 0 : -1}
+              aria-selected={tab === key}
+              aria-controls={`${id}-panel-${key}`}
+              onClick={() => selectTab(key)}
+              onKeyDown={(event) => handleTabKey(event, index)}
+            >
+              <Icon size={15} aria-hidden />
+              <span>{t(label)}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div
+        id={`${id}-panel-generation`}
+        role="tabpanel"
+        aria-labelledby={`${id}-tab-generation`}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: The tab panel begins with help text before any focusable controls.
+        tabIndex={0}
+        hidden={tab !== "generation"}
+      >
+        <SpeechGenerationSettings settings={settings} onChange={onChange} active={tab === "generation"} />
+      </div>
+      <div
+        id={`${id}-panel-readAloud`}
+        role="tabpanel"
+        aria-labelledby={`${id}-tab-readAloud`}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: The tab panel begins with help text before any focusable controls.
+        tabIndex={0}
+        hidden={tab !== "readAloud"}
+      >
+        <OnlineReadAloudSettings active={tab === "readAloud"} />
+      </div>
+    </SettingsPage>
+  );
+}
+
+export interface SpeechGenerationSettingsProps extends Pick<Props, "settings" | "onChange"> {
+  active?: boolean;
+}
+
+export function OnlineReadAloudSettings({ active }: { active: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <p className="tts-settings-intro">{t("readAloud.onlineHint")}</p>
+      <OnlineReadAloudConfiguration inSettings active={active} />
+    </>
+  );
+}
+
+export function SpeechGenerationSettings({
+  settings,
+  onChange,
+  active: panelActive = true,
+}: SpeechGenerationSettingsProps) {
+  const { t } = useTranslation();
+  const active = settings.profiles.find((profile) => profile.id === settings.activeProfileId);
+  const [draft, setDraft] = useState<{ profileId: string; candidateModelId: string }>();
+  const choice = draft?.profileId === active?.id ? draft?.candidateModelId : undefined;
+  const modelDraft = Boolean(choice && choice !== active?.candidateModelId);
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState("");
+
+  async function run(action: () => Promise<void>) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setIssue("");
+    try {
+      await action();
+      window.dispatchEvent(new Event("mori:tts-profiles-changed"));
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : String(error));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  function saveModel(profile: TtsProfileSnapshot, candidateModelId: string | undefined, disconnect = false) {
+    if (!candidateModelId) return;
+    void run(async () => {
+      if (!window.eco) throw new Error(t("settings.tts.desktopOnly"));
+      await window.eco.saveTtsProfile({
+        id: profile.id,
+        name: profile.name,
+        candidateModelId,
+        ...(disconnect ? { disconnect: true } : {}),
+      });
+      onChange(await window.eco.getTtsSettings());
+      if (profile.id === active?.id) setDraft(undefined);
+    });
+  }
+
+  return (
+    <>
+      <p className="tts-settings-intro">{t("settings.tts.generationIntro")}</p>
       <SettingsGroup>
         <SettingsRow
           label={t("settings.tts.masterTitle")}
@@ -107,7 +191,7 @@ export function TtsSettingsPanel({ settings, onChange, onError }: Props) {
             <Switch
               {...controlProps}
               checked={settings.enabled}
-              disabled={busy}
+              disabled={busy || (!settings.enabled && (modelDraft || !active?.hasApiKey))}
               onCheckedChange={(checked) =>
                 void run(async () => {
                   if (!window.eco) throw new Error(t("settings.tts.desktopOnly"));
@@ -117,291 +201,83 @@ export function TtsSettingsPanel({ settings, onChange, onError }: Props) {
             />
           )}
         />
-      </SettingsGroup>
-
-      {!settings.apiKeyEncryptionAvailable ? (
-        <p className="browser-settings-error">{t("settings.tts.encryptionUnavailable")}</p>
-      ) : null}
-
-      <SettingsSection
-        title={t("settings.tts.profiles")}
-        description={
-          <>
-            {t("settings.tts.profileCount", { count: settings.profiles.length })}
-            {settings.activeProfileId ? t("settings.tts.profileActiveSuffix") : ""}
-          </>
-        }
-        actions={
-          <>
-            <SettingsButton variant="primary" type="button" disabled={busy} onClick={startNewProfile}>
-              <Plus size={15} aria-hidden />
-              {t("settings.tts.addProfile")}
-            </SettingsButton>
-          </>
-        }
-      >
-        {settings.profiles.length === 0 ? (
-          <div className="image-generation-profile-empty">
-            <Volume2 size={22} />
-            <strong>{t("settings.tts.emptyTitle")}</strong>
-            <small>{t("settings.tts.emptyHint")}</small>
-            <SettingsButton variant="primary" type="button" disabled={busy} onClick={startNewProfile}>
-              <Plus size={15} />
-              {t("settings.tts.addProfile")}
-            </SettingsButton>
-          </div>
-        ) : (
-          <SettingsResourceList>
-            {settings.profiles.map((profile) => {
-              const active = settings.activeProfileId === profile.id;
-              const brand = resolveProviderBrandLogo({
-                name: profile.name,
-                model: profile.model,
-                protocol: profile.provider,
-                endpoint: profile.baseUrl,
-              });
-              return (
-                <SettingsResourceRow
-                  key={profile.id}
-                  name={profile.name}
-                  description={
-                    <>
-                      {providerLabel(profile.provider, t)} · {profile.model}
-                    </>
-                  }
-                  icon={
-                    brand ? <img src={brand.iconSrc} alt="" aria-hidden /> : <Volume2 size={17} aria-hidden />
-                  }
-                  metadata={
-                    <>
-                      <span>Base URL：{profile.baseUrl}</span>
-                    </>
-                  }
-                  status={
-                    <button
-                      type="button"
-                      className="settings-ui-resource-state"
-                      aria-pressed={active}
-                      disabled={active || busy}
-                      title={t(active ? "settings.tts.status.active" : "settings.tts.activate")}
-                      aria-label={t(active ? "settings.tts.status.active" : "settings.tts.activate")}
-                      onClick={() =>
-                        void run(async () => {
-                          if (!window.eco) throw new Error(t("settings.tts.desktopOnly"));
-                          onChange(await window.eco.activateTtsProfile(profile.id));
-                        })
-                      }
-                    >
-                      <i aria-hidden />
-                      {t(active ? "settings.tts.status.active" : "settings.tts.status.disabled")}
-                    </button>
-                  }
-                  actions={
-                    <>
-                      <SettingsButton
-                        variant="secondary"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => choose(profile)}
-                      >
-                        <Pencil size={14} />
-                        {t("common.edit")}
-                      </SettingsButton>
-                    </>
-                  }
+        {active ? (
+          <SettingsRow
+            className="tts-settings-model-row"
+            label={t("settings.tts.generationModel")}
+            description={active.migrationPending ? t("settings.tts.migrationPending") : undefined}
+            stackControlOnNarrow
+            control={(controlProps) => (
+              <>
+                <MediaCandidateSelect
+                  {...controlProps}
+                  capability="tts"
+                  active={panelActive}
+                  value={choice ?? active.candidateModelId ?? ""}
+                  disabled={busy}
+                  inlineStatus={{
+                    valueIsDraft: modelDraft,
+                    savedModelName: !modelDraft ? active.model : undefined,
+                    savedUnavailable:
+                      !modelDraft && Boolean(active.unavailableReason && active.candidateModelId),
+                  }}
+                  onChange={({ candidateModelId }) => {
+                    setIssue("");
+                    setDraft(
+                      candidateModelId === active.candidateModelId
+                        ? undefined
+                        : { profileId: active.id, candidateModelId },
+                    );
+                  }}
                 />
-              );
-            })}
-          </SettingsResourceList>
-        )}
-      </SettingsSection>
-
-      {editorOpen
-        ? createPortal(
-            <div className="settings-modal-backdrop">
-              <button
-                type="button"
-                className="settings-modal-backdrop-close"
-                aria-label={t("common.close")}
-                disabled={busy}
-                onClick={() => setEditorOpen(false)}
-                tabIndex={-1}
-              />
-              <form
-                className="settings-modal settings-modal-provider-editor image-generation-profile-modal capability-settings-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="image-generation-profile-title"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void run(async () => {
-                    if (!window.eco) throw new Error(t("settings.tts.desktopOnly"));
-                    const saved = await window.eco.saveTtsProfile(form);
-                    const next = await window.eco.getTtsSettings();
-                    onChange(next);
-                    setSelectedId(saved.id);
-                    setEditorOpen(false);
-                  });
-                }}
-              >
-                <header className="settings-modal-header">
-                  <div>
-                    <h2 className="settings-modal-title" id="image-generation-profile-title">
-                      {t(selected ? "settings.tts.editProfileTitle" : "settings.tts.addProfileTitle")}
-                    </h2>
-                    <p className="image-generation-profile-modal-subtitle">
-                      {t("settings.tts.editorSubtitle")}
-                    </p>
-                  </div>
-                  <SettingsButton
-                    variant="ghost"
-                    type="button"
-                    aria-label={t("common.close")}
-                    disabled={busy}
-                    onClick={() => setEditorOpen(false)}
-                  >
-                    <X size={17} />
-                  </SettingsButton>
-                </header>
-                <div className="settings-modal-body image-generation-profile-modal-body">
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("settings.tts.profileName")}</span>
-                    <SettingsInput
-                      value={form.name}
+                {modelDraft ? (
+                  <div className="tts-settings-model-actions">
+                    <SettingsButton
                       disabled={busy}
-                      required
-                      onChange={(event) => setForm({ ...form, name: event.target.value })}
-                    />
-                  </label>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("settings.tts.provider")}</span>
-                    <SettingsSelect
-                      value={form.provider}
-                      disabled={busy}
-                      onChange={(event) => {
-                        const provider = event.target.value as TtsProvider;
-                        setForm({
-                          ...form,
-                          provider,
-                          baseUrl: defaultTtsEndpoint(provider),
-                          model: defaultTtsModel(provider),
-                        });
+                      onClick={() => {
+                        setDraft(undefined);
+                        setIssue("");
                       }}
                     >
-                      <option value="gemini">{t("settings.tts.providerGemini")}</option>
-                      <option value="openai_compatible">{t("settings.tts.providerOpenAiCompatible")}</option>
-                      <option value="doubao">{t("settings.tts.providerDoubao")}</option>
-                    </SettingsSelect>
-                  </label>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">Base URL</span>
-                    <SettingsInput
-                      type="url"
-                      value={form.baseUrl}
+                      {t("common.cancel")}
+                    </SettingsButton>
+                    <SettingsButton
+                      variant="primary"
                       disabled={busy}
-                      required
-                      onChange={(event) => setForm({ ...form, baseUrl: event.target.value })}
-                    />
-                  </label>
-                  <div className="settings-form-field">
-                    <label className="settings-ui-field-label" htmlFor={modelId}>
-                      {t("settings.tts.model")}
-                    </label>
-                    {form.provider === "doubao" ? (
-                      <>
-                        <CustomCombobox
-                          id={modelId}
-                          inputClassName="settings-ui-input"
-                          value={form.model}
-                          options={DOUBAO_MODELS}
-                          disabled={busy}
-                          required
-                          onChange={(model) =>
-                            setForm({
-                              ...form,
-                              model,
-                              baseUrl: resolveDoubaoTtsEndpoint(form.baseUrl, model),
-                            })
-                          }
-                        />
-                        <small className="image-generation-profile-modal-subtitle">
-                          {t("settings.tts.doubaoModelHint")}
-                        </small>
-                      </>
-                    ) : (
-                      <SettingsInput
-                        id={modelId}
-                        value={form.model}
-                        disabled={busy}
-                        required
-                        onChange={(event) => setForm({ ...form, model: event.target.value })}
-                      />
-                    )}
-                  </div>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">API Key</span>
-                    <SettingsInput
-                      type="password"
-                      value={form.apiKey ?? ""}
-                      disabled={busy || !settings.apiKeyEncryptionAvailable}
-                      placeholder={selected?.hasApiKey ? t("settings.tts.keyConfigured") : ""}
-                      onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
-                    />
-                  </label>
-                </div>
-                <footer className="settings-modal-footer">
-                  <SettingsButton
-                    variant="secondary"
-                    size="dialog"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setEditorOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </SettingsButton>
-                  <div className="settings-modal-footer-actions">
-                    {selected ? (
-                      <SettingsButton
-                        variant="danger"
-                        size="dialog"
-                        className="image-generation-danger-button"
-                        type="button"
-                        disabled={
-                          busy || settings.activeProfileId === selected.id || settings.profiles.length <= 1
-                        }
-                        onClick={() =>
-                          void run(async () => {
-                            if (!window.eco) throw new Error(t("settings.tts.desktopOnly"));
-                            onChange(await window.eco.deleteTtsProfile(selected.id));
-                            setSelectedId(settings.activeProfileId);
-                            setEditorOpen(false);
-                          })
-                        }
-                      >
-                        <Trash2 size={14} />
-                        {t("common.delete")}
-                      </SettingsButton>
-                    ) : null}
-                    <SettingsButton variant="primary" size="dialog" type="submit" disabled={busy}>
+                      onClick={() => saveModel(active, choice)}
+                    >
                       {t(busy ? "settings.tts.saving" : "common.save")}
                     </SettingsButton>
                   </div>
-                </footer>
-              </form>
-            </div>,
-            document.body,
-          )
-        : null}
-    </SettingsPage>
+                ) : active.candidateModelId && !settings.enabled ? (
+                  <div className="tts-settings-model-actions">
+                    <MediaBindingUnlink
+                      key={active.candidateModelId}
+                      description={t("settings.tts.disconnectConfirm")}
+                      busy={busy}
+                      onConfirm={() => saveModel(active, active.candidateModelId, true)}
+                    />
+                  </div>
+                ) : null}
+              </>
+            )}
+          />
+        ) : (
+          <SettingsRow
+            label={t("settings.tts.generationModel")}
+            description={<span role="status">{t("settings.tts.loadingSettings")}</span>}
+            control={() => null}
+          />
+        )}
+      </SettingsGroup>
+      {active && !settings.apiKeyEncryptionAvailable ? (
+        <p className="browser-settings-error">{t("settings.tts.encryptionUnavailable")}</p>
+      ) : null}
+      {issue ? (
+        <p className="browser-settings-error" role="alert">
+          {issue}
+        </p>
+      ) : null}
+    </>
   );
-}
-
-function newProfileForm(provider: TtsProvider): TtsProfileSaveInput {
-  return {
-    name: "",
-    provider,
-    baseUrl: defaultTtsEndpoint(provider),
-    model: defaultTtsModel(provider),
-    apiKey: "",
-  };
 }

@@ -36,7 +36,7 @@ import type {
   ThreadLiveEvent,
 } from "../shared/ipc";
 import { presentMcpApproval } from "../shared/mcp-approval-presentation";
-import { modelApprovalOutcome } from "./approval-model-outcome";
+import { type ModelReview, modelApprovalOutcome, reviewFields } from "./approval-model-outcome";
 import {
   type BashApprovalResolution,
   cancelBashApprovalsForThread,
@@ -251,6 +251,8 @@ export interface CodexApprovalBridgeDeps {
    * elicitations for mori_image_generation when mode is always_allow.
    */
   getImageGenerationApprovalMode?: () => ImageGenerationApprovalMode;
+  /** Authorize only local tool dispatch; the drawing gateway will handle the actual request. */
+  delegateImageGenerationApprovalToGateway?: boolean;
   /**
    * Codex image MCP has no per-thread auth token. Register a claim when the
    * elicitation is accepted so create_image can bind to this Eco thread.
@@ -260,7 +262,7 @@ export interface CodexApprovalBridgeDeps {
     ecoThreadId: string,
     request: BashApprovalRequest,
     tool: { toolName: string; toolInput: Record<string, unknown> },
-  ) => Promise<{ action: "allow" | "human_required" | "deny"; rationale: string }>;
+  ) => Promise<ModelReview>;
   /** Injects custom rejection feedback before the approval response resumes Codex. */
   injectCodexApprovalFeedback?: (input: {
     ecoThreadId: string;
@@ -429,11 +431,11 @@ async function handleCommandExecutionRequestApproval(
         toolInput: params,
       });
   if (automatic?.action === "allow") {
-    emitAutomaticApproval(deps, { ...approvalRequest, reviewRationale: automatic.rationale }, command);
+    emitAutomaticApproval(deps, { ...approvalRequest, ...reviewFields(automatic) }, command);
     return { decision: "accept" };
   }
   if (automatic?.action === "human_required") {
-    approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+    approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
   }
 
   emitBashApprovalRequested(deps, approvalRequest, command);
@@ -509,11 +511,11 @@ async function handleFileChangeRequestApproval(
     },
   });
   if (automatic?.action === "allow") {
-    emitAutomaticApproval(deps, { ...approvalRequest, reviewRationale: automatic.rationale }, command);
+    emitAutomaticApproval(deps, { ...approvalRequest, ...reviewFields(automatic) }, command);
     return { decision: "accept" };
   }
   if (automatic?.action === "human_required") {
-    approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+    approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
   }
 
   emitBashApprovalRequested(deps, approvalRequest, command);
@@ -584,13 +586,13 @@ async function handlePermissionsRequestApproval(
   if (automatic?.action === "allow") {
     emitAutomaticApproval(
       deps,
-      { ...approvalRequest, reviewRationale: automatic.rationale },
+      { ...approvalRequest, ...reviewFields(automatic) },
       "additional Codex permissions",
     );
     return { permissions: requestedPermissions, scope: "turn" };
   }
   if (automatic?.action === "human_required") {
-    approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+    approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
   }
 
   emitBashApprovalRequested(deps, approvalRequest, "additional Codex permissions");
@@ -659,6 +661,15 @@ async function handleMcpServerElicitationRequest(
     ? buildMcpToolApprovalMessage(nestedHubCall.serverName, nestedHubCall.toolName, nestedHubCall.arguments)
     : rawMessage;
   const parsedToolName = mode === "form" ? parseMcpToolRunElicitationMessage(serverName, message) : undefined;
+  if (deps.delegateImageGenerationApprovalToGateway &&
+      rawServerName.trim().toLowerCase() === ECO_IMAGE_GENERATION_MCP_SERVER &&
+      parsedToolName?.endsWith(`__${ECO_IMAGE_GENERATION_TOOL}`)) {
+    if (!deps.getThread(ecoThreadId) || !deps.noteUpcomingImageGenerationTool) return { action: "decline" };
+    deps.noteUpcomingImageGenerationTool(
+      ecoThreadId, ECO_IMAGE_GENERATION_TOOL, readString(params, "itemId") || createMcpElicitationToolUseId(serverName),
+    );
+    return { action: "accept", content: {} };
+  }
   const approvalMode = deps.getApprovalMode?.(ecoThreadId) ?? "always";
   const mcpToolApproval = parsedToolName
     ? deps.getMcpToolApprovalTarget?.(serverName, parsedToolName)
@@ -725,11 +736,11 @@ async function handleMcpServerElicitationRequest(
       if (isImageGenerationTool) {
         deps.noteUpcomingImageGenerationTool?.(ecoThreadId, ECO_IMAGE_GENERATION_TOOL, toolUseId);
       }
-      emitAutomaticApproval(deps, { ...approvalRequest, reviewRationale: automatic.rationale }, toolName);
+      emitAutomaticApproval(deps, { ...approvalRequest, ...reviewFields(automatic) }, toolName);
       return { action: "accept", content: {} };
     }
     if (automatic?.action === "human_required") {
-      approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+      approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
     }
 
     emitBashApprovalRequested(deps, approvalRequest, `MCP ${serverName}/${toolName}`);
@@ -2314,7 +2325,7 @@ async function reviewCodexApprovalIfEnabled(
   threadId: string,
   request: BashApprovalRequest,
   tool: { toolName: string; toolInput: Record<string, unknown> },
-): Promise<{ action: "allow" | "human_required" | "deny"; rationale: string } | undefined> {
+): Promise<ModelReview | undefined> {
   if (deps.getApprovalMode?.(threadId) !== "auto" || !deps.reviewApproval) {
     return undefined;
   }

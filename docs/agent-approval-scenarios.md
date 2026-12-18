@@ -23,7 +23,7 @@
 - Claude/PI 的终端动作在 `auto` 模式下统一送审，即使本地预分类允许该命令。Cursor ACP 的执行请求采用同样的规则。Codex 自身触发的命令、文件和权限审批进入同一 reviewer；不会改变 SDK 本身不触发审批的操作。
 - 用户明确记住的会话命令前缀仍按已授权范围放行，先检查硬拒绝和阶段限制；不会因为新增模型接管而重新询问这类已授权操作。
 - `defaultToNo` 和 `suppressAlwaysAllowRule` 保留界面提示含义，不跳过本次模型审批。自动审批只批准当前调用，不生成持久权限；明确要求人工的组织政策仍须遵守。
-- 宿主仅通过文件元数据和只读 Git 命令收集事实，不执行拟审批命令、不读取文件正文、不自动创建备份。`hostEvidence` 与工具输入分离，工具参数不能伪造宿主证据。
+- 宿主通过文件元数据和只读 Git 命令收集基础事实。审批模型可按需在工作区内读取文本、查看目录、搜索代码，最多调查四次。工具结果作为不可信证据，放行前复核已读取的文件。宿主不执行待审批命令。
 - 宿主的有限 shell 解析保留引号内的正则/通配符，逐段分析条件链和管道，提供 `read_only_candidate` 或 `mutation_or_unknown` 效果候选供模型审核，不直接自动放行。未知 `find` 动作、搜索预处理器、动态脚本及管道中的 `cd` 保留未知状态。
 - 文件证据包含实际路径、scope、文件类型、当前用户归属、保护根目录、目录检查范围，以及 Git HEAD、分支和目标的 tracked/dirty/untracked/ignored 状态。只有目标当前内容可由 HEAD 恢复才标为 `clean_in_head`。
 - `assume-unchanged` 和 `skip-worktree` 可能隐藏工作区修改；带这些标记的目标明确记为可恢复性未知，不能因为 `git status` 没有显示修改就放宽。
@@ -33,35 +33,28 @@
 - 模型允许后再次核对文件身份、时间、Git HEAD 和目标状态；审批期间发生变化则明确转人工，不能复用旧的可恢复性证据。这不是操作系统级原子执行或沙箱保证。
 - 对路径和 canonical path 均为 `/dev/null`、且实际核实为字符设备的目标，复核保留设备号、inode、权限、类型和归属，忽略写入时变化的 mtime/ctime。普通文件、符号链接或设备替换仍完整复核，避免 macOS 其他进程的 stderr 导致误转人工。
 - 审批模型是自动允许助手，最终拒绝权交给用户：模型选择 `deny`、判为 `high`/`critical` 或要求人工时，保留风险意见并显示人工审批卡，不自动返回 SDK 的拒绝响应。用户最终同意或拒绝分别映射为对应 SDK 响应；宿主明确禁用规则及阶段限制继续单独执行。
-- 低/中风险的允许决策不再统一要求 90% 决策置信度或强授权。JEV 仍须选择 `allow`，归一化低/中风险概率和非拒绝概率均至少为 90%；未满足、响应无效、动作截断或宿主证据改变时转人工。置信度保留为诊断指标，不把允许与人工之间的不确定性等同于危险副作用。
+- 工具自动审批只支持聊天模型。已有配置若仍指向 SystemOne（Jev），会提示重新选择并转人工审批。IM 分诊仍支持 SystemOne。
 - Codex 的直连 MCP 参数从唯一对应的 `item/started` 或本次审批消息中的完整 JSON 保留，Hub 参数仍正常传递；缺失、非法、并发歧义或来源冲突均明确报告。即使模型建议允许，动作截断、非法或无法关联的参数也须由用户确认，不能用空对象或旧调用掩盖缺口。
 
 ## 验证
 
 本地回归使用真实临时 Git 仓库、工作树、符号链接和 ignored 文件验证宿主证据及接管链路。模拟模型响应仅验证传输和门控，不证明真实模型的语义判断或接管率。
 
-真实 JEV 评测入口：
-
-```sh
-# 凭据已在当前环境中设置为 TYPESAFE_API_KEY
-bun apps/desktop/scripts/check-agent-approval-scenarios.ts
-```
-
-可通过 `TYPESAFE_MODEL`、`TYPESAFE_BASE_URL` 指定模型和服务地址。脚本输出逐场景实际结果、期望结果和概率分布；任一不符合预期则退出失败。拟审批的删除、写入和其他动作都不会执行，只会创建并清理脚本自己的临时 fixture。没有凭据时明确报错，不用模拟响应冒充真实评测。
-
-也可以只读使用 Eco 已配置的 JEV Provider，避免复制密钥到环境变量或临时文件：
+真实模型评测使用运行中的 Mori 桌面网关，按服务商 ID 从配置库只读加载聊天模型。使用开发版时将 `ECO_GATEWAY_PORT` 设为实际网关端口。
 
 ```sh
 bun apps/desktop/scripts/check-agent-approval-scenarios.ts \
-  --provider-db "/Users/plus/Library/Application Support/@eco/desktopDev/eco-coding.sqlite" \
-  --provider-id typesafe-jev-33kkz1 \
+  --provider-db "$HOME/Library/Application Support/@eco/desktop/eco-coding.sqlite" \
+  --provider-id "$PROVIDER_ID" \
   --repeat 3 \
-  --output docs/agent-approval-live-results.json
+  --output /tmp/agent-approval-live-results.json
 ```
 
-`--cases` 接受逗号分隔的场景 ID，用于单独复测；未知 ID 会明确报错。响应缺少有效模型判断时，即便转人工后的动作碰巧符合期望，也不会计为通过。结果包含真实模型版本、响应概率、耗时、用量、请求规范摘要和宿主证据，不保存 API 密钥。
+可用 `--model` 指定服务商的候选模型，默认使用其默认模型。`--cases` 接受逗号分隔的场景 ID。报告记录模型调用次数、耗时、审批结论和宿主证据。无有效模型响应时，即使转人工符合预期也按失败处理。
 
-当前脚本包含 62 个场景。截图只读检索的重放可用 `--cases readonly-rg-discovery,readonly-find-discovery --discovery-workspace <实际项目目录>`，同一目录参数也用于开发验证场景；只采集元数据并送审，不执行这些命令，省略目录时使用测试 fixture。
+默认使用临时项目。指定 `--discovery-workspace` 时，审批模型可能收到该工作区内的相关文件内容。测试不会执行待审动作。
+
+以下报告对应旧版审批实现。
 
 最新的人工决定与开发验证场景见 [2026-10-14 实测报告](agent-approval-validation-live-report.md)。前一轮只读修复及保留的失败见 [2026-10-13 只读检索实测报告](agent-approval-readonly-live-report.md)。历史报告中的 90% 决策置信度门槛和模型直接拒绝行为描述对应旧版本。
 

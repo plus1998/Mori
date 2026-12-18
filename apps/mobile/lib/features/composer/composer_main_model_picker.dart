@@ -14,6 +14,46 @@ import '../../core/widgets/eco_action_sheet.dart';
 import '../threads/thread_providers.dart';
 import 'composer_thinking_slider.dart';
 
+final _ultrafastModelsProvider = FutureProvider.autoDispose
+    .family<Set<String>, String>((ref, accountId) {
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null) throw StateError('桌面端未连接');
+      return rpc.listCodexUltrafastModels(accountId);
+    });
+
+class ComposerSpeedIcon extends StatelessWidget {
+  const ComposerSpeedIcon({
+    super.key,
+    required this.ultrafast,
+    required this.size,
+    this.color,
+  });
+
+  final bool ultrafast;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!ultrafast) return Icon(EcoIcons.fastMode, size: size, color: color);
+    final bolt = Icon(EcoIcons.fastMode, size: size * 0.85, color: color);
+    return SizedBox(
+      width: size * 1.25,
+      height: size,
+      child: Stack(
+        children: [
+          Positioned(
+            left: 0,
+            bottom: 0,
+            child: Opacity(opacity: 0.45, child: bolt),
+          ),
+          Positioned(right: 0, top: 0, child: bolt),
+        ],
+      ),
+    );
+  }
+}
+
 class _PickerAccount {
   const _PickerAccount({required this.id, required this.name, this.quota});
 
@@ -28,6 +68,7 @@ typedef _PickerModel = ({
   String? candidateId,
   List<String>? efforts,
   bool supportsFast,
+  bool supportsPersistent,
 });
 
 const _allEfforts = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -215,17 +256,24 @@ class _ComposerMainModelPickerState
               previous?.accountId,
               previous?.modelId,
               previous?.candidateModelId,
+              previous?.persistentMode,
+              previous?.serviceTier,
+              previous?.thinkingEffort,
             ) ==
             (
               incoming?.providerId,
               incoming?.accountId,
               incoming?.modelId,
               incoming?.candidateModelId,
+              incoming?.persistentMode,
+              incoming?.serviceTier,
+              incoming?.thinkingEffort,
             )) {
       return;
     }
     final next = _compatibleModel(incoming);
     _selectedModel = next;
+    _effort = next?.thinkingEffort ?? 'low';
     _source = switch (next?.providerId) {
       'openai' => widget.stateless ? '' : 'login',
       'eco-coding-chatgpt' => 'oauth',
@@ -319,6 +367,9 @@ class _ComposerMainModelPickerState
             candidateId: null,
             efforts: _parseEfforts(model['reasoningEfforts']),
             supportsFast: model['supportsFast'] == true,
+            supportsPersistent:
+                model['reasoningEfforts'] is List &&
+                (model['reasoningEfforts'] as List).contains('persistent'),
           ),
     ];
   });
@@ -335,6 +386,9 @@ class _ComposerMainModelPickerState
       _catalogErrors.remove('loginModels');
     });
     if (rpc != null) {
+      if (_accountId.isNotEmpty) {
+        ref.invalidate(_ultrafastModelsProvider(_accountId));
+      }
       unawaited(_loadLoginModels(rpc.refreshCodexAccountModels()));
     }
   }
@@ -385,6 +439,7 @@ class _ComposerMainModelPickerState
                   : null,
               efforts: _parseEfforts(model['reasoningEfforts']),
               supportsFast: false,
+              supportsPersistent: false,
             ),
         ];
         _oauthModelsLoading = false;
@@ -463,7 +518,11 @@ class _ComposerMainModelPickerState
     return supported.contains('low') ? 'low' : supported.first;
   }
 
-  Future<void> _selectModel(_PickerModel model, List<String> efforts) async {
+  Future<void> _selectModel(
+    _PickerModel model,
+    List<String> efforts,
+    Set<String>? ultrafastModels,
+  ) async {
     final accounts = _source == 'login' ? _loginAccounts : _oauthAccounts;
     if (!widget.enabled ||
         _saving ||
@@ -482,11 +541,16 @@ class _ComposerMainModelPickerState
       candidateModelId: model.candidateId,
       accountId: _source == 'login' || _source == 'oauth' ? _accountId : null,
       thinkingEffort: widget.stateless ? null : _normalizedEffort(efforts),
-      serviceTier: _source == 'login'
-          ? model.supportsFast && _selectedModel?.serviceTier == 'fast'
-                ? 'fast'
-                : 'default'
-          : null,
+      persistentMode:
+          model.supportsPersistent && _selectedModel?.persistentMode == true,
+      serviceTier: _source != 'login'
+          ? null
+          : switch (_selectedModel?.serviceTier) {
+              'ultrafast' when ultrafastModels?.contains(model.id) == true =>
+                'ultrafast',
+              'fast' when model.supportsFast => 'fast',
+              _ => 'default',
+            },
     );
     await _save(next);
   }
@@ -559,6 +623,7 @@ class _ComposerMainModelPickerState
                 name: model.name,
                 candidateId: model.candidateId,
                 supportsFast: false,
+                supportsPersistent: false,
                 efforts:
                     model.efforts ??
                     _loginModels
@@ -576,6 +641,7 @@ class _ComposerMainModelPickerState
                   candidateId: option.candidateModelId,
                   efforts: null,
                   supportsFast: false,
+                  supportsPersistent: false,
                 ),
           ];
     final needle = _query.trim().toLowerCase();
@@ -630,6 +696,39 @@ class _ComposerMainModelPickerState
           ? null
           : capabilities[selectedEntry!.candidateId]?.resolvedSupportsReasoning,
     );
+    final loginModel =
+        _includeLogin && _source == 'login' && selectedEntry != null
+        ? _selectedModel
+        : null;
+    final persistent = loginModel?.persistentMode == true;
+    final ultrafastQuery =
+        _includeLogin && _source == 'login' && selectedAccount != null
+        ? ref.watch(_ultrafastModelsProvider(selectedAccount.id))
+        : null;
+    final ultrafastModels = ultrafastQuery?.isLoading == true
+        ? null
+        : ultrafastQuery?.asData?.value;
+    final supportsUltrafast =
+        ultrafastModels?.contains(selectedEntry?.id) == true;
+    final speed = loginModel?.serviceTier ?? 'default';
+    final fast = speed == 'fast' || speed == 'ultrafast';
+    final nextSpeed = switch (speed) {
+      'default' when selectedEntry?.supportsFast == true => 'fast',
+      'default' || 'fast' when supportsUltrafast => 'ultrafast',
+      _ => 'default',
+    };
+    String speedName(String tier) => switch (tier) {
+      'ultrafast' => 'Ultrafast',
+      'fast' => 'Fast',
+      _ => context.l10n.composerStandardSpeed,
+    };
+    final speedError =
+        ultrafastQuery?.error ??
+        (speed == 'ultrafast' && ultrafastModels != null && !supportsUltrafast
+            ? context.l10n.composerUltrafastUnavailable
+            : null);
+    final modeDisabled =
+        !widget.enabled || _saving || _catalogPending.contains('loginModels');
     final effortOptions = supported.isEmpty ? _allEfforts : supported;
     final effortValue = _normalizedEffort(effortOptions) ?? 'low';
     final modelLoading =
@@ -663,12 +762,7 @@ class _ComposerMainModelPickerState
           if (!mounted || _selectedModel != current || _saving) return;
           unawaited(
             _save(
-              OrchestrationModelRef(
-                providerId: current.providerId,
-                modelId: current.modelId,
-                accountId: current.accountId,
-                candidateModelId: current.candidateModelId,
-                serviceTier: current.serviceTier,
+              current.withOptions(
                 thinkingEffort: supported.contains('low')
                     ? 'low'
                     : supported.first,
@@ -926,6 +1020,7 @@ class _ComposerMainModelPickerState
                                             : capabilities[model.candidateId]
                                                   ?.resolvedSupportsReasoning,
                                       ),
+                                      ultrafastModels,
                                     ),
                             );
                           }, childCount: visibleModels.length),
@@ -935,57 +1030,48 @@ class _ComposerMainModelPickerState
                 ),
               ),
               Divider(height: 1, color: eco.borderSubtle),
-              if (!widget.stateless &&
-                  _source == 'login' &&
-                  selectedEntry != null &&
-                  _selectedModel != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Row(
-                    children: [
-                      const Text('Fast', style: TextStyle(fontSize: 12)),
-                      const SizedBox(width: 6),
-                      Tooltip(
-                        message: selectedEntry.supportsFast
-                            ? context.l10n.composerFastHint
-                            : context.l10n.composerFastUnavailable,
-                        child: Icon(
-                          Icons.info_outline,
-                          size: 14,
-                          color: eco.textMuted,
-                        ),
-                      ),
-                      const Spacer(),
-                      Switch.adaptive(
-                        value: _selectedModel?.serviceTier == 'fast',
-                        onChanged:
-                            !widget.enabled ||
-                                _saving ||
-                                (!selectedEntry.supportsFast &&
-                                    _selectedModel?.serviceTier != 'fast')
-                            ? null
-                            : (enabled) {
-                                final current = _selectedModel!;
-                                unawaited(
-                                  _save(
-                                    OrchestrationModelRef(
-                                      providerId: current.providerId,
-                                      modelId: current.modelId,
-                                      accountId: current.accountId,
-                                      candidateModelId:
-                                          current.candidateModelId,
-                                      thinkingEffort: current.thinkingEffort,
-                                      serviceTier: enabled ? 'fast' : 'default',
-                                    ),
-                                  ),
-                                );
-                              },
-                      ),
-                    ],
-                  ),
-                ),
               if (!widget.stateless)
                 ComposerThinkingSlider(
+                  leading: loginModel == null
+                      ? null
+                      : IconButton(
+                          tooltip:
+                              speedError?.toString() ??
+                              (nextSpeed == speed
+                                  ? context.l10n.composerFastUnavailable
+                                  : '${speedName(speed)} → ${speedName(nextSpeed)} · ${context.l10n.composerFastHint}'),
+                          icon: ComposerSpeedIcon(
+                            ultrafast: speed == 'ultrafast',
+                            size: 20,
+                          ),
+                          isSelected: fast,
+                          color: fast ? eco.accent : eco.textMuted,
+                          onPressed: modeDisabled || nextSpeed == speed
+                              ? null
+                              : () => _save(
+                                  loginModel.withOptions(
+                                    serviceTier: nextSpeed,
+                                  ),
+                                ),
+                        ),
+                  trailing:
+                      loginModel == null ||
+                          (!selectedEntry!.supportsPersistent && !persistent)
+                      ? null
+                      : IconButton(
+                          tooltip: context.l10n.composerPersistentHint,
+                          icon: const Icon(EcoIcons.persistentMode),
+                          iconSize: 21,
+                          isSelected: persistent,
+                          color: persistent ? eco.accent : eco.textMuted,
+                          onPressed: modeDisabled
+                              ? null
+                              : () => _save(
+                                  loginModel.withOptions(
+                                    persistentMode: !persistent,
+                                  ),
+                                ),
+                        ),
                   options: effortOptions,
                   value: effortValue,
                   optionLabel: _effortLabel,
@@ -995,7 +1081,9 @@ class _ComposerMainModelPickerState
                       ? context.l10n.composerReasoningUnsupported
                       : null,
                   onChanged:
-                      _saving ||
+                      !widget.enabled ||
+                          persistent ||
+                          _saving ||
                           candidateAsync.hasError ||
                           selectedEntry == null ||
                           supported.isEmpty ||
@@ -1009,28 +1097,19 @@ class _ComposerMainModelPickerState
                         current != null &&
                         current.thinkingEffort != effort) {
                       unawaited(
-                        _save(
-                          OrchestrationModelRef(
-                            providerId: current.providerId,
-                            modelId: current.modelId,
-                            candidateModelId: current.candidateModelId,
-                            serviceTier: current.serviceTier,
-                            accountId: current.accountId,
-                            thinkingEffort: effort,
-                          ),
-                        ),
+                        _save(current.withOptions(thinkingEffort: effort)),
                       );
                     }
                   },
                 ),
-              if (error != null)
+              if (error != null || speedError != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 64),
                     child: SingleChildScrollView(
                       child: Text(
-                        error.toString(),
+                        (error ?? speedError).toString(),
                         style: TextStyle(
                           color: eco.statusDenyText,
                           fontSize: 12,

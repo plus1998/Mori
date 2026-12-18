@@ -1179,7 +1179,7 @@ export function MoriOperatorWorkTrackerTab({
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>{detail.item.title}</div>
                 {detail.item.executions?.map(run => (
                   <div key={run.key} style={{ fontSize: 12, overflowWrap: "anywhere" }}>
-                    <div>{moriOperatorUiText(run.dispatchJobId ? "飞书派发" : "项目 Agent")} · {moriOperatorUiText(EXECUTION_LABELS[run.status])} · {run.branch || run.projectPath}</div>
+                    <div>{run.subtaskId ? "后台分身" : moriOperatorUiText(run.dispatchJobId ? "飞书派发" : "项目 Agent")} · {moriOperatorUiText(EXECUTION_LABELS[run.status])} · {run.subtaskId || run.branch || run.projectPath}</div>
                     {run.worktreePath && <div>{run.worktreePath}</div>}
                     {run.threadId && <SettingsButton type="button" variant="ghost"
                       onClick={() => void desktopApi().moriAssistantOpenTask(run.threadId!).catch(err => setError(String(err)))}>

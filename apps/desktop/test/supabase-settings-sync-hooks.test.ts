@@ -12,11 +12,14 @@ import { createLocalSecretCodec } from "../src/main/local-secret-codec";
 import { createPackageScriptArgsStore } from "../src/main/package-script-args-store";
 import { createPersonalizationSettingsStore } from "../src/main/personalization-settings-store";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { createProxyBridgeSettingsStore } from "../src/main/proxy-bridge-settings-store";
 import { createSshBookmarkStore } from "../src/main/ssh-bookmark-store";
 import {
   filterSecretsForDomain,
   ECO_CURSOR_API_KEYS_SECRET,
+  ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
+  ECO_PROXY_URL_SECRET,
   mergeDomainSecrets,
   secretKindsForDomain,
 } from "../src/main/supabase-settings-sync";
@@ -67,7 +70,7 @@ test.skipIf(!sqliteAvailable)(
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-proxy-sync-"));
     const dbPath = path.join(dir, "eco-coding.sqlite");
     const codec = createLocalSecretCodec();
-    const providerStore = await createProviderStore(dbPath);
+    const providerStore = await createProviderStore(dbPath, testProviderCodec);
     const imageGenerationStore = await createImageGenerationStore(dbPath);
     const cursorApiKeyStore = await createCursorApiKeyStore(dbPath);
     const cursorKey = cursorApiKeyStore.save({ name: "Work", apiKey: "cursor-key", enabled: false });
@@ -135,7 +138,7 @@ test.skipIf(!sqliteAvailable)(
     expect(providerStore.listProviders()[0]?.endpoints).toEqual([]);
 
     const imageProfile = imageGenerationStore.saveProfile({
-      name: "Synced Codex models",
+      name: "Local Codex models",
       provider: "codex",
       endpoint: "",
       model: "gpt-image-2.5-sunburst",
@@ -143,40 +146,30 @@ test.skipIf(!sqliteAvailable)(
     });
     imageGenerationStore.setApprovalMode("always_allow");
     const imagePayload = hooks.collectSettingsPayload();
-    expect(imagePayload.imageGeneration.approvalMode).toBe("always_allow");
-    expect(imagePayload.imageGeneration.profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
+    expect(imagePayload.imageGeneration).toBeUndefined();
+    await hooks.applySettingsPayload({
+      ...imagePayload,
+      imageGeneration: {
+        enabled: true,
+        approvalMode: "always_ask",
+        activeProfileId: imageProfile.id,
+        profiles: [
+          {
+            id: imageProfile.id,
+            name: imageProfile.name,
+            provider: "codex",
+            model: "gpt-image-2.5-flare",
+            chatModel: "gpt-5.6-sol",
+          },
+        ],
+      },
+    });
+    expect(imageGenerationStore.getSettings().approvalMode).toBe("always_allow");
+    expect(
+      imageGenerationStore.getSettings().profiles.find((row) => row.id === imageProfile.id),
+    ).toMatchObject({
       model: "gpt-image-2.5-sunburst",
       chatModel: "gpt-6-luna",
-    });
-    await hooks.applySettingsPayload({
-      ...imagePayload,
-      imageGeneration: {
-        ...imagePayload.imageGeneration,
-        approvalMode: "always_ask",
-        profiles: imagePayload.imageGeneration.profiles.map((row) => row.id === imageProfile.id
-          ? { ...row, model: "gpt-image-2.5-flare", chatModel: "gpt-5.6-sol" }
-          : row),
-      },
-    });
-    expect(imageGenerationStore.getSettings().approvalMode).toBe("always_ask");
-    expect(imageGenerationStore.getSettings().profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
-      model: "gpt-image-2.5-flare",
-      chatModel: "gpt-5.6-sol",
-    });
-    await hooks.applySettingsPayload({
-      ...imagePayload,
-      imageGeneration: {
-        ...imagePayload.imageGeneration,
-        profiles: imagePayload.imageGeneration.profiles.map((row) => {
-          if (row.id !== imageProfile.id) return row;
-          const { chatModel, ...legacy } = row;
-          return { ...legacy, model: "gpt-image-2" };
-        }),
-      },
-    });
-    expect(imageGenerationStore.getSettings().profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
-      model: "gpt-image-2.6-flare",
-      chatModel: "gpt-5.6-sol",
     });
 
     // Collect: provider key + provider-proxy secret.
@@ -248,7 +241,7 @@ test.skipIf(!sqliteAvailable)(
         [{ kind: "provider-proxy", key: "missing", value: "socks5://x:1080" }],
         "providers",
       ),
-    ).toThrow("Cloud provider proxy secret references missing provider: missing");
+    ).toThrow("A cloud proxy credential references a missing provider.");
   },
 );
 
@@ -267,7 +260,7 @@ test.skipIf(!sqliteAvailable)("desktop sync hooks carry package script args and 
   const codec = createLocalSecretCodec();
   const packageScriptArgsStore = createPackageScriptArgsStore(path.join(dir, "package-script-args.json"));
   const hooks = createDesktopSettingsSyncHooks({
-    providerStore: await createProviderStore(dbPath),
+    providerStore: await createProviderStore(dbPath, testProviderCodec),
     asrSettingsStore: await createAsrSettingsStore(dbPath),
     imageGenerationStore: await createImageGenerationStore(dbPath),
     workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
@@ -315,45 +308,227 @@ test.skipIf(!sqliteAvailable)("desktop sync hooks carry package script args and 
 });
 
 test.skipIf(!sqliteAvailable)(
-  "desktop sync hooks carry per-core User-Agents and keep them out of other domains",
+  "desktop sync hooks ignore local and remote retired User-Agents while still applying integrated search",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-agent-ua-sync-"));
     const dbPath = path.join(dir, "eco-coding.sqlite");
     const codec = createLocalSecretCodec();
     const proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath);
+    const integratedWebSearchSettingsStore = await createIntegratedWebSearchSettingsStore(dbPath, codec);
     const hooks = createDesktopSettingsSyncHooks({
-      providerStore: await createProviderStore(dbPath),
+      providerStore: await createProviderStore(dbPath, testProviderCodec),
       asrSettingsStore: await createAsrSettingsStore(dbPath),
       imageGenerationStore: await createImageGenerationStore(dbPath),
       workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
       agentOrchestrationStore: await createAgentOrchestrationStore(dbPath),
       proxyBridgeSettingsStore,
-      integratedWebSearchSettingsStore: await createIntegratedWebSearchSettingsStore(dbPath, codec),
+      integratedWebSearchSettingsStore,
       gitSettingsStore: await createGitSettingsStore(dbPath),
       personalizationSettingsStore: await createPersonalizationSettingsStore(dbPath),
       packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "package-script-args.json")),
       sshBookmarkStore: await createSshBookmarkStore(dbPath, codec),
     });
 
-    proxyBridgeSettingsStore.save({ upstreamUserAgents: { codex: "codex/1", pi: "pi/1" } });
-    const payload = hooks.collectSettingsPayload();
-    expect(payload.proxyBridge?.upstreamUserAgents).toEqual({ codex: "codex/1", pi: "pi/1" });
-
-    // A cloud snapshot replaces the local per-core map.
-    await hooks.applySettingsPayload({
-      ...payload,
-      proxyBridge: { upstreamUserAgents: { claude: "claude/2" } },
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(dbPath);
+    const legacy = JSON.stringify({
+      upstreamUserAgent: "  own/1  ",
+      upstreamUserAgents: { codex: "codex/1" },
     });
-    expect(proxyBridgeSettingsStore.get().upstreamUserAgents).toEqual({ claude: "claude/2" });
+    try {
+      db.prepare(
+        "INSERT INTO workflow_settings (key, value_json, updated_at) VALUES ('proxy_bridge', ?, '')",
+      ).run(legacy);
+      const payload = hooks.collectSettingsPayload();
+      expect(payload.proxyBridge).not.toHaveProperty("upstreamUserAgent");
+      expect(payload.proxyBridge).not.toHaveProperty("upstreamUserAgents");
 
-    // An older/legacy snapshot that lacks the field follows the same rule as the
-    // global UA: the cloud snapshot wins, so a missing field means "cleared".
-    await hooks.applySettingsPayload({ ...payload, proxyBridge: {} });
-    expect(proxyBridgeSettingsStore.get().upstreamUserAgents).toBeUndefined();
-
-    // A snapshot without proxyBridge at all also clears it.
-    proxyBridgeSettingsStore.save({ upstreamUserAgents: { pi: "pi/9" } });
-    await hooks.applySettingsPayload({ ...payload, proxyBridge: undefined });
-    expect(proxyBridgeSettingsStore.get().upstreamUserAgents).toBeUndefined();
+      await hooks.applySettingsPayload({
+        ...payload,
+        proxyBridge: {
+          upstreamUserAgent: "remote/2",
+          upstreamUserAgents: { claude: "claude/2" },
+          integratedWebSearch: { enabled: true, provider: "brave", approvalMode: "always_ask" },
+        },
+      });
+      expect(integratedWebSearchSettingsStore.get()).toMatchObject({
+        enabled: true,
+        provider: "brave",
+        approvalMode: "always_ask",
+      });
+      await hooks.applySettingsPayload({ ...payload, proxyBridge: {} });
+      await hooks.applySettingsPayload({ ...payload, proxyBridge: undefined });
+      expect(db.prepare("SELECT value_json FROM workflow_settings WHERE key='proxy_bridge'").get()).toEqual({
+        value_json: legacy,
+      });
+    } finally {
+      db.close();
+    }
   },
 );
+
+test.skipIf(!sqliteAvailable)(
+  "desktop hooks never reapply a global proxy and preserve a migrated provider until an explicit proxy arrives",
+  async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-retired-global-proxy-sync-"));
+    const dbPath = path.join(dir, "fixture.sqlite");
+    const providerStore = await createProviderStore(dbPath, testProviderCodec);
+    const proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath, testProviderCodec);
+    const integratedWebSearchSettingsStore = await createIntegratedWebSearchSettingsStore(
+      dbPath,
+      testProviderCodec,
+    );
+    const hooks = createDesktopSettingsSyncHooks({
+      providerStore,
+      proxyBridgeSettingsStore,
+      integratedWebSearchSettingsStore,
+      asrSettingsStore: await createAsrSettingsStore(dbPath),
+      imageGenerationStore: await createImageGenerationStore(dbPath),
+      workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
+      agentOrchestrationStore: await createAgentOrchestrationStore(dbPath),
+      gitSettingsStore: await createGitSettingsStore(dbPath),
+      personalizationSettingsStore: await createPersonalizationSettingsStore(dbPath),
+      packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "package-script-args.json")),
+      sshBookmarkStore: await createSshBookmarkStore(dbPath, testProviderCodec),
+    });
+
+    const provider = providerStore.saveProvider({
+      name: "Previously inherited",
+      baseUrl: "https://models.fixture.invalid",
+      apiKey: "provider-key-fixture",
+      defaultModel: "fixture",
+      enabled: true,
+    });
+    const oldLocal = "socks5://legacy-local.fixture.invalid:1080";
+    const oldCloud = "socks5://legacy-cloud.fixture.invalid:1080";
+    proxyBridgeSettingsStore.save({ upstreamProxyUrl: oldLocal });
+    expect(JSON.stringify(hooks.collectPlainSecrets())).not.toContain(oldLocal);
+    expect(JSON.stringify(hooks.collectSettingsPayload())).not.toContain(oldLocal);
+
+    expect(proxyBridgeSettingsStore.retireLegacyOutboundProxy().blocked).toBe(false);
+    expect(proxyBridgeSettingsStore.get().upstreamProxyUrl).toBeUndefined();
+    expect(providerStore.hasMigratedOutboundProxy(provider.id)).toBe(true);
+    expect(providerStore.getProviderWithSecret(provider.id)?.upstreamProxyUrl).toBe(oldLocal);
+
+    const providerKey = { kind: "provider", key: provider.id, value: "provider-key-fixture" } as const;
+    const legacy = { kind: "proxy", key: ECO_PROXY_URL_SECRET, value: oldCloud } as const;
+    const search = {
+      kind: "proxy",
+      key: ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
+      value: "search-fixture",
+    } as const;
+    await hooks.applySettingsPayload({
+      ...hooks.collectSettingsPayload(),
+      proxyBridge: { upstreamUserAgents: { codex: "fixture/2" } },
+    });
+    hooks.applyPlainSecrets([providerKey, legacy, search]);
+    expect(proxyBridgeSettingsStore.get().upstreamProxyUrl).toBeUndefined();
+    expect(hooks.collectSettingsPayload().proxyBridge).not.toHaveProperty("upstreamUserAgents");
+    expect(integratedWebSearchSettingsStore.getApiKey()).toBe("search-fixture");
+    expect(providerStore.getProviderWithSecret(provider.id)?.upstreamProxyUrl).toBe(oldLocal);
+
+    const explicit = "socks5://explicit.fixture.invalid:1080";
+    hooks.applyDomainPlainSecrets(
+      [providerKey, { kind: "provider-proxy", key: provider.id, value: explicit }],
+      "providers",
+    );
+    expect(providerStore.getProviderWithSecret(provider.id)?.upstreamProxyUrl).toBe(explicit);
+    expect(providerStore.hasMigratedOutboundProxy(provider.id)).toBe(false);
+    expect(hooks.collectPlainSecrets()).toContainEqual({
+      kind: "provider-proxy",
+      key: provider.id,
+      value: explicit,
+    });
+    expect(hooks.collectPlainSecrets().some((row) => row.key === ECO_PROXY_URL_SECRET)).toBe(false);
+  },
+);
+
+test.skipIf(!sqliteAvailable)("the live desktop hooks never replace legacy local authority with v1 cloud templates", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { MoriSubagentRoleStore } = await import("../src/main/mori-subagent-role-store");
+  const { createBuiltInAgentTemplates } = await import("../src/shared/agent-orchestration");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-subagent-role-hooks-"));
+  const db = new DatabaseSync(path.join(dir, "config.sqlite"));
+  const file = path.join(dir, "config.sqlite");
+  try {
+    const codec = createLocalSecretCodec();
+    const orchestration = await createAgentOrchestrationStore(file);
+    const legacy = { ...createBuiltInAgentTemplates()[0]!, id: "old-review", name: "Local review",
+      description: "Local role", source: "user" as const, builtIn: false,
+      prompt: "Original local instructions", mcpServers: ["private-local-grant"] };
+    orchestration.saveAgentTemplate(legacy);
+    const roleStore = new MoriSubagentRoleStore(db); roleStore.initialize();
+    roleStore.importLegacyTemplates(orchestration.listAgentTemplates());
+    const hooks = createDesktopSettingsSyncHooks({
+      moriSubagentRoleStore: roleStore,
+      providerStore: await createProviderStore(file, testProviderCodec),
+      asrSettingsStore: await createAsrSettingsStore(file),
+      workflowSettingsStore: await createWorkflowSettingsStore(file),
+      agentOrchestrationStore: orchestration,
+      integratedWebSearchSettingsStore: await createIntegratedWebSearchSettingsStore(file, codec),
+      gitSettingsStore: await createGitSettingsStore(file),
+      personalizationSettingsStore: await createPersonalizationSettingsStore(file),
+      packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "args.json")),
+      sshBookmarkStore: await createSshBookmarkStore(file, codec),
+    });
+    const outgoing = hooks.collectSettingsPayload();
+    expect(outgoing.agentTemplates).toBeUndefined();
+    expect(JSON.stringify(hooks.collectMoriSubagentRoles!())).not.toContain("private-local-grant");
+    await hooks.applySettingsPayload({ ...outgoing, agentTemplates: [
+      { ...legacy, id: "cloud-only-legacy", mcpServers: ["foreign-grant"] },
+      { ...legacy, mcpServers: ["foreign-grant"] },
+    ] });
+    expect(orchestration.listAgentTemplates().find(x => x.id === legacy.id)?.mcpServers).toEqual(["private-local-grant"]);
+    expect(orchestration.listAgentTemplates().some(x => x.id === "cloud-only-legacy")).toBe(false);
+    await hooks.applySettingsPayload({ ...outgoing, agentTemplates: [] });
+    expect(orchestration.listAgentTemplates().some(x => x.id === legacy.id)).toBe(true);
+    await hooks.applyMoriSubagentRoles!({ retiredIds: [], roles: [{
+      id: legacy.id, name: legacy.name, description: legacy.description, instructions: "Modern synced instructions",
+      updatedAt: "2050-01-01T00:00:00.000Z",
+    }] });
+    expect(roleStore.list().find(x => x.id === legacy.id)?.instructions).toBe("Modern synced instructions");
+    expect(roleStore.localCompatibilityTemplates().find(x => x.id === legacy.id)?.mcpServers).toEqual(["private-local-grant"]);
+  } finally {
+    db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!sqliteAvailable)("an existing but unreadable local SSH credential blocks SSH and full pushes, not providers", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-ssh-unreadable-"));
+  const dbPath = path.join(dir, "fixture.sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    const codec = createLocalSecretCodec();
+    const ssh = await createSshBookmarkStore(dbPath, codec);
+    const saved = ssh.save({ name: "Fixture bookmark", host: "fixture.invalid", username: "fictional", port: 22,
+      authType: "password", password: "sample-only-local" });
+    db.prepare("UPDATE ssh_bookmark_secrets SET encrypted_value = ? WHERE bookmark_id = ?")
+      .run("safe-v1:synthetic-old-platform-value", saved.id);
+    const hooks = createDesktopSettingsSyncHooks({
+      providerStore: await createProviderStore(dbPath, testProviderCodec),
+      asrSettingsStore: await createAsrSettingsStore(dbPath),
+      workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
+      agentOrchestrationStore: await createAgentOrchestrationStore(dbPath),
+      integratedWebSearchSettingsStore: await createIntegratedWebSearchSettingsStore(dbPath, codec),
+      gitSettingsStore: await createGitSettingsStore(dbPath),
+      personalizationSettingsStore: await createPersonalizationSettingsStore(dbPath),
+      packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "args.json")),
+      sshBookmarkStore: ssh,
+    });
+    expect(ssh.list()[0]?.hasPassword).toBe(true);
+    expect(ssh.getPassword(saved.id)).toBeUndefined();
+    expect(() => hooks.assertLocalSecretsReadableForPush?.("providers")).not.toThrow();
+    expect(() => hooks.assertLocalSecretsReadableForPush?.("sshBookmarks")).toThrow("Nothing was uploaded");
+    expect(() => hooks.assertLocalSecretsReadableForPush?.()).toThrow("Nothing was uploaded");
+    const { sshBookmarks: _unsynced, ...withoutSsh } = hooks.collectSettingsPayload();
+    await hooks.applySettingsPayload(withoutSsh);
+    await hooks.applyPlainSecrets([], { preserveSsh: true });
+    expect(ssh.getPublic(saved.id)?.name).toBe("Fixture bookmark");
+    expect(ssh.list()[0]?.hasPassword).toBe(true);
+  } finally {
+    db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

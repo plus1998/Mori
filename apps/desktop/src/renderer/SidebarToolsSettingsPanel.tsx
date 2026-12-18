@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ClipboardList, Clock3, FolderOpen, Gauge, Images, MessageCirclePlus } from "lucide-react";
+import { Share2, ArrowDown, ArrowUp, ClipboardList, Clock3, FolderOpen, Gauge, Images, MessageCirclePlus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
@@ -9,6 +9,7 @@ export const sidebarTools = {
   "open-scheduling": { label: "scheduling.title", icon: Clock3 },
   "open-todos": { label: "todos.title", icon: ClipboardList },
   "open-image-library": { label: "imageLibrary.title", icon: Images },
+  "open-file-shares": { label: "fileShare.title", icon: Share2 },
   "open-codex-quota-pool": { label: "codexQuotaPool.title", icon: Gauge },
 } as const;
 

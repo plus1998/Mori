@@ -66,7 +66,7 @@ test("formatApiErrorUserMessage exposes Codex encrypted agent handoff incompatib
       message: "unsupported input item type: agent_message",
     }),
   ).toBe(
-    "当前 Provider 不支持 Codex 子代理的加密 agent_message；请改用 PI/Claude 或支持 Codex Multi-Agent 的 Responses Provider。",
+    "当前 Provider 不支持 Codex SubAgents 的加密 agent_message；请改用 PI/Claude 或支持 Codex Multi-Agent 的 Responses Provider。",
   );
   expect(
     formatApiErrorUserMessage({
@@ -74,7 +74,7 @@ test("formatApiErrorUserMessage exposes Codex encrypted agent handoff incompatib
       statusCode: 400,
       message: "unsupported content part type: encrypted_content",
     }),
-  ).toContain("Codex 子代理");
+  ).toContain("Codex SubAgents");
 });
 
 test("formatApiErrorUserMessage maps HTTP 529 overload structurally", () => {

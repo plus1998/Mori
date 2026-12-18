@@ -73,6 +73,7 @@ import type {
 import { fetchWithThinkingRectifiers } from "../upstream/anthropic-messages.js";
 import { pickAnthropicClientHeaders, withAnthropicBetaQuery } from "../upstream/anthropic-request.js";
 import { collectResponsesStream, ResponsesStreamError } from "../upstream/collect-responses-stream.js";
+import { bindUpstreamProxy } from "../upstream-proxy.js";
 import { fetchUpstreamWithRetry } from "../upstream/fetch-with-retry.js";
 import { forwardOpenAIChat } from "../upstream/openai-chat.js";
 import { headersWithLogicalRequestIdentity, readUpstreamRequestId } from "../upstream/request-id-headers.js";
@@ -92,7 +93,7 @@ import {
   extractUpstreamErrorMessage,
   formatUpstreamHttpError,
 } from "../upstream/upstream-error.js";
-import { applyUpstreamUserAgent, resolveUpstreamUserAgent } from "../upstream/user-agent.js";
+import { applyUpstreamUserAgent } from "../upstream/user-agent.js";
 import {
   extractUsageFromResponsesStreamEvent,
   normalizeAnthropicUsage,
@@ -192,12 +193,6 @@ export async function handlePostMessages(
   );
 
   let response: Response;
-  // UA: per Harness override → global override → SDK UA → Eco fallback.
-  const upstreamUserAgent = resolveUpstreamUserAgent(request.headers, {
-    override: config.upstreamUserAgent,
-    byCore: config.upstreamUserAgents,
-    fallback: config.userAgentDefault,
-  });
   switch (route.upstreamKind) {
     case "anthropic-messages":
       response = await forwardMessagesNative(
@@ -208,7 +203,7 @@ export async function handlePostMessages(
         fetchImpl,
         onLog,
         onUsage,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
       );
       break;
@@ -222,7 +217,7 @@ export async function handlePostMessages(
         fetchImpl,
         onLog,
         onUsage,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
         request.signal,
       );
@@ -235,7 +230,7 @@ export async function handlePostMessages(
         fetchImpl,
         onLog,
         onUsage,
-        upstreamUserAgent,
+        config.userAgentDefault,
         lifecycle,
       );
       break;
@@ -316,15 +311,12 @@ export async function handlePostMessagesCountTokens(
   applyUpstreamUserAgent(
     headers,
     request.headers,
-    resolveUpstreamUserAgent(request.headers, {
-      override: config.upstreamUserAgent,
-      byCore: config.upstreamUserAgents,
-      fallback: config.userAgentDefault,
-    }),
+    config.userAgentDefault,
   );
   try {
     return await fetchUpstreamWithRetry({
-      fetchImpl,
+      fetchImpl: bindUpstreamProxy(fetchImpl, route.provider.upstreamProxyUrl),
+      signal: request.signal,
       url: upstreamUrl,
       init: {
         method: "POST",
@@ -347,7 +339,7 @@ async function forwardMessagesViaOpenAIChat(
   fetchImpl: typeof fetch,
   onLog: GatewayLogFn,
   onUsage: GatewayUsageObserver | undefined,
-  upstreamUserAgent: string | undefined,
+  userAgentFallback: string | undefined,
   lifecycle?: RequestLifecycleContext,
 ): Promise<Response> {
   const anthropicBody = {
@@ -367,6 +359,9 @@ async function forwardMessagesViaOpenAIChat(
 
   // Reuse Responses→Chat conversion but bill only via Messages face (source=messages).
   // Passing onUsage into forwardOpenAIChat would emit source=responses without codex turn metadata.
+  let chatResponseModel: string | undefined;
+  let conflictingChatModels = false;
+  const reportedChatModel = () => conflictingChatModels ? undefined : chatResponseModel;
   const responsesResponse = await forwardOpenAIChat(
     route,
     responsesBody,
@@ -375,8 +370,14 @@ async function forwardMessagesViaOpenAIChat(
     onLog,
     undefined,
     undefined,
-    upstreamUserAgent,
+    userAgentFallback,
     lifecycle,
+    value => {
+      const model = readProviderResponseModel(value);
+      if (!model) return;
+      if (chatResponseModel && chatResponseModel !== model) conflictingChatModels = true;
+      else chatResponseModel = model;
+    },
   );
 
   if (!responsesResponse.ok) {
@@ -404,7 +405,7 @@ async function forwardMessagesViaOpenAIChat(
           usage,
           false,
           (anthropic as { id?: string }).id ?? (json as { id?: string }).id,
-          onLog,
+          onLog, undefined, reportedChatModel(),
         );
       }
     }
@@ -430,6 +431,7 @@ async function forwardMessagesViaOpenAIChat(
     startedAt,
     onLog,
     faceLabel: "messages→chat",
+    reportedChatModel,
     route,
     ...(onUsage ? { onUsage } : {}),
     ...(lifecycle ? { lifecycle } : {}),
@@ -444,7 +446,7 @@ async function forwardMessagesNative(
   fetchImpl: typeof fetch,
   onLog: GatewayLogFn,
   onUsage: GatewayUsageObserver | undefined,
-  upstreamUserAgent: string | undefined,
+  userAgentFallback: string | undefined,
   lifecycle?: RequestLifecycleContext,
 ): Promise<Response> {
   const headers: Record<string, string> = {
@@ -453,7 +455,7 @@ async function forwardMessagesNative(
     "anthropic-version": clientHeaders.get("anthropic-version") ?? ANTHROPIC_VERSION,
     ...pickAnthropicClientHeaders(clientHeaders),
   };
-  applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
+  applyUpstreamUserAgent(headers, clientHeaders, userAgentFallback);
 
   const anthropicBody = {
     ...body,
@@ -488,10 +490,10 @@ async function forwardMessagesNative(
     if (onUsage) {
       try {
         const cloned = upstreamResponse.clone();
-        const json = (await cloned.json()) as { usage?: unknown; id?: string };
+        const json = (await cloned.json()) as { usage?: unknown; id?: string; model?: unknown };
         const usage = normalizeAnthropicUsage(json.usage as never, route.upstreamModelId);
         if (usage) {
-          emitMessagesUsage(onUsage, route, usage, false, json.id, onLog);
+          emitMessagesUsage(onUsage, route, usage, false, json.id, onLog, undefined, json.model);
         }
       } catch {
         // ignore usage parse
@@ -519,7 +521,7 @@ async function forwardMessagesViaResponses(
   fetchImpl: typeof fetch,
   onLog: GatewayLogFn,
   onUsage: GatewayUsageObserver | undefined,
-  upstreamUserAgent: string | undefined,
+  userAgentFallback: string | undefined,
   lifecycle?: RequestLifecycleContext,
   signal?: AbortSignal,
 ): Promise<Response> {
@@ -594,7 +596,7 @@ async function forwardMessagesViaResponses(
     accept: "text/event-stream",
     authorization: `Bearer ${route.provider.apiKey}`,
   };
-  applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
+  applyUpstreamUserAgent(headers, clientHeaders, userAgentFallback);
 
   const wantStream = body.stream === true;
   const startedAt = Date.now();
@@ -678,7 +680,7 @@ async function forwardMessagesViaResponses(
             usage,
             true,
             (anthropic as { id?: string }).id ?? (json as { id?: string }).id,
-            onLog,
+            onLog, undefined, json.model,
           );
         }
       }
@@ -763,7 +765,7 @@ async function forwardMessagesViaResponses(
     if (onUsage) {
       const usage = normalizeResponsesUsage(json.usage, route.upstreamModelId);
       if (usage) {
-        emitMessagesUsage(onUsage, route, usage, false, (json as { id?: string }).id, onLog);
+        emitMessagesUsage(onUsage, route, usage, false, (json as { id?: string }).id, onLog, undefined, json.model);
       }
     }
     tryEmitLogicalCompleted(
@@ -827,7 +829,7 @@ function passThroughAnthropicSseWithUsage(
       return;
     }
     usageSettled = true;
-    settleMessagesStreamUsage(tracker, route, onUsage, onLog, undefined, lifecycle);
+    settleMessagesStreamUsage(tracker, route, onUsage, onLog, undefined, lifecycle, tracker.responseModel);
   };
 
   const closeDownstreamAndCancelUpstream = (controller: ReadableStreamDefaultController<Uint8Array>) => {
@@ -995,6 +997,8 @@ function mapResponsesSseBodyToAnthropic(input: {
   onLog: GatewayLogFn;
   /** Log label for ops (chat vs responses face). */
   faceLabel?: string;
+  // Chat conversion can synthesize the model field; consult the raw chat observer instead.
+  reportedChatModel?: () => string | undefined;
   route?: ResolvedProviderRoute;
   onUsage?: GatewayUsageObserver;
   lifecycle?: RequestLifecycleContext;
@@ -1014,6 +1018,7 @@ function mapResponsesSseBodyToAnthropic(input: {
   const usageTracker = newAnthropicStreamUsageTracker();
   let fallbackResponsesUsage: ParsedUsage | undefined;
   let fallbackResponseId: string | undefined;
+  let completedProviderModel: unknown;
   let responseId: string | undefined;
   let usageSettled = false;
 
@@ -1034,6 +1039,7 @@ function mapResponsesSseBodyToAnthropic(input: {
           }
         : undefined,
       input.lifecycle,
+      input.reportedChatModel ? input.reportedChatModel() : completedProviderModel,
     );
   };
 
@@ -1213,8 +1219,9 @@ function mapResponsesSseBodyToAnthropic(input: {
                 responseId = nextResponseId;
                 fallbackResponseId = nextResponseId;
               },
-              onResponseCompleted: (completedResponseId) => {
+              onResponseCompleted: (completedResponseId, reportedModel) => {
                 responseId = completedResponseId;
+                completedProviderModel = reportedModel;
                 sawResponseCompleted = true;
               },
               onStreamFailed: () => {
@@ -1325,7 +1332,7 @@ function enqueueAnthropicFromResponsesSse(
   activeResponseId?: string,
   hooks?: {
     onResponseId?: (responseId: string) => void;
-    onResponseCompleted?: (responseId: string) => void;
+    onResponseCompleted?: (responseId: string, reportedModel: unknown) => void;
     onStreamFailed?: () => void;
   },
 ): { raw: number; anth: number; parseFail: number } {
@@ -1397,7 +1404,7 @@ function emitConverted(
   activeResponseId?: string,
   hooks?: {
     onResponseId?: (responseId: string) => void;
-    onResponseCompleted?: (responseId: string) => void;
+    onResponseCompleted?: (responseId: string, reportedModel: unknown) => void;
     onStreamFailed?: () => void;
   },
 ): { raw: number; anth: number; parseFail: number } {
@@ -1442,7 +1449,7 @@ function emitConverted(
       );
       return { raw: 1, anth: 1, parseFail: 0 };
     }
-    hooks?.onResponseCompleted?.(eventResponseId);
+    hooks?.onResponseCompleted?.(eventResponseId, (event as { response?: { model?: unknown } }).response?.model);
   }
 
   const fromResponses = extractUsageFromResponsesStreamEvent(event, modelId);
@@ -1515,10 +1522,11 @@ function settleMessagesStreamUsage(
   onLog: GatewayLogFn,
   fallback?: { usage: ParsedUsage; responseId?: string },
   lifecycle?: RequestLifecycleContext,
+  providerResponseModel?: unknown,
 ): void {
   const outcome = resolveAnthropicStreamUsage(tracker);
   if (outcome.status === "resolved") {
-    emitMessagesUsage(onUsage, route, outcome.usage, true, outcome.responseId, onLog, lifecycle);
+    emitMessagesUsage(onUsage, route, outcome.usage, true, outcome.responseId, onLog, lifecycle, providerResponseModel);
     return;
   }
   if (fallback?.usage) {
@@ -1526,7 +1534,7 @@ function settleMessagesStreamUsage(
       `messages stream anthropic tracker rejected (${outcome.reason}); using Responses usage fallback ` +
         `provider=${route.provider.id} model=${route.upstreamModelId}`,
     );
-    emitMessagesUsage(onUsage, route, fallback.usage, true, fallback.responseId, onLog, lifecycle);
+    emitMessagesUsage(onUsage, route, fallback.usage, true, fallback.responseId, onLog, lifecycle, providerResponseModel);
     return;
   }
   onLog(
@@ -1569,7 +1577,6 @@ async function postResponsesWithUnsupportedParamRetry(input: {
       onLog: input.onLog,
       signal: input.signal,
       httpFailureContext: { route: input.route, upstreamUrl: input.url },
-      upstreamProxyUrl: input.route.provider.upstreamProxyUrl,
     });
     if (response.ok || response.status < 400 || response.status >= 500) {
       return { response, body, droppedParams };
@@ -1606,7 +1613,6 @@ async function postResponsesWithUnsupportedParamRetry(input: {
     onLog: input.onLog,
     signal: input.signal,
     httpFailureContext: { route: input.route, upstreamUrl: input.url },
-    upstreamProxyUrl: input.route.provider.upstreamProxyUrl,
   });
   return { response, body, droppedParams };
 }
@@ -1745,6 +1751,11 @@ function anthropicJsonAsSse(
   });
 }
 
+function readProviderResponseModel(value: unknown): string | undefined {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text && text.length <= 255 && !/[\s\p{Cc}]/u.test(text) ? text : undefined;
+}
+
 function emitMessagesUsage(
   onUsage: GatewayUsageObserver,
   route: ResolvedProviderRoute,
@@ -1753,13 +1764,18 @@ function emitMessagesUsage(
   responseId: string | undefined,
   onLog: GatewayLogFn,
   lifecycle?: RequestLifecycleContext,
+  providerResponseModel?: unknown,
 ): void {
+  const responseReportedModelId = readProviderResponseModel(providerResponseModel);
   const event: GatewayUsageEvent = {
     source: "messages",
-    sourceEventId: `messages:${route.provider.id}:${responseId ?? Date.now()}`,
+    sourceEventId: route.provider.managedClaudeRequest && route.bridgeBindingId && route.logicalRequestId
+      ? "messages:" + route.provider.id + ":route:" + route.logicalRequestId
+      : `messages:${route.provider.id}:${responseId ?? Date.now()}`,
     providerId: route.provider.id,
     requestedModel: route.requestedModel,
     upstreamModelId: route.upstreamModelId,
+    ...(responseReportedModelId && { responseReportedModelId }),
     usage,
     stream,
     observedAt: new Date().toISOString(),

@@ -375,3 +375,37 @@ String resolveAcpModelDisplayName(
   }
   return defaultName;
 }
+
+enum GrokQuotaKind { total, auto, api }
+
+class GrokQuotaSnapshot {
+  GrokQuotaSnapshot.fromJson(Map<String, dynamic> account)
+    : id = account['id'] as String,
+      name = account['name'] as String,
+      canRefresh = account['canRefresh'] as bool,
+      quota = account['quota'] == null
+          ? null
+          : GrokQuota.fromJson(account['quota'] as Map<String, dynamic>);
+
+  final String id;
+  final String name;
+  final bool canRefresh;
+  final GrokQuota? quota;
+}
+
+class GrokQuota {
+  GrokQuota.fromJson(Map<String, dynamic> json)
+    : plan = json['planType'] as String,
+      fetchedAt = json['fetchedAt'] as int,
+      resetAt = json['resetAt'] as int?,
+      remaining = {
+        for (final bucket in json['buckets'] as List)
+          GrokQuotaKind.values.byName(bucket['kind'] as String):
+              (100 - (bucket['usedPercent'] as num)).clamp(0, 100).toDouble(),
+      };
+
+  final String plan;
+  final int fetchedAt;
+  final int? resetAt;
+  final Map<GrokQuotaKind, double> remaining;
+}

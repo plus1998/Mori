@@ -1,0 +1,159 @@
+import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
+import { redactThreadError } from "./mori-thread-errors";
+
+const MAX_FEISHU_FAILURE_REASON_CHARS = 300;
+const FEISHU_REPLY_NOT_DISPATCHED = Symbol.for("mori.feishuReplyNotDispatched");
+
+export function markFeishuReplyNotDispatched<T extends Error>(error: T): T {
+  (error as T & { [FEISHU_REPLY_NOT_DISPATCHED]?: boolean })[FEISHU_REPLY_NOT_DISPATCHED] = true;
+  return error;
+}
+
+export function isFeishuReplyNotDispatchedError(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === "object" &&
+      (error as { [FEISHU_REPLY_NOT_DISPATCHED]?: unknown })[FEISHU_REPLY_NOT_DISPATCHED] === true,
+  );
+}
+
+export function sanitizeFeishuFailureReason(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const redacted = redactThreadError(raw).message
+    .replace(/\s*\n+\s*/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!redacted) return "未知错误";
+  return redacted.length > MAX_FEISHU_FAILURE_REASON_CHARS
+    ? `${redacted.slice(0, MAX_FEISHU_FAILURE_REASON_CHARS)}…`
+    : redacted;
+}
+
+export function formatFeishuAssistantFailureNotice(error: unknown): string {
+  const reason = sanitizeFeishuFailureReason(error);
+  return `本轮处理异常中断：${reason}\n你可以直接再次发送消息继续触发。`;
+}
+
+export function formatFeishuTaskSummaryFailureNotice(
+  taskTitle: string,
+  statusText: string,
+  error: unknown,
+): string {
+  const reason = sanitizeFeishuFailureReason(error);
+  return `工作会话「${taskTitle}」${statusText}，但助理整理结果时异常中断：${reason}\n你可以直接在这里回复继续触发，或到桌面端查看详情。`;
+}
+
+export function formatFeishuFollowUpFailureNotice(codes: string, error: unknown): string {
+  const reason = sanitizeFeishuFailureReason(error);
+  return `跟进事项 ${codes} 检查时异常中断：${reason}\n你可以直接在这里回复继续触发，或到桌面端查看详情。`;
+}
+
+// Only inspect the owner's actual message, never quotes, recalled history or tool output.
+export function requestsNoFeishuReply(text: string): boolean {
+  const instruction = text.trim();
+  return /(?:^|[，,。！!；;\s])(?:请)?(?:不用|不需要|无需|不要|别)(?:再)?(?:在|给|往|向|通过|去)?(?:飞书群?|群|原群|本群|这里)?(?:里|中|内)?(?:回(?:复)?|发(?:送)?消息|通知)(?:我|消息)?(?:了)?(?:$|[，,。！!；;\s])/u.test(instruction)
+    || /只(?:需|要)?在桌面(?:端)?(?:回复|回答|显示)/u.test(instruction)
+    || /^(?:no (?:reply|response) (?:needed|required)|(?:please )?do not reply)[.!]?$/i.test(instruction);
+}
+
+type Destination = {
+  channelId: string;
+  chatId: string;
+  chatType: "direct" | "group";
+  replyToMessageId: string;
+  replyInThread: boolean;
+};
+
+/** A receipt belongs to one owner request, not every message sent by this bot during the turn. */
+export class FeishuReplyDelivery {
+  private uncertainAttempt = false;
+  private completingAttempted = false;
+  private delivered = false;
+  private completing = false;
+  private failure?: string;
+  private preDispatchFailure?: string;
+
+  private constructor(private readonly destination: Destination) {}
+
+  static forMessage(meta?: MoriAssistantImMessageMeta) {
+    if (!meta?.requireFeishuReply || meta.platform !== "feishu" || !meta.senderIsOwner) return;
+    if (!meta.channelId || !meta.chatId || !meta.platformMessageId) throw new Error("缺少原飞书消息的回复地址。");
+    return new FeishuReplyDelivery({
+      channelId: meta.channelId, chatId: meta.chatId, chatType: meta.chatType,
+      replyToMessageId: meta.platformMessageId, replyInThread: meta.inThread === true,
+    });
+  }
+
+  private matches(args: Record<string, unknown>) {
+    const target = this.destination;
+    if (args.channelId && args.channelId !== target.channelId) return false;
+    if (args.replyToMessageId) return args.replyToMessageId === target.replyToMessageId;
+    return !target.replyInThread && args.chatId === target.chatId;
+  }
+
+  checkTool(name: string) {
+    if (this.completing && (name !== "mori_im_send_message" || this.completingAttempted))
+      throw new Error("飞书回复阶段只允许向原消息发送一次文本回复，禁止重复执行任务。");
+  }
+
+  async call(name: string, args: Record<string, unknown>, invoke: (args: Record<string, unknown>) => Promise<unknown>) {
+    this.checkTool(name);
+    if (name !== "mori_im_send_message" && name !== "mori_im_send_card" && name !== "mori_im_send_image") return invoke(args);
+    const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
+    if (this.completing) {
+      if (!this.matches(args) || (args.chatId && args.chatId !== this.destination.chatId) || args.platformUserId)
+        throw new Error("飞书回复目标与原消息不一致。");
+      args = { ...this.destination, text: args.text };
+      this.completingAttempted = true;
+    }
+    if (!this.matches(args)) return invoke(args);
+    // A reply may specify only the parent ID. Keep the chat on its outbound audit record too.
+    if (args.replyToMessageId && !args.chatId)
+      args = { ...args, chatId: this.destination.chatId, chatType: this.destination.chatType };
+    try {
+      const result = await invoke(args);
+      const receipt = result as Record<string, unknown> | undefined;
+      if (receipt?.sent === true && receipt.channelId === this.destination.channelId &&
+          typeof receipt.messageId === "string" && receipt.messageId.trim() && this.matches(receipt)) {
+        if (!progressOnly) this.delivered = true;
+      } else {
+        this.uncertainAttempt = true;
+      }
+      return result;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (isFeishuReplyNotDispatchedError(error)) {
+        this.preDispatchFailure = detail;
+      } else {
+        this.uncertainAttempt = true;
+        this.failure = detail;
+      }
+      throw error;
+    }
+  }
+
+  async finish(ask: (prompt: string) => Promise<void>) {
+    if (this.delivered) return;
+    // Never retry a send whose delivery is uncertain, or copy a desktop answer to a group.
+    // Pre-dispatch failures (such as image upload permission errors) never reached the message send API,
+    // so allow a single text-only follow-up reply to explain the result to the original Feishu chat.
+    if (!this.uncertainAttempt) {
+      this.completing = true;
+      const failureHint = this.preDispatchFailure
+        ? `（此前调用发送工具在发出消息前已失败：${sanitizeFeishuFailureReason(this.preDispatchFailure)}）`
+        : "";
+      await ask([
+        `[飞书回复待完成] 原飞书消息尚未收到最终答复${failureHint}。`,
+        "现在只调用一次 mori_im_send_message。根据上轮结论单独撰写适合原会话的简短答复（如遇权限或参数受阻请直接说明原因），勿复制内部日志、服务器地址、凭据或本地路径。不要重新查询或执行任务。",
+        "使用以下目标参数并添加 text，拿到 messageId 后结束。",
+        JSON.stringify(this.destination),
+      ].join("\n"));
+    }
+    if (!this.delivered)
+      throw new Error(this.uncertainAttempt
+        ? "飞书回复未取得有效发送回执，未重复发送。" + (this.failure ?? "")
+        : this.preDispatchFailure
+          ? "飞书发送前失败，且未能完成文字回复：" + this.preDispatchFailure
+          : "助理未调用飞书发送工具，原消息尚未回复。");
+  }
+}

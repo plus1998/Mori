@@ -4,6 +4,8 @@ import {
   DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
   TRIAGE_WORK_SCOPES,
   type OperatorDispatchDefaults,
+  type OperatorDispatchCandidate,
+  hasCompatibleDispatchAccount,
   type OperatorPolicyBundle,
   type TriageWorkScope,
 } from "./im-operator";
@@ -338,16 +340,6 @@ export function validateOperatorPolicyBundle(
   const rawDispatch = isRecord(input.dispatchDefaults) ? input.dispatchDefaults : undefined;
   let dispatchDefaults: OperatorDispatchDefaults = { ...DEFAULT_OPERATOR_DISPATCH_DEFAULTS };
   if (rawDispatch) {
-    const rawCoreKind =
-      typeof rawDispatch.coreKind === "string" && rawDispatch.coreKind.trim()
-        ? rawDispatch.coreKind.trim()
-        : DEFAULT_OPERATOR_DISPATCH_DEFAULTS.coreKind;
-    if (!validCoreKinds.has(rawCoreKind)) {
-      issues.push({
-        field: "dispatchDefaults.coreKind",
-        message: `不支持的 Harness 类型：${rawCoreKind}（仅支持 claude / codex / pi / acp）。`,
-      });
-    }
     const rawBashMode =
       rawDispatch.bashReviewMode !== undefined
         ? rawDispatch.bashReviewMode
@@ -358,35 +350,76 @@ export function validateOperatorPolicyBundle(
         message: `不支持的执行权限模式：${String(rawBashMode)}（仅支持 allow_all / auto / always）。`,
       });
     }
-    const providerId =
-      typeof rawDispatch.providerId === "string" ? rawDispatch.providerId.trim() : "";
-    const modelId =
-      typeof rawDispatch.modelId === "string" ? rawDispatch.modelId.trim() : "";
-    const accountId =
-      typeof rawDispatch.accountId === "string" ? rawDispatch.accountId.trim() : "";
-    const antigravityAccountId =
-      typeof rawDispatch.antigravityAccountId === "string"
-        ? rawDispatch.antigravityAccountId.trim()
-        : "";
-    const cursorAccountId =
-      typeof rawDispatch.cursorAccountId === "string"
-        ? rawDispatch.cursorAccountId.trim()
-        : "";
-    if (modelId && !providerId && rawCoreKind !== "acp") {
-      issues.push({
-        field: "dispatchDefaults.providerId",
-        message: "非 ACP 模式下指定默认模型时，必须同时指定对应的服务商 providerId。",
+    const parseCandidate = (row: Record<string, unknown>, field: string): OperatorDispatchCandidate => {
+      const rawCoreKind =
+        typeof row.coreKind === "string" && row.coreKind.trim()
+          ? row.coreKind.trim()
+          : DEFAULT_OPERATOR_DISPATCH_DEFAULTS.coreKind;
+      if (!validCoreKinds.has(rawCoreKind)) {
+        issues.push({
+          field: field + ".coreKind",
+          message: `不支持的 Harness 类型：${rawCoreKind}（仅支持 claude / codex / pi / acp）。`,
+        });
+      }
+      const providerId =
+        typeof row.providerId === "string" ? row.providerId.trim() : "";
+      const modelId =
+        typeof row.modelId === "string" ? row.modelId.trim() : "";
+      const accountId =
+        typeof row.accountId === "string" ? row.accountId.trim() : "";
+      const antigravityAccountId =
+        typeof row.antigravityAccountId === "string"
+          ? row.antigravityAccountId.trim()
+          : "";
+      const cursorAccountId =
+        typeof row.cursorAccountId === "string"
+          ? row.cursorAccountId.trim()
+          : "";
+      if (modelId && !providerId && rawCoreKind !== "acp") {
+        issues.push({
+          field: field + ".providerId",
+          message: "非 ACP 模式下指定默认模型时，必须同时指定对应的服务商 providerId。",
+        });
+      }
+      const candidate: OperatorDispatchCandidate = {
+        coreKind: validCoreKinds.has(rawCoreKind)
+          ? (rawCoreKind as OperatorDispatchDefaults["coreKind"])
+          : DEFAULT_OPERATOR_DISPATCH_DEFAULTS.coreKind,
+        ...(providerId ? { providerId } : {}),
+        ...(modelId ? { modelId } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(antigravityAccountId ? { antigravityAccountId } : {}),
+        ...(cursorAccountId ? { cursorAccountId } : {}),
+      };
+      if (!hasCompatibleDispatchAccount(candidate)) {
+        issues.push({ field, message: "请为派发候选选择与 Harness 匹配的账号和服务商。" });
+      }
+      return candidate;
+    };
+    const first = parseCandidate(rawDispatch, "dispatchDefaults");
+    const extra = rawDispatch.additionalCandidates;
+    const additionalCandidates: OperatorDispatchCandidate[] = [];
+    if (extra !== undefined && !Array.isArray(extra)) {
+      issues.push({ field: "dispatchDefaults.additionalCandidates", message: "派发候选必须是列表。" });
+    }
+    if (Array.isArray(extra)) {
+      const seen = new Set([JSON.stringify(first)]);
+      extra.forEach((row, index) => {
+        const field = `dispatchDefaults.additionalCandidates[${index}]`;
+        if (!isRecord(row) || !row.coreKind) {
+          issues.push({ field, message: "请选择候选 Harness。" });
+          return;
+        }
+        const candidate = parseCandidate(row, field);
+        const key = JSON.stringify(candidate);
+        if (seen.has(key)) issues.push({ field, message: `第 ${index + 2} 条派发候选重复。` });
+        seen.add(key);
+        additionalCandidates.push(candidate);
       });
     }
     dispatchDefaults = {
-      coreKind: validCoreKinds.has(rawCoreKind)
-        ? (rawCoreKind as OperatorDispatchDefaults["coreKind"])
-        : DEFAULT_OPERATOR_DISPATCH_DEFAULTS.coreKind,
-      ...(providerId ? { providerId } : {}),
-      ...(modelId ? { modelId } : {}),
-      ...(accountId ? { accountId } : {}),
-      ...(antigravityAccountId ? { antigravityAccountId } : {}),
-      ...(cursorAccountId ? { cursorAccountId } : {}),
+      ...first,
+      ...(additionalCandidates.length ? { additionalCandidates } : {}),
       bashReviewMode: isBashReviewMode(rawBashMode)
         ? rawBashMode
         : DEFAULT_OPERATOR_DISPATCH_DEFAULTS.bashReviewMode,

@@ -19,6 +19,8 @@ abstract final class EcoIcons {
   static const IconData check = LucideIcons.check;
   static const IconData checkCircle = LucideIcons.circleCheck;
   static const IconData refresh = LucideIcons.refreshCw;
+  static const IconData appUpdate = LucideIcons.arrowUp;
+  static const IconData info = LucideIcons.info;
   static const IconData more = LucideIcons.ellipsis;
   static const IconData notifications = LucideIcons.bell;
   static const IconData schedule = LucideIcons.clock;
@@ -87,6 +89,8 @@ abstract final class EcoIcons {
   static const IconData subagents = LucideIcons.users;
   static const IconData planMode = LucideIcons.listTodo;
   static const IconData askMode = LucideIcons.messageCircle;
+  static const IconData fastMode = LucideIcons.zap;
+  static const IconData persistentMode = LucideIcons.infinity;
   static const IconData agentMode = LucideIcons.infinity;
   static const IconData shieldAuto = LucideIcons.shield;
   static const IconData shieldAllowAll = LucideIcons.shieldOff;

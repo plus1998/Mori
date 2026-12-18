@@ -95,7 +95,7 @@ describe("Phase 1: AssistantRegistry, Browser Partition Isolation & WeChat Decou
       const legacyDb = path.join(dataDir, "mori-operator.sqlite");
       const legacyStore = new OperatorStore(legacyDb, noopSecretCodec);
       legacyStore.saveMemory({
-        layer: "owner_facts",
+        type: "preference",
         visibilityScope: "owner_only",
         title: "工作规则",
         content: "周五封版不合非 P0",
@@ -225,9 +225,8 @@ describe("Phase 1: AssistantRegistry, Browser Partition Isolation & WeChat Decou
         ],
       });
       await personalHost.initialize();
-      const snapshot = personalHost.getFrozenMemorySnapshotForOwnerSession("sess_p1");
-      expect(snapshot).toContain("PersonalProj");
-      const historyResult = await personalHost.executeMoriMemoryTool("mori_session_search", { query: "test" }) as {
+      expect(personalHost.getSnapshot().projects.map(p => p.displayName)).toContain("PersonalProj");
+      const historyResult = await personalHost.executeMoriMemoryTool("owner", "mori_session_search", { query: "test" }) as {
         hits: Array<{ conversationId: string }>;
       };
       expect(historyResult.hits.map((h) => h.conversationId)).toEqual(["thr_1"]);

@@ -18,6 +18,7 @@ import 'package:eco_mobile/core/widgets/eco_action_sheet.dart';
 import 'package:eco_mobile/core/widgets/eco_model_cascade.dart';
 import 'package:eco_mobile/features/composer/composer_context_ring.dart';
 import 'package:eco_mobile/features/composer/composer_controls.dart';
+import 'package:eco_mobile/features/composer/composer_subagent_settings.dart';
 import 'package:eco_mobile/features/composer/composer_quota_bars.dart';
 import 'package:eco_mobile/features/composer/composer_thinking_slider.dart';
 import 'package:eco_mobile/features/composer/composer_toolbar_icon.dart';
@@ -34,13 +35,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
-  test('composer core options include the Cursor ACP runtime', () {
+  test('composer core options include the Grok ACP runtime', () {
     final acp = composerCoreKindOptions.where(
       (option) => option.value == 'acp',
     );
 
     expect(acp, hasLength(1));
-    expect(acp.single.label, 'Cursor');
+    expect(acp.single.label, 'Grok');
     expect(acp.single.badge, 'ACP');
   });
 
@@ -136,22 +137,6 @@ void main() {
         name: 'Strict style',
         mode: 'custom_append',
         prompt: 'Be concise.',
-      ),
-    ],
-    subagentOrchestrations: [
-      SubagentOrchestrationResource(
-        id: 'orch-1',
-        name: 'Coding Subagents',
-        agents: [
-          AgentInstanceConfig(
-            agentKey: 'coder',
-            templateId: 'builtin.coding.coder',
-            enabled: true,
-            modelRef: templateModel,
-            tools: ToolPolicy(),
-          ),
-        ],
-        strategy: OrchestrationStrategy(kind: 'autonomous'),
       ),
     ],
     providers: [modelProvider],
@@ -408,7 +393,7 @@ void main() {
         'Main agent',
         'Advanced',
         'Prompt',
-        'Subagents',
+        'SubAgents',
         'Aux',
         'Auxiliary model',
         'Approval model',
@@ -696,84 +681,77 @@ void main() {
     );
   });
 
-  testWidgets('runtime config switches main agent prompt and subagents', (
-    tester,
-  ) async {
-    final changes = <ThreadRuntimeConfigInput>[];
-    final controller = TextEditingController();
-    addTearDown(controller.dispose);
-    var config = modelRuntimeConfig;
-    await tester.pumpWidget(
-      _TestApp(
-        modelSettings: modelSettings,
-        candidates: candidates,
-        child: StatefulBuilder(
-          builder: (context, setState) => Align(
-            alignment: Alignment.bottomCenter,
-            child: SessionComposer(
-              controller: controller,
-              attachments: const [],
-              runtimeConfig: config,
-              threadId: 'thread-1',
-              isRunning: false,
-              hasActivity: true,
-              onPickImage: () {},
-              onRemoveAttachment: (_) {},
-              onSend: () {},
-              onStop: () {},
-              onRuntimeConfigChanged: (next) {
-                changes.add(next);
-                setState(() => config = next);
-              },
+  testWidgets(
+    'runtime config switches model and prompt without offering retired agent combinations',
+    (tester) async {
+      final changes = <ThreadRuntimeConfigInput>[];
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      var config = modelRuntimeConfig;
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          candidates: candidates,
+          child: StatefulBuilder(
+            builder: (context, setState) => Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionComposer(
+                controller: controller,
+                attachments: const [],
+                runtimeConfig: config,
+                threadId: 'thread-1',
+                isRunning: false,
+                hasActivity: true,
+                onPickImage: () {},
+                onRemoveAttachment: (_) {},
+                onSend: () {},
+                onStop: () {},
+                onRuntimeConfigChanged: (next) {
+                  changes.add(next);
+                  setState(() => config = next);
+                },
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(EcoIcons.add));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Runtime config'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Main model'));
-    await tester.pumpAndSettle();
-    expect(find.text('Fast'), findsOneWidget);
-    await tester.tap(find.text('Fast'));
-    await tester.pumpAndSettle();
-    expect(changes, isNotEmpty);
-    expect(changes.last.orchestrationSelection?.mainAgentConfigId, '');
-    expect(
-      changes.last.orchestrationSelection?.mainModel?.modelId,
-      'gpt-5.6-fast',
-    );
-    expect(changes.last.mainAgentModelOverride, isNull);
-    await tester.tapAt(const Offset(10, 10));
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Runtime config'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Main model'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fast'), findsOneWidget);
+      await tester.tap(find.text('Fast'));
+      await tester.pumpAndSettle();
+      expect(changes, isNotEmpty);
+      expect(changes.last.orchestrationSelection?.mainAgentConfigId, '');
+      expect(
+        changes.last.orchestrationSelection?.mainModel?.modelId,
+        'gpt-5.6-fast',
+      );
+      expect(changes.last.mainAgentModelOverride, isNull);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Prompt'));
-    await tester.pumpAndSettle();
-    expect(find.text('Strict style'), findsOneWidget);
-    await tester.tap(find.text('Strict style'));
-    await tester.pumpAndSettle();
-    final prompt = changes.last.orchestrationSelection?.mainPrompt;
-    expect(prompt, isA<CustomAppendMainAgentPromptSelection>());
-    expect(
-      (prompt as CustomAppendMainAgentPromptSelection).promptId,
-      'prompt-1',
-    );
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
+      expect(find.text('Strict style'), findsOneWidget);
+      await tester.tap(find.text('Strict style'));
+      await tester.pumpAndSettle();
+      final prompt = changes.last.orchestrationSelection?.mainPrompt;
+      expect(prompt, isA<CustomAppendMainAgentPromptSelection>());
+      expect(
+        (prompt as CustomAppendMainAgentPromptSelection).promptId,
+        'prompt-1',
+      );
 
-    await tester.tap(find.text('Subagents'));
-    await tester.pumpAndSettle();
-    expect(find.text('Coding Subagents'), findsOneWidget);
-    await tester.tap(find.text('Coding Subagents'));
-    await tester.pumpAndSettle();
-    final subagents = changes.last.orchestrationSelection?.subagents;
-    expect(subagents, isA<OrchestrationSubagentSelection>());
-    expect(
-      (subagents as OrchestrationSubagentSelection).orchestrationId,
-      'orch-1',
-    );
-  });
+      expect(find.text('SubAgents'), findsNothing);
+      expect(find.text('Coding Subagents'), findsNothing);
+      expect(changes.last.orchestrationSelection?.subagents.mode, 'none');
+    },
+  );
 
   testWidgets(
     'composer route category sheet shows locked skills mcp or subagents',
@@ -809,9 +787,66 @@ void main() {
 
       expect(find.text('MCP'), findsWidgets);
       expect(find.text('Skills'), findsNothing);
-      expect(find.text('Subagents'), findsNothing);
+      expect(find.text('SubAgents'), findsNothing);
       expect(find.text('Orchestration'), findsNothing);
       expect(find.text('Profile'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Subagents shows cached roles read-only while the desktop is disconnected',
+    (tester) async {
+      final current = ThreadRuntimeConfig.fromJson({
+        ...modelRuntimeConfig.toJson(),
+        'subagentEnabled': {'coder': false},
+        'resolvedOrchestrationSnapshot': {
+          ...resolvedSnapshot.toJson(),
+          'agents': [
+            {
+              'agentKey': 'custom-review',
+              'displayName': 'Session A checker',
+              'enabled': true,
+              'modelRef': {'providerId': 'p1', 'modelId': 'session-a-model'},
+            },
+            {
+              'agentKey': 'old-disabled',
+              'displayName': 'Disabled role',
+              'enabled': false,
+            },
+          ],
+        },
+      });
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          child: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showComposerRouteCategorySheet(
+                context: context,
+                threadId: 'session-a',
+                workspacePath: '',
+                runtimeConfig: current,
+                canEdit: true,
+                onChanged: (_) => fail('No legacy writes'),
+                category: ComposerRouteCategory.subagents,
+              ),
+              child: const Text('Open session roles'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open session roles'));
+      await tester.pumpAndSettle();
+      expect(find.text('Session A checker'), findsOneWidget);
+      expect(find.text('session-a-model'), findsOneWidget);
+      expect(find.text('Disabled role'), findsNothing);
+      expect(find.text('Coding Subagents'), findsNothing);
+      expect(find.byType(Switch), findsNothing);
+      expect(
+        find.text('Connect to the desktop to change Subagents.'),
+        findsOneWidget,
+      );
+      expect(find.text('Last reported roles (read-only).'), findsOneWidget);
     },
   );
 
@@ -1008,7 +1043,7 @@ void main() {
         config.orchestrationSelection?.mainPrompt,
         isA<CustomAppendMainAgentPromptSelection>(),
       );
-      expect(find.text('Subagents'), findsOneWidget);
+      expect(find.text('SubAgents'), findsNothing);
       expect(find.text('Integrations'), findsNothing);
       expect(find.text('MCP Servers'), findsNothing);
       expect(find.text('Skills'), findsNothing);
@@ -1019,16 +1054,20 @@ void main() {
         (label: 'Integrations', value: ComposerRouteCategory.integrations),
         (label: 'MCP Servers', value: ComposerRouteCategory.mcp),
         (label: 'Skills', value: ComposerRouteCategory.skills),
-        (label: 'Subagents', value: ComposerRouteCategory.subagents),
+        (label: 'SubAgents', value: ComposerRouteCategory.subagents),
       ]) {
         await tester.ensureVisible(find.text(category.label));
         await tester.tap(find.text(category.label));
         await tester.pumpAndSettle();
-        final sheet = tester.widget<ComposerRouteSheet>(
-          find.byType(ComposerRouteSheet),
-        );
-        expect(sheet.initialCategory, category.value);
-        expect(sheet.lockCategory, isTrue);
+        if (category.value == ComposerRouteCategory.subagents) {
+          expect(find.byType(ComposerSubagentSettingsSheet), findsOneWidget);
+        } else {
+          final sheet = tester.widget<ComposerRouteSheet>(
+            find.byType(ComposerRouteSheet),
+          );
+          expect(sheet.initialCategory, category.value);
+          expect(sheet.lockCategory, isTrue);
+        }
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(find.text('Modes and session'), findsOneWidget);
@@ -1576,10 +1615,12 @@ void main() {
     expect(find.text('Add and actions'), findsOneWidget);
     expect(find.text('Configuration'), findsOneWidget);
     expect(find.text('Runtime config'), findsOneWidget);
+    expect(find.text('Main agent, prompt and models'), findsOneWidget);
+    expect(find.text('Main agent, prompt, subagents and models'), findsNothing);
     expect(find.text('Integrations'), findsOneWidget);
     expect(find.text('Skills'), findsOneWidget);
     expect(find.text('MCP Servers'), findsOneWidget);
-    expect(find.text('Subagents'), findsOneWidget);
+    expect(find.text('SubAgents'), findsOneWidget);
 
     await tester.tap(find.text('Plan'));
     await tester.pumpAndSettle();
@@ -1839,7 +1880,7 @@ void main() {
         expect(find.text('ChatGPT Login'), findsOneWidget);
         expect(find.text('Reasoning'), findsOneWidget);
 
-        await changeHarness('Cursor');
+        await changeHarness('Grok');
         expect(picked.last, ('acp', 'cursor'));
         expect(find.text('Sonnet 4.5'), findsWidgets);
         expect(find.text('ChatGPT Login'), findsNothing);
@@ -1854,7 +1895,7 @@ void main() {
         expect(find.text('Reasoning'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
-        await changeHarness('Cursor');
+        await changeHarness('Grok');
         await tester.tap(find.text('Haiku 4.5'));
         await tester.pumpAndSettle();
         expect(savedConfig?.cursorModelId, 'cursor-haiku');
@@ -1905,7 +1946,7 @@ void main() {
 
         expect(tester.takeException(), isNull);
         expect(find.byType(EcoModelCascadeList), findsOneWidget);
-        expect(find.text('Cursor default'), findsOneWidget);
+        expect(find.text('Grok default'), findsOneWidget);
         expect(find.byType(TextField), findsOneWidget);
         final bodies = bodyRects(tester);
         expect(bodies, isNotEmpty);
@@ -1985,7 +2026,7 @@ void main() {
       expect(find.text('Personal AGY'), findsNothing);
 
       expect(find.text('Antigravity default'), findsNothing);
-      expect(find.text('Cursor default'), findsNothing);
+      expect(find.text('Grok default'), findsNothing);
       expect(cursorCatalogRequests, 0);
       expect(rpc.catalogThreadId, thread.id);
       await tester.tap(find.text('Gemini Flash'));
@@ -2141,6 +2182,56 @@ void main() {
     );
 
     testWidgets(
+      'Grok reads cached usage on open and resume, queries only on tap',
+      (tester) async {
+        final thread = ThreadSummary.fromJson({
+          'id': 'grok-thread',
+          'coreKind': 'acp',
+          'acpAgentId': 'cursor',
+          'runtimeConfig': {'cursorModelId': 'grok'},
+        });
+        final rpc = _GrokRpc();
+        await tester.pumpWidget(
+          _TestApp(
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
+              workflowSettingsProvider.overrideWith((ref) async => null),
+            ],
+            child: ComposerRouteSummary(
+              runtimeConfig: thread.runtimeConfig!,
+              threadId: thread.id,
+              coreKind: 'acp',
+              acpAgentId: 'cursor',
+              canEdit: false,
+              onChanged: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(ComposerGrokQuotaBars), findsOneWidget);
+        await tester.tap(find.byTooltip('Grok account usage'));
+        await tester.pumpAndSettle();
+        expect(find.text('Monthly total'), findsOneWidget);
+        expect(find.text('80% remaining'), findsOneWidget);
+        expect(rpc.reads, ['grok-thread']);
+        rpc.used = 35;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('65% remaining'), findsOneWidget);
+        expect(rpc.refreshes, isEmpty);
+        await tester.tap(find.byTooltip('Refresh usage'));
+        await tester.pumpAndSettle();
+        expect(rpc.refreshes, ['work']);
+        expect(find.text('50% remaining'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'Antigravity displays quota bars in composer, detail sheet, and account picker',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -2195,6 +2286,7 @@ void main() {
         expect(find.text('Other model groups'), findsNothing);
         expect(find.text('40% remaining'), findsNothing);
 
+        expect(rpc.quotaQueries, isEmpty);
         // Manual refresh calls queryAntigravityAccountQuota(force: true) and updates UI.
         await tester.tap(
           find.byKey(const ValueKey('antigravity-quota-refresh')),
@@ -2444,6 +2536,38 @@ class _FailingConfigRpc extends DesktopRpc {
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
   }) async => throw StateError('Save rejected');
+}
+
+class _GrokRpc extends DesktopRpc {
+  _GrokRpc() : super(EcoCenterClient(store: CredentialStore()), 'desktop');
+  final reads = <String>[];
+  final refreshes = <String>[];
+  int used = 20;
+
+  @override
+  Future<GrokQuotaSnapshot?> grokQuotaSnapshot(String threadId) async {
+    reads.add(threadId);
+    return GrokQuotaSnapshot.fromJson({
+      'id': 'work',
+      'name': 'Work',
+      'canRefresh': true,
+      'quota': {
+        'planType': 'Pro',
+        'fetchedAt': 1760000000000,
+        'resetAt': 1760100000000,
+        'buckets': [
+          {'kind': 'total', 'usedPercent': used},
+        ],
+      },
+    });
+  }
+
+  @override
+  Future<String?> refreshGrokQuota(String accountId) async {
+    refreshes.add(accountId);
+    used = 50;
+    return null;
+  }
 }
 
 class _AntigravityModelRpc extends DesktopRpc {

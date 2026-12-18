@@ -140,19 +140,19 @@ export class AgentOrchestrationStore {
 
 export function normalizeStoredAgentTemplate(template: AgentTemplate): AgentTemplate {
   if (template.builtIn || template.source === "built_in") {
-    throw new Error("内置子代理模板不可写入用户配置。");
+    throw new Error("内置 SubAgents 模板不可写入用户配置。");
   }
   if (!template.id.trim()) {
-    throw new Error("子代理模板 id 不能为空。");
+    throw new Error("SubAgents 模板 id 不能为空。");
   }
   if (template.id.trim().startsWith("builtin.")) {
-    throw new Error("内置子代理模板 id 不可用于用户配置。");
+    throw new Error("内置 SubAgents 模板 id 不可用于用户配置。");
   }
   if (!template.name.trim()) {
-    throw new Error("子代理模板名称不能为空。");
+    throw new Error("SubAgents 模板名称不能为空。");
   }
   if (!template.prompt.trim()) {
-    throw new Error("子代理模板提示词不能为空。");
+    throw new Error("SubAgents 模板提示词不能为空。");
   }
   const now = new Date().toISOString();
   const templateWithoutLegacyModel = { ...(template as AgentTemplate & { defaultModelRef?: unknown }) };
@@ -195,9 +195,9 @@ export function normalizeStoredMainAgentPrompt(prompt: MainAgentPromptResource):
 export function normalizeStoredSubagentOrchestration(
   orchestration: SubagentOrchestrationResource,
 ): SubagentOrchestrationResource {
-  assertWritableUserResource(orchestration.source, orchestration.id, "子代理编排");
+  assertWritableUserResource(orchestration.source, orchestration.id, "SubAgents 编排");
   if (!orchestration.name.trim()) {
-    throw new Error("子代理编排名称不能为空。");
+    throw new Error("SubAgents 编排名称不能为空。");
   }
   const now = new Date().toISOString();
   const { version: _version, ...rest } = orchestration as SubagentOrchestrationResource & {

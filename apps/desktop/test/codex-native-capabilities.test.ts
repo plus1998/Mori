@@ -3,6 +3,7 @@ import { usesChatGptLogin, usesCodexNativeTitle } from "../src/shared/codex-nati
 import type { ThreadRuntimeConfig } from "../src/shared/thread-runtime-config";
 import { defaultSubagentAvailability } from "@eco/runtime";
 import { buildEcoComputerUsePromptAppend } from "../src/shared/computer-use";
+import { resolveImageInputMode } from "../src/shared/image-view-tool";
 import { forwardCodexSessionTitle } from "../src/main/codex-session-title";
 
 function loginThread(coreKind = "codex", providerId = "openai") {
@@ -39,10 +40,28 @@ test("vision configuration does not change Login identity or native title select
   thread.runtimeConfig.auxiliaryModel = selection;
   expect(usesChatGptLogin(thread)).toBe(true);
   expect(usesCodexNativeTitle(thread)).toBe(false);
+  expect(usesCodexNativeTitle({ ...thread, codexTitleStep: 2 })).toBe(false);
+  expect(usesCodexNativeTitle({ ...thread, codexTitleStep: 3 })).toBe(true);
 });
 
-test("computer use instructions keep the Mori image viewer entry", () => {
+test("Login always uses native paths, ACP uses inline images, other providers keep Mori", () => {
+  const thread = loginThread("codex");
+  const codex = { ...thread, coreKind: "codex" as const };
+  expect(resolveImageInputMode(codex)).toBe("codex");
+  thread.runtimeConfig.visionModel = { providerId: "custom", modelId: "vision", candidateModelId: "v" };
+  expect(resolveImageInputMode(codex)).toBe("codex");
+  expect(resolveImageInputMode(codex, "eco-coding-chatgpt")).toBe("mori");
+  expect(resolveImageInputMode(codex, "custom")).toBe("mori");
+  expect(resolveImageInputMode({ ...codex, coreKind: "acp" })).toBe("inline");
+  expect(resolveImageInputMode({ ...codex, coreKind: "pi" })).toBe("mori");
+  expect(resolveImageInputMode({ ...codex, coreKind: "claude" })).toBe("mori");
+});
+
+test("computer use instructions only point to the available viewer", () => {
   expect(buildEcoComputerUsePromptAppend()).toContain("mori_image_view:view_image");
+  expect(buildEcoComputerUsePromptAppend("codex")).toContain("native view_image");
+  expect(buildEcoComputerUsePromptAppend("codex")).not.toContain("mori_image_view");
+  expect(buildEcoComputerUsePromptAppend("inline")).not.toContain("view_image");
 });
 
 test("Codex title notifications only rename the mapped root, never children or empty names", () => {

@@ -45,7 +45,7 @@ describe("POST /v1/messages stream usage", () => {
     const handler = createTestGatewayFetchHandler(
       config,
       async () =>
-        new Response(ANTHROPIC_STREAM_FIXTURE, {
+        new Response(ANTHROPIC_STREAM_FIXTURE.replace('"model":"claude-test"', '"model":"claude-reported"'), {
           status: 200,
           headers: { "content-type": "text/event-stream" },
         }),
@@ -87,6 +87,7 @@ describe("POST /v1/messages stream usage", () => {
       providerId: "anthropic_stream",
       requestedModel: "eco-planner-alias",
       upstreamModelId: "claude-test",
+      responseReportedModelId: "claude-reported",
       stream: true,
       responseId: "msg_stream_1",
       logicalRequestId: "req_logical_stream_1",
@@ -132,7 +133,7 @@ describe("POST /v1/messages stream usage", () => {
       'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"hello"}],"status":"completed"}}',
       "",
       "event: response.completed",
-      'data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-test","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"hello"}],"status":"completed"}],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}',
+      'data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-reported","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"hello"}],"status":"completed"}],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}',
       "",
       "",
     ].join("\n");
@@ -179,6 +180,8 @@ describe("POST /v1/messages stream usage", () => {
     const last = usageEvents[usageEvents.length - 1];
     expect(last?.source).toBe("messages");
     expect(last?.providerId).toBe("resp_stream");
+    expect(last?.upstreamModelId).toBe("gpt-test");
+    expect(last?.responseReportedModelId).toBe("gpt-reported");
     expect(last?.stream).toBe(true);
     expect(typeof last?.ttftMs).toBe("number");
     expect(typeof last?.generationMs).toBe("number");

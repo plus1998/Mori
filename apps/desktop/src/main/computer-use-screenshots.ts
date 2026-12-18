@@ -57,7 +57,7 @@ async function saveScreenshot(
     // changing isError or encouraging an accidental repeat of a click/key press.
     return {
       type: "text",
-      text: `截图保存失败，无法转交 image_view：${error instanceof Error ? error.message : String(error)}。工具原执行状态保持不变，请勿仅因此重复操作。`,
+      text: `截图保存失败，无法读取截图：${error instanceof Error ? error.message : String(error)}。工具原执行状态保持不变，请勿仅因此重复操作。`,
     };
   }
 }

@@ -7,12 +7,14 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
     private var imageClipboard: ImageClipboard? = null
     private var liveActivityBridge: MoriLiveActivityBridge? = null
+    private var appUpdater: AndroidAppUpdater? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         imageClipboard = ImageClipboard(applicationContext, messenger)
         liveActivityBridge = MoriLiveActivityBridge(this, messenger)
+        appUpdater = AndroidAppUpdater(applicationContext, messenger)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -33,6 +35,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        appUpdater?.dispose()
+        appUpdater = null
         liveActivityBridge?.dispose()
         liveActivityBridge = null
         imageClipboard?.dispose()

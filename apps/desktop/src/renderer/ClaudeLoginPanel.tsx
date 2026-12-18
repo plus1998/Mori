@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, Eraser, Globe2, KeyRound, LifeBuoy, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Trash2, UserRound } from "lucide-react";
+import { AccountStatusPopover } from "./components/AccountStatusPopover";
 import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { CloakBrowserSetupDialog } from "./components/CloakBrowserSetupDialog";
@@ -254,7 +255,7 @@ export function ClaudeLoginPanel() {
                         <i /><span>Web</span><ChevronDown size={11} />
                       </button>
                       {menu === "web" && (
-                        <div className="codex-account-status-popover" role="menu" aria-label={t("settings.claudeLogin.web")}>
+                        <AccountStatusPopover aria-label={t("settings.claudeLogin.web")}>
                           <div className="codex-account-status-popover-header">
                             <span>{t("settings.claudeLogin.web")}</span>
                             <strong className={`is-${webTone}`}><i />{t(`settings.claudeLogin.webStatus.${account.webStatus}`)}</strong>
@@ -274,7 +275,7 @@ export function ClaudeLoginPanel() {
                               <LogOut size={14} /><span>{t("settings.claudeLogin.signOut")}</span>
                             </button>
                           )}
-                        </div>
+                        </AccountStatusPopover>
                       )}
                     </div>
                     <div className="codex-account-status-wrap">
@@ -283,7 +284,7 @@ export function ClaudeLoginPanel() {
                         <i /><span>Claude Code</span><ChevronDown size={11} />
                       </button>
                       {menu === "code" && (
-                        <div className="codex-account-status-popover" role="menu" aria-label="Claude Code">
+                        <AccountStatusPopover aria-label="Claude Code">
                           <div className="codex-account-status-popover-header">
                             <span>Claude Code</span>
                             <strong className={`is-${codeTone}`}><i />{t(`settings.claudeLogin.${status}`)}</strong>
@@ -314,7 +315,7 @@ export function ClaudeLoginPanel() {
                               <LogOut size={14} /><span>{t("settings.claudeLogin.signOut")}</span>
                             </button>
                           )}
-                        </div>
+                        </AccountStatusPopover>
                       )}
                     </div>
                   </div>

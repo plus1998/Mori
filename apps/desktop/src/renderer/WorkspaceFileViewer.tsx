@@ -17,7 +17,7 @@ import {
   type WorkspacePathSegment,
   workspacePathSegments,
 } from "./workspace-file-browser-logic";
-import type { WorkspaceFileReference } from "./workspace-file-reference";
+import { isWorkspacePathContained, type WorkspaceFileReference } from "./workspace-file-reference";
 import "./workspace-file-browser.css";
 
 interface WorkspaceApi {
@@ -39,6 +39,7 @@ export interface WorkspaceFileViewerProps {
   workspacePath: string;
   threadId?: string;
   target?: FileViewerTarget;
+  readOnly?: boolean;
   onViewedFileChange?: (target: FileViewerTarget) => void;
 }
 
@@ -121,6 +122,7 @@ export function WorkspaceFileViewer({
   workspacePath,
   threadId,
   target,
+  readOnly,
   onViewedFileChange,
 }: WorkspaceFileViewerProps) {
   const { t } = useTranslation();
@@ -352,13 +354,7 @@ export function WorkspaceFileViewer({
     void readFile(nextTarget, requestId);
   };
 
-  const previewTarget: WorkspaceFilePreviewTarget | undefined = activeTarget
-    ? {
-        requestId: activeTarget.requestId,
-        ...(activeTarget.line === undefined ? {} : { line: activeTarget.line }),
-        ...(activeTarget.column === undefined ? {} : { column: activeTarget.column }),
-      }
-    : undefined;
+  const previewTarget: WorkspaceFilePreviewTarget | undefined = activeTarget;
 
   const navigatorRootPath = navigatorRoot
     ? navigatorRoot.kind === "file"
@@ -397,6 +393,9 @@ export function WorkspaceFileViewer({
             <WorkspaceFileOpenActions
               key={activeTarget.path}
               filePath={activeTarget.path}
+              shareRoot={isWorkspacePathContained(workspacePath, activeTarget.path)
+                ? workspacePath
+                : parentDirectory(activeTarget.path)}
               requestId={activeTarget.requestId}
               workspacePath={workspacePath}
               pending={pathKind !== "file" && pathKind !== "directory"}
@@ -496,7 +495,7 @@ export function WorkspaceFileViewer({
           </div>
         ) : file ? (
           <WorkspaceFilePreview
-            file={file}
+            file={readOnly ? { ...file, readOnly: true } : file}
             workspacePath={workspacePath}
             onDirtyChange={setDirty}
             {...(previewTarget ? { target: previewTarget } : {})}

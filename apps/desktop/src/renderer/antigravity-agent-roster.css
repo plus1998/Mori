@@ -1,0 +1,187 @@
+/* The anchor supplies a viewport max-height, not a fixed height. This middle
+   flex item must be allowed to shrink or its list never becomes scrollable. */
+.composer-above-panel.composer-antigravity-popover {
+  padding: 6px;
+  border-radius: 14px;
+}
+.agy-roster {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-height: 329px;
+  color: var(--popover-text);
+  font-size: 13px;
+}
+.agy-roster.is-filterable { height: 329px; }
+.agy-roster-heading {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 37px;
+  gap: 6px;
+  padding: 1px 4px 5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  outline: none;
+}
+.agy-roster-heading > span {
+  flex: 1;
+  min-width: 0;
+  color: var(--popover-text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agy-roster-heading:has(> button:first-child) { padding-left: 2px; }
+.agy-roster-list, .agy-roster-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Override the app-wide hidden scrollbar only for this bounded chooser. */
+  scrollbar-width: auto !important;
+  padding: 4px 0 0;
+  scroll-padding-block: 4px;
+}
+.agy-roster-list::-webkit-scrollbar, .agy-roster-detail::-webkit-scrollbar {
+  display: block !important;
+  width: 5px !important;
+}
+.agy-roster-list::-webkit-scrollbar-thumb, .agy-roster-detail::-webkit-scrollbar-thumb {
+  display: block !important;
+  background: color-mix(in srgb, var(--popover-text) 23%, transparent) !important;
+  border-radius: 5px;
+}
+.agy-roster-list > [role="group"] + [role="group"] {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.agy-roster-group-title {
+  padding: 5px 10px 3px;
+  color: var(--popover-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.agy-roster button { font: inherit; cursor: pointer; }
+.agy-roster button:disabled { cursor: not-allowed; opacity: .52; }
+.agy-roster button:not(:disabled):hover, .agy-roster-row:focus-visible {
+  background: var(--popover-hover);
+  color: var(--popover-text);
+}
+.agy-roster button:focus-visible, .agy-roster-row:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: -2px;
+}
+.agy-roster-row, .agy-roster-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 3px 9px 3px 10px;
+  text-align: start;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.agy-roster-row > svg { flex: none; color: var(--popover-muted); }
+.agy-roster-row > svg:last-child { margin-left: auto; opacity: .7; }
+.agy-roster-row:hover > svg:last-child { color: var(--popover-text); opacity: 1; }
+.agy-roster-name, .agy-roster-hint {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agy-roster-name { font-weight: 500; }
+.agy-roster-name:has(+ .agy-roster-hint) { flex: none; min-width: min(26%, 88px); max-width: 52%; }
+.agy-roster-hint, .agy-roster-state {
+  color: var(--popover-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.agy-roster-state, .agy-roster-name + .agy-roster-more { margin-left: auto; flex-shrink: 0; }
+.agy-roster-more {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  justify-content: center;
+  color: var(--popover-muted);
+  border-radius: 6px;
+}
+.agy-roster-detail p, .agy-roster-feedback, .agy-roster-empty {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--popover-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.agy-roster-detail code {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--popover-text);
+  user-select: text;
+}
+.agy-roster-feedback { display: flex; gap: 5px; align-items: center; color: var(--popover-text); }
+.agy-roster-feedback svg { flex: none; color: var(--success); }
+.agy-roster-empty { padding-block: 15px; text-align: center; }
+.agy-roster .is-danger, .agy-roster button.is-danger:hover { color: var(--text-danger, #c24141); }
+.agy-roster-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 6px; }
+.agy-roster-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+}
+.agy-roster-detail > .agy-roster-button { margin: 4px 10px; }
+.agy-roster button.agy-roster-button.is-primary {
+  background: var(--popover-text);
+  color: var(--bg-main);
+}
+.agy-roster button.agy-roster-button.is-primary:hover { opacity: .86; }
+.agy-roster-state.is-written {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+}
+.agy-roster-state.is-written svg { color: var(--success); }
+.agy-roster-option {
+  min-height: 40px;
+  gap: 9px;
+  padding-block: 5px;
+}
+.agy-roster-option-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.agy-roster-option-text small {
+  color: var(--popover-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.agy-roster button.agy-roster-option:disabled {
+  color: var(--popover-muted);
+  /* The action is unavailable, but its explanation must remain readable. */
+  opacity: 1;
+}
+.agy-roster-option:disabled > svg:last-child { visibility: hidden; }

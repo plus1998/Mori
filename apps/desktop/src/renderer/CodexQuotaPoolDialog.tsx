@@ -25,10 +25,13 @@ import {
   canSwitchCodexAccount,
   canSwitchCursorAccount,
   cursorQuotaResetIsDue,
+  fetchCachedCursorQuota,
   getCachedCursorQuota,
   quotaPoolProviderLabel,
   readAllQuotaPools,
+  resolveEffectiveCursorQuotaResult,
   setCachedCursorQuota,
+  subscribeCachedCursorQuota,
   writeQuotaPoolForProvider,
 } from "./quota-pool";
 import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
@@ -178,10 +181,9 @@ function buildAntigravityMeterWindows(
           ? t("settings.openaiAccounts.windowHours", { count: 5 })
           : bucket.name
     }`,
-    remaining: bucket.remainingFraction * 100,
+    remaining: Math.round(bucket.remainingFraction * 100),
     resetAt: bucket.resetAt,
     fetchedAt: quota.fetchedAt,
-    maximumFractionDigits: 2,
     showUnknownReset: true,
   }));
 }
@@ -310,6 +312,26 @@ export function CodexQuotaPoolDialog({
     void reloadCursorAccounts();
   }, [reloadAntigravityAccounts, reloadCursorAccounts]);
 
+  // Live Cursor/Grok quota updates from shared session cache
+  useEffect(() => {
+    return subscribeCachedCursorQuota(() => {
+      setCursorQuotas((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const account of cursorAccounts ?? []) {
+          const cached = getCachedCursorQuota(account.id);
+          if (!cached) continue;
+          const prev = next[account.id];
+          if (!prev || prev.result !== cached) {
+            next[account.id] = { loading: prev?.loading ?? false, result: cached };
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    });
+  }, [cursorAccounts]);
+
   // Live Antigravity quota updates from main process
   useEffect(() => {
     return window.eco?.onAntigravityQuotaChanged((event: AntigravityQuotaChange) => {
@@ -383,11 +405,11 @@ export function CodexQuotaPoolDialog({
     setCursorQuotas((current) => ({ ...current, [id]: { ...current[id], loading: true } }));
     let result: CursorAccountQuotaResult;
     try {
-      result = await eco.queryCursorAccountQuota(id);
+      result = await fetchCachedCursorQuota(id, (accountId) => eco.queryCursorAccountQuota(accountId));
     } catch {
       result = { ok: false, code: "quotaRequestFailed" };
+      setCachedCursorQuota(id, result);
     }
-    setCachedCursorQuota(id, result);
     setCursorQuotas((current) => ({ ...current, [id]: { loading: false, result } }));
     cursorInFlight.current.delete(id);
   }, []);
@@ -454,8 +476,12 @@ export function CodexQuotaPoolDialog({
     const currentTime = Date.now();
     for (const account of cursorAccounts) {
       if (!watchedIds.has(account.id)) continue;
+      if (!account.enabled || account.oauthExpiresAt === undefined || account.oauthExpiresAt === 0) continue;
       if (cursorAutoFetched.current.has(account.id)) continue;
-      const cached = cursorQuotas[account.id]?.result ?? getCachedCursorQuota(account.id);
+      const cached = resolveEffectiveCursorQuotaResult(
+        cursorQuotas[account.id]?.result ?? getCachedCursorQuota(account.id),
+        account.quota,
+      );
       if (cached && (!cached.ok || !cursorQuotaResetIsDue(cached.quota, currentTime))) continue;
       cursorAutoFetched.current.add(account.id);
       void refreshCursorQuota(account.id);
@@ -980,7 +1006,10 @@ export function CodexQuotaPoolDialog({
         {watchedCursor.map((account) => {
           const quotaState = cursorQuotas[account.id];
           const loading = quotaState?.loading === true;
-          const quotaResult = quotaState?.result ?? getCachedCursorQuota(account.id);
+          const quotaResult = resolveEffectiveCursorQuotaResult(
+            quotaState?.result ?? getCachedCursorQuota(account.id),
+            account.quota,
+          );
           const quota = quotaResult?.ok ? quotaResult.quota : undefined;
           const quotaError =
             !loading && quotaResult?.ok === false

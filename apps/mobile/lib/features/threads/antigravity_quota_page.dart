@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -12,9 +10,7 @@ import '../../core/widgets/eco_grouped_list.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'antigravity_quota_provider.dart';
 
-String _formatQuotaPercent(num value) => (value * 10).round() % 10 == 0
-    ? value.toStringAsFixed(0)
-    : value.toStringAsFixed(1);
+String _formatQuotaPercent(num value) => value.round().toString();
 
 String _antigravityWindowShortLabel(AntigravityQuotaWindow window) {
   if (window.window == '5h') return '5h';
@@ -231,38 +227,12 @@ class AntigravityQuotaPage extends ConsumerStatefulWidget {
       _AntigravityQuotaPageState();
 }
 
-class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage>
-    with WidgetsBindingObserver {
+class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage> {
   var _busy = false;
   String? _message;
 
-  AntigravityQuotaRequest get _request => (
-    accountId: widget.accountId,
-    loginGeneration: widget.loginGeneration,
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(
-        ref.read(antigravityQuotaProvider(_request).notifier).refresh(
-          force: false,
-        ),
-      );
-    }
-  }
+  AntigravityQuotaRequest get _request =>
+      (accountId: widget.accountId, loginGeneration: widget.loginGeneration);
 
   String _errorText(Object error) {
     final l = context.l10n;
@@ -286,7 +256,7 @@ class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage>
     try {
       await ref
           .read(antigravityQuotaProvider(_request).notifier)
-          .refresh(force: true);
+          .refreshManually();
     } catch (error) {
       if (mounted) setState(() => _message = _errorText(error));
     } finally {

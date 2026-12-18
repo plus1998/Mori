@@ -1,3 +1,4 @@
+import { ShareAction } from "./FileSharePanel";
 import { ChevronDown, Copy, ExternalLink, FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -41,7 +42,9 @@ export async function openWorkspaceFileDefault(filePath: string, api: FileOpenAp
   }
 }
 
-export function WorkspaceFileOpenActions({ filePath, requestId, workspacePath, threadId, kind = "file", pending = false }: FileOpenScope & { filePath: string; requestId: number; pending?: boolean }) {
+export function WorkspaceFileOpenActions({
+  filePath, requestId, workspacePath, shareRoot = workspacePath, threadId, kind = "file", pending = false,
+}: FileOpenScope & { filePath: string; requestId: number; pending?: boolean; shareRoot?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [apps, setApps] = useState<AssociatedApp[]>([]);
@@ -121,6 +124,7 @@ export function WorkspaceFileOpenActions({ filePath, requestId, workspacePath, t
 
   return (
     <div ref={menuRef} className="workspace-file-header__open-menu-container">
+      {kind === "file" && <ShareAction path={filePath} root={shareRoot} disabled={pending}/>}
       <div className="workspace-file-header__open-group" aria-busy={busy}>
         <button type="button" className="workspace-file-header__action-btn workspace-file-header__open-btn"
           disabled={busy || pending} title={t(html ? "fileViewer.openInBrowser" : "fileViewer.open")}

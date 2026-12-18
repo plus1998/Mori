@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { type AgentEvent, createAgentEvent } from "../../shared/src";
+import {
+  AGY_OBSERVED_CHILD_ROLE,
+  agyChildActivityId,
+  agyObservedChildToolCallId,
+  normalizeAgyChildSessionId,
+  type AgentEvent,
+  createAgentEvent,
+} from "../../shared/src";
 import {
   type AcpTaskRequest,
   formatAcpCursorSubagentType,
@@ -12,6 +19,7 @@ import {
   splitAntigravityErrorMessage,
 } from "./acp-provider-exhaustion.js";
 import { parseAcpAutoReviewMeta } from "./acp-permission.js";
+import type { AcpSubagentEvent } from "./acp-types.js";
 import type { AcpAgentId } from "./core-runtime.js";
 import { resolveAntigravityMcpHubToolName } from "./mori-mcp-hub-tool.js";
 
@@ -21,6 +29,12 @@ export type AcpMappedTool = {
   tool_name: string;
   input: Record<string, unknown>;
 };
+
+type AcpObservedChildMap = Map<string, {
+  agentId: string;
+  toolCallId: string;
+  tools?: Map<string, AcpMappedTool>;
+}>;
 
 export type AcpOpenSubagent = {
   toolCallId: string;
@@ -81,6 +95,10 @@ export type AcpEventMapContext = {
   acpAgentId?: AcpAgentId;
   /** User prompt context for Antigravity plan artifact `plan.ready` payloads. */
   userPromptForPlan?: string;
+  /** Child transcript owner; set only for an announced, root-validated ACP child. */
+  agyObservedChildSessionId?: string;
+  /** Exact standard SessionContent links, independent of tool/lifecycle arrival order. */
+  agyDelegationLinks?: Map<string, string | null>;
   /** Remember start payloads so tool_call_update completed can emit Eco tool_result. */
   tools?: Map<string, AcpMappedTool>;
   /** In-flight AskUserQuestion tool calls (keyed by toolCallId) so elicitation can anchor to them. */
@@ -131,7 +149,11 @@ function readSubagentOutputText(content: unknown): string | undefined {
  * Turn end is on `session/prompt` result `{ stopReason }`, not on session/update.
  */
 export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): AgentEvent[] {
-  const base = { threadId: ctx.threadId, agentId: ctx.agentId, role: "main" as const };
+  const base = {
+    threadId: ctx.threadId,
+    agentId: ctx.agentId,
+    role: ctx.agyObservedChildSessionId ? AGY_OBSERVED_CHILD_ROLE : "main",
+  };
   const id = `${ctx.threadId}:acp:${ctx.sessionRunId}:${randomUUID()}`;
 
   if (!isRecord(params)) {
@@ -217,6 +239,16 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
     const status = typeof update?.status === "string" ? update.status : undefined;
     const forwarded = parseAcpSubagentForwardedToolCallId(toolCallId);
     const mapped = mapAcpToolStart(update);
+    const agyDelegationActivity = ctx.acpAgentId === "antigravity" && mapped.tool_name === "Agent";
+    const agyDelegationSessionId = agyDelegationActivity && toolCallId
+      ? readAgyDelegateLink(ctx, toolCallId, update?.content) : undefined;
+    const agyParentScope = ctx.acpAgentId === "antigravity" && !ctx.agyObservedChildSessionId;
+    const childOrigin = ctx.agyObservedChildSessionId ?? forwarded?.subagentConversationId;
+    const childToolFacts = {
+      ...(agyDelegationActivity && { delegation_observation: "tool_activity_only" }),
+      ...(agyDelegationSessionId !== undefined && { agy_delegated_session_id: agyDelegationSessionId }),
+      ...(childOrigin && { subagent_conversation_id: childOrigin }),
+    };
     const openSubagent = toolCallId ? ctx.openSubagents?.get(toolCallId) : undefined;
     if (toolCallId && ctx.tools) {
       ctx.tools.set(toolCallId, openSubagent ? { tool_name: "Agent", input: mapped.input } : mapped);
@@ -240,8 +272,8 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
         payload: {
           type: "tool_use",
           tool_name: mapped.tool_name,
+          ...childToolFacts,
           ...(toolCallId && { tool_use_id: toolCallId }),
-          ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
           ...(autoReview && { auto_review: autoReview }),
           input: mapped.input,
           raw: params,
@@ -271,8 +303,8 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
             ? {
                 type: "tool_result_error",
                 tool_name: mapped.tool_name,
+                ...childToolFacts,
                 ...(toolCallId && { tool_use_id: toolCallId }),
-                ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
                 input: mapped.input,
                 content: update?.content ?? update?.rawOutput,
                 ...(outputText ? { output: outputText, message: outputText } : {}),
@@ -283,8 +315,8 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
             : {
                 type: "tool_result",
                 tool_name: mapped.tool_name,
+                ...childToolFacts,
                 ...(toolCallId && { tool_use_id: toolCallId }),
-                ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
                 input: mapped.input,
                 content: update?.content ?? update?.rawOutput,
                 ...(outputText ? { output: outputText } : {}),
@@ -293,7 +325,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
               },
         }),
       );
-      if (status === "completed" && !forwarded) {
+      if (status === "completed" && agyParentScope && !forwarded) {
         if (mapped.tool_name === "TodoWrite" && Array.isArray(mapped.input.todos)) {
           events.push(
             createAgentEvent({
@@ -362,12 +394,31 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
       return [];
     }
 
-    if (status === "in_progress" || status === "pending") {
-      return [];
-    }
-
     const started = toolCallId ? ctx.tools?.get(toolCallId) : undefined;
     const tool_name = started?.tool_name ?? mapAcpToolName(update);
+    const agy = ctx.acpAgentId === "antigravity";
+    const agyDelegationActivity = agy && tool_name === "Agent";
+    const priorLink = toolCallId ? ctx.agyDelegationLinks?.get(toolCallId) : undefined;
+    // Remember SessionContent even if this patch precedes the original tool_call.
+    const link = agy && toolCallId ? readAgyDelegateLink(ctx, toolCallId, update?.content) : undefined;
+    const agyDelegationSessionId = agyDelegationActivity ? link : undefined;
+    const terminal = status === "completed" || status === "failed" || status === "cancelled";
+    if (status === "in_progress" || status === "pending" || ((agyDelegationActivity || ctx.agyObservedChildSessionId || (agy && forwarded)) && !terminal)) {
+      // Ref-only patches enrich the same delegation row; they do not finish the call.
+      return agyDelegationSessionId !== undefined && agyDelegationSessionId !== priorLink && toolCallId
+        ? [createAgentEvent({ id, ...base, type: "tool.started", payload: {
+          type: "tool_use", tool_name: "Agent", tool_use_id: toolCallId,
+          input: { ...(started?.input ?? {}), ...resolveAcpToolInput(update) },
+          delegation_observation: "tool_activity_only", agy_delegated_session_id: agyDelegationSessionId,
+          raw: params,
+        } })] : [];
+    }
+    const childOrigin = ctx.agyObservedChildSessionId ?? forwarded?.subagentConversationId;
+    const childToolFacts = {
+      ...(agyDelegationActivity && { delegation_observation: "tool_activity_only" }),
+      ...(agyDelegationSessionId !== undefined && { agy_delegated_session_id: agyDelegationSessionId }),
+      ...(childOrigin && { subagent_conversation_id: childOrigin }),
+    };
     // Prefer update fields (incl. late-arriving ACP diff content) over the
     // snapshot from tool_call start — Cursor often streams diffs on complete.
     const input = {
@@ -399,8 +450,8 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
           ? {
               type: "tool_result_error",
               tool_name: openSubagent ? "Agent" : tool_name,
+              ...childToolFacts,
               ...(toolCallId && { tool_use_id: toolCallId }),
-              ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
               input,
               content: update?.content ?? update?.rawOutput,
               ...(outputText ? { output: outputText, message: outputText } : {}),
@@ -412,8 +463,8 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
           : {
               type: "tool_result",
               tool_name: openSubagent ? "Agent" : tool_name,
+              ...childToolFacts,
               ...(toolCallId && { tool_use_id: toolCallId }),
-              ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
               input,
               content: update?.content ?? update?.rawOutput,
               ...(outputText ? { output: outputText } : {}),
@@ -426,6 +477,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
     if (
       ctx.acpAgentId === "antigravity" &&
       status === "completed" &&
+      !ctx.agyObservedChildSessionId &&
       tool_name === "TodoWrite" &&
       !forwarded &&
       !openSubagent &&
@@ -445,7 +497,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
         }),
       );
     }
-    if (ctx.acpAgentId === "antigravity" && status === "completed" && !forwarded && !openSubagent) {
+    if (ctx.acpAgentId === "antigravity" && !ctx.agyObservedChildSessionId && status === "completed" && !forwarded && !openSubagent) {
       const planReady = buildAntigravityPlanReadyEvent({
         id,
         base,
@@ -709,7 +761,7 @@ function acpUnstartedFromContext(ctx: AcpEventMapContext, agentText = ""): boole
 
 function mapStopReason(
   id: string,
-  base: { threadId: string; agentId: string; role: "main" },
+  base: { threadId: string; agentId: string; role: string },
   stopReason: string,
   params: JsonRecord,
   ctx: AcpEventMapContext,
@@ -784,7 +836,7 @@ function mapStopReason(
 
 function rawOutput(
   id: string,
-  base: { threadId: string; agentId: string; role: "main" },
+  base: { threadId: string; agentId: string; role: string },
   raw: unknown,
   liveType?: string,
 ): AgentEvent {
@@ -802,7 +854,7 @@ function rawOutput(
  */
 function unhandledSessionUpdate(
   id: string,
-  base: { threadId: string; agentId: string; role: "main" },
+  base: { threadId: string; agentId: string; role: string },
   params: JsonRecord,
   kind: string,
 ): AgentEvent {
@@ -1237,7 +1289,7 @@ function readDiffNewText(content: unknown): string | undefined {
 
 function buildAntigravityPlanReadyEvent(args: {
   id: string;
-  base: { threadId: string; agentId: string; role: "main" };
+  base: { threadId: string; agentId: string; role: string };
   update: JsonRecord | undefined;
   input: Record<string, unknown>;
   toolCallId?: string | undefined;
@@ -1287,4 +1339,127 @@ function buildAntigravityPlanReadyEvent(args: {
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+
+/** Map standard read-only ACP events to the same activity surface as the legacy task adapter. */
+export function mapAcpObservedSubagentEvent(
+  event: AcpSubagentEvent,
+  ctx: AcpEventMapContext,
+  children: AcpObservedChildMap,
+): AgentEvent[] {
+  if (ctx.acpAgentId === "antigravity") return mapAgyObservedChild(event, ctx, children);
+  const { child } = event;
+  const id = `${ctx.threadId}:acp:${ctx.sessionRunId}:${randomUUID()}`;
+  const root = { threadId: ctx.threadId, agentId: ctx.agentId, role: "main" as const };
+  const events: AgentEvent[] = [];
+  let active = children.get(child.sessionId);
+  const update = event.kind === "update" ? event.update : undefined;
+  const text = update?.sessionUpdate === "agent_message_chunk" && isRecord(update.content) &&
+    update.content.type === "text" && typeof update.content.text === "string" ? update.content.text : undefined;
+
+  if (!active && (child.state === "running" || child.state === "requires_action" || text)) {
+    active = { agentId: `acp-observed:${randomUUID()}`, toolCallId: `acp-observed:${randomUUID()}` };
+    children.set(child.sessionId, active);
+    const title = child.title?.trim() || "ACP SubAgents";
+    events.push(
+      createAgentEvent({ ...root, id: `${id}:tool`, type: "tool.started", payload: {
+        type: "tool_use", tool_name: "Agent", tool_use_id: active.toolCallId,
+        input: { description: title, subagent_type: "general-purpose" }, subagent_type: "general-purpose",
+      }}),
+      createAgentEvent({ ...root, id: `${id}:start`, agentId: active.agentId, role: "general-purpose", type: "agent.started", payload: {
+        source: "acp", liveType: "acp.standard_subagent", parentToolUseId: active.toolCallId,
+        subagent_type: "general-purpose", prompt: title,
+      }}),
+    );
+  }
+  if (!active) return events;
+  const worker = { threadId: ctx.threadId, agentId: active.agentId, role: "general-purpose" as const };
+  if (text) events.push(createAgentEvent({ ...worker, id: `${id}:text`, type: "message.delta", payload: {
+    text, blockKind: "subagent_output", liveType: "acp.subagent_output", parent_tool_use_id: active.toolCallId,
+  }}));
+  if (event.kind === "subagent" && child.state === "idle") {
+    const cancelled = child.stopReason === "cancelled";
+    const error = child.stopReason === "error" ? "ACP SubAgents 报告错误" :
+      cancelled ? "ACP SubAgents 已取消" : undefined;
+    // An idle observation alone is not proof the child actually succeeded.
+    if (!error && child.stopReason !== "end_turn") return events;
+    children.delete(child.sessionId);
+    events.push(
+      createAgentEvent({ ...root, id: `${id}:result`, type: error ? "tool.failed" : "tool.completed", payload: {
+        type: "tool_result", tool_name: "Agent", tool_use_id: active.toolCallId,
+        ...(error ? { is_error: true, error } : {}), ...(cancelled && { cancelled }),
+      }}),
+      createAgentEvent({ ...worker, id: `${id}:complete`, type: "agent.completed", payload: {
+        source: "acp", liveType: "acp.standard_subagent", parentToolUseId: active.toolCallId,
+        ...(error ? { failed: true, error } : {}), ...(cancelled && { cancelled }),
+      }}),
+    );
+  }
+  return events;
+}
+
+
+/** One exact SessionContent reference can associate an invoke call; a conflict removes the link. */
+function readAgyDelegateLink(
+  ctx: AcpEventMapContext,
+  toolCallId: string,
+  content: unknown,
+): string | null | undefined {
+  if (!ctx.agyDelegationLinks) return undefined;
+  const previous = ctx.agyDelegationLinks.get(toolCallId);
+  if (!Array.isArray(content) || previous === null) return previous;
+  const ids = new Set(content.flatMap(item => {
+    const id = isRecord(item) && item.type === "session" && normalizeAgyChildSessionId(item.sessionId);
+    return id ? [id] : [];
+  }));
+  if (previous) ids.add(previous);
+  const next = ids.size > 1 ? null : ids.values().next().value;
+  if (next !== undefined) ctx.agyDelegationLinks.set(toolCallId, next);
+  return next;
+}
+
+function mapAgyObservedChild(event: AcpSubagentEvent, ctx: AcpEventMapContext, children: AcpObservedChildMap): AgentEvent[] {
+  const sessionId = normalizeAgyChildSessionId(event.child.sessionId);
+  if (!sessionId) return [];
+  const id = `${ctx.threadId}:acp:${ctx.sessionRunId}:${randomUUID()}`;
+  const agentId = agyChildActivityId(ctx.threadId, sessionId);
+  const worker = { threadId: ctx.threadId, agentId, role: AGY_OBSERVED_CHILD_ROLE };
+  let childMap = children.get(event.child.sessionId);
+  if (!childMap) {
+    childMap = { agentId, toolCallId: "", tools: new Map() };
+    children.set(event.child.sessionId, childMap);
+  }
+  if (event.kind === "subagent") {
+    const state = event.child.state ?? "unknown";
+    const status = state === "idle" && event.child.stopReason === "end_turn" ? "completed" :
+      state === "idle" && event.child.stopReason === "error" ? "failed" :
+      state === "idle" && event.child.stopReason === "cancelled" ? "cancelled" : state;
+    // The desktop persists the observed state as display evidence. Do not mint an
+    // Agent tool row, award billing, or infer completion from the parent's turn.
+    return [createAgentEvent({ id, ...worker, type: "agent.started", payload: {
+      source: "agy_child_observation", status,
+      ...(event.child.title?.trim() && { title: event.child.title.trim() }),
+    } })];
+  }
+  const update = event.update;
+  if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+    if (typeof update.toolCallId !== "string" || !update.toolCallId.trim()) return [];
+    return mapAcpSessionUpdate({
+      sessionId, update: { ...update, toolCallId: agyObservedChildToolCallId(ctx.threadId, sessionId, update.toolCallId) },
+    }, {
+      threadId: ctx.threadId, sessionRunId: ctx.sessionRunId, agentId,
+      acpAgentId: "antigravity", agyObservedChildSessionId: sessionId,
+      ...(childMap.tools && { tools: childMap.tools }),
+      ...(ctx.agyDelegationLinks && { agyDelegationLinks: ctx.agyDelegationLinks }),
+    });
+  }
+  const text = readContentText(update.content);
+  if (!text || (update.sessionUpdate !== "agent_message_chunk" && update.sessionUpdate !== "agent_thought_chunk")) return [];
+  return [createAgentEvent({ id, ...worker, type: "message.delta", payload: ecoStreamPayload({
+    text,
+    ...(update.sessionUpdate === "agent_thought_chunk" && { blockKind: "thinking" }),
+    messageId: readMessageId(update),
+    raw: { sessionId, update },
+  }) })];
 }

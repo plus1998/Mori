@@ -82,7 +82,7 @@ class MultiAgentsMember {
     'codex' => 'Codex',
     'claude' => 'Claude Code',
     'pi' => 'π',
-    'acp' => 'Cursor · ACP',
+    'acp' => 'Grok · ACP',
     _ => coreKind,
   };
 }

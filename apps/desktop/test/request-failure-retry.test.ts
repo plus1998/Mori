@@ -84,6 +84,14 @@ test("image-only user messages remain retryable after a request failure", () => 
   expect(targets.get("image-failure")).toEqual({ activityLineId: "user:abc", prompt: "", hasImages: true });
 });
 
+test("a failed Codex image-only message can target its original V2 id before a preview exists", () => {
+  const imageOnly = { ...userPrompt, text: "", metadata: { liveType: "message.user", conversationV2MessageId: "message-original",
+    promptImagePreviews: [{ mediaType: "image/png", contentRef: `sha256:${"a".repeat(64)}` }] } };
+  const failure = item({ id: "local-failure", sequence: 2, eventType: "api.error", text: "这一轮未发给 Codex。" });
+  expect(buildRequestFailureRetryTargets({ items: [imageOnly, failure], coreKind: "codex", threadStatus: "failed" }).get(failure.id))
+    .toEqual({ activityLineId: "message-original", prompt: "", hasImages: true });
+});
+
 test("readUserPromptRetryIdentity prefers rewindTarget then streamKey", () => {
   expect(readUserPromptRetryIdentity(userPrompt)).toEqual({
     activityLineId: "user:abc",

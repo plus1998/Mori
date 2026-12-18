@@ -1,3 +1,4 @@
+import { parseUpstreamProxyUrl } from "./upstream-proxy.js";
 import type { GatewayConfig, GatewayUsageObserver, ResolvedProviderRoute } from "./types.js";
 
 export function withCredentialUsageAccount(
@@ -52,12 +53,16 @@ export async function resolveRouteCredential(
   if (!credential.accessToken.trim()) {
     throw new Error(`Provider ${route.provider.id} returned an empty ChatGPT access token`);
   }
+  const { upstreamProxyUrl: providerProxy, ...provider } = route.provider;
+  const proxy = Object.hasOwn(credential, "upstreamProxyUrl")
+    ? parseUpstreamProxyUrl(credential.upstreamProxyUrl)
+    : providerProxy;
   return {
     ...route,
     provider: {
-      ...route.provider,
+      ...provider,
       apiKey: credential.accessToken,
-      ...(credential.upstreamProxyUrl ? { upstreamProxyUrl: credential.upstreamProxyUrl } : {}),
+      ...(proxy ? { upstreamProxyUrl: proxy } : {}),
     },
     ...(credential.accountId ? { credentialAccountId: credential.accountId } : {}),
   };

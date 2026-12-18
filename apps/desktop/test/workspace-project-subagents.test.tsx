@@ -1,0 +1,68 @@
+import { expect, test } from "bun:test";
+import { WorkspaceFloatingCards } from "../src/renderer/WorkspaceFloatingCards";
+import { AgentModelRows } from "../src/renderer/ComposerAgentModels";
+import type { ProjectSubagentSettingsView } from "../src/shared/project-subagent-settings";
+import { renderLocalized } from "./i18n-test";
+
+const fixture: ProjectSubagentSettingsView = {
+  workspacePath: "/fixture", threadId: "fixture-thread", coreKind: "codex", revision: 3, issues: [],
+  capability: { canEditModels: true, canSelectRoles: true, canDispatch: true },
+  roles: [
+    { roleId: "native/worker", enabled: true, selection: { mode: "explicit", model: {
+      providerId: "openai", modelId: "fixture-codex-model", candidateModelId: "native-model-id",
+    } } },
+    { roleId: "native/explorer", enabled: false, selection: { mode: "follow-main" } },
+    { roleId: "mori-review", enabled: true, selection: { mode: "follow-main" } },
+  ],
+  definitions: [
+    { roleId: "native/worker", agentKey: "worker", name: "worker", templateId: "fixture.worker", source: "codex-native" },
+    { roleId: "native/explorer", agentKey: "explorer", name: "explorer", templateId: "fixture.explorer", source: "codex-native" },
+    { roleId: "mori-review", agentKey: "review", name: "Project review", templateId: "mori-review", source: "mori" },
+  ],
+  codexApplication: { phase: "pending", canRestorePrevious: false },
+};
+
+test("Cards shows the same saved role names and models, no unselected legacy or falsely running roles", () => {
+  const output = renderLocalized(<WorkspaceFloatingCards
+    hasActiveThread projectSubagents={{ view: fixture }}
+    agentModelLabels={[{ role: "explore", displayName: "Stale legacy roster", title: "Old", main: false }]} />, "zh-CN");
+  expect(output).toContain("SubAgents 配置");
+  expect(output).toContain("已保存，下一轮应用");
+  expect(output).toContain("worker");
+  expect(output).toContain("Codex 内置");
+  expect(output).toContain("Fixture Codex Model");
+  expect(output).toContain("Project review");
+  expect(output).toContain("跟随主模型");
+  expect(output).not.toContain("explorer");
+  expect(output).not.toContain("Stale legacy roster");
+  expect(output).not.toContain("workspace-subagent-runs");
+  expect(output).not.toContain('role="switch"');
+});
+
+test("the picker separates native and Mori options and does not insert @ for unselected native roles", () => {
+  const output = renderLocalized(<AgentModelRows subagentSettings={null} canEditSubagents
+    onMentionSubagent={() => {}} modelControls={{ coreKind: "codex", models: {},
+      enabled: Object.fromEntries(fixture.roles.map(role => [role.roleId, role.enabled])),
+      onSelect: () => {}, onToggle: () => {}, canMention: true,
+    }} labels={fixture.definitions.map(def => ({
+      role: def.roleId, displayName: def.name, main: false, title: def.name, nativeCodex: def.source === "codex-native",
+    }))} />, "zh-CN");
+  expect(output.indexOf("Codex 内置")).toBeLessThan(output.indexOf("Mori 角色"));
+  expect(output).toContain("在本轮点名「worker」");
+  expect(output).not.toContain("在本轮点名「explorer」");
+  expect(output).toContain("explorer 已停用");
+});
+
+test("native names can be inspected in a read-only conversation without a switch or @ grant", () => {
+  const output = renderLocalized(<AgentModelRows subagentSettings={null} canEditSubagents
+    onMentionSubagent={() => {}} modelControls={{ coreKind: "codex", models: {}, enabled: {},
+      onSelect: () => {}, canMention: false, codexRosterReadOnly: true,
+    }} labels={fixture.definitions.filter(def => def.source === "codex-native").map(def => ({
+      role: def.roleId, displayName: def.name, main: false, title: def.name, nativeCodex: true,
+    }))} />, "zh-CN");
+  expect(output).toContain("当前会话只能查看角色");
+  expect(output).toContain("worker");
+  expect(output).toContain("explorer");
+  expect(output).not.toContain('role="switch"');
+  expect(output).not.toContain("在本轮点名");
+});

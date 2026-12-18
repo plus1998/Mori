@@ -104,6 +104,13 @@ export interface OutboundCardSpec {
   buttons?: OutboundCardButton[];
 }
 
+export interface OutboundImageSource {
+  /** Absolute local image file path. */
+  path?: string;
+  /** HTTP(S) image URL. */
+  url?: string;
+}
+
 export interface CardActionResponse {
   toast?: {
     type: "info" | "success" | "warning" | "error";
@@ -171,6 +178,11 @@ export interface InboundMessageDetail {
   attachments: NormalizedInboundAttachment[];
 }
 
+export interface ReadInboundMessageOptions {
+  /** Optional local directory lookup to resolve platform user IDs (e.g. Feishu open_id) to display names. */
+  resolveSenderName?: (platformUserId: string) => string | undefined;
+}
+
 export interface IMChannelAdapter {
   readonly id: string;
   readonly platform: IMPlatform;
@@ -194,17 +206,25 @@ export interface IMChannelAdapter {
     card: OutboundCardSpec,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string }>;
+  sendImage?(
+    address: ChannelAddress,
+    image: OutboundImageSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; imageKey?: string }>;
   patchCard?(cardMessageId: string, card: OutboundCardSpec): Promise<void>;
   recallMessage?(messageId: string): Promise<void>;
   sendDirectToUser?(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec },
-  ): Promise<{ messageId: string }>;
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
+  ): Promise<{ messageId: string; imageKey?: string }>;
   syncMembers?(): Promise<MemberSyncResult>;
   listChats?(): Promise<ChannelChatSummary[]>;
   getChat?(chatId: string): Promise<ChannelChatSummary | undefined>;
   readInboundCardText?(messageId: string): Promise<string>;
-  readInboundMessage?(messageId: string): Promise<InboundMessageDetail>;
+  readInboundMessage?(
+    messageId: string,
+    options?: ReadInboundMessageOptions,
+  ): Promise<InboundMessageDetail>;
   downloadInboundImage?(
     messageId: string,
     fileKey: string,

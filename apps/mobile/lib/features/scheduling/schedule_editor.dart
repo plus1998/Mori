@@ -26,6 +26,7 @@ Future<bool?> showScheduleEditor(
   String initialPrompt = '',
   List<PromptImageAttachment> initialAttachments = const [],
   ScheduledMessageNewThread? newThread,
+  bool Function()? isCurrentLandingDraft,
   ScheduledPlanApproval? planApproval,
 }) => Navigator.of(context, rootNavigator: true).push<bool>(
   MaterialPageRoute(
@@ -36,6 +37,7 @@ Future<bool?> showScheduleEditor(
       initialPrompt: initialPrompt,
       initialAttachments: initialAttachments,
       newThread: newThread,
+      isCurrentLandingDraft: isCurrentLandingDraft,
       planApproval: planApproval,
     ),
   ),
@@ -49,6 +51,7 @@ class ScheduleEditor extends ConsumerStatefulWidget {
     this.initialPrompt = '',
     this.initialAttachments = const [],
     this.newThread,
+    this.isCurrentLandingDraft,
     this.planApproval,
   });
   final ScheduleDefinition? definition;
@@ -56,6 +59,7 @@ class ScheduleEditor extends ConsumerStatefulWidget {
   final String initialPrompt;
   final List<PromptImageAttachment> initialAttachments;
   final ScheduledMessageNewThread? newThread;
+  final bool Function()? isCurrentLandingDraft;
   final ScheduledPlanApproval? planApproval;
   @override
   ConsumerState<ScheduleEditor> createState() => _ScheduleEditorState();
@@ -240,6 +244,13 @@ class _ScheduleEditorState extends ConsumerState<ScheduleEditor> {
         (!_isMessage && _workspace.text.trim().isEmpty)) {
       throw FormatException(l.schedulingRequired);
     }
+    void ensureCurrentDraft() {
+      if (widget.isCurrentLandingDraft?.call() == false) {
+        throw FormatException(l.composerSubagentDraftReview);
+      }
+    }
+
+    ensureCurrentDraft();
     final rpc = ref.read(desktopRpcProvider);
     if (rpc == null) throw StateError('Desktop is not connected');
     if (_isMessage) {
@@ -321,6 +332,7 @@ class _ScheduleEditorState extends ConsumerState<ScheduleEditor> {
           _timezone.text,
         ],
       );
+      ensureCurrentDraft();
       await rpc.createSchedule(payload);
     }
     ref.invalidate(schedulingSnapshotProvider);

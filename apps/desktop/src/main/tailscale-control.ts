@@ -118,7 +118,7 @@ export class TailscaleControl {
     private readonly cloudDevice: () => string | undefined = () => undefined,
     private readonly manual: (address: string) => Promise<Endpoint> = manualEndpoint) {}
 
-  private resolveAddress() {
+  resolveAddress() {
     const selected = this.settings?.manualAddress;
     return selected ? this.manual(selected) : this.address();
   }

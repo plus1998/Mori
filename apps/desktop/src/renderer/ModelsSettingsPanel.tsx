@@ -2,6 +2,7 @@ import { isOrchestrationHarness, type OrchestrationHarness } from "../shared/pro
 import { ModelFieldLabel } from "./ModelFieldLabel";
 import { StatelessModelControl } from "./StatelessModelControl";
 import { Switch } from "./components/Switch";
+import { candidateEndpoints } from "../shared/provider-endpoints";
 import { ProviderEndpointEditor } from "./ProviderEndpointEditor";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { LazyOpenAIAccountsPanel } from "./lazy-app-panels";
@@ -27,7 +28,6 @@ import {
 } from "lucide-react";
 import {
   type Dispatch,
-  type DragEvent,
   memo,
   type SetStateAction,
   Suspense,
@@ -39,7 +39,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
-import { requestPathPlaceholderForApiCompat } from "../shared/api-compat";
+import { API_COMPAT_THEME, isChatApiCompat, isMediaApiCompat, MEDIA_PROTOCOLS, requestPathPlaceholderForApiCompat } from "../shared/api-compat";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import type {
   AuxiliaryModelSelection,
@@ -49,6 +49,7 @@ import type {
   ModelSettingsSnapshot,
   ModelsDevModelOption,
   OrchestrationSelection,
+  ProviderEndpoint,
   ProviderConfigInput,
   ProviderConfigView,
   ProviderDeleteReference,
@@ -56,10 +57,23 @@ import type {
   SkillsListResult,
   VisionModelSelection,
 } from "../shared/ipc";
-import { ROUTE_TEST_THINKING_EFFORT, type UpstreamModelOption } from "../shared/models";
+import type { UpstreamModelOption } from "../shared/models";
 import { hasCompleteOrchestrationSelection } from "../shared/thread-runtime-config";
 import { AgentCompositionResourcesSection } from "./AgentCompositionResourcesSection";
-import { EndpointCompatSelect, type EndpointCompatOption } from "./EndpointCompatSelect";
+import { allProtocolOptions, EndpointCompatSelect, protocolIcon } from "./EndpointCompatSelect";
+import {
+  changedEndpointIds,
+  endpointAddress,
+  endpointLabel,
+  isLoopbackTarget,
+  needsOriginConsent,
+  protocolDefaults,
+  providerErrorText,
+  providerHasChanges,
+  referenceLabel,
+  referenceList,
+  safeOrigin,
+} from "./candidate-model-controls";
 import { AppMessage, formatDurationMs, useAppMessage, type AppMessageKind } from "./AppMessage";
 import { buildAgentTemplateCapabilityOptions } from "./agent-template-form";
 import { AgentThemeColorField } from "./agent-theme-color-field";
@@ -67,7 +81,6 @@ import { CandidateModelPanel } from "./CandidateModelListSection";
 import { CandidateModelEditor, type CandidateModelEditorHandle } from "./CandidateModelEditor";
 import { ComposerFieldSelect } from "./ComposerFieldSelect";
 import { CustomSelect } from "./components/CustomSelect";
-import { CandidateModelSpecPanel } from "./ModelSpecSummary";
 
 import {
   applyProviderPreset,
@@ -80,7 +93,6 @@ import {
 } from "./provider-presets";
 import { ProviderPresetTabs } from "./ProviderPresetTabs";
 import { SettingsSyncControl } from "./SettingsSyncControl";
-import { SubagentSettingsSection } from "./SubagentSettingsSection";
 import { ToolCapabilityPanel } from "./ToolCapabilityPanel";
 import "./provider-settings.css";
 import "./runtime-settings.css";
@@ -95,7 +107,7 @@ export type ModelsSettingsTab =
   | "cursorApiKeys"
   | "antigravityAccounts";
 
-type RuntimeConfigTab = "defaults" | "prompt" | "orchestration";
+type RuntimeConfigTab = "defaults" | "prompt";
 
 export interface ModelsSettingsPanelProps {
   settings: ModelSettingsSnapshot;
@@ -141,30 +153,16 @@ export interface ModelsSettingsPanelProps {
 
 interface ModelsCacheEntry {
   models: UpstreamModelOption[];
-  /** Endpoint the entry was fetched from; a different endpoint must refetch. */
-  signature: string;
   error?: string | undefined;
-}
-
-/**
- * Model discovery depends on the endpoint, not only on the provider id: editing
- * baseURL / requestPath / version / apiCompat has to re-run the upstream fetch
- * instead of replaying the previous provider's list.
- */
-function modelsRequestSignature(target: ProviderConfigInput): string {
-  return [
-    target.baseUrl?.trim() ?? "",
-    target.requestPath?.trim() ?? "",
-    target.version?.trim() ?? "",
-    target.apiCompat ?? "",
-    target.authMethod ?? "",
-  ].join("|");
 }
 
 function providerProtocolPresentation(
   provider: Pick<ProviderConfigView, "apiCompat">,
   translate: (key: string) => string,
 ) {
+  if (isMediaApiCompat(provider.apiCompat) || provider.apiCompat === "openai_embeddings") {
+    return { label: API_COMPAT_THEME[provider.apiCompat].label, iconSrc: protocolIcon(provider.apiCompat) };
+  }
   if (provider.apiCompat === "system_one") {
     return { label: "SystemOne", iconSrc: "./provider-icons/system-one.png" };
   }
@@ -184,6 +182,7 @@ const OFFICIAL_PROVIDER_HOSTS: Record<string, { label: string; iconSrc: string }
   "api.typesafe.ai": { label: "TypeSafe (Jev)", iconSrc: "./provider-icons/system-one.png" },
   "api.openai.com": { label: "OpenAI", iconSrc: "./provider-icons/openai.svg" },
   "api.anthropic.com": { label: "Anthropic", iconSrc: "./provider-icons/claude.ico" },
+  "generativelanguage.googleapis.com": { label: "Google Gemini", iconSrc: "./agent-icons/gemini.png" },
   "api.deepseek.com": { label: "DeepSeek", iconSrc: "./provider-icons/deepseek.ico" },
   "api.minimax.io": { label: "MiniMax", iconSrc: "./provider-icons/minimax.ico" },
   "api.moonshot.cn": { label: "Kimi", iconSrc: "./provider-icons/kimi.ico" },
@@ -204,7 +203,9 @@ function providerBrandPresentation(
     // Keep protocol fallback for historical or incomplete URLs.
   }
   const official = OFFICIAL_PROVIDER_HOSTS[hostname];
-  if (official) return official;
+  if (official) return hostname === "dashscope.aliyuncs.com"
+    ? { ...official, label: translate("candidateModels.bailian") }
+    : official;
   const preset = getProviderPresetById(provider.id);
   if (preset) {
     try {
@@ -346,20 +347,19 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     },
     {
       id: "cursorApiKeys",
-      label: "Cursor",
-      icon: "./agent-icons/cursor.ico",
+      label: "Grok",
+      icon: "./agent-icons/grok.ico",
     },
     { id: "antigravityAccounts", label: "Antigravity", icon: "./agent-icons/gemini.png" },
   ];
   const runtimeConfigTabItems: Array<{ id: RuntimeConfigTab; label: string }> = [
     { id: "defaults", label: t("settings.models.runtimeConfigTab.defaults") },
     { id: "prompt", label: t("settings.models.runtimeConfigTab.prompt") },
-    { id: "orchestration", label: t("settings.models.runtimeConfigTab.subagent") },
   ];
   const resolvedInitialTab =
     mode === "providerSettings"
       ? providerSettingsTabItems.some((tab) => tab.id === initialTab) ? initialTab : "providers"
-      : initialTab === "providers" ? "subagents" : initialTab;
+      : initialTab === "providers" || initialTab === "subagents" ? "compositionParts" : initialTab;
   const [activeTab, setActiveTab] = useState<ModelsSettingsTab>(resolvedInitialTab);
   useEffect(() => {
     if (antigravityAvailableProp !== undefined || mode !== "providerSettings" || activeTab !== "antigravityAccounts") return;
@@ -381,6 +381,8 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   const [runtimeConfigTab, setRuntimeConfigTab] = useState<RuntimeConfigTab>("defaults");
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [providerForm, setProviderForm] = useState<ProviderConfigInput>(() => providerToForm());
+  const [savedForm, setSavedForm] = useState(providerForm);
+  const [providerSaving, setProviderSaving] = useState(false);
   const [providerSearchQuery, setProviderSearchQuery] = useState("");
 
   const [modelsCache, setModelsCache] = useState<Record<string, ModelsCacheEntry>>({});
@@ -391,9 +393,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       ? "providers"
       : activeTab === "compositionParts"
         ? "orchestration"
-        : activeTab === "subagents"
-          ? "agentLibrary"
-          : undefined;
+        : undefined;
   const syncControl =
     syncDomain && onSyncDomain ? (
       <SettingsSyncControl
@@ -487,6 +487,9 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   }, [resolvedInitialTab]);
 
   const modalProviderId = providerForm.id ?? "__draft__";
+  const activeProvider = settings.providers.find((item) => item.id === providerForm.id);
+  const providerDirty = providerHasChanges(providerForm, savedForm);
+  const requestSequence = useRef(0);
   const modalCache = modelsCache[modalProviderId];
 
   const refreshSettings = useCallback(async () => {
@@ -497,122 +500,58 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     onSettingsChange(snapshot);
   }, [onSettingsChange]);
 
-  useEffect(() => {
-    if (!providerModalOpen || !window.eco?.listModelsDevModels) {
-      return;
-    }
-    if (modelsDevOptions.length > 0 || modelsDevLoading) {
-      return;
-    }
-    let cancelled = false;
+  const loadModelSpecs = useCallback(() => {
+    if (!window.eco?.listModelsDevModels || modelsDevOptions.length || modelsDevLoading) return;
     setModelsDevLoading(true);
-    window.eco
-      .listModelsDevModels()
-      .then((options) => {
-        if (!cancelled) setModelsDevOptions(options);
-      })
+    void window.eco.listModelsDevModels()
+      .then(setModelsDevOptions)
       .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setModelsDevLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [providerModalOpen, modelsDevOptions.length, modelsDevLoading]);
+      .finally(() => setModelsDevLoading(false));
+  }, [modelsDevOptions.length, modelsDevLoading]);
 
-  const fetchModels = useCallback(
-    async (target: ProviderConfigInput) => {
-      if (!window.eco) {
-        return;
-      }
-      const cacheKey = target.id ?? "__draft__";
-      const signature = modelsRequestSignature(target);
-      dismissAppMessage();
-      setLoadingProviderId(cacheKey);
-
-      try {
-        const request = {
-          baseUrl: target.baseUrl,
-          ...(target.requestPath !== undefined && target.requestPath !== ""
-            ? { requestPath: target.requestPath }
-            : {}),
-          ...(target.version !== undefined && target.version !== "" ? { version: target.version } : {}),
-          ...(target.apiCompat && { apiCompat: target.apiCompat }),
-          ...(target.id && { providerId: target.id }),
-          ...(target.authMethod && { authMethod: target.authMethod }),
-          ...(target.apiKey && { apiKey: target.apiKey }),
-        };
-        const result = await window.eco.listProviderModels(request);
-        if (!result.ok) {
-          const detail = localizeProviderRequestError(result, t);
-          setModelsCache((current) => ({
-            ...current,
-            [cacheKey]: { models: current[cacheKey]?.models ?? [], signature, error: detail },
-          }));
-          showAppMessageError(t("settings.models.provider.modelsFailed", { detail }));
-          return;
-        }
-        setModelsCache((current) => ({
-          ...current,
-          [cacheKey]: { models: result.models, signature },
-        }));
-      } catch (caught) {
-        const message = caught instanceof Error ? caught.message : String(caught);
-        setModelsCache((current) => ({
-          ...current,
-          [cacheKey]: { models: current[cacheKey]?.models ?? [], signature, error: message },
-        }));
-        showAppMessageError(t("settings.models.provider.modelsFailed", { detail: message }));
-      } finally {
-        setLoadingProviderId(null);
-      }
-    },
-    [dismissAppMessage, showAppMessageError, t],
-  );
-
-  useEffect(() => {
-    if (!providerModalOpen || !providerForm.id) {
-      return;
+  // Discovery is an explicit request for a persisted provider, never a side effect of typing
+  // a URL, choosing a preset, opening settings, or entering a replacement credential.
+  async function fetchModels() {
+    const id = providerForm.id;
+    if (!window.eco || !id || !providerForm.enabled || providerDirty || loadingProviderId) return;
+    const sequence = ++requestSequence.current;
+    dismissAppMessage();
+    setLoadingProviderId(id);
+    try {
+      const result = await window.eco.listProviderModels({ providerId: id });
+      if (sequence !== requestSequence.current) return;
+      if (!result.ok) throw new Error(localizeProviderRequestError(result, t));
+      setModelsCache((current) => ({ ...current, [id]: { models: result.models } }));
+    } catch (caught) {
+      if (sequence !== requestSequence.current) return;
+      const error = t("settings.models.provider.modelsFailed", { detail: providerErrorText(caught) });
+      setModelsCache((current) => ({ ...current, [id]: { models: [], error } }));
+    } finally {
+      if (sequence === requestSequence.current) setLoadingProviderId(null);
     }
-    const cached = modelsCache[providerForm.id];
-    if (cached && cached.signature === modelsRequestSignature(providerForm)) {
-      return;
-    }
-    // Debounced: the endpoint fields change keystroke by keystroke while editing.
-    const timer = setTimeout(() => {
-      void fetchModels(providerForm);
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [providerModalOpen, providerForm, modelsCache, fetchModels]);
+  }
 
-  const modelsForProvider = useCallback(
-    (providerId: string): UpstreamModelOption[] => modelsCache[providerId]?.models ?? [],
-    [modelsCache],
-  );
-
-  const modelsErrorForProvider = useCallback(
-    (providerId: string): string | undefined => modelsCache[providerId]?.error,
-    [modelsCache],
-  );
-
-  const loadingForProvider = useCallback(
-    (providerId: string) => loadingProviderId === providerId,
-    [loadingProviderId],
-  );
+  function resetProviderForm(form: ProviderConfigInput) {
+    requestSequence.current++;
+    setLoadingProviderId(null);
+    setModelsCache({});
+    setSavedForm(form);
+    setProviderForm(form);
+  }
 
   function openCreateProvider() {
     setPanelError(undefined);
     setModalError(undefined);
     const defaultPreset =
       getProviderPresetById(DEFAULT_NEW_PROVIDER_PRESET_ID) ?? MAINSTREAM_PROVIDER_PRESETS[0]!;
-    setProviderForm(applyProviderPreset(providerToForm(), defaultPreset));
+    resetProviderForm(applyProviderPreset(providerToForm(), defaultPreset));
     setProviderModalOpen(true);
   }
 
   function openEditProvider(provider: ProviderConfigView) {
     setPanelError(undefined);
     setModalError(undefined);
-    setProviderForm(providerToForm(provider));
+    resetProviderForm(providerToForm(provider));
     setProviderModalOpen(true);
   }
 
@@ -629,39 +568,60 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   function closeProviderModal() {
     setProviderModalOpen(false);
     setModalError(undefined);
-    setProviderForm(providerToForm());
+    resetProviderForm(providerToForm());
   }
 
   async function saveProvider(options?: { closeOnSuccess?: boolean }) {
-    if (!window.eco) {
-      return undefined;
-    }
+    if (!window.eco || providerSaving) return;
     const closeOnSuccess = options?.closeOnSuccess ?? Boolean(providerForm.id);
     setModalError(undefined);
+    setProviderSaving(true);
     onSavingChange?.(true);
     try {
-      const provider = await window.eco.saveProvider(providerForm);
-      await refreshSettings();
-      setModelsCache((current) => {
-        const draft = current.__draft__;
-        if (!draft) {
-          return current;
+      const origin = safeOrigin(providerForm.baseUrl);
+      if (!origin) throw new Error(t("candidateModels.invalidAddress"));
+      const previousOrigin = safeOrigin(savedForm.baseUrl);
+      const preservesKey = providerForm.id && activeProvider?.hasApiKey && !providerForm.apiKey?.trim();
+      if (preservesKey && !previousOrigin) throw new Error(t("candidateModels.replaceInvalidAddressKey"));
+      const usesStoredKey = preservesKey && origin !== previousOrigin;
+      if (usesStoredKey && !window.confirm(t("candidateModels.confirmOrigin", { origin }))) return;
+      for (const endpoint of providerForm.endpoints ?? []) {
+        const baseUrl = endpoint.baseUrl?.trim() || providerForm.baseUrl;
+        const target = safeOrigin(baseUrl);
+        if (!target || !endpointAddress({ ...endpoint, baseUrl })) {
+          throw new Error(t("candidateModels.invalidAddress"));
         }
-        const next = { ...current };
-        next[provider.id] = draft;
-        delete next.__draft__;
-        return next;
-      });
-      // Keep editor open after first create so candidate models can be added/tested immediately.
-      setProviderForm(providerToForm(provider));
-      if (closeOnSuccess) {
-        closeProviderModal();
+        if (needsOriginConsent(savedForm, providerForm.baseUrl, endpoint)) {
+          throw new Error(t("candidateModels.grantRequired", { origin: target }));
+        }
       }
+      if (providerForm.id) {
+        const changed = changedEndpointIds(savedForm, providerForm);
+        if (changed.size) {
+          const candidates = await window.eco.listCandidateModels(providerForm.id);
+          const impacted = candidates.filter((model) => changed.has(model.endpointId ?? "default"));
+          const references = (await Promise.all(impacted.map((model) =>
+            window.eco!.listCandidateReferences(model.id)))).flat();
+          if (references.length) {
+            throw new Error(t("candidateModels.inUse", {
+              references: referenceList(references, t),
+            }));
+          }
+        }
+      }
+      const provider = await window.eco.saveProvider({
+        ...providerForm,
+        ...(usesStoredKey ? { confirmedCredentialOrigin: origin } : {}),
+      });
+      resetProviderForm(providerToForm(provider));
+      await refreshSettings();
+      if (closeOnSuccess) closeProviderModal();
       return provider;
     } catch (caught) {
-      setModalError(caught instanceof Error ? caught.message : String(caught));
+      setModalError(providerErrorText(caught, providerForm.apiKey));
       return undefined;
     } finally {
+      setProviderSaving(false);
       onSavingChange?.(false);
     }
   }
@@ -703,7 +663,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       });
       closeProviderModal();
     } catch (caught) {
-      setModalError(caught instanceof Error ? caught.message : String(caught));
+      setModalError(providerErrorText(caught, providerForm.apiKey));
     } finally {
       onSavingChange?.(false);
     }
@@ -719,60 +679,50 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       await window.eco.saveProvider({ ...providerToForm(provider), enabled: !provider.enabled });
       await refreshSettings();
     } catch (caught) {
-      setPanelError(caught instanceof Error ? caught.message : String(caught));
+      setPanelError(providerErrorText(caught));
     } finally {
       onSavingChange?.(false);
     }
   }
 
-  async function testProvider(target: ProviderConfigInput, modelId?: string) {
-    if (!window.eco?.testProviderConnection) {
+  async function testCandidate(candidate: CandidateModelView, endpoint: ProviderEndpoint) {
+    if (!window.eco || testingProviderKey || providerDirty || !providerForm.enabled ||
+        candidate.providerId !== providerForm.id || endpoint.id !== (candidate.endpointId ?? "default")) return;
+    const target = endpointAddress(endpoint);
+    if (!target) {
+      showProviderTestMessage("error", t("candidateModels.invalidAddress"));
       return;
     }
-    const providerName = target.name.trim() || t("settings.models.providerFallback");
-    if (!target.baseUrl.trim()) {
-      showProviderTestMessage("error", t("settings.models.baseUrlRequired"));
+    const origin = safeOrigin(target);
+    if (origin !== safeOrigin(providerForm.baseUrl) && endpoint.credentialOrigin !== origin) {
+      showProviderTestMessage("error", t("candidateModels.grantRequired", { origin }));
       return;
     }
-    const testModel = (modelId ?? target.defaultModel).trim();
-    if (!testModel) {
-      showProviderTestMessage("error", t("settings.models.testModelRequired"));
-      return;
-    }
-
-    const feedbackKey = modelId?.trim()
-      ? `${target.id ?? "__draft__"}::${testModel}`
-      : (target.id ?? "__draft__");
+    const apiCompat = endpoint.apiCompat;
+    const billable = isMediaApiCompat(apiCompat);
+    if (billable && !window.confirm(t("candidateModels.confirmTest", {
+      model: candidate.modelId,
+      endpoint: endpointLabel(endpoint),
+      address: target,
+      sample: t("candidateModels.test." + MEDIA_PROTOCOLS[apiCompat].type),
+    }))) return;
     dismissAppMessage();
-    setTestingProviderKey(feedbackKey);
-
+    setTestingProviderKey(candidate.id);
     const startedAt = performance.now();
     try {
-      const result = await window.eco.testProviderConnection({
-        baseUrl: target.baseUrl,
-        ...(target.requestPath !== undefined && { requestPath: target.requestPath }),
-        ...(target.version !== undefined && { version: target.version }),
-        ...(target.apiCompat && { apiCompat: target.apiCompat }),
-        defaultModel: testModel,
-        thinkingEffort: ROUTE_TEST_THINKING_EFFORT,
-        ...(target.id && { providerId: target.id }),
-        ...(target.apiKey && { apiKey: target.apiKey }),
-      });
+      const result = await window.eco.testCandidateConnection(candidate.id, billable);
       if (result.ok) {
         const duration = formatDurationMs(performance.now() - startedAt);
-        showProviderTestMessage(
-          "success",
-          t("settings.models.providerTestPassed", {
-            provider: providerName,
-            model: testModel,
-            duration,
-          }),
-        );
+        showProviderTestMessage("success", t("settings.models.providerTestPassed", {
+          provider: providerForm.name,
+          model: candidate.modelId + " · " + endpointLabel(endpoint),
+          duration,
+        }));
       } else {
-        showProviderTestMessage("error", localizeProviderRequestError(result, t));
+        showProviderTestMessage("error", providerErrorText(localizeProviderRequestError(result, t)));
       }
     } catch (caught) {
-      showProviderTestMessage("error", caught instanceof Error ? caught.message : String(caught));
+      showProviderTestMessage("error", providerErrorText(caught));
     } finally {
       setTestingProviderKey(null);
     }
@@ -808,7 +758,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
         </header>
       ) : (
         <header className="settings-page-header settings-page-header-with-action">
-          <h1>{heading ?? t("settings.agentLibrary")}</h1>
+          <h1>{heading ?? t("settings.orchestrationComponents")}</h1>
           {syncControl}
         </header>
       )}
@@ -844,16 +794,6 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       )}
 
       {panelError && <p className="settings-form-error mcp-list-error">{panelError}</p>}
-
-      {activeTab === "subagents" && (
-        <SubagentSettingsSection
-          templates={settings.agentTemplates}
-          mcpServers={mcpServers}
-          registryDisabled={busy}
-          onRegistryChange={refreshSettings}
-          onSavingChange={onSavingChange}
-        />
-      )}
 
       {activeTab === "providers" && (
         <section className="provider-list-panel providers-list-section">
@@ -910,7 +850,9 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
                       ? t("settings.openaiAccounts.codexAuthAgent")
                       : provider.authMethod === "chatgpt_subscription"
                         ? t("settings.models.authChatGPTSubscription")
-                        : "API Key";
+                        : provider.credentialError || (!provider.hasApiKey && !isLoopbackTarget(provider.baseUrl))
+                          ? t("candidateModels.keyPending")
+                          : "API Key";
                 return (
                   <article key={provider.id} className={`provider-card ${provider.enabled ? "is-enabled" : "is-disabled"}`}>
                     <div className="provider-card-main">
@@ -998,7 +940,14 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
           currentProjectPath={currentProjectPath}
         />
       )}
-      {activeTab === "cursorApiKeys" && <CursorApiKeysPanel busy={busy} revision={cursorKeysRevision} />}
+      {activeTab === "cursorApiKeys" && (
+        <CursorApiKeysPanel
+          busy={busy}
+          revision={cursorKeysRevision}
+          projects={projects}
+          currentProjectPath={currentProjectPath}
+        />
+      )}
 
 
       {activeTab === "compositionParts" && (
@@ -1151,36 +1100,6 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
                       ))}
                   </ComposerFieldSelect>
                 </label>
-                <label className="settings-global-orchestration-row">
-                  <span className="settings-global-orchestration-label">
-                    {t("composer.route.subagentOrchestration")}
-                  </span>
-                  <ComposerFieldSelect
-                    value={
-                      defaultOrchestrationDraft.subagents.mode === "none"
-                        ? "__none__"
-                        : defaultOrchestrationDraft.subagents.orchestrationId
-                    }
-                    disabled={busy}
-                    searchable
-                    searchPlaceholder={t("composer.fieldSelect.searchSubagent")}
-                    onChange={(value) =>
-                      updateDefaultOrchestrationDraft({
-                        subagents:
-                          value === "__none__"
-                            ? { mode: "none" }
-                            : { mode: "orchestration", orchestrationId: value },
-                      })
-                    }
-                  >
-                    <option value="__none__">{t("composer.route.noSubagents")}</option>
-                    {settings.subagentOrchestrations.map((orchestration) => (
-                      <option key={orchestration.id} value={orchestration.id}>
-                        {orchestration.name} ({orchestration.agents.length})
-                      </option>
-                    ))}
-                  </ComposerFieldSelect>
-                </label>
               </div>
             </section>
           ) : (
@@ -1189,7 +1108,6 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
               mainModel={defaultOrchestrationDraft.mainModel}
               mcpServers={mcpServers}
               busy={busy}
-              activeScope={runtimeConfigTab}
               onRegistryChange={refreshSettings}
               onSavingChange={onSavingChange}
               onErrorMessage={(message: string) => showProviderTestMessage("error", message)}
@@ -1202,21 +1120,24 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
         <ProviderEditorModal
           form={providerForm}
           setForm={setProviderForm}
-          hasExistingApiKey={
-            providerOptions.find((provider) => provider.id === providerForm.id)?.hasApiKey ?? false
-          }
+          hasExistingApiKey={activeProvider?.hasApiKey ?? false}
+          credentialError={Boolean(activeProvider?.credentialError)}
+          providerDirty={providerDirty}
           models={modalCache?.models ?? []}
-          modelsLoading={loadingForProvider(modalProviderId)}
+          modelsLoading={loadingProviderId === modalProviderId}
+          modelsError={modalCache?.error}
+          loadModelSpecs={loadModelSpecs}
           modelsDevOptions={modelsDevOptions}
           modelsDevLoading={modelsDevLoading}
           error={modalError}
           testingModelKey={testingProviderKey}
-          busy={busy}
+          busy={busy || providerSaving}
           onClose={closeProviderModal}
           onSave={(options) => saveProvider(options)}
           onDelete={() => void deleteProvider()}
-          onRefreshModels={() => void fetchModels(providerForm)}
-          onTestCandidate={(modelId) => void testProvider(providerForm, modelId)}
+          onRefreshModels={() => void fetchModels()}
+          onTestCandidate={testCandidate}
+          onCandidatesChanged={() => void refreshSettings().catch((cause) => setModalError(providerErrorText(cause)))}
         />
       )}
 
@@ -1228,8 +1149,13 @@ function ProviderEditorModal({
   form,
   setForm,
   hasExistingApiKey,
+  credentialError,
+  providerDirty,
   models,
   modelsLoading,
+  modelsError,
+  loadModelSpecs,
+  onCandidatesChanged,
   modelsDevOptions,
   modelsDevLoading,
   error,
@@ -1244,18 +1170,23 @@ function ProviderEditorModal({
   form: ProviderConfigInput;
   setForm: Dispatch<SetStateAction<ProviderConfigInput>>;
   hasExistingApiKey: boolean;
+  credentialError: boolean;
+  providerDirty: boolean;
   models: UpstreamModelOption[];
   modelsLoading: boolean;
+  modelsError?: string | undefined;
+  loadModelSpecs: () => void;
+  onCandidatesChanged: () => void;
   modelsDevOptions: readonly ModelsDevModelOption[];
   modelsDevLoading: boolean;
   error?: string | undefined;
   testingModelKey?: string | null | undefined;
   busy?: boolean | undefined;
   onClose: () => void;
-  onSave: (options?: { closeOnSuccess?: boolean }) => void | Promise<ProviderConfigView | undefined>;
+  onSave: (options?: { closeOnSuccess?: boolean }) => Promise<ProviderConfigView | undefined>;
   onDelete: () => void;
   onRefreshModels: () => void;
-  onTestCandidate: (modelId: string) => void;
+  onTestCandidate: (candidate: CandidateModelView, endpoint: ProviderEndpoint) => void;
 }) {
   const { t } = useTranslation();
   const isEditing = Boolean(form.id);
@@ -1275,23 +1206,47 @@ function ProviderEditorModal({
   const [candidateRefreshToken, setCandidateRefreshToken] = useState(0);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [candidateSaveError, setCandidateSaveError] = useState<string | undefined>(undefined);
+  const [candidatePending, setCandidatePending] = useState(false);
+  const [candidateBusy, setCandidateBusy] = useState(false);
+  const modalBusy = Boolean(busy || testingModelKey || candidateBusy);
   const candidateEditorRef = useRef<CandidateModelEditorHandle>(null);
   const prefersReducedMotion = useReducedMotion();
   const activePreset = selectedPresetId ? getProviderPresetById(selectedPresetId) : undefined;
   const apiCompat = form.apiCompat ?? "anthropic";
-  const formError = error ?? candidateSaveError;
+  const formError = error ?? (editingCandidate ? undefined : candidateSaveError);
+  const endpoints = candidateEndpoints(form, t("candidateModels.defaultEndpoint"));
+  const providerUnavailable = credentialError
+    ? t("candidateModels.credentialError")
+    : !form.enabled ? t("candidateModels.providerDisabled")
+    : !hasExistingApiKey && (form.authMethod ?? "api_key") === "api_key" && !isLoopbackTarget(form.baseUrl)
+      ? t("candidateModels.keyMissing") : undefined;
+
+  function setAddress(next: ProviderConfigInput) {
+    // Consent is tied to the original provider, not transferable when a preset changes.
+    if (safeOrigin(next.baseUrl) !== safeOrigin(form.baseUrl)) {
+      next.endpoints = (next.endpoints ?? []).map(({ credentialOrigin: _origin, ...endpoint }) => endpoint);
+    }
+    setForm(next);
+  }
 
   async function handleSaveProvider() {
     setCandidateSaveError(undefined);
     try {
-      if (isEditing && form.id) {
-        await candidateEditorRef.current?.savePendingEdits();
+      if (candidatePending || modalBusy) return;
+      if (candidateEditorRef.current) {
+        await candidateEditorRef.current.savePendingEdits();
+        onClose();
+        return;
+      }
+      if (isEditing && !providerDirty) {
+        onClose();
+        return;
       }
       // On create: save and stay open so candidate models can be added immediately.
       // On edit: save and close.
       await onSave({ closeOnSuccess: isEditing });
     } catch (caught) {
-      setCandidateSaveError(caught instanceof Error ? caught.message : String(caught));
+      setCandidateSaveError(providerErrorText(caught));
     }
   }
 
@@ -1307,17 +1262,11 @@ function ProviderEditorModal({
   // ChatGPT OAuth is a built-in account connection, not a provider preset
   // users create manually. It is kept in the preset catalogue for migration
   // and matching existing records, but never offered in the editor.
-  const visiblePresets = MAINSTREAM_PROVIDER_PRESETS.filter((preset) => preset.id !== "chatgpt-subscription");
+  const visiblePresets = MAINSTREAM_PROVIDER_PRESETS
+    .filter((preset) => preset.id !== "chatgpt-subscription")
+    .map((preset) => preset.id === "bailian" ? { ...preset, name: t("candidateModels.bailian") } : preset);
   const selectedPresetVariants = selectedPreset ? getProviderPresetEndpointVariants(selectedPreset) : [];
-  const endpointOptions: EndpointCompatOption[] =
-    selectedPreset && selectedPresetVariants.length > 0
-      ? selectedPresetVariants
-      : [
-          { apiCompat: "anthropic", requestPath: "/anthropic" },
-          { apiCompat: "openai_responses", requestPath: "/openai" },
-          { apiCompat: "openai_chat_completions", requestPath: "/" },
-          { apiCompat: "system_one", requestPath: "" },
-        ];
+  const endpointOptions = selectedPresetVariants.length > 0 ? selectedPresetVariants : allProtocolOptions;
   const endpointDisabled = busy || endpointOptions.length <= 1;
 
   function handleApiCompatChange(nextApiCompat: NonNullable<ProviderConfigInput["apiCompat"]>) {
@@ -1331,10 +1280,20 @@ function ProviderEditorModal({
         apiCompat: variant.apiCompat,
         requestPath: variant.requestPath,
         version: variant.version ?? selectedPreset.version,
+        ...(!isChatApiCompat(nextApiCompat)
+          ? { defaultModel: "" }
+          : !isChatApiCompat(current.apiCompat ?? "anthropic")
+            ? { defaultModel: selectedPreset.defaultModel }
+            : {}),
       }));
       return;
     }
-    setForm((current) => ({ ...current, apiCompat: nextApiCompat }));
+    setForm((current) => ({
+      ...current,
+      apiCompat: nextApiCompat,
+      version: protocolDefaults(nextApiCompat, current.version).version,
+      ...(!isChatApiCompat(nextApiCompat) ? { defaultModel: "" } : {}),
+    }));
   }
 
   return (
@@ -1345,7 +1304,7 @@ function ProviderEditorModal({
         onClick={onClose}
         aria-label={t("common.close")}
         title={t("common.close")}
-        disabled={busy}
+        disabled={modalBusy}
       />
       <div
         className={`settings-modal settings-modal-provider-editor${candidatesPanelOpen ? " is-candidates-open" : ""}${
@@ -1370,6 +1329,7 @@ function ProviderEditorModal({
                   }
                   setCandidatesPanelOpen((v) => !v);
                 }}
+                disabled={modalBusy || candidatePending}
                 aria-expanded={candidatesPanelOpen}
                 title={
                   candidatesPanelOpen
@@ -1387,7 +1347,7 @@ function ProviderEditorModal({
               onClick={onClose}
               aria-label={t("common.close")}
               title={t("common.close")}
-              disabled={busy}
+              disabled={modalBusy}
             >
               <X size={18} />
             </button>
@@ -1397,7 +1357,7 @@ function ProviderEditorModal({
         <div className="provider-modal-layout">
           <div
             className="provider-modal-form-main settings-modal-body mcp-editor-form models-editor-form"
-            inert={editingCandidate ? true : undefined}
+            inert={editingCandidate || modalBusy || candidatePending ? true : undefined}
           >
             <section className="provider-form-section">
               <h3 className="provider-form-section-title">{t("settings.models.provider.basicInfo")}</h3>
@@ -1410,7 +1370,7 @@ function ProviderEditorModal({
                   onSelectManual={() => setSelectedPresetId(null)}
                   onSelectPreset={(preset) => {
                     setSelectedPresetId(preset.id);
-                    setForm((current) => applyProviderPreset(current, preset));
+                    setAddress(applyProviderPreset(form, preset));
                   }}
                 />
               </div>
@@ -1460,11 +1420,14 @@ function ProviderEditorModal({
                 <input
                   className="mcp-field-input"
                   type="password"
+                  autoComplete="new-password"
                   value={form.apiKey ?? ""}
                   placeholder={hasExistingApiKey ? "••••••" : undefined}
                   onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))}
                 />
-                {hasExistingApiKey && !(form.apiKey ?? "").trim() ? (
+                {credentialError && !(form.apiKey ?? "").trim() ? (
+                  <span className="provider-form-error" role="alert">{t("candidateModels.credentialError")}</span>
+                ) : hasExistingApiKey && !(form.apiKey ?? "").trim() ? (
                   <span className="mcp-field-hint">{t("settings.models.provider.keepKey")}</span>
                 ) : null}
                 </label>
@@ -1489,7 +1452,7 @@ function ProviderEditorModal({
                     className="mcp-field-input"
                     value={form.baseUrl}
                     placeholder="https://api.deepseek.com"
-                    onChange={(event) => setForm((current) => ({ ...current, baseUrl: event.target.value }))}
+                    onChange={(event) => setAddress({ ...form, baseUrl: event.target.value })}
                   />
                 </label>
 
@@ -1514,7 +1477,9 @@ function ProviderEditorModal({
                   </div>
                 </div>
 
-                <label className="mcp-field">
+                {apiCompat.startsWith("doubao_")
+                  ? <span className="mcp-field-hint">{t("candidateModels.noVersion")}</span>
+                  : <label className="mcp-field">
                   <span className="mcp-field-label">{t("settings.models.provider.version")}</span>
                   <input
                     className="mcp-field-input"
@@ -1524,9 +1489,7 @@ function ProviderEditorModal({
                     onChange={(event) => setForm((current) => ({ ...current, version: event.target.value }))}
                   />
                   <span className="mcp-field-hint">{t("settings.models.provider.versionHint")}</span>
-                </label>
-                <ProviderEndpointEditor endpoints={form.endpoints ?? []} baseUrl={form.baseUrl} disabled={Boolean(busy)}
-                  onChange={(endpoints) => setForm((current) => ({ ...current, endpoints }))} />
+                </label>}
                 </>
               )}
             </section>
@@ -1565,6 +1528,8 @@ function ProviderEditorModal({
                         <span className="mcp-field-label">{t("settings.models.provider.upstreamProxy")}</span>
                         <input
                           className="mcp-field-input"
+                          type={form.upstreamProxyUrl?.includes("@") ? "password" : "text"}
+                          autoComplete="off"
                           value={form.upstreamProxyUrl ?? ""}
                           placeholder="socks5://127.0.0.1:7890"
                           disabled={busy}
@@ -1608,11 +1573,6 @@ function ProviderEditorModal({
               </AnimatePresence>
             </section>
 
-            {formError ? (
-              <div className="provider-form-error" role="alert">
-                {formError}
-              </div>
-            ) : null}
           </div>
 
           {/* 候选模型编辑区：服务商表单让位（不卸载，表单状态不丢），列表保持原位可切换。 */}
@@ -1621,21 +1581,18 @@ function ProviderEditorModal({
               key={editingCandidate.id}
               ref={candidateEditorRef}
               providerId={form.id}
-              beforeSave={async () => {
-                const saved = await onSave({ closeOnSuccess: false });
-                if (!saved) throw new Error(t("settings.models.saveFailed"));
-              }}
+              error={candidateSaveError}
+              onSavingChange={setCandidateBusy}
               candidate={editingCandidate}
-              endpoints={[
-                { id: "default", name: t("candidateModels.defaultEndpoint"), baseUrl: form.baseUrl, requestPath: form.requestPath ?? "", version: form.version ?? "v1", apiCompat: form.apiCompat ?? "anthropic", ...(form.tokenCountMode ? { tokenCountMode: form.tokenCountMode } : {}) },
-                ...(form.endpoints ?? []).map((endpoint) => ({ ...endpoint, baseUrl: endpoint.baseUrl || form.baseUrl })),
-              ]}
+              endpoints={endpoints}
               modelsDevOptions={modelsDevOptions}
               modelsDevLoading={modelsDevLoading}
               busy={busy}
-              onClose={() => setEditingCandidate(null)}
+              onClose={() => { setCandidateSaveError(undefined); setEditingCandidate(null); }}
               onSaved={() => {
+                setCandidateSaveError(undefined);
                 setEditingCandidate(null);
+                onCandidatesChanged();
                 setCandidateRefreshToken((v) => v + 1);
               }}
               onError={(message) => setCandidateSaveError(message)}
@@ -1643,21 +1600,43 @@ function ProviderEditorModal({
           ) : null}
           {form.id ? (
             <CandidateModelPanel
+              endpoints={endpoints}
+              providerDirty={providerDirty}
+              hasExistingApiKey={hasExistingApiKey}
+              providerUnavailable={providerUnavailable}
+              onSaveProvider={async () => {
+                if (await onSave({ closeOnSuccess: false })) setCandidateRefreshToken((value) => value + 1);
+              }}
+              onDraftChange={setCandidatePending}
+              onSavingChange={setCandidateBusy}
+              onCandidatesChanged={onCandidatesChanged}
+              endpointEditor={(form.authMethod ?? "api_key") === "api_key" ? (candidates, locked) => (
+                <ProviderEndpointEditor
+                  endpoints={form.endpoints ?? []}
+                  candidates={candidates}
+                  baseUrl={form.baseUrl}
+                  disabled={locked}
+                  onChange={(endpoints) => setForm((current) => ({ ...current, endpoints }))}
+                />
+              ) : undefined}
               providerId={form.id}
               models={models}
+              modelsError={modelsError}
               modelsLoading={modelsLoading}
-              busy={busy}
+              busy={busy || (Boolean(editingCandidate) && candidateBusy)}
               testingModelKey={testingModelKey}
               refreshToken={candidateRefreshToken}
               editingCandidateId={editingCandidate?.id ?? null}
+              onEndpointChanged={(updated) => setEditingCandidate((editing) =>
+                editing?.id === updated.id ? updated : editing)}
               onRefreshModels={onRefreshModels}
               onTestModel={onTestCandidate}
               onEditCandidate={(candidate) => {
+                if (candidateEditorRef.current?.hasPendingEdits() && !window.confirm(t("candidateModels.discard"))) return;
                 setCandidateSaveError(undefined);
-                void (async () => {
-                  await candidateEditorRef.current?.savePendingEdits();
-                  setEditingCandidate(candidate);
-                })().catch((error) => setCandidateSaveError(error instanceof Error ? error.message : String(error)));
+                const current = endpoints.find((entry) => entry.id === (candidate.endpointId ?? "default"));
+                if (isChatApiCompat(current?.apiCompat)) loadModelSpecs();
+                setEditingCandidate(candidate);
               }}
               onCandidateDeleted={(candidateId) => {
                 setEditingCandidate((current) => (current?.id === candidateId ? null : current));
@@ -1666,9 +1645,12 @@ function ProviderEditorModal({
           ) : null}
         </div>
 
+        {formError && (
+          <div className="provider-form-error provider-modal-error" role="alert">{formError}</div>
+        )}
         <footer className="settings-modal-footer settings-modal-footer-split">
           {isEditing ? (
-            <button type="button" className="mcp-uninstall-button" onClick={onDelete} disabled={busy}>
+            <button type="button" className="mcp-uninstall-button" onClick={onDelete} disabled={modalBusy || candidatePending || Boolean(editingCandidate)}>
               <Trash2 size={16} />
               {t("common.delete")}
             </button>
@@ -1676,13 +1658,13 @@ function ProviderEditorModal({
             <span />
           )}
           <div className="settings-modal-footer-actions">
-            <button type="button" className="settings-modal-cancel" onClick={onClose} disabled={busy}>
+            <button type="button" className="settings-modal-cancel" onClick={onClose} disabled={modalBusy}>
               {t("common.cancel")}
             </button>
             <button
               type="button"
               className="mcp-save-button"
-              disabled={busy}
+              disabled={modalBusy || candidatePending}
               onClick={() => void handleSaveProvider()}
             >
               {isEditing ? t("common.save") : t("settings.models.provider.saveAndAdd")}
@@ -1694,14 +1676,6 @@ function ProviderEditorModal({
   );
 }
 
-function formatModelPreview(modelId: string): string {
-  const normalized = modelId.includes("/") ? (modelId.split("/").pop() ?? modelId) : modelId;
-  if (normalized.length <= 22) {
-    return normalized;
-  }
-  return `${normalized.slice(0, 10)}…${normalized.slice(-10)}`;
-}
-
 function formatProviderDeleteReference(
   reference: ProviderDeleteReference,
   t: ReturnType<typeof useTranslation>["t"],
@@ -1710,8 +1684,9 @@ function formatProviderDeleteReference(
     route_profile: "settings.models.providerDeleteReference.routeProfile",
     subagent_orchestration: "settings.models.providerDeleteReference.subagentOrchestration",
     active_thread: "settings.models.providerDeleteReference.activeThread",
+    candidate_binding: "candidateModels.bindingReference",
   }[reference.kind];
-  return t(key, { name: reference.name });
+  return t(key, { name: reference.kind === "candidate_binding" ? referenceLabel(reference.name, t) : reference.name });
 }
 
 function localizeProviderRequestError(

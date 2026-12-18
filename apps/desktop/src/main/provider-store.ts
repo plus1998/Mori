@@ -1,9 +1,21 @@
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { isCodexGatewayReasoningEffort, knownCodexGatewayReasoningEfforts } from "../shared/codex-gateway-reasoning";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import { parseUpstreamProxyUrl } from "@eco/gateway";
-import { createBuiltInAgentTemplates } from "../shared/agent-orchestration";
-import { normalizeUpstreamApiCompat } from "../shared/api-compat";
+import {
+  ProviderCredentials,
+  type ProviderCredentialRow,
+  type ProviderSecretCodec,
+} from "./provider-credentials";
+export { createProviderSecretCodec, type ProviderSecretCodec } from "./provider-credentials";
+import {
+  isChatApiCompat,
+  normalizeModelCapabilities,
+  normalizeUpstreamApiCompat,
+  type ModelCapability,
+  type UpstreamApiCompat,
+} from "../shared/api-compat";
 import {
   AGENT_ROLES,
   type AgentRole,
@@ -24,19 +36,20 @@ import { normalizeProviderTokenCountMode } from "../shared/provider-token-count"
 import type { CodexCatalogModelView } from "../shared/models";
 import { normalizeApiVersion, normalizeRequestPath, splitBaseUrlAndRequestPath } from "./provider-models";
 
-interface ProviderRow {
+import { assertEndpointCredentialOrigin, protocolEndpoint } from "../shared/provider-endpoints";
+import type { EmbeddingModelOption } from "../shared/im-operator";
+import { embeddingBaseURL } from "./embedding-client";
+
+interface ProviderRow extends ProviderCredentialRow {
   endpoints_json: string;
-  id: string;
   name: string;
   base_url: string;
   request_path: string;
   version: string;
   api_compat: string;
   token_count_mode: string;
-  api_key: string;
   auth_method: string;
   credential_pool_id: string;
-  upstream_proxy_url: string;
   default_model: string;
   enabled: number;
   created_at: string;
@@ -52,6 +65,7 @@ interface RouteProfileRow {
 }
 
 interface RouteRow {
+  candidate_model_id: string | null;
   profile_id: string;
   role: AgentRole;
   provider_id: string;
@@ -76,6 +90,7 @@ interface LegacyRouteRow {
 }
 
 interface CandidateModelRow {
+  capabilities_json: string | null;
   endpoint_id: string | null;
   id: string;
   provider_id: string;
@@ -99,6 +114,8 @@ interface CandidateModelRow {
   manual_cache_read_per_m: number | null;
   manual_cache_write_per_m: number | null;
   manual_price_multiplier: number | null;
+  codex_effort_signature?: string | null;
+  codex_efforts_json?: string | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -110,25 +127,51 @@ export interface ProviderConfigSecret extends ProviderConfigView {
 
 const DEFAULT_ROUTE_PROFILE_ID = "default";
 
-function rollbackProviderTransaction(db: DatabaseSyncType): void {
+export async function createProviderStore(
+  dbPath: string,
+  codec?: ProviderSecretCodec,
+): Promise<ProviderStore> {
+  await fs.mkdir(path.dirname(dbPath), { recursive: true });
+  const sqlite = await import("node:sqlite");
+  const db = new sqlite.DatabaseSync(dbPath);
+  const store = new ProviderStore(db, codec);
   try {
-    db.exec("ROLLBACK");
-  } catch {
-    // SQLite may already have rolled back after a fatal storage error. Preserve
-    // the original provider transaction failure.
+    store.initialize();
+    return store;
+  } catch (error) {
+    db.close();
+    throw error;
   }
 }
 
-export async function createProviderStore(dbPath: string): Promise<ProviderStore> {
-  await fs.mkdir(path.dirname(dbPath), { recursive: true });
-  const sqlite = await import("node:sqlite");
-  const store = new ProviderStore(new sqlite.DatabaseSync(dbPath));
-  store.initialize();
-  return store;
-}
-
 export class ProviderStore {
-  constructor(private readonly db: DatabaseSyncType) {}
+  private readonly credentials: ProviderCredentials;
+  private blockedLegacyProxyProviderIds = new Set<string>();
+  constructor(
+    private readonly db: DatabaseSyncType,
+    codec?: ProviderSecretCodec,
+  ) {
+    this.credentials = new ProviderCredentials(db, codec);
+  }
+
+  /** SAVEPOINT also works inside a larger synchronous migration or settings pull. */
+  runInTransaction<T>(operation: () => T): T {
+    if (operation.constructor.name === "AsyncFunction") throw new Error("服务商事务只支持同步操作。");
+    this.db.exec("SAVEPOINT provider_store");
+    try {
+      const result = operation();
+      if (result instanceof Promise) throw new Error("服务商事务只支持同步操作。");
+      this.db.exec("RELEASE provider_store");
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK TO provider_store; RELEASE provider_store");
+      } catch {
+        // SQLite may have rolled back a fatal storage error already.
+      }
+      throw error;
+    }
+  }
 
   private readChatGptModels: (() => readonly CodexCatalogModelView[]) | undefined;
 
@@ -138,8 +181,8 @@ export class ProviderStore {
 
   /** Stateless roles can also call account models, which are not database candidates. */
   listStatelessModelCandidates(providerId: string): CandidateModelView[] {
-    const provider = this.getProviderWithSecret(providerId);
-    if (provider?.authMethod !== "chatgpt_subscription") return this.listCandidateModels(providerId);
+    const provider = this.getProvider(providerId);
+    if (provider?.authMethod !== "chatgpt_subscription") return this.listRouteCandidates(providerId);
     if (!this.readChatGptModels) throw new Error("ChatGPT OAuth 模型目录尚未初始化。");
     return this.readChatGptModels().map((model, sortOrder) => ({
       id: `account:${encodeURIComponent(providerId)}:${encodeURIComponent(model.modelId)}`,
@@ -162,7 +205,14 @@ export class ProviderStore {
   }
 
   initialize(): void {
+    this.runInTransaction(() => this.initializeSchema());
+  }
+
+  private initializeSchema(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS provider_proxy_migration_protection (
+        provider_id TEXT PRIMARY KEY
+      );
       CREATE TABLE IF NOT EXISTS provider_configs (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -193,51 +243,147 @@ export class ProviderStore {
     this.migrateProviderApiCompat();
     this.migrateProviderTokenCountMode();
     this.migrateProviderUpstreamProxy();
+    this.credentials.initialize();
     this.migrateRoleRoutesApiCompat();
     this.migrateLegacyOpenaiApiCompatValues();
-    this.migrateCandidateModelsTable();
+    this.createCandidateTable("provider_candidate_models");
     this.migrateCandidateModelEndpoints();
     this.migrateCandidateEndpointReferences();
     this.migrateManualPriceMultiplier();
+    this.migrateCandidateIdentity();
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS provider_candidate_codex_efforts (
+        candidate_id TEXT PRIMARY KEY REFERENCES provider_candidate_models(id) ON DELETE CASCADE,
+        endpoint_signature TEXT NOT NULL,
+        efforts_json TEXT NOT NULL
+      )
+    `);
+    this.migrateRouteCandidateIds();
   }
 
   getSettings(): ModelSettingsSnapshot {
-    const routeProfiles = this.listRouteProfiles();
     return {
       providers: this.listProviders(),
-      routeProfiles,
-      agentTemplates: createBuiltInAgentTemplates(),
+      routeProfiles: [], // Retired compatibility field, not desktop settings.
+      agentTemplates: [],
       mainAgentConfigs: [],
       mainAgentPrompts: [],
       subagentOrchestrations: [],
     };
   }
 
+  private providerView(row: ProviderRow): ProviderConfigView {
+    const result = { ...providerRowToView(row), ...this.credentials.view(row) };
+    if (!result.credentialError && !row.upstream_proxy_url && this.blockedLegacyProxyProviderIds.has(row.id)) {
+      return { ...result, credentialError: "旧出站代理迁移未完成，请恢复系统安全存储后重启，或为此服务商单独配置代理。" };
+    }
+    return result;
+  }
+
+  setBlockedLegacyProxyProviderIds(ids: readonly string[]): void {
+    this.blockedLegacyProxyProviderIds = new Set(ids);
+  }
+
+  /** A legacy cloud snapshot lacks this per-provider proxy. Absence alone cannot clear the migration. */
+  hasMigratedOutboundProxy(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM provider_proxy_migration_protection WHERE provider_id = ?").get(id);
+  }
+
+  private forgetMigratedOutboundProxy(id: string): void {
+    this.db.prepare("DELETE FROM provider_proxy_migration_protection WHERE provider_id = ?").run(id);
+  }
+
+  getProvider(id: string): ProviderConfigView | undefined {
+    const row = this.getProviderRow(id);
+    return row ? this.providerView(row) : undefined;
+  }
+
   listProviders(): ProviderConfigView[] {
-    return this.listProviderRows().map(providerRowToView);
+    return this.listProviderRows().map((row) => this.providerView(row));
+  }
+
+  listEmbeddingModels(): EmbeddingModelOption[] {
+    return this.listProviders().flatMap((provider) => {
+      if (!provider.enabled || provider.authMethod !== "api_key" || provider.credentialError) return [];
+      return this.listCandidateModels(provider.id).flatMap((candidate) => {
+        if (candidate.apiCompat !== "openai_embeddings" || !candidate.capabilities?.includes("embedding"))
+          return [];
+        try {
+          assertEndpointCredentialOrigin(provider, candidate);
+          if (!embeddingCredentialsReady(provider, candidate)) return [];
+          return [
+            {
+              candidateModelId: candidate.id,
+              providerName: provider.name,
+              displayName: candidate.displayName || candidate.modelId,
+              model: candidate.modelId,
+              baseURL: candidateEmbeddingBaseURL(candidate),
+            },
+          ];
+        } catch {
+          // Keep an unauthorised/invalid target visible for repair in provider settings only.
+          return [];
+        }
+      });
+    });
+  }
+
+  resolveEmbeddingProvider(candidateModelId: string, model: string, baseURL: string) {
+    const candidate = this.getCandidateModel(candidateModelId);
+    const provider = candidate && this.getProvider(candidate.providerId);
+    if (
+      !provider?.enabled ||
+      provider.authMethod !== "api_key" ||
+      candidate?.apiCompat !== "openai_embeddings" ||
+      !candidate.capabilities?.includes("embedding") ||
+      candidate.modelId !== model
+    ) {
+      throw new Error("Embedding 服务商或模型已不可用，请在记忆设置中重新选择。");
+    }
+    if (candidateEmbeddingBaseURL(candidate) !== baseURL) {
+      throw new Error("Embedding 服务地址已变更，请在记忆设置中重新验证并保存。");
+    }
+    assertEndpointCredentialOrigin(provider, candidate);
+    const secret = this.getProviderWithSecret(provider.id);
+    if (!secret || !embeddingCredentialsReady(secret, candidate))
+      throw new Error("Embedding 服务商尚未配置可用密钥，请先在本机配置。");
+    return { apiKey: secret.apiKey, proxyUrl: secret.upstreamProxyUrl };
+  }
+
+  listRouteCandidates(providerId: string) {
+    return this.listCandidateModels(providerId).filter((candidate) =>
+      candidate.capabilities?.some((capability) => capability === "chat" || capability === "triage"),
+    );
   }
 
   listProvidersWithSecrets(): ProviderConfigSecret[] {
-    return this.listProviderRows().map((row) => ({
-      ...providerRowToView(row),
-      apiKey: row.api_key,
-    }));
+    return this.listProviderRows().map((row) => {
+      try {
+        const credentials = this.credentials.read(row);
+        const provider = this.providerView(row);
+        if (provider.credentialError) return { ...provider, enabled: false, apiKey: "" };
+        return { ...provider, ...credentials };
+      } catch {
+        // One locked key must not disable unrelated providers or fall through to unauthenticated requests.
+        return { ...this.providerView(row), enabled: false, apiKey: "" };
+      }
+    });
   }
 
   getProviderWithSecret(id: string): ProviderConfigSecret | undefined {
     const row = this.getProviderRow(id);
-    if (!row) {
-      return undefined;
-    }
-    return {
-      ...providerRowToView(row),
-      apiKey: row.api_key,
-    };
+    if (!row) return undefined;
+    const credentials = this.credentials.read(row);
+    const provider = this.providerView(row);
+    if (provider.credentialError) throw new Error(provider.credentialError);
+    return { ...provider, ...credentials };
   }
 
   clearProviderApiKey(id: string): void {
     const result = this.db
-      .prepare("UPDATE provider_configs SET api_key = '', updated_at = ? WHERE id = ?")
+      .prepare(
+        "UPDATE provider_configs SET api_key = '', encrypted_api_key = '', updated_at = ? WHERE id = ?",
+      )
       .run(new Date().toISOString(), id);
     if (result.changes === 0) {
       throw new Error(`找不到 Provider：${id}`);
@@ -247,7 +393,9 @@ export class ProviderStore {
   /** Clear the per-provider upstream proxy URL (cloud sync: secret no longer present). */
   clearProviderUpstreamProxy(id: string): void {
     const result = this.db
-      .prepare("UPDATE provider_configs SET upstream_proxy_url = '', updated_at = ? WHERE id = ?")
+      .prepare(
+        "UPDATE provider_configs SET upstream_proxy_url = '', encrypted_upstream_proxy_url = '', updated_at = ? WHERE id = ?",
+      )
       .run(new Date().toISOString(), id);
     if (result.changes === 0) {
       throw new Error(`找不到 Provider：${id}`);
@@ -259,11 +407,12 @@ export class ProviderStore {
     const now = new Date().toISOString();
     const existing = input.id ? this.getProviderRow(input.id) : undefined;
     const id = input.id ?? createProviderId(input.name);
-    const apiKey = input.apiKey && input.apiKey.length > 0 ? input.apiKey : (existing?.api_key ?? "");
+    const authMethod = input.authMethod ?? existing?.auth_method ?? "api_key";
+    if (authMethod === "chatgpt_subscription" && input.apiKey?.trim())
+      throw new Error("chatgpt_subscription provider must not store an API key.");
     const createdAt = existing?.created_at ?? now;
 
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return this.runInTransaction(() => {
       this.db
         .prepare(`
           INSERT INTO provider_configs (
@@ -277,10 +426,8 @@ export class ProviderStore {
             version = excluded.version,
             api_compat = excluded.api_compat,
             token_count_mode = excluded.token_count_mode,
-            api_key = excluded.api_key,
             auth_method = excluded.auth_method,
             credential_pool_id = excluded.credential_pool_id,
-            upstream_proxy_url = excluded.upstream_proxy_url,
             default_model = excluded.default_model,
             enabled = excluded.enabled,
             updated_at = excluded.updated_at
@@ -289,20 +436,29 @@ export class ProviderStore {
           id,
           input.name.trim(),
           input.baseUrl.trim(),
-          normalizeRequestPath(input.requestPath),
+          normalizeRequestPath(input.requestPath ?? existing?.request_path),
           normalizeApiVersion(input.version ?? existing?.version),
           normalizeUpstreamApiCompat(input.apiCompat ?? existing?.api_compat),
           normalizeProviderTokenCountMode(input.tokenCountMode ?? existing?.token_count_mode),
-          apiKey,
-          input.authMethod ?? existing?.auth_method ?? "api_key",
+          "",
+          authMethod,
           input.credentialPoolId?.trim() ?? existing?.credential_pool_id ?? "",
-          normalizeProviderUpstreamProxyUrl(input.upstreamProxyUrl ?? existing?.upstream_proxy_url ?? ""),
+          "",
           input.defaultModel.trim(),
           input.enabled ? 1 : 0,
           createdAt,
           now,
         );
 
+      this.credentials.save(
+        id,
+        existing,
+        authMethod === "chatgpt_subscription" ? "" : input.apiKey?.trim() || undefined,
+        input.upstreamProxyUrl,
+      );
+      if (input.upstreamProxyUrl !== undefined && input.upstreamProxyUrl.trim() !== existing?.upstream_proxy_url) {
+        this.forgetMigratedOutboundProxy(id);
+      }
       if (input.endpoints !== undefined) {
         const endpoints = normalizeEndpoints(input.endpoints);
         const used = this.db
@@ -312,6 +468,7 @@ export class ProviderStore {
           if (
             row.endpoint_id &&
             row.endpoint_id !== "default" &&
+            !protocolEndpoint(input, row.endpoint_id) &&
             !endpoints.some((endpoint) => endpoint.id === row.endpoint_id)
           ) {
             throw new Error(`端点 ${row.endpoint_id} 仍被候选模型引用，请先修改模型端点。`);
@@ -321,14 +478,31 @@ export class ProviderStore {
           .prepare("UPDATE provider_configs SET endpoints_json = ? WHERE id = ?")
           .run(JSON.stringify(endpoints), id);
       }
+      if (existing) {
+        const current = this.getProviderRow(id) ?? fail("服务商保存失败。");
+        const declared = this.db
+          .prepare(`
+          SELECT DISTINCT endpoint_id FROM provider_candidate_models
+          WHERE provider_id = ? AND capabilities_json IS NOT NULL
+        `)
+          .all(id);
+        for (const row of declared) {
+          const endpoint = String(row.endpoint_id);
+          if (
+            this.resolveEndpoint(existing, endpoint).apiCompat !==
+            this.resolveEndpoint(current, endpoint).apiCompat
+          ) {
+            this.db
+              .prepare(`
+              UPDATE provider_candidate_models SET capabilities_json = NULL WHERE provider_id = ? AND endpoint_id = ?
+            `)
+              .run(id, endpoint);
+          }
+        }
+      }
       this.syncDefaultModelFromCandidates(id);
-      const provider = providerRowToView(this.getProviderRow(id) ?? fail(`Provider ${id} was not saved`));
-      this.db.exec("COMMIT");
-      return provider;
-    } catch (error) {
-      rollbackProviderTransaction(this.db);
-      throw error;
-    }
+      return this.providerView(this.getProviderRow(id) ?? fail(`Provider ${id} was not saved`));
+    });
   }
 
   deleteProvider(id: string): void {
@@ -336,31 +510,58 @@ export class ProviderStore {
       throw new Error(`找不到 Provider：${id}`);
     }
 
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      // Route profiles are legacy configuration. A profile becomes invalid when any of its
-      // providers is removed, so remove the whole profile instead of leaving partial routes.
-      const referencedProfiles = this.db
-        .prepare("SELECT DISTINCT profile_id FROM role_routes WHERE provider_id = ?")
-        .all(id) as unknown as Array<{ profile_id: string }>;
-      for (const profile of referencedProfiles) {
-        this.db.prepare("DELETE FROM role_routes WHERE profile_id = ?").run(profile.profile_id);
-        this.db.prepare("DELETE FROM route_profiles WHERE id = ?").run(profile.profile_id);
-      }
+    this.runInTransaction(() => {
+      this.archiveRetiredRoutesForProviderDeletion(id);
       this.db.prepare("DELETE FROM provider_candidate_models WHERE provider_id = ?").run(id);
       this.db.prepare("DELETE FROM provider_configs WHERE id = ?").run(id);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      rollbackProviderTransaction(this.db);
-      throw error;
+      this.forgetMigratedOutboundProxy(id);
+    });
+  }
+
+  /**
+   * Keep the old schema untouched on upgrade. A later, explicit provider deletion must
+   * unlink its original rows for SQLite foreign keys, so archive whole presets first.
+   * An archive has no provider FK and is never a model/role source.
+   */
+  private archiveRetiredRoutesForProviderDeletion(providerId: string): void {
+    const profiles = this.db.prepare(`
+      SELECT p.* FROM route_profiles p
+      WHERE EXISTS (SELECT 1 FROM role_routes r WHERE r.profile_id = p.id AND r.provider_id = ?)
+    `).all(providerId);
+    if (!profiles.length) return;
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS retired_model_route_profiles_archive (
+        archive_id INTEGER PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        archived_at TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL
+      )
+    `);
+    const snapshot = this.db.prepare("SELECT * FROM role_routes WHERE profile_id = ? ORDER BY role");
+    const archive = this.db.prepare(`
+      INSERT INTO retired_model_route_profiles_archive (profile_id, archived_at, snapshot_json)
+      VALUES (?, ?, ?)
+    `);
+    const deleteRoutes = this.db.prepare("DELETE FROM role_routes WHERE profile_id = ?");
+    const deleteProfile = this.db.prepare("DELETE FROM route_profiles WHERE id = ?");
+    for (const profile of profiles) {
+      const profileId = String(profile.id);
+      archive.run(profileId, new Date().toISOString(), JSON.stringify({ profile, routes: snapshot.all(profileId) }));
+      deleteRoutes.run(profileId);
+      deleteProfile.run(profileId);
     }
   }
 
+  /** Available to upgrade/rollback fixtures only; not read by live settings. */
   listRouteProfiles(): RouteProfileView[] {
     return this.listRouteProfileRows().map((row) => profileRowToView(row, this.listRoutesForProfile(row.id)));
   }
 
   saveRouteProfile(input: RouteProfileInput): RouteProfileView {
+    return this.runInTransaction(() => this.writeRouteProfile(input));
+  }
+
+  private writeRouteProfile(input: RouteProfileInput): RouteProfileView {
     validateRouteProfileInput(input);
     const now = new Date().toISOString();
     const existing = input.id ? this.getRouteProfileRow(input.id) : undefined;
@@ -388,7 +589,7 @@ export class ProviderStore {
   deleteRouteProfile(id: string): void {
     const profiles = this.listRouteProfileRows();
     if (profiles.length <= 1) {
-      throw new Error("至少保留一套子代理编排配置。");
+      throw new Error("至少保留一套 SubAgents 编排配置。");
     }
     const target = profiles.find((profile) => profile.id === id);
     if (!target) {
@@ -401,18 +602,27 @@ export class ProviderStore {
 
   /** Cloud settings pull: replace all route profiles with the snapshot (may be empty). */
   replaceRouteProfilesForSync(profiles: readonly RouteProfileInput[]): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
+      const current = new Map(this.listRouteProfiles().map((profile) => [profile.id, profile.routes]));
       this.db.prepare("DELETE FROM role_routes").run();
       this.db.prepare("DELETE FROM route_profiles").run();
-      this.db.exec("COMMIT");
-    } catch (error) {
-      rollbackProviderTransaction(this.db);
-      throw error;
-    }
-    for (const profile of profiles) {
-      this.saveRouteProfile(profile);
-    }
+      for (const profile of profiles) {
+        const previous = profile.id ? current.get(profile.id) : undefined;
+        this.writeRouteProfile({
+          ...profile,
+          routes: profile.routes.map((route) => {
+            if (route.candidateModelId !== undefined) return route;
+            const prior = previous?.find(
+              (item) =>
+                item.role === route.role &&
+                item.providerId === route.providerId &&
+                item.modelId === route.modelId,
+            );
+            return prior?.candidateModelId ? { ...route, candidateModelId: prior.candidateModelId } : route;
+          }),
+        });
+      }
+    });
   }
 
   private saveProfileRoutes(profileId: string, routes: RoleRouteConfig[]): void {
@@ -434,22 +644,37 @@ export class ProviderStore {
       throw new Error(`Model id is required for ${route.role}`);
     }
 
+    let candidateId = route.candidateModelId?.trim();
+    if (candidateId) {
+      const bound = this.db
+        .prepare("SELECT provider_id FROM provider_candidate_models WHERE id = ?")
+        .get(candidateId);
+      if (bound && bound.provider_id !== route.providerId) throw new Error("候选模型与路由服务商不匹配。");
+    } else {
+      const unique = this.db
+        .prepare(`
+        SELECT MIN(id) AS id FROM provider_candidate_models WHERE provider_id = ? AND model_id = ? HAVING COUNT(*) = 1
+      `)
+        .get(route.providerId, route.modelId.trim());
+      if (unique?.id) candidateId = String(unique.id);
+    }
     const thinkingEffort = normalizeThinkingEffort(route.thinkingEffort);
     const modelsDev = normalizeModelsDevMapping(route.modelsDevMapping);
     const manual = normalizeManualSpec(route.manualSpec);
     this.db
       .prepare(`
         INSERT INTO role_routes (
-          profile_id, role, provider_id, model_id, api_compat, thinking_effort,
+          profile_id, role, provider_id, model_id, candidate_model_id, api_compat, thinking_effort,
           models_dev_provider_key, models_dev_model_id,
           manual_context_tokens, manual_input_per_m, manual_output_per_m,
           manual_cache_read_per_m, manual_cache_write_per_m, manual_price_multiplier,
           updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(profile_id, role) DO UPDATE SET
           provider_id = excluded.provider_id,
           model_id = excluded.model_id,
+          candidate_model_id = excluded.candidate_model_id,
           api_compat = excluded.api_compat,
           thinking_effort = excluded.thinking_effort,
           models_dev_provider_key = excluded.models_dev_provider_key,
@@ -467,6 +692,7 @@ export class ProviderStore {
         route.role,
         route.providerId,
         route.modelId.trim(),
+        candidateId || null,
         route.apiCompat ?? null,
         thinkingEffort,
         modelsDev?.providerKey ?? null,
@@ -484,7 +710,7 @@ export class ProviderStore {
   private listRoutesForProfile(profileId: string): RoleRouteConfig[] {
     return this.db
       .prepare(`
-        SELECT profile_id, role, provider_id, model_id, api_compat, thinking_effort,
+        SELECT profile_id, role, provider_id, model_id, candidate_model_id, api_compat, thinking_effort,
                models_dev_provider_key, models_dev_model_id,
                manual_context_tokens, manual_input_per_m, manual_output_per_m,
                manual_cache_read_per_m, manual_cache_write_per_m, manual_price_multiplier
@@ -498,9 +724,8 @@ export class ProviderStore {
 
   private migrateProviderRequestPath(): void {
     const columns = this.db.prepare("PRAGMA table_info(provider_configs)").all() as Array<{ name: string }>;
-    if (!columns.some((column) => column.name === "request_path")) {
-      this.db.exec(`ALTER TABLE provider_configs ADD COLUMN request_path TEXT NOT NULL DEFAULT ''`);
-    }
+    if (columns.some((column) => column.name === "request_path")) return;
+    this.db.exec(`ALTER TABLE provider_configs ADD COLUMN request_path TEXT NOT NULL DEFAULT ''`);
 
     const rows = this.db.prepare("SELECT id, base_url, request_path FROM provider_configs").all() as Array<{
       id: string;
@@ -532,7 +757,7 @@ export class ProviderStore {
     this.db.exec(`UPDATE provider_configs SET version = 'v1' WHERE version IS NULL OR TRIM(version) = ''`);
   }
 
-  /** Per-provider outbound proxy URL. Empty means the global proxy setting applies. */
+  /** Per-provider outbound proxy URL. Empty means Mori does not add a proxy. */
   private migrateProviderUpstreamProxy(): void {
     const columns = this.db.prepare("PRAGMA table_info(provider_configs)").all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "upstream_proxy_url")) {
@@ -666,6 +891,19 @@ export class ProviderStore {
     );
   }
 
+  private migrateRouteCandidateIds(): void {
+    const columns = this.db.prepare("PRAGMA table_info(role_routes)").all();
+    if (columns.some((column) => column.name === "candidate_model_id")) return;
+    this.db.exec(`
+      ALTER TABLE role_routes ADD COLUMN candidate_model_id TEXT;
+      UPDATE role_routes SET candidate_model_id = (
+        SELECT MIN(c.id) FROM provider_candidate_models c
+        WHERE c.provider_id = role_routes.provider_id AND c.model_id = role_routes.model_id
+        HAVING COUNT(*) = 1
+      );
+    `);
+  }
+
   private migrateRoleRoutesApiCompat(): void {
     const columns = this.db.prepare("PRAGMA table_info(role_routes)").all() as Array<{ name: string }>;
     if (columns.some((column) => column.name === "api_compat")) {
@@ -686,7 +924,9 @@ export class ProviderStore {
     return this.db
       .prepare(`
         SELECT endpoints_json, id, name, base_url, request_path, version, api_compat, token_count_mode,
-               api_key, auth_method, credential_pool_id, upstream_proxy_url, default_model, enabled, created_at, updated_at
+               CASE WHEN api_key = '' THEN '' ELSE 'pending' END AS api_key,
+               encrypted_api_key, encrypted_upstream_proxy_url, auth_method, credential_pool_id,
+               upstream_proxy_url, default_model, enabled, created_at, updated_at
         FROM provider_configs
         ORDER BY updated_at DESC, name ASC
       `)
@@ -711,7 +951,9 @@ export class ProviderStore {
     return this.db
       .prepare(`
         SELECT endpoints_json, id, name, base_url, request_path, version, api_compat, token_count_mode,
-               api_key, auth_method, credential_pool_id, upstream_proxy_url, default_model, enabled, created_at, updated_at
+               CASE WHEN api_key = '' THEN '' ELSE 'pending' END AS api_key,
+               encrypted_api_key, encrypted_upstream_proxy_url, auth_method, credential_pool_id,
+               upstream_proxy_url, default_model, enabled, created_at, updated_at
         FROM provider_configs
         WHERE id = ?
       `)
@@ -772,16 +1014,14 @@ export class ProviderStore {
 
   // ─── Candidate Models ───────────────────────────────────────────────────────
 
-  private migrateCandidateModelsTable(): void {
-    const tables = this.db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'provider_candidate_models'")
-      .all() as Array<{ name: string }>;
-    if (tables.length > 0) return;
+  private createCandidateTable(name: "provider_candidate_models" | "provider_candidate_models_v2"): void {
     this.db.exec(`
-      CREATE TABLE provider_candidate_models (
+      CREATE TABLE ${name === "provider_candidate_models" ? "IF NOT EXISTS" : ""} ${name} (
         id TEXT PRIMARY KEY,
         provider_id TEXT NOT NULL,
         model_id TEXT NOT NULL,
+        endpoint_id TEXT NOT NULL DEFAULT 'default',
+        capabilities_json TEXT,
         base_url TEXT,
         request_path TEXT,
         version TEXT,
@@ -794,16 +1034,55 @@ export class ProviderStore {
         manual_max_output_tokens INTEGER,
         manual_supports_image_input INTEGER,
         manual_supports_reasoning INTEGER,
+        manual_supports_native_web_search INTEGER,
+        manual_supports_remote_compaction INTEGER,
         manual_input_per_m REAL,
         manual_output_per_m REAL,
         manual_cache_read_per_m REAL,
         manual_cache_write_per_m REAL,
+        manual_price_multiplier REAL,
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        FOREIGN KEY(provider_id) REFERENCES provider_configs(id) ON DELETE CASCADE,
-        UNIQUE(provider_id, model_id)
+        FOREIGN KEY(provider_id) REFERENCES provider_configs(id) ON DELETE CASCADE
       );
+    `);
+  }
+
+  /** SQLite cannot drop the old inline UNIQUE constraint. Copy columns by name, never regenerate IDs. */
+  private migrateCandidateIdentity(): void {
+    const columns = this.db.prepare("PRAGMA table_info(provider_candidate_models)").all();
+    if (!columns.some((column) => column.name === "capabilities_json"))
+      this.db.exec("ALTER TABLE provider_candidate_models ADD COLUMN capabilities_json TEXT");
+    const indexes = this.db.prepare("PRAGMA index_list(provider_candidate_models)").all();
+    const legacy = indexes.some((index) => {
+      if (!index.unique) return false;
+      const keys = this.db
+        .prepare("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+        .all(String(index.name))
+        .map((row) => row.name);
+      return keys.join(",") === "provider_id,model_id";
+    });
+    const nullableEndpoint = columns.some((column) => column.name === "endpoint_id" && !column.notnull);
+    if (legacy || nullableEndpoint) {
+      this.db.exec(
+        "UPDATE provider_candidate_models SET endpoint_id = 'default' WHERE endpoint_id IS NULL OR endpoint_id = ''",
+      );
+      this.createCandidateTable("provider_candidate_models_v2");
+      const names = this.db
+        .prepare("PRAGMA table_info(provider_candidate_models)")
+        .all()
+        .map((column) => '"' + String(column.name).replaceAll('"', '""') + '"')
+        .join(", ");
+      this.db.exec(`
+        INSERT INTO provider_candidate_models_v2 (${names}) SELECT ${names} FROM provider_candidate_models;
+        DROP TABLE provider_candidate_models;
+        ALTER TABLE provider_candidate_models_v2 RENAME TO provider_candidate_models;
+      `);
+    }
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS provider_candidate_identity
+      ON provider_candidate_models(provider_id, model_id, endpoint_id)
     `);
   }
 
@@ -859,8 +1138,7 @@ export class ProviderStore {
       name: string;
     }>;
     if (columns.some((column) => column.name === "endpoint_id")) return;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       this.db.exec(
         "ALTER TABLE provider_candidate_models ADD COLUMN endpoint_id TEXT NOT NULL DEFAULT 'default'",
       );
@@ -870,14 +1148,22 @@ export class ProviderStore {
       for (const row of rows) {
         const provider = this.getProviderRow(row.provider_id);
         if (!provider) throw new Error(`候选模型 ${row.id} 的供应商不存在。`);
+        try {
+          validateConnection(
+            row.base_url ?? provider.base_url,
+            row.request_path ?? provider.request_path,
+            normalizeApiVersion(row.version ?? provider.version),
+          );
+        } catch {
+          // Preserve malformed legacy data in place instead of copying credentials into public endpoints.
+          this.db.prepare("UPDATE provider_candidate_models SET api_compat = '' WHERE id = ?").run(row.id);
+          continue;
+        }
         const endpointId = this.ensureProviderEndpoint(provider, {
           baseUrl: row.base_url ?? provider.base_url,
           requestPath: row.request_path ?? provider.request_path,
           version: row.version ?? provider.version,
-          apiCompat:
-            row.api_compat === ""
-              ? undefined
-              : normalizeUpstreamApiCompat(row.api_compat ?? provider.api_compat),
+          apiCompat: knownProtocol(row.api_compat ?? provider.api_compat),
           tokenCountMode: normalizeProviderTokenCountMode(row.token_count_mode ?? provider.token_count_mode),
         });
         // Ambiguous legacy protocols remain visibly unresolved until explicitly selected.
@@ -885,13 +1171,13 @@ export class ProviderStore {
           .prepare(
             "UPDATE provider_candidate_models SET endpoint_id = ?, base_url = NULL, request_path = NULL, version = NULL, api_compat = ?, token_count_mode = NULL WHERE id = ?",
           )
-          .run(endpointId, row.api_compat === "" ? "" : null, row.id);
+          .run(
+            endpointId,
+            knownProtocol(row.api_compat ?? provider.api_compat) ? null : (row.api_compat ?? ""),
+            row.id,
+          );
       }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      rollbackProviderTransaction(this.db);
-      throw error;
-    }
+    });
   }
 
   private resolveEndpoint(provider: ProviderRow, endpointId: string): ProviderEndpoint {
@@ -903,8 +1189,19 @@ export class ProviderStore {
         requestPath: provider.request_path,
         version: normalizeApiVersion(provider.version),
         apiCompat: normalizeUpstreamApiCompat(provider.api_compat),
+        ...(provider.api_compat.startsWith("doubao_") ? { versionPolicy: "none" as const } : {}),
         tokenCountMode: normalizeProviderTokenCountMode(provider.token_count_mode),
       };
+    const builtin = protocolEndpoint(
+      {
+        baseUrl: provider.base_url,
+        requestPath: provider.request_path,
+        version: normalizeApiVersion(provider.version),
+        tokenCountMode: normalizeProviderTokenCountMode(provider.token_count_mode),
+      },
+      endpointId,
+    );
+    if (builtin) return builtin;
     const endpoint = (JSON.parse(provider.endpoints_json || "[]") as ProviderEndpoint[]).find(
       (entry) => entry.id === endpointId,
     );
@@ -923,15 +1220,17 @@ export class ProviderStore {
       tokenCountMode: normalizeProviderTokenCountMode(input.tokenCountMode ?? provider.token_count_mode),
     };
     const baseUrl = input.baseUrl?.trim() || provider.base_url;
-    if (!/^https?:\/\//.test(baseUrl)) throw new Error("端点地址须以 http:// 或 https:// 开头。");
+    validateConnection(baseUrl, target.requestPath, target.version);
+    if (!knownProtocol(target.apiCompat)) throw new Error("未知的端点协议，请重新选择。");
     const matches = (endpoint: ProviderEndpoint) =>
       (endpoint.baseUrl || provider.base_url) === baseUrl &&
       endpoint.requestPath === target.requestPath &&
       endpoint.version === target.version &&
+      endpoint.versionPolicy !== "none" &&
       endpoint.apiCompat === target.apiCompat &&
       normalizeProviderTokenCountMode(endpoint.tokenCountMode) === target.tokenCountMode;
     if (matches(this.resolveEndpoint(provider, "default"))) return "default";
-    const latest = this.getProviderRow(provider.id)!;
+    const latest = this.getProviderRow(provider.id) ?? fail("端点所属服务商已不存在。");
     const endpoints = JSON.parse(latest.endpoints_json || "[]") as ProviderEndpoint[];
     const existing = endpoints.find(matches);
     if (existing) return existing.id;
@@ -948,32 +1247,80 @@ export class ProviderStore {
     return endpoint.id;
   }
 
-  private candidateToView(row: CandidateModelRow): CandidateModelView {
-    const provider = this.getProviderRow(row.provider_id);
+  private candidateToView(
+    row: CandidateModelRow,
+    provider = this.getProviderRow(row.provider_id),
+  ): CandidateModelView {
     if (!provider) throw new Error(`候选模型 ${row.id} 的供应商不存在。`);
-    const endpoint = this.resolveEndpoint(provider, row.endpoint_id || "default");
+    const view = candidateRowToView(row);
+    let endpoint: ProviderEndpoint;
+    try {
+      endpoint = this.resolveEndpoint(provider, row.endpoint_id || "default");
+      validateConnection(endpoint.baseUrl, endpoint.requestPath, endpoint.version);
+    } catch {
+      // Show broken bindings for repair without exposing copied legacy URLs or falling back to another target.
+      return { ...view, endpointId: row.endpoint_id || "default", capabilities: [] };
+    }
+    // Ambiguous and unknown legacy protocols must not become Anthropic by normalization.
+    const protocol =
+      row.api_compat !== null
+        ? knownProtocol(row.api_compat)
+        : endpoint.id === "default"
+          ? knownProtocol(provider.api_compat)
+          : knownProtocol(endpoint.apiCompat);
+    if (protocol) {
+      try {
+        view.capabilities = normalizeModelCapabilities(
+          protocol,
+          row.capabilities_json === null
+            ? undefined
+            : (JSON.parse(row.capabilities_json) as ModelCapability[]),
+        );
+        view.apiCompat = protocol;
+      } catch {
+        // An incompatible or corrupt declaration stays visible for repair, but grants no capabilities.
+        view.capabilities = [];
+        delete view.apiCompat;
+      }
+    } else {
+      view.capabilities = [];
+      delete view.apiCompat;
+    }
+    let codexEfforts: ReturnType<typeof knownCodexGatewayReasoningEfforts> = [];
+    if (view.apiCompat === "openai_responses" && view.manualSpec?.supportsReasoning !== false &&
+        typeof row.codex_efforts_json === "string" &&
+        row.codex_effort_signature === codexCandidateEndpointSignature(view.modelId, endpoint, provider.base_url)) {
+      try { codexEfforts = knownCodexGatewayReasoningEfforts(JSON.parse(row.codex_efforts_json)); }
+      catch { /* Corrupt local declaration is not route capability evidence. */ }
+    }
     return {
-      ...candidateRowToView(row),
+      ...view,
+      ...(codexEfforts.length ? { codexGatewayReasoningEfforts: codexEfforts } : {}),
       endpointId: endpoint.id,
-      baseUrl: endpoint.baseUrl!,
+      baseUrl: endpoint.baseUrl || provider.base_url,
       requestPath: endpoint.requestPath,
       version: endpoint.version,
-      ...(row.api_compat !== "" ? { apiCompat: endpoint.apiCompat } : {}),
+      ...(endpoint.versionPolicy ? { versionPolicy: endpoint.versionPolicy } : {}),
       tokenCountMode: normalizeProviderTokenCountMode(endpoint.tokenCountMode),
     };
   }
 
   getCandidateModel(id: string): CandidateModelView | undefined {
-    const row = this.db.prepare("SELECT * FROM provider_candidate_models WHERE id = ?").get(id) as
-      | CandidateModelRow
-      | undefined;
+    const row = this.db.prepare(`
+      SELECT candidate.*, effort.endpoint_signature AS codex_effort_signature,
+             effort.efforts_json AS codex_efforts_json
+      FROM provider_candidate_models candidate LEFT JOIN provider_candidate_codex_efforts effort ON effort.candidate_id = candidate.id
+      WHERE candidate.id = ?
+    `).get(id) as CandidateModelRow | undefined;
     return row ? this.candidateToView(row) : undefined;
   }
 
   listCandidateModels(providerId: string): CandidateModelView[] {
+    const provider = this.getProviderRow(providerId);
+    if (!provider) return [];
     return this.db
       .prepare(`
-        SELECT endpoint_id, id, provider_id, model_id, base_url, request_path, version, api_compat, token_count_mode, display_name,
+        SELECT endpoint_id, capabilities_json, id, provider_id, model_id, base_url, request_path, version, api_compat, token_count_mode, display_name,
                models_dev_provider_key, models_dev_model_id,
                manual_context_tokens, manual_max_output_tokens,
                manual_supports_image_input, manual_supports_reasoning,
@@ -981,35 +1328,82 @@ export class ProviderStore {
                manual_supports_remote_compaction,
                manual_input_per_m, manual_output_per_m,
                manual_cache_read_per_m, manual_cache_write_per_m, manual_price_multiplier,
-               sort_order, created_at, updated_at
-        FROM provider_candidate_models
+               sort_order, created_at, updated_at,
+               effort.endpoint_signature AS codex_effort_signature, effort.efforts_json AS codex_efforts_json
+        FROM provider_candidate_models candidate LEFT JOIN provider_candidate_codex_efforts effort ON effort.candidate_id = candidate.id
         WHERE provider_id = ?
-        ORDER BY sort_order ASC, model_id ASC
+        ORDER BY sort_order ASC, model_id ASC, endpoint_id ASC, id ASC
       `)
       .all(providerId)
-      .map((row) => this.candidateToView(row as unknown as CandidateModelRow));
+      .map((row) => this.candidateToView(row as unknown as CandidateModelRow, provider));
+  }
+
+  /** The same candidate catalog as the main picker, read once for cross-provider filtering. */
+  listCandidateModelsForProviders(providerIds: readonly string[]): CandidateModelView[] {
+    if (!providerIds.length) return [];
+    const providers = new Map(this.listProviderRows().map(provider => [provider.id, provider]));
+    const rows = this.db.prepare(`
+      SELECT candidate.*, effort.endpoint_signature AS codex_effort_signature,
+             effort.efforts_json AS codex_efforts_json
+      FROM provider_candidate_models candidate
+      LEFT JOIN provider_candidate_codex_efforts effort ON effort.candidate_id = candidate.id
+      WHERE candidate.provider_id IN (SELECT value FROM json_each(?))
+      ORDER BY candidate.sort_order, candidate.model_id, candidate.endpoint_id, candidate.id
+    `).all(JSON.stringify(providerIds)) as unknown as CandidateModelRow[];
+    return rows.flatMap(row => {
+      const provider = providers.get(row.provider_id);
+      return provider ? [this.candidateToView(row, provider)] : [];
+    });
   }
 
   saveCandidateModel(input: CandidateModelInput): CandidateModelView {
-    if (!input.providerId.trim()) throw new Error("Provider ID 不能为空。");
-    if (!input.modelId.trim()) throw new Error("Model ID 不能为空。");
-    if (!this.getProviderRow(input.providerId)) {
-      throw new Error(`找不到 Provider：${input.providerId}`);
-    }
+    return this.runInTransaction(() => this.writeCandidate(input));
+  }
+
+  private nextCandidateOrder(providerId: string): number {
+    const row = this.db
+      .prepare(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM provider_candidate_models WHERE provider_id = ?",
+      )
+      .get(providerId);
+    return Number(row?.next_order ?? 0);
+  }
+
+  private writeCandidate(input: CandidateModelInput): CandidateModelView {
+    const providerId = input.providerId.trim();
+    const modelId = input.modelId.trim();
+    if (!providerId) throw new Error("Provider ID 不能为空。");
+    if (!modelId) throw new Error("Model ID 不能为空。");
+    if (input.id !== undefined && (!input.id.trim() || input.id !== input.id.trim()))
+      throw new Error("候选模型 ID 无效。");
+    const provider = this.getProviderRow(providerId);
+    if (!provider) throw new Error(`找不到 Provider：${providerId}`);
     const now = new Date().toISOString();
-    const requestedId = input.id ?? createCandidateModelId(input.providerId, input.modelId);
-    const mapping = input.modelsDevMapping;
-    const manual = input.manualSpec;
-    const existing = this.db
-      .prepare("SELECT * FROM provider_candidate_models WHERE id = ? OR (provider_id = ? AND model_id = ?)")
-      .get(requestedId, input.providerId.trim(), input.modelId.trim()) as CandidateModelRow | undefined;
-    if (existing && existing.provider_id !== input.providerId.trim())
-      throw new Error("候选模型不能跨供应商移动。");
-    const id = existing?.id ?? requestedId;
-    const provider = this.getProviderRow(input.providerId.trim())!;
+    let existing: CandidateModelRow | undefined;
+    if (input.id) {
+      existing = this.db.prepare("SELECT * FROM provider_candidate_models WHERE id = ?").get(input.id) as
+        | CandidateModelRow
+        | undefined;
+      if (existing && existing.provider_id !== providerId) throw new Error("候选模型不能跨供应商移动。");
+    } else if (input.endpointId === undefined) {
+      // Legacy writes have no ID or endpoint reference. Never guess between multiple uses.
+      const matches = this.db
+        .prepare("SELECT * FROM provider_candidate_models WHERE provider_id = ? AND model_id = ? LIMIT 2")
+        .all(providerId, modelId) as unknown as CandidateModelRow[];
+      if (matches.length > 1) throw new Error("同名模型有多个端点，请重新选择候选模型。");
+      existing = matches[0];
+    }
+    if (
+      existing &&
+      existing.api_compat !== null &&
+      !knownProtocol(existing.api_compat) &&
+      input.endpointId === undefined &&
+      input.apiCompat === undefined
+    ) {
+      throw new Error(`模型 ${modelId} 的旧路由协议与供应商默认值冲突，请确认模型协议后保存。`);
+    }
     let endpointId = input.endpointId ?? existing?.endpoint_id ?? "default";
-    // Old cloud snapshots and callers may still supply endpoint fields. Normalize them
-    // into a supplier endpoint once; current callers write only endpointId.
+    // Only old snapshots/clients carry connection fields. Materialize one reusable custom endpoint.
     if (
       input.endpointId === undefined &&
       [input.baseUrl, input.requestPath, input.version, input.apiCompat, input.tokenCountMode].some(
@@ -1024,20 +1418,38 @@ export class ProviderStore {
         apiCompat: input.apiCompat ?? current.apiCompat,
         tokenCountMode: input.tokenCountMode ?? current.tokenCountMode,
       });
+      if (!input.id && existing && existing.api_compat !== "" && endpointId !== existing.endpoint_id)
+        existing = undefined;
     }
-    if (existing?.api_compat === "" && input.endpointId === undefined && input.apiCompat === undefined) {
-      throw new Error(`模型 ${input.modelId} 的旧路由协议与供应商默认值冲突，请确认模型协议后保存。`);
-    }
-    this.resolveEndpoint(this.getProviderRow(provider.id)!, endpointId);
-    const baseUrl = null,
-      requestPath = null,
-      version = null,
-      apiCompat = null,
-      tokenCountMode = null;
+    const endpoint = this.resolveEndpoint(
+      this.getProviderRow(providerId) ?? fail("端点所属服务商已不存在。"),
+      endpointId,
+    );
+    const duplicate = this.db
+      .prepare(`
+      SELECT id FROM provider_candidate_models WHERE provider_id = ? AND model_id = ? AND endpoint_id = ?
+    `)
+      .get(providerId, modelId, endpointId);
+    if (duplicate && duplicate.id !== existing?.id)
+      throw new Error("同一服务商、模型与端点的候选已存在，请选择已有候选或另一个端点。");
+
+    const id = existing?.id ?? input.id ?? createCandidateModelId();
+    const switched = existing && existing.endpoint_id !== endpointId;
+    const previous = existing && this.candidateToView(existing);
+    const mapping = input.modelsDevMapping ?? (switched ? previous?.modelsDevMapping : undefined);
+    const manual = input.manualSpec ?? (switched ? previous?.manualSpec : undefined);
+    const displayName = input.displayName ?? (switched ? previous?.displayName : undefined);
+    const capabilities =
+      input.capabilities === undefined
+        ? previous?.apiCompat === endpoint.apiCompat
+          ? (existing?.capabilities_json ?? null)
+          : null
+        : JSON.stringify(normalizeModelCapabilities(endpoint.apiCompat, input.capabilities));
+    const order = input.sortOrder ?? existing?.sort_order ?? this.nextCandidateOrder(providerId);
     this.db
       .prepare(`
         INSERT INTO provider_candidate_models (
-          id, provider_id, model_id, base_url, request_path, version, api_compat, token_count_mode, display_name,
+          id, provider_id, model_id, endpoint_id, capabilities_json, display_name,
           models_dev_provider_key, models_dev_model_id,
           manual_context_tokens, manual_max_output_tokens,
           manual_supports_image_input, manual_supports_reasoning,
@@ -1046,14 +1458,12 @@ export class ProviderStore {
           manual_input_per_m, manual_output_per_m,
           manual_cache_read_per_m, manual_cache_write_per_m, manual_price_multiplier,
           sort_order, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT DO UPDATE SET
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
           model_id = excluded.model_id,
-          base_url = excluded.base_url,
-          request_path = excluded.request_path,
-          version = excluded.version,
-          api_compat = excluded.api_compat,
-          token_count_mode = excluded.token_count_mode,
+          endpoint_id = excluded.endpoint_id,
+          capabilities_json = excluded.capabilities_json,
+          base_url = NULL, request_path = NULL, version = NULL, api_compat = NULL, token_count_mode = NULL,
           display_name = excluded.display_name,
           models_dev_provider_key = excluded.models_dev_provider_key,
           models_dev_model_id = excluded.models_dev_model_id,
@@ -1073,14 +1483,11 @@ export class ProviderStore {
       `)
       .run(
         id,
-        input.providerId.trim(),
-        input.modelId.trim(),
-        baseUrl,
-        requestPath,
-        version,
-        apiCompat,
-        tokenCountMode,
-        input.displayName?.trim() ?? null,
+        providerId,
+        modelId,
+        endpointId,
+        capabilities,
+        displayName?.trim() ?? null,
         mapping?.providerKey?.trim() ?? null,
         mapping?.modelId?.trim() ?? null,
         manual?.contextTokens ?? null,
@@ -1094,169 +1501,161 @@ export class ProviderStore {
         manual?.cacheReadPerM ?? null,
         manual?.cacheWritePerM ?? null,
         manual?.priceMultiplier ?? null,
-        input.sortOrder ?? 0,
-        now,
+        order,
+        existing?.created_at ?? now,
         now,
       );
-    const savedRow = this.db
-      .prepare("SELECT * FROM provider_candidate_models WHERE id = ?")
-      .get(id) as unknown as CandidateModelRow;
-    this.db.prepare("UPDATE provider_candidate_models SET endpoint_id = ? WHERE id = ?").run(endpointId, id);
-    savedRow.endpoint_id = endpointId;
-    this.syncDefaultModelFromCandidates(input.providerId.trim());
-    return this.candidateToView(savedRow);
+    const endpointSignature = codexCandidateEndpointSignature(modelId, endpoint, provider.base_url);
+    if (input.codexGatewayReasoningEfforts !== undefined) {
+      const values = input.codexGatewayReasoningEfforts;
+      if (!Array.isArray(values) || values.some(value => !isCodexGatewayReasoningEffort(value)) ||
+          (values.length > 0 && (endpoint.apiCompat !== "openai_responses" || manual?.supportsReasoning === false))) {
+        throw new Error("请只登记该 Responses 端点实际支持的 Codex 推理档位。");
+      }
+      const chosen = knownCodexGatewayReasoningEfforts(values);
+      if (!chosen.length) {
+        this.db.prepare("DELETE FROM provider_candidate_codex_efforts WHERE candidate_id = ?").run(id);
+      } else {
+        this.db.prepare(`
+          INSERT INTO provider_candidate_codex_efforts (candidate_id, endpoint_signature, efforts_json)
+          VALUES (?, ?, ?) ON CONFLICT(candidate_id) DO UPDATE SET
+            endpoint_signature = excluded.endpoint_signature, efforts_json = excluded.efforts_json
+        `).run(id, endpointSignature, JSON.stringify(chosen));
+      }
+    } else {
+      this.db.prepare(`
+        DELETE FROM provider_candidate_codex_efforts WHERE candidate_id = ? AND endpoint_signature <> ?
+      `).run(id, endpointSignature);
+    }
+    this.syncDefaultModelFromCandidates(providerId);
+    return this.getCandidateModel(id) ?? fail("候选模型保存失败。");
   }
 
   deleteCandidateModel(id: string): void {
-    const existing = this.db
-      .prepare("SELECT provider_id FROM provider_candidate_models WHERE id = ?")
-      .get(id) as { provider_id: string } | undefined;
-    const result = this.db.prepare("DELETE FROM provider_candidate_models WHERE id = ?").run(id);
-    if (result.changes === 0) {
-      throw new Error(`找不到候选模型：${id}`);
-    }
-    if (existing?.provider_id) {
-      this.syncDefaultModelFromCandidates(existing.provider_id);
-    }
+    this.runInTransaction(() => {
+      const existing = this.db
+        .prepare("SELECT provider_id FROM provider_candidate_models WHERE id = ?")
+        .get(id) as { provider_id: string } | undefined;
+      if (!existing) throw new Error(`找不到候选模型：${id}`);
+      this.db.prepare("DELETE FROM provider_candidate_codex_efforts WHERE candidate_id = ?").run(id);
+      this.db.prepare("DELETE FROM provider_candidate_models WHERE id = ?").run(id);
+      this.syncDefaultModelFromCandidates(existing.provider_id, true);
+    });
   }
 
   reorderCandidateModels(providerId: string, orderedIds: string[]): void {
-    const stmt = this.db.prepare(
-      "UPDATE provider_candidate_models SET sort_order = ?, updated_at = ? WHERE id = ? AND provider_id = ?",
+    this.runInTransaction(() => {
+      const current = this.db
+        .prepare("SELECT id FROM provider_candidate_models WHERE provider_id = ?")
+        .all(providerId);
+      const ids = new Set(orderedIds);
+      if (
+        ids.size !== orderedIds.length ||
+        current.length !== orderedIds.length ||
+        current.some((candidate) => !ids.has(String(candidate.id)))
+      )
+        throw new Error("请按候选 ID 提供当前服务商的全部模型，不能重复或遗漏。");
+      const update = this.db.prepare(
+        "UPDATE provider_candidate_models SET sort_order = ?, updated_at = ? WHERE id = ? AND provider_id = ?",
+      );
+      const now = new Date().toISOString();
+      orderedIds.forEach((id, index) => {
+        update.run(index, now, id, providerId);
+      });
+      this.syncDefaultModelFromCandidates(providerId);
+    });
+  }
+
+  bulkImportCandidateModels(
+    providerId: string,
+    modelIds: string[],
+    endpointId = "default",
+  ): CandidateModelView[] {
+    return this.runInTransaction(
+      () =>
+        this.importCandidates(
+          providerId,
+          modelIds.map((id) => ({ id })),
+          endpointId,
+          false,
+        ).added,
     );
-    const now = new Date().toISOString();
-    for (let i = 0; i < orderedIds.length; i++) {
-      const id = orderedIds[i];
-      if (id) stmt.run(i, now, id, providerId);
-    }
-    this.syncDefaultModelFromCandidates(providerId);
   }
 
-  bulkImportCandidateModels(providerId: string, modelIds: string[]): CandidateModelView[] {
-    if (!this.getProviderRow(providerId)) {
-      throw new Error(`找不到 Provider：${providerId}`);
-    }
-    const results: CandidateModelView[] = [];
-    const now = new Date().toISOString();
-    const maxSortOrder =
-      (
-        this.db
-          .prepare("SELECT MAX(sort_order) as max_sort FROM provider_candidate_models WHERE provider_id = ?")
-          .get(providerId) as { max_sort: number | null } | undefined
-      )?.max_sort ?? -1;
-    let sortOrder = maxSortOrder + 1;
-    for (const modelId of modelIds) {
-      const trimmed = modelId.trim();
-      if (!trimmed) continue;
-      const id = createCandidateModelId(providerId, trimmed);
-      this.db
-        .prepare(`
-          INSERT OR IGNORE INTO provider_candidate_models (
-            id, provider_id, model_id, display_name,
-            models_dev_provider_key, models_dev_model_id,
-            manual_context_tokens, manual_max_output_tokens,
-            manual_supports_image_input, manual_supports_reasoning,
-            manual_input_per_m, manual_output_per_m,
-            manual_cache_read_per_m, manual_cache_write_per_m,
-            sort_order, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
-        `)
-        .run(id, providerId, trimmed, null, sortOrder++, now, now);
-      this.migrateCandidateModelEndpoints();
-      const row = this.db
-        .prepare("SELECT * FROM provider_candidate_models WHERE provider_id = ? AND model_id = ?")
-        .get(providerId, trimmed) as unknown as CandidateModelRow;
-      if (row) results.push(this.candidateToView(row));
-    }
-    this.syncDefaultModelFromCandidates(providerId);
-    return results;
-  }
-
-  /**
-   * Synchronize models discovered from an upstream catalog into the provider's
-   * candidate list. Existing rows keep their user-managed metadata; only a
-   * missing row or an empty display name is filled from the upstream catalog.
-   */
+  /** An upstream refresh only fills blanks on the selected endpoint. Other uses are untouched. */
   syncCandidateModels(
     providerId: string,
     models: Array<{ id: string; displayName?: string }>,
+    endpointId = "default",
   ): { models: CandidateModelView[]; changed: boolean } {
-    if (!this.getProviderRow(providerId)) {
-      throw new Error(`找不到 Provider：${providerId}`);
-    }
-    const now = new Date().toISOString();
-    const existing = new Map(
-      this.db
-        .prepare("SELECT * FROM provider_candidate_models WHERE provider_id = ?")
-        .all(providerId)
-        .map(
-          (row) =>
-            [(row as unknown as CandidateModelRow).model_id, row as unknown as CandidateModelRow] as const,
-        ),
-    );
-    let nextSortOrder =
-      ((
-        this.db
-          .prepare("SELECT MAX(sort_order) as max_sort FROM provider_candidate_models WHERE provider_id = ?")
-          .get(providerId) as { max_sort: number | null } | undefined
-      )?.max_sort ?? -1) + 1;
-    let changed = false;
-    const seenModelIds = new Set<string>();
-
-    for (const model of models) {
-      const modelId = model.id.trim();
-      if (!modelId) continue;
-      if (seenModelIds.has(modelId)) continue;
-      seenModelIds.add(modelId);
-      const displayName = model.displayName?.trim() || modelId;
-      const current = existing.get(modelId);
-      if (!current) {
-        const id = createCandidateModelId(providerId, modelId);
-        this.db
-          .prepare(`
-            INSERT INTO provider_candidate_models (
-              id, provider_id, model_id, display_name,
-              models_dev_provider_key, models_dev_model_id,
-              manual_context_tokens, manual_max_output_tokens,
-              manual_supports_image_input, manual_supports_reasoning,
-              manual_supports_native_web_search,
-              manual_supports_remote_compaction,
-              manual_input_per_m, manual_output_per_m,
-              manual_cache_read_per_m, manual_cache_write_per_m, manual_price_multiplier,
-              sort_order, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
-          `)
-          .run(id, providerId, modelId, displayName, nextSortOrder++, now, now);
-        changed = true;
-        continue;
-      }
-      if (!current.display_name?.trim()) {
-        this.db
-          .prepare("UPDATE provider_candidate_models SET display_name = ?, updated_at = ? WHERE id = ?")
-          .run(displayName, now, current.id);
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      this.migrateCandidateModelEndpoints();
-      this.syncDefaultModelFromCandidates(providerId);
-    }
-    return { models: this.listCandidateModels(providerId), changed };
+    return this.runInTransaction(() => {
+      const { changed } = this.importCandidates(providerId, models, endpointId, true);
+      return { models: this.listCandidateModels(providerId), changed };
+    });
   }
 
-  /** Keep provider.default_model aligned with the first candidate model when present. */
-  private syncDefaultModelFromCandidates(providerId: string): void {
-    const firstCandidate = this.listCandidateModels(providerId)[0];
-    if (!firstCandidate) {
-      return;
+  private importCandidates(
+    providerId: string,
+    models: Array<{ id: string; displayName?: string }>,
+    endpointId: string,
+    refresh: boolean,
+  ) {
+    const provider = this.getProviderRow(providerId);
+    if (!provider) throw new Error(`找不到 Provider：${providerId}`);
+    this.resolveEndpoint(provider, endpointId);
+    const existing = this.db.prepare(`
+      SELECT id, display_name FROM provider_candidate_models WHERE provider_id = ? AND model_id = ? AND endpoint_id = ?
+    `);
+    const insert = this.db.prepare(`
+      INSERT INTO provider_candidate_models
+        (id, provider_id, model_id, endpoint_id, display_name, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const update = this.db.prepare(
+      "UPDATE provider_candidate_models SET display_name = ?, updated_at = ? WHERE id = ?",
+    );
+    const now = new Date().toISOString();
+    let nextOrder = this.nextCandidateOrder(providerId);
+    const seen = new Set<string>();
+    const added: CandidateModelView[] = [];
+    let changed = false;
+    for (const model of models) {
+      const modelId = model.id.trim();
+      if (!modelId || seen.has(modelId)) continue;
+      seen.add(modelId);
+      const row = existing.get(providerId, modelId, endpointId) as
+        | { id: string; display_name: string | null }
+        | undefined;
+      const label = model.displayName?.trim() || modelId;
+      if (row) {
+        if (refresh && !row.display_name?.trim()) {
+          update.run(label, now, row.id);
+          changed = true;
+        }
+        continue;
+      }
+      const id = createCandidateModelId();
+      insert.run(id, providerId, modelId, endpointId, refresh ? label : null, nextOrder++, now, now);
+      if (!refresh) added.push(this.getCandidateModel(id) ?? fail("导入候选模型失败。"));
+      changed = true;
     }
+    if (changed) this.syncDefaultModelFromCandidates(providerId);
+    return { changed, added };
+  }
+
+  /** Dedicated media, embedding and triage models must never become chat defaults. */
+  private syncDefaultModelFromCandidates(providerId: string, deleting = false): void {
+    const candidates = this.listCandidateModels(providerId);
+    const firstCandidate = candidates.find(
+      (candidate) => isChatApiCompat(candidate.apiCompat) && candidate.capabilities?.includes("chat"),
+    );
     const row = this.getProviderRow(providerId);
+    if (!deleting && !candidates.length && isChatApiCompat(row?.api_compat)) return;
     if (!row) {
       return;
     }
-    const nextDefault = firstCandidate.modelId.trim();
-    if (!nextDefault || row.default_model === nextDefault) {
+    const nextDefault = firstCandidate?.modelId.trim() ?? "";
+    if (row.default_model === nextDefault) {
       return;
     }
     this.db
@@ -1265,10 +1664,27 @@ export class ProviderStore {
   }
 }
 
+/** Existing loopback servers can be keyless. A not-yet-synced remote credential must not send memory. */
+function embeddingCredentialsReady(provider: ProviderConfigView, candidate: CandidateModelView): boolean {
+  if (provider.hasApiKey) return true;
+  const hostname = new URL(candidate.baseUrl || provider.baseUrl).hostname;
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+function candidateEmbeddingBaseURL(candidate: CandidateModelView): string {
+  if (!candidate.baseUrl) throw new Error("Embedding 端点缺少服务地址。");
+  return embeddingBaseURL(
+    candidate.baseUrl,
+    candidate.requestPath,
+    candidate.version,
+    candidate.versionPolicy,
+  );
+}
+
 function providerRowToView(row: ProviderRow): ProviderConfigView {
   const provider: ProviderConfigView = {
     id: row.id,
-    endpoints: JSON.parse(row.endpoints_json || "[]") as ProviderEndpoint[],
+    endpoints: [],
     name: row.name,
     baseUrl: row.base_url,
     requestPath: row.request_path ?? "",
@@ -1279,13 +1695,26 @@ function providerRowToView(row: ProviderRow): ProviderConfigView {
     ...(row.credential_pool_id ? { credentialPoolId: row.credential_pool_id } : {}),
     defaultModel: row.default_model,
     enabled: row.enabled === 1,
-    hasApiKey: row.api_key.length > 0,
+    hasApiKey: !!(row.api_key || row.encrypted_api_key),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
-  const apiKeyPreview = previewSecret(row.api_key);
-  if (apiKeyPreview) provider.apiKeyPreview = apiKeyPreview;
-  if (row.upstream_proxy_url) provider.upstreamProxyUrl = row.upstream_proxy_url;
+  try {
+    validateConnection(provider.baseUrl, provider.requestPath, provider.version);
+    if (!provider.baseUrl) throw new Error();
+  } catch {
+    provider.baseUrl = "";
+    provider.requestPath = "";
+    provider.version = "v1";
+    provider.credentialError = "旧服务地址可能包含凭据或无效路径，请重新填写服务地址。";
+  }
+  try {
+    provider.endpoints = normalizeEndpoints(JSON.parse(row.endpoints_json || "[]") as ProviderEndpoint[]);
+  } catch {
+    provider.credentialError = "服务商端点无法安全读取，请重新配置端点。";
+  }
+  if (!knownProtocol(row.api_compat)) provider.credentialError = "旧服务商协议未知，请确认协议后再使用凭据。";
+  if (provider.credentialError) provider.enabled = false;
   return provider;
 }
 
@@ -1308,6 +1737,7 @@ function routeRowToConfig(row: RouteRow): RoleRouteConfig {
     role: row.role,
     providerId: row.provider_id,
     modelId: row.model_id,
+    ...(row.candidate_model_id ? { candidateModelId: row.candidate_model_id } : {}),
     ...(apiCompat && { apiCompat }),
     ...(effort && { thinkingEffort: effort }),
     ...(modelsDevMapping && { modelsDevMapping }),
@@ -1451,6 +1881,10 @@ function normalizeProfileRoutes(routes: RoleRouteConfig[]): RoleRouteConfig[] {
 
 function validateProviderInput(input: ProviderConfigInput): void {
   if (!input.name.trim()) throw new Error("Provider name is required.");
+  if (input.id !== undefined && (!input.id.trim() || input.id.trim() !== input.id))
+    throw new Error("服务商 ID 无效。");
+  if (input.apiCompat !== undefined && !knownProtocol(input.apiCompat))
+    throw new Error("未知的服务商协议，请重新选择。");
   if (!input.baseUrl.trim().startsWith("http://") && !input.baseUrl.trim().startsWith("https://")) {
     throw new Error("Provider baseURL must start with http:// or https://.");
   }
@@ -1458,6 +1892,11 @@ function validateProviderInput(input: ProviderConfigInput): void {
   if (requestPath && !requestPath.startsWith("/")) {
     throw new Error("请求端点须以 / 开头，例如 /anthropic。");
   }
+  validateConnection(
+    input.baseUrl.trim(),
+    normalizeRequestPath(input.requestPath),
+    normalizeApiVersion(input.version),
+  );
   const authMethod = input.authMethod ?? "api_key";
   if (!["api_key", "oauth", "auth_json", "chatgpt_subscription"].includes(authMethod)) {
     throw new Error(`Unsupported provider auth method: ${authMethod}`);
@@ -1478,19 +1917,6 @@ function normalizeProviderAuthMethod(
       return value;
     default:
       return "api_key";
-  }
-}
-
-/** Validate per-provider proxy URL; empty means "follow global proxy". */
-function normalizeProviderUpstreamProxyUrl(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return "";
-  }
-  try {
-    return parseUpstreamProxyUrl(trimmed) ?? "";
-  } catch (error) {
-    throw new Error(`无效的上游代理 URL：${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -1517,12 +1943,6 @@ function createRouteProfileId(name: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
   return `${normalizedName || "route-profile"}-${suffix}`;
-}
-
-function previewSecret(secret: string): string | undefined {
-  if (!secret) return undefined;
-  if (secret.length <= 8) return "saved";
-  return `${secret.slice(0, 4)}...${secret.slice(-4)}`;
 }
 
 function candidateRowToView(row: CandidateModelRow): CandidateModelView {
@@ -1576,13 +1996,6 @@ function candidateRowToView(row: CandidateModelRow): CandidateModelView {
     id: row.id,
     providerId: row.provider_id,
     modelId: row.model_id,
-    ...(row.base_url ? { baseUrl: row.base_url } : {}),
-    ...(row.request_path !== null ? { requestPath: row.request_path } : {}),
-    ...(row.version ? { version: row.version } : {}),
-    ...(row.api_compat ? { apiCompat: normalizeUpstreamApiCompat(row.api_compat) } : {}),
-    ...(row.token_count_mode
-      ? { tokenCountMode: normalizeProviderTokenCountMode(row.token_count_mode) }
-      : {}),
     sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1593,17 +2006,13 @@ function candidateRowToView(row: CandidateModelRow): CandidateModelView {
   return view;
 }
 
-function createCandidateModelId(providerId: string, modelId: string): string {
-  const suffix = Math.random().toString(36).slice(2, 8);
-  const normalizedProvider = providerId
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-  const normalizedModel = modelId
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-  return `cand-${normalizedProvider}-${normalizedModel}-${suffix}`;
+function codexCandidateEndpointSignature(modelId: string, endpoint: ProviderEndpoint, providerBaseUrl: string): string {
+  return createHash("sha256").update(JSON.stringify([modelId, endpoint.id, endpoint.baseUrl || providerBaseUrl,
+    endpoint.requestPath, endpoint.version, endpoint.versionPolicy, endpoint.apiCompat])).digest("hex");
+}
+
+function createCandidateModelId(): string {
+  return "cand-" + crypto.randomUUID();
 }
 
 function nativeWebSearchToNullableInt(value: boolean | undefined): number | null {
@@ -1629,21 +2038,65 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
+function knownProtocol(value: string | undefined | null): UpstreamApiCompat | undefined {
+  const protocol = normalizeUpstreamApiCompat(value);
+  return protocol === value || value === "openai" ? protocol : undefined;
+}
+
+function validateConnection(baseUrl: string | undefined, requestPath: string, version: string): void {
+  if (baseUrl) {
+    try {
+      const url = new URL(baseUrl);
+      if (
+        !["http:", "https:"].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash
+      )
+        throw new Error();
+    } catch {
+      throw new Error("端点地址须是 HTTP(S) 地址，不能包含凭据、查询参数或片段。");
+    }
+  }
+  if (
+    /[?#\\\r\n]/.test(requestPath) ||
+    /^\/\//.test(requestPath) ||
+    /(^|\/)\.{1,2}(\/|$)/.test(requestPath) ||
+    !/^[\w-][\w.-]*$/.test(version)
+  )
+    throw new Error("端点路径或版本无效，不能使用绝对地址、凭据或查询参数。");
+}
+
 function normalizeEndpoints(endpoints: readonly ProviderEndpoint[]): ProviderEndpoint[] {
   const ids = new Set<string>();
   return endpoints.map((endpoint) => {
     const id = endpoint.id.trim();
-    if (!id || id === "default" || ids.has(id)) throw new Error("端点 ID 为空、重复或使用了保留值 default。");
+    if (!id || id === "default" || id.startsWith("protocol:") || ids.has(id))
+      throw new Error("端点 ID 为空、重复或使用了保留值 default、protocol:。");
     ids.add(id);
-    if (endpoint.baseUrl && !/^https?:\/\//.test(endpoint.baseUrl.trim()))
-      throw new Error("端点地址须以 http:// 或 https:// 开头。");
+    const baseUrl = endpoint.baseUrl?.trim();
+    const requestPath = normalizeRequestPath(endpoint.requestPath);
+    const version = normalizeApiVersion(endpoint.version);
+    const apiCompat = knownProtocol(endpoint.apiCompat);
+    if (!apiCompat) throw new Error("未知的端点协议，请重新选择。");
+    if (endpoint.versionPolicy !== undefined && !["append", "none"].includes(endpoint.versionPolicy))
+      throw new Error("未知的端点版本规则。");
+    validateConnection(baseUrl, requestPath, version);
+    // An address change invalidates consent; only retain the exact origin the user approved.
+    const approved =
+      baseUrl && endpoint.credentialOrigin === new URL(baseUrl).origin
+        ? endpoint.credentialOrigin
+        : undefined;
     return {
       id,
       name: endpoint.name.trim() || id,
-      ...(endpoint.baseUrl?.trim() ? { baseUrl: endpoint.baseUrl.trim() } : {}),
-      requestPath: normalizeRequestPath(endpoint.requestPath),
-      version: normalizeApiVersion(endpoint.version),
-      apiCompat: normalizeUpstreamApiCompat(endpoint.apiCompat),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(approved ? { credentialOrigin: approved } : {}),
+      ...(endpoint.versionPolicy ? { versionPolicy: endpoint.versionPolicy } : {}),
+      requestPath,
+      version,
+      apiCompat,
       tokenCountMode: normalizeProviderTokenCountMode(endpoint.tokenCountMode),
     };
   });

@@ -24,7 +24,7 @@ export class ChatGptModelCatalogService extends AccountModelCatalogService {
         return models.map((model) => ({
           modelId: model.id,
           displayName: model.displayName || model.id,
-          reasoningEfforts: [],
+          reasoningEfforts: [...(model.codexGatewayReasoningEfforts ?? [])],
           hidden: false,
           origin: "remote" as const,
         }));

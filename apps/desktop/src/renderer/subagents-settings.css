@@ -1,0 +1,253 @@
+.subagents-settings-library {
+  gap: 18px;
+}
+
+.subagents-settings-heading {
+  flex-wrap: wrap;
+}
+
+.subagents-settings-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.subagents-settings-heading-actions > .mcp-add-button {
+  white-space: nowrap;
+}
+
+.subagents-settings-search input {
+  appearance: none;
+}
+
+.subagents-settings-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.subagents-settings-group {
+  min-width: 0;
+}
+
+.subagents-settings-group > h2 {
+  margin: 0 0 7px 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.subagents-settings-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.subagents-settings-item,
+.subagents-settings-switch {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.subagents-settings-row {
+  min-height: 40px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  color: var(--text-primary);
+  text-align: start;
+  font: inherit;
+  font-size: 13px;
+}
+
+.subagents-settings-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.subagents-settings-trigger,
+.subagents-settings-project > summary {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.subagents-settings-trigger svg,
+.subagents-settings-project > summary svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.subagents-settings-trigger[aria-expanded="true"] > svg,
+.subagents-settings-project[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.subagents-settings-trigger:hover,
+.subagents-settings-project > summary:hover {
+  background: var(--nav-hover-solid);
+}
+
+.subagents-settings-trigger:focus-visible,
+.subagents-settings-project > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.subagents-settings-details {
+  padding: 2px 9px 12px;
+}
+
+.subagents-settings-details p,
+.subagents-settings-notice,
+.subagents-settings-policies {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.subagents-settings-details .subagents-settings-model {
+  color: var(--text-muted);
+}
+
+.subagents-settings-policies summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.subagents-settings-details .models-agent-template-permissions {
+  margin: 5px 0 0;
+}
+
+.subagents-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.subagents-settings-actions > .settings-secondary-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.subagents-settings-delete:hover {
+  color: var(--danger);
+}
+
+.subagents-settings-project {
+  margin-top: 20px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.subagents-settings-project > summary::-webkit-details-marker {
+  display: none;
+}
+
+.subagents-settings-project > summary > small {
+  color: var(--text-muted);
+  min-width: 0;
+  max-width: 52%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagents-settings-project-body {
+  display: grid;
+  gap: 8px;
+  padding: 5px 9px 12px;
+}
+
+.subagents-settings-switch {
+  padding-inline: 0;
+}
+
+.subagents-settings-issue {
+  display: block;
+  color: var(--danger);
+  font-weight: 400;
+}
+
+.subagents-settings-notice {
+  margin: 0;
+}
+
+.subagents-settings-project-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.subagents-settings-project-picker > button {
+  width: min(240px, 100%);
+  min-width: 0;
+  padding-block: 5px;
+  font-size: inherit;
+}
+
+.composer-subagent-mention,
+.composer-subagents-multiagents {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.composer-subagent-mention {
+  padding: 0;
+  min-width: 0;
+}
+
+.composer-subagent-mention > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.composer-subagent-mention svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.composer-subagent-mention:hover,
+.composer-subagents-multiagents:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.composer-subagent-mention:focus-visible,
+.composer-subagents-multiagents:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.composer-subagents-multiagents {
+  align-self: end;
+  margin: 1px 5px 4px;
+  padding: 3px 6px;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+}

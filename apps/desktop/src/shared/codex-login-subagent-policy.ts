@@ -26,7 +26,18 @@ export function assertCodexLoginSubagentPolicy(input: {
   if (main && !supportsMainModelProvider(input.coreKind, main.providerId, input.isCodexLoginProvider)) {
     throw new Error("当前 Harness 无法使用 Codex Login 模型，请重新选择主模型。");
   }
-  if (input.coreKind === "codex" && main && input.isCodexLoginProvider(main.providerId)) return;
+  if (input.coreKind === "codex" && main && input.isCodexLoginProvider(main.providerId)) {
+    for (const agent of input.snapshot.agents) {
+      if (!agent.enabled || agent.agentKey === "main") continue;
+      const route = input.routes.find(entry => entry.role === agent.agentKey) ?? agent.modelRef;
+      const name = agent.displayName?.trim() || agent.agentKey;
+      if (route.providerId !== main.providerId || !input.isCodexLoginProvider(route.providerId))
+        throw new Error(`Codex Login 的 SubAgents 不能使用其他提供商：「${name}」。请停用该角色或使用当前账号中的模型。`);
+      if (route.accountId && route.accountId !== main.accountId)
+        throw new Error(`Codex Login 的 SubAgents 必须使用主会话账号：「${name}」。`);
+    }
+    return;
+  }
   const conflict = input.snapshot.agents.find((agent) => {
     if (!agent.enabled || agent.agentKey === "main") return false;
     const route = input.routes.find((entry) => entry.role === agent.agentKey);

@@ -14,6 +14,7 @@ import 'package:eco_mobile/core/storage/credential_store.dart';
 import 'package:eco_mobile/features/scheduling/schedule_editor.dart';
 import 'package:eco_mobile/features/scheduling/scheduling_providers.dart';
 import 'package:eco_mobile/features/scheduling/scheduling_screen.dart';
+import 'package:eco_mobile/features/threads/grok_quota_page.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -102,6 +103,7 @@ class Client extends EcoCenterClient {
 Widget app(Client client, Widget child) => ProviderScope(
   overrides: [
     desktopRpcProvider.overrideWithValue(DesktopRpc(client, 'desktop')),
+    grokQuotaProvider.overrideWith((ref, _) async => null),
     modelSettingsProvider.overrideWith((ref) async => null),
     workflowSettingsProvider.overrideWith(
       (ref) async => const WorkflowSettingsSnapshot(

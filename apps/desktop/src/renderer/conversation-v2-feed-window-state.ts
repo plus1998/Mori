@@ -1,8 +1,10 @@
+import { attachAgyActivityDelegations, collectAgyForwardedActivityAgents } from "../shared/agy-child-activity";
 import { encodeConversationCursor } from "@eco/shared";
 import type { ConversationMessage } from "@eco/shared";
 import {
-  FEED_MESSAGE_LIMIT, FEED_TOOL_LIMIT, FEED_RESIDENT_BYTES, isStandaloneFeedSkeletonMessage,
+  FEED_MESSAGE_LIMIT, FEED_TOOL_LIMIT, FEED_RESIDENT_BYTES, isStandaloneFeedSkeletonMessage, isMainFeedAnswer,
 } from "../shared/conversation-feed-window";
+import { isContextHandoffEventType } from "../shared/thread-run-events";
 import type { ConversationV2RendererState } from "./conversation-v2-renderer-state";
 import { boundTimelineFeedState } from "./conversation-v2-feed-scroll-state";
 
@@ -18,6 +20,11 @@ function residentBytes(value: object): number {
 
 /** Bound resident entities, not just DOM rows. A single oversized message is never silently truncated. */
 export function boundConversationFeedState(state: ConversationV2RendererState): ConversationV2RendererState {
+  const agentsWithObservations = attachAgyActivityDelegations(
+    collectAgyForwardedActivityAgents(state.agents, state.tools.values()),
+    state.tools.values(),
+  );
+  if (agentsWithObservations !== state.agents) state = { ...state, agents: agentsWithObservations };
   if (state.feedWindow?.skeleton) {
     const activeRunIds = new Set(
       [...state.runs.values()]
@@ -40,15 +47,18 @@ export function boundConversationFeedState(state: ConversationV2RendererState): 
       ...activeRunIds,
       ...(state.feedWindow.hydratedToolRunIds ?? []),
     ]);
+    const subagentIds = new Set([...state.agents.values()].filter(agent => agent.kind === "subagent")
+      .map(agent => agent.agentId));
     const finalAnswerByTurn = new Map<string, ConversationMessage>();
     const messages = new Map<string, ConversationMessage>();
     for (const message of state.messages.values()) {
-      if (message.isDeleted || message.status === "deleted") continue;
+      if (message.isDeleted || message.status === "deleted" ||
+          subagentIds.has(message.agentId ?? "") || subagentIds.has(message.agentInstanceId ?? "")) continue;
       if (isStandaloneFeedSkeletonMessage(message)) {
         messages.set(message.messageId, message);
         continue;
       }
-      if (message.role !== "assistant" || message.channel !== "answer" || message.status === "cancelled") continue;
+      if (message.status === "cancelled" || !isMainFeedAnswer(message, subagentIds)) continue;
       const previous = finalAnswerByTurn.get(message.turnId);
       if (
         !previous ||
@@ -71,7 +81,9 @@ export function boundConversationFeedState(state: ConversationV2RendererState): 
       [...state.tools].filter(([, tool]) => residentRunIds.has(tool.runId)),
     );
     const details = new Map(
-      [...state.details].filter(([, detail]) => residentRunIds.has(detail.runId)),
+      [...state.details].filter(
+        ([, detail]) => isContextHandoffEventType(detail.type) || residentRunIds.has(detail.runId),
+      ),
     );
     const toolSummaryCounts = new Map(
       [...(state.toolSummaryCounts ?? [])].filter(([runId]) => residentRunIds.has(runId)),

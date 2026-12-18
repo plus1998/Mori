@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type {
   ConversationStore,
   ThreadDeleteCommandInput,
@@ -11,6 +12,7 @@ export interface ThreadDeleteCommandResult {
 export interface ThreadDeleteCommandCoordinatorDeps {
   conversationStore: ConversationStore;
   cleanupExternalState: (threadId: string) => Promise<void>;
+  onPermanentInTransaction?: (db: DatabaseSync, threadId: string) => void;
   onDeleted?: (input: { threadId: string; workspacePath: string }) => void;
 }
 
@@ -49,7 +51,7 @@ export function createThreadDeleteCommandCoordinator(
 
     const execution = (async () => {
       await deps.cleanupExternalState(input.threadId);
-      deps.conversationStore.completeThreadDeleteCommand(input);
+      deps.conversationStore.completeThreadDeleteCommand(input, (db) => deps.onPermanentInTransaction?.(db, input.threadId));
       deps.onDeleted?.({
         threadId: input.threadId,
         workspacePath: thread.workspacePath,

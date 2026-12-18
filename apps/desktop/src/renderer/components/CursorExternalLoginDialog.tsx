@@ -77,8 +77,8 @@ export function CursorExternalLoginDialog({ account, onClose, onConnected }: {
         <header className="codex-external-header">
           <div className="codex-external-mark" aria-hidden="true"><Globe2 size={20} /></div>
           <div className="codex-external-heading">
-            <h2 id="cursor-external-login-title">{zh ? "Cursor 外部授权" : "Cursor external authorization"} · {account.name}</h2>
-            <p>{zh ? "复制链接，在你选择的浏览器中完成授权。Mori 会等待 Cursor CLI 确认登录。" : "Copy the link and authorize in your browser of choice. Mori waits for Cursor CLI to confirm sign-in."}</p>
+            <h2 id="cursor-external-login-title">{zh ? "Grok 外部授权" : "Grok external authorization"} · {account.name}</h2>
+            <p>{zh ? "复制链接，在你选择的浏览器中完成授权。Mori 会等待 Grok CLI 确认登录。" : "Copy the link and authorize in your browser of choice. Mori waits for Grok CLI to confirm sign-in."}</p>
           </div>
           <button type="button" className="codex-external-icon-button codex-external-close" aria-label={t("common.close")} onClick={onClose}><X size={17} /></button>
         </header>
@@ -97,7 +97,7 @@ export function CursorExternalLoginDialog({ account, onClose, onConnected }: {
               {t(url ? copied ? "settings.openaiAccounts.externalCopyDone" : "settings.openaiAccounts.externalCopy" : "settings.openaiAccounts.externalGenerate")}
             </button>
           </div>
-          {url && <p role="status" className="codex-external-feedback">{zh ? "等待 Cursor CLI 完成授权…" : "Waiting for Cursor CLI authorization…"}</p>}
+          {url && <p role="status" className="codex-external-feedback">{zh ? "等待 Grok CLI 完成授权…" : "Waiting for Grok CLI authorization…"}</p>}
           {connected && <p role="status" className="codex-external-feedback is-success">{t("settings.openaiAccounts.externalSignedIn")}</p>}
           {feedback && <p role="alert" className="codex-external-feedback is-error">{feedback}</p>}
         </div>

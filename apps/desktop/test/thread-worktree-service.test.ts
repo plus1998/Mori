@@ -8,6 +8,10 @@ import { promisify } from "node:util";
 import type { CommandRunner } from "@eco/workspace";
 import { ConversationStore } from "../src/main/conversation-store";
 import { ThreadWorktreeService } from "../src/main/thread-worktree-service";
+import {
+  antigravityExportName, exportAntigravityAgentFile, listAntigravityAgentFiles, mutateAntigravityAgentFile,
+} from "../src/main/antigravity-agent-files";
+import { ANTIGRAVITY_SESSION_AGENTS_MARKER } from "../src/shared/antigravity-agent-management";
 import type { ThreadSummary } from "../src/shared/ipc";
 
 const exec = promisify(execFile);
@@ -602,4 +606,279 @@ test("a switched checkout cannot discard unmerged commits on the Mori-owned bran
   expect(status.merged).toBe("git");
   expect(status.canClean).toBe(false);
   expect(status.blockingReasons?.join()).toContain("Mori 创建的分支仍有未并入的提交");
+});
+
+function fixtureTrash(f: Awaited<ReturnType<typeof fixture>>, trashItem?: (src: string) => Promise<void>) {
+  const trashed = path.join(f.root, "trash-snapshot");
+  return {
+    trashed,
+    service: new ThreadWorktreeService(f.store, runner, {
+      ...f.worktreeOptions, trashItem: trashItem ?? (async src => { await fs.rename(src, trashed); }),
+    }),
+  };
+}
+
+test("only actual project node_modules pass; manual recheck sees the last ignored path disappear", async () => {
+  const f = await fixture();
+  await fs.mkdir(path.join(f.repo, "apps", "web"), { recursive: true });
+  for (const name of ["package.json", "apps/web/package.json", "bun.lock"])
+    await fs.writeFile(path.join(f.repo, name), "{}\n");
+  await fs.writeFile(path.join(f.repo, ".gitignore"), "node_modules/\nnode_modules-backup/\ndata/\nscratch/\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "test dependency roots");
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const at = (relative: string) => path.join(record.worktreePath, relative);
+  for (const d of ["node_modules", "apps/web/node_modules", "data", "node_modules-backup", "scratch/node_modules"]) {
+    await fs.mkdir(at(d), { recursive: true });
+    await fs.writeFile(at(d + "/fixture"), "sample");
+  }
+  const previous = (await service.listManaged())[0]!;
+  expect(previous.dependencyDirs?.sort()).toEqual(["apps/web/node_modules/", "node_modules/"]);
+  expect(previous.protectedIgnoredFiles?.sort()).toEqual(["data/", "node_modules-backup/", "scratch/"]);
+  expect(previous.canClean).toBe(false);
+  // A Finder/terminal-like external change has no operation on the service itself.
+  for (const d of ["data", "node_modules-backup", "scratch"]) await fs.rename(at(d), path.join(f.root, d));
+  const refreshed = (await service.listManaged())[0]!;
+  expect(refreshed.protectedIgnoredFiles).toEqual([]);
+  expect(refreshed.canClean).toBe(true);
+  await service.cleanupManaged({ threadId: f.thread.id, worktreeId: record.id });
+  expect(await fs.exists(record.worktreePath)).toBe(false);
+  expect(await fs.readFile(path.join(trashed, "node_modules/fixture"), "utf8")).toBe("sample");
+  expect(await fs.readFile(path.join(f.root, "data/fixture"), "utf8")).toBe("sample");
+  expect(await fs.exists(f.repo)).toBe(true);
+});
+
+test("force requires a fresh complete review, retains a detached commit and preserves local files in Trash", async () => {
+  const f = await fixture();
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  await git(wt, "checkout", "--detach");
+  await commitEdit(wt, "detached.txt");
+  await fs.writeFile(path.join(wt, "draft.txt"), "one");
+  await fs.writeFile(path.join(wt, ".gitignore"), "data/\n");
+  await fs.mkdir(path.join(wt, "data"));
+  for (let i = 0; i < 12; i++) await fs.writeFile(path.join(wt, "data", String(i)), "sample");
+  const request = { threadId: f.thread.id, worktreeId: record.id };
+  const from = calls.length;
+  const review = await service.prepareManagedForceDelete(request);
+  expect(review.changedFiles).toContain("draft.txt");
+  expect(review.ignoredFiles).toHaveLength(13);
+  expect(review.ignoredFiles).toContain("data/11");
+  await fs.writeFile(path.join(wt, "draft.txt"), "two (updated externally)");
+  await expect(service.forceDeleteManaged({ ...request, expectedForceReview: review.token })).rejects.toThrow("已变化");
+  expect(await fs.exists(wt)).toBe(true);
+  const confirmed = await service.prepareManagedForceDelete(request);
+  const result = await service.forceDeleteManaged({ ...request, expectedForceReview: confirmed.token });
+  expect(result.location?.worktree?.state).toBe("removed");
+  expect(await fs.exists(wt)).toBe(false);
+  expect(await git(f.repo, "rev-parse", "refs/heads/" + confirmed.branch)).toBe(confirmed.head);
+  expect(await git(f.repo, "rev-parse", "refs/heads/" + record.branchName)).toBe(record.baseCommit);
+  expect(await fs.readFile(path.join(trashed, "draft.txt"), "utf8")).toBe("two (updated externally)");
+  expect(await fs.readFile(path.join(trashed, "data", "11"), "utf8")).toBe("sample");
+  expect(calls.slice(from).filter(a => a.includes("--force"))).toEqual([]);
+});
+
+test("force cannot bypass a Git lock and a failed Trash request restores the original working tree", async () => {
+  const f = await fixture();
+  const { service } = fixtureTrash(f, async () => { throw new Error("fixture Trash denied"); });
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const request = { threadId: f.thread.id, worktreeId: record.id };
+  await fs.writeFile(path.join(record.worktreePath, "file.txt"), "local draft");
+  await git(f.repo, "worktree", "lock", record.worktreePath);
+  await expect(service.prepareManagedForceDelete(request)).rejects.toThrow("不能强制删除");
+  await git(f.repo, "worktree", "unlock", record.worktreePath);
+  const review = await service.prepareManagedForceDelete(request);
+  await expect(service.forceDeleteManaged({ ...request, expectedForceReview: review.token })).rejects.toThrow("fixture Trash denied");
+  expect(await fs.readFile(path.join(record.worktreePath, "file.txt"), "utf8")).toBe("local draft");
+  expect(await git(record.worktreePath, "rev-parse", "HEAD")).toBe(review.head);
+});
+
+test("a directory symlink named node_modules remains a protected ignored entry", async () => {
+  const f = await fixture();
+  for (const name of ["package.json", "bun.lock"]) await fs.writeFile(path.join(f.repo, name), "{}\n");
+  await fs.writeFile(path.join(f.repo, ".gitignore"), "node_modules\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "test ignored link");
+  const { service } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const external = path.join(f.root, "external");
+  await fs.mkdir(external);
+  await fs.writeFile(path.join(external, "keep"), "outside");
+  await fs.symlink(external, path.join(record.worktreePath, "node_modules"), "dir");
+  const status = (await service.listManaged())[0]!;
+  expect(status.canClean).toBe(false);
+  expect(status.dependencyDirs).toEqual([]);
+  expect(status.protectedIgnoredFiles).toEqual(["node_modules"]);
+  expect(await fs.readFile(path.join(external, "keep"), "utf8")).toBe("outside");
+});
+
+test("a worktree that becomes normally deletable rejects an old force review", async () => {
+  const f = await fixture();
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  await commitEdit(record.worktreePath, "merged-later.txt");
+  const request = { threadId: f.thread.id, worktreeId: record.id };
+  const review = await service.prepareManagedForceDelete(request);
+  await git(f.repo, "merge", "--no-ff", record.branchName, "-m", "merge fixture");
+  expect((await service.listManaged())[0]?.canClean).toBe(true);
+  await expect(service.forceDeleteManaged({ ...request, expectedForceReview: review.token })).rejects.toThrow("普通清理");
+  await expect(service.prepareManagedForceDelete(request)).rejects.toThrow("普通清理");
+  expect(await fs.exists(record.worktreePath)).toBe(true);
+  expect(await fs.exists(trashed)).toBe(false);
+});
+
+test("Antigravity session roles reserve only the actual worktree and prevent later reuse alongside the owner", async () => {
+  const f = await fixture({ coreKind: "acp" });
+  f.store.saveThread({ ...f.thread, acpAgentId: "antigravity" });
+  f.store.saveThread({ ...f.thread, id: "thr_other", acpAgentId: "antigravity" });
+  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const physical = await fs.realpath(record.worktreePath);
+  await expect(f.service.withExclusiveAntigravityRoles(f.thread.id, await fs.realpath(f.repo), async () => {})).rejects.toThrow("独占");
+  let entered!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const release = new Promise<void>(resolve => { finish = resolve; });
+  const reserving = f.service.withExclusiveAntigravityRoles(f.thread.id, physical, commit => commit(async () => {
+    entered();
+    await release;
+  }));
+  await started;
+  const attaching = f.service.attach("thr_other", record.id);
+  finish();
+  await reserving;
+  await expect(attaching).rejects.toThrow("会话专用");
+  expect((await f.service.resolve(f.thread.id)).cwd).toBe(physical);
+  expect((await fs.readdir(physical)).some(name => name.startsWith("mori-antigravity"))).toBe(false);
+  f.store.saveThread({ ...f.thread, id: "thr_direct", workspacePath: physical, acpAgentId: "antigravity" });
+  await expect(f.service.resolve("thr_direct")).rejects.toThrow("会话专用");
+  const nested = path.join(physical, "packages", "fixture");
+  await fs.mkdir(nested, { recursive: true });
+  f.store.saveThread({ ...f.thread, id: "thr_nested", workspacePath: nested, acpAgentId: "antigravity" });
+  await expect(f.service.resolve("thr_nested")).rejects.toThrow("会话专用");
+  await expect(f.service.assertAntigravityProjectAccess(nested)).rejects.toThrow("会话专用");
+  const sibling = path.join(path.dirname(physical), path.basename(physical) + "-neighbor");
+  await fs.mkdir(sibling);
+  await expect(f.service.assertAntigravityProjectAccess(sibling)).resolves.toBeUndefined();
+});
+
+test("known Agy export conflicts leave the worktree shareable and do not remove an existing owner", async () => {
+  const f = await fixture({ coreKind: "acp" });
+  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const physical = await fs.realpath(record.worktreePath);
+  const marker = path.join(record.gitDirectory!, ANTIGRAVITY_SESSION_AGENTS_MARKER);
+  const role = { id: "existing-review-role", name: "A sample role", description: "Synthetic", prompt: "Read only." };
+  const agentsDir = path.join(f.repo, ".agents", "agents");
+  await fs.mkdir(agentsDir, { recursive: true });
+  const name = antigravityExportName(role.id);
+  await fs.writeFile(path.join(agentsDir, name + ".md"), "---\nname: " + name + "\nsubagent: true\n---\nExisting");
+  const exportRole = () => f.service.withExclusiveAntigravityRoles(f.thread.id, physical, commit =>
+    exportAntigravityAgentFile({ projectPath: f.repo, workspacePath: physical, exclusiveWorktree: true },
+      "session", role, commit));
+  await expect(exportRole()).rejects.toThrow("already exists");
+  expect(await fs.exists(marker)).toBe(false);
+
+  const source = path.join(physical, "atomic-source.txt");
+  const dest = path.join(physical, "atomic-dest.txt");
+  await fs.writeFile(source, "source");
+  await fs.writeFile(dest, "existing");
+  const conflictAtCommit = () => f.service.withExclusiveAntigravityRoles(f.thread.id, physical,
+    commit => commit(() => fs.link(source, dest), { atomicNoOverwrite: true }));
+  await expect(conflictAtCommit()).rejects.toMatchObject({ code: "EEXIST" });
+  expect(await fs.exists(marker)).toBe(false);
+  expect(await fs.readFile(dest, "utf8")).toBe("existing");
+
+  let wroteRole = false;
+  await expect(f.service.withExclusiveAntigravityRoles(f.thread.id, physical,
+    commit => commit(async () => { wroteRole = true; }),
+    async () => {
+      expect(await fs.readFile(marker, "utf8")).toBe(f.thread.id);
+      throw new Error("occupied before commit");
+    })).rejects.toThrow("occupied before commit");
+  expect(wroteRole).toBe(false);
+  expect(await fs.exists(marker)).toBe(false);
+
+  await f.service.withExclusiveAntigravityRoles(f.thread.id, physical, commit => commit(async () => {}));
+  await expect(conflictAtCommit()).rejects.toMatchObject({ code: "EEXIST" });
+  expect(await fs.readFile(marker, "utf8")).toBe(f.thread.id);
+});
+
+test("removing the last Agy draft releases the worktree; an identical project-native role remains intact", async () => {
+  const f = await fixture({ coreKind: "acp" });
+  f.store.saveThread({ ...f.thread, acpAgentId: "antigravity" });
+  f.store.saveThread({ ...f.thread, id: "thread_b", acpAgentId: "antigravity" });
+  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const workspacePath = await fs.realpath(record.worktreePath);
+  const ctx = { projectPath: f.repo, workspacePath, exclusiveWorktree: true };
+  const marker = path.join(record.gitDirectory!, ANTIGRAVITY_SESSION_AGENTS_MARKER);
+  const shared = "---\nname: shared\nsubagent: true\n---\nShared project definition";
+  const sharedPaths = [f.repo, workspacePath].map(base => path.join(base, ".agents", "agents", "shared.md"));
+  for (const file of sharedPaths) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, shared);
+  }
+  const add = (id: string) => f.service.withExclusiveAntigravityRoles(f.thread.id, workspacePath, commit =>
+    exportAntigravityAgentFile(ctx, "session", { id, name: id, description: "", prompt: "Review notes." }, commit));
+  const drop = async (name: string) => {
+    const row = (await listAntigravityAgentFiles(ctx)).agents.find(x => x.name === name)!;
+    return f.service.withExclusiveAntigravityRoles(f.thread.id, workspacePath, commit =>
+      mutateAntigravityAgentFile(ctx, "delete", row.ref, commit));
+  };
+  const first = await add("first-draft");
+  const last = await add("last-draft");
+  await drop(first.name);
+  expect(await fs.readFile(marker, "utf8")).toBe(f.thread.id);
+  await expect(f.service.attach("thread_b", record.id)).rejects.toThrow("会话专用");
+  await drop(last.name);
+  expect(await fs.exists(marker)).toBe(false);
+  expect((await f.service.attach("thread_b", record.id)).location?.worktree?.id).toBe(record.id);
+  for (const file of sharedPaths) expect(await fs.readFile(file, "utf8")).toBe(shared);
+});
+
+for (const privatePath of [".mori/agy-disabled/.agents/agents/parked.md", ".agents/agents/local-only.md"]) {
+  test(`removing an Agy draft keeps the reservation while ${privatePath} remains`, async () => {
+    const f = await fixture({ coreKind: "acp" });
+    f.store.saveThread({ ...f.thread, id: "thread_b", acpAgentId: "antigravity" });
+    const record = (await f.service.create(f.thread.id)).location!.worktree!;
+    const workspacePath = await fs.realpath(record.worktreePath);
+    const ctx = { projectPath: f.repo, workspacePath, exclusiveWorktree: true };
+    const draft = await f.service.withExclusiveAntigravityRoles(f.thread.id, workspacePath, commit =>
+      exportAntigravityAgentFile(ctx, "session", { id: "synthetic-review", name: "Review", description: "", prompt: "Review." }, commit));
+    const roleFile = path.join(workspacePath, privatePath);
+    await fs.mkdir(path.dirname(roleFile), { recursive: true });
+    await fs.writeFile(roleFile, "---\nname: private-review\nsubagent: true\n---\nRead-only role definition");
+    const row = (await listAntigravityAgentFiles(ctx)).agents.find(x => x.name === draft.name)!;
+    await f.service.withExclusiveAntigravityRoles(f.thread.id, workspacePath, commit =>
+      mutateAntigravityAgentFile(ctx, "delete", row.ref, commit));
+    expect(await fs.exists(draft.filePath)).toBe(false);
+    expect(await fs.exists(roleFile)).toBe(true);
+    await expect(f.service.attach("thread_b", record.id)).rejects.toThrow("会话专用");
+  });
+}
+
+test("restoring the last parked Agy project role releases a provably shared checkout", async () => {
+  const f = await fixture({ coreKind: "acp" });
+  f.store.saveThread({ ...f.thread, id: "thread_b", acpAgentId: "antigravity" });
+  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const workspacePath = await fs.realpath(record.worktreePath);
+  const accountDir = path.join(f.root, "synthetic-account");
+  await fs.mkdir(accountDir);
+  const ctx = { projectPath: f.repo, workspacePath, exclusiveWorktree: true, accountDir, accountId: "fake-agy" };
+  const rel = path.join(".agents", "agents", "shared.md");
+  const shared = "---\nname: project-reader\nsubagent: true\n---\nShared project definition";
+  for (const root of [f.repo, workspacePath]) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+    await fs.writeFile(path.join(root, rel), shared);
+  }
+  const row = (await listAntigravityAgentFiles(ctx)).agents.find(x => x.filePath === path.join(workspacePath, rel))!;
+  expect(row.canDisable).toBe(true);
+  const parked = await f.service.withExclusiveAntigravityRoles(f.thread.id, workspacePath, commit =>
+    mutateAntigravityAgentFile(ctx, "disable", row.ref, commit));
+  const dormant = (await listAntigravityAgentFiles(ctx)).agents.find(x => x.filePath === parked.filePath)!;
+  expect(dormant.canRestore).toBe(true);
+  await f.service.withExclusiveAntigravityRoles(f.thread.id, workspacePath, commit =>
+    mutateAntigravityAgentFile(ctx, "restore", dormant.ref, commit));
+  expect(await fs.readFile(path.join(workspacePath, rel), "utf8")).toBe(shared);
+  expect(await fs.exists(path.join(record.gitDirectory!, ANTIGRAVITY_SESSION_AGENTS_MARKER))).toBe(false);
+  expect((await f.service.attach("thread_b", record.id)).location?.worktree?.id).toBe(record.id);
 });

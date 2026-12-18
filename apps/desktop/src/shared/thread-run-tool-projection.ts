@@ -136,6 +136,9 @@ export function projectThreadRunToolMetadata(
     ...(tool.subagentConversationId?.trim() && {
       subagentConversationId: tool.subagentConversationId.trim(),
     }),
+    ...(tool.agyDelegatedSessionId !== undefined && { agyDelegatedSessionId: tool.agyDelegatedSessionId }),
+    ...(tool.agyDelegationRole && { agyDelegationRole: tool.agyDelegationRole }),
+    ...(tool.agyDelegationPrompt && { agyDelegationPrompt: tool.agyDelegationPrompt }),
     ...(codemode && { codemode }),
     ...(tool.sendMessage && { sendMessage: tool.sendMessage }),
   };

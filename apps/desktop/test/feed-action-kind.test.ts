@@ -306,11 +306,11 @@ test("summarizeRunningActionGroup summarizes concurrent running commands, reads,
     resolveActionKind({ toolName: "Agent" }),
   ];
   expect(summarizeRunningActionGroup(mixed, tZh)).toEqual({
-    label: "正在读取 2 个文件和正在调用 1 个子 Agent",
+    label: "正在读取 2 个文件和正在调用 1 个 SubAgents",
     icon: "read",
   });
   expect(summarizeRunningActionGroup(mixed, tEn)).toEqual({
-    label: "Reading 2 files and Calling 1 subagent",
+    label: "Reading 2 files and Calling 1 SubAgents",
     icon: "read",
   });
 });

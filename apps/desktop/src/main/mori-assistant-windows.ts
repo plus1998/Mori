@@ -345,6 +345,10 @@ export class MoriAssistantWindows {
     tick();
   }
 
+  isPanelSender(webContentsId: number): boolean {
+    return !!this.panel && !this.panel.isDestroyed() && this.panel.webContents.id === webContentsId;
+  }
+
   isPetSender(webContentsId: number): boolean {
     return !!this.ball && !this.ball.isDestroyed() && this.ball.webContents.id === webContentsId;
   }

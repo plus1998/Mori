@@ -656,6 +656,13 @@ export class PromptImageFileStore {
     return buffer;
   }
 
+  /** Resolve only managed originals. V2 previews and caller-provided paths are not originals. */
+  async historicalImagePath(image: unknown): Promise<string | undefined> {
+    if (!isPromptImageAttachmentRecord(image) || !isPromptImageContentRef(image.contentRef)) return undefined;
+    const filePath = this.contentObjectPath(image.contentRef.trim(), image.mediaType);
+    return await this.fileExists(filePath) ? filePath : undefined;
+  }
+
   private contentObjectPath(contentRef: string, mediaType: PromptImageAttachment["mediaType"]): string {
     return path.join(
       this.rootDir,

@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
-import { createUpstreamFetchController } from "@eco/gateway";
+import { createUpstreamFetchController, withDirectUpstreamFetch } from "@eco/gateway";
 import {
   assertApiCompatCompatibleWithProviderPath,
   IncompatibleApiCompatError,
+  isMediaApiCompat,
+  supportsModelCapability,
   isMessagesOnlyRequestPath,
   normalizeUpstreamApiCompat,
   resolveUpstreamApiCompat,
@@ -18,6 +20,7 @@ export const CODEX_AUTH_MODELS_UNAVAILABLE_ERROR =
   "ChatGPT Login（auth.json）没有上游 /v1/models 接口，模型列表来自 codex-rs models.json，请在「模型设置 → ChatGPT Login」中刷新。";
 
 import type { ThinkingEffort } from "../shared/ipc";
+import { assertEndpointCredentialOrigin } from "../shared/provider-endpoints";
 import type {
   ListUpstreamModelsRequest,
   ListUpstreamModelsResult,
@@ -25,7 +28,6 @@ import type {
   RoleRouteTestResult,
   TestProviderConnectionRequest,
   TestProviderConnectionResult,
-  TestRoleRouteItem,
   TestRoleRoutesRequest,
   TestRoleRoutesResult,
   UpstreamModelOption,
@@ -41,12 +43,9 @@ import { parseSystemOneChoiceAnswer, postSystemOneRequest } from "./system-one-r
 import type { ProviderStore } from "./provider-store";
 import {
   formatUpstreamFetchError,
-  headersToLoggable,
   logUpstream,
   logUpstreamError,
   parseJsonForLog,
-  redactSecret,
-  truncateForLog,
 } from "./upstream-log";
 import { buildProviderDirectUpstreamHeaders } from "./upstream-request-headers";
 
@@ -59,7 +58,7 @@ export interface ProviderCompatRoutingInfo {
   /** This code path always uses OpenAI-style model discovery. */
   modelsDiscoveryApi: "openai-get-v1-models";
   /** How agent/provider tests call the upstream. */
-  chatApi: "anthropic-v1-messages" | "openai-v1-responses" | "openai-v1-chat-completions" | "system-one";
+  chatApi: "anthropic-v1-messages" | "openai-v1-responses" | "openai-v1-chat-completions" | "system-one" | "openai-v1-embeddings";
   requestPath: string;
   chatUrl: string;
   modelsListUrl: string;
@@ -70,8 +69,6 @@ export interface ProviderCompatRoutingInfo {
 export async function listProviderUpstreamModels(
   store: ProviderStore,
   request: ListUpstreamModelsRequest,
-  upstreamUserAgent?: string,
-  globalProxyUrl?: string,
 ): Promise<ListUpstreamModelsResult> {
   logUpstream("models-list-request", {
     providerId: request.providerId,
@@ -116,16 +113,15 @@ export async function listProviderUpstreamModels(
     hasApiKey: Boolean(resolved.apiKey.trim()),
   });
 
-  // Per-provider proxy wins; falls back to the global outbound proxy.
-  const proxyUrl = resolved.upstreamProxyUrl || globalProxyUrl;
-  return withUpstreamProxyFetch(proxyUrl, fetch, (fetcher) =>
+  const proxyUrl = resolved.upstreamProxyUrl;
+  const target = { apiCompat: resolved.apiCompat, baseUrl: routing.modelsListUrl };
+  return withModelFetch(target, proxyUrl, fetch, (fetcher) =>
     fetchUpstreamModelsFromCredentials(
       resolved.baseUrl,
       resolved.apiKey,
       resolved.requestPath,
       { ...(request.providerId && { providerId: request.providerId }), routing },
       resolved.apiCompat,
-      upstreamUserAgent,
       resolved.version,
       fetcher,
     ),
@@ -136,8 +132,6 @@ export async function testProviderConnection(
   store: ProviderStore,
   request: TestProviderConnectionRequest,
   fetcher: typeof fetch = fetch,
-  upstreamUserAgent?: string,
-  globalProxyUrl?: string,
 ): Promise<TestProviderConnectionResult> {
   const resolved = resolveProviderCredentials(store, request);
   if (!resolved.ok) {
@@ -149,6 +143,9 @@ export async function testProviderConnection(
     return resolved;
   }
 
+  if (isMediaApiCompat(resolved.apiCompat)) {
+    return { ok: false, error: "多媒体端点只能在已保存的候选卡片上手动确认测试。" };
+  }
   const modelId = request.defaultModel?.trim();
   if (!modelId) {
     logUpstream("provider-test-error", {
@@ -160,8 +157,9 @@ export async function testProviderConnection(
     return { ok: false, error: "请先选择要测试的模型。" };
   }
 
-  const testResult = await withUpstreamProxyFetch(
-    resolved.upstreamProxyUrl || globalProxyUrl,
+  const testResult = await withModelFetch(
+    resolved,
+    resolved.upstreamProxyUrl,
     fetcher,
     (activeFetcher) =>
       postUpstreamCompatTest(
@@ -176,7 +174,6 @@ export async function testProviderConnection(
         },
         resolveRouteTestThinkingEffort(request.thinkingEffort),
         activeFetcher,
-        upstreamUserAgent,
       ),
   );
   if (testResult.ok) {
@@ -206,8 +203,6 @@ export async function testRoleRoutes(
   store: ProviderStore,
   request: TestRoleRoutesRequest,
   fetcher: typeof fetch = fetch,
-  upstreamUserAgent?: string,
-  globalProxyUrl?: string,
 ): Promise<TestRoleRoutesResult> {
   const resultsByRole = new Map<string, RoleRouteTestResult>();
   const groups = new Map<string, RouteTestGroup>();
@@ -245,11 +240,34 @@ export async function testRoleRoutes(
       continue;
     }
 
-    const apiCompat = resolveUpstreamApiCompat(
-      route.apiCompat ? normalizeUpstreamApiCompat(route.apiCompat) : undefined,
-      provider.apiCompat,
-    );
-    const dedupeKey = buildRouteTestDedupeKey(provider.id, modelId, apiCompat);
+    let apiCompat: UpstreamApiCompat;
+    let target = provider;
+    let identity = "";
+    try {
+      const matches = (store.listCandidateModels?.(provider.id) ?? []).filter((candidate) =>
+        route.candidateModelId ? candidate.id === route.candidateModelId : candidate.modelId === modelId);
+      if (matches.length > 1) throw new Error("同名模型有多个端点，请重新选择具体的候选模型。");
+      const selected = matches[0];
+      if (route.candidateModelId && !selected) throw new Error("候选模型已移除或不属于当前服务商。");
+      if (selected) {
+        if (selected.modelId !== modelId || !selected.apiCompat || !selected.baseUrl ||
+            !supportsModelCapability(selected, "chat") || (route.apiCompat && route.apiCompat !== selected.apiCompat)) {
+          throw new Error("所选对话模型或协议已更改，请重新选择。");
+        }
+        assertEndpointCredentialOrigin(provider, selected);
+        identity = selected.id;
+        apiCompat = selected.apiCompat;
+        target = { ...provider, baseUrl: selected.baseUrl, requestPath: selected.requestPath ?? "",
+          version: selected.version || "v1", apiCompat };
+      } else {
+        apiCompat = resolveUpstreamApiCompat(route.apiCompat, provider.apiCompat);
+      }
+    } catch (error) {
+      resultsByRole.set(route.role, { role: route.role, modelId, ok: false,
+        error: error instanceof Error ? error.message : "请选择有效的对话模型。" });
+      continue;
+    }
+    const dedupeKey = JSON.stringify([identity, buildRouteTestDedupeKey(provider.id, modelId, apiCompat)]);
     const existing = groups.get(dedupeKey);
     if (existing) {
       existing.roles.push(route.role);
@@ -257,7 +275,7 @@ export async function testRoleRoutes(
     }
 
     groups.set(dedupeKey, {
-      provider,
+      provider: target,
       modelId,
       apiCompat,
       thinkingEffort: resolveRouteTestThinkingEffort(route.thinkingEffort),
@@ -277,11 +295,12 @@ export async function testRoleRoutes(
       modelId: group.modelId,
       ...(labelRole && { role: labelRole }),
     };
-    const testResult = await withUpstreamProxyFetch(
-      group.provider.upstreamProxyUrl || globalProxyUrl,
+    const testResult = await withModelFetch(
+      testInput,
+      group.provider.upstreamProxyUrl,
       fetcher,
       (activeFetcher) =>
-        postUpstreamCompatTest(testInput, group.thinkingEffort, activeFetcher, upstreamUserAgent),
+        postUpstreamCompatTest(testInput, group.thinkingEffort, activeFetcher),
     );
 
     const shared: RoleRouteTestResult = testResult.ok
@@ -335,9 +354,12 @@ async function postUpstreamCompatTest(
     role?: string;
   },
   thinkingEffort: ThinkingEffort,
-  fetcher: typeof fetch,
-  upstreamUserAgent?: string,
+  transport: typeof fetch,
 ): Promise<MessagesTestResult> {
+  // A successful response must come from this saved endpoint, never a redirect target.
+  const fetcher = ((url: RequestInfo | URL, init?: RequestInit) =>
+    transport(url, { ...init, redirect: "error" })) as typeof fetch;
+  const sanitize = (value: string) => redactEcho(value, input.apiKey);
   let effectivePath: string;
   try {
     effectivePath = resolveRequestPathForApiCompat(input.requestPath, input.apiCompat);
@@ -346,6 +368,20 @@ async function postUpstreamCompatTest(
       return { ok: false, error: error.message };
     }
     throw error;
+  }
+  if (isMediaApiCompat(input.apiCompat)) return { ok: false, error: "多媒体端点请使用候选模型的专用测试。" };
+  if (input.apiCompat === "openai_embeddings") {
+    const startedAt = Date.now();
+    try {
+      const { embeddingBaseURL, embeddings } = await import("./embedding-client");
+      const baseURL = embeddingBaseURL(input.baseUrl, effectivePath, input.version);
+      const client = embeddings({ baseURL, model: input.modelId, dimension: 0 },
+        () => ({ apiKey: input.apiKey }), AbortSignal.timeout(PROVIDER_TEST_TIMEOUT_MS), fetcher);
+      const vector = await client.embedQuery("Mori");
+      return { ok: true, reply: "Embedding · " + vector.length, elapsedMs: Date.now() - startedAt };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
   if (input.apiCompat === "system_one") {
     const startedAt = Date.now();
@@ -399,7 +435,6 @@ async function postUpstreamCompatTest(
   const requestHeaders = buildProviderDirectUpstreamHeaders({
     apiKey: input.apiKey,
     apiCompat: input.apiCompat,
-    ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
   });
 
   logUpstream("provider-test-start", {
@@ -411,7 +446,6 @@ async function postUpstreamCompatTest(
     url: upstreamUrl,
     model: input.modelId,
     hasApiKey: Boolean(input.apiKey.trim()),
-    apiKeyPreview: input.apiKey.trim() ? redactSecret(input.apiKey) : undefined,
     requestBody,
   });
 
@@ -465,13 +499,12 @@ async function postUpstreamCompatTest(
       status: response.status,
       ok: response.ok,
       elapsedMs,
-      headers: headersToLoggable(response.headers),
       preferStream,
     });
 
     if (!response.ok) {
       const raw = responseText ?? (await response.text());
-      const error = formatUpstreamError(response.status, raw);
+      const error = sanitize(formatUpstreamError(response.status, raw));
       logUpstream("provider-test-error", {
         providerId: input.providerId,
         role: input.role,
@@ -479,7 +512,6 @@ async function postUpstreamCompatTest(
         status: response.status,
         elapsedMs,
         error,
-        bodyRaw: truncateForLog(raw),
       });
       return { ok: false, error, elapsedMs };
     }
@@ -493,7 +525,7 @@ async function postUpstreamCompatTest(
     });
 
     if (parsed.upstreamError) {
-      const error = `上游错误：${parsed.upstreamError}`;
+      const error = sanitize(`上游错误：${parsed.upstreamError}`);
       logUpstream("provider-test-error", {
         providerId: input.providerId,
         role: input.role,
@@ -506,7 +538,7 @@ async function postUpstreamCompatTest(
       return { ok: false, error, elapsedMs };
     }
 
-    const reply = parsed.reply;
+    const reply = parsed.reply ? sanitize(parsed.reply) : "";
     if (!reply) {
       const error = "上游未返回可识别的 assistant 文本。";
       logUpstream("provider-test-error", {
@@ -526,7 +558,6 @@ async function postUpstreamCompatTest(
       role: input.role,
       elapsedMs,
       model: input.modelId,
-      replyPreview: truncateForLog(reply),
       replyLength: reply.length,
       apiCompat: input.apiCompat,
       preferStream,
@@ -545,7 +576,7 @@ async function postUpstreamCompatTest(
       });
       return { ok: false, error: "请求超时，请检查 baseURL 与网络。", elapsedMs };
     }
-    const message = formatUpstreamFetchError(error);
+    const message = sanitize(formatUpstreamFetchError(error));
     logUpstream("provider-test-error", {
       providerId: input.providerId,
       role: input.role,
@@ -613,11 +644,10 @@ export function buildResponsesInputTokensUrl(
   baseUrl: string,
   requestPath?: string,
   version?: string,
+  versionPolicy?: "append" | "none",
 ): string {
-  return `${buildProviderRequestBaseUrl(
-    baseUrl,
-    resolveRequestPathForApiCompat(requestPath, "openai_responses"),
-  )}/${normalizeApiVersion(version)}/responses/input_tokens`;
+  const root = buildProviderRequestBaseUrl(baseUrl, resolveRequestPathForApiCompat(requestPath, "openai_responses"));
+  return root + (versionPolicy === "none" ? "" : "/" + normalizeApiVersion(version)) + "/responses/input_tokens";
 }
 
 /** OpenAI Responses runtime/test URL. */
@@ -813,6 +843,13 @@ export function describeProviderCompatRouting(
     throw error;
   }
 
+  if (apiCompat === "openai_embeddings") {
+    return {
+      apiCompat, modelsDiscoveryApi: "openai-get-v1-models", chatApi: "openai-v1-embeddings",
+      requestPath: path, modelsListUrl, compatNotes: [],
+      chatUrl: buildMessagesUrl(baseUrl, path, ver).replace(/\/messages$/, "/embeddings"),
+    };
+  }
   if (apiCompat === "system_one") {
     return {
       apiCompat,
@@ -821,7 +858,7 @@ export function describeProviderCompatRouting(
       requestPath: path,
       chatUrl: buildMessagesUrl(baseUrl.trim(), path, ver).replace(/\/messages$/, "/systemone"),
       modelsListUrl,
-      compatNotes: ["SystemOne 决策协议，仅用于审批；模型列表返回 models。"],
+      compatNotes: ["SystemOne 决策协议，可用于 IM 分诊。模型列表返回 models。"],
     };
   }
   const chatUrl =
@@ -872,7 +909,6 @@ export async function fetchUpstreamModelsFromCredentials(
   requestPath?: string,
   logContext?: { providerId?: string; routing?: ProviderCompatRoutingInfo },
   apiCompat: UpstreamApiCompat = "anthropic",
-  upstreamUserAgent?: string,
   version?: string,
   fetcher: typeof fetch = fetch,
 ): Promise<ListUpstreamModelsResult> {
@@ -903,7 +939,6 @@ export async function fetchUpstreamModelsFromCredentials(
       buildProviderDirectUpstreamHeaders({
         apiKey,
         apiCompat,
-        ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
       }),
     ),
   });
@@ -911,14 +946,15 @@ export async function fetchUpstreamModelsFromCredentials(
   try {
     const response = await fetcher(modelsUrl, {
       method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(PROVIDER_TEST_TIMEOUT_MS),
       headers: buildProviderDirectUpstreamHeaders({
         apiKey,
         apiCompat,
-        ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
       }),
     });
 
-    const raw = await response.text();
+    const raw = redactEcho(await response.text(), apiKey);
     if (!response.ok) {
       const error = formatUpstreamError(response.status, raw);
       logUpstreamError("models-list-error", {
@@ -928,7 +964,6 @@ export async function fetchUpstreamModelsFromCredentials(
         status: response.status,
         apiSurface: "openai-v1-models",
         compatNotes: logContext?.routing?.compatNotes,
-        bodyPreview: truncateForLog(raw),
         error,
       });
       return { ok: false, error };
@@ -944,7 +979,6 @@ export async function fetchUpstreamModelsFromCredentials(
         providerId: logContext?.providerId,
         url: modelsUrl,
         error,
-        bodyPreview: truncateForLog(raw),
       });
       return { ok: false, error };
     }
@@ -959,7 +993,6 @@ export async function fetchUpstreamModelsFromCredentials(
         url: modelsUrl,
         apiSurface: "openai-v1-models",
         error,
-        bodyPreview: truncateForLog(raw),
       });
       return { ok: false, error };
     }
@@ -1086,12 +1119,17 @@ function resolveRouteTestThinkingEffort(value: string | undefined): ThinkingEffo
   return ROUTE_TEST_THINKING_EFFORT;
 }
 
+function redactEcho(value: string, key: string) {
+  // Some gateways echo the submitted credential in the upstream error body.
+  return key && (key.length >= 6 || value === key) ? value.replaceAll(key, "[redacted]") : value;
+}
+
 function redactRequestHeaders(headers: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase();
     if (lower === "x-api-key" || lower === "authorization") {
-      result[key] = redactSecret(value);
+      result[key] = "[redacted]";
       continue;
     }
     result[key] = value;
@@ -1131,6 +1169,13 @@ function resolveProviderCredentials(
       };
     }
     const resolvedBaseUrl = (baseUrl || provider.baseUrl).trim();
+    if (baseUrl && provider.baseUrl && !inlineApiKey) {
+      try {
+        if (new URL(baseUrl).origin !== new URL(provider.baseUrl).origin) {
+          return { ok: false, error: "禁止向未授权地址发送已保存的凭据，请先保存端点并确认目标地址。" };
+        }
+      } catch { return { ok: false, error: "服务商地址无效，请检查后重试。" }; }
+    }
     if (!resolvedBaseUrl) {
       return {
         ok: false,
@@ -1184,9 +1229,42 @@ function resolveProviderCredentials(
   };
 }
 
+export function isLoopbackEndpoint(address: string): boolean {
+  // URL canonicalizes abbreviated IPv4 and expanded IPv6, including mapped IPv4.
+  const host = URL.parse(address)?.hostname;
+  if (!host) return false;
+  return (
+    host === "localhost" ||
+    host === "localhost." ||
+    host === "[::1]" ||
+    /^127\.\d+\.\d+\.\d+$/.test(host) ||
+    /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(host)
+  );
+}
+
+/** Local embeddings can carry memory and document text. Decide before constructing
+ * a proxy at any entry point, including discovery and connection tests. */
+export function withModelFetch<T>(
+  target: { apiCompat: UpstreamApiCompat; baseUrl: string },
+  proxyUrl: string | undefined,
+  fallbackFetcher: typeof fetch,
+  run: (fetcher: typeof fetch) => Promise<T>,
+): Promise<T> {
+  if (target.apiCompat === "openai_embeddings" && isLoopbackEndpoint(target.baseUrl)) {
+    // Preserve an injected test transport or the already-direct provider probe.
+    return fallbackFetcher === fetch ? withDirectUpstreamFetch(run) : run(fallbackFetcher);
+  }
+  // Chat model probes and the production gateway share a direct-by-default policy.
+  // Remote embedding keeps its existing transport when no provider proxy is present.
+  if (target.apiCompat !== "openai_embeddings" && !proxyUrl?.trim() && fallbackFetcher === fetch) {
+    return withDirectUpstreamFetch(run);
+  }
+  return withUpstreamProxyFetch(proxyUrl, fallbackFetcher, run);
+}
+
 /**
  * Run `run` with a fetcher that routes through `proxyUrl` (per-provider proxy
- * or the global outbound proxy). Without a proxy, `fallbackFetcher` is used as-is.
+ * when configured). Otherwise leave the caller's transport untouched.
  */
 export async function withUpstreamProxyFetch<T>(
   proxyUrl: string | undefined,

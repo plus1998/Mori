@@ -3,15 +3,19 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   type GeneratedImageFile,
-  type ImageGenerationAccount,
   IMAGE_GENERATION_REQUEST_TIMEOUT_MS,
+  type ImageGenerationAccount,
+  type ImageGenerationCapability,
   ImageGenerationError,
   type ImageGenerationProvider,
   type ImageGenerationToolInput,
+  imageProviderForProtocol,
 } from "../shared/image-generation";
-import type { ImageGenerationClientConfig } from "./image-generation-store";
 import { isValidCustomImageSize, supportsCustomImageDimensions } from "../shared/image-generation-presets";
 import { CodexImageBatchError } from "./codex-image-service";
+import type { ImageGenerationClientConfig } from "./image-generation-store";
+import type { ResolvedMediaCandidate } from "./media-candidates";
+import { withUpstreamProxyFetch } from "./provider-models";
 
 /** Login-route generation settings: the chat model drives the request, the image model drives the image tool. */
 export interface CodexImageGenerationOptions {
@@ -72,8 +76,13 @@ export async function generateImagesToWorkspace(input: {
     options: CodexImageGenerationOptions,
   ) => Promise<ImagePayload[]>;
 }): Promise<GeneratedImageFile[]> {
-  const args = normalizeToolInput(input.toolInput, input.config.provider, input.config.supportsImageToImage,
-    supportsCustomImageDimensions(input.config.model));
+  input.signal?.throwIfAborted();
+  const args = normalizeToolInput(
+    input.toolInput,
+    input.config.provider,
+    input.config.supportsImageToImage,
+    supportsCustomImageDimensions(input.config.model),
+  );
   const inputImages =
     args.input_images && args.input_images.length > 0
       ? await loadInputImages(args.input_images, input.workspacePath, input.config.provider)
@@ -93,9 +102,7 @@ export async function generateImagesToWorkspace(input: {
           : (() => {
               throw new ImageGenerationError("codex_unavailable", "Codex 登录生图服务尚未初始化。");
             })()
-        : input.config.provider === "gemini"
-          ? await generateGemini(input.config, args, inputImages, input.signal)
-          : await generateOpenAi(input.config, args, inputImages, input.signal);
+        : await generateApiImages(input.config, args, inputImages, input.signal);
   } catch (error) {
     if (error instanceof CodexImageBatchError) {
       const partial = await writeImages(error.payloads, {
@@ -280,11 +287,94 @@ async function loadInputImages(
   return loaded;
 }
 
-async function generateOpenAi(
+type ImageRequest = (url: string, init: RequestInit) => Promise<Response>;
+
+/** One proxy, cancellation signal and deadline cover both generation and image downloads. */
+async function generateApiImages(
   config: ImageGenerationClientConfig,
   args: NormalizedToolInput,
   inputImages: LoadedInputImage[],
   signal?: AbortSignal,
+): Promise<ImagePayload[]> {
+  const timeout = AbortSignal.timeout(IMAGE_GENERATION_REQUEST_TIMEOUT_MS);
+  const cancellation = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    cancellation.throwIfAborted();
+    return await withUpstreamProxyFetch(config.proxyUrl, fetch, async (fetcher) => {
+      const request: ImageRequest = (url, init) => {
+        cancellation.throwIfAborted();
+        return fetcher(url, { ...init, redirect: "error", signal: cancellation });
+      };
+      const result =
+        config.provider === "gemini"
+          ? await generateGemini(config, args, inputImages, request)
+          : await generateOpenAi(config, args, inputImages, request);
+      cancellation.throwIfAborted();
+      return result;
+    });
+  } catch (error) {
+    if (cancellation.aborted) throw new ImageGenerationError("timeout", "创意绘画请求超时或已取消。");
+    if (error instanceof ImageGenerationError) {
+      // Providers sometimes echo authorization headers or keys in error messages and request IDs.
+      const redact = (text: string) => (config.apiKey ? text.replaceAll(config.apiKey, "[redacted]") : text);
+      throw new ImageGenerationError(
+        error.code,
+        redact(error.message).slice(0, 2000),
+        error.providerStatus,
+        error.requestId ? redact(error.requestId).slice(0, 200) : undefined,
+      );
+    }
+    throw new ImageGenerationError(
+      "network_error",
+      config.proxyUrl
+        ? "创意绘画代理请求失败，请检查服务商和代理配置。"
+        : "创意绘画网络请求失败，请检查服务商地址与网络。",
+    );
+  }
+}
+
+/** Invoked only by the explicitly confirmed, potentially billable candidate test. No files or history. */
+export async function testImageCandidate(
+  route: ResolvedMediaCandidate,
+  signal: AbortSignal,
+  capability: ImageGenerationCapability = route.capabilities.includes("image_generation")
+    ? "image_generation"
+    : "image_edit",
+): Promise<void> {
+  if (!route.capabilities.includes(capability) || !route.apiKey?.trim())
+    throw new ImageGenerationError("invalid_config", "请检查所选模型的绘画能力和服务商凭据。");
+  const config: ImageGenerationClientConfig = {
+    profileId: route.candidateModelId,
+    profileName: route.providerName,
+    provider: imageProviderForProtocol(route.apiCompat),
+    endpoint: route.endpoint.replace(/\/+$/, ""),
+    model: route.modelId,
+    chatModel: "",
+    supportsImageToImage: route.capabilities.includes("image_edit"),
+    apiKey: route.apiKey,
+    ...(route.proxyUrl ? { proxyUrl: route.proxyUrl } : {}),
+  };
+  const images =
+    capability === "image_edit"
+      ? [
+          {
+            bytes: Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "base64",
+            ),
+            mimeType: "image/png",
+            fileName: "test.png",
+          },
+        ]
+      : [];
+  await generateApiImages(config, { prompt: "Draw a small blue circle on white.", count: 1 }, images, signal);
+}
+
+async function generateOpenAi(
+  config: ImageGenerationClientConfig,
+  args: NormalizedToolInput,
+  inputImages: LoadedInputImage[],
+  request: ImageRequest,
 ): Promise<ImagePayload[]> {
   const base = config.endpoint.replace(/\/images\/(?:generations|edits)\/?$/i, "");
   if (inputImages.length > 0) {
@@ -302,18 +392,14 @@ async function generateOpenAi(
         image.fileName,
       );
     }
-    const response = await providerFetch(
-      endpoint,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${config.apiKey}`,
-        },
-        body: form,
+    const response = await request(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
       },
-      signal,
-    );
-    return readOpenAiImagePayloads(response, args.count, signal);
+      body: form,
+    });
+    return readOpenAiImagePayloads(response, args.count, request);
   }
 
   const endpoint = `${base}/images/generations`;
@@ -324,25 +410,21 @@ async function generateOpenAi(
     ...(args.size ? { size: args.size } : {}),
     ...(args.quality ? { quality: args.quality } : {}),
   };
-  const response = await providerFetch(
-    endpoint,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
+  const response = await request(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${config.apiKey}`,
+      "Content-Type": "application/json",
     },
-    signal,
-  );
-  return readOpenAiImagePayloads(response, args.count, signal);
+    body: JSON.stringify(body),
+  });
+  return readOpenAiImagePayloads(response, args.count, request);
 }
 
 async function readOpenAiImagePayloads(
   response: Response,
   expectedCount: number,
-  signal?: AbortSignal,
+  request: ImageRequest,
 ): Promise<ImagePayload[]> {
   const json = await readProviderJson(response);
   if (!response.ok) throw providerHttpError(response, json);
@@ -356,7 +438,7 @@ async function readOpenAiImagePayloads(
       continue;
     }
     if (typeof entry.url === "string" && entry.url) {
-      images.push(await fetchProviderImage(entry.url, signal));
+      images.push(await fetchProviderImage(entry.url, request));
     }
   }
   if (images.length !== expectedCount) {
@@ -372,9 +454,9 @@ async function generateGemini(
   config: ImageGenerationClientConfig,
   args: NormalizedToolInput,
   inputImages: LoadedInputImage[],
-  signal?: AbortSignal,
+  request: ImageRequest,
 ): Promise<ImagePayload[]> {
-  const base = config.endpoint.replace(/\/models(?:\/.*)?$/i, "");
+  const base = config.endpoint.replace(/\/models(?:\/[^/]+:generateContent)?\/?$/i, "");
   const endpoint = `${base}/models/${encodeURIComponent(config.model)}:generateContent`;
   const imageConfig = {
     ...(args.size ? { imageSize: args.size } : {}),
@@ -389,24 +471,20 @@ async function generateGemini(
     })),
     { text: args.prompt },
   ];
-  const response = await providerFetch(
-    endpoint,
-    {
-      method: "POST",
-      headers: {
-        "x-goog-api-key": config.apiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig: {
-          responseModalities: ["IMAGE"],
-          ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
-        },
-      }),
+  const response = await request(endpoint, {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": config.apiKey,
+      "Content-Type": "application/json",
     },
-    signal,
-  );
+    body: JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig: {
+        responseModalities: ["IMAGE"],
+        ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
+      },
+    }),
+  });
   const json = await readProviderJson(response);
   if (!response.ok) throw providerHttpError(response, json);
   const images: ImagePayload[] = [];
@@ -443,39 +521,18 @@ async function generateGemini(
   return images;
 }
 
-async function providerFetch(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timeout")), IMAGE_GENERATION_REQUEST_TIMEOUT_MS);
-  const abort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", abort, { once: true });
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } catch (error) {
-    if (controller.signal.aborted) {
-      throw new ImageGenerationError("timeout", "创意绘画请求超时或已取消。");
-    }
-    throw new ImageGenerationError(
-      "network_error",
-      `创意绘画网络请求失败：${error instanceof Error ? error.message : String(error)}`,
-    );
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", abort);
-  }
-}
-
 async function readProviderJson(response: Response): Promise<Record<string, unknown>> {
   const text = await response.text();
   try {
     const value = JSON.parse(text) as unknown;
     if (isRecord(value)) return value;
   } catch {
-    // Report a bounded response below.
+    // Raw gateway errors can include credentials and request data.
   }
   if (!response.ok) {
-    return { error: { message: text.slice(0, 2_000) || `HTTP ${response.status}` } };
+    return { error: { message: `HTTP ${response.status}` } };
   }
-  throw new ImageGenerationError("invalid_response", `供应商返回了非 JSON 响应：${text.slice(0, 300)}`);
+  throw new ImageGenerationError("invalid_response", "供应商返回了非 JSON 响应。");
 }
 
 function providerHttpError(response: Response, json: Record<string, unknown>): ImageGenerationError {
@@ -491,20 +548,20 @@ function providerHttpError(response: Response, json: Record<string, unknown>): I
         ? "rate_limited"
         : "provider_error";
   const requestId = response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? undefined;
-  return new ImageGenerationError(code, message.slice(0, 2_000), response.status, requestId);
+  return new ImageGenerationError(code, message, response.status, requestId);
 }
 
-async function fetchProviderImage(url: string, signal?: AbortSignal): Promise<ImagePayload> {
+async function fetchProviderImage(url: string, request: ImageRequest): Promise<ImagePayload> {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     throw new ImageGenerationError("invalid_response", "供应商返回了无效图片 URL。");
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
     throw new ImageGenerationError("unsafe_image_url", "供应商图片 URL 必须是 HTTP 或 HTTPS 地址。");
   }
-  const response = await providerFetch(parsed.toString(), { method: "GET" }, signal);
+  const response = await request(parsed.toString(), { method: "GET" });
   if (!response.ok) {
     throw new ImageGenerationError("image_download_failed", `下载供应商图片失败：HTTP ${response.status}`);
   }

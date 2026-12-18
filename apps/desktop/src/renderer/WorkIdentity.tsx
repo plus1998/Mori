@@ -3,15 +3,15 @@ import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type CreateWorkAssistantInput, WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
-import type { MoriAvatarSettings as Portrait } from "../shared/mori-avatar";
+import type { WorkAvatarImage } from "../shared/mori-avatar";
 import { SettingsButton, SettingsInput, SettingsTextarea } from "./components/SettingsControls";
-import { MoriAvatarSettings } from "./MoriAvatarSettings";
-import { WorkPortrait } from "./WorkPortrait";
+import { WorkAvatarSettings } from "./WorkAvatarSettings";
 
 export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCreated(id: string): void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState("");
-  const [avatar, setAvatar] = useState<Portrait | null>(null);
+  const [avatar, setAvatar] = useState<WorkAvatarImage | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [role, setRole] = useState({ roleTitle: "", description: "", instructions: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -23,7 +23,7 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     event.stopPropagation();
-    if (busy || !name.trim() || !role.roleTitle.trim()) return;
+    if (busy || avatarBusy || !name.trim() || !role.roleTitle.trim()) return;
     setBusy(true);
     setError("");
     try {
@@ -54,8 +54,14 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
           </button>
         </header>
         <div className="work-create-body">
+          <WorkAvatarSettings
+            name={name}
+            value={avatar}
+            disabled={busy || avatarBusy}
+            onBusyChange={setAvatarBusy}
+            onChange={setAvatar}
+          />
           <div className="work-create-identity">
-            <WorkPortrait size={54} name={name} avatar={avatar} />
             <label>
               {moriOperatorUiText("昵称")}
               <SettingsInput
@@ -77,10 +83,6 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
               />
             </label>
           </div>
-          <details>
-            <summary>{moriOperatorUiText("更换头像")}</summary>
-            <MoriAvatarSettings value={avatar} onChange={setAvatar} workName={name} />
-          </details>
           <div className="work-create-presets">
             <span>{moriOperatorUiText("可选模板")}</span>
             {Object.entries(WORK_ASSISTANT_TEMPLATES)
@@ -132,7 +134,7 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
           <SettingsButton
             type="submit"
             variant="primary"
-            disabled={busy || !name.trim() || !role.roleTitle.trim()}
+            disabled={busy || avatarBusy || !name.trim() || !role.roleTitle.trim()}
           >
             {busy ? "创建中…" : "创建并配置"}
           </SettingsButton>

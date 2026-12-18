@@ -402,3 +402,25 @@ test("Web-only login survives restart, renews independently and never becomes Co
     expect((await reopened.listAccounts())[0]?.imageQuota).toBeUndefined();
   } finally { reopened.dispose(); }
 });
+
+test("checking a Login role's configured account uses local state only", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "eco-openai-local-role-account-"));
+  tempDirs.push(root);
+  let nativeCalls = 0;
+  const native = async () => {
+    nativeCalls++;
+    throw new Error("unexpected native catalog request");
+  };
+  const service = new OpenAIAccountService(root, "synthetic-codex", undefined, undefined, undefined, native);
+  try {
+    await service.initialize({ startBackground: false });
+    const account = await service.createAccount({ name: "Fixture local", proxyMode: "direct" });
+    expect(service.isLoginSubagentAccountAvailable(account.id)).toBe(false);
+    await service.setAuthJson(account.id, authJson({ refreshToken: "synthetic", lastRefresh: FRESH_STAMP, accountId: "fake-stable-account" }));
+    expect(service.isLoginSubagentAccountAvailable(account.id)).toBe(true);
+    expect(service.isLoginSubagentAccountAvailable("another-id")).toBe(false);
+    expect(nativeCalls).toBe(0);
+  } finally {
+    await service.dispose();
+  }
+});

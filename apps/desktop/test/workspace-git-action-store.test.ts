@@ -1,9 +1,12 @@
 import { beforeEach, expect, test } from "bun:test";
 import {
   beginWorkspaceGitAction,
+  cancelWorkspaceGitGeneration,
   clearWorkspaceGitAction,
+  getCommitMessageGenerationFailureLabel,
   getWorkspaceGitActionSnapshot,
   getWorkspaceGitCommitEntryLabel,
+  isWorkspaceGitActionCurrent,
   planWorkspaceGitActionSettlement,
   resetWorkspaceGitActionStore,
   setWorkspaceGitActionPhase,
@@ -161,4 +164,47 @@ test("settlement plans a single refresh even if callers later fail onSuccess", (
   expect(refreshCount).toBe(1);
   expect(settlement.shouldClose).toBe(false);
   expect(settlement.errorMessage).toBe("push failed");
+});
+
+test("cancelling releases the exact workspace token before aborting its pending generation", async () => {
+  const calls: string[] = [];
+  const cancel = async (requestId: string) => {
+    calls.push(requestId);
+    return true;
+  };
+  const old = requireOperationId(beginWorkspaceGitAction("/proj-a", "generating", "old-request"));
+  expect(isWorkspaceGitActionCurrent("/proj-a", old, "generating")).toBe(true);
+  expect(cancelWorkspaceGitGeneration("/other", old, cancel)).toBe(false);
+  expect(cancelWorkspaceGitGeneration("/proj-a", old + 1, cancel)).toBe(false);
+  expect(cancelWorkspaceGitGeneration("/proj-a", old, cancel)).toBe(true);
+  expect(getWorkspaceGitActionSnapshot("/proj-a")).toBeNull();
+  expect(isWorkspaceGitActionCurrent("/proj-a", old)).toBe(false);
+
+  const next = requireOperationId(beginWorkspaceGitAction("/proj-a", "generating", "new-request"));
+  // A stale generate response or finally cannot advance or clear the replacement.
+  expect(setWorkspaceGitActionPhase("/proj-a", old, "committing")).toBe(false);
+  expect(clearWorkspaceGitAction("/proj-a", old)).toBe(false);
+  expect(cancelWorkspaceGitGeneration("/proj-a", old, cancel)).toBe(false);
+  expect(getWorkspaceGitActionSnapshot("/proj-a")).toEqual({
+    phase: "generating",
+    operationId: next,
+    generationRequestId: "new-request",
+  });
+  await Promise.resolve();
+  expect(calls).toEqual(["old-request"]);
+
+  expect(setWorkspaceGitActionPhase("/proj-a", next, "committing")).toBe(true);
+  expect(cancelWorkspaceGitGeneration("/proj-a", next, cancel)).toBe(false);
+  expect(getWorkspaceGitActionSnapshot("/proj-a")).toEqual({ phase: "committing", operationId: next });
+  await Promise.resolve();
+  expect(calls).toEqual(["old-request"]);
+});
+
+test("maps stable generation failures to safe actionable copy", () => {
+  expect(getCommitMessageGenerationFailureLabel("timeout")).toContain("timed out");
+  expect(getCommitMessageGenerationFailureLabel("reasoning_only")).toContain("reasoning");
+  expect(getCommitMessageGenerationFailureLabel("authentication")).toContain("Providers");
+  expect(getCommitMessageGenerationFailureLabel("request_failed", 502)).toContain("HTTP 502");
+  expect(getCommitMessageGenerationFailureLabel("request_failed", 900)).not.toContain("900");
+  expect(getCommitMessageGenerationFailureLabel("timeout", 504)).not.toContain("504");
 });

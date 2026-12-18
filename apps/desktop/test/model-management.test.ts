@@ -6,6 +6,7 @@ import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { ProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { AccountModelCatalogService } from "../src/main/account-model-catalog";
 import { listProviderUpstreamModels, testProviderConnection } from "../src/main/provider-models";
 import { ModelManagementService, type ModelManagementBackend } from "../src/main/model-management-service";
@@ -20,7 +21,7 @@ afterEach(async () => {
 async function setup() {
   const db = new DatabaseSync(":memory:");
   cleanup.push(() => db.close());
-  const store = new ProviderStore(db);
+  const store = new ProviderStore(db, testProviderCodec);
   store.initialize();
   const provider = store.saveProvider({
     name: "Test",
@@ -71,7 +72,7 @@ async function setup() {
     listUpstreamModels: (id) => listProviderUpstreamModels(store, { providerId: id }),
     saveModel: async (input) => store.saveCandidateModel(input),
     deleteModel: async (id) => store.deleteCandidateModel(id),
-    importModels: (id, ids) => store.bulkImportCandidateModels(id, ids),
+    importModels: (id, ids, endpointId) => store.bulkImportCandidateModels(id, ids, endpointId),
     reorderModels: (id, ids) => store.reorderCandidateModels(id, ids),
     testProvider: (id, modelId) =>
       testProviderConnection(store, { providerId: id, defaultModel: modelId, thinkingEffort: "off" }),
@@ -93,7 +94,7 @@ test("provider partial updates persist credentials, endpoint settings and omitte
     enabled: false,
     apiKey: "secret-management-test",
     apiCompat: provider.apiCompat,
-    upstreamProxyUrl: provider.upstreamProxyUrl,
+    upstreamProxyUrl: "http://private-user:private-password@localhost:9999",
     name: provider.name,
   });
   const result = JSON.stringify([updated, await service.invoke("list_providers", {})]);
@@ -295,4 +296,41 @@ test("work conversation Hub cannot discover or call Mori model management", asyn
   });
   expect(denied.error).toMatchObject({ code: expect.any(Number), message: expect.any(String) });
   expect(denied.result).toBeUndefined();
+});
+
+test("model tools require stable IDs across same-name endpoints and block automatic media tests", async () => {
+  const { backend, service, store, provider } = await setup();
+  const providerId = provider.id;
+  const input = { providerId, modelId: "shared" };
+  const calls: string[] = [];
+  backend.testProvider = async (_provider, _name, id) => {
+    calls.push(id || "fallback");
+    return { ok: true, reply: "test" };
+  };
+  await service.invoke("save_model", { ...input, endpointId: "default", displayName: "Chat" });
+  await service.invoke("import_models", {
+    providerId, endpointId: "protocol:openai_audio_speech", modelIds: ["shared", "shared"],
+  });
+  const [chat, speech] = store.listCandidateModels(providerId);
+  if (!chat || !speech) throw new Error("Expected two endpoint bindings");
+  expect(chat.capabilities).toContain("chat");
+  expect(speech.capabilities).toEqual(["tts"]);
+  for (const name of ["delete_model", "save_model", "test_provider"]) {
+    await expect(service.invoke(name, input)).rejects.toThrow("candidateModelId");
+    await expect(service.invoke(name, { ...input, candidateModelId: "missing" })).rejects.toThrow("不存在");
+  }
+  await expect(service.invoke("test_provider", { ...input, candidateModelId: speech.id })).rejects.toThrow("手动确认");
+  await expect(service.invoke("delete_model", {
+    ...input, modelId: "stale", candidateModelId: chat.id,
+  })).rejects.toThrow("不匹配");
+  expect(calls).toEqual([]);
+  await service.invoke("test_provider", { ...input, candidateModelId: chat.id });
+  expect(calls).toEqual([chat.id]);
+  await service.invoke("save_model", { ...input, candidateModelId: speech.id, displayName: "Voice" });
+  expect(store.getCandidateModel(chat.id)?.displayName).toBe("Chat");
+  expect(store.getCandidateModel(speech.id)?.displayName).toBe("Voice");
+  await service.invoke("reorder_models", { providerId, candidateModelIds: [speech.id, chat.id] });
+  expect(store.listCandidateModels(providerId).map((m) => m.id)).toEqual([speech.id, chat.id]);
+  await service.invoke("delete_model", { ...input, candidateModelId: speech.id });
+  expect(store.listCandidateModels(providerId).map((m) => m.id)).toEqual([chat.id]);
 });

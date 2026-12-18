@@ -1,5 +1,5 @@
 import { normalizeApiVersion, normalizeRequestPath } from "./provider-router.js";
-import { parseUpstreamProxyUrl, type UpstreamProxyRoute } from "./upstream-proxy.js";
+import { parseUpstreamProxyUrl } from "./upstream-proxy.js";
 import type { GatewayConfig, GatewayProvider } from "./types.js";
 
 const DEFAULT_PORT = 18_765;
@@ -21,6 +21,8 @@ function parseProvidersFromEnv(): GatewayProvider[] | null {
 }
 
 export function normalizeProvider(provider: GatewayProvider): GatewayProvider {
+  // Config/env/PUT are not request-scope authority. The embedded caller adds
+  // private scope after this normalization, separately from provider data.
   if (!provider.id?.trim()) {
     throw new Error("Gateway provider id is required");
   }
@@ -45,14 +47,19 @@ export function normalizeProvider(provider: GatewayProvider): GatewayProvider {
           throw new Error(`Gateway provider ${provider.id}: invalid endpoint for ${modelId}`);
         }
         return [modelId, {
-          ...upstream,
+          upstreamKind: upstream.upstreamKind,
+          ...(upstream.tokenCountMode && { tokenCountMode: upstream.tokenCountMode }),
+          ...(upstream.versionPolicy === "append" || upstream.versionPolicy === "none" ? { versionPolicy: upstream.versionPolicy } : {}),
           baseUrl: trimTrailingSlash(baseUrl),
           requestPath: normalizeRequestPath(upstream.requestPath),
           version: normalizeApiVersion(upstream.version),
         }];
       }))
     : undefined;
-  const { requestPath: _ignoredRequestPath, modelMaxOutputTokens: _ignoredMax, upstreamProxyUrl: _ignoredProxy, ...rest } = provider;
+  const {
+    requestPath: _ignoredRequestPath, modelMaxOutputTokens: _ignoredMax, upstreamProxyUrl: _ignoredProxy,
+    managedClaudeRequest: _internalMarker, ...rest
+  } = provider;
   return {
     ...rest,
     baseUrl: trimTrailingSlash(provider.baseUrl),
@@ -65,34 +72,6 @@ export function normalizeProvider(provider: GatewayProvider): GatewayProvider {
     ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
     ...(modelMaxOutputTokens ? { modelMaxOutputTokens } : {}),
   };
-}
-
-/**
- * Per-provider proxy routes for the outbound fetch controller.
- * Providers without a proxy contribute no entry (global proxy fallback applies).
- * When two providers share an origin, the last provider wins.
- */
-export function buildProviderProxyRoutes(
-  providers: readonly GatewayProvider[],
-): UpstreamProxyRoute[] {
-  const byOrigin = new Map<string, string>();
-  for (const provider of providers) {
-    const proxyUrl = parseUpstreamProxyUrl(provider.upstreamProxyUrl);
-    if (!proxyUrl) {
-      continue;
-    }
-    for (const baseUrl of [
-      provider.baseUrl,
-      ...Object.values(provider.modelUpstreams ?? {}).map((model) => model.baseUrl),
-    ]) {
-      try {
-        byOrigin.set(new URL(baseUrl).origin, proxyUrl);
-      } catch {
-        // The normalizer reports invalid configured endpoints before routing.
-      }
-    }
-  }
-  return [...byOrigin.entries()].map(([origin, proxyUrl]) => ({ origin, proxyUrl }));
 }
 
 function normalizeModelMaxOutputTokens(
@@ -144,11 +123,5 @@ export function loadGatewayConfig(): GatewayConfig {
   }
 
   const providers = parseProvidersFromEnv() ?? defaultProviders();
-  const proxyRaw = process.env.ECO_GATEWAY_PROXY_URL?.trim();
-  return {
-    host,
-    port,
-    providers,
-    ...(proxyRaw ? { upstreamProxyUrl: proxyRaw } : {}),
-  };
+  return { host, port, providers };
 }

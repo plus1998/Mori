@@ -125,6 +125,9 @@ function normalizeFileTarget(value: unknown): TaskPanelSessionFileTarget | undef
   if (typeof record.line === "number" && Number.isFinite(record.line)) {
     target.line = Math.trunc(record.line);
   }
+  if (target.line && typeof record.endLine === "number" && Number.isSafeInteger(record.endLine) && record.endLine >= target.line) {
+    target.endLine = record.endLine;
+  }
   if (typeof record.column === "number" && Number.isFinite(record.column)) {
     target.column = Math.trunc(record.column);
   }

@@ -9,7 +9,7 @@ export const ECO_AGENT_BROWSER_ALLOWED_TOOL = `mcp__${ECO_AGENT_BROWSER_MCP_SERV
 /** Skill frontmatter name and folder shared by all runtimes. */
 export const MORI_AGENT_BROWSER_SKILL_NAME = "mori-agent-browser";
 export const MORI_BROWSER_PLUGIN_NAME = "mori";
-export const MORI_CLAUDE_BROWSER_SKILL_NAME = `${MORI_BROWSER_PLUGIN_NAME}:${MORI_AGENT_BROWSER_SKILL_NAME}`;
+export const MORI_BROWSER_PLUGIN_SKILL_NAME = `${MORI_BROWSER_PLUGIN_NAME}:${MORI_AGENT_BROWSER_SKILL_NAME}`;
 export const LEGACY_ECO_AGENT_BROWSER_SKILL_NAME = "eco-agent-browser";
 
 /** Old managed installs must not be injected alongside the renamed built-in skill. */
@@ -17,7 +17,7 @@ export function isBuiltinAgentBrowserSkillName(name: string): boolean {
   return (
     name === MORI_AGENT_BROWSER_SKILL_NAME ||
     name === LEGACY_ECO_AGENT_BROWSER_SKILL_NAME ||
-    name === MORI_CLAUDE_BROWSER_SKILL_NAME
+    name === MORI_BROWSER_PLUGIN_SKILL_NAME
   );
 }
 

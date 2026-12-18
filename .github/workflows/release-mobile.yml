@@ -1,0 +1,246 @@
+name: Release Mobile (Android)
+
+on:
+  push:
+    tags:
+      - "mobile-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing mobile tag to build and publish (e.g. mobile-v1.0.1 or mobile-v1.0.1-beta.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    name: Validate mobile tag & baseline
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      version: ${{ steps.validate.outputs.version }}
+      channel: ${{ steps.validate.outputs.channel }}
+      build_number: ${{ steps.validate.outputs.build_number }}
+
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+
+      - name: Read previous build number from mobile-update-feed
+        id: previous
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PREV_BUILD=0
+          if gh release download mobile-update-feed \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "mobile-update.json" \
+            --output /tmp/previous-mobile-update.json >/dev/null 2>&1; then
+            PREV_BUILD=$(node -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync("/tmp/previous-mobile-update.json","utf8")); console.log(Number.isInteger(d.buildNumber) && d.buildNumber > 0 ? d.buildNumber : 0);')
+          fi
+          echo "build_number=$PREV_BUILD" >> "$GITHUB_OUTPUT"
+          echo "Previous mobile feed buildNumber: $PREV_BUILD"
+
+      - name: Validate mobile release tag
+        id: validate
+        run: node .github/scripts/validate-mobile-release.mjs
+        env:
+          GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          PREVIOUS_MOBILE_BUILD_NUMBER: ${{ steps.previous.outputs.build_number }}
+
+  build_and_publish:
+    name: Build, patch & publish Android APK
+    needs: validate
+    runs-on: ubuntu-24.04
+
+    env:
+      MOBILE_RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      MOBILE_RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      MOBILE_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
+      MOBILE_BUILD_NUMBER: ${{ needs.validate.outputs.build_number }}
+
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.1"
+          cache: true
+
+      - name: Install bsdiff
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bsdiff
+
+      - name: Decode Android release keystore
+        env:
+          MORI_ANDROID_SIGNING_DIR: ${{ runner.temp }}/mori-android-signing
+          MORI_ANDROID_KEYSTORE_BASE64: ${{ secrets.MORI_ANDROID_KEYSTORE_BASE64 }}
+          MORI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MORI_ANDROID_KEYSTORE_PASSWORD }}
+          MORI_ANDROID_KEY_ALIAS: ${{ secrets.MORI_ANDROID_KEY_ALIAS }}
+          MORI_ANDROID_KEY_PASSWORD: ${{ secrets.MORI_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MORI_ANDROID_KEYSTORE_BASE64" ] || [ -z "$MORI_ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$MORI_ANDROID_KEY_ALIAS" ] || [ -z "$MORI_ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing one or more required Android signing secrets (MORI_ANDROID_KEYSTORE_BASE64, MORI_ANDROID_KEYSTORE_PASSWORD, MORI_ANDROID_KEY_ALIAS, MORI_ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+          mkdir -p "$MORI_ANDROID_SIGNING_DIR"
+          chmod 700 "$MORI_ANDROID_SIGNING_DIR"
+          printf '%s' "$MORI_ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$MORI_ANDROID_SIGNING_DIR/mori-release.jks"
+          chmod 600 "$MORI_ANDROID_SIGNING_DIR/mori-release.jks"
+
+      - name: Resolve Flutter dependencies
+        working-directory: apps/mobile
+        run: flutter pub get
+
+      - name: Static analysis & tests
+        working-directory: apps/mobile
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build split-per-abi prod release APKs
+        working-directory: apps/mobile
+        env:
+          MORI_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/mori-android-signing/mori-release.jks
+          MORI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MORI_ANDROID_KEYSTORE_PASSWORD }}
+          MORI_ANDROID_KEY_ALIAS: ${{ secrets.MORI_ANDROID_KEY_ALIAS }}
+          MORI_ANDROID_KEY_PASSWORD: ${{ secrets.MORI_ANDROID_KEY_PASSWORD }}
+          MORI_ANDROID_REQUIRE_RELEASE_SIGNING: "true"
+        run: |
+          flutter build apk \
+            --release \
+            --flavor prod \
+            --split-per-abi \
+            --build-name "$MOBILE_RELEASE_VERSION" \
+            --build-number "$MOBILE_BUILD_NUMBER"
+
+      - name: Fetch previous arm64-v8a baseline APK for bsdiff
+        id: baseline
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASELINE_DIR="${{ runner.temp }}/mobile-baseline"
+          mkdir -p "$BASELINE_DIR"
+          PREV_FEED="$BASELINE_DIR/mobile-update.json"
+          PREV_APK="$BASELINE_DIR/prev-arm64-v8a.apk"
+
+          if gh release download mobile-update-feed \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "mobile-update.json" \
+            --output "$PREV_FEED" >/dev/null 2>&1; then
+            PREV_TAG=$(node -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(d.tag || "");' "$PREV_FEED")
+            PREV_URL=$(node -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(d.abis?.["arm64-v8a"]?.apkUrl || "");' "$PREV_FEED")
+            PREV_ASSET=$(basename "$PREV_URL")
+            if [ -n "$PREV_TAG" ] && [ -n "$PREV_ASSET" ]; then
+              if gh release download "$PREV_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --pattern "$PREV_ASSET" \
+                --output "$PREV_APK" >/dev/null 2>&1; then
+                echo "feed_path=$PREV_FEED" >> "$GITHUB_OUTPUT"
+                echo "apk_path=$PREV_APK" >> "$GITHUB_OUTPUT"
+                echo "Downloaded baseline arm64-v8a APK from $PREV_TAG ($PREV_ASSET)."
+                exit 0
+              fi
+            fi
+          fi
+
+          echo "feed_path=" >> "$GITHUB_OUTPUT"
+          echo "apk_path=" >> "$GITHUB_OUTPUT"
+          echo "No previous arm64-v8a baseline found; bsdiff will be skipped."
+
+      - name: Extract mobile release notes
+        run: node .github/scripts/extract-mobile-release-notes.mjs
+
+      - name: Assemble release assets, bsdiff patch & update feed
+        env:
+          PREV_FEED_PATH: ${{ steps.baseline.outputs.feed_path }}
+          PREV_APK_PATH: ${{ steps.baseline.outputs.apk_path }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --version "$MOBILE_RELEASE_VERSION"
+            --build-number "$MOBILE_BUILD_NUMBER"
+            --tag "$MOBILE_RELEASE_TAG"
+            --channel "$MOBILE_RELEASE_CHANNEL"
+            --repository "$GITHUB_REPOSITORY"
+            --apk-dir "apps/mobile/build/app/outputs/flutter-apk"
+            --output "mobile-release-assets"
+            --feed-output "mobile-release-feed"
+            --release-notes "mobile-release-notes.md"
+          )
+          if [ -n "${PREV_FEED_PATH:-}" ] && [ -n "${PREV_APK_PATH:-}" ]; then
+            ARGS+=(--previous-feed "$PREV_FEED_PATH" --previous-arm64-apk "$PREV_APK_PATH")
+          fi
+          node .github/scripts/prepare-mobile-release-assets.mjs "${ARGS[@]}"
+
+      - name: Verify SHA256SUMS
+        working-directory: mobile-release-assets
+        run: sha256sum --check SHA256SUMS
+
+      - name: Create GitHub Release (isolated from desktop latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.validate.outputs.tag }}
+          name: Mori Mobile ${{ needs.validate.outputs.tag }}
+          prerelease: ${{ needs.validate.outputs.channel == 'beta' }}
+          make_latest: false
+          body_path: mobile-release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            mobile-release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish mobile-update.json to mobile-update-feed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          FEED_TAG=mobile-update-feed
+          if ! gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$FEED_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Mobile update feed" \
+              --notes "Mutable Android update feed metadata (mobile-update.json) for Mori Mobile in-app updates. Binaries live on mobile-v* releases; do not delete this tag." \
+              --latest=false
+          fi
+          gh release upload "$FEED_TAG" mobile-release-feed/mobile-update.json --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Clean up temporary Android signing keystore
+        if: always()
+        env:
+          MORI_ANDROID_SIGNING_DIR: ${{ runner.temp }}/mori-android-signing
+        run: rm -rf "$MORI_ANDROID_SIGNING_DIR"

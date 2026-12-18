@@ -73,6 +73,13 @@ export class AccountModelCatalogService {
     return this.document ? selectVisibleModels(this.document) : [];
   }
 
+  /** Strict, already-cached account evidence for Codex routed roles. No shared or manually-added fallback. */
+  getLoadedRemoteAccountModels(accountId: string): CodexCatalogModelView[] | undefined {
+    const cached = this.document?.accountModels?.[accountId.trim()];
+    return cached?.models.filter(entry => !entry.hidden && entry.origin === "remote")
+      .map(entry => ({ ...entry, reasoningEfforts: [...entry.reasoningEfforts] }));
+  }
+
   /** Visible models: non-hidden remote entries plus user-added ones, in Codex priority order. */
   async listModels(): Promise<CodexCatalogModelView[]> {
     const document = await this.ensureDocument();

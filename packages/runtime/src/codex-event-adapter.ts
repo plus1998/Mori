@@ -16,7 +16,8 @@
  * @see docs/codex-integration-plan.md §4.5
  */
 
-import { summarizeAgentObjective } from "./agent-mission.js";
+import { readCodexNativeAgentLaunch } from "@eco/shared";
+import { readDisplayableDelegationText, summarizeAgentObjective } from "./agent-mission.js";
 import { parseCodexGatewayModelAlias } from "./codex-config-sync.js";
 import { formatApiErrorUserMessage, type ThreadApiErrorInfo } from "./api-error.js";
 import {
@@ -99,7 +100,7 @@ export type CodexThreadAttributionRecord = {
   agentRole?: string | undefined;
   agentNickname?: string | undefined;
   spawnCallId?: string | undefined;
-  /** spawn_agent `message` when known (card mission text). */
+  /** Readable legacy task text when known. Never the V2 spawn transport payload. */
   spawnMessage?: string | undefined;
 };
 
@@ -192,8 +193,12 @@ export interface CodexEventAdapterOptions {
     codexThreadId: string,
     turnId: string,
   ) => Pick<CodexTurnRouteIdentity, "providerId" | "upstreamModelId"> | undefined;
-  /** Persist `parentThreadId` + `agentRole` when spawn / `thread/started` arrives (§6.4). */
-  recordThreadAttribution?: (codexThreadId: string, record: CodexThreadAttributionRecord) => void;
+  /** Persist attribution. Only a native spawn item supplies its parent turn as live routing proof. */
+  recordThreadAttribution?: (
+    codexThreadId: string,
+    record: CodexThreadAttributionRecord,
+    parentSpawnTurnId?: string,
+  ) => void;
   /** Read persisted attribution (parent codex id + agentRole) for lifecycle close events. */
   getThreadAttributionRecord?: (codexThreadId: string) => CodexThreadAttributionRecord | undefined;
   /** Consume a queued spawn payload only by the official spawn call id. */
@@ -592,6 +597,7 @@ function handleTurnCompleted(ctx: AdapterContext, params: Record<string, unknown
           turnId,
           status,
           subagentChildTurn: true,
+          codexNativeLaunch: {},
           ...(contextIdentity ? { usageModelId: contextIdentity.upstreamModelId, usageProviderId: contextIdentity.providerId } : {}),
         },
       });
@@ -863,6 +869,8 @@ function handleThreadStarted(ctx: AdapterContext, params: Record<string, unknown
       liveType: "agent.started",
       agentRole: displayRole,
       agentThreadId: codexThreadId,
+      // Thread metadata is the configured/persisted model, not launch evidence.
+      codexNativeLaunch: {},
       ...(chosenOrchestrationRole && { orchestrationRole: chosenOrchestrationRole }),
       ...(agentNickname ? { agentNickname } : {}),
       ...(delegation ?? {}),
@@ -2432,7 +2440,7 @@ function handleSubAgentActivityLifecycle(
   ctx: AdapterContext,
   params: Record<string, unknown>,
   item: Record<string, unknown>,
-  _phase: "started" | "completed",
+  phase: "started" | "completed",
 ): void {
   const parentThreadId = readCodexThreadId(params);
   const agentThreadId = readString(item, "agentThreadId");
@@ -2452,10 +2460,18 @@ function handleSubAgentActivityLifecycle(
 
   // Completion/activity item IDs are distinct from the spawn tool call. They
   // must never replace the immutable parent ownership link of an existing child.
-  if (kind !== "started" && kind !== "interrupted") return;
+  if (kind !== "started" && kind !== "interrupted" && kind !== "completed") return;
+  const existingRecord = ctx.getThreadAttributionRecord?.(agentThreadId);
+  if (existingRecord?.parentThreadId && existingRecord.parentThreadId !== parentThreadId) return;
+  if (kind !== "started" && !existingRecord && !ctx.emittedAgentStartedIds.has(agentThreadId)) return;
+  const model = readString(item, "model");
+  const codexNativeLaunch = readCodexNativeAgentLaunch({
+    ...(kind === "started" && { source: "subagent_activity_started" }),
+    modelId: model,
+    reasoningEffort: readString(item, "reasoningEffort") ?? readString(item, "reasoning_effort"),
+  });
 
   if (kind === "started") {
-    const model = readString(item, "model");
     if (model) {
       const candidate = model.startsWith("cand-") ? ctx.resolveCandidateModel?.(model) : undefined;
       if (model.startsWith("cand-") && !candidate) throw new Error(`Candidate model ${model} is unavailable for child attribution.`);
@@ -2471,12 +2487,13 @@ function handleSubAgentActivityLifecycle(
 
   // agentPath is /root/{task_name}, not agent_type. Role comes from PreToolUse queue,
   // persisted attribution, or thread/started — never from task_name alone.
-  const existingRecord = ctx.getThreadAttributionRecord?.(agentThreadId);
   const existingRole = existingRecord?.agentRole;
   const existingOrchestrationRole = resolveChosenOrchestrationRole(ctx, existingRole);
   const taskName = taskNameFromAgentPath(agentPath);
   const queuedPayload =
-    kind === "started" && itemId ? ctx.dequeueSpawnPayloadMatching?.({ toolUseId: itemId }) : undefined;
+    kind === "started" && itemId
+      ? ctx.dequeueSpawnPayloadMatching?.({ toolUseId: itemId, sessionId: parentThreadId, ...(turnId && { turnId }) })
+      : undefined;
   const queuedRole = queuedPayload?.agentRole;
   const pathRoleHint = agentRoleFromAgentPath(ctx, agentPath);
   const chosenOrchestrationRole = resolveChosenOrchestrationRole(
@@ -2486,28 +2503,23 @@ function handleSubAgentActivityLifecycle(
     pathRoleHint,
   );
   const displayRole = resolveSubagentDisplayRole(ctx, chosenOrchestrationRole);
-  const queuedTaskName = queuedPayload?.taskName ?? taskName;
-  const persistedSpawnMessage = ctx.getThreadAttributionRecord?.(agentThreadId)?.spawnMessage;
-  const spawnPrompt =
-    kind === "started"
-      ? resolveSpawnTaskPrompt({
-          ...(queuedPayload?.message && { message: queuedPayload.message }),
-          ...(queuedTaskName && { taskName: queuedTaskName }),
-          ...(persistedSpawnMessage && { persisted: persistedSpawnMessage }),
-        })
-      : undefined;
-  const delegation =
-    spawnPrompt && kind === "started" ? buildSpawnDelegationMetadata(displayRole, spawnPrompt) : undefined;
-
-  ctx.recordThreadAttribution?.(agentThreadId, {
-    ...existingRecord,
-    parentThreadId,
-    agentRole: displayRole,
-    ...(kind === "started" && itemId && { spawnCallId: itemId }),
-    ...(spawnPrompt && { spawnMessage: spawnPrompt }),
-  });
+  const queuedTaskName = (
+    readDisplayableDelegationText(queuedPayload?.taskName) || readDisplayableDelegationText(taskName)
+  ).slice(0, 120);
+  const publicAgentPath = agentPath && agentPath.length <= 512 && agentPath.split("/").every(
+    (segment) => !segment || Boolean(readDisplayableDelegationText(segment)),
+  ) ? agentPath : undefined;
 
   if (kind === "started") {
+    // V2 spawn's message is a transport value, not a conversation message. Only
+    // its public task name belongs in the header, even when the hook sees a string.
+    // Keep legacy role/ownership fields but never re-persist an old opaque message here.
+    ctx.recordThreadAttribution?.(agentThreadId, {
+      parentThreadId,
+      agentRole: displayRole,
+      ...(existingRecord?.agentNickname && { agentNickname: existingRecord.agentNickname }),
+      ...((existingRecord?.spawnCallId ?? itemId) && { spawnCallId: existingRecord?.spawnCallId ?? itemId }),
+    }, turnId && queuedPayload?.sessionId === parentThreadId && queuedPayload.turnId === turnId ? turnId : undefined);
     emitAgentLifecycle(ctx, {
       eventType: "agent.started",
       codexThreadId: parentThreadId,
@@ -2518,41 +2530,43 @@ function handleSubAgentActivityLifecycle(
       role: displayRole,
       message: `Subagent ${displayRole} started`,
       metadata: {
-        codexMethod: "item/completed",
+        codexMethod: `item/${phase}`,
         liveType: "agent.started",
         logicalEntityId: itemId,
         itemId,
         itemType: "subAgentActivity",
-        agentPath,
+        ...(publicAgentPath && { agentPath: publicAgentPath }),
         agentThreadId,
         subAgentActivityKind: kind,
+        codexNativeLaunch,
         ...(queuedTaskName && { taskName: queuedTaskName }),
         ...(chosenOrchestrationRole && { orchestrationRole: chosenOrchestrationRole }),
-        ...(delegation ?? {}),
       },
     });
     return;
   }
 
-  if (kind === "interrupted") {
+  if (kind === "interrupted" || kind === "completed") {
+    const interrupted = kind === "interrupted";
     emitAgentLifecycle(ctx, {
-      eventType: "agent.abandoned",
+      eventType: interrupted ? "agent.abandoned" : "agent.stopped",
       codexThreadId: parentThreadId,
       turnId,
       itemId,
       agentId: agentThreadId,
       ...(existingRecord?.spawnCallId && { parentToolUseId: existingRecord.spawnCallId }),
       role: displayRole,
-      message: `Subagent ${displayRole} interrupted`,
+      message: `Subagent ${displayRole} ${kind}`,
       metadata: {
-        codexMethod: "item/completed",
-        liveType: "agent.abandoned",
+        codexMethod: `item/${phase}`,
+        liveType: interrupted ? "agent.abandoned" : "agent.stopped",
         logicalEntityId: itemId,
         itemId,
         itemType: "subAgentActivity",
-        agentPath,
+        ...(publicAgentPath && { agentPath: publicAgentPath }),
         agentThreadId,
         subAgentActivityKind: kind,
+        codexNativeLaunch: {},
       },
     });
   }
@@ -2653,19 +2667,19 @@ function resolveSpawnTaskPrompt(input: {
   preview?: string;
   persisted?: string;
 }): string | undefined {
-  const message = input.message?.trim();
+  const message = readDisplayableDelegationText(input.message);
   if (message) {
     return message.slice(0, 12_000);
   }
-  const persisted = input.persisted?.trim();
+  const persisted = readDisplayableDelegationText(input.persisted);
   if (persisted) {
     return persisted.slice(0, 12_000);
   }
-  const preview = input.preview?.trim();
+  const preview = readDisplayableDelegationText(input.preview);
   if (preview) {
     return preview.slice(0, 12_000);
   }
-  const taskName = input.taskName?.trim();
+  const taskName = readDisplayableDelegationText(input.taskName);
   if (taskName) {
     return taskName.slice(0, 12_000);
   }
@@ -2710,6 +2724,8 @@ function handleCollabToolCallLifecycle(
     newThreadId && parentThreadId && newThreadId !== parentThreadId
       ? ctx.dequeueSpawnPayloadMatching?.({
           toolUseId: itemId,
+          sessionId: parentThreadId,
+          ...(turnId && { turnId }),
         })
       : undefined;
   const existingOrchestrationRole = resolveChosenOrchestrationRole(ctx, existingRecord?.agentRole);
@@ -2719,7 +2735,7 @@ function handleCollabToolCallLifecycle(
   const queuedRole = queuedPayload?.agentRole;
   const chosenOrchestrationRole = resolveChosenOrchestrationRole(ctx, queuedRole, existingOrchestrationRole);
   const displayRole = resolveSubagentDisplayRole(ctx, chosenOrchestrationRole);
-  const queuedTaskName = queuedPayload?.taskName;
+  const queuedTaskName = readDisplayableDelegationText(queuedPayload?.taskName).slice(0, 120);
   const agentNickname =
     readCollabReceiverAgentNickname(item, newThreadId) ??
     readAgentNickname(item) ??
@@ -2739,7 +2755,7 @@ function handleCollabToolCallLifecycle(
       spawnCallId: itemId,
       ...(agentNickname && { agentNickname }),
       ...(spawnPrompt && { spawnMessage: spawnPrompt }),
-    });
+    }, turnId && queuedPayload?.sessionId === parentThreadId && queuedPayload.turnId === turnId ? turnId : undefined);
   }
 
   if (phase === "started") {
@@ -2761,6 +2777,7 @@ function handleCollabToolCallLifecycle(
         logicalEntityId: itemId,
         itemId,
         itemType: "collabAgentToolCall",
+        codexNativeLaunch: {},
         collabTool: tool,
         codexNewThreadId: newThreadId,
         agentRole: displayRole,
@@ -2790,6 +2807,8 @@ function handleCollabToolCallLifecycle(
       logicalEntityId: itemId,
       itemId,
       itemType: "collabAgentToolCall",
+      // Legacy collab.model is the launch request, not a resolved child report.
+      codexNativeLaunch: {},
       collabTool: tool,
       agentRole: displayRole,
       ...(queuedTaskName && { taskName: queuedTaskName }),
@@ -2961,7 +2980,7 @@ function emit(ctx: AdapterContext, input: EmitInput): void {
   const agentId =
     input.agentId?.trim() || (attribution?.isSubagentThread ? attribution.agentId?.trim() : undefined);
   const persistedRole = ctx.getThreadAttributionRecord?.(input.codexThreadId)?.agentRole?.trim();
-  const role = attribution?.isSubagentThread
+  const role = attribution?.isSubagentThread && input.role !== "user"
     ? resolveSubagentDisplayRole(ctx, resolveChosenOrchestrationRole(ctx, input.role?.trim(), persistedRole))
     : input.role?.trim() || undefined;
   const scope = input.scope ?? (agentId ? "agent" : "main");
@@ -2992,13 +3011,19 @@ function emit(ctx: AdapterContext, input: EmitInput): void {
 
   ctx.eventCounter += 1;
 
+  const message = attribution?.isSubagentThread && input.metadata?.itemType === "userMessage"
+    ? readDisplayableDelegationText(input.message)
+    : input.message;
+  if (!message && attribution?.isSubagentThread && input.metadata?.itemType === "userMessage") {
+    return;
+  }
   ctx.recordThreadRunEvent({
     id: eventId.startsWith("tre:") ? eventId : `tre:${eventId}`,
     threadId,
     eventType: input.eventType,
     scope,
     streamState: input.streamState,
-    message: input.message,
+    message,
     observedAt: ctx.observedAt,
     ...(role && { role }),
     ...(agentId && { agentId }),
@@ -3057,7 +3082,8 @@ function agentStartedMetadataNeedsEnrichment(metadata: Record<string, unknown> |
         ? metadata.nickname.trim()
         : "";
   const taskName = typeof metadata.taskName === "string" ? metadata.taskName.trim() : "";
-  return Boolean(nickname || taskName);
+  const launch = readCodexNativeAgentLaunch(metadata.codexNativeLaunch);
+  return Boolean(nickname || taskName || launch?.modelId || launch?.reasoningEffort);
 }
 
 /** `turn/started|completed` carry `turn.id`; item notifications carry top-level `turnId`. */

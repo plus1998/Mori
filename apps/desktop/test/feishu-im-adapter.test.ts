@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { isFeishuReplyNotDispatchedError } from "../src/main/mori-feishu-reply";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Readable } from "node:stream";
 import {
   buildFeishuCardJson,
   createRedactedFeishuLogger,
   detectFeishuBotMention,
   FeishuIMAdapter,
+  formatFeishuMergeForwardMessages,
   parseFeishuCardText,
   parseFeishuMessageContent,
   redactFeishuLogValue,
@@ -109,6 +114,12 @@ describe("feishu-im-adapter utilities", () => {
     const unsupported = parseFeishuMessageContent("sticker", JSON.stringify({ file_key: "stk_1" }));
     expect(unsupported.attachments).toEqual([
       { kind: "unsupported", unsupportedReason: "暂不支持的飞书消息类型：sticker" },
+    ]);
+
+    const mergeForward = parseFeishuMessageContent("merge_forward", "Merged and Forwarded Message");
+    expect(mergeForward.text).toBe("");
+    expect(mergeForward.attachments).toEqual([
+      { kind: "unsupported", unsupportedReason: "合并转发消息需通过飞书消息接口展开子消息内容" },
     ]);
   });
 
@@ -264,5 +275,456 @@ describe("feishu-im-adapter utilities", () => {
         },
       ],
     });
+  });
+
+  test("expands merge_forward messages chronologically with sender names, mentions, cards, nested forwards, and outer-container image attachments", async () => {
+    const adapter = new FeishuIMAdapter({
+      channelId: "feishu:default",
+      appId: "cli_test",
+      appSecret: "sec_test_123456",
+      domain: "feishu",
+    });
+    const fakeClient = (adapter as unknown as {
+      client: {
+        im: {
+          v1: {
+            message: { get: (req: unknown) => Promise<unknown> };
+          };
+        };
+      };
+    }).client;
+
+    const getCalls: unknown[] = [];
+    fakeClient.im.v1.message.get = async (req: unknown) => {
+      getCalls.push(req);
+      const id = (req as { path?: { message_id?: string } }).path?.message_id;
+      if (id === "om_merge_root") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              {
+                message_id: "om_merge_root",
+                msg_type: "merge_forward",
+                body: { content: "Merged and Forwarded Message" },
+              },
+              // Deliberately out of chronological order to verify sorting
+              {
+                message_id: "om_sub_2",
+                upper_message_id: "om_merge_root",
+                msg_type: "post",
+                create_time: "1734228060000",
+                sender: { id: "ou_local_user", sender_type: "user" },
+                body: {
+                  content: JSON.stringify({
+                    zh_cn: {
+                      title: "排查进展",
+                      content: [
+                        [{ tag: "text", text: "@_user_1 已定位到连接池超时" }],
+                        [{ tag: "img", image_key: "img_v3_nested_post" }],
+                      ],
+                    },
+                  }),
+                },
+                mentions: [{ key: "@_user_1", id: "ou_zhang", name: "张三" }],
+              },
+              {
+                message_id: "om_sub_1",
+                upper_message_id: "om_merge_root",
+                msg_type: "text",
+                create_time: "1734228000000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: JSON.stringify({ text: "@_user_1 帮看下报错" }) },
+                mentions: [{ key: "@_user_1", id: "ou_local_user", name: "李四" }],
+              },
+              {
+                message_id: "om_sub_3",
+                upper_message_id: "om_merge_root",
+                msg_type: "image",
+                create_time: "1734228120000",
+                sender: { id: "ou_wang", sender_type: "user", sender_i18n_names: { zh_cn: "王五" } },
+                body: { content: JSON.stringify({ image_key: "img_v3_direct" }) },
+              },
+              {
+                message_id: "om_sub_4",
+                upper_message_id: "om_merge_root",
+                msg_type: "interactive",
+                create_time: "1734228180000",
+                sender: { id: "cli_alert_bot", sender_type: "app" },
+                body: {
+                  content: JSON.stringify({
+                    schema: "2.0",
+                    header: { title: { tag: "plain_text", content: "告警通知" } },
+                    body: { elements: [{ tag: "markdown", content: "数据库延迟 520ms" }] },
+                  }),
+                },
+              },
+              {
+                message_id: "om_sub_5",
+                upper_message_id: "om_merge_root",
+                msg_type: "file",
+                create_time: "1734228240000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: JSON.stringify({ file_key: "file_1", file_name: "trace.log" }) },
+              },
+              {
+                message_id: "om_sub_6",
+                upper_message_id: "om_merge_root",
+                msg_type: "text",
+                deleted: true,
+                create_time: "1734228300000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: JSON.stringify({ text: "secret" }) },
+              },
+              // Nested merge_forward already flattened in items (no extra API call needed)
+              {
+                message_id: "om_sub_nested_flat",
+                upper_message_id: "om_merge_root",
+                msg_type: "merge_forward",
+                create_time: "1734228360000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: "Merged and Forwarded Message" },
+              },
+              {
+                message_id: "om_flat_leaf",
+                upper_message_id: "om_sub_nested_flat",
+                msg_type: "text",
+                create_time: "1734227900000",
+                sender: { id: "ou_customer", sender_type: "user", sender_name: "客户A" },
+                body: { content: JSON.stringify({ text: "导出页面一直转圈" }) },
+              },
+              // Nested merge_forward NOT flattened -> triggers recursive message.get
+              {
+                message_id: "om_sub_nested_remote",
+                upper_message_id: "om_merge_root",
+                msg_type: "merge_forward",
+                create_time: "1734228420000",
+                sender: { id: "ou_local_user", sender_type: "user" },
+                body: { content: "Merged and Forwarded Message" },
+              },
+            ],
+          },
+        };
+      }
+      if (id === "om_sub_nested_remote") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              {
+                message_id: "om_sub_nested_remote",
+                msg_type: "merge_forward",
+                body: { content: "Merged and Forwarded Message" },
+              },
+              {
+                message_id: "om_remote_leaf",
+                upper_message_id: "om_sub_nested_remote",
+                msg_type: "audio",
+                create_time: "1734227950000",
+                sender: { id: "ou_ops", sender_type: "user", sender_name: "运维" },
+                body: { content: JSON.stringify({ file_key: "audio_1" }) },
+              },
+              {
+                message_id: "om_remote_img",
+                upper_message_id: "om_sub_nested_remote",
+                msg_type: "image",
+                create_time: "1734227960000",
+                sender: { id: "ou_ops", sender_type: "user", sender_name: "运维" },
+                body: { content: JSON.stringify({ image_key: "img_v3_nested_deep" }) },
+              },
+            ],
+          },
+        };
+      }
+      return { code: 0, data: { items: [] } };
+    };
+
+    const detail = await adapter.readInboundMessage("om_merge_root", {
+      resolveSenderName: (uid) => (uid === "ou_local_user" ? "李四" : undefined),
+    });
+
+    expect(getCalls).toEqual([
+      {
+        path: { message_id: "om_merge_root" },
+        params: {
+          user_id_type: "open_id",
+          card_msg_content_type: "user_card_content",
+          with_sender_name: true,
+        },
+      },
+      {
+        path: { message_id: "om_sub_nested_remote" },
+        params: {
+          user_id_type: "open_id",
+          card_msg_content_type: "user_card_content",
+          with_sender_name: true,
+        },
+      },
+    ]);
+
+    expect(detail.messageType).toBe("merge_forward");
+    expect(detail.text).toContain("[合并转发消息（共 8 条）]");
+    const idx1 = detail.text.indexOf("张三：@李四 帮看下报错");
+    const idx2 = detail.text.indexOf("李四：");
+    expect(idx1).toBeGreaterThan(0);
+    expect(idx2).toBeGreaterThan(idx1);
+    expect(detail.text).toContain("排查进展");
+    expect(detail.text).toContain("@张三 已定位到连接池超时");
+    expect(detail.text).toContain("王五：[图片]");
+    expect(detail.text).toContain("应用(cli_alert_bot)：");
+    expect(detail.text).toContain("告警通知");
+    expect(detail.text).toContain("数据库延迟 520ms");
+    expect(detail.text).toContain("张三：[文件: trace.log]");
+    expect(detail.text).toContain("张三：[该消息已撤回]");
+    expect(detail.text).toContain("  [合并转发消息（共 1 条）]");
+    expect(detail.text).toContain("客户A：导出页面一直转圈");
+    expect(detail.text).toContain("运维：[语音]");
+    expect(detail.text).toContain("运维：[图片]");
+
+    // All forwarded images (post img, standalone image, and nested merge_forward image)
+    // must attach to the outermost merge_forward container ID so messageResource.get succeeds.
+    expect(detail.attachments).toEqual([
+      {
+        kind: "image",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "img_v3_nested_post",
+      },
+      {
+        kind: "image",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "img_v3_direct",
+      },
+      {
+        kind: "image",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "img_v3_nested_deep",
+      },
+    ]);
+  });
+
+  test("handles empty merge_forward, nested fetch failure, and max nesting depth honestly", async () => {
+    await expect(
+      formatFeishuMergeForwardMessages({
+        rootMessageId: "om_empty",
+        items: [{ message_id: "om_empty", msg_type: "merge_forward", body: { content: "Merged and Forwarded Message" } }],
+      }),
+    ).rejects.toThrow("未返回该合并转发消息的子消息内容");
+
+    const failedNested = await formatFeishuMergeForwardMessages({
+      rootMessageId: "om_outer",
+      items: [
+        { message_id: "om_outer", msg_type: "merge_forward", body: { content: "Merged and Forwarded Message" } },
+        {
+          message_id: "om_child_ok",
+          upper_message_id: "om_outer",
+          msg_type: "text",
+          sender: { id: "ou_1", sender_name: "甲" },
+          body: { content: JSON.stringify({ text: "正常消息" }) },
+        },
+        {
+          message_id: "om_child_nested_err",
+          upper_message_id: "om_outer",
+          msg_type: "merge_forward",
+          sender: { id: "ou_2", sender_name: "乙" },
+          body: { content: "Merged and Forwarded Message" },
+        },
+      ],
+      loadNestedItems: async () => {
+        throw new Error("无权限读取嵌套转发");
+      },
+    });
+    expect(failedNested.text).toContain("甲：正常消息");
+    expect(failedNested.text).toContain("乙：[嵌套合并转发读取失败：无权限读取嵌套转发]");
+
+    // Depth > 5 must be surfaced honestly instead of silently omitted
+    const deepItems = [
+      { message_id: "m0", msg_type: "merge_forward", body: { content: "Merged and Forwarded Message" } },
+      { message_id: "m1", upper_message_id: "m0", msg_type: "merge_forward", sender: { sender_name: "U1" } },
+      { message_id: "m2", upper_message_id: "m1", msg_type: "merge_forward", sender: { sender_name: "U2" } },
+      { message_id: "m3", upper_message_id: "m2", msg_type: "merge_forward", sender: { sender_name: "U3" } },
+      { message_id: "m4", upper_message_id: "m3", msg_type: "merge_forward", sender: { sender_name: "U4" } },
+      { message_id: "m5", upper_message_id: "m4", msg_type: "merge_forward", sender: { sender_name: "U5" } },
+      { message_id: "m6", upper_message_id: "m5", msg_type: "merge_forward", sender: { sender_name: "U6" } },
+      { message_id: "m7", upper_message_id: "m6", msg_type: "text", sender: { sender_name: "U7" }, body: { content: JSON.stringify({ text: "too deep" }) } },
+    ];
+    const deep = await formatFeishuMergeForwardMessages({ rootMessageId: "m0", items: deepItems });
+    expect(deep.text).toContain("嵌套合并转发超过 5 层，未继续展开");
+  });
+});
+
+describe("Feishu outbound message formatting", () => {
+  const address = {
+    channelId: "feishu:default", platform: "feishu", chatType: "group", chatId: "oc_test", threadKey: "group:oc_test",
+  } as const;
+
+  function fixture() {
+    const adapter = new FeishuIMAdapter({
+      channelId: address.channelId, appId: "cli_test", appSecret: "sec_test", domain: "feishu",
+    });
+    const sent: { msg_type: string; content: string; reply_in_thread?: boolean }[] = [];
+    const send = async ({ data }: { data: (typeof sent)[number] }) => {
+      sent.push(data);
+      if (data.reply_in_thread) throw { response: { data: { code: 230072 } } };
+      return { data: { message_id: "om_test" } };
+    };
+    Object.assign(adapter["client"].im.v1.message, { create: send, reply: send });
+    return { adapter, sent };
+  }
+
+  test("keeps ordinary text, identifiers and literal symbols intact", async () => {
+    const { adapter, sent } = fixture();
+    const text = "已收到，task_id_1 的进度是 2 * 3。\n明天继续。";
+    await adapter.sendText(address, text);
+    await adapter.sendDirectToUser("ou_test", { text });
+    for (const data of sent) {
+      expect(data.msg_type).toBe("text");
+      expect(JSON.parse(data.content)).toEqual({ text });
+    }
+  });
+
+  test.each([
+    "## 进展", "**已完成**", "- 第一项\n- 第二项", "提交 `abc`", "~~已取消~~", "> 说明",
+    "|任务|状态|\n|---|---|\n|开发|完成|", "```ts\nconst n = 42;\n```", "[链接](https://example.com)",
+  ])("sends formatted messages as native post.md in groups and DMs: %s", async (text) => {
+    const { adapter, sent } = fixture();
+    await adapter.sendText(address, text);
+    await adapter.sendDirectToUser("ou_test", { text });
+    expect(sent).toHaveLength(2);
+    for (const data of sent) {
+      expect(data.msg_type).toBe("post");
+      expect(JSON.parse(data.content)).toEqual({ zh_cn: { content: [[{ tag: "md", text }]] } });
+      expect(parseFeishuMessageContent("post", data.content).text).toBe(text);
+    }
+  });
+
+  test("keeps mentions separate from headings and preserves post on a 230072 reply retry", async () => {
+    const { adapter, sent } = fixture();
+    await adapter.sendText({ ...address, replyToMessageId: "om_parent", inThread: true }, "## 更新", {
+      mentions: [{ platformUserId: "ou_test", displayName: "小林" }],
+    });
+    expect(sent.map((data) => data.reply_in_thread)).toEqual([true, false]);
+    expect(sent[1]).toEqual({ ...sent[0], reply_in_thread: false });
+    expect(sent[0]?.msg_type).toBe("post");
+    expect(parseFeishuMessageContent("post", sent[0]!.content).text).toBe('<at user_id="ou_test">小林</at>\n\n## 更新');
+  });
+
+  test("uploads local images and sends image messages (chat, reply with 230072 retry, DM) while surfacing validation and permission errors", async () => {
+    const { adapter, sent } = fixture();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-img-send-"));
+    const pngPath = path.join(tmpDir, "preview.png");
+    const emptyPath = path.join(tmpDir, "empty.png");
+    const txtPath = path.join(tmpDir, "note.txt");
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC",
+      "base64",
+    );
+    fs.writeFileSync(pngPath, pngBytes);
+    fs.writeFileSync(emptyPath, Buffer.alloc(0));
+    fs.writeFileSync(txtPath, "not an image");
+
+    try {
+      const uploaded: Array<{ image_type: string; bytes: Buffer }> = [];
+      const fakeImageApi = (adapter as unknown as {
+        client: {
+          im: {
+            v1: {
+              image: { create: (req: { data: { image_type: string; image: Readable } }) => Promise<unknown> };
+            };
+          };
+        };
+      }).client.im.v1.image;
+
+      fakeImageApi.create = async ({ data }) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of data.image) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+        }
+        uploaded.push({ image_type: data.image_type, bytes: Buffer.concat(chunks) });
+        return { image_key: `img_v3_uploaded_${uploaded.length}` };
+      };
+
+      // 1. Send image to group chat
+      const chatRes = await adapter.sendImage(address, { path: pngPath });
+      expect(chatRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_1" });
+      expect(uploaded[0]?.image_type).toBe("message");
+      expect(uploaded[0]?.bytes.equals(pngBytes)).toBe(true);
+      expect(sent[0]).toEqual({
+        receive_id: "oc_test",
+        msg_type: "image",
+        content: JSON.stringify({ image_key: "img_v3_uploaded_1" }),
+      });
+
+      // 2. Reply with image in thread -> retries reply_in_thread=false on 230072
+      const replyRes = await adapter.sendImage(
+        { ...address, replyToMessageId: "om_parent", inThread: true },
+        { path: pngPath },
+      );
+      expect(replyRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_2" });
+      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true, false]);
+      expect(sent[2]).toEqual({
+        msg_type: "image",
+        content: JSON.stringify({ image_key: "img_v3_uploaded_2" }),
+        reply_in_thread: false,
+      });
+
+      // 3. Direct message image to user
+      const dmRes = await adapter.sendDirectToUser("ou_target", { image: { path: pngPath } });
+      expect(dmRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_3" });
+      expect(sent[3]).toEqual({
+        receive_id: "ou_target",
+        msg_type: "image",
+        content: JSON.stringify({ image_key: "img_v3_uploaded_3" }),
+      });
+
+      // 4. Local validation errors are marked as pre-dispatch (message never sent)
+      for (const bad of [
+        { path: "relative/preview.png" },
+        { path: emptyPath },
+        { path: txtPath },
+        { path: pngPath, url: "https://example.com/a.png" },
+      ]) {
+        let caught: unknown;
+        try {
+          await adapter.sendImage(address, bad);
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect(isFeishuReplyNotDispatchedError(caught)).toBe(true);
+      }
+
+      // 5. Missing im:resource permission error is surfaced honestly and marked as pre-dispatch
+      fakeImageApi.create = async () => {
+        throw { response: { status: 400, data: { code: 99991672, msg: "Access denied: im:resource required" } } };
+      };
+      let permErr: unknown;
+      try {
+        await adapter.sendImage(address, { path: pngPath });
+      } catch (err) {
+        permErr = err;
+      }
+      expect(permErr).toBeInstanceOf(Error);
+      expect((permErr as Error).message).toMatch(/im:resource/);
+      expect(isFeishuReplyNotDispatchedError(permErr)).toBe(true);
+
+      // 6. Failure during message.create after upload succeeds is NOT pre-dispatch (delivery uncertain)
+      fakeImageApi.create = async () => ({ image_key: "img_v3_after_upload" });
+      const fakeMsgApi = (adapter as unknown as {
+        client: { im: { v1: { message: { create: () => Promise<unknown> } } } };
+      }).client.im.v1.message;
+      fakeMsgApi.create = async () => {
+        throw new Error("socket hang up");
+      };
+      let sendErr: unknown;
+      try {
+        await adapter.sendImage(address, { path: pngPath });
+      } catch (err) {
+        sendErr = err;
+      }
+      expect(sendErr).toBeInstanceOf(Error);
+      expect(isFeishuReplyNotDispatchedError(sendErr)).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

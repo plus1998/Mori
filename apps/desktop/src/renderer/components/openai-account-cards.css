@@ -254,6 +254,34 @@
   }
 }
 
+.account-login-summary {
+  justify-content: flex-start;
+  gap: 3px 12px;
+}
+
+.account-list-filter-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 174px) minmax(0, 230px);
+  gap: 8px 12px;
+}
+
+.account-list-filter-controls .account-list-status-filter {
+  min-height: 33px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.account-list-filter-controls .codex-accounts-search {
+  width: 100%;
+}
+
+@container login-accounts (max-width: 340px) {
+  .account-list-filter-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @container login-accounts (max-width: 600px) {
   .codex-account-card .codex-account-header-actions {
     grid-column: 2 / -1;
@@ -263,7 +291,7 @@
   }
   .codex-accounts-panel .codex-account-status-popover {
     right: auto;
-    left: 0;
+    left: anchor(left);
   }
 }
 @container login-accounts (max-width: 400px) {

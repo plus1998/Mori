@@ -320,7 +320,7 @@ function imageViewToolDefinition(): McpToolDefinition {
   return {
     name: ECO_IMAGE_VIEW_TOOL,
     description:
-      "Inspect an image using Mori's current vision model configuration and a caller-provided prompt. Provide either an absolute local path or a durable ref. For Codex Login without an independent vision model, returns vision_model_unconfigured with a local path for Codex's native view_image tool. Other model or provider failures are reported without switching models. Keep image bytes out of the main prompt.",
+      "Inspect an image using Mori's current vision model configuration and a caller-provided prompt. Provide either an absolute local path or a durable ref. Model or provider failures are reported without switching models. Keep image bytes out of the main prompt.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { createServer, request as httpRequest } from "node:http";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { InputTokenCountUpstreamError } from "@eco/shared";
 import type { GatewayProvider } from "@eco/gateway";
 import type { ProviderConfigSecret } from "../src/main/provider-store";
@@ -73,8 +75,8 @@ test("SDK count_tokens preserves the real gateway HTTP failure and releases its 
   }
 });
 
-for (const override of [undefined, "configured-claude/1"] as const) {
-  test(`SDK count_tokens retains beta/version headers and Claude UA policy (${override ?? "SDK UA"})`, async () => {
+for (const sdkAgent of [undefined, "claude-code-sdk/1"] as const) {
+  test(`SDK count_tokens retains beta/version headers and the client UA or Mori default (${sdkAgent ?? "Mori fallback"})`, async () => {
     const { configureEcoGatewayLifecycle, resetGlobalEcoGatewayForTests } = await import("../src/main/eco-gateway-lifecycle");
     const { globalClaudeBridgeBindingRegistry: registry } = await import("../src/main/claude-bridge-binding");
     const { prepareClaudeBridgeMessagesRequest } = await import("../src/main/anthropic-proxy");
@@ -89,7 +91,7 @@ for (const override of [undefined, "configured-claude/1"] as const) {
     const modelProvider = provider({ baseUrl: `http://127.0.0.1:${upstream.port}`, tokenCountMode: "anthropic_messages" });
     const binding = registry.create({ routes: [{ role: "main", provider: modelProvider, modelId: "model-1", aliasModelId: "sdk-alias", apiCompat: "anthropic" }] });
     configureEcoGatewayLifecycle({ ecoDataDir: "/tmp/eco-counter-sdk-headers", gatewayPort: 0,
-      getUpstreamUserAgents: () => override ? { claude: override } : {},
+      getDefaultUpstreamUserAgent: () => "Mori/fixture",
       listProviders: () => [{ ...modelProvider, modelIds: ["model-1"] }] });
     try {
       const result = await prepareClaudeBridgeMessagesRequest({
@@ -97,7 +99,7 @@ for (const override of [undefined, "configured-claude/1"] as const) {
         requestUrl: "http://127.0.0.1/v1/messages/count_tokens?beta=true&local-only=private",
         headers: new Headers({
           "x-api-key": binding.credential, authorization: "Bearer local-only", cookie: "local=private",
-          "user-agent": "claude-code-sdk/1", "x-eco-agent-core": "claude",
+          ...(sdkAgent ? { "user-agent": sdkAgent } : {}), "x-eco-agent-core": "claude",
           "anthropic-version": "2023-06-01", "anthropic-beta": "interleaved-thinking-2025-05-14",
           "x-app": "cli", "x-stainless-lang": "js", "x-claude-code-session-id": "test-session",
         }),
@@ -108,7 +110,7 @@ for (const override of [undefined, "configured-claude/1"] as const) {
       expect(await result.response.json()).toEqual({ input_tokens: 42 });
       expect(requests).toHaveLength(1);
       expect(requests[0]!.path).toBe("/v1/messages/count_tokens?beta=true");
-      expect(requests[0]!.headers.get("user-agent")).toBe(override ?? "claude-code-sdk/1");
+      expect(requests[0]!.headers.get("user-agent")).toBe(sdkAgent ?? "Mori/fixture");
       expect(requests[0]!.headers.get("anthropic-version")).toBe("2023-06-01");
       expect(requests[0]!.headers.get("x-app")).toBe("cli");
       expect(requests[0]!.headers.get("x-stainless-lang")).toBe("js");
@@ -671,4 +673,119 @@ test("dispatch llama tokenizer counts native text and rejects uncountable media/
     await expect(countGatewayInputTokens({ ...input, body })).rejects.toThrow("无法");
   }
   expect(urls).toHaveLength(2);
+});
+
+for (const unavailable of [false, true]) {
+  test(`SDK Responses counting ${unavailable ? "rejects a failed proxy without trying direct" : "uses its exact provider's proxy"}`, async () => {
+    const { globalClaudeBridgeBindingRegistry: registry } = await import("../src/main/claude-bridge-binding");
+    const { prepareClaudeBridgeMessagesRequest } = await import("../src/main/anthropic-proxy");
+    const wire: Array<{ path: string; model: string; authorization: string | null }> = [];
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1", port: 0, async fetch(request) {
+        const body = await request.json() as { model: string };
+        wire.push({ path: new URL(request.url).pathname, model: body.model, authorization: request.headers.get("authorization") });
+        return Response.json({ object: "response.input_tokens", input_tokens: 27 });
+      },
+    });
+    const clients = new Set<Socket>();
+    const tunnels: string[] = [];
+    const target = "127.0.0.1:" + upstream.port;
+    const proxy = createServer((request, response) => {
+      const url = URL.parse(request.url ?? "");
+      tunnels.push(url?.host ?? "");
+      if (unavailable || url?.host !== target) {
+        response.writeHead(407).end();
+        return;
+      }
+      const forwarded = httpRequest({
+        hostname: "127.0.0.1", port: upstream.port, path: url.pathname + url.search,
+        method: request.method, headers: { ...request.headers, host: target },
+      }, answer => {
+        response.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(response);
+      });
+      forwarded.on("error", () => response.writeHead(502).end());
+      request.pipe(forwarded);
+    });
+    const keep = (socket: Socket) => {
+      clients.add(socket);
+      socket.once("close", () => clients.delete(socket));
+    };
+    proxy.on("connection", keep);
+    proxy.on("connect", (request, client, head) => {
+      tunnels.push(request.url ?? "");
+      if (unavailable || request.url !== target) {
+        client.end("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      const targetSocket = connect(upstream.port!, "127.0.0.1");
+      keep(targetSocket);
+      targetSocket.once("error", () => client.destroy());
+      client.once("error", () => targetSocket.destroy());
+      targetSocket.once("connect", () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) targetSocket.write(head);
+        client.pipe(targetSocket).pipe(client);
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      proxy.once("error", reject);
+      proxy.listen(0, "127.0.0.1", resolve);
+    });
+    const b = provider({ id: "fixture-B", apiKey: "test-only-B", baseUrl: upstream.url.origin,
+      upstreamProxyUrl: "http://127.0.0.1:" + (proxy.address() as AddressInfo).port,
+      apiCompat: "openai_responses", tokenCountMode: "provider_native" });
+    const binding = registry.create({ routes: [
+      { role: "main", provider: provider({ id: "fixture-A" }), modelId: "shared-name", aliasModelId: "main-alias" },
+      { role: "reviewer", provider: b, modelId: "shared-name", aliasModelId: "child-alias", apiCompat: b.apiCompat },
+    ] });
+    try {
+      const result = await prepareClaudeBridgeMessagesRequest({
+        path: "/v1/messages/count_tokens", body: { ...anthropicBody, model: "child-alias" },
+        requestedModel: "child-alias", headers: new Headers({ "x-api-key": binding.credential }),
+      });
+      expect(result.kind).toBe("response");
+      if (result.kind !== "response") throw new Error("Expected a token count response");
+      expect(tunnels).toEqual([target]);
+      if (unavailable) {
+        expect(result.response.ok).toBe(false);
+        expect(wire).toEqual([]);
+      } else {
+        expect(await result.response.json()).toEqual({ input_tokens: 27 });
+        expect(wire).toEqual([{ path: "/v1/responses/input_tokens", model: "shared-name", authorization: "Bearer test-only-B" }]);
+      }
+      expect(binding.inFlight).toBe(0);
+    } finally {
+      await registry.close(binding.bindingId);
+      for (const socket of clients) socket.destroy();
+      proxy.close();
+      upstream.stop(true);
+    }
+  });
+}
+
+test("managed exact counting sends protocol headers but not local child identities", async () => {
+  const gatewayProvider: GatewayProvider = {
+    id: "provider_1", name: "Fixture", upstreamKind: "anthropic-messages",
+    baseUrl: "http://127.0.0.1", apiKey: "fixture-provider", upstreamModelId: "model-1",
+    models: ["model-1"], managedClaudeRequest: true,
+  };
+  let counted = false;
+  await countProviderInputTokens({
+    mode: "anthropic_messages", provider: provider(), modelId: "model-1", gatewayProvider, anthropicBody,
+    clientHeaders: new Headers({
+      "anthropic-beta": "fixture-beta", "x-claude-code-session-id": "local-session",
+      "x-claude-code-agent-id": "local-agent", "anthropic-workspace-id": "local-workspace",
+    }),
+    fetcher: async (_url, options) => {
+      const headers = new Headers(options?.headers);
+      expect(headers.get("anthropic-beta")).toBe("fixture-beta");
+      expect(headers.has("x-claude-code-session-id")).toBe(false);
+      expect(headers.has("x-claude-code-agent-id")).toBe(false);
+      expect(headers.has("anthropic-workspace-id")).toBe(false);
+      counted = true;
+      return Response.json({ input_tokens: 4 });
+    },
+  });
+  expect(counted).toBe(true);
 });

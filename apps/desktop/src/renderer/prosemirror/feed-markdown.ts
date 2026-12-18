@@ -14,6 +14,7 @@ import { composerReferenceIconNodes, composerReferenceTitle } from "../composer-
 import { i18n } from "../i18n";
 import { attachLightboxZoom, formatLightboxZoomPercent } from "../lightbox-zoom";
 import { copyMermaidAsImage, copyMermaidAsMarkdown } from "../markdown-mermaid-clipboard";
+import { resolveRelativeMarkdownLink } from "../markdown-file-link";
 import { repairMarkdown } from "../markdown-repair";
 import {
   copyTableAsHtml,
@@ -1908,7 +1909,11 @@ export function createFeedMarkdownPlugins(): Plugin[] {
             const anchor = target.closest("a");
             if (!(anchor instanceof HTMLAnchorElement)) return false;
             const href = anchor.getAttribute("href") ?? "";
-            const reference = parseWorkspaceFileReferenceHref(href);
+            const context = anchor.closest<HTMLElement>("[data-markdown-workspace]")?.dataset;
+            const reference = parseWorkspaceFileReferenceHref(href) ??
+              (context?.markdownWorkspace
+                ? resolveRelativeMarkdownLink(href, context.markdownWorkspace, context.markdownFile)
+                : undefined);
             if (reference) {
               event.preventDefault();
               dispatchWorkspaceFileReference(reference);

@@ -1,6 +1,3 @@
-import { CustomCombobox } from "./components/CustomCombobox";
-import { CustomSelect } from "./components/CustomSelect";
-import { Switch } from "./components/Switch";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -17,6 +14,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -28,13 +26,22 @@ import { markdownToSpeechText, splitSpeechText } from "../shared/speech-text";
 import {
   CLEAR_READ_ALOUD_STYLE,
   DEFAULT_READ_ALOUD_STYLE,
-  defaultReadAloudVoice,
   DOUBAO_TTS_3_VOICES,
+  defaultReadAloudVoice,
   isDoubaoTts3,
+  isTtsApiCompat,
+  isTtsVoiceCompatible,
   type ReadAloudEngine,
   type ReadAloudSettingsInput,
   type ReadAloudSettingsSnapshot,
+  type TtsApiCompat,
+  ttsProviderForApi,
 } from "../shared/tts";
+import { CustomCombobox } from "./components/CustomCombobox";
+import { CustomSelect } from "./components/CustomSelect";
+import { SettingsButton } from "./components/SettingsControls";
+import { Switch } from "./components/Switch";
+import { MediaCandidateSelect } from "./MediaCandidateSelect";
 import {
   type AutoReadCandidate,
   ReadAloudAutoReadTracker,
@@ -42,6 +49,8 @@ import {
   type ReadAloudPlayer,
 } from "./read-aloud-controller";
 import { ThreadNotificationPanel } from "./ThreadNotificationPanel";
+import "./capability-settings.css";
+import "./tts.css";
 
 class DesktopReadAloudPlayer implements ReadAloudPlayer {
   private finish: ((error?: Error) => void) | undefined;
@@ -320,9 +329,12 @@ export function ThreadNotificationControls({
         triggerRef.current?.focus();
       }
     };
+    const closeForProviders = () => setOpen(false);
+    window.addEventListener("mori:configure-providers", closeForProviders);
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", onEscape);
     return () => {
+      window.removeEventListener("mori:configure-providers", closeForProviders);
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", onEscape);
     };
@@ -441,56 +453,128 @@ const READ_ALOUD_STYLES = [
 
 function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () => void }) {
   const { engine } = useReadAloud();
-  const { t } = useTranslation();
+  return engine === "system" ? (
+    <SystemReadAloudVoices />
+  ) : (
+    <OnlineReadAloudConfiguration onManageProviders={onManageProviders} />
+  );
+}
+
+interface ReaderDraft extends ReadAloudSettingsInput {
+  profileId: string;
+  apiCompat?: TtsApiCompat;
+}
+
+export function OnlineReadAloudConfiguration({
+  onManageProviders,
+  inSettings = false,
+  active = true,
+}: {
+  onManageProviders?: () => void;
+  inSettings?: boolean;
+  active?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  // New instructions follow the UI language. Never translate or replace a saved custom direction.
+  const styles =
+    i18n.resolvedLanguage === "en-US"
+      ? ([
+          {
+            ...READ_ALOUD_STYLES[0],
+            text: "Speak warmly and conversationally, with relaxed pacing and natural pauses. Read the original verbatim, without adding or rewriting anything.",
+          },
+          {
+            ...READ_ALOUD_STYLES[1],
+            text: "Read naturally and clearly at a steady, moderate pace. Keep the wording exactly as written.",
+          },
+        ] as const)
+      : READ_ALOUD_STYLES;
+  const modelId = useId();
+  const presetId = useId();
+  const voiceId = useId();
+  const styleId = useId();
   const [settings, setSettings] = useState<ReadAloudSettingsSnapshot>();
-  const [form, setForm] = useState<ReadAloudSettingsInput>();
+  const [draft, setDraft] = useState<ReaderDraft>();
   const [issue, setIssue] = useState("");
+  const [loadIssue, setLoadIssue] = useState("");
   const [saving, setSaving] = useState(false);
+  const requestVersion = useRef(0);
   useEffect(() => {
-    let disposed = false;
+    if (!active) return;
     if (!window.eco?.getReadAloudSettings) {
-      setIssue(t("readAloud.upgrade"));
+      setLoadIssue(t("readAloud.upgrade"));
       return;
     }
-    void window.eco
-      .getReadAloudSettings()
-      .then((snapshot) => {
-        if (!disposed) {
+    const refresh = () => {
+      const request = ++requestVersion.current;
+      void window.eco
+        ?.getReadAloudSettings()
+        .then((snapshot) => {
+          if (request !== requestVersion.current) return;
+          setLoadIssue("");
           setSettings(snapshot);
-          setForm(snapshot);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!disposed) setIssue(error instanceof Error ? error.message : String(error));
-      });
-    return () => {
-      disposed = true;
+        })
+        .catch((error: unknown) => {
+          if (request === requestVersion.current)
+            setLoadIssue(error instanceof Error ? error.message : String(error));
+        });
     };
-  }, [t]);
-  if (engine === "system") return <SystemReadAloudVoices />;
+    refresh();
+    window.addEventListener("mori:catalog-updated", refresh);
+    window.addEventListener("mori:tts-profiles-changed", refresh);
+    return () => {
+      requestVersion.current++;
+      window.removeEventListener("mori:catalog-updated", refresh);
+      window.removeEventListener("mori:tts-profiles-changed", refresh);
+    };
+  }, [active, t]);
+
+  const form = draft ?? settings;
   if (!form || !settings)
     return (
-      <p className={issue ? "read-aloud-error" : "read-aloud-help"} role={issue ? "alert" : "status"}>
-        {issue || t("readAloud.loading")}
+      <p className={loadIssue ? "read-aloud-error" : "read-aloud-help"} role={loadIssue ? "alert" : "status"}>
+        {loadIssue || t("readAloud.loading")}
       </p>
     );
+  const catalog = settings.candidateModelId !== undefined;
   const profile = settings.profiles.find((entry) => entry.id === form.profileId);
-  const doubao3 = isDoubaoTts3(profile?.provider, profile?.model);
-  const legacyDoubaoVoice = doubao3 && READ_ALOUD_VOICES.doubao.some(({ value }) => value === form.voice);
-  const presets =
-    profile && profile.provider !== "openai_compatible" ? READ_ALOUD_VOICES[profile.provider] : undefined;
+  const sameCandidate = settings.candidateModelId === form.candidateModelId;
+  const apiCompat = sameCandidate ? settings.apiCompat : form.apiCompat;
+  const provider = apiCompat ? ttsProviderForApi(apiCompat) : profile?.provider;
+  const configured = catalog ? Boolean(form.candidateModelId && apiCompat) : Boolean(profile);
+  const showVoiceAndStyle = !inSettings || configured;
+  const doubao3 = isDoubaoTts3(provider, catalog ? settings.model : profile?.model, apiCompat);
+  const invalidVoice = Boolean(form.voice.trim()) && !isTtsVoiceCompatible(form.voice, apiCompat);
+  const presets = provider && provider !== "openai_compatible" ? READ_ALOUD_VOICES[provider] : undefined;
+  const confirmChange = sameCandidate && settings.requiresConfirmation;
   const dirty =
-    settings.profileId !== form.profileId || settings.voice !== form.voice || settings.style !== form.style;
-  async function save() {
-    if (!form || saving) return;
+    confirmChange ||
+    !sameCandidate ||
+    (!catalog && settings.profileId !== form.profileId) ||
+    settings.voice !== form.voice ||
+    settings.style !== form.style;
+
+  function stopOnline() {
+    if (readAloud.getSnapshot().engine === "online") readAloud.stop();
+  }
+
+  async function save(disconnect = false) {
+    if (!form || saving || (!disconnect && (invalidVoice || !configured))) return;
     setSaving(true);
     setIssue("");
-    readAloud.stop();
+    stopOnline();
     try {
       if (!window.eco?.saveReadAloudSettings) throw new Error(t("readAloud.upgrade"));
-      const snapshot = await window.eco.saveReadAloudSettings(form);
+      const snapshot = await window.eco.saveReadAloudSettings({
+        profileId: form.profileId,
+        ...(disconnect ? { disconnect: true } : {}),
+        voice: form.voice,
+        style: form.style,
+        ...(form.candidateModelId ? { candidateModelId: form.candidateModelId } : {}),
+      });
+      requestVersion.current++;
       setSettings(snapshot);
-      setForm(snapshot);
+      setDraft(undefined);
     } catch (error) {
       setIssue(error instanceof Error ? error.message : String(error));
     } finally {
@@ -499,145 +583,231 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
   }
   return (
     <div className="read-aloud-configuration">
-      <label className="read-aloud-field">
-        <span>{t("readAloud.provider")}</span>
-        <span className="read-aloud-select">
-          <CustomSelect
-            value={form.profileId}
+      {catalog ? (
+        <div className="read-aloud-field">
+          <label htmlFor={modelId}>{t("readAloud.model")}</label>
+          <MediaCandidateSelect
+            id={modelId}
+            capability="tts"
+            active={active}
+            value={form.candidateModelId ?? ""}
             disabled={saving}
-            onChange={(event) => {
-              readAloud.stop();
-              const next = settings.profiles.find((entry) => entry.id === event.target.value);
-              if (!next) return;
-              setForm(
-                next.id === settings.profileId
-                  ? settings
+            aria-label={t("readAloud.model")}
+            {...(inSettings && {
+              inlineStatus: {
+                valueIsDraft: !sameCandidate,
+                savedModelName: sameCandidate ? settings.model || profile?.model : undefined,
+                savedUnavailable: sameCandidate && Boolean(settings.unavailableReason),
+              },
+            })}
+            onChange={(next) => {
+              if (!isTtsApiCompat(next.apiCompat)) return;
+              stopOnline();
+              setIssue("");
+              setDraft(
+                next.candidateModelId === settings.candidateModelId
+                  ? undefined
                   : {
-                      profileId: next.id,
-                      voice: defaultReadAloudVoice(next.provider, next.model),
-                      style: DEFAULT_READ_ALOUD_STYLE,
+                      profileId: "",
+                      candidateModelId: next.candidateModelId,
+                      apiCompat: next.apiCompat,
+                      voice: defaultReadAloudVoice(
+                        ttsProviderForApi(next.apiCompat),
+                        next.modelId,
+                        next.apiCompat,
+                      ),
+                      style: styles[0].text,
                     },
               );
             }}
-          >
-            {!profile ? <option value="">{t("readAloud.chooseProvider")}</option> : null}
-            {settings.profiles.map((entry) => (
-              <option key={entry.id} value={entry.id}>
-                {entry.name}
-              </option>
-            ))}
-          </CustomSelect>
-        </span>
-        {profile ? <small>{profile.model}</small> : null}
-      </label>
-      <label className="read-aloud-field" htmlFor="reader-voice">
-        <span>{t("readAloud.voice")}</span>
-        {doubao3 ? (
-          <>
-            <CustomCombobox
-              id="reader-voice"
-              value={form.voice}
-              options={DOUBAO_TTS_3_VOICES}
-              maxLength={256}
+          />
+          {settings.candidateModelId && sameCandidate && !draft ? (
+            <button
+              type="button"
+              className="settings-text-button"
               disabled={saving}
-              placeholder={t("readAloud.voiceHint")}
-              onChange={(voice) => setForm({ ...form, voice })}
-            />
-            {legacyDoubaoVoice ? <small>{t("readAloud.doubao3VoiceHint")}</small> : null}
-          </>
-        ) : presets ? (
+              onClick={() => void save(true)}
+            >
+              {t("settings.tts.disconnect")}
+            </button>
+          ) : null}
+          {confirmChange ? <p className="read-aloud-help">{t("readAloud.confirmModel")}</p> : null}
+        </div>
+      ) : null}
+      {!catalog ? (
+        <label className="read-aloud-field" htmlFor={presetId}>
+          <span>{t("readAloud.provider")}</span>
           <span className="read-aloud-select">
             <CustomSelect
-              id="reader-voice"
-              value={form.voice}
+              id={presetId}
+              value={form.profileId}
               disabled={saving}
-              onChange={(event) => setForm({ ...form, voice: event.target.value })}
+              onChange={(event) => {
+                stopOnline();
+                const next = settings.profiles.find((entry) => entry.id === event.target.value);
+                if (!next) {
+                  setDraft({ ...form, profileId: "" });
+                  return;
+                }
+                setDraft(
+                  next.id === settings.profileId && sameCandidate
+                    ? undefined
+                    : {
+                        profileId: next.id,
+                        ...(next.candidateModelId ? { candidateModelId: next.candidateModelId } : {}),
+                        ...(next.apiCompat ? { apiCompat: next.apiCompat } : {}),
+                        voice: next.voice || defaultReadAloudVoice(next.provider, next.model, next.apiCompat),
+                        style: next.style || styles[0].text,
+                      },
+                );
+              }}
             >
-              {!presets.some((voice) => voice.value === form.voice) ? (
-                <option value={form.voice}>{form.voice || t("readAloud.voiceMissing")}</option>
-              ) : null}
-              {presets.map((voice) => (
-                <option key={voice.value} value={voice.value}>
-                  {voice.label}
+              {!profile ? <option value="">{t("readAloud.chooseProvider")}</option> : null}
+              {settings.profiles.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.name}
                 </option>
               ))}
             </CustomSelect>
           </span>
-        ) : (
-          <input
-            id="reader-voice"
-            value={form.voice}
-            maxLength={256}
-            disabled={saving || !profile}
-            placeholder={t("readAloud.voiceHint")}
-            onChange={(event) => setForm({ ...form, voice: event.target.value })}
-          />
-        )}
-      </label>
-      <div className="read-aloud-field">
-        <label htmlFor="reader-style">{t("readAloud.style")}</label>
-        <span className="read-aloud-select">
-          <CustomSelect
-            id="reader-style"
-            value={READ_ALOUD_STYLES.find((preset) => preset.text === form.style)?.value ?? "custom"}
-            disabled={saving || !profile}
-            onChange={(event) => {
-              const preset = READ_ALOUD_STYLES.find((entry) => entry.value === event.target.value);
-              if (preset) setForm({ ...form, style: preset.text });
-            }}
-          >
-            {READ_ALOUD_STYLES.map((preset) => (
-              <option key={preset.value} value={preset.value}>
-                {t(preset.label)}
-              </option>
-            ))}
-            <option value="custom" disabled>
-              {t("readAloud.styleCustom")}
-            </option>
-          </CustomSelect>
-        </span>
-        <textarea
-          aria-label={t("readAloud.styleDetails")}
-          value={form.style}
-          rows={3}
-          maxLength={4000}
-          disabled={saving || !profile}
-          onChange={(event) => setForm({ ...form, style: event.target.value })}
-        />
-      </div>
-      {!profile?.hasApiKey ? (
+          {profile ? <small>{profile.model}</small> : null}
+        </label>
+      ) : null}
+      {showVoiceAndStyle ? (
+        <>
+          <label className="read-aloud-field" htmlFor={voiceId}>
+            <span>{t("readAloud.voice")}</span>
+            {doubao3 ? (
+              <CustomCombobox
+                id={voiceId}
+                value={form.voice}
+                options={DOUBAO_TTS_3_VOICES}
+                maxLength={256}
+                disabled={saving || !configured}
+                placeholder={t("readAloud.voiceHint")}
+                onChange={(voice) => setDraft({ ...form, voice })}
+              />
+            ) : presets ? (
+              <span className="read-aloud-select">
+                <CustomSelect
+                  id={voiceId}
+                  value={form.voice}
+                  disabled={saving || !configured}
+                  onChange={(event) => setDraft({ ...form, voice: event.target.value })}
+                >
+                  {!presets.some((voice) => voice.value === form.voice) ? (
+                    <option value={form.voice}>{form.voice || t("readAloud.voiceMissing")}</option>
+                  ) : null}
+                  {presets.map((voice) => (
+                    <option key={voice.value} value={voice.value}>
+                      {voice.label}
+                    </option>
+                  ))}
+                </CustomSelect>
+              </span>
+            ) : (
+              <input
+                id={voiceId}
+                value={form.voice}
+                maxLength={256}
+                disabled={saving || !configured}
+                placeholder={t("readAloud.voiceHint")}
+                onChange={(event) => setDraft({ ...form, voice: event.target.value })}
+              />
+            )}
+          </label>
+          {invalidVoice && configured ? (
+            <p role="alert" className="read-aloud-error">
+              {t(doubao3 ? "readAloud.doubao3VoiceHint" : "readAloud.incompatibleVoice")}
+            </p>
+          ) : null}
+          <div className="read-aloud-field">
+            <label htmlFor={styleId}>{t("readAloud.style")}</label>
+            <span className="read-aloud-select">
+              <CustomSelect
+                id={styleId}
+                value={styles.find((preset) => preset.text === form.style)?.value ?? "custom"}
+                disabled={saving || !configured}
+                onChange={(event) => {
+                  const preset = styles.find((entry) => entry.value === event.target.value);
+                  if (preset) setDraft({ ...form, style: preset.text });
+                }}
+              >
+                {styles.map((preset) => (
+                  <option key={preset.value} value={preset.value}>
+                    {t(preset.label)}
+                  </option>
+                ))}
+                <option value="custom" disabled>
+                  {t("readAloud.styleCustom")}
+                </option>
+              </CustomSelect>
+            </span>
+            <textarea
+              aria-label={t("readAloud.styleDetails")}
+              value={form.style}
+              rows={3}
+              maxLength={4000}
+              disabled={saving || !configured}
+              onChange={(event) => setDraft({ ...form, style: event.target.value })}
+            />
+          </div>
+        </>
+      ) : null}
+      {!catalog && !profile?.hasApiKey && (onManageProviders || inSettings) ? (
         <div className="read-aloud-provider-notice">
           <span>{t(profile ? "readAloud.keyMissing" : "readAloud.profileMissing")}</span>
-          <button type="button" className="settings-text-button" onClick={onManageProviders}>
-            {t("readAloud.manageProviders")}
+          <button
+            type="button"
+            className="settings-text-button"
+            onClick={onManageProviders ?? (() => window.dispatchEvent(new Event("mori:configure-providers")))}
+          >
+            {t(inSettings ? "settings.tts.manageProviders" : "readAloud.manageProviders")}
             <ArrowUpRight size={12} aria-hidden />
           </button>
         </div>
       ) : null}
-      {issue ? (
+      {issue || loadIssue ? (
         <div className="read-aloud-error" role="alert">
           <AlertCircle size={15} aria-hidden />
-          <p>{issue}</p>
+          <p>{issue || loadIssue}</p>
         </div>
       ) : null}
-      <button
-        type="button"
-        className="read-aloud-save"
-        disabled={!dirty || saving || !profile || !form.voice.trim() || !form.style.trim()}
-        onClick={() => void save()}
-      >
-        {saving ? (
-          <LoaderCircle size={14} className="tts-artifact-spinner" aria-hidden />
-        ) : !dirty ? (
-          <Check size={14} aria-hidden />
-        ) : null}
-        {t(saving ? "readAloud.saving" : dirty ? "readAloud.save" : "readAloud.saved")}
-      </button>
+      {showVoiceAndStyle ? (
+        <ReadAloudSaveButton
+          inSettings={inSettings}
+          disabled={!dirty || saving || !configured || invalidVoice || !form.voice.trim() || !form.style.trim()}
+          saving={saving}
+          saved={!dirty && configured}
+          onClick={() => void save()}
+        />
+      ) : null}
     </div>
   );
 }
 
+function ReadAloudSaveButton({
+  inSettings, disabled, saving, saved, onClick,
+}: { inSettings: boolean; disabled: boolean; saving: boolean; saved: boolean; onClick: () => void }) {
+  const { t } = useTranslation();
+  const label = t(saving ? "readAloud.saving" : saved ? "readAloud.saved" : "readAloud.save");
+  const icon = saving
+    ? <LoaderCircle size={14} className="tts-artifact-spinner" aria-hidden />
+    : saved ? <Check size={14} aria-hidden /> : null;
+
+  return inSettings ? (
+    <SettingsButton className="tts-settings-reader-save" variant="primary" disabled={disabled} onClick={onClick}>
+      {icon}{label}
+    </SettingsButton>
+  ) : (
+    <button type="button" className="read-aloud-save" disabled={disabled} onClick={onClick}>
+      {icon}{label}
+    </button>
+  );
+}
+
 function SystemReadAloudVoices() {
+  const systemVoiceId = useId();
   const { t } = useTranslation();
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [selected, setSelected] = useState(() => localStorage.getItem("eco.readAloud.systemVoice") ?? "");
@@ -659,10 +829,11 @@ function SystemReadAloudVoices() {
   }, []);
   return (
     <div className="read-aloud-configuration">
-      <label className="read-aloud-field">
+      <label className="read-aloud-field" htmlFor={systemVoiceId}>
         <span>{t("readAloud.voice")}</span>
         <span className="read-aloud-select">
           <CustomSelect
+            id={systemVoiceId}
             value={selected}
             disabled={!voices.length}
             onChange={(event) => {

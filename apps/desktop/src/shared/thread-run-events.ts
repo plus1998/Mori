@@ -114,10 +114,14 @@ export interface ThreadRunToolMetadata {
   parentToolCallId?: string;
   /**
    * Antigravity `agy acp` forwards permission-gated subagent calls onto the parent
-   * session with `<childConversationId>:<innerToolCallId>`. Kept as provenance only
-   * (not Eco AgentCard ownership) so the Feed can badge subagent-originated calls.
+   * session with `<childConversationId>:<innerToolCallId>`. Display evidence only:
+   * sufficient to group observed tools, not to establish role, status or control.
    */
   subagentConversationId?: string;
+  /** Agy ACP session content on a delegation, not the executing tool's child ID. */
+  agyDelegatedSessionId?: string | null;
+  agyDelegationRole?: string;
+  agyDelegationPrompt?: string;
   /** Planner → subagent SendMessage resume/follow-up payload. */
   sendMessage?: ThreadRunSendMessageMetadata;
 }

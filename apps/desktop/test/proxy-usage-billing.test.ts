@@ -219,3 +219,32 @@ test("resolveProxyUsageBilling keeps planner-route message usage pending without
   });
   expect(resolved.billingInput.agentId).toBeUndefined();
 });
+
+test("only a provider response model with request-scoped identity can become child model evidence", () => {
+  const input = { ...proxyUsage(), threadId: "thr_proxy", responseReportedModelId: "reported-test-build" };
+  const roleOnly = resolveProxyUsageBilling({
+    info: { ...input, downstreamMessageId: "msg" },
+    stampedAgentId: "guessed-from-registry",
+    resolver: resolver(),
+  });
+  expect(roleOnly.billingInput.agentId).toBe("guessed-from-registry");
+  expect(roleOnly.billingInput.responseReportedModelId).toBeUndefined();
+  const stamped = resolveProxyUsageBilling({
+    info: { ...input, stampedAgentId: "request-specific-child" },
+    stampedAgentId: "request-specific-child",
+    resolver: resolver(),
+  });
+  expect(stamped.billingInput.responseReportedModelId).toBe("reported-test-build");
+  expect(stamped.billingInput.modelId).toBe(input.modelId);
+  const missingUpstream = resolveProxyUsageBilling({
+    info: { ...proxyUsage(), threadId: input.threadId, stampedAgentId: "request-specific-child" },
+    stampedAgentId: "request-specific-child", resolver: resolver(),
+  });
+  expect(missingUpstream.billingInput.responseReportedModelId).toBeUndefined();
+  const canSettle = resolveProxyUsageBilling({
+    info: { ...input, downstreamMessageId: "msg-exact" },
+    resolver: resolver(),
+  });
+  expect(canSettle.billingInput.attributionPending).toBe(true);
+  expect(canSettle.billingInput.responseReportedModelId).toBe("reported-test-build");
+});

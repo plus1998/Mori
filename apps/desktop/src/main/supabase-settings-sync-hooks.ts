@@ -2,44 +2,41 @@
  * Build SettingsSyncHooks from Desktop provider / ASR / image / workflow / orchestration stores.
  */
 
-import {
-  type ImageGenerationProfileSaveInput,
-  isImageGenerationApprovalMode,
-  remapLegacyImageGenerationModel,
-} from "../shared/image-generation";
-import type {
-  AsrApiMode,
-  AsrProfileSaveInput,
-  CandidateModelInput,
-  ProviderConfigInput,
-  RouteProfileInput,
-} from "../shared/ipc";
+import type { CandidateModelInput } from "../shared/ipc";
 import type { AgentOrchestrationStore } from "./agent-orchestration-store";
 import type { AsrSettingsStore } from "./asr-settings-store";
 import type { CursorApiKeyStore } from "./cursor-api-key-store";
 import { type GitSettingsStore, normalizeGitSettingsSnapshot } from "./git-settings-store";
 import type { ImageGenerationStore } from "./image-generation-store";
 import type { IntegratedWebSearchSettingsStore } from "./integrated-web-search-settings-store";
+import { isLocalMediaProvider } from "./media-candidates";
+import type { MoriSubagentRoleStore } from "./mori-subagent-role-store";
+import { bindMoriCloudRoleIdsToLocal } from "./mori-subagent-cloud";
 import type { PackageScriptArgsStore } from "./package-script-args-store";
 import {
   normalizePersonalizationSettingsSnapshot,
   type PersonalizationSettingsStore,
 } from "./personalization-settings-store";
 import type { ProjectOrchestrationSettingsStore } from "./project-orchestration-settings-store";
+import {
+  applyProviderCatalog,
+  type CatalogStores,
+  type CatalogSyncContext,
+  type CatalogSyncDomain,
+  publicEndpoint,
+  retainedProviderIds,
+} from "./provider-catalog-sync";
 import type { ProviderStore } from "./provider-store";
 import type { ProxyBridgeSettingsStore } from "./proxy-bridge-settings-store";
-import { resolveOutboundProxyUrl, resolveUpstreamUserAgentOverrides } from "./proxy-bridge-settings-store";
 import type { SshBookmarkStore } from "./ssh-bookmark-store";
 import { sshBookmarkSecretKeyKey, sshBookmarkSecretPasswordKey } from "./ssh-bookmark-store";
 import {
   type DomainSettingsSyncHooks,
   ECO_CURSOR_API_KEYS_SECRET,
   ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
-  ECO_PROXY_URL_SECRET,
   ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
   type EcoPlainSecret,
   type EcoSettingsSyncDomain,
-  type EcoSyncedProxyBridgeSettings,
   type EcoSyncedSettingsPayload,
   type EcoSyncedWorkflowSettings,
   emptyEcoSyncedSettingsPayload,
@@ -49,13 +46,17 @@ import {
 import type { WorkflowSettingsStore } from "./workflow-settings-store";
 
 export function createDesktopSettingsSyncHooks(input: {
+  catalogSync?: CatalogSyncContext;
   providerStore: ProviderStore;
   cursorApiKeyStore?: CursorApiKeyStore;
   asrSettingsStore: AsrSettingsStore;
-  imageGenerationStore: ImageGenerationStore;
+  /** Legacy caller compatibility: drawing settings are no longer read or written by sync. */
+  imageGenerationStore?: ImageGenerationStore;
   workflowSettingsStore: WorkflowSettingsStore;
   agentOrchestrationStore: AgentOrchestrationStore;
-  proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
+  moriSubagentRoleStore?: MoriSubagentRoleStore;
+  /** Legacy caller compatibility; this store is no longer used by sync. */
+  proxyBridgeSettingsStore?: ProxyBridgeSettingsStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   gitSettingsStore: GitSettingsStore;
   personalizationSettingsStore: PersonalizationSettingsStore;
@@ -63,12 +64,82 @@ export function createDesktopSettingsSyncHooks(input: {
   projectOrchestrationSettingsStore?: ProjectOrchestrationSettingsStore;
   sshBookmarkStore: SshBookmarkStore;
 }): DomainSettingsSyncHooks {
+  let protectedProviders = new Set<string>();
+  const roleStore = input.moriSubagentRoleStore;
   return {
     collectSettingsPayload: () => collectPayload(input),
-    applySettingsPayload: (payload) => applyPayload(input, payload),
+    ...(roleStore ? {
+      collectMoriSubagentRoles: () => roleStore.exportSyncSnapshot(),
+      applyMoriSubagentRoles: (snapshot) =>
+        roleStore.applySyncSnapshot(bindMoriCloudRoleIdsToLocal(snapshot, roleStore.exportSyncSnapshot())),
+    } : {}),
+    collectAsrSystemPrompt: () => input.asrSettingsStore.getActiveSystemPrompt(),
+    applyAsrSystemPrompt: (prompt) => input.asrSettingsStore.saveActiveSystemPrompt(prompt),
+    applySettingsPayload: async (payload) => {
+      const retained = retainedProviderIds(input.providerStore, payload);
+      await applyPayload(input, payload);
+      protectedProviders = retained;
+    },
+    ...(input.catalogSync
+      ? {
+          applyCatalogBatch: async (
+            payload: EcoSyncedSettingsPayload,
+            secrets: EcoPlainSecret[],
+            domain?: CatalogSyncDomain,
+          ) => {
+            const retained = retainedProviderIds(input.providerStore, payload);
+            if (domain === "asr") {
+              applyProviderCatalog(input, payload, undefined, domain);
+              return;
+            }
+            const { cursorApiKeyStore, ...stores } = input;
+            await applyPayload(
+              input,
+              payload,
+              ({ providerStore }) => {
+                // Only these adapters share the catalog's SQLite transaction. Cursor and unrelated
+                // stores have their own connections and must not be written while this lock is held.
+                const scoped = {
+                  ...stores,
+                  providerStore,
+                  protectedProviders: retained,
+                };
+                if (!domain || domain === "providers") applyDomainSecrets(scoped, secrets, "providers");
+              },
+              domain,
+            );
+            protectedProviders = retained;
+            if (!domain || domain === "providers") {
+              const cursor = secrets.find(
+                (row) => row.kind === "workflow" && row.key === ECO_CURSOR_API_KEYS_SECRET,
+              );
+              if (cursor && cursorApiKeyStore) cursorApiKeyStore.applySyncedKeys(cursor.value);
+            }
+            if (!domain) {
+              for (const other of ["defaultAgent", "proxyBridge", "sshBookmarks"] as const) {
+                if (other !== "sshBookmarks" || payload.sshBookmarks !== undefined) {
+                  applyDomainSecrets({ ...input, protectedProviders }, secrets, other);
+                }
+              }
+            }
+          },
+        }
+      : {}),
     collectPlainSecrets: () => collectSecrets(input),
-    applyPlainSecrets: (secrets) => applySecrets(input, secrets),
-    applyDomainPlainSecrets: (secrets, domain) => applyDomainSecrets(input, secrets, domain),
+    assertLocalSecretsReadableForPush: (domain) => {
+      if (!domain || domain === "sshBookmarks") {
+        for (const bookmark of input.sshBookmarkStore.list()) {
+          if ((bookmark.hasPassword && !input.sshBookmarkStore.getPassword(bookmark.id)) ||
+              (bookmark.hasStoredKey && !input.sshBookmarkStore.getStoredKey(bookmark.id))) {
+            throw new Error("A saved SSH credential on this device cannot be read. Nothing was uploaded. Restore it on a device that can read it before attempting a push.");
+          }
+        }
+      }
+    },
+    applyPlainSecrets: (secrets, options) =>
+      applySecrets({ ...input, protectedProviders }, secrets, options?.preserveSsh),
+    applyDomainPlainSecrets: (secrets, domain) =>
+      applyDomainSecrets({ ...input, protectedProviders }, secrets, domain),
   };
 }
 
@@ -79,72 +150,45 @@ function isUserOwnedSource(source: string | undefined): boolean {
 function collectPayload(input: {
   providerStore: ProviderStore;
   asrSettingsStore: AsrSettingsStore;
-  imageGenerationStore: ImageGenerationStore;
   workflowSettingsStore: WorkflowSettingsStore;
   agentOrchestrationStore: AgentOrchestrationStore;
-  proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
+  moriSubagentRoleStore?: MoriSubagentRoleStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   gitSettingsStore: GitSettingsStore;
   personalizationSettingsStore: PersonalizationSettingsStore;
   packageScriptArgsStore: PackageScriptArgsStore;
   sshBookmarkStore: SshBookmarkStore;
 }): EcoSyncedSettingsPayload {
-  const providers = input.providerStore.listProviders().map((provider) => ({
-    id: provider.id,
-    endpoints: provider.endpoints ?? [],
-    name: provider.name,
-    baseUrl: provider.baseUrl,
-    requestPath: provider.requestPath,
-    version: provider.version,
-    apiCompat: provider.apiCompat,
-    ...(provider.tokenCountMode ? { tokenCountMode: provider.tokenCountMode } : {}),
-    ...(provider.authMethod ? { authMethod: provider.authMethod } : {}),
-    ...(provider.credentialPoolId ? { credentialPoolId: provider.credentialPoolId } : {}),
-    defaultModel: provider.defaultModel,
-    enabled: provider.enabled,
-  }));
+  const providers = input.providerStore
+    .listProviders()
+    .filter((row) => !isLocalMediaProvider(row.id))
+    .map((provider) => ({
+      id: provider.id,
+      endpoints: (provider.endpoints ?? []).map(publicEndpoint),
+      name: provider.name,
+      baseUrl: provider.baseUrl,
+      requestPath: provider.requestPath,
+      version: provider.version,
+      apiCompat: provider.apiCompat,
+      ...(provider.tokenCountMode ? { tokenCountMode: provider.tokenCountMode } : {}),
+      ...(provider.authMethod ? { authMethod: provider.authMethod } : {}),
+      ...(provider.credentialPoolId ? { credentialPoolId: provider.credentialPoolId } : {}),
+      defaultModel: provider.defaultModel,
+      enabled: provider.enabled,
+    }));
 
-  const asr = input.asrSettingsStore.listProfiles();
-  const image = input.imageGenerationStore.getSettings();
   const orchestration = input.agentOrchestrationStore;
   const packageScriptOverrides = input.packageScriptArgsStore.getAllSnapshotSync();
-  const proxyBridge = input.proxyBridgeSettingsStore.get();
-  const upstreamUserAgents = resolveUpstreamUserAgentOverrides(proxyBridge);
+  const integratedSearch = input.integratedWebSearchSettingsStore.get();
 
   return {
     version: 1,
+    providerCatalogVersion: 2,
     providers,
-    asr: {
-      activeProfileId: asr.activeProfileId,
-      profiles: asr.profiles.map((profile) => ({
-        id: profile.id,
-        name: profile.name,
-        endpoint: profile.endpoint,
-        apiMode: profile.apiMode,
-        model: profile.model,
-        systemPrompt: profile.systemPrompt,
-      })),
-    },
-    imageGeneration: {
-      enabled: image.enabled,
-      approvalMode: image.approvalMode,
-      activeProfileId: image.activeProfileId,
-      profiles: image.profiles.map((profile) => ({
-        id: profile.id,
-        name: profile.name,
-        provider: profile.provider,
-        endpoint: profile.endpoint,
-        model: profile.model,
-        chatModel: profile.chatModel,
-        supportsImageToImage: profile.supportsImageToImage,
-      })),
-    },
+    asrPrompt: input.asrSettingsStore.getActiveSystemPrompt(),
     mainAgentConfigs: [],
     mainAgentPrompts: orchestration.listMainAgentPrompts().filter((row) => isUserOwnedSource(row.source)),
-    subagentOrchestrations: orchestration
-      .listSubagentOrchestrations()
-      .filter((row) => isUserOwnedSource(row.source)),
-    agentTemplates: syncableAgentTemplates(orchestration.listAgentTemplates()),
+    ...(!input.moriSubagentRoleStore ? { agentTemplates: syncableAgentTemplates(orchestration.listAgentTemplates()) } : {}),
     candidateModels: providers.flatMap((provider) =>
       input.providerStore.listCandidateModels(provider.id).map(
         (candidate): CandidateModelInput => ({
@@ -152,6 +196,7 @@ function collectPayload(input: {
           providerId: candidate.providerId,
           modelId: candidate.modelId,
           endpointId: candidate.endpointId ?? "default",
+          ...(candidate.capabilities !== undefined ? { capabilities: candidate.capabilities } : {}),
           ...(candidate.displayName ? { displayName: candidate.displayName } : {}),
           ...(candidate.modelsDevMapping ? { modelsDevMapping: candidate.modelsDevMapping } : {}),
           ...(candidate.manualSpec ? { manualSpec: candidate.manualSpec } : {}),
@@ -159,20 +204,11 @@ function collectPayload(input: {
         }),
       ),
     ),
-    routeProfiles: input.providerStore.listRouteProfiles().map(
-      (profile): RouteProfileInput => ({
-        id: profile.id,
-        name: profile.name,
-        routes: profile.routes,
-      }),
-    ),
     proxyBridge: {
-      ...(proxyBridge.upstreamUserAgent ? { upstreamUserAgent: proxyBridge.upstreamUserAgent } : {}),
-      ...(upstreamUserAgents ? { upstreamUserAgents } : {}),
       integratedWebSearch: {
-        enabled: input.integratedWebSearchSettingsStore.get().enabled,
-        provider: input.integratedWebSearchSettingsStore.get().provider,
-        approvalMode: input.integratedWebSearchSettingsStore.get().approvalMode,
+        enabled: integratedSearch.enabled,
+        provider: integratedSearch.provider,
+        approvalMode: integratedSearch.approvalMode,
       },
     },
     git: input.gitSettingsStore.get(),
@@ -185,12 +221,12 @@ function collectPayload(input: {
 
 async function applyPayload(
   input: {
+    catalogSync?: CatalogSyncContext;
     providerStore: ProviderStore;
     asrSettingsStore: AsrSettingsStore;
-    imageGenerationStore: ImageGenerationStore;
     workflowSettingsStore: WorkflowSettingsStore;
     agentOrchestrationStore: AgentOrchestrationStore;
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
+  moriSubagentRoleStore?: MoriSubagentRoleStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
     gitSettingsStore: GitSettingsStore;
     personalizationSettingsStore: PersonalizationSettingsStore;
@@ -199,132 +235,21 @@ async function applyPayload(
     sshBookmarkStore: SshBookmarkStore;
   },
   payload: EcoSyncedSettingsPayload,
+  applyProtectedFields?: (stores: CatalogStores) => void,
+  catalogDomain?: CatalogSyncDomain,
 ): Promise<void> {
   if (payload.version !== 1) {
     throw new Error(`Unsupported settings payload version: ${String(payload.version)}`);
   }
 
-  const remoteProviderIds = new Set(payload.providers.map((provider) => provider.id));
-  const remoteCandidateIds = new Set((payload.candidateModels ?? []).map((candidate) => candidate.id));
-  const remoteAsrIds = new Set(payload.asr.profiles.map((profile) => profile.id));
-  const remoteImageIds = new Set(payload.imageGeneration.profiles.map((profile) => profile.id));
   const remoteTemplateIds = new Set((payload.agentTemplates ?? []).map((template) => template.id));
   const remoteMainPromptIds = new Set((payload.mainAgentPrompts ?? []).map((prompt) => prompt.id));
-  const remoteSubagentIds = new Set(
-    (payload.subagentOrchestrations ?? []).map((orchestration) => orchestration.id),
-  );
+  applyProviderCatalog(input, payload, applyProtectedFields, catalogDomain);
 
-  for (const provider of payload.providers) {
-    const saveInput: ProviderConfigInput = {
-      id: provider.id,
-      ...(provider.endpoints !== undefined ? { endpoints: [...new Map([
-        ...(input.providerStore.getProviderWithSecret(provider.id)?.endpoints ?? []), ...provider.endpoints,
-      ].map((endpoint) => [endpoint.id, endpoint])).values()] } : {}),
-      name: provider.name,
-      baseUrl: provider.baseUrl,
-      requestPath: provider.requestPath,
-      version: provider.version,
-      apiCompat: provider.apiCompat as NonNullable<ProviderConfigInput["apiCompat"]>,
-      ...(provider.tokenCountMode
-        ? {
-            tokenCountMode: provider.tokenCountMode as NonNullable<ProviderConfigInput["tokenCountMode"]>,
-          }
-        : {}),
-      ...(provider.authMethod
-        ? { authMethod: provider.authMethod as NonNullable<ProviderConfigInput["authMethod"]> }
-        : {}),
-      ...(provider.credentialPoolId ? { credentialPoolId: provider.credentialPoolId } : {}),
-      defaultModel: provider.defaultModel,
-      enabled: provider.enabled,
-      // Omit apiKey so existing local key is preserved until secrets pull.
-    };
-    input.providerStore.saveProvider(saveInput);
-  }
-
-  for (const candidate of payload.candidateModels ?? []) {
-    input.providerStore.saveCandidateModel(candidate);
-  }
-  // Full snapshot: drop local-only providers/candidates before route replace.
-  for (const provider of input.providerStore.listProviders()) {
-    if (!remoteProviderIds.has(provider.id)) {
-      input.providerStore.deleteProvider(provider.id);
-      continue;
-    }
-    for (const candidate of input.providerStore.listCandidateModels(provider.id)) {
-      if (!remoteCandidateIds.has(candidate.id)) {
-        input.providerStore.deleteCandidateModel(candidate.id);
-      }
-    }
-  }
-  for (const provider of payload.providers) {
-    if (provider.endpoints === undefined) continue;
-    const current = input.providerStore.getProviderWithSecret(provider.id);
-    if (current) input.providerStore.saveProvider({ ...current, endpoints: provider.endpoints });
-  }
-  input.providerStore.replaceRouteProfilesForSync(payload.routeProfiles ?? []);
-
-  for (const profile of payload.asr.profiles) {
-    const saveInput: AsrProfileSaveInput = {
-      id: profile.id,
-      name: profile.name,
-      endpoint: profile.endpoint,
-      apiMode: profile.apiMode as AsrApiMode,
-      model: profile.model,
-      systemPrompt: profile.systemPrompt,
-    };
-    input.asrSettingsStore.saveProfile(saveInput);
-  }
-  // Activate before pruning so local-only active profiles can be deleted.
-  if (payload.asr.activeProfileId && remoteAsrIds.has(payload.asr.activeProfileId)) {
-    input.asrSettingsStore.activateProfile(payload.asr.activeProfileId);
-  }
-  // ASR store requires ≥1 profile; empty cloud snapshots cannot wipe the last local row.
-  if (remoteAsrIds.size > 0) {
-    for (const profile of input.asrSettingsStore.listProfiles().profiles) {
-      if (!remoteAsrIds.has(profile.id)) {
-        input.asrSettingsStore.deleteProfile(profile.id);
-      }
-    }
-  }
-
-  for (const profile of payload.imageGeneration.profiles) {
-    const provider = profile.provider as ImageGenerationProfileSaveInput["provider"];
-    const saveInput: ImageGenerationProfileSaveInput = {
-      id: profile.id,
-      name: profile.name,
-      provider,
-      endpoint: profile.endpoint,
-      model: remapLegacyImageGenerationModel(provider, profile.model),
-      ...(typeof profile.chatModel === "string" ? { chatModel: profile.chatModel } : {}),
-      supportsImageToImage: profile.supportsImageToImage === true,
-    };
-    input.imageGenerationStore.saveProfile(saveInput);
-  }
-  if (
-    payload.imageGeneration.activeProfileId &&
-    remoteImageIds.has(payload.imageGeneration.activeProfileId)
-  ) {
-    input.imageGenerationStore.activateProfile(payload.imageGeneration.activeProfileId, {
-      skipApiKeyCheck: true,
-    });
-  }
-  // Image store requires ≥1 profile; empty cloud snapshots cannot wipe the last local row.
-  if (remoteImageIds.size > 0) {
-    for (const profile of input.imageGenerationStore.getSettings().profiles) {
-      if (!remoteImageIds.has(profile.id)) {
-        input.imageGenerationStore.deleteProfile(profile.id);
-      }
-    }
-  }
-  input.imageGenerationStore.setEnabled(payload.imageGeneration.enabled, {
-    skipApiKeyCheck: true,
-  });
-  if (isImageGenerationApprovalMode(payload.imageGeneration.approvalMode)) {
-    input.imageGenerationStore.setApprovalMode(payload.imageGeneration.approvalMode);
-  }
-
+  // Modern clients retain existing local backings, never rehydrate privileges from an old
+  // cloud role, and apply only the portable V2 definitions through the role store.
   // Templates before orchestrations that reference them; configs/prompts before workflow selection.
-  for (const template of payload.agentTemplates ?? []) {
+  for (const template of input.moriSubagentRoleStore ? [] : payload.agentTemplates ?? []) {
     if (!isUserOwnedSource(template.source) || template.builtIn) {
       continue;
     }
@@ -340,28 +265,17 @@ async function applyPayload(
     }
     input.agentOrchestrationStore.saveMainAgentPrompt({ ...prompt, source: "user" });
   }
-  for (const orchestration of payload.subagentOrchestrations ?? []) {
-    if (!isUserOwnedSource(orchestration.source)) {
-      continue;
-    }
-    input.agentOrchestrationStore.saveSubagentOrchestration({
-      ...orchestration,
-      source: "user",
+  const integratedSearch = payload.proxyBridge?.integratedWebSearch;
+  if (integratedSearch) {
+    input.integratedWebSearchSettingsStore.save({
+      enabled: integratedSearch.enabled,
+      provider: integratedSearch.provider,
+      approvalMode: integratedSearch.approvalMode,
     });
   }
 
-  if (payload.proxyBridge) {
-    applyProxyBridgeSettingsPayload(input, payload.proxyBridge);
-  } else {
-    const current = input.proxyBridgeSettingsStore.get();
-    if (current.upstreamUserAgent || current.upstreamUserAgents) {
-      const { upstreamUserAgent: _removedUa, upstreamUserAgents: _removedPerCore, ...rest } = current;
-      input.proxyBridgeSettingsStore.save(rest);
-    }
-  }
-
   // Drop local-only user orchestration after workflow defaults point at the cloud snapshot.
-  for (const template of input.agentOrchestrationStore.listAgentTemplates()) {
+  for (const template of input.moriSubagentRoleStore ? [] : input.agentOrchestrationStore.listAgentTemplates()) {
     if (!isUserOwnedSource(template.source) || template.builtIn) {
       continue;
     }
@@ -377,13 +291,6 @@ async function applyPayload(
     input.projectOrchestrationSettingsStore?.clearMainAgentPromptReference(prompt.id);
     input.agentOrchestrationStore.deleteMainAgentPrompt(prompt.id);
   }
-  for (const orchestration of input.agentOrchestrationStore.listSubagentOrchestrations()) {
-    if (!isUserOwnedSource(orchestration.source) || remoteSubagentIds.has(orchestration.id)) {
-      continue;
-    }
-    input.agentOrchestrationStore.deleteSubagentOrchestration(orchestration.id);
-  }
-
   if (payload.git !== undefined) {
     input.gitSettingsStore.save(normalizeGitSettingsSnapshot(payload.git));
   }
@@ -405,65 +312,32 @@ async function applyPayload(
   }
 }
 
-function applyProxyBridgeSettingsPayload(
-  input: {
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
-    integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
-  },
-  proxyBridge: EcoSyncedProxyBridgeSettings,
-): void {
-  const current = input.proxyBridgeSettingsStore.get();
-  input.proxyBridgeSettingsStore.save({
-    ...(current.enabled === undefined ? {} : { enabled: current.enabled }),
-    ...(proxyBridge.upstreamUserAgent ? { upstreamUserAgent: proxyBridge.upstreamUserAgent } : {}),
-    ...(proxyBridge.upstreamUserAgents ? { upstreamUserAgents: proxyBridge.upstreamUserAgents } : {}),
-    ...(current.upstreamProxyUrl ? { upstreamProxyUrl: current.upstreamProxyUrl } : {}),
-  });
-  if (proxyBridge.integratedWebSearch) {
-    input.integratedWebSearchSettingsStore.save({
-      enabled: proxyBridge.integratedWebSearch.enabled,
-      provider: proxyBridge.integratedWebSearch.provider,
-      approvalMode: proxyBridge.integratedWebSearch.approvalMode,
-    });
-  }
-}
-
 function collectSecrets(input: {
   providerStore: ProviderStore;
   cursorApiKeyStore?: CursorApiKeyStore;
   asrSettingsStore: AsrSettingsStore;
-  imageGenerationStore: ImageGenerationStore;
   workflowSettingsStore: WorkflowSettingsStore;
-  proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   sshBookmarkStore: SshBookmarkStore;
 }): EcoPlainSecret[] {
   const secrets: EcoPlainSecret[] = [];
   if (input.cursorApiKeyStore) {
-    secrets.push({ kind: "workflow", key: ECO_CURSOR_API_KEYS_SECRET, value: JSON.stringify(input.cursorApiKeyStore.listWithSecrets()) });
+    secrets.push({
+      kind: "workflow",
+      key: ECO_CURSOR_API_KEYS_SECRET,
+      value: JSON.stringify(input.cursorApiKeyStore.listWithSecrets()),
+    });
   }
 
   for (const provider of input.providerStore.listProvidersWithSecrets()) {
+    if (isLocalMediaProvider(provider.id)) continue;
+    if (provider.credentialError) throw new Error("部分服务商凭据不可读，已停止同步以保护云端密钥。");
     if (provider.apiKey.trim()) {
       secrets.push({ kind: "provider", key: provider.id, value: provider.apiKey });
     }
     const providerProxyUrl = provider.upstreamProxyUrl?.trim();
     if (providerProxyUrl) {
       secrets.push({ kind: "provider-proxy", key: provider.id, value: providerProxyUrl });
-    }
-  }
-
-  const asr = input.asrSettingsStore.listProfiles();
-  for (const profile of asr.profiles) {
-    const config = input.asrSettingsStore.getClientConfig(profile.id);
-    if (config?.apiKey.trim()) {
-      secrets.push({ kind: "asr", key: profile.id, value: config.apiKey });
-    }
-  }
-
-  for (const imageSecret of input.imageGenerationStore.listProfileSecrets()) {
-    if (imageSecret.apiKey.trim()) {
-      secrets.push({ kind: "image", key: imageSecret.profileId, value: imageSecret.apiKey });
     }
   }
 
@@ -474,11 +348,6 @@ function collectSecrets(input: {
       key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
       value: cursorApiKey,
     });
-  }
-
-  const proxyUrl = resolveOutboundProxyUrl(input.proxyBridgeSettingsStore.get());
-  if (proxyUrl) {
-    secrets.push({ kind: "proxy", key: ECO_PROXY_URL_SECRET, value: proxyUrl });
   }
 
   const integratedWebSearchApiKey = input.integratedWebSearchSettingsStore.getApiKey()?.trim();
@@ -514,33 +383,30 @@ function collectSecrets(input: {
 
 function applySecrets(
   input: {
+    protectedProviders: ReadonlySet<string>;
     providerStore: ProviderStore;
     cursorApiKeyStore?: CursorApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
-    imageGenerationStore: ImageGenerationStore;
     workflowSettingsStore: WorkflowSettingsStore;
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
     sshBookmarkStore: SshBookmarkStore;
   },
   secrets: EcoPlainSecret[],
+  preserveSsh = false,
 ): void {
   applyDomainSecrets(input, secrets, "providers");
-  applyDomainSecrets(input, secrets, "asr");
-  applyDomainSecrets(input, secrets, "imageGeneration");
   applyDomainSecrets(input, secrets, "defaultAgent");
   applyDomainSecrets(input, secrets, "proxyBridge");
-  applyDomainSecrets(input, secrets, "sshBookmarks");
+  if (!preserveSsh) applyDomainSecrets(input, secrets, "sshBookmarks");
 }
 
 function applyDomainSecrets(
   input: {
+    protectedProviders: ReadonlySet<string>;
     providerStore: ProviderStore;
     cursorApiKeyStore?: CursorApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
-    imageGenerationStore: ImageGenerationStore;
     workflowSettingsStore: WorkflowSettingsStore;
-    proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
     sshBookmarkStore: SshBookmarkStore;
   },
@@ -551,118 +417,76 @@ function applyDomainSecrets(
   const secretIds = new Set(domainSecrets.map((secret) => `${secret.kind}:${secret.key}`));
 
   if (domain === "providers") {
-    const cursorKeys = domainSecrets.find((secret) => secret.kind === "workflow" && secret.key === ECO_CURSOR_API_KEYS_SECRET);
+    const cursorKeys = domainSecrets.find(
+      (secret) => secret.kind === "workflow" && secret.key === ECO_CURSOR_API_KEYS_SECRET,
+    );
     if (cursorKeys && input.cursorApiKeyStore) input.cursorApiKeyStore.applySyncedKeys(cursorKeys.value);
-    for (const provider of input.providerStore.listProvidersWithSecrets()) {
-      if (provider.apiKey && !secretIds.has(`provider:${provider.id}`)) {
-        input.providerStore.clearProviderApiKey(provider.id);
-      }
-      const hasProviderProxy = (provider.upstreamProxyUrl ?? "").trim().length > 0;
-      if (hasProviderProxy && !secretIds.has(`provider-proxy:${provider.id}`)) {
-        input.providerStore.clearProviderUpstreamProxy(provider.id);
-      }
-    }
-    for (const secret of domainSecrets) {
-      if (!secret.value.trim()) {
-        continue;
-      }
-      if (secret.kind === "provider") {
-        const existing = input.providerStore.getProviderWithSecret(secret.key);
-        if (!existing) {
-          throw new Error(`Cloud provider secret references missing provider: ${secret.key}`);
+    input.providerStore.runInTransaction(() => {
+      for (const provider of input.providerStore.listProvidersWithSecrets()) {
+        if (isLocalMediaProvider(provider.id) || input.protectedProviders.has(provider.id)) continue;
+        if (provider.credentialError) throw new Error("部分服务商凭据不可读，请先恢复本地安全存储。");
+        if (provider.apiKey && !secretIds.has(`provider:${provider.id}`)) {
+          input.providerStore.clearProviderApiKey(provider.id);
         }
-        input.providerStore.saveProvider({
-          id: existing.id,
-          name: existing.name,
-          baseUrl: existing.baseUrl,
-          requestPath: existing.requestPath,
-          version: existing.version,
-          apiCompat: existing.apiCompat,
-          ...(existing.tokenCountMode ? { tokenCountMode: existing.tokenCountMode } : {}),
-          ...(existing.authMethod ? { authMethod: existing.authMethod } : {}),
-          ...(existing.credentialPoolId ? { credentialPoolId: existing.credentialPoolId } : {}),
-          defaultModel: existing.defaultModel,
-          enabled: existing.enabled,
-          apiKey: secret.value,
-        });
-      }
-      if (secret.kind === "provider-proxy") {
-        const existing = input.providerStore.getProviderWithSecret(secret.key);
-        if (!existing) {
-          throw new Error(`Cloud provider proxy secret references missing provider: ${secret.key}`);
+        const hasProviderProxy = (provider.upstreamProxyUrl ?? "").trim().length > 0;
+        if (
+          hasProviderProxy &&
+          !secretIds.has(`provider-proxy:${provider.id}`) &&
+          !input.providerStore.hasMigratedOutboundProxy(provider.id)
+        ) {
+          input.providerStore.clearProviderUpstreamProxy(provider.id);
         }
-        input.providerStore.saveProvider({
-          id: existing.id,
-          name: existing.name,
-          baseUrl: existing.baseUrl,
-          requestPath: existing.requestPath,
-          version: existing.version,
-          apiCompat: existing.apiCompat,
-          ...(existing.tokenCountMode ? { tokenCountMode: existing.tokenCountMode } : {}),
-          ...(existing.authMethod ? { authMethod: existing.authMethod } : {}),
-          ...(existing.credentialPoolId ? { credentialPoolId: existing.credentialPoolId } : {}),
-          defaultModel: existing.defaultModel,
-          enabled: existing.enabled,
-          upstreamProxyUrl: secret.value,
-        });
       }
-    }
-    return;
-  }
-
-  if (domain === "asr") {
-    for (const profile of input.asrSettingsStore.listProfiles().profiles) {
-      if (profile.hasApiKey && !secretIds.has(`asr:${profile.id}`)) {
-        input.asrSettingsStore.clearProfileApiKey(profile.id);
+      for (const secret of domainSecrets) {
+        if (!secret.value.trim()) {
+          continue;
+        }
+        if (input.protectedProviders.has(secret.key)) continue;
+        if (isLocalMediaProvider(secret.key)) throw new Error("本地语音合成凭据不可通过同步覆盖。");
+        if (secret.kind === "provider") {
+          const existing = input.providerStore.getProvider(secret.key);
+          if (!existing) {
+            throw new Error("A cloud API key references a missing provider.");
+          }
+          input.providerStore.saveProvider({
+            id: existing.id,
+            name: existing.name,
+            baseUrl: existing.baseUrl,
+            requestPath: existing.requestPath,
+            version: existing.version,
+            apiCompat: existing.apiCompat,
+            ...(existing.tokenCountMode ? { tokenCountMode: existing.tokenCountMode } : {}),
+            ...(existing.authMethod ? { authMethod: existing.authMethod } : {}),
+            ...(existing.credentialPoolId ? { credentialPoolId: existing.credentialPoolId } : {}),
+            defaultModel: existing.defaultModel,
+            enabled: existing.enabled,
+            apiKey: secret.value,
+          });
+        }
+        if (secret.kind === "provider-proxy") {
+          const existing = input.providerStore.getProvider(secret.key);
+          if (!existing) {
+            throw new Error("A cloud proxy credential references a missing provider.");
+          }
+          // Unlike the masked renderer edit form, a secret pull explicitly owns the proxy authentication.
+          input.providerStore.clearProviderUpstreamProxy(existing.id);
+          input.providerStore.saveProvider({
+            id: existing.id,
+            name: existing.name,
+            baseUrl: existing.baseUrl,
+            requestPath: existing.requestPath,
+            version: existing.version,
+            apiCompat: existing.apiCompat,
+            ...(existing.tokenCountMode ? { tokenCountMode: existing.tokenCountMode } : {}),
+            ...(existing.authMethod ? { authMethod: existing.authMethod } : {}),
+            ...(existing.credentialPoolId ? { credentialPoolId: existing.credentialPoolId } : {}),
+            defaultModel: existing.defaultModel,
+            enabled: existing.enabled,
+            upstreamProxyUrl: secret.value,
+          });
+        }
       }
-    }
-    for (const secret of domainSecrets) {
-      if (!secret.value.trim() || secret.kind !== "asr") {
-        continue;
-      }
-      const profiles = input.asrSettingsStore.listProfiles().profiles;
-      const profile = profiles.find((row) => row.id === secret.key);
-      if (!profile) {
-        throw new Error(`Cloud ASR secret references missing profile: ${secret.key}`);
-      }
-      input.asrSettingsStore.saveProfile({
-        id: profile.id,
-        name: profile.name,
-        endpoint: profile.endpoint,
-        apiMode: profile.apiMode,
-        model: profile.model,
-        systemPrompt: profile.systemPrompt,
-        apiKey: secret.value,
-      });
-    }
-    return;
-  }
-
-  if (domain === "imageGeneration") {
-    for (const profile of input.imageGenerationStore.listProfileSecrets()) {
-      if (!secretIds.has(`image:${profile.profileId}`)) {
-        input.imageGenerationStore.clearProfileApiKey(profile.profileId);
-      }
-    }
-    for (const secret of domainSecrets) {
-      if (!secret.value.trim() || secret.kind !== "image") {
-        continue;
-      }
-      const settings = input.imageGenerationStore.getSettings();
-      const profile = settings.profiles.find((row) => row.id === secret.key);
-      if (!profile) {
-        throw new Error(`Cloud image secret references missing profile: ${secret.key}`);
-      }
-      input.imageGenerationStore.saveProfile({
-        id: profile.id,
-        name: profile.name,
-        provider: profile.provider,
-        endpoint: profile.endpoint,
-        model: profile.model,
-        chatModel: profile.chatModel,
-        apiKey: secret.value,
-      });
-    }
+    });
     return;
   }
 
@@ -679,7 +503,9 @@ function applyDomainSecrets(
         if (input.cursorApiKeyStore) {
           // A current key-list snapshot supersedes the old single-key secret.
           // Otherwise a full pull would restore a key the user already deleted.
-          if (!secrets.some((entry) => entry.kind === "workflow" && entry.key === ECO_CURSOR_API_KEYS_SECRET)) {
+          if (
+            !secrets.some((entry) => entry.kind === "workflow" && entry.key === ECO_CURSOR_API_KEYS_SECRET)
+          ) {
             input.cursorApiKeyStore.migrateLegacy(secret.value);
           }
           const { acpCursorApiKey: _removed, ...workflow } = input.workflowSettingsStore.get();
@@ -697,22 +523,12 @@ function applyDomainSecrets(
   }
 
   if (domain === "proxyBridge") {
-    if (!secretIds.has(`proxy:${ECO_PROXY_URL_SECRET}`)) {
-      const { upstreamProxyUrl: _removed, ...proxy } = input.proxyBridgeSettingsStore.get();
-      input.proxyBridgeSettingsStore.save(proxy);
-    }
     if (!secretIds.has(`proxy:${ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET}`)) {
       input.integratedWebSearchSettingsStore.save({ apiKey: "" });
     }
     for (const secret of domainSecrets) {
       if (!secret.value.trim() || secret.kind !== "proxy") {
         continue;
-      }
-      if (secret.key === ECO_PROXY_URL_SECRET) {
-        input.proxyBridgeSettingsStore.save({
-          ...input.proxyBridgeSettingsStore.get(),
-          upstreamProxyUrl: secret.value,
-        });
       }
       if (secret.key === ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET) {
         input.integratedWebSearchSettingsStore.save({ apiKey: secret.value });

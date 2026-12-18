@@ -1910,3 +1910,87 @@ test("Login speed tiers can be enabled and cleared across resumed turns without 
     expect(tiers).toEqual(["fast", "ultrafast", "default", "default", undefined, undefined, undefined]);
   } finally { driver.dispose(); client.close(); }
 });
+
+test("Codex Login validates persistent mode and restores both effort overrides on the next turn", async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const client = new CodexAppServerClient(stdin, stdout);
+  const turns: unknown[] = [];
+  const model = "gpt-6.3-astra";
+  let catalogReads = 0;
+  stdin.on("data", (chunk) => {
+    for (const line of String(chunk).trim().split("\n")) {
+      const { id, method, params } = JSON.parse(line);
+      if (!id) continue;
+      if (method === "initialize") writeResponse(stdout, { id, result: {} });
+      if (method === "model/list") {
+        catalogReads++;
+        writeResponse(stdout, { id, result: { nextCursor: null, data: [{
+          id: model, model, displayName: "Astra", defaultReasoningEffort: "low",
+          supportedReasoningEfforts: [{ reasoningEffort: "persistent", description: "Keep working" }],
+          serviceTiers: [{ id: "ultrafast" }],
+        }] } });
+      }
+      if (method === "thread/resume") writeResponse(stdout, { id, result: { thread: { id: "existing" } } });
+      if (method === "turn/start") {
+        turns.push([params.effort, params.collaborationMode.settings.reasoning_effort, params.serviceTier]);
+        const turn = { id: `turn-${turns.length}`, items: [], status: "completed" };
+        writeResponse(stdout, { id, result: { turn } });
+        writeResponse(stdout, { method: "turn/completed", params: { threadId: "existing", turn } });
+      }
+    }
+  });
+  await client.initialize();
+  const driver = new CodexAppServerDriver({ client, existingCodexThreadId: "existing" });
+  const route = plannerRoute({ providerId: "openai", upstreamModelId: model, thinkingEffort: "high" });
+  const run = async (options: Partial<ResolvedModelRoute>) => {
+    for await (const _event of driver.run({
+      threadId: "eco", prompt: "hi", workspacePath: "/repo", worktreePath: "/repo",
+      routes: [{ ...route, ...options }], signal: new AbortController().signal,
+    })) { /* drain */ }
+  };
+  try {
+    await run({ persistentMode: true, serviceTier: "ultrafast" });
+    await run({ serviceTier: "fast" });
+    expect(catalogReads).toBe(1);
+    await expect(run({ persistentMode: true, upstreamModelId: "unsupported" })).rejects.toThrow("未提供");
+    await expect(run({ persistentMode: true, providerId: "eco-coding-chatgpt" })).rejects.toThrow("仅支持");
+    await expect(run({ persistentMode: true, role: "coder" })).rejects.toThrow("主模型");
+    expect(turns).toEqual([["persistent", "persistent", "ultrafast"], ["high", "high", "fast"]]);
+  } finally {
+    driver.dispose();
+    client.close();
+  }
+});
+
+test("Codex does not send a turn or inject context when the native SubAgents gate cannot be verified", async () => {
+  const stdin = new PassThrough(), stdout = new PassThrough();
+  const client = new CodexAppServerClient(stdin, stdout);
+  const methods: string[] = [];
+  stdin.on("data", chunk => {
+    for (const line of String(chunk).trim().split("\n")) {
+      const item = JSON.parse(line);
+      if (!item.id) continue;
+      methods.push(item.method);
+      writeResponse(stdout, { id: item.id, result: item.method === "thread/start" ? { thread: { id: "native-fixture" } } : {} });
+    }
+  });
+  await client.initialize();
+  const driver = new CodexAppServerDriver({ client, beforeTurnStart: async (candidate, threadId) => {
+    expect(candidate).toBe(client);
+    expect(threadId).toBe("native-fixture");
+    throw new Error("Unverified native dispatch controls.");
+  } });
+  try {
+    await expect((async () => {
+      for await (const _event of driver.run({
+        threadId: "fixture", prompt: "do not transmit", workspacePath: "/fixture",
+        routes: [plannerRoute()], signal: new AbortController().signal,
+      })) { /* drain */ }
+    })()).rejects.toThrow("Unverified native dispatch controls.");
+    expect(methods).toEqual(["initialize", "thread/start"]);
+  } finally {
+    driver.dispose();
+    client.close();
+  }
+});

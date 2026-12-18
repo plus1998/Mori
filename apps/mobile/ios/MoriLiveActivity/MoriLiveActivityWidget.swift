@@ -71,7 +71,7 @@ struct MoriLiveActivityWidget: Widget {
       case .claude: return "Claude Code"
       case .codex: return "Codex"
       case .pi: return "π"
-      case .cursor: return "Cursor"
+      case .cursor: return "Grok"
       case .antigravity: return "Antigravity"
       }
     }
@@ -86,7 +86,6 @@ struct MoriLiveActivityWidget: Widget {
       }
     }
 
-    var isTemplate: Bool { self == .codex }
     var hasDarkPlate: Bool { self == .pi || self == .cursor }
   }
 
@@ -109,14 +108,7 @@ struct MoriLiveActivityWidget: Widget {
 
     var body: some View {
       if let harness {
-        if harness.isTemplate {
-          Image(harness.assetName)
-            .renderingMode(.template)
-            .resizable()
-            .scaledToFit()
-            .foregroundStyle(dark ? .white : .black)
-            .frame(width: size, height: size)
-        } else if harness.hasDarkPlate {
+        if harness.hasDarkPlate {
           let radius = size * 0.24
           Image(harness.assetName)
             .resizable()

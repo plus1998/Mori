@@ -1,3 +1,4 @@
+import { DispatchFields } from "./OperatorDispatchEditor";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import { LoaderCircle, Plus, Save } from "lucide-react";
@@ -182,13 +183,6 @@ export function MoriOperatorProjectsTab({
     }
   };
 
-  const dispatchModels = snapshot.dispatchModelOptions ?? [];
-  const dispatchAccounts = snapshot.dispatchAccountOptions ?? [];
-  const codexAccounts = dispatchAccounts.filter((a) => a.kind === "codex_chatgpt");
-  const acpAccounts = dispatchAccounts.filter(
-    (a) => a.kind === "antigravity" || a.kind === "cursor",
-  );
-
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       {error ? (
@@ -332,19 +326,14 @@ export function MoriOperatorProjectsTab({
             </p>
           ) : (
             (() => {
-              const effectiveCore =
-                projectDraft.defaultCoreKind ||
-                snapshot.policy.published.bundle.dispatchDefaults?.coreKind ||
-                "codex";
-              const selectedModelVal =
-                projectDraft.defaultProviderId && projectDraft.defaultModelId
-                  ? `${projectDraft.defaultProviderId}::${projectDraft.defaultModelId}`
-                  : "";
-              const selectedAcpAccountVal = projectDraft.defaultAntigravityAccountId
-                ? `antigravity::${projectDraft.defaultAntigravityAccountId}`
-                : projectDraft.defaultCursorAccountId
-                  ? `cursor::${projectDraft.defaultCursorAccountId}`
-                  : "";
+              const { defaultCoreKind, defaultProviderId, defaultModelId, defaultAccountId,
+                defaultAntigravityAccountId, defaultCursorAccountId } = projectDraft;
+              const fixed = !!(defaultCoreKind || defaultProviderId || defaultModelId || defaultAccountId || defaultAntigravityAccountId || defaultCursorAccountId);
+              const setFixed = (row?: import("../shared/im-operator").OperatorDispatchCandidate) =>
+                setProjectDraft(d => d ? { ...d, defaultCoreKind: row?.coreKind ?? "",
+                  defaultProviderId: row?.providerId ?? "", defaultModelId: row?.modelId ?? "",
+                  defaultAccountId: row?.accountId ?? "", defaultAntigravityAccountId: row?.antigravityAccountId ?? "",
+                  defaultCursorAccountId: row?.cursorAccountId ?? "" } : d);
               return (
                 <>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -444,33 +433,10 @@ export function MoriOperatorProjectsTab({
                     </strong>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                       <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                        <span>{moriOperatorUiText("专属 Harness")}</span>
-                        <SettingsSelect
-                          value={projectDraft.defaultCoreKind}
-                          onChange={(e) => {
-                            const nextCore = e.target.value as CoreKind | "";
-                            setProjectDraft((d) =>
-                              d
-                                ? {
-                                    ...d,
-                                    defaultCoreKind: nextCore,
-                                    defaultProviderId: "",
-                                    defaultModelId: "",
-                                    defaultAccountId: "",
-                                    defaultAntigravityAccountId: "",
-                                    defaultCursorAccountId: "",
-                                  }
-                                : d,
-                            );
-                          }}
-                        >
-                          <option value="">
-                            {moriOperatorUiText("继承全局默认 (")}{snapshot.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"})
-                          </option>
-                          <option value="codex">Codex (codex)</option>
-                          <option value="claude">Claude Code (claude)</option>
-                          <option value="pi">Pi (pi)</option>
-                          <option value="acp">ACP (Antigravity / Cursor)</option>
+                        <span>{moriOperatorUiText("派发方式")}</span>
+                        <SettingsSelect value={fixed ? "fixed" : "inherit"} onChange={e => setFixed(e.target.value === "fixed" ? { coreKind: "codex" } : undefined)}>
+                          <option value="inherit">{moriOperatorUiText("继承全局候选")}</option>
+                          <option value="fixed">{moriOperatorUiText("固定一个候选")}</option>
                         </SettingsSelect>
                       </label>
 
@@ -496,109 +462,16 @@ export function MoriOperatorProjectsTab({
                         </SettingsSelect>
                       </label>
 
-                      {effectiveCore !== "acp" ? (
-                        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>{moriOperatorUiText("专属服务商 + 模型")}</span>
-                          <SettingsSelect
-                            value={selectedModelVal}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setProjectDraft((d) => {
-                                if (!d) return d;
-                                if (!val) return { ...d, defaultProviderId: "", defaultModelId: "" };
-                                const sep = val.indexOf("::");
-                                return {
-                                  ...d,
-                                  defaultProviderId: val.slice(0, sep),
-                                  defaultModelId: val.slice(sep + 2),
-                                };
-                              });
-                            }}
-                          >
-                            <option value="">{moriOperatorUiText("继承全局默认模型")}</option>
-                            {dispatchModels.map((opt) => {
-                              const val = `${opt.providerId}::${opt.modelId}`;
-                              return (
-                                <option key={val} value={val}>
-                                  {opt.providerName} / {opt.displayName}
-                                </option>
-                              );
-                            })}
-                          </SettingsSelect>
-                        </label>
-                      ) : (
-                        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>{moriOperatorUiText("专属 ACP 模型 ID（可选）")}</span>
-                          <SettingsInput
-                            value={projectDraft.defaultModelId}
-                            placeholder={moriOperatorUiText("留空继承全局/账号默认")}
-                            onChange={(e) =>
-                              setProjectDraft((d) => (d ? { ...d, defaultModelId: e.target.value } : d))
-                            }
-                          />
-                        </label>
-                      )}
-
-                      {effectiveCore === "codex" ? (
-                        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>{moriOperatorUiText("专属 Codex ChatGPT 账号")}</span>
-                          <SettingsSelect
-                            value={projectDraft.defaultAccountId}
-                            onChange={(e) =>
-                              setProjectDraft((d) => (d ? { ...d, defaultAccountId: e.target.value } : d))
-                            }
-                          >
-                            <option value="">{moriOperatorUiText("继承全局默认账号")}</option>
-                            {codexAccounts.map((acc) => (
-                              <option key={acc.id} value={acc.id}>
-                                {acc.label}
-                              </option>
-                            ))}
-                          </SettingsSelect>
-                        </label>
-                      ) : null}
-
-                      {effectiveCore === "acp" ? (
-                        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>{moriOperatorUiText("专属 ACP 账号（Antigravity / Cursor）")}</span>
-                          <SettingsSelect
-                            value={selectedAcpAccountVal}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setProjectDraft((d) => {
-                                if (!d) return d;
-                                if (val.startsWith("antigravity::")) {
-                                  return {
-                                    ...d,
-                                    defaultAntigravityAccountId: val.slice("antigravity::".length),
-                                    defaultCursorAccountId: "",
-                                  };
-                                }
-                                if (val.startsWith("cursor::")) {
-                                  return {
-                                    ...d,
-                                    defaultAntigravityAccountId: "",
-                                    defaultCursorAccountId: val.slice("cursor::".length),
-                                  };
-                                }
-                                return {
-                                  ...d,
-                                  defaultAntigravityAccountId: "",
-                                  defaultCursorAccountId: "",
-                                };
-                              });
-                            }}
-                          >
-                            <option value="">{moriOperatorUiText("继承全局默认 ACP 账号")}</option>
-                            {acpAccounts.map((acc) => (
-                              <option key={`${acc.kind}::${acc.id}`} value={`${acc.kind}::${acc.id}`}>
-                                {acc.label}
-                              </option>
-                            ))}
-                          </SettingsSelect>
-                        </label>
-                      ) : null}
                     </div>
+                    {fixed && <DispatchFields snapshot={snapshot} onChange={setFixed} value={{
+                      coreKind: defaultCoreKind || (defaultAntigravityAccountId || defaultCursorAccountId ? "acp" :
+                        defaultAccountId ? "codex" : snapshot.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"),
+                      ...(defaultProviderId ? { providerId: defaultProviderId } : {}),
+                      ...(defaultModelId ? { modelId: defaultModelId } : {}),
+                      ...(defaultAccountId ? { accountId: defaultAccountId } : {}),
+                      ...(defaultAntigravityAccountId ? { antigravityAccountId: defaultAntigravityAccountId } : {}),
+                      ...(defaultCursorAccountId ? { cursorAccountId: defaultCursorAccountId } : {}),
+                    }}/>}
                   </div>
 
                   <div

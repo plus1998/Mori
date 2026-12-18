@@ -1,0 +1,354 @@
+/* Shared by the setup wizard, conversation settings and the compact composer. */
+.ma-config,
+.ma-panel,
+.ma-target {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  --ma-line: var(--border-subtle);
+  --ma-tint: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  --ma-attention: color-mix(in srgb, #e08b19 76%, var(--text-primary));
+}
+fieldset.mori-op-wizard-field:has(.ma-config) {
+  min-inline-size: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.ma-config {
+  container-type: inline-size;
+  border: 1px solid var(--ma-line);
+  border-radius: 14px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+}
+.ma-config-section,
+.ma-editor,
+.ma-profiles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 16px;
+}
+.ma-config-section + .ma-config-section {
+  border-top: 1px solid var(--ma-line);
+}
+.ma-config-heading,
+.ma-line,
+.ma-actions,
+.ma-target,
+.ma-overview,
+.ma-task-row,
+.ma-task-toggle {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.ma-line {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ma-config-heading h3 {
+  margin: 0;
+  flex: 1;
+  font-size: 14px;
+  font-weight: 550;
+}
+.ma-config-heading > .settings-ui-select {
+  width: min(56%, 220px);
+}
+.ma-config strong,
+.ma-panel strong,
+.ma-target strong {
+  font-weight: 550;
+}
+.ma-hint,
+.ma-identity span,
+.ma-meta {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ma-config [role="alert"],
+.ma-panel [role="alert"] {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.ma-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.ma-fields > :is(div, p, .ma-wide) {
+  grid-column: 1 / -1;
+}
+.ma-fields label {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.ma-profiles {
+  padding: 12px 0 0;
+  border-top: 1px solid var(--ma-line);
+  gap: 6px;
+}
+.ma-profile {
+  padding-block: 4px;
+}
+.ma-identity {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.ma-identity small {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-left: 6px;
+}
+.ma-editor {
+  background: var(--ma-tint);
+  border-radius: 10px;
+  padding: 12px;
+}
+.ma-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+@container (max-width: 460px) {
+  .ma-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ma-config-section {
+    padding: 12px;
+  }
+}
+.ma-panel,
+.ma-target {
+  margin: 0 6px 6px;
+  border-radius: 12px;
+  font-size: 13px;
+  container-type: inline-size;
+}
+.ma-panel:has(.ma-panel-toggle[aria-expanded="true"]) {
+  border: 1px solid var(--ma-line);
+  background: var(--card-surface-bg, var(--bg-elevated));
+}
+.ma-panel [hidden] {
+  display: none;
+}
+.ma-overview {
+  padding: 2px 6px;
+  gap: 0;
+}
+.ma-panel-toggle,
+.ma-task-toggle {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  padding: 5px 6px;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.ma-panel-toggle:hover,
+.ma-task-toggle:hover {
+  background: var(--ma-tint);
+}
+.ma-panel-toggle:focus-visible,
+.ma-task-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.ma-panel-toggle strong,
+.ma-status,
+.ma-task-row > .ma-meta {
+  white-space: nowrap;
+}
+.ma-panel-toggle > span,
+.ma-meta {
+  display: flex;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+}
+.ma-panel-toggle > span,
+.ma-panel small,
+.ma-status {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.ma-panel-toggle > svg:last-child {
+  margin-left: auto;
+}
+.ma-panel svg,
+.ma-target svg {
+  flex-shrink: 0;
+}
+.ma-list {
+  max-height: min(38vh, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.ma-task {
+  padding: 5px 8px;
+  border-top: 1px solid var(--ma-line);
+}
+.ma-task[data-target="true"] {
+  background: var(--accent-soft);
+}
+.ma-task-toggle strong,
+.ma-target strong,
+.ma-target small,
+.ma-worker-model {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ma-task-toggle strong {
+  flex: 1;
+}
+.ma-task-toggle svg:last-child {
+  color: var(--text-secondary);
+}
+.ma-task[data-kind="active"] .ma-task-toggle svg:first-child {
+  color: var(--accent);
+}
+.ma-task[data-kind="attention"] .ma-task-toggle svg:first-child,
+.ma-urgent,
+.ma-task[data-kind="attention"] .ma-status {
+  color: var(--ma-attention);
+}
+.ma-task-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  margin: 3px 6px 7px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.ma-task-body .ma-actions:empty {
+  display: none;
+}
+.ma-task-body textarea {
+  resize: vertical;
+  max-height: 120px;
+}
+.ma-task-body .ma-stop {
+  margin-right: auto;
+}
+.ma-approval,
+.ma-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.ma-approval {
+  padding: 10px;
+  background: var(--ma-tint);
+  font-size: 12px;
+  border-radius: 8px;
+  max-height: 135px;
+  overflow: auto;
+}
+.ma-file {
+  display: flex;
+  align-items: start;
+  gap: 6px;
+  font-size: 12px;
+}
+.ma-task-body summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.ma-task-body details .ma-text {
+  margin-top: 5px;
+  background: var(--ma-tint);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.ma-target {
+  flex-wrap: wrap;
+  background: var(--accent-soft);
+  padding: 6px 9px;
+  gap: 6px;
+}
+.ma-target > svg {
+  color: var(--accent);
+}
+.ma-target small {
+  color: var(--text-secondary);
+}
+.ma-target button {
+  margin-left: auto;
+}
+.ma-target[data-unavailable="true"] {
+  background: var(--ma-tint);
+}
+.ma-worker-model {
+  font-size: 12px;
+  color: var(--text-secondary);
+  max-width: 50cqi;
+}
+@container (max-width: 380px) {
+  .ma-overview {
+    padding: 2px;
+    flex-wrap: wrap;
+  }
+  .ma-overview > .ma-panel-toggle {
+    min-width: min(215px, 100%);
+  }
+
+  .ma-task-body {
+    margin-inline: 2px;
+  }
+  .ma-task {
+    padding-inline: 4px;
+  }
+  .ma-task-row {
+    gap: 3px;
+  }
+  .ma-task-toggle {
+    gap: 4px;
+  }
+}
+
+.ma-task-toggle[aria-expanded="true"] strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ma-hint {
+  color: color-mix(in srgb, var(--text-primary) 28%, var(--text-secondary));
+}
+.mori-op-wizard-form-grid:has(.ma-config) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(240px, 40%)), 1fr));
+}
+.mori-op-wizard-form-grid:has(.ma-config) .mori-model-field {
+  align-content: start;
+  max-width: none;
+}
+@container (max-width: 380px) {
+  .ma-target strong {
+    max-width: calc(100% - 116px);
+  }
+  .ma-target small {
+    display: block;
+    order: 3;
+    flex-basis: 100%;
+    padding-left: 22px;
+  }
+}

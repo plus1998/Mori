@@ -21,6 +21,7 @@ import {
   createExitPlanModePermissionRequestHook,
   createExitPlanModePreToolHook,
   createForcedPlanDelegationPreToolHook,
+  createProjectSubagentTurnPreToolHook,
   createForcedPlanDelegationSubagentStartHook,
   createImageGenerationApprovalPreToolHook,
   createNestedSubagentDenyPreToolHook,
@@ -3327,4 +3328,86 @@ test("createImageGenerationApprovalPreToolHook gates direct and MCP Hub create_i
     signal,
   );
   expect(allowed).toEqual({});
+});
+
+test("managed turn hook denies nested, mismatched, repeated and unarmed launches", async () => {
+  let claimed = false;
+  const claim = (role: string) => {
+    if (role !== "review" || claimed) return { ok: false as const, reason: "denied" };
+    claimed = true;
+    return { ok: true as const };
+  };
+  let armed = true;
+  const hook = createProjectSubagentTurnPreToolHook(() => armed ? { claim } : undefined, undefined)!;
+  const ask = (role: string, child = false, tool = "Agent") => hook({
+    hook_event_name: "PreToolUse",
+    session_id: "s1",
+    transcript_path: "/tmp/test.jsonl",
+    cwd: "/tmp",
+    tool_name: tool,
+    tool_input: { subagent_type: role },
+    tool_use_id: "test-tool",
+    ...(child ? { agent_id: "nested", agent_type: "review" } : {}),
+  } as PreToolUseHookInput, "test-tool", { signal: new AbortController().signal });
+  const decision = (output: unknown) =>
+    (output as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision;
+  expect(decision(await ask("eco_review", false, "SendMessage"))).toBe("deny");
+  expect(decision(await ask("eco_review", false, "Workflow"))).toBe("deny");
+  expect(decision(await ask("eco_review", true))).toBe("deny");
+  expect(decision(await ask("eco_test"))).toBe("deny");
+  expect(await ask("eco_review")).toEqual({});
+  expect(decision(await ask("eco_review"))).toBe("deny");
+  armed = false;
+  expect(decision(await ask("eco_review"))).toBe("deny");
+});
+
+test("managed Claude uses exact registered names without consuming a dispatch count", async () => {
+  let live = true;
+  const gate = createProjectSubagentTurnPreToolHook(
+    () => live ? {
+      managedClaudeRoster: true,
+      authorizedRoleIds: ["reviewer"],
+      claim: (role) => role === "reviewer" ? { ok: true } : { ok: false, reason: "Not selected" },
+    } : undefined,
+    undefined,
+    { eco_reviewer: ["Read"] },
+  )!;
+  const run = (tool_input: Record<string, unknown>, tool_name = "Agent", nested = false) => gate({
+    hook_event_name: "PreToolUse", tool_name, tool_input,
+    tool_use_id: "native", session_id: "local", cwd: "/tmp",
+    ...(nested ? { agent_id: "child", agent_type: "eco_reviewer" } : {}),
+  }, "native", { signal: new AbortController().signal });
+  expect(await run({ subagent_type: "eco_reviewer" })).toEqual({});
+  expect(await run({ subagent_type: "eco_reviewer" })).toEqual({});
+  for (const response of [
+    await run({ subagent_type: "Explore" }),
+    await run({ subagent_type: "reviewer" }),
+    await run({ subagent_type: "eco_reviewer", resume: "older-task" }),
+    await run({ subagent_type: "eco_reviewer", isolation: "worktree" }),
+    await run({}, "SendMessage"),
+    await run({ subagent_type: "eco_reviewer" }, "Agent", true),
+  ]) {
+    expect(response).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+  }
+  live = false;
+  expect(await run({ subagent_type: "eco_reviewer" })).toMatchObject({
+    hookSpecificOutput: { permissionDecision: "deny" },
+  });
+});
+
+test("managed Claude child tools must be allowed by the definition and parent", async () => {
+  const hook = createToolPermissionPreToolHook({
+    main: { allowed: ["Read", "Write"], disallowed: ["Grep"], mcpServers: [] },
+    agents: {
+      eco_reviewer: { allowed: ["Read", "Grep"], disallowed: [], mcpServers: [] },
+    },
+  }, { managedClaudeAgentTools: { eco_reviewer: ["Read", "Grep"] } })!;
+  const run = (tool_name: string, agent_type: string | undefined = "eco_reviewer") => hook({
+    hook_event_name: "PreToolUse", tool_name, tool_input: {},
+    tool_use_id: "native", session_id: "local", cwd: "/tmp", agent_id: "subtask", agent_type,
+  }, "native", { signal: new AbortController().signal });
+  expect(await run("Read")).toEqual({});
+  for (const response of [await run("Write"), await run("Grep"), await run("Read", "general-purpose")]) {
+    expect(response).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+  }
 });

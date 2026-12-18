@@ -76,6 +76,11 @@ test("registers explicit remote command definitions", () => {
   );
   expect(isRemoteCommandChannel("mcp-settings:get")).toBe(true);
   expect(isRemoteCommandChannel("settings:digest")).toBe(true);
+  expect(validateRemoteCommandArgs("grok:quota-snapshot", [])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("grok:quota-snapshot", ["thread"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("cursor-account:query-quota", ["account"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("cursor-account:query-quota", []).ok).toBe(false);
+  expect(isRemoteCommandChannel("cursor-api-keys:list")).toBe(false);
   expect(isRemoteCommandChannel("cursor:models-list")).toBe(true);
   expect(getRemoteCommandDefinition("antigravity:accounts-list")).toMatchObject({
     risk: "read",

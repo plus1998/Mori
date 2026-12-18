@@ -1,3 +1,4 @@
+import { matchSubtaskCommand } from "../shared/assistant-subtask";
 import { randomUUID } from "node:crypto";
 import type { NormalizedInboundMessage } from "../shared/im-channel";
 import type {
@@ -39,6 +40,7 @@ interface QueuedBatchItem {
 }
 
 export interface OperatorInboundCoordinatorDeps {
+  ownerSubtaskControls?: boolean;
   getFlowControl(): InboundCoordinatorFlowControl;
   getPolicyRevision(): number;
   onBatchUpdated(batch: MessageBatchRecord): void;
@@ -68,6 +70,8 @@ export class OperatorInboundCoordinator {
   private readonly buckets = new Map<string, PendingDebounceBucket>();
   private readonly queue: QueuedBatchItem[] = [];
   private readonly rpmWindows = new Map<string, number[]>();
+  private readonly controls: QueuedBatchItem[] = [];
+  private controlRunning = false;
   private activeTotal = 0;
   private activeNonOwner = 0;
   private closed = false;
@@ -143,9 +147,17 @@ export class OperatorInboundCoordinator {
       input.message.address.threadKey,
       input.principal.id,
       input.message.senderPlatformId,
+      // Do not merge ambient discussion with an explicit call for help.
+      input.message.address.chatType === "group" && input.message.mentionedBot ? "mention" : "ordinary",
     ].join("::");
 
-    const existing = this.buckets.get(key);
+    const { message, principal } = input;
+    const quote = message.rawMeta?.quotedMessageId && typeof message.rawMeta.quotedText === "string"
+      ? message.rawMeta.quotedText : undefined;
+    const control = this.deps.ownerSubtaskControls && principal.role === "owner" &&
+      message.platform === "feishu" && !message.attachments.length &&
+      !!matchSubtaskCommand(message.text, quote);
+    const existing = !control && this.buckets.get(key);
     if (existing) {
       const nextText = [existing.batch.combinedText, input.message.text]
         .map((s) => s.trim())
@@ -188,13 +200,20 @@ export class OperatorInboundCoordinator {
       combinedText: input.message.text.trim(),
       attachments: [...input.message.attachments],
       eventIds: [input.eventId],
-      status: fc.debounceWindowMs > 0 ? "debouncing" : "queued",
+      status: !control && fc.debounceWindowMs > 0 ? "debouncing" : "queued",
       policyRevision: this.deps.getPolicyRevision(),
       createdAt: isoNow,
       updatedAt: isoNow,
     };
 
     this.deps.onBatchUpdated(batch);
+
+    if (control) {
+      // A steering or stop command must not merge with another message or wait for a model slot.
+      this.controls.push({ batch, principal, latestMessage: message });
+      this.pumpControl();
+      return { batch, coalesced: false };
+    }
 
     if (fc.debounceWindowMs <= 0) {
       this.enqueueReady({
@@ -233,8 +252,8 @@ export class OperatorInboundCoordinator {
   } {
     return {
       debouncing: this.buckets.size,
-      queued: this.queue.length,
-      activeTotal: this.activeTotal,
+      queued: this.queue.length + this.controls.length,
+      activeTotal: this.activeTotal + Number(this.controlRunning),
       activeNonOwner: this.activeNonOwner,
     };
   }
@@ -246,6 +265,7 @@ export class OperatorInboundCoordinator {
     }
     this.buckets.clear();
     this.queue.length = 0;
+    this.controls.length = 0;
   }
 
   private flushBucket(key: string): void {
@@ -280,6 +300,17 @@ export class OperatorInboundCoordinator {
       return a.batch.createdAt.localeCompare(b.batch.createdAt);
     });
     this.pump();
+  }
+
+  private pumpControl(): void {
+    if (this.closed || this.controlRunning) return;
+    const item = this.controls.shift();
+    if (!item) return;
+    this.controlRunning = true;
+    void this.deps.onDispatchBatch(item.batch, item.latestMessage, item.principal).finally(() => {
+      this.controlRunning = false;
+      this.pumpControl();
+    });
   }
 
   private pump(): void {

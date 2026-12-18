@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import path from "node:path";
 
@@ -10,10 +11,16 @@ export interface CodexSpawnPayload {
   message?: string;
   taskName?: string;
   toolUseId?: string;
+  sessionId?: string;
+  turnId?: string;
 }
 
 export interface CodexSpawnPayloadMatchInput {
   toolUseId?: string;
+  sessionId?: string;
+  turnId?: string;
+  /** A protected project turn never consumes the legacy call-ID-only queue. */
+  projectOnly?: boolean;
 }
 
 /** Directory of immutable per-call payloads; retained name for API compatibility. */
@@ -30,6 +37,11 @@ export function codexSpawnPayloadPath(codexHomeDir: string, toolUseId: string): 
   return path.join(codexSpawnRoleQueuePath(codexHomeDir), `${encodedCallId}.json`);
 }
 
+function codexProjectSpawnPayloadPath(codexHomeDir: string, sessionId: string, turnId: string, callId: string): string {
+  const digest = createHash("sha256").update(JSON.stringify([sessionId, turnId, callId])).digest("hex");
+  return path.join(codexSpawnRoleQueuePath(codexHomeDir), `project.${digest}.json`);
+}
+
 export function clearCodexSpawnPayloadQueueSync(codexHomeDir: string): void {
   fsSync.rmSync(codexSpawnRoleQueuePath(codexHomeDir), { recursive: true, force: true });
 }
@@ -44,7 +56,12 @@ export function writeCodexSpawnPayloadSync(
   if (!toolUseId) {
     throw new Error("Codex spawn payload requires tool_use_id.");
   }
-  const payloadPath = codexSpawnPayloadPath(codexHomeDir, toolUseId);
+  const sessionId = payload.sessionId?.trim();
+  const turnId = payload.turnId?.trim();
+  if (Boolean(sessionId) !== Boolean(turnId)) throw new Error("Codex project spawn payload requires native session and turn.");
+  const payloadPath = sessionId && turnId
+    ? codexProjectSpawnPayloadPath(codexHomeDir, sessionId, turnId, toolUseId)
+    : codexSpawnPayloadPath(codexHomeDir, toolUseId);
   fsSync.mkdirSync(path.dirname(payloadPath), { recursive: true });
   fsSync.writeFileSync(
     payloadPath,
@@ -53,6 +70,7 @@ export function writeCodexSpawnPayloadSync(
       ...(payload.message?.trim() && { message: payload.message.trim() }),
       ...(payload.taskName?.trim() && { task_name: payload.taskName.trim() }),
       tool_use_id: toolUseId,
+      ...(sessionId && turnId && { session_id: sessionId, turn_id: turnId }),
       at,
     })}\n`,
     { encoding: "utf8", flag: "wx" },
@@ -60,33 +78,33 @@ export function writeCodexSpawnPayloadSync(
   return payloadPath;
 }
 
-/** Consume exactly one immutable payload by the official spawn call id. */
+/** Consume one exact project receipt, or use the existing legacy queue for an unprotected turn. */
 export function dequeueCodexSpawnPayloadMatchingSync(
   codexHomeDir: string,
   input: CodexSpawnPayloadMatchInput,
 ): CodexSpawnPayload | undefined {
   purgeExpiredCodexSpawnPayloadsSync(codexHomeDir);
   const toolUseId = input.toolUseId?.trim();
-  if (!toolUseId) {
-    return undefined;
+  if (!toolUseId) return undefined;
+  const sessionId = input.sessionId?.trim();
+  const turnId = input.turnId?.trim();
+  const consume = (payloadPath: string, matches: (payload: CodexSpawnPayload) => boolean) => {
+    try {
+      const parsed = parseCodexSpawnPayload(fsSync.readFileSync(payloadPath, "utf8"));
+      if (parsed?.payload.toolUseId !== toolUseId || !matches(parsed.payload)) return undefined;
+      fsSync.unlinkSync(payloadPath);
+      return parsed.payload;
+    } catch {
+      return undefined;
+    }
+  };
+  if (sessionId && turnId) {
+    const project = consume(codexProjectSpawnPayloadPath(codexHomeDir, sessionId, turnId, toolUseId),
+      payload => payload.sessionId === sessionId && payload.turnId === turnId);
+    if (project) return project;
   }
-  const payloadPath = codexSpawnPayloadPath(codexHomeDir, toolUseId);
-  let raw: string;
-  try {
-    raw = fsSync.readFileSync(payloadPath, "utf8");
-  } catch {
-    return undefined;
-  }
-  const parsed = parseCodexSpawnPayload(raw);
-  if (parsed?.payload.toolUseId !== toolUseId) {
-    return undefined;
-  }
-  try {
-    fsSync.unlinkSync(payloadPath);
-  } catch {
-    return undefined;
-  }
-  return parsed.payload;
+  if (input.projectOnly) return undefined;
+  return consume(codexSpawnPayloadPath(codexHomeDir, toolUseId), payload => !payload.sessionId && !payload.turnId);
 }
 
 export function purgeExpiredCodexSpawnPayloadsSync(codexHomeDir: string, now = Date.now()): number {
@@ -234,6 +252,8 @@ function parseCodexSpawnPayload(raw: string): ParsedCodexSpawnPayload | undefine
       message?: string;
       task_name?: string;
       tool_use_id?: string;
+      session_id?: string;
+      turn_id?: string;
       at?: number;
     };
     const toolUseId = parsed.tool_use_id?.trim();
@@ -243,12 +263,16 @@ function parseCodexSpawnPayload(raw: string): ParsedCodexSpawnPayload | undefine
     const agentRole = parsed.agentRole?.trim().toLowerCase();
     const message = parsed.message?.trim();
     const taskName = parsed.task_name?.trim();
+    const sessionId = parsed.session_id?.trim();
+    const turnId = parsed.turn_id?.trim();
+    if (Boolean(sessionId) !== Boolean(turnId)) return undefined;
     return {
       payload: {
         ...(agentRole && { agentRole }),
         ...(message && { message }),
         ...(taskName && { taskName }),
         toolUseId,
+        ...(sessionId && turnId && { sessionId, turnId }),
       },
       at: parsed.at,
     };

@@ -1,9 +1,43 @@
+import { CursorQuotaRequests } from "./dispatch-quota-refresh";
+import { createDispatchProbe } from "./operator-dispatch-probe";
+import { AcpChildObservationRecorder } from "./acp-child-observation";
+import { appendAgyChildObservation } from "./agy-child-observation";
+import { claudePickedRoleHint } from "./claude-subagent-picker-hint";
+import { CODEX_SUBAGENT_QUEUE_DRAFT_MESSAGE, matchExplicitProjectSubagents } from "../shared/mori-subagent-mention";
+import { MoriSubagentRoleStore } from "./mori-subagent-role-store";
+import { codexSubagentModelsFromMainCatalog, createCodexSharedCatalogWarmup } from "./codex-login-subagent-models";
+import { withMoriSubagentRoleTemplates } from "./mori-subagent-role-runtime";
+import { createBuiltInAgentTemplates, isRetiredMoriTemplateId } from "../shared/agent-orchestration";
+import { isMoriSubagentRoleId } from "../shared/mori-subagent-roles";
+import { ProjectSubagentSettingsStore, type ScheduledDraftSubagentLaunch, type StoredSubagentSelection, type SubagentScope } from "./project-subagent-settings-store";
+import {
+  canDisableUnavailableCodexSubagents, resolveExistingCodexProjectSubagentTurn, type ProjectSubagentTurnIntent,
+  freezeCodexSessionRoleDefinitions, mergeCodexSessionRoleDefinitions,
+  emittedProjectMainModel, inspectProjectSubagents, listCodexGatewaySubagentChoices, listEligibleProjectSubagentCandidates,
+  sameCodexGatewaySubagentChoice, codexGatewaySubagentReasoningEfforts, withProjectSubagentCandidateSnapshot,
+  materializeProjectSubagents,
+  mergeCodexNativeSubagentDefaults, projectSubagentCapability, rebindCodexLoginFollowingRoles,
+  scopedProjectSubagentDefinitions, projectSubagentEndpointFingerprint, projectSubagentIssueMessage,
+  type ProjectSubagentCatalog,
+} from "./project-subagent-runtime";
+import {
+  createPiProjectSubagentTurnGate, freezePiSessionRoleDefinitions, mergePiSessionRoleChoices, resolvePiProjectSubagentTurn,
+} from "./pi-project-subagent-roster";
+import { projectSubagentRoleId, type ProjectSubagentSettingsRequest, type ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
+import { parseProjectSubagentRoles } from "../shared/project-subagent-config";
+import { createThreadSubagentSettingsRpc, presentThreadSubagents, threadSubagentApiChoices } from "./thread-subagent-settings-rpc";
+import { assertSubagentDraftBinding, isOriginalScheduledSubagentMessage, isSubagentDraftId, parseSubagentDraft } from "./thread-subagent-draft";
+import type { DraftSubagentSelection } from "../shared/project-subagent-settings";
+import type { ProjectSubagentRole } from "../shared/project-subagent-config";
+import { codexProjectTurnAuthority } from "./codex-project-subagents";
+import { codexProjectGatewayRoutes, type CodexProjectGatewayActor, type CodexProjectGatewayBinding } from "./codex-project-gateway-routes";
+import { createCodexEnabledProjectSubagentGate, createProjectSubagentTurnGate, type ProjectSubagentTurnGate } from "./project-subagent-turn-gate";
 import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import { shouldDeliverFeedEvent } from "./renderer-feed-subscription";
 import { AsrMcpGateway } from "./asr-mcp-gateway";
 import { ECO_ASR_MCP_SERVER, buildAsrPromptAppend } from "../shared/asr-tool";
 import { isCompactCommand } from "@eco/shared";
-import { resolveCandidateModelRequestRouteWithLimits } from "./candidate-model-request-route";
+import { resolveCandidateModelRequestRoute, resolveCandidateModelRequestRouteWithLimits } from "./candidate-model-request-route";
 import { buildThreadWorkLocationPrompt } from "./thread-work-location-context";
 import { ThreadWorktreeService } from "./thread-worktree-service";
 import { createWorktreeSettingsStore, type WorktreeSettingsStore } from "./worktree-settings-store";
@@ -25,6 +59,7 @@ import { assertCodexLoginSubagentPolicy, isCodexLoginProvider } from "../shared/
 import { createAccountUsagePricingLookup } from "./account-usage-pricing";
 import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import { ChatGptModelCatalogService, resolveChatGptModelCatalogCachePath } from "./chatgpt-model-catalog";
+import { ChatGptSubscriptionAuthorization } from "./chatgpt-subscription-authorization";
 import { ProjectTodoStore } from "./project-todo-store";
 import { moveQueuedFollowUpToTodo } from "./thread-follow-up-todo";
 import { ProjectTodoAgentService } from "./project-todo-agent-service";
@@ -71,6 +106,8 @@ import {
   resolveCodexProviderId,
   resolveHarnessBindingKey,
   type ThreadHarnessSwitchRequest,
+  matchesPreparedHarnessModel,
+  PREPARED_HARNESS_ERROR,
 } from "../shared/thread-context-handoff";
 import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import { BrowserSelectionService } from "./browser-selection-service";
@@ -148,6 +185,7 @@ import {
   readFilesystemPath,
   resolveAcpHostUiFeatures,
   resolveCodexHomeDir,
+  removeCodexSessionRoleBundles,
   buildCodexGatewayModelAlias,
   buildCodexModelProviderSlug,
   resolveEffectiveContextLimit,
@@ -197,7 +235,6 @@ import {
   type WorktreePlan,
 } from "@eco/workspace";
 import {
-  type AuthInfo,
   app,
   BrowserWindow,
   type BrowserWindowConstructorOptions,
@@ -205,7 +242,6 @@ import {
   ClipboardItem,
   dialog,
   globalShortcut,
-  type Event,
   ipcMain,
   Menu,
   type NativeImage,
@@ -220,7 +256,6 @@ import {
   screen,
   session,
   shell,
-  type WebContents,
 } from "electron";
 import { ClaudeMidTurnPortRegistry } from "./claude-mid-turn-port";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
@@ -237,6 +272,8 @@ import {
   buildAcceptedConversationMessageSchedule,
   parseConversationV2Request,
   parseConversationV2SendMessageRequest,
+  parseProjectSubagentPickedRoleId,
+  parseProjectSubagentPickedRoleIds,
   readOptionalConversationV2String,
   readOptionalInteger,
   readPositiveInteger,
@@ -244,7 +281,7 @@ import {
   requiredConversationV2String,
 } from "./conversation-v2-request";
 import { getAntigravityVersionAsync, getClaudeVersionAsync, getCursorVersionAsync } from "./core-version";
-import { applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
+import { applyDesktopActivationPolicy, applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
 import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
 import { buildApplicationMenuTemplate } from "./native-menu";
@@ -267,7 +304,14 @@ ensureDesktopPath();
 import { repairActivityText } from "../shared/activity-text";
 import { isOrchestrationSelection, orchestrationConfigFromSnapshot } from "../shared/agent-orchestration";
 import { buildAgentTemplateArchive, parseAgentTemplateArchive } from "../shared/agent-template-archive";
-import { resolveUpstreamApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
+import { API_COMPAT_THEME, isChatApiCompat, supportsModelCapability, resolveUpstreamApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
+import { assertEndpointCredentialOrigin } from "../shared/provider-endpoints";
+import { permittedChatCandidates, resolveDispatchModelReference, uniqueLegacyCandidate } from "./candidate-model-defaults";
+import { MediaCandidateCatalog } from "./media-candidates";
+import { assertCandidateUnbound, candidateMeaningChanged, checkProviderEdit, mediaBindings, reconcilePreparedMigrations } from "./candidate-bindings";
+import { testSavedCandidateConnection } from "./candidate-connection-test";
+import { captureMediaMigrationSnapshot, sealMediaMigrationSnapshot } from "./media-migration-snapshot";
+import { createProviderSecretCodec } from "./provider-credentials";
 import {
   deriveBashApprovalRememberPrefix,
   formatBashApprovalDenyMessage,
@@ -285,7 +329,8 @@ import {
   type BrowserSetVisibleRequest,
   type BrowserViewState,
   ECO_AGENT_BROWSER_MCP_SERVER,
-  MORI_CLAUDE_BROWSER_SKILL_NAME,
+  MORI_BROWSER_PLUGIN_SKILL_NAME,
+  MORI_BROWSER_SCOPE_ID,
   extractUrlFromBrowserOpenToolPayload,
   isBuiltinAgentBrowserSkillName,
   isEcoAgentBrowserOpenToolName,
@@ -334,6 +379,7 @@ import {
 } from "../shared/image-generation";
 import {
   buildImageViewPromptAppend,
+  resolveImageInputMode,
   ECO_IMAGE_VIEW_MCP_SERVER,
   ECO_IMAGE_VIEW_TOOL,
   isEcoImageViewToolName,
@@ -417,20 +463,17 @@ import {
   parseGitListCommitModelOptionsRequest,
   parseGitSaveCommitModelPreferenceRequest,
   type RouteManualSpec,
-  type RouteProfileInput,
   type RuntimeAgentRole,
   type RuntimeRoleRouteConfig,
   resolveBusyThreadRuntimeConfigUpdate,
   resolveMainAgentSystemPromptPreset,
   resolveSessionMode,
-  resolveThreadOrchestrationSnapshot,
+  resolveThreadOrchestrationSnapshot as readThreadOrchestrationSnapshot,
   resolveThreadRuntimeMcpServerKeys,
   runtimeRoleRoutesFromOrchestrationSnapshot,
   SUBAGENT_ROLES,
-  type SubagentOrchestrationResource,
   type TerminalListRequest,
   type TestProviderConnectionRequest,
-  type TestRoleRoutesRequest,
   type ThreadActivityLine,
   type ThreadActivityRewindTarget,
   type ThreadAppliedDiffResult,
@@ -480,7 +523,7 @@ import {
   withAgentSessionMode,
 } from "../shared/ipc";
 import { materializeThreadOrchestrationSnapshot, resolveThreadRuntimeConfigUpdate } from "../shared/thread-runtime-config";
-import { pruneThreadRuntimeConfigReferences, resolveThreadRuntimeConfigEdit } from "../shared/thread-runtime-config-references";
+import { pruneThreadRuntimeConfigReferences, resolveThreadRuntimeConfigEdit, type ThreadModelAvailability } from "../shared/thread-runtime-config-references";
 import {
   type AppLocale,
   type AppLocalePreference,
@@ -512,7 +555,8 @@ import {
 } from "../shared/prompt-cache-config";
 import { PROMPT_IMAGE_PREVIEWS_METADATA_KEY, type PromptImagePreview } from "../shared/prompt-image-metadata";
 import { buildPromptWithImageReferences, resolveCodexAsyncAnswerPrompt } from "../shared/prompt-image-reference";
-import { usesChatGptLogin, usesCodexNativeTitle } from "../shared/codex-native-capabilities";
+import { CODEX_TITLE_LAST_STEP, usesChatGptLogin, usesCodexNativeTitle } from "../shared/codex-native-capabilities";
+import { generateCodexSessionTitle, runCodexTitleAttempts } from "./codex-title-generation";
 import { BUILTIN_VISION_AGENT_ROLE } from "../shared/prompt-image-vision";
 import { computeRouteFingerprint, routesMatchFingerprint } from "../shared/route-fingerprint";
 import { resolveImplicitSkillReadRoots } from "../shared/skill-paths";
@@ -525,7 +569,6 @@ import {
   type SdkSessionSkillsScope,
   type SkillCatalogInstallRequest,
   type SkillCatalogSearchRequest,
-  type SkillInfo,
   type SkillUninstallRequest,
 } from "../shared/skills";
 import {
@@ -593,7 +636,11 @@ import {
 import {
   type AcpRuntimePrompt,
   acpThreadHasInFlightTurn,
+  cancelAcpObservedSubagent,
   cancelAcpThread,
+  listCancellableAcpSubagents,
+  listLiveAcpObservedChildren,
+  currentAcpConnectionClaimsAgyAlias,
   disposeAcpThread,
   getAcpRuntimeProcesses,
   invalidateAcpAccountProcesses,
@@ -602,6 +649,7 @@ import {
   startAcpThreadRun,
   steerAntigravityAcpMidTurn,
   stopAcpRuntimeProcess,
+  queryAntigravityUsageViaActiveAcp,
   stopAllAcpRuntimes,
   toAcpThreadStartRunInput,
 } from "./acp-runtime-run";
@@ -613,9 +661,11 @@ import { MultiAgentsService } from "./multi-agents-service";
 import { MultiAgentsWorkspace } from "./multi-agents-workspace";
 import { MULTI_AGENTS_CHANGED } from "../shared/multi-agents";
 import { mergeAgentRegistrySettings } from "./agent-registry-settings";
+import { isRetiredSubagentPreset, projectRetiredSubagentPreset, withoutRetiredSubagentSelection } from "../shared/retired-subagent-preset";
 import {
   type AnthropicProxyRoute,
   type AnthropicProxyStartOptions,
+  type StartedAnthropicProxy,
   type AnthropicProxyUsageHandler,
   type AnthropicProxyUsageInfo,
   emitClaudeGatewayUsageIfSession,
@@ -634,8 +684,10 @@ import {
   hasRunningWork,
 } from "./application-shutdown-work";
 import { resolveApprovalModelRoute } from "./approval-model-route";
+import { resolveTriageModelRoute } from "./operator-triage-model-route";
 import { transcribeAsr } from "./asr-client";
-import { type AsrSecretCodec, type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
+import { type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
+import { resolveReceptionRoute } from "./operator-reception-route";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
 import { BackgroundTerminalTaskRegistry } from "./background-terminal-tasks";
 import { createStartupScriptStore, type StartupScriptStore } from "./startup-script-store";
@@ -731,7 +783,7 @@ import { MoriAssistantManager } from "./mori-assistant-manager";
 import { MORI_ASSISTANTS_CHANNELS, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
 import { MORI_OPERATOR_CHANNELS } from "../shared/im-operator";
 import { createElectronSafeStorageMoriVaultCodec } from "./mori-vault-store";
-import { legacyMoriAssistantWorkspace } from "./mori-assistant-workspace";
+import { createAssistantWorkspaceMatcher } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow } from "./mori-assistant-windows";
@@ -774,6 +826,8 @@ import {
   stopCodexRuntimeProcess,
   getCodexRuntimeClientForThread,
   getOwnedCodexRuntimeClientForThread,
+  retainCodexRuntimeClient,
+  registerCodexRuntimeProcessExitObserver,
   getCodexRuntimeClients,
   setCodexRuntimeBackgroundTerminalWork,
   parseElectronProxyResolution,
@@ -794,6 +848,8 @@ import {
   isCodexCliAvailable,
   probeCodexCliAsync,
   queryCodexThreadStatusForEcoThread,
+  prepareCodexSubagentRosterReload,
+  proveTrackedNativeCodexRosterReleased,
   registerResolvedCodexGatewayTurnRoute,
   resolveCodexExecutable,
   runThreadRequestWithRuntimeProxy as runCodexThreadRequest,
@@ -868,8 +924,13 @@ import {
   type ThreadListCursor,
 } from "./conversation-store";
 import { ConversationStoreCodexThreadMap } from "./conversation-store-codex-thread-map";
+import { CodexLoginLifecycleStore, codexDispatchRoleFingerprintPart, codexLoginIntentFingerprint, sameCodexDispatchRoles, type CodexLoginDispatchReceipt } from "./codex-login-lifecycle-store";
+import { assertCodexManualRetryHistory, retryUnsentCodexDispatch, type CodexManualDispatchRetry } from "./codex-manual-dispatch-retry";
+import { CodexLiveQueueRosters, type CodexLiveQueueRoster } from "./codex-live-queue-roster";
+import { CodexRosterRuntimeEvidence, readCodexRosterBootIdentity } from "./codex-roster-runtime-evidence";
 import { createThreadDeleteCommandCoordinator } from "./conversation-thread-delete-command";
 import { listDiscoveredAntigravityAgents } from "./antigravity-agents-discovery";
+import { createAntigravityAgentsManagement } from "./antigravity-agent-management-main";
 import { listDiscoveredCursorAgents } from "./cursor-agents-discovery";
 import { DesktopNotificationRetainer } from "./desktop-notification-retainer";
 import { presentDesktopWindow } from "./desktop-single-instance";
@@ -888,12 +949,13 @@ import {
   shouldClearThreadPromptAfterUnstartedDiscard,
   toSpoolStageAttachments,
 } from "./discard-unstarted-composer-restore";
+import { resolveCodexThreadSkills } from "./codex-skills-config";
 import {
-  buildMoriAgentBrowserCodexSkillInfo,
   cleanupLegacyClaudeBrowserSkills,
   resolveClaudeBrowserPlugin,
   resolveMoriAgentBrowserSkillFile,
 } from "./mori-agent-browser-skill";
+import { reviewFields } from "./approval-model-outcome";
 import { type ApprovalHostEvidence, collectApprovalHostEvidence } from "./eco-approval-local-evidence";
 import {
   buildThreadApprovalEnvelope,
@@ -942,6 +1004,7 @@ import {
   handleGitSaveCommitModelPreference,
   listGitCommits,
 } from "./git-service";
+import { asGitCommitMessageReply, GitCommitGenerationRegistry, isGitCommitRequestId } from "./git-commit-generation";
 import {
   createGitSettingsStore,
   type GitSettingsStore,
@@ -957,10 +1020,9 @@ import { createImageDisplayStore, ImageDisplayError, type ImageDisplayStore } fr
 import { createImageLibraryStore, type ImageLibraryStore } from "./image-library-store";
 import { registerImageLibraryCommands, notifyImageLibraryChanged } from "./image-library-ipc";
 import { imageGenerationAvailability } from "./image-generation-availability";
-import { ImageGenerationMcpGateway } from "./image-generation-mcp-gateway";
+import { ImageGenerationMcpGateway, type ImageGenerationApprovalInput } from "./image-generation-mcp-gateway";
 import {
   createImageGenerationStore,
-  type ImageGenerationSecretCodec,
   type ImageGenerationStore,
 } from "./image-generation-store";
 import { ImageViewMcpGateway } from "./image-view-mcp-gateway";
@@ -1055,19 +1117,14 @@ import {
   PromptImageFileStore,
 } from "./prompt-image-file-store";
 import { ComposerFileStore } from "./composer-file-store";
-import { collectProviderDeleteReferences, partitionProviderDeleteReferences } from "./provider-deletion";
-import { listProviderUpstreamModels, testProviderConnection, testRoleRoutes, withUpstreamProxyFetch } from "./provider-models";
+import { collectProviderDeleteReferences } from "./provider-deletion";
+import { listProviderUpstreamModels, testProviderConnection, withUpstreamProxyFetch } from "./provider-models";
 import { createProviderStore, type ProviderStore } from "./provider-store";
 import { reconcileProxyAttributionContexts } from "./proxy-attribution-context-reconciliation";
 import { ProxyBillingStampRegistry } from "./proxy-billing-stamp";
 import {
   createProxyBridgeSettingsStore,
-  isProxyBridgeSettingsSnapshot,
-  normalizeProxyBridgeSettingsSnapshot,
   type ProxyBridgeSettingsStore,
-  resolveOutboundProxyUrl,
-  resolveUpstreamUserAgentOverride,
-  resolveUpstreamUserAgentOverrides,
 } from "./proxy-bridge-settings-store";
 import { resolveProxyUsageBilling } from "./proxy-usage-billing";
 import { REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE } from "./remote-thread-list";
@@ -1122,6 +1179,7 @@ import { createSubagentSessionHooks } from "./subagent-session-hooks.js";
 import { buildSubagentSessionTimings } from "./subagent-session-snapshots.js";
 import { reconcileSubagentTerminalTranscript } from "./subagent-terminal-reconciliation.js";
 import { resolveMobileActivityHarness } from "./mobile-live-activity-publisher";
+import { FileShareManager } from "./file-share-manager";
 import { SupabaseCenterDesktopClient } from "./supabase-center-client";
 import { SupabaseCloudDeployment } from "./supabase-cloud-deployment";
 import { readSupabaseDeploymentBundle } from "./supabase-deployment-bundle";
@@ -1222,6 +1280,7 @@ import {
   codexCatalogCandidateId,
   resolveCandidateModelRouteDefaults,
   isCandidateModelReferenceAvailable,
+  isAmbiguousLegacyCandidateReference,
 } from "./candidate-model-defaults";
 import { ThreadRuntimeCoordinator } from "./thread-runtime-coordinator";
 import {
@@ -1237,7 +1296,12 @@ import {
   roleRoutesFromRuntime,
 } from "./thread-runtime-routes";
 import { createThreadSdkTaskRuntime } from "./thread-sdk-task-runtime";
-import { createCursorApiKeyStore, type CursorApiKeyStore, type CursorCredential } from "./cursor-api-key-store";
+import {
+  createCursorApiKeyStore,
+  type CursorApiKeyStore,
+  type CursorCredential,
+  type CursorOAuthCredential,
+} from "./cursor-api-key-store";
 import {
   AntigravityAccounts,
   findAntigravityExecutableAsync,
@@ -1248,18 +1312,32 @@ import {
   launchAntigravityExternalTerminal,
   prepareAntigravityTerminalCommand,
 } from "./antigravity-terminal";
+import { resolveCursorAgentExecutable } from "@eco/runtime/acp-cursor-agent";
+import {
+  launchGrokExternalTerminal,
+  prepareGrokTerminalCommand,
+  writeGrokTerminalOAuthHome,
+  type GrokTerminalAuth,
+} from "./grok-terminal";
 import { CodexTerminalSessions } from "./codex-terminal";
 import { assertValidWorkspaceDirectory, isExternalTerminalId, launchMacExternalTerminal, listInstalledExternalTerminals } from "./external-terminal";
-import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
+import { runCursorBrowserLogin } from "./cursor-browser-login";
+import {
+  buildGrokIsolatedAccountEnv,
+  prepareGrokAccountHome,
+  removeGrokAccountHome,
+  resolveGrokAccountHome,
+} from "./grok-account-isolation";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
 import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
-import { parseCursorUsageSummary, queryCursorAccountQuota } from "./cursor-account-quota";
+import { queryGrokCliAccountQuota } from "./cursor-account-quota";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
 import {
   canRegenerateThreadTitle,
   coreOwnsSessionTitle,
   normalizeAcpSessionTitle,
+  requestSingleAuxiliaryTitle,
   resolveFailedThreadTitle,
   resolvePendingThreadTitle,
   shouldReplaceAutoThreadTitle,
@@ -1375,11 +1453,16 @@ app.on("will-quit", () => {
 const desktopUpdateService = new DesktopUpdateService({
   manifestPath: path.join(__dirname, "../release-manifest.json"),
   onStateChange: broadcastDesktopUpdateState,
-  getOutboundProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
+  getOutboundProxyUrl: () => proxyBridgeSettingsStore.getDesktopUpdateProxyUrl(),
   installMonitor: desktopUpdateInstallMonitor,
 });
 
 configureDesktopIdentity();
+
+const assistantWorkspacePath = path.join(app.getPath("home"), app.isPackaged
+    ? "Mori Workspace"
+    : `Mori Workspace ${resolveDevUserDataSuffix(process.env.ECO_DEV_USER_DATA_SUFFIX)}`);
+const isAssistantWorkspace = createAssistantWorkspaceMatcher(app.getPath("userData"), assistantWorkspacePath);
 
 // The shared SQLite store and fixed-port gateway require a single main-process writer.
 const e2eMode = process.env.ECO_E2E === "1";
@@ -1414,103 +1497,6 @@ function getMainWindow(): BrowserWindow | undefined {
   return BrowserWindow.getAllWindows().find(
     (window) => !window.isDestroyed() && !startupSplashWindows.has(window) && !isMoriAssistantWindow(window) && !isBrowserWindow(window) && !isOpenAIAccountBackgroundWindow(window),
   );
-}
-
-/**
- * Create the OAuth browser window with native close controls.
- *
- * Electron renders a parented modal BrowserWindow as a sheet on macOS. Sheets
- * do not expose the traffic-light buttons, so the login window must be a
- * normal child window on that platform; otherwise users have no way to cancel
- * an in-progress login.
- */
-function createOAuthAuthWindow(parent?: BrowserWindow, partition: string | Electron.Session = "oauth-auth-session"): BrowserWindow {
-  const isMac = process.platform === "darwin";
-  return new BrowserWindow({
-    width: 900,
-    height: 700,
-    title: "Mori · ChatGPT 授权",
-    ...(appIcon ? { icon: appIcon } : {}),
-    ...(parent ? { parent } : {}),
-    modal: Boolean(parent) && !isMac,
-    closable: true,
-    ...(isMac ? { titleBarStyle: "default" as const } : {}),
-    autoHideMenuBar: true,
-    webPreferences: {
-      ...(typeof partition === "string" ? { partition } : { session: partition }),
-      nodeIntegration: false,
-      contextIsolation: true,
-    },
-  });
-}
-
-/** Configure the shared embedded OAuth session with the desktop outbound proxy. */
-async function configureChatGptOAuthSessionProxy(
-  authSession: ReturnType<typeof session.fromPartition>,
-  rawProxyUrl?: string,
-): Promise<() => void> {
-  const proxyUrl = rawProxyUrl?.trim();
-  let socksBridge: { close: () => void } | undefined;
-  let proxyAuthListener:
-    | ((
-        event: Event,
-        webContents: WebContents,
-        request: string,
-        authInfo: AuthInfo,
-        callback: (username?: string, password?: string) => void,
-      ) => void)
-    | undefined;
-  try {
-    if (!proxyUrl) {
-      await authSession.setProxy({ mode: "direct" });
-      return () => {};
-    }
-
-    const parsed = new URL(proxyUrl);
-    let proxyHost = parsed.host;
-    if (parsed.protocol === "socks:" || parsed.protocol === "socks5:") {
-      const { startSocksToHttpBridge } = await import("./openai-account-service");
-      const bridge = await startSocksToHttpBridge(proxyUrl);
-      socksBridge = { close: bridge.close };
-      proxyHost = `127.0.0.1:${bridge.port}`;
-    } else if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error(`OAuth 不支持此代理协议：${parsed.protocol}`);
-    }
-
-    const pacContent = `function FindProxyForURL(url, host) {
-      if (host === "127.0.0.1") return "DIRECT";
-      return "PROXY ${proxyHost}";
-    }`;
-    const pacDataUri =
-      "data:application/x-ns-proxy-autoconfig;base64," + Buffer.from(pacContent, "utf8").toString("base64");
-    if (parsed.username || parsed.password) {
-      const username = decodeURIComponent(parsed.username);
-      const password = decodeURIComponent(parsed.password);
-      const proxyHostname = parsed.hostname.toLowerCase();
-      const proxyPort = parsed.port ? Number(parsed.port) : undefined;
-      proxyAuthListener = (_event, _webContents, _request, authInfo, callback) => {
-        if (_webContents?.session !== authSession) return;
-        if (!authInfo.isProxy || authInfo.host.toLowerCase() !== proxyHostname) return;
-        if (proxyPort !== undefined && authInfo.port !== proxyPort) return;
-        callback(username, password);
-      };
-      // Electron's current type declarations omit the app-level `login`
-      // event even though it is still the supported hook for proxy auth.
-      app.on("login" as any, proxyAuthListener as any);
-    }
-    await authSession.setProxy({ mode: "pac_script", pacScript: pacDataUri });
-    let closed = false;
-    return () => {
-      if (closed) return;
-      closed = true;
-      if (proxyAuthListener) app.off("login" as any, proxyAuthListener as any);
-      socksBridge?.close();
-    };
-  } catch (error) {
-    if (proxyAuthListener) app.off("login" as any, proxyAuthListener as any);
-    socksBridge?.close();
-    throw error;
-  }
 }
 
 function getStartupSplashWindow(): BrowserWindow | undefined {
@@ -1589,12 +1575,7 @@ desktopEventCenter.subscribe(
   }),
 );
 
-function broadcastGitCommitMessageDelta(requestId: string, text: string): void {
-  const payload = { requestId, text };
-  BrowserWindow.getAllWindows().forEach((window) => {
-    sendToLiveRenderer(window, IPC_CHANNELS.gitGenerateCommitMessageDelta, payload);
-  });
-}
+const gitCommitGenerations = new GitCommitGenerationRegistry();
 function broadcastPackageScriptTerminalLaunch(payload: {
   workspacePath: string;
   sessionId: string;
@@ -1751,10 +1732,16 @@ const threadWorktrees = new ThreadWorktreeService({
   listWorktrees: () => conversationStore.listWorktrees(),
   saveWorktree: (record) => conversationStore.saveWorktree(record),
   listWorktreeThreads: (id) => conversationStore.listWorktreeThreads(id),
-}, gitRunner, { rootPath: () => worktreeSettingsStore.resolvedRootPath() });
+}, gitRunner, {
+  rootPath: () => worktreeSettingsStore.resolvedRootPath(),
+  trashItem: (absolutePath) => shell.trashItem(absolutePath),
+  assertIdle: (worktreeId) => assertWorktreeIdle(worktreeId),
+});
 let worktreeSettingsStore: WorktreeSettingsStore;
 let currentWorkspace: WorkspaceInfo | undefined;
 let providerStore: ProviderStore;
+let mediaCatalog: MediaCandidateCatalog;
+let mediaCatalogDb: import("node:sqlite").DatabaseSync;
 let chatgptSubscriptionService: ChatGptSubscriptionService | undefined;
 let chatgptSubscriptionServicePromise: Promise<ChatGptSubscriptionService> | undefined;
 let agentOrchestrationStore: AgentOrchestrationStore;
@@ -1965,6 +1952,7 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
     );
   },
   antigravitySecretCodec,
+  (accountId, loginGeneration) => queryAntigravityUsageViaActiveAcp(accountId, loginGeneration),
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
 
@@ -1972,6 +1960,9 @@ let cursorApiKeyStore: CursorApiKeyStore;
 let projectMcpSettingsStore: ProjectMcpSettingsStore;
 let projectIntegrationsSettingsStore: ProjectIntegrationsSettingsStore;
 let projectOrchestrationSettingsStore: ProjectOrchestrationSettingsStore;
+let moriSubagentRoleStore: MoriSubagentRoleStore;
+let projectSubagentSettingsStore: ProjectSubagentSettingsStore;
+const claudeProjectSubagentTurnGates = new Map<string, ProjectSubagentTurnGate>();
 let projectSkillsSettingsStore: ProjectSkillsSettingsStore;
 let projectTerminalSettingsStore: ProjectTerminalSettingsStore;
 let startupScriptStore: StartupScriptStore;
@@ -2083,7 +2074,7 @@ const codexSubagentRuntimeLimit = new CodexSubagentRuntimeLimitController({
     await client.request("turn/interrupt", { threadId: agentId, turnId });
   },
   onTimeout: ({ threadId, agentId, maxRuntimeMs }) => {
-    const message = `Codex 子代理 ${agentId} 已运行 ${Math.round(maxRuntimeMs / 60_000)} 分钟，已单独停止。`;
+    const message = `Codex SubAgents ${agentId} 已运行 ${Math.round(maxRuntimeMs / 60_000)} 分钟，已单独停止。`;
     emitThreadEvent(threadId, "thread.subagent_runtime_limit", message, "system");
     logEcoDiag("codex.subagent_runtime_limit", {
       threadId: shortThreadId(threadId),
@@ -2093,7 +2084,7 @@ const codexSubagentRuntimeLimit = new CodexSubagentRuntimeLimitController({
   },
   onInterruptError: ({ threadId, agentId, turnId, error }) => {
     const detail = errorMessage(error);
-    const message = `Codex 子代理 ${agentId} 已超时，但停止失败：${detail}`;
+    const message = `Codex SubAgents ${agentId} 已超时，但停止失败：${detail}`;
     emitThreadEvent(threadId, "thread.subagent_runtime_limit_error", message, "system");
     process.stderr.write(
       `[eco-codex] timed-out subagent interrupt failed thread=${threadId} agent=${agentId} turn=${turnId}: ${detail}\n`,
@@ -2232,6 +2223,13 @@ let contextScheduler: ContextSnapshotScheduler;
 let contextLifecycle: ContextLifecycleService;
 
 interface ThreadCoreStartRunInput {
+  projectSubagentUserText?: string;
+  projectSubagentPickedRoleId?: string;
+  projectSubagentPickedRoleIds?: readonly string[];
+  codexLoginDispatchRequestId?: string;
+  codexManualDispatchRetry?: CodexManualDispatchRetry;
+  liveCodexQueueRoster?: CodexLiveQueueRoster;
+  requireLiveCodexQueueRoster?: boolean;
   thread: ThreadSummary;
   workspace: WorkspaceInfo;
   runtimeConfig: RuntimeConfig;
@@ -2466,6 +2464,7 @@ function finishActiveRun(threadId: string): void {
   threadLiveRequestRegistry.clearThread(threadId);
   proxyBillingStampRegistry.clearThread(threadId);
   syncSystemSleepBlocker();
+  if (codexLoginLifecycleStore?.hasPendingCleanupForThread(threadId)) queueCodexRosterCleanup();
 }
 
 function getThreadSubagentConcurrencyGate(threadId: string): SubagentConcurrencyGate {
@@ -2507,7 +2506,10 @@ const WINDOW_CONVERSATION_OVERLAY_COLOR_BY_THEME = {
 } as const;
 
 function createStartupWindowUrl(): string {
-  const iconPath = path.join(__dirname, "../renderer/splash-icon.png");
+  // Vite dev/Playwright do not prebuild dist/renderer on a clean checkout.
+  const iconPath = app.isPackaged
+    ? path.join(__dirname, "../renderer/splash-icon.png")
+    : path.join(app.getAppPath(), "public", "splash-icon.png");
   const iconDataUrl = `data:image/png;base64,${readFileSync(iconPath).toString("base64")}`;
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -3024,6 +3026,9 @@ app
     if (!hasSingleInstanceLock) {
       return;
     }
+    if (!e2eMode) {
+      applyDesktopActivationPolicy();
+    }
     // Read the saved frame before any window exists: the boot window has to open
     // where the last one closed, and an async read would show it centered first.
     windowStateStore = createDesktopWindowStateStore(
@@ -3078,7 +3083,12 @@ app
     app.once("will-quit", () => accountUsageStore.close());
     projectTodoStore = new ProjectTodoStore(new todoSqlite.DatabaseSync(dbPath), createProjectTodoThumbnail);
     app.once("will-quit", () => projectTodoStore.close());
-    providerStore = await createProviderStore(dbPath);
+    const providerCodec = createProviderSecretCodec(safeStorage);
+    mediaCatalogDb = new todoSqlite.DatabaseSync(dbPath);
+    app.once("will-quit", () => mediaCatalogDb.close());
+    const snapshotReady = captureMediaMigrationSnapshot(mediaCatalogDb, providerCodec);
+    providerStore = await createProviderStore(dbPath, providerCodec);
+    mediaCatalog = new MediaCandidateCatalog(providerStore, mediaCatalogDb, snapshotReady);
     agentOrchestrationStore = await createAgentOrchestrationStore(dbPath);
     // Bind legacy accounts before loading settings, sessions or scheduled work.
     await getOpenAIAccountService();
@@ -3090,6 +3100,7 @@ app
     promptImageFileStore = new PromptImageFileStore(app.getPath("userData"));
     composerFileStore = new ComposerFileStore(app.getPath("userData"));
     conversationStore = await createConversationStore(dbPath, {
+      isAssistantWorkspace,
       freshStorageMode: "v2_only",
       requiredStorageMode: null,
       promptImageFileStore,
@@ -3098,6 +3109,18 @@ app
     // Run reconciliation happens per conversation (conversationBootstrap and
     // repairConversationV2OnLoad). The startup sweep that walked every thread was
     // redundant with it.
+    codexLoginLifecycleStore = new CodexLoginLifecycleStore(mediaCatalogDb);
+    codexLoginLifecycleStore.initialize();
+    codexRosterEvidence = new CodexRosterRuntimeEvidence(codexLoginLifecycleStore);
+    const rosterBoot = readCodexRosterBootIdentity();
+    const stopRosterRuntimeObserver = registerCodexRuntimeProcessExitObserver((client, process) => {
+      try {
+        if (codexRosterEvidence.onProcessExit(client, process.nativeExecutable)) queueCodexRosterCleanup();
+      } catch (error) {
+        logEcoDiag("codex-roster-runtime-proof-not-recorded", { error: errorMessage(error) });
+      }
+    });
+    app.once("will-quit", stopRosterRuntimeObserver);
     const startupToolRecovery = conversationStore.reconcileAllConversationV2TerminalRunTools();
     if (startupToolRecovery.settled > 0) {
       logEcoDiag("conversation-v2.startup-terminal-run-tool-recovery", startupToolRecovery);
@@ -3126,9 +3149,18 @@ app
       conversationStore,
       cleanupExternalState: (threadId) =>
         cleanupThreadExternalState(threadId, pendingThreadDeleteOptions.get(threadId)),
+      onPermanentInTransaction: (db, threadId) => {
+        new CodexLoginLifecycleStore(db).markPermanent(threadId);
+        new ProjectSubagentSettingsStore(db).deletePiThreadScope(threadId);
+        new ProjectSubagentSettingsStore(db).deleteClaudeThreadScope(threadId);
+        new ProjectSubagentSettingsStore(db).deleteScheduledDraftLaunch(threadId);
+      },
       onDeleted: ({ threadId, workspacePath }) => {
         const options = pendingThreadDeleteOptions.get(threadId);
         schedulingService?.threadDeleted(threadId);
+        // The receipt is completed here, unlike archive or pending delete.
+        // Only the private, conversation-owned subtree can be cleaned.
+        finishLocalCodexDeletion(threadId);
         clearThreadRuntimeMemory(threadId);
         if (!options?.deferPostDeleteHousekeeping) {
           // Coalesce prompt-image CAS GC so rapid or bulk deletions never pile up
@@ -3227,8 +3259,9 @@ app
     });
     workflowSettingsStore = await createWorkflowSettingsStore(dbPath);
     cursorApiKeyStore = await createCursorApiKeyStore(dbPath);
-    const migratedCursorProvider = providerStore.getProviderWithSecret("cursor");
-    if (migratedCursorProvider?.baseUrl === "https://api.cursor.com") {
+    const cursorView = providerStore.getProvider("cursor");
+    if (cursorView?.baseUrl === "https://api.cursor.com" && !cursorView.credentialError) {
+      const migratedCursorProvider = providerStore.getProviderWithSecret("cursor")!;
       cursorApiKeyStore.migrateLegacy(migratedCursorProvider.apiKey);
       providerStore.deleteProvider("cursor");
     }
@@ -3241,6 +3274,14 @@ app
     projectMcpSettingsStore = await createProjectMcpSettingsStore(dbPath);
     projectIntegrationsSettingsStore = await createProjectIntegrationsSettingsStore(dbPath);
     projectOrchestrationSettingsStore = await createProjectOrchestrationSettingsStore(dbPath);
+    projectSubagentSettingsStore = new ProjectSubagentSettingsStore(mediaCatalogDb);
+    projectSubagentSettingsStore.initialize();
+    const roleBootIdentity = await rosterBoot;
+    if (roleBootIdentity) codexRosterEvidence.recordBoot(roleBootIdentity);
+    queueCodexRosterCleanup();
+    moriSubagentRoleStore = new MoriSubagentRoleStore(mediaCatalogDb);
+    moriSubagentRoleStore.initialize();
+    moriSubagentRoleStore.importLegacyTemplates(agentOrchestrationStore.listAgentTemplates());
     projectSkillsSettingsStore = await createProjectSkillsSettingsStore(dbPath);
     projectTerminalSettingsStore = await createProjectTerminalSettingsStore(dbPath);
     startupScriptStore = await createStartupScriptStore(dbPath);
@@ -3255,7 +3296,7 @@ app
       () => computerUseSettingsStore.get(),
       path.join(app.getPath("userData"), "computer-use-screenshots"),
       undefined,
-      threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
+      threadId => resolveImageInputMode(conversationStore.getThread(threadId)),
       {
         openCuaDragHelper: async (appBundlePath) => {
           await openCuaDragHelperWindow({
@@ -3342,15 +3383,7 @@ app
         },
       }),
     });
-    const imageSecretCodec: ImageGenerationSecretCodec = {
-      isAvailable: () => safeStorage.isEncryptionAvailable(),
-      encrypt: (value) => `safe-v1:${safeStorage.encryptString(value).toString("base64")}`,
-      decrypt: (value) => {
-        if (!value.startsWith("safe-v1:")) throw new Error("创意绘画 API Key 存储格式无效。");
-        return safeStorage.decryptString(Buffer.from(value.slice("safe-v1:".length), "base64"));
-      },
-    };
-    imageGenerationStore = await createImageGenerationStore(dbPath, imageSecretCodec);
+    imageGenerationStore = await createImageGenerationStore(dbPath, providerCodec, mediaCatalog);
     imageLibraryStore = await createImageLibraryStore(dbPath, path.join(app.getPath("userData"), "image-library"), bytes => {
       const image = nativeImage.createFromBuffer(bytes);
       if (image.isEmpty()) throw new Error("无法解码生成图片。");
@@ -3359,6 +3392,7 @@ app
     app.once("will-quit", () => imageLibraryStore.close());
     imageGenerationGateway = new ImageGenerationMcpGateway({
       store: imageGenerationStore,
+      authorize: approveGatewayImageGeneration,
       library: imageLibraryStore,
       generateCodex: (input, images, options) => codexImages.generate(input, images, options),
       resolveWorkspacePath: (threadId) => conversationStore.getThread(threadId)?.workspacePath,
@@ -3374,7 +3408,7 @@ app
         });
       },
     });
-    ttsStore = await createTtsStore(dbPath, imageSecretCodec);
+    ttsStore = await createTtsStore(dbPath, providerCodec, mediaCatalog);
     // Chromium follows OS proxy/PAC and certificate settings, as the desktop
     // model catalog does. Node fetch bypasses those system settings.
     const ttsFetch = net.fetch.bind(net) as typeof fetch;
@@ -3468,17 +3502,9 @@ app
         });
       },
     });
-    const asrSecretCodec: AsrSecretCodec = {
-      isAvailable: () => safeStorage.isEncryptionAvailable(),
-      encrypt: (value) => `safe-v1:${safeStorage.encryptString(value).toString("base64")}`,
-      decrypt: (value) => {
-        if (!value.startsWith("safe-v1:")) {
-          throw new Error("ASR API key 存储格式无效。");
-        }
-        return safeStorage.decryptString(Buffer.from(value.slice("safe-v1:".length), "base64"));
-      },
-    };
-    asrSettingsStore = await createAsrSettingsStore(dbPath, asrSecretCodec);
+    asrSettingsStore = await createAsrSettingsStore(dbPath, providerCodec, mediaCatalog);
+    reconcilePreparedMigrations(mediaCatalogDb);
+    if (snapshotReady) sealMediaMigrationSnapshot(mediaCatalogDb, providerCodec);
     asrGateway = new AsrMcpGateway({
       store: asrSettingsStore,
       fetchImpl: net.fetch.bind(net) as typeof fetch,
@@ -3489,7 +3515,12 @@ app
       path.join(app.getPath("userData"), "package-script-args.json"),
     );
     await packageScriptArgsStore.warmCache();
-    proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath);
+    proxyBridgeSettingsStore = await createProxyBridgeSettingsStore(dbPath, providerCodec);
+    const oldProxyRetirement = proxyBridgeSettingsStore.retireLegacyOutboundProxy();
+    providerStore.setBlockedLegacyProxyProviderIds(oldProxyRetirement.blockedProviderIds);
+    if (oldProxyRetirement.blocked) {
+      process.stderr.write("[eco] Legacy outbound proxy retirement blocked by local protected storage; affected routes are paused.\n");
+    }
     const integratedWebSearchSecretCodec = {
       isAvailable: () => safeStorage.isEncryptionAvailable(),
       encrypt: (value: string) => `safe-v1:${safeStorage.encryptString(value).toString("base64")}`,
@@ -3569,13 +3600,14 @@ app
     (await getOpenAIAccountService()).setSharedAccountProvider(codexAccountSharing);
     centerServerClient.setSettingsSyncHooks(
       createDesktopSettingsSyncHooks({
+        moriSubagentRoleStore,
+        catalogSync: { db: mediaCatalogDb, codec: providerCodec, snapshotReady, references: listCandidateReferences },
         providerStore,
         cursorApiKeyStore,
         asrSettingsStore,
         imageGenerationStore,
         workflowSettingsStore,
         agentOrchestrationStore,
-        proxyBridgeSettingsStore,
         integratedWebSearchSettingsStore,
         gitSettingsStore,
         personalizationSettingsStore,
@@ -3602,8 +3634,11 @@ app
         const provider = providerStore.getProviderWithSecret(providerId);
         if (!provider) throw new Error(`供应商 ${providerId} 已不存在。`);
         if (provider.authMethod === "chatgpt_subscription") return undefined;
-        const candidate = providerStore.listCandidateModels(providerId).find((model) => model.modelId === modelId);
-        if (!candidate) throw new Error(`候选模型 ${providerId}/${modelId} 已不存在，请重新选择。`);
+        const candidate = uniqueLegacyCandidate(providerStore.listCandidateModels(providerId), modelId);
+        if (!candidate || !supportsModelCapability(candidate, "chat")) {
+          throw new Error(`候选模型 ${providerId}/${modelId} 已不存在或不支持对话，请重新选择。`);
+        }
+        assertEndpointCredentialOrigin(provider, candidate);
         return candidate.id;
       },
       ecoDataDir: app.getPath("userData"),
@@ -3616,34 +3651,31 @@ app
         // version. Migrate it before every Gateway sync so stale auth metadata
         // cannot bypass the subscription Responses contract.
         ensureChatGptSubscriptionProvider();
-        const routeModels = new Map<string, string[]>();
-        for (const profile of providerStore.listRouteProfiles()) {
-          for (const route of profile.routes) {
-            const models = routeModels.get(route.providerId) ?? [];
-            models.push(route.modelId);
-            routeModels.set(route.providerId, models);
-          }
-        }
         return Promise.all(
           providerStore
             .listProvidersWithSecrets()
-            .filter((provider) => provider.apiCompat !== "system_one" || providerStore.listCandidateModels(provider.id).some((model) => model.apiCompat !== "system_one"))
+            .filter((provider) => provider.enabled && (isChatApiCompat(provider.apiCompat) ||
+              permittedChatCandidates(provider, providerStore.listCandidateModels(provider.id)).length > 0))
             .map(async (provider) => {
-              const candidates: Array<Pick<CandidateModelView, "modelId"> & Partial<CandidateModelView>> = provider.authMethod === "chatgpt_subscription"
-                ? (await getChatGptModelCatalogService().listModels()).map((model) => ({ modelId: model.modelId }))
-                : providerStore.listCandidateModels(provider.id);
-              const gatewayCandidates = candidates.filter((model) => model.apiCompat !== "system_one");
-              const gatewayDefault = provider.apiCompat === "system_one" ? gatewayCandidates[0] : undefined;
+              const stored = provider.authMethod === "chatgpt_subscription" ? [] : providerStore.listCandidateModels(provider.id);
+              const gatewayCandidates: Array<Pick<CandidateModelView, "modelId"> & Partial<CandidateModelView>> =
+                provider.authMethod === "chatgpt_subscription"
+                  ? listChatGptGatewayModels().map((model) => ({ modelId: model.modelId }))
+                  : permittedChatCandidates(provider, stored);
+              const excluded = new Set(stored.map((model) => model.modelId)
+                .filter((id) => !gatewayCandidates.some((model) => model.modelId === id)));
+              const gatewayDefault = !isChatApiCompat(provider.apiCompat) ? gatewayCandidates[0] : undefined;
               const modelIds = [
                 ...new Set([
-                  ...(provider.apiCompat !== "system_one" ? [provider.defaultModel] : []),
+                  ...(isChatApiCompat(provider.apiCompat) ? [provider.defaultModel] : []),
                   ...gatewayCandidates.map((model) => model.modelId),
-                  ...(provider.apiCompat !== "system_one" ? routeModels.get(provider.id) ?? [] : []),
                 ]),
-              ].filter(Boolean);
+              ].filter((id) => id && !excluded.has(id));
               const models = await Promise.all(
                 modelIds.map(async (modelId) => {
-                  const candidate = gatewayCandidates.find((model) => model.modelId === modelId);
+                  const choices = gatewayCandidates.filter((model) => model.modelId === modelId);
+                  // Multi-endpoint routes are resolved by candidate ID, never by first/last matching name.
+                  const candidate = choices.length === 1 ? choices[0] : undefined;
                   const resolved = await pricingCache.resolveContextLimit(
                     candidate?.baseUrl ?? provider.baseUrl,
                     modelId,
@@ -3656,6 +3688,7 @@ app
                     ...(candidate?.baseUrl ? { baseUrl: candidate.baseUrl } : {}),
                     ...(candidate?.requestPath !== undefined ? { requestPath: candidate.requestPath } : {}),
                     ...(candidate?.version ? { version: candidate.version } : {}),
+                    ...(candidate?.versionPolicy ? { versionPolicy: candidate.versionPolicy } : {}),
                     ...(candidate?.apiCompat ? { apiCompat: candidate.apiCompat } : {}),
                     ...(candidate?.tokenCountMode ? { tokenCountMode: candidate.tokenCountMode } : {}),
                     ...(candidate?.manualSpec?.supportsImageInput !== undefined && {
@@ -3684,28 +3717,52 @@ app
                 ...(provider.upstreamProxyUrl ? { upstreamProxyUrl: provider.upstreamProxyUrl } : {}),
                 apiCompat: resolveUpstreamApiCompat(undefined, gatewayDefault?.apiCompat ?? provider.apiCompat),
                 ...(provider.tokenCountMode && { tokenCountMode: provider.tokenCountMode }),
-                defaultModel: gatewayDefault?.modelId ?? provider.defaultModel,
+                defaultModel: gatewayDefault?.modelId ?? (excluded.has(provider.defaultModel) ? "" : provider.defaultModel),
                 models,
-                modelIds: routeModels.get(provider.id) ?? [],
+                modelIds,
               };
             }),
         );
       },
-      getUpstreamUserAgent: () => resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-      getUpstreamUserAgents: () => resolveUpstreamUserAgentOverrides(proxyBridgeSettingsStore.get()),
       getDefaultUpstreamUserAgent: () => defaultUpstreamUserAgent,
-      getUpstreamProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
       getGatewayCredentialResolver:
         () =>
-        async ({ provider, request }) => {
+        async ({ provider, request, boundAccountId }) => {
           const accountId = resolveChatGptGatewayAccountId(
             request?.headers,
             (threadId) => conversationStore.getThread(threadId),
             (codexThreadId) => resolveCodexThreadAttribution(codexThreadMap, codexThreadId),
           );
+          // Both identities must agree: the trusted Bridge grant and the host's
+          // persisted main/role binding. Neither is taken from a caller account header.
+          if (boundAccountId && (boundAccountId !== accountId || provider.id !== "eco-coding-chatgpt" ||
+              provider.authMethod !== "chatgpt_subscription" || provider.upstreamKind !== "responses" ||
+              provider.baseUrl !== "https://api.openai.com" || (provider.requestPath ?? "") !== "" || provider.version !== "v1")) {
+            throw new Error("Codex SubAgents 的 OAuth 账号或端点与已保存的绑定不一致。");
+          }
           const service = await getChatGptSubscriptionService();
           return service.resolveCredential(provider, accountId);
         },
+      admitCodexProjectRoute: (input) => codexProjectGatewayRoutes.admit({
+        ...input,
+        threads: codexThreadMap,
+        revision: (id) => {
+          const thread = conversationStore.getThread(id);
+          return thread?.coreKind === "codex" ? projectSubagentSettingsStore.get({
+            threadId: id, workspacePath: thread.workspacePath, coreKind: "codex",
+          })?.revision : undefined;
+        },
+        matchesHostTurn: (nativeId, turnId, main) => {
+          const route = getCodexTurnRouteRegistry().peek(nativeId, turnId);
+          return Boolean(route && route.aliasModelId === main.wireModel &&
+            route.providerId === main.providerId && route.upstreamModelId === main.modelId);
+        },
+        matchesOrdinaryMainTurn: (nativeId, turnId, model) =>
+          getCodexTurnRouteRegistry().peek(nativeId, turnId)?.aliasModelId === model,
+        childCapabilityStillValid: actor => !actor.accountId || !actor.childReasoningEffort ||
+          getChatGptModelCatalogService().getLoadedRemoteAccountModels(actor.accountId)
+            ?.some(model => model.modelId === actor.modelId && model.reasoningEfforts.includes(actor.childReasoningEffort!)) === true,
+      }),
       getGatewayCredentialReporter:
         () =>
         async (result) => {
@@ -3719,10 +3776,12 @@ app
       onToolWriteStarted: (observation) => {
         emitCodexToolWriteActivity(observation);
       },
-      prepareClaudeMessages: async ({ path, body, model, headers, candidateRoute }) => {
+      prepareClaudeMessages: async ({ path, requestUrl, signal, body, model, headers, candidateRoute }) => {
         const { prepareClaudeBridgeMessagesRequest } = await import("./anthropic-proxy");
         return prepareClaudeBridgeMessagesRequest({
           path,
+          ...(requestUrl && { requestUrl }),
+          ...(signal && { signal }),
           body,
           requestedModel: model,
           headers,
@@ -3784,6 +3843,7 @@ app
               providerId: event.providerId,
               requestedModel: event.requestedModel,
               upstreamModelId: event.upstreamModelId,
+              ...(event.responseReportedModelId && { responseReportedModelId: event.responseReportedModelId }),
               usage: event.usage,
               ...(event.providerRequestId ? { requestId: event.providerRequestId } : {}),
               ...(event.bridgeBindingId ? { bridgeBindingId: event.bridgeBindingId } : {}),
@@ -3913,10 +3973,22 @@ app
       },
       onStderr: (chunk) => process.stderr.write(chunk.endsWith("\n") ? chunk : `${chunk}\n`),
     });
+    app.once("will-quit", () => codexProjectTurnAuthority.close());
     configureCodexRuntimeRun({
+      isProjectSubagentThread: isManagedCodexSubagentThread,
+      buildProjectGatewayBinding: buildCodexProjectGatewayBinding,
+      projectSubagentFileScope: codexSessionSubagentFileScope,
+      beginProjectRosterUse: (threadId, client, nativeId) => {
+        const thread = conversationStore.getThread(threadId);
+        if (!thread) throw new Error("此 Codex 会话已删除；没有发送角色配置。");
+        return codexRosterEvidence.begin(threadId, thread.workspacePath, client, nativeId);
+      },
       resolveCandidateModel: (id) => {
         const candidate = providerStore.getCandidateModel(id);
-        if (!candidate || !candidate.apiCompat || candidate.apiCompat === "system_one") return undefined;
+        if (!candidate || !isChatApiCompat(candidate.apiCompat) || !supportsModelCapability(candidate, "chat")) return undefined;
+        const provider = providerStore.getProvider(candidate.providerId);
+        if (!provider?.enabled || provider.credentialError) return undefined;
+        assertEndpointCredentialOrigin(provider, candidate);
         return { providerId: candidate.providerId, upstreamModelId: candidate.modelId, apiCompat: candidate.apiCompat };
       },
       onImageGenerationResult: async ({ codexThreadId, itemId, item }) => {
@@ -3942,7 +4014,10 @@ app
         const byId = new Map(providers.map((provider) => [provider.id, provider]));
         const enriched: CodexGatewayCatalogRoute[] = [];
         for (const originalRoute of routes) {
-          const candidateIdentity = providerStore.listCandidateModels(originalRoute.providerId).find((model) => originalRoute.candidateModelId ? model.id === originalRoute.candidateModelId : model.modelId === originalRoute.modelId);
+          const matches = providerStore.listCandidateModels(originalRoute.providerId).filter((model) =>
+            originalRoute.candidateModelId ? model.id === originalRoute.candidateModelId : model.modelId === originalRoute.modelId);
+          if (matches.length > 1 || (matches[0] && !supportsModelCapability(matches[0], "chat"))) continue;
+          const candidateIdentity = matches[0];
           const route = candidateIdentity ? { ...originalRoute, candidateModelId: candidateIdentity.id } : originalRoute;
           if (typeof route.manualSpec?.contextTokens === "number" && route.manualSpec.contextTokens > 0) {
             enriched.push(route);
@@ -3953,9 +4028,7 @@ app
             enriched.push(route);
             continue;
           }
-          const candidate = providerStore
-            .listCandidateModels(provider.id)
-            .find((model) => model.modelId === route.modelId);
+          const candidate = candidateIdentity;
           const manualContext = candidate?.manualSpec?.contextTokens;
           const mapping = candidate?.modelsDevMapping;
           let contextTokens: number | undefined =
@@ -3987,14 +4060,19 @@ app
       listProviders: () =>
         providerStore
           .listProviders()
-          .filter((provider) => provider.apiCompat !== "system_one")
-          .map((provider) => ({
+          .flatMap((provider) => {
+            const models = permittedChatCandidates(provider, providerStore.listCandidateModels(provider.id));
+            const apiCompat = isChatApiCompat(provider.apiCompat) ? provider.apiCompat : models[0]?.apiCompat;
+            if (!isChatApiCompat(apiCompat)) return [];
+            return [{ provider, apiCompat, models }];
+          })
+          .map(({ provider, apiCompat, models }) => ({
             id: provider.id,
             name: provider.name,
             enabled: provider.enabled,
-            apiCompat: resolveUpstreamApiCompat(undefined, provider.apiCompat),
+            apiCompat,
             defaultModel: provider.defaultModel,
-            models: providerStore.listCandidateModels(provider.id).filter((model) => model.apiCompat !== "system_one").map((model) => ({
+            models: models.map((model) => ({
               candidateModelId: model.id,
               ...(model.apiCompat ? { apiCompat: resolveUpstreamApiCompat(undefined, model.apiCompat) } : {}),
               modelId: model.modelId,
@@ -4018,44 +4096,6 @@ app
                 : {}),
             })),
           })),
-      listCatalogRouteConfigs: () => {
-        const routes: {
-          providerId: string;
-          modelId: string;
-          apiCompat: import("../shared/api-compat").ChatApiCompat;
-          displayName?: string;
-          manualSpec?: { contextTokens?: number; supportsImageInput?: boolean };
-        }[] = [];
-        for (const profile of providerStore.listRouteProfiles()) {
-          for (const route of profile.routes) {
-            const provider = providerStore.listProviders().find((p) => p.id === route.providerId);
-            if (!provider || !route.modelId.trim()) {
-              continue;
-            }
-            routes.push({
-              providerId: route.providerId,
-              modelId: route.modelId,
-              apiCompat: resolveUpstreamApiCompat(route.apiCompat, provider.apiCompat),
-              displayName: `${provider.name} / ${route.modelId}`,
-              ...(route.manualSpec
-                ? {
-                    manualSpec: {
-                      ...(route.manualSpec.contextTokens !== undefined
-                        ? { contextTokens: route.manualSpec.contextTokens }
-                        : {}),
-                      ...(route.manualSpec.supportsImageInput !== undefined
-                        ? {
-                            supportsImageInput: route.manualSpec.supportsImageInput,
-                          }
-                        : {}),
-                    },
-                  }
-                : {}),
-            });
-          }
-        }
-        return routes;
-      },
       listCatalogOrchestrationAgents: () => listCodexCatalogRoutesFromSettings(),
       listCatalogThreadRoutes: () => listCodexCatalogRoutesFromThreadSnapshots(),
       listGlobalMcpServers: resolveCodexGlobalMcpServers,
@@ -4162,7 +4202,14 @@ app
         scheduleThreadRunProjectionUpdated(threadId, { streaming: false });
       },
       scheduleThreadRunProjectionUpdated,
-      onCodexThreadMapped: flushPendingCodexGatewayUsage,
+      onCodexThreadMapped: (nativeId) => {
+        const threadId = codexThreadMap.getEcoThreadId(nativeId);
+        if (threadId) codexProjectGatewayRoutes.notifyHostEvidence(threadId);
+        flushPendingCodexGatewayUsage(nativeId);
+      },
+      onCodexNativeTurnEnded: (nativeId) => {
+        if (codexLoginLifecycleStore.hasPendingCleanupForNative(nativeId)) queueCodexRosterCleanup();
+      },
       onCodexThreadName: (threadId, name) => {
         const thread = conversationStore.getThread(threadId);
         if (!thread || !usesCodexNativeTitle(ensureThreadRuntimeConfig(thread))) return;
@@ -4330,6 +4377,7 @@ app
       getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
       getWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
       getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
+      delegateImageGenerationApprovalToGateway: true,
       noteUpcomingImageGenerationTool: (threadId, toolName, toolUseId) => {
         imageGenerationGateway.noteUpcomingTool(threadId, toolName, toolUseId);
         ttsGateway.noteUpcomingTool(threadId, toolName, toolUseId);
@@ -4525,7 +4573,7 @@ app
       }),
       selections: browserSelectionService,
       listThreads: (query, limit) => conversationStore.searchThreadReferences(query, limit),
-      getThread: (id) => conversationStore.getThread(id),
+      getThread: (id) => conversationStore.getProjectThread(id),
       listPlans: (query, limit) => conversationStore.searchPlanReferences(query, limit),
       readPlan: (id) => conversationStore.getPlanReference(id),
       listSsh: () => sshBookmarkStore.list(),
@@ -4542,9 +4590,7 @@ app
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
       nativeAgentKeys: threadId => {
         const thread = conversationStore.getThread(threadId);
-        const config = thread && ensureThreadRuntimeConfig(thread).runtimeConfig;
-        const snapshot = config ? resolveThreadOrchestrationSnapshot(getModelSettingsSnapshot(), config) : undefined;
-        return listPlanDelegationAgents(snapshot).map(agent => agent.agentKey);
+        return thread ? managedThreadDelegationAgents(thread).map(agent => agent.agentKey) : [];
       },
       thread: id => conversationStore.getThread(id),
       busy: id => activeRunRuntimeState.hasRun(id) || threadRunPreparations.has(id),
@@ -4622,6 +4668,7 @@ app
     app.once("will-quit", () => multiAgentsService.close());
     contextReferenceGateway = new ContextReferenceMcpGateway(composerReferenceService, multiAgentsService);
     threadContextHandoffService = new ThreadContextHandoffService({
+      imageStore: promptImageFileStore,
       conversationStore,
       resolveCurrentRunAttemptId,
       scheduleProjectionUpdated: scheduleThreadRunProjectionUpdated,
@@ -4641,8 +4688,8 @@ app
       listUpstreamModels: providerId => listModelProviderUpstreamModels({ providerId, ...(isBuiltInCodexCatalogProvider(providerId) ? { authMethod: "auth_json" as const } : {}) }),
       saveModel: saveManagedCandidateModel,
       deleteModel: deleteManagedCandidateModel,
-      importModels: (providerId, modelIds) => {
-        const result = providerStore.bulkImportCandidateModels(providerId, modelIds);
+      importModels: (providerId, modelIds, endpointId) => {
+        const result = providerStore.bulkImportCandidateModels(providerId, modelIds, endpointId);
         emitSettingsUpdated();
         return result;
       },
@@ -4650,7 +4697,9 @@ app
         providerStore.reorderCandidateModels(providerId, ids);
         emitSettingsUpdated();
       },
-      testProvider: (providerId, modelId) => testModelProvider({ providerId, defaultModel: modelId, thinkingEffort: "off" }),
+      testProvider: (providerId, modelId, candidateId) => candidateId
+        ? testManagedCandidate(candidateId, false, providerId)
+        : testModelProvider({ providerId, defaultModel: modelId, thinkingEffort: "off" }),
       saveCatalogModel: async (source, input) => {
         const catalog = source === "codex_catalog" ? getCodexModelCatalogService() : getChatGptModelCatalogService();
         await catalog.addManualModel(input);
@@ -4669,6 +4718,34 @@ app
         emitSettingsUpdated();
       },
     });
+    const shares = new FileShareManager(
+      path.join(__dirname, "file-share-worker.js"),
+      () => tailscaleControl.resolveAddress(),
+      centerServerClient,
+    );
+    const restoredShares = shares.restore();
+    contextReferenceGateway.fileShare = async (threadId, args, signal) => {
+      await restoredShares;
+      const thread = conversationStore.getThread(threadId);
+      const root = activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ?? thread?.sdkCwd ?? thread?.workspacePath;
+      if (!thread || !root) throw Error("找不到当前工作区");
+      const result = await shares.tool(threadId, root, args, signal);
+      getMainWindow()?.webContents.send(IPC_CHANNELS.fileShareChanged, args.action === "create" ? result.id : undefined);
+      return result;
+    };
+    ipcMain.handle(IPC_CHANNELS.fileShare, async (event, request) => {
+      const fromMain = event.sender === getMainWindow()?.webContents;
+      const fromPanel = getPersonalAssistantHost()?.windows.isPanelSender(event.sender.id);
+      if ((!fromMain && !fromPanel) || event.senderFrame !== event.sender.mainFrame) {
+        throw Error("仅限桌面主窗口和悬浮助手面板使用文件分享");
+      }
+      await restoredShares;
+      const result = await shares.handle(request);
+      if (request.action === "stop") getMainWindow()?.webContents.send(IPC_CHANNELS.fileShareChanged);
+      return result;
+    });
+    app.once("will-quit", () => shares.shutdown());
+    await recoverInterruptedCodexLoginDispatches();
     await registerIpcHandlers();
     schedulingService.start();
     void tailscaleControl.restore();
@@ -4732,6 +4809,7 @@ app
     });
 
     powerMonitor.on("resume", () => {
+      void shares.networkChanged();
       void tailscaleControl.checkNetwork();
       syncSystemSleepBlocker({ refresh: true });
       void centerServerClient?.recoverAfterIdle("resume");
@@ -4880,6 +4958,7 @@ installApplicationShutdownHook(
     },
     clearCodexSubagentRuntimeLimit: () => {
       codexSubagentRuntimeLimit.clear();
+      codexProjectGatewayRoutes.clear();
     },
     flushAllThreadMetrics: () => {
       flushAllThreadMetrics();
@@ -4931,11 +5010,13 @@ async function getChatGptSubscriptionService(): Promise<ChatGptSubscriptionServi
       const service = new ChatGptSubscriptionService(
         app.getPath("userData"),
         codec,
-        createChatGptSubscriptionFetch(() => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get())),
+        createChatGptSubscriptionFetch(() => undefined),
         createChatGptSubscriptionFetchForProxy,
         recordAccountUsage,
       );
-      await service.initialize();
+      const legacyProxyUrl = proxyBridgeSettingsStore.getLegacyChatGptSubscriptionProxy();
+      await service.initialize(legacyProxyUrl ? { legacyProxyUrl } : {});
+      proxyBridgeSettingsStore.finishLegacyChatGptSubscriptionProxyMigration();
       chatgptSubscriptionService = service;
       return service;
     })().finally(() => {
@@ -5048,15 +5129,25 @@ async function codexModelCatalogSnapshot(): Promise<CodexModelCatalogSnapshot> {
   return { models, status };
 }
 
+function listChatGptGatewayModels(): CodexCatalogModelView[] {
+  const catalog = getChatGptModelCatalogService();
+  const models = new Map(catalog.getLoadedModels().map(model => [model.modelId, model]));
+  for (const account of chatgptSubscriptionService?.listAccounts() ?? []) {
+    if (!account.enabled || !account.hasCredentials) continue;
+    for (const model of catalog.getLoadedRemoteAccountModels(account.accountId) ?? [])
+      models.set(model.modelId, model);
+  }
+  return [...models.values()];
+}
+
 function listCodexCatalogRoutesFromSettings(): CodexGatewayCatalogRoute[] {
   const settings = getModelSettingsSnapshot();
   const workflow = workflowSettingsStore.get();
   const refs = [
+    ...listChatGptGatewayModels().map(model => ({ providerId: "eco-coding-chatgpt", modelId: model.modelId,
+      apiCompat: "openai_responses" as const })),
     ...[workflow.defaultOrchestrationSelection, ...Object.values(workflow.harnessSelections ?? {})]
       .flatMap((selection) => selection?.mainModel ? [selection.mainModel] : []),
-    ...settings.subagentOrchestrations.flatMap((orchestration) =>
-      orchestration.agents.map((agent) => agent.modelRef),
-    ),
   ];
   return collectCodexCatalogRoutesFromModelRefs(refs, settings.providers);
 }
@@ -5101,13 +5192,15 @@ function collectCodexCatalogRoutesFromModelRefs(
   const providerById = new Map(providers.map((provider) => [provider.id, provider]));
   return refs.flatMap((ref) => {
     const providerId = ref.providerId.trim();
-    const candidate = providerStore.listCandidateModels(providerId).find((model) =>
+    const matches = providerStore.listCandidateModels(providerId).filter((model) =>
       ref.candidateModelId ? model.id === ref.candidateModelId : model.modelId === ref.modelId);
+    if (matches.length > 1 || (matches[0] && !supportsModelCapability(matches[0], "chat"))) return [];
+    const candidate = matches[0];
     if (ref.candidateModelId && !candidate && !isBuiltInCodexCatalogProvider(providerId) && providerId !== "eco-coding-chatgpt") return [];
     const modelId = (candidate?.modelId || ref.modelId).trim();
     const manualSpec = mergeRouteManualSpec(candidate?.manualSpec, ref.manualSpec);
     const provider = providerById.get(providerId);
-    if (!providerId || !modelId || !provider) {
+    if (!providerId || !modelId || !provider || !isChatApiCompat(candidate?.apiCompat ?? ref.apiCompat ?? provider.apiCompat)) {
       return [];
     }
     return [
@@ -5141,7 +5234,7 @@ function assertCanWriteAgentTemplateId(id: string): void {
   }
   const protectedIds = new Set(providerStore.getSettings().agentTemplates.map((template) => template.id));
   if (protectedIds.has(templateId)) {
-    throw new Error("内置子代理模板不可直接修改，请先复制为用户模板。");
+    throw new Error("内置 SubAgents 模板不可直接修改，请先复制为用户模板。");
   }
 }
 
@@ -5203,8 +5296,11 @@ function ensureThreadRuntimeConfig(thread: ThreadSummary): ThreadSummary {
   return thread;
 }
 
-function threadModelReferenceIsAvailable(model: import("../shared/agent-orchestration").ModelRef): boolean {
+const threadModelReferenceIsAvailable: ThreadModelAvailability = (model) => {
   const source = candidateModelRouteSource();
+  // Rendering or reopening a legacy thread must not rewrite its provider when the
+  // same name gains a second endpoint. Runtime resolution will ask for an explicit ID.
+  if (isAmbiguousLegacyCandidateReference(model, source)) return "blocked";
   const provider = providerStore.listProviders().find((entry) => entry.id === model.providerId);
   if (!source.isBuiltInCodexProvider(model.providerId) && (!provider || !provider.enabled)) {
     return false;
@@ -5225,17 +5321,51 @@ function threadModelReferenceIsAvailable(model: import("../shared/agent-orchestr
       candidateModelId === `account:${encodeURIComponent(model.providerId)}:${encodeURIComponent(model.modelId)}`
     ));
   if (candidateModelId && !catalogSelection) {
-    const candidate = providerStore.listCandidateModels(model.providerId).find((entry) => entry.id === candidateModelId);
+    const candidate = providerStore.listRouteCandidates(model.providerId).find((entry) => entry.id === candidateModelId);
     if (!candidate || candidate.modelId.trim() !== model.modelId.trim()) {
       return false;
     }
   }
   return isCandidateModelReferenceAvailable(model, source);
+};
+
+const CODEX_MAIN_BINDING_UNAVAILABLE = "此 Codex 对话原来使用的主模型或账号已不可用。请明确重选主模型或账号；未发送消息。";
+
+function codexMainBindingIsUnavailable(settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig): boolean {
+  const main = emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, config), config);
+  if (!main) return true;
+  if (threadModelReferenceIsAvailable(main) === false) return true;
+  // Missing/disabled credentials may not be re-bound to another OAuth account.
+  if (main.accountId && candidateModelRouteSource().isChatGptSubscriptionProvider(main.providerId) &&
+      chatgptSubscriptionService) {
+    return !chatgptSubscriptionService.listAccounts()
+      .some(account => account.accountId === main.accountId && account.enabled && account.hasCredentials);
+  }
+  return false;
+}
+
+function codexMainBindingFingerprint(settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig): string {
+  const main = emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, config), config);
+  const candidate = main?.candidateModelId ? providerStore.getCandidateModel(main.candidateModelId) : undefined;
+  return codexLoginIntentFingerprint([
+    main?.providerId, main?.modelId, main?.candidateModelId, main?.accountId, main?.apiCompat,
+    main?.thinkingEffort, main?.persistentMode, main?.serviceTier, main?.baseUrl, main?.requestPath, main?.version,
+    candidate?.endpointId ? projectSubagentEndpointFingerprint(candidate) : undefined,
+  ]);
+}
+
+function threadReferenceRepairOptions(thread: ThreadSummary) {
+  const codex = thread.coreKind === "codex";
+  return {
+    preserveUnavailableMain: codex,
+    preserveManagedSubagents: !!thread.coreKind && projectSubagentCapability(thread.coreKind).canDispatch &&
+      projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, thread.id),
+  };
 }
 
 function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSummary {
   const config = thread.runtimeConfig;
-  if (!config || thread.status === "running" || thread.status === "queued") {
+  if (!config || isRetiredSubagentPreset(config) || thread.status === "running" || thread.status === "queued") {
     return thread;
   }
   const settings = getModelSettingsSnapshot();
@@ -5245,6 +5375,7 @@ function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSumma
     config,
     threadModelReferenceIsAvailable,
     workflow,
+    threadReferenceRepairOptions(thread),
   );
   if (JSON.stringify(normalizeThreadRuntimeConfig(config)) === JSON.stringify(repaired)) {
     return thread;
@@ -5261,7 +5392,10 @@ async function repairThreadRuntimeConfigReferencesForDisplay(thread: ThreadSumma
       // The provider's local account state is optional for non-OAuth routes.
     }
   }
-  return repairThreadRuntimeConfigReferences(thread);
+  // Opening a Codex conversation (including via the pet) is a read, not a
+  // migration or a configuration edit. Invalid bindings are guarded at send.
+  return thread.coreKind === "codex" || isRetiredSubagentPreset(thread.runtimeConfig)
+    ? thread : repairThreadRuntimeConfigReferences(thread);
 }
 
 function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
@@ -5271,12 +5405,26 @@ function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
   return normalizeThreadRuntimeConfig(value);
 }
 
+function liveHarnessSelections<T extends import("../shared/project-orchestration-settings").HarnessSelections | undefined>(value: T): T {
+  if (!value) return value;
+  return Object.fromEntries(Object.entries(value).map(([kind, selection]) =>
+    [kind, selection ? withoutRetiredSubagentSelection(selection) : selection])) as T;
+}
+
+function projectLiveWorkflowDefaults<T extends import("../shared/ipc").WorkflowSettingsSnapshot>(settings: T): T {
+  return { ...settings,
+    ...(settings.harnessSelections ? { harnessSelections: liveHarnessSelections(settings.harnessSelections) } : {}),
+    ...(settings.defaultOrchestrationSelection
+      ? { defaultOrchestrationSelection: withoutRetiredSubagentSelection(settings.defaultOrchestrationSelection) } : {}) };
+}
+
 function workflowDefaultsForThreadHarness(
   settings: ModelSettingsSnapshot,
   coreKind: string | undefined,
 ) {
   const { defaultOrchestrationSelection, harnessSelections, ...defaults } = workflowSettingsStore.get();
-  if (!coreKind) return { ...defaults, ...(defaultOrchestrationSelection ? { defaultOrchestrationSelection } : {}) };
+  if (!coreKind) return { ...defaults, ...(defaultOrchestrationSelection
+    ? { defaultOrchestrationSelection: withoutRetiredSubagentSelection(defaultOrchestrationSelection) } : {}) };
   const selection = resolveHarnessOrchestrationSelection(coreKind, settings, {
     harnessSelections,
     orchestrationSelection: defaultOrchestrationSelection,
@@ -5316,6 +5464,977 @@ function buildTaskRuntimeDefaults(
   });
 }
 
+function projectSubagentCatalog(settings = getModelSettingsSnapshot()): ProjectSubagentCatalog {
+  // Scoped to this single view/check, never shared across turns or writes.
+  const providers = new Map(settings.providers.map(provider => [provider.id, provider]));
+  const candidates = new Map<string, CandidateModelView | undefined>();
+  const loginAccounts = new Map<string, boolean | undefined>();
+  return {
+    getProvider: (id) => providers.get(id),
+    getCandidateModel: (id) => {
+      if (!candidates.has(id)) candidates.set(id, providerStore.getCandidateModel(id));
+      return candidates.get(id);
+    },
+    claudeContextWindowLimit: workflowSettingsStore.get().contextWindowLimitTokens,
+    getClaudeCandidateContextTokens: (candidate) => {
+      const baseUrl = candidate.baseUrl || providers.get(candidate.providerId)?.baseUrl;
+      return baseUrl ? pricingCache.peekContextTokensForRoute({
+        baseUrl, modelId: candidate.modelId, ...(candidate.modelsDevMapping && { mapping: candidate.modelsDevMapping }),
+      }) : undefined;
+    },
+    isCodexLoginSubagentAccountAvailable: (id) => {
+      if (!loginAccounts.has(id)) loginAccounts.set(id, openaiAccountService?.isLoginSubagentAccountAvailable(id));
+      return loginAccounts.get(id);
+    },
+    getCodexLoginSubagentModels: () => {
+      const models = getCodexModelCatalogService().getLoadedModels();
+      return models.length ? codexSubagentModelsFromMainCatalog(models) : undefined;
+    },
+    oauthAccountAvailable: (id) => (chatgptSubscriptionService?.listAccounts() ?? [])
+      .some((account) => account.accountId === id && account.enabled && account.hasCredentials && account.status === "ready"),
+    listOAuthSubagentAccounts: () => (chatgptSubscriptionService?.listAccounts() ?? [])
+      .filter(account => account.enabled && account.hasCredentials && account.status === "ready")
+      .map(account => ({ id: account.accountId, name: account.displayName })),
+    getOAuthSubagentModels: (id) => getChatGptModelCatalogService().getLoadedRemoteAccountModels(id),
+  };
+}
+
+function parseProjectSubagentSettingsRequest(payload: unknown): ProjectSubagentSettingsRequest {
+  if (!isRecord(payload) || typeof payload.workspacePath !== "string" || !path.isAbsolute(payload.workspacePath) ||
+      payload.workspacePath.length > 4096 || payload.workspacePath.includes("\0") || !isCoreKind(payload.coreKind)) {
+    throw new Error("无效的项目 SubAgents 范围。");
+  }
+  const workspacePath = path.resolve(payload.workspacePath);
+  const threadId = payload.threadId;
+  if (threadId !== undefined) {
+    const thread = typeof threadId === "string" && threadId.length <= 256
+      ? conversationStore.getThread(threadId) : undefined;
+    if (!thread || path.resolve(thread.workspacePath) !== workspacePath || thread.coreKind !== payload.coreKind) {
+      throw new Error("此对话不属于当前项目或 Harness。");
+    }
+  }
+  const draftModel = payload.mainModel;
+  const mainModel = !threadId && isRecord(draftModel) && typeof draftModel.providerId === "string" &&
+    typeof draftModel.modelId === "string" && draftModel.providerId.length <= 512 && draftModel.modelId.length <= 512
+    ? {
+      providerId: draftModel.providerId, modelId: draftModel.modelId,
+      ...(typeof draftModel.candidateModelId === "string" ? { candidateModelId: draftModel.candidateModelId.slice(0, 512) } : {}),
+      ...(typeof draftModel.accountId === "string" ? { accountId: draftModel.accountId.slice(0, 512) } : {}),
+    } : undefined;
+  return {
+    workspacePath, coreKind: payload.coreKind,
+    ...(typeof threadId === "string" ? { threadId } : {}),
+    ...(mainModel ? { mainModel } : {}),
+  };
+}
+
+function getProjectSubagentSelection(key: SubagentScope): StoredSubagentSelection | undefined {
+  return projectSubagentSettingsStore.get(key) ??
+    (key.threadId && projectSubagentSettingsStore.hasManagedThread(key.workspacePath, key.threadId)
+      ? { revision: 0, roles: [] } : undefined);
+}
+
+const CAN_EDIT_NATIVE_CODEX_SESSION_ROLES = true;
+const CAN_RESTRICT_NATIVE_CODEX_SESSION_ROLES = true;
+const codexSubagentRosterEdits = new Set<string>();
+let codexLoginLifecycleStore: CodexLoginLifecycleStore;
+let codexRosterEvidence: CodexRosterRuntimeEvidence<import("@eco/runtime").CodexAppServerClient>;
+let codexRosterCleanupBusy = false;
+let codexRosterCleanupRequested = false;
+
+function queueCodexRosterCleanup() {
+  codexRosterCleanupRequested = true;
+  void retryCodexRosterCleanup().catch(error => logEcoDiag("codex-session-role-cleanup-failed", { error: errorMessage(error) }));
+}
+
+function finishLocalCodexDeletion(threadId: string) {
+  codexProjectGatewayRoutes.retire(threadId);
+  queueCodexRosterCleanup();
+}
+
+async function retryCodexRosterCleanup(): Promise<void> {
+  if (codexRosterCleanupBusy || !projectSubagentSettingsStore) return;
+  codexRosterCleanupBusy = true;
+  try {
+    do {
+      codexRosterCleanupRequested = false;
+      for (const receipt of codexLoginLifecycleStore.cleanupReceipts()) {
+        const id = receipt.thread_id;
+        if (conversationStore.getThread(id) || activeRunRuntimeState.hasRun(id) ||
+            threadRunPreparations.has(id) || codexSubagentRosterEdits.has(id)) continue;
+        if (!receipt.permanent) {
+          // Compatibility with an earlier release that could crash between
+          // the V2 tombstone transaction and updating the cleanup receipt.
+          if (!codexLoginLifecycleStore.hasCompletedDeleteCommand(id)) continue;
+          codexLoginLifecycleStore.markPermanent(id);
+        }
+        try {
+          const boot = codexRosterEvidence.currentBoot;
+          if (boot) codexLoginLifecycleStore.releaseRosterUsesFromEarlierBoot(id, boot);
+          for (const use of codexLoginLifecycleStore.rosterUses(id)) {
+            const client = codexRosterEvidence.getExactClient(use.runtime_id);
+            if (client && use.native_thread_id &&
+                await proveTrackedNativeCodexRosterReleased(client, use.native_thread_id)) {
+              codexLoginLifecycleStore.releaseRosterUse(id, use.runtime_id, use.native_thread_id);
+            }
+          }
+          if (!codexLoginLifecycleStore.markTrackedCleanupReady(id, boot)) continue;
+          // A permanent tombstone and a zero-owner proof precede deletion.
+          // Repeated removal after a crash is harmless; no other scope is scanned.
+          await removeCodexSessionRoleBundles(resolveCodexHomeDir(app.getPath("userData")), id);
+          codexLoginLifecycleStore.finishCleanup(id, () => projectSubagentSettingsStore.deleteThreadScope(id));
+        } catch (error) {
+          logEcoDiag("codex-session-role-cleanup-still-deferred", { error: errorMessage(error) });
+        }
+      }
+    } while (codexRosterCleanupRequested);
+  } finally {
+    codexRosterCleanupBusy = false;
+  }
+}
+
+function codexSubagentSessionIsIdle(thread: ThreadSummary) {
+  return thread.status !== "running" && thread.status !== "queued" && thread.status !== "awaiting_plan" &&
+    !threadRunPreparations.has(thread.id) && !activeRunRuntimeState.hasRun(thread.id) &&
+    !conversationStore.conversationV2().agentsOf(thread.id).some(agent =>
+      agent.kind === "subagent" && !agent.endedAt &&
+      !["completed", "stopped", "failed", "cancelled", "interrupted", "idle", "closed"].includes(agent.status));
+}
+
+async function assertPinnedCodexSubagentCapabilities(): Promise<void> {
+  const probe = await probeCodexCliAsync();
+  if (!probe.version?.match(/(?:^|\s)0\.177\.4(?:$|\s)/u))
+    throw new Error("当前 Codex 版本尚未验证会话名单重载或独立关闭 Shell；配置未改变。");
+}
+
+function codexSessionSubagentFileScope(threadId: string) {
+  const thread = conversationStore.getThread(threadId);
+  if (thread?.coreKind !== "codex") return undefined;
+  const selected = projectSubagentSettingsStore.get({
+    workspacePath: thread.workspacePath, coreKind: "codex", threadId,
+  });
+  if (!selected?.codexRoleDefinitions) return undefined;  // preserve the shared bundle for older sessions
+  codexLoginLifecycleStore.assertRosterOpen(threadId);
+  const byKey = new Map(selected.codexRoleDefinitions.map(def => [def.roleId, def.agentKey]));
+  return { sessionRoleOwnerId: threadId,
+    nativeRoleReasoningEfforts: Object.fromEntries(selected.roles.flatMap<readonly [string, string | null]>(role => {
+      const agentKey = byKey.get(role.roleId);
+      if (!agentKey || !role.enabled) return [];
+      if (role.selection.mode === "follow-main") return usesChatGptLogin(thread) ? [[agentKey, null] as const] : [];
+      if (usesChatGptLogin(thread)) {
+        const effort = role.selection.model.codexReasoningEffort;
+        return effort ? [[agentKey, effort] as const] : [];
+      }
+      // The routed role setting was validated for the exact candidate or
+      // account. A model-default role intentionally writes no override.
+      return [[agentKey, role.selection.model.codexGatewayReasoningEffort ?? null] as const];
+    })),
+    disabledRoleFeatures: Object.fromEntries(
+    CAN_RESTRICT_NATIVE_CODEX_SESSION_ROLES ? selected.roles.flatMap(role => {
+      const agentKey = byKey.get(role.roleId);
+      return agentKey && role.enabled && role.disabledCodexFeatures?.length ? [[agentKey, role.disabledCodexFeatures]] : [];
+    }) : [],
+  ) };
+}
+
+/** Explicit picker references are stable identities, not the delegation allowlist. */
+function selectedExplicitCodexRoles(text: string, roles: readonly import("../shared/project-subagent-config").ProjectSubagentRole[],
+  definitions: ProjectSubagentSettingsView["definitions"], pickedIds?: readonly string[]) {
+  const enabled = new Set(roles.filter(role => role.enabled).map(role => role.roleId));
+  const available = definitions.filter(role => enabled.has(role.roleId));
+  const refs = matchExplicitProjectSubagents(text, available.map(role =>
+    ({ roleId: role.roleId, selectionId: role.roleId, names: [role.name, role.agentKey] })), pickedIds);
+  return refs.map(id => available.find(role => role.roleId === id)!);
+}
+
+function pickedCodexRoles(one?: string, group?: readonly string[]): readonly string[] | undefined {
+  return group ?? (one !== undefined ? [one] : undefined);
+}
+
+function enabledCodexTurnRoleIds(prepared: Pick<ReturnType<typeof configureProjectSubagentsForRun>, "config" | "definitions">): string[] {
+  const active = new Set(prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled)
+    .map(role => projectSubagentRoleId(role.templateId, role.agentKey)));
+  return prepared.definitions.filter(def => active.has(def.roleId)).map(def => def.roleId);
+}
+
+const codexLiveQueueRosters = new CodexLiveQueueRosters();
+
+function captureCodexLiveQueueRoster(thread: ThreadSummary): CodexLiveQueueRoster | undefined {
+  if (thread.coreKind !== "codex" || !thread.runtimeConfig) return;
+  const key = { workspacePath: thread.workspacePath, coreKind: "codex" as const, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected?.revision) return;
+  const settings = getModelSettingsSnapshot();
+  try {
+    const roleIds = enabledCodexTurnRoleIds(configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, { userText: "" }));
+    return { threadId: thread.id, revision: selected.revision, mainBindingFingerprint: codexMainBindingFingerprint(settings, thread.runtimeConfig), roleIds };
+  } catch {
+    return;
+  }
+}
+
+function currentCodexLiveQueueRoster(thread: ThreadSummary, scope: CodexLiveQueueRoster | undefined) {
+  if (!scope || scope.threadId !== thread.id || !thread.runtimeConfig || thread.coreKind !== "codex") return;
+  const current = captureCodexLiveQueueRoster(thread);
+  if (current?.revision !== scope.revision || current.mainBindingFingerprint !== scope.mainBindingFingerprint ||
+      !scope.roleIds.every(id => current.roleIds.includes(id))) return;
+  return scope;
+}
+
+function assertCodexSubagentMayNotQueue(thread: ThreadSummary, pickedIds?: readonly string[]) {
+  // The original menu identities cannot be retained by the legacy queue.
+  // Ordinary user text, including a natural-language delegation, may queue.
+  if (thread.coreKind === "codex" && pickedIds?.length)
+    throw new Error(CODEX_SUBAGENT_QUEUE_DRAFT_MESSAGE);
+}
+
+async function sealCodexIntentAttachments(attachments: readonly PromptImageAttachment[]): Promise<PromptImageAttachment[]> {
+  return Promise.all(attachments.map(async attachment => {
+    // Copy into content-addressed storage before acceptance. Never consume the
+    // compose draft's original staged file in a fallible preparation step.
+    const data = await promptImageFileStore.readAttachmentData(attachment);
+    const descriptor = await promptImageFileStore.persistImageBytes(Buffer.from(data, "base64"), attachment.mediaType);
+    return { mediaType: attachment.mediaType, contentRef: descriptor.contentRef, byteLength: descriptor.byteLength };
+  }));
+}
+
+function settleCodexLoginDispatch(requestId: string, threadId: string, retryKey?: string): CodexLoginDispatchReceipt | undefined {
+  const receipt = codexLoginLifecycleStore.settleLocalFailure(requestId, threadId, retryKey);
+  if (!receipt || receipt.threadId !== threadId || receipt.status === "confirmed") return;
+  if (receipt.messageId) failAcceptedV2Messages(threadId, [receipt.messageId], codexLoginDispatchFailureMessage(receipt));
+  return receipt;
+}
+
+function settleCodexManualRetryPreparation(threadId: string, requestId: string, retryKey: string, error: unknown): void {
+  const current = codexLoginLifecycleStore.get(requestId);
+  if (current?.retryKey !== retryKey || (current.status !== "accepted" && current.status !== "attempted")) return;
+  const receipt = settleCodexLoginDispatch(requestId, threadId, retryKey);
+  if (!receipt) return;
+  const message = receipt.status === "unknown" ? codexLoginDispatchFailureMessage(receipt) : formatUserFacingRequestError(errorMessage(error));
+  updateThread(threadId, { status: "failed", message });
+  emitThreadEvent(threadId, "thread.api_error", message, "system");
+}
+
+async function finalizeConfirmedCodexLoginDispatch(receipt: CodexLoginDispatchReceipt): Promise<void> {
+  if (!receipt.messageId) return;
+  const commit = await prepareAcceptedV2Messages(receipt.threadId, [receipt.messageId], undefined, {
+    deliveryKind: "direct",
+    ...(receipt.retryKey && {
+      hasConfirmedFailedDelivery: (messageId) => {
+        const live = codexLoginLifecycleStore.forMessage(receipt.threadId, messageId);
+        return live?.requestId === receipt.requestId && live.retryKey === receipt.retryKey && live.status === "confirmed";
+      },
+    }),
+  });
+  commit();
+}
+
+function codexLoginDispatchFailureMessage(receipt: CodexLoginDispatchReceipt): string {
+  return receipt.status === "unknown"
+    ? "Codex 未确认收到这一轮，结果未知。已保留消息和附件；不会自动重发、另开会话或换角色。"
+    : "这一轮未发给 Codex。消息和附件仍在原对话；确认后可重新发送。";
+}
+
+async function recoverInterruptedCodexLoginDispatches() {
+  const confirmed = codexLoginLifecycleStore.confirmedUnfinalized();
+  for (const receipt of confirmed) {
+    if (receipt.messageId) {
+      try { await finalizeConfirmedCodexLoginDispatch(receipt); }
+      catch (error) { logEcoDiag("codex-login-dispatch-message-finalize-failed", { error: errorMessage(error) }); }
+    }
+  }
+  for (const row of codexLoginLifecycleStore.interrupted()) {
+    try {
+      const thread = conversationStore.getThread(row.threadId);
+      if (!thread || thread.coreKind !== "codex") continue;
+      const receipt = settleCodexLoginDispatch(row.requestId, row.threadId, row.retryKey);
+      if (!receipt) continue;
+      const message = codexLoginDispatchFailureMessage(receipt);
+      updateThread(thread.id, { status: "failed", message });
+      emitThreadEvent(thread.id, "thread.api_error", message, "system");
+    } catch (error) {
+      logEcoDiag("codex-login-dispatch-recovery-failed", { error: errorMessage(error) });
+    }
+  }
+}
+
+function isManagedCodexSubagentThread(threadId: string): boolean {
+  const thread = conversationStore.getThread(threadId);
+  return thread?.coreKind === "codex" &&
+    projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, threadId);
+}
+
+function buildCodexProjectGatewayBinding(threadId: string, routes: readonly RuntimeRoute[],
+  authorizedRoles?: readonly string[]): CodexProjectGatewayBinding | undefined {
+  const thread = conversationStore.getThread(threadId);
+  const primary = routes.find(route => route.role === "main");
+  if (!thread || !primary || thread.coreKind !== "codex" || primary.provider.id === "openai") return;
+  const selected = projectSubagentSettingsStore.get({ workspacePath: thread.workspacePath, coreKind: "codex", threadId });
+  if (!selected?.codexRoleDefinitions) return;
+  const enabled = new Map(selected.roles.filter(role => role.enabled).flatMap(role => {
+    const def = selected.codexRoleDefinitions!.find(entry => entry.roleId === role.roleId);
+    return def ? [[sanitizeCodexRoleId(def.agentKey), role.selection] as const] : [];
+  }));
+  const roleRoutes = routes.filter(route => route.role !== "main" && enabled.has(sanitizeCodexRoleId(route.role)));
+  const hasIndependent = roleRoutes.some(route => enabled.get(sanitizeCodexRoleId(route.role))?.mode === "explicit");
+  const authorizedKeys = new Set(authorizedRoles?.map(sanitizeCodexRoleId));
+  const authorizedFollowMain = roleRoutes.some(route => {
+    const key = sanitizeCodexRoleId(route.role);
+    return authorizedKeys.has(key) && enabled.get(key)?.mode === "follow-main";
+  });
+  const scope = codexProjectGatewayRoutes.scopeForRun(threadId, {
+    hasIndependent, hasRoles: roleRoutes.length > 0, authorizedFollowMain,
+  });
+  if (scope === "ordinary") return;
+  if (scope === "busy") throw new Error("上一次 Codex SubAgents 尚未结束，请等它完成或停止后再继续。");
+  const admittedRoleRoutes = scope === "rescope"
+    ? roleRoutes.filter(route => authorizedKeys.has(sanitizeCodexRoleId(route.role))) : roleRoutes;
+  const catalog = projectSubagentCatalog();
+  function actor(route: RuntimeRoute, frozenFingerprint?: string): CodexProjectGatewayActor {
+    const providerId = route.provider.id;
+    const modelId = route.modelId;
+    const apiCompat = resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat);
+    if (!isChatApiCompat(apiCompat)) throw new Error("这条 Codex SubAgents 线路不是对话端点。");
+    const wireModel = buildCodexGatewayModelAlias(providerId, modelId, apiCompat, route.candidateModelId);
+    if (route.provider.authMethod === "chatgpt_subscription") {
+      if (!route.accountId || providerId !== "eco-coding-chatgpt" || apiCompat !== "openai_responses" || route.candidateModelId ||
+          !catalog.oauthAccountAvailable?.(route.accountId))
+        throw new Error("Codex SubAgents 的 ChatGPT OAuth 账号需要重新确认授权。");
+      return { providerId, modelId, wireModel, apiCompat, accountId: route.accountId };
+    }
+    const candidate = route.candidateModelId ? catalog.getCandidateModel(route.candidateModelId) : undefined;
+    if (!candidate || route.accountId || candidate.providerId !== providerId ||
+        candidate.modelId !== modelId || candidate.apiCompat !== apiCompat ||
+        !["api_key", undefined].includes(route.provider.authMethod))
+      throw new Error("找不到已保存的 Codex SubAgents API 端点。");
+    const endpointFingerprint = projectSubagentEndpointFingerprint(candidate);
+    if (frozenFingerprint && frozenFingerprint !== endpointFingerprint)
+      throw new Error("Codex SubAgents 的候选端点已经变化。请重新选择，未使用旧凭据地址。");
+    return { providerId, modelId, wireModel, apiCompat, candidateId: candidate.id, endpointFingerprint };
+  }
+  const main = actor(primary);
+  const agents = Object.fromEntries(admittedRoleRoutes.map(route => {
+    const key = sanitizeCodexRoleId(route.role);
+    const choice = enabled.get(key);
+    const expected = choice?.mode === "explicit" ? choice.model : undefined;
+    if (!expected) {
+      // A follow-main child must actually use the same provider, model, candidate and OAuth account.
+      if (route.provider.id !== main.providerId || route.modelId !== main.modelId ||
+          route.candidateModelId !== main.candidateId || route.accountId !== main.accountId ||
+          resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat) !== main.apiCompat)
+        throw new Error("Codex SubAgents 跟随主模型的线路不一致。");
+      return [key, main];
+    }
+    if (expected.providerId !== route.provider.id || expected.modelId !== route.modelId ||
+        expected.candidateModelId !== route.candidateModelId || expected.accountId !== route.accountId ||
+        (!main.accountId && route.accountId))
+      throw new Error("Codex SubAgents 线路与此会话保存的模型配置不一致。");
+    const effort = expected.codexGatewayReasoningEffort;
+    if (effort && !codexGatewaySubagentReasoningEfforts(expected, catalog).includes(effort))
+      throw new Error("Codex SubAgents 的推理档位已不可用，请改为模型默认或重新选择。");
+    return [key, { ...actor(route, expected.endpointFingerprint), childReasoningEffort: effort ?? null }];
+  }));
+  return { revision: selected.revision, main, agents };
+}
+
+function moriSubagentRuntimeTemplates(legacy: ModelSettingsSnapshot["agentTemplates"]) {
+  return withMoriSubagentRoleTemplates(
+    legacy, moriSubagentRoleStore.list(), moriSubagentRoleStore.retiredIds(), moriSubagentRoleStore.localCompatibilityTemplates(),
+  );
+}
+
+function moriSubagentCanonicalRoles() {
+  return new Map(moriSubagentRoleStore.list().map(role => [role.id, role]));
+}
+
+function projectSubagentSettingsModel(input: ProjectSubagentSettingsRequest, settings: ModelSettingsSnapshot,
+  thread?: ThreadSummary, draftRuntime?: ThreadRuntimeConfig) {
+  const { workspacePath, coreKind, threadId } = input;
+  let config = thread?.runtimeConfig;
+  let snapshot: ReturnType<typeof resolveThreadOrchestrationSnapshot>;
+  try {
+    if (!threadId) config = draftRuntime ?? buildTaskRuntimeDefaults(coreKind, workspacePath);
+    if (config) snapshot = resolveThreadOrchestrationSnapshot(settings, config);
+  } catch {
+    // New project with no usable main configuration: still show the reusable template library.
+  }
+  return { snapshot, mainModel: input.mainModel ?? emittedProjectMainModel(snapshot, config) };
+}
+
+function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest, includeMobileChoices = false,
+  draftRuntime?: ThreadRuntimeConfig):
+  ProjectSubagentSettingsView & { mobileApiChoices?: ReturnType<typeof threadSubagentApiChoices>; draftChoicesBinding?: string } {
+  const { workspacePath, coreKind, threadId } = input;
+  const settings = getModelSettingsSnapshot();
+  const catalog = projectSubagentCatalog(settings);
+  const stored = getProjectSubagentSelection(input);
+  const thread = threadId ? conversationStore.getThread(threadId) : undefined;
+  const { snapshot, mainModel } = projectSubagentSettingsModel(input, settings, thread, draftRuntime);
+  const canEditExistingCodexSession = Boolean(coreKind === "codex" && CAN_EDIT_NATIVE_CODEX_SESSION_ROLES &&
+    threadId && stored?.revision && thread && codexSubagentSessionIsIdle(thread));
+  const loginAccountId = coreKind === "codex" && (!threadId || canEditExistingCodexSession) && mainModel?.providerId === "openai" &&
+    isCodexLoginProvider("openai", settings.providers) ? mainModel.accountId : undefined;
+  const codexLoginChoices = loginAccountId
+    ? { accountId: loginAccountId, models: [...(catalog.getCodexLoginSubagentModels?.() ?? [])] }
+    : undefined;
+  const gatewayCandidates = coreKind === "codex" && (!threadId || canEditExistingCodexSession) && !codexLoginChoices
+    ? settings.providers.filter(provider => provider.enabled && provider.authMethod !== "auth_json" &&
+        provider.authMethod !== "chatgpt_subscription").flatMap(provider => providerStore.listCandidateModels(provider.id))
+    : undefined;
+  const claudeCandidates = coreKind === "claude" && mainModel
+    ? providerStore.listCandidateModelsForProviders(settings.providers.filter(provider =>
+        provider.enabled && (!provider.authMethod || provider.authMethod === "api_key")).map(provider => provider.id))
+    : undefined;
+  const scopedCandidates = gatewayCandidates ?? claudeCandidates;
+  const viewCatalog = scopedCandidates ? withProjectSubagentCandidateSnapshot(catalog, scopedCandidates) : catalog;
+  const codexGatewayChoices = gatewayCandidates && listCodexGatewaySubagentChoices(mainModel, viewCatalog, gatewayCandidates);
+  const codexGatewayOAuthPending = codexGatewayChoices && mainModel?.providerId === "eco-coding-chatgpt"
+    ? (catalog.listOAuthSubagentAccounts?.() ?? []).filter(account =>
+        !catalog.getOAuthSubagentModels?.(account.id)?.length)
+    : undefined;
+  const baseCapability = projectSubagentCapability(coreKind);
+  const capability = coreKind === "codex"
+    ? { ...baseCapability, canSelectRoles: !threadId || canEditExistingCodexSession,
+        canEditModels: Boolean(codexLoginChoices || codexGatewayChoices?.length),
+        canEditExistingCodexSession,
+        canRestrictCodexFeatures: CAN_RESTRICT_NATIVE_CODEX_SESSION_ROLES && (!threadId || canEditExistingCodexSession),
+        canDisableUnavailableRoles: Boolean(threadId && stored?.revision && !canEditExistingCodexSession) }
+    : baseCapability;
+  const liveDefinitions = coreKind === "acp" ? [] : scopedProjectSubagentDefinitions(snapshot,
+    capability.canDispatch ? moriSubagentRuntimeTemplates(settings.agentTemplates) : settings.agentTemplates,
+    moriSubagentCanonicalRoles(), coreKind, stored?.roles);
+  const mergedDefinitions = coreKind === "pi" ? mergePiSessionRoleChoices(liveDefinitions, stored?.piRoleDefinitions)
+    : coreKind === "claude" ? mergePiSessionRoleChoices(liveDefinitions, stored?.claudeRoleDefinitions)
+    : mergeCodexSessionRoleDefinitions(liveDefinitions, stored?.codexRoleDefinitions);
+  // New projects don't opt in just by inheriting a legacy orchestration. When
+  // opening an existing conversation, leave its saved history/roster intact.
+  const chosen = new Set(stored?.roles.map(role => role.roleId));
+  const allDefinitions = mergedDefinitions.filter(def => !isRetiredMoriTemplateId(def.templateId) || chosen.has(def.roleId));
+  const definitions = threadId && coreKind !== "codex" ? allDefinitions :
+    threadId && !canEditExistingCodexSession ? allDefinitions.filter(role => role.source === "codex-native" || chosen.has(role.roleId)) :
+      allDefinitions.filter(role => role.source === "mori" || role.source === "codex-native" || chosen.has(role.roleId));
+  const roles = mergeCodexNativeSubagentDefaults(input, definitions, stored?.revision ?? 0,
+    stored?.roles ?? []);
+  const codexApplication = coreKind === "codex" && threadId
+    ? projectSubagentSettingsStore.getCodexApplication(input, codexThreadMap.getCodexThreadId(threadId))
+    : undefined;
+  const apiCandidates = claudeCandidates ?? (mainModel && coreKind !== "codex"
+    ? providerStore.listCandidateModels(mainModel.providerId) : []);
+  const eligibleCandidateIds = listEligibleProjectSubagentCandidates(coreKind, mainModel, viewCatalog, apiCandidates);
+  const draftCandidateIds = draftRuntime ? new Set(eligibleCandidateIds) : undefined;
+  return {
+    workspacePath, coreKind, ...(threadId ? { threadId } : {}), revision: stored?.revision ?? 0,
+    roles, definitions, capability, ...(codexLoginChoices ? { codexLoginChoices } : {}),
+    ...(codexGatewayChoices ? { codexGatewayChoices } : {}),
+    ...(codexGatewayOAuthPending?.length ? { codexGatewayOAuthPending } : {}),
+    ...(codexApplication ? { codexApplication: { ...codexApplication,
+      canRestorePrevious: codexApplication.canRestorePrevious && canEditExistingCodexSession,
+    } } : {}),
+    eligibleCandidateIds,
+    ...(includeMobileChoices && { mobileApiChoices: threadSubagentApiChoices(apiCandidates, eligibleCandidateIds, settings.providers) }),
+    ...(draftCandidateIds && { draftChoicesBinding: codexLoginIntentFingerprint([
+      apiCandidates.filter(candidate => draftCandidateIds.has(candidate.id))
+        .map(candidate => projectSubagentEndpointFingerprint(candidate)),
+      codexLoginChoices, codexGatewayChoices,
+    ]) }),
+    // Legacy selections are intentionally not enforced by the added feature until saved.
+    issues: stored || (coreKind === "codex" && !threadId && mainModel) ? inspectProjectSubagents({
+      coreKind, roles, definitions, catalog: viewCatalog, ...(mainModel ? { mainModel } : {}),
+    }) : [],
+  };
+}
+
+/** One model/permission allowlist for desktop, existing mobile sessions and new mobile drafts. */
+function normalizeProjectSubagentRoleEdits(
+  request: ProjectSubagentSettingsRequest, view: ProjectSubagentSettingsView,
+  roles: readonly ProjectSubagentRole[], thread?: ThreadSummary, restoreApplied = false,
+  draftRuntime?: ThreadRuntimeConfig, strictEnabled = false,
+): ProjectSubagentRole[] {
+  const existing = new Set(view.roles.map(({ roleId }) => roleId));
+  const definitions = new Set(view.definitions.map(({ roleId }) => roleId));
+  if (!restoreApplied && roles.some((r) => !definitions.has(r.roleId) && !existing.has(r.roleId))) {
+    throw new Error("未知的 SubAgents 角色。");
+  }
+  const catalog = projectSubagentCatalog();
+  const eligible = new Set(view.eligibleCandidateIds ?? []);
+  const normalized = roles.map((r) => {
+    const before = view.roles.find(old => old.roleId === r.roleId);
+    if (request.coreKind !== "codex" && r.disabledCodexFeatures?.length ||
+        (!view.capability.canRestrictCodexFeatures &&
+         JSON.stringify(r.disabledCodexFeatures) !== JSON.stringify(before?.disabledCodexFeatures))) {
+      throw new Error("当前会话不支持修改这项 SubAgents 能力。配置未改变。");
+    }
+    if (r.selection.mode !== "explicit") return r;
+    const model = r.selection.model;
+    if (request.coreKind === "codex") {
+      const other = view.roles.find(old => old.roleId === r.roleId);
+      const unchanged = (!strictEnabled || !r.enabled) && other?.selection.mode === "explicit" &&
+        JSON.stringify(other.selection.model) === JSON.stringify(model) && (!r.enabled || other.enabled);
+      const choice = view.codexLoginChoices;
+      if (!choice && model.providerId !== "openai") {
+        const approved = view.codexGatewayChoices?.find(option => sameCodexGatewaySubagentChoice(option.model, model));
+        if (unchanged) return r;
+        if (!approved) {
+          throw new Error("该 Codex SubAgents 线路不兼容或授权已变化。请选择可用的对话模型；API 主模型不能混用登录账号。");
+        }
+        const effort = model.codexGatewayReasoningEffort;
+        if (effort && !approved.reasoningEfforts?.includes(effort))
+          throw new Error("Codex SubAgents 的推理档位未获此候选端点或账号确认。");
+        // Preserve only a host-approved effort and the exact route.
+        return { ...r, selection: { mode: "explicit" as const, model: {
+          ...approved.model, ...(effort ? { codexGatewayReasoningEffort: effort } : {}),
+        } } };
+      }
+      const candidate = choice?.models.find(entry => entry.id === model.candidateModelId && entry.modelId === model.modelId);
+      if (!unchanged && (model.providerId !== "openai" || !choice || choice.accountId !== model.accountId ||
+          model.endpointId || model.endpointFingerprint || model.thinkingEffort || !candidate)) {
+        throw new Error("请选择主模型列表里的 Codex 模型。SubAgents 只能使用本对话的 Login 账号。");
+      }
+      if (!unchanged && (candidate?.supportedReasoningEfforts?.length
+        ? !model.codexReasoningEffort || !candidate.supportedReasoningEfforts.includes(model.codexReasoningEffort)
+        : model.codexReasoningEffort !== undefined)) {
+        throw new Error("请为此 Codex SubAgent 选择可确认的推理档位；不会沿用其他模型的档位。");
+      }
+      return r;
+    }
+    if (model.codexReasoningEffort !== undefined || model.codexGatewayReasoningEffort !== undefined)
+      throw new Error("此 Harness 不支持 Codex 子模型推理档位。");
+    const provider = catalog.getProvider(model.providerId);
+    if (request.coreKind === "pi") {
+      const previous = before?.selection.mode === "explicit" ? before.selection.model : undefined;
+      if ((!strictEnabled || !r.enabled) && JSON.stringify(previous) === JSON.stringify(model) && (!r.enabled || before?.enabled)) return r;
+      const candidate = model.candidateModelId ? catalog.getCandidateModel(model.candidateModelId) : undefined;
+      const fingerprint = candidate ? projectSubagentEndpointFingerprint(candidate) : undefined;
+      if (!candidate?.endpointId || !eligible.has(candidate.id) || model.accountId ||
+        candidate.providerId !== model.providerId || candidate.modelId !== model.modelId ||
+        (model.endpointId && candidate.endpointId !== model.endpointId) ||
+        (model.endpointFingerprint && model.endpointFingerprint !== fingerprint) ||
+        provider?.authMethod === "auth_json" || provider?.authMethod === "chatgpt_subscription")
+        throw new Error("π SubAgents 只能选择当前主模型同一服务商、端点和协议的确切 API 候选。配置未改变。");
+      return { ...r, selection: { mode: "explicit" as const, model: {
+        providerId: candidate.providerId, modelId: candidate.modelId, candidateModelId: candidate.id,
+        endpointId: candidate.endpointId, endpointFingerprint: fingerprint!,
+        ...(model.thinkingEffort !== undefined ? { thinkingEffort: model.thinkingEffort } : {}),
+      } } };
+    }
+    if (provider?.authMethod === "auth_json" || provider?.authMethod === "chatgpt_subscription") {
+      // Project API subagent routes are the only verified execution route so far.
+      const saved = view.roles.find((old) => old.roleId === r.roleId);
+      if (strictEnabled && r.enabled || JSON.stringify(r.selection) !== JSON.stringify(saved?.selection) || (r.enabled && !saved?.enabled)) {
+        throw new Error("此项目的 SubAgents 登录线路尚不可用，不能混配账号。");
+      }
+    }
+    const saved = view.roles.find((old) => old.roleId === r.roleId);
+    const sameSelection = saved?.selection.mode === "explicit" &&
+      saved.selection.model.providerId === model.providerId &&
+      saved.selection.model.modelId === model.modelId &&
+      saved.selection.model.candidateModelId === model.candidateModelId &&
+      saved.selection.model.endpointId === model.endpointId &&
+      saved.selection.model.endpointFingerprint === model.endpointFingerprint &&
+      saved.selection.model.accountId === model.accountId &&
+      saved.selection.model.thinkingEffort === model.thinkingEffort;
+    if ((!sameSelection || strictEnabled && r.enabled) && (!model.candidateModelId || !eligible.has(model.candidateModelId))) {
+      throw new Error("请选择可用的 API 候选。Claude 独立压缩要求主模型、子模型和全局上下文上限都至少为 100k tokens。配置未改变。");
+    }
+    const candidate = model.candidateModelId && catalog.getCandidateModel(model.candidateModelId);
+    // New picker input contains the candidate ID; only the host may capture its
+    // current endpoint identity. Other edits retain the previous fingerprint.
+    if (!model.endpointId && !model.endpointFingerprint && candidate && candidate.providerId === model.providerId &&
+        candidate.modelId === model.modelId && candidate.endpointId) {
+      return { ...r, selection: { mode: "explicit" as const, model: {
+        ...model, endpointId: candidate.endpointId, endpointFingerprint: projectSubagentEndpointFingerprint(candidate),
+      } } };
+    }
+    return r;
+  });
+  if (request.coreKind === "claude") {
+    const changedEnabled = normalized.filter(role => role.enabled && (strictEnabled || !view.roles.some(
+      old => old.roleId === role.roleId && old.enabled && JSON.stringify(old.selection) === JSON.stringify(role.selection),
+    )));
+    if (changedEnabled.length) {
+      const { mainModel } = projectSubagentSettingsModel(request, getModelSettingsSnapshot(), thread, draftRuntime);
+      const issue = inspectProjectSubagents({
+        coreKind: "claude", roles: changedEnabled, definitions: view.definitions, catalog,
+        ...(mainModel && { mainModel }),
+      }).find(issue => issue.code === "claude-context-too-small");
+      if (issue) throw new Error(projectSubagentIssueMessage(issue) + "。配置未改变。");
+    }
+  }
+  return normalized;
+}
+
+function draftSubagentMainBinding(settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig): string {
+  const main = roleRoutesForThreadConfig(settings, config).find(route => route.role === "main");
+  if (!main?.providerId || !main.modelId) throw new Error("请先选择主模型，再配置 SubAgents。");
+  const candidate = main.candidateModelId ? providerStore.getCandidateModel(main.candidateModelId) : undefined;
+  return codexLoginIntentFingerprint([
+    main.providerId, main.modelId, main.candidateModelId, main.accountId, main.apiCompat, main.baseUrl,
+    main.requestPath, main.version, main.thinkingEffort, main.persistentMode, main.serviceTier,
+    candidate?.endpointId ? projectSubagentEndpointFingerprint(candidate) : undefined,
+  ]);
+}
+
+function readDraftSubagentContext(
+  draftId: string, key: SubagentScope, settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig,
+) {
+  if (key.threadId || !projectSubagentCapability(key.coreKind).canDispatch)
+    throw new Error("此 Harness 的角色由原生运行时管理，不支持在 Mori 草稿中配置。");
+  const view = readProjectSubagentSettings(key, true, config);
+  const mainBinding = draftSubagentMainBinding(settings, config);
+  return { view, mainBinding, binding: codexLoginIntentFingerprint([
+    draftId, key.workspacePath, key.coreKind, view.revision, view.roles, view.definitions, view.draftChoicesBinding, mainBinding,
+  ]) };
+}
+
+function normalizeDraftSubagentSelection(
+  draft: DraftSubagentSelection, key: SubagentScope, settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig,
+  context = readDraftSubagentContext(draft.draftId, key, settings, config),
+) {
+  const { view, binding } = context;
+  assertSubagentDraftBinding(draft, view.revision, binding);
+  const roles = normalizeProjectSubagentRoleEdits(key, view, draft.roles, undefined, false, config, true);
+  const priorRows = new Map(view.roles.map(role => [role.roleId, role]));
+  // All active roles are checked without a picker reference. Armed authority
+  // is built by the normal per-Harness turn gates, never by this payload.
+  const mainModel = emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, config), config);
+  const issue = inspectProjectSubagents({
+    coreKind: key.coreKind, roles, definitions: view.definitions, catalog: projectSubagentCatalog(settings),
+    ...(mainModel ? { mainModel } : {}),
+  })[0];
+  if (issue) throw new Error(`SubAgents：${projectSubagentIssueMessage(issue)}。未更改草稿或发送消息。`);
+  return { roles, restrictCodex: roles.some(role =>
+    JSON.stringify(role.disabledCodexFeatures) !== JSON.stringify(priorRows.get(role.roleId)?.disabledCodexFeatures)) };
+}
+
+async function previewMobileSubagentDraft(payload: unknown) {
+  if (!isRecord(payload) || Object.keys(payload).some(key =>
+      !["draftId", "workspacePath", "coreKind", "runtimeConfig", "selection"].includes(key)) ||
+      !isSubagentDraftId(payload.draftId))
+    throw new Error("SubAgents 草稿配置参数无效。");
+  const key = parseProjectSubagentSettingsRequest(payload);
+  if (!projectSubagentCapability(key.coreKind).canDispatch)
+    return { supported: false as const, threadId: payload.draftId, coreKind: key.coreKind };
+  if (key.coreKind === "codex" && !getCodexModelCatalogService().getLoadedModels().length)
+    hydrateSharedCodexCatalogForSubagents();
+  const settings = getModelSettingsSnapshot();
+  const config = materializeThreadRuntimeConfig(settings,
+    projectRetiredSubagentPreset(parseThreadRuntimeConfigInput(payload.runtimeConfig), true));
+  const draft = payload.selection === undefined ? undefined : parseSubagentDraft(payload.selection);
+  if (draft && draft.draftId !== payload.draftId) throw new Error("SubAgents 草稿身份不一致。");
+  const context = readDraftSubagentContext(payload.draftId, key, settings, config);
+  const { view, binding } = context;
+  const normalized = draft ? normalizeDraftSubagentSelection(draft, key, settings, config, context) : undefined;
+  if (normalized?.restrictCodex) {
+    await assertPinnedCodexSubagentCapabilities();
+    normalizeDraftSubagentSelection(draft!, key, getModelSettingsSnapshot(), config);
+  }
+  return { ...presentThreadSubagents(normalized ? { ...view, roles: normalized.roles, issues: [] } : view, payload.draftId, false), binding };
+}
+
+function freezeDraftSubagentSession(
+  key: SubagentScope, settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig, draft: DraftSubagentSelection,
+  turn?: ProjectSubagentTurnIntent,
+) {
+  const validated = normalizeDraftSubagentSelection(draft, key, settings, config);
+  const prepared = configureProjectSubagentsForRun(
+    key, settings, config, { revision: 1, roles: validated.roles }, turn, "explicit-draft",
+  );
+  const selected: StoredSubagentSelection = {
+    roles: prepared.roles, revision: 1,
+    ...(key.coreKind === "codex" ? { codexRoleDefinitions: freezeCodexSessionRoleDefinitions(prepared.roles, prepared.definitions) } :
+      key.coreKind === "pi" ? { piRoleDefinitions: freezePiSessionRoleDefinitions(prepared.roles, prepared.definitions) } :
+      { claudeRoleDefinitions: freezePiSessionRoleDefinitions(prepared.roles, prepared.definitions) }),
+  };
+  return { ...prepared, selected, restrictCodex: validated.restrictCodex };
+}
+
+async function loadSavedCodexLoginMainCatalog(
+  coreKind: SubagentScope["coreKind"], config: ThreadRuntimeConfig, settings: ModelSettingsSnapshot, selected: StoredSubagentSelection,
+) {
+  if (coreKind !== "codex" ||
+      !selected.roles.some(role => role.enabled && role.selection.mode === "explicit")) return;
+  const main = emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, config), config);
+  if (!main?.accountId || !isCodexLoginProvider(main.providerId, settings.providers)) return;
+  // Use the same locally cached list as the main model picker, never a second
+  // account/model query. Native Codex still validates this account at dispatch.
+  try { await getCodexModelCatalogService().listModels(); }
+  catch { /* The normal role validation names the blocked role and retains the draft. */ }
+}
+
+const hydrateSharedCodexCatalogForSubagents = createCodexSharedCatalogWarmup(
+  () => getCodexModelCatalogService().listModels(),
+  () => emitSettingsUpdated(),
+  error => logEcoDiag("codex-shared-catalog-load-failed", { error: errorMessage(error) }),
+);
+
+function configureProjectSubagentsForRun(
+  key: SubagentScope,
+  settings: ModelSettingsSnapshot,
+  config: ThreadRuntimeConfig,
+  selected: StoredSubagentSelection,
+  turn?: ProjectSubagentTurnIntent,
+  source: "project-default" | "explicit-draft" = "project-default",
+) {
+  if (!projectSubagentCapability(key.coreKind).canDispatch) {
+    throw new Error("当前 Harness 不支持项目 SubAgents。");
+  }
+  const snapshot = resolveThreadOrchestrationSnapshot(settings, config);
+  const liveDefinitions = scopedProjectSubagentDefinitions(snapshot, moriSubagentRuntimeTemplates(settings.agentTemplates),
+    moriSubagentCanonicalRoles(), key.coreKind, selected.roles);
+  const managedPi = key.coreKind === "pi" && (!key.threadId || selected.piRoleDefinitions !== undefined);
+  const managedClaude = key.coreKind === "claude" && (!key.threadId || selected.claudeRoleDefinitions !== undefined);
+  const definitions = managedClaude && key.threadId ? [...(selected.claudeRoleDefinitions ?? [])]
+    : managedPi && key.threadId ? [...(selected.piRoleDefinitions ?? [])]
+    : mergeCodexSessionRoleDefinitions(liveDefinitions, selected.codexRoleDefinitions);
+  const catalog = projectSubagentCatalog(settings);
+  const mainModel = emittedProjectMainModel(snapshot, config);
+  // Apply precisely the landing defaults used by the picker before freezing
+  // them for this conversation; seeding never mints a turn authorization.
+  const roles = source === "explicit-draft" ? selected.roles
+    : mergeCodexNativeSubagentDefaults(key, definitions, selected.revision, selected.roles);
+  const issues = inspectProjectSubagents({
+    coreKind: key.coreKind, roles, definitions, catalog, ...(mainModel ? { mainModel } : {}),
+  });
+  if ((managedPi || managedClaude) && turn?.pickedRoleId && resolveSessionMode(config) !== "agent")
+    throw new Error("此 Harness 只在 Agent 模式执行 SubAgents。请切换模式或移除指定角色；未发送消息。");
+  const existing = key.coreKind === "codex" && key.threadId && turn
+    ? resolveExistingCodexProjectSubagentTurn(roles, definitions, issues, turn)
+    : managedPi || managedClaude ? resolvePiProjectSubagentTurn({ roles, definitions, issues, ...turn })
+    : key.coreKind === "claude" ? resolvePiProjectSubagentTurn({
+      roles, definitions, issues: issues.filter(issue => issue.code === "claude-context-too-small"), ...turn,
+    }) : undefined;
+  // A pre-freeze Claude session keeps its legacy dispatch/permission policy.
+  // Only the new compaction incompatibility is optional in a plain turn.
+  const legacyClaudeIssue = key.coreKind === "claude" && !managedClaude
+    ? issues.find(issue => issue.code !== "claude-context-too-small") : undefined;
+  const first = legacyClaudeIssue ?? (existing ? existing.issue : issues[0]);
+  if (first) {
+    const name = definitions.find((definition) => definition.roleId === first.roleId)?.name ?? first.roleId;
+    const remedy = first.code === "role-disabled" ? "请开启该角色或移除点名"
+      : first.code === "role-missing" || first.code === "role-reference-mismatch"
+        ? "请从菜单重新点名或移除引用"
+        : "请重选模型或取消勾选";
+    throw new Error(`SubAgents「${name}」：${projectSubagentIssueMessage(first)}。${remedy}；未发送消息。`);
+  }
+  if (!snapshot || !mainModel) throw new Error("主模型未配置；未发送消息。");
+  const next = materializeProjectSubagents(snapshot, definitions, existing?.roles ?? roles, mainModel, key.coreKind, catalog);
+  const activeKeys = new Set(next.agents.filter(({ enabled }) => enabled).map(({ agentKey }) => agentKey));
+  const subagentEnabled = Object.fromEntries(Object.keys(config.subagentEnabled).map(
+    (role) => [role, activeKeys.has(role)],
+  )) as ThreadRuntimeConfig["subagentEnabled"];
+  return { config: { ...config, subagentEnabled, resolvedOrchestrationSnapshot: next }, definitions, roles, catalog, mainModel };
+}
+
+function createScopedProjectSubagentGate(
+  thread: ThreadSummary, userText: string, signal?: AbortSignal,
+  options?: { approvedRoleId?: string | undefined; pickedRoleId?: string | undefined; pickedRoleIds?: readonly string[] | undefined; enabledCodexRoster?: boolean | undefined; rosterRoleIds?: readonly string[] | undefined },
+): ProjectSubagentTurnGate | undefined {
+  const coreKind = thread.coreKind;
+  if (!coreKind || !projectSubagentCapability(coreKind).canDispatch || !thread.runtimeConfig) return undefined;
+  const key = { workspacePath: thread.workspacePath, coreKind, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected) return undefined;
+  const settings = getModelSettingsSnapshot();
+  const turn = { userText, ...options };
+  const p = configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, turn);
+  const activeClaudeKeys = coreKind === "claude" ? new Set(
+    p.config.resolvedOrchestrationSnapshot?.agents.filter(agent => agent.enabled).map(agent => agent.agentKey),
+  ) : undefined;
+  const enabled = new Set(coreKind === "codex"
+    ? enabledCodexTurnRoleIds(p).filter(id => options?.rosterRoleIds === undefined || options.rosterRoleIds.includes(id))
+    : activeClaudeKeys ? p.definitions.filter(role => activeClaudeKeys.has(role.agentKey)).map(role => role.roleId)
+    : selected.roles.filter(role => role.enabled).map(role => role.roleId));
+  const roles = p.definitions.filter((x) => enabled.has(x.roleId)).map(
+    (x) => ({ roleId: x.agentKey, selectionId: x.roleId, names: [x.name] }),
+  );
+  const gate = coreKind === "codex" && options?.enabledCodexRoster && !options.approvedRoleId
+    ? createCodexEnabledProjectSubagentGate({ roles, ...(signal ? { signal } : {}) })
+    : createProjectSubagentTurnGate({
+      userText: coreKind === "codex" && !options?.approvedRoleId ? "" : userText,
+      ...(options?.approvedRoleId !== undefined ? { approvedRoleId: options.approvedRoleId } : {}),
+      ...(coreKind !== "codex" && options?.pickedRoleId !== undefined ? { pickedRoleId: options.pickedRoleId } : {}),
+      roles,
+      ...(signal ? { signal } : {}),
+    });
+  const requestedClaudeRoleKey = coreKind === "claude" && options?.pickedRoleId &&
+    roles.find(role => role.selectionId === options.pickedRoleId)?.roleId;
+  return {
+    authorizedRoleIds: gate.authorizedRoleIds,
+    ...(requestedClaudeRoleKey && { requestedClaudeRoleKey }),
+    close: () => gate.close(),
+    claim: (roleId) => {
+      const claim = gate.claim(roleId);
+      if (!claim.ok) return claim;
+      try {
+        const current = getProjectSubagentSelection(key);
+        if (current?.revision !== selected.revision) throw new Error();
+        const latest = getModelSettingsSnapshot();
+        const checked = configureProjectSubagentsForRun(key, latest, thread.runtimeConfig!, selected, turn);
+        if (coreKind === "codex") {
+          const currentRuntime = conversationStore.getThread(thread.id)?.runtimeConfig;
+          const active = enabledCodexTurnRoleIds(checked);
+          if (!currentRuntime || codexMainBindingFingerprint(latest, currentRuntime) !==
+            codexMainBindingFingerprint(settings, thread.runtimeConfig!) || !checked.definitions.some(def =>
+              def.agentKey === roleId && active.includes(def.roleId))) throw new Error();
+        }
+        if (coreKind === "claude" && !checked.config.resolvedOrchestrationSnapshot?.agents.some(
+          agent => agent.enabled && agent.agentKey === roleId,
+        )) throw new Error();
+        return claim;
+      } catch {
+        return { ok: false, reason: "SubAgents 的绑定已改变或失效，本轮不会切换模型或账号。" };
+      }
+    },
+  };
+}
+
+function preparePiProjectSubagentGate(thread: ThreadSummary, turn: {
+  userText?: string | undefined;
+  pickedRoleId?: string | undefined;
+  approvedRoleId?: string | undefined;
+}, signal?: AbortSignal): ProjectSubagentTurnGate | undefined {
+  if (thread.coreKind !== "pi" || !thread.runtimeConfig) return undefined;
+  const key = { workspacePath: thread.workspacePath, coreKind: "pi" as const, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (selected?.piRoleDefinitions === undefined) {
+    // Managed mode is activated only by a trusted new snapshot or an explicit
+    // settings save. Existing dialogues keep their original dispatch path.
+    return createScopedProjectSubagentGate(thread, turn?.userText ?? "", signal, { pickedRoleId: turn?.pickedRoleId });
+  }
+  const frozenRuntime = thread.runtimeConfig;
+  const intent: ProjectSubagentTurnIntent = { userText: turn?.userText ?? "", pickedRoleId: turn?.pickedRoleId,
+    approvedRoleId: turn?.approvedRoleId };
+  const settings = getModelSettingsSnapshot();
+  const prepared = configureProjectSubagentsForRun(key, settings, frozenRuntime, selected, intent);
+  const selectedAgents = prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled) ?? [];
+  const binding = (model: import("../shared/agent-orchestration").ModelRef, catalog: ProjectSubagentCatalog) => {
+    const candidate = model.candidateModelId ? catalog.getCandidateModel(model.candidateModelId) : undefined;
+    return JSON.stringify([model.providerId, model.modelId, model.candidateModelId, model.accountId,
+      model.thinkingEffort, candidate ? projectSubagentEndpointFingerprint(candidate) : null]);
+  };
+  const originalMain = binding(prepared.mainModel, prepared.catalog);
+  const originalRoutes = new Map(selectedAgents.map(role => [role.agentKey, binding(role.modelRef, prepared.catalog)]));
+  const executionMode = resolveSessionMode(frozenRuntime) === "agent";
+  return createPiProjectSubagentTurnGate({
+    keys: executionMode ? selectedAgents.map(agent => agent.agentKey) : [],
+    freshInteractiveExecution: executionMode && turn?.userText !== undefined,
+    ...(executionMode && turn?.approvedRoleId ? { approvedRoleKey: turn.approvedRoleId } : {}),
+    ...(signal ? { signal } : {}),
+    stillValid(role) {
+      try {
+        const current = conversationStore.getThread(thread.id);
+        const runtime = current?.runtimeConfig;
+        const live = projectSubagentSettingsStore.get(key);
+        if (current?.coreKind !== "pi" || !runtime || resolveSessionMode(runtime) !== "agent" ||
+            live?.revision !== selected.revision || live.piRoleDefinitions === undefined) return false;
+        const checked = configureProjectSubagentsForRun(key, getModelSettingsSnapshot(), runtime, live, intent);
+        const child = checked.config.resolvedOrchestrationSnapshot?.agents.find(agent => agent.enabled && agent.agentKey === role);
+        return !!child && binding(checked.mainModel, checked.catalog) === originalMain &&
+          binding(child.modelRef, checked.catalog) === originalRoutes.get(role);
+      } catch { return false; }
+    },
+  });
+}
+
+function makeManagedClaudeSubagentGate(thread: ThreadSummary, turn: {
+  userText?: string | undefined;
+  pickedRoleId?: string | undefined;
+  approvedRoleId?: string | undefined;
+}, signal?: AbortSignal): ProjectSubagentTurnGate | undefined {
+  if (thread.coreKind !== "claude" || !thread.runtimeConfig) return undefined;
+  const key = { workspacePath: thread.workspacePath, coreKind: "claude" as const, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (selected?.claudeRoleDefinitions === undefined) {
+    // Managed mode is activated only by a trusted new snapshot or an explicit
+    // settings save. Existing dialogues keep their original dispatch path.
+    return createScopedProjectSubagentGate(thread, turn?.userText ?? "", signal, { pickedRoleId: turn?.pickedRoleId });
+  }
+  const frozenRuntime = thread.runtimeConfig;
+  const intent: ProjectSubagentTurnIntent = { userText: turn?.userText ?? "", pickedRoleId: turn?.pickedRoleId,
+    approvedRoleId: turn?.approvedRoleId };
+  const settings = getModelSettingsSnapshot();
+  const prepared = configureProjectSubagentsForRun(key, settings, frozenRuntime, selected, intent);
+  const selectedAgents = prepared.config.resolvedOrchestrationSnapshot?.agents.filter(role => role.enabled) ?? [];
+  const binding = (model: import("../shared/agent-orchestration").ModelRef, catalog: ProjectSubagentCatalog) => {
+    const candidate = model.candidateModelId ? catalog.getCandidateModel(model.candidateModelId) : undefined;
+    return JSON.stringify([model.providerId, model.modelId, model.candidateModelId, model.accountId,
+      model.thinkingEffort, candidate ? projectSubagentEndpointFingerprint(candidate) : null]);
+  };
+  const originalMain = binding(prepared.mainModel, prepared.catalog);
+  const originalRoutes = new Map(selectedAgents.map(role => [role.agentKey, binding(role.modelRef, prepared.catalog)]));
+  const executionMode = resolveSessionMode(frozenRuntime) === "agent";
+  const gate = createPiProjectSubagentTurnGate({
+    harnessLabel: "Claude",
+    keys: executionMode ? selectedAgents.map(agent => agent.agentKey) : [],
+    freshInteractiveExecution: executionMode && turn?.userText !== undefined,
+    ...(executionMode && turn?.approvedRoleId ? { approvedRoleKey: turn.approvedRoleId } : {}),
+    ...(signal ? { signal } : {}),
+    stillValid(role) {
+      try {
+        const current = conversationStore.getThread(thread.id);
+        const runtime = current?.runtimeConfig;
+        const live = projectSubagentSettingsStore.get(key);
+        if (current?.coreKind !== "claude" || !runtime || resolveSessionMode(runtime) !== "agent" ||
+            live?.revision !== selected.revision || live.claudeRoleDefinitions === undefined) return false;
+        const checked = configureProjectSubagentsForRun(key, getModelSettingsSnapshot(), runtime, live, intent);
+        const child = checked.config.resolvedOrchestrationSnapshot?.agents.find(agent => agent.enabled && agent.agentKey === role);
+        return !!child && binding(checked.mainModel, checked.catalog) === originalMain &&
+          binding(child.modelRef, checked.catalog) === originalRoutes.get(role);
+      } catch { return false; }
+    },
+  });
+  const requestedClaudeRoleKey = executionMode ? turn.approvedRoleId ??
+    prepared.definitions.find(def => def.roleId === turn.pickedRoleId)?.agentKey : undefined;
+  return { authorizedRoleIds: gate.authorizedRoleIds, claim: gate.claim, close: gate.close,
+    ...(gate.claimAfterRegistration ? { claimAfterRegistration: gate.claimAfterRegistration } : {}),
+    managedClaudeRoster: true as const, ...(requestedClaudeRoleKey && { requestedClaudeRoleKey }) };
+}
+
+const claudePickerSystemContext = new Map<string, string>();
+
+function clearClaudeProjectSubagentGate(threadId: string) {
+  claudeProjectSubagentTurnGates.get(threadId)?.close();
+  claudeProjectSubagentTurnGates.delete(threadId);
+  claudePickerSystemContext.delete(threadId);
+}
+
+/** Preserve the picker identity for the SDK without modifying Mori's saved user text. */
+function claudePickedRoleSystemContext(thread: ThreadSummary, pickedRoleId?: string) {
+  if (thread.coreKind !== "claude" || !pickedRoleId || resolveSessionMode(thread.runtimeConfig) !== "agent") return undefined;
+  const selected = getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind: "claude", threadId: thread.id });
+  const definition = selected?.claudeRoleDefinitions?.find(def => def.roleId === pickedRoleId);
+  if (!definition || !claudeProjectSubagentTurnGates.get(thread.id)?.authorizedRoleIds.includes(definition.agentKey))
+    return undefined;
+  return claudePickedRoleHint(sdkAgentKeyForOrchestrationAgent(definition.agentKey));
+}
+
+function prepareClaudeProjectSubagentGate(thread: ThreadSummary, userText: string | undefined, signal?: AbortSignal, pickedRoleId?: string) {
+  clearClaudeProjectSubagentGate(thread.id);
+  const forced = forcedPlanDelegationStore.get(thread.id);
+  const gate = makeManagedClaudeSubagentGate(thread, { userText, pickedRoleId, approvedRoleId: forced?.status === "armed" ? forced.agentKey : undefined }, signal);
+  if (gate) claudeProjectSubagentTurnGates.set(thread.id, gate);
+  const hint = claudePickedRoleSystemContext(thread, pickedRoleId);
+  if (hint) claudePickerSystemContext.set(thread.id, hint);
+}
+
+function applyThreadProjectSubagents(thread: ThreadSummary, settings: ModelSettingsSnapshot,
+  turn?: ProjectSubagentTurnIntent): ThreadSummary {
+  const coreKind = thread.coreKind;
+  if (!coreKind || !projectSubagentCapability(coreKind).canDispatch || !thread.runtimeConfig) return thread;
+  const key = { workspacePath: thread.workspacePath, coreKind, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected) {
+    if (turn?.pickedRoleId || turn?.approvedRoleId) {
+      throw new Error("旧 SubAgents 编排已停用；请在 SubAgents 菜单重新勾选角色，或移除旧引用后继续。");
+    }
+    const runtimeConfig = projectRetiredSubagentPreset(thread.runtimeConfig, true);
+    return runtimeConfig === thread.runtimeConfig ? thread : { ...thread, runtimeConfig };
+  }
+  const applied = configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, turn).config;
+  conversationStore.saveThreadRuntimeConfig(thread.id, applied);
+  return { ...thread, runtimeConfig: applied };
+}
+
 /**
  * Materialize component selection + resolved snapshot for persistence.
  * Callers that only change bashReviewMode while a snapshot already exists should
@@ -5325,7 +6444,51 @@ function materializeThreadRuntimeConfig(
   settings: ModelSettingsSnapshot,
   config: ThreadRuntimeConfig,
 ): ThreadRuntimeConfig {
-  return resolveThreadRuntimeConfigUpdate(settings, undefined, config);
+  return resolveThreadRuntimeConfigUpdate(settings, undefined, projectRetiredSubagentPreset(config));
+}
+
+/** Live runtime always projects retired presets out; history reads remain unchanged on disk. */
+function resolveThreadOrchestrationSnapshot(settings: ModelSettingsSnapshot, config: ThreadRuntimeConfig) {
+  return readThreadOrchestrationSnapshot(settings, projectRetiredSubagentPreset(config));
+}
+
+function liveSubagentAvailability(thread: ThreadSummary | undefined): ThreadRuntimeConfig["subagentEnabled"] {
+  const disabled = { explore: false, architect: false, coder: false, reviewer: false, tester: false };
+  const coreKind = thread?.coreKind;
+  if (!thread || !coreKind || !projectSubagentCapability(coreKind).canDispatch) return disabled;
+  const stored = getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind, threadId: thread.id });
+  if (!stored) return disabled;
+  const keys = new Set((thread.runtimeConfig?.resolvedOrchestrationSnapshot?.agents ?? [])
+    .filter(agent => agent.enabled).map(agent => agent.agentKey));
+  return Object.fromEntries(Object.keys(disabled).map(key => [key, keys.has(key)])) as ThreadRuntimeConfig["subagentEnabled"];
+}
+
+function managedThreadDelegationAgents(thread: ThreadSummary) {
+  const coreKind = thread.coreKind;
+  if (!coreKind || !projectSubagentCapability(coreKind).canDispatch || !thread.runtimeConfig) return [];
+  const key = { workspacePath: thread.workspacePath, coreKind, threadId: thread.id };
+  const selected = getProjectSubagentSelection(key);
+  if (!selected) return [];
+  try {
+    const prepared = configureProjectSubagentsForRun(key, getModelSettingsSnapshot(), thread.runtimeConfig, selected);
+    return listPlanDelegationAgents(prepared.config.resolvedOrchestrationSnapshot);
+  } catch {
+    // A stale role cannot block approval as main. Explicit role approval is revalidated separately.
+    return [];
+  }
+}
+
+function rebindEditedCodexLoginFollowers(
+  settings: ModelSettingsSnapshot, thread: ThreadSummary, existing: ThreadRuntimeConfig | undefined,
+  proposed: ThreadRuntimeConfig,
+): ThreadRuntimeConfig {
+  if (thread.coreKind !== "codex" || !existing) return proposed;
+  const roles = projectSubagentSettingsStore.get({ workspacePath: thread.workspacePath, coreKind: "codex",
+    threadId: thread.id })?.roles;
+  if (!roles?.length) return proposed;
+  return rebindCodexLoginFollowingRoles(proposed,
+    emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, existing), existing),
+    emittedProjectMainModel(resolveThreadOrchestrationSnapshot(settings, proposed), proposed), roles);
 }
 
 function resolveContinueThreadRuntimeConfig(
@@ -5333,17 +6496,22 @@ function resolveContinueThreadRuntimeConfig(
   existing: ThreadRuntimeConfig | undefined,
   incoming: ThreadRuntimeConfig,
   coreKind: string | undefined,
+  thread?: ThreadSummary,
 ): ThreadRuntimeConfig {
   const fallbacks = workflowDefaultsForThreadHarness(settings, coreKind);
+  const repair = thread ? threadReferenceRepairOptions(thread) : { preserveUnavailableMain: coreKind === "codex" };
   const cleaned = pruneThreadRuntimeConfigReferences(
     settings,
-    incoming,
+    projectRetiredSubagentPreset(incoming),
     threadModelReferenceIsAvailable,
     fallbacks,
+    repair,
   );
-  const config = resolveThreadRuntimeConfigUpdate(settings, existing, cleaned);
+  const resolved = resolveThreadRuntimeConfigUpdate(settings,
+    existing ? projectRetiredSubagentPreset(existing) : undefined, cleaned);
+  const config = thread ? rebindEditedCodexLoginFollowers(settings, thread, existing, resolved) : resolved;
   assertThreadCodexLoginSubagents(coreKind, settings, config);
-  return pruneThreadRuntimeConfigReferences(settings, config, threadModelReferenceIsAvailable, fallbacks);
+  return pruneThreadRuntimeConfigReferences(settings, config, threadModelReferenceIsAvailable, fallbacks, repair);
 }
 
 function assertHarnessOrchestrationSelection(
@@ -5351,7 +6519,8 @@ function assertHarnessOrchestrationSelection(
   settings: ModelSettingsSnapshot,
   selection: OrchestrationSelection,
 ): void {
-  const { resolvedOrchestrationSnapshot: snapshot } = materializeThreadOrchestrationSnapshot(settings, selection);
+  const { resolvedOrchestrationSnapshot: snapshot } = materializeThreadOrchestrationSnapshot(
+    settings, withoutRetiredSubagentSelection(selection));
   assertCodexLoginSubagentPolicy({
     coreKind,
     snapshot,
@@ -5405,6 +6574,7 @@ function candidateModelRouteSource() {
       providerStore
         .listProviders()
         .some((provider) => provider.id === providerId && provider.authMethod === "chatgpt_subscription"),
+    getProvider: (id: string) => providerStore.getProvider(id),
     listCandidateModels: (providerId: string) => providerStore.listCandidateModels(providerId),
   };
 }
@@ -5460,6 +6630,8 @@ function resolveRuntimeConfigForThreadId(
   if (!config) {
     throw new Error("Thread runtime configuration is missing.");
   }
+  if (thread.coreKind === "codex" && codexMainBindingIsUnavailable(settings, config))
+    throw new Error(CODEX_MAIN_BINDING_UNAVAILABLE);
   assertThreadCodexLoginSubagents(thread.coreKind, settings, config);
   return resolveThreadRuntimeConfig(
     settings,
@@ -5530,10 +6702,11 @@ function resolveRuntimeRoutesForThread(
 }
 
 function resolveAgentRuntimeConfigForThread(thread: ThreadSummary): EcoAgentRuntimeConfig | undefined {
-  const runtimeConfig = ensureThreadRuntimeConfig(thread).runtimeConfig;
-  if (!runtimeConfig) {
-    return undefined;
-  }
+  const raw = ensureThreadRuntimeConfig(thread).runtimeConfig;
+  if (!raw) return undefined;
+  const managed = thread.coreKind && projectSubagentCapability(thread.coreKind).canDispatch &&
+    getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind: thread.coreKind, threadId: thread.id });
+  const runtimeConfig = projectRetiredSubagentPreset(raw, !managed);
   const settings = getModelSettingsSnapshot();
   const snapshot = resolveThreadOrchestrationSnapshot(settings, runtimeConfig);
   if (!snapshot) {
@@ -5555,8 +6728,22 @@ function resolveAgentRuntimeConfigForThread(thread: ThreadSummary): EcoAgentRunt
     mainAgent: { ...savedConfig.mainAgent, modelRef: resolveModelRef(savedConfig.mainAgent.modelRef, "main") },
     agents: savedConfig.agents.map((agent) => ({ ...agent, modelRef: resolveModelRef(agent.modelRef, agent.agentKey) })),
   };
+  const selected = thread.coreKind && projectSubagentCapability(thread.coreKind).canDispatch
+    ? getProjectSubagentSelection({ workspacePath: thread.workspacePath, coreKind: thread.coreKind, threadId: thread.id })
+    : undefined;
+  const frozenRoleDefinitions = thread.coreKind === "pi" ? selected?.piRoleDefinitions : thread.coreKind === "claude" ? selected?.claudeRoleDefinitions : selected?.codexRoleDefinitions;
+  const pinnedTemplates = new Map(frozenRoleDefinitions?.flatMap(
+    def => def.template ? [[def.templateId, def.template] as const] : []));
+  const availableTemplates = selected ? moriSubagentRuntimeTemplates(settings.agentTemplates) : settings.agentTemplates;
+  // Pre-freeze sessions may store the selected role IDs but not pinned templates.
+  const choices = new Set(selected?.roles.map(r => r.roleId));
+  const needed = new Set(config.agents.filter(a => isRetiredMoriTemplateId(a.templateId) &&
+    choices.has(projectSubagentRoleId(a.templateId, a.agentKey)) && !pinnedTemplates.has(a.templateId)).map(a => a.templateId));
+  if (needed.size) for (const template of createBuiltInAgentTemplates()) {
+    if (needed.has(template.id)) pinnedTemplates.set(template.id, template);
+  }
   const resolved: EcoAgentRuntimeConfig = {
-    templates: settings.agentTemplates,
+    templates: [...availableTemplates.filter(template => !pinnedTemplates.has(template.id)), ...pinnedTemplates.values()],
     orchestration:
       systemPromptPreset === snapshot.mainAgent.systemPromptPreset
         ? config
@@ -5805,27 +6992,18 @@ const cursorOAuthCredentials = new CursorOAuthCredentials({
 async function cursorCredentialRoute(credential: CursorCredential | undefined): Promise<AccountProxyRoute | undefined> {
   if (!credential) return undefined;
   const route = await cursorProxyRoute(credential.proxy);
-  if (credential.kind === "apiKey") {
-    return {
-      ...route,
-      env: {
-        ...route.env,
-        CURSOR_API_KEY: credential.value,
-        CURSOR_AUTH_TOKEN: undefined,
-        GROK_BUILD_API_KEY: undefined,
-        AGENT_CLI_CREDENTIAL_STORE: "memory",
-      },
-    };
-  }
+  const paths = await prepareGrokAccountHome(app.getPath("userData"), credential.accountId);
+  const isolatedCredential =
+    credential.kind === "apiKey"
+      ? { kind: "apiKey" as const, value: credential.value }
+      : { kind: "oauth" as const, accessToken: await cursorOAuthCredentials.accessToken(credential.accountId) };
   return {
     ...route,
-    env: {
-      ...route.env,
-      CURSOR_API_KEY: undefined,
-      CURSOR_AUTH_TOKEN: await cursorOAuthCredentials.accessToken(credential.accountId),
-      GROK_BUILD_API_KEY: undefined,
-      AGENT_CLI_CREDENTIAL_STORE: "memory",
-    },
+    env: buildGrokIsolatedAccountEnv({
+      proxyEnv: route.env,
+      paths,
+      credential: isolatedCredential,
+    }),
   };
 }
 
@@ -5945,6 +7123,36 @@ function showDesktopNotification(
   desktopNotificationRetainer.show(notification);
 }
 
+function isManagedClaudePlanThread(thread: ThreadSummary): boolean {
+  return thread.coreKind === "claude" && getProjectSubagentSelection({
+    threadId: thread.id, workspacePath: thread.workspacePath, coreKind: "claude",
+  })?.claudeRoleDefinitions !== undefined;
+}
+
+const managedClaudePlanCleanup = new Map<string, Promise<void>>();
+function beginManagedClaudePlanCleanup(thread: ThreadSummary): () => void {
+  if (!isManagedClaudePlanThread(thread)) return () => {};
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => { finish = resolve; });
+  managedClaudePlanCleanup.set(thread.id, done);
+  return () => {
+    if (managedClaudePlanCleanup.get(thread.id) === done) managedClaudePlanCleanup.delete(thread.id);
+    finish();
+  };
+}
+async function waitForManagedClaudePlanCleanup(threadId: string): Promise<void> {
+  const done = managedClaudePlanCleanup.get(threadId);
+  if (!done) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([done, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Claude 计划仍在收尾。计划已保留，请稍后再批准。")), 10_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function approveThreadPlan(payload: unknown) {
   const request = parseThreadApprovePlanPayload(payload);
   const { threadId } = request;
@@ -5978,13 +7186,7 @@ async function approveThreadPlan(payload: unknown) {
 
         // "指定子代理执行已批准计划": the renderer only sends the choice; the host re-reads
         // the thread, pending plan, and locked orchestration snapshot to validate it.
-        const approvalSnapshot = (() => {
-          const config = ensureThreadRuntimeConfig(approvalThread).runtimeConfig;
-          return config
-            ? resolveThreadOrchestrationSnapshot(getModelSettingsSnapshot(), config)
-            : undefined;
-        })();
-        const delegationAgents = listPlanDelegationAgents(approvalSnapshot);
+        const delegationAgents = managedThreadDelegationAgents(approvalThread);
         if (request.executionTarget?.kind === "multi_agents") {
           const multiTarget = request.executionTarget;
           const pendingPlan = conversationStore.getPendingPlan(threadId);
@@ -5992,9 +7194,9 @@ async function approveThreadPlan(payload: unknown) {
           const selected = multiAgentsService.configs().find(config => config.id === multiTarget.configId);
           if (!selected) throw new Error("Multi-Agents 配置已删除。");
           if (selected.mode === "subagents") {
-            if (!["claude", "codex", "pi"].includes(approvalThread.coreKind ?? "")) throw new Error("当前主会话 Harness 不支持原生子代理，请选择独立会话配置。");
+            if (!["claude", "codex", "pi"].includes(approvalThread.coreKind ?? "")) throw new Error("当前主会话 Harness 不支持原生 SubAgents，请选择独立会话配置。");
             for (const key of selected.agentKeys) {
-              if (!delegationAgents.some(agent => agent.agentKey === key)) throw new Error(`原生子代理「${key}」不在当前会话锁定的编排中。`);
+              if (!delegationAgents.some(agent => agent.agentKey === key)) throw new Error(`原生 SubAgents「${key}」不在当前会话锁定的编排中。`);
             }
           }
           await multiAgentsService.prepare(`multi_${request.clientCommandId}`, threadId, selected.id, pendingPlan,
@@ -6059,6 +7261,7 @@ async function approveThreadPlan(payload: unknown) {
                 coreKind: "codex",
                 target: forcedTarget,
                 plan: pendingPlan.plan,
+                scopedCodex: isManagedCodexSubagentThread(threadId),
               })
             : undefined;
           let result: ThreadContinueResult;
@@ -6189,6 +7392,14 @@ async function approveThreadPlan(payload: unknown) {
         }
 
         const pendingBridge = getPendingPlanApprovalForThread(threadId);
+        const managedClaudeApproval = isManagedClaudePlanThread(approvalThread);
+        if (managedClaudeApproval) {
+          // The live managed planning query defers ExitPlanMode and should already be closing.
+          // Never approve an old parked query with a pre-upgrade roster.
+          if (pendingBridge) throw new Error("这份计划仍使用旧的 Claude 审批通道。请先停止当前运行，再批准保留的计划。");
+          await waitForManagedClaudePlanCleanup(threadId);
+          assertPlanResolutionContextCurrent(threadId, frozenContext);
+        }
         const approveRoute = resolveThreadApprovePlanRoute(
           definedProps({
             coreKind: approvalThread.coreKind,
@@ -6374,8 +7585,37 @@ async function approveThreadPlan(payload: unknown) {
         if (!currentConfig) {
           throw new Error("Thread runtime configuration is missing.");
         }
-        const agentRuntimeConfig = withAgentSessionMode(pendingRuntimeConfig ?? currentConfig, "agent");
+        let agentRuntimeConfig = withAgentSessionMode(pendingRuntimeConfig ?? currentConfig, "agent");
+        const settings = getModelSettingsSnapshot();
+        let managedResume: EcoSdkResumeOptions | undefined;
+        let executionRoutes = approval.roleRoutes;
+        let executionRuntime = approval.runtimeConfig;
+        if (managedClaudeApproval) {
+          const key = { threadId, workspacePath: approvalThread.workspacePath, coreKind: "claude" as const };
+          const selection = getProjectSubagentSelection(key);
+          if (selection?.claudeRoleDefinitions === undefined) throw new Error("Claude SubAgents 的会话配置已改变。");
+          agentRuntimeConfig = configureProjectSubagentsForRun(key, settings, agentRuntimeConfig, selection,
+            { userText: "", ...(forcedTarget ? { approvedRoleId: forcedTarget.agentKey } : {}) }).config;
+          executionRoutes = roleRoutesForThreadConfig(settings, agentRuntimeConfig);
+          const resolved = resolveRuntimeConfigForThreadConfig(settings, agentRuntimeConfig, executionRoutes);
+          if (!resolved.ok) throw new Error(resolved.reason);
+          executionRuntime = { routes: resolved.routes };
+          const native = evaluateClaudeResumeDecision(threadId, approval.pendingPlan.worktreePath);
+          if (native?.kind !== "resume" || native.resetPending) {
+            throw new Error("无法恢复原来的 Claude 计划会话；没有开始执行，计划仍保留。");
+          }
+          managedResume = { resumeSessionId: native.sessionId };
+        }
         const snapshot = await persistApprovedPlanForThread(threadId, approval.pendingPlan);
+        if (managedClaudeApproval) {
+          // Different client command IDs can race while the snapshot is being written.
+          // Recheck immediately before the synchronous transition that claims this plan.
+          assertPlanResolutionContextCurrent(threadId, frozenContext);
+          if (activeRunRuntimeState.hasRun(threadId) ||
+              conversationStore.getSdkSession(threadId)?.sessionId !== managedResume?.resumeSessionId) {
+            throw new Error("Claude 计划会话已变化；计划仍保留，没有重复启动。");
+          }
+        }
         checkpoint("plan.snapshot_persisted", approvedPlanCheckpointPayload(snapshot));
         conversationStore.saveThreadRuntimeConfigForPlanCommand(threadId, agentRuntimeConfig, request, {
           coreKind: "claude",
@@ -6414,8 +7654,9 @@ async function approveThreadPlan(payload: unknown) {
           conversationId: threadId,
           prepared: runtimeDispatch,
         });
-        const runtime = runCodingThreadExecution(threadId, approval.runtimeConfig, {
-          routesOverride: approval.roleRoutes,
+        const runtime = runCodingThreadExecution(threadId, executionRuntime, {
+          routesOverride: executionRoutes,
+          ...(managedResume ? { resume: managedResume, managedPlanApproval: true } : {}),
           ...(forcedAttempt && forcedContract ? { followUp: forcedContract } : {}),
           runtimeDispatch,
           ...(!forcedAttempt
@@ -6459,8 +7700,62 @@ async function approveThreadPlan(payload: unknown) {
   );
 }
 
+function listCandidateReferences(id: string, transactionalStore?: ProviderStore): string[] {
+  if (typeof id !== "string" || !id.trim()) throw new Error("请选择候选模型。");
+  const store = transactionalStore ?? providerStore;
+  const candidate = store.getCandidateModel(id);
+  if (!candidate) return [];
+  const references = new Set(mediaBindings(mediaCatalogDb, id));
+  const settings = getModelSettingsSnapshot();
+  if (projectSubagentSettingsStore?.referencesCandidate(id)) references.add("SubAgents（项目默认或会话）");
+  for (const thread of conversationStore?.listThreads() ?? []) {
+    if (thread.status !== "queued" && thread.status !== "running") continue;
+    const active = thread.runtimeConfig && projectRetiredSubagentPreset(thread.runtimeConfig);
+    if (active?.mainAgentModelOverride?.candidateModelId === id ||
+        active?.resolvedOrchestrationSnapshot?.mainAgent.modelRef.candidateModelId === id ||
+        active?.resolvedOrchestrationSnapshot?.agents.some(agent => agent.enabled && agent.modelRef.candidateModelId === id) ||
+        active?.orchestrationSelection?.mainModel?.candidateModelId === id ||
+        [active?.auxiliaryModel, active?.approvalModel, active?.visionModel].some(model => model &&
+          "candidateModelId" in model && model.candidateModelId === id)) {
+      references.add("运行中对话 · " + thread.title);
+    }
+  }
+  for (const config of multiAgentsService?.configs() ?? []) {
+    if (config.mode !== "sessions") continue;
+    if (config.members.some(({ runtimeConfig }) =>
+      runtimeConfig.mainAgentModelOverride?.candidateModelId === id ||
+      runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef.candidateModelId === id ||
+      runtimeConfig.orchestrationSelection?.mainModel?.candidateModelId === id)) {
+      references.add("MultiAgents · " + config.name);
+    }
+  }
+  for (const label of moriAssistantManager?.candidateReferences(id, candidate.providerId, supportsModelCapability(candidate, "chat") ? candidate.modelId : undefined) ?? []) references.add(label);
+  const workflow = workflowSettingsStore.get();
+  if (workflow.defaultOrchestrationSelection?.mainModel?.candidateModelId === id) references.add("默认主模型");
+  if (workflow.defaultAuxiliaryModel?.candidateModelId === id) references.add("辅助模型");
+  if (workflow.defaultApprovalModel?.candidateModelId === id) references.add("审批模型");
+  if (workflow.defaultVisionModel?.candidateModelId === id) references.add("视觉模型");
+  if (Object.values(workflow.harnessSelections ?? {}).some((entry) => entry?.mainModel?.candidateModelId === id)) {
+    references.add("工作流模型");
+  }
+  return [...references];
+}
+
+async function testManagedCandidate(id: string, confirmed: boolean, expectedProviderId?: string) {
+  const model = typeof id === "string" && providerStore.getCandidateModel(id);
+  if (!model || (expectedProviderId && expectedProviderId !== model.providerId)) {
+    return { ok: false, error: "候选模型不存在或不属于当前服务商。" } as const;
+  }
+  return testSavedCandidateConnection(providerStore, mediaCatalog, id, {
+    confirmedBillable: !expectedProviderId && confirmed === true,
+  });
+}
+
 async function saveModelProvider(payload: ProviderConfigInput) {
+  const current = payload.id && providerStore.getProvider(payload.id);
+  if (current) checkProviderEdit(current, payload, providerStore.listCandidateModels(current.id), listCandidateReferences);
   const provider = providerStore.saveProvider(payload);
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return provider;
 }
@@ -6470,37 +7765,32 @@ async function deleteModelProvider(providerId: unknown) {
     throw new Error("Provider id is required.");
   }
   const trimmedProviderId = providerId.trim();
-  if (!providerStore.getProviderWithSecret(trimmedProviderId)) {
+  if (!providerStore.getProvider(trimmedProviderId)) {
     return {
       ok: false as const,
       reason: "not_found" as const,
       references: [],
     };
   }
-  const references = collectProviderDeleteReferences(
-    trimmedProviderId,
-    getModelSettingsSnapshot(),
-    conversationStore.listThreads(),
-  );
-  const { blocking, cascadeSubagentOrchestrations } =
-    partitionProviderDeleteReferences(references);
-  if (blocking.length > 0) {
+  const references = collectProviderDeleteReferences(trimmedProviderId, conversationStore.listThreads());
+  for (const model of providerStore.listCandidateModels(trimmedProviderId)) {
+    for (const name of listCandidateReferences(model.id)) {
+      references.push({ kind: "candidate_binding", id: model.id, name });
+    }
+  }
+  if (references.length > 0) {
     return {
       ok: false as const,
       reason: "in_use" as const,
-      references: blocking,
+      references,
     };
   }
 
   workflowSettingsStore.clearDefaultMainModelProviderReference(trimmedProviderId);
   projectOrchestrationSettingsStore.clearMainModelProviderReference(trimmedProviderId);
-  for (const reference of cascadeSubagentOrchestrations) {
-    workflowSettingsStore.clearDefaultSubagentOrchestrationReference(reference.id);
-    projectOrchestrationSettingsStore.clearSubagentOrchestrationReference(reference.id);
-    agentOrchestrationStore.deleteSubagentOrchestration(reference.id);
-  }
 
   providerStore.deleteProvider(trimmedProviderId);
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return { ok: true as const };
 }
@@ -6544,8 +7834,6 @@ async function listModelProviderUpstreamModels(payload: ListUpstreamModelsReques
   return listProviderUpstreamModels(
     providerStore,
     payload,
-    resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-    resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
   );
 }
 
@@ -6557,8 +7845,6 @@ async function testModelProvider(payload: TestProviderConnectionRequest) {
     providerStore,
     payload,
     fetch,
-    resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-    resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
   );
 }
 
@@ -6605,7 +7891,11 @@ async function saveManagedCandidateModel(payload: unknown) {
   if (!payload || typeof payload !== "object") {
     throw new Error("Invalid candidate model input.");
   }
-  const result = providerStore.saveCandidateModel(payload as CandidateModelInput);
+  const input = payload as CandidateModelInput;
+  const current = input.id && providerStore.getCandidateModel(input.id);
+  if (current && candidateMeaningChanged(current, input)) assertCandidateUnbound(listCandidateReferences(current.id));
+  const result = providerStore.saveCandidateModel(input);
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return result;
 }
@@ -6614,7 +7904,9 @@ async function deleteManagedCandidateModel(id: unknown) {
   if (typeof id !== "string" || !id.trim()) {
     throw new Error("Candidate model id is required.");
   }
+  assertCandidateUnbound(listCandidateReferences(id.trim()));
   providerStore.deleteCandidateModel(id.trim());
+  moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();
   return { ok: true as const };
 }
@@ -6655,8 +7947,16 @@ async function registerIpcHandlers(): Promise<void> {
       const workspacePath = input.newThread.workspacePath;
       if (typeof workspacePath !== "string" || !workspacePath.trim()) throw new Error("工作目录不能为空。");
       const workspace = await inspectWorkspace(path.resolve(workspacePath));
-      input = { ...input, newThread: { workspacePath: workspace.path,
-        executionProfile: pinSchedulingProfile(input.newThread.executionProfile) } };
+      const draft = input.newThread.draftSubagents === undefined ? undefined : parseSubagentDraft(input.newThread.draftSubagents);
+      const executionProfile = pinSchedulingProfile(input.newThread.executionProfile, draft !== undefined);
+      if (draft) {
+        const { coreKind, runtimeConfig } = executionProfile;
+        const settings = getModelSettingsSnapshot();
+        await loadSavedCodexLoginMainCatalog(coreKind, runtimeConfig, settings, { roles: draft.roles, revision: draft.projectRevision });
+        if (coreKind === "codex" && draft.roles.some(role => role.disabledCodexFeatures?.length))
+          await assertPinnedCodexSubagentCapabilities();
+      }
+      input = { ...input, newThread: { workspacePath: workspace.path, executionProfile, ...(draft ? { draftSubagents: draft } : {}) } };
     }
     return schedulingService.create(input);
   });
@@ -6742,8 +8042,10 @@ async function registerIpcHandlers(): Promise<void> {
   };
   registerDesktopCommand(
     IPC_CHANNELS.antigravityModelsList,
-    (id: unknown, modelId?: unknown, force?: unknown) =>
-      listAntigravityCatalog(id, modelId, force === true),
+    (id: unknown, modelId?: unknown, force?: unknown, options?: unknown) =>
+      isRecord(options) && options.cacheOnly === true
+        ? antigravityAccounts.readCachedHarnessModels(id, options.loginGeneration)
+        : listAntigravityCatalog(id, modelId, force === true),
     (id: unknown, modelId?: unknown) => listAntigravityCatalog(id, modelId, false),
   );
   registerDesktopCommand(IPC_CHANNELS.antigravityModelsRefresh, async (id: unknown) => {
@@ -6781,23 +8083,118 @@ async function registerIpcHandlers(): Promise<void> {
       currentThinkingLevel: catalog.currentThinkingLevel,
     };
   });
-  ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, (_event, accountId: unknown, workspacePath: unknown) => {
+  let desktopProjects: { path: string; name: string }[] | undefined;
+  let desktopProjectNames = new Map<string, string>();
+  ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, async (event, accountId: unknown, workspacePath: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw new Error("Antigravity role files can only be viewed in the main Mori window.");
     const validAccountId = isAntigravityAccountId(accountId) ? accountId : undefined;
     const accountDir = validAccountId ? antigravityAccounts.resolveAccountDir(validAccountId) : undefined;
-    const pathToScan =
-      typeof workspacePath === "string" && workspacePath.trim()
-        ? workspacePath.trim()
-        : currentWorkspace?.path;
+    // This legacy discovery-only bridge also accepts an explicit sidebar selection.
+    const key = workspacePath ?? currentWorkspace?.path;
+    const registered = typeof key === "string" && path.isAbsolute(key)
+      ? desktopProjects?.find(project => project.path === path.resolve(key)) : undefined;
+    if (key !== undefined && !registered) throw new Error("The selected Antigravity project is not registered.");
+    const projectPath = registered ? await fs.realpath(registered.path) : undefined;
+    if (projectPath) await threadWorktrees.assertAntigravityProjectAccess(projectPath);
     return listDiscoveredAntigravityAgents({
       ...(validAccountId ? { accountId: validAccountId } : {}),
       ...(accountDir ? { accountDir } : {}),
-      ...(pathToScan ? { workspacePath: pathToScan } : {}),
+      ...(projectPath ? { workspacePath: projectPath } : {}),
     });
   });
+  // File changes are local-only and accepted only from the top-level Mori renderer.
+  const antigravityAgentManagement = createAntigravityAgentsManagement({
+    registeredProject: (projectId) => desktopProjects?.find(project => project.path === projectId)?.path,
+    assertProjectAccess: (projectPath, threadId) => threadWorktrees.assertAntigravityProjectAccess(projectPath, threadId),
+    getThread: (id) => conversationStore.getThread(id),
+    resolveThreadWorktree: (id) => threadWorktrees.resolve(id),
+    worktreeIsExclusive: (thread) => {
+      const record = thread.workLocation?.mode === "isolated" && thread.workLocation.worktree
+        ? conversationStore.getWorktree(thread.workLocation.worktree.id) : undefined;
+      if (!record?.gitIdentity || !record.gitDirectory) return false;
+      const owners = conversationStore.listWorktreeThreads(record.id);
+      return owners.length === 1 && owners[0]?.id === thread.id &&
+        !conversationStore.listProjectThreads().some(other =>
+          other.id !== thread.id && isInsideWorktree(record.worktreePath, other.workspacePath));
+    },
+    getSessionCwd: (threadId) => conversationStore.getThreadCoreSession(threadId)?.cwd,
+    isIdle: (threadId) => {
+      try { assertThreadWorkLocationIdle(threadId); return true; } catch { return false; }
+    },
+    isProjectIdle: async (projectPath) => {
+      // The settings entry can have no selected thread; check all Agy conversations
+      // whose repository or native cwd can observe the file before changing it.
+      const busyAgyThreads = conversationStore.listProjectThreads().filter(thread => {
+        if (thread.coreKind !== "acp" || thread.acpAgentId !== "antigravity") return false;
+        try { assertThreadWorkLocationIdle(thread.id); return false; } catch { return true; }
+      });
+      for (const thread of busyAgyThreads) {
+        const cwd = conversationStore.getThreadCoreSession(thread.id)?.cwd;
+        const locations = [thread.workspacePath, ...(cwd ? [cwd] : [])];
+        const locationsInProject = await Promise.all(locations.map(async location =>
+          isInsideWorktree(projectPath, await fs.realpath(location).catch(() => location))));
+        if (locationsInProject.some(Boolean)) {
+          try { assertThreadWorkLocationIdle(thread.id); } catch { return false; }
+        }
+      }
+      return true;
+    },
+    accountDirectory: (id) => antigravityAccounts.resolveAccountDir(id),
+    agentTemplates: () => moriSubagentRuntimeTemplates(getModelSettingsSnapshot().agentTemplates),
+    withSessionChange: (threadId, cwd, run) => withThreadWorkLocationMutation(threadId, () => {
+      assertThreadWorkLocationIdle(threadId);
+      if (conversationStore.listProjectThreads().some(other =>
+        other.id !== threadId && isInsideWorktree(cwd, other.workspacePath))) {
+        throw new Error("另有会话使用这个工作目录，不能保存会话专用角色。");
+      }
+      return threadWorktrees.withExclusiveAntigravityRoles(threadId, cwd, run, async () => {
+        const roots = new Set(conversationStore.listProjectThreads()
+          .filter(other => other.id !== threadId).map(other => other.workspacePath));
+        for (const root of roots) {
+          const resolved = await fs.realpath(root).catch(() => undefined);
+          if (resolved && isInsideWorktree(cwd, resolved)) {
+            throw new Error("另有会话使用这个工作目录，不能保存会话专用角色。");
+          }
+        }
+      });
+    }),
+    reviewDelete: async (filePath) => {
+      const owner = getMainWindow();
+      if (!owner) return false;
+      const zh = !currentAppLocale().toLowerCase().startsWith("en");
+      const options: Electron.MessageBoxOptions = {
+        type: "warning",
+        buttons: zh ? ["取消", "删除项目文件"] : ["Cancel", "Delete project file"],
+        cancelId: 0, defaultId: 0, noLink: true,
+        message: zh ? "删除这个 Antigravity 角色文件？" : "Delete this Antigravity role file?",
+        detail: zh ? `${filePath}\n\n会删除项目里的文件。其他使用该项目的会话也可能受到影响。` :
+          `${filePath}\n\nThis removes a file from the project and can affect other conversations using it.`,
+      };
+      return (await dialog.showMessageBox(owner, options)).response === 1;
+    },
+    didChange: (scope, threadId, sessionOnly, nativeDiscoveryChanged) => {
+      // Inert drafts never touch the native connection. Native file changes can reload next turn.
+      if (threadId && nativeDiscoveryChanged) {
+        try { assertThreadWorkLocationIdle(threadId); disposeAcpThread(threadId); } catch { /* Running turns keep the existing session. */ }
+      }
+      scheduleWorkspaceGitStatusPublish(sessionOnly ? scope.workspacePath : scope.projectPath);
+    },
+  });
+  for (const [channel, handler] of [
+    [IPC_CHANNELS.antigravityManagedAgentsGet, antigravityAgentManagement.get],
+    [IPC_CHANNELS.antigravityManagedAgentApply, antigravityAgentManagement.apply],
+  ] as const) {
+    ipcMain.handle(channel, async (event, payload: unknown) => {
+      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame)
+        throw new Error("Antigravity role files can only be managed in the main Mori window.");
+      return handler(payload);
+    });
+  }
   registerDesktopCommand(
     IPC_CHANNELS.antigravityQuotaQuery,
     (id: unknown, force?: unknown, generation?: unknown) =>
-      antigravityAccounts.queryQuota(id, force !== false, typeof generation === "string" ? generation : undefined),
+      antigravityAccounts.queryQuota(id, force === "dispatch" ? "dispatch" : force !== false, typeof generation === "string" ? generation : undefined),
   );
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
     antigravityAccounts.start(id, mode, refreshToken));
@@ -6807,6 +8204,7 @@ async function registerIpcHandlers(): Promise<void> {
     if (typeof id === "string") antigravityAccounts.cancel(id);
   });
   const stopAntigravityAccountRuns = (accountId: string, reason: string) => {
+    moriAssistantManager?.invalidateAgentAccount("antigravity", accountId);
     for (const thread of conversationStore.listThreads()) {
       if (thread.acpAgentId !== "antigravity" || thread.runtimeConfig?.antigravityAccountId !== accountId) continue;
       activeRunRuntimeState.abortRun(thread.id, reason);
@@ -6875,6 +8273,74 @@ async function registerIpcHandlers(): Promise<void> {
     },
   );
 
+  const resolveGrokTerminalLaunchContext = async (accountId: unknown) => {
+    if (typeof accountId !== "string" || !accountId.trim()) {
+      throw new Error("Grok 账号 ID 无效。");
+    }
+    const credential = cursorApiKeyStore.credentialForAccount(accountId);
+    const resolvedExecutable = resolveCommandExecutable(resolveCursorAgentExecutable());
+    const executableExists = path.isAbsolute(resolvedExecutable)
+      && await fs.access(resolvedExecutable).then(() => true, () => false);
+    if (!executableExists) {
+      throw new Error("请先安装 Grok CLI（grok）。");
+    }
+    const executable = resolvedExecutable;
+    const paths = await prepareGrokAccountHome(app.getPath("userData"), accountId);
+    const proxyRoute = await cursorProxyRoute(credential.proxy);
+    if (credential.proxy?.mode === "manual" && !proxyRoute.env.HTTPS_PROXY) {
+      throw new Error("无法配置该 Grok 账号的手动代理。");
+    }
+    let auth: GrokTerminalAuth;
+    if (credential.kind === "oauth") {
+      const { tokens, expiresAt } = await cursorOAuthCredentials.tokens(accountId);
+      await writeGrokTerminalOAuthHome(paths.grokHome, tokens, expiresAt);
+      auth = { kind: "oauth", grokHome: paths.grokHome };
+    } else {
+      auth = {
+        kind: "apiKey",
+        grokHome: paths.grokHome,
+        isolatedNoAuthPath: paths.isolatedNoAuthPath,
+        apiKey: credential.value,
+      };
+    }
+    return {
+      executable,
+      auth,
+      proxyEnv: proxyRoute.env,
+      usesMoriProxyBridge: proxyRoute.bridgeEndpoint !== undefined,
+    };
+  };
+  ipcMain.handle(IPC_CHANNELS.cursorOpenTerminal, async (_event, payload: unknown) => {
+    if (!isRecord(payload)) {
+      throw new Error("Invalid Grok terminal launch request.");
+    }
+    if (!isExternalTerminalId(payload.terminalId)) {
+      throw new Error("Select a supported terminal app.");
+    }
+    const ctx = await resolveGrokTerminalLaunchContext(payload.accountId);
+    return launchGrokExternalTerminal({
+      terminalId: payload.terminalId,
+      executable: ctx.executable,
+      auth: ctx.auth,
+      workspacePath: typeof payload.workspacePath === "string" ? payload.workspacePath : "",
+      proxyEnv: ctx.proxyEnv,
+      usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+    });
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.cursorBuildTerminalCommand,
+    async (_event, accountId: unknown, workspacePath: unknown) => {
+      const ctx = await resolveGrokTerminalLaunchContext(accountId);
+      return prepareGrokTerminalCommand({
+        executable: ctx.executable,
+        auth: ctx.auth,
+        workspacePath: typeof workspacePath === "string" ? workspacePath : "",
+        proxyEnv: ctx.proxyEnv,
+        usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+      });
+    },
+  );
+
   registerDesktopCommand(IPC_CHANNELS.cursorModelsList, async (accountId?: unknown, threadId?: unknown) => {
     if (accountId !== undefined && (typeof accountId !== "string" || !accountId.trim())) {
       throw new Error("Cursor 账号 ID 无效。");
@@ -6918,6 +8384,7 @@ async function registerIpcHandlers(): Promise<void> {
       const account = cursorApiKeyStore.save(input);
       await accountBrowser.refreshProxy(browserId);
       invalidateAcpAccountProcesses("cursor", account.id);
+      moriAssistantManager?.invalidateAgentAccount("cursor", account.id);
       return account;
     });
   });
@@ -6929,6 +8396,10 @@ async function registerIpcHandlers(): Promise<void> {
       await cloakBrowserRuntime?.removeAccount("cursor", payload);
       cursorApiKeyStore.remove(payload);
       invalidateAcpAccountProcesses("cursor", payload);
+      moriAssistantManager?.invalidateAgentAccount("cursor", payload);
+      await removeGrokAccountHome(app.getPath("userData"), payload).catch((error) => {
+        logEcoDiag("grok-account.home-cleanup.failed", { accountId: payload, error: errorMessage(error) });
+      });
     });
     return { ok: true as const };
   });
@@ -6939,6 +8410,7 @@ async function registerIpcHandlers(): Promise<void> {
     const updated = cursorApiKeyStore.setEnabled(payload.id, payload.enabled);
     if (!payload.enabled) {
       invalidateAcpAccountProcesses("cursor", payload.id);
+      moriAssistantManager?.invalidateAgentAccount("cursor", payload.id);
     }
     return updated;
   });
@@ -7873,6 +9345,20 @@ async function registerIpcHandlers(): Promise<void> {
     await stopCodexRuntimeProcess(payload.pid);
   });
 
+  registerDesktopCommand(IPC_CHANNELS.acpObservedSubagentsList, (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.threadId !== "string" || payload.threadId.length > 256) return [];
+    const thread = conversationStore.getThread(payload.threadId);
+    if (thread?.coreKind !== "acp" || thread.status !== "running") return [];
+    return listCancellableAcpSubagents(thread.id);
+  });
+  registerDesktopCommand(IPC_CHANNELS.acpObservedSubagentCancel, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.threadId !== "string" || payload.threadId.length > 256 ||
+        typeof payload.agentId !== "string" || payload.agentId.length > 256) return false;
+    const thread = conversationStore.getThread(payload.threadId);
+    if (thread?.coreKind !== "acp" || thread.status !== "running") return false;
+    return cancelAcpObservedSubagent(thread.id, payload.agentId);
+  });
+
   registerDesktopCommand(IPC_CHANNELS.acpProcessList, async () => {
     const processes = getAcpRuntimeProcesses();
     if (processes.length === 0) return [];
@@ -8036,19 +9522,10 @@ async function registerIpcHandlers(): Promise<void> {
     IPC_CHANNELS.composerReferencesSearch,
     async (request: ComposerReferenceSearchRequest) => composerReferenceService.search(request),
   );
-  const assistantWorkspacePath = path.join(app.getPath("home"), app.isPackaged
-    ? "Mori Workspace"
-    : `Mori Workspace ${resolveDevUserDataSuffix(process.env.ECO_DEV_USER_DATA_SUFFIX)}`);
-  const legacyAssistantWorkspacePath = legacyMoriAssistantWorkspace(app.getPath("userData"));
-  const isAssistantWorkspace = (workspace: string) => {
-    const resolved = path.resolve(workspace);
-    return resolved === assistantWorkspacePath || resolved === legacyAssistantWorkspacePath;
-  };
   registerDesktopCommand(IPC_CHANNELS.threadList, async () => {
     const threads = await Promise.all(
       conversationStore
-        .listThreads()
-        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
+        .listProjectThreads()
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return attachThreadListCancelling(threads);
@@ -8058,13 +9535,11 @@ async function registerIpcHandlers(): Promise<void> {
     const result = conversationStore.listInitialThreads(REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE);
     const threads = await Promise.all(
       result.threads
-        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return {
       ...result,
       threads: attachThreadListCancelling(threads),
-      pages: Object.fromEntries(Object.entries(result.pages).filter(([workspace]) => !isAssistantWorkspace(workspace))),
     };
   });
 
@@ -8073,7 +9548,6 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Invalid thread list page request.");
     }
     const cursor = payload.cursor;
-    if (isAssistantWorkspace(payload.workspacePath)) throw new Error("请从 Mori 助手入口查看助手对话。");
     if (
       typeof cursor.updatedAt !== "string" ||
       typeof cursor.createdAt !== "string" ||
@@ -8100,7 +9574,7 @@ async function registerIpcHandlers(): Promise<void> {
     if (!id) {
       return undefined;
     }
-    const thread = conversationStore.getThread(id);
+    const thread = conversationStore.getProjectThread(id);
     if (!thread) {
       return undefined;
     }
@@ -8540,12 +10014,13 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.conversationProjection, async (payload: unknown) => {
     const request = parseConversationV2Request(payload, ["conversationId"]);
     requireConversationV2Thread(request.conversationId);
-    return (
-      conversationStore.getConversationV2ProjectionExtras(request.conversationId,
-        request.requestIds === undefined ? undefined : readConversationFeedRequestIds(request.requestIds)) ?? {
-        requestSpans: [],
-      }
-    );
+    const extras = conversationStore.getConversationV2ProjectionExtras(request.conversationId,
+      request.requestIds === undefined ? undefined : readConversationFeedRequestIds(request.requestIds)) ?? {
+      requestSpans: [],
+    };
+    return process.env.ECO_EXPERIMENTAL_ACP_SUBAGENT_OBSERVATION === "1"
+      ? { ...extras, observedAcpChildIds: listLiveAcpObservedChildren(request.conversationId) }
+      : extras;
   });
 
   registerDesktopCommand(IPC_CHANNELS.conversationMessagesPage, async (payload: unknown) => {
@@ -8559,6 +10034,40 @@ async function registerIpcHandlers(): Promise<void> {
         readPositiveInteger(request.limit, 30),
         readPositiveInteger(request.maxBytes, undefined),
       );
+  });
+
+  // Desktop renderer only: no remote-command scope and no caller-chosen file or query.
+  ipcMain.handle(IPC_CHANNELS.conversationSubagentPage, (event, payload: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !isLocalRendererUrl(event.sender.getURL())) {
+      throw new Error("Subagent detail is only available to the desktop renderer.");
+    }
+    try {
+      const request = parseConversationV2Request(payload, ["conversationId", "agentInstanceId"]);
+      requireConversationV2Thread(request.conversationId);
+      return conversationStore.conversationV2().subagentPage(
+        request.conversationId, request.agentInstanceId,
+        readOptionalConversationV2String(request.beforeCursor, "beforeCursor"),
+      );
+    } catch (error) {
+      throw localizeExpectedIpcError(error);
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.conversationSubagentTextChunk, (event, payload: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !isLocalRendererUrl(event.sender.getURL())) {
+      throw new Error("Subagent detail is only available to the desktop renderer.");
+    }
+    try {
+      const request = parseConversationV2Request(payload, ["conversationId", "agentInstanceId", "textCursor"]);
+      requireConversationV2Thread(request.conversationId);
+      return conversationStore.conversationV2().subagentTextChunk(
+        request.conversationId, request.agentInstanceId, request.textCursor,
+      );
+    } catch (error) {
+      throw localizeExpectedIpcError(error);
+    }
   });
 
   registerDesktopCommand(IPC_CHANNELS.conversationDetailsPage, async (payload: unknown) => {
@@ -8639,10 +10148,121 @@ async function registerIpcHandlers(): Promise<void> {
     return conversationStore.conversationV2().getDetail(request.conversationId, request.itemId);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.conversationSendMessage, async (payload: unknown) => {
+  const sendConversationMessage = async (payload: unknown, directComposer: boolean) => {
     const request = parseConversationV2SendMessageRequest(payload);
+    const canAuthorizeSubagent = directComposer && request.principalId === "desktop-local";
     requireConversationV2Thread(request.conversationId);
-    const { attachments, turnId, messageId } = request;
+    const current = conversationStore.getThread(request.conversationId);
+    if (canAuthorizeSubagent && request.projectSubagentPickedRoleIds !== undefined && current?.coreKind !== "codex")
+      throw new Error("当前 Harness 不支持同时点名多个 SubAgents；草稿未清除。");
+    const pickedIds = canAuthorizeSubagent
+      ? pickedCodexRoles(request.projectSubagentPickedRoleId, request.projectSubagentPickedRoleIds) : undefined;
+    const codexCommandId = canAuthorizeSubagent && current?.coreKind === "codex"
+      ? codexLoginIntentFingerprint(["codex-login-continuation", request.conversationId, request.principalId, request.clientCommandId])
+      : undefined;
+    const originalEnvelope = {
+      principalId: request.principalId, conversationId: request.conversationId, clientCommandId: request.clientCommandId,
+      text: request.text,
+    };
+    const replay = async () => {
+      if (!codexCommandId) return undefined;
+      const prior = codexLoginLifecycleStore.get(codexCommandId);
+      if (!prior) return conversationStore.conversationV2().replayAcceptedSendMessage({
+        ...originalEnvelope, attachments: request.attachments,
+      }, pickedIds ? codexLoginIntentFingerprint(["unrecorded-picker", pickedIds]) : undefined);
+      if (prior.start || prior.threadId !== request.conversationId)
+        throw new Error("无法确认原 Codex 发送请求；不会自动重发。");
+      const originalAttachments = request.attachments.length ? await sealCodexIntentAttachments(request.attachments) : [];
+      const fingerprint = codexLoginIntentFingerprint([
+        request.text, originalAttachments,
+        prior.scope === "roster" ? ["enabled-roster", prior.roleIds, pickedIds ?? []]
+          : codexDispatchRoleFingerprintPart(prior.roleIds),
+        prior.rosterRevision, prior.mainBindingFingerprint,
+      ]);
+      if (fingerprint !== prior.requestFingerprint)
+        throw new Error("这条 Codex 请求已被用于另一份消息、附件或角色引用；不会改变原会话。");
+      const accepted = conversationStore.conversationV2().replayAcceptedSendMessage({
+        ...originalEnvelope, attachments: originalAttachments,
+      }, prior.requestFingerprint);
+      if (!accepted) throw new Error("找不到原 Codex 发送记录；不会自动重发。");
+      return accepted;
+    };
+    // A local acknowledgement may have been lost while the original native
+    // turn is already working. An idempotent replay is not a new turn or queue.
+    const prior = await replay();
+    if (prior) return prior;
+    if (current?.coreKind === "codex" && current.runtimeConfig &&
+        codexMainBindingIsUnavailable(getModelSettingsSnapshot(), current.runtimeConfig))
+      throw new Error(CODEX_MAIN_BINDING_UNAVAILABLE);
+    let codexRosterIntent: { roleIds: readonly string[]; revision: number; mainBindingFingerprint: string } | undefined;
+    if (current && (codexSubagentRosterEdits.has(current.id) || threadWorkLocationMutations.has(current.id) ||
+        (current.workLocation?.worktree && threadWorkLocationMutations.has(current.workLocation.worktree.threadId))))
+      throw new Error("工作位置或会话角色正在修改，请稍后重试。");
+    if (current?.coreKind && current.runtimeConfig && projectSubagentCapability(current.coreKind).canDispatch) {
+      const key = { workspacePath: current.workspacePath, coreKind: current.coreKind, threadId: current.id };
+      const selected = getProjectSubagentSelection(key);
+      if (request.projectSubagentSelectionRevision !== undefined &&
+          request.projectSubagentSelectionRevision !== (selected?.revision ?? 0)) {
+        throw new Error("SubAgents 选择已经改变。请刷新选择后再发送；草稿不会清除。");
+      }
+      if (selected) {
+        const settings = getModelSettingsSnapshot();
+        const intent = { userText: canAuthorizeSubagent ? request.text : "",
+          pickedRoleId: canAuthorizeSubagent ? request.projectSubagentPickedRoleId : undefined,
+          pickedRoleIds: canAuthorizeSubagent ? request.projectSubagentPickedRoleIds : undefined };
+        if (current.coreKind === "codex" && canAuthorizeSubagent && selected.roles.some(role => role.enabled))
+          await loadSavedCodexLoginMainCatalog(current.coreKind, current.runtimeConfig, settings, selected);
+        const concurrentlyAccepted = await replay();
+        if (concurrentlyAccepted) return concurrentlyAccepted;
+        if (codexSubagentRosterEdits.has(current.id) || getProjectSubagentSelection(key)?.revision !== selected.revision)
+          throw new Error("SubAgents 选择正在保存或已经改变，请重新确认后发送；草稿不会清除。");
+        const configured = configureProjectSubagentsForRun(key, settings, current.runtimeConfig, selected, intent);
+        if (current.coreKind === "codex" && canAuthorizeSubagent && selected.revision) {
+          const roleIds = enabledCodexTurnRoleIds(configured);
+          if (pickedIds && (!selectedExplicitCodexRoles(intent.userText, selected.roles, configured.definitions, pickedIds).length ||
+            !pickedIds.every(id => roleIds.includes(id))))
+            throw new Error("引用与可用 SubAgents 不一致。请重新选择；草稿和附件仍在。");
+          if (roleIds.length) codexRosterIntent = { roleIds, revision: selected.revision,
+            mainBindingFingerprint: codexMainBindingFingerprint(settings, current.runtimeConfig) };
+        }
+      }
+    }
+    if (canAuthorizeSubagent && current?.coreKind === "codex" &&
+        pickedIds !== undefined && !codexRosterIntent)
+      throw new Error("点名的 SubAgents 已不可用，或引用与角色不一致。请从菜单重新点名；草稿和附件仍在。");
+    if (canAuthorizeSubagent && current?.coreKind === "claude" && request.projectSubagentPickedRoleId &&
+        (current.status === "running" || current.status === "queued" || current.status === "awaiting_plan" ||
+         current.followUpQueuePaused || activeRunRuntimeState.hasRun(current.id) ||
+         threadRunPreparations.has(current.id) || contextMonitor.isCompactInFlight(current.id)))
+      throw new Error("指定 Claude SubAgents 的消息请在当前轮结束后发送；草稿和附件仍在。");
+    const codexQueueAtAcceptance = current?.coreKind === "codex" &&
+      (!codexSubagentSessionIsIdle(current) || current.followUpQueuePaused || contextMonitor.isCompactInFlight(current.id));
+    if (canAuthorizeSubagent && current && codexQueueAtAcceptance)
+      assertCodexSubagentMayNotQueue(current, pickedIds);
+    // Live sends use a durable receipt. Ordinary queued messages retain their
+    // existing queue, separate from work waiting for a native acknowledgment.
+    const codexRunIntent = codexQueueAtAcceptance ? undefined : codexRosterIntent;
+    const { turnId, messageId } = request;
+    let attachments = request.attachments;
+    const codexDispatchId = codexRunIntent ? codexCommandId : undefined;
+    if (codexRunIntent) {
+      if (attachments.length) attachments = await sealCodexIntentAttachments(attachments);
+      const concurrentlyAccepted = await replay();
+      if (concurrentlyAccepted) return concurrentlyAccepted;
+      const latest = conversationStore.getThread(request.conversationId);
+      if (!latest?.runtimeConfig || latest.coreKind !== "codex" ||
+          codexMainBindingFingerprint(getModelSettingsSnapshot(), latest.runtimeConfig) !== codexRunIntent.mainBindingFingerprint)
+        throw new Error("主模型或账号已改变，请重新确认后发送；草稿和附件仍在。");
+      if (!codexSubagentSessionIsIdle(latest) ||
+          latest.followUpQueuePaused || contextMonitor.isCompactInFlight(latest.id) ||
+          codexSubagentRosterEdits.has(latest.id) ||
+          getProjectSubagentSelection({ workspacePath: latest.workspacePath, coreKind: "codex", threadId: latest.id })?.revision !== codexRunIntent.revision)
+        throw new Error("发送时会话状态或 SubAgents 配置改变了，草稿和附件仍在；请重新发送。");
+    }
+    const fingerprint = codexRunIntent ? codexLoginIntentFingerprint([
+      request.text, attachments, ["enabled-roster", codexRunIntent.roleIds, pickedIds ?? []], codexRunIntent.revision, codexRunIntent.mainBindingFingerprint,
+    ]) : undefined;
+    let acceptedCodexDispatch = false;
     const accepted = conversationStore.conversationV2().sendMessage({
       principalId: request.principalId,
       conversationId: request.conversationId,
@@ -8651,12 +10271,26 @@ async function registerIpcHandlers(): Promise<void> {
       ...(turnId ? { turnId } : {}),
       ...(messageId ? { messageId } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
-    });
+    }, codexRunIntent && codexDispatchId && fingerprint ? { localIntentFingerprint: fingerprint,
+      onAccepted: (db, result) => {
+        new CodexLoginLifecycleStore(db).accept({
+          start: false, threadId: result.conversationId, requestId: codexDispatchId,
+          requestFingerprint: fingerprint, rosterRevision: codexRunIntent!.revision,
+          roleId: codexRunIntent!.roleIds[0]!, roleIds: codexRunIntent!.roleIds, scope: "roster", messageId: result.messageId,
+          mainBindingFingerprint: codexRunIntent!.mainBindingFingerprint,
+        });
+        acceptedCodexDispatch = true;
+      },
+    } : undefined);
+    if (codexDispatchId && !acceptedCodexDispatch) return accepted;
     void scheduleAcceptedConversationMessage({
       ...accepted,
       text: request.text,
       ...(attachments.length > 0 ? { attachments } : {}),
-    }).catch((error) => {
+    }, canAuthorizeSubagent ? request.text : undefined, canAuthorizeSubagent ? request.projectSubagentPickedRoleId : undefined,
+    codexDispatchId, canAuthorizeSubagent ? request.projectSubagentPickedRoleIds : undefined,
+    current && codexQueueAtAcceptance && codexRosterIntent ? { threadId: current.id, ...codexRosterIntent } : undefined).catch((error) => {
+      if (codexDispatchId) settleCodexLoginDispatch(codexDispatchId, request.conversationId);
       process.stderr.write(
         `[eco] failed to schedule accepted V2 message (${accepted.conversationId}): ${errorMessage(error)}\n`,
       );
@@ -8667,7 +10301,10 @@ async function registerIpcHandlers(): Promise<void> {
         .catch((error) => logEcoDiag("mori-operator.desktop-takeover.failed", { error: errorMessage(error) }));
     }
     return accepted;
-  });
+  };
+  registerDesktopCommand(IPC_CHANNELS.conversationSendMessage,
+    (payload: unknown) => sendConversationMessage(payload, true),
+    (payload: unknown) => sendConversationMessage(payload, false));
 
   registerDesktopCommand(IPC_CHANNELS.threadDelete, async (payload: unknown) => {
     if (!isRecord(payload)) {
@@ -8695,10 +10332,14 @@ async function registerIpcHandlers(): Promise<void> {
     if (!thread) {
       throw new Error("Thread not found.");
     }
-    if (coreOwnsSessionTitle(thread.coreKind)) {
+    if (coreOwnsSessionTitle(thread.coreKind, thread.acpAgentId)) {
       return { ok: true as const, regenerated: false };
     }
     const regenerated = scheduleThreadTitleSummary(threadId);
+    if (!regenerated && usesChatGptLogin(thread) && (thread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP &&
+        canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind, thread.acpAgentId)) {
+      throw new Error("当前会话尚未连接到 Codex Login，请继续会话后再生成标题。");
+    }
     return { ok: true as const, regenerated };
   });
 
@@ -8729,8 +10370,9 @@ async function registerIpcHandlers(): Promise<void> {
           const workflow = workflowDefaultsForThreadHarness(settings, thread.coreKind);
           const isModelAvailable = threadModelReferenceIsAvailable;
           const stored = ensureThreadRuntimeConfig(thread).runtimeConfig;
+          const repair = threadReferenceRepairOptions(thread);
           const clean = (config: ThreadRuntimeConfig) => busyThread
-            ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow);
+            ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow, repair);
           let incoming = clean(request.runtimeConfig);
           if (thread.acpAgentId === "antigravity" && stored?.antigravityAccountId) {
             if (incoming.sessionMode === "ask") {
@@ -8745,6 +10387,8 @@ async function registerIpcHandlers(): Promise<void> {
               stored,
               listModels: (accountId) => antigravityAccounts.listModels(accountId),
             });
+          } else if (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity" && stored?.cursorAccountId) {
+            incoming.cursorAccountId = stored.cursorAccountId;
           }
           const existing = stored ? clean(stored) : undefined;
           let runtimeConfig = incoming;
@@ -8774,6 +10418,7 @@ async function registerIpcHandlers(): Promise<void> {
           } else {
             runtimeConfig = resolveThreadRuntimeConfigEdit(settings, existing, incoming, isModelAvailable, {
               refreshSnapshot: request.refreshOrchestrationSnapshot === true,
+              ...repair,
             }, workflow);
           }
           if (thread.coreKind === "codex") {
@@ -8807,6 +10452,7 @@ async function registerIpcHandlers(): Promise<void> {
             }
             return { thread: updatedThread };
           }
+          runtimeConfig = rebindEditedCodexLoginFollowers(settings, thread, existing, runtimeConfig);
           const snapshot = resolveThreadOrchestrationSnapshot(settings, runtimeConfig);
           if (snapshot) assertThreadCodexLoginSubagents(thread.coreKind, settings, runtimeConfig);
           const rawRoutes = snapshot ? runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, runtimeConfig.mainAgentModelOverride) : [];
@@ -8826,6 +10472,8 @@ async function registerIpcHandlers(): Promise<void> {
             thread.coreKind === "codex"
               ? resolveHarnessBindingKey({ coreKind: "codex", runtimeConfig })
               : undefined;
+          const codexRouteChanged = !busyThread && thread.coreKind === "codex" && existing &&
+            codexMainBindingFingerprint(settings, existing) !== codexMainBindingFingerprint(settings, runtimeConfig);
           if (
             !busyThread &&
             thread.coreKind === "codex" &&
@@ -8859,6 +10507,7 @@ async function registerIpcHandlers(): Promise<void> {
                 ...(outgoingProviderLabel ? { outgoingAccountLabel: outgoingProviderLabel } : {}),
               }),
             );
+            if (codexRouteChanged) codexProjectGatewayRoutes.cancelTurn(threadId);
             if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
               noteSdkSessionRouteChange(threadId, roleRoutes);
             }
@@ -8874,6 +10523,7 @@ async function registerIpcHandlers(): Promise<void> {
             return { thread: switchedThread };
           }
           conversationStore.saveThreadRuntimeConfig(threadId, runtimeConfig);
+          if (codexRouteChanged) codexProjectGatewayRoutes.cancelTurn(threadId);
           if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
             noteSdkSessionRouteChange(threadId, roleRoutes);
           }
@@ -8939,6 +10589,7 @@ async function registerIpcHandlers(): Promise<void> {
       ...(acpAgentId ? { acpAgentId } : {}),
       runtimeConfig: parseThreadRuntimeConfigInput(payload.runtimeConfig),
       expectedHistoryRevision: expectedHistoryRevision as number,
+      ...(payload.requirePreparedTarget === true ? { requirePreparedTarget: true } : {}),
     };
     return executeRuntimeConfigMutationCommand(
       {
@@ -8950,6 +10601,7 @@ async function registerIpcHandlers(): Promise<void> {
           coreKind: request.coreKind,
           ...(request.acpAgentId ? { acpAgentId: request.acpAgentId } : {}),
           runtimeConfig: request.runtimeConfig,
+          ...(request.requirePreparedTarget ? { requirePreparedTarget: true } : {}),
         },
       },
       {
@@ -8974,8 +10626,20 @@ async function registerIpcHandlers(): Promise<void> {
           if (hasPendingBlockingClarificationForThread(thread.id)) {
             throw new Error("当前有待回答的提问，请先处理后再切换 Harness。");
           }
+          if (request.coreKind === "codex" && thread.coreKind !== "codex" &&
+              projectSubagentSettingsStore.hasManagedThread(thread.workspacePath, thread.id)) {
+            throw new Error("此对话已使用项目 SubAgents；Codex 的按轮控制尚未验证。请另开 Codex 对话，不会把角色或授权跨 Harness 转移。");
+          }
           const settings = getModelSettingsSnapshot();
           let incoming: ThreadRuntimeConfig = { ...request.runtimeConfig };
+          const preparedModel = request.requirePreparedTarget && request.coreKind !== "acp"
+            ? incoming.mainAgentModelOverride ?? incoming.orchestrationSelection?.mainModel ??
+              resolveThreadOrchestrationSnapshot(settings, incoming)?.mainAgent.modelRef
+            : undefined;
+          if (request.requirePreparedTarget && request.coreKind !== "acp" &&
+            (!preparedModel || threadModelReferenceIsAvailable(preparedModel) !== true)) {
+            throw new Error(PREPARED_HARNESS_ERROR.modelUnavailable);
+          }
           let targetAcpAgentId: AcpAgentId | undefined;
           let targetAccountLabel: string | undefined;
           let outgoingAccountLabel: string | undefined;
@@ -8991,7 +10655,19 @@ async function registerIpcHandlers(): Promise<void> {
               if (incoming.sessionMode === "ask") {
                 throw new Error("Antigravity 不支持 Ask 模式。");
               }
+              if (request.requirePreparedTarget && !incoming.antigravityModelId?.trim()) {
+                throw new Error(PREPARED_HARNESS_ERROR.antigravityNotReady);
+              }
               const generation = await antigravityAccounts.assertReady(requestedAgyAccountId);
+              if (request.requirePreparedTarget) {
+                if (incoming.antigravityLoginGeneration && incoming.antigravityLoginGeneration !== generation) {
+                  throw new Error(PREPARED_HARNESS_ERROR.antigravityNotReady);
+                }
+                const cached = await antigravityAccounts.readCachedHarnessModels(requestedAgyAccountId, generation);
+                if (cached?.modelId?.trim() !== incoming.antigravityModelId?.trim()) {
+                  throw new Error(PREPARED_HARNESS_ERROR.antigravityNotReady);
+                }
+              }
               if (generation) incoming.antigravityLoginGeneration = generation;
               else delete incoming.antigravityLoginGeneration;
               incoming = await resolvePersistedAntigravityRuntimeConfig({
@@ -9013,6 +10689,28 @@ async function registerIpcHandlers(): Promise<void> {
               delete incoming.antigravityLoginGeneration;
               delete incoming.antigravityModelId;
               delete incoming.antigravityThinkingLevel;
+              const requestedCursorAccountId = incoming.cursorAccountId?.trim();
+              const cursorAccounts = cursorApiKeyStore.list();
+              if (request.requirePreparedTarget &&
+                !cursorAccounts.some((account) => account.enabled && account.id === requestedCursorAccountId)) {
+                throw new Error(PREPARED_HARNESS_ERROR.grokNotReady);
+              }
+              if (requestedCursorAccountId) {
+                cursorApiKeyStore.credentialForAccount(requestedCursorAccountId);
+                incoming.cursorAccountId = requestedCursorAccountId;
+                targetAccountLabel = cursorAccounts.find((acc) => acc.id === requestedCursorAccountId)?.name;
+              } else if (cursorAccounts.length > 0) {
+                throw new Error("切换至 Grok 需要选择可用账号。");
+              }
+              const prevExecuted = conversationStore.getThreadLastExecutedBinding(thread.id);
+              const outgoingCursorAccountId =
+                (prevExecuted?.acpAgentId === "cursor" ? prevExecuted.accountId : undefined) ??
+                (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity"
+                  ? thread.runtimeConfig?.cursorAccountId
+                  : undefined);
+              if (outgoingCursorAccountId) {
+                outgoingAccountLabel = cursorAccounts.find((acc) => acc.id === outgoingCursorAccountId)?.name;
+              }
             }
           } else {
             if (thread.acpAgentId === "antigravity" && thread.runtimeConfig?.antigravityAccountId) {
@@ -9020,6 +10718,14 @@ async function registerIpcHandlers(): Promise<void> {
               outgoingAccountLabel = accounts.find(
                 (acc) => acc.id === thread.runtimeConfig?.antigravityAccountId,
               )?.name;
+            } else if (
+              thread.coreKind === "acp" &&
+              thread.acpAgentId !== "antigravity" &&
+              thread.runtimeConfig?.cursorAccountId
+            ) {
+              outgoingAccountLabel = cursorApiKeyStore
+                .list()
+                .find((acc) => acc.id === thread.runtimeConfig?.cursorAccountId)?.name;
             }
             if (request.coreKind === "codex" && !resolveCodexExecutable()) {
               throw new Error("未检测到 Codex CLI，无法切换至 Codex。");
@@ -9038,6 +10744,11 @@ async function registerIpcHandlers(): Promise<void> {
               ? normalizeThreadRuntimeConfig(cleaned)
               : materializeThreadRuntimeConfig(settings, cleaned);
           if (request.coreKind !== "acp") {
+            if (preparedModel && !matchesPreparedHarnessModel(preparedModel,
+              nextRuntimeConfig.mainAgentModelOverride ??
+              resolveThreadOrchestrationSnapshot(settings, nextRuntimeConfig)?.mainAgent.modelRef)) {
+              throw new Error(PREPARED_HARNESS_ERROR.routeChanged);
+            }
             assertThreadCodexLoginSubagents(request.coreKind, settings, nextRuntimeConfig);
             const roleRoutes = roleRoutesForThreadConfig(settings, nextRuntimeConfig);
             const resolved = resolveRuntimeConfigForThreadConfig(settings, nextRuntimeConfig, roleRoutes);
@@ -9069,7 +10780,13 @@ async function registerIpcHandlers(): Promise<void> {
           });
 
           // Dispose live idle runtimes of the outgoing Harness so processes do not stay pinned.
-          if (thread.coreKind === "acp" && (request.coreKind !== "acp" || thread.acpAgentId !== targetAcpAgentId || thread.runtimeConfig?.antigravityAccountId !== nextRuntimeConfig.antigravityAccountId)) {
+          if (
+            thread.coreKind === "acp" &&
+            (request.coreKind !== "acp" ||
+              thread.acpAgentId !== targetAcpAgentId ||
+              thread.runtimeConfig?.antigravityAccountId !== nextRuntimeConfig.antigravityAccountId ||
+              thread.runtimeConfig?.cursorAccountId !== nextRuntimeConfig.cursorAccountId)
+          ) {
             disposeAcpThread(thread.id);
           }
           if (thread.coreKind === "pi" && request.coreKind !== "pi") {
@@ -9188,7 +10905,7 @@ async function registerIpcHandlers(): Promise<void> {
     );
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadRetryFromMessage, async (payload: unknown) => {
+  const handleThreadRetryFromMessage = async (payload: unknown, directDesktop: boolean) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid retry request.");
     }
@@ -9210,6 +10927,7 @@ async function registerIpcHandlers(): Promise<void> {
       clientCommandId,
       threadId,
       prompt,
+      directDesktop,
       expectedHistoryRevision,
       hasImages: request.hasImages === true,
       continueInterrupted: request.continueInterrupted === true,
@@ -9217,7 +10935,10 @@ async function registerIpcHandlers(): Promise<void> {
       ...(activityLineId ? { activityLineId } : {}),
       ...(request.runtimeConfig ? { runtimeConfig: request.runtimeConfig } : {}),
     });
-  });
+  };
+  registerDesktopCommand(IPC_CHANNELS.threadRetryFromMessage,
+    (payload: unknown) => handleThreadRetryFromMessage(payload, true),
+    (payload: unknown) => handleThreadRetryFromMessage(payload, false));
 
   registerDesktopCommand(IPC_CHANNELS.modelSettingsGet, async () => {
     ensureChatGptSubscriptionProvider();
@@ -9227,7 +10948,7 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.settingsDigest, async () =>
     computeGlobalSettingsDigest({
       modelSettings: getModelSettingsSnapshot(),
-      workflowSettings: workflowSettingsStore.get(),
+      workflowSettings: projectLiveWorkflowDefaults(workflowSettingsStore.get()),
     }),
   );
 
@@ -9367,9 +11088,8 @@ async function registerIpcHandlers(): Promise<void> {
     IPC_CHANNELS.chatGptSubscriptionAccountDelete,
     async (payload: { accountId: string }) => {
       const service = await getChatGptSubscriptionService();
+      await chatGptSubscriptionAuthorization.cancel(payload.accountId);
       await service.deleteAccount(payload.accountId);
-      await chatGptSubscriptionBrowserLogins.get(payload.accountId);
-      await cloakRuntime.removeAccount("chatgpt-subscription", payload.accountId);
       await getChatGptModelCatalogService().clearAccountModels(payload.accountId).catch(() => {});
       emitSettingsUpdated();
       return { success: true };
@@ -9392,16 +11112,16 @@ async function registerIpcHandlers(): Promise<void> {
     },
   );
 
-  const chatGptSubscriptionBrowserLogins = new Map<string, Promise<void>>();
-  const observeChatGptSubscriptionLogin = (
-    login: Awaited<ReturnType<ChatGptSubscriptionService["beginLogin"]>>,
-    closeBrowser?: () => Promise<void>,
-  ): Promise<void> =>
-    login.result.then(
-      (account) => ({ success: true as const, account }),
-      (error: unknown) => ({ success: false as const, message: errorMessage(error) }),
-    ).then(async result => {
-      await closeBrowser?.();
+  const chatGptSubscriptionAuthorization = new ChatGptSubscriptionAuthorization(
+    async (accountId, options) => (await getChatGptSubscriptionService()).beginLogin(accountId, options),
+    async (url) => {
+      try {
+        await shell.openExternal(url);
+      } catch {
+        throw new Error("无法打开默认浏览器，请复制授权链接后继续。");
+      }
+    },
+    (result) => {
       if (result.success) {
         void getChatGptModelCatalogService().clearAccountModels(result.account.accountId).catch(() => {});
         emitSettingsUpdated();
@@ -9409,88 +11129,31 @@ async function registerIpcHandlers(): Promise<void> {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) win.webContents.send("chatgpt-subscription:login-result", result);
       }
-    });
+    },
+  );
 
   registerDesktopCommand(
     IPC_CHANNELS.chatGptSubscriptionAccountAuthorizationUrl,
     async (payload: { accountId: string }) => {
       try {
-        const service = await getChatGptSubscriptionService();
-        // Do not put id_token_hint in a copied URL. The user can select the
-        // already logged-in browser account, and the ID token stays out of
-        // clipboard/history. The saved client ID still preserves its workspace
-        // binding during the code exchange.
-        const login = await service.beginLogin(payload.accountId, { includeAccountHints: false });
-        void observeChatGptSubscriptionLogin(login);
+        const authorizationUrl = await chatGptSubscriptionAuthorization.link(payload.accountId);
         return {
           success: true,
-          message: "授权链接已生成，打开后请完成 ChatGPT 授权。",
-          authorizationUrl: login.authorizationUrl,
+          message: "授权链接已生成，请在你自己的浏览器中完成 ChatGPT 授权。",
+          authorizationUrl,
         };
       } catch (error) {
-        return { success: false, message: error instanceof Error ? error.message : String(error) };
+        return { success: false, message: errorMessage(error) };
       }
     },
   );
 
   registerDesktopCommand(
     IPC_CHANNELS.chatGptSubscriptionAccountLogin,
-    async (payload: { accountId: string; engine?: AccountWebBrowserEngine }) => {
-      const { accountId, engine = "builtin" } = payload;
+    async (payload: { accountId: string }) => {
       try {
-        if (!isAccountWebBrowserEngine(engine)) throw new Error("ChatGPT OAuth 浏览器参数无效。");
-        const service = await getChatGptSubscriptionService();
-        if (!service.listAccounts().find(account => account.accountId === accountId)?.loginPending) {
-          await chatGptSubscriptionBrowserLogins.get(accountId);
-        }
-        const context = await resolveCloakLaunchContext("chatgpt-subscription", accountId);
-        const login = await service.beginLogin(accountId, { includeAccountHints: engine === "builtin" });
-        const opening = (async () => {
-          if (engine === "cloakbrowser") {
-            return cloakRuntime.openAuthorizationSession(context, login.authorizationUrl, {
-              onClosed: () => login.cancel(),
-            });
-          }
-          const authPartition = `oauth-chatgpt-${accountId}`;
-          const authSession = session.fromPartition(authPartition);
-          const closeProxy = await configureChatGptOAuthSessionProxy(authSession, context.proxyUrl);
-          let authWindow: BrowserWindow | undefined;
-          const close = async () => {
-            closeProxy();
-            if (authWindow && !authWindow.isDestroyed()) authWindow.destroy();
-          };
-          try {
-            authWindow = createOAuthAuthWindow(getMainWindow(), authPartition);
-            authWindow.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-            authWindow.once("closed", () => login.cancel());
-            await authWindow.loadURL(login.authorizationUrl);
-            return { close };
-          } catch (error) {
-            login.cancel(`打开 ChatGPT 登录页面失败：${errorMessage(error)}`);
-            await close();
-            throw error;
-          }
-        })().catch(error => {
-          const message = `打开 ChatGPT 登录页面失败：${errorMessage(error)}`;
-          login.cancel(message);
-          throw new Error(message);
-        });
-        const settled = observeChatGptSubscriptionLogin(login, async () => {
-          const browser = await opening.catch(() => undefined);
-          await browser?.close().catch(error => {
-            logEcoDiag("chatgpt-subscription.login-browser-close.failed", { error: errorMessage(error) });
-          });
-        }).finally(() => {
-          if (chatGptSubscriptionBrowserLogins.get(accountId) === settled) {
-            chatGptSubscriptionBrowserLogins.delete(accountId);
-          }
-        });
-        chatGptSubscriptionBrowserLogins.set(accountId, settled);
-        await opening;
-        return {
-          success: true,
-          message: engine === "cloakbrowser" ? "ChatGPT OAuth 登录已在 CloakBrowser 打开" : "ChatGPT OAuth 登录已在内置窗口打开",
-        };
+        await chatGptSubscriptionAuthorization.open(payload.accountId);
+        return { success: true, message: "ChatGPT OAuth 授权已在默认浏览器打开。" };
       } catch (error) {
         return { success: false, message: errorMessage(error) };
       }
@@ -9500,9 +11163,7 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(
     IPC_CHANNELS.chatGptSubscriptionAccountCancelLogin,
     async (payload: { accountId: string }) => {
-      const service = await getChatGptSubscriptionService();
-      service.cancelLogin(payload.accountId);
-      await chatGptSubscriptionBrowserLogins.get(payload.accountId);
+      await chatGptSubscriptionAuthorization.cancel(payload.accountId);
     },
   );
 
@@ -9517,15 +11178,14 @@ async function registerIpcHandlers(): Promise<void> {
     return { accountId: selectedId, ...await service.getExternalChatGptTokens(selectedId, previousAccessToken) };
   });
 
-  let desktopProjects: { path: string; name: string }[] | undefined;
-  let desktopProjectNames = new Map<string, string>();
   registerDesktopCommand(IPC_CHANNELS.workspaceGetProjectNames, () => Object.fromEntries(desktopProjectNames));
   ipcMain.on(IPC_CHANNELS.workspaceSyncProjectList, (event, value: unknown) => {
-    if (event.sender !== getMainWindow()?.webContents || !Array.isArray(value)) return;
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame || !Array.isArray(value)) return;
     desktopProjects = value.flatMap((project: unknown) => {
       if (!project || typeof project !== "object" ||
           !("path" in project) || typeof project.path !== "string" || !path.isAbsolute(project.path) ||
           !("name" in project) || typeof project.name !== "string") return [];
+      if (isAssistantWorkspace(project.path)) return [];
       return [{ path: path.resolve(project.path), name: project.name }];
     });
     const names = new Map(desktopProjects.map(({ path, name }) => [path, name]));
@@ -9537,9 +11197,53 @@ async function registerIpcHandlers(): Promise<void> {
     }
   });
   const sharedAssistantBaseDepsFactory = () => ({
+    claudeExecutable: () => {
+      if (!app.isPackaged) return undefined;
+      const cli = resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() });
+      if (!cli || !existsSync(cli)) throw new Error("未找到内置 Claude Code。");
+      return cli;
+    },
+    assistantCursor: {
+      env: async (id, version) => {
+        const current = cursorApiKeyStore.list().find(item => item.id === id && item.enabled);
+        if (!current || current.updatedAt !== version) throw new Error("Cursor 账号绑定已变更，请重新选择。");
+        const route = await cursorCredentialRoute(cursorApiKeyStore.credentialForAccount(id));
+        if (!route) throw new Error("无法建立 Cursor 账号连接。");
+        return route.env;
+      },
+    } satisfies import("./mori-assistant-acp").AssistantCursorAccess,
+    assistantAgy: {
+      validate: async ({ accountId, loginGeneration, model }) => {
+        await antigravityAccounts.assertThreadReady(accountId, loginGeneration);
+        const catalog = await antigravityAccounts.listModels(accountId);
+        if (!catalog.models.some(item => item.id === model)) throw new Error("当前 Antigravity 账号不可使用所选模型。");
+      },
+      launch: async ({ accountId, loginGeneration }) => {
+        const route = await antigravityAccounts.proxyRoute(accountId);
+        return antigravityAccounts.runtime(accountId, route.env, loginGeneration, { processPerSession: true });
+      },
+    } satisfies import("./mori-assistant-acp").AssistantAgyAccess,
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
+    notifyPersonalReply(threadId: string, text: string, proactive: boolean) {
+      try {
+        const personal = getPersonalAssistantHost();
+        const selected = personal?.service.store.state.currentThreadId === threadId;
+        const focused = BrowserWindow.getFocusedWindow();
+        const panelFocused = focused && personal?.windows.isPanelSender(focused.webContents.id);
+        const viewing = selected && (panelFocused || browserHost?.getState().uiScopeId === MORI_BROWSER_SCOPE_ID);
+        const gate = evaluateDesktopNotificationPolicy(
+          "completion", viewing, Notification.isSupported(), notificationSettingsStore.get(),
+          panelFocused ? focused : getMainWindow(),
+        );
+        if (!gate.ok) return;
+        showDesktopNotification({ title: proactive ? "Mori 个人助理提醒" : "Mori 个人助理", body: text.slice(0, 240) }, threadId, "completion");
+      } catch (error) {
+        logEcoDiag("mori.personal.notification.failed", { error: errorMessage(error) });
+      }
+    },
     dataDir: app.getPath("userData"),
+    imageStore: promptImageFileStore,
     conversations: conversationStore,
     vaultSecretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
     runGit: runGitCommand,
@@ -9581,51 +11285,50 @@ async function registerIpcHandlers(): Promise<void> {
           defaultModel: provider.defaultModel,
           enabled: provider.enabled,
         })),
-        routeProfiles: settings.routeProfiles,
+        models: settings.providers.filter(provider => provider.enabled).flatMap(provider =>
+          permittedChatCandidates(provider, providerStore.listCandidateModels(provider.id)).map(candidate => ({
+            candidateModelId: candidate.id, providerId: candidate.providerId,
+            modelId: candidate.modelId, endpointId: candidate.endpointId, apiCompat: candidate.apiCompat,
+          }))),
       };
     },
-    customProviders: () =>
-      providerStore
-        .listProviders()
-        .filter((provider) => provider.enabled && provider.apiCompat !== "system_one" && provider.id !== "openai")
-        .map((provider) => {
-          const candidates = providerStore.listCandidateModels(provider.id);
-          const modelIds = [
-            ...new Set([
-              provider.defaultModel,
-              ...candidates.map((model) => model.modelId),
-              ...providerStore
-                .listRouteProfiles()
-                .flatMap((profile) =>
-                  profile.routes.filter((route) => route.providerId === provider.id).map((route) => route.modelId),
-                ),
-            ]),
-          ].filter(Boolean);
-          return {
-            id: provider.id,
-            name: provider.name,
-            models: modelIds.map((id) => ({
-              id,
-              label: candidates.find((model) => model.modelId === id)?.displayName || id,
-            })),
-          };
-        }),
+    resolveDispatchModel: (providerId: string, model: string) => resolveDispatchModelReference(providerStore, providerId, model),
+    customProviders: () => providerStore.listProviders().flatMap((provider) => {
+      if (!provider.enabled || provider.credentialError || provider.id === "openai") return [];
+      const all = providerStore.listCandidateModels(provider.id);
+      const chat = permittedChatCandidates(provider, all);
+      if (!chat.length && (all.length || !isChatApiCompat(provider.apiCompat))) return [];
+      const models = chat.map((candidate) => {
+        const ambiguous = all.filter((other) => other.modelId === candidate.modelId).length > 1;
+        return {
+          id: ambiguous ? candidate.id : candidate.modelId,
+          label: (candidate.displayName || candidate.modelId) + (ambiguous ? " · " + candidate.endpointId : ""),
+        };
+      });
+      if (!all.length && provider.defaultModel) models.push({ id: provider.defaultModel, label: provider.defaultModel });
+      return [{ id: provider.id, name: provider.name, models }];
+    }),
     prepareCustomProvider: async (providerId: string) => {
-      const provider = providerStore.listProviders().find((item) => item.id === providerId);
-      if (!provider?.enabled || provider.apiCompat === "system_one" || providerId === "openai")
+      const provider = providerStore.getProvider(providerId);
+      if (!provider?.enabled || provider.credentialError || providerId === "openai") {
         throw new Error("选择的自定义模型服务商已删除、禁用或不支持对话，请重新选择。");
+      }
+      const all = providerStore.listCandidateModels(provider.id);
+      const chat = permittedChatCandidates(provider, all);
+      const apiCompat = isChatApiCompat(provider.apiCompat) ? provider.apiCompat : chat[0]?.apiCompat;
+      if (!isChatApiCompat(apiCompat)) throw new Error("此服务商没有可用的对话候选模型。");
       await ensureGlobalEcoGateway({ requiredProviderIds: [providerId] });
       return {
         providerId,
-        apiCompat: provider.apiCompat,
+        apiCompat,
         gatewayBaseUrl: `${getGlobalEcoBridgeBaseUrl()}/v1`,
-        ...(provider.authMethod !== "chatgpt_subscription"
-          ? {
-              candidateModelIds: Object.fromEntries(
-                providerStore.listCandidateModels(providerId).map((model) => [model.modelId, model.id]),
-              ),
-            }
-          : {}),
+        ...(provider.authMethod === "chatgpt_subscription" ? {} : {
+          candidateModelIds: Object.fromEntries(chat.flatMap((candidate) => [
+            [candidate.id, candidate.id],
+            ...(all.filter((entry) => entry.modelId === candidate.modelId).length === 1
+              ? [[candidate.modelId, candidate.id]] : []),
+          ])),
+        }),
       };
     },
     invoke: async (channel: string, args: unknown[]) => {
@@ -9654,6 +11357,7 @@ async function registerIpcHandlers(): Promise<void> {
       ),
   });
 
+  const cursorQuotaRequests = new CursorQuotaRequests();
   moriAssistantManager = new MoriAssistantManager({
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
@@ -9704,7 +11408,7 @@ async function registerIpcHandlers(): Promise<void> {
       secretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
       desktopProjects: () => desktopProjects ?? [],
       listThreads: () =>
-        conversationStore.listThreads().map((thread) => ({
+        conversationStore.listProjectThreads().map((thread) => ({
           id: thread.id,
           workspacePath: thread.workspacePath,
           status: thread.status,
@@ -9729,18 +11433,26 @@ async function registerIpcHandlers(): Promise<void> {
         }
         return parts.join("；");
       },
+      listEmbeddingModels: () => providerStore.listEmbeddingModels(),
+      resolveEmbeddingProvider: (candidateModelId, model, baseURL) =>
+        providerStore.resolveEmbeddingProvider(candidateModelId, model, baseURL),
       listTriageModelOptions: () => {
         const options: import("../shared/im-operator").OperatorTriageModelOption[] = [];
         for (const provider of providerStore.listProviders()) {
-          if (!provider.enabled) continue;
+          if (!provider.enabled || provider.credentialError) continue;
           const candidates = providerStore.listCandidateModels(provider.id);
           for (const candidate of candidates) {
+            const sameName = candidates.filter((row) => row.modelId === candidate.modelId).length > 1;
+            const displayName = (candidate.displayName || candidate.modelId) +
+              (sameName ? " · " + candidate.modelId + " · " + candidate.endpointId : "");
             const compat = candidate.apiCompat ?? provider.apiCompat;
+            if (!supportsModelCapability(candidate, "triage", provider.apiCompat)) continue;
+            try { assertEndpointCredentialOrigin(provider, candidate); } catch { continue; }
             options.push({
               providerId: provider.id,
               providerName: provider.name,
               modelId: candidate.modelId,
-              displayName: candidate.displayName || candidate.modelId,
+              displayName,
               candidateModelId: candidate.id,
               backend: compat === "system_one" ? "system_one" : "llm",
             });
@@ -9748,19 +11460,69 @@ async function registerIpcHandlers(): Promise<void> {
         }
         return options;
       },
+      createDispatchProbe: () => {
+        let selectableCodexIds: Set<string> | undefined;
+        let codexCatalog: Promise<string[]> | undefined;
+        return createDispatchProbe({
+          defaults: buildTaskRuntimeDefaults,
+          checkRoute: (candidate, workspacePath) => {
+            const config = buildTaskRuntimeDefaults(candidate.coreKind, workspacePath);
+            if (candidate.providerId && candidate.modelId) {
+              config.mainAgentModelOverride = resolveDispatchModelReference(providerStore, candidate.providerId, candidate.modelId);
+            }
+            const settings = getModelSettingsSnapshot();
+            const resolved = resolveRuntimeConfigForThreadConfig(settings, materializeThreadRuntimeConfig(settings, config));
+            if (!resolved.ok) throw new Error(resolved.reason);
+          },
+          codex: async (id) => {
+            const service = await getOpenAIAccountService();
+            selectableCodexIds ??= new Set(service.listAccountChoicesReadonly().filter(a => a.selectable).map(a => a.accountId));
+            if (!selectableCodexIds.has(id)) throw new Error("Codex 账号不可用");
+            codexCatalog ??= getCodexModelCatalogService().listModels()
+              .then(models => models.filter(m => !m.hidden).map(m => m.modelId));
+            const [quota, models] = await Promise.all([service.queryQuota(id, "dispatch"), codexCatalog]);
+            return { quota, models };
+          },
+          agy: async (id) => {
+            const generation = await antigravityAccounts.assertReady(id);
+            const [quota, catalog] = await Promise.all([
+              antigravityAccounts.queryQuota(id, "dispatch", generation), listAntigravityCatalog(id),
+            ]);
+            await antigravityAccounts.assertThreadReady(id, generation);
+            return { quota, catalog };
+          },
+          defaultCursor: () => cursorApiKeyStore.firstCredential()?.accountId,
+          cursor: async (id) => {
+            const credential = cursorApiKeyStore.credentialForAccount(id);
+            if (credential.kind === "apiKey") return undefined;
+            const result = await queryCursorQuota(id, "dispatch");
+            if (!result.ok) throw new Error("Cursor 额度查询失败 · " + result.code);
+            return result.quota;
+          },
+          cursorModels: async (id) => {
+            const credential = cursorApiKeyStore.credentialForAccount(id);
+            return listCursorAcpModels({ env: await cursorCredentialEnv(credential) });
+          },
+        });
+      },
       listDispatchModelOptions: () => {
         const options: import("../shared/im-operator").OperatorDispatchModelOption[] = [];
         for (const provider of providerStore.listProviders()) {
-          if (!provider.enabled) continue;
+          if (!provider.enabled || provider.credentialError) continue;
           const candidates = providerStore.listCandidateModels(provider.id);
           for (const candidate of candidates) {
+            const sameName = candidates.filter((row) => row.modelId === candidate.modelId).length > 1;
+            const displayName = (candidate.displayName || candidate.modelId) +
+              (sameName ? " · " + candidate.modelId + " · " + candidate.endpointId : "");
             const compat = candidate.apiCompat ?? provider.apiCompat;
-            if (compat === "system_one") continue;
+            if (!isChatApiCompat(compat) || !supportsModelCapability(candidate, "chat", provider.apiCompat)) continue;
+            try { assertEndpointCredentialOrigin(provider, candidate); } catch { continue; }
             options.push({
               providerId: provider.id,
               providerName: provider.name,
-              modelId: candidate.modelId,
-              displayName: candidate.displayName || candidate.modelId,
+              // Persist the stable ID in the existing dispatch selection slot when names collide.
+              modelId: sameName ? candidate.id : candidate.modelId,
+              displayName,
               apiCompat: compat,
             });
           }
@@ -9774,6 +11536,7 @@ async function registerIpcHandlers(): Promise<void> {
           for (const acc of openAiService.listAccountChoicesReadonly()) {
             options.push({
               kind: "codex_chatgpt",
+              unavailable: !acc.selectable,
               id: acc.accountId,
               label: `Codex: ${acc.label || acc.accountId}${acc.selectable ? "" : ` (${acc.authState})`}`,
             });
@@ -9786,6 +11549,8 @@ async function registerIpcHandlers(): Promise<void> {
           for (const acc of agyList) {
             options.push({
               kind: "antigravity",
+              unavailable: !acc.connected,
+              ...(acc.loginGeneration ? { loginGeneration: acc.loginGeneration } : {}),
               id: acc.id,
               label: `Antigravity: ${acc.name || acc.email || acc.id}${acc.connected ? " (已登录)" : " (未登录)"}`,
             });
@@ -9797,6 +11562,9 @@ async function registerIpcHandlers(): Promise<void> {
           for (const acc of cursorApiKeyStore.list()) {
             options.push({
               kind: "cursor",
+              unavailable: !acc.enabled || acc.oauthExpiresAt === 0,
+              version: acc.updatedAt,
+              quotaUnsupported: acc.oauthExpiresAt === undefined,
               id: acc.id,
               label: `Cursor: ${acc.name || acc.id}`,
             });
@@ -9806,64 +11574,10 @@ async function registerIpcHandlers(): Promise<void> {
         }
         return options;
       },
-      resolveTriageModelRoute: (selection) => resolveApprovalModelRoute(selection, providerStore),
-      resolveAuxiliaryChatRoute: () => {
-        const tryResolve = (providerId: string, modelId: string): AnthropicProxyRoute | undefined => {
-          const provider = providerStore
-            .listProvidersWithSecrets()
-            .find((p) => p.id === providerId && p.enabled && p.apiCompat !== "system_one");
-          if (!provider) return undefined;
-          const candidates = providerStore
-            .listCandidateModels(provider.id)
-            .filter((c) => c.apiCompat !== "system_one");
-          const matched =
-            candidates.find((c) => c.modelId === modelId || c.id === modelId) ?? candidates[0];
-          if (!matched) return undefined;
-          try {
-            return resolveAuxiliaryModelRoute(
-              {
-                providerId: provider.id,
-                modelId: matched.modelId,
-                candidateModelId: matched.id,
-              },
-              providerStore,
-            );
-          } catch {
-            return undefined;
-          }
-        };
-
-        // 1. This assistant's own configured custom chat model (never borrow another assistant's model)
-        const assistantSettings = getAssistantSettings();
-        if (
-          assistantSettings.modelSource === "custom" &&
-          assistantSettings.providerId &&
-          assistantSettings.model
-        ) {
-          const route = tryResolve(assistantSettings.providerId, assistantSettings.model);
-          if (route) return route;
-        }
-
-        // 2. This assistant's own operator policy dispatchDefaults chat model
-        const dispatchDefaults = moriAssistantManager
-          ?.getInstance(assistantId)
-          ?.operator.store.getPublishedPolicy().bundle.dispatchDefaults;
-        if (dispatchDefaults?.providerId && dispatchDefaults.modelId) {
-          const route = tryResolve(dispatchDefaults.providerId, dispatchDefaults.modelId);
-          if (route) return route;
-        }
-
-        // 3. First enabled non-system_one provider with a valid chat candidate model
-        const providers = providerStore
-          .listProvidersWithSecrets()
-          .filter((p) => p.enabled && p.apiCompat !== "system_one");
-        for (const provider of providers) {
-          const route = tryResolve(provider.id, provider.defaultModel || "");
-          if (route) return route;
-        }
-        return undefined;
-      },
-      getGlobalProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
+      resolveTriageModelRoute: (selection) => resolveTriageModelRoute(selection, providerStore),
+      resolveAuxiliaryChatRoute: policy => resolveReceptionRoute(
+        providerStore, getAssistantSettings(), policy.dispatchDefaults, workflowSettingsStore.get().defaultAuxiliaryModel,
+      ),
       projectDispatch: {
         startProjectThread: async (request) => {
           const baseConfig = buildTaskRuntimeDefaults(request.coreKind, request.workspacePath);
@@ -9902,25 +11616,15 @@ async function registerIpcHandlers(): Promise<void> {
                 request.providerId && request.modelId
                   ? { providerId: request.providerId, modelId: request.modelId }
                   : selection?.mainModel ?? runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
-              if (selection && targetModel && targetModel.providerId === "openai") {
-                runtimeConfig = {
-                  ...runtimeConfig,
-                  orchestrationSelection: {
-                    ...selection,
-                    mainModel: withCodexLoginAccount(targetModel, request.accountId),
-                  },
-                };
-              } else if (request.providerId && request.modelId) {
-                runtimeConfig.mainAgentModelOverride = {
-                  providerId: request.providerId,
-                  modelId: request.modelId,
-                };
-              }
-            } else if (request.providerId && request.modelId) {
-              runtimeConfig.mainAgentModelOverride = {
-                providerId: request.providerId,
-                modelId: request.modelId,
+              if (!selection || targetModel?.providerId !== "openai") throw new Error("请为 Codex 登录账号选择可用模型。");
+              runtimeConfig.orchestrationSelection = {
+                ...selection, mainModel: withCodexLoginAccount(targetModel, request.accountId),
               };
+              delete runtimeConfig.mainAgentModelOverride;
+            } else if (request.providerId && request.modelId) {
+              runtimeConfig.mainAgentModelOverride = resolveDispatchModelReference(
+                providerStore, request.providerId, request.modelId,
+              );
             }
           }
           const result = await startNewThread({
@@ -10209,19 +11913,6 @@ async function registerIpcHandlers(): Promise<void> {
     accountId: string,
   ): Promise<CloakAccountLaunchContext> => {
     switch (provider) {
-      case "chatgpt-subscription": {
-        const service = await getChatGptSubscriptionService();
-        const account = service.listAccounts().find(entry => entry.accountId === accountId);
-        if (!account) throw new Error("找不到 ChatGPT 账号。");
-        const proxyUrl = account.proxyUrl || resolveOutboundProxyUrl(proxyBridgeSettingsStore.get());
-        return {
-          provider,
-          accountId,
-          accountName: account.displayName,
-          proxyMode: proxyUrl ? "manual" : "direct",
-          ...(proxyUrl ? { proxyUrl } : {}),
-        };
-      }
       case "antigravity": {
         const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(accountId);
         return {
@@ -10478,8 +12169,8 @@ async function registerIpcHandlers(): Promise<void> {
           [geminiWebUrl],
           hasGeminiWebSessionCookies,
         );
-        const webHasSession = live ?? cloakRuntime.getCachedWebSessionFlag("antigravity", account.id) ?? false;
-        return { ...account, webHasSession };
+        const webHasSession = live ?? cloakRuntime.getCachedWebSessionFlag("antigravity", account.id);
+        return webHasSession === undefined ? account : { ...account, webHasSession };
       }));
     },
     async () => {
@@ -10505,6 +12196,7 @@ async function registerIpcHandlers(): Promise<void> {
       const saved = await antigravityAccounts.save(input);
       await accountBrowser.refreshProxy(id);
       invalidateAcpAccountProcesses("antigravity", id);
+      moriAssistantManager?.invalidateAgentAccount("antigravity", id);
       return saved;
     });
   });
@@ -10578,39 +12270,71 @@ async function registerIpcHandlers(): Promise<void> {
         throw new Error("无效的账号浏览器类型。");
     }
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
-    if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
-    if (cloakManager.getAccountEngine("cursor", id) === "cloakbrowser") {
-      const ctx = await resolveCloakLaunchContext("cursor", id);
-      try {
-        const response = await cloakRuntime.fetchJsonInOrigin(ctx, {
-          originUrl: "https://cursor.com/dashboard",
-          apiUrl: "https://cursor.com/api/usage-summary",
-        });
-        if (response.status === 401) return { ok: false as const, code: "quotaLoginRequired" as const };
-        if (response.status !== 200) return { ok: false as const, code: "quotaHttpError" as const, status: response.status };
-        if (!response.json || response.body === null) return { ok: false as const, code: "quotaInvalidResponse" as const };
-        return parseCursorUsageSummary(JSON.stringify(response.body));
-      } catch (error) {
-        logEcoDiag("cursor-account.cloak-quota.failed", { error: errorMessage(error) });
-        throw error;
-      }
+  registerDesktopCommand(IPC_CHANNELS.grokQuotaSnapshot, (threadId?: unknown) => {
+    if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
+      throw new Error("Grok 会话 ID 无效。");
     }
-    const browserId = cursorBrowserAccountId(id);
-    return accountBrowser.run(browserId, async () => {
-      const ses = await accountBrowser.getSession(browserId);
-      return queryCursorAccountQuota(options => net.request(options), ses, info => webChatProxyControllers.get(ses)?.credentials(info));
-    });
+    return {
+      account: typeof threadId === "string"
+        ? cursorApiKeyStore.quotaSnapshot(threadId, conversationStore.getThread(threadId)?.runtimeConfig?.cursorAccountId)
+        : cursorApiKeyStore.quotaSnapshot(),
+    };
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown, engine?: unknown) => {
-    if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
-    await openAccountWebWithEngine({
-      provider: "cursor",
-      accountId: id,
-      targetUrl: "https://cursor.com/dashboard",
-      requestedEngine: engine,
-      openBuiltin: () => accountBrowser.open(cursorBrowserAccountId(id), "https://cursor.com/dashboard", prepareAccountLoginBrowser),
+  async function queryCursorQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
+    if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
+    const account = cursorApiKeyStore.get(id);
+    if (account.oauthExpiresAt === undefined) {
+      return { ok: false as const, code: "quotaUnavailable" as const };
+    }
+    if (account.oauthExpiresAt === 0) {
+      return { ok: false as const, code: "quotaLoginRequired" as const };
+    }
+    if (!account.enabled) {
+      throw new Error("请先启用该 Grok 账号，再刷新额度。");
+    }
+    const credential = cursorApiKeyStore.credentialForAccount(id);
+    if (credential.kind !== "oauth") {
+      return { ok: false as const, code: "quotaUnavailable" as const };
+    }
+    return cursorQuotaRequests.query(account, reason, async () => {
+      try {
+        const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
+          cursorOAuthCredentials.tokens(id),
+          cursorProxyEnv(credential.proxy),
+        ]);
+        const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
+        if (cliResult.ok) {
+          cursorApiKeyStore.saveQuota(id, cliResult.quota);
+          desktopEventCenter.publish({
+            kind: "grok-quota.changed",
+            payload: { accountId: id },
+            aggregateKey: "grok-accounts",
+          });
+          return cliResult;
+        }
+        logEcoDiag("cursor-account.cli-quota.non-ok", {
+          accountId: id,
+          code: cliResult.code,
+        });
+        return cliResult;
+      } catch (error) {
+        const message = errorMessage(error);
+        logEcoDiag("cursor-account.cli-quota.failed", { accountId: id, error: message });
+        return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
+          ? { ok: false as const, code: "quotaLoginRequired" as const }
+          : { ok: false as const, code: "quotaRequestFailed" as const };
+      }
     });
+  }
+  registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, queryCursorQuota);
+  registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown, engine?: unknown) => {
+    if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
+    if (engine === "builtin") {
+      throw new Error("Grok 不支持内置浏览器，请使用 CloakBrowser。");
+    }
+    await cloakManager.setAccountEngine("cursor", id, "cloakbrowser");
+    const ctx = await resolveCloakLaunchContext("cursor", id);
+    await cloakRuntime.openHeaded(ctx, "https://grok.com/dashboard");
   });
 
   ipcMain.handle(IPC_CHANNELS.cloakBrowserGetStatus, async (_event, forceReprobe?: unknown) => {
@@ -10658,11 +12382,10 @@ async function registerIpcHandlers(): Promise<void> {
       ) {
         throw new Error("账号浏览器偏好参数无效。");
       }
-      if (provider !== "codex" && provider !== "cursor" && provider !== "claude") {
+      if (provider !== "codex" && provider !== "claude") {
         throw new Error("该账号不支持切换浏览器。");
       }
-      const browserId = provider === "cursor" ? cursorBrowserAccountId(accountId) : accountId;
-      return accountBrowser.run(browserId, async () => {
+      return accountBrowser.run(accountId, async () => {
         const svc = provider === "codex" ? await getOpenAIAccountService() : undefined;
         if (svc) {
           await svc.getBrowserDataPath(accountId);
@@ -10677,9 +12400,9 @@ async function registerIpcHandlers(): Promise<void> {
             ? await codexBrowserEngine(accountId)
             : cloakManager.getAccountEngine(provider, accountId),
           next: engine,
-          clearBuiltin: () => accountBrowser.replace(browserId),
+          clearBuiltin: () => accountBrowser.replace(accountId),
           onCleared: () => {
-            if (provider !== "cursor") requireAccountAssistant().closeAccount(accountId);
+            requireAccountAssistant().closeAccount(accountId);
             svc?.saveWebAuth(accountId, undefined);
           },
         });
@@ -10774,12 +12497,21 @@ async function registerIpcHandlers(): Promise<void> {
     cursorExternalLogins.get(id)?.controller.abort();
     return accountBrowser.run(id, async () => {
       const proxyEnv = await resolveCursorOAuthProxy(id);
-      const page = await accountBrowser.createPage(id, true);
+      await cloakManager.setAccountEngine("cursor", id, "cloakbrowser");
+      const cloakContext = await resolveCloakLaunchContext("cursor", id);
+      const controller = new AbortController();
+      let cloakBrowser: { close: () => Promise<void> } | undefined;
       try {
-        await prepareAccountLoginBrowser(page);
-        return saveCursorOAuthLogin(id, await loginCursorInBrowser(page, proxyEnv));
+        const result = await runCursorBrowserLogin(proxyEnv, controller.signal, async (url) => {
+          cloakBrowser = await cloakRuntime.openAuthorizationSession(cloakContext, url, {
+            onClosed: () => controller.abort(),
+          });
+        });
+        return saveCursorOAuthLogin(id, result);
       } finally {
-        await page.close();
+        await cloakBrowser?.close().catch((error) => {
+          logEcoDiag("grok-oauth.cloak-close.failed", { accountId: id, error: errorMessage(error) });
+        });
       }
     });
   });
@@ -11418,9 +13150,9 @@ async function registerIpcHandlers(): Promise<void> {
     return (await getOpenAIAccountService()).listUltrafastModels(payload.accountId.trim());
   });
 
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsQueryQuota, async (payload: { accountId: string; reason?: "manual" | "view" | "switch" | "reset" }) => {
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsQueryQuota, async (payload: { accountId: string; reason?: "manual" | "view" | "switch" | "reset" | "dispatch" }) => {
     if (!payload || typeof payload.accountId !== "string" || !payload.accountId.trim() ||
-      (payload.reason !== undefined && !["manual", "view", "switch", "reset"].includes(payload.reason))) {
+      (payload.reason !== undefined && !["manual", "view", "switch", "reset", "dispatch"].includes(payload.reason))) {
       throw new Error("额度查询参数无效。");
     }
     return (await getOpenAIAccountService()).queryQuota(payload.accountId, payload.reason ?? "manual");
@@ -11583,37 +13315,15 @@ async function registerIpcHandlers(): Promise<void> {
     return svc.importAccounts(payload.text);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.modelRouteProfileTest, async (payload: TestRoleRoutesRequest) => {
-    if (!payload || typeof payload !== "object" || !Array.isArray(payload.routes)) {
-      return { results: [], passed: 0, failed: 0 };
-    }
-    return testRoleRoutes(
-      providerStore,
-      payload,
-      fetch,
-      resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-      resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
-    );
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.modelRouteProfileSave, async (payload: RouteProfileInput) => {
-    const profile = providerStore.saveRouteProfile(payload);
-    emitSettingsUpdated();
-    return profile;
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.modelRouteProfileDelete, async (profileId: unknown) => {
-    if (typeof profileId !== "string" || !profileId.trim()) {
-      throw new Error("Route profile id is required.");
-    }
-    providerStore.deleteRouteProfile(profileId.trim());
-    emitSettingsUpdated();
-    return { ok: true as const };
-  });
-
   // ─── Candidate Models ─────────────────────────────────────────────────────────
 
   registerDesktopCommand(IPC_CHANNELS.candidateModelList, listManagedCandidateModels);
+  // Paid probes and device-local configuration consent are deliberately not remote RPC endpoints.
+  ipcMain.handle(IPC_CHANNELS.candidateModelTest, (_event, id: string, confirmed: unknown) =>
+    testManagedCandidate(id, confirmed === true));
+  ipcMain.handle(IPC_CHANNELS.candidateModelReferences, (_event, id: string) => listCandidateReferences(id));
+  ipcMain.handle(IPC_CHANNELS.mediaCandidatesList,
+    (_event, capability: import("../shared/media-candidates").MediaCapability) => mediaCatalog.list(capability));
 
   registerDesktopCommand(IPC_CHANNELS.candidateModelSave, saveManagedCandidateModel);
 
@@ -11636,14 +13346,15 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(
     IPC_CHANNELS.candidateModelBulkImport,
-    async (providerId: unknown, modelIds: unknown) => {
+    async (providerId: unknown, modelIds: unknown, endpointId?: string) => {
       if (typeof providerId !== "string" || !providerId.trim()) {
         throw new Error("Provider id is required.");
       }
       if (!Array.isArray(modelIds) || !modelIds.every((id) => typeof id === "string")) {
         throw new Error("Model ids must be a string array.");
       }
-      const results = providerStore.bulkImportCandidateModels(providerId.trim(), modelIds as string[]);
+      const results = providerStore.bulkImportCandidateModels(providerId.trim(), modelIds as string[], endpointId);
+      moriAssistantManager?.notifyAllOperatorsChanged();
       emitSettingsUpdated();
       return results;
     },
@@ -11690,11 +13401,11 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateSave, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
-      throw new Error("子代理模板配置不能为空。");
+      throw new Error("SubAgents 模板配置不能为空。");
     }
     const template = payload as AgentTemplate;
     if (typeof template.id !== "string") {
-      throw new Error("子代理模板 id 不能为空。");
+      throw new Error("SubAgents 模板 id 不能为空。");
     }
     assertCanWriteAgentTemplateId(template.id);
     const saved = agentOrchestrationStore.saveAgentTemplate(template);
@@ -11704,7 +13415,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateDelete, async (templateId: unknown) => {
     if (typeof templateId !== "string" || !templateId.trim()) {
-      throw new Error("子代理模板 id 不能为空。");
+      throw new Error("SubAgents 模板 id 不能为空。");
     }
     assertCanWriteAgentTemplateId(templateId);
     agentOrchestrationStore.deleteAgentTemplate(templateId);
@@ -11724,10 +13435,10 @@ async function registerIpcHandlers(): Promise<void> {
       return !template.builtIn && template.source !== "built_in" && template.source !== "derived";
     });
     if (templates.length === 0) {
-      throw new Error("没有可导出的子代理模板。");
+      throw new Error("没有可导出的 SubAgents 模板。");
     }
     const result = await dialog.showSaveDialog({
-      title: "导出子代理模板",
+      title: "导出 SubAgents 模板",
       defaultPath: `eco-agent-templates-${new Date().toISOString().slice(0, 10)}.json`,
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -11749,7 +13460,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateImport, async () => {
     const result = await dialog.showOpenDialog({
-      title: "导入子代理模板",
+      title: "导入 SubAgents 模板",
       properties: ["openFile"],
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -11809,41 +13520,6 @@ async function registerIpcHandlers(): Promise<void> {
     workflowSettingsStore.clearDefaultMainAgentPromptReference(trimmed);
     projectOrchestrationSettingsStore.clearMainAgentPromptReference(trimmed);
     agentOrchestrationStore.deleteMainAgentPrompt(trimmed);
-    emitSettingsUpdated();
-    return { ok: true as const };
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.subagentOrchestrationSave, async (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
-      throw new Error("子代理编排不能为空。");
-    }
-    const orchestration = payload as SubagentOrchestrationResource;
-    if (typeof orchestration.id !== "string" || !orchestration.id.trim()) {
-      throw new Error("子代理编排 id 不能为空。");
-    }
-    for (const agent of orchestration.agents ?? []) {
-      if (agent.enabled &&
-        providerStore.getProviderWithSecret(agent.modelRef.providerId)?.authMethod === "chatgpt_subscription" &&
-        !agent.modelRef.accountId?.trim()) {
-        throw new Error(`${agent.displayName || agent.agentKey} 的 ChatGPT OAuth 模型尚未选择账号，请先选择账号和模型。`);
-      }
-      resolveUpstreamApiCompat(
-        agent.modelRef.apiCompat,
-        providerStore.getProviderWithSecret(agent.modelRef.providerId)?.apiCompat,
-      );
-    }
-    const saved = agentOrchestrationStore.saveSubagentOrchestration(orchestration);
-    emitSettingsUpdated();
-    return saved;
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.subagentOrchestrationDelete, async (orchestrationId: unknown) => {
-    if (typeof orchestrationId !== "string" || !orchestrationId.trim()) {
-      throw new Error("子代理编排 id 不能为空。");
-    }
-    agentOrchestrationStore.deleteSubagentOrchestration(orchestrationId);
-    workflowSettingsStore.clearDefaultSubagentOrchestrationReference(orchestrationId);
-    projectOrchestrationSettingsStore.clearSubagentOrchestrationReference(orchestrationId);
     emitSettingsUpdated();
     return { ok: true as const };
   });
@@ -12083,7 +13759,10 @@ async function registerIpcHandlers(): Promise<void> {
     if (typeof payload !== "string" || !payload.trim()) {
       throw new Error("Invalid project orchestration settings workspace path.");
     }
-    return projectOrchestrationSettingsStore.get(payload);
+    const settings = projectOrchestrationSettingsStore.get(payload);
+    return { ...settings, harnessSelections: liveHarnessSelections(settings.harnessSelections),
+      ...(settings.orchestrationSelection
+        ? { orchestrationSelection: withoutRetiredSubagentSelection(settings.orchestrationSelection) } : {}) };
   });
 
   registerDesktopCommand(IPC_CHANNELS.projectOrchestrationSettingsSave, async (payload: unknown) => {
@@ -12102,7 +13781,7 @@ async function registerIpcHandlers(): Promise<void> {
         !isOrchestrationSelection(payload.orchestrationSelection)) {
       throw new Error("Invalid project orchestration settings.");
     }
-    const orchestrationSelection = payload.orchestrationSelection;
+    const orchestrationSelection = withoutRetiredSubagentSelection(payload.orchestrationSelection);
     if (coreKind) {
       const settings = getModelSettingsSnapshot();
       assertHarnessOrchestrationSelection(coreKind, settings, orchestrationSelection);
@@ -12110,14 +13789,127 @@ async function registerIpcHandlers(): Promise<void> {
     return projectOrchestrationSettingsStore.save({ workspacePath, ...(coreKind ? { coreKind } : {}), orchestrationSelection });
   });
 
-  registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => workflowSettingsStore.get());
+  // Only the primary Mori renderer can manage user roles through these IPC channels.
+  for (const [channel, handler] of [
+    [IPC_CHANNELS.moriSubagentRoleList, () => moriSubagentRoleStore.list()],
+    [IPC_CHANNELS.moriSubagentRoleSave, (value: unknown) => {
+      const saved = moriSubagentRoleStore.save(value);
+      emitSettingsUpdated();
+      return saved;
+    }],
+    [IPC_CHANNELS.moriSubagentRoleDelete, (id: unknown) => {
+      moriSubagentRoleStore.delete(id);
+      emitSettingsUpdated();
+    }],
+  ] as const) {
+    ipcMain.handle(channel, (event, input: unknown) => {
+      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error("SubAgents roles can only be managed from the main Mori window.");
+      }
+      return handler(input);
+    });
+  }
+  const loadProjectSubagentSettings = async (payload: unknown, includeMobileChoices = false) => {
+    const request = parseProjectSubagentSettingsRequest(payload);
+    // The visible roster and prior choices come from SQLite immediately. A
+    // cold main-model disk cache is hydrated independently of this IPC reply.
+    if (request.coreKind === "codex" && !getCodexModelCatalogService().getLoadedModels().length)
+      hydrateSharedCodexCatalogForSubagents();
+    return readProjectSubagentSettings(request, includeMobileChoices);
+  };
+
+  const sessionSubagentSettingsBusy = (thread: ThreadSummary) =>
+    thread.status === "running" || thread.status === "queued" ||
+    thread.status === "awaiting_plan" || threadRunPreparations.has(thread.id) ||
+    (thread.coreKind === "pi" && activeRunRuntimeState.hasRun(thread.id));
+
+  const saveProjectSubagentSettings = async (payload: unknown, includeMobileChoices = false) => {
+    const request = parseProjectSubagentSettingsRequest(payload);
+    if (!isRecord(payload) || typeof payload.expectedRevision !== "number") throw new Error("SubAgents 配置缺少版本。");
+    const nativeId = request.threadId && request.coreKind === "codex" ? codexThreadMap.getCodexThreadId(request.threadId) : undefined;
+    const restoring = payload.restoreAppliedCodex === true;
+    const priorApplied = restoring && nativeId
+      ? projectSubagentSettingsStore.getPreviousAppliedCodex(request, nativeId) : undefined;
+    if (restoring && !priorApplied) throw new Error("没有可以恢复的上一次 Codex SubAgents 配置；当前配置没有改变。");
+    const roles = priorApplied?.roles ?? parseProjectSubagentRoles(payload.roles);
+    const capability = projectSubagentCapability(request.coreKind);
+    if (!roles || (request.coreKind === "codex" ? !capability.canSelectRoles : !capability.canEditModels)) {
+      throw new Error("此对话不支持这项 SubAgents 修改；未更改原有配置。");
+    }
+    const thread = request.threadId ? conversationStore.getThread(request.threadId) : undefined;
+    if (thread && sessionSubagentSettingsBusy(thread)) {
+      throw new Error("请等待当前运行结束后再修改 SubAgents。");
+    }
+    const view = readProjectSubagentSettings(request);
+    if (request.coreKind === "codex" && request.threadId && !view.capability.canEditExistingCodexSession) {
+      // Cutting off a failed child is safe on a live native roster: its TOML
+      // and session identity do not change, but future gates never grant it.
+      // No additions, re-enabling, model changes, or unrelated row edits.
+      if (!view.capability.canDisableUnavailableRoles ||
+          !canDisableUnavailableCodexSubagents(view.roles, roles, view.issues)) {
+        throw new Error("已开始的 Codex 对话只能停用不可用的角色。更换角色模型请在新对话中设置。");
+      }
+    }
+    if (priorApplied && !view.capability.canEditExistingCodexSession)
+      throw new Error("请等 Codex 会话和子代理都空闲后再恢复 SubAgents。");
+    const normalized = normalizeProjectSubagentRoleEdits(request, view, roles, thread, Boolean(priorApplied));
+    const prior = request.threadId && (request.coreKind === "codex" || request.coreKind === "pi" || request.coreKind === "claude")
+      ? projectSubagentSettingsStore.get(request) : undefined;
+    const frozen = request.threadId && request.coreKind === "codex"
+      ? priorApplied?.codexRoleDefinitions ?? freezeCodexSessionRoleDefinitions(normalized, view.definitions, prior?.codexRoleDefinitions)
+      : request.threadId && request.coreKind === "pi"
+        ? freezePiSessionRoleDefinitions(normalized, view.definitions, prior?.piRoleDefinitions)
+        : request.threadId && request.coreKind === "claude" ? freezePiSessionRoleDefinitions(normalized, view.definitions, prior?.claudeRoleDefinitions) : undefined;
+    const changedFeatures = normalized.some(role =>
+      JSON.stringify(role.disabledCodexFeatures) !== JSON.stringify(view.roles.find(previous => previous.roleId === role.roleId)?.disabledCodexFeatures));
+    if (thread && request.coreKind === "codex" && view.capability.canEditExistingCodexSession) {
+      if (codexSubagentRosterEdits.has(thread.id)) throw new Error("这个会话的 SubAgents 正在保存，请稍后再试。");
+      codexSubagentRosterEdits.add(thread.id);
+      try {
+        if (view.revision !== payload.expectedRevision) throw new Error("SubAgents 已改变，请重新打开。");
+        await assertPinnedCodexSubagentCapabilities();
+        await prepareCodexSubagentRosterReload(thread.id);
+        const latest = conversationStore.getThread(thread.id);
+        if (!latest || !codexSubagentSessionIsIdle(latest) || latest.coreKind !== "codex" ||
+            JSON.stringify(latest.runtimeConfig) !== JSON.stringify(thread.runtimeConfig) ||
+            (priorApplied && codexThreadMap.getCodexThreadId(thread.id) !== nativeId))
+          throw new Error("Codex 会话或模型配置已改变；这次没有保存名单。");
+        projectSubagentSettingsStore.save(request, normalized, payload.expectedRevision, frozen);
+      } finally {
+        codexSubagentRosterEdits.delete(thread.id);
+      }
+    } else {
+      if (changedFeatures && request.coreKind === "codex") await assertPinnedCodexSubagentCapabilities();
+      projectSubagentSettingsStore.save(request, normalized, payload.expectedRevision, frozen);
+    }
+    const saved = readProjectSubagentSettings(request, includeMobileChoices);
+    emitSettingsUpdated();
+    return saved;
+  };
+
+  registerDesktopCommand(IPC_CHANNELS.projectSubagentSettingsGet, (payload: unknown) => loadProjectSubagentSettings(payload));
+  registerDesktopCommand(IPC_CHANNELS.projectSubagentSettingsSave, (payload: unknown) => saveProjectSubagentSettings(payload));
+  const mobileSubagentSettings = createThreadSubagentSettingsRpc({
+    getThread: id => conversationStore.getThread(id),
+    isBusy: id => {
+      const thread = conversationStore.getThread(id);
+      return !thread || sessionSubagentSettingsBusy(thread);
+    },
+    get: scope => loadProjectSubagentSettings(scope, true),
+    save: update => saveProjectSubagentSettings(update, true),
+  });
+  registerDesktopCommand(IPC_CHANNELS.threadSubagentSettingsGet, mobileSubagentSettings.get);
+  registerDesktopCommand(IPC_CHANNELS.threadSubagentSettingsSave, mobileSubagentSettings.save);
+  registerDesktopCommand(IPC_CHANNELS.threadSubagentDraft, previewMobileSubagentDraft);
+
+  registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => projectLiveWorkflowDefaults(workflowSettingsStore.get()));
 
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsSave, async (payload: unknown) => {
     if (!isWorkflowSettingsSnapshot(payload)) {
       throw new Error("Invalid workflow settings.");
     }
     const previous = workflowSettingsStore.get();
-    const normalized = normalizeWorkflowSettingsSnapshot(payload);
+    const normalized = projectLiveWorkflowDefaults(normalizeWorkflowSettingsSnapshot(payload));
     for (const selection of [normalized.defaultAuxiliaryModel, normalized.defaultVisionModel]) {
       if (selection)
         resolveUpstreamApiCompat(
@@ -12133,7 +13925,7 @@ async function registerIpcHandlers(): Promise<void> {
       for (const coreKind of ["codex", "claude", "pi"] as const) {
         const selection = normalized.harnessSelections[coreKind];
         if (!selection || JSON.stringify(selection) === JSON.stringify(previous.harnessSelections?.[coreKind])) continue;
-        assertHarnessOrchestrationSelection(coreKind, settings, selection);
+        assertHarnessOrchestrationSelection(coreKind, settings, withoutRetiredSubagentSelection(selection));
       }
     }
     // Older clients omit this device preference when saving other workflow settings.
@@ -12966,48 +14758,47 @@ async function registerIpcHandlers(): Promise<void> {
   });
 
   registerDesktopCommand(IPC_CHANNELS.asrSettingsGet, async () => asrSettingsStore.get());
-  registerDesktopCommand(IPC_CHANNELS.asrSettingsSave, async (payload: unknown) => {
+  function asrPreference(payload: unknown) {
     if (!payload || typeof payload !== "object") throw new Error("Invalid ASR settings.");
     const value = payload as Record<string, unknown>;
-    if (
-      value.apiMode !== undefined &&
-      value.apiMode !== "chat_completions" &&
-      value.apiMode !== "audio_transcriptions" &&
-      value.apiMode !== "doubao"
-    ) {
-      throw new Error("Invalid ASR API mode.");
+    if (value.promptOnly === true) {
+      if (
+        typeof value.systemPrompt !== "string" ||
+        ["candidateModelId", "disconnect", "endpoint", "model", "apiMode", "apiKey"].some(
+          (key) => value[key] !== undefined,
+        )
+      ) {
+        throw new Error("Invalid ASR prompt-only request.");
+      }
+      return { promptOnly: true as const, systemPrompt: value.systemPrompt };
     }
-    const saved = asrSettingsStore.save({
-      endpoint: typeof value.endpoint === "string" ? value.endpoint : "",
-      ...(value.apiMode ? { apiMode: value.apiMode } : {}),
-      model: typeof value.model === "string" ? value.model : "",
-      systemPrompt: typeof value.systemPrompt === "string" ? value.systemPrompt : "",
-      ...(typeof value.apiKey === "string" ? { apiKey: value.apiKey } : {}),
-    });
-    return saved;
-  });
+    const systemPrompt = typeof value.systemPrompt === "string" ? value.systemPrompt : "";
+    if (value.disconnect === true && value.candidateModelId === undefined) return { disconnect: true, systemPrompt };
+    if (value.disconnect !== undefined && value.disconnect !== false) {
+      throw new Error("Invalid ASR disconnect request.");
+    }
+    if (typeof value.candidateModelId !== "string" || !value.candidateModelId.trim()) {
+      throw new Error("请先在语音输入中选择服务商提供的识别模型。");
+    }
+    // Never accept renderer-supplied credentials, endpoints or protocol overrides.
+    return {
+      candidateModelId: value.candidateModelId.trim(),
+      systemPrompt,
+    };
+  }
+  registerDesktopCommand(IPC_CHANNELS.asrSettingsSave, async (payload: unknown) =>
+    asrSettingsStore.save(asrPreference(payload)),
+  );
   registerDesktopCommand(IPC_CHANNELS.asrProfilesList, async () => asrSettingsStore.listProfiles());
   registerDesktopCommand(IPC_CHANNELS.asrProfileSave, async (payload: unknown) => {
-    if (!payload || typeof payload !== "object") throw new Error("Invalid ASR profile.");
+    const preference = asrPreference(payload);
     const value = payload as Record<string, unknown>;
-    if (
-      value.apiMode !== undefined &&
-      value.apiMode !== "chat_completions" &&
-      value.apiMode !== "audio_transcriptions" &&
-      value.apiMode !== "doubao"
-    ) {
-      throw new Error("Invalid ASR API mode.");
-    }
-    const saved = asrSettingsStore.saveProfile({
+    if (value.id !== undefined && typeof value.id !== "string") throw new Error("Invalid ASR profile ID.");
+    return asrSettingsStore.saveProfile({
       ...(typeof value.id === "string" ? { id: value.id } : {}),
       name: typeof value.name === "string" ? value.name : "",
-      endpoint: typeof value.endpoint === "string" ? value.endpoint : "",
-      ...(value.apiMode ? { apiMode: value.apiMode } : {}),
-      model: typeof value.model === "string" ? value.model : "",
-      systemPrompt: typeof value.systemPrompt === "string" ? value.systemPrompt : "",
-      ...(typeof value.apiKey === "string" ? { apiKey: value.apiKey } : {}),
+      ...preference,
     });
-    return saved;
   });
   registerDesktopCommand(IPC_CHANNELS.asrProfileDelete, async (payload: unknown) => {
     if (
@@ -13040,21 +14831,36 @@ async function registerIpcHandlers(): Promise<void> {
     return asrSettingsStore.saveInputDevice(inputDeviceId === undefined ? {} : { inputDeviceId });
   });
   registerDesktopCommand(IPC_CHANNELS.asrSettingsGetStatus, async () => asrSettingsStore.getStatus());
-  registerDesktopCommand(IPC_CHANNELS.asrSettingsGetClientConfig, async () => {
-    const config = asrSettingsStore.getClientConfig();
-    if (!config) throw new Error("ASR 尚未配置 API key。");
-    return config;
+  // Client configs contain credentials and deliberately have no IPC handler.
+  const asrRequests = new Map<string, AbortController>();
+  registerDesktopCommand(IPC_CHANNELS.asrTranscribeCancel, async (requestId: unknown) => {
+    if (typeof requestId !== "string") throw new Error("Invalid ASR request ID.");
+    asrRequests.get(requestId)?.abort();
   });
   registerDesktopCommand(IPC_CHANNELS.asrTranscribe, async (payload: unknown) => {
     const value = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : undefined;
     const audioWavBase64 = typeof value?.audioWavBase64 === "string" ? value.audioWavBase64 : "";
-    if (value?.profileId !== undefined && typeof value.profileId !== "string") {
-      throw new Error("Invalid ASR profile ID.");
+    for (const field of ["profileId", "candidateModelId", "targetId", "requestId"]) {
+      const id = value?.[field];
+      if (id !== undefined && (typeof id !== "string" || !id.trim() || id.length > 512)) {
+        throw new Error(`Invalid ASR ${field}.`);
+      }
     }
+    const requestId = typeof value?.requestId === "string" ? value.requestId : undefined;
+    if (requestId && asrRequests.has(requestId)) throw new Error("Duplicate ASR request ID.");
     const profileId = typeof value?.profileId === "string" ? value.profileId : undefined;
-    const config = asrSettingsStore.getClientConfig(profileId);
-    if (!config) throw new Error("请先在设置中配置 ASR API key。");
-    return transcribeAsr(config, { audioWavBase64 });
+    const config = asrSettingsStore.getClientConfig(profileId, {
+      ...(typeof value?.candidateModelId === "string" ? { candidateModelId: value.candidateModelId } : {}),
+      ...(typeof value?.targetId === "string" ? { targetId: value.targetId } : {}),
+    });
+    if (!config) throw new Error("请先在语音输入设置中选择识别模型。");
+    const controller = new AbortController();
+    if (requestId) asrRequests.set(requestId, controller);
+    try {
+      return await transcribeAsr(config, { audioWavBase64 }, { signal: controller.signal });
+    } finally {
+      if (requestId) asrRequests.delete(requestId);
+    }
   });
 
   registerDesktopCommand(IPC_CHANNELS.storageGetUsage, async () => {
@@ -13325,7 +15131,13 @@ async function registerIpcHandlers(): Promise<void> {
               }
               const thread = conversationStore.getThread(threadId);
               await cleanupThreadExternalState(threadId, options);
-              conversationStore.deleteThread(threadId);
+              conversationStore.deleteThread(threadId, (db) => {
+                new CodexLoginLifecycleStore(db).markPermanent(threadId);
+                new ProjectSubagentSettingsStore(db).deletePiThreadScope(threadId);
+                new ProjectSubagentSettingsStore(db).deleteClaudeThreadScope(threadId);
+                new ProjectSubagentSettingsStore(db).deleteScheduledDraftLaunch(threadId);
+              });
+              finishLocalCodexDeletion(threadId);
               schedulingService?.threadDeleted(threadId);
               clearThreadRuntimeMemory(threadId);
               emitThreadEvent(
@@ -13446,46 +15258,58 @@ async function registerIpcHandlers(): Promise<void> {
     return getGitWorkingTreeStatus(record.workspacePath, runGitCommand);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.gitGenerateCommitMessage, async (payload: unknown) => {
-    if (!isGitGenerateCommitMessageRequest(payload)) {
-      throw new Error("Invalid git generate commit message request.");
-    }
-    const requestId = payload.requestId?.trim();
-    return handleGitGenerateCommitMessage(payload, {
+  // Remote callers keep generation, but no remote command can cancel a local window's job.
+  desktopEventCenter.registerCommand(IPC_CHANNELS.gitGenerateCommitMessage, ([payload]) =>
+    asGitCommitMessageReply(async () => {
+      if (!isGitGenerateCommitMessageRequest(payload)) throw new Error("Invalid git generation request.");
+      return handleGitGenerateCommitMessage(payload, {
+        providerStore, agentOrchestrationStore, gitSettingsStore, pricingCache, run: runGitCommand,
+      });
+    }),
+  );
+  ipcMain.handle(IPC_CHANNELS.gitGenerateCommitMessage, (event, payload: unknown) =>
+    asGitCommitMessageReply(async () => {
+      if (!isGitGenerateCommitMessageRequest(payload) || !isGitCommitRequestId(payload.requestId)) {
+        throw new Error("Invalid git generation request.");
+      }
+      const requestId = payload.requestId;
+      const sender = event.sender;
+      const job = gitCommitGenerations.start(sender.id, requestId);
+      if (!job) throw new Error("Duplicate git generation request.");
+      const cancelOnDestroy = () => { job.cancel(); };
+      sender.once("destroyed", cancelOnDestroy);
+      sender.once("render-process-gone", cancelOnDestroy);
+      try {
+        return await handleGitGenerateCommitMessage(payload, {
+          providerStore, agentOrchestrationStore, gitSettingsStore, pricingCache, run: runGitCommand,
+          signal: job.signal,
+          onCommitMessageDelta(text) {
+            if (job.signal.aborted || sender.isDestroyed()) return;
+            const ownerWindow = BrowserWindow.fromWebContents(sender);
+            if (ownerWindow) sendToLiveRenderer(ownerWindow, IPC_CHANNELS.gitGenerateCommitMessageDelta, { requestId, text });
+          },
+        });
+      } finally {
+        sender.off("destroyed", cancelOnDestroy);
+        sender.off("render-process-gone", cancelOnDestroy);
+        job.finish();
+      }
+    }),
+  );
+  ipcMain.handle(IPC_CHANNELS.gitCancelCommitMessage, (event, payload: unknown) => {
+    if (!isRecord(payload) || !isGitCommitRequestId(payload.requestId)) return false;
+    return gitCommitGenerations.cancel(event.sender.id, payload.requestId);
+  });
+
+  const listChatModelOptions = async (payload: unknown) =>
+    handleGitListCommitModelOptions(parseGitListCommitModelOptionsRequest(payload), {
       providerStore,
       agentOrchestrationStore,
       gitSettingsStore,
       pricingCache,
-      run: runGitCommand,
-      ...(requestId && {
-        onCommitMessageDelta: (text) => {
-          broadcastGitCommitMessageDelta(requestId, text);
-        },
-      }),
     });
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.gitListCommitModelOptions, async (payload: unknown) => {
-    return handleGitListCommitModelOptions(parseGitListCommitModelOptionsRequest(payload), {
-      providerStore,
-      agentOrchestrationStore,
-      gitSettingsStore,
-      pricingCache,
-    });
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.approvalListModelOptions, async (payload: unknown) => {
-    return handleGitListCommitModelOptions(
-      parseGitListCommitModelOptionsRequest(payload),
-      {
-        providerStore,
-        agentOrchestrationStore,
-        gitSettingsStore,
-        pricingCache,
-      },
-      "approval",
-    );
-  });
+  registerDesktopCommand(IPC_CHANNELS.gitListCommitModelOptions, listChatModelOptions);
+  registerDesktopCommand(IPC_CHANNELS.approvalListModelOptions, listChatModelOptions);
 
   registerDesktopCommand(IPC_CHANNELS.gitSaveCommitModelPreference, async (payload: unknown) => {
     return handleGitSaveCommitModelPreference(parseGitSaveCommitModelPreferenceRequest(payload), {
@@ -13549,22 +15373,6 @@ async function registerIpcHandlers(): Promise<void> {
     return { output: result.output };
   });
 
-  registerDesktopCommand(IPC_CHANNELS.proxyBridgeSettingsGet, async () => proxyBridgeSettingsStore.get());
-
-  registerDesktopCommand(IPC_CHANNELS.proxyBridgeSettingsSave, async (payload: unknown) => {
-    if (!isProxyBridgeSettingsSnapshot(payload)) {
-      throw new Error("Invalid proxy bridge settings.");
-    }
-    const saved = proxyBridgeSettingsStore.save(normalizeProxyBridgeSettingsSnapshot(payload));
-    // Hot-apply to running gateway/bridge.
-    try {
-      await ensureGlobalEcoGateway();
-    } catch {
-      // Gateway may not be up yet; settings apply on next ensure.
-    }
-    return saved;
-  });
-
   registerDesktopCommand(IPC_CHANNELS.integratedWebSearchSettingsGet, async () =>
     integratedWebSearchSettingsStore.get(),
   );
@@ -13602,7 +15410,10 @@ async function registerIpcHandlers(): Promise<void> {
             contextMonitor.isCompactInFlight(thread.id)) };
     });
   });
+  registerDesktopCommand(IPC_CHANNELS.worktreeManagedForceReview, async (payload: unknown) =>
+    threadWorktrees.prepareManagedForceDelete(parseWorktreeActionRequest(payload)));
   for (const [channel, action] of [
+    [IPC_CHANNELS.worktreeManagedForceDelete, "force"],
     [IPC_CHANNELS.worktreeManagedCleanup, "cleanup"],
     [IPC_CHANNELS.worktreeManagedForget, "forget"],
     [IPC_CHANNELS.worktreeManagedConfirmMerged, "confirm"],
@@ -13612,7 +15423,8 @@ async function registerIpcHandlers(): Promise<void> {
       return withThreadWorkLocationMutation(request.threadId, async () => {
         await assertWorktreeIdle(request.worktreeId);
         try {
-          return action === "cleanup" ? await threadWorktrees.cleanupManaged(request)
+          return action === "force" ? await threadWorktrees.forceDeleteManaged(request)
+            : action === "cleanup" ? await threadWorktrees.cleanupManaged(request)
             : action === "forget" ? await threadWorktrees.forgetManaged(request)
             : await threadWorktrees.confirmManagedMerged(request);
         } finally {
@@ -13823,6 +15635,13 @@ async function registerIpcHandlers(): Promise<void> {
     centerServerClient.getSyncStatus(),
   );
 
+  // These personal labels are visible only in the signed-in desktop's own settings.
+  ipcMain.handle(IPC_CHANNELS.centerServerDiagnoseVaultCredentials, async (event) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw new Error("Credential diagnosis is available only in desktop settings.");
+    return centerServerClient.diagnoseVaultCredentials();
+  });
+
   registerDesktopCommand(IPC_CHANNELS.centerServerUnlockVaultWithPassword, async (password: string) => {
     if (typeof password !== "string") {
       throw new Error("password is required.");
@@ -13870,7 +15689,9 @@ async function registerIpcHandlers(): Promise<void> {
     return centerServerClient.getVaultStatus();
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadStart, (payload: ThreadStartRequest) => startNewThread(payload));
+  registerDesktopCommand(IPC_CHANNELS.threadStart,
+    (payload: ThreadStartRequest) => startNewThread(payload, { fromInteractiveComposer: true, allowSubagentMention: true }),
+    (payload: ThreadStartRequest) => startNewThread(payload, { fromInteractiveComposer: true, allowDraftSubagents: true }));
 
   registerDesktopCommand(IPC_CHANNELS.clarificationGetPending, async (threadId: unknown) => {
     if (typeof threadId !== "string" || !threadId.trim()) {
@@ -14173,7 +15994,7 @@ function enqueueThreadFollowUpCommand(
         if (!threadAcceptsLiveFollowUp(thread.id, thread.status)) {
           throw new Error("Thread is not accepting queued follow-up messages.");
         }
-        const followUpPendingActivityLineId = `follow-up:${randomUUID()}`;
+            const followUpPendingActivityLineId = `follow-up:${randomUUID()}`;
         const persistedAttachments = request.attachments?.length
           ? await promptImageFileStore.persistMessageAttachments(
               thread.id,
@@ -14208,6 +16029,8 @@ function enqueueThreadFollowUpCommand(
           !contextMonitor.isCompactInFlight(thread.id) &&
           (request.priority === "escalated" ||
             (coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId) && deliveryMode === "steer"));
+        const queueRoster = request.principalId === "desktop-local" && !isAsyncAnswer
+          ? captureCodexLiveQueueRoster(conversationStore.getThread(thread.id) ?? thread) : undefined;
         const followUp = conversationStore.enqueueThreadFollowUp({
           threadId: thread.id,
           prompt: request.prompt,
@@ -14225,6 +16048,7 @@ function enqueueThreadFollowUpCommand(
           ...metadata,
         });
 
+        codexLiveQueueRosters.remember(followUp.id, queueRoster);
         if (contextMonitor.isCompactInFlight(thread.id) || (queuePaused && !isAsyncAnswer) || deliveryMode === "queue") {
           // Compaction accepts messages, but delivery waits for a safe boundary.
           emitThreadFollowUpEvent(followUp, "thread.follow_up.queued", formatFollowUpQueuedMessage(followUp));
@@ -14238,6 +16062,7 @@ function enqueueThreadFollowUpCommand(
           if (current.status === "queued") {
             emitThreadFollowUpEvent(current, "thread.follow_up.queued", formatFollowUpQueuedMessage(current));
           }
+          if (current.status !== "queued") codexLiveQueueRosters.forget(followUp.id);
           return buildThreadFollowUpMutationResult(current);
         }
 
@@ -14249,6 +16074,7 @@ function enqueueThreadFollowUpCommand(
           emitThreadFollowUpEvent(settled, "thread.follow_up.queued", formatFollowUpQueuedMessage(settled));
           if (isAsyncAnswer) void drainQueuedThreadFollowUpsAfterRun(thread.id);
         }
+        if (settled.status !== "queued") codexLiveQueueRosters.forget(followUp.id);
         return buildThreadFollowUpMutationResult(settled);
       },
     },
@@ -14469,6 +16295,7 @@ function registerRemainingDesktopCommands(): void {
             editingThreadFollowUpByThread.delete(request.threadId);
             void drainQueuedThreadFollowUpsAfterRun(request.threadId);
           }
+          codexLiveQueueRosters.forget(followUp.id);
           emitThreadFollowUpEvent(followUp, "thread.follow_up.cancelled", "已取消排队的后续消息。");
           return buildThreadFollowUpMutationResult(followUp);
         },
@@ -14537,6 +16364,10 @@ function registerRemainingDesktopCommands(): void {
           if (!followUp) {
             throw new Error("Pending follow-up was not found or cannot be updated.");
           }
+          codexLiveQueueRosters.forget(followUp.id);
+          if (request.principalId === "desktop-local")
+            codexLiveQueueRosters.remember(followUp.id,
+              captureCodexLiveQueueRoster(conversationStore.getThread(thread.id) ?? thread));
           if (editingThreadFollowUpByThread.get(request.threadId) === followUp.id) {
             editingThreadFollowUpByThread.delete(request.threadId);
             void drainQueuedThreadFollowUpsAfterRun(request.threadId);
@@ -14569,6 +16400,7 @@ function registerRemainingDesktopCommands(): void {
         pendingEscalatedFollowUpDrain.delete(threadId);
         pendingMidTurnFollowUpGuides.delete(threadId);
         threadFollowUpQueueControl.stopped(threadId);
+        clearClaudeProjectSubagentGate(threadId);
         threadRunPreparations.cancel(threadId);
         autoPauseFollowUpQueueWhenQueuedRemain(threadId);
         const owner = conversationStore.getThread(threadId)?.coreKind;
@@ -14668,6 +16500,7 @@ function parseWorktreeActionRequest(payload: unknown): ThreadWorktreeActionReque
     worktreeId: readRequiredString(payload.worktreeId, "Worktree id is required."),
     ...(typeof payload.expectedBranchCommit === "string" ? { expectedBranchCommit: payload.expectedBranchCommit } : {}),
     ...(typeof payload.expectedTargetCommit === "string" ? { expectedTargetCommit: payload.expectedTargetCommit } : {}),
+    ...(typeof payload.expectedForceReview === "string" ? { expectedForceReview: payload.expectedForceReview } : {}),
   };
 }
 function assertThreadWorkLocationIdle(threadId: string, allowDeleted = false): void {
@@ -14809,7 +16642,7 @@ async function resolveSelectedModelOutputOptions(
   const candidate = providerStore
     .listStatelessModelCandidates(selection.providerId)
     .find((entry) => entry.id === selection.candidateModelId);
-  if (!provider || !candidate || candidate.apiCompat === "system_one") return baseOptions;
+  if (!provider || !candidate || !supportsModelCapability(candidate, "chat", provider.apiCompat)) return baseOptions;
   const resolved = await pricingCache.resolveContextLimit(
     candidate.baseUrl ?? provider.baseUrl,
     candidate.modelId,
@@ -14824,15 +16657,61 @@ async function resolveSelectedModelOutputOptions(
   };
 }
 
+function codexTitleTask(thread: ThreadSummary) {
+  if ((thread.codexTitleStep ?? 0) >= CODEX_TITLE_LAST_STEP) return;
+  const rootId = codexThreadMap.getCodexThreadId(thread.id);
+  const client = rootId && getOwnedCodexRuntimeClientForThread(rootId);
+  const accountId = codexAccountIdForThread(thread);
+  const auxiliary = thread.runtimeConfig?.auxiliaryModel;
+  if (!rootId || !client || !accountId) return;
+  const isCurrent = () => {
+    const current = conversationStore.getThread(thread.id);
+    return !!current && usesChatGptLogin(current) && shouldReplaceAutoThreadTitle(current.title)
+      && JSON.stringify(current.runtimeConfig?.auxiliaryModel) === JSON.stringify(auxiliary)
+      && codexAccountIdForThread(current) === accountId && codexThreadMap.getCodexThreadId(thread.id) === rootId
+      && getOwnedCodexRuntimeClientForThread(rootId) === client;
+  };
+  return {
+    isCurrent,
+    run: async () => {
+      const release = retainCodexRuntimeClient(client);
+      try {
+        return await runCodexTitleAttempts({
+          previousStep: thread.codexTitleStep ?? 0,
+          reserve: (previous, next) => conversationStore.reserveCodexTitleStep(thread.id, previous, next),
+          isCurrent,
+          ...(auxiliary ? {
+            auxiliary: async (structured: boolean) => {
+              const options = await resolveSelectedModelOutputOptions(auxiliary);
+              if (!isCurrent()) return;
+              const route = resolveAuxiliaryModelRoute(auxiliary, providerStore, options);
+              return requestSingleAuxiliaryTitle(route, thread.prompt, structured);
+            },
+          } : {}),
+          luna: () => generateCodexSessionTitle({
+            client, rootId, accountId, prompt: thread.prompt, isCurrent,
+            cwd: thread.workLocation?.worktree?.worktreePath ?? thread.workspacePath,
+            onUsage: recordAccountUsage,
+          }),
+        });
+      } finally {
+        release();
+      }
+    },
+  };
+}
+
 function scheduleThreadTitleSummary(threadId: string): boolean {
   const thread = conversationStore.getThread(threadId);
   if (
     !thread ||
-    !thread.runtimeConfig?.auxiliaryModel ||
-    !canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind)
+    !canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind, thread.acpAgentId)
   ) {
     return false;
   }
+  const login = usesChatGptLogin(thread);
+  const loginTask = login ? codexTitleTask(thread) : undefined;
+  if (login ? !loginTask : !thread.runtimeConfig?.auxiliaryModel) return false;
 
   titleGeneratingThreadIds.add(threadId);
   const prompt = thread.prompt;
@@ -14841,6 +16720,7 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
   });
   // Keep the placeholder until the generated title passes parsing and sanitization.
   void (async () => {
+    if (loginTask) return loginTask.run();
     const outputOptions = await resolveSelectedModelOutputOptions(thread.runtimeConfig?.auxiliaryModel);
     const titleRoute = resolveAuxiliaryModelRoute(
       thread.runtimeConfig?.auxiliaryModel,
@@ -14850,6 +16730,7 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
     return summarizeThreadTitle([titleRoute], prompt, fetch);
   })()
     .then((title) => {
+      if (loginTask && (!title || !loginTask.isCurrent())) return;
       if (title) {
         applyThreadTitleSummary(threadId, title);
         return;
@@ -14858,12 +16739,19 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
     })
     .catch((error) => {
       process.stderr.write(`[eco] title summary failed: ${errorMessage(error)}\n`);
+      if (loginTask) {
+        if (loginTask.isCurrent()) emitThreadEvent(threadId, "thread.title_failed", errorMessage(error), "system", false);
+        return;
+      }
       emitThreadTitleFailure(threadId);
     })
     .finally(() => {
       titleGeneratingThreadIds.delete(threadId);
+      const current = conversationStore.getThread(threadId);
+      if (!current) return;
       emitThreadEvent(threadId, "thread.title_generating", "", "system", false, {
         titleGenerating: false,
+        ...(current.codexTitleStep ? { codexTitleStep: current.codexTitleStep } : {}),
       });
     });
   return true;
@@ -14887,6 +16775,12 @@ function captureThreadPlanReady(input: {
     effects: {
       savePendingPlan: (plan) => {
         conversationStore.savePendingPlan(plan);
+        const thread = conversationStore.getThread(input.threadId);
+        if (plan.deferredExitPlanToolUseId && thread && isManagedClaudePlanThread(thread)) {
+          // Publish the same status the approval command will freeze. The old query
+          // cleanup can still be settling; approval waits on that specific run.
+          updateThread(input.threadId, { status: "awaiting_plan", message: "" });
+        }
       },
       emitAwaitingPlan: (event) => {
         emitThreadEvent(event.threadId, "thread.awaiting_plan", event.message, "main", false, {
@@ -15026,6 +16920,7 @@ async function retryDeferredRunCleanupIfNeeded(threadId: string): Promise<void> 
 }
 
 async function finalizeMainThreadRunCleanup(input: FinalizeThreadRunCleanupInput): Promise<void> {
+  clearClaudeProjectSubagentGate(input.threadId);
   await awaitThreadRunUserGates(input.threadId);
   // Async Codex questions are answerable after the run; they never gate the cleanup.
   if (
@@ -15296,6 +17191,7 @@ async function drainPreparedNextQueuedThreadFollowUp(
     return;
   }
 
+  const liveRoster = codexLiveQueueRosters.take(threadId, claimed.map(row => row.id));
   const prompt = buildThreadFollowUpDrainPrompt(claimed);
   const displayPrompt = buildThreadFollowUpDisplayPrompt(claimed);
   const attachments = collectThreadFollowUpAttachments(claimed);
@@ -15310,11 +17206,20 @@ async function drainPreparedNextQueuedThreadFollowUp(
     if (!prompt && attachments.length === 0) {
       throw new Error("排队的后续消息缺少可发送内容。");
     }
+    const scheduledDraft = projectSubagentSettingsStore.getScheduledDraftLaunch(threadId);
+    const v2 = conversationStore.conversationV2();
+    const armedSchedule = scheduledDraft?.messageId && v2AcceptedMessageIds[0] === scheduledDraft.messageId &&
+      isOriginalScheduledSubagentMessage(
+      scheduledDraft.scheduleId, v2AcceptedMessageIds, v2.listUserMessages(threadId),
+      Boolean(v2.latestRun(threadId) || conversationStore.getThreadCoreSession(threadId)),
+    ) ? scheduledDraft : undefined;
     await startThreadContinuation({
       threadId,
       preparationSignal,
       prompt,
       displayPrompt,
+      ...(liveRoster ? { liveCodexQueueRoster: liveRoster } : {}),
+      ...(armedSchedule ? { scheduledDraftSubagents: armedSchedule } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(v2AcceptedMessageIds.length > 0 ? { v2AcceptedMessageIds } : {}),
       requireResumeForInterrupted:
@@ -15505,6 +17410,7 @@ async function discardUnstartedAcpTurn(input: {
 
 function dispatchClaudeThreadStart(input: ThreadCoreStartRunInput): void {
   requireThreadCore(input.thread, "claude", "start a Claude thread");
+  prepareClaudeProjectSubagentGate(input.thread, input.projectSubagentUserText, undefined, input.projectSubagentPickedRoleId);
   const sessionMode = resolveSessionMode(input.thread.runtimeConfig);
   if (sessionMode === "ask") {
     void runAskThread(
@@ -15572,6 +17478,9 @@ async function startPreparedPiThreadRunFromCoordinator(
   );
   const agentRegistry = resolveAgentRuntimeConfigForThread(input.thread);
   signal.throwIfAborted();
+  const gate = preparePiProjectSubagentGate(input.thread, {
+    userText: input.projectSubagentUserText, pickedRoleId: input.projectSubagentPickedRoleId,
+  }, signal);
   await startPiThreadRun(
     {
       thread: input.thread,
@@ -15585,6 +17494,7 @@ async function startPreparedPiThreadRunFromCoordinator(
       ...(Object.keys(prepared.mcpServers).length > 0 ? { mcpServers: prepared.mcpServers } : {}),
       ...(prepared.appendSystemPrompt.length > 0 ? { appendSystemPrompt: prepared.appendSystemPrompt } : {}),
       ...(agentRegistry ? { agentRegistry } : {}),
+      ...(gate ? { projectSubagentTurnGate: gate } : {}),
     },
     piRuntimeOrchestrationDeps(),
   );
@@ -15616,7 +17526,14 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
     roleRoutesForThreadConfig(settings, next);
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
   }
-  const activeThread = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread);
+  const forced = forcedPlanDelegationStore.get(thread.id);
+  const approvedRoleId = forced?.status === "armed" ? forced.agentKey : undefined;
+  const turnIntent: ProjectSubagentTurnIntent = {
+    userText: input.projectSubagentUserText ?? "", pickedRoleId: input.projectSubagentPickedRoleId, approvedRoleId,
+  };
+  const activeThread = applyThreadProjectSubagents(
+    ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread), settings, turnIntent,
+  );
   const threadConfig = activeThread.runtimeConfig;
   if (!threadConfig) {
     throw new Error("Thread runtime configuration is missing.");
@@ -15654,6 +17571,9 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
   const agentRegistry = resolveAgentRuntimeConfigForThread(updated);
   input.preparationSignal?.throwIfAborted();
   await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
+  const gate = preparePiProjectSubagentGate(updated, {
+    userText: input.projectSubagentUserText, pickedRoleId: input.projectSubagentPickedRoleId, approvedRoleId,
+  }, input.preparationSignal);
   const piRuntimePromise = startPiThreadRun(
     {
       thread: updated,
@@ -15667,6 +17587,7 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
       ...(Object.keys(prepared.mcpServers).length > 0 ? { mcpServers: prepared.mcpServers } : {}),
       ...(prepared.appendSystemPrompt.length > 0 ? { appendSystemPrompt: prepared.appendSystemPrompt } : {}),
       ...(agentRegistry ? { agentRegistry } : {}),
+      ...(gate ? { projectSubagentTurnGate: gate } : {}),
       ...(input.preparedRuntimeDispatch ? { runtimeDispatch: input.preparedRuntimeDispatch } : {}),
     },
     piRuntimeOrchestrationDeps(),
@@ -15790,6 +17711,8 @@ async function startAcpThreadContinuation(
   return { thread: activeThread };
 }
 
+const acpChildObservationRecorder = new AcpChildObservationRecorder();
+
 function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOrchestrationDeps {
   const captureSession = (threadId: string, sessionId: string, cwd: string): void => {
     const trimmedSessionId = sessionId.trim();
@@ -15810,7 +17733,25 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     resolveThreadWorktree,
     onMidTurnReady: (threadId) => retryGuidedThreadFollowUp(threadId),
     runThreadRequestOnce: (threadId, phase, signal, run, retryIndex, runtimeDispatch) =>
-      runThreadRequestOnce(threadId, phase, signal, () => run(), retryIndex, runtimeDispatch),
+      runThreadRequestOnce(threadId, phase, signal, run, retryIndex, runtimeDispatch),
+    recordObservedChildActivity: activity => {
+      try {
+        const thread = conversationStore.getThread(activity.threadId);
+        const session = conversationStore.getThreadCoreSession(activity.threadId);
+        if (thread?.coreKind !== "acp" || resolveAcpThreadAgentId(thread) !== activity.acpAgentId ||
+            session?.coreKind !== "acp" || session.externalSessionId !== activity.rootSessionId) return;
+        acpChildObservationRecorder.record(conversationStore.conversationV2(), activity);
+      } catch {
+        // The wire payload can contain user data; don't log the payload or diagnostic text.
+        logEcoDiagThrottled("acp.child-observation-persist-failed", "acp.child-observation-persist-failed", {}, 15_000);
+      } finally {
+        if (activity.event.kind === "detached") acpChildObservationRecorder.forget(activity.agentId);
+      }
+    },
+    hasPriorAgyAlias: (threadId, agentId) => {
+      try { return conversationStore.conversationV2().hasAgentInstance(threadId, agentId); }
+      catch { return true; }
+    },
     notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts, delayMs }) => {
       emitThreadEvent(
         threadId,
@@ -15843,6 +17784,8 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           }
         },
         onEvent: async (event) => {
+          if (event.type === "agent.started" && conversationStore.getThread(threadId)?.acpAgentId === "antigravity" &&
+              appendAgyChildObservation(conversationStore.conversationV2(), threadId, event)) return;
           if (event.type === "plan.ready" && isPlanReadyPayload(event.payload)) {
             const currentThread = conversationStore.getThread(threadId);
             if (
@@ -15898,7 +17841,19 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           const title = typeof event.payload.title === "string" ? event.payload.title : "";
           applyCoreSessionTitle(threadId, title);
         },
-        emitActivity: emitSdkStreamActivity,
+        emitActivity: (id, event) => {
+          if (process.env.ECO_EXPERIMENTAL_ACP_SUBAGENT_OBSERVATION === "1" &&
+              conversationStore.getThread(id)?.acpAgentId === "antigravity") {
+            try {
+              if (acpChildObservationRecorder.recordAgyRootMirror(conversationStore.conversationV2(), id, event,
+                (alias) => currentAcpConnectionClaimsAgyAlias(id, alias))) return;
+            } catch {
+              logEcoDiagThrottled("acp.child-observation-mirror-persist-failed", "acp.child-observation-mirror-persist-failed", {}, 15_000);
+              return; // Never replay a possibly committed child event into the foreground lane.
+            }
+          }
+          emitSdkStreamActivity(id, event);
+        },
       }),
     updateThread,
     markInterrupted: markThreadInterrupted,
@@ -15914,6 +17869,9 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     resolveAntigravityProxy: id => antigravityAccounts.proxyRoute(id),
     prepareAntigravity: (id, proxyEnv, generation) =>
       antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true }),
+    onAntigravityUsageTurnFinished: ({ accountId, loginGeneration }) => {
+      void antigravityAccounts.refreshQuotaAfterUsage(accountId, loginGeneration).catch(() => {});
+    },
     resolveAcpCursorProxy: (threadId, accountId) =>
       cursorCredentialRoute(accountId ? cursorApiKeyStore.credentialForAccount(accountId) : cursorApiKeyStore.credentialForThread(threadId)),
     resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {
@@ -15930,15 +17888,14 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           .replaceAll(ECO_MCP_HUB_CALL_FULL_TOOL, ANTIGRAVITY_MCP_HUB_CALL_TOOL);
         return definedProps({
           mcpServers: toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub }),
-          promptAppend: appendBrowserPrompt(
-            promptAppend,
-            prepared.browserSkillPath ? `Mori's bundled browser skill is at ${JSON.stringify(prepared.browserSkillPath)}.` : undefined,
-          ),
+          promptAppend,
+          browserSkillPath: prepared.browserSkillPath,
         });
       }
       return definedProps({
         mcpServers: toAcpMcpServers(prepared.mcpServers),
         promptAppend: appendBrowserPrompt(mcpHubGateway.getThreadPromptAppend(threadId), CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId)),
+        browserSkillPath: prepared.browserSkillPath,
       });
     },
     resolveAcpPlanContinuePrompt: ({ threadId }) => multiAgentsService.prompt(threadId),
@@ -16033,6 +17990,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
         getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
+        delegateImageGenerationApprovalToGateway: true,
         getCwd: () =>
           activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ||
           conversationStore.getThread(threadId)?.sdkCwd ||
@@ -16203,7 +18161,7 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
             if (settled?.outcome === "failed") {
               updateThread(input.threadId, {
                 status: "awaiting_plan",
-                message: `${planDelegationFailurePrefix}${settled.reason ?? "子代理未完成计划。"}`,
+                message: `${planDelegationFailurePrefix}${settled.reason ?? "SubAgents 未完成计划。"}`,
               });
               return;
             }
@@ -16420,11 +18378,19 @@ async function startCodexThreadContinuation(
     throw new Error("Thread was not found.");
   }
   requireThreadCore(thread, "codex", "continue with Codex");
+  if (codexSubagentRosterEdits.has(thread.id)) throw new Error("SubAgents 正在保存，请稍后再发；不会切换会话。");
   if (thread.status === "running" || thread.status === "queued") {
     throw new Error("Wait for the current run to finish.");
   }
   const binding = conversationStore.getThreadCoreSession(thread.id);
   const hasBinding = binding?.coreKind === "codex" && Boolean(binding.externalSessionId.trim());
+  const subagentKey = { workspacePath: thread.workspacePath, coreKind: "codex" as const, threadId: thread.id };
+  const roster = getProjectSubagentSelection(subagentKey);
+  if (roster?.codexRoleDefinitions && !hasBinding &&
+      (roster.revision > 1 || projectSubagentSettingsStore.hasPreviouslyAppliedCodex(subagentKey))) {
+    projectSubagentSettingsStore.markCodexApplicationFailed(subagentKey, roster.revision);
+    throw new Error("此 SubAgents 名单只能用于原 Codex 会话，但原绑定不可用。未另开对话。");
+  }
   if (input.codexEmptyInput && !hasBinding) {
     throw new Error("Codex 会话绑定已丢失，无法继续原有上下文。");
   }
@@ -16456,11 +18422,24 @@ async function startCodexThreadContinuation(
       thread.runtimeConfig,
       parseThreadRuntimeConfigInput(input.runtimeConfigInput),
       thread.coreKind,
+      thread,
     );
     roleRoutesForThreadConfig(settings, next);
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
   }
-  const activeThread = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread);
+  const retainedThread = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? thread);
+  if (retainedThread.runtimeConfig && codexMainBindingIsUnavailable(settings, retainedThread.runtimeConfig))
+    throw new Error(CODEX_MAIN_BINDING_UNAVAILABLE);
+  const selected = getProjectSubagentSelection({ workspacePath: thread.workspacePath, threadId: thread.id, coreKind: "codex" });
+  const forced = forcedPlanDelegationStore.get(thread.id);
+  const namedIntent = input.codexLoginDispatchRequestId !== undefined;
+  const intent = { userText: namedIntent ? input.projectSubagentUserText ?? "" : "",
+    pickedRoleId: namedIntent ? input.projectSubagentPickedRoleId : undefined,
+    pickedRoleIds: namedIntent ? input.projectSubagentPickedRoleIds : undefined,
+    approvedRoleId: forced?.status === "armed" ? forced.agentKey : undefined };
+  if (selected && retainedThread.runtimeConfig && (namedIntent || input.liveCodexQueueRoster || intent.approvedRoleId))
+    await loadSavedCodexLoginMainCatalog("codex", retainedThread.runtimeConfig, settings, selected);
+  const activeThread = applyThreadProjectSubagents(retainedThread, settings, intent);
   const threadConfig = activeThread.runtimeConfig;
   if (!threadConfig) {
     throw new Error("Thread runtime configuration is missing.");
@@ -16476,7 +18455,7 @@ async function startCodexThreadContinuation(
   const hasArmedHandoff = Boolean(threadContextHandoffService?.getArmedHandoff(thread.id));
   const runPrompt = input.codexEmptyInput
     ? ""
-    : strategy.kind === "cold_start" && !hasArmedHandoff
+    : strategy.kind === "cold_start" && !hasArmedHandoff && !input.codexManualDispatchRetry
       ? buildCodexThreadTurnPrompt(activeThread.prompt, prompt)
       : prompt;
 
@@ -16516,7 +18495,8 @@ async function startCodexThreadContinuation(
   }
   const updated = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? activeThread);
   input.preparationSignal?.throwIfAborted();
-  await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
+  if (!input.codexLoginDispatchRequestId)
+    await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
   const codexRuntimePromise = startCodexThreadRun({
     thread: updated,
     workspace,
@@ -16525,6 +18505,15 @@ async function startCodexThreadContinuation(
     ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
     roleRoutes,
     continuation,
+    ...(input.liveCodexQueueRoster ? { liveCodexQueueRoster: input.liveCodexQueueRoster } : {}),
+    ...(input.scheduledDraftSubagents ? { requireLiveCodexQueueRoster: true } : {}),
+    ...(input.codexLoginDispatchRequestId ? { codexLoginDispatchRequestId: input.codexLoginDispatchRequestId } : {}),
+    ...(input.codexManualDispatchRetry ? { codexManualDispatchRetry: input.codexManualDispatchRetry } : {}),
+    ...(input.projectSubagentUserText !== undefined && !input.rewindTarget
+      ? { projectSubagentUserText: input.projectSubagentUserText,
+          ...(input.projectSubagentPickedRoleId ? { projectSubagentPickedRoleId: input.projectSubagentPickedRoleId } : {}),
+          ...(input.projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds: input.projectSubagentPickedRoleIds } : {}) }
+      : {}),
     ...(!rewindCompletedEarly && input.rewindTarget ? { rewindTarget: input.rewindTarget } : {}),
     ...(input.displayPrompt?.trim() ? { displayPrompt: input.displayPrompt.trim() } : {}),
     ...(input.preparedRuntimeDispatch ? { runtimeDispatch: input.preparedRuntimeDispatch } : {}),
@@ -16547,6 +18536,8 @@ async function startCodexThreadContinuation(
     });
   } else {
     void codexRuntimePromise.catch((error) => {
+      if (input.codexLoginDispatchRequestId && input.codexManualDispatchRetry)
+        settleCodexManualRetryPreparation(thread.id, input.codexLoginDispatchRequestId, input.codexManualDispatchRetry.key, error);
       process.stderr.write(`[eco] Codex runtime rejected (${thread.id}): ${errorMessage(error)}\n`);
     });
   }
@@ -16617,6 +18608,29 @@ async function startCodexThreadRun(
   const hadCodexBinding = Boolean(codexThreadMap.getCodexThreadId(input.thread.id));
   let shouldDropUnstartedCodexBinding = !hadCodexBinding;
   let codexTurnStarted = false;
+  const rosterKey = { workspacePath: input.thread.workspacePath, coreKind: "codex" as const, threadId: input.thread.id };
+  const desiredRoster = projectSubagentSettingsStore.get(rosterKey);
+  const dispatchId = input.codexLoginDispatchRequestId;
+  const dispatchReceipt = dispatchId ? codexLoginLifecycleStore.get(dispatchId) : undefined;
+  const manualRetry = input.codexManualDispatchRetry;
+  // A historical "applied" receipt is never a claim that a changed generation
+  // has loaded. Partial registration (e.g. an unavailable role) isn't applied.
+  const awaitingRoster = desiredRoster?.codexRoleDefinitions &&
+    projectSubagentSettingsStore.getCodexApplication(rosterKey, codexThreadMap.getCodexThreadId(input.thread.id))?.phase !== "applied"
+      ? desiredRoster : undefined;
+  let fullRosterPrepared = false;
+  const markRosterFailed = () => {
+    if (!awaitingRoster || codexTurnStarted) return;
+    try {
+      if (projectSubagentSettingsStore.markCodexApplicationFailed(rosterKey, awaitingRoster.revision))
+        emitSettingsUpdated();
+    } catch (error) {
+      logEcoDiag("codex-subagent-receipt-write-failed", { error: errorMessage(error) });
+    }
+  };
+  let releaseProjectScope: (() => void) | undefined;
+  const forced = forcedPlanDelegationStore.get(input.thread.id);
+  let projectGate: ProjectSubagentTurnGate | undefined;
 
   let worktreePlan = createSessionPlan(input.workspace.path, input.thread.id);
   let cwd = input.workspace.path;
@@ -16632,26 +18646,76 @@ async function startCodexThreadRun(
       activeRunRuntimeState.setWorktreePlan(input.thread.id, worktreePlan);
     }
 
-    const codexSkills = await resolveCodexThreadSkills(input.thread.id, cwd);
-    const threadRuntimeForIntegrations = ensureThreadRuntimeConfig(
-      conversationStore.getThread(input.thread.id) ?? input.thread,
-    ).runtimeConfig;
-    const sessionEcoBrowserEnabled =
-      browserSettingsStore.get().agentIntegrationEnabled &&
-      integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "browser");
+    const currentThread = ensureThreadRuntimeConfig(conversationStore.getThread(input.thread.id) ?? input.thread);
+    // A fresh user send receives the exact current roster, not authority
+    // derived from message text. Recovered/unsourced work never borrows it.
+    if (dispatchId && (!dispatchReceipt || dispatchReceipt.status !== "accepted" ||
+        dispatchReceipt.retryKey !== manualRetry?.key ||
+        dispatchReceipt.threadId !== input.thread.id || currentThread.coreKind !== "codex" ||
+        dispatchReceipt.rosterRevision !== desiredRoster?.revision ||
+        (dispatchReceipt.mainBindingFingerprint && (!currentThread.runtimeConfig ||
+          codexMainBindingFingerprint(getModelSettingsSnapshot(), currentThread.runtimeConfig) !==
+            dispatchReceipt.mainBindingFingerprint)))) {
+      throw new Error("Codex 会话或 SubAgents 配置已经改变，未发送此轮。");
+    }
+    if (manualRetry) {
+      if (dispatchReceipt?.messageId !== manualRetry.messageId || currentThread.pendingContextHandoff ||
+          (codexThreadMap.getCodexThreadId(input.thread.id) ?? undefined) !== manualRetry.nativeThreadId)
+        throw new Error("原 Codex 会话绑定已改变，没有重发。");
+      assertCodexManualRetryHistory(conversationStore.conversationV2(), input.thread.id, manualRetry);
+    }
+    const queuedRoster = !dispatchReceipt ? currentCodexLiveQueueRoster(currentThread, input.liveCodexQueueRoster) : undefined;
+    if (input.requireLiveCodexQueueRoster && !queuedRoster)
+      throw new Error("定时首发的 Codex SubAgents 已变化，未发送消息。");
+    const usesFreshRoster = dispatchReceipt?.scope === "roster" || queuedRoster !== undefined;
+    const approvedRoleId = forced?.status === "armed" ? forced.agentKey : undefined;
+    const pickedIds = pickedCodexRoles(input.projectSubagentPickedRoleId, input.projectSubagentPickedRoleIds);
+    const dispatchIntent = {
+      userText: dispatchReceipt && pickedIds ? input.projectSubagentUserText ?? "" : "",
+      pickedRoleId: dispatchReceipt ? input.projectSubagentPickedRoleId : undefined,
+      pickedRoleIds: dispatchReceipt ? input.projectSubagentPickedRoleIds : undefined,
+      approvedRoleId: usesFreshRoster ? undefined : approvedRoleId,
+    };
+    const dispatchRoles = dispatchReceipt && desiredRoster && currentThread.runtimeConfig ? (usesFreshRoster
+      ? enabledCodexTurnRoleIds(configureProjectSubagentsForRun(
+          rosterKey, getModelSettingsSnapshot(), currentThread.runtimeConfig, desiredRoster, dispatchIntent))
+      : selectedExplicitCodexRoles(input.projectSubagentUserText ?? "", desiredRoster.roles,
+          desiredRoster.codexRoleDefinitions ?? readProjectSubagentSettings(rosterKey).definitions, pickedIds).map(role => role.roleId))
+      : undefined;
+    if (dispatchReceipt && !sameCodexDispatchRoles(dispatchReceipt, dispatchRoles)) {
+      throw new Error("Codex 无法确认本轮 SubAgents 配置，未发送此轮。");
+    }
+    projectGate = createScopedProjectSubagentGate(currentThread, dispatchIntent.userText, controller.signal, {
+      ...dispatchIntent, enabledCodexRoster: usesFreshRoster, rosterRoleIds: queuedRoster?.roleIds,
+      ...(dispatchReceipt && !usesFreshRoster ? { approvedRoleId: desiredRoster?.codexRoleDefinitions
+        ?.find(def => def.roleId === dispatchRoles?.[0])?.agentKey } : {}),
+    });
+    if (dispatchReceipt?.scope === "roster" && projectGate?.authorizedRoleIds.length !== dispatchRoles?.length)
+      throw new Error("Codex 无法确认本轮的有效角色，未发送此轮。");
+    const threadRuntimeForIntegrations = currentThread.runtimeConfig;
+    const sessionEcoBrowserEnabled = codexBrowserEnabled(threadRuntimeForIntegrations);
+    const codexSkills = await resolveCodexThreadSkills({
+      workspacePath: cwd,
+      skillsEnabled: threadRuntimeForIntegrations?.skillsEnabled,
+      browserEnabled: sessionEcoBrowserEnabled,
+    });
     const sessionComputerUseEnabled =
       computerUseSettingsStore.get().agentIntegrationEnabled &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "computerUse");
     const sessionImageGenerationEnabled =
-      imageGenerationStore.getSettings().enabled &&
+      imageGenerationStore.isGenerationAvailable() &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "imageGeneration");
     const sessionAsrEnabled = integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "asr");
     const sessionTtsEnabled =
-      ttsStore.getSettings().enabled &&
+      ttsStore.isGenerationAvailable() &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "tts");
     const codexAgentRegistry = resolveAgentRuntimeConfigForThreadId(input.thread.id);
     const codexPlannerRoute = resolveRoleRoutesForThread(input.thread.id).find(
       (route) => route.role === "main",
+    );
+    const imageMode = resolveImageInputMode(
+      input.thread,
+      input.roleRoutes?.find(route => route.role === "main")?.providerId ?? codexPlannerRoute?.providerId,
     );
     const integratedWebSearchSettings = integratedWebSearchSettingsStore.get();
     const integratedWebSearchApiKey = integratedWebSearchSettings.enabled
@@ -16667,12 +18731,6 @@ async function startCodexThreadRun(
       ...(integratedWebSearchApiKey ? { integratedApiKey: integratedWebSearchApiKey } : {}),
     });
     const sessionIntegratedWebSearchEnabled = codexWebSearchPlan.backend === "integrated";
-    const ecoBrowserSkillFile = sessionEcoBrowserEnabled
-      ? resolveMoriAgentBrowserSkillFile()
-      : undefined;
-    if (sessionEcoBrowserEnabled && !ecoBrowserSkillFile) {
-      throw new Error("本会话已开启内置浏览器，但未找到打包的 mori-agent-browser skill 文件。");
-    }
     const outcome = await runThreadRequestOnce(
       input.thread.id,
       runAttemptPhaseFromThreadMode(mode === "plan" ? "planning" : mode === "ask" ? "ask" : "execution"),
@@ -16685,17 +18743,25 @@ async function startCodexThreadRun(
           ...(input.roleRoutes ? { routesOverride: input.roleRoutes } : {}),
           signal: controller.signal,
         });
+        const namedRoles = projectGate?.authorizedRoleIds;
         return runCodexThreadRequest({
           threadId: input.thread.id,
-          resolveAccountId: () => conversationStore.getThread(input.thread.id)?.runtimeConfig
-            ?.orchestrationSelection?.mainModel?.accountId,
+          ...(namedRoles?.length ? { authorizedProjectRoles: namedRoles } : {}),
+          resolveAccountId: () => {
+            const thread = conversationStore.getThread(input.thread.id);
+            return thread && codexAccountIdForThread(thread);
+          },
           signal: controller.signal,
           resolveRuntimeConfig: () => resolveRuntimeConfigForThreadId(input.thread.id, input.roleRoutes),
           resolveAgentRegistry: () => resolveAgentRuntimeConfigForThreadId(input.thread.id),
           resolveSystemPromptAppend: () => {
-            let append = requireBrowserHost().getAgentPromptAppend(sessionEcoBrowserEnabled, input.thread.id);
+            let append = requireBrowserHost().getAgentPromptAppend(
+              sessionEcoBrowserEnabled,
+              input.thread.id,
+              MORI_BROWSER_PLUGIN_SKILL_NAME,
+            );
             if (sessionComputerUseEnabled) {
-              append = appendBrowserPrompt(append, computerUseGateway.getAgentPromptAppend(true));
+              append = appendBrowserPrompt(append, computerUseGateway.getAgentPromptAppend(true, imageMode));
             }
             if (sessionImageGenerationEnabled) {
               append = appendBrowserPrompt(
@@ -16709,7 +18775,7 @@ async function startCodexThreadRun(
             }
             append = appendBrowserPrompt(append, SCHEDULING_PROMPT);
             append = appendBrowserPrompt(append, CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(input.thread.id));
-            append = appendBrowserPrompt(append, buildImageViewPromptAppend());
+            if (imageMode === "mori") append = appendBrowserPrompt(append, buildImageViewPromptAppend());
             append = appendBrowserPrompt(append, buildImageDisplayPromptAppend());
             if (centerServerClient.getHtmlHostingCapability().available) {
               append = appendBrowserPrompt(append, buildHtmlHostPromptAppend());
@@ -16739,8 +18805,7 @@ async function startCodexThreadRun(
             ensureThreadRuntimeConfig(conversationStore.getThread(input.thread.id) ?? input.thread)
               .runtimeConfig?.bashReviewMode ?? "always",
           resolveSubagentAvailability: () =>
-            ensureThreadRuntimeConfig(conversationStore.getThread(input.thread.id) ?? input.thread)
-              .runtimeConfig?.subagentEnabled,
+            liveSubagentAvailability(conversationStore.getThread(input.thread.id) ?? input.thread),
           resolveMcpServers: async () => {
             const configuredMcp = mcpStore.buildSdkConfig();
             const threadMcpKeys = resolveCodexThreadMcpServerKeys(input.thread.id);
@@ -16833,8 +18898,10 @@ async function startCodexThreadRun(
               CONTEXT_MCP_SERVER,
               (await contextReferenceGateway.resolveInjection(input.thread.id)).sdkEntry,
             );
-            const imageViewInject = await imageViewGateway.resolveInjection(input.thread.id);
-            registerBuiltin(ECO_IMAGE_VIEW_MCP_SERVER, imageViewInject.sdkEntry);
+            if (imageMode === "mori") {
+              const imageViewInject = await imageViewGateway.resolveInjection(input.thread.id);
+              registerBuiltin(ECO_IMAGE_VIEW_MCP_SERVER, imageViewInject.sdkEntry);
+            }
             const imageDisplayInject = await imageDisplayGateway.resolveInjection(input.thread.id);
             registerBuiltin(ECO_IMAGE_DISPLAY_MCP_SERVER, imageDisplayInject.sdkEntry);
             if (wechatMcpGateway) {
@@ -16872,23 +18939,20 @@ async function startCodexThreadRun(
             }
             return keys.filter((key) => !isBuiltinHubServerName(key) || key === codexHubName);
           },
-          resolveSkillConfig: () => {
-            const base = codexSkills.map(({ skill, enabled }) => ({
-              path: skill.skillFilePath,
-              enabled,
-            }));
-            if (!ecoBrowserSkillFile) {
-              return base;
-            }
-            const withoutDup = base.filter(
-              (entry) =>
-                !isBuiltinAgentBrowserSkillName(path.basename(path.dirname(entry.path))) &&
-                entry.path !== ecoBrowserSkillFile,
-            );
-            return [...withoutDup, { path: ecoBrowserSkillFile, enabled: true }];
-          },
+          resolveSkillConfig: () => codexSkills.map(({ skill, enabled }) => ({
+            path: skill.skillFilePath,
+            enabled,
+          })),
           skillDiscoveryCwd: cwd,
-          onPrepared: async () => {
+          onPrepared: async (prepared) => {
+            if (awaitingRoster?.codexRoleDefinitions && !input.rewindTarget) {
+              const registered = new Set(prepared.roleIds);
+              const defs = new Map(awaitingRoster.codexRoleDefinitions.map(def => [def.roleId, def.agentKey]));
+              fullRosterPrepared = awaitingRoster.roles.filter(role => role.enabled).every(role => {
+                const key = defs.get(role.roleId);
+                return key !== undefined && registered.has(sanitizeCodexRoleId(key));
+              });
+            }
             if (input.rewindTarget) {
               const targetItemId = input.rewindTarget.userMessageId?.trim();
               if (!targetItemId) {
@@ -16928,27 +18992,84 @@ async function startCodexThreadRun(
               message: "",
             });
           },
-          run: async ({ routes }) => {
+          run: async ({ routes, recordProjectGatewaySpawn }) => {
             const armedCodexHandoff = threadContextHandoffService?.getArmedHandoff(input.thread.id);
             const createDriver = () =>
               createCodexRuntimeDriver(input.thread.id, mode, {
                 enableMidTurnPort: true,
+                ...(dispatchReceipt && dispatchRoles ? { beforeTurnDispatch: (nativeId: string) => {
+                  const activeConfig = conversationStore.getThread(input.thread.id)?.runtimeConfig;
+                  const lastMainBinding = activeConfig
+                    ? codexMainBindingFingerprint(getModelSettingsSnapshot(), activeConfig) : undefined;
+                  if (manualRetry) {
+                    if (manualRetry.nativeThreadId && manualRetry.nativeThreadId !== nativeId)
+                      throw new Error("原 Codex 会话绑定已改变，没有重发。");
+                    assertCodexManualRetryHistory(conversationStore.conversationV2(), input.thread.id, manualRetry);
+                  }
+                  if (codexThreadMap.getCodexThreadId(input.thread.id) !== nativeId ||
+                      projectSubagentSettingsStore.get(rosterKey)?.revision !== dispatchReceipt.rosterRevision ||
+                      !codexLoginLifecycleStore.attempt(dispatchReceipt.requestId, input.thread.id,
+                        dispatchReceipt.rosterRevision, dispatchReceipt.roleIds, nativeId, lastMainBinding, dispatchReceipt.scope, manualRetry?.key))
+                    throw new Error("Codex 无法保存本轮发送状态，未发送此轮。");
+                } } : {}),
                 ...(armedCodexHandoff
                   ? { injectHistory: armedCodexHandoff.codexInjectOptions(mainPrompt) }
                   : {}),
                 onTurnBound: ({ ecoThreadId, codexThreadId, turnId, client }) => {
                   codexTurnStarted = true;
+                  if (dispatchReceipt) {
+                    // Native accepted the request. Persist the exact native turn
+                    // before installing the ability to actually invoke this child.
+                    if (!codexLoginLifecycleStore.confirm(dispatchReceipt.requestId, ecoThreadId, codexThreadId, turnId, manualRetry?.key))
+                      throw new Error("Codex 已响应，但无法保存该轮确认；没有授权子代理。");
+                    if (dispatchReceipt.messageId) void finalizeConfirmedCodexLoginDispatch(dispatchReceipt)
+                      .catch(error => logEcoDiag("codex-login-dispatch-message-finalize-failed", { error: errorMessage(error) }));
+                  }
                   if (!activeRunRuntimeState.bindCodexTurn(ecoThreadId, controller, turnId)) {
                     return;
+                  }
+                  if (awaitingRoster && fullRosterPrepared &&
+                      codexThreadMap.getCodexThreadId(ecoThreadId) === codexThreadId) {
+                    try {
+                      if (projectSubagentSettingsStore.markCodexApplied(rosterKey, awaitingRoster.revision, codexThreadId))
+                        emitSettingsUpdated();
+                    } catch (error) {
+                      logEcoDiag("codex-subagent-receipt-write-failed", { error: errorMessage(error) });
+                    }
+                  }
+                  if (projectGate) {
+                    const gate = projectGate;
+                    const forcedClaim = !usesFreshRoster && forced?.status === "armed" ? (role: string, call: string) => {
+                      if (sanitizeCodexRoleId(forced.agentKey) !== role || !gate.claim(forced.agentKey).ok)
+                        return { ok: false as const };
+                      const claim = forcedPlanDelegationStore.claimSpawn({
+                        threadId: ecoThreadId, agentKey: forced.agentKey, toolUseId: call, runAttemptId: forced.runAttemptId,
+                      });
+                      return claim.ok
+                        ? { ok: true as const, task: forced.canonicalTask }
+                        : { ok: false as const };
+                    } : undefined;
+                    releaseProjectScope = codexProjectTurnAuthority.bind(codexThreadId, turnId, gate, forcedClaim,
+                      recordProjectGatewaySpawn ? (role, callId) => recordProjectGatewaySpawn({
+                        parentId: codexThreadId, parentTurnId: turnId, owner: client, role, callId,
+                      }) : undefined);
                   }
                   codexMidTurnPorts.open(ecoThreadId, {
                     client,
                     codexThreadId,
                     turnId,
                   });
+                  // The Login owner is known only after the main thread has been mapped.
+                  if (routes[0]?.providerId === "openai" && usesChatGptLogin(input.thread)
+                      && (input.thread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP
+                      && shouldReplaceAutoThreadTitle(input.thread.title)) {
+                    void Promise.resolve().then(() => scheduleThreadTitleSummary(ecoThreadId))
+                      .catch(error => console.error("[codex-title] scheduling failed", error));
+                  }
                   retryGuidedThreadFollowUp(ecoThreadId);
                 },
                 onTurnClosing: async ({ ecoThreadId, turnId }) => {
+                  releaseProjectScope?.();
                   if (turnId) await codexMidTurnPorts.closeIngress(ecoThreadId, turnId);
                 },
                 onTurnClosed: ({ ecoThreadId, turnId }) => {
@@ -17006,6 +19127,7 @@ async function startCodexThreadRun(
                   !input.rewindTarget &&
                   !isCompactCommand(input.prompt) &&
                   !controller.signal.aborted &&
+                  !desiredRoster?.codexRoleDefinitions && !dispatchReceipt &&
                   isCodexZeroTurnRolloutMissingError(error)
                 ) {
                   process.stderr.write(
@@ -17041,6 +19163,7 @@ async function startCodexThreadRun(
               }
               return { ok: false, reason: errorMessage(error) };
             } finally {
+              releaseProjectScope?.();
               driver.dispose();
             }
           },
@@ -17061,6 +19184,7 @@ async function startCodexThreadRun(
 
     const forcedDelegationActive = !isCompactCommand(input.prompt) && Boolean(forcedPlanDelegationStore.get(input.thread.id));
     if (!outcome.ok) {
+      if (!outcome.aborted) markRosterFailed();
       if (isCompactCommand(input.prompt)) {
         emitContextCompactionStatus(input.thread.id, { stage: "failed", trigger: "manual", detail: outcome.reason });
       }
@@ -17116,6 +19240,7 @@ async function startCodexThreadRun(
       updateThread(input.thread.id, { status: "idle", message: "" });
     }
   } catch (error) {
+    if (!controller.signal.aborted) markRosterFailed();
     if (forcedPlanDelegationStore.get(input.thread.id)) {
       settleForcedPlanDelegation(input.thread.id, {
         ok: false,
@@ -17124,6 +19249,19 @@ async function startCodexThreadRun(
     }
     markThreadInterrupted(input.thread.id, errorMessage(error));
   } finally {
+    projectGate?.close();
+    if (dispatchId) {
+      try {
+        const unfinished = settleCodexLoginDispatch(dispatchId, input.thread.id, manualRetry?.key);
+        if (unfinished) {
+          const message = codexLoginDispatchFailureMessage(unfinished);
+          updateThread(input.thread.id, { status: "failed", message });
+          emitThreadEvent(input.thread.id, "thread.api_error", message, "system");
+        }
+      } catch (error) {
+        logEcoDiag("codex-login-dispatch-finalize-failed", { error: errorMessage(error) });
+      }
+    }
     await finalizeMainThreadRunCleanup({
       threadId: input.thread.id,
       worktreePath: cwd,
@@ -17142,39 +19280,9 @@ function resolveCodexThreadMcpServerKeys(threadId: string): string[] {
   });
 }
 
-async function resolveCodexThreadSkills(
-  threadId: string,
-  workspacePath: string,
-): Promise<Array<{ skill: SkillInfo; enabled: boolean }>> {
-  const thread = conversationStore.getThread(threadId);
-  const settings = thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.skillsEnabled : undefined;
-  const discovered = await listDiscoveredSkills(workspacePath);
-  const entries = [...discovered.userSkills, ...discovered.projectSkills]
-    .filter(
-      (skill) =>
-        (skill.layout === "agents" || skill.layout === "codex") &&
-        !/[/\\]\.codex[/\\]skills[/\\]\.system[/\\]/.test(skill.skillFilePath) &&
-        !isBuiltinAgentBrowserSkillName(skill.name),
-    )
-    .map((skill) => ({
-      skill,
-      enabled: settings?.[skill.settingsKey ?? skill.skillFilePath] ?? skill.source === "project",
-    }));
-  if (browserSettingsStore.get().agentIntegrationEnabled) {
-    const skillFile = resolveMoriAgentBrowserSkillFile();
-    if (skillFile) {
-      const thread = conversationStore.getThread(threadId);
-      const sessionEnabled = integrationEnabled(
-        thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.integrationsEnabled : undefined,
-        "browser",
-      );
-      entries.push({
-        skill: buildMoriAgentBrowserCodexSkillInfo(skillFile),
-        enabled: sessionEnabled,
-      });
-    }
-  }
-  return entries;
+function codexBrowserEnabled(runtime: ThreadRuntimeConfig | undefined): boolean {
+  return browserSettingsStore.get().agentIntegrationEnabled &&
+    integrationEnabled(runtime?.integrationsEnabled, "browser");
 }
 
 async function resolvePiSkillPathsForThread(threadId: string, workspacePath: string): Promise<string[]> {
@@ -17224,11 +19332,11 @@ async function resolvePiSessionResourcesForThread(
     computerUseSettingsStore.get().agentIntegrationEnabled &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "computerUse");
   const sessionImageGenerationEnabled =
-    imageGenerationStore.getSettings().enabled &&
+    imageGenerationStore.isGenerationAvailable() &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "imageGeneration");
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
-    ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
+    ttsStore.isGenerationAvailable() && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
 
   const [
     skillPaths,
@@ -17410,7 +19518,12 @@ async function buildCodexSessionOptions(threadId: string, prompt: string, worksp
   const thread = conversationStore.getThread(threadId);
   const workspacePath = workspacePathOverride ?? thread?.workspacePath ?? currentWorkspace?.path;
   if (!workspacePath) return {};
-  const resolved = await resolveCodexThreadSkills(threadId, workspacePath);
+  const runtime = thread ? ensureThreadRuntimeConfig(thread).runtimeConfig : undefined;
+  const resolved = await resolveCodexThreadSkills({
+    workspacePath,
+    skillsEnabled: runtime?.skillsEnabled,
+    browserEnabled: codexBrowserEnabled(runtime),
+  });
   const skillInputs = resolveExplicitCodexSkillInputs(
     prompt,
     resolved.filter((entry) => entry.enabled).map((entry) => entry.skill),
@@ -17556,6 +19669,7 @@ async function runPlanThread(
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<void> {
   const controller = new AbortController();
+  const finishManagedPlanCleanup = beginManagedClaudePlanCleanup(thread);
   const cwd = worktreePath?.trim() || workspace.path;
 
   resetSubagentContextWindows(thread.id);
@@ -17745,12 +19859,16 @@ async function runPlanThread(
     markThreadInterrupted(thread.id, errorMessage(error));
   } finally {
     const worktreePathResolved = resolveThreadWorktreePath(thread.id);
-    await finalizeMainThreadRunCleanup({
-      threadId: thread.id,
-      worktreePath: worktreePathResolved,
-      cancelClarificationsReason: "run finished",
-      idleFallbackMessage: "",
-    });
+    try {
+      await finalizeMainThreadRunCleanup({
+        threadId: thread.id,
+        worktreePath: worktreePathResolved,
+        cancelClarificationsReason: "run finished",
+        idleFallbackMessage: "",
+      });
+    } finally {
+      finishManagedPlanCleanup();
+    }
   }
 }
 
@@ -17941,6 +20059,7 @@ async function runCodingThreadExecution(
     attachments?: PromptImageAttachment[];
     resume?: EcoSdkResumeOptions;
     runtimeDispatch?: PreparedHistoryRuntimeDispatch;
+    managedPlanApproval?: true;
     planCommand?: { principalId: string; clientCommandId: string };
   },
 ): Promise<void> {
@@ -17993,6 +20112,14 @@ async function runCodingThreadExecution(
 
   try {
     startActiveRun(threadId, { controller, worktreePlan });
+    if (options?.managedPlanApproval) {
+      const armed = forcedPlanDelegationStore.get(threadId);
+      prepareClaudeProjectSubagentGate(thread, undefined, controller.signal);
+      const gate = claudeProjectSubagentTurnGates.get(threadId);
+      if (!gate?.managedClaudeRoster || (armed?.status === "armed" && !gate.authorizedRoleIds.includes(armed.agentKey))) {
+        throw new Error("指定的 Claude SubAgent 未能在已批准的会话中启用；没有开始执行。");
+      }
+    }
     resetSubagentContextWindows(threadId);
 
     const workspace = await ensureWorkspace(pending.workspacePath);
@@ -18040,6 +20167,10 @@ async function runCodingThreadExecution(
                 throw new Error("Runtime driver does not support session continuation.");
               }
               const resume = options?.resume ?? resolveResumeOptions(threadId, executionCwd);
+              if (options?.managedPlanApproval &&
+                  (!resume?.resumeSessionId || conversationStore.getSdkSession(threadId)?.sessionId !== resume.resumeSessionId)) {
+                throw new Error("原来的 Claude 计划会话已改变；没有开启新会话。");
+              }
               const continuationPlanning = resume
                 ? planning
                 : {
@@ -18178,6 +20309,8 @@ function recoverQueuedConversationV2Messages(): void {
     // Scheduler accepted prompts are recovered from its persisted queue receipt.
     // A crash between acceptance and enqueue must remain unknown, never start a second run here.
     if (message.messageId.startsWith("message_occ_")) continue;
+    // A named Codex send, including a gateway turn, is recovered by its proof ledger and never replayed here.
+    if (codexLoginLifecycleStore.forMessage(message.conversationId, message.messageId)) continue;
     if (conversationRecoveryGate.isBlocked(message.conversationId)) continue;
     let input: AcceptedConversationMessageSchedule;
     try {
@@ -18206,6 +20339,11 @@ function recoverQueuedConversationV2Messages(): void {
 
 async function scheduleAcceptedConversationMessage(
   input: AcceptedConversationMessageSchedule,
+  projectSubagentUserText?: string,
+  projectSubagentPickedRoleId?: string,
+  codexLoginDispatchRequestId?: string,
+  projectSubagentPickedRoleIds?: readonly string[],
+  freshQueueRoster?: CodexLiveQueueRoster,
 ): Promise<ClarificationAsyncDelivery> {
   conversationRecoveryGate.assertReady(input.conversationId);
   const thread = conversationStore.getThread(input.conversationId);
@@ -18213,6 +20351,14 @@ async function scheduleAcceptedConversationMessage(
   // case the durable acceptance is still correct; another execution owner
   // may consume it.
   if (!thread) return { state: "unknown", message: "对话不存在，回答未确认投递。" };
+  const namedIntent = codexLoginLifecycleStore.forMessage(input.conversationId, input.messageId);
+  if (namedIntent && (namedIntent.requestId !== codexLoginDispatchRequestId || namedIntent.status !== "accepted")) {
+    // A prior V2 recovery/duplicate callback supplies the text, not the
+    // original live grant. An acknowledged turn can be reflected, never resent.
+    const confirmed = namedIntent.status === "confirmed";
+    return { state: confirmed ? "delivered" : "unknown", followUpMessageId: input.messageId,
+      message: confirmed ? "原 Codex 轮次已接收，不会重发。" : codexLoginDispatchFailureMessage(namedIntent) };
+  }
   const currentMessage = conversationStore.conversationV2().getMessage(input.conversationId, input.messageId);
   const isAsyncAnswer = conversationStore
     .conversationV2()
@@ -18242,6 +20388,25 @@ async function scheduleAcceptedConversationMessage(
     Boolean(thread.followUpQueuePaused) ||
     isAsyncAnswer;
   if (queueIt) {
+    if (thread.coreKind === "claude" && projectSubagentPickedRoleId) {
+      const message = "Claude 会话在发送前变为忙碌。消息仍在原对话；请在当前轮结束后重新指定角色。";
+      markAcceptedConversationMessageFailed(input, message);
+      throw new Error(message);
+    }
+    // A send committed for a live native turn is not a legacy queue row. If
+    // something becomes active between acceptance and dispatch, stop before RPC.
+    if (codexLoginDispatchRequestId)
+      throw new Error("Codex 会话在发送前变为忙碌。消息和附件仍在原对话，可重新发送。");
+    // The desktop path rejects before acceptance above. This is a second guard
+    // against state changing at acceptance or new callers using this scheduler.
+    if (projectSubagentUserText !== undefined) {
+      try {
+        assertCodexSubagentMayNotQueue(thread, pickedCodexRoles(projectSubagentPickedRoleId, projectSubagentPickedRoleIds));
+      } catch (error) {
+        markAcceptedConversationMessageFailed(input, errorMessage(error));
+        throw error;
+      }
+    }
     if (!threadAcceptsLiveFollowUp(thread.id, thread.status, isAsyncAnswer)) {
       throw new Error("Thread cannot accept a queued conversation message.");
     }
@@ -18259,6 +20424,7 @@ async function scheduleAcceptedConversationMessage(
       deliveryMode: "queued",
       conversationMessageId: input.messageId,
     });
+    if (!isAsyncAnswer) codexLiveQueueRosters.remember(followUp.id, freshQueueRoster);
     if (isAsyncAnswer) {
       const pushed = await tryDeliverFollowUpViaMidTurn(thread, followUp);
       const settled = pushed ?? conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
@@ -18278,6 +20444,11 @@ async function scheduleAcceptedConversationMessage(
       prompt: input.text,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       v2AcceptedMessageIds: [input.messageId],
+      ...(codexLoginDispatchRequestId ? { codexLoginDispatchRequestId } : {}),
+      ...(freshQueueRoster ? { liveCodexQueueRoster: freshQueueRoster } : {}),
+      ...(projectSubagentUserText !== undefined ? { projectSubagentUserText,
+        ...(projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
+        ...(projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds } : {}) } : {}),
       ...(thread.status === "failed" || thread.status === "blocked"
         ? { requireResumeForInterrupted: true }
         : {}),
@@ -18325,12 +20496,12 @@ function markAcceptedConversationMessageFailed(
   });
 }
 
-function pinSchedulingProfile(profile: ScheduleExecutionProfile): ScheduleExecutionProfile {
+function pinSchedulingProfile(profile: ScheduleExecutionProfile, keepCandidateIdentity = false): ScheduleExecutionProfile {
   const settings = getModelSettingsSnapshot();
   const source = candidateModelRouteSource();
   return freezeSchedulingProfile(profile, settings, (config) => roleRoutesForThreadConfig(settings, config),
     (model) => (settings.providers.some(provider => provider.id === model.providerId) || source.isBuiltInCodexProvider(model.providerId))
-      && isCandidateModelReferenceAvailable(model, source));
+      && isCandidateModelReferenceAvailable(model, source), keepCandidateIdentity);
 }
 
 function validateSchedulingProfile(profile: ScheduleExecutionProfile): void {
@@ -18433,7 +20604,23 @@ function createSchedulingService(dbPath: string): SchedulingService {
       historyRevision: conversationStore.conversationV2().head(threadId).historyRevision,
     }),
     createThreadWithSchedule: (definition, creationKey, input) => {
-      const thread = saveNewScheduledMessageThread(definition, creationKey, input, conversationStore, schedulingService.store);
+      const settings = getModelSettingsSnapshot();
+      const { runtimeConfig, coreKind } = input.executionProfile;
+      const key = { workspacePath: input.workspacePath, coreKind };
+      const prepared = input.draftSubagents
+        ? freezeDraftSubagentSession(key, settings, runtimeConfig, input.draftSubagents, { userText: definition.prompt })
+        : undefined;
+      const scopedInput = prepared ? { ...input, executionProfile: { coreKind, runtimeConfig: prepared.config } } : input;
+      const thread = saveNewScheduledMessageThread(definition, creationKey, scopedInput, conversationStore, schedulingService.store,
+        prepared ? (db, created) => {
+          const store = new ProjectSubagentSettingsStore(db);
+          store.snapshot({ ...key, threadId: created.id }, prepared.selected);
+          if (coreKind === "codex") new CodexLoginLifecycleStore(db).registerRosterScope(created.id, created.workspacePath, true);
+          if (prepared.selected.roles.some(role => role.enabled)) store.saveScheduledDraftLaunch({
+            threadId: created.id, scheduleId: definition.id, rosterRevision: prepared.selected.revision,
+            mainBinding: draftSubagentMainBinding(settings, prepared.config),
+          });
+        } : undefined);
       emitThreadEvent(thread.id, "thread.created", "");
     },
     canDispatch: (occurrence) => {
@@ -18511,6 +20698,9 @@ function createSchedulingService(dbPath: string): SchedulingService {
           historyRevision: conversationStore.conversationV2().head(threadId).historyRevision,
         }, approveThreadPlan);
       }
+      // Bind once before the scheduler accepts this occurrence. A later
+      // recurrence never inherits the grant even if the first was cancelled.
+      projectSubagentSettingsStore.bindScheduledDraftMessage(threadId, definition.id, `message_${occurrence.id}`);
       const followUp = await enqueueScheduledMessage(occurrence, conversationStore, promptImageFileStore);
       emitThreadFollowUpEvent(followUp, "thread.follow_up.queued", formatFollowUpQueuedMessage(followUp));
       void drainQueuedThreadFollowUpsAfterRun(threadId);
@@ -18528,7 +20718,7 @@ function createSchedulingService(dbPath: string): SchedulingService {
 
 async function startNewThread(
   payload: ThreadStartRequest,
-  options: { scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string; multiAgentsBaseline?: string } = {},
+  options: { scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string; multiAgentsBaseline?: string; fromInteractiveComposer?: boolean; allowSubagentMention?: boolean; allowDraftSubagents?: boolean } = {},
 ): Promise<ThreadStartResult> {
   if (payload.developmentMode !== undefined && payload.developmentMode !== "direct" && payload.developmentMode !== "isolated") throw new Error("无效的开发方式。");
   if (payload.managedWorktreeId !== undefined &&
@@ -18556,7 +20746,7 @@ async function startNewThread(
       throw new Error(pi.reason ?? "PI Harness 不可用。");
     }
   }
-  let parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
+  let parsedRuntimeConfig = projectRetiredSubagentPreset(parseThreadRuntimeConfigInput(payload.runtimeConfig), true);
   const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
   if (antigravityAccountId) {
     if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
@@ -18588,17 +20778,73 @@ async function startNewThread(
       rememberedBrowser,
     );
   }
-  const threadRuntime =
+  let threadRuntime =
     coreKind === "acp" || options.scheduled
       ? normalizeThreadRuntimeConfig(parsedRuntimeConfig)
       : materializeThreadRuntimeConfig(settings, parsedRuntimeConfig);
+  const projectSubagentKey = { workspacePath: workspace.path, coreKind };
+  let projectSubagentSelection = options.fromInteractiveComposer && !payload.planExecutionId &&
+    projectSubagentCapability(coreKind).canDispatch
+    ? projectSubagentSettingsStore.get(projectSubagentKey) ?? { roles: [], revision: 0 } : undefined;
+  if (payload.projectSubagentSelectionRevision !== undefined &&
+    (!projectSubagentSelection || payload.projectSubagentSelectionRevision !== projectSubagentSelection.revision)) {
+    throw new Error("SubAgents 选择已经改变。请刷新选择后再发送；草稿不会清除。");
+  }
+  const draft = payload.draftSubagents === undefined ? undefined : parseSubagentDraft(payload.draftSubagents);
+  if (draft && (!options.allowDraftSubagents || !projectSubagentSelection || payload.planExecutionId ||
+      payload.projectSubagentSelectionRevision !== undefined))
+    throw new Error("此入口不支持 SubAgents 草稿配置；未发送消息。");
+  const canAuthorizeSubagent = projectSubagentSelection && (options.allowSubagentMention === true || draft !== undefined);
+  const projectSubagentPickedRoleId = options.allowSubagentMention === true && canAuthorizeSubagent
+    ? parseProjectSubagentPickedRoleId(payload.projectSubagentPickedRoleId) : undefined;
+  const projectSubagentPickedRoleIds = options.allowSubagentMention === true && canAuthorizeSubagent
+    ? parseProjectSubagentPickedRoleIds(payload.projectSubagentPickedRoleIds, projectSubagentPickedRoleId) : undefined;
+  if (projectSubagentPickedRoleIds !== undefined && coreKind !== "codex")
+    throw new Error("当前 Harness 不支持同时点名多个 SubAgents；草稿未清除。");
+  const pickedIds = pickedCodexRoles(projectSubagentPickedRoleId, projectSubagentPickedRoleIds);
+  let frozenCodexRoles: ProjectSubagentSettingsView["definitions"] | undefined;
+  let frozenClaudeRoles: ProjectSubagentSettingsView["definitions"] | undefined;
+  let frozenPiRoles: ProjectSubagentSettingsView["definitions"] | undefined;
+  let firstRosterRoleIds: string[] = [];
+  if (draft && projectSubagentSelection) {
+    await loadSavedCodexLoginMainCatalog(coreKind, threadRuntime, settings, { roles: draft.roles, revision: draft.projectRevision });
+    let prepared = freezeDraftSubagentSession(projectSubagentKey, settings, threadRuntime, draft, { userText: prompt });
+    if (prepared.restrictCodex) {
+      await assertPinnedCodexSubagentCapabilities();
+      prepared = freezeDraftSubagentSession(projectSubagentKey, getModelSettingsSnapshot(), threadRuntime, draft, { userText: prompt });
+    }
+    projectSubagentSelection = prepared.selected;
+    threadRuntime = prepared.config;
+    frozenCodexRoles = prepared.selected.codexRoleDefinitions;
+    frozenPiRoles = prepared.selected.piRoleDefinitions;
+    frozenClaudeRoles = prepared.selected.claudeRoleDefinitions;
+    if (coreKind === "codex") firstRosterRoleIds = enabledCodexTurnRoleIds(prepared);
+  } else if (projectSubagentSelection) {
+    await loadSavedCodexLoginMainCatalog(coreKind, threadRuntime, settings, projectSubagentSelection);
+    if ((projectSubagentSettingsStore.get(projectSubagentKey)?.revision ?? 0) !== projectSubagentSelection.revision)
+      throw new Error("SubAgents 选择已经改变。请重新确认后发送；草稿不会清除。");
+    const piIntent = (coreKind === "pi" || coreKind === "claude") && canAuthorizeSubagent
+      ? { userText: prompt, pickedRoleId: projectSubagentPickedRoleId } : undefined;
+    const prepared = configureProjectSubagentsForRun(projectSubagentKey, settings, threadRuntime, projectSubagentSelection, piIntent);
+    threadRuntime = prepared.config;
+    projectSubagentSelection = { ...projectSubagentSelection, roles: prepared.roles };
+    if (coreKind === "claude") frozenClaudeRoles = freezePiSessionRoleDefinitions(projectSubagentSelection.roles, prepared.definitions);
+    if (coreKind === "pi") frozenPiRoles = freezePiSessionRoleDefinitions(projectSubagentSelection.roles, prepared.definitions);
+    if (coreKind === "codex") {
+      frozenCodexRoles = freezeCodexSessionRoleDefinitions(projectSubagentSelection.roles, prepared.definitions);
+      if (canAuthorizeSubagent) firstRosterRoleIds = enabledCodexTurnRoleIds(prepared);
+      if (pickedIds !== undefined && (!selectedExplicitCodexRoles(prompt, projectSubagentSelection.roles,
+          frozenCodexRoles, pickedIds).length || !pickedIds.every(id => firstRosterRoleIds.includes(id))))
+        throw new Error("点名的 SubAgents 已不可用，或引用与角色不一致。请从菜单重新点名；草稿和附件仍在。");
+    }
+  }
   if (coreKind !== "acp") assertThreadCodexLoginSubagents(coreKind, settings, threadRuntime);
   const roleRoutes = coreKind === "acp" ? [] : roleRoutesForThreadConfig(settings, threadRuntime);
   const resolvedRuntimeConfig =
     coreKind === "acp"
       ? { ok: true as const, routes: [] as RuntimeRoute[] }
       : resolveRuntimeConfigForThreadConfig(settings, threadRuntime, roleRoutes);
-  if (options.scheduled && !resolvedRuntimeConfig.ok) throw new Error(resolvedRuntimeConfig.reason);
+  if ((options.scheduled || projectSubagentSelection) && !resolvedRuntimeConfig.ok) throw new Error(resolvedRuntimeConfig.reason);
   const status: ThreadSummary["status"] = resolvedRuntimeConfig.ok ? "running" : "blocked";
   const now = new Date().toISOString();
   const acpAgentId = coreKind === "acp" ? (antigravityAccountId ? "antigravity" as const : "cursor" as const) : undefined;
@@ -18621,9 +20867,63 @@ async function startNewThread(
     runtimeConfig: threadRuntime,
   };
 
-  // Persist the new conversation and its plan link atomically, before preparation can fail.
-  conversationStore.saveThread(thread, () => {
+  const firstClientId = firstRosterRoleIds.length
+    ? draft?.draftId ?? parseProjectSubagentPickedRoleId(payload.projectSubagentDispatchClientId) ?? randomUUID() : undefined;
+  const firstDispatchId = firstClientId ? codexLoginIntentFingerprint(["codex-login-first", workspace.path, firstClientId]) : undefined;
+  const sealedInitialAttachments = firstDispatchId && attachmentsForHandOff?.length
+    ? await sealCodexIntentAttachments(attachmentsForHandOff) : [];
+  const firstMainBinding = firstDispatchId ? codexMainBindingFingerprint(settings, threadRuntime) : undefined;
+  const firstFingerprint = firstDispatchId ? codexLoginIntentFingerprint([
+    prompt, sealedInitialAttachments, ["enabled-roster", firstRosterRoleIds, pickedIds ?? []], projectSubagentSelection?.revision, firstMainBinding,
+    ...(draft ? [draft] : []),
+  ]) : undefined;
+  // Attachment sealing and catalog refresh may yield to another client. Check
+  // against a fresh host runtime immediately before the atomic conversation save.
+  if (draft) {
+    const latestSettings = getModelSettingsSnapshot();
+    normalizeDraftSubagentSelection(draft, projectSubagentKey, latestSettings,
+      materializeThreadRuntimeConfig(latestSettings, parsedRuntimeConfig));
+  } else if (firstDispatchId && (projectSubagentSettingsStore.get(projectSubagentKey)?.revision ?? 0) !== projectSubagentSelection?.revision)
+    throw new Error("SubAgents 选择已改变，请重新确认后发送；草稿和附件仍在。");
+  if (firstDispatchId) {
+    const prior = codexLoginLifecycleStore.get(firstDispatchId);
+    if (prior) {
+      if (!prior.start || prior.requestFingerprint !== firstFingerprint)
+        throw new Error("这条 Codex 发送请求已被用于另一份配置；不会改变原会话。");
+      const existing = conversationStore.getThread(prior.threadId);
+      if (!existing) throw new Error("原 Codex 请求对应的对话已删除；不会自动重发。");
+      return { thread: existing };
+    }
+  }
+  let firstMessageId: string | undefined;
+  // One local transaction owns the new conversation, frozen project revision,
+  // accepted text/imageRefs and the stable Codex turn intent. It does not send.
+  conversationStore.saveThread(thread, (db) => {
     if (payload.planExecutionId) conversationStore.reservePlanExecution(payload.planExecutionId, thread.id);
+    if (projectSubagentSelection) {
+      new ProjectSubagentSettingsStore(db).snapshot({ ...projectSubagentKey, threadId: thread.id }, {
+        ...projectSubagentSelection,
+        ...(frozenCodexRoles ? { codexRoleDefinitions: frozenCodexRoles } : {}),
+        ...(frozenClaudeRoles ? { claudeRoleDefinitions: frozenClaudeRoles } : {}),
+        ...(frozenPiRoles ? { piRoleDefinitions: frozenPiRoles } : {}),
+      });
+      if (frozenCodexRoles) new CodexLoginLifecycleStore(db).registerRosterScope(thread.id, thread.workspacePath, true);
+    }
+    if (firstDispatchId && firstFingerprint && firstRosterRoleIds.length) {
+      const accept = conversationStore.conversationV2().sendMessage({
+        principalId: "desktop-local", conversationId: thread.id, clientCommandId: firstDispatchId,
+        text: prompt, ...(sealedInitialAttachments.length ? { attachments: sealedInitialAttachments } : {}),
+      }, { inCurrentTransaction: true, localIntentFingerprint: firstFingerprint,
+        onAccepted: (_db, reply) => {
+          new CodexLoginLifecycleStore(db).accept({
+            threadId: thread.id, requestId: firstDispatchId, start: true, requestFingerprint: firstFingerprint,
+            rosterRevision: 1, roleId: firstRosterRoleIds[0]!, roleIds: firstRosterRoleIds, scope: "roster", messageId: reply.messageId,
+            ...(firstMainBinding ? { mainBindingFingerprint: firstMainBinding } : {}),
+          });
+        },
+      });
+      firstMessageId = accept.messageId;
+    }
   });
   publishPlanExecutionChanges(thread.id);
   try {
@@ -18657,15 +20957,17 @@ async function startNewThread(
     const recorded = await recordUserPrompt(
       thread.id,
       prompt,
-      attachmentsForHandOff,
-      scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
+      firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff,
+      firstMessageId ? [firstMessageId] : scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
+      { finalizeAcceptedMessages: !firstDispatchId },
     );
     const attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
-      recorded.storedAttachments ?? attachmentsForHandOff,
+      recorded.storedAttachments ?? (firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff),
     );
     if (thread.status === "blocked") {
       conversationStore.failQueuedPlanExecution(thread.id, thread.message);
       publishPlanExecutionChanges(thread.id);
+      if (firstDispatchId) settleCodexLoginDispatch(firstDispatchId, thread.id);
     }
     emitThreadEvent(thread.id, thread.status === "blocked" ? "thread.blocked" : "thread.started", thread.message);
 
@@ -18682,7 +20984,7 @@ async function startNewThread(
     }
 
     if (resolvedRuntimeConfig.ok && !worktreeCreationFailed) {
-      if (coreKind !== "acp" && !options.scheduled) {
+      if (coreKind !== "acp" && !options.scheduled && !usesChatGptLogin(thread)) {
         scheduleThreadTitleSummary(thread.id);
       }
       void threadRuntimeCoordinator
@@ -18693,8 +20995,13 @@ async function startNewThread(
           prompt,
           ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
           roleRoutes,
+          ...(firstDispatchId ? { codexLoginDispatchRequestId: firstDispatchId } : {}),
+          ...(canAuthorizeSubagent ? { projectSubagentUserText: prompt,
+            ...(projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
+            ...(projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds } : {}) } : {}),
         })
         .catch((error) => {
+          if (firstDispatchId) settleCodexLoginDispatch(firstDispatchId, thread.id);
           conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
           updateThread(thread.id, { status: "failed", message: errorMessage(error) });
           publishPlanExecutionChanges(thread.id);
@@ -18703,6 +21010,15 @@ async function startNewThread(
 
     return { thread };
   } catch (error) {
+    if (firstDispatchId) {
+      settleCodexLoginDispatch(firstDispatchId, thread.id);
+      conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
+      updateThread(thread.id, { status: "failed", message: errorMessage(error) });
+      publishPlanExecutionChanges(thread.id);
+      // After local acceptance the caller stays on this same conversation,
+      // rather than restoring a landing draft and opening a second thread.
+      return { thread: conversationStore.getThread(thread.id) ?? thread };
+    }
     conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
     updateThread(thread.id, { status: "failed", message: errorMessage(error) });
     publishPlanExecutionChanges(thread.id);
@@ -18711,6 +21027,16 @@ async function startNewThread(
 }
 
 interface StartThreadContinuationInput {
+  /** Authorized user-composed text: a fresh send or the verified original
+   * scheduled first message. Never recovery or machine-generated text. */
+  projectSubagentUserText?: string;
+  projectSubagentPickedRoleId?: string;
+  projectSubagentPickedRoleIds?: readonly string[];
+  codexLoginDispatchRequestId?: string;
+  codexManualDispatchRetry?: CodexManualDispatchRetry;
+  liveCodexQueueRoster?: CodexLiveQueueRoster;
+  /** Only assigned by the host scheduler's original first-message path. */
+  scheduledDraftSubagents?: ScheduledDraftSubagentLaunch;
   threadId: string;
   preparationSignal?: AbortSignal;
   prompt: string;
@@ -18762,6 +21088,11 @@ async function startPreparedThreadContinuation(
   const priorThread = conversationStore.getThread(input.threadId);
   const priorBinding = conversationStore.getThreadCoreSession(input.threadId);
   const priorCwd = priorBinding?.cwd ?? conversationStore.getSdkSession(input.threadId)?.cwd;
+  if (input.codexManualDispatchRetry && (priorThread?.coreKind !== "codex" || priorThread.pendingContextHandoff ||
+      priorThread.workLocation?.contextResetPending ||
+      priorBinding?.externalSessionId !== input.codexManualDispatchRetry.nativeThreadId ||
+      (priorCwd && path.resolve(priorCwd) !== path.resolve(selectedLocation.cwd))))
+    throw new Error("原 Codex 会话或工作位置已改变，没有重发。");
   if (priorCwd && (priorThread?.workLocation?.contextResetPending || path.resolve(priorCwd) !== path.resolve(selectedLocation.cwd))) {
     conversationStore.saveThreadWorkLocation(input.threadId, {
       ...(priorThread?.workLocation ?? { mode: "direct" }), contextResetPending: true,
@@ -18835,6 +21166,40 @@ async function startPreparedThreadContinuation(
     threadContextHandoffService.clearArmedHandoff(thread.id);
   }
   try {
+    if (input.scheduledDraftSubagents) {
+      const launch = input.scheduledDraftSubagents;
+      const storedSchedule = schedulingService.store.get(launch.scheduleId);
+      // A one-shot can be removed as soon as the queue accepts it. Its
+      // immutable, host-owned occurrence still records the approved version.
+      const occurrence = launch.messageId?.startsWith("message_")
+        ? schedulingService.store.getOccurrence(launch.messageId.slice("message_".length)) : undefined;
+      const definition = occurrence?.definition;
+      const key = { workspacePath: thread.workspacePath, coreKind: thread.coreKind, threadId: thread.id };
+      const selected = projectSubagentSettingsStore.get(key);
+      const settings = getModelSettingsSnapshot();
+      if (launch.threadId !== thread.id || !occurrence ||
+          (occurrence.status !== "dispatching" && occurrence.status !== "running") ||
+          definition?.id !== launch.scheduleId || definition.threadId !== thread.id ||
+          definition.source !== "user" || definition.revision !== 1 ||
+          storedSchedule && storedSchedule.revision !== definition.revision ||
+          !thread.runtimeConfig || !projectSubagentCapability(thread.coreKind).canDispatch ||
+          selected?.revision !== launch.rosterRevision ||
+          draftSubagentMainBinding(settings, thread.runtimeConfig) !== launch.mainBinding)
+        throw new Error("定时首发的 SubAgents 或模型已变化。原消息未发送，请在会话中重新确认。");
+      const latest = configureProjectSubagentsForRun(key, settings, thread.runtimeConfig, selected, { userText: input.prompt });
+      const invalid = inspectProjectSubagents({
+        coreKind: key.coreKind, roles: selected.roles, definitions: latest.definitions,
+        catalog: latest.catalog, mainModel: latest.mainModel,
+      })[0];
+      if (invalid) throw new Error(`定时首发的 SubAgents：${projectSubagentIssueMessage(invalid)}。未发送消息。`);
+      const codex = thread.coreKind === "codex" ? captureCodexLiveQueueRoster(thread) : undefined;
+      if (thread.coreKind === "codex" && !codex)
+        throw new Error("无法确认定时首发的 Codex SubAgents，未发送消息。");
+      if (!projectSubagentSettingsStore.consumeScheduledDraftLaunch(launch))
+        throw new Error("定时首发的 SubAgents 已被处理，未重复发送。");
+      input = { ...input, ...(codex ? { liveCodexQueueRoster: codex }
+        : { projectSubagentUserText: input.prompt }) };
+    }
     return await threadRuntimeCoordinator.continue(thread.coreKind, {
       ...input,
       ...(currentTarget ? { rewindTarget: currentTarget } : {}),
@@ -18878,7 +21243,11 @@ async function startClaudeThreadContinuation(
     roleRoutesForThreadConfig(settings, nextConfig);
     conversationStore.saveThreadRuntimeConfig(input.threadId, nextConfig);
   }
-  const activeThread = ensureThreadRuntimeConfig(conversationStore.getThread(input.threadId) ?? thread);
+  const activeThread = applyThreadProjectSubagents(
+    ensureThreadRuntimeConfig(conversationStore.getThread(input.threadId) ?? thread), settings,
+    { userText: input.projectSubagentUserText ?? "", pickedRoleId: input.projectSubagentPickedRoleId,
+      approvedRoleId: forcedPlanDelegationStore.get(thread.id)?.status === "armed" ? forcedPlanDelegationStore.get(thread.id)?.agentKey : undefined },
+  );
   const activeRuntimeConfig = activeThread.runtimeConfig;
   if (!activeRuntimeConfig) {
     throw new Error("Thread runtime configuration is missing.");
@@ -19014,6 +21383,8 @@ async function startClaudeThreadContinuation(
 
   input.preparationSignal?.throwIfAborted();
   await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
+  prepareClaudeProjectSubagentGate(updated, input.projectSubagentUserText, input.preparationSignal,
+    input.projectSubagentPickedRoleId);
   void dispatchThreadContinueAction({
     threadId: input.threadId,
     action: continueAction,
@@ -20424,6 +22795,7 @@ async function retryThreadFromFailedRequest(input: {
   principalId: string;
   clientCommandId: string;
   threadId: string;
+  directDesktop: boolean;
   activityLineId?: string;
   prompt: string;
   hasImages: boolean;
@@ -20437,13 +22809,53 @@ async function retryThreadFromFailedRequest(input: {
   if (!thread) {
     throw new Error("Thread was not found.");
   }
+  const activityLineId = input.activityLineId?.trim() ?? "";
+  if (thread.coreKind === "codex" && activityLineId) {
+    requireConversationV2Thread(input.threadId);
+    const v2 = conversationStore.conversationV2();
+    // Both current clients pass the durable V2 id. Only fall back to an exact
+    // saved activity identity, never the message's potentially repeated text.
+    const message = resolveNonRewindRetryUserMessage(v2, thread.id, activityLineId, false);
+    const receipt = codexLoginLifecycleStore.forMessage(thread.id, message.messageId);
+    if (receipt) {
+      if (input.continueInterrupted || input.sourceAttemptId || input.runtimeConfig)
+        throw new Error("这条 Codex 消息不能用继续或改配置的方式重发。");
+      return retryUnsentCodexDispatch({ receipt, message, principalId: input.principalId, clientCommandId: input.clientCommandId,
+        expectedHistoryRevision: input.expectedHistoryRevision, requestedPrompt: input.prompt,
+        hasImages: input.hasImages, desktopExplicitRetry: input.directDesktop,
+      }, {
+        ledger: codexLoginLifecycleStore,
+        v2,
+        getNativeThreadId: () => codexThreadMap.getCodexThreadId(thread.id) ?? undefined,
+        assertReady: (original) => {
+          if (!codexSubagentSessionIsIdle(thread) || thread.followUpQueuePaused || contextMonitor.isCompactInFlight(thread.id) ||
+              codexSubagentRosterEdits.has(thread.id) || forcedPlanDelegationStore.get(thread.id)?.status === "armed")
+            throw new Error("Codex 会话正在处理其他工作，请等它空闲后再重试原消息。");
+          if (thread.pendingContextHandoff || thread.workLocation?.contextResetPending ||
+              threadWorkLocationMutations.has(thread.id) || (thread.workLocation?.worktree &&
+              threadWorkLocationMutations.has(thread.workLocation.worktree.threadId)))
+            throw new Error("原 Codex 会话或工作位置已改变，没有重发。");
+          const selected = getProjectSubagentSelection({ coreKind: "codex", threadId: thread.id, workspacePath: thread.workspacePath });
+          if (!thread.runtimeConfig || selected?.revision !== original.rosterRevision ||
+              codexMainBindingFingerprint(getModelSettingsSnapshot(), thread.runtimeConfig) !== original.mainBindingFingerprint)
+            throw new Error("原 Codex 模型、账号或 SubAgents 配置已改变，没有重发。");
+        },
+        currentResult: () => ({ thread: conversationStore.getThread(thread.id) ?? thread }),
+        start: (retry, savedPrompt, attachments) => startThreadContinuation({
+          threadId: thread.id, prompt: savedPrompt, attachments, skipRecordUserPrompt: true,
+          codexLoginDispatchRequestId: receipt.requestId, codexManualDispatchRetry: retry,
+          ...(receipt.scope !== "roster" ? { projectSubagentUserText: savedPrompt, projectSubagentPickedRoleIds: receipt.roleIds } : {}),
+        }),
+        onPreparationFailure: (retry, error) => settleCodexManualRetryPreparation(thread.id, receipt.requestId, retry.key, error),
+      });
+    }
+  }
   if (!supportsOneClickRequestRetry(thread.coreKind) && !thread.pendingContextHandoff) {
     throw new Error("当前 Harness 不支持一键重试失败请求。");
   }
   if (input.continueInterrupted && (thread.coreKind !== "codex" || !input.sourceAttemptId?.trim())) {
     throw new Error("Codex 继续需要有效的原执行标识。");
   }
-  const activityLineId = input.activityLineId?.trim() ?? "";
   const prompt = input.prompt.trim();
 
   if (usesRewindOnRequestRetry(thread.coreKind) && !thread.pendingContextHandoff) {
@@ -20996,13 +23408,13 @@ function buildDesktopSdkRunInput(
         "computerUse",
       );
     sessionImage =
-      imageGenerationStore.getSettings().enabled &&
+      imageGenerationStore.isGenerationAvailable() &&
       integrationEnabled(
         thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.integrationsEnabled : undefined,
         "imageGeneration",
       );
     sessionTts =
-      ttsStore.getSettings().enabled &&
+      ttsStore.isGenerationAvailable() &&
       integrationEnabled(
         thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.integrationsEnabled : undefined,
         "tts",
@@ -21010,7 +23422,7 @@ function buildDesktopSdkRunInput(
   }
   let globalUserRules = appendBrowserPrompt(
     personalizationSettingsStore.get().globalRules,
-    requireBrowserHost().getAgentPromptAppend(sessionEco, threadId, MORI_CLAUDE_BROWSER_SKILL_NAME),
+    requireBrowserHost().getAgentPromptAppend(sessionEco, threadId, MORI_BROWSER_PLUGIN_SKILL_NAME),
   );
   if (sessionComputerUse) {
     globalUserRules = appendBrowserPrompt(globalUserRules, computerUseGateway.getAgentPromptAppend(true));
@@ -21069,7 +23481,7 @@ function buildDesktopSdkRunInput(
 
 function createSdkDriver(
   threadId: string,
-  proxy: { apiKey: string; baseUrl: string },
+  proxy: Pick<StartedAnthropicProxy, "apiKey" | "baseUrl" | "managedClaudeRouting">,
   hookContextExtras?: SdkRunHookContextExtras,
   runPhase: SubagentRunPhase = "execution",
   onContextProbe?: (phase: string, detail: Record<string, unknown>) => void,
@@ -21089,6 +23501,8 @@ function createSdkDriver(
     throw new Error("Packaged Claude Code executable is missing from app.asar.unpacked.");
   }
   return new ClaudeAgentSdkDriver({
+    managedClaudeSession: isManagedClaudePlanThread(storedThread),
+    ...(proxy.managedClaudeRouting && { managedClaudeRouting: proxy.managedClaudeRouting }),
     apiKey: proxy.apiKey,
     baseUrl: proxy.baseUrl,
     ...(packagedClaudeExecutable && existsSync(packagedClaudeExecutable)
@@ -21122,6 +23536,9 @@ function createSdkDriver(
       // "指定子代理执行已批准计划": while armed, rewrite the parent's Agent/Task spawn to
       // the chosen role + canonical task and consume the one-shot attempt.
       resolveForcedPlanDelegation: () => buildForcedPlanDelegationHookConfig(threadId),
+      ...(getProjectSubagentSelection({ workspacePath: storedThread.workspacePath, coreKind: "claude", threadId })
+        ? { resolveProjectSubagentTurnGate: () => claudeProjectSubagentTurnGates.get(threadId) }
+        : {}),
       workspacePath: storedThread.workspacePath,
     },
     executionPermissionMode: bashReviewMode === "allow_all" ? "bypassPermissions" : "default",
@@ -21286,6 +23703,10 @@ async function cleanupThreadExternalState(
   options?: ThreadDeleteOptions,
 ): Promise<void> {
   const thread = conversationStore.getThread(threadId);
+  if (thread && projectSubagentSettingsStore.get({ workspacePath: thread.workspacePath, coreKind: "codex", threadId })?.codexRoleDefinitions) {
+    const nativeId = codexThreadMap.getCodexThreadId(threadId);
+    codexLoginLifecycleStore.beginCleanup(threadId, thread.workspacePath, nativeId);
+  }
   const allBindings = conversationStore.listThreadHarnessBindings(threadId);
   const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
   disposeAcpThread(threadId);
@@ -21358,7 +23779,10 @@ async function cleanupThreadExternalState(
     const credential = cursorApiKeyStore.credentialForThread(threadId, false);
     for (const sessionId of cursorSessionIds) {
       if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
-        await removeCursorAcpSessionDir(sessionId);
+        await removeCursorAcpSessionDir(sessionId, {
+          ...process.env,
+          GROK_HOME: resolveGrokAccountHome(app.getPath("userData"), credential.accountId),
+        });
       } else {
         await deleteCursorAcpSession({
           sessionId,
@@ -22067,6 +24491,7 @@ async function runThreadContinuation(
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<void> {
   const controller = new AbortController();
+  const finishManagedPlanCleanup = mode === "planning" ? beginManagedClaudePlanCleanup(thread) : () => {};
   const manualCompact = isCompactCommand(followUp);
 
   resetSubagentContextWindows(thread.id);
@@ -22262,12 +24687,16 @@ async function runThreadContinuation(
     markThreadInterrupted(thread.id, errorMessage(error));
   } finally {
     const worktreePath = resolveThreadWorktreePath(thread.id);
-    await finalizeMainThreadRunCleanup({
-      threadId: thread.id,
-      worktreePath,
-      cancelClarificationsReason: "run finished",
-      idleFallbackMessage: "",
-    });
+    try {
+      await finalizeMainThreadRunCleanup({
+        threadId: thread.id,
+        worktreePath,
+        cancelClarificationsReason: "run finished",
+        idleFallbackMessage: "",
+      });
+    } finally {
+      finishManagedPlanCleanup();
+    }
   }
 }
 
@@ -22753,7 +25182,7 @@ async function emitProxyUsage(
   const runAttemptId = info.stampedRunAttemptId?.trim();
   const plannerAgentId = agentLifecycle.usagePlannerAgentId(info.threadId);
   const currentRequestSeq = activeRunBillingState.proxyRequestSeq(info.threadId);
-  const registryStamp = proxyBillingStampRegistry.resolveForRoute(info.threadId, info.role);
+  const registryStamp = info.managedProviderUsage ? undefined : proxyBillingStampRegistry.resolveForRoute(info.threadId, info.role);
   const stampedAgentId = info.stampedAgentId ?? registryStamp?.agentId;
   const stampedBillingRole = info.stampedBillingRole ?? registryStamp?.billingRole;
   const stampedParentToolUseId = info.stampedParentToolUseId ?? registryStamp?.parentToolUseId;
@@ -22805,7 +25234,12 @@ async function emitProxyUsage(
       firstHeadersMs: info.firstHeadersMs,
     }),
     ...(info.firstTokenMs !== undefined && { firstTokenMs: info.firstTokenMs }),
-  });
+  }, info.managedProviderUsage ? {
+    managedClaudeProviderUsage: true,
+    ...(info.candidateModelId && { candidateModelId: info.candidateModelId }),
+    ...(info.endpointFingerprint && { endpointFingerprint: info.endpointFingerprint }),
+    providerName: info.providerName,
+  } : undefined, info.managedBillingRoutes);
   usageLedgerCoordinator.trackUsageUpdate(
     info.threadId,
     billingTask.then(
@@ -22854,7 +25288,10 @@ function recordGatewayProviderUsage(event: import("@eco/gateway").GatewayUsageEv
     process.stderr.write(`[usage] OAuth usage missing account ownership: ${event.sourceEventId}\n`);
     return;
   }
-  const candidate = providerStore
+  const binding = globalClaudeBridgeBindingRegistry.getByBindingId(event.bridgeBindingId);
+  const bound = binding?.managedClaude && event.logicalRequestId
+    ? binding.requestRoutes.get(event.logicalRequestId) : undefined;
+  const candidate = binding?.managedClaude ? undefined : providerStore
     .listCandidateModels(event.providerId)
     .find((model) => model.modelId === event.upstreamModelId);
   let pricingRoute: Parameters<UsageBillingPricingLookup>[0] | undefined = provider
@@ -22865,11 +25302,16 @@ function recordGatewayProviderUsage(event: import("@eco/gateway").GatewayUsageEv
         ...(candidate?.manualSpec && { manualSpec: candidate.manualSpec }),
       }
     : undefined;
+  if (binding?.managedClaude) {
+    // Use the admitted physical endpoint, never another candidate with the same model name.
+    pricingRoute = bound?.provider.id === event.providerId && bound.modelId === event.upstreamModelId
+      ? bound : undefined;
+  }
   const attribution = event.codexTurnMetadata
     ? resolveCodexThreadAttribution(codexThreadMap, event.codexTurnMetadata.threadId)
     : undefined;
   const threadId = event.threadId ?? attribution?.ecoThreadId;
-  if (threadId && conversationStore.getThread(threadId)) {
+  if (!binding?.managedClaude && threadId && conversationStore.getThread(threadId)) {
     try {
       const routes = resolveRuntimeRoutesForThread(threadId).filter(
         (route) => route.provider.id === event.providerId,
@@ -22975,10 +25417,11 @@ function emitUsageUpdatedFromBillingEffects(event: UsageBillingUpdatedEvent): vo
 async function processUsageBilling(
   input: SingleUsageBillingRequest,
   ledgerMetadata?: Record<string, unknown>,
+  boundClaudeRoutes?: readonly RuntimeRoute[],
 ): Promise<UpstreamProxyCallBilling | null> {
   const isAntigravity = input.source === "antigravity";
-  const billingRuntime = isAntigravity
-    ? { runtimeRoutes: [], lookupPricing: lookupUsageBillingPricing }
+  const billingRuntime = isAntigravity || boundClaudeRoutes
+    ? { runtimeRoutes: boundClaudeRoutes ?? [], lookupPricing: lookupUsageBillingPricing }
     : await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
   const accountPlanner = isAntigravity ? undefined : resolveRoleRoutesForThread(input.threadId).find(
     (route) => route.role === "main" && isBuiltInCodexCatalogProvider(route.providerId),
@@ -23324,7 +25767,10 @@ function processSdkRunBilling(input: SdkRunUsageBillingInput): Promise<void> {
   return next;
 }
 async function processSdkRunBillingInOrder(input: SdkRunUsageBillingInput): Promise<void> {
-  const billingRuntime = await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
+  const gatewayOnly = isRecord(input.usagePayload) && input.usagePayload.managedClaudeProviderUsage === true;
+  const billingRuntime = gatewayOnly
+    ? { runtimeRoutes: [], lookupPricing: lookupUsageBillingPricing }
+    : await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
   const resolved = await resolveSdkRunBillingResolution({
     threadId: input.threadId,
     role: input.role,
@@ -23342,11 +25788,13 @@ async function processSdkRunBillingInOrder(input: SdkRunUsageBillingInput): Prom
     ...(input.parentToolUseId && { parentToolUseId: input.parentToolUseId }),
   });
 
-  for (const observation of resolved.observations) {
+  if (!gatewayOnly) for (const observation of resolved.observations) {
     noteUsageBillingObservation(input.threadId, observation);
   }
 
-  await applySdkRunBillingEffects(usageBillingEffectsServices(), resolved.effectsInput);
+  await applySdkRunBillingEffects(usageBillingEffectsServices(), {
+    ...resolved.effectsInput, ...(gatewayOnly && { managedClaudeProviderUsage: true as const }),
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -23500,11 +25948,11 @@ async function resolveIntegrationAvailability() {
   const asrStatus = asrSettingsStore.getStatus();
   const ttsSettings = ttsStore.getSettings();
   const ttsProfile = ttsSettings.profiles.find((profile) => profile.id === ttsSettings.activeProfileId);
-  const ttsReason = !ttsProfile?.hasApiKey
+  const ttsReason = ttsProfile?.unavailableReason ?? (!ttsProfile?.hasApiKey
     ? "当前语音生成 Profile 尚未配置 API Key。"
     : !ttsSettings.apiKeyEncryptionAvailable
       ? "系统加密不可用，无法读取语音生成 API Key。"
-      : undefined;
+      : undefined);
   const imageSettings = imageGenerationStore.getSettings();
   const activeImageProfile = imageSettings.profiles.find(
     (profile) => profile.id === imageSettings.activeProfileId,
@@ -23575,11 +26023,11 @@ async function buildSdkSessionOptions(
     computerUseSettingsStore.get().agentIntegrationEnabled &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "computerUse");
   const sessionImageGenerationEnabled =
-    imageGenerationStore.getSettings().enabled &&
+    imageGenerationStore.isGenerationAvailable() &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "imageGeneration");
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
-    ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
+    ttsStore.isGenerationAvailable() && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
   const browserInject = await requireBrowserHost().resolveAgentBrowserMcpInjection({
     threadId,
     sessionEnabled: sessionEcoBrowserEnabled,
@@ -23700,7 +26148,7 @@ async function buildSdkSessionOptions(
   if (hubInjection) hubRuntimeConfig.mcpServers[MORI_MCP_HUB_SERVER] = hubInjection.sdkEntry;
   const runtimeMcp = prepareMcpSdkConfigForRuntime(hubRuntimeConfig);
   const runtimeMcpServers = [...(hubInjection ? [MORI_MCP_HUB_SERVER] : [])];
-  const enabledSubagents = hydrated?.runtimeConfig?.subagentEnabled ?? defaultSubagentAvailability();
+  const enabledSubagents = liveSubagentAvailability(hydrated);
   const workspacePath =
     thread?.workspacePath ??
     (currentWorkspace?.path && currentWorkspace.path.trim() ? currentWorkspace.path : undefined);
@@ -23744,7 +26192,15 @@ async function buildSdkSessionOptions(
       "Thread orchestration snapshot is missing; select a complete orchestration before running.",
     );
   }
-  const agentSkills = buildRuntimeAgentSkillAssignments(skillConfig.skills, snapshot);
+  // Content-only roles have no Skills grant, including implicit SDK preload from their parent.
+  const canonicalRoles = moriSubagentCanonicalRoles();
+  const legacySkillsSnapshot = snapshot && {
+    ...snapshot, agents: snapshot.agents.filter(({ templateId }) => {
+      const role = canonicalRoles.get(templateId);
+      return !isMoriSubagentRoleId(templateId) && (!role || role.usesLocalCompatibility);
+    }),
+  };
+  const agentSkills = buildRuntimeAgentSkillAssignments(skillConfig.skills, legacySkillsSnapshot);
   await auditThreadPromptCacheBeforeSdkSession({
     threadId,
     orchestrationKey,
@@ -23753,7 +26209,9 @@ async function buildSdkSessionOptions(
     ...(workspacePath ? { workspacePath } : {}),
     includeUserClaudeMd: skillConfig.settingSources.includes("user"),
   });
+  const claudePickerHint = thread?.coreKind === "claude" ? claudePickerSystemContext.get(threadId) : undefined;
   return {
+    ...(claudePickerHint ? { claudePickerHint } : {}),
     settingSources: skillConfig.settingSources,
     skills: skillConfig.skills,
     plugins: browserPlugin?.plugins ?? [],
@@ -24046,6 +26504,7 @@ interface EmitThreadEventExtras {
   followUp?: ThreadLiveEvent["followUp"];
   title?: ThreadLiveEvent["title"];
   titleGenerating?: ThreadLiveEvent["titleGenerating"];
+  codexTitleStep?: number;
   usage?: ThreadUsageSnapshot;
   modelId?: string;
   totalCostUsd?: number;
@@ -24427,6 +26886,7 @@ function emitThreadEvent(
   if (extras?.titleGenerating !== undefined) {
     payload.titleGenerating = extras.titleGenerating;
   }
+  if (extras?.codexTitleStep !== undefined) payload.codexTitleStep = extras.codexTitleStep;
   if (extras?.usage) {
     payload.usage = extras.usage;
   }
@@ -25030,6 +27490,10 @@ function prepareAcceptedV2Messages(
   threadId: string,
   messageIds: readonly string[],
   signal?: AbortSignal,
+  directDelivery?: {
+    deliveryKind: "direct";
+    hasConfirmedFailedDelivery?: (messageId: string) => boolean;
+  },
 ) {
   return prepareAcceptedConversationV2MessageFinalization({
     store: conversationStore.conversationV2(),
@@ -25038,6 +27502,7 @@ function prepareAcceptedV2Messages(
     resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
     createPreviews: createPromptImagePreviews,
     ...(signal ? { signal } : {}),
+    ...directDelivery,
   });
 }
 
@@ -25223,21 +27688,20 @@ async function resolvePromptImagesForMainContext(input: {
     if (input.attachments?.length) throw new Error("/compact 不能附带图片，请单独发送命令。");
     return "/compact";
   }
-  imageViewGateway.noteThreadPrompt(input.threadId, input.prompt);
   const thread = conversationStore.getThread(input.threadId);
-  const loginImages = Boolean(thread && usesChatGptLogin(ensureThreadRuntimeConfig(thread)));
+  const imageMode = resolveImageInputMode(thread, input.routesOverride?.find(route => route.role === "main")?.providerId);
+  if (imageMode === "mori") imageViewGateway.noteThreadPrompt(input.threadId, input.prompt);
+  const loginImages = imageMode === "codex";
   const attachments = loginImages && input.attachments?.length
     ? await promptImageFileStore.resolveAttachmentsForRuntime(input.attachments)
     : input.attachments;
-  if (loginImages && attachments?.some((attachment) => !attachment.path?.trim())) {
-    throw new Error("Codex 原生看图需要本地图片路径，请重新添加图片。");
-  }
   const withWorkLocation = (prompt: string) => withThreadWorkLocationPrompt(thread, prompt);
   const resolveReferences = (prompt: string) => composerReferenceService.resolvePrompt(input.threadId, prompt);
-  const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments);
+  const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments, loginImages);
   if (answerPrompt !== undefined) return answerPrompt;
   const built = buildPromptWithImageReferences({
     prompt: await resolveReferences(withWorkLocation(input.prompt)),
+    codexNative: loginImages,
     ...(attachments ? { attachments } : {}),
   });
   const armedHandoff =
@@ -25612,11 +28076,58 @@ function createWebSearchToolPermissionHandler(
   };
 }
 
+async function approveGatewayImageGeneration({ context, capability, target, input, signal }: ImageGenerationApprovalInput) {
+  signal?.throwIfAborted();
+  const { threadId, generationRoot } = context;
+  const thread = conversationStore.getThread(threadId);
+  if (!thread) throw new Error("创意绘画会话不存在；未发送数据。");
+  const toolUseId = `drawing-approval-${randomUUID()}`;
+  const count = input.count ?? 1;
+  const action = capability === "image_edit" ? "编辑图片" : "生成图片";
+  const approval: BashApprovalRequest = {
+    toolUseId, threadId,
+    agentId: agentLifecycle.usagePlannerAgentId(threadId) ?? `${threadId}:main`,
+    command: `${action} · ${count} 张${input.size ? ` · ${input.size}` : ""}`,
+    cwd: generationRoot || thread.sdkCwd || thread.workspacePath,
+    reason: input.prompt ? `Agent 请求${action}：${input.prompt.slice(0, 500)}` : `Agent 请求${action}。`,
+    description: [target.profileName, target.model || target.chatModel, target.apiCompat ? API_COMPAT_THEME[target.apiCompat].label : undefined, target.endpoint,
+      ...(input.input_images?.length ? [`参考图 ${input.input_images.length} 张`] : [])].filter(Boolean).join(" · "),
+    riskScore: 55, riskLevel: "medium", kind: "image_generation",
+    defaultToNo: true, suppressAlwaysAllowRule: true,
+  };
+  const pending = registerPendingBashApproval(threadId, approval);
+  const cancel = () => { resolvePendingBashApproval(toolUseId, { decision: "cancelled" }); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal?.aborted) cancel();
+    emitThreadEvent(threadId, "bash_approval.requested", "等待确认创意绘画请求", "tool", false,
+      bashApprovalEventExtras(approval, "bash_approval.requested"));
+    const resolution = await pending;
+    signal?.throwIfAborted();
+    if (resolution.decision !== "approved") {
+      emitThreadEvent(threadId, "bash_approval.rejected", "已拒绝本次创意绘画", "tool", false,
+        bashApprovalEventExtras(approval, "bash_approval.rejected"));
+      throw new Error(resolution.feedback?.trim() || "用户未允许本次创意绘画。");
+    }
+    emitThreadEvent(threadId, "bash_approval.approved", "已确认本次创意绘画目标", "tool", false,
+      bashApprovalEventExtras(approval, "bash_approval.approved"));
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    cancel();
+  }
+}
+
 function createImageGenerationToolPermissionHandler(
   threadId: string,
 ): (request: SdkToolPermissionRequest) => Promise<SdkToolPermissionDecision> {
   return async (request) => {
     if (!isEcoImageGenerationToolName(request.toolName)) {
+      return { behavior: "allow", updatedInput: request.input };
+    }
+    const name = request.toolName.trim().toLowerCase().replace(/^mcp__/, "");
+    if (name === "mori_image_generation__create_image") {
+      // SDK permission only admits the local gateway; that gateway owns the one user approval.
+      sdkHintApprovalsHandled.add(request.toolUseId);
       return { behavior: "allow", updatedInput: request.input };
     }
     const mode = imageGenerationStore.getSettings().approvalMode;
@@ -25641,7 +28152,9 @@ function createImageGenerationToolPermissionHandler(
     }
     const prompt = typeof request.input.prompt === "string" ? request.input.prompt.trim() : "";
     const count = typeof request.input.count === "number" ? request.input.count : 1;
-    const config = imageGenerationStore.getActiveClientConfig();
+    const config = imageGenerationStore.getActiveClientConfig(
+      Array.isArray(request.input.input_images) && request.input.input_images.length ? "image_edit" : "image_generation",
+    );
     const approvalRequest: BashApprovalRequest = {
       toolUseId: request.toolUseId,
       ...sdkPermissionApprovalHints(request),
@@ -25941,7 +28454,7 @@ async function requestSdkHintApproval(
         sdkHints: sdkApprovalEvidenceHints(request),
       }),
     onReview: (review) => {
-      approval = { ...approval, reviewRationale: review.rationale };
+      approval = { ...approval, ...reviewFields(review) };
       if (review.action === "allow") {
         const type = "bash_approval.approved";
         emitThreadEvent(
@@ -26055,7 +28568,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
         if (review.action === "allow") {
           const reviewedRequest = {
             ...approvalRequest,
-            reviewRationale: review.rationale,
+            ...reviewFields(review),
           };
           emitThreadEvent(
             threadId,
@@ -26069,7 +28582,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
         }
         approvalRequest = {
           ...approvalRequest,
-          reviewRationale: review.rationale,
+          ...reviewFields(review),
         };
       }
 
@@ -26241,7 +28754,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
       if (review.action === "allow") {
         const reviewedRequest = {
           ...approvalRequest,
-          reviewRationale: review.rationale,
+          ...reviewFields(review),
         };
         emitThreadEvent(
           threadId,
@@ -26255,7 +28768,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
       }
       approvalRequest = {
         ...approvalRequest,
-        reviewRationale: review.rationale,
+        ...reviewFields(review),
       };
     }
 
@@ -26373,13 +28886,11 @@ async function reviewThreadToolApproval(
       policyMatches: built.policyMatches,
     };
   }
-  const globalProxyUrl = resolveOutboundProxyUrl(proxyBridgeSettingsStore.get());
   const review = await reviewEcoApproval({
     route,
     envelope: built.envelope,
     serializedEnvelope: built.serialized,
     locale: currentAppLocale(),
-    ...(globalProxyUrl ? { globalProxyUrl } : {}),
   });
   logUpstream("eco-approval-review-result", {
     threadId,
@@ -26388,7 +28899,6 @@ async function reviewThreadToolApproval(
     action: review.action,
     rationale: review.rationale,
     policyMatches: review.policyMatches,
-    diagnostics: review.diagnostics,
     targetExtractionComplete: hostEvidence.targetExtractionComplete,
     evidenceLimitations: [
       ...hostEvidence.limitations,
@@ -26571,7 +29081,7 @@ function emitSettingsUpdated(): void {
   moriAssistantManager?.capabilitiesChangedAll();
   const { digest } = computeGlobalSettingsDigest({
     modelSettings: getModelSettingsSnapshot(),
-    workflowSettings: workflowSettingsStore.get(),
+    workflowSettings: projectLiveWorkflowDefaults(workflowSettingsStore.get()),
   });
   desktopEventCenter.publishSettingsUpdated({
     threadId: "settings",
@@ -26719,26 +29229,29 @@ function startRuntimeProxy(
   proxyThreadOptions?: { emitRequestActivity?: boolean; runAttemptId?: string },
 ): Promise<Awaited<ReturnType<typeof startAnthropicModelProxy>>> {
   return (async () => {
-    const contextByRole = await resolveContextTokensByRole(
-      routes,
-      pricingCache,
-      workflowSettingsStore.get().contextWindowLimitTokens,
-    );
-    const upstreamUserAgent = resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get());
+    const workflow = workflowSettingsStore.get();
+    const contextByRole = await resolveContextTokensByRole(routes, pricingCache, workflow.contextWindowLimitTokens);
     const threadId = context?.threadId?.trim();
     const runAttemptId = context?.runAttemptId?.trim() || proxyThreadOptions?.runAttemptId?.trim();
+    const thread = threadId ? conversationStore.getThread(threadId) : undefined;
+    const managedClaude = !!thread && isManagedClaudePlanThread(thread) &&
+      routes.some(route => route.role === "main") &&
+      routes.some(route => route.role !== "main" && route.role !== "vision");
     const options: AnthropicProxyStartOptions = {
+      ...(managedClaude && {
+        resolveManagedClaudeCandidate: (id: string) => resolveCandidateModelRequestRoute(providerStore, id),
+        managedClaudeDynamicOutput: workflow.maxOutputLimitTokens === "dynamic",
+      }),
       ...(threadId ? { resolveRequestRole: (headers: Headers) => {
         const agentId = headers.get("x-claude-code-agent-id")?.trim() || headers.get("x-eco-agent-id")?.trim();
         return agentId ? subagentMetricsRegistry.roleForAgentId(threadId, agentId) : undefined;
       } } : {}),
       ...(threadId && { threadId }),
       ...(runAttemptId && { runAttemptId }),
-      ...(upstreamUserAgent && { upstreamUserAgent }),
       ...(attachments && attachments.length > 0 && { pendingImages: attachments }),
       ...(threadId && {
-        onMessagesRequest: ({ role, requestHeaders }) => {
-          const explicitAgentId = resolveExplicitBridgeRequestAgentId(role, requestHeaders);
+        onMessagesRequest: ({ role, requestHeaders, managedOwner }) => {
+          const explicitAgentId = managedOwner ? managedOwner.agentId : resolveExplicitBridgeRequestAgentId(role, requestHeaders);
           if (!explicitAgentId && isSubagentBillingRole(role)) {
             logEcoDiag("bridge.missing_claude_agent_id_header", {
               threadId: shortThreadId(threadId),
@@ -26775,8 +29288,8 @@ function startRuntimeProxy(
             ...(route.modelsDevMapping && { mapping: route.modelsDevMapping }),
           });
           const compactionContextTokens = route.manualSpec?.contextTokens ?? catalog?.limits.contextTokens;
-          return runtimeRouteToProxyRoute(route, {
-            globalMaxOutputTokens: workflowSettingsStore.get().maxOutputLimitTokens,
+          const proxyRoute = runtimeRouteToProxyRoute(route, {
+            globalMaxOutputTokens: workflow.maxOutputLimitTokens,
             ...(contextTokens !== undefined && { contextTokens }),
             ...(compactionContextTokens !== undefined && { compactionContextTokens }),
             contextTokensResolved: (route.manualSpec?.contextTokens ?? 0) > 0 || (catalog?.limits.contextTokens ?? 0) > 0,
@@ -26784,6 +29297,14 @@ function startRuntimeProxy(
               catalogMaxOutputTokens: catalog.limits.maxOutputTokens,
             }),
           });
+          if (!managedClaude) return proxyRoute;
+          const candidate = route.candidateModelId ? providerStore.getCandidateModel(route.candidateModelId) : undefined;
+          if (!candidate || candidate.providerId !== route.provider.id || candidate.modelId !== route.modelId ||
+              candidate.baseUrl !== route.provider.baseUrl ||
+              resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat) !== candidate.apiCompat) {
+            throw new Error("Claude 子代理的候选端点已改变或不完整。请重新选择；没有发送请求。");
+          }
+          return { ...proxyRoute, endpointFingerprint: projectSubagentEndpointFingerprint(candidate) };
         }),
       ),
       options,

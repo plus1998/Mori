@@ -17,10 +17,6 @@ export const LazyActivityLogView = lazy(() =>
   import("./ActivityLogView").then((m) => ({ default: m.ActivityLogView })),
 );
 
-export const LazyAsrSettingsPanel = lazy(() =>
-  import("./AsrSettingsPanel").then((m) => ({ default: m.AsrSettingsPanel })),
-);
-
 export const LazyBrowserSettingsPanel = lazy(() =>
   import("./BrowserSettingsPanel").then((m) => ({ default: m.BrowserSettingsPanel })),
 );
@@ -89,8 +85,8 @@ export const LazyPersonalizationSettingsPanel = lazy(() =>
   import("./PersonalizationSettingsPanel").then((m) => ({ default: m.PersonalizationSettingsPanel })),
 );
 
-export const LazyProxySettingsPanel = lazy(() =>
-  import("./ProxySettingsPanel").then((m) => ({ default: m.ProxySettingsPanel })),
+export const LazyAboutMoriSettingsPanel = lazy(() =>
+  import("./AboutMoriSettingsPanel").then((m) => ({ default: m.AboutMoriSettingsPanel })),
 );
 
 export const LazySkillsSettingsPanel = lazy(() =>
@@ -118,7 +114,9 @@ export function SuspensePanel({ children }: { children: ReactNode }): ReactNode 
   return <Suspense fallback={<PanelChunkFallback />}>{children}</Suspense>;
 }
 
-export const LazyTtsSettingsPanel = lazy(() => import("./TtsSettingsPanel").then(m => ({ default: m.TtsSettingsPanel })));
+export const LazyVoiceSettingsPanel = lazy(() =>
+  import("./VoiceSettingsPanel").then((m) => ({ default: m.VoiceSettingsPanel })),
+);
 
 export const LazyKeyboardShortcutsSettings = lazy(() => import("./KeyboardShortcutsSettings").then(m => ({ default: m.KeyboardShortcutsSettings })));
 

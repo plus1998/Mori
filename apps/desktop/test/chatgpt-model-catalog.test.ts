@@ -109,7 +109,7 @@ test("per-account models auto-fetch once, cache across restarts, refresh on forc
       if (accountId === "acct-plus") {
         return [{ id: generation === 1 ? "gpt-6.1-sol" : "gpt-6.1-sol-v2", displayName: "Sol" }];
       }
-      return [{ id: "gpt-6-astra", displayName: "Astra" }];
+      return [{ id: "gpt-6-astra", displayName: "Astra", codexGatewayReasoningEfforts: ["high" as const] }];
     },
     fetchImpl: (async () => {
       priceCalls += 1;
@@ -138,6 +138,11 @@ test("per-account models auto-fetch once, cache across restarts, refresh on forc
   expect(firstPro.refreshed).toBe(true);
   expect(firstPro.models.map((m) => m.modelId)).toEqual(["gpt-6-astra"]);
 
+  await service.addManualModel({ modelId: "not-verified-for-any-account" });
+  expect(service.getLoadedRemoteAccountModels("acct-pro")?.map(m => m.modelId)).toEqual(["gpt-6-astra"]);
+  expect(service.getLoadedRemoteAccountModels("acct-plus")?.map(m => m.modelId)).toEqual(["gpt-6.1-sol"]);
+  expect(service.getLoadedRemoteAccountModels("not-loaded")).toBeUndefined();
+
   // Persisted per-account caches survive restart offline.
   const restarted = new ChatGptModelCatalogService({
     ...options,
@@ -145,8 +150,13 @@ test("per-account models auto-fetch once, cache across restarts, refresh on forc
       throw new Error("should not fetch cached account");
     },
   });
-  expect((await restarted.listAccountModels("acct-plus")).models.map((m) => m.modelId)).toEqual(["gpt-6.1-sol"]);
-  expect((await restarted.listAccountModels("acct-pro")).models.map((m) => m.modelId)).toEqual(["gpt-6-astra"]);
+  expect((await restarted.listAccountModels("acct-plus")).models.map((m) => m.modelId)).toEqual(["gpt-6.1-sol", "not-verified-for-any-account"]);
+  expect((await restarted.listAccountModels("acct-pro")).models.map((m) => m.modelId)).toEqual(["gpt-6-astra", "not-verified-for-any-account"]);
+  expect(restarted.getLoadedRemoteAccountModels("acct-plus")?.map(m => m.modelId)).toEqual(["gpt-6.1-sol"]);
+  expect(restarted.getLoadedRemoteAccountModels("acct-pro")?.map(m => m.modelId)).toEqual(["gpt-6-astra"]);
+  expect(restarted.getLoadedRemoteAccountModels("acct-pro")?.[0]?.reasoningEfforts).toEqual(["high"]);
+  expect(restarted.getLoadedRemoteAccountModels("acct-plus")?.[0]?.reasoningEfforts).toEqual([]);
+  await service.removeManualModel("not-verified-for-any-account");
   expect(await restarted.resolveApiRates("gpt-6.1-sol", usage)).toMatchObject({ input: 2, output: 10 });
 
   // Force refresh updates only the refreshed account while keeping others intact.

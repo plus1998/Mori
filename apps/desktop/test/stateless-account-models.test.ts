@@ -141,6 +141,7 @@ test("Git OAuth generation keeps the selected account and validates it before ch
   expect(resolved.route.apiCompat).toBe("openai_responses");
   expect(resolved.candidateModelId).toBe(selection.candidateModelId);
   const { accountId: _, ...unbound } = selection;
+  await expect(resolveCommitProxyRoute({ modelSelection: unbound, providerStore: f.store })).rejects.toThrow("尚未选择账号");
   let gitCalls = 0;
   await expect(
     handleGitGenerateCommitMessage(
@@ -157,7 +158,7 @@ test("Git OAuth generation keeps the selected account and validates it before ch
         },
       } as unknown as Parameters<typeof handleGitGenerateCommitMessage>[1],
     ),
-  ).rejects.toThrow("尚未选择账号");
+  ).rejects.toMatchObject({ code: "model_not_ready" });
   expect(gitCalls).toBe(0);
   const workflow = await createWorkflowSettingsStore(f.dbPath);
   workflow.save({ sessionMode: "agent", defaultAuxiliaryModel: selection });

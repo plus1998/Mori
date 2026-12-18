@@ -7,6 +7,8 @@ import { OperatorStore, type OperatorSecretCodec } from "../src/main/operator-st
 import { MORI_WORK_TOOLS, MORI_WORK_TOOL_NAME_SET } from "../src/main/mori-assistant-work-tools";
 import { MORI_TOOL_ACTIVITIES } from "../src/main/mori-assistant-activity";
 import { MoriAssistantScheduling } from "../src/main/mori-assistant-scheduling";
+import { type AssistantSessionHost, assistantInstructions } from "../src/main/mori-assistant-session";
+import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
 import { MoriAssistantService } from "../src/main/mori-assistant-service";
 import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
 import { ConversationStore } from "../src/main/conversation-store";
@@ -27,6 +29,23 @@ function makeTempDir(prefix: string): string {
 }
 
 describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () => {
+  test("SDK 和 ACP 助理及授权分身收到周期跟进规则，验收和无权限会话不接管跟进", () => {
+    const host: AssistantSessionHost = {
+      cwd: os.tmpdir(),
+      tools: MORI_WORK_TOOLS,
+      callTool: async () => {},
+      onActivity: () => {},
+      onText: () => {},
+    };
+    const instructions = (overrides: Partial<AssistantSessionHost>) =>
+      assistantInstructions({ ...host, ...overrides }, DEFAULT_MORI_ASSISTANT_SETTINGS, "test");
+    expect(instructions({})).toContain("周期检查和持续监控优先使用跟进清单");
+    expect(instructions({ worker: true })).toContain("mori_work_upsert");
+    for (const variant of [{ reviewer: true }, { worker: true, tools: [] }, { tools: [] }]) {
+      expect(instructions(variant)).not.toContain("mori_work_upsert");
+    }
+  });
+
   test("supports two-level goals/items, short-code lookup, optimistic locking, FTS search, and due scanning", () => {
     const store = new OperatorStore(":memory:", createTestSecretCodec());
     try {

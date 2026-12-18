@@ -232,18 +232,8 @@ class ThreadRuntimeConfig {
   });
 
   factory ThreadRuntimeConfig.fromJson(Map<String, dynamic> json) {
-    for (final key in const [
-      'routeProfileId',
-      'agentProfileId',
-      'mainAgentConfigId',
-      'mainPrompt',
-      'subagentOrchestrationId',
-      'resolvedProfileSnapshot',
-    ]) {
-      if (json.containsKey(key)) {
-        throw FormatException('Unsupported legacy thread runtime field: $key');
-      }
-    }
+    // Only decode the current keys. Retired route/profile IDs can appear in an
+    // old cache alongside valid settings; never resolve them or send them back.
     final rawCursorModelId = json['cursorModelId'];
     if (rawCursorModelId != null &&
         (rawCursorModelId is! String ||
@@ -279,7 +269,8 @@ class ThreadRuntimeConfig {
       );
     }
     final legacyBrowserEnabled =
-        parsedMcp?.remove('mori_agent_browser') ?? parsedMcp?['eco_agent_browser'];
+        parsedMcp?.remove('mori_agent_browser') ??
+        parsedMcp?['eco_agent_browser'];
     parsedMcp?.remove('eco_agent_browser');
     final parsedIntegrations =
         normalizeIntegrationsEnabled(json['integrationsEnabled']) ??
@@ -318,6 +309,13 @@ class ThreadRuntimeConfig {
         _requiredJsonObject(json['visionModel'], 'visionModel'),
       );
     }
+    final retiredPreset =
+        ResolvedOrchestrationSnapshot.hasRetiredSelection(
+          json['orchestrationSelection'],
+        ) ||
+        ResolvedOrchestrationSnapshot.hasRetiredPreset(
+          json['resolvedOrchestrationSnapshot'],
+        );
     OrchestrationSelection? orchestrationSelection;
     if (json.containsKey('orchestrationSelection')) {
       orchestrationSelection = OrchestrationSelection.fromJson(
@@ -334,6 +332,7 @@ class ThreadRuntimeConfig {
           json['resolvedOrchestrationSnapshot'],
           'resolvedOrchestrationSnapshot',
         ),
+        retireAgents: retiredPreset,
       );
     }
     final sessionMode = normalizeSessionMode(json['sessionMode'] as String?);
@@ -349,7 +348,12 @@ class ThreadRuntimeConfig {
       ),
       orchestrationSelection: orchestrationSelection,
       resolvedOrchestrationSnapshot: resolvedOrchestrationSnapshot,
-      subagentEnabled: normalizeSubagentAvailability(parsedSubagents),
+      subagentEnabled: retiredPreset
+          ? const {
+              'explore': false, 'architect': false, 'coder': false,
+              'reviewer': false, 'tester': false,
+            }
+          : normalizeSubagentAvailability(parsedSubagents),
       mcpServersEnabled: parsedMcp,
       integrationsEnabled: parsedIntegrations,
       skillsEnabled: parsedSkills,
@@ -1559,6 +1563,7 @@ class BashApprovalRequest {
     required this.riskLevel,
     this.description,
     this.reviewRationale,
+    this.reviewEvidence = const [],
     this.filesystemTool,
     this.filesystemPath,
     this.agentId,
@@ -1587,6 +1592,9 @@ class BashApprovalRequest {
       riskLevel: json['riskLevel'] as String? ?? 'medium',
       description: json['description'] as String?,
       reviewRationale: json['reviewRationale'] as String?,
+      reviewEvidence:
+          (json['reviewEvidence'] as List?)?.whereType<String>().toList() ??
+          const [],
       filesystemTool: json['filesystemTool'] as String?,
       filesystemPath: json['filesystemPath'] as String?,
       agentId: json['agentId'] as String?,
@@ -1610,6 +1618,7 @@ class BashApprovalRequest {
   final String riskLevel;
   final String? description;
   final String? reviewRationale;
+  final List<String> reviewEvidence;
   final String? filesystemTool;
   final String? filesystemPath;
   final String? agentId;
@@ -1929,7 +1938,6 @@ class ModelSettingsSnapshot {
   const ModelSettingsSnapshot({
     required this.mainAgentConfigs,
     this.mainAgentPrompts = const [],
-    this.subagentOrchestrations = const [],
     this.providers = const [],
     this.mcpSettings,
   });
@@ -1951,14 +1959,6 @@ class ModelSettingsSnapshot {
             ),
           )
           .toList(growable: false),
-      subagentOrchestrations:
-          (json['subagentOrchestrations'] as List<dynamic>? ?? [])
-              .map(
-                (entry) => SubagentOrchestrationResource.fromJson(
-                  _requiredJsonObject(entry, 'subagentOrchestrations[]'),
-                ),
-              )
-              .toList(growable: false),
       providers: (json['providers'] as List<dynamic>? ?? [])
           .map(
             (e) => ModelProviderView.fromJson(
@@ -1976,7 +1976,6 @@ class ModelSettingsSnapshot {
 
   final List<MainAgentConfigResource> mainAgentConfigs;
   final List<MainAgentPromptResource> mainAgentPrompts;
-  final List<SubagentOrchestrationResource> subagentOrchestrations;
   final List<ModelProviderView> providers;
   final McpSettingsSnapshot? mcpSettings;
 }

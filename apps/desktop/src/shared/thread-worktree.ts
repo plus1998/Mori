@@ -40,6 +40,9 @@ export interface ThreadWorktreeStatus {
   worktreePath: string;
   changedFiles: string[];
   ignoredFiles?: string[];
+  protectedIgnoredFiles?: string[];
+  dependencyDirs?: string[];
+  canForceDelete?: boolean;
   location?: ThreadWorkLocation;
   branchExists?: boolean;
   merged?: "git" | "confirmed" | "unmerged";
@@ -59,7 +62,23 @@ export interface ThreadWorktreeActionRequest {
   worktreeId: string;
   expectedBranchCommit?: string;
   expectedTargetCommit?: string;
+  expectedForceReview?: string;
 }
+
+export interface ManagedWorktreeForceReview {
+  token: string;
+  changedFiles: string[];
+  ignoredFiles: string[];
+  /** Presentation metadata from the same lstat scan, never used to authorize deletion. */
+  entryKinds?: {
+    changed: Readonly<Record<string, WorktreeReviewEntryKind>>;
+    ignored: Readonly<Record<string, WorktreeReviewEntryKind>>;
+  };
+  branch: string;
+  head: string;
+}
+
+export type WorktreeReviewEntryKind = "directory" | "symlink";
 
 export interface ThreadWorkLocationRequest {
   threadId: string;

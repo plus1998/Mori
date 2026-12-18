@@ -1,3 +1,4 @@
+import type { CodexGatewayReasoningEffort } from "./codex-gateway-reasoning";
 import { isAuxiliaryModelSelection, type AuxiliaryModelSelection } from "./auxiliary-model";
 import type {
   ThreadRunProjectionRequestSpan,
@@ -28,7 +29,7 @@ import type {
   TtsSettingsSnapshot,
 } from "./tts";
 
-const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "cursor", "antigravity", "chatgpt-subscription"] as const;
+const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "cursor", "antigravity"] as const;
 export type AccountBrowserProvider = typeof ACCOUNT_BROWSER_PROVIDERS[number];
 
 export function isAccountBrowserProvider(value: unknown): value is AccountBrowserProvider {
@@ -118,6 +119,8 @@ export const IPC_CHANNELS = {
   codexAppServerProcessStop: "codex-app-server:process-stop",
   acpProcessList: "acp:process-list",
   acpProcessStop: "acp:process-stop",
+  acpObservedSubagentsList: "acp:observed-subagents-list",
+  acpObservedSubagentCancel: "acp:observed-subagent-cancel",
   claudeBackgroundTaskList: "claude-background-task:list",
   claudeBackgroundTaskStop: "claude-background-task:stop",
   piBashTaskList: "pi-bash-task:list",
@@ -132,6 +135,7 @@ export const IPC_CHANNELS = {
   visionModelTest: "vision-model:test",
   visionModelTestCancel: "vision-model:test-cancel",
   cursorApiKeysList: "cursor-api-keys:list",
+  grokQuotaSnapshot: "grok:quota-snapshot",
   cursorAccountQueryQuota: "cursor-account:query-quota",
   cursorAccountOpenWeb: "cursor-account:open-web",
   accountBrowserClearCache: "account-browser:clear-cache",
@@ -143,6 +147,8 @@ export const IPC_CHANNELS = {
   antigravityModelsRefreshed: "antigravity:models-refreshed",
   antigravityThreadThinkingLevels: "antigravity:thread-thinking-levels",
   antigravityAgentsList: "antigravity:agents-list",
+  antigravityManagedAgentsGet: "antigravity:managed-agents-get",
+  antigravityManagedAgentApply: "antigravity:managed-agent-apply",
   antigravityQuotaQuery: "antigravity:quota-query",
   antigravityQuotaChanged: "antigravity:quota-changed",
   antigravityAccountSave: "antigravity:account-save",
@@ -162,6 +168,8 @@ export const IPC_CHANNELS = {
   antigravityBuildTerminalCommand: "antigravity:build-terminal-command",
   codexOpenTerminal: "codex:open-terminal",
   codexBuildTerminalCommand: "codex:build-terminal-command",
+  cursorOpenTerminal: "cursor-account:open-terminal",
+  cursorBuildTerminalCommand: "cursor-account:build-terminal-command",
   cursorOAuthLogin: "cursor-oauth:login",
   cursorExternalLoginStart: "cursor-oauth:external-start",
   cursorExternalLoginStatus: "cursor-oauth:external-status",
@@ -225,9 +233,6 @@ export const IPC_CHANNELS = {
   openAIAccountsAssistantState: "openai-accounts:assistant-state",
   openAIAccountsAssistantAction: "openai-accounts:assistant-action",
   openAIAccountsWebLoginResult: "openai-accounts:web-login-result",
-  modelRouteProfileTest: "model-route-profile:test",
-  modelRouteProfileSave: "model-route-profile:save",
-  modelRouteProfileDelete: "model-route-profile:delete",
   agentTemplateList: "agent-template:list",
   agentTemplateSave: "agent-template:save",
   agentTemplateDelete: "agent-template:delete",
@@ -235,8 +240,6 @@ export const IPC_CHANNELS = {
   agentTemplateImport: "agent-template:import",
   mainAgentPromptSave: "main-agent-prompt:save",
   mainAgentPromptDelete: "main-agent-prompt:delete",
-  subagentOrchestrationSave: "subagent-orchestration:save",
-  subagentOrchestrationDelete: "subagent-orchestration:delete",
   threadStart: "thread:start",
   threadUpdateRuntimeConfig: "thread:update-runtime-config",
   threadSwitchHarness: "thread:switch-harness",
@@ -276,6 +279,8 @@ export const IPC_CHANNELS = {
   conversationProjection: "conversation:projection",
   conversationMessagesPage: "conversation:messages-page",
   conversationDetailsPage: "conversation:details-page",
+  conversationSubagentPage: "conversation:subagent-page",
+  conversationSubagentTextChunk: "conversation:subagent-text-chunk",
   conversationToolsPage: "conversation:tools-page",
   conversationSync: "conversation:sync",
   conversationHead: "conversation:head",
@@ -331,6 +336,8 @@ export const IPC_CHANNELS = {
   worktreeSettingsSave: "worktree:settings-save",
   worktreeManagedList: "worktree:managed-list",
   worktreeManagedCleanup: "worktree:managed-cleanup",
+  worktreeManagedForceReview: "worktree:managed-force-review",
+  worktreeManagedForceDelete: "worktree:managed-force-delete",
   worktreeManagedForget: "worktree:managed-forget",
   worktreeManagedConfirmMerged: "worktree:managed-confirm-merged",
   terminalList: "terminal:list",
@@ -362,10 +369,16 @@ export const IPC_CHANNELS = {
   projectIntegrationsSettingsSave: "project-integrations-settings:save",
   projectOrchestrationSettingsGet: "project-orchestration-settings:get",
   projectOrchestrationSettingsSave: "project-orchestration-settings:save",
+  moriSubagentRoleList: "mori-subagent-role:list",
+  moriSubagentRoleSave: "mori-subagent-role:save",
+  moriSubagentRoleDelete: "mori-subagent-role:delete",
+  projectSubagentSettingsGet: "project-subagent-settings:get",
+  projectSubagentSettingsSave: "project-subagent-settings:save",
+  threadSubagentSettingsGet: "thread:subagent-settings-get",
+  threadSubagentSettingsSave: "thread:subagent-settings-save",
+  threadSubagentDraft: "thread:subagent-draft",
   workflowSettingsGet: "workflow-settings:get",
   workflowSettingsSave: "workflow-settings:save",
-  proxyBridgeSettingsGet: "proxy-bridge-settings:get",
-  proxyBridgeSettingsSave: "proxy-bridge-settings:save",
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
   integratedWebSearchSettingsSave: "integrated-web-search-settings:save",
   integratedWebSearchTest: "integrated-web-search:test",
@@ -397,6 +410,7 @@ export const IPC_CHANNELS = {
   centerServerSyncConfig: "center-server:sync-config",
   centerServerSyncConfigDomain: "center-server:sync-config-domain",
   centerServerGetSyncStatus: "center-server:get-sync-status",
+  centerServerDiagnoseVaultCredentials: "center-server:diagnose-vault-credentials",
   centerServerUnlockVaultWithPassword: "center-server:unlock-vault-with-password",
   centerServerWrapVaultWithPassword: "center-server:wrap-vault-with-password",
   centerServerRequestVaultClaim: "center-server:request-vault-claim",
@@ -409,6 +423,9 @@ export const IPC_CHANNELS = {
   billingRouteCapabilities: "billing:route-capabilities",
   billingModelsDevList: "billing:models-dev-list",
   candidateModelList: "candidate-model:list",
+  candidateModelReferences: "candidate-model:references",
+  candidateModelTest: "candidate-model:test",
+  mediaCandidatesList: "candidate-model:list-media",
   candidateModelSave: "candidate-model:save",
   candidateModelDelete: "candidate-model:delete",
   candidateModelReorder: "candidate-model:reorder",
@@ -428,6 +445,7 @@ export const IPC_CHANNELS = {
   gitCreateBranch: "git:create-branch",
   gitGenerateCommitMessage: "git:generate-commit-message",
   gitGenerateCommitMessageDelta: "git:generate-commit-message-delta",
+  gitCancelCommitMessage: "git:cancel-commit-message",
   gitListCommitModelOptions: "git:list-commit-model-options",
   approvalListModelOptions: "approval:list-model-options",
   gitSaveCommitModelPreference: "git:save-commit-model-preference",
@@ -448,6 +466,7 @@ export const IPC_CHANNELS = {
   asrProfileActivate: "asr-profile:activate",
   asrInputDeviceSave: "asr-input-device:save",
   asrTranscribe: "asr:transcribe",
+  asrTranscribeCancel: "asr:transcribe-cancel",
   asrSettingsGetStatus: "asr-settings:get-status",
   asrSettingsGetClientConfig: "asr-settings:get-client-config",
   storageGetUsage: "storage:get-usage",
@@ -553,6 +572,8 @@ export const IPC_CHANNELS = {
   imageDisplayRead: "image-display:read",
   imageDisplayArtifactChanged: "image-display-artifact:changed",
   htmlHostArtifactsList: "html-host-artifacts:list",
+  fileShare: "file-share:local",
+  fileShareChanged: "file-share:changed",
   conversationShare: "conversation:share",
   htmlHostArtifactChanged: "html-host-artifact:changed",
   centerServerHtmlHostingRefresh: "center-server:html-hosting-refresh",
@@ -641,7 +662,8 @@ export interface AntigravityAccountDetails {
 }
 
 export interface AntigravityAccountView extends AntigravityAccount {
-  webHasSession: boolean;
+  /** Unset until this account's Gemini Web session has been observed. */
+  webHasSession?: boolean;
 }
 
 export type AntigravityLoginMode = "cloakbrowser" | "code" | "refresh-token";
@@ -678,6 +700,9 @@ export interface AntigravityTerminalCommandResult {
   command: string;
   usesMoriProxyBridge: boolean;
 }
+
+export type CursorTerminalLaunchResult = AntigravityTerminalLaunchResult;
+export type CursorTerminalCommandResult = AntigravityTerminalCommandResult;
 
 export interface CoreAvailabilitySnapshot {
   antigravity?: { available: boolean; version?: string };
@@ -847,6 +872,8 @@ export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 /** V2-owned projection extras used by the desktop Feed panels. */
 export interface ConversationV2ProjectionExtras {
   requestSpans: ThreadRunProjectionRequestSpan[];
+  /** Ephemeral display IDs witnessed on the active ACP process; never stored or a control grant. */
+  observedAcpChildIds?: string[];
   /** Provider request IDs indexed by durable assistant answer message ID. */
   answerRequestIds?: Record<string, string>;
   billing?: ThreadBillingSnapshot;
@@ -933,7 +960,17 @@ export type ImageViewReadResult =
 /** ASR upstream protocol: Qwen-style chat completions, OpenAI audio transcriptions, or Doubao Voice. */
 export type AsrApiMode = "chat_completions" | "audio_transcriptions" | "doubao";
 
-export interface AsrSettingsSnapshot {
+/** Display metadata only. Never send a resolved credential or proxy to the renderer. */
+export interface AsrBindingSummary {
+  candidateModelId?: string;
+  providerName?: string;
+  apiCompat?: import("./asr").AsrCandidateProtocol;
+  bindingState?: "ready" | "unbound" | "pending" | "unavailable";
+  /** Opaque, credential-independent target identity captured before recording. */
+  targetId?: string;
+}
+
+export interface AsrSettingsSnapshot extends AsrBindingSummary {
   endpoint: string;
   apiMode: AsrApiMode;
   model: string;
@@ -955,23 +992,22 @@ export interface AsrSettingsStatus {
 }
 
 export interface AsrSettingsInput {
-  endpoint: string;
-  apiMode?: AsrApiMode;
-  model: string;
+  candidateModelId?: string;
+  /** Edit the current prompt without choosing, enabling, or changing any model. */
+  promptOnly?: true;
+  /** Explicitly disable this binding without restoring legacy credentials. */
+  disconnect?: boolean;
   systemPrompt: string;
-  /** Empty means keep the existing key. */
+  /** Legacy import only. The IPC save handlers accept a candidate binding instead. */
+  endpoint?: string;
+  apiMode?: AsrApiMode;
+  model?: string;
   apiKey?: string;
 }
 
-export interface AsrClientConfig {
-  endpoint: string;
-  apiMode: AsrApiMode;
-  model: string;
-  systemPrompt: string;
-  apiKey: string;
-}
-
-export interface AsrProfileSnapshot {
+export interface AsrProfileSnapshot extends AsrBindingSummary {
+  /** Explicitly detached; different from an old profile that has yet to migrate. */
+  disconnected?: boolean;
   id: string;
   name: string;
   endpoint: string;
@@ -990,16 +1026,10 @@ export interface AsrProfilesSnapshot {
   apiKeyEncryptionAvailable: boolean;
 }
 
-export interface AsrProfileSaveInput {
+export interface AsrProfileSaveInput extends AsrSettingsInput {
   /** Omit to create a new profile. */
   id?: string;
   name: string;
-  endpoint: string;
-  apiMode?: AsrApiMode;
-  model: string;
-  systemPrompt: string;
-  /** Empty means keep the key of this same profile; a new profile remains keyless. */
-  apiKey?: string;
 }
 
 export interface AsrProfileDeleteRequest {
@@ -1019,6 +1049,9 @@ export interface AsrTranscribeRequest {
   audioWavBase64: string;
   /** Pins transcription to the profile selected when recording started. */
   profileId?: string;
+  candidateModelId?: string;
+  targetId?: string;
+  requestId?: string;
 }
 
 export interface AsrTranscribeResult {
@@ -1680,6 +1713,18 @@ export interface GitGenerateCommitMessageResult {
   role?: RuntimeAgentRole;
 }
 
+export type GitCommitMessageFailureCode =
+  | "model_not_ready" | "no_changes" | "git_read_failed"
+  | "no_text" | "reasoning_only" | "invalid_message"
+  | "context_limit" | "output_truncated" | "incomplete_response"
+  | "timeout" | "cancelled" | "authentication" | "rate_limited" | "request_failed";
+
+export type GitGenerateCommitMessageReply = GitGenerateCommitMessageResult | {
+  ok: false;
+  code: GitCommitMessageFailureCode;
+  httpStatus?: number;
+};
+
 export interface GitCommitRequest {
   modelSelection?: AuxiliaryModelSelection;
   workspacePath: string;
@@ -1857,7 +1902,7 @@ export interface IntegratedWebSearchTestResult {
 }
 
 import type { AgentTemplate } from "./agent-orchestration";
-import type { UpstreamApiCompat } from "./api-compat";
+import type { ModelCapability, UpstreamApiCompat } from "./api-compat";
 import type { WebSearchApprovalMode } from "./integrated-web-search";
 import type { ProviderTokenCountMode } from "./provider-token-count";
 import type { ThreadRuntimeConfig, ThreadRuntimeConfigInput } from "./thread-runtime-config";
@@ -1906,6 +1951,7 @@ export interface CursorApiKeyView {
   enabled: boolean;
   apiKeyPreview: string;
   oauthExpiresAt?: number;
+  quota?: CursorAccountQuota;
   proxyMode?: import("./openai-account").OpenAIAccountProxyMode;
   proxyUrl?: string;
   createdAt: string;
@@ -1931,6 +1977,9 @@ export interface CursorApiKeyImportResult {
 
 /** Additional supplier-owned endpoints. An omitted baseUrl follows the supplier address. */
 export interface ProviderEndpoint {
+  /** Device-local consent for sending this provider's credentials to an alternative origin. */
+  credentialOrigin?: string;
+  versionPolicy?: "append" | "none";
   id: string;
   name: string;
   baseUrl?: string;
@@ -1941,6 +1990,8 @@ export interface ProviderEndpoint {
 }
 
 export interface ProviderConfigInput {
+  /** Transient approval for reusing a saved credential after editing the provider's origin. */
+  confirmedCredentialOrigin?: string;
   endpoints?: ProviderEndpoint[];
   id?: string;
   name: string;
@@ -1964,8 +2015,7 @@ export interface ProviderConfigInput {
   authJsonContent?: string;
   apiKey?: string;
   /**
-   * Per-provider upstream proxy (http/https/socks5). Empty/missing means this
-   * provider follows the global outbound proxy setting.
+   * Per-provider upstream proxy (http/https/socks5). Empty/missing means Mori does not add its own proxy.
    */
   upstreamProxyUrl?: string;
   defaultModel: string;
@@ -1973,6 +2023,7 @@ export interface ProviderConfigInput {
 }
 
 export interface ProviderConfigView {
+  credentialError?: string;
   endpoints?: ProviderEndpoint[];
   id: string;
   name: string;
@@ -1996,6 +2047,7 @@ export interface ProviderConfigView {
 }
 
 export type ProviderDeleteReferenceKind =
+  | "candidate_binding"
   | "route_profile"
   | "subagent_orchestration"
   | "active_thread";
@@ -2046,6 +2098,9 @@ export interface RouteManualSpec {
 }
 
 export interface CandidateModelInput {
+  /** User-verified Responses effort values for this candidate endpoint; [] clears. */
+  codexGatewayReasoningEfforts?: CodexGatewayReasoningEffort[];
+  capabilities?: ModelCapability[];
   /** Supplier endpoint reference; "default" follows its default endpoint. */
   endpointId?: string;
   id?: string;
@@ -2064,6 +2119,9 @@ export interface CandidateModelInput {
 }
 
 export interface CandidateModelView {
+  codexGatewayReasoningEfforts?: CodexGatewayReasoningEffort[];
+  capabilities?: ModelCapability[];
+  versionPolicy?: "append" | "none";
   endpointId?: string;
   id: string;
   providerId: string;
@@ -2112,6 +2170,8 @@ export interface RuntimeRoleRouteConfig {
   thinkingEffort?: ThinkingEffort;
   /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
   serviceTier?: "fast" | "ultrafast" | "default";
+  /** Codex Login main turns only. Keep the regular slider effort for switching back. */
+  persistentMode?: boolean;
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
   candidateModelId?: string;
@@ -2393,6 +2453,8 @@ export interface ThreadSummary {
   cancelling?: boolean;
   /** Live-only: desktop is currently auto-generating the thread title. Never persisted. */
   titleGenerating?: boolean;
+  /** Last reserved step in the Codex Login title sequence, including interrupted attempts. */
+  codexTitleStep?: number;
   /** Derived from the saved composer draft; never persisted on the thread itself. */
   hasComposerDraft?: boolean;
   /** Derived from the follow-up queue; independent of the thread run status. */
@@ -2483,6 +2545,16 @@ export interface ThreadClarificationNotificationResult {
 }
 
 export interface ThreadStartRequest {
+  /** Paired compose-only override; the host revalidates it before freezing the new session. */
+  draftSubagents?: import("./project-subagent-settings").DraftSubagentSelection;
+  /** Idempotent first-send identity for the desktop Codex Login intent. */
+  projectSubagentDispatchClientId?: string;
+  /** Last saved project × Harness selection acknowledged by the composer. */
+  projectSubagentSelectionRevision?: number;
+  /** Unambiguous result of picking a role. Text must still explicitly request it. */
+  projectSubagentPickedRoleId?: string;
+  /** Ordered stable IDs picked for a Codex turn. Do not combine with the single-role field. */
+  projectSubagentPickedRoleIds?: string[];
   /** Explicit new-session execution; ordinary plan references remain discussion context. */
   planExecutionId?: string;
   developmentMode?: import("./thread-worktree").ThreadDevelopmentMode;
@@ -2964,6 +3036,8 @@ export interface BashApprovalRequest {
   description?: string;
   /** Auxiliary-model explanation, kept separate from the original approval request. */
   reviewRationale?: string;
+  /** Host-generated observations only. Never include file contents. */
+  reviewEvidence?: string[];
   kind?: BashApprovalKind;
   /** Codex 0.167+ marks interactive commands as human-only approvals. */
   humanCommand?: boolean;
@@ -3104,6 +3178,8 @@ export interface TokenCostBreakdown {
 
 export interface ThreadBillingModelSnapshot {
   modelId: string;
+  /** Safe display identity; same-name models on different endpoints stay separate. */
+  billingRoute?: { id: string; providerName?: string };
   roles: RuntimeAgentRole[];
   inputTokens: number;
   outputTokens: number;
@@ -3156,6 +3232,8 @@ export interface ThreadSubagentBillingSnapshot {
   ecoCostUsd: number;
   ecoCostBreakdown?: TokenCostBreakdown;
   modelId?: string;
+  /** Model from attributed invocation evidence, not pricing or configuration. */
+  observedModelId?: string;
 }
 
 export type ThreadBillingDiagnosticSeverity = "info" | "warning" | "error";
@@ -3329,8 +3407,9 @@ export interface ThreadLiveEvent {
   /** Live-only overlay mirrored from the main-process cancelling set. */
   cancelling?: boolean;
   title?: string;
-  /** Whether an auxiliary model is currently generating this thread's title. */
+  /** Whether title generation is currently in progress. */
   titleGenerating?: boolean;
+  codexTitleStep?: number;
   role?: RuntimeAgentRole | "system" | "thinking" | "tool" | "user";
   stream?: boolean;
   /** Set when the main process persisted this event in the durable V2 activity source. */

@@ -1,3 +1,4 @@
+import { GROUP_IGNORE_MIN_CONFIDENCE } from "../shared/im-operator";
 import type { FeishuGroup, FeishuRoomView, GroupPost } from "../shared/feishu-rooms";
 import type { ManagedAssistantInstance } from "./mori-assistant-manager";
 import { normalizeFeishuChannelConfig } from "./operator-host";
@@ -25,10 +26,23 @@ function groupSource(inst: ManagedAssistantInstance) {
 }
 type Source = NonNullable<ReturnType<typeof groupSource>>;
 
+type GroupEvent = ReturnType<Source["store"]["groupHistory"]>["inbound"][number];
+
+function responseStatus(event: GroupEvent) {
+  if (event.gateOutcome === "block_injection") return "block_injection";
+  if (event.gateOutcome === "drop_ignore") {
+    // Older builds dropped messages even below the group threshold.
+    if (event.scopeConfidence !== null && event.scopeConfidence < GROUP_IGNORE_MIN_CONFIDENCE)
+      return "low_confidence_ignore";
+    return "drop_ignore";
+  }
+  return event.batchStatus ?? "accepted";
+}
+
 function inbound(
   source: Source,
   current: boolean,
-  event: ReturnType<Source["store"]["groupHistory"]>["inbound"][number],
+  event: GroupEvent,
 ): GroupPost {
   const meta = event.rawMeta;
   const peer = typeof meta.peerBotAssistantId === "string" ? meta.peerBotAssistantId : "";
@@ -38,9 +52,19 @@ function inbound(
       : peer
         ? event.textContent.replace(/^\[同群同伴助理协作[^\n]*\]\n/, "")
         : event.textContent;
+  const isMergeForward = meta.messageType === "merge_forward";
   const attachments = event.attachments
     .filter((a) => !a.platformMessageId || a.platformMessageId === event.platformMessageId)
-    .map((a) => (a.kind === "image" ? "[图片]" : a.fileName ? "[" + a.fileName + "]" : "[附件]"));
+    .filter((a) => !(text && (a.kind === "unsupported" || (isMergeForward && a.kind === "image"))))
+    .map((a) =>
+      a.kind === "image"
+        ? "[图片]"
+        : a.fileName
+          ? "[" + a.fileName + "]"
+          : a.kind === "unsupported" && a.unsupportedReason
+            ? "[" + a.unsupportedReason + "]"
+            : "[附件]",
+    );
   const parent = meta.parentId ?? meta.rootId;
   const sender =
     typeof meta.peerBotName === "string" ? meta.peerBotName : event.sender || event.senderPlatformId;
@@ -59,7 +83,7 @@ function inbound(
         ? [
             {
               assistantId: source.inst.id,
-              status: event.batchStatus ?? "accepted",
+              status: responseStatus(event),
               ...(peer && typeof meta.peerBotHopCount === "number" ? { hop: meta.peerBotHopCount } : {}),
             },
           ]
@@ -76,7 +100,7 @@ function outbound(source: Source, event: OutboundMessageRecord): GroupPost {
       ? "消息已撤回"
       : event.contentPreview.length === 1200
         ? event.contentPreview + "…"
-        : event.contentPreview || (event.msgType === "card" ? "[卡片]" : "[非文本消息]"),
+        : event.contentPreview || (event.msgType === "card" ? "[卡片]" : event.msgType === "image" ? "[图片]" : "[非文本消息]"),
     assistantId: source.inst.id,
     bot: true,
     sent: true,

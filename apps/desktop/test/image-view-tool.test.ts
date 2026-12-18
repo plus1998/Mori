@@ -8,5 +8,6 @@ test("prompt append names the image-view service and its vision capability", () 
   expect(text).toContain("returns a text answer");
   expect(text.toLowerCase()).not.toContain("integration");
   expect(text).toContain("view_image");
-  expect(text).toContain("Codex Login");
+  expect(text).not.toContain("Codex Login");
+  expect(text).not.toContain("vision_model_unconfigured");
 });

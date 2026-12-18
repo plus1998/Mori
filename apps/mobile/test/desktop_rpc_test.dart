@@ -527,7 +527,21 @@ void main() {
     ]);
   });
 
-  test('listCursorModels uses the dedicated Cursor CLI channel', () async {
+  test('Grok cache snapshot and manual refresh use separate RPCs', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+    expect(await rpc.grokQuotaSnapshot(''), isNull);
+    expect(client.channel, 'grok:quota-snapshot');
+    expect(client.args, isEmpty);
+    final account = await rpc.grokQuotaSnapshot('thread');
+    expect(client.args, ['thread']);
+    expect(account!.quota, isNull);
+    expect(await rpc.refreshGrokQuota(account.id), 'quotaUnavailable');
+    expect(client.channel, 'cursor-account:query-quota');
+    expect(client.args, ['work']);
+  });
+
+  test('listCursorModels uses the dedicated Grok CLI channel', () async {
     final client = _RecordingEcoCenterClient();
     final rpc = DesktopRpc(client, 'desktop_1');
 
@@ -1467,6 +1481,17 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
           }
           as T;
     }
+    if (channel == 'grok:quota-snapshot') {
+      return {
+            'account': args.isEmpty
+                ? null
+                : {'id': 'work', 'name': 'Work', 'canRefresh': true},
+          }
+          as T;
+    }
+    if (channel == 'cursor-account:query-quota') {
+      return {'ok': false, 'code': 'quotaUnavailable'} as T;
+    }
     if (channel == 'antigravity:accounts-list') {
       return [
             {
@@ -1513,7 +1538,11 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
       return {
             'modelId': 'gemini-pro',
             'models': [
-              {'id': 'gemini-pro', 'displayName': 'Gemini Pro', 'current': true},
+              {
+                'id': 'gemini-pro',
+                'displayName': 'Gemini Pro',
+                'current': true,
+              },
             ],
             'thinkingLevels': [
               {'value': 'high', 'label': 'High'},

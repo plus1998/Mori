@@ -48,7 +48,7 @@ export function resolveFailedThreadTitle(prompt: string, locale: string): string
     : firstLine;
 }
 
-const THREAD_TITLE_JSON_SCHEMA = {
+export const THREAD_TITLE_JSON_SCHEMA = {
   type: "object",
   properties: {
     title: { type: "string" },
@@ -278,6 +278,10 @@ export function previewThreadTitleFromStream(text: string | undefined): string |
   }
 
   return undefined;
+}
+
+export function requestSingleAuxiliaryTitle(route: AnthropicProxyRoute, prompt: string, structured: boolean) {
+  return requestThreadTitle(route, prompt, fetch, AbortSignal.timeout(TITLE_TIMEOUT_MS), structured);
 }
 
 async function requestThreadTitle(

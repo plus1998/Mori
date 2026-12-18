@@ -30,7 +30,8 @@ test("declares the core desktop IPC channels", () => {
   expect(IPC_CHANNELS.terminalEvent).toBe("terminal:event");
   expect(IPC_CHANNELS.modelSettingsGet).toBe("model-settings:get");
   expect(IPC_CHANNELS.modelProviderSave).toBe("model-provider:save");
-  expect(IPC_CHANNELS.modelRouteProfileSave).toBe("model-route-profile:save");
+  expect(IPC_CHANNELS).not.toHaveProperty("modelRouteProfileSave");
+  expect(IPC_CHANNELS.moriSubagentRoleList).toBe("mori-subagent-role:list");
   expect(IPC_CHANNELS.agentTemplateList).toBe("agent-template:list");
   expect(IPC_CHANNELS.agentTemplateSave).toBe("agent-template:save");
   expect(IPC_CHANNELS.agentTemplateDelete).toBe("agent-template:delete");
@@ -38,8 +39,10 @@ test("declares the core desktop IPC channels", () => {
   expect(IPC_CHANNELS.agentTemplateImport).toBe("agent-template:import");
   expect(IPC_CHANNELS.mainAgentPromptSave).toBe("main-agent-prompt:save");
   expect(IPC_CHANNELS.mainAgentPromptDelete).toBe("main-agent-prompt:delete");
-  expect(IPC_CHANNELS.subagentOrchestrationSave).toBe("subagent-orchestration:save");
-  expect(IPC_CHANNELS.subagentOrchestrationDelete).toBe("subagent-orchestration:delete");
+  expect(IPC_CHANNELS).not.toHaveProperty("subagentOrchestrationSave");
+  expect(IPC_CHANNELS.moriSubagentRoleSave).toBe("mori-subagent-role:save");
+  expect(IPC_CHANNELS).not.toHaveProperty("subagentOrchestrationDelete");
+  expect(IPC_CHANNELS.moriSubagentRoleDelete).toBe("mori-subagent-role:delete");
   expect(IPC_CHANNELS.threadStart).toBe("thread:start");
   expect(IPC_CHANNELS.threadUpdateRuntimeConfig).toBe("thread:update-runtime-config");
   expect(IPC_CHANNELS.threadGet).toBe("thread:get");
@@ -70,7 +73,8 @@ test("declares the core desktop IPC channels", () => {
   expect(IPC_CHANNELS.bashApprovalResolve).toBe("bash-approval:resolve");
   expect(IPC_CHANNELS.workflowSettingsGet).toBe("workflow-settings:get");
   expect(IPC_CHANNELS.settingsDigest).toBe("settings:digest");
-  expect(IPC_CHANNELS.proxyBridgeSettingsGet).toBe("proxy-bridge-settings:get");
+  expect(Object.values(IPC_CHANNELS)).not.toContain("proxy-bridge-settings:get");
+  expect(Object.values(IPC_CHANNELS)).not.toContain("proxy-bridge-settings:save");
   expect(IPC_CHANNELS.workflowSettingsSave).toBe("workflow-settings:save");
   expect(IPC_CHANNELS.mcpSettingsGet).toBe("mcp-settings:get");
   expect(IPC_CHANNELS.skillsList).toBe("skills:list");
@@ -97,7 +101,8 @@ test("declares the core desktop IPC channels", () => {
   expect(IPC_CHANNELS.centerServerRemoveConnection).toBe("center-server:remove-connection");
   expect(IPC_CHANNELS.centerServerTestConnection).toBe("center-server:test-connection");
   expect(IPC_CHANNELS.modelProviderTest).toBe("model-provider:test");
-  expect(IPC_CHANNELS.modelRouteProfileTest).toBe("model-route-profile:test");
+  expect(IPC_CHANNELS).not.toHaveProperty("modelRouteProfileTest");
+  expect(IPC_CHANNELS.projectSubagentSettingsGet).toBe("project-subagent-settings:get");
   expect(IPC_CHANNELS.billingRefreshPricing).toBe("billing:refresh-pricing");
   expect(IPC_CHANNELS.billingRoutePricing).toBe("billing:route-pricing");
   expect(IPC_CHANNELS.gitGetStatus).toBe("git:get-status");

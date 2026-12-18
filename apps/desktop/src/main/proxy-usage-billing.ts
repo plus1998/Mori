@@ -1,5 +1,6 @@
 import { computeWindowOccupancy, type ParsedUsage } from "@eco/runtime";
 import type { RuntimeAgentRole } from "../shared/ipc";
+import { MANAGED_CLAUDE_PROVIDER_REQUEST } from "../shared/ledger-events-display";
 import type { AnthropicProxyUsageInfo } from "./anthropic-proxy";
 import type { UsageBillingObservation } from "./billing-orchestration";
 import {
@@ -11,7 +12,7 @@ import { normalizeTelemetryBillingRole } from "./telemetry-billing-role";
 
 export type ProxyUsageBillingInput = SingleUsageBillingRequest & {
   source: "proxy";
-  reconciliationOnly: true;
+  reconciliationOnly: boolean;
   fillSdkPrimaryForSubagent: false;
 };
 
@@ -45,7 +46,11 @@ export function resolveProxyUsageBilling(input: ResolveProxyUsageBillingInput): 
   const nextRequestSeq = (input.currentRequestSeq ?? 0) + 1;
   const requestKey = buildProxyUsageRequestKey(info, nextRequestSeq);
   const initialBillingRole = normalizeTelemetryBillingRole(info.role);
-  const attribution = resolveSubagentUsageAttribution({
+  const attribution = info.managedProviderUsage ? {
+    billingRole: initialBillingRole,
+    subagentAgentId: info.stampedAgentId,
+    attempted: false,
+  } : resolveSubagentUsageAttribution({
     threadId: info.threadId,
     role: initialBillingRole,
     resolver: input.resolver,
@@ -86,8 +91,12 @@ export function resolveProxyUsageBilling(input: ResolveProxyUsageBillingInput): 
       ...(info.downstreamMessageId && { messageId: info.downstreamMessageId }),
       ...(input.runAttemptId && { runAttemptId: input.runAttemptId }),
       ...(input.plannerAgentId && { plannerAgentId: input.plannerAgentId }),
-      reconciliationOnly: true,
+      reconciliationOnly: !info.managedProviderUsage,
       fillSdkPrimaryForSubagent: false,
+      // A routing model is valid for billing but is not a provider's model report.
+      // Never infer the response's owner from a role-only active-agent fallback.
+      ...((info.stampedAgentId?.trim() || (attributionPending && info.downstreamMessageId?.trim())) &&
+        info.responseReportedModelId && { responseReportedModelId: info.responseReportedModelId }),
       apiCompat: info.apiCompat,
       routeRole: info.role,
       ...(input.stampedParentToolUseId && { parentToolUseId: input.stampedParentToolUseId }),
@@ -103,6 +112,8 @@ export function resolveProxyUsageBilling(input: ResolveProxyUsageBillingInput): 
 }
 
 export function buildProxyUsageRequestKey(info: AnthropicProxyUsageInfo, requestSeq: number): string {
+  if (info.managedProviderUsage && info.logicalRequestId?.trim())
+    return MANAGED_CLAUDE_PROVIDER_REQUEST + info.logicalRequestId.trim();
   return [
     "proxy",
     info.role,

@@ -1,8 +1,12 @@
+import { readAgyChildActivitySessionId, readAgyForwardedChildSessionId } from "@eco/shared";
+import { agyForwardedActivityAgent, attachAgyActivityDelegations } from "../shared/agy-child-activity";
 import {
   FEED_MESSAGE_LIMIT, FEED_TOOL_LIMIT, FEED_PAGE_BYTES, FEED_TIMELINE_PAGE_LIMIT, buildTimelineFeedWindow,
-  isStandaloneFeedSkeletonMessage,
-  type ConversationFeedWindow, type ConversationFeedWindowRequest,
+  isStandaloneFeedSkeletonMessage, isMainFeedAnswer, SUBAGENT_PAGE_LIMIT,
+  type ConversationFeedWindow, type ConversationFeedWindowRequest, type ConversationSubagentPage,
+  type ConversationSubagentOversizedEntry, type ConversationSubagentTextChunk,
 } from "../shared/conversation-feed-window";
+import { isSubagentMissionEnvelope, readDisplayableDelegationText } from "@eco/runtime/agent-mission";
 import crypto from "node:crypto";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import {
@@ -41,6 +45,7 @@ import {
   estimateConversationBytes,
   isConversationMessageOrigin,
   limitConversationToolSummaryPayload,
+  readCodexNativeAgentLaunch,
   stableHash,
   stableJson,
 } from "@eco/shared";
@@ -48,7 +53,7 @@ import {
   type ContextCompactionTimingItem,
   resolveContextCompactionTiming,
 } from "../shared/context-compaction-timing";
-import { isContextCompactionEventType } from "../shared/thread-run-events";
+import { CONTEXT_HANDOFF_EVENT_TYPES, isContextCompactionEventType } from "../shared/thread-run-events";
 import {
   type LegacyEventIdentityRow,
   legacyIdentityEventFromRow,
@@ -159,6 +164,16 @@ const LEGACY_MESSAGE_EVENT_TYPES = [
 const LEGACY_TOOL_EVENT_TYPES = ["tool.started", "tool.completed", "tool.failed"] as const;
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const TERMINAL_TOOL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+// The prefix is Agy's legacy parent-forwarding format. Require the recorded
+// source field too so an unrelated harness tool ID cannot become a child lane.
+const AGY_FORWARDED_ID = "tool_call_id GLOB '????????-????-????-????-????????????:*'";
+const AGY_FORWARDED_KEY = "lower(substr(tool_call_id, 1, 36))";
+const AGY_FORWARDED_EVIDENCE = `${AGY_FORWARDED_ID}
+  AND ${AGY_FORWARDED_KEY} = CASE WHEN json_valid(input_json)
+    THEN lower(json_extract(input_json, '$.subagentConversationId')) END`;
+const AGY_DELEGATION_EVIDENCE = `name='Agent' AND
+  CASE WHEN json_valid(input_json) THEN json_type(input_json, '$.agyDelegatedSessionId') END='text'`;
+
 const AGENT_TERMINAL_STATUSES = new Set([
   "completed",
   "failed",
@@ -476,6 +491,7 @@ interface AgentRow {
   task_name: string | null;
   delegation_summary: string | null;
   delegation_prompt: string | null;
+  codex_native_launch_json: string | null;
   version_seq: number;
 }
 
@@ -828,6 +844,13 @@ export class ConversationV2Store {
       CREATE INDEX IF NOT EXISTS idx_conversation_details_v2_tool
         ON conversation_detail_items_v2(conversation_id, tool_call_id, created_seq, item_id);
 
+      CREATE INDEX IF NOT EXISTS idx_conversation_tools_v2_agy_forwarded
+        ON conversation_tool_calls_v2(conversation_id, ${AGY_FORWARDED_KEY}, created_seq, tool_call_id)
+        WHERE ${AGY_FORWARDED_ID};
+      CREATE INDEX IF NOT EXISTS idx_conversation_tools_v2_agy_delegation
+        ON conversation_tool_calls_v2(conversation_id, created_seq, tool_call_id)
+        WHERE ${AGY_DELEGATION_EVIDENCE};
+
       CREATE TABLE IF NOT EXISTS conversation_agents_v2 (
         agent_instance_id TEXT PRIMARY KEY,
         conversation_id TEXT NOT NULL,
@@ -845,6 +868,7 @@ export class ConversationV2Store {
         task_name TEXT,
         delegation_summary TEXT,
         delegation_prompt TEXT,
+        codex_native_launch_json TEXT,
         version_seq INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_conversation_agents_v2_conversation
@@ -1199,7 +1223,7 @@ export class ConversationV2Store {
           "history_user_message_id",
         ],
       ],
-      ["conversation_agents_v2", ["task_name", "delegation_summary", "delegation_prompt"]],
+      ["conversation_agents_v2", ["task_name", "delegation_summary", "delegation_prompt", "codex_native_launch_json"]],
     ] as const) {
       const existingColumns = new Set(
         (
@@ -1268,7 +1292,18 @@ export class ConversationV2Store {
         ON conversation_messages_v2(
           conversation_id, COALESCE(julianday(occurred_at), 0) DESC,
           created_seq DESC, message_id DESC
-        )
+        );
+      CREATE INDEX IF NOT EXISTS idx_conversation_messages_v2_agent_page
+        ON conversation_messages_v2(conversation_id, agent_instance_id, created_seq DESC, message_id DESC)
+        WHERE agent_instance_id IS NOT NULL AND is_deleted=0;
+      CREATE INDEX IF NOT EXISTS idx_conversation_tools_v2_agent_page
+        ON conversation_tool_calls_v2(conversation_id, agent_instance_id, created_seq DESC, tool_call_id DESC)
+        WHERE agent_instance_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_conversation_details_v2_agent_page
+        ON conversation_detail_items_v2(conversation_id, agent_instance_id, created_seq DESC, item_id DESC)
+        WHERE agent_instance_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_conversation_agents_v2_agent_id
+        ON conversation_agents_v2(conversation_id, agent_id, kind)
     `);
     // The agent registry is new, so existing conversations have no rows for the
     // agents they already ran. Role, kind, mission and boundaries only ever lived in
@@ -2220,7 +2255,50 @@ export class ConversationV2Store {
     }
   }
 
-  sendMessage(input: ConversationSendMessageInput): ConversationSendMessageResult {
+  /** Verified replay has no path to inserting another message. This must run
+   * before checking mutable busy state or current configuration for a new send. */
+  replayAcceptedSendMessage(
+    input: ConversationSendMessageInput, localIntentFingerprint?: string,
+  ): ConversationSendMessageResult | undefined {
+    this.ensureInitialized();
+    const principalId = requireText(input.principalId, "principalId");
+    const conversationId = requireText(input.conversationId, "conversationId");
+    const commandId = requireText(input.clientCommandId, "clientCommandId");
+    const receipt = this.db.prepare(
+      `SELECT request_hash, result_json, accepted_seq FROM conversation_command_receipts_v2
+       WHERE principal_id = ? AND conversation_id = ? AND client_command_id = ?`,
+    ).get(principalId, conversationId, commandId) as ReceiptRow | undefined;
+    if (!receipt) return undefined;
+    if (typeof input.text !== "string") throw v2Invalid("message text must be a string");
+    const origin = parseMessageOrigin(input.origin, "origin");
+    this.assertAcceptedSendMessageHash(receipt, input.text, sanitizeConversationV2Attachments(input.attachments),
+      origin, localIntentFingerprint);
+    return this.validateStoredSendMessageReceipt(receipt, conversationId, commandId);
+  }
+
+  private acceptedSendMessageHash(text: string, attachments: ReturnType<typeof sanitizeConversationV2Attachments>,
+    origin: ReturnType<typeof parseMessageOrigin>, localIntentFingerprint?: string): string {
+    return stableHash({
+      text, attachments, ...(origin ? { origin } : {}),
+      ...(localIntentFingerprint ? { localIntentFingerprint } : {}),
+    });
+  }
+
+  private assertAcceptedSendMessageHash(receipt: ReceiptRow, text: string,
+    attachments: ReturnType<typeof sanitizeConversationV2Attachments>, origin: ReturnType<typeof parseMessageOrigin>,
+    localIntentFingerprint?: string) {
+    if (receipt.request_hash !== this.acceptedSendMessageHash(text, attachments, origin, localIntentFingerprint)) {
+      throw new ConversationV2Error(CONVERSATION_V2_ERROR.idempotencyConflict,
+        "clientCommandId was already used with a different request.");
+    }
+  }
+
+  sendMessage(input: ConversationSendMessageInput, scope?: {
+    /** Only used while the enclosing new-thread SQLite write owns the transaction. */
+    inCurrentTransaction?: true;
+    localIntentFingerprint?: string;
+    onAccepted?: (db: DatabaseSyncType, result: ConversationSendMessageResult) => void;
+  }): ConversationSendMessageResult {
     this.ensureInitialized();
     const principalId = requireText(input.principalId, "principalId");
     const conversationId = requireText(input.conversationId, "conversationId");
@@ -2229,12 +2307,8 @@ export class ConversationV2Store {
     if (typeof text !== "string") throw v2Invalid("message text must be a string");
     const storedAttachments = sanitizeConversationV2Attachments(input.attachments);
     const origin = parseMessageOrigin(input.origin, "origin");
-    const requestHash = stableHash({
-      text,
-      attachments: storedAttachments,
-      ...(origin ? { origin } : {}),
-    });
-    this.beginWrite();
+    const requestHash = this.acceptedSendMessageHash(text, storedAttachments, origin, scope?.localIntentFingerprint);
+    if (!scope?.inCurrentTransaction) this.beginWrite();
     let appendResult: ConversationAppendResult;
     let response: ConversationSendMessageResult;
     try {
@@ -2252,7 +2326,7 @@ export class ConversationV2Store {
           );
         }
         const storedResult = this.validateStoredSendMessageReceipt(receipt, conversationId, commandId);
-        this.db.exec("ROLLBACK");
+        if (!scope?.inCurrentTransaction) this.db.exec("ROLLBACK");
         return storedResult;
       }
       const turnId = requireText(input.turnId ?? `turn_${this.idFactory()}`, "turnId");
@@ -2297,16 +2371,21 @@ export class ConversationV2Store {
           JSON.stringify(response),
           response.acceptedSeq,
         );
-      this.db.exec("COMMIT");
+      scope?.onAccepted?.(this.db, response);
+      if (!scope?.inCurrentTransaction) this.db.exec("COMMIT");
     } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Preserve the original storage error.
+      if (!scope?.inCurrentTransaction) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // Preserve the original storage error.
+        }
       }
       throw error;
     }
-    if (!appendResult!.duplicate) this.notifyCommitted(appendResult!);
+    // Only new conversations use the parent transaction. There are no
+    // listeners for their unopened thread; its bootstrap reads the committed event.
+    if (!scope?.inCurrentTransaction && !appendResult!.duplicate) this.notifyCommitted(appendResult!);
     return response!;
   }
 
@@ -2839,6 +2918,7 @@ export class ConversationV2Store {
       let tools = this.listToolSummaries(conversationId, toolRunIds, CONVERSATION_V2_MAX_PAGE_SIZE);
       let toolSummaryCounts = this.listToolSummaryCounts(conversationId, toolRunIds);
       const safeBytes = normalizeBytes(maxBytes);
+      const agents = this.listFeedAgents(conversationId);
       const buildResponse = () =>
         buildBootstrapResponse(
           stream,
@@ -2848,7 +2928,7 @@ export class ConversationV2Store {
           runs,
           tools,
           toolSummaryCounts,
-          this.listAgents(conversationId),
+          agents,
           this.listTodos(conversationId),
           [...details, ...this.listClarificationDetails(tools)],
           (oldest) => this.hasOlderMessages(conversationId, oldest),
@@ -2951,14 +3031,20 @@ export class ConversationV2Store {
       .map((run) => run.runId);
     const rows = this.db
       .prepare(
-        `SELECT * FROM conversation_messages_v2
-         WHERE conversation_id = ? AND is_deleted = 0
-           AND ((role = 'user' AND channel = 'answer') OR
-                (role = 'assistant' AND channel = 'answer') OR
-                (role = 'system' AND channel = 'system'))
-         ORDER BY created_seq ASC, message_id ASC`,
+        `SELECT * FROM conversation_messages_v2 AS message
+         WHERE message.conversation_id = ? AND message.is_deleted = 0
+           AND ((message.role = 'user' AND message.channel = 'answer') OR
+                (message.role = 'assistant' AND message.channel = 'answer') OR
+                (message.role = 'system' AND message.channel = 'system'))
+           AND NOT EXISTS (SELECT 1 FROM conversation_agents_v2 AS agent
+             WHERE agent.conversation_id = message.conversation_id AND agent.kind = 'subagent'
+               AND (agent.agent_instance_id = message.agent_instance_id OR agent.agent_id = message.agent_id))
+         ORDER BY message.created_seq ASC, message.message_id ASC`,
       )
       .all(conversationId) as unknown as MessageRow[];
+    const agents = this.listFeedAgents(conversationId);
+    const subagentIds = new Set(agents.filter(agent => agent.kind === "subagent")
+      .map(agent => agent.agentId));
     const finalAnswerByTurn = new Map<string, ConversationMessage>();
     const retainedMessagesById = new Map<string, ConversationMessage>();
     for (const row of rows) {
@@ -2967,7 +3053,7 @@ export class ConversationV2Store {
         retainedMessagesById.set(message.messageId, message);
         continue;
       }
-      if (message.status === "cancelled") continue;
+      if (message.status === "cancelled" || !isMainFeedAnswer(message, subagentIds)) continue;
       const previous = finalAnswerByTurn.get(message.turnId);
       if (
         !previous ||
@@ -3009,19 +3095,20 @@ export class ConversationV2Store {
               )
               .all(conversationId, ...activeRunIds) as unknown as ToolRow[]
           ).map(rowToTool);
-    const details =
-      activeRunIds.length === 0
-        ? []
-        : (
-            this.db
-              .prepare(
-                `SELECT * FROM conversation_detail_items_v2
-                   WHERE conversation_id = ?
-                     AND run_id IN (${activeRunIds.map(() => "?").join(", ")})
-                   ORDER BY created_seq ASC, item_id ASC`,
-              )
-              .all(conversationId, ...activeRunIds) as unknown as DetailRow[]
-          ).map(rowToDetail);
+    // Handoffs separate turns and remain visible after the owning runs leave memory.
+    const activeRunClause = activeRunIds.length
+      ? ` OR run_id IN (${activeRunIds.map(() => "?").join(", ")})`
+      : "";
+    const details = (
+      this.db
+        .prepare(
+          `SELECT * FROM conversation_detail_items_v2
+             WHERE conversation_id = ?
+               AND (type IN (${CONTEXT_HANDOFF_EVENT_TYPES.map(() => "?").join(", ")})${activeRunClause})
+             ORDER BY created_seq ASC, item_id ASC`,
+        )
+        .all(conversationId, ...CONTEXT_HANDOFF_EVENT_TYPES, ...activeRunIds) as unknown as DetailRow[]
+    ).map(rowToDetail);
     const toolSummaryCounts = this.listToolSummaryCounts(conversationId, activeRunIds);
     const toolPages = Object.fromEntries(
       activeRunIds.map((runId) => [
@@ -3039,7 +3126,7 @@ export class ConversationV2Store {
       runs,
       tools,
       toolSummaryCounts,
-      agents: this.listAgents(conversationId),
+      agents,
       todos: this.listTodos(conversationId),
       details,
       turns: this.listTurns(conversationId, CONVERSATION_V2_MAX_PAGE_SIZE),
@@ -3047,6 +3134,173 @@ export class ConversationV2Store {
       toolPages,
       skeleton: true,
     };
+  }
+
+  /** Keyset page over one durable child identity; messages and tool/detail rows share order. */
+  subagentPage(conversationId: string, agentInstanceId: string, beforeCursor?: string): ConversationSubagentPage {
+    return this.readTransaction(() => {
+      const stream = this.requireExistingStream(conversationId);
+      const id = stream.conversation_id;
+      const owner = this.db.prepare("SELECT * FROM conversation_agents_v2 WHERE conversation_id=? AND agent_instance_id=?")
+        .get(id, agentInstanceId) as AgentRow | undefined;
+      const agyChild = readAgyChildActivitySessionId(agentInstanceId, id);
+      const forwarded = agyChild ? this.db.prepare(`SELECT tool_call_id,
+        json_extract(input_json, '$.subagentConversationId') AS child
+        FROM conversation_tool_calls_v2 WHERE conversation_id=? AND ${AGY_FORWARDED_EVIDENCE}
+          AND ${AGY_FORWARDED_KEY}=? LIMIT 1`).get(id, agyChild) as
+            { tool_call_id: string; child: string } | undefined : undefined;
+      const agyForwarded = forwarded && readAgyForwardedChildSessionId(forwarded.tool_call_id, forwarded.child);
+      if ((owner && owner.kind !== "subagent") || (!owner && !agyForwarded)) {
+        throw new ConversationV2Error(CONVERSATION_V2_ERROR.invalidParams, "Subagent is not in this conversation.");
+      }
+      const agentId = agentInstanceId;
+      const sourceAgentId = owner ? rowRequiredText(owner.agent_id, "agent.source") : agentId;
+      const prefix = JSON.stringify([id, agentId]) + ":";
+      const cursor = beforeCursor ? decodeConversationCursor(beforeCursor, "feed") : undefined;
+      this.validateCursor(cursor, stream);
+      if (cursor && !cursor.id.startsWith(prefix)) {
+        throw new ConversationV2Error(CONVERSATION_V2_ERROR.invalidCursor, "Subagent cursor belongs to another detail.");
+      }
+      const parameters = [id, agentId, sourceAgentId, agentId] as const;
+      const boundary = cursor ? [cursor.createdSeq, cursor.createdSeq, cursor.id.slice(prefix.length)] : [];
+      const rows = this.db.prepare(`WITH lane AS (
+        SELECT created_seq AS seq, 'm:' || message_id AS key FROM conversation_messages_v2
+          WHERE conversation_id=? AND agent_instance_id=? AND (agent_id IS NULL OR agent_id IN (?,?)) AND is_deleted=0
+        UNION ALL
+        SELECT created_seq AS seq, 't:' || tool_call_id AS key FROM conversation_tool_calls_v2
+          WHERE conversation_id=? AND (
+            (agent_instance_id=? AND (agent_id IS NULL OR agent_id IN (?,?)))
+            ${agyForwarded ? `OR (${AGY_FORWARDED_EVIDENCE} AND ${AGY_FORWARDED_KEY}=?
+              AND NOT EXISTS (SELECT 1 FROM conversation_agents_v2 AS agent
+                WHERE agent.conversation_id = conversation_tool_calls_v2.conversation_id
+                  AND agent.agent_instance_id = conversation_tool_calls_v2.agent_instance_id
+                  AND agent.kind = 'subagent'
+                  AND agent.agent_instance_id <> ?))` : ""}
+          )
+        UNION ALL
+        SELECT created_seq AS seq, 'd:' || item_id AS key FROM conversation_detail_items_v2
+          WHERE conversation_id=? AND agent_instance_id=? AND (agent_id IS NULL OR agent_id IN (?,?))
+      ) SELECT seq,key FROM lane ${cursor ? "WHERE seq < ? OR (seq = ? AND key < ?)" : ""}
+        ORDER BY seq DESC, key DESC LIMIT ?`).all(
+          ...parameters, ...parameters, ...(agyForwarded ? [agyForwarded, agentId] : []),
+          ...parameters, ...boundary, SUBAGENT_PAGE_LIMIT + 1,
+        ) as Array<{seq: number; key: string}>;
+      const messages: ConversationMessage[] = [];
+      const tools: ConversationToolCall[] = [];
+      const details: ConversationDetailItem[] = [];
+      const page: ConversationSubagentPage = {
+        conversationId: id, agentInstanceId: agentId, agentId,
+        readSeq: stream.last_seq, historyRevision: stream.history_revision, messages, tools, details,
+      };
+      const messageById = this.db.prepare("SELECT * FROM conversation_messages_v2 WHERE conversation_id=? AND agent_instance_id=? AND message_id=?");
+      const detailById = this.db.prepare("SELECT * FROM conversation_detail_items_v2 WHERE conversation_id=? AND agent_instance_id=? AND item_id=?");
+      let last: typeof rows[number] | undefined;
+      let selected = 0;
+      // Reserve room for the keyset cursor; do not transfer a giant opaque entity to the renderer.
+      let budget = FEED_PAGE_BYTES - 4096;
+      for (const row of rows.slice(0, SUBAGENT_PAGE_LIMIT)) {
+        const entityId = row.key.slice(2);
+        const key = row.key[0];
+        const param = [id, agentId, entityId] as const;
+        const entity = key === "m"
+          ? rowToMessage(messageById.get(...param) as unknown as MessageRow)
+          : key === "t"
+            ? limitConversationToolSummaryPayload(this.getTool(id, entityId))
+            : rowToDetail(detailById.get(...param) as unknown as DetailRow);
+        const owned = { ...entity, agentId, agentInstanceId: agentId };
+        const bytes = estimateConversationBytes(owned) + 4;
+        if (bytes > budget) {
+          if (selected > 0) break; // It may fit at the head of the next page.
+          const kind = key === "m" ? "message" : key === "t" ? "tool" : "detail";
+          const entry: ConversationSubagentOversizedEntry = { key: row.seq + ":" + stableHash(row.key), kind };
+          if (owner && this.subagentLongText(owner, entity)) {
+            const textCursor = encodeConversationCursor({
+              kind: "feed", storeEpoch: stream.store_epoch, historyRevision: stream.history_revision,
+              createdSeq: entity.versionSeq,
+              id: JSON.stringify([id, agentId, "text", row.key, 0]),
+            });
+            // Leave room for the additional digits in later offsets.
+            if (textCursor.length <= 4000) entry.textCursor = textCursor;
+          }
+          (page.oversized ??= []).push(entry);
+          budget -= estimateConversationBytes(entry) + 4;
+          selected++;
+          last = row;
+          continue;
+        }
+        budget -= bytes;
+        if (key === "m") messages.unshift(owned as ConversationMessage);
+        else if (key === "t") tools.unshift(owned as ConversationToolCall);
+        else details.unshift(owned as ConversationDetailItem);
+        selected++;
+        last = row;
+      }
+      if (last && selected < rows.length) {
+        page.olderCursor = encodeConversationCursor({
+          kind: "feed", storeEpoch: stream.store_epoch, historyRevision: stream.history_revision,
+          createdSeq: last.seq, id: prefix + last.key,
+        });
+      }
+      return page;
+    });
+  }
+
+  /** Read a bounded portion of a single oversized child row, without widening page/reply limits. */
+  subagentTextChunk(conversationId: string, agentInstanceId: string, textCursor: string): ConversationSubagentTextChunk {
+    return this.readTransaction(() => {
+      const stream = this.requireExistingStream(conversationId);
+      const id = stream.conversation_id;
+      const cursor = decodeConversationCursor(textCursor, "feed");
+      this.validateCursor(cursor, stream);
+      const invalid = () => new ConversationV2Error(CONVERSATION_V2_ERROR.invalidCursor,
+        "Subagent text cursor is stale or belongs to another detail.");
+      let target: unknown;
+      try { target = JSON.parse(cursor.id); } catch { throw invalid(); }
+      if (!Array.isArray(target) || target.length !== 5 || target[0] !== id ||
+          target[1] !== agentInstanceId || target[2] !== "text" || typeof target[3] !== "string" ||
+          !Number.isSafeInteger(target[4]) || target[4] < 0) throw invalid();
+      const [, , , key, offset] = target as [string, string, "text", string, number];
+      const owner = this.db.prepare("SELECT * FROM conversation_agents_v2 WHERE conversation_id=? AND agent_instance_id=?")
+        .get(id, agentInstanceId) as AgentRow | undefined;
+      if (!owner || owner.kind !== "subagent") throw invalid();
+      const source = rowRequiredText(owner.agent_id, "agent.source");
+      const params = [id, agentInstanceId, source, agentInstanceId, key.slice(2)] as const;
+      let entity: ConversationMessage | ConversationDetailItem | undefined;
+      if (key.startsWith("m:")) {
+        const row = this.db.prepare("SELECT * FROM conversation_messages_v2 WHERE conversation_id=? AND agent_instance_id=? AND (agent_id IS NULL OR agent_id IN (?,?)) AND message_id=? AND is_deleted=0")
+          .get(...params) as unknown as MessageRow | undefined;
+        if (row) entity = rowToMessage(row);
+      } else if (key.startsWith("d:")) {
+        const row = this.db.prepare("SELECT * FROM conversation_detail_items_v2 WHERE conversation_id=? AND agent_instance_id=? AND (agent_id IS NULL OR agent_id IN (?,?)) AND item_id=?")
+          .get(...params) as unknown as DetailRow | undefined;
+        if (row) entity = rowToDetail(row);
+      }
+      if (!entity || entity.versionSeq !== cursor.createdSeq) throw invalid();
+      const text = this.subagentLongText(owner, entity);
+      if (!text || offset >= text.length) throw invalid();
+
+      // Even JSON escaping each UTF-16 code unit stays under the Feed budget.
+      // Do not split a surrogate pair or advance a cursor beyond the loaded version.
+      let end = Math.min(text.length, offset + 32 * 1024);
+      if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
+      return {
+        conversationId: id, agentInstanceId, historyRevision: stream.history_revision,
+        text: text.slice(offset, end),
+        ...(end < text.length ? { nextCursor: encodeConversationCursor({
+          ...cursor, id: JSON.stringify([id, agentInstanceId, "text", key, end]),
+        }) } : {}),
+      };
+    });
+  }
+
+  private subagentLongText(owner: AgentRow, entity: ConversationMessage | ConversationToolCall | ConversationDetailItem): string | undefined {
+    if ("body" in entity && (entity.isDeleted || entity.status === "deleted")) return;
+    const text = "body" in entity ? entity.body : "itemId" in entity ? entity.content : undefined;
+    if (!text || isSubagentMissionEnvelope(text)) return;
+    if (("itemId" in entity || "role" in entity && (entity.role === "user" ||
+      text.trim() === owner.delegation_prompt?.trim() || text.trim() === owner.mission?.trim())) &&
+      !readDisplayableDelegationText(text)) return;
+    return text;
   }
 
   private timelineFeedWindow(base: ConversationBootstrap, request: ConversationFeedWindowRequest): ConversationFeedWindow {
@@ -3156,6 +3410,7 @@ export class ConversationV2Store {
       role: "user" | "assistant" | "system";
       channel: string;
       body: string;
+      images: unknown[];
       status: string;
       createdSeq: number;
       occurredAt?: string;
@@ -3179,7 +3434,13 @@ export class ConversationV2Store {
       const stream = this.requireExistingStream(conversationId);
       const messageRows = this.db
         .prepare(
-          `SELECT message_id, run_id, role, channel, body, status, created_seq, occurred_at
+          `SELECT message_id, run_id, role, channel, body, status, created_seq, occurred_at,
+                  CASE WHEN role = 'user' AND attachments_json IS NOT NULL THEN (
+                    SELECT json_group_array(json_object(
+                      'mediaType', json_extract(value, '$.mediaType'),
+                      'contentRef', json_extract(value, '$.contentRef')
+                    )) FROM json_each(attachments_json) WHERE type = 'object'
+                  ) END AS images_json
            FROM conversation_messages_v2
            WHERE conversation_id = ?
              AND is_deleted = 0
@@ -3196,6 +3457,7 @@ export class ConversationV2Store {
         role: "user" | "assistant" | "system";
         channel: string;
         body: string;
+        images_json: string | null;
         status: string;
         created_seq: number;
         occurred_at: string | null;
@@ -3226,6 +3488,7 @@ export class ConversationV2Store {
           role: row.role,
           channel: row.channel,
           body: row.body,
+          images: row.images_json ? requiredArray(parseJson(row.images_json), "handoff.images") : [],
           status: row.status,
           createdSeq: row.created_seq,
           ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
@@ -3307,6 +3570,7 @@ export class ConversationV2Store {
       let runs = this.listRunsForIds(conversationId, runIds);
       let tools = this.listToolSummaries(conversationId, runIds, CONVERSATION_V2_MAX_PAGE_SIZE);
       let toolSummaryCounts = this.listToolSummaryCounts(conversationId, runIds);
+      const agents = this.listFeedAgents(conversationId);
       const buildResponse = () => {
         const last = messages.at(-1);
         const hasMore = this.hasOlderMessages(conversationId, last, timelineOrder);
@@ -3320,7 +3584,7 @@ export class ConversationV2Store {
           runs,
           tools,
           toolSummaryCounts,
-          agents: this.listAgents(conversationId),
+          agents,
           details: this.listClarificationDetails(tools),
           ...(last && hasMore
             ? {
@@ -4140,6 +4404,14 @@ export class ConversationV2Store {
         .get(id, startSeq, endSeq);
       return Boolean(hasFileChange);
     });
+  }
+
+  /** A replay of the saved turn must not silently adopt later runtime/approval choices. */
+  hasRetryRuntimeConfigChange(conversationId: string, afterSeq: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM conversation_events_v2
+      WHERE conversation_id=? AND seq>? AND type='noop'
+        AND json_extract(payload_json, '$.source.metadata.liveType')='thread.runtime_config_updated' LIMIT 1`)
+      .get(conversationId, afterSeq));
   }
 
   /** Record a legacy history rewrite without deleting the V2 event log. */
@@ -5757,15 +6029,40 @@ export class ConversationV2Store {
       payloadString(record.payload.kind, "kind") ??
       existing?.kind ??
       (role === "main" ? "main" : "subagent");
-    const status = payloadString(record.payload.status, "status") ?? agentStatusForEvent(record.type);
+    const incomingCodexNativeLaunch = readCodexNativeAgentLaunch(record.payload.codexNativeLaunch);
+    const existingCodexNativeLaunch = existing?.codex_native_launch_json
+      ? readCodexNativeAgentLaunch(parseJson(existing.codex_native_launch_json))
+      : undefined;
+    const codexNativeLaunch = incomingCodexNativeLaunch || existingCodexNativeLaunch
+      ? { ...existingCodexNativeLaunch, ...incomingCodexNativeLaunch }
+      : undefined;
+    const proposedStatus = payloadString(record.payload.status, "status") ?? agentStatusForEvent(record.type);
+    // Native notifications can arrive out of order. Neither late launch enrichment
+    // nor the parent's generic completion can undo the child's terminal failure.
+    const preserveNativeTerminal = codexNativeLaunch && existing && AGENT_TERMINAL_STATUSES.has(existing.status) && (
+      !AGENT_TERMINAL_STATUSES.has(proposedStatus) ||
+      ((proposedStatus === "completed" || proposedStatus === "stopped") &&
+        existing.status !== "completed" && existing.status !== "stopped")
+    );
+    const status = preserveNativeTerminal ? existing.status : proposedStatus;
     const terminal = AGENT_TERMINAL_STATUSES.has(status);
     const startedAt =
       payloadString(record.payload.startedAt, "startedAt") ??
       existing?.started_at ??
       (record.type === "agent.created" || record.type === "agent.started" ? record.occurredAt : undefined);
-    const endedAt = terminal
-      ? (payloadString(record.payload.endedAt, "endedAt") ?? existing?.ended_at ?? record.occurredAt)
-      : (payloadString(record.payload.endedAt, "endedAt") ?? existing?.ended_at);
+    const acpObservation = (
+      (record.payload.authority === "agy_child_observation" || record.payload.authority === "acp_child_observation") &&
+        readAgyChildActivitySessionId(agentInstanceId, record.conversationId)
+    ) || (record.payload.authority === "acp_child_observation" && /^acp-observed:[0-9a-f]{64}$/.test(agentInstanceId));
+    const endedAt = acpObservation
+      ? terminal || status === "idle"
+        ? (existing?.status === status && existing.ended_at ? existing.ended_at : record.occurredAt)
+        : undefined
+      : preserveNativeTerminal && existing.ended_at
+        ? existing.ended_at
+        : terminal
+        ? (payloadString(record.payload.endedAt, "endedAt") ?? existing?.ended_at ?? record.occurredAt)
+        : (payloadString(record.payload.endedAt, "endedAt") ?? existing?.ended_at);
     const mission =
       payloadString(record.payload.mission, "mission") ??
       payloadString(record.payload.delegationPrompt, "delegationPrompt") ??
@@ -5820,8 +6117,8 @@ export class ConversationV2Store {
         `INSERT INTO conversation_agents_v2
          (agent_instance_id, conversation_id, agent_id, role, kind, status, run_id,
           parent_agent_instance_id, parent_tool_call_id, started_at, ended_at, mission,
-          todo_id, task_name, delegation_summary, delegation_prompt, version_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          todo_id, task_name, delegation_summary, delegation_prompt, codex_native_launch_json, version_seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_instance_id) DO UPDATE SET
            agent_id = excluded.agent_id, role = excluded.role, kind = excluded.kind,
            status = excluded.status, run_id = excluded.run_id,
@@ -5834,6 +6131,7 @@ export class ConversationV2Store {
              excluded.delegation_summary, conversation_agents_v2.delegation_summary),
            delegation_prompt = COALESCE(
              excluded.delegation_prompt, conversation_agents_v2.delegation_prompt),
+           codex_native_launch_json = excluded.codex_native_launch_json,
            version_seq = excluded.version_seq`,
       )
       .run(
@@ -5853,6 +6151,7 @@ export class ConversationV2Store {
         taskName ?? null,
         delegationSummary ?? null,
         delegationPrompt ?? null,
+        codexNativeLaunch ? JSON.stringify(codexNativeLaunch) : null,
         record.seq,
       );
     const agent = this.getAgent(record.conversationId, agentInstanceId);
@@ -5953,7 +6252,19 @@ export class ConversationV2Store {
     ) {
       throw integrity(`Tool call ${toolCallId} changed parent tool ownership.`);
     }
-    const input = record.payload.input ?? (existing ? parseJson(existing.input_json) : undefined);
+    const previousInput = existing ? parseJson(existing.input_json) : undefined;
+    let input = record.payload.input ?? previousInput;
+    // Agy ACP start/result order is not the order of its SessionContent patches.
+    // Keep association facts across general tool updates and preserve explicit conflicts.
+    if (isConversationJsonObject(input) && isConversationJsonObject(previousInput) &&
+      ("agyDelegatedSessionId" in previousInput || "subagentConversationId" in previousInput)) {
+      input = {
+        ...Object.fromEntries(["agyDelegatedSessionId", "agyDelegationRole", "agyDelegationPrompt", "subagentConversationId"]
+          .filter(key => previousInput[key] !== undefined).map(key => [key, previousInput[key]])),
+        ...input,
+        ...(previousInput.agyDelegatedSessionId === null && { agyDelegatedSessionId: null }),
+      };
+    }
     const output = record.payload.output ?? (existing ? parseJson(existing.output_json) : undefined);
     const runKnown = Boolean(
       this.db
@@ -6894,6 +7205,13 @@ export class ConversationV2Store {
             AND tools.status IN ('started', 'running')
             AND runs.status IN ('failed', 'cancelled')
             AND runs.ended_at IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM conversation_events_v2 AS observation
+                WHERE observation.conversation_id=tools.conversation_id
+                  AND observation.seq=tools.version_seq
+                  AND observation.event_id GLOB 'acp-child-observe:*'
+                  AND json_extract(observation.payload_json, '$.authority')='acp_child_observation'
+            )
           ORDER BY tools.created_seq ASC, tools.tool_call_id ASC`,
       )
       .all(id) as Array<{
@@ -7183,14 +7501,53 @@ export class ConversationV2Store {
     return rows.map(rowToTodo);
   }
 
-  private listAgents(conversationId: string, limit = CONVERSATION_V2_MAX_PAGE_SIZE): ConversationAgent[] {
+  private listAgents(conversationId: string, limit = CONVERSATION_V2_MAX_PAGE_SIZE, forFeed = false): ConversationAgent[] {
+    const nativeAcp = "(agent_instance_id GLOB 'acp-observed:*' OR agent_instance_id GLOB 'agy-child:*')";
+    // A long-lived ACP thread can have more historical actors than a single Feed page.
+    // Keep the current/last native actors visible, instead of always collecting the oldest.
+    const order = forFeed ? `CASE WHEN ${nativeAcp} AND status IN ('running','requires_action') THEN 0 ELSE 1 END,
+      CASE WHEN ${nativeAcp} THEN -version_seq ELSE version_seq END` : "version_seq";
     const rows = this.db
       .prepare(
         `SELECT * FROM conversation_agents_v2 WHERE conversation_id = ?
-         ORDER BY version_seq, agent_instance_id LIMIT ?`,
+         ORDER BY ${order}, agent_instance_id LIMIT ?`,
       )
       .all(conversationId, normalizeLimit(limit, CONVERSATION_V2_MAX_PAGE_SIZE)) as unknown as AgentRow[];
     return rows.map(rowToAgent);
+  }
+
+  private listFeedAgents(conversationId: string): ConversationAgent[] {
+    const durable = this.listAgents(conversationId, CONVERSATION_V2_MAX_PAGE_SIZE, true);
+    const witnesses = this.db.prepare(`SELECT ${AGY_FORWARDED_KEY} AS child,
+      MIN(created_seq) AS first_seq, MIN(occurred_at) AS first_at, MIN(tool_call_id) AS witness
+      FROM conversation_tool_calls_v2
+      WHERE conversation_id=? AND ${AGY_FORWARDED_EVIDENCE}
+        AND NOT EXISTS (SELECT 1 FROM conversation_agents_v2 AS agent
+          WHERE agent.conversation_id = conversation_tool_calls_v2.conversation_id
+            AND agent.agent_instance_id = conversation_tool_calls_v2.agent_instance_id AND agent.kind = 'subagent')
+      GROUP BY ${AGY_FORWARDED_KEY}
+      ORDER BY first_seq DESC LIMIT ?`).all(conversationId, CONVERSATION_V2_MAX_PAGE_SIZE) as
+        Array<{ child: string; first_seq: number; first_at: string | null; witness: string }>;
+    if (!witnesses.length && !durable.some(agent => readAgyChildActivitySessionId(agent.agentId, conversationId))) return durable;
+    const agents = new Map(durable.map(agent => [agent.agentId, agent]));
+    for (const row of witnesses) {
+      const child = readAgyForwardedChildSessionId(row.witness, row.child);
+      if (!child) continue;
+      const agent = agyForwardedActivityAgent(conversationId, child, row.first_seq, row.first_at ?? undefined);
+      if (!agents.has(agent.agentId)) agents.set(agent.agentId, agent);
+    }
+    const delegations = this.db.prepare(`SELECT * FROM conversation_tool_calls_v2
+      WHERE conversation_id=? AND ${AGY_DELEGATION_EVIDENCE}
+      ORDER BY created_seq DESC`).all(conversationId) as unknown as ToolRow[];
+    return [...attachAgyActivityDelegations(agents, delegations.map(rowToTool)).values()];
+  }
+
+  hasAgentInstance(conversationId: string, agentInstanceId: string, kind?: ConversationAgent["kind"]): boolean {
+    this.ensureInitialized();
+    const row = this.db.prepare(
+      "SELECT kind FROM conversation_agents_v2 WHERE conversation_id = ? AND agent_instance_id = ?",
+    ).get(conversationId, agentInstanceId) as { kind: string } | undefined;
+    return Boolean(row && (!kind || row.kind === kind));
   }
 
   private getAgent(conversationId: string, agentInstanceId: string): ConversationAgent | undefined {
@@ -7652,6 +8009,9 @@ function rowToAgent(row: AgentRow): ConversationAgent {
   const taskName = rowOptionalText(row.task_name, "agent.task_name");
   const delegationSummary = rowOptionalText(row.delegation_summary, "agent.delegation_summary");
   const delegationPrompt = rowOptionalText(row.delegation_prompt, "agent.delegation_prompt");
+  const codexNativeLaunch = row.codex_native_launch_json
+    ? readCodexNativeAgentLaunch(parseJson(row.codex_native_launch_json))
+    : undefined;
   return {
     agentId,
     conversationId,
@@ -7669,6 +8029,7 @@ function rowToAgent(row: AgentRow): ConversationAgent {
     ...(taskName ? { taskName } : {}),
     ...(delegationSummary ? { delegationSummary } : {}),
     ...(delegationPrompt ? { delegationPrompt } : {}),
+    ...(codexNativeLaunch && { codexNativeLaunch }),
   };
 }
 
@@ -8034,6 +8395,8 @@ function storedAgent(value: unknown): ConversationAgent {
   }
   const mission = rowOptionalTextAllowEmpty(object.mission, "effect.agent.mission");
   if (mission !== undefined) agent.mission = mission;
+  const codexNativeLaunch = readCodexNativeAgentLaunch(object.codexNativeLaunch);
+  if (codexNativeLaunch) agent.codexNativeLaunch = codexNativeLaunch;
   if (agent.agentId === agent.parentAgentInstanceId) throw integrity("Stored agent is its own parent.");
   return agent;
 }
@@ -8441,6 +8804,10 @@ function parseDurableJsonRecord(value: unknown, field: string): Record<string, u
 
 function parseOptionalDurableJson(value: unknown, field: string): unknown {
   return value === null ? undefined : parseDurableJson(value, field);
+}
+
+function isConversationJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function optionalText(value: unknown): string | undefined {

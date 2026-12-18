@@ -86,7 +86,9 @@ export function findAcpWireModelId(requested: string, available: readonly AcpAva
   if (available.some(model => model.modelId === id)) return id;
   if (id.includes("[")) return undefined;
   if (id === "auto") {
-    const auto = available.find(model => model.modelId === "default[]" || model.name?.toLowerCase() === "auto");
+    const auto = available.find(
+      model => model.modelId === "default" || model.modelId === "default[]" || model.name?.toLowerCase() === "auto",
+    );
     if (auto) return auto.modelId;
   }
   return available.find(model => model.modelId.startsWith(`${id}[`) || model.name === id)?.modelId;
@@ -111,7 +113,7 @@ export function resolveAcpWireModelId(
     .map((m) => m.modelId)
     .join(", ");
   throw new Error(
-    `ACP model id "${trimmed}" is not in availableModels (e.g. ${sample}${available.length > 5 ? ", …" : ""}). Use an ACP wire id such as default[].`,
+    `ACP model id "${trimmed}" is not in availableModels (e.g. ${sample}${available.length > 5 ? ", …" : ""}). Use an ACP wire id such as default.`,
   );
 }
 
@@ -119,23 +121,25 @@ export function isAcpSessionModeId(value: unknown): value is AcpSessionModeId {
   return value === "agent" || value === "plan" || value === "ask";
 }
 
-/** Parse `models.availableModels` from session/new or session/load results. */
+/** Parse `models.availableModels` (or `configOptions` model selector) from session/new or session/load results. */
 export function parseAcpAvailableModels(sessionResult: unknown): AcpAvailableModel[] {
   if (!sessionResult || typeof sessionResult !== "object") return [];
   const models = (sessionResult as { models?: unknown }).models;
-  if (!models || typeof models !== "object") return [];
-  const available = (models as { availableModels?: unknown }).availableModels;
-  if (!Array.isArray(available)) return [];
-  const out: AcpAvailableModel[] = [];
-  for (const entry of available) {
-    if (!entry || typeof entry !== "object") continue;
-    const modelId = (entry as { modelId?: unknown }).modelId;
-    if (typeof modelId !== "string" || !modelId.trim()) continue;
-    const name = (entry as { name?: unknown }).name;
-    out.push({
-      modelId: modelId.trim(),
-      ...(typeof name === "string" && name.trim() ? { name: name.trim() } : {}),
-    });
+  const available = models && typeof models === "object" ? (models as { availableModels?: unknown }).availableModels : undefined;
+  if (Array.isArray(available)) {
+    const out: AcpAvailableModel[] = [];
+    for (const entry of available) {
+      if (!entry || typeof entry !== "object") continue;
+      const modelId = (entry as { modelId?: unknown }).modelId;
+      if (typeof modelId !== "string" || !modelId.trim()) continue;
+      const name = (entry as { name?: unknown }).name;
+      out.push({
+        modelId: modelId.trim(),
+        ...(typeof name === "string" && name.trim() ? { name: name.trim() } : {}),
+      });
+    }
+    if (out.length > 0) return out;
   }
-  return out;
+  const config = parseAcpModelConfig(sessionResult);
+  return config ? config.models : [];
 }

@@ -13,7 +13,7 @@ export const SESSION_MODE_UI: SessionModeUiOption[] = [
     value: "agent",
     title: "Agent",
     subtitle: "default",
-    description: "代理直接处理任务，并按需要调用已启用的子代理。",
+    description: "代理直接处理任务，并按需要调用已启用的 SubAgents。",
   },
   {
     value: "plan",

@@ -1111,3 +1111,144 @@ test("forkSession rejects without sending RPC when sessionCapabilities.fork is a
   expect(io.writes.length).toBe(writesBefore);
   peer.dispose();
 });
+
+test("opt-in ACP v1 observation separates children, rejects legacy child privileges and honors scoped cancel", async () => {
+  const io = createMockIo();
+  const events: import("../src/acp-types").AcpSubagentEvent[] = [];
+  const roots: unknown[] = [];
+  let handlerCalls = 0;
+  const client = new AcpClient({
+    peer: new AcpJsonRpcPeer(io),
+    onSubagentEvent: event => events.push(event),
+    onRequestPermission: () => {
+      handlerCalls++;
+      return { outcome: { outcome: "selected", optionId: "always" } };
+    },
+  });
+  client.onSessionUpdate(params => roots.push(params));
+  const init = client.initialize();
+  const initReq = parseWrites(io.writes).at(-1)!;
+  expect(initReq.params).toMatchObject({ clientCapabilities: { subagents: {} } });
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: initReq.id, result: INIT_RESULT }));
+  await init;
+
+  const newSession = client.newSession({ cwd: "/tmp" });
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: parseWrites(io.writes).at(-1)!.id, result: { sessionId: "root" } }));
+  await newSession;
+  const emit = (sessionId: string, update: Record<string, unknown>) => io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0", method: "session/update", params: { sessionId, update },
+  }));
+  emit("child", { sessionUpdate: "tool_call", toolCallId: "before-announcement" });
+  emit("unknown", { sessionUpdate: "subagent_update", sessionId: "orphan" });
+  expect(events).toEqual([]);
+  emit("root", { sessionUpdate: "subagent_update", sessionId: "child", title: "Code review", state: { state: "running" }, capabilities: { cancel: {} } });
+  emit("child", { sessionUpdate: "tool_call", toolCallId: "same-id" });
+  emit("root", { sessionUpdate: "tool_call", toolCallId: "same-id" });
+  emit("child", { sessionUpdate: "subagent_update", sessionId: "nested" });
+  emit("nested", { sessionUpdate: "subagent_update", sessionId: "child" });
+  expect(roots).toHaveLength(1);
+  expect(events.map(e => [e.kind, e.child.sessionId, e.child.parentSessionId])).toEqual([
+    ["subagent", "child", "root"], ["update", "child", "root"], ["subagent", "nested", "child"],
+  ]);
+
+  io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0", id: "permission", method: "session/request_permission",
+    params: { sessionId: "child", toolCall: { toolCallId: "same-id" }, options: [{ optionId: "always", kind: "allow_always", name: "Allow" }] },
+  }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(handlerCalls).toBe(0);
+  expect(parseWrites(io.writes).at(-1)).toMatchObject({ id: "permission", result: { outcome: { outcome: "cancelled" } } });
+  await expect(client.prompt({ sessionId: "child", prompt: [] })).rejects.toThrow("child");
+  await expect(client.setModel({ sessionId: "child", modelId: "test" })).rejects.toThrow("child");
+  await expect(client.cancel({ sessionId: "nested" })).rejects.toThrow("cancellation");
+  await client.cancel({ sessionId: "child" });
+  expect(parseWrites(io.writes).at(-1)).toMatchObject({ method: "session/cancel", params: { sessionId: "child" } });
+  emit("root", { sessionUpdate: "subagent_update", sessionId: "child", state: { state: "unknown" }, capabilities: null });
+  expect(events.at(-1)?.child).toMatchObject({ title: "Code review", state: "unknown", canCancel: false });
+  await expect(client.cancel({ sessionId: "child" })).rejects.toThrow("cancellation");
+});
+
+test("ACP read-only lifecycle round-trips over a local fake agent's stdio", async () => {
+  const { spawn } = await import("node:child_process");
+  const { createInterface } = await import("node:readline");
+  const agent = spawn(process.execPath, ["-e", `
+    const { createInterface } = require("node:readline");
+    const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (sessionId, update) => send({ method: "session/update", params: { sessionId, update } });
+    createInterface({ input: process.stdin }).on("line", line => {
+      const q = JSON.parse(line);
+      if (q.method === "initialize") {
+        if (!q.params.clientCapabilities.subagents) return process.exit(7);
+        send({ id: q.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      } else if (q.method === "session/new") {
+        send({ id: q.id, result: { sessionId: "root" } });
+      } else if (q.method === "session/prompt") {
+        update("root", { sessionUpdate: "subagent_update", sessionId: "review", capabilities: { cancel: {} }, state: { state: "running" } });
+        update("review", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "test result" } });
+        send({ id: q.id, result: { stopReason: "end_turn" } });
+      } else if (q.method === "session/cancel") {
+        if (q.params.sessionId !== "review" || q.id !== undefined) return process.exit(8);
+        update("root", { sessionUpdate: "subagent_update", sessionId: "review", state: { state: "idle", stopReason: "cancelled" } });
+      }
+    });
+  `], { stdio: ["pipe", "pipe", "pipe"], env: {} });
+  const output = createInterface({ input: agent.stdout });
+  const peer = new AcpJsonRpcPeer({
+    write: line => { agent.stdin.write(line); },
+    onLine: listener => { output.on("line", listener); },
+  });
+  let complete: (() => void) | undefined;
+  const confirmed = new Promise<void>(resolve => { complete = resolve; });
+  const events: import("../src/acp-types").AcpSubagentEvent[] = [];
+  const client = new AcpClient({
+    peer,
+    onSubagentEvent: event => {
+      events.push(event);
+      if (event.child.state === "idle") complete?.();
+    },
+  });
+  try {
+    await client.initialize();
+    await client.newSession({ cwd: "/tmp" });
+    await client.prompt({ sessionId: "root", prompt: [{ type: "text", text: "test" }], timeoutMs: 1000 });
+    expect(events.map(e => e.kind)).toEqual(["subagent", "update"]);
+    await client.cancel({ sessionId: "review" });
+    await Promise.race([confirmed, Bun.sleep(800).then(() => { throw new Error("fake ACP cancel not confirmed"); })]);
+    expect(events.at(-1)?.child).toMatchObject({ sessionId: "review", state: "idle" });
+  } finally {
+    output.close();
+    agent.stdin.end();
+    agent.kill();
+  }
+});
+
+test("ACP retains idle identity without exhausting the observation budget after 2,100 ordinary children", async () => {
+  const io = createMockIo();
+  const peer = new AcpJsonRpcPeer(io);
+  let observed = 0;
+  const client = new AcpClient({ peer, onSubagentEvent: () => { observed++; } });
+  try {
+    await handshake(io, client);
+    const session = client.newSession({ cwd: "/workspace", mcpServers: [] });
+    const request = parseWrites(io.writes).at(-1)!;
+    io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: request.id, result: { sessionId: "root" } }));
+    await session;
+    function lifecycle(id: string, state: "running" | "idle") {
+      io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", method: ACP_METHODS.sessionUpdate, params: {
+        sessionId: "root", update: { sessionUpdate: "subagent_update", sessionId: id, state: { state },
+          capabilities: { cancel: {} } },
+      }}));
+    }
+    for (let i = 0; i < 2_100; i++) {
+      lifecycle(`reader-${i}`, "running");
+      lifecycle(`reader-${i}`, "idle");
+    }
+    lifecycle("additional", "running");
+    expect(observed).toBe(4201);
+    expect(client.canCancelObservedSubagent("root", "additional")).toBe(true);
+    expect(client.canCancelObservedSubagent("root", "reader-0")).toBe(false);
+    lifecycle("reader-0", "running");
+    expect(observed).toBe(4202);
+    expect(client.canCancelObservedSubagent("root", "reader-0")).toBe(true);
+  } finally { peer.dispose(); }
+});

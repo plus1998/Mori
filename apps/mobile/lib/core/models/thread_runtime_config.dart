@@ -64,7 +64,6 @@ OrchestrationResourceLookup orchestrationResourceLookupFromSettings(
   return OrchestrationResourceLookup(
     mainAgentConfigs: settings.mainAgentConfigs,
     mainAgentPrompts: settings.mainAgentPrompts,
-    subagentOrchestrations: settings.subagentOrchestrations,
   );
 }
 
@@ -133,12 +132,6 @@ String orchestrationCompositionSummary(
       snapshot.mainAgentConfigName,
       snapshot.mainPromptDisplayName,
     ];
-    final subagentName = snapshot.subagentOrchestrationDisplayName;
-    if (subagentName != null && subagentName.isNotEmpty) {
-      parts.add(subagentName);
-    } else if (snapshot.selection.subagents is NoneSubagentSelection) {
-      parts.add('无子代理');
-    }
     return parts.join(' · ');
   }
   final selection = config.orchestrationSelection;
@@ -146,32 +139,6 @@ String orchestrationCompositionSummary(
     return '';
   }
   return selection.mainModel?.modelId ?? selection.mainAgentConfigId;
-}
-
-Map<String, bool> deriveSubagentEnabledFromSnapshot(
-  ResolvedOrchestrationSnapshot snapshot, {
-  Map<String, bool>? existing,
-}) {
-  final subagentEnabled = defaultSubagentAvailability();
-  final orchestrationAgents = snapshot.agents;
-  for (final role in subagentRoles) {
-    AgentInstanceConfig? agent;
-    for (final candidate in orchestrationAgents) {
-      if (candidate.agentKey == role) {
-        agent = candidate;
-        break;
-      }
-    }
-    if (agent == null || !agent.enabled) {
-      subagentEnabled[role] = false;
-      continue;
-    }
-    final existingValue = existing?[role];
-    if (existingValue is bool) {
-      subagentEnabled[role] = existingValue;
-    }
-  }
-  return subagentEnabled;
 }
 
 List<String> collectSnapshotAssignedMcpServers(
@@ -253,10 +220,8 @@ ThreadRuntimeConfig buildRuntimeConfigForSelection({
   return ThreadRuntimeConfig(
     orchestrationSelection: materialized.orchestrationSelection,
     resolvedOrchestrationSnapshot: snapshot,
-    subagentEnabled: deriveSubagentEnabledFromSnapshot(
-      snapshot,
-      existing: runtimeConfig.subagentEnabled,
-    ),
+    // The fixed-role compatibility field is not the per-session role roster.
+    subagentEnabled: runtimeConfig.subagentEnabled,
     mcpServersEnabled: availableKeys.isEmpty
         ? null
         : deriveMcpServersEnabled(
@@ -286,7 +251,6 @@ ThreadRuntimeConfig applyOrchestrationSelectionPatch({
   String? mainAgentConfigId,
   OrchestrationModelRef? mainModel,
   MainAgentPromptSelection? mainPrompt,
-  SubagentSelection? subagents,
 }) {
   final current =
       runtimeConfig.orchestrationSelection ?? emptyOrchestrationSelection();
@@ -294,7 +258,6 @@ ThreadRuntimeConfig applyOrchestrationSelectionPatch({
     mainAgentConfigId: mainModel != null ? '' : mainAgentConfigId,
     mainModel: mainModel,
     mainPrompt: mainPrompt,
-    subagents: subagents,
   );
   if (settings == null || !hasCompleteOrchestrationSelection(nextSelection)) {
     return runtimeConfig.copyWith(
@@ -449,7 +412,7 @@ ThreadRuntimeConfig buildDefaultRuntimeConfig({
   return ThreadRuntimeConfig(
     orchestrationSelection: materialized.orchestrationSelection,
     resolvedOrchestrationSnapshot: snapshot,
-    subagentEnabled: deriveSubagentEnabledFromSnapshot(snapshot),
+    subagentEnabled: defaultSubagentAvailability(),
     auxiliaryModel: workflow?.defaultAuxiliaryModel,
     approvalModel: workflow?.defaultApprovalModel,
     visionModel: workflow?.defaultVisionModel,
@@ -470,54 +433,22 @@ ThreadRuntimeConfig downgradeApprovalDependentFeatures(
   return runtimeConfig.copyWith(bashReviewMode: 'always');
 }
 
-bool isSubagentConfiguredInSnapshot(
+List<AgentInstanceConfig> configuredOrchestrationSubagents(
   ResolvedOrchestrationSnapshot? snapshot,
-  String role,
 ) {
-  if (snapshot == null) return false;
-  for (final agent in snapshot.agents) {
-    if (agent.agentKey == role) {
-      return agent.enabled;
-    }
-  }
-  return false;
-}
-
-Map<String, bool> normalizedRuntimeSubagentEnabled(
-  Map<String, bool> subagentEnabled,
-) {
-  return normalizeSubagentAvailability(subagentEnabled);
-}
-
-bool isRuntimeSubagentEnabled(Map<String, bool> subagentEnabled, String role) {
-  return normalizedRuntimeSubagentEnabled(subagentEnabled)[role] ?? true;
-}
-
-bool isSubagentToggleable(
-  ResolvedOrchestrationSnapshot? snapshot,
-  String role,
-) {
-  return isSubagentConfiguredInSnapshot(snapshot, role);
-}
-
-int countEnabledSubagents(Map<String, bool> subagentEnabled) {
-  return subagentRoles.where((role) => subagentEnabled[role] ?? false).length;
-}
-
-int countConfiguredSubagents(ResolvedOrchestrationSnapshot? snapshot) {
-  return configuredOrchestrationSubagentRoles(snapshot).length;
+  if (snapshot == null) return const [];
+  final seen = <String>{};
+  return snapshot.agents.where((agent) {
+    final key = agent.agentKey.trim();
+    return agent.enabled && key.isNotEmpty && seen.add(key);
+  }).toList(growable: false);
 }
 
 List<String> configuredOrchestrationSubagentRoles(
   ResolvedOrchestrationSnapshot? snapshot,
-) {
-  if (snapshot == null) return const [];
-  return snapshot.agents
-      .where((agent) => agent.enabled)
-      .map((agent) => agent.agentKey)
-      .where(subagentRoles.contains)
-      .toList(growable: false);
-}
+) => configuredOrchestrationSubagents(snapshot)
+    .map((agent) => agent.agentKey.trim())
+    .toList(growable: false);
 
 List<AgentInstanceConfig> orchestrationAgentsForTheme(
   ResolvedOrchestrationSnapshot? snapshot,

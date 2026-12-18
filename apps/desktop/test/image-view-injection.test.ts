@@ -14,7 +14,13 @@ test("the image view is not an integration switch", () => {
   expect(INTEGRATION_IDS).toContain("imageGeneration");
 });
 
-test("image view injection is always-on and not an integration switch", () => {
+test("Codex gates the image viewer prompt and Hub registration together", () => {
+  const codex = indexSource.slice(indexSource.indexOf("async function startCodexThreadRun("), indexSource.indexOf("async function resolvePiSessionResourcesForThread("));
+  expect(codex).toContain("const imageMode = resolveImageInputMode(");
+  expect(codex).toContain('if (imageMode === "mori") append = appendBrowserPrompt(append, buildImageViewPromptAppend())');
+  expect(codex).toMatch(/if \(imageMode === "mori"\) \{\s*const imageViewInject = await imageViewGateway\.resolveInjection\(input.thread.id\);\s*registerBuiltin\(ECO_IMAGE_VIEW_MCP_SERVER, imageViewInject.sdkEntry\);\s*\}/);
+  expect(codex).toContain("computerUseGateway.getAgentPromptAppend(true, imageMode)");
+  expect(codex).toContain("registerBuiltin(ECO_IMAGE_DISPLAY_MCP_SERVER, imageDisplayInject.sdkEntry)");
   expect(indexSource).toContain("imageViewGateway.resolveInjection(");
   expect(indexSource).toContain("imageViewGateway.mergeIntoSdkConfig(");
   // Codex now receives the thread-scoped Hub descriptor; the old direct

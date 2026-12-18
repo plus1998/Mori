@@ -1,3 +1,4 @@
+import { assistantAgents } from "../shared/assistant-subtask";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -9,6 +10,8 @@ import {
   type MoriAssistantState,
 } from "../shared/mori-assistant";
 import { normalizeGroupPeerCollaborationSettings } from "../shared/mori-assistants";
+import { WORK_AVATAR_PREFIX, WORK_AVATAR_SIZE } from "../shared/mori-avatar";
+import { detectSupportedImageMimeType, readImageDimensions } from "./image-view-reader";
 import { MORI_PET_ANIMATIONS } from "../shared/mori-pet";
 import { DEFAULT_MORI_PET_ACTIONS } from "../shared/mori-pet-actions";
 
@@ -29,6 +32,7 @@ export function parseAssistantSettings(
   const defaults = baseDefaults;
   const result = { ...defaults, ...input } as MoriAssistantSettings;
   for (const key of [
+    "subtasksEnabled",
     "enabled",
     "builtInBrowserEnabled",
     "autoSwitchAccounts",
@@ -39,7 +43,7 @@ export function parseAssistantSettings(
   ] as const) {
     if (typeof result[key] !== "boolean") throw new Error(`助手配置 ${key} 必须为布尔值。`);
   }
-  for (const key of ["name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote", "roleTitle", "roleDescription"] as const) {
+  for (const key of ["cursorVersion", "cursorAccountId", "cursorModel", "agyAccountId", "agyGeneration", "agyModel", "name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote", "roleTitle", "roleDescription"] as const) {
     if (typeof result[key] !== "string") throw new Error(`助手配置 ${key} 必须为文本。`);
     result[key] = result[key].trim();
   }
@@ -51,6 +55,37 @@ export function parseAssistantSettings(
   if (result.projectScopeMode !== "all" && result.projectScopeMode !== "allowlist") {
     throw new Error("助理项目范围模式无效。");
   }
+  if(!Array.isArray(result.subtaskProfiles) || typeof result.defaultSubtaskProfile!=="string") throw new Error("分身配置格式无效。");
+  const names=new Set<string>();
+  result.subtaskProfiles=result.subtaskProfiles.map(profile=>{
+    if(!profile || !assistantAgents.includes(profile.agent) || typeof profile.name!=="string" ||
+      !/^[\p{L}\p{N} _-]{1,48}$/u.test(profile.name) || !profile.name.trim() || names.has(profile.name.trim()) ||
+      typeof profile.model!=="string" || !profile.model.trim() || profile.model.length>160)
+      throw new Error("分身配置需提供唯一名称、Agent 和模型。");
+    const base={name:profile.name.trim(),agent:profile.agent,model:profile.model.trim()};
+    names.add(base.name);
+    const nonempty=(s:unknown):s is string=>typeof s==="string" && !!s.trim() && s.length<=256;
+    if(profile.agent==="cursor" || profile.agent==="antigravity"){
+      if(profile.modelSource!=="acp" || !nonempty(profile.accountId) || !nonempty(profile.generation))
+        throw new Error("请选择分身的 ACP 账号。");
+      return {...base,modelSource:"acp" as const,accountId:profile.accountId,generation:profile.generation};
+    }
+    if(profile.agent==="codex" && profile.modelSource==="chatgpt" && nonempty(profile.accountId))
+      return {...base,modelSource:"chatgpt" as const,accountId:profile.accountId};
+    if(profile.modelSource!=="custom" || !nonempty(profile.providerId))throw new Error("请选择分身的模型来源。");
+    return {...base,modelSource:"custom" as const,providerId:profile.providerId};
+  });
+  if(result.defaultSubtaskProfile && !names.has(result.defaultSubtaskProfile))throw new Error("默认分身配置已不存在。");
+  if (!Number.isInteger(result.subtaskLimit) || result.subtaskLimit < 1 || result.subtaskLimit > 8)
+    throw new Error("并行分身数量应为 1 到 8 的整数。");
+  if (!assistantAgents.includes(result.agent) || (result.subtaskAgent !== "inherit" && !assistantAgents.includes(result.subtaskAgent)))
+    throw new Error("该 Agent 尚未完成助理运行时验证。");
+  if ((result.agent === "antigravity" || result.subtaskAgent === "antigravity") &&
+      (!result.agyAccountId || !result.agyGeneration || !result.agyModel))
+    throw new Error("请选择 Antigravity 账号与模型。");
+  if ((result.agent === "cursor" || result.subtaskAgent === "cursor") &&
+      (!result.cursorAccountId || !result.cursorVersion || !result.cursorModel))
+    throw new Error("请选择 Cursor 账号与模型。");
   result.groupPeerCollaboration = normalizeGroupPeerCollaborationSettings(result.groupPeerCollaboration);
   if (result.workspaceGitRemote && !isGitRemoteAddress(result.workspaceGitRemote))
     throw new Error("请输入 HTTPS 或 SSH Git 仓库地址，登录凭据请使用本机 Git 配置。");
@@ -62,7 +97,19 @@ export function parseAssistantSettings(
     throw new Error("启用助手前请选择自定义模型服务商。");
   if (result.petKey && !/^(codex|codex-home|mori):[^/\\]+$/.test(result.petKey))
     throw new Error("宠物标识无效。");
-  if (result.avatar !== null) {
+  if (typeof result.avatar === "string") {
+    // Only the fixed-size canvas PNG produced by the work avatar picker is allowed over IPC.
+    if (result.avatar.length > 100_000 || !result.avatar.startsWith(WORK_AVATAR_PREFIX))
+      throw new Error("助手头像设置无效。");
+    const encoded = result.avatar.slice(WORK_AVATAR_PREFIX.length);
+    const bytes = Buffer.from(encoded, "base64");
+    const dimensions = readImageDimensions(bytes, "image/png");
+    if (encoded !== bytes.toString("base64") || detectSupportedImageMimeType(bytes) !== "image/png" ||
+      dimensions?.width !== WORK_AVATAR_SIZE || dimensions.height !== WORK_AVATAR_SIZE ||
+      bytes.toString("ascii", 12, 16) !== "IHDR" || !bytes.includes("IDAT") ||
+      !bytes.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex")))
+      throw new Error("助手头像设置无效。");
+  } else if (result.avatar !== null) {
     const avatar = result.avatar;
     if (!avatar || typeof avatar !== "object" || Array.isArray(avatar) ||
       typeof avatar.petKey !== "string" ||
@@ -206,7 +253,7 @@ export class MoriAssistantStore {
       throw new Error("IM 独立会话映射无效，原文件已保留。");
     this.state = { ...value, settings: parseAssistantSettings(value.settings, this.defaultSettings) };
     // Older versions exposed a task project preference. Mori's own workspace is managed locally.
-    if (Object.hasOwn(value.settings, "defaultProject")) await this.save();
+    if (!Object.hasOwn(value.settings, "agent") || Object.hasOwn(value.settings, "defaultProject")) await this.save();
   }
 
   save(): Promise<void> {

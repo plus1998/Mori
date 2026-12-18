@@ -18,7 +18,7 @@ export type QuotaPoolProvider = (typeof QUOTA_POOL_PROVIDERS)[number];
 export const QUOTA_POOL_PROVIDER_ICONS: Record<QuotaPoolProvider, string> = {
   codex: "./agent-icons/codex.ico",
   antigravity: "./agent-icons/gemini.png",
-  cursor: "./agent-icons/cursor.ico",
+  cursor: "./agent-icons/grok.ico",
 };
 
 export const QUOTA_POOL_STORAGE_KEYS: Record<QuotaPoolProvider, string> = {
@@ -116,14 +116,14 @@ export function quotaPoolProviderLabel(provider: QuotaPoolProvider): string {
     case "antigravity":
       return "Antigravity";
     case "cursor":
-      return "Cursor";
+      return "Grok";
   }
 }
 
 function harnessLabelForThread(thread: Pick<ThreadSummary, "coreKind" | "acpAgentId">): string {
   switch (thread.coreKind) {
     case "acp":
-      return thread.acpAgentId === "antigravity" ? "Antigravity" : "Cursor";
+      return thread.acpAgentId === "antigravity" ? "Antigravity" : "Grok";
     case "codex":
       return "Codex";
     case "claude":
@@ -263,10 +263,6 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
       if (!canEditComposerModel || isStarting || isSavingSettings) return { kind: "conversationBusy" };
       return undefined;
     }
-    if (provider === "cursor" && currentHarness === "cursor") {
-      if (!canEditComposerConfig || isStarting || isSavingSettings) return { kind: "conversationBusy" };
-      return undefined;
-    }
     if (!canSwitchNow) {
       return { kind: "conversationBusy" };
     }
@@ -330,8 +326,34 @@ export function cursorQuotaResetIsDue(quota: CursorAccountQuota | undefined, now
   return quota.resetAt <= now && quota.fetchedAt < quota.resetAt;
 }
 
-// Session-scoped cache for Cursor account quota results (Cursor does not persist quota on CursorApiKeyView).
+export function resolveEffectiveCursorQuotaResult(
+  cached: CursorAccountQuotaResult | undefined,
+  persisted: CursorAccountQuota | undefined,
+): CursorAccountQuotaResult | undefined {
+  if (cached && persisted) {
+    if (cached.ok && cached.quota.fetchedAt >= persisted.fetchedAt) return cached;
+    if (!cached.ok) return cached;
+    return { ok: true, quota: persisted };
+  }
+  return cached ?? (persisted ? { ok: true, quota: persisted } : undefined);
+}
+
+// Session-scoped cache for real-time sync and in-flight dedupe across Composer, Quota Pool, and Settings
+// (persisted snapshots are loaded from CursorApiKeyView.quota).
 const cursorQuotaSessionCache = new Map<string, CursorAccountQuotaResult>();
+const cursorQuotaListeners = new Set<() => void>();
+const cursorQuotaInFlight = new Map<string, Promise<CursorAccountQuotaResult>>();
+
+function notifyCursorQuotaListeners(): void {
+  for (const listener of cursorQuotaListeners) listener();
+}
+
+export function subscribeCachedCursorQuota(listener: () => void): () => void {
+  cursorQuotaListeners.add(listener);
+  return () => {
+    cursorQuotaListeners.delete(listener);
+  };
+}
 
 export function getCachedCursorQuota(accountId: string): CursorAccountQuotaResult | undefined {
   return cursorQuotaSessionCache.get(accountId);
@@ -339,8 +361,37 @@ export function getCachedCursorQuota(accountId: string): CursorAccountQuotaResul
 
 export function setCachedCursorQuota(accountId: string, result: CursorAccountQuotaResult): void {
   cursorQuotaSessionCache.set(accountId, result);
+  notifyCursorQuotaListeners();
+}
+
+export function deleteCachedCursorQuota(accountId: string): void {
+  if (!cursorQuotaSessionCache.delete(accountId)) return;
+  notifyCursorQuotaListeners();
 }
 
 export function clearCachedCursorQuotas(): void {
+  if (!cursorQuotaSessionCache.size) return;
   cursorQuotaSessionCache.clear();
+  notifyCursorQuotaListeners();
+}
+
+export function fetchCachedCursorQuota(
+  accountId: string,
+  query: (id: string) => Promise<CursorAccountQuotaResult>,
+): Promise<CursorAccountQuotaResult> {
+  const existing = cursorQuotaInFlight.get(accountId);
+  if (existing) return existing;
+  const pending = Promise.resolve()
+    .then(() => query(accountId))
+    .then((result) => {
+      setCachedCursorQuota(accountId, result);
+      return result;
+    })
+    .finally(() => {
+      if (cursorQuotaInFlight.get(accountId) === pending) {
+        cursorQuotaInFlight.delete(accountId);
+      }
+    });
+  cursorQuotaInFlight.set(accountId, pending);
+  return pending;
 }

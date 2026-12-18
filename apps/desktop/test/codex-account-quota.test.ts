@@ -196,7 +196,7 @@ test("bridge failures retain the original quota error and rotated credentials wi
   expect((await service.listAccounts())[0]?.quota).toBeUndefined();
 });
 
-test("a final quota 401 reports an expired token while preserving the original error and retry", async () => {
+test("a final quota 401 allows retry without declaring the login expired", async () => {
   const root = await serviceRoot();
   let fail = true;
   const client = quotaClient((method) => {
@@ -209,11 +209,32 @@ test("a final quota 401 reports an expired token while preserving the original e
   cleanups.push(() => service.dispose());
   const account = await service.createAccount("Quota");
   await service.setAuthJson(account.id, freshAuth);
-  await expect(service.queryQuota(account.id)).rejects.toThrow("登录令牌已过期，请重新登录该账号。（401 Unauthorized）");
-  expect((await service.listAccounts())[0]?.quotaRefresh?.error).toContain("登录令牌已过期");
+  await expect(service.queryQuota(account.id)).rejects.toThrow("额度查询未获授权，请稍后重试。（401 Unauthorized）");
+  const listed = (await service.listAccounts())[0];
+  expect(listed?.authState).toBe("configured");
+  expect(listed?.quotaRefresh?.error).toContain("额度查询未获授权");
+  expect(listed?.quotaRefresh?.authRequired).toBeFalsy();
   fail = false;
   expect((await service.queryQuota(account.id)).planType).toBe("plus");
   expect((await service.listAccounts())[0]?.quotaRefresh?.error).toBeUndefined();
+});
+
+test("a quota 401 with a permanent refresh rejection still requires login", async () => {
+  const root = await serviceRoot();
+  const client = quotaClient((method) => {
+    if (method === "account/read") return accountResponse;
+    throw new Error("401 refresh_token_expired");
+  });
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined,
+    async (_input, operation) => operation(client));
+  await service.initialize();
+  cleanups.push(() => service.dispose());
+  const account = await service.createAccount("Quota");
+  await service.setAuthJson(account.id, freshAuth);
+  await expect(service.queryQuota(account.id)).rejects.toThrow("登录凭据已失效，请重新登录该账号。（401 refresh_token_expired）");
+  const listed = (await service.listAccounts())[0];
+  expect(listed?.authState).toBe("reauthorization_required");
+  expect(listed?.quotaRefresh?.authRequired).toBe(true);
 });
 
 test("wake deduplicates hi, keeps the selected account and reports a post-reply quota failure separately", async () => {

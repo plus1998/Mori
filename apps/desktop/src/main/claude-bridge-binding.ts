@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import type { ParsedUsage } from "@eco/runtime";
 import type { UpstreamApiCompat } from "../shared/api-compat";
-import type { PromptImageAttachment, RuntimeAgentRole, ThinkingEffort } from "../shared/ipc";
+import type { ModelsDevMapping, PromptImageAttachment, RouteManualSpec, RuntimeAgentRole, ThinkingEffort } from "../shared/ipc";
 import type { ProviderConfigSecret } from "./provider-store";
+import type { CandidateModelRequestRoute } from "./candidate-model-request-route";
+import type { ManagedClaudeRequestOwner, ManagedClaudeRouteAuthority } from "./managed-claude-route-authority";
 
 export const ECO_BRIDGE_BINDING_ID_HEADER = "x-eco-bridge-binding-id";
 export const ECO_BRIDGE_RUN_ATTEMPT_ID_HEADER = "x-eco-run-attempt-id";
@@ -14,6 +16,9 @@ export type ClaudeBridgeBindingState = "active" | "closing";
 
 export interface ClaudeBridgeBindingRoute {
   candidateModelId?: string;
+  endpointFingerprint?: string;
+  modelsDevMapping?: ModelsDevMapping;
+  manualSpec?: RouteManualSpec;
   accountId?: string;
   role: RuntimeAgentRole;
   provider: ProviderConfigSecret;
@@ -50,6 +55,8 @@ export type ClaudeBridgeMessagesRequestCallback = (info: {
   modelId: string;
   /** Incoming HTTP headers — used for explicit request-scoped billing stamps (e.g. vision). */
   requestHeaders?: Headers;
+  /** Present only after host-native request admission. */
+  managedOwner?: ManagedClaudeRequestOwner;
 }) => ClaudeBridgeMessagesRequestResult | void;
 
 export function readClaudeBridgeMessagesRequestLogicalId(
@@ -72,7 +79,15 @@ export interface ClaudeBridgeBindingCallbacks {
   }) => number | undefined;
 }
 
+export interface ManagedClaudeBridgeRouting {
+  authority: ManagedClaudeRouteAuthority;
+  dynamicOutputBudget?: boolean;
+  resolveCandidate: (candidateId: string) => CandidateModelRequestRoute;
+}
+
 export interface ClaudeBridgeBinding {
+  managedClaude?: ManagedClaudeBridgeRouting;
+  managedRequestOwners: Map<string, ManagedClaudeRequestOwner>;
   bindingId: string;
   credential: string;
   threadId: string;
@@ -94,6 +109,7 @@ export interface ClaudeBridgeBinding {
 }
 
 export interface CreateClaudeBridgeBindingInput {
+  managedClaude?: ManagedClaudeBridgeRouting;
   threadId?: string;
   runAttemptId?: string;
   routes: ClaudeBridgeBindingRoute[];
@@ -121,6 +137,8 @@ export class ClaudeBridgeBindingRegistry {
     const threadId = input.threadId?.trim() || "";
     const binding: ClaudeBridgeBinding = {
       bindingId,
+      ...(input.managedClaude && { managedClaude: input.managedClaude }),
+      managedRequestOwners: new Map(),
       credential,
       threadId,
       ...(input.runAttemptId?.trim() ? { runAttemptId: input.runAttemptId.trim() } : {}),
@@ -221,6 +239,7 @@ export class ClaudeBridgeBindingRegistry {
     }
     if (binding.state === "active") {
       binding.state = "closing";
+      binding.managedClaude?.authority.close();
     }
     try {
       await waitForBindingIdle(binding);
@@ -230,6 +249,7 @@ export class ClaudeBridgeBindingRegistry {
       await waitForBindingIdle(binding);
     } finally {
       binding.requestRoutes.clear();
+      binding.managedRequestOwners.clear();
       this.byCredential.delete(binding.credential);
       this.byBindingId.delete(binding.bindingId);
     }

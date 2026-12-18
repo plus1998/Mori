@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   OWNER_PRINCIPAL_ID,
-  type MemoryLayer,
+  type MemoryType,
   type MemoryProposalKind,
   type OperatorMemoryProposalRecord,
   type OperatorMemoryRecord,
@@ -10,12 +10,13 @@ import {
   type OperatorSaveMemoryInput,
   type OperatorSubmitMemoryProposalInput,
   type PrincipalRecord,
-  type ProjectProfileRecord,
   type TriageState,
 } from "../shared/im-operator";
 import type { OperatorStore } from "./operator-store";
 
 const SECRET_REJECTION_PATTERNS: Array<{ label: string; regex: RegExp }> = [
+  { label: "百炼工作空间 API Key", regex: /\bsk-ws-[A-Za-z0-9._-]{12,}/i },
+  { label: "明文密码", regex: /(?:密码|口令|\bpassword|\bpasswd)\s*(?:是|为|[:：=])\s*\S{4,}/i },
   { label: "私钥内容", regex: /-----BEGIN\s+[A-Z0-9\s]*PRIVATE KEY-----/i },
   { label: "OpenAI/Anthropic 风格 API Key", regex: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b/ },
   { label: "GitHub Token", regex: /\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}\b/ },
@@ -53,16 +54,16 @@ export function detectMemorySecretViolation(text: string): string | undefined {
 export function classifyMemoryProposalSensitivity(
   input: Pick<
     OperatorSubmitMemoryProposalInput,
-    "layer" | "visibilityScope" | "title" | "content" | "reason"
+    "subjectPrincipalId" | "type" | "visibilityScope" | "title" | "content" | "reason"
   >,
 ): { kind: MemoryProposalKind; sensitivityReason?: string } {
-  if (input.layer === "people") {
+  if (input.subjectPrincipalId) {
     return {
       kind: "sensitive_policy",
       sensitivityReason: "人物身份/关系画像变更需主人确认后生效",
     };
   }
-  if (input.layer === "owner_facts") {
+  if (input.type === "preference") {
     return {
       kind: "sensitive_policy",
       sensitivityReason: "主人规则与长期决策属于敏感配置，需主人确认后生效",
@@ -98,413 +99,222 @@ export interface OperatorMemoryServiceDeps {
     projectPath?: string;
     limit: number;
   }) => ConversationHistoryHit[];
-  /** Optional provider of enabled project profiles for Frozen Snapshot micro-index. */
-  listVisibleProjects?: (
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects">,
-  ) => Array<Pick<ProjectProfileRecord, "projectPath" | "displayName" | "aliases" | "description">>;
-  snapshotTtlMs?: number;
-  now?: () => number;
+  reportError?: (error: unknown) => void;
+  onIndexed?: () => void;
 }
-
-interface FrozenSnapshotEntry {
-  revision: number;
-  createdAtMs: number;
-  text: string;
-  memoryIds: string[];
-  charCount: number;
-}
-
-export interface FrozenSnapshotBudgets {
-  totalChars: number;
-  projectsIndexChars: number;
-  perLayerChars: Record<MemoryLayer, number>;
-}
-
-/**
- * Default hard character budgets (~4800 chars ≈ 1.5K~2K tokens) to keep
- * the Frozen Snapshot concise and protect Prompt Cache prefix stability.
- */
-export const DEFAULT_FROZEN_SNAPSHOT_BUDGETS: FrozenSnapshotBudgets = {
-  totalChars: 4800,
-  projectsIndexChars: 1100,
-  perLayerChars: {
-    owner_facts: 1500,
-    people: 700,
-    projects: 1000,
-    episodic: 700,
-  },
-};
 
 function nowIso(): string {
   return new Date().toISOString();
 }
 
-/**
- * Manages Mori Operator's 4-layer global memory:
- * - Secret/credential guard before persistence
- * - Hermes-inspired Frozen Snapshot cache + per-session immutable Prompt Cache freeze
- * - SQL-level visibilityScope hard filtering for Triage, Operator & External Reception
- * - Memory proposal governance (auto-archive ordinary project lessons; gate sensitive rules on owner approval)
- * - Conversation V2 FTS5 history recall strictly scoped by principal authorization
- */
+export function shouldRecallMemory(query: string): boolean {
+  const text = query.replace(/(?:^|\s)@\S+/gu, " ").replace(/[^\p{L}\p{N}]/gu, "");
+  return [...text].length >= 4 && !detectMemorySecretViolation(query);
+}
+
+/** Supplied by the runtime or host, never taken from model tool arguments. */
+export type MemoryCaller = string | {
+  channelId: string;
+  senderPlatformId: string;
+  expectedPrincipalId?: string;
+};
+
+// Only synthetic non-owner triage previews lack a real account. They have no project grants.
+export const PUBLIC_MEMORY_PREVIEW = Symbol("public memory preview");
+export type MemoryReadCaller = MemoryCaller | typeof PUBLIC_MEMORY_PREVIEW;
+
+export type MemoryReader = Pick<PrincipalRecord, "id" | "role" | "allowedProjects">;
+export type MemoryFilters = { type?: MemoryType; projectPath?: string };
+
+export function memoryReadScope(principal: MemoryReader) {
+  if (principal.id === OWNER_PRINCIPAL_ID && principal.role === "owner") return { all: true } as const;
+  if (principal.role === "guest") return { all: false, projects: [], self: null } as const;
+  return { all: false, projects: principal.allowedProjects, self: principal.id } as const;
+}
+
+export function resolveAssistantPrincipal(
+  store: OperatorStore,
+  caller: MemoryCaller,
+  resource: string,
+): PrincipalRecord {
+  const principal =
+    typeof caller === "string"
+      ? store.getPrincipal(caller)
+      : caller?.channelId && caller.senderPlatformId
+        ? store.findPrincipalByIdentity(caller.channelId, caller.senderPlatformId)
+        : undefined;
+  if (!principal) throw new Error(`无法确认${resource}访问身份。`);
+  if (
+    typeof caller !== "string" &&
+    caller.expectedPrincipalId !== undefined &&
+    caller.expectedPrincipalId !== principal.id
+  )
+    throw new Error(`${resource}访问身份已变更。`);
+  return principal;
+}
+
 export class OperatorMemoryService {
-  private readonly frozenCache = new Map<string, FrozenSnapshotEntry>();
-  /**
-   * Session-scoped immutable snapshots: once frozen when a conversation starts,
-   * mid-session add/replace/remove writes persist immediately to SQLite/FTS5
-   * WITHOUT mutating this frozen prefix (preventing Anthropic/OpenAI Prompt Cache busting).
-   */
-  private readonly sessionFrozenSnapshots = new Map<string, FrozenSnapshotEntry>();
-  private revision = 1;
-  private readonly ttlMs: number;
+  constructor(private readonly deps: OperatorMemoryServiceDeps) {}
 
-  constructor(private readonly deps: OperatorMemoryServiceDeps) {
-    this.ttlMs = deps.snapshotTtlMs ?? 30 * 60_000;
+  private requirePrincipal(caller: MemoryCaller): PrincipalRecord {
+    return resolveAssistantPrincipal(this.deps.store, caller, "记忆");
   }
 
-  private nowMs(): number {
-    return this.deps.now ? this.deps.now() : Date.now();
+  requireOwner(caller: MemoryCaller): PrincipalRecord {
+    const principal = this.requirePrincipal(caller);
+    if (principal.id !== OWNER_PRINCIPAL_ID || principal.role !== "owner") {
+      throw new Error("仅主人可以修改长期记忆或审批记忆提议。");
+    }
+    return principal;
   }
 
-  saveMemory(input: OperatorSaveMemoryInput): { record: OperatorMemoryRecord; evictedCount: number } {
-    const violation =
-      detectMemorySecretViolation(input.title) ?? detectMemorySecretViolation(input.content);
+  private indexChanges(): void {
+    if (!this.deps.store.mem0.configured) return;
+    void this.deps.store.mem0.syncPending()
+      .catch(error => this.deps.reportError?.(error))
+      .finally(() => this.deps.onIndexed?.());
+  }
+
+  saveMemory(caller: MemoryCaller, input: OperatorSaveMemoryInput): { record: OperatorMemoryRecord } {
+    this.requireOwner(caller);
+    const violation = detectMemorySecretViolation(`${input.title}：${input.content}`);
     if (violation) {
       throw new Error(
         `记忆内容疑似包含敏感凭据（${violation}），已拒绝写入记忆库。敏感凭据请统一存入 Mori 密码箱。`,
       );
     }
     const result = this.deps.store.saveMemory(input);
-    this.invalidateSnapshots();
+    this.indexChanges();
     return result;
   }
 
-  deleteMemory(id: string): boolean {
-    const deleted = this.deps.store.deleteMemory(id);
-    if (deleted) {
-      this.invalidateSnapshots();
-    }
-    return deleted;
+  deleteMemory(caller: MemoryCaller, id: string): boolean {
+    this.requireOwner(caller);
+    return this.deps.store.deleteMemory(id);
   }
 
   mergeMemories(
+    caller: MemoryCaller,
     input: OperatorMergeMemoriesInput,
-  ): { record: OperatorMemoryRecord; removedIds: string[]; evictedCount: number } {
-    const violation =
-      detectMemorySecretViolation(input.title) ?? detectMemorySecretViolation(input.content);
+  ): { record: OperatorMemoryRecord; removedIds: string[] } {
+    this.requireOwner(caller);
+    const violation = detectMemorySecretViolation(`${input.title}：${input.content}`);
     if (violation) {
       throw new Error(
         `合并后的记忆内容疑似包含敏感凭据（${violation}），已拒绝写入记忆库。敏感凭据请统一存入 Mori 密码箱。`,
       );
     }
     const result = this.deps.store.mergeMemories(input);
-    this.invalidateSnapshots();
+    this.indexChanges();
     return result;
-  }
-
-  /**
-   * Invalidates non-session rolling cache while intentionally preserving active
-   * `sessionFrozenSnapshots` so mid-session memory mutations never bust Prompt Cache.
-   */
-  invalidateSnapshots(): void {
-    this.revision += 1;
-    this.frozenCache.clear();
-  }
-
-  releaseSessionSnapshot(sessionKey: string): void {
-    this.sessionFrozenSnapshots.delete(sessionKey);
-  }
-
-  private buildSnapshotEntry(
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects" | "displayName">,
-    options?: {
-      includeMicroIndex?: boolean;
-      budgets?: Partial<FrozenSnapshotBudgets>;
-    },
-  ): FrozenSnapshotEntry {
-    const budgets: FrozenSnapshotBudgets = {
-      totalChars: options?.budgets?.totalChars ?? DEFAULT_FROZEN_SNAPSHOT_BUDGETS.totalChars,
-      projectsIndexChars:
-        options?.budgets?.projectsIndexChars ?? DEFAULT_FROZEN_SNAPSHOT_BUDGETS.projectsIndexChars,
-      perLayerChars: {
-        ...DEFAULT_FROZEN_SNAPSHOT_BUDGETS.perLayerChars,
-        ...(options?.budgets?.perLayerChars ?? {}),
-      },
-    };
-    const isOwner = principal.role === "owner";
-    const sections: string[] = [];
-    const memoryIds: string[] = [];
-    let usedChars = 0;
-
-    const appendSection = (sectionText: string): void => {
-      const trimmed = sectionText.trim();
-      if (!trimmed) return;
-      const sep = sections.length > 0 ? 2 : 0;
-      const remaining = budgets.totalChars - usedChars - sep;
-      if (remaining <= 20) return;
-      const clipped =
-        trimmed.length > remaining ? `${trimmed.slice(0, Math.max(0, remaining - 1))}…` : trimmed;
-      sections.push(clipped);
-      usedChars += sep + clipped.length;
-    };
-
-    if (options?.includeMicroIndex) {
-      const identityLine = isOwner
-        ? `当前身份：主人（${principal.displayName || OWNER_PRINCIPAL_ID}，role=owner）`
-        : `当前身份：${principal.displayName || principal.id}（role=${principal.role}）`;
-      appendSection(identityLine);
-
-      const projects = this.deps.listVisibleProjects?.(principal) ?? [];
-      if (projects.length > 0) {
-        const projLines: string[] = ["[项目名录]"];
-        let projChars = projLines[0]!.length;
-        for (const p of projects) {
-          const aliasPart = p.aliases.length > 0 ? `（别名：${p.aliases.join("/")}）` : "";
-          const descPart = p.description.trim() ? `：${p.description.trim().slice(0, 80)}` : "";
-          const line = `- ${p.displayName}${aliasPart}${descPart}`;
-          if (projChars + line.length + 1 > budgets.projectsIndexChars) break;
-          projLines.push(line);
-          projChars += line.length + 1;
-        }
-        if (projLines.length > 1) {
-          appendSection(projLines.join("\n"));
-        }
-      }
-    }
-
-    const layerOrder: MemoryLayer[] = isOwner
-      ? ["owner_facts", "projects", "people", "episodic"]
-      : ["projects", "people", "episodic"];
-    const memoryLines: string[] = [];
-    const layerUsed: Record<MemoryLayer, number> = {
-      owner_facts: 0,
-      people: 0,
-      projects: 0,
-      episodic: 0,
-    };
-
-    const pinned = this.deps.store.recallMemoriesForPrincipal(principal, "", {
-      limit: 32,
-      includePinned: true,
-    });
-    const pinnedByLayer = new Map<MemoryLayer, OperatorMemoryRecord[]>();
-    for (const item of pinned) {
-      // Double-guard: non-owner NEVER includes owner_only even if mis-tagged
-      if (!isOwner && item.visibilityScope === "owner_only") continue;
-      const bucket = pinnedByLayer.get(item.layer) ?? [];
-      bucket.push(item);
-      pinnedByLayer.set(item.layer, bucket);
-    }
-
-    for (const layer of layerOrder) {
-      const layerBudget = budgets.perLayerChars[layer];
-      const entries = pinnedByLayer.get(layer) ?? [];
-      for (const item of entries) {
-        const line = `- [${item.layer}/${item.visibilityScope}] ${item.title}: ${item.content}`;
-        if (layerUsed[layer] + line.length + 1 > layerBudget) {
-          const room = layerBudget - layerUsed[layer] - 1;
-          if (room > 36) {
-            const clippedLine = `${line.slice(0, room - 1)}…`;
-            memoryLines.push(clippedLine);
-            layerUsed[layer] += clippedLine.length + 1;
-            memoryIds.push(item.id);
-          }
-          break;
-        }
-        memoryLines.push(line);
-        layerUsed[layer] += line.length + 1;
-        memoryIds.push(item.id);
-      }
-    }
-
-    if (memoryLines.length > 0) {
-      appendSection(memoryLines.join("\n"));
-    }
-
-    const text = sections.join("\n\n");
-    return {
-      revision: this.revision,
-      createdAtMs: this.nowMs(),
-      text,
-      memoryIds,
-      charCount: text.length,
-    };
-  }
-
-  /**
-   * Returns a byte-stable Frozen Snapshot of pinned/core memories visible to `principal`.
-   * Rebuilt only when memory revision changes or TTL expires, keeping Prompt Cache warm.
-   */
-  getFrozenSnapshot(
-    scopeKey: string,
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> & { displayName?: string },
-    options?: { includeMicroIndex?: boolean; budgets?: Partial<FrozenSnapshotBudgets> },
-  ): { text: string; memoryIds: string[]; cacheHit: boolean; revision: number; charCount: number } {
-    const now = this.nowMs();
-    const cached = this.frozenCache.get(scopeKey);
-    if (cached && cached.revision === this.revision && now - cached.createdAtMs < this.ttlMs) {
-      return {
-        text: cached.text,
-        memoryIds: cached.memoryIds,
-        cacheHit: true,
-        revision: cached.revision,
-        charCount: cached.charCount,
-      };
-    }
-
-    const entry = this.buildSnapshotEntry(
-      { ...principal, displayName: principal.displayName ?? principal.id },
-      options,
-    );
-    this.frozenCache.set(scopeKey, entry);
-    return {
-      text: entry.text,
-      memoryIds: entry.memoryIds,
-      cacheHit: false,
-      revision: entry.revision,
-      charCount: entry.charCount,
-    };
-  }
-
-  /**
-   * Session-level Hermes Frozen Snapshot for System Prompt prefix injection.
-   * Frozen ONCE when a session opens and remains byte-identical across turns even if
-   * memories are added/replaced/deleted mid-session (preventing Prompt Cache invalidation).
-   */
-  getOrFreezeSessionSnapshot(
-    sessionKey: string,
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> & { displayName?: string },
-    options?: { includeMicroIndex?: boolean; budgets?: Partial<FrozenSnapshotBudgets> },
-  ): { text: string; memoryIds: string[]; frozen: boolean; revision: number; charCount: number } {
-    const existing = this.sessionFrozenSnapshots.get(sessionKey);
-    if (existing) {
-      return {
-        text: existing.text,
-        memoryIds: existing.memoryIds,
-        frozen: true,
-        revision: existing.revision,
-        charCount: existing.charCount,
-      };
-    }
-    const entry = this.buildSnapshotEntry(
-      { ...principal, displayName: principal.displayName ?? principal.id },
-      { includeMicroIndex: options?.includeMicroIndex ?? true, ...(options?.budgets ? { budgets: options.budgets } : {}) },
-    );
-    this.sessionFrozenSnapshots.set(sessionKey, entry);
-    return {
-      text: entry.text,
-      memoryIds: entry.memoryIds,
-      frozen: false,
-      revision: entry.revision,
-      charCount: entry.charCount,
-    };
   }
 
   /**
    * Direct Conversation V2 FTS5 session search strictly scoped by principal authorization.
    */
   searchConversationHistoryForPrincipal(
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects">,
+    caller: MemoryCaller,
     query: string,
     options?: { projectPath?: string; limit?: number },
   ): ConversationHistoryHit[] {
+    const scope = memoryReadScope(this.requirePrincipal(caller));
     if (!this.deps.searchConversationHistory || !query.trim()) return [];
     const limit = Math.max(1, Math.min(20, options?.limit ?? 8));
-    if (principal.role !== "owner") {
-      if (principal.allowedProjects.length === 0) return [];
-      if (options?.projectPath && !principal.allowedProjects.includes(options.projectPath)) {
-        return [];
-      }
+    if (!scope.all) {
+      const projects: readonly string[] = scope.projects;
+      if (!projects.length || (options?.projectPath && !projects.includes(options.projectPath))) return [];
     }
     return this.deps.searchConversationHistory({
       query,
-      ...(principal.role === "owner" ? {} : { allowedProjects: principal.allowedProjects }),
+      ...(!scope.all ? { allowedProjects: scope.projects } : {}),
       ...(options?.projectPath ? { projectPath: options.projectPath } : {}),
       limit,
     });
   }
 
-  /**
-   * Recalls structured memories + authorized Conversation V2 FTS5 history for Gate 1 TriageState
-   * and Gate 2 dynamic per-turn user context injection.
-   * Strictly enforces SQL-level visibilityScope so non-owners NEVER receive owner_only or unauthorized project facts.
-   */
-  recallForTriage(
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects">,
+  async search(
+    caller: MemoryReadCaller,
     query: string,
-    options?: { limit?: number; layer?: MemoryLayer; projectPath?: string },
-  ): TriageState["recalledMemories"] {
-    const limit = Math.max(1, Math.min(20, options?.limit ?? 8));
-    const memories = this.deps.store.recallMemoriesForPrincipal(principal, query, {
-      ...(options?.layer ? { layer: options.layer } : {}),
-      ...(options?.projectPath ? { projectPath: options.projectPath } : {}),
-      limit,
-      includePinned: true,
+    options: MemoryFilters & { limit?: number } = {},
+  ): Promise<OperatorMemoryRecord[]> {
+    const resolveReader = (): MemoryReader => caller === PUBLIC_MEMORY_PREVIEW
+      ? { id: "", role: "guest", allowedProjects: [] }
+      : this.requirePrincipal(caller);
+    const initial = resolveReader();
+    const currentReader = () => {
+      const current = resolveReader();
+      if (current.id !== initial.id) throw new Error("记忆检索期间身份已变更。");
+      return current;
+    };
+    const limit = Math.max(1, Math.min(50, options.limit ?? 12));
+    if (!query.trim()) return this.deps.store.visibleMemories(initial, options).slice(0, limit);
+    if (detectMemorySecretViolation(query)) throw new Error("检索内容疑似含凭据，未发送到 Embedding 服务。");
+    return this.deps.store.mem0.search(query.trim(), {
+      topK: limit,
+      filters: options,
+      reader: currentReader,
+      visible: ids => this.deps.store.visibleMemories(currentReader(), options, ids),
     });
+  }
 
-    const items: TriageState["recalledMemories"] = memories.map((m) => ({
-      memoryId: m.id,
-      layer: m.layer,
-      summary: `${m.title}：${m.content.slice(0, 220)}`,
-    }));
-
-    // Augment with Conversation V2 FTS5 history strictly scoped to authorized projects.
-    // Skip ultra-short / generic follow-up phrases ("再试试", "继续", "你在做什么", "好的")
-    // so they never hijack live IM context with stale unrelated project threads.
-    if (
-      this.deps.searchConversationHistory &&
-      shouldQueryConversationHistoryFts(query) &&
-      items.length < limit
-    ) {
-      const remaining = Math.min(3, limit - items.length);
-      const hits = this.searchConversationHistoryForPrincipal(principal, query, {
-        ...(options?.projectPath ? { projectPath: options.projectPath } : {}),
-        limit: remaining,
-      });
-      for (const hit of hits) {
-        const projectTag = hit.workspacePath
-          ? hit.workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? hit.workspacePath
-          : "未知项目";
-        const dateTag = hit.occurredAt ? ` · ${hit.occurredAt.slice(0, 10)}` : "";
-        items.push({
-          memoryId: `conv:${hit.conversationId}`,
-          layer: "episodic",
-          summary: `[跨项目历史会话 · ${projectTag}${dateTag} · ${hit.title}] ${hit.snippet.slice(0, 200)}`,
-        });
-      }
+  async recallForTriage(
+    caller: MemoryReadCaller,
+    query: string,
+  ): Promise<TriageState["recalledMemories"]> {
+    if (!shouldRecallMemory(query) || !this.deps.store.mem0.configured) return [];
+    try {
+      const matches = await this.search(caller, query);
+      return matches.map(m => ({
+        memoryId: m.id,
+        type: m.type,
+        summary: m.type === "event"
+          ? `[记录于 ${m.createdAt.slice(0, 10)}] ${m.title}：${m.content}`
+          : `${m.title}：${m.content}`,
+      }));
+    } catch (error) {
+      // A failed embedding request is visible in settings. Never substitute
+      // conversation hits, pinned records or another assistant's index.
+      this.deps.reportError?.(error);
+      this.deps.onIndexed?.();
+      return [];
     }
-
-    return items.slice(0, limit);
   }
 
   /**
-   * Processes a memory proposal from a work Agent (`operator_deliver`) or background reflection:
+   * Processes a memory proposal from a work Agent (`operator_deliver`):
    * - Rejects secrets/credentials immediately.
-   * - Auto-archives ordinary project lessons / episodic summaries with provenance.
+   * - Only auto-archives ordinary proposals from Owner tasks.
    * - Routes sensitive proposals (identity/role changes, permission relaxation, approval/redline rules,
-   *   owner_facts/people changes) to `pending_owner` for explicit Owner approval.
+   *   preferences and identity changes) to `pending_owner` for explicit Owner approval.
    */
   submitMemoryProposal(
+    caller: MemoryCaller,
     input: OperatorSubmitMemoryProposalInput,
   ): {
     proposal: OperatorMemoryProposalRecord;
     autoArchived: boolean;
     savedMemory?: OperatorMemoryRecord;
   } {
+    const principal = this.requirePrincipal(caller);
+    const projectPath = input.projectPath?.trim() || undefined;
+    if (principal.role === "guest") throw new Error("访客不能提交记忆提议。");
+    if (principal.role !== "owner" && (
+      !projectPath || !principal.allowedProjects.includes(projectPath) || input.visibilityScope !== "project_shared"
+    )) {
+      throw new Error("成员只能提交已授权项目的项目共享记忆提议。");
+    }
     const title = input.title.trim();
     const content = input.content.trim();
     if (!title || !content) {
       throw new Error("记忆提议的标题和正文均不能为空。");
     }
-    const violation =
-      detectMemorySecretViolation(title) ?? detectMemorySecretViolation(content);
+    const violation = detectMemorySecretViolation(`${title}：${content}`);
     if (violation) {
       throw new Error(
         `记忆提议疑似包含敏感凭据（${violation}），已拒绝接收。敏感凭据请统一存入 Mori 密码箱。`,
       );
     }
 
-    const projectPath = input.projectPath?.trim() || undefined;
     const visibilityScope =
       input.visibilityScope === "project_shared" && !projectPath
         ? "owner_only"
@@ -512,7 +322,8 @@ export class OperatorMemoryService {
     const importance = Math.max(1, Math.min(5, Math.round(input.importance ?? 3)));
     const pinned = input.pinned === true;
     const sensitivity = classifyMemoryProposalSensitivity({
-      layer: input.layer,
+      type: input.type,
+      ...(input.subjectPrincipalId ? { subjectPrincipalId: input.subjectPrincipalId } : {}),
       visibilityScope,
       title,
       content,
@@ -522,9 +333,9 @@ export class OperatorMemoryService {
     const now = nowIso();
     const proposalId = `mpr_${randomUUID().slice(0, 12)}`;
 
-    if (sensitivity.kind === "ordinary") {
-      const saved = this.saveMemory({
-        layer: input.layer,
+    if (principal.role === "owner" && sensitivity.kind === "ordinary") {
+      const saved = this.saveMemory(caller, {
+        type: input.type,
         visibilityScope,
         ...(projectPath ? { projectPath } : {}),
         ...(input.subjectPrincipalId ? { subjectPrincipalId: input.subjectPrincipalId } : {}),
@@ -541,7 +352,7 @@ export class OperatorMemoryService {
         ...(input.sourceBatchId ? { sourceBatchId: input.sourceBatchId } : {}),
         ...(projectPath ? { projectPath } : {}),
         ...(input.subjectPrincipalId ? { subjectPrincipalId: input.subjectPrincipalId } : {}),
-        layer: input.layer,
+        type: input.type,
         visibilityScope,
         title: title.slice(0, 100),
         content: content.slice(0, 1200),
@@ -565,17 +376,16 @@ export class OperatorMemoryService {
       ...(input.sourceBatchId ? { sourceBatchId: input.sourceBatchId } : {}),
       ...(projectPath ? { projectPath } : {}),
       ...(input.subjectPrincipalId ? { subjectPrincipalId: input.subjectPrincipalId } : {}),
-      layer: input.layer,
+      type: input.type,
       visibilityScope,
       title: title.slice(0, 100),
       content: content.slice(0, 1200),
       importance,
       pinned,
-      proposalKind: "sensitive_policy",
-      ...(sensitivity.sensitivityReason
-        ? { sensitivityReason: sensitivity.sensitivityReason }
-        : {}),
-      reason: input.reason?.trim() || "涉及敏感规则或人物画像变更，等待主人审批",
+      proposalKind: sensitivity.kind,
+      sensitivityReason: [principal.role !== "owner" && "成员发起的任务需主人确认", sensitivity.sensitivityReason]
+        .filter(Boolean).join("。"),
+      reason: input.reason?.trim() || "工作任务交付沉淀，等待主人审批",
       status: "pending_owner",
       createdAt: now,
       updatedAt: now,
@@ -584,8 +394,10 @@ export class OperatorMemoryService {
   }
 
   resolveMemoryProposal(
+    caller: MemoryCaller,
     input: OperatorResolveMemoryProposalInput,
   ): { proposal: OperatorMemoryProposalRecord; savedMemory?: OperatorMemoryRecord } {
+    const resolverId = this.requireOwner(caller).id;
     const existing = this.deps.store.getMemoryProposal(input.proposalId.trim());
     if (!existing) {
       throw new Error(`未找到记忆提议：${input.proposalId}`);
@@ -595,7 +407,6 @@ export class OperatorMemoryService {
     }
 
     const now = nowIso();
-    const resolverId = input.resolvedByPrincipalId || OWNER_PRINCIPAL_ID;
 
     if (input.action === "reject") {
       const updated = this.deps.store.saveMemoryProposal({
@@ -609,15 +420,15 @@ export class OperatorMemoryService {
       return { proposal: updated };
     }
 
-    const finalLayer = input.layer ?? existing.layer;
+    const finalType = input.type ?? existing.type;
     const finalScope = input.visibilityScope ?? existing.visibilityScope;
     const finalTitle = (input.title ?? existing.title).trim();
     const finalContent = (input.content ?? existing.content).trim();
     const finalPinned = input.pinned ?? existing.pinned;
     const finalImportance = input.importance ?? existing.importance;
 
-    const saved = this.saveMemory({
-      layer: finalLayer,
+    const saved = this.saveMemory(caller, {
+      type: finalType,
       visibilityScope: finalScope,
       ...(existing.projectPath ? { projectPath: existing.projectPath } : {}),
       ...(existing.subjectPrincipalId ? { subjectPrincipalId: existing.subjectPrincipalId } : {}),
@@ -630,7 +441,7 @@ export class OperatorMemoryService {
 
     const updated = this.deps.store.saveMemoryProposal({
       ...existing,
-      layer: finalLayer,
+      type: finalType,
       visibilityScope: finalScope,
       title: finalTitle,
       content: finalContent,
@@ -645,53 +456,4 @@ export class OperatorMemoryService {
     });
     return { proposal: updated, savedMemory: saved.record };
   }
-
-  /**
-   * Records a concise episodic memory after a project dispatch completes (silently skips if content contains secrets).
-   */
-  recordCompletedDispatchEpisode(input: {
-    projectPath: string;
-    title: string;
-    summary: string;
-    principalRole: PrincipalRecord["role"];
-    batchId?: string;
-  }): OperatorMemoryRecord | undefined {
-    const cleanSummary = input.summary.trim().slice(0, 400);
-    if (!cleanSummary) return undefined;
-    if (detectMemorySecretViolation(input.title) || detectMemorySecretViolation(cleanSummary)) {
-      return undefined;
-    }
-    const visibilityScope = input.principalRole === "owner" ? "owner_only" : "project_shared";
-    return this.saveMemory({
-      layer: "episodic",
-      visibilityScope,
-      projectPath: input.projectPath,
-      title: input.title.slice(0, 80),
-      content: cleanSummary,
-      importance: 3,
-      pinned: false,
-      ...(input.batchId ? { sourceBatchId: input.batchId } : {}),
-    }).record;
-  }
-}
-
-const GENERIC_FOLLOWUP_QUERY_RE =
-  /^(再试试|再试一次|再试下|试一下|试试看|重新试试|重试一下|再来一次|继续|继续吧|好的|好吧|可以|收到|嗯|谢谢|感谢|你在做什么|你在干嘛|你在干什么|这是什么|怎么了|为什么|好了吗|好了没|怎么样了|进展如何|完成了吗|看下这个|看看这个|try\s*again|retry|continue|ok|okay|thanks|thank\s*you|what\s+are\s+you\s+doing)$/i;
-
-/**
- * Prevents ultra-short or generic conversational follow-ups ("再试试", "你在做什么", etc.)
- * from matching stale unrelated project threads via Conversation V2 FTS5.
- */
-export function shouldQueryConversationHistoryFts(rawQuery: string): boolean {
-  const normalized = rawQuery
-    .replace(/@\S+/g, " ")
-    .replace(/[\p{P}\p{S}\s]+/gu, " ")
-    .trim();
-  if (!normalized) return false;
-  const compact = normalized.replace(/\s+/g, "");
-  if (compact.length < 4) return false;
-  if (GENERIC_FOLLOWUP_QUERY_RE.test(normalized) || GENERIC_FOLLOWUP_QUERY_RE.test(compact)) {
-    return false;
-  }
-  return true;
 }

@@ -1,5 +1,4 @@
 const builtinMainPromptValue = 'builtin';
-const subagentsNoneValue = '__none__';
 
 sealed class MainAgentPromptSelection {
   const MainAgentPromptSelection();
@@ -59,17 +58,10 @@ sealed class SubagentSelection {
       throw FormatException('Invalid subagents');
     }
     final mode = json['mode'] as String?;
-    if (mode == 'none') {
+    // Named combinations are retired. Accept old selections without reading
+    // their ID (it may no longer exist); only the host's session roster is live.
+    if (mode == 'none' || mode == 'orchestration') {
       return const NoneSubagentSelection();
-    }
-    if (mode == 'orchestration') {
-      final orchestrationId = json['orchestrationId'] as String? ?? '';
-      if (orchestrationId.trim().isEmpty) {
-        throw FormatException('Invalid subagents.orchestrationId');
-      }
-      return OrchestrationSubagentSelection(
-        orchestrationId: orchestrationId.trim(),
-      );
     }
     throw FormatException('Invalid subagents.mode');
   }
@@ -86,21 +78,6 @@ class NoneSubagentSelection extends SubagentSelection {
 
   @override
   Map<String, dynamic> toJson() => const {'mode': 'none'};
-}
-
-class OrchestrationSubagentSelection extends SubagentSelection {
-  const OrchestrationSubagentSelection({required this.orchestrationId});
-
-  final String orchestrationId;
-
-  @override
-  String get mode => 'orchestration';
-
-  @override
-  Map<String, dynamic> toJson() => {
-    'mode': 'orchestration',
-    'orchestrationId': orchestrationId,
-  };
 }
 
 class OrchestrationSelection {
@@ -164,6 +141,7 @@ class OrchestrationModelRef {
     required this.modelId,
     this.thinkingEffort,
     this.serviceTier,
+    this.persistentMode = false,
     this.candidateModelId,
     this.accountId,
   });
@@ -174,15 +152,31 @@ class OrchestrationModelRef {
         modelId: json['modelId'] as String? ?? '',
         thinkingEffort: json['thinkingEffort'] as String?,
         serviceTier: json['serviceTier'] as String?,
+        persistentMode: json['persistentMode'] == true,
         candidateModelId: json['candidateModelId'] as String?,
         accountId: json['accountId'] as String?,
       );
+
+  OrchestrationModelRef withOptions({
+    String? thinkingEffort,
+    String? serviceTier,
+    bool? persistentMode,
+  }) => OrchestrationModelRef(
+    providerId: providerId,
+    modelId: modelId,
+    accountId: accountId,
+    candidateModelId: candidateModelId,
+    thinkingEffort: thinkingEffort ?? this.thinkingEffort,
+    serviceTier: serviceTier ?? this.serviceTier,
+    persistentMode: persistentMode ?? this.persistentMode,
+  );
 
   Map<String, dynamic> toJson() => {
     'providerId': providerId,
     'modelId': modelId,
     if (thinkingEffort != null) 'thinkingEffort': thinkingEffort,
     if (serviceTier != null) 'serviceTier': serviceTier,
+    if (persistentMode) 'persistentMode': true,
     if (candidateModelId != null) 'candidateModelId': candidateModelId,
     if (accountId != null) 'accountId': accountId,
   };
@@ -191,6 +185,7 @@ class OrchestrationModelRef {
   final String modelId;
   final String? thinkingEffort;
   final String? serviceTier;
+  final bool persistentMode;
   final String? candidateModelId;
   final String? accountId;
 }
@@ -452,41 +447,6 @@ class MainAgentConfig {
   final List<String> skills;
 }
 
-class SubagentOrchestrationResource {
-  const SubagentOrchestrationResource({
-    required this.id,
-    required this.name,
-    required this.agents,
-    required this.strategy,
-    this.updatedAt = '',
-    this.source = 'user',
-  });
-
-  factory SubagentOrchestrationResource.fromJson(Map<String, dynamic> json) =>
-      SubagentOrchestrationResource(
-        id: json['id'] as String? ?? '',
-        name: json['name'] as String? ?? '',
-        agents: (json['agents'] as List<dynamic>? ?? const [])
-            .map(
-              (entry) =>
-                  AgentInstanceConfig.fromJson(entry as Map<String, dynamic>),
-            )
-            .toList(growable: false),
-        strategy: OrchestrationStrategy.fromJson(
-          json['strategy'] as Map<String, dynamic>?,
-        ),
-        updatedAt: json['updatedAt'] as String? ?? '',
-        source: json['source'] as String? ?? 'user',
-      );
-
-  final String id;
-  final String name;
-  final List<AgentInstanceConfig> agents;
-  final OrchestrationStrategy strategy;
-  final String updatedAt;
-  final String source;
-}
-
 class ResolvedOrchestrationSnapshot {
   const ResolvedOrchestrationSnapshot({
     required this.selection,
@@ -496,39 +456,54 @@ class ResolvedOrchestrationSnapshot {
     required this.agents,
     required this.strategy,
     required this.resolvedAt,
-    this.subagentOrchestrationDisplayName,
   });
 
-  factory ResolvedOrchestrationSnapshot.fromJson(Map<String, dynamic> json) =>
-      ResolvedOrchestrationSnapshot(
-        selection: OrchestrationSelection.fromJson(
-          json['selection'] as Map<String, dynamic>? ?? const {},
-        ),
-        mainAgentConfigName: json['mainAgentConfigName'] as String? ?? '',
-        mainPromptDisplayName: json['mainPromptDisplayName'] as String? ?? '',
-        subagentOrchestrationDisplayName:
-            json['subagentOrchestrationDisplayName'] as String?,
-        mainAgent: MainAgentConfig.fromJson(
-          json['mainAgent'] as Map<String, dynamic>? ?? const {},
-        ),
-        agents: (json['agents'] as List<dynamic>? ?? const [])
-            .map(
-              (entry) =>
-                  AgentInstanceConfig.fromJson(entry as Map<String, dynamic>),
-            )
-            .toList(growable: false),
-        strategy: OrchestrationStrategy.fromJson(
-          json['strategy'] as Map<String, dynamic>?,
-        ),
-        resolvedAt: json['resolvedAt'] as String? ?? '',
-      );
+  static bool hasRetiredSelection(Object? selection) {
+    final subagents = selection is Map ? selection['subagents'] : null;
+    return subagents is Map && subagents['mode'] == 'orchestration';
+  }
+
+  static bool hasRetiredPreset(Object? snapshot) =>
+      snapshot is Map &&
+      (hasRetiredSelection(snapshot['selection']) ||
+          snapshot.containsKey('subagentOrchestrationDisplayName'));
+
+  factory ResolvedOrchestrationSnapshot.fromJson(
+    Map<String, dynamic> json, {
+    bool retireAgents = false,
+  }) {
+    final retired = retireAgents || hasRetiredPreset(json);
+    return ResolvedOrchestrationSnapshot(
+      selection: OrchestrationSelection.fromJson(
+        json['selection'] as Map<String, dynamic>? ?? const {},
+      ),
+      mainAgentConfigName: json['mainAgentConfigName'] as String? ?? '',
+      mainPromptDisplayName: json['mainPromptDisplayName'] as String? ?? '',
+      mainAgent: MainAgentConfig.fromJson(
+        json['mainAgent'] as Map<String, dynamic>? ?? const {},
+      ),
+      agents: retired
+          ? const []
+          : (json['agents'] as List<dynamic>? ?? const [])
+                .map(
+                  (entry) => AgentInstanceConfig.fromJson(
+                    entry as Map<String, dynamic>,
+                  ),
+                )
+                .toList(growable: false),
+      strategy: retired
+          ? const OrchestrationStrategy(kind: 'autonomous')
+          : OrchestrationStrategy.fromJson(
+              json['strategy'] as Map<String, dynamic>?,
+            ),
+      resolvedAt: json['resolvedAt'] as String? ?? '',
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'selection': selection.toJson(),
     'mainAgentConfigName': mainAgentConfigName,
     'mainPromptDisplayName': mainPromptDisplayName,
-    if (subagentOrchestrationDisplayName != null)
-      'subagentOrchestrationDisplayName': subagentOrchestrationDisplayName,
     'mainAgent': {
       'agentKey': mainAgent.agentKey,
       'name': mainAgent.name,
@@ -566,7 +541,6 @@ class ResolvedOrchestrationSnapshot {
   final OrchestrationSelection selection;
   final String mainAgentConfigName;
   final String mainPromptDisplayName;
-  final String? subagentOrchestrationDisplayName;
   final MainAgentConfig mainAgent;
   final List<AgentInstanceConfig> agents;
   final OrchestrationStrategy strategy;
@@ -577,12 +551,10 @@ class OrchestrationResourceLookup {
   const OrchestrationResourceLookup({
     required this.mainAgentConfigs,
     required this.mainAgentPrompts,
-    required this.subagentOrchestrations,
   });
 
   final List<MainAgentConfigResource> mainAgentConfigs;
   final List<MainAgentPromptResource> mainAgentPrompts;
-  final List<SubagentOrchestrationResource> subagentOrchestrations;
 }
 
 bool isOrchestrationSelection(Object? value) {
@@ -627,11 +599,6 @@ bool hasCompleteOrchestrationSelection(OrchestrationSelection? selection) {
   final mainPrompt = selection.mainPrompt;
   if (mainPrompt is CustomAppendMainAgentPromptSelection &&
       mainPrompt.promptId.trim().isEmpty) {
-    return false;
-  }
-  final subagents = selection.subagents;
-  if (subagents is OrchestrationSubagentSelection &&
-      subagents.orchestrationId.trim().isEmpty) {
     return false;
   }
   return true;
@@ -731,39 +698,15 @@ ResolvedOrchestrationSnapshot resolveOrchestrationSnapshot(
     lookup.mainAgentPrompts,
   );
 
-  if (selection.subagents is NoneSubagentSelection) {
-    return ResolvedOrchestrationSnapshot(
-      selection: selection,
-      mainAgentConfigName: mainAgentConfig.name,
-      mainPromptDisplayName: mainPromptDisplayName,
-      mainAgent: mainAgent,
-      agents: const [],
-      strategy: const OrchestrationStrategy(kind: 'autonomous'),
-      resolvedAt: DateTime.now().toUtc().toIso8601String(),
-    );
-  }
-
-  final orchestrationId =
-      (selection.subagents as OrchestrationSubagentSelection).orchestrationId;
-  SubagentOrchestrationResource? subagentOrchestration;
-  for (final entry in lookup.subagentOrchestrations) {
-    if (entry.id == orchestrationId.trim()) {
-      subagentOrchestration = entry;
-      break;
-    }
-  }
-  if (subagentOrchestration == null) {
-    throw FormatException('找不到子代理编排：$orchestrationId');
-  }
-
+  // A main-model/prompt choice never authorizes or materializes a child.
+  // Live child definitions are supplied by the host for this session only.
   return ResolvedOrchestrationSnapshot(
     selection: selection,
     mainAgentConfigName: mainAgentConfig.name,
     mainPromptDisplayName: mainPromptDisplayName,
-    subagentOrchestrationDisplayName: subagentOrchestration.name,
     mainAgent: mainAgent,
-    agents: List<AgentInstanceConfig>.of(subagentOrchestration.agents),
-    strategy: subagentOrchestration.strategy,
+    agents: const [],
+    strategy: const OrchestrationStrategy(kind: 'autonomous'),
     resolvedAt: DateTime.now().toUtc().toIso8601String(),
   );
 }
@@ -776,13 +719,6 @@ String mainPromptSelectionValue(MainAgentPromptSelection? selection) {
     return selection.promptId;
   }
   return '';
-}
-
-String subagentSelectionValue(SubagentSelection? selection) {
-  if (selection == null || selection is NoneSubagentSelection) {
-    return subagentsNoneValue;
-  }
-  return (selection as OrchestrationSubagentSelection).orchestrationId;
 }
 
 OrchestrationSelection emptyOrchestrationSelection() {

@@ -60,11 +60,12 @@ test("ACP section is a core list without an enable checkbox", () => {
   expect(markup).toContain("ACP");
   expect(markup).not.toContain("目前仅 Cursor");
   expect(markup).not.toContain("仅限 Cursor");
-  expect(markup).toContain("Cursor");
-  expect(markup).toContain("Cursor 是 Agent 编程助手，能理解项目代码并协助编写与修改。");
+  expect(markup).toContain("Grok");
+  expect(markup).toContain("Grok 是 Agent 编程助手，能理解项目代码并协助编写与修改。");
+  expect(markup).toContain("./agent-icons/grok.ico");
   expect(markup).toContain("sidebar-core-acp-tag");
   expect(markup).toContain('value="acp"');
-  expect(markup).not.toContain("启用 Cursor");
+  expect(markup).not.toContain("启用 Grok");
   expect(markup).not.toContain('type="checkbox"');
   expect(markup).not.toContain("default-agent-acp-card");
   expect(markup).not.toContain("<select");
@@ -110,7 +111,7 @@ test("selecting Cursor as default shows account management without model setting
   );
 
   expect(markup).not.toContain("模型设置");
-  expect(markup).toContain("Cursor 账号");
+  expect(markup).toContain("Grok 账号");
   expect(markup).toContain("default-agent-model-entry");
   expect(markup).not.toContain("<select");
   expect(markup).not.toContain("default-agent-cursor-model");
@@ -128,7 +129,7 @@ test("ACP row stays selectable while probe is running or last check failed", () 
     }),
     "zh-CN",
   );
-  expect(probing).toContain("正在检测 Cursor CLI…");
+  expect(probing).toContain("正在检测 Grok CLI…");
   expect(probing).not.toContain("Cursor ACP 探测失败，无法启用。");
   expect(probing).not.toMatch(/disabled="" name="default-agent" value="acp"/);
 

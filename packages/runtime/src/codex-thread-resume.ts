@@ -22,6 +22,8 @@ export interface CodexThreadResumeInput {
   configAlreadyApplied?: boolean;
   /** A managed main conversation may branch its saved history for a new provider. */
   forkOnProviderChange?: boolean;
+  /** A conversation-owned role roster must reload this exact session and route. */
+  requireSameThreadForConfig?: boolean;
   /** Emits sanitized config/status evidence without changing resume behavior. */
   onDiagnostic?: (diagnostic: CodexResumeDiagnostic) => void;
   signal?: AbortSignal;
@@ -179,6 +181,11 @@ export async function resumeCodexThread(
     // turn/start can change the model, but cannot switch the loaded provider.
     const providerChanged =
       params.modelProvider !== undefined && params.modelProvider !== snapshot.modelProvider;
+    if (input.requireSameThreadForConfig && providerChanged && snapshot.modelProvider) {
+      throw new CodexResumeNotAvailable("子代理配置不会切换原 Codex 会话的服务商。", {
+        nextAction: "请保留这段对话的服务商，或主动新建对话。",
+      });
+    }
     if (input.forkOnProviderChange && providerChanged && snapshot.modelProvider) {
       if (
         snapshot.kind !== "idle" &&
@@ -274,7 +281,7 @@ export async function resumeCodexThread(
     if (params.config) forgetAppliedCodexThreadConfig(client, params.threadId);
     const result = await client.request<CodexThreadResumeResult>(CODEX_RESUME_METHOD, params);
     if (
-      reloaded &&
+      (reloaded || input.requireSameThreadForConfig) &&
       (result.thread.id !== params.threadId ||
         (params.modelProvider !== undefined && result.modelProvider !== params.modelProvider) ||
         (params.model !== undefined && result.model !== params.model))

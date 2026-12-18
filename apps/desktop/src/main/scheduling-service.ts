@@ -78,9 +78,16 @@ export class SchedulingService {
     if (assistantDelay !== undefined && (!Number.isSafeInteger(assistantDelay) || assistantDelay < 1 || assistantDelay > 31536000))
       throw new Error("延时须为 1–31536000 秒。");
     if (planApproval && requestedTrigger.type !== "at") throw new Error("计划执行仅支持一次性定时。");
+    // Pinning can synthesize a new snapshot timestamp on a wire retry. It
+    // isn't a model/permission change and must not break the creation receipt.
+    const newThreadForReceipt = newThread?.draftSubagents && newThread.executionProfile.runtimeConfig.resolvedOrchestrationSnapshot
+      ? { ...newThread, executionProfile: { ...newThread.executionProfile, runtimeConfig: {
+        ...newThread.executionProfile.runtimeConfig,
+        resolvedOrchestrationSnapshot: { ...newThread.executionProfile.runtimeConfig.resolvedOrchestrationSnapshot, resolvedAt: "" },
+      } } } : newThread;
     const creationSignature = stableHash({ kind: input.kind, name, prompt, maxLatenessSeconds,
       ...(attachments.length ? { attachments } : {}),
-      ...(newThread ? { newThread } : {}),
+      ...(newThreadForReceipt ? { newThread: newThreadForReceipt } : {}),
       ...(planApproval ? { planApproval } : {}),
       ...(assistant ?? {}),
       trigger: assistantDelay !== undefined ? { delaySeconds: assistantDelay } : actor.source === "agent" && input.kind === "session_message" && actor.wakeDelaySeconds !== undefined

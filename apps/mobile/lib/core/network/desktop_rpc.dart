@@ -26,6 +26,7 @@ import '../models/multi_agents_models.dart';
 import '../models/project_orchestration_settings.dart';
 import '../models/skill_models.dart';
 import '../models/thread_models.dart';
+import '../models/thread_subagent_settings.dart';
 import '../models/scheduling_models.dart';
 import '../models/project_todo_models.dart';
 import '../models/plan_execution.dart';
@@ -316,6 +317,17 @@ class DesktopRpc implements ReadAloudRemote {
 
   Future<List<Map<String, dynamic>>> refreshCodexAccountModels() =>
       _codexAccountModels('codex-model-catalog:refresh');
+
+  Future<Set<String>> listCodexUltrafastModels(String accountId) async {
+    final models = await _client.invoke<List<dynamic>>(
+      desktopDeviceId,
+      'openai-accounts:ultrafast-models',
+      [
+        {'accountId': accountId},
+      ],
+    );
+    return models.cast<String>().toSet();
+  }
 
   Future<List<Map<String, dynamic>>> _codexAccountModels(String channel) async {
     final result = await _client.invoke<Map<String, dynamic>>(
@@ -1774,6 +1786,7 @@ class DesktopRpc implements ReadAloudRemote {
     String? planExecutionId,
     String? developmentMode,
     String? managedWorktreeId,
+    DraftSubagentSelection? draftSubagents,
   }) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
@@ -1786,6 +1799,7 @@ class DesktopRpc implements ReadAloudRemote {
           'planExecutionId': ?planExecutionId,
           'developmentMode': ?developmentMode,
           'managedWorktreeId': ?managedWorktreeId,
+          if (draftSubagents != null) 'draftSubagents': draftSubagents.toJson(),
           if (attachments != null && attachments.isNotEmpty)
             'attachments': attachments.map((a) => a.toWireJson()).toList(),
           'runtimeConfig': runtimeConfig.toJson(),
@@ -2428,6 +2442,32 @@ class DesktopRpc implements ReadAloudRemote {
   Future<List<CursorModelOption>> listCursorModels() =>
       _listAcpModels('cursor:models-list', const []);
 
+  Future<GrokQuotaSnapshot?> grokQuotaSnapshot(String threadId) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'grok:quota-snapshot',
+      [if (threadId.isNotEmpty) threadId],
+    );
+    final account = result['account'];
+    return account == null
+        ? null
+        : GrokQuotaSnapshot.fromJson(account as Map<String, dynamic>);
+  }
+
+  Future<String?> refreshGrokQuota(String accountId) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'cursor-account:query-quota',
+      [accountId],
+      deadlineMs: 60000,
+    );
+    if (result['ok'] == true) return null;
+    if (result['code'] == 'quotaHttpError') {
+      return 'Grok HTTP ${result["status"]}';
+    }
+    return result['code'] as String;
+  }
+
   Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async {
     final result = await _client.invoke<List<dynamic>>(
       desktopDeviceId,
@@ -2613,6 +2653,95 @@ class DesktopRpc implements ReadAloudRemote {
       [settings.toJson()],
     );
     return ProjectIntegrationsSettingsSnapshot.fromJson(result);
+  }
+
+  Future<ThreadSubagentSettings> getOrValidateDraftSubagents({
+    required ComposerSubagentDraftScope scope,
+    required ThreadRuntimeConfigInput config,
+    DraftSubagentSelection? selection,
+  }) async {
+    if (!scope.isActive || scope.hostId != desktopDeviceId) {
+      throw const FormatException('Different SubAgents draft host.');
+    }
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:subagent-draft',
+      [
+        {
+          'draftId': scope.draftId,
+          'workspacePath': scope.workspacePath,
+          'coreKind': scope.coreKind,
+          'runtimeConfig': config.toJson(),
+          if (selection != null) 'selection': selection.toJson(),
+        },
+      ],
+      deadlineMs: 60000,
+    );
+    final view = _checkSubagentSession(result, scope.draftId);
+    if (view.coreKind != scope.coreKind ||
+        (view.supported &&
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(view.draftBinding ?? '')) ||
+        (selection != null &&
+            (!view.supported ||
+                view.draftBinding != selection.binding ||
+                view.revision != selection.projectRevision))) {
+      throw const FormatException('Invalid SubAgents draft acknowledgement.');
+    }
+    return view;
+  }
+
+  Future<ThreadSubagentSettings> getThreadSubagentSettings(
+    String threadId,
+  ) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:subagent-settings-get',
+      [
+        {'threadId': threadId},
+      ],
+    );
+    return _checkSubagentSession(result, threadId);
+  }
+
+  Future<ThreadSubagentSettings> saveThreadSubagentSettings({
+    required String threadId,
+    required int expectedRevision,
+    required List<ThreadSubagentRole> roles,
+    bool restoreAppliedCodex = false,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:subagent-settings-save',
+      [
+        {
+          'threadId': threadId,
+          'expectedRevision': expectedRevision,
+          'roles': roles.map((role) => role.toJson()).toList(),
+          if (restoreAppliedCodex) 'restoreAppliedCodex': true,
+        },
+      ],
+      deadlineMs: 60000,
+    );
+    final saved = _checkSubagentSession(result, threadId);
+    if (!saved.supported || saved.revision <= expectedRevision) {
+      throw const FormatException(
+        'Desktop did not acknowledge this SubAgents revision.',
+      );
+    }
+    return saved;
+  }
+
+  ThreadSubagentSettings _checkSubagentSession(
+    Map<String, dynamic> result,
+    String threadId,
+  ) {
+    final settings = ThreadSubagentSettings.fromJson(result);
+    if (settings.threadId != threadId) {
+      throw const FormatException(
+        'Desktop returned a different SubAgents session.',
+      );
+    }
+    return settings;
   }
 
   Future<ProjectOrchestrationSettingsSnapshot> getProjectOrchestrationSettings(

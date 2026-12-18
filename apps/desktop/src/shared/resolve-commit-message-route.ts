@@ -1,3 +1,4 @@
+import { supportsModelCapability } from "./api-compat";
 import { normalizeAgentRole } from "@eco/shared";
 import type {
   CandidateModelView,
@@ -52,7 +53,6 @@ export const commitRoutePriceScore = commitModelPriceScore;
 export function listCommitMessageCandidateModels(
   providers: readonly ProviderConfigView[],
   listCandidateModels: (providerId: string) => readonly CandidateModelView[],
-  purpose: "general" | "approval" = "general",
 ): CommitMessageCandidateModel[] {
   const candidates: CommitMessageCandidateModel[] = [];
   for (const provider of providers) {
@@ -60,7 +60,7 @@ export function listCommitMessageCandidateModels(
       continue;
     }
     for (const candidate of listCandidateModels(provider.id)) {
-      if ((candidate.apiCompat ?? provider.apiCompat) === "system_one" && purpose !== "approval") continue;
+      if (!supportsModelCapability(candidate, "chat", provider.apiCompat)) continue;
       candidates.push({
         candidateModelId: candidate.id,
         providerId: provider.id,

@@ -152,6 +152,40 @@
   color: var(--sidebar-item-text);
   font-size: 11px;
 }
+.antigravity-quota-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  margin: 0 0 12px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--sidebar-control-hover-bg, color-mix(in srgb, currentColor 7%, transparent));
+}
+.antigravity-quota-tab {
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sidebar-item-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.antigravity-quota-tab:hover:not(.is-active) {
+  color: var(--sidebar-item-active-text);
+}
+.antigravity-quota-tab.is-active {
+  background: var(--bg-surface, #fff);
+  color: var(--sidebar-item-active-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
 .codex-quota-reminder-window + .codex-quota-reminder-window {
   margin-top: 12px;
 }

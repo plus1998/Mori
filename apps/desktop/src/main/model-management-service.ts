@@ -11,11 +11,14 @@ import type {
   ListUpstreamModelsResult,
   TestProviderConnectionResult,
 } from "../shared/models";
-import { UPSTREAM_API_COMPAT_CYCLE } from "../shared/api-compat";
+import { API_COMPAT_THEME, isMediaApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
+import { assertEndpointCredentialOrigin } from "../shared/provider-endpoints";
 import { PROVIDER_TOKEN_COUNT_MODES } from "../shared/provider-token-count";
 import type { McpToolDefinition } from "./mcp-streamable-http";
 
 const id = z.string().trim().min(1);
+const apiCompat = z.enum(Object.keys(API_COMPAT_THEME) as UpstreamApiCompat[]);
+const capability = z.enum(["chat", "triage", "embedding", "asr", "tts", "image_generation", "image_edit"]);
 const manualSpec = z.strictObject({
   contextTokens: z.number().int().positive().nullable().optional(),
   maxOutputTokens: z.number().int().positive().nullable().optional(),
@@ -37,7 +40,7 @@ const schemas = {
     baseUrl: z.url().optional(),
     requestPath: z.string().optional(),
     version: z.string().optional(),
-    apiCompat: z.enum(UPSTREAM_API_COMPAT_CYCLE).optional(),
+    apiCompat: apiCompat.optional(),
     tokenCountMode: z.enum(PROVIDER_TOKEN_COUNT_MODES).optional(),
     apiKey: z.string().min(1).optional().describe("Write-only API key. Omit to preserve the saved key."),
     upstreamProxyUrl: z.string().optional(),
@@ -45,7 +48,7 @@ const schemas = {
       .string()
       .optional()
       .describe(
-        "Fallback when no models are configured. With configured models, the first model is the default; use reorder_models to change it.",
+        "Fallback when no models are configured. With configured models, the first chat-capable model is the default; use reorder_models to change it.",
       ),
     enabled: z.boolean().optional(),
   }),
@@ -54,20 +57,31 @@ const schemas = {
   save_model: z.strictObject({
     providerId: id,
     modelId: id,
+    candidateModelId: id.optional(),
+    endpointId: id.optional(),
+    capabilities: z.array(capability).min(1).optional(),
     baseUrl: z.url().optional(),
     requestPath: z.string().optional(),
     version: z.string().optional(),
-    apiCompat: z.enum(UPSTREAM_API_COMPAT_CYCLE).optional(),
+    apiCompat: apiCompat.optional(),
     tokenCountMode: z.enum(PROVIDER_TOKEN_COUNT_MODES).optional(),
     displayName: z.string().optional(),
     modelsDevMapping: z.strictObject({ providerKey: id, modelId: id }).nullable().optional(),
     manualSpec: manualSpec.nullable().optional(),
     sortOrder: z.number().int().nonnegative().optional(),
   }),
-  delete_model: z.strictObject({ providerId: id, modelId: id }),
-  import_models: z.strictObject({ providerId: id, modelIds: z.array(id).min(1).max(500) }),
-  reorder_models: z.strictObject({ providerId: id, modelIds: z.array(id).max(500) }),
-  test_provider: z.strictObject({ providerId: id, modelId: id }),
+  delete_model: z.strictObject({ providerId: id, modelId: id, candidateModelId: id.optional() }),
+  import_models: z.strictObject({
+    providerId: id,
+    modelIds: z.array(id).min(1).max(500),
+    endpointId: id.optional(),
+  }),
+  reorder_models: z.strictObject({
+    providerId: id,
+    modelIds: z.array(id).max(500).optional(),
+    candidateModelIds: z.array(id).max(500).optional(),
+  }),
+  test_provider: z.strictObject({ providerId: id, modelId: id, candidateModelId: id.optional() }),
   refresh_model_catalog: z.strictObject({ providerId: id }),
 };
 type ToolName = keyof typeof schemas;
@@ -81,15 +95,15 @@ const descriptions: Record<ToolName, string> = {
   list_models:
     "List models (模型) for a provider. source=saved (default) lists configured models with capabilities/pricing; source=upstream discovers available models without importing. Account providers use their real account catalog.",
   save_model:
-    "Add or partially update a configured model by providerId/modelId. Omitted fields are preserved. manualSpec fields override capabilities and USD pricing per million tokens; null clears an override. Account catalogs support modelId/displayName only; unsupported edits fail explicitly.",
+    "Add a use with endpointId or update by candidateModelId. A modelId alone must be unique within its provider. Omitted fields are preserved. manualSpec fields override capabilities and USD pricing per million tokens; null clears an override. Account catalogs support modelId/displayName only; unsupported edits fail explicitly.",
   delete_model:
-    "Delete a configured model by providerId/modelId. For account catalogs this removes a manual addition only; remote models cannot be deleted.",
+    "Delete one model by providerId/modelId. Supply candidateModelId if the name is ambiguous. For account catalogs this removes a manual addition only; remote models cannot be deleted.",
   import_models:
-    "Import selected upstream model IDs into a custom provider without replacing existing model configuration. Does not invent or auto-select model IDs. Account catalogs use save_model for manual additions.",
+    "Import selected upstream model IDs into the specified endpoint of a custom provider without replacing existing model configuration. Does not invent or auto-select model IDs. Account catalogs use save_model for manual additions.",
   reorder_models:
-    "Order all configured models of a custom provider. Supply every modelId exactly once; the first becomes the provider default model.",
+    "Order all configured models of a custom provider. Supply every candidateModelId exactly once in candidateModelIds (legacy modelIds only for unambiguous models). The first chat candidate becomes the default.",
   test_provider:
-    "Send a small real request using an API provider's saved credentials and the specified modelId. May incur upstream API usage. Account login providers use their account settings for connection testing. Report failures accurately.",
+    "Send a small real request using an API provider's saved credentials and the selected chat, triage or embedding candidate. Supply candidateModelId to disambiguate. Media tests require manual confirmation in settings. May incur upstream API usage. Report failures accurately.",
   refresh_model_catalog:
     "Refresh the real model catalog of a Codex Auth or ChatGPT subscription provider. For API providers use list_models with source=upstream.",
 };
@@ -118,9 +132,13 @@ export interface ModelManagementBackend {
   listUpstreamModels(providerId: string): Promise<ListUpstreamModelsResult>;
   saveModel(input: CandidateModelInput): Promise<CandidateModelView>;
   deleteModel(id: string): Promise<unknown>;
-  importModels(providerId: string, modelIds: string[]): CandidateModelView[];
+  importModels(providerId: string, modelIds: string[], endpointId?: string): CandidateModelView[];
   reorderModels(providerId: string, candidateIds: string[]): void;
-  testProvider(providerId: string, modelId: string): Promise<TestProviderConnectionResult>;
+  testProvider(
+    providerId: string,
+    modelId: string,
+    candidateModelId?: string,
+  ): Promise<TestProviderConnectionResult>;
   saveCatalogModel(
     source: Exclude<ModelSource, "provider">,
     input: AddCodexCatalogModelRequest,
@@ -179,6 +197,9 @@ export class ModelManagementService {
         const source = this.backend.modelSource(input.providerId);
         if (source !== "provider") {
           if (
+            input.candidateModelId !== undefined ||
+            input.endpointId !== undefined ||
+            input.capabilities !== undefined ||
             input.manualSpec !== undefined ||
             input.modelsDevMapping !== undefined ||
             input.sortOrder !== undefined ||
@@ -196,7 +217,17 @@ export class ModelManagementService {
           return { models: await this.backend.listModels(input.providerId) };
         }
         const models = await this.backend.listModels(input.providerId);
-        const existing = models.find((model) => model.modelId === input.modelId);
+        if (
+          input.endpointId &&
+          [input.apiCompat, input.baseUrl, input.requestPath, input.version, input.tokenCountMode].some(
+            (field) => field !== undefined,
+          )
+        ) {
+          throw new Error("请选择 endpointId 或旧版端点参数，不能同时指定。");
+        }
+        const existing = input.candidateModelId
+          ? candidateById(models, input.candidateModelId)
+          : uniqueCandidate(models, input.modelId, input.endpointId);
         const mergedSpec =
           input.manualSpec === null ? undefined : mergeOverrides(existing?.manualSpec, input.manualSpec);
         const mapping =
@@ -208,6 +239,8 @@ export class ModelManagementService {
           providerId: input.providerId,
           modelId: input.modelId,
           ...(existing ? { id: existing.id } : {}),
+          ...(input.endpointId ? { endpointId: input.endpointId } : {}),
+          ...(input.capabilities ? { capabilities: input.capabilities } : {}),
           ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
           ...(input.requestPath !== undefined ? { requestPath: input.requestPath } : {}),
           ...(input.version !== undefined ? { version: input.version } : {}),
@@ -223,43 +256,64 @@ export class ModelManagementService {
         });
       }
       case "delete_model": {
-        const { providerId, modelId } = schemas.delete_model.parse(args);
+        const { providerId, modelId, candidateModelId } = schemas.delete_model.parse(args);
         this.requireProvider(providerId);
         const source = this.backend.modelSource(providerId);
         if (source !== "provider") {
+          if (candidateModelId) throw new Error("账号目录请按 modelId 删除。");
           if (!(await this.backend.deleteCatalogModel(source, modelId)))
             throw new Error(`未删除模型：${modelId} 不是手动添加的账号模型，或已不存在。`);
         } else {
-          const model = (await this.backend.listModels(providerId)).find((item) => item.modelId === modelId);
+          const models = await this.backend.listModels(providerId);
+          const model = candidateModelId
+            ? candidateById(models, candidateModelId, modelId)
+            : uniqueCandidate(models, modelId);
           if (!model) throw new Error(`找不到模型：${modelId}`);
           await this.backend.deleteModel(model.id);
         }
         return { ok: true };
       }
       case "import_models": {
-        const { providerId, modelIds } = schemas.import_models.parse(args);
+        const { providerId, modelIds, endpointId } = schemas.import_models.parse(args);
         this.requireCustomProvider(providerId);
-        return { models: this.backend.importModels(providerId, [...new Set(modelIds)]) };
+        return { models: this.backend.importModels(providerId, [...new Set(modelIds)], endpointId) };
       }
       case "reorder_models": {
-        const { providerId, modelIds } = schemas.reorder_models.parse(args);
+        const { providerId, modelIds, candidateModelIds } = schemas.reorder_models.parse(args);
         this.requireCustomProvider(providerId);
         const models = await this.backend.listModels(providerId);
-        if (modelIds.length !== models.length || new Set(modelIds).size !== models.length)
-          throw new Error("排序必须包含该供应商的全部 modelId，且每个只能出现一次。");
-        const candidateIds: string[] = [];
-        for (const id of modelIds) {
-          const model = models.find((model) => model.modelId === id);
+        const order = candidateModelIds ?? modelIds;
+        if (
+          !order ||
+          (candidateModelIds && modelIds) ||
+          order.length !== models.length ||
+          new Set(order).size !== models.length
+        )
+          throw new Error("排序必须包含该供应商的全部候选 ID，且每个只能出现一次。");
+        const candidateIds = order.map((id) => {
+          const model = candidateModelIds ? candidateById(models, id) : uniqueCandidate(models, id);
           if (!model) throw new Error(`找不到模型：${id}`);
-          candidateIds.push(model.id);
-        }
+          return model.id;
+        });
         this.backend.reorderModels(providerId, candidateIds);
         return { ok: true };
       }
       case "test_provider": {
-        const { providerId, modelId } = schemas.test_provider.parse(args);
+        const { providerId, modelId, candidateModelId } = schemas.test_provider.parse(args);
         this.requireCustomProvider(providerId);
-        return this.backend.testProvider(providerId, modelId);
+        const provider = this.requireProvider(providerId);
+        if (!provider.enabled || provider.credentialError)
+          throw new Error(provider.credentialError || "服务商已停用。");
+        const models = await this.backend.listModels(providerId);
+        const model = candidateModelId
+          ? candidateById(models, candidateModelId, modelId)
+          : uniqueCandidate(models, modelId);
+        if (model && (!model.apiCompat || model.capabilities?.length === 0))
+          throw new Error("请先确认候选模型协议与能力。");
+        if (isMediaApiCompat(model?.apiCompat ?? provider.apiCompat))
+          throw new Error("音频或绘画测试可能产生费用，请在服务商设置中手动确认后测试。");
+        if (model) assertEndpointCredentialOrigin(provider, model);
+        return this.backend.testProvider(providerId, modelId, model?.id);
       }
       case "refresh_model_catalog": {
         const { providerId } = schemas.refresh_model_catalog.parse(args);
@@ -293,6 +347,29 @@ export class ModelManagementService {
       modelSource: this.backend.modelSource(provider.id),
     };
   }
+}
+
+function candidateById(
+  models: CandidateModelView[],
+  id: string,
+  expectedModelId?: string,
+): CandidateModelView {
+  const match = models.find((model) => model.id === id);
+  if (!match || (expectedModelId && match.modelId !== expectedModelId))
+    throw new Error("候选模型已不存在或与指定模型不匹配，请重新选择。");
+  return match;
+}
+
+function uniqueCandidate(
+  models: CandidateModelView[],
+  modelId: string,
+  endpointId?: string,
+): CandidateModelView | undefined {
+  const matches = models.filter(
+    (model) => model.modelId === modelId && (!endpointId || (model.endpointId || "default") === endpointId),
+  );
+  if (matches.length > 1) throw new Error("同名模型有多个端点，请指定 candidateModelId。");
+  return matches[0];
 }
 
 function providerInput(provider: ProviderConfigView): ProviderConfigInput {

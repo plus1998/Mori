@@ -1,5 +1,5 @@
 export { validateChatGptResponsesRequest } from "./chatgpt-responses-policy.js";
-export { pickAnthropicClientHeaders, withAnthropicBetaQuery } from "./upstream/anthropic-request.js";
+export { pickAnthropicClientHeaders, stripManagedClaudeLocalHeaders, withAnthropicBetaQuery } from "./upstream/anthropic-request.js";
 export {
   IncrementalSseParser,
   parseResponsesSseFrame,
@@ -7,7 +7,6 @@ export {
 } from "./sse.js";
 export { CODEX_TURN_METADATA_HEADER, parseCodexTurnMetadataHeader } from "./codex-turn-metadata.js";
 export {
-  buildProviderProxyRoutes,
   defaultProviders,
   loadGatewayConfig,
   normalizeProvider,
@@ -82,12 +81,10 @@ export {
   GATEWAY_AGENT_CORES,
   isGatewayAgentCore,
   readGatewayAgentCore,
-  resolveUpstreamUserAgent,
-  type UpstreamUserAgentPolicy,
 } from "./upstream/user-agent.js";
 export {
   createUpstreamFetchController,
   parseUpstreamProxyUrl,
+  withDirectUpstreamFetch,
   type UpstreamFetchController,
-  type UpstreamProxyRoute,
 } from "./upstream-proxy.js";

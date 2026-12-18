@@ -25,11 +25,13 @@ String _hiddenProjectsKey(String desktopId) => 'eco.hidden_projects.$desktopId';
 class ProjectWorkspaceContext {
   const ProjectWorkspaceContext({
     required this.homeProjectPath,
+    this.desktopId,
     this.currentWorkspace,
     this.projectNames = const {},
   });
 
   final String homeProjectPath;
+  final String? desktopId;
   final WorkspaceInfo? currentWorkspace;
   final Map<String, String> projectNames;
 }
@@ -65,6 +67,8 @@ final projectWorkspaceContextProvider = FutureProvider<ProjectWorkspaceContext>(
       });
     });
     if (!ready) {
+      final previous = ref.state.valueOrNull;
+      if (previous?.desktopId == rpc.desktopDeviceId) return previous!;
       return const ProjectWorkspaceContext(homeProjectPath: '');
     }
 
@@ -92,6 +96,7 @@ final projectWorkspaceContextProvider = FutureProvider<ProjectWorkspaceContext>(
 
     final names = await withDesktopRpcRetry(rpc.getWorkspaceProjectNames);
     return ProjectWorkspaceContext(
+      desktopId: rpc.desktopDeviceId,
       homeProjectPath: homePath,
       currentWorkspace: currentWorkspace,
       projectNames: {
@@ -118,38 +123,50 @@ final projectListProvider = Provider<AsyncValue<List<EcoProject>>>((ref) {
       client.credentials.selectedDesktopId;
   final hasPendingDesktop = pendingDesktop != null && pendingDesktop.isNotEmpty;
   final sessionAsync = ref.watch(appSessionProvider);
+  // Only reuse a complete snapshot from the current desktop. Riverpod
+  // retains previous values during invalidation, including desktop switches.
+  final desktopId = rpc?.desktopDeviceId;
+  final canKeepList =
+      desktopId != null &&
+      (!hasPendingDesktop || desktopId == pendingDesktop) &&
+      threadsAsync.hasValue &&
+      ref.watch(threadListProvider.notifier).loadedDesktopId == desktopId &&
+      contextAsync.valueOrNull?.desktopId == desktopId;
   // Bootstrapping session or RPC for a saved desktop — keep loading instead of
   // flashing the empty projects state.
-  if (hasPendingDesktop && (sessionAsync.isLoading || rpc == null)) {
+  if (!canKeepList &&
+      hasPendingDesktop &&
+      (sessionAsync.isLoading || rpc == null)) {
     return const AsyncValue.loading();
   }
 
   // Switching / entering a PC: keep the boot overlay until Realtime bind is up.
   // Do not surface "Realtime 通道尚未连接" while connect() is still in flight.
-  if (isDesktopBindPending(
-    hasPendingDesktop: hasPendingDesktop,
-    hasActiveBindingChannel: client.hasActiveBindingChannel,
-    connectionState: connection?.state,
-    authRecovery: connection?.authRecovery,
-  )) {
+  if (!canKeepList &&
+      isDesktopBindPending(
+        hasPendingDesktop: hasPendingDesktop,
+        hasActiveBindingChannel: client.hasActiveBindingChannel,
+        connectionState: connection?.state,
+        authRecovery: connection?.authRecovery,
+      )) {
     return const AsyncValue.loading();
   }
 
-  if (threadsAsync.isLoading || !threadsAsync.hasValue) {
+  if (!canKeepList && (threadsAsync.isLoading || !threadsAsync.hasValue)) {
     if (threadsAsync.hasError) {
       return AsyncValue.error(threadsAsync.error!, threadsAsync.stackTrace!);
     }
     return const AsyncValue.loading();
   }
-  if (contextAsync.isLoading || !contextAsync.hasValue) {
+  if (!canKeepList && (contextAsync.isLoading || !contextAsync.hasValue)) {
     if (contextAsync.hasError) {
       return AsyncValue.error(contextAsync.error!, contextAsync.stackTrace!);
     }
     return const AsyncValue.loading();
   }
 
-  final threads = threadsAsync.requireValue;
-  final context = contextAsync.requireValue;
+  final threads = threadsAsync.valueOrNull!;
+  final context = contextAsync.valueOrNull!;
   return AsyncValue.data(
     assembleProjectsFromThreads(
       threads: threads,

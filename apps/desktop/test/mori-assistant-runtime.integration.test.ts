@@ -172,7 +172,14 @@ for (const { apiCompat, withImage } of cases) {
             const providerId = withImage ? "custom" : "other";
             runtime = createRuntime(providerId);
             const next = { ...settings, providerId };
-            expect(await runtime.openThread(next, nativeId)).toBe(nativeId);
+            if (withImage) {
+              expect(await runtime.openThread(next, nativeId)).toBe(nativeId);
+            } else {
+              // App Server binds a native thread to its original provider. Mori's
+              // service-level handoff transfers history into a fresh native thread.
+              await expect(runtime.openThread(next, nativeId)).rejects.toThrow(/model provider/i);
+              expect(await runtime.openThread(next)).not.toBe(nativeId);
+            }
             if (withImage) await runtime.send("Reply ok again.", next, "wechat", [imagePath], "mori-user-test-image");
             else await runtime.send("Reply ok again.", next);
           })(),
@@ -445,7 +452,7 @@ realCodexTest("isolated Mori Codex injects mid-turn WeChat text and image via tu
   }
 }, 30_000);
 
-function completedStream(apiCompat: ChatApiCompat): string {
+function completedStream(apiCompat: ChatApiCompat, toolName?: string): string {
   const event = (type: string, data: unknown) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   if (apiCompat === "openai_chat_completions") {
     const chunk = (delta: unknown, finish_reason: string | null) =>
@@ -471,17 +478,17 @@ function completedStream(apiCompat: ChatApiCompat): string {
       event("content_block_start", {
         type: "content_block_start",
         index: 0,
-        content_block: { type: "text", text: "" },
+        content_block: toolName ? { type: "tool_use", id: "toolu_test", name: toolName, input: {} } : { type: "text", text: "" },
       }),
       event("content_block_delta", {
         type: "content_block_delta",
         index: 0,
-        delta: { type: "text_delta", text: "ok" },
+        delta: toolName ? { type: "input_json_delta", partial_json: '{"topic":"check"}' } : { type: "text_delta", text: "ok" },
       }),
       event("content_block_stop", { type: "content_block_stop", index: 0 }),
       event("message_delta", {
         type: "message_delta",
-        delta: { stop_reason: "end_turn" },
+        delta: { stop_reason: toolName ? "tool_use" : "end_turn" },
         usage: { output_tokens: 1 },
       }),
       event("message_stop", { type: "message_stop" }),
@@ -514,3 +521,213 @@ function responsesStream(item: Record<string, unknown>): string {
     event("response.completed", { type: "response.completed", response }),
   ].join("");
 }
+
+for (const agent of ["pi", "claude"] as const) {
+  for (const worker of [false, true]) {
+    realCodexTest(
+      "SDK " +
+        agent +
+        (worker ? " worker" : " assistant") +
+        " uses isolated home and resumes against local upstream",
+      async () => {
+        const { AssistantSdkSession } = await import("../src/main/mori-assistant-sdk");
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-assistant-sdk-"));
+        const toolName = worker ? "mori_test" : "mori_im_send_message";
+        const calls: unknown[] = [];
+        let requested = false;
+        const bodies: Array<{ model: string; messages: unknown[]; tools?: Array<{ name: string }> }> = [];
+        const upstream = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: async (request) => {
+            if (new URL(request.url).pathname !== "/v1/messages") return new Response("no", { status: 404 });
+            bodies.push((await request.json()) as (typeof bodies)[number]);
+            const name = bodies.at(-1)?.tools?.find((t) => t.name.includes(toolName))?.name;
+            const tool = requested ? undefined : name;
+            if (tool) requested = true;
+            return new Response(completedStream("anthropic", tool), {
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          },
+        });
+        try {
+          const settings = {
+            ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+            agent,
+            modelSource: "custom" as const,
+            model: "custom-model",
+            providerId: "custom",
+          };
+          let native: string | undefined;
+          for (const prompt of ["first message", "next question"]) {
+            const answers: string[] = [];
+            const session = new AssistantSdkSession(
+              {
+                worker,
+                cwd: path.join(root, "workspace"),
+                tools: [
+                  {
+                    name: toolName,
+                    description: "read test",
+                    inputSchema: {
+                      type: "object",
+                      properties: { topic: { type: "string" } },
+                      required: ["topic"],
+                    },
+                  },
+                ],
+                callTool: async (name, args): Promise<string> => {
+                  calls.push({ name, args });
+                  if (worker && agent === "pi") await session.steer("add domestic products");
+                  return "verified-tool-result";
+                },
+                onActivity: () => {},
+                onText: (_, text, final) => {
+                  if (final) answers.push(text);
+                },
+              },
+              agent,
+              path.join(root, agent),
+              {
+                providerId: "custom",
+                apiCompat: "anthropic",
+                gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1",
+              },
+              (id) => {
+                if (native) expect(id).toBe(native);
+                native = id;
+              },
+            );
+            try {
+              await session.openThread(settings, native, "test");
+              await session.send(prompt, settings, worker ? "task" : "feishu");
+              expect(answers).toEqual(["ok"]);
+              expect(native).toBeTruthy();
+            } finally {
+              await session.close();
+            }
+          }
+          expect(calls).toEqual([{ name: toolName, args: { topic: "check" } }]);
+          if (worker && agent === "pi")
+            expect(JSON.stringify(bodies[1]?.messages)).toContain("add domestic products");
+          expect(JSON.stringify(bodies.at(-1)?.messages)).toContain("verified-tool-result");
+          expect(JSON.stringify(bodies.at(-1)?.messages)).toContain("first message");
+          expect(bodies.some((body) => body.tools?.some((t) => t.name.includes(toolName)))).toBe(true);
+          expect(bodies.some((body) => body.tools?.some((t) => /^bash$/i.test(t.name)))).toBe(false);
+        } finally {
+          upstream.stop(true);
+          await fs.rm(root, { recursive: true, force: true });
+        }
+      },
+      30000,
+    );
+  }
+}
+
+realCodexTest(
+  "真实 Codex 分身等待上游时本体能独立回答，两个会话隔离工具",
+  async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-worker-codex-"));
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const answers: string[] = [];
+    let workerTools: string[] = [];
+    let continuedWithHistory = false;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        const body = (await request.json()) as { input: unknown; tools: { name?: string; type: string }[] };
+        const worker = JSON.stringify(body.input).includes("slow_worker_request");
+        if (JSON.stringify(body.input).includes("recovery_followup"))
+          continuedWithHistory = worker && JSON.stringify(body.input).includes("worker done");
+        if (worker) {
+          workerTools = body.tools.map((tool) => tool.name ?? tool.type);
+          ready.resolve();
+          await release.promise;
+        }
+        return new Response(
+          responsesStream({
+            id: worker ? "msg_worker" : "msg_main",
+            type: "message",
+            phase: "final_answer",
+            status: "completed",
+            role: "assistant",
+            content: [{ type: "output_text", text: worker ? "worker done" : "main done", annotations: [] }],
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const settings = {
+      ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+      modelSource: "custom" as const,
+      providerId: "custom",
+      model: "custom-model",
+      enabled: true,
+      subtasksEnabled: true,
+    };
+    const session = (worker: boolean) =>
+      new MoriAssistantRuntime({
+        executable:
+          process.env.CODEX_EXECUTABLE?.trim() || path.resolve("apps/desktop/node_modules/.bin/codex"),
+        home: path.join(root, String(worker), "home"),
+        cwd: path.join(root, String(worker), "workspace"),
+        assistantKind: "work",
+        worker,
+        connection: {
+          type: "custom",
+          providerId: settings.providerId,
+          apiCompat: "openai_responses",
+          gatewayBaseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+        },
+        resolveSystemProxy: async () => "DIRECT",
+        tools: [
+          {
+            name: worker ? "mori_ask_subtask" : "mori_start_subtask",
+            description: "test",
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+        callTool: async () => {
+          throw new Error("No tools expected");
+        },
+        onText: (_id, text, final) => {
+          if (final) answers.push(String(worker) + ":" + text);
+        },
+        onActivity: () => {},
+      });
+    const main = session(false);
+    let worker = session(true);
+    try {
+      const [mainId, workerId] = await Promise.all([main.openThread(settings), worker.openThread(settings)]);
+      expect(mainId).not.toBe(workerId);
+      const running = worker.send("slow_worker_request", settings, "task");
+      await Promise.race([
+        ready.promise,
+        running.then(() => {
+          throw new Error("分身提前结束");
+        }),
+      ]);
+      await main.send("fast_request", settings, "desktop");
+      expect(answers).toEqual(["false:main done"]);
+      expect(worker.canSteer).toBe(true);
+      expect(workerTools.some((tool) => /shell|mori_start_subtask|spawn_agent/.test(tool))).toBe(false);
+      expect(workerTools.some((tool) => tool.includes("web_search"))).toBe(true);
+      release.resolve();
+      await running;
+      expect(answers).toEqual(["false:main done", "true:worker done"]);
+      await worker.close();
+      worker = session(true);
+      expect(await worker.openThread(settings, workerId)).toBe(workerId);
+      await worker.send("recovery_followup", settings, "task");
+      expect(continuedWithHistory).toBe(true);
+    } finally {
+      release.resolve();
+      await Promise.all([main.close(), worker.close()]);
+      upstream.stop(true);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);

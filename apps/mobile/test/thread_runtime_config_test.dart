@@ -20,58 +20,17 @@ MainAgentConfigResource _mainConfig({String id = 'main-1'}) {
   );
 }
 
-SubagentOrchestrationResource _subagentOrchestration() {
-  return SubagentOrchestrationResource(
-    id: 'orch-1',
-    name: 'Coding Subagents',
-    agents: const [
-      AgentInstanceConfig(
-        agentKey: 'coder',
-        templateId: 'builtin.coding.coder',
-        enabled: true,
-        modelRef: OrchestrationModelRef(
-          providerId: 'provider-1',
-          modelId: 'gpt-5.6-sol',
-        ),
-        tools: ToolPolicy(),
-      ),
-      AgentInstanceConfig(
-        agentKey: 'explore',
-        templateId: 'builtin.coding.explore',
-        enabled: true,
-        modelRef: OrchestrationModelRef(
-          providerId: 'provider-1',
-          modelId: 'gpt-5.6-sol',
-        ),
-        tools: ToolPolicy(),
-      ),
-    ],
-    strategy: OrchestrationStrategy(kind: 'autonomous'),
-  );
-}
-
 ModelSettingsSnapshot _settings({
   List<MainAgentConfigResource>? mainAgentConfigs,
-  List<SubagentOrchestrationResource>? subagentOrchestrations,
-}) {
-  return ModelSettingsSnapshot(
-    mainAgentConfigs: mainAgentConfigs ?? [_mainConfig()],
-    subagentOrchestrations:
-        subagentOrchestrations ?? [_subagentOrchestration()],
-  );
-}
+}) => ModelSettingsSnapshot(
+  mainAgentConfigs: mainAgentConfigs ?? [_mainConfig()],
+);
 
-OrchestrationSelection _selection({
-  SubagentSelection subagents = const OrchestrationSubagentSelection(
-    orchestrationId: 'orch-1',
-  ),
-}) {
-  return OrchestrationSelection(
-    mainAgentConfigId: 'main-1',
-    mainPrompt: const BuiltinMainAgentPromptSelection(),
-    subagents: subagents,
-  );
-}
+OrchestrationSelection _selection() => const OrchestrationSelection(
+  mainAgentConfigId: 'main-1',
+  mainPrompt: BuiltinMainAgentPromptSelection(),
+  subagents: NoneSubagentSelection(),
+);
 
 ThreadRuntimeConfig _runtimeConfig({
   OrchestrationSelection? orchestrationSelection,
@@ -174,8 +133,11 @@ void main() {
       mainAgentConfigId: '',
       mainModel: OrchestrationModelRef(
         providerId: 'openai',
-        modelId: 'gpt-5.6-luna',
+        modelId: 'gpt-6.3-astra',
         accountId: 'account-a',
+        thinkingEffort: 'high',
+        serviceTier: 'fast',
+        persistentMode: true,
       ),
       mainPrompt: BuiltinMainAgentPromptSelection(),
       subagents: NoneSubagentSelection(),
@@ -189,12 +151,14 @@ void main() {
     );
     expect(
       runtime.resolvedOrchestrationSnapshot?.mainAgent.modelRef.modelId,
-      'gpt-5.6-luna',
+      'gpt-6.3-astra',
     );
     final serialized = runtime.toJson();
     final restored = ThreadRuntimeConfig.fromJson(serialized);
     final main = restored.resolvedOrchestrationSnapshot!.mainAgent;
     expect(main.modelRef.accountId, 'account-a');
+    expect(main.modelRef.toJson(), selection.mainModel!.toJson());
+    expect(resolveThreadMainModel(restored)?.persistentMode, isTrue);
     expect(main.tools.toJson(), containsPair('bash', {'enabled': true}));
     expect(
       main.tools.toJson(),
@@ -289,106 +253,109 @@ void main() {
   });
 
   test(
-    'deriveSubagentEnabledFromSnapshot disables roles missing from snapshot',
+    'retired cloud/project defaults need no combo catalog and grant no roles',
     () {
-      final snapshot = resolveOrchestrationSnapshot(
-        _selection(
-          subagents: const OrchestrationSubagentSelection(
-            orchestrationId: 'orch-1',
-          ),
-        ),
-        OrchestrationResourceLookup(
-          mainAgentConfigs: [_mainConfig()],
-          mainAgentPrompts: const [],
-          subagentOrchestrations: [
-            SubagentOrchestrationResource(
-              id: 'orch-1',
-              name: 'Coding Subagents',
-              agents: const [
-                AgentInstanceConfig(
-                  agentKey: 'coder',
-                  templateId: 'builtin.coding.coder',
-                  enabled: true,
-                  modelRef: OrchestrationModelRef(
-                    providerId: 'provider-1',
-                    modelId: 'gpt-5.6-sol',
-                  ),
-                  tools: ToolPolicy(),
-                ),
-              ],
-              strategy: OrchestrationStrategy(kind: 'autonomous'),
-            ),
-          ],
-        ),
-      );
-
-      final derived = deriveSubagentEnabledFromSnapshot(snapshot);
-
-      expect(derived['architect'], isFalse);
-      expect(derived['coder'], isTrue);
-      expect(derived['explore'], isFalse);
+      final wire = {
+        'mainAgentConfigId': 'main-1',
+        'mainPrompt': {'mode': 'builtin'},
+        'subagents': {'mode': 'orchestration', 'orchestrationId': 'deleted'},
+      };
+      final catalog = ModelSettingsSnapshot.fromJson({
+        // An invalid old row must not prevent opening model settings.
+        'subagentOrchestrations': ['retired-format'],
+      });
+      expect(catalog.mainAgentConfigs, isEmpty);
+      final workflow = WorkflowSettingsSnapshot.fromJson({
+        'defaultOrchestrationSelection': wire,
+        'sessionMode': 'agent',
+      });
+      for (final fromProject in [true, false]) {
+        final config = buildDefaultRuntimeConfig(
+          modelSettings: _settings(),
+          workflow: fromProject ? null : workflow,
+          orchestrationSelection: fromProject
+              ? OrchestrationSelection.fromJson(wire)
+              : null,
+        );
+        final snapshot = config.resolvedOrchestrationSnapshot!;
+        expect(snapshot.mainAgent.modelRef.modelId, 'gpt-5.6-sol');
+        expect(snapshot.agents, isEmpty);
+        expect(config.toJson().toString(), isNot(contains('deleted')));
+        expect(config.orchestrationSelection!.toJson()['subagents'], {
+          'mode': 'none',
+        });
+      }
     },
   );
 
   test(
-    'deriveSubagentEnabledFromSnapshot preserves existing runtime toggles',
+    'old locked snapshots cannot authorize roles after upgrade or on resend',
     () {
-      final snapshot = resolveOrchestrationSnapshot(
-        _selection(),
-        OrchestrationResourceLookup(
-          mainAgentConfigs: [_mainConfig()],
-          mainAgentPrompts: const [],
-          subagentOrchestrations: [_subagentOrchestration()],
-        ),
-      );
-
-      final derived = deriveSubagentEnabledFromSnapshot(
-        snapshot,
-        existing: const {'explore': false, 'coder': false, 'reviewer': true},
-      );
-
-      expect(derived['explore'], isFalse);
-      expect(derived['coder'], isFalse);
-      expect(derived['reviewer'], isFalse);
+      final original = buildDefaultRuntimeConfig(
+        modelSettings: _settings(),
+        orchestrationSelection: _selection(),
+      ).toJson();
+      final snapshot =
+          original['resolvedOrchestrationSnapshot'] as Map<String, dynamic>;
+      final oldSelection = {
+        ..._selection().toJson(),
+        'subagents': {'mode': 'orchestration', 'orchestrationId': 'old-combo'},
+      };
+      for (final markerOnly in [false, true]) {
+        final upgraded = ThreadRuntimeConfig.fromJson({
+          ...original,
+          'orchestrationSelection': oldSelection,
+          'resolvedOrchestrationSnapshot': {
+            ...snapshot,
+            'selection': markerOnly ? _selection().toJson() : oldSelection,
+            if (markerOnly) 'subagentOrchestrationDisplayName': 'Old combo',
+            'strategy': {
+              'kind': 'sequential',
+              'guidancePrompt': 'old workflow',
+            },
+            'agents': ['malformed retired row'],
+          },
+          'sessionMode': 'plan',
+          'bashReviewMode': 'always',
+        });
+        expect(upgraded.resolvedOrchestrationSnapshot!.agents, isEmpty);
+        expect(
+          upgraded.resolvedOrchestrationSnapshot!.strategy.guidancePrompt,
+          isNull,
+        );
+        expect(
+          upgraded.resolvedOrchestrationSnapshot!.mainAgent.name,
+          'Coding Main',
+        );
+        expect(upgraded.sessionMode, 'plan');
+        expect(upgraded.toJson().toString(), isNot(contains('old-combo')));
+      }
     },
   );
 
-  test('isRuntimeSubagentEnabled defaults missing roles to enabled', () {
-    expect(
-      isRuntimeSubagentEnabled(const {'coder': false}, 'reviewer'),
-      isTrue,
-    );
-    expect(isRuntimeSubagentEnabled(const {'coder': false}, 'coder'), isFalse);
-    expect(isRuntimeSubagentEnabled(const {}, 'explore'), isTrue);
-    expect(
-      isRuntimeSubagentEnabled(const {'explore': false}, 'explore'),
-      isFalse,
-    );
-  });
-
-  test('Explore is toggleable and included in subagent counts', () {
-    final snapshot = resolveOrchestrationSnapshot(
-      _selection(),
-      OrchestrationResourceLookup(
-        mainAgentConfigs: [_mainConfig()],
-        mainAgentPrompts: const [],
-        subagentOrchestrations: [_subagentOrchestration()],
-      ),
-    );
-    expect(isSubagentToggleable(null, 'explore'), isFalse);
-    expect(isSubagentToggleable(snapshot, 'explore'), isTrue);
-    expect(
-      countEnabledSubagents(const {
-        'explore': true,
-        'architect': false,
-        'coder': false,
-        'reviewer': false,
-        'tester': false,
-      }),
-      1,
-    );
-    expect(countConfiguredSubagents(null), 0);
-    expect(countConfiguredSubagents(snapshot), 2);
+  test('outer-only retired preset drops child rows and disables stale flags', () {
+    final current = buildDefaultRuntimeConfig(
+      modelSettings: _settings(),
+      orchestrationSelection: _selection(),
+    ).toJson();
+    final snapshot = current['resolvedOrchestrationSnapshot'] as Map<String, dynamic>;
+    final upgraded = ThreadRuntimeConfig.fromJson({
+      ...current,
+      'orchestrationSelection': {
+        ..._selection().toJson(),
+        'subagents': {'mode': 'orchestration', 'orchestrationId': 'retired'},
+      },
+      'resolvedOrchestrationSnapshot': {
+        ...snapshot,
+        'agents': ['old stored role'],
+        'strategy': {'kind': 'sequential'},
+      },
+      'subagentEnabled': {'explore': true, 'coder': true},
+    });
+    expect(upgraded.resolvedOrchestrationSnapshot!.agents, isEmpty);
+    expect(upgraded.resolvedOrchestrationSnapshot!.strategy.kind, 'autonomous');
+    expect(upgraded.subagentEnabled.values, everyElement(false));
+    expect(upgraded.toJson()['subagentEnabled'], upgraded.subagentEnabled);
   });
 
   test('main agent model override JSON round-trips without losing fields', () {
@@ -562,16 +529,18 @@ void main() {
     );
   });
 
-  test('legacy runtime config fields are rejected', () {
-    expect(
-      () => ThreadRuntimeConfig.fromJson({
-        'agentProfileId': 'legacy',
-        'subagentEnabled': defaultSubagentAvailability(),
-        'sessionMode': 'agent',
-        'bashReviewMode': 'always',
-      }),
-      throwsFormatException,
-    );
+  test('obsolete profile ids neither block loading nor survive write-back', () {
+    final restored = ThreadRuntimeConfig.fromJson({
+      'agentProfileId': 'legacy',
+      'routeProfileId': 'legacy',
+      'subagentOrchestrationId': 'legacy',
+      'sessionMode': 'plan',
+      'bashReviewMode': 'always',
+      'orchestrationSelection': _selection().toJson(),
+    });
+    expect(restored.toJson().toString(), isNot(contains('legacy')));
+    expect(restored.orchestrationSelection?.mainAgentConfigId, 'main-1');
+    expect(restored.sessionMode, 'plan');
   });
 
   test('hasCompleteOrchestrationSelection validates composition', () {

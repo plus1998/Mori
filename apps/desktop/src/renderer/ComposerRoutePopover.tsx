@@ -6,13 +6,13 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { usesChatGptLogin } from "../shared/codex-native-capabilities";
 import type {
   ApprovalModelSelection,
   AuxiliaryModelSelection,
   MainAgentPromptSelection,
   ModelRef,
   ModelSettingsSnapshot,
-  SubagentSelection,
   ThreadRuntimeConfig,
   VisionModelSelection,
 } from "../shared/ipc";
@@ -26,12 +26,10 @@ import type { OrchestrationFieldIssue, OrchestrationFieldKey } from "./orchestra
 import { orchestrationIssueDetailKey } from "./orchestration-readiness";
 
 const BUILTIN_PROMPT_VALUE = "builtin";
-const SUBAGENTS_NONE_VALUE = "__none__";
 
 interface CompositionControlHandlers {
   onSelectMainModel: (model: ModelRef) => void | Promise<void>;
   onSelectMainPrompt: (selection: MainAgentPromptSelection) => void | Promise<void>;
-  onSelectSubagents: (selection: SubagentSelection) => void | Promise<void>;
   onSelectAuxiliaryModel: (selection: AuxiliaryModelSelection | undefined) => void | Promise<void>;
   onSelectApprovalModel: (selection: ApprovalModelSelection) => void | Promise<void>;
   onSelectVisionModel: (selection: VisionModelSelection | undefined) => void | Promise<void>;
@@ -42,13 +40,6 @@ function mainPromptSelectionValue(selection: MainAgentPromptSelection | undefine
     return "";
   }
   return selection.mode === "builtin" ? BUILTIN_PROMPT_VALUE : selection.promptId;
-}
-
-function subagentSelectionValue(selection: SubagentSelection | undefined): string {
-  if (!selection || selection.mode === "none") {
-    return SUBAGENTS_NONE_VALUE;
-  }
-  return selection.orchestrationId;
 }
 
 export function MainModelControl({ model, coreKind, disabled, invalid, invalidLabel, onSelect, onAddProvider }: {
@@ -135,7 +126,6 @@ export function ComposerRoutePopover({
   onSelectMainModel,
   onAddProvider,
   onSelectMainPrompt,
-  onSelectSubagents,
   onSelectAuxiliaryModel,
   onSelectApprovalModel,
   onSelectVisionModel,
@@ -193,7 +183,6 @@ export function ComposerRoutePopover({
         onManageAccounts={onManageAccounts}
         onSelectMainModel={onSelectMainModel}
         onSelectMainPrompt={onSelectMainPrompt}
-        onSelectSubagents={onSelectSubagents}
         onSelectAuxiliaryModel={onSelectAuxiliaryModel}
         onSelectApprovalModel={onSelectApprovalModel}
         onSelectVisionModel={onSelectVisionModel}
@@ -213,7 +202,6 @@ export function ComposerRouteCardBody({
   coreKind,
   onSelectMainModel,
   onSelectMainPrompt,
-  onSelectSubagents,
   onSelectAuxiliaryModel,
   onSelectApprovalModel,
   onSelectVisionModel,
@@ -237,7 +225,6 @@ export function ComposerRouteCardBody({
         onManageAccounts={onManageAccounts}
         onSelectMainModel={onSelectMainModel}
         onSelectMainPrompt={onSelectMainPrompt}
-        onSelectSubagents={onSelectSubagents}
         onSelectAuxiliaryModel={onSelectAuxiliaryModel}
         onSelectApprovalModel={onSelectApprovalModel}
         onSelectVisionModel={onSelectVisionModel}
@@ -271,7 +258,6 @@ function ComposerRouteCompositionControls({
   onManageAccounts,
   onSelectMainModel,
   onSelectMainPrompt,
-  onSelectSubagents,
   onSelectAuxiliaryModel,
   onSelectApprovalModel,
   onSelectVisionModel,
@@ -292,30 +278,19 @@ function ComposerRouteCompositionControls({
   const mainAgentPrompts = (settings.mainAgentPrompts ?? []).filter(
     (prompt) => prompt.mode === "custom_append",
   );
-  const subagentOrchestrations = settings.subagentOrchestrations ?? [];
   const selection = runtimeConfig?.orchestrationSelection;
   const mainAgentInvalid = Boolean(invalidFields?.includes("mainAgent"));
-  const subagentOrchestrationInvalid = Boolean(invalidFields?.includes("subagentOrchestration"));
   const mainAgentIssue = orchestrationIssues?.find((issue) => issue.field === "mainAgent");
-  const subagentIssue = orchestrationIssues?.find((issue) => issue.field === "subagentOrchestration");
   const mainAgentInvalidLabel = mainAgentIssue
     ? t(orchestrationIssueDetailKey(mainAgentIssue), {
         name: mainAgentIssue.mainAgentConfigName || t("composer.route.mainAgent"),
         provider: mainAgentIssue.providerName,
       }).replace(/^[:：]\s*/, "")
     : t("composer.route.fieldInvalid");
-  const subagentInvalidLabel = subagentIssue
-    ? t(orchestrationIssueDetailKey(subagentIssue), {
-        orchestration: subagentIssue.orchestrationName || t("composer.route.subagentOrchestration"),
-        agent: subagentIssue.agentKey
-          ? t(`agent.role.${subagentIssue.agentKey}`, { defaultValue: subagentIssue.agentKey })
-          : "",
-        provider: subagentIssue.providerName,
-      }).replace(/^[:：]\s*/, "")
-    : t("composer.route.fieldInvalid");
   const auxiliaryHint = showOrchestration
     ? t("composer.route.auxiliaryModelHint")
     : t("composer.route.auxiliaryModelHintAcp");
+  const codexLogin = coreKind === "codex" && runtimeConfig && usesChatGptLogin({ coreKind, runtimeConfig });
   const visionHint = showOrchestration
     ? t("composer.route.visionModelHint")
     : t("composer.route.visionModelHintAcp");
@@ -325,14 +300,6 @@ function ComposerRouteCompositionControls({
     mainAgentPrompts.some((prompt) => prompt.id === selectedMainPromptValue)
       ? selectedMainPromptValue
       : "";
-  const subagentsValue = subagentSelectionValue(selection?.subagents);
-  const subagentOrchestrationId =
-    subagentsValue !== SUBAGENTS_NONE_VALUE &&
-    subagentOrchestrations.some((orchestration) => orchestration.id === subagentsValue)
-      ? subagentsValue
-      : subagentsValue === SUBAGENTS_NONE_VALUE
-        ? SUBAGENTS_NONE_VALUE
-        : "";
 
   return (
     <div className="composer-route-composition-controls">
@@ -367,7 +334,7 @@ function ComposerRouteCompositionControls({
           onChange={(next) => { if (next) return onSelectApprovalModel(next); }}
         />
       </div>
-      <div className="composer-route-prompt-control">
+      {!codexLogin && <div className="composer-route-prompt-control">
         <ModelFieldLabel className="composer-route-prompt-label" label={t("composer.route.visionModel")} hint={visionHint} />
         <StatelessModelControl
           value={runtimeConfig?.visionModel} purpose="vision"
@@ -377,7 +344,7 @@ function ComposerRouteCompositionControls({
           onAddProvider={onAddProvider}
           onChange={onSelectVisionModel}
         />
-      </div>
+      </div>}
       {showOrchestration ? (
         <>
           <div className="composer-route-prompt-control">
@@ -402,34 +369,6 @@ function ComposerRouteCompositionControls({
               {mainAgentPrompts.map((prompt) => (
                 <option key={prompt.id} value={prompt.id}>
                   {prompt.name}
-                </option>
-              ))}
-            </ComposerFieldSelect>
-          </div>
-          <div className="composer-route-prompt-control">
-            <span className="composer-route-prompt-label">{t("composer.route.subagentOrchestration")}</span>
-            <ComposerFieldSelect
-              value={subagentOrchestrationId}
-              disabled={disabled}
-              invalid={subagentOrchestrationInvalid}
-              invalidLabel={subagentInvalidLabel}
-              searchable
-              searchPlaceholder={t("composer.fieldSelect.searchSubagent")}
-              onChange={(value) => {
-                if (!value) {
-                  return;
-                }
-                void onSelectSubagents(
-                  value === SUBAGENTS_NONE_VALUE
-                    ? { mode: "none" }
-                    : { mode: "orchestration", orchestrationId: value },
-                );
-              }}
-            >
-              <option value={SUBAGENTS_NONE_VALUE}>{t("composer.route.noSubagents")}</option>
-              {subagentOrchestrations.map((orchestration) => (
-                <option key={orchestration.id} value={orchestration.id}>
-                  {orchestration.name} ({orchestration.agents.length})
                 </option>
               ))}
             </ComposerFieldSelect>

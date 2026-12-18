@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountUsageTotals, UsageOverview, UsageOverviewQuery } from "../shared/account-usage";
 import { CustomSelect } from "./components/CustomSelect";
+import { darkTabPointerFocus } from "./dark-tab-pointer-focus";
 import "./usage-settings.css";
 
 const PERIODS = ["5h", "day", "week", "month", "all"] as const;
@@ -132,6 +133,7 @@ export function UsageSettingsPanel() {
             type="button"
             key={period}
             aria-pressed={query.period === period}
+            {...darkTabPointerFocus}
             onClick={() => setQuery((q) => ({ ...q, period, at: undefined }))}
           >
             {t(period === "all" ? "usageOverview.all" : `accountUsage.${period}`)}

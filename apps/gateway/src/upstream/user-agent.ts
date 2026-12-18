@@ -1,6 +1,6 @@
 import type { GatewayAgentCore } from "../types.js";
 
-/** Matches desktop `DEFAULT_UPSTREAM_USER_AGENT` when no client UA / override is set. */
+/** Matches desktop `DEFAULT_UPSTREAM_USER_AGENT` when the client and host provide no UA. */
 export const DEFAULT_UPSTREAM_USER_AGENT = "Mori/0.0.0";
 
 /**
@@ -21,67 +21,12 @@ export function readGatewayAgentCore(clientHeaders: Headers): GatewayAgentCore |
   return isGatewayAgentCore(raw) ? raw : undefined;
 }
 
-export interface UpstreamUserAgentPolicy {
-  /** Global override from Proxy Bridge settings. */
-  override?: string | undefined;
-  /** Per Harness overrides (Codex / Claude Code / PI). */
-  byCore?: Partial<Record<GatewayAgentCore, string>> | undefined;
-  /** Last resort when neither override applies and the client sent no UA. */
-  fallback?: string | undefined;
-}
-
-/**
- * Resolve the upstream User-Agent for one request.
- *
- * The per-core fields are authoritative for their own core: when such a field is
- * cleared (or was never set) that core goes straight back to the SDK's own UA —
- * the global override only covers requests whose core cannot be identified.
- *
- * Priority: per-core override → (identified core: SDK UA → fallback)
- *           → (unidentified: global override → SDK UA → fallback)
- */
-export function resolveUpstreamUserAgent(clientHeaders: Headers, policy: UpstreamUserAgentPolicy): string {
-  const core = readGatewayAgentCore(clientHeaders);
-  if (core) {
-    const perCore = policy.byCore?.[core]?.trim();
-    if (perCore) {
-      return perCore;
-    }
-    return sdkUserAgentOrFallback(clientHeaders, policy);
-  }
-  const override = policy.override?.trim();
-  if (override) {
-    return override;
-  }
-  return sdkUserAgentOrFallback(clientHeaders, policy);
-}
-
-function sdkUserAgentOrFallback(clientHeaders: Headers, policy: UpstreamUserAgentPolicy): string {
-  const clientUa = clientHeaders.get("user-agent")?.trim();
-  if (clientUa) {
-    return clientUa;
-  }
-  return policy.fallback?.trim() || DEFAULT_UPSTREAM_USER_AGENT;
-}
-
-/**
- * Apply a resolved upstream User-Agent: override → client passthrough → Eco default.
- * Matches desktop `applyUserAgent` in upstream-request-headers.ts.
- */
+/** Keep the client's native User-Agent; use Mori's identity only if it is absent. */
 export function applyUpstreamUserAgent(
   headers: Record<string, string>,
   clientHeaders: Headers,
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
 ): void {
-  const override = upstreamUserAgent?.trim();
-  if (override) {
-    headers["user-agent"] = override;
-    return;
-  }
-  const clientUa = clientHeaders.get("user-agent")?.trim();
-  if (clientUa) {
-    headers["user-agent"] = clientUa;
-    return;
-  }
-  headers["user-agent"] = DEFAULT_UPSTREAM_USER_AGENT;
+  headers["user-agent"] =
+    clientHeaders.get("user-agent")?.trim() || userAgentFallback?.trim() || DEFAULT_UPSTREAM_USER_AGENT;
 }

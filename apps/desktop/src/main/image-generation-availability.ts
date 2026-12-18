@@ -10,7 +10,10 @@ export function imageGenerationAvailability(
   let reason: string | undefined;
   if (profile.provider === "codex" || profile.provider === "chatgpt_web") {
     if (!codex.available) reason = codex.reason ?? "没有可用的 Codex 生图账号。";
-  } else if (!profile.hasApiKey) reason = "当前创意绘画 Profile 尚未配置 API Key。";
-  else if (!settings.apiKeyEncryptionAvailable) reason = "系统加密不可用，无法读取创意绘画 API Key。";
+  } else if (profile.candidateUnavailable || (profile.candidateModelId && !profile.hasApiKey))
+    reason = "图片生成模型不可用，请在创意绘画中重新选择模型或检查服务商凭据。";
+  else if (!profile.hasApiKey) reason = "当前创意绘画 Profile 尚未配置 API Key。";
+  else if (!profile.candidateModelId && !settings.apiKeyEncryptionAvailable)
+    reason = "系统加密不可用，无法读取创意绘画 API Key。";
   return { available: settings.enabled && !reason, ...(reason ? { reason } : {}) };
 }

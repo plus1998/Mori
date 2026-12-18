@@ -9,11 +9,23 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get composerPersistentMode => '持久模式';
+
+  @override
+  String get composerPersistentHint => '持久模式会持续推进任务，可能消耗更多额度。切换后从下一轮请求生效。';
+
+  @override
   String get composerFastHint => '更快的响应速度，会增加账号额度消耗。切换后从下一轮请求生效。';
 
   @override
   String get composerFastUnavailable =>
       '模型目录尚未确认此模型支持 Fast，请在 ChatGPT Login 设置中刷新模型目录。';
+
+  @override
+  String get composerStandardSpeed => '标准速度';
+
+  @override
+  String get composerUltrafastUnavailable => '当前账号的此模型不支持超快模式，请切换速度。';
 
   @override
   String get activityNamedShowMediaToUser => '向用户展示媒体';
@@ -641,6 +653,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get approvalSubmitEnter => '提交 ↵';
 
   @override
+  String get approvalReviewEvidence => '审查证据';
+
+  @override
   String get approvalAutoReviewFailedTitle => '自动审批未通过';
 
   @override
@@ -689,7 +704,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerPlusFirstMessageHint => '让第一条消息在指定时间发送';
 
   @override
-  String get composerPlusConfigHint => '主 Agent、提示词、子代理与模型设置';
+  String get composerPlusConfigHint => '主 Agent、提示词与模型设置';
 
   @override
   String get composerPlusIntegrationsHint => '浏览器、电脑操作等内置能力';
@@ -701,7 +716,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerPlusSkillsHint => '选择当前对话可用的技能';
 
   @override
-  String get composerPlusSubagentsHint => '查看当前方案的子代理与启用状态';
+  String get composerPlusSubagentsHint => '选择本会话的角色和子模型';
 
   @override
   String get composerPlusEnabled => '当前开启';
@@ -1148,7 +1163,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get bashReviewAuto => '替我审批';
 
   @override
-  String get bashReviewAutoDescription => '由审批模型审批；检测到风险或审批失败时请求人工批准';
+  String get bashReviewAutoDescription => '可能将相关工作区文件内容发送给审批模型。发现风险或审查失败时由你确认。';
 
   @override
   String get bashReviewAllowAll => '完全访问';
@@ -2447,7 +2462,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerReasoningMaximum => '最高';
 
   @override
-  String get composerNoSubagents => '当前方案未配置子 Agent';
+  String get composerNoSubagents => '桌面端未返回此会话的已启用角色';
 
   @override
   String get composerOrchestrationNotConfigured => '编排未配置';
@@ -2456,10 +2471,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerModel => '模型';
 
   @override
-  String get composerAcpModelHint => '模型来自 Cursor Agent CLI';
+  String get composerAcpModelHint => '模型来自 Grok CLI';
 
   @override
-  String get composerAcpModelDefault => 'Cursor 默认';
+  String get composerAcpModelDefault => 'Grok 默认';
 
   @override
   String get composerAntigravityModelDefault => 'Antigravity 默认';
@@ -2477,13 +2492,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerRefreshModels => '刷新模型';
 
   @override
-  String get composerAcpModelDefaultHint => '与 Cursor CLI 当前配置保持一致';
+  String get composerAcpModelDefaultHint => '与 Grok CLI 当前配置保持一致';
 
   @override
   String get composerAcpModelCurrent => '当前';
 
   @override
-  String get composerAcpModelLoadFailed => '无法从 Cursor Agent CLI 加载模型';
+  String get composerAcpModelLoadFailed => '无法从 Grok CLI 加载模型';
 
   @override
   String get composerAuxiliaryModel => '辅助模型';
@@ -2513,7 +2528,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerAuxiliaryModelHintAcp => '用于标题生成、命令自动审批';
 
   @override
-  String get composerVisionModelHintAcp => '用于看图；未配置时使用 Cursor 模型';
+  String get composerVisionModelHintAcp => '用于看图；未配置时使用 Grok 模型';
 
   @override
   String get composerCoreKind => 'Harness';
@@ -2546,7 +2561,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerOrchestration => '编排';
 
   @override
-  String get composerSubagents => '子 Agent';
+  String get composerSubagents => 'SubAgents';
 
   @override
   String get composerOrchestrationComponents => '协作配置';
@@ -2561,9 +2576,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerRuntimeCoreLocked => '当前对话的 Harness 已锁定';
 
   @override
-  String get composerOrchestrationLocked => '当前对话不可编辑编排';
-
-  @override
   String get composerMainAgent => '配置';
 
   @override
@@ -2571,17 +2583,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerBuiltinMainAgentPrompt => '跟随 Agent 内置提示词';
-
-  @override
-  String get composerNoSubagentOrchestration => '不使用子 Agent';
-
-  @override
-  String composerAgentsCount(int count) {
-    return '$count 个代理';
-  }
-
-  @override
-  String get composerAlwaysEnabled => '始终启用';
 
   @override
   String get composerMcpDisabledHint => '关闭后当前对话不再调用该服务器工具';
@@ -2647,10 +2648,111 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get composerSubagentOrchestration => '子 Agent';
+  String get composerSessionSubagentsReadOnly => '上次收到的会话角色，仅供查看。';
 
   @override
-  String get composerSubagentOrchestrationSubtitle => '控制当前对话可调用的子 Agent';
+  String get composerSubagentDraftChooseProject => '选择项目后，即可为此草稿配置 SubAgents。';
+
+  @override
+  String get composerSubagentDraftOnly => '仅用于此草稿，不会修改项目默认设置。';
+
+  @override
+  String get composerSubagentDraftSaved => '已保存到此草稿，将在它的首条消息中应用。';
+
+  @override
+  String get composerSubagentDraftRestore => '恢复项目默认';
+
+  @override
+  String get composerSubagentDraftReview => '项目默认、角色或主模型已变化。请核对选择后重新保存。';
+
+  @override
+  String get composerSubagentDisconnected => '连接桌面端后可配置子代理。';
+
+  @override
+  String get composerSubagentLoadFailed => '无法从桌面读取子代理配置。';
+
+  @override
+  String get composerSubagentUpgradeHost => '更新桌面端后，可在这里配置子代理。';
+
+  @override
+  String get composerSubagentHarnessManaged => '此 Harness 自行管理角色，不能在这里配置。';
+
+  @override
+  String get composerSubagentWaitForIdle => '请等当前回合结束后再编辑。';
+
+  @override
+  String get composerSubagentCodexReadOnly =>
+      '这个 Codex 会话暂时无法重载角色。请等会话空闲，或在新会话中设置。';
+
+  @override
+  String get composerSubagentSavedNextTurn => '已保存，Codex 将在下一次可派发时应用。';
+
+  @override
+  String get composerSubagentPendingCodex => '已保存的改动等待下一次可派发时应用。';
+
+  @override
+  String get composerSubagentApplyFailed => 'Codex 未能应用已保存的配置。';
+
+  @override
+  String get composerSubagentSaved => '已保存到本会话。';
+
+  @override
+  String get composerSubagentSaveFailed => '桌面端未保存改动，请检查选择后重试。';
+
+  @override
+  String get composerSubagentSaveConflict => '桌面端配置已有更新。请确认新配置后再修改。';
+
+  @override
+  String get composerSubagentSaveUncertain => '无法确认是否保存成功。请重新从桌面读取后再编辑。';
+
+  @override
+  String get composerSubagentNoAvailableRoles => '本会话没有可配置的角色。';
+
+  @override
+  String get composerSubagentLoginCatalogLoading =>
+      '当前 Codex Login 账号的模型列表尚未加载，可刷新或选择跟随主模型。';
+
+  @override
+  String composerSubagentLoadOauth(String account) {
+    return '载入 $account 的模型';
+  }
+
+  @override
+  String get composerSubagentRestore => '恢复上次已应用的配置';
+
+  @override
+  String get composerSubagentFollowMain => '跟随主模型';
+
+  @override
+  String get composerSubagentModel => '子代理模型';
+
+  @override
+  String get composerSubagentModelDefault => '模型默认';
+
+  @override
+  String get composerSubagentDisableShell => '禁止此角色使用 Shell';
+
+  @override
+  String get composerSubagentCodexBuiltin => 'Codex 内置';
+
+  @override
+  String get composerSubagentRemovedRole => '已移除的角色';
+
+  @override
+  String get composerSubagentMinimal => '最少';
+
+  @override
+  String get composerSubagentClaudeContext =>
+      'Claude 要求主模型、子模型和全局上下文上限均至少为 100k tokens。';
+
+  @override
+  String get composerSubagentLoginAccount => '请选择此会话当前 Codex Login 账号的模型。';
+
+  @override
+  String get composerSubagentEffortUnavailable => '请选择此模型明确支持的推理档位。';
+
+  @override
+  String get composerSubagentRouteUnavailable => '这条线路不可用，请重选或取消勾选。';
 
   @override
   String get composerAgents => '代理';
@@ -3004,7 +3106,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalModel => '审批模型';
 
   @override
-  String get composerApprovalModelHint => '用于工具自动审批，支持普通模型及 SystemOne（Jev）决策模型';
+  String get composerApprovalModelHint => '请选择用于自动审批的聊天模型。模型可按需查看工作区文件。';
 
   @override
   String get composerApprovalModelManualFallback => '未配置时无法启用自动审批';
@@ -3013,8 +3115,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalModelNeedsMainAgent => '请先配置主 Agent，再选择审批模型';
 
   @override
-  String get composerApprovalModelHintAcp =>
-      '用于工具自动审批，支持普通模型及 SystemOne（Jev）决策模型';
+  String get composerApprovalModelHintAcp => '请选择用于自动审批的聊天模型。模型可按需查看工作区文件。';
 
   @override
   String get schedulingContent => '内容';
@@ -3978,6 +4079,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get multiAgentsLoadFailed => '无法加载 Multi-Agents 状态';
 
   @override
+  String get grokQuotaTitle => 'Grok 账号额度';
+
+  @override
+  String get grokQuotaTotal => '月度总额度';
+
+  @override
+  String get grokQuotaAuto => 'Grok 模型';
+
+  @override
+  String get grokQuotaApi => '其他模型';
+
+  @override
+  String get grokQuotaNoAccount => '尚未分配 Grok 账号';
+
+  @override
+  String get grokQuotaLogin => '请在电脑端授权并启用 Grok 账号后再刷新额度。';
+
+  @override
+  String get grokQuotaUnavailable => 'Grok 暂无可用额度数据';
+
+  @override
+  String get grokQuotaTimeout => '查询 Grok 额度超时';
+
+  @override
+  String get grokQuotaFailed => '查询 Grok 额度失败';
+
+  @override
   String get antigravityQuotaTitle => 'Antigravity 账号额度';
 
   @override
@@ -4046,4 +4174,145 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get liveActivityAndroidStop => '停止实时通知';
+
+  @override
+  String get settingsAboutAndUpdates => '关于与更新';
+
+  @override
+  String get settingsCheckForUpdates => '检查更新';
+
+  @override
+  String get settingsCurrentVersion => '当前版本';
+
+  @override
+  String updateBadgeFound(String version) {
+    return '发现 v$version';
+  }
+
+  @override
+  String get updateStatusChecking => '检查中…';
+
+  @override
+  String get updateStatusUpToDate => '已是最新';
+
+  @override
+  String updateStatusDownloading(int percent) {
+    return '下载中 $percent%';
+  }
+
+  @override
+  String get updateStatusPatching => '合成中…';
+
+  @override
+  String get updateStatusReady => '待安装';
+
+  @override
+  String get updateSheetTitleAvailable => '发现 Mori 新版本';
+
+  @override
+  String get updateSheetTitlePreparing => '正在准备更新';
+
+  @override
+  String get updateSheetTitleReady => '更新已就绪';
+
+  @override
+  String get updateSheetTitlePermission => '需要安装权限';
+
+  @override
+  String updateChipPatch(String size) {
+    return '增量补丁 · $size';
+  }
+
+  @override
+  String updateChipPatchAbi(String abi) {
+    return '$abi 差量包';
+  }
+
+  @override
+  String updateChipFullApk(String abi, String size) {
+    return '$abi 安装包 · $size';
+  }
+
+  @override
+  String get updateNotesTitle => '更新内容';
+
+  @override
+  String get updateNotesEmpty => '包含稳定性与体验优化。';
+
+  @override
+  String get updateActionLater => '稍后';
+
+  @override
+  String updateActionUpdateNow(String size) {
+    return '立即更新（$size）';
+  }
+
+  @override
+  String updateActionRetry(String size) {
+    return '重试（$size）';
+  }
+
+  @override
+  String get updateActionBackground => '后台下载';
+
+  @override
+  String get updateActionCancel => '取消';
+
+  @override
+  String get updateActionInstallNow => '立即安装';
+
+  @override
+  String get updateActionOpenSettings => '去开启权限';
+
+  @override
+  String get updateStageDownloadingPatch => '正在下载增量补丁…';
+
+  @override
+  String get updateStagePatching => '正在合成新版安装包…';
+
+  @override
+  String get updateStageFallbackFull => '差量失败，正在切换完整安装包…';
+
+  @override
+  String get updateStageDownloadingFull => '正在下载完整安装包…';
+
+  @override
+  String get updateStageVerifying => '正在校验安装包完整性…';
+
+  @override
+  String get updateProgressFooter => '完成后自动校验并安装';
+
+  @override
+  String get updateReadyBanner => '安装包已通过 SHA-256 安全校验，点击即可安装。';
+
+  @override
+  String get updatePermissionBody =>
+      'Android 需要开启「安装未知应用」权限才能安装 Mori 更新包。授权后返回此页面即可继续安装。';
+
+  @override
+  String get updateSnackUpToDate => '当前已是最新版本';
+
+  @override
+  String get updateErrorTimeout => '检查或下载更新超时，请稍后重试。';
+
+  @override
+  String get updateErrorNetwork => '无法连接到 GitHub 更新源，请检查网络。';
+
+  @override
+  String get updateErrorInvalidFeed => '更新信息格式异常，请稍后重试。';
+
+  @override
+  String get updateErrorUnsupportedAbi => '当前设备架构暂未提供适配安装包。';
+
+  @override
+  String get updateErrorDownloadFailed => '更新包下载失败，请稍后重试。';
+
+  @override
+  String get updateErrorVerificationFailed => '更新包完整性校验未通过，请重试。';
+
+  @override
+  String get updateErrorInstallFailed => '无法拉起系统安装器，请稍后重试。';
+
+  @override
+  String get updateErrorGeneric => '更新失败，请稍后重试。';
 }

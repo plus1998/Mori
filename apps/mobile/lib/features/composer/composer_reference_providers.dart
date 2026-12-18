@@ -86,7 +86,6 @@ final composerReferenceSearchProvider = FutureProvider.autoDispose
           remembered: workflow?.mcpServersEnabled,
         ),
         agents: needsAgents ? snapshot?.agents ?? [] : [],
-        subagentEnabled: config.subagentEnabled,
       ).where((item) => item.matches(input.query, input.kind));
       return ComposerReferenceSearchResult(
         items: [...capabilities, ...result.items],

@@ -60,7 +60,7 @@ function applyUserAgent(
   headers["user-agent"] = fallbackUpstreamUserAgent();
 }
 
-/** Headers for proxy bridge → upstream (SDK client headers + optional global UA override). */
+/** Headers for bridge → upstream, including the SDK User-Agent and an optional UA already resolved by the protocol adapter. */
 export function buildProxyUpstreamHeaders(input: {
   clientHeaders: IncomingHttpHeaders;
   apiKey: string;
@@ -96,7 +96,7 @@ export function buildProxyUpstreamHeaders(input: {
   return headers;
 }
 
-/** Headers for provider test / model list (no SDK client); identifies as Eco unless overridden. */
+/** Headers for direct provider requests. Probes/discovery use Mori's default; token counting may forward the resolved SDK UA. */
 export function buildProviderDirectUpstreamHeaders(input: {
   apiKey: string;
   apiCompat: UpstreamApiCompat;

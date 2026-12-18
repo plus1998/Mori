@@ -43,3 +43,18 @@ describe("Codex Login subagent policy", () => {
     expect(() => assertCodexLoginSubagentPolicy({ coreKind: "pi", snapshot: { agents: [agent("api")] }, routes: [route("main", "api"), route("reviewer", "openai")], isCodexLoginProvider: login })).toThrow("Codex Login");
   });
 });
+
+test("Codex Login rejects native subagents on API, OAuth, or a different account, without affecting other mains", () => {
+  for (const other of ["api", "eco-coding-chatgpt"]) {
+    expect(() => validate("codex", "openai", agent(other))).toThrow("不能使用其他提供商");
+    expect(() => validate("codex", "openai", agent(other, false))).not.toThrow();
+    expect(() => validate("claude", "api", agent(other))).not.toThrow();
+  }
+  const check = (subAccount: string) => assertCodexLoginSubagentPolicy({ coreKind: "codex",
+    snapshot: { agents: [agent("openai")] }, isCodexLoginProvider: login,
+    routes: [{ ...route("main", "openai"), accountId: "fixture-a" },
+      { ...route("reviewer", "openai"), accountId: subAccount }],
+  });
+  expect(() => check("fixture-a")).not.toThrow();
+  expect(() => check("fixture-b")).toThrow("必须使用主会话账号");
+});

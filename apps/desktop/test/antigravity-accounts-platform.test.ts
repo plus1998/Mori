@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   extractAntigravityCallbackCode,
   findAntigravityExecutable,
   findAntigravityExecutableAsync,
+  isAntigravityAcpOnboardingUrl,
   resolveAntigravityPosixBrowserOpener,
 } from "../src/main/antigravity-accounts";
 
@@ -321,6 +323,44 @@ test("encrypts email/password/2FA secrets on disk, masks list output, and suppor
     await expect(
       noCodecAccounts.save({ name: "Unsafe", proxyMode: "system", password: "plain" }),
     ).rejects.toThrow("加密不可用");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("agy ACP browser handoff accepts only the local onboarding entry point", () => {
+  const entry = "http://127.0.0.1:50478/onboarding?login=true&acpOnboarding=1";
+  expect(isAntigravityAcpOnboardingUrl(new URL(entry))).toBe(true);
+  for (const invalid of [
+    entry.replace("127.0.0.1", "example.org"),
+    entry.replace("127.0.0.1", "user@127.0.0.1"),
+    entry.replace(":50478", ""),
+    entry.replace("onboarding", "other"),
+    entry.replace("login=true", "login=false"),
+    entry + "&next=https://example.org",
+  ]) {
+    expect(isAntigravityAcpOnboardingUrl(new URL(invalid))).toBe(false);
+  }
+});
+
+test("a Harness picker reads only the default model cache for the current login generation", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-harness-cache-test-"));
+  class LocalAccounts extends AntigravityAccounts {
+    override async assertReady() { return "fixture-generation"; }
+  }
+  const accounts = new LocalAccounts(root, async () => {
+    throw new Error("A local catalog lookup must not launch the runtime or resolve a proxy.");
+  });
+  try {
+    const { id } = await accounts.save({ name: "Fixture", proxyMode: "direct" });
+    expect(await accounts.readCachedHarnessModels(id)).toBeNull();
+    const targetDir = path.join(root, id, "antigravity-cli");
+    await fs.mkdir(targetDir, { recursive: true });
+    const hash = createHash("sha256").update(JSON.stringify(["fixture-generation", undefined])).digest("hex");
+    const catalog = { modelId: "model-a", models: [{ id: "model-a", displayName: "Model A" }], thinkingLevels: [] };
+    await fs.writeFile(path.join(targetDir, `mori-models-v1-${hash}.json`), JSON.stringify(catalog));
+    expect(await accounts.readCachedHarnessModels(id, "another-generation")).toBeNull();
+    expect(await accounts.readCachedHarnessModels(id, "fixture-generation")).toEqual(catalog);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

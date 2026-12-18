@@ -272,7 +272,7 @@ test("Agent references reject plan mode, stale configurations, missing native me
   expect(native.run.config.mode).toBe("subagents");
   expect(native.instructions).toContain("原生子代理工具");
   expect(native.instructions).toContain("最多 2 个并行");
-  await expect(service.tool("main", "multi_agents_stop", { runId: native.run.id })).rejects.toThrow("原生子代理");
+  await expect(service.tool("main", "multi_agents_stop", { runId: native.run.id })).rejects.toThrow("原生 SubAgents");
   await service.control(native.run.id, "stop");
   service.saveConfig(config());
   const next = service.resolveReference("main", "pair", "another task");

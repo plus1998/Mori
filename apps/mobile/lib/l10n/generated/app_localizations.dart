@@ -98,6 +98,18 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @composerPersistentMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Persistent mode'**
+  String get composerPersistentMode;
+
+  /// No description provided for @composerPersistentHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Persistent mode keeps working on the task and may use more tokens. Changes apply from the next turn.'**
+  String get composerPersistentHint;
+
   /// No description provided for @composerFastHint.
   ///
   /// In en, this message translates to:
@@ -109,6 +121,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.'**
   String get composerFastUnavailable;
+
+  /// No description provided for @composerStandardSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard'**
+  String get composerStandardSpeed;
+
+  /// No description provided for @composerUltrafastUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Ultrafast is unavailable for this account and model. Choose another speed.'**
+  String get composerUltrafastUnavailable;
 
   /// No description provided for @activityNamedShowMediaToUser.
   ///
@@ -1304,6 +1328,12 @@ abstract class AppLocalizations {
   /// **'Submit ↵'**
   String get approvalSubmitEnter;
 
+  /// No description provided for @approvalReviewEvidence.
+  ///
+  /// In en, this message translates to:
+  /// **'Review evidence'**
+  String get approvalReviewEvidence;
+
   /// No description provided for @approvalAutoReviewFailedTitle.
   ///
   /// In en, this message translates to:
@@ -1403,7 +1433,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerPlusConfigHint.
   ///
   /// In en, this message translates to:
-  /// **'Main agent, prompt, subagents and models'**
+  /// **'Main agent, prompt and models'**
   String get composerPlusConfigHint;
 
   /// No description provided for @composerPlusIntegrationsHint.
@@ -1427,7 +1457,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerPlusSubagentsHint.
   ///
   /// In en, this message translates to:
-  /// **'View subagents and their enabled status'**
+  /// **'Choose roles and models for this conversation'**
   String get composerPlusSubagentsHint;
 
   /// No description provided for @composerPlusEnabled.
@@ -2261,7 +2291,7 @@ abstract class AppLocalizations {
   /// No description provided for @bashReviewAutoDescription.
   ///
   /// In en, this message translates to:
-  /// **'Use the approval model; ask you when risk is detected or review fails'**
+  /// **'Relevant workspace file contents may be sent to the approval model. You decide if a risk is flagged or review fails.'**
   String get bashReviewAutoDescription;
 
   /// No description provided for @bashReviewAllowAll.
@@ -4487,7 +4517,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerNoSubagents.
   ///
   /// In en, this message translates to:
-  /// **'The current orchestration has no subagents'**
+  /// **'No enabled roles reported for this session'**
   String get composerNoSubagents;
 
   /// No description provided for @composerOrchestrationNotConfigured.
@@ -4505,13 +4535,13 @@ abstract class AppLocalizations {
   /// No description provided for @composerAcpModelHint.
   ///
   /// In en, this message translates to:
-  /// **'Models come from Cursor Agent CLI'**
+  /// **'Models come from Grok CLI'**
   String get composerAcpModelHint;
 
   /// No description provided for @composerAcpModelDefault.
   ///
   /// In en, this message translates to:
-  /// **'Cursor default'**
+  /// **'Grok default'**
   String get composerAcpModelDefault;
 
   /// No description provided for @composerAntigravityModelDefault.
@@ -4547,7 +4577,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerAcpModelDefaultHint.
   ///
   /// In en, this message translates to:
-  /// **'Same as Cursor CLI\'s current configuration'**
+  /// **'Same as Grok CLI\'s current configuration'**
   String get composerAcpModelDefaultHint;
 
   /// No description provided for @composerAcpModelCurrent.
@@ -4559,7 +4589,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerAcpModelLoadFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not load models from Cursor Agent CLI'**
+  /// **'Could not load models from Grok CLI'**
   String get composerAcpModelLoadFailed;
 
   /// No description provided for @composerAuxiliaryModel.
@@ -4619,7 +4649,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerVisionModelHintAcp.
   ///
   /// In en, this message translates to:
-  /// **'Used by the image_view tool; falls back to the Cursor model when unset'**
+  /// **'Used by the image_view tool; falls back to the Grok model when unset'**
   String get composerVisionModelHintAcp;
 
   /// No description provided for @composerCoreKind.
@@ -4685,7 +4715,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerSubagents.
   ///
   /// In en, this message translates to:
-  /// **'Subagents'**
+  /// **'SubAgents'**
   String get composerSubagents;
 
   /// No description provided for @composerOrchestrationComponents.
@@ -4712,12 +4742,6 @@ abstract class AppLocalizations {
   /// **'The Harness is locked for this session'**
   String get composerRuntimeCoreLocked;
 
-  /// No description provided for @composerOrchestrationLocked.
-  ///
-  /// In en, this message translates to:
-  /// **'Orchestration cannot be edited for this session'**
-  String get composerOrchestrationLocked;
-
   /// No description provided for @composerMainAgent.
   ///
   /// In en, this message translates to:
@@ -4735,24 +4759,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Follow built-in agent prompt'**
   String get composerBuiltinMainAgentPrompt;
-
-  /// No description provided for @composerNoSubagentOrchestration.
-  ///
-  /// In en, this message translates to:
-  /// **'No subagents'**
-  String get composerNoSubagentOrchestration;
-
-  /// No description provided for @composerAgentsCount.
-  ///
-  /// In en, this message translates to:
-  /// **'{count} agents'**
-  String composerAgentsCount(int count);
-
-  /// No description provided for @composerAlwaysEnabled.
-  ///
-  /// In en, this message translates to:
-  /// **'Always enabled'**
-  String get composerAlwaysEnabled;
 
   /// No description provided for @composerMcpDisabledHint.
   ///
@@ -4868,17 +4874,209 @@ abstract class AppLocalizations {
   /// **'Orchestration {summary}'**
   String composerOrchestrationSummary(Object summary);
 
-  /// No description provided for @composerSubagentOrchestration.
+  /// No description provided for @composerSessionSubagentsReadOnly.
   ///
   /// In en, this message translates to:
-  /// **'Subagents'**
-  String get composerSubagentOrchestration;
+  /// **'Last reported roles (read-only).'**
+  String get composerSessionSubagentsReadOnly;
 
-  /// No description provided for @composerSubagentOrchestrationSubtitle.
+  /// No description provided for @composerSubagentDraftChooseProject.
   ///
   /// In en, this message translates to:
-  /// **'Control which subagents this session can call'**
-  String get composerSubagentOrchestrationSubtitle;
+  /// **'Choose a project to configure SubAgents for this draft.'**
+  String get composerSubagentDraftChooseProject;
+
+  /// No description provided for @composerSubagentDraftOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Only this draft. Project defaults stay unchanged.'**
+  String get composerSubagentDraftOnly;
+
+  /// No description provided for @composerSubagentDraftSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved to this draft. Applies to its first message.'**
+  String get composerSubagentDraftSaved;
+
+  /// No description provided for @composerSubagentDraftRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Use project defaults'**
+  String get composerSubagentDraftRestore;
+
+  /// No description provided for @composerSubagentDraftReview.
+  ///
+  /// In en, this message translates to:
+  /// **'The project, SubAgents, or main model changed. Review and save these selections again.'**
+  String get composerSubagentDraftReview;
+
+  /// No description provided for @composerSubagentDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to the desktop to change Subagents.'**
+  String get composerSubagentDisconnected;
+
+  /// No description provided for @composerSubagentLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read Subagents from the desktop.'**
+  String get composerSubagentLoadFailed;
+
+  /// No description provided for @composerSubagentUpgradeHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Update the desktop app to edit Subagents here.'**
+  String get composerSubagentUpgradeHost;
+
+  /// No description provided for @composerSubagentHarnessManaged.
+  ///
+  /// In en, this message translates to:
+  /// **'This Harness manages its own roles. They cannot be configured here.'**
+  String get composerSubagentHarnessManaged;
+
+  /// No description provided for @composerSubagentWaitForIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait for this conversation to finish its current run before editing.'**
+  String get composerSubagentWaitForIdle;
+
+  /// No description provided for @composerSubagentCodexReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'This Codex conversation cannot reload its role list now. Wait for it to become idle or start a new conversation.'**
+  String get composerSubagentCodexReadOnly;
+
+  /// No description provided for @composerSubagentSavedNextTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved. Codex will apply the changes on the next turn that can delegate.'**
+  String get composerSubagentSavedNextTurn;
+
+  /// No description provided for @composerSubagentPendingCodex.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved changes are waiting for a turn that can delegate.'**
+  String get composerSubagentPendingCodex;
+
+  /// No description provided for @composerSubagentApplyFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Codex could not apply the saved configuration.'**
+  String get composerSubagentApplyFailed;
+
+  /// No description provided for @composerSubagentSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved to this conversation.'**
+  String get composerSubagentSaved;
+
+  /// No description provided for @composerSubagentSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop did not save these changes. Check the selection and try again.'**
+  String get composerSubagentSaveFailed;
+
+  /// No description provided for @composerSubagentSaveConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop has a newer configuration. Review it before making more changes.'**
+  String get composerSubagentSaveConflict;
+
+  /// No description provided for @composerSubagentSaveUncertain.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify the save. Reload from the desktop before editing again.'**
+  String get composerSubagentSaveUncertain;
+
+  /// No description provided for @composerSubagentNoAvailableRoles.
+  ///
+  /// In en, this message translates to:
+  /// **'No roles are available for this conversation.'**
+  String get composerSubagentNoAvailableRoles;
+
+  /// No description provided for @composerSubagentLoginCatalogLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'The current Codex Login account’s model list is not loaded. Refresh or follow the main model.'**
+  String get composerSubagentLoginCatalogLoading;
+
+  /// No description provided for @composerSubagentLoadOauth.
+  ///
+  /// In en, this message translates to:
+  /// **'Load models for {account}'**
+  String composerSubagentLoadOauth(String account);
+
+  /// No description provided for @composerSubagentRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore the last applied configuration'**
+  String get composerSubagentRestore;
+
+  /// No description provided for @composerSubagentFollowMain.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow main model'**
+  String get composerSubagentFollowMain;
+
+  /// No description provided for @composerSubagentModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Subagent model'**
+  String get composerSubagentModel;
+
+  /// No description provided for @composerSubagentModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Model default'**
+  String get composerSubagentModelDefault;
+
+  /// No description provided for @composerSubagentDisableShell.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable shell for this role'**
+  String get composerSubagentDisableShell;
+
+  /// No description provided for @composerSubagentCodexBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Built into Codex'**
+  String get composerSubagentCodexBuiltin;
+
+  /// No description provided for @composerSubagentRemovedRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed role'**
+  String get composerSubagentRemovedRole;
+
+  /// No description provided for @composerSubagentMinimal.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimal'**
+  String get composerSubagentMinimal;
+
+  /// No description provided for @composerSubagentClaudeContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Claude requires at least 100k tokens of context on both models and in the global limit.'**
+  String get composerSubagentClaudeContext;
+
+  /// No description provided for @composerSubagentLoginAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a model from this conversation’s Codex Login account.'**
+  String get composerSubagentLoginAccount;
+
+  /// No description provided for @composerSubagentEffortUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a reasoning level confirmed for this model.'**
+  String get composerSubagentEffortUnavailable;
+
+  /// No description provided for @composerSubagentRouteUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This route is unavailable. Choose another one or turn off this role.'**
+  String get composerSubagentRouteUnavailable;
 
   /// No description provided for @composerAgents.
   ///
@@ -5549,7 +5747,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerApprovalModelHint.
   ///
   /// In en, this message translates to:
-  /// **'Used for automatic tool reviews; supports chat models and SystemOne (Jev)'**
+  /// **'Select a chat model for automatic reviews. It can inspect workspace files on demand.'**
   String get composerApprovalModelHint;
 
   /// No description provided for @composerApprovalModelManualFallback.
@@ -5567,7 +5765,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerApprovalModelHintAcp.
   ///
   /// In en, this message translates to:
-  /// **'Used for automatic tool reviews; supports chat models and SystemOne (Jev)'**
+  /// **'Select a chat model for automatic reviews. It can inspect workspace files on demand.'**
   String get composerApprovalModelHintAcp;
 
   /// No description provided for @schedulingContent.
@@ -7382,6 +7580,60 @@ abstract class AppLocalizations {
   /// **'Unable to load Multi-Agents status'**
   String get multiAgentsLoadFailed;
 
+  /// No description provided for @grokQuotaTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok account usage'**
+  String get grokQuotaTitle;
+
+  /// No description provided for @grokQuotaTotal.
+  ///
+  /// In en, this message translates to:
+  /// **'Monthly total'**
+  String get grokQuotaTotal;
+
+  /// No description provided for @grokQuotaAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok models'**
+  String get grokQuotaAuto;
+
+  /// No description provided for @grokQuotaApi.
+  ///
+  /// In en, this message translates to:
+  /// **'Other models'**
+  String get grokQuotaApi;
+
+  /// No description provided for @grokQuotaNoAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'No Grok account assigned'**
+  String get grokQuotaNoAccount;
+
+  /// No description provided for @grokQuotaLogin.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorize and enable the Grok account on your desktop to refresh usage.'**
+  String get grokQuotaLogin;
+
+  /// No description provided for @grokQuotaUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok usage unavailable'**
+  String get grokQuotaUnavailable;
+
+  /// No description provided for @grokQuotaTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok usage request timed out'**
+  String get grokQuotaTimeout;
+
+  /// No description provided for @grokQuotaFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok usage request failed'**
+  String get grokQuotaFailed;
+
   /// No description provided for @antigravityQuotaTitle.
   ///
   /// In en, this message translates to:
@@ -7519,6 +7771,258 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Stop live notification'**
   String get liveActivityAndroidStop;
+
+  /// No description provided for @settingsAboutAndUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'About & Updates'**
+  String get settingsAboutAndUpdates;
+
+  /// No description provided for @settingsCheckForUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for updates'**
+  String get settingsCheckForUpdates;
+
+  /// No description provided for @settingsCurrentVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Current version'**
+  String get settingsCurrentVersion;
+
+  /// No description provided for @updateBadgeFound.
+  ///
+  /// In en, this message translates to:
+  /// **'v{version} available'**
+  String updateBadgeFound(String version);
+
+  /// No description provided for @updateStatusChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking…'**
+  String get updateStatusChecking;
+
+  /// No description provided for @updateStatusUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get updateStatusUpToDate;
+
+  /// No description provided for @updateStatusDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {percent}%'**
+  String updateStatusDownloading(int percent);
+
+  /// No description provided for @updateStatusPatching.
+  ///
+  /// In en, this message translates to:
+  /// **'Applying patch…'**
+  String get updateStatusPatching;
+
+  /// No description provided for @updateStatusReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get updateStatusReady;
+
+  /// No description provided for @updateSheetTitleAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'New Mori update available'**
+  String get updateSheetTitleAvailable;
+
+  /// No description provided for @updateSheetTitlePreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing update'**
+  String get updateSheetTitlePreparing;
+
+  /// No description provided for @updateSheetTitleReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Update ready'**
+  String get updateSheetTitleReady;
+
+  /// No description provided for @updateSheetTitlePermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Install permission needed'**
+  String get updateSheetTitlePermission;
+
+  /// No description provided for @updateChipPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Delta patch · {size}'**
+  String updateChipPatch(String size);
+
+  /// No description provided for @updateChipPatchAbi.
+  ///
+  /// In en, this message translates to:
+  /// **'{abi} delta patch'**
+  String updateChipPatchAbi(String abi);
+
+  /// No description provided for @updateChipFullApk.
+  ///
+  /// In en, this message translates to:
+  /// **'{abi} APK · {size}'**
+  String updateChipFullApk(String abi, String size);
+
+  /// No description provided for @updateNotesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'What\'s new'**
+  String get updateNotesTitle;
+
+  /// No description provided for @updateNotesEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Includes stability and experience improvements.'**
+  String get updateNotesEmpty;
+
+  /// No description provided for @updateActionLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Later'**
+  String get updateActionLater;
+
+  /// No description provided for @updateActionUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update now ({size})'**
+  String updateActionUpdateNow(String size);
+
+  /// No description provided for @updateActionRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry ({size})'**
+  String updateActionRetry(String size);
+
+  /// No description provided for @updateActionBackground.
+  ///
+  /// In en, this message translates to:
+  /// **'Background'**
+  String get updateActionBackground;
+
+  /// No description provided for @updateActionCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get updateActionCancel;
+
+  /// No description provided for @updateActionInstallNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Install now'**
+  String get updateActionInstallNow;
+
+  /// No description provided for @updateActionOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open settings'**
+  String get updateActionOpenSettings;
+
+  /// No description provided for @updateStageDownloadingPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading delta patch…'**
+  String get updateStageDownloadingPatch;
+
+  /// No description provided for @updateStagePatching.
+  ///
+  /// In en, this message translates to:
+  /// **'Building updated APK…'**
+  String get updateStagePatching;
+
+  /// No description provided for @updateStageFallbackFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Patch failed, switching to full APK…'**
+  String get updateStageFallbackFull;
+
+  /// No description provided for @updateStageDownloadingFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading full APK…'**
+  String get updateStageDownloadingFull;
+
+  /// No description provided for @updateStageVerifying.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying package integrity…'**
+  String get updateStageVerifying;
+
+  /// No description provided for @updateProgressFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-verifies and installs when done'**
+  String get updateProgressFooter;
+
+  /// No description provided for @updateReadyBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Package verified with SHA-256. Tap Install now to continue.'**
+  String get updateReadyBanner;
+
+  /// No description provided for @updatePermissionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Android requires \"Install unknown apps\" permission for Mori to install updates. Enable it in settings and return here to continue.'**
+  String get updatePermissionBody;
+
+  /// No description provided for @updateSnackUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Mori is already up to date.'**
+  String get updateSnackUpToDate;
+
+  /// No description provided for @updateErrorTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Update request timed out. Please try again.'**
+  String get updateErrorTimeout;
+
+  /// No description provided for @updateErrorNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to reach GitHub update feed. Check your network connection.'**
+  String get updateErrorNetwork;
+
+  /// No description provided for @updateErrorInvalidFeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Update feed metadata is invalid. Please try again later.'**
+  String get updateErrorInvalidFeed;
+
+  /// No description provided for @updateErrorUnsupportedAbi.
+  ///
+  /// In en, this message translates to:
+  /// **'No compatible APK is available for this device architecture.'**
+  String get updateErrorUnsupportedAbi;
+
+  /// No description provided for @updateErrorDownloadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to download the update package. Please try again.'**
+  String get updateErrorDownloadFailed;
+
+  /// No description provided for @updateErrorVerificationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Update integrity check failed. Please try again.'**
+  String get updateErrorVerificationFailed;
+
+  /// No description provided for @updateErrorInstallFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to open the Android installer. Please try again.'**
+  String get updateErrorInstallFailed;
+
+  /// No description provided for @updateErrorGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Update failed. Please try again.'**
+  String get updateErrorGeneric;
 }
 
 class _AppLocalizationsDelegate

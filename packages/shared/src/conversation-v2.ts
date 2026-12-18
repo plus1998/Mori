@@ -463,6 +463,32 @@ export interface ConversationCapabilities {
   storeEpoch: string;
 }
 
+/** Model and effort reported by Codex for a native child, not a role default or a billing observation. */
+export interface CodexNativeAgentLaunch {
+  /** Only the native creation activity distinguishes launch from current/persisted settings. */
+  source?: "subagent_activity_started";
+  modelId?: string;
+  reasoningEffort?: string;
+}
+
+export function readCodexNativeAgentLaunch(value: unknown): CodexNativeAgentLaunch | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const row = value as Record<string, unknown>;
+  // History written by older Mori builds can contain thread/read values in this
+  // field. Preserve its native-child marker without guessing their provenance.
+  if (row.source !== "subagent_activity_started") return {};
+  const readIdentifier = (input: unknown, limit: number): string | undefined => {
+    const text = typeof input === "string" ? input.trim() : "";
+    return text && text.length <= limit && !/[\s\p{Cc}]/u.test(text) ? text : undefined;
+  };
+  const modelId = readIdentifier(row.modelId, 255);
+  const reasoningEffort = readIdentifier(row.reasoningEffort, 32);
+  return {
+    ...(modelId || reasoningEffort ? { source: "subagent_activity_started" } : {}),
+    ...(modelId && { modelId }), ...(reasoningEffort && { reasoningEffort }),
+  };
+}
+
 export interface ConversationAgent {
   /**
    * The agent instance id that messages, tools and detail items reference as
@@ -486,6 +512,8 @@ export interface ConversationAgent {
   /** What the agent was asked to do, in the words the delegating model used. */
   delegationSummary?: string;
   delegationPrompt?: string;
+  /** Empty for a native Codex child whose launch details were not reported. */
+  codexNativeLaunch?: CodexNativeAgentLaunch;
   todoId?: string;
   versionSeq: number;
 }

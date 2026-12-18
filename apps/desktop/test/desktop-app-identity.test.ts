@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const indexSource = readFileSync(fileURLToPath(new URL("../src/main/index.ts", import.meta.url)), "utf8");
 const devScriptSource = readFileSync(fileURLToPath(new URL("../scripts/dev.mjs", import.meta.url)), "utf8");
 
-function identityRun(packaged: boolean, suffix = "", platform = process.platform) {
+function identityRun(packaged: boolean, suffix = "", platform = process.platform, applyActivation = false) {
   // An isolated mock keeps Electron's process-only module out of other tests.
   const result = Bun.spawnSync({
     cmd: [
@@ -17,6 +17,7 @@ function identityRun(packaged: boolean, suffix = "", platform = process.platform
       let name = "@eco/desktop";
       let aboutPanelOptions;
       let appUserModelId;
+      let activationPolicy;
       const defaults = {
         userData: "/legacy/@eco/desktop",
         sessionData: "/legacy/@eco/desktop",
@@ -29,15 +30,17 @@ function identityRun(packaged: boolean, suffix = "", platform = process.platform
         setAppLogsPath(value) { paths.logs = value; },
         setName(value) { name = value; },
         setAppUserModelId(value) { appUserModelId = value; },
+        setActivationPolicy(value) { activationPolicy = value; },
         setAboutPanelOptions(value) { aboutPanelOptions = value; },
       };
       mock.module(Bun.resolveSync("electron", ${JSON.stringify(fileURLToPath(new URL("../src/main", import.meta.url)))}), () => ({ app: application }));
-      const { configureDesktopIdentity, applyDesktopDisplayName } = await import(${JSON.stringify(fileURLToPath(new URL("../src/main/desktop-app-identity.ts", import.meta.url)))});
+      const { configureDesktopIdentity, applyDesktopDisplayName, applyDesktopActivationPolicy } = await import(${JSON.stringify(fileURLToPath(new URL("../src/main/desktop-app-identity.ts", import.meta.url)))});
       Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
       configureDesktopIdentity();
       const keychainName = name;
       applyDesktopDisplayName();
-      console.log(JSON.stringify({ name, paths, keychainName, aboutPanelOptions, appUserModelId }));
+      if (${applyActivation}) applyDesktopActivationPolicy();
+      console.log(JSON.stringify({ name, paths, keychainName, aboutPanelOptions, appUserModelId, activationPolicy }));
     `,
     ],
     env: { ...process.env, ECO_DEV_USER_DATA_SUFFIX: suffix },
@@ -85,14 +88,37 @@ test("dev rebrand keeps suffix isolation and old storage paths", () => {
 });
 
 test("main process configures dev identity before single-instance lock", () => {
-  const identityImports = indexSource.match(/import\s*\{([^{}]*)\}\s*from "\.\/desktop-app-identity"/)?.[1]
+  const identityImports = indexSource
+    .match(/import\s*\{([^{}]*)\}\s*from "\.\/desktop-app-identity"/)?.[1]
     ?.split(",")
     .map((name) => name.trim());
   expect(identityImports).toContain("applyDesktopDisplayName");
   expect(identityImports).toContain("configureDesktopIdentity");
   expect(indexSource).toMatch(/\.whenReady\(\)\s*\.then\(async \(\) => \{\s*applyDesktopDisplayName\(\);/);
-  expect(indexSource).toMatch(
-    /configureDesktopIdentity\(\);\s*\n\s*\/\/ The shared SQLite store and fixed-port gateway require a single main-process writer\.\s*\nconst e2eMode = process\.env\.ECO_E2E === "1";\s*\nconst hasSingleInstanceLock = e2eMode \? true : app\.requestSingleInstanceLock\(\);/,
+  const identityIndex = indexSource.indexOf("configureDesktopIdentity();");
+  const lockIndex = indexSource.indexOf("app.requestSingleInstanceLock()");
+  expect(identityIndex).toBeGreaterThanOrEqual(0);
+  expect(lockIndex).toBeGreaterThan(identityIndex);
+  expect(indexSource).toContain('const e2eMode = process.env.ECO_E2E === "1";');
+  expect(indexSource).toContain(
+    "const hasSingleInstanceLock = e2eMode ? true : app.requestSingleInstanceLock();",
   );
   expect(devScriptSource).toContain("ECO_DEV_USER_DATA_SUFFIX");
+});
+
+test("the launch policy only promotes the packaged macOS client", () => {
+  expect(identityRun(true, "", "darwin", true).activationPolicy).toBe("regular");
+  expect(identityRun(false, "Dev", "darwin", true).activationPolicy).toBeUndefined();
+  expect(identityRun(true, "", "win32", true).activationPolicy).toBeUndefined();
+  expect(identityRun(true, "", "linux", true).activationPolicy).toBeUndefined();
+});
+
+test("normal activation is applied after the startup lock and before the first window, outside e2e", () => {
+  const launchPolicy = indexSource.indexOf("applyDesktopActivationPolicy();");
+  const lockGuard = indexSource.lastIndexOf("if (!hasSingleInstanceLock)", launchPolicy);
+  const firstWindow = indexSource.indexOf("startupWindow = await createMainWindow");
+  expect(lockGuard).toBeGreaterThan(0);
+  expect(lockGuard).toBeLessThan(launchPolicy);
+  expect(launchPolicy).toBeLessThan(firstWindow);
+  expect(indexSource).toMatch(/if \(!e2eMode\) \{\s*applyDesktopActivationPolicy\(\);\s*\}/);
 });

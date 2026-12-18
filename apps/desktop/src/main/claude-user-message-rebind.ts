@@ -1,3 +1,4 @@
+import { hasLegacyClaudePickerMarker, matchesLegacyClaudePickerPrompt } from "./claude-subagent-picker-hint";
 import type { ThreadUserMessageRecord } from "./conversation-store";
 
 /**
@@ -31,8 +32,9 @@ export function resolveClaudeCurrentSessionUserMessageId(
   const index = records.findIndex((record) => record.activityLineId === activityLineId);
   const record = records[index];
   if (!record) throw new Error("找不到当前历史中的用户消息。");
-  const direct = userLines.find((line) => line.upstreamMessageId === record.upstreamMessageId);
-  if (direct && direct.text.trim() === record.text.trim()) return direct.upstreamMessageId;
+  const direct = userLines.filter((line) => Boolean(line.upstreamMessageId) && line.upstreamMessageId === record.upstreamMessageId);
+  if (direct.length === 1 && (direct[0]!.text.trim() === record.text.trim() ||
+      matchesLegacyClaudePickerPrompt(record.text, direct[0]!.text.trim()))) return direct[0]!.upstreamMessageId;
   // The standalone SDK fork remaps UUIDs. Position is a proof only when the
   // complete active prompt sequence matches the current SDK transcript exactly.
   if (
@@ -111,7 +113,7 @@ function pairPromptRecordsWithSessionLines(
   userLines: readonly ClaudePromptSessionLine[],
 ): Array<{ activityLineId: string; upstreamMessageId: string }> {
   const candidates: Array<{ activityLineId: string; upstreamMessageId: string }> = [];
-  if (userLines.length === records.length) {
+  if (userLines.length === records.length && !userLines.some(line => hasLegacyClaudePickerMarker(line.text))) {
     for (let index = 0; index < records.length; index += 1) {
       const record = records[index];
       const upstreamMessageId = userLines[index]?.upstreamMessageId.trim();

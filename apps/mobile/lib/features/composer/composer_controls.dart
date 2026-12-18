@@ -16,6 +16,7 @@ import '../../core/models/mcp_models.dart';
 import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/skill_models.dart';
 import '../../core/models/thread_models.dart';
+import '../../core/models/thread_subagent_settings.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_usage_models.dart';
@@ -38,15 +39,8 @@ import 'composer_context_ring.dart';
 import 'composer_quota_bars.dart';
 import 'composer_main_model_picker.dart';
 import 'composer_runtime_config_provider.dart';
+import 'composer_subagent_settings.dart';
 import 'composer_thinking_slider.dart';
-
-const _subagentRoleLabels = {
-  'explore': 'Explore',
-  'architect': 'Architect',
-  'coder': 'Coder',
-  'reviewer': 'Reviewer',
-  'tester': 'Tester',
-};
 
 List<({String value, String label})> composerThinkingEffortOptions(
   AppLocalizations l10n,
@@ -295,7 +289,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
     final mainAgentPrompts = settings.mainAgentPrompts
         .where((prompt) => prompt.mode == 'custom_append')
         .toList(growable: false);
-    final subagentOrchestrations = settings.subagentOrchestrations;
     final selection =
         runtimeConfig.orchestrationSelection ?? emptyOrchestrationSelection();
     final selectedMainAgentConfigId = selection.mainAgentConfigId;
@@ -313,21 +306,9 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
             )
         ? selectedMainPromptValue
         : '';
-    final subagentsValue = subagentSelectionValue(selection.subagents);
-    final subagentOrchestrationId =
-        subagentsValue != subagentsNoneValue &&
-            subagentOrchestrations.any(
-              (orchestration) => orchestration.id == subagentsValue,
-            )
-        ? subagentsValue
-        : subagentsValue == subagentsNoneValue
-        ? subagentsNoneValue
-        : '';
-
     Future<void> applyPatch({
       OrchestrationModelRef? mainModel,
       MainAgentPromptSelection? mainPrompt,
-      SubagentSelection? subagents,
     }) async {
       final nextConfig = applyOrchestrationSelectionPatch(
         settings: settings,
@@ -336,7 +317,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
         remembered: rememberedMcp,
         mainModel: mainModel,
         mainPrompt: mainPrompt,
-        subagents: subagents,
       );
       final saved = await persistRuntimeConfig(
         ref,
@@ -388,18 +368,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
                   ?.name ??
               context.l10n.commonNotConfigured;
 
-    final selectedSubagent = subagentOrchestrations
-        .where((orchestration) => orchestration.id == subagentOrchestrationId)
-        .firstOrNull;
-    final selectedSubagentLabel = subagentOrchestrationId.isEmpty
-        ? context.l10n.commonNotConfigured
-        : subagentOrchestrationId == subagentsNoneValue
-        ? context.l10n.composerNoSubagentOrchestration
-        : selectedSubagent?.name ?? context.l10n.commonNotConfigured;
-    final selectedSubagentDetail = selectedSubagent == null
-        ? null
-        : context.l10n.composerAgentsCount(selectedSubagent.agents.length);
-
     final canEditModels = canEditStatelessModels ?? canEdit;
     final children = <Widget>[];
     if (showOrchestrationPickers) {
@@ -450,41 +418,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
                     mainPrompt: value == builtinMainPromptValue
                         ? const BuiltinMainAgentPromptSelection()
                         : CustomAppendMainAgentPromptSelection(promptId: value),
-                  ),
-                ),
-        ),
-        const EcoGroupedDivider(indent: 16),
-        _OrchestrationPickerRow(
-          label: context.l10n.composerSubagentOrchestration,
-          value: selectedSubagentLabel,
-          detail: selectedSubagentDetail,
-          enabled: canEdit,
-          onTap: !canEdit
-              ? null
-              : () => _showOrchestrationOptionSheet(
-                  context,
-                  title: context.l10n.composerSubagentOrchestration,
-                  options: [
-                    _OrchestrationPickerOption(
-                      value: subagentsNoneValue,
-                      title: context.l10n.composerNoSubagentOrchestration,
-                    ),
-                    for (final orchestration in subagentOrchestrations)
-                      _OrchestrationPickerOption(
-                        value: orchestration.id,
-                        title: orchestration.name,
-                        subtitle: context.l10n.composerAgentsCount(
-                          orchestration.agents.length,
-                        ),
-                      ),
-                  ],
-                  selectedValue: subagentOrchestrationId,
-                  onSelected: (value) => applyPatch(
-                    subagents: value == subagentsNoneValue
-                        ? const NoneSubagentSelection()
-                        : OrchestrationSubagentSelection(
-                            orchestrationId: value,
-                          ),
                   ),
                 ),
         ),
@@ -575,15 +508,10 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
 }
 
 class _OrchestrationPickerOption {
-  const _OrchestrationPickerOption({
-    required this.value,
-    required this.title,
-    this.subtitle,
-  });
+  const _OrchestrationPickerOption({required this.value, required this.title});
 
   final String value;
   final String title;
-  final String? subtitle;
 }
 
 class _OrchestrationPickerRow extends StatelessWidget {
@@ -709,7 +637,6 @@ Future<void> _showOrchestrationOptionSheet(
                   if (i > 0) const EcoGroupedDivider(indent: 16),
                   EcoSheetOptionTile(
                     title: options[i].title,
-                    subtitle: options[i].subtitle,
                     selected: options[i].value == selectedValue,
                     onTap: () {
                       HapticFeedback.selectionClick();
@@ -725,89 +652,6 @@ Future<void> _showOrchestrationOptionSheet(
       ),
     ),
   );
-}
-
-class _ComposerSubagentSwitchList extends ConsumerWidget {
-  const _ComposerSubagentSwitchList({
-    required this.fallbackConfig,
-    required this.threadId,
-    required this.snapshot,
-    required this.canEdit,
-    required this.onChanged,
-  });
-
-  final ThreadRuntimeConfigInput fallbackConfig;
-  final String threadId;
-  final ResolvedOrchestrationSnapshot? snapshot;
-  final bool canEdit;
-  final ValueChanged<ThreadRuntimeConfigInput> onChanged;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final runtimeConfig = watchedComposerRuntimeConfig(ref, fallbackConfig);
-    final roles = configuredOrchestrationSubagentRoles(snapshot);
-    if (roles.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-        child: Text(
-          context.l10n.composerNoSubagents,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: ecoColors(context).textMuted),
-        ),
-      );
-    }
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var i = 0; i < roles.length; i++) ...[
-          if (i > 0) const EcoGroupedDivider(indent: 16),
-          Builder(
-            builder: (context) {
-              final role = roles[i];
-              final enabled = isRuntimeSubagentEnabled(
-                runtimeConfig.subagentEnabled,
-                role,
-              );
-              final toggleable =
-                  canEdit && isSubagentToggleable(snapshot, role);
-              final configured = isSubagentConfiguredInSnapshot(snapshot, role);
-              return EcoSheetSwitchTile(
-                title: _subagentRoleLabels[role] ?? role,
-                subtitle: !configured
-                    ? context.l10n.composerOrchestrationNotConfigured
-                    : enabled
-                    ? context.l10n.commonEnabled
-                    : context.l10n.commonDisabled,
-                value: enabled,
-                enabled: toggleable,
-                onChanged: !toggleable
-                    ? null
-                    : (value) {
-                        final next = Map<String, bool>.from(
-                          normalizedRuntimeSubagentEnabled(
-                            runtimeConfig.subagentEnabled,
-                          ),
-                        );
-                        next[role] = value;
-                        persistRuntimeConfig(
-                          ref,
-                          previousConfig: runtimeConfig,
-                          reportFailure: true,
-                          threadId: threadId,
-                          config: runtimeConfig.copyWith(subagentEnabled: next),
-                          onChanged: onChanged,
-                        );
-                      },
-              );
-            },
-          ),
-        ],
-      ],
-    );
-  }
 }
 
 ThreadRuntimeConfigInput watchedComposerRuntimeConfig(
@@ -827,7 +671,26 @@ Future<void> showComposerRouteCategorySheet({
   required ValueChanged<ThreadRuntimeConfigInput> onChanged,
   required String workspacePath,
   required ComposerRouteCategory category,
+  ComposerSubagentDraftScope? subagentDraft,
+  String? coreKind,
 }) {
+  if (category == ComposerRouteCategory.subagents) {
+    return showEcoActionSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => ComposerSubagentSettingsSheet(
+        key: ValueKey(subagentDraft?.draftId ?? threadId),
+        threadId: threadId,
+        canEdit: canEdit,
+        draftScope: subagentDraft,
+        draftRuntime: runtimeConfig,
+        coreKind: coreKind,
+        cachedRoles: configuredOrchestrationSubagents(
+          runtimeConfig.resolvedOrchestrationSnapshot,
+        ),
+      ),
+    );
+  }
   return showEcoActionSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -956,11 +819,6 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
       runtimeConfig.skillsEnabled,
       projectSkillsSettings?.enabledByPath,
     );
-    final snapshot = resolveThreadOrchestrationSnapshot(
-      modelSettings,
-      runtimeConfig,
-    );
-
     final categories = [
       (
         value: ComposerRouteCategory.integrations,
@@ -981,16 +839,6 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
         summary:
             '${skillsEnabled.values.where((value) => value).length}/${skills.length}',
         icon: EcoIcons.skills,
-      ),
-      (
-        value: ComposerRouteCategory.subagents,
-        label: context.l10n.composerSubagents,
-        summary: _firstEnabledSubagentLabel(
-          runtimeConfig,
-          snapshot,
-          context.l10n,
-        ),
-        icon: EcoIcons.subagents,
       ),
     ];
     final selected = categories.firstWhere(
@@ -1092,85 +940,6 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                 key: ValueKey(_selectedCategory),
                 padding: const EdgeInsets.only(bottom: 8),
                 children: [
-                  if (_selectedCategory == ComposerRouteCategory.subagents)
-                    EcoGroupedSection(
-                      label: context.l10n.composerSubagents,
-                      topSpacing: snapshot == null ? 4 : 20,
-                      footer: canEdit
-                          ? null
-                          : context.l10n.composerOrchestrationLocked,
-                      child: Column(
-                        children: [
-                          EcoGroupedTile(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        context.l10n.composerMainAgent,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodyLarge
-                                            ?.copyWith(
-                                              fontSize: 17,
-                                              letterSpacing: -0.2,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        context.l10n.composerAlwaysEnabled,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: ecoColors(
-                                                context,
-                                              ).textMuted,
-                                            ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: ecoColors(context).statusAllowBg,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    child: Text(
-                                      context.l10n.commonEnable,
-                                      style: TextStyle(
-                                        color: ecoColors(
-                                          context,
-                                        ).statusAllowText,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const EcoGroupedDivider(indent: 16),
-                          _ComposerSubagentSwitchList(
-                            fallbackConfig: fallbackConfig,
-                            threadId: threadId,
-                            snapshot: snapshot,
-                            canEdit: canEdit,
-                            onChanged: onChanged,
-                          ),
-                        ],
-                      ),
-                    ),
                   if (_selectedCategory == ComposerRouteCategory.integrations &&
                       integrationsLoading)
                     _ComposerRouteEmptyState(
@@ -1577,19 +1346,6 @@ class _ComposerRouteCategoryTile extends StatelessWidget {
       ),
     );
   }
-}
-
-String _firstEnabledSubagentLabel(
-  ThreadRuntimeConfigInput runtimeConfig,
-  ResolvedOrchestrationSnapshot? snapshot,
-  AppLocalizations l10n,
-) {
-  for (final role in configuredOrchestrationSubagentRoles(snapshot)) {
-    if (isRuntimeSubagentEnabled(runtimeConfig.subagentEnabled, role)) {
-      return _subagentRoleLabels[role] ?? role;
-    }
-  }
-  return l10n.composerNotEnabled;
 }
 
 class ComposerAuxiliaryModelSection extends ConsumerWidget {
@@ -2004,7 +1760,7 @@ const composerCoreKindOptions = [
   (value: 'claude', label: 'Claude Code', badge: null, icon: EcoIcons.agent),
   (value: 'codex', label: 'Codex', badge: null, icon: EcoIcons.terminalSquare),
   (value: 'pi', label: 'π', badge: null, icon: EcoIcons.pi),
-  (value: 'acp', label: 'Cursor', badge: 'ACP', icon: EcoIcons.agent),
+  (value: 'acp', label: 'Grok', badge: 'ACP', icon: EcoIcons.agent),
 ];
 
 Map<String, bool> _deriveComposerSkillsEnabled(
@@ -2270,147 +2026,6 @@ Future<void> persistProjectOrchestrationSelection(
   }
 }
 
-class ComposerOrchestrationControl extends ConsumerWidget {
-  const ComposerOrchestrationControl({
-    super.key,
-    required this.runtimeConfig,
-    required this.threadId,
-    required this.canEdit,
-    required this.onChanged,
-    this.compact = true,
-  });
-
-  final ThreadRuntimeConfigInput runtimeConfig;
-  final String threadId;
-  final bool canEdit;
-  final ValueChanged<ThreadRuntimeConfigInput> onChanged;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final modelSettings = ref.watch(modelSettingsProvider).valueOrNull;
-    final snapshot = resolveThreadOrchestrationSnapshot(
-      modelSettings,
-      runtimeConfig,
-    );
-    final enabledCount = countEnabledSubagents(runtimeConfig.subagentEnabled);
-    final totalCount = countConfiguredSubagents(snapshot);
-    final summary = totalCount > 0
-        ? '$enabledCount/$totalCount'
-        : '$enabledCount';
-
-    return ComposerContextTrigger(
-      icon: EcoIcons.subagents,
-      label: compact
-          ? summary
-          : context.l10n.composerOrchestrationSummary(summary),
-      enabled: canEdit,
-      compact: compact,
-      onTap: canEdit
-          ? () => _showOrchestrationSheet(
-              context,
-              ref,
-              runtimeConfig: runtimeConfig,
-              threadId: threadId,
-              snapshot: snapshot,
-              onChanged: onChanged,
-            )
-          : null,
-    );
-  }
-
-  Future<void> _showOrchestrationSheet(
-    BuildContext context,
-    WidgetRef ref, {
-    required ThreadRuntimeConfigInput runtimeConfig,
-    required String threadId,
-    required ResolvedOrchestrationSnapshot? snapshot,
-    required ValueChanged<ThreadRuntimeConfigInput> onChanged,
-  }) async {
-    await showEcoActionSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => EcoSheetScaffold(
-        title: context.l10n.composerSubagentOrchestration,
-        subtitle: context.l10n.composerSubagentOrchestrationSubtitle,
-        maxHeightFactor: 0.7,
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.only(bottom: 8),
-          children: [
-            EcoGroupedSection(
-              label: context.l10n.composerAgents,
-              topSpacing: 4,
-              child: Column(
-                children: [
-                  EcoGroupedTile(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                context.l10n.composerMainAgent,
-                                style: Theme.of(context).textTheme.bodyLarge
-                                    ?.copyWith(
-                                      fontSize: 17,
-                                      letterSpacing: -0.2,
-                                    ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                context.l10n.composerAlwaysEnabled,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      color: ecoColors(context).textMuted,
-                                    ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: ecoColors(context).statusAllowBg,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            child: Text(
-                              context.l10n.commonEnable,
-                              style: TextStyle(
-                                color: ecoColors(context).statusAllowText,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const EcoGroupedDivider(indent: 16),
-                  _ComposerSubagentSwitchList(
-                    fallbackConfig: runtimeConfig,
-                    threadId: threadId,
-                    snapshot: snapshot,
-                    canEdit: canEdit,
-                    onChanged: onChanged,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class ComposerRouteSummary extends ConsumerWidget {
   const ComposerRouteSummary({
     super.key,
@@ -2500,11 +2115,14 @@ class ComposerRouteSummary extends ConsumerWidget {
       coreKind,
       resolvedSnapshot: snapshot,
     );
+    final showGrokQuota =
+        isAcp && (acpAgentId == 'cursor' || acpAgentId == null);
     final showAntigravityQuota =
         antigravityAccountId != null && antigravityAccountId.isNotEmpty;
     final showRing =
         showCodexQuota ||
         showAntigravityQuota ||
+        showGrokQuota ||
         ((showContextUsage || showBilling) &&
             (showContextUsage ? contextSnapshot != null : billing != null));
 
@@ -2556,6 +2174,7 @@ class ComposerRouteSummary extends ConsumerWidget {
               showContextUsage: showContextUsage,
               showBilling: showBilling,
               showCodexQuota: showCodexQuota,
+              grokThreadId: showGrokQuota ? threadId : null,
               showAntigravityQuota: showAntigravityQuota,
               antigravityAccountId: antigravityAccountId,
               antigravityLoginGeneration:
@@ -2570,6 +2189,8 @@ class ComposerRouteSummary extends ConsumerWidget {
                 contextSnapshot?.error ??
                 (showCodexQuota
                     ? context.l10n.codexQuotaTitle
+                    : showGrokQuota
+                    ? context.l10n.grokQuotaTitle
                     : showAntigravityQuota
                     ? context.l10n.antigravityQuotaTitle
                     : [
@@ -2584,6 +2205,8 @@ class ComposerRouteSummary extends ConsumerWidget {
                   )
                 : showCodexQuota
                 ? const ComposerQuotaBars()
+                : showGrokQuota
+                ? ComposerGrokQuotaBars(threadId: threadId)
                 : showAntigravityQuota
                 ? ComposerAntigravityQuotaBars(
                     accountId: antigravityAccountId,
@@ -2763,7 +2386,7 @@ class _HarnessSelector extends StatelessWidget {
     (harness: (coreKind: 'pi', acpAgentId: null), label: 'π', asset: 'pi'),
     (
       harness: (coreKind: 'acp', acpAgentId: 'cursor'),
-      label: 'Cursor',
+      label: 'Grok',
       asset: 'cursor',
     ),
     (
@@ -2930,7 +2553,7 @@ class _ComposerAcpModelControlState
         : resolveAcpModelDisplayName(
             models,
             selectedModelId,
-            defaultName: isAntigravity ? 'Antigravity' : 'Cursor',
+            defaultName: isAntigravity ? 'Antigravity' : 'Grok',
           );
     final fullModelName = selectedModelId?.trim().isNotEmpty == true
         ? selectedModelId!.trim()
@@ -3752,6 +3375,12 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
     final selected = resolveThreadMainModel(runtimeConfig);
     final modelId = selected?.modelId ?? '';
     final effort = selected?.thinkingEffort ?? 'low';
+    final login = coreKind == 'codex' && selected?.providerId == 'openai';
+    final persistent = login && selected?.persistentMode == true;
+    final fast =
+        login &&
+        (selected?.serviceTier == 'fast' ||
+            selected?.serviceTier == 'ultrafast');
     final eco = ecoColors(context);
     final labelStyle = Theme.of(context).textTheme.labelSmall?.copyWith(
       fontSize: 14,
@@ -3765,6 +3394,14 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (fast) ...[
+              ComposerSpeedIcon(
+                ultrafast: selected?.serviceTier == 'ultrafast',
+                size: 14,
+                color: eco.accentText,
+              ),
+              const SizedBox(width: 3),
+            ],
             Flexible(
               child: Text(
                 modelId.isEmpty
@@ -3779,10 +3416,13 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
             ),
             if (modelId.isNotEmpty) ...[
               const SizedBox(width: 4),
-              Text(
-                composerThinkingEffortLabel(effort, context.l10n),
-                style: labelStyle?.copyWith(color: eco.accentText),
-              ),
+              if (persistent)
+                Icon(EcoIcons.persistentMode, size: 16, color: eco.accentText)
+              else
+                Text(
+                  composerThinkingEffortLabel(effort, context.l10n),
+                  style: labelStyle?.copyWith(color: eco.accentText),
+                ),
             ],
           ],
         ),
@@ -3792,7 +3432,14 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
       button: canEdit,
       label: modelId.isEmpty
           ? context.l10n.composerSelectModel
-          : '$modelId ${composerThinkingEffortLabel(effort, context.l10n)}',
+          : [
+              modelId,
+              if (fast) selected!.serviceTier!,
+              if (persistent)
+                context.l10n.composerPersistentMode
+              else
+                composerThinkingEffortLabel(effort, context.l10n),
+            ].join(' '),
       child: canEdit
           ? EcoPressable(
               borderRadius: BorderRadius.circular(8),

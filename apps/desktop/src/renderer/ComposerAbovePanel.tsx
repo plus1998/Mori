@@ -23,6 +23,7 @@ export function ComposerAbovePanel({
   width,
   align = "start",
   fixedHeight,
+  fitWindow = false,
   minHeight = 80,
   gap = 10,
   children,
@@ -39,6 +40,7 @@ export function ComposerAbovePanel({
   align?: "start" | "end";
   zIndex?: number | undefined;
   fixedHeight?: number;
+  fitWindow?: boolean;
   minHeight?: number;
   gap?: number;
   onClose(): void;
@@ -56,6 +58,7 @@ export function ComposerAbovePanel({
           align,
           prefer: "above",
           minHeight,
+          fitWindow,
           ...(fixedHeight !== undefined ? { fixedHeight } : {}),
           gap,
         }),
@@ -70,7 +73,7 @@ export function ComposerAbovePanel({
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [anchorRef, width, align, fixedHeight, minHeight, gap]);
+  }, [anchorRef, width, align, fixedHeight, fitWindow, minHeight, gap]);
   useEffect(() => {
     if (!autoFocus) return;
     const panel = panelRef.current;

@@ -1,6 +1,10 @@
 {
+  "composerPersistentMode": "Persistent mode",
+  "composerPersistentHint": "Persistent mode keeps working on the task and may use more tokens. Changes apply from the next turn.",
   "composerFastHint": "Faster responses with higher account usage. Changes apply from the next turn.",
   "composerFastUnavailable": "Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.",
+  "composerStandardSpeed": "Standard",
+  "composerUltrafastUnavailable": "Ultrafast is unavailable for this account and model. Choose another speed.",
   "activityNamedShowMediaToUser": "Show media to user",
   "mediaPlay": "Play",
   "mediaPause": "Pause",
@@ -256,6 +260,7 @@
   "approvalIgnore": "Ignore",
   "approvalExecutePlan": "Execute plan ↵",
   "approvalSubmitEnter": "Submit ↵",
+  "approvalReviewEvidence": "Review evidence",
   "approvalAutoReviewFailedTitle": "Automatic approval declined",
   "approvalAutoReviewFailedHint": "Read the reviewer’s risk explanation before approving.",
   "approvalAutoReviewErrorTitle": "Automatic approval request failed",
@@ -272,11 +277,11 @@
   "composerPlusFileHint": "Upload a file from this device or a cloud drive",
   "composerPlusScheduleHint": "Send later or repeat in this conversation",
   "composerPlusFirstMessageHint": "Send the first message at a scheduled time",
-  "composerPlusConfigHint": "Main agent, prompt, subagents and models",
+  "composerPlusConfigHint": "Main agent, prompt and models",
   "composerPlusIntegrationsHint": "Built-in browser, computer use and more",
   "composerPlusMcpHint": "Connect external services and tools",
   "composerPlusSkillsHint": "Choose skills for this conversation",
-  "composerPlusSubagentsHint": "View subagents and their enabled status",
+  "composerPlusSubagentsHint": "Choose roles and models for this conversation",
   "composerPlusEnabled": "Enabled",
   "composerPlusBack": "Back to menu",
   "composerPrimaryAgent": "Main agent",
@@ -435,7 +440,7 @@
   "bashReviewAlways": "Request approval",
   "bashReviewAlwaysDescription": "Always ask before editing files outside the workspace or accessing the internet",
   "bashReviewAuto": "Approve for me",
-  "bashReviewAutoDescription": "Use the approval model; ask you when risk is detected or review fails",
+  "bashReviewAutoDescription": "Relevant workspace file contents may be sent to the approval model. You decide if a risk is flagged or review fails.",
   "bashReviewAllowAll": "Full access",
   "bashReviewAllowAllDescription": "Unrestricted access to the internet and any file on your computer",
   "bashReviewAllowAllConfirm": "Full access auto-allows internet and local-file actions without asking you each time. Continue?",
@@ -859,19 +864,19 @@
   "composerReasoningHigh": "High",
   "composerReasoningExtraHigh": "Extra high",
   "composerReasoningMaximum": "Max",
-  "composerNoSubagents": "The current orchestration has no subagents",
+  "composerNoSubagents": "No enabled roles reported for this session",
   "composerOrchestrationNotConfigured": "Orchestration not configured",
   "composerModel": "Model",
-  "composerAcpModelHint": "Models come from Cursor Agent CLI",
-  "composerAcpModelDefault": "Cursor default",
+  "composerAcpModelHint": "Models come from Grok CLI",
+  "composerAcpModelDefault": "Grok default",
   "composerAntigravityModelDefault": "Antigravity default",
   "composerAntigravityAccountLocked": "Account is locked for this session",
   "composerAntigravityAccountDisconnected": "Not signed in",
   "composerAntigravityAccountUnavailable": "Unavailable account",
   "composerRefreshModels": "Refresh models",
-  "composerAcpModelDefaultHint": "Same as Cursor CLI's current configuration",
+  "composerAcpModelDefaultHint": "Same as Grok CLI's current configuration",
   "composerAcpModelCurrent": "Current",
-  "composerAcpModelLoadFailed": "Could not load models from Cursor Agent CLI",
+  "composerAcpModelLoadFailed": "Could not load models from Grok CLI",
   "composerAuxiliaryModel": "Auxiliary model",
   "composerAuxiliaryModelHint": "Used for titles and Git commit messages",
   "composerAuxiliaryModelManualFallback": "Sending remains available; titles are not generated and reviews use manual mode",
@@ -881,7 +886,7 @@
   "composerVisionModelFollowMain": "Uses the current main model for vision when unset",
   "composerVisionModelNeedsMainAgent": "Configure the main Agent before selecting a vision model",
   "composerAuxiliaryModelHintAcp": "Used for title generation and automatic command approval",
-  "composerVisionModelHintAcp": "Used by the image_view tool; falls back to the Cursor model when unset",
+  "composerVisionModelHintAcp": "Used by the image_view tool; falls back to the Grok model when unset",
   "composerCoreKind": "Harness",
   "auxiliaryModelRequiredForAutoReview": "Configure an approval model before enabling automatic reviews",
   "auxiliaryModelAutoReviewFallback": "No approval model is configured. Switched to manual review and continued sending",
@@ -892,25 +897,14 @@
   "composerVision": "Vision",
   "composerNone": "None",
   "composerOrchestration": "Orchestration",
-  "composerSubagents": "Subagents",
+  "composerSubagents": "SubAgents",
   "composerOrchestrationComponents": "Orchestration components",
   "composerSessionOnly": "Settings apply only to this session",
   "composerRuntimeCore": "Harness",
   "composerRuntimeCoreLocked": "The Harness is locked for this session",
-  "composerOrchestrationLocked": "Orchestration cannot be edited for this session",
   "composerMainAgent": "Profile",
   "composerMainAgentPrompt": "Prompt",
   "composerBuiltinMainAgentPrompt": "Follow built-in agent prompt",
-  "composerNoSubagentOrchestration": "No subagents",
-  "composerAgentsCount": "{count} agents",
-  "@composerAgentsCount": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "composerAlwaysEnabled": "Always enabled",
   "composerMcpDisabledHint": "When disabled, this session will not call tools from this server",
   "composerNoSwitchableAgent": "No switchable Agent is available for this session",
   "composerNoSwitchableModel": "The current orchestration has no switchable models",
@@ -930,8 +924,41 @@
   "composerSelectOrchestration": "Select orchestration",
   "composerSelectOrchestrationSelection": "Select orchestration",
   "composerOrchestrationSummary": "Orchestration {summary}",
-  "composerSubagentOrchestration": "Subagents",
-  "composerSubagentOrchestrationSubtitle": "Control which subagents this session can call",
+  "composerSessionSubagentsReadOnly": "Last reported roles (read-only).",
+  "composerSubagentDraftChooseProject": "Choose a project to configure SubAgents for this draft.",
+  "composerSubagentDraftOnly": "Only this draft. Project defaults stay unchanged.",
+  "composerSubagentDraftSaved": "Saved to this draft. Applies to its first message.",
+  "composerSubagentDraftRestore": "Use project defaults",
+  "composerSubagentDraftReview": "The project, SubAgents, or main model changed. Review and save these selections again.",
+  "composerSubagentDisconnected": "Connect to the desktop to change Subagents.",
+  "composerSubagentLoadFailed": "Could not read Subagents from the desktop.",
+  "composerSubagentUpgradeHost": "Update the desktop app to edit Subagents here.",
+  "composerSubagentHarnessManaged": "This Harness manages its own roles. They cannot be configured here.",
+  "composerSubagentWaitForIdle": "Wait for this conversation to finish its current run before editing.",
+  "composerSubagentCodexReadOnly": "This Codex conversation cannot reload its role list now. Wait for it to become idle or start a new conversation.",
+  "composerSubagentSavedNextTurn": "Saved. Codex will apply the changes on the next turn that can delegate.",
+  "composerSubagentPendingCodex": "The saved changes are waiting for a turn that can delegate.",
+  "composerSubagentApplyFailed": "Codex could not apply the saved configuration.",
+  "composerSubagentSaved": "Saved to this conversation.",
+  "composerSubagentSaveFailed": "The desktop did not save these changes. Check the selection and try again.",
+  "composerSubagentSaveConflict": "The desktop has a newer configuration. Review it before making more changes.",
+  "composerSubagentSaveUncertain": "Could not verify the save. Reload from the desktop before editing again.",
+  "composerSubagentNoAvailableRoles": "No roles are available for this conversation.",
+  "composerSubagentLoginCatalogLoading": "The current Codex Login account’s model list is not loaded. Refresh or follow the main model.",
+  "composerSubagentLoadOauth": "Load models for {account}",
+  "composerSubagentRestore": "Restore the last applied configuration",
+  "composerSubagentFollowMain": "Follow main model",
+  "composerSubagentModel": "Subagent model",
+  "composerSubagentModelDefault": "Model default",
+  "composerSubagentDisableShell": "Disable shell for this role",
+  "composerSubagentCodexBuiltin": "Built into Codex",
+  "composerSubagentRemovedRole": "Removed role",
+  "composerSubagentMinimal": "Minimal",
+  "composerSubagentClaudeContext": "Claude requires at least 100k tokens of context on both models and in the global limit.",
+  "composerSubagentLoginAccount": "Use a model from this conversation’s Codex Login account.",
+  "composerSubagentEffortUnavailable": "Choose a reasoning level confirmed for this model.",
+  "composerSubagentRouteUnavailable": "This route is unavailable. Choose another one or turn off this role.",
+  "@composerSubagentLoadOauth": {"placeholders": {"account": {"type": "String"}}},
   "composerAgents": "Agents",
   "composerContext": "Context",
   "followUpReorder": "Drag to reorder messages",
@@ -1050,10 +1077,10 @@
   "markdownTableRotateLandscape": "Landscape view",
   "markdownTableRotatePortrait": "Portrait view",
   "composerApprovalModel": "Approval model",
-  "composerApprovalModelHint": "Used for automatic tool reviews; supports chat models and SystemOne (Jev)",
+  "composerApprovalModelHint": "Select a chat model for automatic reviews. It can inspect workspace files on demand.",
   "composerApprovalModelManualFallback": "Configure an approval model to enable automatic reviews",
   "composerApprovalModelNeedsMainAgent": "Configure the main Agent before selecting an approval model",
-  "composerApprovalModelHintAcp": "Used for automatic tool reviews; supports chat models and SystemOne (Jev)",
+  "composerApprovalModelHintAcp": "Select a chat model for automatic reviews. It can inspect workspace files on demand.",
   "schedulingContent": "Content",
   "schedulingTiming": "When to run",
   "schedulingAdvanced": "Advanced",
@@ -1503,6 +1530,15 @@
   },
   "multiAgentsMembersUnavailable": "Some native subagents are unavailable in this session",
   "multiAgentsLoadFailed": "Unable to load Multi-Agents status",
+  "grokQuotaTitle": "Grok account usage",
+  "grokQuotaTotal": "Monthly total",
+  "grokQuotaAuto": "Grok models",
+  "grokQuotaApi": "Other models",
+  "grokQuotaNoAccount": "No Grok account assigned",
+  "grokQuotaLogin": "Authorize and enable the Grok account on your desktop to refresh usage.",
+  "grokQuotaUnavailable": "Grok usage unavailable",
+  "grokQuotaTimeout": "Grok usage request timed out",
+  "grokQuotaFailed": "Grok usage request failed",
   "antigravityQuotaTitle": "Antigravity account quota",
   "antigravityQuotaWeekly": "Weekly quota",
   "antigravityQuotaModelUnavailable": "No quota bucket for the current model",
@@ -1525,5 +1561,99 @@
   "liveActivityAndroidPromotion": "Status bar Live Updates",
   "liveActivityAndroidPromotionAction": "Enable",
   "liveActivityAndroidReplyPreviewSubtitle": "Show a preview of the final reply in the completion notification.",
-  "liveActivityAndroidStop": "Stop live notification"
+  "liveActivityAndroidStop": "Stop live notification",
+  "settingsAboutAndUpdates": "About & Updates",
+  "settingsCheckForUpdates": "Check for updates",
+  "settingsCurrentVersion": "Current version",
+  "updateBadgeFound": "v{version} available",
+  "@updateBadgeFound": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateStatusChecking": "Checking…",
+  "updateStatusUpToDate": "Up to date",
+  "updateStatusDownloading": "Downloading {percent}%",
+  "@updateStatusDownloading": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "updateStatusPatching": "Applying patch…",
+  "updateStatusReady": "Ready",
+  "updateSheetTitleAvailable": "New Mori update available",
+  "updateSheetTitlePreparing": "Preparing update",
+  "updateSheetTitleReady": "Update ready",
+  "updateSheetTitlePermission": "Install permission needed",
+  "updateChipPatch": "Delta patch · {size}",
+  "@updateChipPatch": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateChipPatchAbi": "{abi} delta patch",
+  "@updateChipPatchAbi": {
+    "placeholders": {
+      "abi": {
+        "type": "String"
+      }
+    }
+  },
+  "updateChipFullApk": "{abi} APK · {size}",
+  "@updateChipFullApk": {
+    "placeholders": {
+      "abi": {
+        "type": "String"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateNotesTitle": "What's new",
+  "updateNotesEmpty": "Includes stability and experience improvements.",
+  "updateActionLater": "Later",
+  "updateActionUpdateNow": "Update now ({size})",
+  "@updateActionUpdateNow": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateActionRetry": "Retry ({size})",
+  "@updateActionRetry": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateActionBackground": "Background",
+  "updateActionCancel": "Cancel",
+  "updateActionInstallNow": "Install now",
+  "updateActionOpenSettings": "Open settings",
+  "updateStageDownloadingPatch": "Downloading delta patch…",
+  "updateStagePatching": "Building updated APK…",
+  "updateStageFallbackFull": "Patch failed, switching to full APK…",
+  "updateStageDownloadingFull": "Downloading full APK…",
+  "updateStageVerifying": "Verifying package integrity…",
+  "updateProgressFooter": "Auto-verifies and installs when done",
+  "updateReadyBanner": "Package verified with SHA-256. Tap Install now to continue.",
+  "updatePermissionBody": "Android requires \"Install unknown apps\" permission for Mori to install updates. Enable it in settings and return here to continue.",
+  "updateSnackUpToDate": "Mori is already up to date.",
+  "updateErrorTimeout": "Update request timed out. Please try again.",
+  "updateErrorNetwork": "Unable to reach GitHub update feed. Check your network connection.",
+  "updateErrorInvalidFeed": "Update feed metadata is invalid. Please try again later.",
+  "updateErrorUnsupportedAbi": "No compatible APK is available for this device architecture.",
+  "updateErrorDownloadFailed": "Failed to download the update package. Please try again.",
+  "updateErrorVerificationFailed": "Update integrity check failed. Please try again.",
+  "updateErrorInstallFailed": "Unable to open the Android installer. Please try again.",
+  "updateErrorGeneric": "Update failed. Please try again."
 }

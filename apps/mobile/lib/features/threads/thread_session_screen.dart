@@ -20,6 +20,7 @@ import '../../core/models/scheduling_models.dart';
 import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_models.dart';
+import '../../core/models/thread_subagent_settings.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/acp_models.dart';
 import '../../core/providers/app_providers.dart';
@@ -145,6 +146,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   void didUpdateWidget(covariant ThreadSessionScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.threadId != widget.threadId) {
+      _clearSubagentDraft();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (_isLanding) {
@@ -229,6 +231,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
   @override
   void dispose() {
+    _clearSubagentDraft();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(sessionWakeLock.disable());
     _imageDisplayGalleryController.dispose();
@@ -376,7 +379,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final workspacePath = thread?.workspacePath ?? '';
     final projectName = workspacePath.isEmpty
         ? null
-        : (ref.watch(projectWorkspaceContextProvider).valueOrNull
+        : (ref
+                  .watch(projectWorkspaceContextProvider)
+                  .valueOrNull
                   ?.projectNames[normalizeProjectPath(workspacePath)] ??
               workspaceDisplayName(workspacePath));
     final landingHero = landingHeroText(
@@ -997,9 +1002,42 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     );
   }
 
+  ComposerSubagentDraftScope? _subagentDraft;
+
+  void _clearSubagentDraft() {
+    _subagentDraft?.invalidate();
+    _subagentDraft = null;
+  }
+
+  ComposerSubagentDraftScope? _landingSubagentDraft(
+    String? host,
+    String workspace,
+  ) {
+    final existing = _subagentDraft;
+    if (host == null &&
+        existing?.workspacePath == workspace &&
+        existing?.coreKind == _coreKind) {
+      return existing;
+    }
+    if (host == null ||
+        workspace.isEmpty ||
+        !const {'codex', 'claude', 'pi'}.contains(_coreKind)) {
+      _clearSubagentDraft();
+      return null;
+    }
+    if (existing?.matches(host, workspace, _coreKind) == true) return existing;
+    _clearSubagentDraft();
+    return _subagentDraft = ComposerSubagentDraftScope(
+      hostId: host,
+      workspacePath: workspace,
+      coreKind: _coreKind,
+    );
+  }
+
   Widget _buildLanding(BuildContext context) {
     ref.listen(selectedDesktopIdProvider, (previous, next) {
       if (previous != null && previous != next) {
+        _clearSubagentDraft();
         ref.read(runtimeConfigProvider.notifier).state = null;
         _runtimeConfigScope = null;
         unawaited(_initLandingRuntimeConfig());
@@ -1010,11 +1048,16 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         ref.watch(selectedProjectPathProvider).valueOrNull ?? '';
     ref.listen(selectedProjectPathProvider, (previous, next) {
       if (previous?.valueOrNull != next.valueOrNull) {
+        _clearSubagentDraft();
         ref.read(runtimeConfigProvider.notifier).state = null;
         _runtimeConfigScope = null;
         unawaited(_initLandingRuntimeConfig());
       }
     });
+    final subagentDraft = _landingSubagentDraft(
+      ref.watch(desktopRpcProvider)?.desktopDeviceId,
+      workspacePath,
+    );
     final modelSettings = ref.watch(modelSettingsProvider);
     final workflow = ref.watch(workflowSettingsProvider);
     final mcpSettings = ref.watch(mcpSettingsProvider);
@@ -1152,6 +1195,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             attachments: _attachments,
                             runtimeConfig: runtimeConfig,
                             threadId: '',
+                            subagentDraft: subagentDraft,
                             isRunning: false,
                             sendBusy: _starting,
                             hasActivity: false,
@@ -1166,6 +1210,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                 setState(() => _attachments.removeAt(index)),
                             onSend: _startNewThread,
                             onScheduledThreadCreated: (threadId) {
+                              _clearSubagentDraft();
                               unawaited(
                                 ref.read(threadListProvider.notifier).refresh(),
                               );
@@ -1189,8 +1234,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                   _saveDefaultHarness(
                                     'acp',
                                     acpAgentId: 'antigravity',
-                                    antigravityAccountId:
-                                        config.antigravityAccountId!.trim(),
+                                    antigravityAccountId: config
+                                        .antigravityAccountId!
+                                        .trim(),
                                   ),
                                 );
                               }
@@ -1434,8 +1480,22 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
   }
 
+  // Sending already dismisses the keyboard on tap. A late acknowledgement
+  // must not unfocus the next edit or clear text typed while awaiting the PC.
+  void _finishSubmittedDraft(
+    String submittedPrompt,
+    List<PromptImageAttachment>? submittedImages,
+  ) {
+    if (!mounted) return;
+    if (_promptController.prompt == submittedPrompt) _promptController.clear();
+    if (submittedImages != null) {
+      setState(() => _attachments.removeWhere(submittedImages.contains));
+    }
+  }
+
   Future<void> _startNewThread() async {
-    final prompt = _promptController.prompt.trim();
+    final submittedPrompt = _promptController.prompt;
+    final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;
     if (_starting) return;
 
@@ -1445,6 +1505,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final modelSettings = ref.read(modelSettingsProvider).valueOrNull;
     if (rpc == null || workspacePath == null || workspacePath.isEmpty) return;
     if (runtimeConfig == null) return;
+    final coreKind = _coreKind;
+    final draft = _landingSubagentDraft(rpc.desktopDeviceId, workspacePath);
+    final draftSubagents = draft?.selection;
     if (!isThreadRuntimeConfigReady(
       modelSettings,
       runtimeConfig,
@@ -1527,10 +1590,21 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           parseComposerPrompt(
             prompt,
           ).any((part) => part.kind == 'plan' && part.id == planId);
+      if (!mounted ||
+          (draftSubagents != null &&
+              (!draft!.isActive ||
+                  draft.hostId !=
+                      ref.read(desktopRpcProvider)?.desktopDeviceId ||
+                  workspacePath !=
+                      ref.read(selectedProjectPathProvider).valueOrNull ||
+                  coreKind != _coreKind))) {
+        return;
+      }
       final thread = await rpc.startThread(
         workspacePath: workspacePath,
         prompt: prompt,
-        coreKind: _coreKind,
+        coreKind: coreKind,
+        draftSubagents: draftSubagents,
         planExecutionId: hasPlanReference ? planId : null,
         attachments: stagedAttachments,
         runtimeConfig: sendRuntimeConfig,
@@ -1538,8 +1612,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       ref.read(threadSessionSeedProvider.notifier).state = thread;
       ref.read(threadListProvider.notifier).upsertThread(thread);
       ref.invalidate(projectWorkspaceContextProvider);
-      _promptController.clear();
-      _attachments.clear();
+      if (identical(_subagentDraft, draft)) _clearSubagentDraft();
+      _finishSubmittedDraft(submittedPrompt, stagedAttachments);
       if (mounted) {
         context.go(
           '/threads/${thread.id}',
@@ -1936,7 +2010,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     ThreadRuntimeConfigInput runtimeConfig, {
     FollowUpDeliveryMode? deliveryMode,
   }) async {
-    final prompt = _promptController.prompt.trim();
+    final submittedPrompt = _promptController.prompt;
+    final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;
     if (_sendBusy || _followUpBusy) return;
     final rpc = ref.read(desktopRpcProvider);
@@ -1981,11 +2056,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             attachments: stagedAttachments,
             deliveryMode: deliveryMode,
           );
-          FocusManager.instance.primaryFocus?.unfocus();
-          _promptController.clear();
-          if (mounted) {
-            setState(() => _attachments.clear());
-          }
+          _finishSubmittedDraft(submittedPrompt, stagedAttachments);
         }
         await _refreshFollowUps();
       } else {
@@ -2069,11 +2140,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 ?.map((attachment) => attachment.toWireJson())
                 .toList(),
           );
-          FocusManager.instance.primaryFocus?.unfocus();
-          _promptController.clear();
-          if (mounted) {
-            setState(() => _attachments.clear());
-          }
+          _finishSubmittedDraft(submittedPrompt, stagedAttachments);
         } finally {
           if (mounted) {
             setState(() => _sendBusy = false);
@@ -2213,6 +2280,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       }
     }
   }
+
   Future<void> _navigateToMultiAgentsThread(String targetThreadId) async {
     if (targetThreadId == widget.threadId) return;
     try {

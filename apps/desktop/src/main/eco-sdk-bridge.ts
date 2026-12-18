@@ -6,9 +6,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import http from "node:http";
 import {
+  CODEX_PROJECT_GATEWAY_HEADER, codexProjectGatewayCandidateMatches, sanitizeBoundCodexChildBody,
+  type ProjectGatewayAdmission,
+} from "./codex-project-gateway-routes";
+import {
   CODEX_TURN_METADATA_HEADER,
   dispatchNodeRequest,
   type EcoGatewayServer,
+  type GatewayProvider,
   GATEWAY_AGENT_CORE_HEADER,
   GATEWAY_LOGICAL_REQUEST_ID_HEADER,
   GATEWAY_PROVIDER_ID_HEADER,
@@ -19,6 +24,7 @@ import {
   parseCodexTurnMetadataHeader,
   readGatewayAgentCore,
   type UpstreamKind,
+  stripManagedClaudeLocalHeaders,
 } from "@eco/gateway";
 import type { CodexTurnRouteRegistry } from "@eco/runtime";
 import {
@@ -28,10 +34,12 @@ import {
 } from "@eco/shared";
 import type { UpstreamAgentCore } from "../shared/ipc";
 import { isEcoSdkModelAlias } from "../shared/model-id";
+import { fingerprintGitCommitRoute, GIT_COMMIT_ROUTE_LOCK_HEADER } from "./git-commit-route-lock";
 import {
   ECO_BRIDGE_BINDING_ID_HEADER,
   ECO_BRIDGE_RUN_ATTEMPT_ID_HEADER,
   extractClaudeBridgeCredential,
+  globalClaudeBridgeBindingRegistry,
   redactClaudeBridgeSecret,
 } from "./claude-bridge-binding";
 
@@ -70,6 +78,7 @@ export interface EcoSdkBridgeOptions {
   prepareClaudeMessages?: (input: {
     path: string;
     requestUrl?: string;
+    signal?: AbortSignal;
     method: string;
     body: Record<string, unknown>;
     model: string | undefined;
@@ -87,6 +96,8 @@ export interface EcoSdkBridgeOptions {
         bridgeBindingId?: string;
         runAttemptId?: string;
         logicalRequestId?: string;
+        managedGatewayProvider?: GatewayProvider;
+        managedCandidateId?: string;
         /** Release request lease after the gateway response settles. */
         releaseLease?: () => void;
       }
@@ -122,6 +133,9 @@ export interface EcoSdkBridgeOptions {
   handleCompact?: (request: Request) => Response | Promise<Response>;
   /** Map Codex app-server thread id → Eco desktop thread id for gateway lifecycle / billing join. */
   resolveEcoThreadIdFromCodex?: (codexThreadId: string) => string | undefined;
+  admitCodexProjectRoute?: (input: {
+    token: string | null; headers: Headers; model: string | undefined; signal: AbortSignal;
+  }) => Promise<ProjectGatewayAdmission>;
   onLog?: BridgeLogFn;
 }
 
@@ -211,24 +225,37 @@ export function buildEcoBridgeCompactInterceptResponse(requestBody?: { model?: u
 export function createEcoSdkBridgeHandler(
   options: EcoSdkBridgeOptions,
 ): (request: Request) => Promise<Response> {
-  const onLog = options.onLog ?? defaultLog;
+  const log = options.onLog ?? defaultLog;
 
   return async (request: Request) => {
+    const onLog = request.headers.get("x-eco-omit-log-content") === "1" ? () => {} : log;
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
+    const boundClaude = globalClaudeBridgeBindingRegistry.getByCredential(extractClaudeBridgeCredential(request.headers));
+    if (boundClaude?.managedClaude && !(request.method === "GET" && path === "/v1/models") &&
+        !(request.method === "POST" && (path === "/v1/messages" || path === "/v1/messages/count_tokens"))) {
+      return Response.json({ type: "error", error: {
+        type: "invalid_request_error", code: "claude_route_face_unsupported",
+        message: "Claude 托管会话只接受 Messages 请求。",
+      } }, { status: 400 });
+    }
+
     if (request.method === "POST" && (path === "/v1/responses/compact" || path === "/responses/compact")) {
-      onLog("POST compact intercepted (Mori Bridge owns compaction; Mori compact runs out-of-band)");
-      if (options.handleCompact) {
-        return options.handleCompact(request);
-      }
-      let body: { model?: unknown } | undefined;
-      try {
-        body = (await request.json()) as { model?: unknown };
-      } catch {
-        body = undefined;
-      }
-      return buildEcoBridgeCompactInterceptResponse(body);
+      // Keep the historical no-metadata probe/interception for old clients.
+      // An actual native compact operation must use its real route, not a fake success.
+      return forwardWithResolvedRoute(request, "responses", path, options, onLog, body => {
+        onLog("POST compact intercepted (Mori Bridge owns compaction; Mori compact runs out-of-band)");
+        if (options.handleCompact) {
+          const headers = new Headers(request.headers);
+          headers.delete(CODEX_PROJECT_GATEWAY_HEADER);
+          headers.delete("content-length");
+          return options.handleCompact(new Request(request.url, {
+            method: request.method, headers, body: JSON.stringify(body), signal: request.signal,
+          }));
+        }
+        return buildEcoBridgeCompactInterceptResponse(body);
+      });
     }
 
     // Claude SDK models catalog: product aliases, not gateway concrete models.
@@ -281,12 +308,15 @@ async function forwardWithResolvedRoute(
   path: string,
   options: EcoSdkBridgeOptions,
   onLog: BridgeLogFn,
+  legacyCompact?: (body: Record<string, unknown>) => Response | Promise<Response>,
 ): Promise<Response> {
   const bodyText = await request.text();
   let body: Record<string, unknown> = {};
   if (bodyText.trim()) {
     try {
-      body = JSON.parse(bodyText) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(bodyText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected a JSON object.");
+      body = parsed as Record<string, unknown>;
     } catch {
       return Response.json({ error: { message: "Invalid JSON body" } }, { status: 400 });
     }
@@ -294,11 +324,64 @@ async function forwardWithResolvedRoute(
 
   const model = typeof body.model === "string" ? body.model : undefined;
   const headers = new Headers(request.headers);
+  if (face === "responses") {
+    const token = headers.get(CODEX_PROJECT_GATEWAY_HEADER);
+    const admitted = await options.admitCodexProjectRoute?.({ token, headers, model, signal: request.signal });
+    if (admitted?.kind === "retired-main") headers.delete(CODEX_PROJECT_GATEWAY_HEADER);
+    else if (admitted?.kind === "denied" || (token && admitted?.kind !== "bound")) return projectGatewayDenial();
+    if (admitted?.kind === "bound") {
+      const { actor, child, signal, valid } = admitted;
+      let route: CandidateModelRequestRoute | undefined;
+      try {
+        if (actor.candidateId) route = await options.resolveCandidateModel?.(actor.candidateId);
+      } catch { return projectGatewayDenial(); }
+      if (!valid() || !codexProjectGatewayCandidateMatches(actor, route)) return projectGatewayDenial();
+      if (child && !sanitizeBoundCodexChildBody(body, actor.childReasoningEffort)) return projectGatewayDenial(
+        "A scoped Codex SubAgent cannot reuse a response or conversation from another connection.",
+      );
+
+      // Rebuild from known-safe fields: never forward A's authorization,
+      // workspace/project, session, cache, binding, or custom headers to B.
+      const isolated = child ? new Headers({ "content-type": "application/json" }) : headers;
+      const metadata = headers.get("x-codex-turn-metadata");
+      if (metadata) isolated.set("x-codex-turn-metadata", metadata);
+      isolated.delete(CODEX_PROJECT_GATEWAY_HEADER);
+      isolated.delete("authorization");
+      isolated.delete("x-api-key");
+      isolated.delete("content-length");
+      if (child) isolated.set("x-eco-omit-log-content", "1");
+      stampAgentCoreHeader(isolated, "responses");
+      isolated.set(GATEWAY_REQUESTED_MODEL_HEADER, actor.wireModel);
+      isolated.set(GATEWAY_PROVIDER_ID_HEADER, actor.providerId);
+      isolated.set(GATEWAY_UPSTREAM_KIND_HEADER, mapApiCompatToUpstreamKind(actor.apiCompat));
+      stampCodexTurnGatewayIdentity(isolated, options);
+      signal.throwIfAborted();
+      // Admission already matched this native actor and its parent/turn.
+      const verifiedReasoningThreadId = parseCodexTurnMetadataHeader(isolated)?.threadId;
+      return options.gateway.handleRequest(new Request(request.url, {
+        method: request.method, signal, headers: isolated,
+        body: JSON.stringify({ ...body, model: actor.modelId }),
+      }), route?.gatewayProvider, route?.candidate.id, {
+        ...(actor.accountId ? { accountId: actor.accountId } : {}),
+        ...(verifiedReasoningThreadId ? { verifiedReasoningThreadId } : {}),
+      });
+    }
+  }
+  // Never pass the local binding marker to any other protocol.
+  if (headers.has(CODEX_PROJECT_GATEWAY_HEADER)) return projectGatewayDenial();
+  if (legacyCompact && !parseCodexTurnMetadataHeader(headers)) return legacyCompact(body);
+  const gitRouteLock = headers.get(GIT_COMMIT_ROUTE_LOCK_HEADER);
+  headers.delete(GIT_COMMIT_ROUTE_LOCK_HEADER);
+  const staleGitRoute = () => Response.json(
+    { error: { code: "bound_model_changed", message: "The selected commit model changed." } },
+    { status: 409 },
+  );
   // Stamp the issuing Harness so the gateway can apply a per-core User-Agent.
   stampAgentCoreHeader(headers, face);
   let clientModel = model?.trim();
   let candidateId = model?.trim().replace(/\[1m\]$/i, "");
-  if (!isCandidateModelId(candidateId) && model && options.resolveLegacyCandidateId) {
+  const managedClaude = globalClaudeBridgeBindingRegistry.getByCredential(extractClaudeBridgeCredential(headers))?.managedClaude;
+  if (!managedClaude && !isCandidateModelId(candidateId) && model && options.resolveLegacyCandidateId) {
     try {
       const legacy = parseCodexGatewayModelAlias(model);
       if (legacy)
@@ -312,16 +395,20 @@ async function forwardWithResolvedRoute(
     }
   }
   let candidateRoute: CandidateModelRequestRoute | undefined;
-  if (isCandidateModelId(candidateId) && options.resolveCandidateModel) {
+  if (!managedClaude && isCandidateModelId(candidateId) && options.resolveCandidateModel) {
     try {
       candidateRoute = await options.resolveCandidateModel(candidateId!);
     } catch (error) {
+      if (gitRouteLock !== null) return staleGitRoute();
       return Response.json(
         { error: { message: error instanceof Error ? error.message : String(error) } },
         { status: 400 },
       );
     }
   }
+  if (!managedClaude && gitRouteLock !== null && (!candidateRoute || gitRouteLock !== fingerprintGitCommitRoute({
+    provider: candidateRoute.provider, modelId: candidateRoute.candidate.modelId, apiCompat: candidateRoute.candidate.apiCompat,
+  }))) return staleGitRoute();
   const freshResolution = candidateRoute
     ? {
         providerId: candidateRoute.provider.id,
@@ -346,6 +433,7 @@ async function forwardWithResolvedRoute(
     const prepared = await options.prepareClaudeMessages({
       path,
       requestUrl: request.url,
+      signal: request.signal,
       method: request.method,
       body,
       model,
@@ -356,7 +444,12 @@ async function forwardWithResolvedRoute(
       return prepared.response;
     }
     if (prepared.kind === "forward") {
-      if (freshResolution) prepared.resolution = freshResolution;
+      if (freshResolution && !prepared.managedGatewayProvider) prepared.resolution = freshResolution;
+      if (prepared.managedGatewayProvider) {
+        // The authenticated Bridge token and native witnesses end at this hop.
+        stripManagedClaudeLocalHeaders(headers);
+        stampAgentCoreHeader(headers, face);
+      }
       clientModel = prepared.clientModel || clientModel;
       body.model = prepared.resolution.upstreamModelId;
       if (clientModel) {
@@ -381,20 +474,23 @@ async function forwardWithResolvedRoute(
       if (prepared.logicalRequestId?.trim()) {
         headers.set(GATEWAY_LOGICAL_REQUEST_ID_HEADER, prepared.logicalRequestId.trim());
       }
-      stampCodexTurnGatewayIdentity(headers, options);
+      if (!prepared.managedGatewayProvider) stampCodexTurnGatewayIdentity(headers, options);
       headers.delete("content-length");
       onLog(
         `bridge → gateway face=messages provider=${prepared.resolution.providerId} model=${prepared.resolution.upstreamModelId}${prepared.threadId?.trim() ? ` thread=${prepared.threadId.trim()}` : ""}${prepared.bridgeBindingId?.trim() ? ` binding=${redactClaudeBridgeSecret(prepared.bridgeBindingId)}` : ""}`,
       );
       try {
+        request.signal.throwIfAborted();
         const response = await options.gateway.handleRequest(
           new Request(request.url, {
+            signal: request.signal,
             method: request.method,
             headers,
             body: JSON.stringify(body),
             duplex: "half",
           } as RequestInit),
-          candidateRoute?.gatewayProvider,
+          prepared.managedGatewayProvider ?? candidateRoute?.gatewayProvider,
+          prepared.managedCandidateId,
         );
         return wrapResponseReleasingLease(response, prepared.releaseLease);
       } catch (error) {
@@ -449,14 +545,17 @@ async function forwardWithResolvedRoute(
         `bridge → gateway face=${face} provider=${prepared.resolution.providerId} model=${prepared.resolution.upstreamModelId}${prepared.bridgeBindingId?.trim() ? ` binding=${redactClaudeBridgeSecret(prepared.bridgeBindingId)}` : ""}`,
       );
       try {
+        request.signal.throwIfAborted();
         const response = await options.gateway.handleRequest(
           new Request(request.url, {
+            signal: request.signal,
             method: request.method,
             headers,
             body: JSON.stringify(body),
             duplex: "half",
           } as RequestInit),
           candidateRoute?.gatewayProvider,
+          candidateRoute?.candidate.id,
         );
         return wrapResponseReleasingLease(response, prepared.releaseLease);
       } catch (error) {
@@ -548,7 +647,9 @@ async function forwardWithResolvedRoute(
   // Avoid confusing gateway with partial client content-length after rewrite.
   headers.delete("content-length");
 
+  request.signal.throwIfAborted();
   const rewritten = new Request(request.url, {
+    signal: request.signal,
     method: request.method,
     headers,
     body: JSON.stringify(body),
@@ -558,7 +659,30 @@ async function forwardWithResolvedRoute(
   onLog(
     `bridge → gateway face=${face} provider=${resolution.providerId} model=${resolution.upstreamModelId}`,
   );
-  return options.gateway.handleRequest(rewritten, candidateRoute?.gatewayProvider);
+  // An ordinary turn can start the Anthropic history before SubAgents are
+  // enabled. Match the native, host-registered main generation before minting
+  // provenance; do not trust a route/provider claim in the request.
+  const verifiedReasoningThreadId = face === "responses" && model
+    ? verifiedOrdinaryCodexReasoningThread(headers, model, resolution, options)
+    : undefined;
+  return options.gateway.handleRequest(rewritten, candidateRoute?.gatewayProvider, candidateRoute?.candidate.id,
+    verifiedReasoningThreadId ? { scoped: false, verifiedReasoningThreadId } : undefined);
+}
+
+function verifiedOrdinaryCodexReasoningThread(headers: Headers, wireModel: string, route: BridgeRouteResolution,
+  options: Pick<EcoSdkBridgeOptions, "getTurnRouteRegistry" | "turnRouteRegistry" | "resolveEcoThreadIdFromCodex">,
+): string | undefined {
+  const metadata = parseCodexTurnMetadataHeader(headers);
+  if (metadata?.requestKind !== "turn" || metadata.parentThreadId || metadata.subagentKind ||
+      !options.resolveEcoThreadIdFromCodex?.(metadata.threadId)) return undefined;
+  const native = (options.getTurnRouteRegistry?.() ?? options.turnRouteRegistry)?.peek(metadata.threadId, metadata.turnId);
+  if (native?.aliasModelId === wireModel && native.providerId === route.providerId &&
+      native.upstreamModelId === route.upstreamModelId) return metadata.threadId;
+}
+
+function projectGatewayDenial(message = "Codex SubAgents could not verify the saved model connection. No other connection was used."): Response {
+  return Response.json({ error: { type: "codex_project_route_rejected", code: "codex_project_route_rejected", message } },
+    { status: 400 });
 }
 
 function wrapResponseReleasingLease(response: Response, releaseLease: (() => void) | undefined): Response {

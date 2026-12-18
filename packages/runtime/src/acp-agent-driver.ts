@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { type AgentEvent, createAgentEvent } from "../../shared/src";
-import { AcpClient } from "./acp-client.js";
+import { AcpConnectionChildObservation, type AcpChildObservationTarget } from "./acp-child-observation.js";
+import { AcpClient, agentSupportsAntigravityAcpUsage } from "./acp-client.js";
 import {
   cursorAcpSpawnError,
   getCursorAcpDiagnostics,
@@ -17,6 +18,7 @@ import {
   mapAcpCursorTask,
   mapAcpCursorUpdateTodos,
   mapAcpSessionUpdate,
+  mapAcpObservedSubagentEvent,
 } from "./acp-event-map.js";
 import { AcpFsHandler } from "./acp-fs.js";
 import { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
@@ -79,6 +81,8 @@ export type AcpAgentRunInput = {
   acpAgentId: AcpAgentId;
   /** Bound account ID for Antigravity or Cursor, used for process display and invalidation. */
   accountId?: string;
+  /** Bound Antigravity login generation, used to guard fast ACP probes against stale sign-ins. */
+  loginGeneration?: string;
   resumeSessionId?: string;
   prepareAntigravity?: () => Promise<AcpProcessLaunch>;
   model?: string;
@@ -96,6 +100,15 @@ export type AcpAgentRunInput = {
   attachments?: readonly AcpPromptImageAttachment[];
   /** Eco MCP servers mapped to ACP `session/new` / `session/load` `mcpServers`. */
   mcpServers?: readonly AcpMcpServer[];
+  /**
+   * Antigravity-only: explicit list of MCP server names to load eagerly via
+   * `_meta.antigravity.eagerMcpServers`. When omitted, defaults to `[ECO_MCP_HUB_MCP_SERVER]`
+   * if present (for the 2-tool Mori MCP Hub). Large gateways (such as Mori Assistant's
+   * 100+ tool server) should pass `[]` and mark only essential tools with
+   * `_meta["antigravity/alwaysLoad"]: true` so AGY's 20k-token eager budget never
+   * evicts and drops tools.
+   */
+  eagerMcpServers?: readonly string[];
   /** Plan mode: park cursor/create_plan until Eco plan approval resolves. */
   onCreatePlan?: AcpCreatePlanHandler;
   onAskQuestion?: AcpAskQuestionHandler;
@@ -108,8 +121,12 @@ export type AcpAgentRunInput = {
   /** Override plan→execute continue text (defaults to ACP_PLAN_CONTINUE_PROMPT). */
   planContinuePrompt?: string;
   resolvePlanContinuePrompt?: () => string | undefined;
+  /** Reset client-specific MCP handshake state only when actually creating or loading a session. */
+  onSessionOpening?: () => void;
   /** Called once Antigravity's initial `session/prompt` is in flight and accepts mid-turn steering. */
   onMidTurnReady?: () => void;
+  /** Durable read-side sink; observation outlives this foreground run. */
+  childObservation?: AcpChildObservationTarget;
 };
 
 export type AcpMidTurnSteerResult =
@@ -132,6 +149,9 @@ export interface AcpDriverProcessSnapshot {
 export type AcpStopProcessResult = "stopped" | "busy" | "not_found";
 
 export type AcpAgentDriverOptions = {
+  /** Explicit experimental opt-in: observational activity during the parent turn only. */
+  observeStandardSubagents?: boolean;
+
   executable?: string;
   env?: NodeJS.ProcessEnv;
   spawnFn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
@@ -171,6 +191,8 @@ type AcpLiveTurn = {
   mapCtx: AcpEventMapContext;
   enqueue: (events: AgentEvent[]) => void;
   openToolCallIds: Set<string>;
+  observedSubagents: Map<string, { agentId: string; toolCallId: string }>;
+  observedCancelPending: Set<string>;
   openAnonymousToolCalls: number;
   suppressSessionUpdates: boolean;
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
@@ -187,6 +209,7 @@ type AcpConnection = {
   acpAgentId: AcpAgentId;
   executable: string;
   accountId?: string;
+  loginGeneration?: string;
   proxyEndpoint?: string;
   child: ChildProcess;
   peer: AcpJsonRpcPeer;
@@ -207,6 +230,10 @@ type AcpConnection = {
   retireWhenIdle: boolean;
   lastActivityAt: number;
   turn: AcpLiveTurn | null;
+  childObservation?: AcpConnectionChildObservation;
+  /** Short-lived internal read-only probe (e.g. AGY `/usage`) serialized ahead of user turns. */
+  internalProbe?: Promise<void>;
+  internalProbeCapture?: { sessionId: string; chunks: string[] };
   disposing: boolean;
 };
 
@@ -266,8 +293,27 @@ function fingerprintEnv(env: NodeJS.ProcessEnv | undefined): string {
   return JSON.stringify(normalized);
 }
 
-function fingerprintMcp(servers: readonly AcpMcpServer[] | undefined): string {
-  return JSON.stringify(servers ?? []);
+function resolveAntigravityEagerMcpServers(
+  acpAgentId: AcpAgentId,
+  mcpServers: readonly AcpMcpServer[] | undefined,
+  eagerOverride: readonly string[] | undefined,
+): string[] {
+  if (acpAgentId !== "antigravity" || !mcpServers?.length) return [];
+  const allowed =
+    eagerOverride !== undefined
+      ? new Set(eagerOverride)
+      : new Set([ECO_MCP_HUB_MCP_SERVER]);
+  return mcpServers.map((server) => server.name).filter((name) => allowed.has(name));
+}
+
+function fingerprintMcp(
+  servers: readonly AcpMcpServer[] | undefined,
+  eagerMcpServers?: readonly string[],
+): string {
+  return JSON.stringify({
+    servers: servers ?? [],
+    ...(eagerMcpServers && eagerMcpServers.length > 0 ? { eagerMcpServers } : {}),
+  });
 }
 
 function childIsAlive(child: ChildProcess): boolean {
@@ -535,6 +581,18 @@ export class AcpAgentDriver {
       });
 
       connection = await this.ensureConnection(input, executable);
+      if (connection.internalProbe) {
+        await connection.internalProbe;
+        input.signal?.throwIfAborted();
+        if (
+          connection.disposing ||
+          connection.retireWhenIdle ||
+          !childIsAlive(connection.child) ||
+          this.connections.get(input.threadId) !== connection
+        ) {
+          connection = await this.ensureConnection(input, executable);
+        }
+      }
       if (connection.busy) {
         throw new Error("ACP connection already has an in-flight prompt for this thread");
       }
@@ -554,6 +612,7 @@ export class AcpAgentDriver {
         agentMessageText: { value: "" },
         turnProgress: { tools: false, thoughts: false },
         openSubagents: new Map(),
+        ...(input.acpAgentId === "antigravity" && { agyDelegationLinks: new Map() }),
       };
       connection.turn = {
         input,
@@ -561,6 +620,8 @@ export class AcpAgentDriver {
         mapCtx,
         enqueue,
         openToolCallIds: new Set<string>(),
+        observedSubagents: new Map(),
+        observedCancelPending: new Set(),
         openAnonymousToolCalls: 0,
         suppressSessionUpdates: false,
         planAcceptedThisRun: false,
@@ -593,6 +654,18 @@ export class AcpAgentDriver {
           cwd: input.workspacePath,
         },
       });
+
+      if (this.options.observeStandardSubagents && input.childObservation) {
+        const existing = connection.childObservation;
+        if (existing?.rootSessionId === sessionId) {
+          existing.bindTurn(input.childObservation);
+        } else {
+          existing?.dispose();
+          connection.childObservation = new AcpConnectionChildObservation(
+            input.threadId, input.acpAgentId, sessionId, input.childObservation,
+          );
+        }
+      }
 
       if (requestedModel && input.acpAgentId === "cursor") {
         try {
@@ -952,6 +1025,83 @@ export class AcpAgentDriver {
   }
 
   /**
+   * Run a fast, zero-history-pollution `/usage` query on an existing idle Antigravity
+   * ACP >= 1.5.31 session bound to the same account (and login generation, when provided).
+   * Returns `undefined` when no eligible warm idle connection exists so callers can fall back.
+   */
+  async queryAntigravityUsage(input: {
+    accountId: string;
+    loginGeneration?: string;
+    timeoutMs?: number;
+  }): Promise<string | undefined> {
+    const accountId = input.accountId.trim();
+    if (!accountId) return undefined;
+    const expectedGeneration = input.loginGeneration?.trim() || undefined;
+
+    let candidate: AcpConnection | undefined;
+    for (const connection of this.connections.values()) {
+      if (
+        connection.disposing ||
+        connection.retireWhenIdle ||
+        connection.acpAgentId !== "antigravity" ||
+        connection.accountId !== accountId ||
+        (expectedGeneration !== undefined && connection.loginGeneration !== expectedGeneration) ||
+        connectionIsBusy(connection) ||
+        connection.turn !== null ||
+        connection.internalProbe !== undefined ||
+        !connection.sessionId ||
+        !childIsAlive(connection.child) ||
+        !connection.initializeResult ||
+        !agentSupportsAntigravityAcpUsage(connection.initializeResult)
+      ) {
+        continue;
+      }
+      if (!candidate || connection.lastActivityAt > candidate.lastActivityAt) {
+        candidate = connection;
+      }
+    }
+    if (!candidate || !candidate.sessionId) return undefined;
+
+    const sessionId = candidate.sessionId;
+    const timeoutMs = input.timeoutMs ?? 10_000;
+    const capture = { sessionId, chunks: [] as string[] };
+    let resolveProbe!: () => void;
+    const probeDone = new Promise<void>((resolve) => {
+      resolveProbe = resolve;
+    });
+    candidate.busy = true;
+    candidate.internalProbe = probeDone;
+    candidate.internalProbeCapture = capture;
+    candidate.lastActivityAt = Date.now();
+    let timedOut = false;
+    try {
+      await candidate.client.prompt({
+        sessionId,
+        prompt: [{ type: "text", text: "/usage" }],
+        timeoutMs,
+      });
+      const text = capture.chunks.join("").trim();
+      return text || undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/timed out/i.test(message)) {
+        timedOut = true;
+        void candidate.client.cancel({ sessionId }).catch(() => {});
+      }
+      throw error;
+    } finally {
+      delete candidate.internalProbeCapture;
+      delete candidate.internalProbe;
+      candidate.busy = false;
+      candidate.lastActivityAt = Date.now();
+      if (candidate.retireWhenIdle || timedOut) {
+        this.dispose(candidate.threadId);
+      }
+      resolveProbe();
+    }
+  }
+
+  /**
    * Dispose idle processes bound to an account (e.g. after proxy config changes).
    * Busy processes finish their active turn and are disposed immediately afterward.
    */
@@ -1252,6 +1402,55 @@ export class AcpAgentDriver {
     return resultPromise;
   }
 
+  private cancellableObservedSubagents(threadId: string): Array<{
+    agentId: string; childSessionId: string; connection: AcpConnection; pending: Set<string>;
+  }> {
+    const connection = this.connections.get(threadId);
+    const turn = connection?.turn;
+    const rootSessionId = connection?.sessionId;
+    // No change in permission: the host action is only available during the root's active turn.
+    if (!connection || !turn || !rootSessionId || connection.disposing ||
+      turn.abortController.signal.aborted || turn.suppressSessionUpdates) return [];
+    const observer = connection.childObservation;
+    const pending = observer?.pendingCancel ?? turn.observedCancelPending;
+    const candidates = observer?.liveEntries() ??
+      Array.from(turn.observedSubagents, ([childSessionId, { agentId }]) => ({ childSessionId, agentId }));
+    return candidates.filter(target => !pending.has(target.childSessionId) &&
+      connection.client.canCancelObservedSubagent(rootSessionId, target.childSessionId))
+      .map(target => ({ ...target, connection, pending }));
+  }
+
+  claimsObservedAgyAlias(threadId: string, sessionId: string): boolean {
+    const connection = this.connections.get(threadId);
+    return Boolean(connection && !connection.disposing && connection.childObservation?.claimsAgyAlias(sessionId));
+  }
+
+  /** Display evidence, not a cancellation capability. Never restored across processes. */
+  listLiveObservedChildren(threadId: string): string[] {
+    const connection = this.connections.get(threadId);
+    return !connection || connection.disposing ? [] :
+      connection.childObservation?.liveEntries().map(entry => entry.agentId) ?? [];
+  }
+
+  listCancellableObservedSubagents(threadId: string): string[] {
+    return this.cancellableObservedSubagents(threadId).map(target => target.agentId);
+  }
+
+  async cancelObservedSubagent(threadId: string, agentId: string): Promise<boolean> {
+    const target = this.cancellableObservedSubagents(threadId).find(entry => entry.agentId === agentId);
+    if (!target) return false;
+    const { connection, childSessionId, pending } = target;
+    // No await between the liveness check, closing the local action, and sending session/cancel.
+    pending.add(childSessionId);
+    try {
+      await connection.client.cancel({ sessionId: childSessionId });
+      return true;
+    } catch {
+      pending.delete(childSessionId);
+      return false;
+    }
+  }
+
   /**
    * Soft-cancel the in-flight prompt (session/cancel). Keeps the process alive for reuse.
    * Also rejects pending JSON-RPC requests so Eco can finish the turn as cancelled without
@@ -1296,6 +1495,8 @@ export class AcpAgentDriver {
     const connection = this.connections.get(threadId);
     if (!connection) return false;
     connection.disposing = true;
+    connection.childObservation?.dispose();
+    delete connection.childObservation;
     connection.cancelRequested = true;
     if (connection.turn) {
       connection.turn.acceptingMidTurn = false;
@@ -1340,8 +1541,14 @@ export class AcpAgentDriver {
     const env = { ...this.options.env, ...input.env };
     const envFingerprint = fingerprintEnv(env);
     const processKey = `${input.acpAgentId}:${executable}`;
-    const mcpFingerprint = fingerprintMcp(input.mcpServers);
+    const eagerMcpServers = resolveAntigravityEagerMcpServers(
+      input.acpAgentId,
+      input.mcpServers,
+      input.eagerMcpServers,
+    );
+    const mcpFingerprint = fingerprintMcp(input.mcpServers, eagerMcpServers);
     const elicitationEnabled = input.acpAgentId === "antigravity" && input.onElicitation !== undefined;
+    const loginGeneration = input.loginGeneration?.trim() || undefined;
     const existing = this.connections.get(input.threadId);
     if (
       existing &&
@@ -1352,7 +1559,8 @@ export class AcpAgentDriver {
       existing.processKey === processKey &&
       existing.envFingerprint === envFingerprint &&
       existing.mcpFingerprint === mcpFingerprint &&
-      existing.elicitationEnabled === elicitationEnabled
+      existing.elicitationEnabled === elicitationEnabled &&
+      (loginGeneration === undefined || existing.loginGeneration === loginGeneration)
     ) {
       if (input.accountId?.trim()) {
         existing.accountId = input.accountId.trim();
@@ -1406,6 +1614,21 @@ export class AcpAgentDriver {
 
     const client = new AcpClient({
       peer,
+      ...(this.options.observeStandardSubagents ? { onSubagentEvent: event => {
+        const conn = connectionHolder.current;
+        if (!conn || conn.disposing || this.connections.get(conn.threadId) !== conn ||
+            conn.sessionId !== event.child.rootSessionId) return;
+        if (conn.childObservation?.rootSessionId === event.child.rootSessionId) {
+          if (conn.childObservation.receive(event)) conn.lastActivityAt = Date.now();
+          return;
+        }
+        const turn = conn.turn;
+        if (!turn || turn.input.childObservation || turn.suppressSessionUpdates) return;
+        if (event.kind === "subagent" && event.child.state === "idle") {
+          turn.observedCancelPending.delete(event.child.sessionId);
+        }
+        turn.enqueue(mapAcpObservedSubagentEvent(event, turn.mapCtx, turn.observedSubagents));
+      } } : {}),
       clientInfo: { name: "eco", version: "0.0.0" },
       onCreatePlan: async (request) => {
         const conn = connectionHolder.current;
@@ -1581,6 +1804,23 @@ export class AcpAgentDriver {
       if (connection) {
         connection.lastActivityAt = Date.now();
       }
+      const probe = connection?.internalProbeCapture;
+      if (probe && params && typeof params === "object") {
+        const { sessionId, update } = params as {
+          sessionId?: unknown;
+          update?: { sessionUpdate?: unknown; content?: { type?: unknown; text?: unknown } };
+        };
+        if (sessionId === probe.sessionId) {
+          if (
+            update?.sessionUpdate === "agent_message_chunk" &&
+            update.content?.type === "text" &&
+            typeof update.content.text === "string"
+          ) {
+            probe.chunks.push(update.content.text);
+          }
+          return;
+        }
+      }
       if (connection && input.acpAgentId === "antigravity" && params && typeof params === "object") {
         const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
         if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
@@ -1630,6 +1870,7 @@ export class AcpAgentDriver {
       acpAgentId: input.acpAgentId,
       executable: launch ? launch.executable : executable,
       ...(accountId ? { accountId } : {}),
+      ...(loginGeneration ? { loginGeneration } : {}),
       ...(proxyEndpoint ? { proxyEndpoint } : {}),
       child,
       peer,
@@ -1654,6 +1895,8 @@ export class AcpAgentDriver {
 
     child.once("exit", () => {
       if (connection.disposing) return;
+      connection.childObservation?.dispose();
+      delete connection.childObservation;
       try {
         peer.dispose();
       } catch {
@@ -1727,12 +1970,11 @@ export class AcpAgentDriver {
     const resumeId = input.resumeSessionId?.trim();
     const mcpServers = input.mcpServers ?? [];
     const turn = connection.turn;
-    const eagerMcpServers =
-      input.acpAgentId === "antigravity"
-        ? mcpServers
-            .map((server) => server.name)
-            .filter((name) => name === ECO_MCP_HUB_MCP_SERVER)
-        : [];
+    const eagerMcpServers = resolveAntigravityEagerMcpServers(
+      input.acpAgentId,
+      mcpServers,
+      input.eagerMcpServers,
+    );
     const sessionMeta =
       eagerMcpServers.length > 0
         ? { antigravity: { eagerMcpServers } }
@@ -1742,6 +1984,7 @@ export class AcpAgentDriver {
       return connection.sessionId;
     }
 
+    input.onSessionOpening?.();
     if (resumeId) {
       if (turn) turn.suppressSessionUpdates = true;
       try {
@@ -1753,6 +1996,10 @@ export class AcpAgentDriver {
         });
         connection.availableModels = parseAcpAvailableModels(loaded);
         connection.sessionConfig = loaded;
+        if (connection.childObservation?.rootSessionId !== resumeId) {
+          connection.childObservation?.dispose();
+          delete connection.childObservation;
+        }
         connection.sessionId = resumeId;
         return resumeId;
       } catch (error) {

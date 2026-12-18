@@ -129,6 +129,7 @@ export function resolveProviderRoute(
         requestPath: modelUpstream.requestPath ?? "",
         ...(modelUpstream.version ?? provider.version ? { version: modelUpstream.version ?? provider.version } : {}),
         upstreamKind,
+        ...(modelUpstream.versionPolicy && { versionPolicy: modelUpstream.versionPolicy }),
         ...(modelUpstream.tokenCountMode ?? provider.tokenCountMode
           ? { tokenCountMode: modelUpstream.tokenCountMode ?? provider.tokenCountMode }
           : {}),
@@ -334,17 +335,21 @@ function buildUpstreamRoot(provider: GatewayProvider, upstreamKind: UpstreamKind
   return `${provider.baseUrl.replace(/\/+$/, "")}${path}`;
 }
 
-export function buildUpstreamUrl(provider: GatewayProvider, upstreamKind: UpstreamKind): string {
+function buildVersionedUpstreamRoot(provider: GatewayProvider, upstreamKind: UpstreamKind): string {
   const root = buildUpstreamRoot(provider, upstreamKind);
-  const version = normalizeApiVersion(provider.version);
+  return provider.versionPolicy === "none" ? root : root + "/" + normalizeApiVersion(provider.version);
+}
+
+export function buildUpstreamUrl(provider: GatewayProvider, upstreamKind: UpstreamKind): string {
+  const root = buildVersionedUpstreamRoot(provider, upstreamKind);
   switch (upstreamKind) {
     case "anthropic-messages":
-      return `${root}/${version}/messages`;
+      return `${root}/messages`;
     case "responses":
     case "gateway-delegated":
-      return `${root}/${version}/responses`;
+      return `${root}/responses`;
     case "openai-chat":
-      return `${root}/${version}/chat/completions`;
+      return `${root}/chat/completions`;
     default: {
       const _exhaustive: never = upstreamKind;
       return _exhaustive;
@@ -354,14 +359,12 @@ export function buildUpstreamUrl(provider: GatewayProvider, upstreamKind: Upstre
 
 /** Native Responses compact endpoint path (product Eco compact intercepts at Desktop Bridge). */
 export function buildUpstreamCompactUrl(provider: GatewayProvider): string {
-  const version = normalizeApiVersion(provider.version);
-  return `${buildUpstreamRoot(provider, "responses")}/${version}/responses/compact`;
+  return buildVersionedUpstreamRoot(provider, "responses") + "/responses/compact";
 }
 
 /** Anthropic count_tokens endpoint sharing the same version segment as messages. */
 export function buildUpstreamCountTokensUrl(provider: GatewayProvider): string {
-  const version = normalizeApiVersion(provider.version);
-  return `${buildUpstreamRoot(provider, "anthropic-messages")}/${version}/messages/count_tokens`;
+  return buildVersionedUpstreamRoot(provider, "anthropic-messages") + "/messages/count_tokens";
 }
 
 export function mapApiCompatToUpstreamKind(

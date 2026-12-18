@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { WebContents } from "electron";
 import type { BrowserInstanceView } from "../src/shared/browser";
+import type { ThreadSummary } from "../src/shared/ipc";
 import type { BrowserSelectionContent } from "../src/shared/browser-selection";
 import { browserSelectionReference } from "../src/shared/browser-selection";
 import { BrowserSelectionService } from "../src/main/browser-selection-service";
@@ -134,7 +135,10 @@ test("Agent reads immutable selections only after explicit grants and refuses st
   const browserCalls: string[] = [];
   const service = new ComposerReferenceService({
     todos: { references: () => [], resolveReference: () => { throw new Error("No test todos"); }, invoke: () => { throw new Error("No test todos"); }, disposeThread() {} },
-    selections: env.service, listThreads: () => [], getThread: () => undefined, listSsh: () => [], listBrowsers: () => [],
+    selections: env.service, listThreads: () => [], listSsh: () => [], listBrowsers: () => [],
+    getThread: id => id === "login" ? {
+      coreKind: "codex", runtimeConfig: { orchestrationSelection: { mainModel: { providerId: "openai" } } },
+    } as ThreadSummary : undefined,
     listCapabilities: async () => [], readHistory: () => ({ messages: [], hasMore: false, historyRevision: 0 }),
     readMessage: () => undefined, readTools: () => ({}),
     browserTool: async (id, action) => { browserCalls.push(action); return { id, action }; },
@@ -147,6 +151,11 @@ test("Agent reads immutable selections only after explicit grants and refuses st
   expect(withShot.content[1]).toMatchObject({ type: "text" });
   expect(withShot.content[1]?.text).toContain(selection.screenshotPath);
   expect(withShot.content[1]?.text).toContain("mori_image_view:view_image");
+  await service.resolvePrompt("login", composerReferenceToken(browserSelectionReference(selection)));
+  const login = await service.readBrowserSelection("login", { selectionId: selection.id, includeScreenshot: true });
+  expect(login.content[1]?.text).toContain(selection.screenshotPath);
+  expect(login.content[1]?.text).toContain("Codex 原生 view_image");
+  expect(JSON.stringify(login)).not.toContain("mori_image_view");
   await expect(service.browserTool("thread1", { browserId: "web1", action: "agent_browser_click" })).rejects.toThrow("selectionId");
   await service.browserTool("thread1", { browserId: "web1", selectionId: selection.id, action: "agent_browser_snapshot" });
   env.change();

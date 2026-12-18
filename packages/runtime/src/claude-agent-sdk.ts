@@ -17,6 +17,7 @@ import {
   buildToolPermissionPolicyFromOrchestration,
   createAgentDefinitionsFromOrchestration,
   resolveMainAgentAllowedTools,
+  sdkAgentKeyForOrchestrationAgent,
   SDK_DELEGATION_SUPPORT_TOOL_NAMES,
   SDK_FILESYSTEM_READ_TOOL_NAMES,
   SDK_FILESYSTEM_WRITE_TOOL_NAMES,
@@ -31,10 +32,12 @@ import {
   buildEcoSdkHooks,
   captureDeferredExitPlanModeFromResult,
   type EcoHookContext,
+  matchesAnyToolPattern,
   type EcoToolPermissionDecisionAudit,
   type PlanModeToolPolicy,
   parseDeferredExitPlanModeResult,
 } from "./eco-sdk-hooks.js";
+import type { ManagedClaudeRouteScope } from "./eco-sdk-hooks.js";
 import type {
   AgentRuntimeDriver,
   AgentRuntimeRunInput,
@@ -550,6 +553,11 @@ const nativeSdkTools = uniqueStrings([
   "SendMessage",
   "TaskStop",
 ]);
+const managedClaudeChildTools = [
+  ...SDK_FILESYSTEM_READ_TOOL_NAMES, ...SDK_FILESYSTEM_WRITE_TOOL_NAMES, "Bash", ...networkAllowedTools,
+] as const;
+const managedClaudeDisabledDelegation = ["Agent", "Task", "ListAgents", "SendMessage", "TaskStop"] as const;
+
 const askAllowedTools = [
   "Agent",
   ...SDK_TASK_READ_TOOL_NAMES,
@@ -779,6 +787,10 @@ export interface ClaudeAgentSdkDriverOptions {
   /** SDK callback hooks context (AskUserQuestion, reviewer scope, task tracking, notifications). */
   hookContext?: EcoHookContext;
   /** SDK-native tool permission callback. Desktop uses this for blocking Bash confirmation. */
+  /** A persisted managed roster remains managed even when no live gate is armed. */
+  managedClaudeSession?: boolean;
+  /** Only a host-managed Bridge binding supplies this admission channel. */
+  managedClaudeRouting?: { openSession(sessionId: string, signal: AbortSignal): ManagedClaudeRouteScope };
   toolPermissionHandler?: (request: SdkToolPermissionRequest) => Promise<SdkToolPermissionDecision>;
   /** Official Claude Agent SDK permission mode used for execution passes. */
   executionPermissionMode?: "default" | "bypassPermissions";
@@ -1028,7 +1040,8 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     const finalizedPlan = sessionResult.finalizedPlan;
     // PermissionRequest approval publishes the plan while this query is blocked. Once approved,
     // the same query continues into execution; emitting plan.ready at query end would reopen it.
-    if (finalizedPlan && !this.options.hookContext?.awaitPlanApproval) {
+    if (finalizedPlan && (!this.options.hookContext?.awaitPlanApproval ||
+        sessionResult.deferManagedPlanApproval)) {
       yield createPlanReadyEvent(input.threadId, {
         userPrompt: input.prompt,
         analysis: finalizedPlan.analysis,
@@ -1063,7 +1076,9 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       allowedTools: string[];
       availability?: SubagentAvailability;
     },
-  ): AsyncGenerator<AgentEvent, { transcript: string; finalizedPlan?: FinalizePlanPayload }> {
+  ): AsyncGenerator<AgentEvent, {
+    transcript: string; finalizedPlan?: FinalizePlanPayload; deferManagedPlanApproval: boolean;
+  }> {
     input.signal.throwIfAborted();
     const sdk = await sdkWorkOrAbort(this.loadSdk(), input.signal);
     const plannerRoute = findRoute(input.routes, "main") ?? input.routes[0];
@@ -1074,7 +1089,26 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     const session = resolveSdkSessionOptions(input.sdkSession);
     // Orchestration agents must request the role route's model id (the proxy alias), so the local
     // proxy can attribute usage to the right agent role instead of guessing by shared model.
-    const resolveSdkModel = createSdkModelResolver(input.routes);
+    const managedGate = this.options.hookContext?.resolveProjectSubagentTurnGate?.();
+    const managedClaude = this.options.managedClaudeSession === true || managedGate?.managedClaudeRoster === true;
+    const deferManagedClaudePlanApproval = managedClaude && phase.planningPhase === true;
+    const managedNativeSessionId = this.options.managedClaudeRouting
+      ? (input.resume?.forkSession ? crypto.randomUUID()
+        : input.resume?.resumeSessionId ?? input.resume?.newSessionId ?? crypto.randomUUID())
+      : undefined;
+    let managedRouteScope: ManagedClaudeRouteScope | undefined;
+    const getManagedRouteScope = (): ManagedClaudeRouteScope => {
+      if (!this.options.managedClaudeRouting || !managedNativeSessionId)
+        throw new Error("Missing managed Claude routing session.");
+      return managedRouteScope ??= this.options.managedClaudeRouting.openSession(managedNativeSessionId, input.signal);
+    };
+    const managedRoleKeys = new Set((managedGate?.authorizedRoleIds ?? []).map(sdkAgentKeyForOrchestrationAgent));
+    const exactManagedRoutes = (role: string) => input.routes.filter((route) =>
+      route.role !== "main" && sdkAgentKeyForOrchestrationAgent(route.role) === sdkAgentKeyForOrchestrationAgent(role));
+    // An unbound definition is discarded below; never pick a main/neighbor alias as its model.
+    const resolveSdkModel = managedClaude
+      ? (role: string, declared: string) => exactManagedRoutes(role)[0]?.primary.modelId ?? declared
+      : createSdkModelResolver(input.routes);
     const integratedWebSearchForAgents = resolveIntegratedWebSearchAgentDefOptions(input.sdkSession);
     const dynamicAgents = input.agentRegistry
       ? createAgentDefinitionsFromOrchestration(
@@ -1091,8 +1125,20 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       dynamicAgents && phase.availability
         ? filterAgentDefinitions(dynamicAgents.definitions, phase.availability)
         : dynamicAgents?.definitions;
-    const dynamicDefinitions = input.agentRegistry ? availableDynamicDefinitions : undefined;
-    const dynamicAgentKeys = dynamicDefinitions ? Object.keys(dynamicDefinitions) : undefined;
+    const scopedDefinitions = managedClaude
+      ? Object.fromEntries(Object.entries(availableDynamicDefinitions ?? {}).filter(([key]) =>
+          managedRoleKeys.has(key) && exactManagedRoutes(key).length === 1))
+      : input.agentRegistry ? availableDynamicDefinitions : undefined;
+    const requiredRole = managedGate?.requestedClaudeRoleKey;
+    const dynamicDefinitions = scopedDefinitions || requiredRole
+      ? applyClaudeSubagentCompactionWindows(scopedDefinitions ?? {}, input.routes, {
+          ...(requiredRole && { requiredKey: sdkAgentKeyForOrchestrationAgent(requiredRole) }),
+          ...(managedClaude && { findRoleRoute: (key) => exactManagedRoutes(key)[0] }),
+          onUnavailable: (key, reason) =>
+            this.options.onContextProbe?.("subagent_compaction_unavailable", { key, reason }),
+        })
+      : undefined;
+    const policyAgentKeys = dynamicDefinitions ? Object.keys(dynamicDefinitions) : undefined;
     const mainAllowedTools = phase.askPhase
       ? phase.allowedTools
       : input.agentRegistry
@@ -1101,7 +1147,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     // Native Plan Mode owns its temporary read-only boundary. An Eco phase cap would keep
     // Write/Edit/Bash unavailable after ExitPlanMode changes this session to acceptEdits.
     const applyPhaseToolCap = phase.permissionMode === "dontAsk";
-    const effectiveDynamicDefinitions =
+    let effectiveDynamicDefinitions =
       dynamicDefinitions && applyPhaseToolCap
         ? capAgentDefinitionsForReadOnlyPhase(dynamicDefinitions, phase.allowedTools)
         : dynamicDefinitions;
@@ -1110,8 +1156,9 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           input.agentRegistry.orchestration,
           input.agentRegistry.templates,
           {
-            ...(dynamicAgentKeys ? { agentKeys: dynamicAgentKeys } : {}),
+            ...(policyAgentKeys ? { agentKeys: policyAgentKeys } : {}),
             ...(applyPhaseToolCap ? { phaseAllowedTools: phase.allowedTools } : {}),
+            ...(managedClaude ? { mainAllowedTools } : {}),
             ...(input.sdkSession?.runtimeMcpServers?.length
               ? { runtimeMcpServers: input.sdkSession.runtimeMcpServers }
               : {}),
@@ -1124,9 +1171,11 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       pendingToolPermissionDecisions.push(decision);
     };
     let finalizedPlan: FinalizePlanPayload | undefined;
+    let finalizedPlanToolUseId: string | undefined;
     const exitPlanCaptureState = phase.planningPhase ? { capturedToolUseIds: new Set<string>() } : undefined;
     const onExitPlanMode = phase.planningPhase
-      ? (submission: { plan: string; planFilePath?: string }) => {
+      ? (submission: { plan: string; planFilePath?: string; toolUseId: string }) => {
+          finalizedPlanToolUseId = submission.toolUseId;
           // Plan paths are workspace-relative product paths; session SDK cwd may be the worktree.
           const planPathRoot = input.workspacePath.trim() || resolveClaudeSessionCwd(input);
           finalizedPlan = {
@@ -1140,7 +1189,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           };
         }
       : undefined;
-    const allowedSdkBuiltinAgentKeys = phase.planningPhase ? [SDK_PLAN_AGENT_KEY] : undefined;
+    const allowedSdkBuiltinAgentKeys = managedClaude ? [] : phase.planningPhase ? [SDK_PLAN_AGENT_KEY] : undefined;
     const approvedExitPlanToolUseId = !phase.planningPhase
       ? phase.approvedExitPlanToolUseId?.trim()
       : undefined;
@@ -1165,8 +1214,8 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       },
       onTimeout: ({ agentId, maxRuntimeMs }) => {
         hookContext?.onNotification?.({
-          title: "子代理运行超时",
-          message: `子代理 ${agentId} 已运行 ${Math.round(maxRuntimeMs / 60_000)} 分钟，已单独停止。`,
+          title: "SubAgents 运行超时",
+          message: `SubAgents ${agentId} 已运行 ${Math.round(maxRuntimeMs / 60_000)} 分钟，已单独停止。`,
           notificationType: "subagent_runtime_limit",
         });
       },
@@ -1174,17 +1223,17 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
         const message = error instanceof Error ? error.message : String(error);
         this.options.onContextProbe?.("subagent_runtime_limit_stop_error", { agentId, error: message });
         hookContext?.onNotification?.({
-          title: "子代理超时停止失败",
-          message: `子代理 ${agentId} 超时，但 SDK 未能停止它：${message}`,
+          title: "SubAgents 超时停止失败",
+          message: `SubAgents ${agentId} 超时，但 SDK 未能停止它：${message}`,
           notificationType: "subagent_runtime_limit_error",
         });
       },
     });
     const shouldBuildHooks = Boolean(
-      hookContext ||
+      managedClaude || hookContext ||
         onExitPlanMode ||
         approvedExitPlanToolUseId ||
-        dynamicAgentKeys ||
+        policyAgentKeys ||
         toolPermissions ||
         planModeToolPolicy === "forbidden",
     );
@@ -1194,10 +1243,48 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
         ? stripBashAutoApprovedTools(mergedAllowedTools)
         : mergedAllowedTools,
     );
+    const scopedAgentTools = managedClaude ? Object.fromEntries(
+      Object.entries(effectiveDynamicDefinitions ?? {}).flatMap(([key, definition]) => {
+        if (!isRecord(definition) || !toolPermissions?.agents[key]) return [];
+        const child = toolPermissions.agents[key]!;
+        const declared = readStringArray(definition.tools);
+        const allowed = managedClaudeChildTools.filter((tool) =>
+          matchesAnyToolPattern(tool, declared) &&
+          matchesAnyToolPattern(tool, toolPermissions.main.allowed) &&
+          !matchesAnyToolPattern(tool, [...toolPermissions.main.disallowed, ...child.disallowed,
+            ...readStringArray(definition.disallowedTools), ...(input.sdkSession?.disallowedTools ?? [])]) &&
+          (!applyPhaseToolCap || phase.allowedTools.includes(tool)));
+        return [[key, allowed]];
+      }),
+    ) as Record<string, readonly string[]> : undefined;
+    if (scopedAgentTools) {
+      effectiveDynamicDefinitions = Object.fromEntries(
+        Object.entries(effectiveDynamicDefinitions ?? {}).flatMap(([key, definition]) => {
+          if (!isRecord(definition) || !Object.hasOwn(scopedAgentTools, key)) return [];
+          const { mcpServers: _mcpServers, skills: _skills, permissionMode: _permissionMode, ...config } = definition;
+          const tools = scopedAgentTools[key]!;
+          return [[key, {
+            ...config, tools,
+            disallowedTools: uniqueStrings([
+              ...readStringArray(definition.disallowedTools), "mcp__*",
+              ...nativeSdkTools.filter((tool) => !tools.includes(tool)), "Task", "Workflow",
+            ]),
+          }]];
+        }),
+      );
+    }
+    const dynamicAgentKeys = effectiveDynamicDefinitions ? Object.keys(effectiveDynamicDefinitions) : undefined;
+    if (requiredRole && !dynamicAgentKeys?.includes(sdkAgentKeyForOrchestrationAgent(requiredRole)))
+      throw new Error(`指定的 Claude 子代理 ${requiredRole} 未能建立本轮权限配置；未发送请求。`);
     const sdkDisallowedTools = mergeSdkDisallowedTools(
       toolPermissions?.main.disallowed,
       input.sdkSession?.disallowedTools,
       phase.askPhase ? askDisallowedSdkTools : [],
+      managedClaude
+        ? Object.keys(scopedAgentTools ?? {}).length === 0
+          ? [...managedClaudeDisabledDelegation, "Workflow"]
+          : ["SendMessage", "Workflow"]
+        : [],
       !phase.planningPhase
         ? approvedExitPlanToolUseId
           ? protectedPlanModeToolNames.filter((toolName) => toolName !== "ExitPlanMode")
@@ -1211,8 +1298,13 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     // roles share the same upstream model.
     const orchestrationMainModelId = input.agentRegistry?.orchestration.mainAgent.modelRef.modelId;
     const mainModel = resolveMainSdkModelId(input.routes, orchestrationMainModelId);
-    const systemPrompt = input.agentRegistry
-      ? buildMainAgentSystemPrompt(input.agentRegistry.orchestration, input.agentRegistry.templates, {
+    const baseSystemPrompt = input.agentRegistry
+      ? buildMainAgentSystemPrompt(dynamicAgentKeys ? {
+          ...input.agentRegistry.orchestration,
+          agents: input.agentRegistry.orchestration.agents.filter(
+            (agent) => agent.enabled && dynamicAgentKeys.includes(sdkAgentKeyForOrchestrationAgent(agent.agentKey)),
+          ),
+        } : input.agentRegistry.orchestration, input.agentRegistry.templates, {
           ...(this.options.excludeDynamicSections ? { excludeDynamicSections: true } : {}),
           ...(input.globalUserRules ? { globalUserRules: input.globalUserRules } : {}),
         })
@@ -1220,6 +1312,11 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           ...(this.options.excludeDynamicSections ? { excludeDynamicSections: true } : {}),
           ...(input.globalUserRules ? { globalUserRules: input.globalUserRules } : {}),
         });
+    const pickerHint = phase.planningPhase ? undefined : input.sdkSession?.claudePickerHint;
+    const systemPrompt = pickerHint
+      ? typeof baseSystemPrompt === "string" ? [baseSystemPrompt, pickerHint].join("\n\n")
+        : { ...baseSystemPrompt, append: [baseSystemPrompt.append, pickerHint].filter(Boolean).join("\n\n") }
+      : baseSystemPrompt;
     const sessionCwd = resolveClaudeSessionCwd(input);
     // Late-bound: schedule/cancel are assigned after the held prompt + handle exist.
     const heldPromptCloseGate = {
@@ -1240,7 +1337,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       ? createCanUseTool(this.options.toolPermissionHandler, {
           planModeToolPolicy,
           ...(approvedExitPlanToolUseId ? { approvedExitPlanToolUseId } : {}),
-          ...(phase.planningPhase && this.options.hookContext?.awaitPlanApproval
+          ...(phase.planningPhase && !deferManagedClaudePlanApproval && this.options.hookContext?.awaitPlanApproval
             ? { awaitPlanApproval: this.options.hookContext.awaitPlanApproval }
             : {}),
           ...(onExitPlanMode ? { onExitPlanMode } : {}),
@@ -1262,7 +1359,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       ...(this.options.pathToClaudeCodeExecutable
         ? { pathToClaudeCodeExecutable: this.options.pathToClaudeCodeExecutable }
         : {}),
-      fallbackModel: plannerRoute.fallbacks?.[0]?.modelId,
+      ...(managedClaude ? {} : { fallbackModel: plannerRoute.fallbacks?.[0]?.modelId }),
       includePartialMessages: true,
       forwardSubagentText: true,
       settingSources: session.settingSources,
@@ -1299,13 +1396,14 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
         ? {
             hooks: buildEcoSdkHooks({
               ...(this.options.hookContext ?? {}),
+              ...(deferManagedClaudePlanApproval ? { deferManagedClaudePlanApproval: true } : {}),
               subagentRuntimeLimit,
               planModeToolPolicy,
               ...(input.sdkSession?.implicitReadAllowRoots?.length
                 ? { implicitReadAllowRoots: input.sdkSession.implicitReadAllowRoots }
                 : {}),
               ...(onExitPlanMode ? { onExitPlanMode } : {}),
-              ...(phase.planningPhase && this.options.hookContext?.awaitPlanApproval
+              ...(phase.planningPhase && !deferManagedClaudePlanApproval && this.options.hookContext?.awaitPlanApproval
                 ? { awaitPlanApproval: this.options.hookContext.awaitPlanApproval }
                 : {}),
               ...(exitPlanCaptureState ? { exitPlanCaptureState } : {}),
@@ -1313,6 +1411,13 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
               ...(phase.planningPhase ? { getPhaseTranscript: () => phaseTranscriptBox.text } : {}),
               workspacePath: input.workspacePath,
               ...(dynamicAgentKeys ? { allowedAgentKeys: dynamicAgentKeys } : {}),
+              ...(scopedAgentTools ? { managedClaudeAgentTools: scopedAgentTools } : {}),
+              ...(managedNativeSessionId && { managedClaudeRouteScope: {
+                authorizeSpawn: (session, tool, role) => getManagedRouteScope().authorizeSpawn(session, tool, role),
+                noteSubagentStart: (session, actor, role) => getManagedRouteScope().noteSubagentStart(session, actor, role),
+                noteSdkMessage: () => undefined,
+                close: () => undefined,
+              } satisfies ManagedClaudeRouteScope }),
               ...(allowedSdkBuiltinAgentKeys ? { allowedSdkBuiltinAgentKeys } : {}),
               ...(toolPermissions ? { toolPermissions } : {}),
               ...(toolPermissions ? { onToolPermissionDecision } : {}),
@@ -1344,6 +1449,19 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
 
     applyClaudeJsonlSessionPersistence(queryOptions);
     applyResumeToQueryOptions(queryOptions, input.resume);
+    if (managedNativeSessionId && (!input.resume?.resumeSessionId || input.resume?.forkSession)) {
+      queryOptions.sessionId = managedNativeSessionId;
+    }
+    if (managedClaude) {
+      const env = queryOptions.env as Record<string, string>;
+      // Keep project settings and ambient provider/model selection out of the
+      // host-owned authenticated transport. The Bridge still validates every request.
+      for (const key of Object.keys(env)) {
+        if (/^(?:CLAUDE_CODE_(?:SUBAGENT_MODEL|USE_(?:BEDROCK|FOUNDRY|VERTEX))|ANTHROPIC_(?:MODEL|DEFAULT_.*_MODEL|CUSTOM_HEADERS|.*_BASE_URL)|CLAUDE_CODE_API_KEY_HELPER.*)$/u.test(key))
+          delete env[key];
+      }
+      if (managedNativeSessionId) env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = "1";
+    }
     applyThinkingToQueryOptions(queryOptions, plannerRoute.thinkingEffort);
     applyEcoSdkSettings(queryOptions, this.options.apiKey, this.options.baseUrl, {
       ...(allowedSdkBuiltinAgentKeys ? { allowedSdkBuiltinAgentKeys } : {}),
@@ -1362,7 +1480,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       queryOptions.mcpServersDelivery = "initialize";
     }
     if (effectiveDynamicDefinitions) {
-      queryOptions.agents = applyClaudeSubagentCompactionWindows(effectiveDynamicDefinitions, input.routes);
+      queryOptions.agents = effectiveDynamicDefinitions;
     }
 
     this.options.onContextProbe?.("query_start", {
@@ -1381,7 +1499,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       },
       cwd: summarizeTextForProbe(sessionCwd),
       model: mainModel,
-      fallbackModel: plannerRoute.fallbacks?.[0]?.modelId ?? null,
+      fallbackModel: managedClaude ? null : plannerRoute.fallbacks?.[0]?.modelId ?? null,
       routes: input.routes.map((route) => ({
         role: route.role,
         primaryModel: route.primary.modelId,
@@ -1437,10 +1555,15 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     // schedule close after a settled result so the multi-turn Query can endInput and idle.
     const initialUserMessageUuid = crypto.randomUUID();
     const promptStream = createHeldPromptStream(phase.prompt, { uuid: initialUserMessageUuid });
-    const query = sdk.query({
-      prompt: promptStream,
-      options: queryOptions,
-    });
+    const permissionScope = managedNativeSessionId ? getManagedRouteScope() : undefined;
+    let query: SdkQueryHandle;
+    try {
+      query = sdk.query({ prompt: promptStream, options: queryOptions });
+    } catch (error) {
+      permissionScope?.close();
+      promptStream.close();
+      throw error;
+    }
     const handle = createClaudeQueryHandle(query, {
       promptStream,
       ...(this.options.queryStreamInputDeadlineMs !== undefined
@@ -1603,6 +1726,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           break;
         }
         const message = next.value;
+        permissionScope?.noteSdkMessage(message);
         // Update before yielding events or awaiting hooks: a previously scheduled
         // close must not race background work or its continuation's control requests.
         const backgroundTasks = readClaudeBackgroundTasksChanged(message);
@@ -1797,7 +1921,9 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
                 }),
               }
             : message;
-        for (const event of mapSdkMessageToEvents(mappedMessage, input.threadId, streamCtx)) {
+        for (const rawEvent of mapSdkMessageToEvents(mappedMessage, input.threadId, streamCtx)) {
+          const event = permissionScope && rawEvent.type === "usage.recorded" && isRecord(rawEvent.payload)
+            ? { ...rawEvent, payload: { ...rawEvent.payload, managedClaudeProviderUsage: true } } : rawEvent;
           yield event.type === "run.terminal" &&
             lastMainApiError &&
             isRecord(event.payload) &&
@@ -1812,7 +1938,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
         // call (`deferred_tool_use`). The PreToolUse capture covers the same tool use id, so
         // this only lands when the hook path missed it.
         if (onExitPlanMode) {
-          const capturedDeferredExit = await captureDeferredExitPlanModeFromResult(
+          await captureDeferredExitPlanModeFromResult(
             message,
             onExitPlanMode,
             exitPlanCaptureState,
@@ -1821,8 +1947,8 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
               getPhaseTranscript: () => phaseTranscriptBox.text,
             },
           );
-          const deferredExit = capturedDeferredExit ? parseDeferredExitPlanModeResult(message) : undefined;
-          if (finalizedPlan && deferredExit) {
+          const deferredExit = parseDeferredExitPlanModeResult(message);
+          if (finalizedPlan && deferredExit?.toolUseId === finalizedPlanToolUseId && deferredExit) {
             finalizedPlan.deferredExitPlanToolUseId = deferredExit.toolUseId;
           }
         }
@@ -1913,6 +2039,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           // Reconcile hooks must not suppress post-run cleanup callers.
         }
       } finally {
+        permissionScope?.close();
         this.options.onBackgroundTasksClosed?.({ threadId: input.threadId, query });
       }
     }
@@ -1920,7 +2047,10 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       yield event;
     }
 
-    return { transcript: transcript.trim(), ...(finalizedPlan ? { finalizedPlan } : {}) };
+    return {
+      transcript: transcript.trim(), deferManagedPlanApproval: deferManagedClaudePlanApproval,
+      ...(finalizedPlan ? { finalizedPlan } : {}),
+    };
   }
 
   /** Once per agent `result`, while the SDK query transport is still open. */

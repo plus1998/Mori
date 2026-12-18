@@ -394,16 +394,13 @@ bool isSessionContentBooting({
   required bool loading,
   required ThreadSummary? thread,
 }) {
-  if (hasError || projectionReady) {
+  if (hasError || projectionReady || projectionSettled) {
     return false;
   }
   if (projectionSynchronizing) {
     return true;
   }
-  if (!projectionSettled && (loading || thread != null)) {
-    return true;
-  }
-  return false;
+  return loading || thread != null;
 }
 
 List<ActivityFeedEntry> buildActivityFeed({

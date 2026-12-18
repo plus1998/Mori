@@ -5,10 +5,7 @@ import path from "node:path";
 import {
   createProxyBridgeSettingsStore,
   defaultProxyBridgeSettings,
-  isProxyBridgeSettingsSnapshot,
   normalizeProxyBridgeSettingsSnapshot,
-  resolveUpstreamUserAgentOverride,
-  resolveUpstreamUserAgentOverrides,
 } from "../src/main/proxy-bridge-settings-store";
 
 const sqliteAvailable = await (async () => {
@@ -35,11 +32,6 @@ test("normalizeProxyBridgeSettingsSnapshot rejects newlines", () => {
   expect(() => normalizeProxyBridgeSettingsSnapshot({ upstreamUserAgent: "a\nb" })).toThrow(/换行/);
 });
 
-test("resolveUpstreamUserAgentOverride returns undefined when unset", () => {
-  expect(resolveUpstreamUserAgentOverride({})).toBeUndefined();
-  expect(resolveUpstreamUserAgentOverride({ upstreamUserAgent: "x" })).toBe("x");
-});
-
 test("normalizeProxyBridgeSettingsSnapshot keeps trimmed per-core User-Agents", () => {
   expect(
     normalizeProxyBridgeSettingsSnapshot({
@@ -62,22 +54,6 @@ test("per-core User-Agents reject newlines and overlong values", () => {
   expect(() =>
     normalizeProxyBridgeSettingsSnapshot({ upstreamUserAgents: { codex: "x".repeat(600) } }),
   ).toThrow(/512/);
-});
-
-test("resolveUpstreamUserAgentOverrides drops cleared cores", () => {
-  expect(resolveUpstreamUserAgentOverrides({})).toBeUndefined();
-  expect(resolveUpstreamUserAgentOverrides({ upstreamUserAgents: { pi: "  " } })).toBeUndefined();
-  expect(resolveUpstreamUserAgentOverrides({ upstreamUserAgents: { codex: " c ", pi: " p " } })).toEqual({
-    codex: "c",
-    pi: "p",
-  });
-});
-
-test("isProxyBridgeSettingsSnapshot validates the per-core map", () => {
-  expect(isProxyBridgeSettingsSnapshot({ upstreamUserAgents: { codex: "a" } })).toBe(true);
-  expect(isProxyBridgeSettingsSnapshot({ upstreamUserAgents: {} })).toBe(true);
-  expect(isProxyBridgeSettingsSnapshot({ upstreamUserAgents: { codex: 1 } })).toBe(false);
-  expect(isProxyBridgeSettingsSnapshot({ upstreamUserAgents: "nope" })).toBe(false);
 });
 
 test.skipIf(!sqliteAvailable)("proxy bridge settings persist round-trip", async () => {

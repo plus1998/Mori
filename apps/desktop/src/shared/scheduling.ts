@@ -17,6 +17,7 @@ export interface ScheduleExecutionProfile {
 /** Reserve an idle conversation and its first scheduled message in one commit. */
 export interface ScheduledMessageNewThread {
   workspacePath: string;
+  draftSubagents?: import("./project-subagent-settings").DraftSubagentSelection;
   executionProfile: ScheduleExecutionProfile;
 }
 

@@ -65,7 +65,9 @@ export function handleSdkUsageRecordedEvent(input: {
   const runAttemptId = services.usageRunAttemptId(threadId);
   const plannerAgentId = services.usagePlannerAgentId(threadId);
   const observedAuthoritativeUsage = services.listObservedAuthoritativeUsage(threadId);
-  const resolved = resolveSdkEventUsageBilling({
+  const managedProviderUsage = typeof event.payload === "object" && event.payload !== null &&
+    "managedClaudeProviderUsage" in event.payload && event.payload.managedClaudeProviderUsage === true;
+  let resolved = resolveSdkEventUsageBilling({
     threadId,
     event,
     resolver: services.resolver,
@@ -92,6 +94,11 @@ export function handleSdkUsageRecordedEvent(input: {
     }
   }
 
+  // Managed provider usage is settled by the verified physical request. Keep
+  // the SDK's cumulative result for resume baselines, not as a second charge.
+  if (managedProviderUsage && resolved.kind !== "sdk_run") {
+    resolved = { kind: "none" };
+  }
   return {
     handled: "usage",
     resolutionKind: resolved.kind,

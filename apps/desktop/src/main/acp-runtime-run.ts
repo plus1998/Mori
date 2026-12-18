@@ -8,6 +8,7 @@ import {
   type AcpElicitationHandler,
   type AcpMcpServer,
   type AcpMidTurnSteerResult,
+  type AcpObservedChildActivity,
   type AcpPermissionHandler,
   type AgentEvent,
   isAcpProviderExhaustionMessage,
@@ -18,6 +19,8 @@ import {
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { definedProps } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
+import { buildEcoAgentBrowserPromptAppend } from "../shared/browser";
+import { mergeEcoMcpHubPromptParts } from "../shared/mcp-hub-tool-usage";
 import {
   ACP_PROCESS_IDLE_TIMEOUT_MS,
   type PromptImageAttachment,
@@ -65,10 +68,12 @@ export interface AcpRuntimeOrchestrationDeps {
     threadId: string,
     phase: "execution" | "ask" | "planning" | "continuation",
     signal: AbortSignal,
-    run: () => Promise<RequestAttemptResult>,
+    run: (context?: { runAttemptId: string }) => Promise<RequestAttemptResult>,
     retryIndex?: number,
     runtimeDispatch?: PreparedConversationCommandDispatch,
   ) => Promise<RequestAttemptResult>;
+  recordObservedChildActivity?: (activity: AcpObservedChildActivity) => void;
+  hasPriorAgyAlias?: (threadId: string, agentId: string) => boolean;
   consumeEvents: (input: {
     events: AsyncIterable<AgentEvent>;
     threadId: string;
@@ -91,7 +96,7 @@ export interface AcpRuntimeOrchestrationDeps {
     threadId: string;
     workspacePath: string;
     prompt: string;
-  }) => Promise<{ mcpServers: AcpMcpServer[]; promptAppend?: string }>;
+  }) => Promise<{ mcpServers: AcpMcpServer[]; promptAppend?: string; browserSkillPath?: string }>;
   resolveAcpPlanContinuePrompt?: (input: { threadId: string }) => string | undefined;
   resolveAcpPrompt: (input: {
     threadId: string;
@@ -150,10 +155,15 @@ export interface AcpRuntimeOrchestrationDeps {
   threadHasPriorAgentOutput: (threadId: string) => boolean;
   /** Called once Antigravity's in-flight `session/prompt` opens mid-turn steering. */
   onMidTurnReady?: (threadId: string) => void;
+  /** Called once an Antigravity turn finishes after emitting billed `usage.recorded` and releasing its ACP connection. */
+  onAntigravityUsageTurnFinished?: (input: { accountId: string; loginGeneration?: string }) => void;
 }
 
 function createDefaultAcpDriver(): AcpAgentDriver {
-  return new AcpAgentDriver({ idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS });
+  return new AcpAgentDriver({
+    idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS,
+    observeStandardSubagents: process.env.ECO_EXPERIMENTAL_ACP_SUBAGENT_OBSERVATION === "1",
+  });
 }
 
 let activeDriver = createDefaultAcpDriver();
@@ -383,7 +393,14 @@ export async function startAcpThreadRunWithDriver(
       acpAgentId === "antigravity" ? deps.resolveAntigravityProxy?.(accountId) : Promise.resolve(undefined),
       acpAgentId === "cursor" ? deps.resolveAcpCursorProxy?.(input.thread.id, accountId) : Promise.resolve(undefined),
     ]);
-    const promptAppend = mcpResources?.promptAppend?.trim();
+    // Antigravity already receives browser guidance with its own Hub tool names.
+    // Cursor only receives the service directory and context references by default.
+    const browserSkillPath = mcpResources?.browserSkillPath;
+    const promptAppend = mergeEcoMcpHubPromptParts([
+      mcpResources?.promptAppend,
+      browserSkillPath && acpAgentId === "cursor" ? buildEcoAgentBrowserPromptAppend(input.thread.id) : undefined,
+      browserSkillPath ? `Mori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.` : undefined,
+    ]).join("\n\n");
     // agy dispatches native slash commands from the start of the user prompt.
     const antigravitySlashCommand = acpAgentId === "antigravity" && /^\/[\w-]+(?:\s|$)/u.test(resolvedPrompt.trimStart());
     const promptForAgent = promptAppend && !antigravitySlashCommand
@@ -406,11 +423,12 @@ export async function startAcpThreadRunWithDriver(
       workspacePath: cwd,
       signal: controller.signal,
     });
-    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy } = deps;
+    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy, hasPriorAgyAlias } = deps;
+    const observationThreadId = input.thread.id;
     let cachedInitialAntigravityProxy = initialAntigravityProxy;
     let cachedInitialCursorProxy = initialCursorProxy;
     let usedInitialProxy = false;
-    const runOnce = async (retrySessionId?: string): Promise<RequestAttemptResult> => {
+    const runOnce = async (retrySessionId?: string, observedRunId?: string): Promise<RequestAttemptResult> => {
       const antigravityProxy =
         acpAgentId === "antigravity"
           ? !usedInitialProxy
@@ -444,8 +462,17 @@ export async function startAcpThreadRunWithDriver(
         signal: controller.signal,
         acpAgentId,
         ...(accountId ? { accountId } : {}),
+        ...(acpAgentId === "antigravity" && input.thread.runtimeConfig?.antigravityLoginGeneration
+          ? { loginGeneration: input.thread.runtimeConfig.antigravityLoginGeneration }
+          : {}),
         sessionMode: mode,
         userPromptForPlan: input.prompt,
+        ...(observedRunId && deps.recordObservedChildActivity ? {
+          childObservation: {
+            runId: observedRunId, publish: deps.recordObservedChildActivity,
+            ...(hasPriorAgyAlias && { hasPriorAgyAlias: (agentId: string) => hasPriorAgyAlias(observationThreadId, agentId) }),
+          },
+        } : {}),
         resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
         ...(model ? { model } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
@@ -471,20 +498,32 @@ export async function startAcpThreadRunWithDriver(
         ...(onRequestPermission ? { onRequestPermission } : {}),
         ...(deps.onMidTurnReady ? { onMidTurnReady: () => deps.onMidTurnReady?.(input.thread.id) } : {}),
       } as Parameters<AcpAgentDriver["run"]>[0]);
+      let observedAntigravityUsage = false;
       const trackedEvents = (async function* () {
         for await (const event of rawEvents) {
           if (ACP_TURN_PROGRESS_EVENT_TYPES.has(event.type)) {
             observedTurnProgress = true;
           }
+          if (acpAgentId === "antigravity" && event.type === "usage.recorded") {
+            observedAntigravityUsage = true;
+          }
           yield event;
         }
       })();
-      return deps.consumeEvents({
+      const attemptResult = await deps.consumeEvents({
         events: trackedEvents,
         threadId: input.thread.id,
         worktreePath: cwd,
         signal: controller.signal,
       });
+      if (observedAntigravityUsage && accountId) {
+        const loginGeneration = input.thread.runtimeConfig?.antigravityLoginGeneration;
+        deps.onAntigravityUsageTurnFinished?.({
+          accountId,
+          ...(loginGeneration ? { loginGeneration } : {}),
+        });
+      }
+      return attemptResult;
     };
 
     let result: RequestAttemptResult;
@@ -495,7 +534,7 @@ export async function startAcpThreadRunWithDriver(
         input.thread.id,
         phase,
         controller.signal,
-        () => runOnce(antigravityRetrySessionId),
+        (context) => runOnce(antigravityRetrySessionId, context?.runAttemptId),
         attemptsUsed - 1,
         attemptsUsed === 1 ? input.runtimeDispatch : undefined,
       );
@@ -654,6 +693,23 @@ export function cancelAcpThread(threadId: string): void {
   activeDriver.cancel(threadId);
 }
 
+/** Live synthetic IDs only; ACP session IDs never cross the renderer boundary. */
+export function listCancellableAcpSubagents(threadId: string): string[] {
+  return activeDriver.listCancellableObservedSubagents(threadId);
+}
+
+export function currentAcpConnectionClaimsAgyAlias(threadId: string, sessionId: string): boolean {
+  return activeDriver.claimsObservedAgyAlias(threadId, sessionId);
+}
+
+export function listLiveAcpObservedChildren(threadId: string): string[] {
+  return activeDriver.listLiveObservedChildren(threadId);
+}
+
+export function cancelAcpObservedSubagent(threadId: string, agentId: string): Promise<boolean> {
+  return activeDriver.cancelObservedSubagent(threadId, agentId);
+}
+
 /** Whether the thread has an in-flight ACP prompt or a pending Antigravity retry. */
 export function acpThreadHasInFlightTurn(threadId: string): boolean {
   return antigravityAutoRetries.has(threadId) || activeDriver.hasInFlightTurn(threadId);
@@ -701,6 +757,22 @@ export function stopAcpRuntimeProcess(pid: number): void {
 /** Dispose idle ACP processes bound to an account and mark busy ones to retire once idle. */
 export function invalidateAcpAccountProcesses(acpAgentId: AcpAgentId, accountId: string): number {
   return activeDriver.invalidateAccount(acpAgentId, accountId);
+}
+
+/**
+ * Query Antigravity `/usage` on an already-warm idle ACP >= 1.5.31 session for the given
+ * account + login generation. Returns `undefined` when no eligible idle connection exists.
+ */
+export function queryAntigravityUsageViaActiveAcp(
+  accountId: string,
+  loginGeneration?: string,
+  timeoutMs?: number,
+): Promise<string | undefined> {
+  return activeDriver.queryAntigravityUsage({
+    accountId,
+    ...(loginGeneration ? { loginGeneration } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
 }
 
 /** Reap ACP connections that have been idle longer than the configured idle timeout. */

@@ -2,12 +2,14 @@ import type { AnthropicProxyRoute } from "./anthropic-proxy";
 import { postAuxiliaryBridgeRequest } from "./bridge-auxiliary-request";
 import type { StatelessModelPrompt } from "./bridge-auxiliary-request";
 import type { CommitDiffContext } from "./git-operations";
-import { logUpstreamError } from "./upstream-log";
+import { GitCommitMessageError } from "./git-commit-generation";
 
 const COMMIT_MESSAGE_TIMEOUT_MS = 90_000;
 const COMMIT_MESSAGE_MAX_CHARS = 2_000;
 
-const COMMIT_REFUSAL_PATTERN = /(?:对不起|抱歉|无法|不能|I\s*(?:can't|cannot)|I\s*am\s*unable|unable\s+to)/i;
+const COMMIT_REFUSAL_PATTERN = /^(?:对不起|抱歉|很遗憾|(?:我|我们)\s*(?:无法|不能)|(?:无法|不能)\s*(?:生成|提供|完成|协助|帮)|sorry\b|I\s*(?:can['’]t|cannot|am\s+unable)|I['’]m\s+unable|unable\s+to)/iu;
+const COMMIT_FENCE = /^`{3,}(?:text|plaintext|git|commit|markdown|md)?[ \t]*\n([\s\S]*?)\n`{3,}[ \t]*$/iu;
+const MESSAGE_LABEL = /^(?:提交信息|Commit message)\s*[:：][ \t]*(?:\n[ \t]*)?/iu;
 
 type Fetcher = typeof fetch;
 
@@ -100,70 +102,72 @@ export function buildCommitMessageRequestBody(
 export async function summarizeCommitMessage(
   route: AnthropicProxyRoute,
   context: CommitDiffContext,
-  fetcher: Fetcher = fetch,
+  fetcher?: Fetcher,
   instructions?: string,
   onTextDelta?: (text: string) => void,
-): Promise<string | undefined> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), COMMIT_MESSAGE_TIMEOUT_MS);
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<string> {
+  if (options.signal?.aborted) throw new GitCommitMessageError("cancelled");
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), options.timeoutMs ?? COMMIT_MESSAGE_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
   try {
     const result = await postAuxiliaryBridgeRequest({
       route,
       prompt: buildCommitMessageRequestBody(route, context, instructions),
-      signal: controller.signal,
+      signal,
       logEventPrefix: "git-commit-message",
-      fetcher,
-      ...(onTextDelta && {
-        onTextDelta: (_delta, text) => {
-          onTextDelta(text);
-        },
-      }),
+      omitLogContent: true,
+      lockGitCommitCandidate: true,
+      ...(fetcher ? { fetcher } : {}),
     });
-    if (!result.ok) {
-      return undefined;
-    }
-    const sanitized = sanitizeCommitMessage(result.text);
-    if (!sanitized?.trim()) {
-      logUpstreamError("git-commit-message-invalid", {
-        role: route.role,
-        provider: route.provider.name,
-        modelId: route.modelId,
-        reason: !result.text?.trim()
-          ? "empty-extracted-text"
-          : COMMIT_REFUSAL_PATTERN.test((result.text ?? "").split("\n")[0] ?? "")
-            ? "refusal-pattern"
-            : "empty-after-sanitize",
-        extractedText: result.text,
-      });
-    }
+    if (options.signal?.aborted) throw new GitCommitMessageError("cancelled");
+    if (deadline.signal.aborted) throw new GitCommitMessageError("timeout");
+    if (!result.ok) throw new GitCommitMessageError(result.failure ?? "request_failed", undefined, result.status);
+
+    const visible = removeLeadingReasoning(result.text ?? "");
+    if (visible.reasoning && !visible.text) throw new GitCommitMessageError("reasoning_only");
+    const normalized = normalizeCommitMessage(visible.text);
+    if (normalized.length > COMMIT_MESSAGE_MAX_CHARS) throw new GitCommitMessageError("output_truncated");
+    const sanitized = sanitizeCommitMessage(normalized);
+    if (!sanitized) throw new GitCommitMessageError("invalid_message");
+    // Never put an unverified partial/model error response in a commit draft.
+    onTextDelta?.(sanitized);
     return sanitized;
-  } catch (error) {
-    logUpstreamError("git-commit-message-fetch-error", {
-      role: route.role,
-      provider: route.provider.name,
-      modelId: route.modelId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return undefined;
   } finally {
-    clearTimeout(timeout);
+    clearTimeout(timer);
   }
 }
 
+function removeLeadingReasoning(message: string): { text: string; reasoning: boolean } {
+  let text = message.trim();
+  let reasoning = false;
+  while (/^<think(?:ing)?>/iu.test(text)) {
+    reasoning = true;
+    const closed = /^<(think(?:ing)?)>[\s\S]*?<\/\1>[ \t\n\r]*/iu.exec(text);
+    if (!closed) return { text: "", reasoning };
+    text = text.slice(closed[0].length);
+  }
+  return { text, reasoning };
+}
+
+function normalizeCommitMessage(message: string | undefined): string {
+  const normalized = (message ?? "").replace(/\r\n?/g, "\n").trim().replace(MESSAGE_LABEL, "").trim();
+  return (COMMIT_FENCE.exec(normalized)?.[1] ?? normalized).trim();
+}
+
 export function sanitizeCommitMessage(message: string | undefined): string | undefined {
-  const normalized = (message ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/```[\s\S]*?```/g, "")
-    .trim();
-  if (!normalized) {
-    return undefined;
-  }
-  if (COMMIT_REFUSAL_PATTERN.test(normalized.split("\n")[0] ?? "")) {
-    return undefined;
-  }
-  if (normalized.length > COMMIT_MESSAGE_MAX_CHARS) {
-    return normalized.slice(0, COMMIT_MESSAGE_MAX_CHARS);
-  }
+  const normalized = normalizeCommitMessage(message);
+  const subject = normalized.split("\n", 1)[0] ?? "";
+  if (
+    !normalized || normalized.length > COMMIT_MESSAGE_MAX_CHARS || subject.length > 256
+    || !/[\p{L}\p{N}]/u.test(subject)
+    || COMMIT_REFUSAL_PATTERN.test(subject)
+    || /^\s*(?:here(?:['’]s| is)\b|以下是(?:建议的)?提交|\{\s*"|\[\s*\{|#+[ \t]|[-*][ \t])/iu.test(subject)
+    || /`{3}|^diff --git |^@@ |^(?:\+\+\+ |--- )[^\n]+$/mu.test(normalized)
+    || /\b(?:https?|socks5h?):\/\/[^\s/:]+:[^\s/@]+@/iu.test(normalized)
+    || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(normalized)
+  ) return undefined;
   return normalized;
 }
 
@@ -178,9 +182,6 @@ export function extractCommitMessageText(body: unknown): string | undefined {
     }
     if (block.type === "text" && typeof block.text === "string") {
       chunks.push(block.text);
-      continue;
-    }
-    if (block.type === "thinking" || block.type === "redacted_thinking") {
     }
   }
   return chunks.join("\n").trim() || undefined;

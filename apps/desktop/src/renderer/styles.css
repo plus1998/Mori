@@ -9008,6 +9008,22 @@ button.sidebar-settings-meta {
   color: var(--status-warn-text, #c9a227);
 }
 
+.bash-approval-evidence {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--codex-log-muted, #999);
+}
+
+.bash-approval-evidence summary {
+  cursor: pointer;
+}
+
+.bash-approval-evidence p {
+  max-height: 120px;
+  overflow: auto;
+  margin-top: 4px;
+}
+
 .bash-approval-review-rationale-title {
   margin: 0 0 2px;
   font-size: 13px;
@@ -11112,6 +11128,7 @@ button.integrated-web-search-clear-key:disabled {
   gap: 6px;
 }
 .codex-account-status-wrap {
+  anchor-scope: --account-status;
   position: relative;
   display: inline-flex;
 }
@@ -11175,11 +11192,21 @@ button.integrated-web-search-clear-key:disabled {
 .codex-status-tag:hover {
   filter: brightness(1.16);
 }
+.codex-account-status-wrap > button {
+  anchor-name: --account-status;
+}
 .codex-account-status-popover {
-  position: absolute;
-  top: calc(100% + 7px);
-  right: 0;
-  z-index: 12001;
+  position: fixed;
+  position-anchor: --account-status;
+  inset: auto;
+  top: calc(anchor(bottom) + 7px);
+  right: anchor(right);
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  position-visibility: anchors-visible;
+  margin: 0;
+  color: inherit;
+  max-height: calc(50dvh - 24px);
+  overflow-y: auto;
   width: 208px;
   max-width: calc(100vw - 16px);
   padding: 5px;
@@ -13862,46 +13889,6 @@ button.default-agent-option:focus-visible {
   flex-shrink: 0;
 }
 
-/* 代理面板：逐行留出呼吸空间 */
-.proxy-settings-section .settings-section-head {
-  margin-bottom: 12px;
-}
-
-/* tab 面板：字段与保存按钮之间统一留白 */
-.gateway-tab-panel .git-settings-section-actions {
-  margin-top: 20px;
-}
-
-.gateway-tab-panel .mcp-field {
-  margin-top: 16px;
-}
-
-/* 首字段上方的留白由 tab 栏自己的 margin-bottom 提供 */
-.gateway-tab-panel > .mcp-field:first-child {
-  margin-top: 0;
-}
-
-/* 请求头：UA 是长串，用多行输入框看全，但不允许换行（回车即保存） */
-.gateway-ua-input {
-  min-height: 64px;
-  line-height: 1.5;
-  word-break: break-all;
-}
-
-/* 每个 Harness 一个 UA 字段：图标 + 名称 */
-.gateway-core-ua-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.gateway-core-ua-icon {
-  width: 15px;
-  height: 15px;
-  border-radius: 3px;
-  object-fit: contain;
-}
-
 /* 网关面板：架构示意（无外框，直接平铺在 tab 里）。
    三列 Agent 与汇聚线共用同一 1fr 网格，所以 SVG 竖线（16.7% / 50% / 83.3%）
    在任何宽度下都对齐卡片中心。 */
@@ -13914,14 +13901,6 @@ button.default-agent-option:focus-visible {
   max-width: 560px;
   margin: 0 auto;
   padding: 6px 0 0;
-}
-
-.gateway-tab-lead {
-  margin: 0 0 16px;
-  color: var(--text-muted);
-  font-size: 12px;
-  letter-spacing: 0.01em;
-  line-height: 1.5;
 }
 
 .gateway-arch-agents {
@@ -14100,11 +14079,6 @@ button.default-agent-option:focus-visible {
   font-weight: 550;
 }
 
-.gateway-arch-outbound-hint {
-  color: var(--text-tertiary);
-  font-size: 10.5px;
-}
-
 .gateway-arch-upstream {
   display: flex;
   flex-direction: column;
@@ -14195,18 +14169,6 @@ button.default-agent-option:focus-visible {
   .gateway-arch-agent-protocol {
     font-size: 10px;
   }
-}
-
-.proxy-settings-section .settings-section-head {
-  margin-bottom: 12px;
-}
-
-.proxy-settings-section .mcp-field {
-  margin-top: 16px;
-}
-
-.proxy-settings-section .git-settings-section-actions {
-  margin-top: 20px;
 }
 
 .git-settings-instructions-input {
@@ -15459,6 +15421,17 @@ button.default-agent-option:focus-visible {
   color: var(--subagent-metric-detail);
   font-size: 11px;
   line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-run-observed-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12em;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -24612,7 +24585,9 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 
 .cs-sync-status-badge.is-dirty,
 .cs-sync-status-badge.is-never_synced,
-.cs-sync-status-badge.is-needs_vault {
+.cs-sync-status-badge.is-needs_vault,
+.cs-sync-status-badge.is-requires_server_update,
+.cs-sync-status-badge.is-invalid_snapshot {
   color: var(--warning, #b45309);
 }
 
@@ -39733,6 +39708,11 @@ body,
   color: var(--accent);
 }
 
+.composer-model-label-effort > svg {
+  display: block;
+  color: var(--accent);
+}
+
 .composer-model-root-menu,
 .composer-model-submenu {
   padding: 6px;
@@ -45610,22 +45590,7 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
   color: var(--codex-log-muted, var(--text-secondary));
   font-size: 12px;
   line-height: 1.4;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.context-handoff-pill:hover {
-  border-color: var(--border-strong, rgba(128, 128, 128, 0.4));
-  color: var(--codex-log-text, var(--text-primary));
-}
-
-.context-handoff-pill--static {
-  cursor: default;
-}
-
-.context-handoff-pill--static:hover {
-  border-color: var(--codex-log-line-subtle, rgba(128, 128, 128, 0.24));
-  color: var(--codex-log-muted, var(--text-secondary));
+  min-width: 0;
 }
 
 .context-handoff-divider--failed .context-handoff-pill {
@@ -45636,6 +45601,7 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
 
 .context-handoff-endpoint {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   font-weight: 500;
@@ -45658,31 +45624,16 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
   opacity: 0.85;
 }
 
-.context-handoff-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(128, 128, 128, 0.14);
-  color: var(--codex-log-muted, var(--text-secondary));
-}
-
-.context-handoff-details {
-  max-width: 620px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--codex-log-line-subtle, rgba(128, 128, 128, 0.2));
-  background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--codex-log-muted, var(--text-secondary));
-  text-align: center;
-}
-
-.context-handoff-detail-note {
-  margin-top: 2px;
-  opacity: 0.78;
+.context-handoff-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .context-handoff-detail-error {
+  max-width: min(620px, 100%);
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: 12px;
   color: var(--danger, #ef4444);
 }

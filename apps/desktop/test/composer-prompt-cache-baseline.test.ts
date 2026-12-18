@@ -46,3 +46,14 @@ test("history hydration can seed a baseline before its actual attempt is loaded"
   expect(baselines.observe("old", edited, "attempt-1")).toBe(true);
   expect(baselines.get("old")).toBe(edited);
 });
+
+test("desktop notification navigation does not compare another thread or seed before the target Feed arrives", async () => {
+  const { committedComposerPromptCacheConfig } = await import("../src/renderer/composer-prompt-cache-baseline");
+  const target = { selectedThreadId: "old", threadId: "old", projectedConversationId: "old", timelineLength: 2, current: original };
+  const loadingPreviousThread = { ...target, threadId: "new", projectedConversationId: "new", current: edited };
+  expect(committedComposerPromptCacheConfig(loadingPreviousThread)).toBeUndefined();
+  expect(committedComposerPromptCacheConfig({ ...target, projectedConversationId: "new" })).toBeUndefined();
+  expect(committedComposerPromptCacheConfig({ ...target, projectedConversationId: undefined, timelineLength: 0 })).toBeUndefined();
+  expect(committedComposerPromptCacheConfig(target)).toBe(original);
+  expect(committedComposerPromptCacheConfig({ ...target, current: edited })).toBe(edited);
+});

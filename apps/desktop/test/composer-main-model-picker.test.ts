@@ -153,3 +153,13 @@ test("auto-fetches Codex catalog only when no models and no fetchedAt are cached
     status: { sourceUrl: "https://example.test", remoteCount: 1, manualCount: 0 },
   })).toBe(false);
 });
+
+test("project subagent eligibility matches candidate identity, not provider or model label", () => {
+  const base = { providerId: "fixture", providerName: "Fixture", modelId: "same-model", modelLabel: "Same Model" };
+  const candidates = [{ ...base, candidateModelId: "allowed-endpoint" }, { ...base, candidateModelId: "other-endpoint" }] as CommitModelOptionView[];
+  const build = (ids?: ReadonlySet<string>) =>
+    buildMainModelProviderOptions(candidates, [], false, false, undefined, ids);
+  expect(build(new Set(["allowed-endpoint"]))[0]?.models.map((entry) => entry.candidateModelId)).toEqual(["allowed-endpoint"]);
+  expect(build(new Set())).toEqual([]);
+  expect(build()[0]?.models.map((entry) => entry.candidateModelId)).toEqual(["allowed-endpoint", "other-endpoint"]);
+});

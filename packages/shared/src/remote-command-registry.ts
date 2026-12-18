@@ -76,6 +76,15 @@ export const REMOTE_COMMAND_DEFINITIONS = [
     objectArg(["workspacePath", "cursor"]),
   ]),
   command("thread:get", "Get thread", "read", RPC_INVOKE, [stringArg()]),
+  command("thread:subagent-settings-get", "Read SubAgents settings for one conversation", "read", RPC_INVOKE, [
+    objectArg(["threadId"]),
+  ]),
+  command("thread:subagent-settings-save", "Save SubAgents settings for one conversation", "write_safe", RPC_INVOKE, [
+    objectArg(["threadId", "expectedRevision", "roles"]),
+  ]),
+  command("thread:subagent-draft", "Preview or validate SubAgents for an unsent compose draft", "read", RPC_INVOKE, [
+    objectArg(["draftId", "workspacePath", "coreKind", "runtimeConfig"]),
+  ]),
   command("composer-draft:get", "Get composer draft", "read", RPC_INVOKE, [stringArg()]),
   command("composer-draft:delete", "Delete composer draft", "write_safe", RPC_INVOKE, [
     objectArg(["contextKey", "expectedRevision"]),
@@ -276,10 +285,13 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   ),
   command("openai-accounts:get-active", "Get active Codex account", "read", RPC_INVOKE, []),
   command("openai-accounts:query-quota", "Refresh Codex account quota", "read", RPC_INVOKE, [objectArg(["accountId"])]),
+  command("openai-accounts:ultrafast-models", "List Ultrafast models for a Codex account", "read", RPC_INVOKE, [objectArg(["accountId"])]),
   command("openai-accounts:set-active", "Switch Codex account", "write_safe", RPC_INVOKE, [objectArg(["accountId"])]),
   command("openai-accounts:reset-quota", "Use a Codex quota reset credit", "execute", RPC_INVOKE, [objectArg(["accountId", "idempotencyKey"])]),
   command("settings:digest", "Get global settings content digest", "read", RPC_INVOKE, []),
-  command("cursor:models-list", "List Cursor Agent CLI models", "read", RPC_INVOKE, []),
+  command("grok:quota-snapshot", "Read cached Grok usage for a conversation or draft", "read", RPC_INVOKE, [optionalStringArg()]),
+  command("cursor-account:query-quota", "Refresh Grok account usage", "read", RPC_INVOKE, [stringArg()]),
+  command("cursor:models-list", "List Grok CLI models", "read", RPC_INVOKE, []),
   command("antigravity:accounts-list", "List Antigravity accounts and saved quotas", "read", RPC_INVOKE, []),
   command("antigravity:quota-query", "Refresh Antigravity account quota", "read", RPC_INVOKE, [
     stringArg(),

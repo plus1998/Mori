@@ -2535,12 +2535,12 @@ test("WorkspaceFloatingCards lists subagents without mounting unselected detail 
   const englishHtml = renderLocalized(element, "en-US");
 
   expect(chineseHtml).toContain("workspace-subagent-runs-list");
-  expect(chineseHtml).toContain("子 Agent");
+  expect(chineseHtml).toContain("SubAgents");
   expect(chineseHtml).toContain("Goodall");
   expect(chineseHtml).toContain("Implement Drawer");
   expect(chineseHtml).not.toContain("实现抽屉");
   expect(chineseHtml).not.toContain("这段详情不应该默认挂载");
-  expect(englishHtml).toContain("Subagents");
+  expect(englishHtml).toContain("SubAgents");
   expect(englishHtml).not.toContain("这段详情不应该默认挂载");
 });
 
@@ -4945,8 +4945,8 @@ test("concurrent running tool-group shows multi-running summary, anchors earlies
   expect(expandedHtml).toContain("正在运行 echo subA_start &amp;&amp; sleep 12 &amp;&amp; echo subA_done");
   expect(expandedHtml).toContain("正在运行 echo subB_start &amp;&amp; sleep 8 &amp;&amp; echo subB_done");
   expect(expandedHtml).not.toContain("运行了 echo subA_start");
-  expect(expandedHtml).toContain("子代理 · 61a69a");
-  expect(expandedHtml).toContain("子代理 · bff59b");
+  expect(expandedHtml).toContain("SubAgents · 61a69a");
+  expect(expandedHtml).toContain("SubAgents · bff59b");
 
   // Sibling failure must not suppress running lifecycle while another sibling is still active.
   const mixedView = buildThreadRunProjectionViewModel(

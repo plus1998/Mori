@@ -1,8 +1,10 @@
 import {
   buildUpstreamUrl,
+  createUpstreamFetchController,
   GATEWAY_PROVIDER_ID_HEADER,
   GATEWAY_UPSTREAM_KIND_HEADER,
   pickAnthropicClientHeaders,
+  stripManagedClaudeLocalHeaders,
   withAnthropicBetaQuery,
   type GatewayConfig,
   type GatewayProvider,
@@ -199,15 +201,25 @@ export async function countProviderInputTokens(
 ): Promise<ProviderTokenCountResult> {
   const mode = resolveNativeTokenCountMode(input.mode, input.apiCompat ?? input.provider.apiCompat);
   const request = normalizeAnthropicCountRequest(input.anthropicBody, input.modelId);
-  switch (mode) {
-    case "anthropic_messages":
-      return countViaEcoBridgeAnthropic(input, request);
-    case "openai_responses":
-      return countViaOpenAIResponses(input, request);
-    case "llama_tokenize":
-      return countViaLlamaTokenizer(input, request);
-    default:
-      throw new Error(`无效的 Provider token 计数模式：${String(input.mode)}`);
+  if (mode === "anthropic_messages") return countViaEcoBridgeAnthropic(input, request);
+
+  const count = (fetcher: typeof fetch) => {
+    const counted = { ...input, fetcher };
+    return mode === "openai_responses"
+      ? countViaOpenAIResponses(counted, request)
+      : countViaLlamaTokenizer(counted, request);
+  };
+  if (input.fetcher) return count(input.fetcher);
+
+  // The specialized endpoints do not traverse Gateway. Pin the same route's
+  // transport explicitly, with no ambient proxy or retry-to-direct fallback.
+  const transport = createUpstreamFetchController(
+    input.gatewayProvider ? input.gatewayProvider.upstreamProxyUrl : input.provider.upstreamProxyUrl,
+  );
+  try {
+    return await count(transport.fetch);
+  } finally {
+    transport.close();
   }
 }
 
@@ -221,10 +233,11 @@ async function countViaEcoBridgeAnthropic(
     [GATEWAY_PROVIDER_ID_HEADER]: input.provider.id,
     [GATEWAY_UPSTREAM_KIND_HEADER]: "anthropic-messages",
   });
-  // Rebuild routing and authentication locally; never forward the SDK's local
-  // binding credential as an upstream API key.
-  for (const [name, value] of Object.entries(pickAnthropicClientHeaders(input.clientHeaders ?? new Headers()))) headers.set(name, value);
-  const core = input.clientHeaders?.get("x-eco-agent-core");
+  // Exact managed counts use the same outbound metadata boundary as generation.
+  const clientHeaders = new Headers(input.clientHeaders);
+  const core = input.gatewayProvider?.managedClaudeRequest ? "claude" : clientHeaders.get("x-eco-agent-core");
+  if (input.gatewayProvider?.managedClaudeRequest) stripManagedClaudeLocalHeaders(clientHeaders);
+  for (const [name, value] of Object.entries(pickAnthropicClientHeaders(clientHeaders))) headers.set(name, value);
   if (core) headers.set("x-eco-agent-core", core);
   if (input.upstreamUserAgent?.trim()) {
     headers.set("user-agent", input.upstreamUserAgent.trim());
@@ -257,6 +270,7 @@ async function countViaEcoBridgeAnthropic(
     headers,
     body: JSON.stringify(request),
     duplex: "half",
+    ...(input.signal && { signal: input.signal }),
   } as RequestInit);
   const response = await handleGlobalEcoGatewayRequest(gatewayRequest, input.gatewayProvider);
   if (!response.ok) {
@@ -272,7 +286,7 @@ async function countViaEcoBridgeAnthropic(
 }
 
 async function countViaOpenAIResponses(
-  input: CountProviderInputTokensRequest,
+  input: CountProviderInputTokensRequest & { fetcher: typeof fetch },
   request: AnthropicRequest,
 ): Promise<ProviderTokenCountResult> {
   // Specialized provider endpoint (not Messages face). Conversion only, no bridge-upstream forward stack.
@@ -280,6 +294,7 @@ async function countViaOpenAIResponses(
     input.provider.baseUrl,
     input.provider.requestPath,
     input.provider.version,
+    input.gatewayProvider?.versionPolicy,
   );
   const responsesBody = anthropicToResponses(request) as unknown as Record<string, unknown>;
   const body = pickResponsesInputTokenFields(responsesBody);
@@ -292,7 +307,7 @@ async function countViaOpenAIResponses(
 }
 
 async function countViaLlamaTokenizer(
-  input: CountProviderInputTokensRequest,
+  input: CountProviderInputTokensRequest & { fetcher: typeof fetch },
   request: AnthropicRequest,
 ): Promise<ProviderTokenCountResult> {
   const responsesBody = anthropicToResponses(request);
@@ -360,7 +375,8 @@ function pickResponsesInputTokenFields(body: Record<string, unknown>): Record<st
 }
 
 async function postJsonForTokenCount(
-  input: Pick<CountProviderInputTokensRequest, "fetcher" | "signal" | "upstreamUserAgent" | "timeoutMs"> & {
+  input: Pick<CountProviderInputTokensRequest, "signal" | "upstreamUserAgent" | "timeoutMs" | "gatewayProvider"> & {
+    fetcher: typeof fetch;
     provider: Pick<ProviderConfigSecret, "apiKey">;
     headers?: HeadersInit;
   },
@@ -368,7 +384,7 @@ async function postJsonForTokenCount(
   body: Record<string, unknown>,
   apiCompat: UpstreamApiCompat,
 ): Promise<unknown> {
-  const fetcher = input.fetcher ?? fetch;
+  const fetcher = input.fetcher;
   const controller = new AbortController();
   let timedOut = false;
   let transportComplete = false;
@@ -397,6 +413,7 @@ async function postJsonForTokenCount(
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
+      ...(input.gatewayProvider?.managedClaudeRequest && { redirect: "error" }),
     });
     const text = await response.text();
     transportComplete = true;

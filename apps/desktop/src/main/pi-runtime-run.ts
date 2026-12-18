@@ -1,3 +1,4 @@
+import { forcedPlanDelegationStore } from "./forced-plan-delegation-runtime.js";
 import path from "node:path";
 import { isCompactCommand } from "@eco/shared";
 import type { ResolvedModelRoute } from "@eco/model-router";
@@ -36,6 +37,7 @@ import type { RuntimeRoute } from "./billing-resolver";
 import type { PreparedConversationCommandDispatch } from "./conversation-command-dispatch";
 import type { ConversationStore } from "./conversation-store.js";
 import { buildPiGatewayRequestHeaders, type StartedGatewayRouteBinding } from "./gateway-route-binding";
+import type { ProjectSubagentTurnGate } from "./project-subagent-turn-gate.js";
 import { createPiSubagentSpawnHandler } from "./pi-subagent-host.js";
 import type { RequestAttemptResult } from "./request-retry";
 import type { SubagentMetricsRegistry } from "./subagent-metrics-registry.js";
@@ -59,6 +61,7 @@ export interface PiThreadStartRunInput {
   /** Thread orchestration snapshot — enables session-scoped Agent tool. */
   agentRegistry?: EcoAgentRuntimeConfig;
   runtimeDispatch?: PreparedConversationCommandDispatch;
+  projectSubagentTurnGate?: ProjectSubagentTurnGate;
 }
 
 export interface PiRuntimeOrchestrationDeps {
@@ -381,7 +384,15 @@ export async function startPiThreadRun(
           globalContextWindowLimit: deps.getGlobalContextWindowLimit(),
           ...(attemptContext.runAttemptId ? { runAttemptId: attemptContext.runAttemptId } : {}),
         });
+        let closingBinding: Promise<void> | undefined;
+        const revokeBinding = () => {
+          if (armedBindingByThread.get(input.thread.id)?.binding === binding) armedBindingByThread.delete(input.thread.id);
+          return closingBinding ??= Promise.resolve().then(() => binding.close());
+        };
+        const revokeOnAbort = () => { void revokeBinding().catch(() => undefined); };
+        controller.signal.addEventListener("abort", revokeOnAbort, { once: true });
         try {
+          controller.signal.throwIfAborted();
           // Do not surface local gateway baseUrl/port to the user — internal orchestration only.
           deps.updateThread(input.thread.id, {
             status: "running",
@@ -396,7 +407,15 @@ export async function startPiThreadRun(
             input.thread.id,
             resolvePiSkipExecutionApprovals(bashReviewMode),
           );
-          const enabledSubagents = listEnabledPiSubagents(input.agentRegistry);
+          const availableKeys = input.projectSubagentTurnGate?.managedPiRoster
+            ? new Set(input.projectSubagentTurnGate.authorizedRoleIds) : undefined;
+          const turnRegistry = input.agentRegistry && availableKeys ? {
+            ...input.agentRegistry, orchestration: {
+              ...input.agentRegistry.orchestration,
+              agents: input.agentRegistry.orchestration.agents.filter(role => availableKeys.has(role.agentKey)),
+            },
+          } : input.agentRegistry;
+          const enabledSubagents = listEnabledPiSubagents(turnRegistry);
           const plannerRoute = config.routes.find((route) => route.role === "main");
           const integratedWebSearch = deps.getIntegratedWebSearchRuntime();
           const webSearchSession = buildPiWebSearchSessionFields({
@@ -406,13 +425,16 @@ export async function startPiThreadRun(
             ...(integratedWebSearch.apiKey ? { integratedApiKey: integratedWebSearch.apiKey } : {}),
           });
           const onSubagentSpawn =
-            mode === "agent" && input.agentRegistry && enabledSubagents.length > 0
+            mode === "agent" && turnRegistry && enabledSubagents.length > 0 &&
+              (!input.projectSubagentTurnGate || input.projectSubagentTurnGate.authorizedRoleIds.length > 0 ||
+                (!input.projectSubagentTurnGate.managedPiRoster &&
+                  forcedPlanDelegationStore.get(input.thread.id)?.status === "armed"))
               ? createPiSubagentSpawnHandler({
                   threadId: input.thread.id,
                   ecoDataDir: deps.ecoDataDir,
                   getArmedBinding: () => {
                     const armed = armedBindingByThread.get(input.thread.id);
-                    if (!armed) {
+                    if (!armed || armed.binding !== binding || controller.signal.aborted) {
                       return undefined;
                     }
                     return {
@@ -422,8 +444,13 @@ export async function startPiThreadRun(
                       ...(armed.runAttemptId ? { runAttemptId: armed.runAttemptId } : {}),
                     };
                   },
-                  registry: input.agentRegistry,
+                  registry: turnRegistry,
+                  parentSignal: controller.signal,
+                  ...(input.projectSubagentTurnGate ? { projectSubagentTurnGate: input.projectSubagentTurnGate } : {}),
                   assertSubagentLaunchAllowed: () => {
+                    if (controller.signal.aborted || armedBindingByThread.get(input.thread.id)?.binding !== binding) {
+                      throw new Error("SubAgents 所属轮次已经结束。");
+                    }
                     const result = deps.resolveRuntimeConfigForThreadId(input.thread.id);
                     if (!result.ok) throw new Error(result.reason);
                   },
@@ -445,7 +472,7 @@ export async function startPiThreadRun(
             worktreePath: cwd,
             routes: driverRoutes,
             signal: controller.signal,
-            ...(input.agentRegistry && mode === "agent" ? { agentRegistry: input.agentRegistry } : {}),
+            ...(turnRegistry && onSubagentSpawn ? { agentRegistry: turnRegistry } : {}),
             piSession: {
               ...(() => {
                 const dispatched = deps.conversationStore
@@ -546,8 +573,8 @@ export async function startPiThreadRun(
             signal: controller.signal,
           });
         } finally {
-          armedBindingByThread.delete(input.thread.id);
-          await binding.close();
+          controller.signal.removeEventListener("abort", revokeOnAbort);
+          await revokeBinding();
         }
       },
       0,
@@ -566,6 +593,7 @@ export async function startPiThreadRun(
   } catch (error) {
     deps.markInterrupted(input.thread.id, deps.errorMessage(error));
   } finally {
+    input.projectSubagentTurnGate?.close();
     await deps.finalizeCleanup(input.thread.id);
   }
 }

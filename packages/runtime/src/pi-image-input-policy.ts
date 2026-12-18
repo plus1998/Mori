@@ -15,19 +15,21 @@ export function assertPiImageInputAllowed(model: ImageInputModel | undefined, co
 /** Guard native image reads and any tool result (including MCP/nested calls) returning image blocks. */
 export function createEcoPiImageInputExtensionFactory(
   readTool: ReturnType<typeof createReadToolDefinition>,
+  scopedRead?: (withoutImages: boolean) => ReturnType<typeof createReadToolDefinition>,
 ): ExtensionFactory {
   return (pi) => {
     pi.registerTool({
       ...readTool,
       async execute(toolCallId, args, signal, onUpdate, ctx) {
         if (
-          ctx.model &&
+          !scopedRead && ctx.model &&
           !ctx.model.input.includes("image") &&
           (await isNativeImageFile(args.path, ctx.cwd))
         ) {
           throw new Error(PI_IMAGE_INPUT_DISABLED);
         }
-        const result = await readTool.execute(toolCallId, args, signal, onUpdate, ctx);
+        const native = scopedRead?.(Boolean(ctx.model && !ctx.model.input.includes("image"))) ?? readTool;
+        const result = await native.execute(toolCallId, args, signal, onUpdate, ctx);
         // Native read returns image blocks even for text models. Turn that into an
         // explicit tool error before any image enters the session transcript.
         assertPiImageInputAllowed(ctx.model, result.content);

@@ -15,8 +15,9 @@ import {
   mergeStreamText,
   resolveAcpHostUiFeatures,
 } from "@eco/runtime";
-import { CONVERSATION_V2_ERROR, ConversationV2Error, normalizeAgentRole, stableHash } from "@eco/shared";
+import { CONVERSATION_V2_ERROR, ConversationV2Error, normalizeAgentRole, readCodexNativeAgentLaunch, stableHash } from "@eco/shared";
 import { logSuspiciousActivityLine, repairActivityText } from "../shared/activity-text";
+import { CODEX_TITLE_LAST_STEP } from "../shared/codex-native-capabilities";
 import { normalizeBillingSnapshotRoles, normalizeContextSnapshotRoles } from "../shared/agent-role-snapshots";
 import type { ThreadRunProjectionSnapshot } from "../shared/conversation-v2-projection";
 import { parseThreadRunFileChangeMetadata } from "../shared/file-change.js";
@@ -66,7 +67,7 @@ import { parseThreadRuntimeConfigJson, serializeThreadRuntimeConfig } from "../s
 import { parseThreadRunGrepToolTarget, parseThreadRunReadToolTarget } from "../shared/tool-target.js";
 import { upgradeLegacyCursorCore } from "../shared/upgrade-legacy-cursor-core";
 import { withBillingDiagnostics } from "./billing-diagnostics";
-import { projectBillingFromUsageLedger } from "./billing-projector";
+import { observedSubagentModelsFromLedger, projectBillingFromUsageLedger } from "./billing-projector";
 import {
   classifyHistoryCommandRecovery,
   type HistoryCommandRecoveryDecision,
@@ -170,6 +171,7 @@ interface ThreadRow {
   external_session_id: string | null;
   follow_up_queue_paused: number | null;
   wechat_follow_enabled: number | null;
+  codex_title_step: number;
   has_composer_draft?: number;
   has_queued_follow_ups?: number;
   work_location_json?: string | null;
@@ -721,6 +723,8 @@ interface ProjectionEventCacheEntry {
 }
 
 export interface ConversationStoreOptions {
+  /** Exclude private assistant workspaces from project views, without affecting runtime or recovery. */
+  isAssistantWorkspace?: (workspace: string) => boolean;
   /**
    * Storage mode for an empty database. Existing V1 source tables always win
    * and remain in legacy_compat until an explicit maintenance cutover.
@@ -779,6 +783,12 @@ export class ConversationStore {
     this.runtimeWriter = new ConversationV2RuntimeWriter(db, this.v2);
     this.requestSpanCache = new ConversationRequestSpanCache(db);
     this.promptImageFileStore = options.promptImageFileStore;
+    const isAssistantWorkspace = options.isAssistantWorkspace;
+    if (isAssistantWorkspace) {
+      // Filter before LIMIT so recent assistant messages cannot displace project matches.
+      db.function("is_assistant_workspace", { deterministic: true }, (workspace) =>
+        Number(typeof workspace === "string" && isAssistantWorkspace(workspace)));
+    }
   }
 
   onThreadRunEventAppended(listener: (event: ThreadRunEvent) => void): () => void {
@@ -983,6 +993,7 @@ export class ConversationStore {
       "m.channel IN ('answer', 'commentary')",
     ];
     const params: Array<string | number> = [matchExpr];
+    if (this.options.isAssistantWorkspace) where.push("NOT is_assistant_workspace(t.workspace_path)");
 
     if (projectFilter) {
       where.push("t.workspace_path = ?");
@@ -1209,6 +1220,19 @@ export class ConversationStore {
     const scope = requestIds ? new Set([...requestIds, ...Object.values(answerRequestIds)]) : undefined;
     const visibleSpans = scope ? derivedRequestSpans.filter(span => scope.has(span.requestId)).slice(-100) : derivedRequestSpans;
     const ledgerViews = this.listConversationV2UsageLedgerEventViews(ledgerEvents, derivedRequestSpans);
+    const billingView = billing === undefined ? undefined : normalizeBillingSnapshotRoles(
+      billing as NonNullable<ConversationV2ProjectionExtras["billing"]>,
+    );
+    if (billingView?.subagents?.length) {
+      // An old cached panel can still carry an outbound proxy label as
+      // observed evidence. Refresh just this field without rewriting the
+      // ledger, repricing, or dropping historical totals.
+      const models = observedSubagentModelsFromLedger(ledgerEvents);
+      billingView.subagents = billingView.subagents.map(({ observedModelId: _stale, ...row }) => {
+        const observedModelId = models.get(row.agentId);
+        return { ...row, ...(observedModelId && { observedModelId }) };
+      });
+    }
     return {
       requestSpans: visibleSpans,
       answerRequestIds,
@@ -1216,13 +1240,7 @@ export class ConversationStore {
       // Feed window IDs only scope request timing; they may be Mori run IDs
       // rather than the provider request IDs carried by ledger observations.
       ledgerEvents: ledgerViews,
-      ...(billing !== undefined
-        ? {
-            billing: normalizeBillingSnapshotRoles(
-              billing as NonNullable<ConversationV2ProjectionExtras["billing"]>,
-            ),
-          }
-        : {}),
+      ...(billingView && { billing: billingView }),
       ...(context !== undefined
         ? {
             context: normalizeContextSnapshotRoles(
@@ -1870,6 +1888,7 @@ export class ConversationStore {
       ["claude_plan_file_path", "TEXT"],
       ["follow_up_queue_paused", "INTEGER NOT NULL DEFAULT 0"],
       ["wechat_follow_enabled", "INTEGER NOT NULL DEFAULT 0"],
+      ["codex_title_step", "INTEGER NOT NULL DEFAULT 0"],
       ["work_location_json", "TEXT"],
       ["pending_handoff_json", "TEXT"],
       ["last_executed_binding_json", "TEXT"],
@@ -4394,7 +4413,7 @@ export class ConversationStore {
     });
   }
 
-  deleteThread(threadId: string): boolean {
+  deleteThread(threadId: string, beforeCommit?: (db: DatabaseSyncType) => void): boolean {
     const id = threadId.trim();
     if (!id || !this.getThread(id)) {
       return false;
@@ -4417,6 +4436,7 @@ export class ConversationStore {
       this.deleteAuxiliaryThreadRowsInCurrentTransaction(id);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(id);
       this.planExecutions.threadDeleted(id);
+      beforeCommit?.(this.db);
       this.db.exec("COMMIT");
       this.invalidateThreadRunEventCaches(id);
       return true;
@@ -4576,7 +4596,7 @@ export class ConversationStore {
     };
   }
 
-  completeThreadDeleteCommand(input: ThreadDeleteCommandInput): ThreadDeleteCommandReceipt {
+  completeThreadDeleteCommand(input: ThreadDeleteCommandInput, beforeCommit?: (db: DatabaseSyncType) => void): ThreadDeleteCommandReceipt {
     const receipt = this.acceptThreadDeleteCommand(input);
     if (receipt.status === "completed") return receipt;
     const result = { ok: true as const, deleted: true as const, threadId: receipt.threadId };
@@ -4625,6 +4645,7 @@ export class ConversationStore {
           "Thread delete receipt terminal transition was not atomic.",
         );
       }
+      beforeCommit?.(this.db);
       this.db.exec("COMMIT");
       this.invalidateThreadRunEventCaches(receipt.threadId);
     } catch (error) {
@@ -5212,6 +5233,14 @@ export class ConversationStore {
     this.db
       .prepare(`UPDATE threads SET prompt = ?, updated_at = ? WHERE id = ?`)
       .run(prompt, new Date().toISOString(), threadId);
+  }
+
+  /** Reserve before dispatch so a restart or concurrent scheduler cannot repeat a model call. */
+  reserveCodexTitleStep(threadId: string, previous: number, next: number): boolean {
+    if (!Number.isInteger(next) || next <= previous || next > CODEX_TITLE_LAST_STEP) return false;
+    return this.db.prepare(`UPDATE threads SET codex_title_step = ?
+      WHERE id = ? AND codex_title_step = ?`)
+      .run(next, threadId, previous).changes === 1;
   }
 
   updateThreadTitle(threadId: string, title: string): void {
@@ -10114,6 +10143,7 @@ export class ConversationStore {
     return this.db
       .prepare(`SELECT id, title, workspace_path AS workspacePath, updated_at AS updatedAt
       FROM threads WHERE instr(lower(title || ' ' || workspace_path), lower(?)) > 0
+      ${this.options.isAssistantWorkspace ? "AND NOT is_assistant_workspace(workspace_path)" : ""}
       ORDER BY updated_at DESC, id DESC LIMIT ?`).all(query, limit) as Array<Pick<ThreadSummary, "id" | "title" | "workspacePath" | "updatedAt">>;
   }
 
@@ -10175,6 +10205,15 @@ export class ConversationStore {
     return rows.map((row) => row.id);
   }
 
+  listProjectThreads(): ThreadSummary[] {
+    return this.listThreads().filter((thread) => !this.options.isAssistantWorkspace?.(thread.workspacePath));
+  }
+
+  getProjectThread(id: string): ThreadSummary | undefined {
+    const thread = this.getThread(id);
+    return thread && !this.options.isAssistantWorkspace?.(thread.workspacePath) ? thread : undefined;
+  }
+
   listInitialThreads(limitPerWorkspace = 5): ThreadListInitialResult {
     const workspaces = this.db
       .prepare(
@@ -10188,6 +10227,7 @@ export class ConversationStore {
     const threads: ThreadSummary[] = [];
     const pages: Record<string, ThreadListPageMetadata> = {};
     for (const { workspace_path: workspacePath } of workspaces) {
+      if (this.options.isAssistantWorkspace?.(workspacePath)) continue;
       const page = this.listThreadPage(workspacePath, undefined, limitPerWorkspace);
       const initialIds = new Set(page.threads.map((thread) => thread.id));
       const priorityThreads = this.db
@@ -10215,6 +10255,7 @@ export class ConversationStore {
 
   listThreadPage(workspacePath: string, cursor?: ThreadListCursor, limit = 20): ThreadListPage {
     const normalizedWorkspacePath = workspacePath.trim();
+    if (this.options.isAssistantWorkspace?.(normalizedWorkspacePath)) throw new Error("请从 Mori 助手入口查看助手对话。");
     if (!normalizedWorkspacePath) {
       return { threads: [], hasMore: false, totalCount: 0 };
     }
@@ -11745,7 +11786,12 @@ function agentStartedIdentityEnrichment(
   if (incomingTaskName && incomingTaskName !== existingTaskName) {
     return true;
   }
-  return false;
+  const launch = readCodexNativeAgentLaunch(incoming.codexNativeLaunch);
+  const previous = readCodexNativeAgentLaunch(existing?.codexNativeLaunch);
+  return Boolean(launch && (
+    !previous || (launch.modelId && launch.modelId !== previous.modelId) ||
+    (launch.reasoningEffort && launch.reasoningEffort !== previous.reasoningEffort)
+  ));
 }
 
 function readMetadataString(metadata: Record<string, unknown> | undefined, key: string): string | undefined {
@@ -11764,6 +11810,11 @@ function mergeThreadRunEventMetadata(
     ...(existing ?? {}),
     ...(incoming ?? {}),
   };
+  const previousLaunch = readCodexNativeAgentLaunch(existing?.codexNativeLaunch);
+  const incomingLaunch = readCodexNativeAgentLaunch(incoming?.codexNativeLaunch);
+  if (previousLaunch || incomingLaunch) {
+    merged.codexNativeLaunch = { ...previousLaunch, ...incomingLaunch };
+  }
   const thinkingStartedAt =
     readMetadataString(existing, "thinkingStartedAt") ?? readMetadataString(incoming, "thinkingStartedAt");
   if (thinkingStartedAt) {
@@ -12336,6 +12387,7 @@ function threadSummarySelect(followUpsTable: "thread_pending_followups" | "conve
                 threads.last_executed_binding_json AS last_executed_binding_json,
                 threads.follow_up_queue_paused AS follow_up_queue_paused,
                 threads.wechat_follow_enabled AS wechat_follow_enabled,
+                threads.codex_title_step AS codex_title_step,
                 sessions.external_session_id AS external_session_id,
                 EXISTS (
                   SELECT 1 FROM composer_drafts
@@ -12398,6 +12450,7 @@ function rowToThread(row: ThreadRow): ThreadSummary {
     ...(row.work_location_json ? { workLocation: JSON.parse(row.work_location_json) as ThreadWorkLocation } : {}),
     ...(row.follow_up_queue_paused ? { followUpQueuePaused: true } : {}),
     ...(row.wechat_follow_enabled ? { wechatFollowEnabled: true } : {}),
+    ...(row.codex_title_step ? { codexTitleStep: row.codex_title_step } : {}),
     ...(row.has_composer_draft ? { hasComposerDraft: true } : {}),
     ...(row.has_queued_follow_ups ? { hasQueuedFollowUps: true } : {}),
   };

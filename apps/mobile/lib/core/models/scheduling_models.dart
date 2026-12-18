@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'thread_models.dart';
+import 'thread_subagent_settings.dart';
 
 import 'package:uuid/uuid.dart';
 
@@ -15,12 +16,15 @@ class ScheduledMessageNewThread {
     required this.workspacePath,
     required this.coreKind,
     required this.runtimeConfig,
+    this.draftSubagents,
   });
   final String workspacePath, coreKind;
+  final DraftSubagentSelection? draftSubagents;
   final ThreadRuntimeConfigInput runtimeConfig;
 
   Map<String, dynamic> toJson() => {
     'workspacePath': workspacePath,
+    if (draftSubagents != null) 'draftSubagents': draftSubagents!.toJson(),
     'executionProfile': {
       'coreKind': coreKind,
       'runtimeConfig': runtimeConfig.toJson(),

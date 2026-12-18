@@ -1,3 +1,6 @@
+import { readAgyChildActivitySessionId } from "@eco/shared";
+import { ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES } from "../shared/antigravity-agents";
+import { AntigravityBuiltinAgentReference } from "./AntigravityAgentsRosterCardBody";
 import type { AuxiliaryModelSelection } from "../shared/auxiliary-model";
 import type { TtsArtifact } from "../shared/tts";
 import type { MultiAgentsRun } from "../shared/multi-agents";
@@ -36,8 +39,6 @@ import type {
 } from "../shared/integrations";
 import type { HtmlHostArtifact } from "../shared/html-host";
 import type {
-  AntigravityAgentInfo,
-  AntigravityBuiltinSubagentType,
   CoderTodoItem,
   AgentBashTask,
   PiBashTask,
@@ -72,13 +73,13 @@ import { ComposerAgentModelsCardBody } from "./ComposerAgentModels";
 import { ComposerIntegrationsCardBody } from "./ComposerIntegrations";
 import { ComposerMcpCardBody } from "./ComposerMcpServers";
 import { ComposerSkillsCardBody } from "./ComposerSkillsControl";
-import { AntigravityAgentsRosterCardBody } from "./AntigravityAgentsRosterCardBody";
 import { CursorAgentsRosterCardBody } from "./CursorAgentsRosterCardBody";
 import type { ComposerAgentModelLabel } from "./composer-agent-model-labels";
 import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtime-agent-display";
 import { type RuntimeAgentThemes, resolveSubagentRowThemeStyle } from "./runtime-agent-theme";
 import type { ThreadRunProjectionSubagentCard } from "./conversation-v2-projection-view";
 import { WorkspaceGitCommitGraph } from "./WorkspaceGitCommitGraph";
+import { WorkspaceProjectSubagents, type WorkspaceProjectSubagentsProps } from "./WorkspaceProjectSubagents";
 import { WorkspaceGitSection } from "./WorkspaceGitSection";
 import { persistCardExpanded, readCardExpanded } from "./workspace-floating-card-storage";
 import { resolveWorkspacePlanTitle } from "./workspace-plan-title";
@@ -141,15 +142,13 @@ export interface WorkspaceFloatingCardsProps {
   onRefreshSchedules?: () => Promise<void>;
   onScheduledMessageActionError?: (message: string) => void;
   agentModelLabels?: ComposerAgentModelLabel[];
+  projectSubagents?: WorkspaceProjectSubagentsProps;
+  /** Agy reference roster is independent of the run cards and of file discovery. */
+  showAntigravityBuiltinReference?: boolean;
   /** ACP Cursor: read-only roster from `.cursor/agents` (no toggles). */
   cursorAgentsRoster?: {
     agents: readonly CursorAgentInfo[];
     builtins: readonly CursorBuiltinSubagentType[];
-  };
-  /** ACP Antigravity: read-only roster from `.agents/agents` and account `--gemini-dir`. */
-  antigravityAgentsRoster?: {
-    agents: readonly AntigravityAgentInfo[];
-    builtins: readonly AntigravityBuiltinSubagentType[];
   };
   composerRuntimeConfig?: ThreadRuntimeConfig;
   subagentEnabled?: SubagentEnabledSettings;
@@ -359,7 +358,10 @@ function SubagentRunsCardBody({
       {cards.map((card) => {
         const roleLabel = subagentRoleLabel(card.agent.role, agentDisplayNames);
         const titleLabel = card.agent.nickname?.trim() || roleLabel;
-        const taskLabel = card.agent.taskName ? formatSubagentTaskNameLabel(card.agent.taskName) : "";
+
+        const taskLabel = card.agent.taskName
+          ? formatSubagentTaskNameLabel(card.agent.taskName)
+          : readAgyChildActivitySessionId(card.key) ? card.statusText ?? "" : "";
         const openable = card.openable !== false;
         const className = `workspace-subagent-run-item${selectedAgentId === card.key ? " is-active" : ""}${openable ? "" : " is-status-only"}`;
         const content = (
@@ -850,8 +852,9 @@ export function WorkspaceFloatingCards({
   onRefreshSchedules,
   onScheduledMessageActionError,
   agentModelLabels = [],
+  projectSubagents,
+  showAntigravityBuiltinReference,
   cursorAgentsRoster,
-  antigravityAgentsRoster,
   composerRuntimeConfig,
   subagentEnabled,
   canEditComposerConfig,
@@ -937,11 +940,6 @@ export function WorkspaceFloatingCards({
   const cursorAgentsCount =
     (cursorAgentsRoster?.agents.length ?? 0) + (cursorAgentsRoster?.builtins.length ?? 0);
   const showCursorAgentsRoster = Boolean(hasActiveThread && cursorAgentsRoster && cursorAgentsCount > 0);
-  const antigravityAgentsCount =
-    (antigravityAgentsRoster?.agents.length ?? 0) + (antigravityAgentsRoster?.builtins.length ?? 0);
-  const showAntigravityAgentsRoster = Boolean(
-    hasActiveThread && antigravityAgentsRoster && antigravityAgentsCount > 0,
-  );
   const subagentSettings = composerRuntimeConfig?.subagentEnabled ?? subagentEnabled;
   const composerConfigEditableInWorkspace = Boolean(canEditComposerConfig);
   const enabledSubagents = subagentLabels.filter(
@@ -1162,7 +1160,7 @@ export function WorkspaceFloatingCards({
         {hasActiveThread && subagentRunCards.length > 0 ? (
           <WorkspacePanelSection
             id="workspace-subagent-runs"
-            title={t("workspaceCards.subagents")}
+            title={t("workspaceCards.subagentRuns")}
             defaultExpanded
             summary={
               <>
@@ -1358,7 +1356,22 @@ export function WorkspaceFloatingCards({
           </WorkspacePanelSection>
         ) : null}
 
-        {hasActiveThread && subagentLabels.length > 0 && !showCursorAgentsRoster ? (
+        {projectSubagents ? (
+          <WorkspacePanelSection
+            id="workspace-agents"
+            title={t("workspaceCards.subagentConfiguration")}
+            defaultExpanded
+            summary={
+              <>
+                <Users size={14} aria-hidden />
+                {projectSubagents.view && <span>{projectSubagents.view.roles.filter(role => role.enabled).length}</span>}
+              </>
+            }
+            maxBodyHeight={320}
+          >
+            <WorkspaceProjectSubagents {...projectSubagents} />
+          </WorkspacePanelSection>
+        ) : hasActiveThread && subagentLabels.length > 0 && !showCursorAgentsRoster ? (
           <WorkspacePanelSection
             id="workspace-agents"
             title={t("workspaceCards.orchestration")}
@@ -1384,6 +1397,18 @@ export function WorkspaceFloatingCards({
           </WorkspacePanelSection>
         ) : null}
 
+        {hasActiveThread && showAntigravityBuiltinReference ? (
+          <WorkspacePanelSection
+            id="workspace-agy-agents"
+            title={t("workspaceCards.subagentConfiguration")}
+            defaultExpanded
+            summary={<><Users size={14} aria-hidden /><span>{ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES.length}</span></>}
+            maxBodyHeight={320}
+          >
+            <AntigravityBuiltinAgentReference builtins={ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES} />
+          </WorkspacePanelSection>
+        ) : null}
+
         {showCursorAgentsRoster && cursorAgentsRoster ? (
           <WorkspacePanelSection
             id="workspace-cursor-agents"
@@ -1400,26 +1425,6 @@ export function WorkspaceFloatingCards({
             <CursorAgentsRosterCardBody
               agents={cursorAgentsRoster.agents}
               builtins={cursorAgentsRoster.builtins}
-            />
-          </WorkspacePanelSection>
-        ) : null}
-
-        {showAntigravityAgentsRoster && antigravityAgentsRoster ? (
-          <WorkspacePanelSection
-            id="workspace-antigravity-agents"
-            title={t("workspaceCards.orchestration")}
-            defaultExpanded={defaultConfigSectionExpanded(antigravityAgentsCount)}
-            summary={
-              <>
-                <Users size={14} aria-hidden />
-                <span>{antigravityAgentsCount}</span>
-              </>
-            }
-            maxBodyHeight={320}
-          >
-            <AntigravityAgentsRosterCardBody
-              agents={antigravityAgentsRoster.agents}
-              builtins={antigravityAgentsRoster.builtins}
             />
           </WorkspacePanelSection>
         ) : null}

@@ -27,7 +27,7 @@ function fixture(mode: "always" | "auto") {
     rememberBashPrefix: (id, command) => state.rememberBashPrefix(id, command),
     reviewApproval: async () => {
       reviews++;
-      return { action: "human_required", rationale: "SystemOne requires a human decision" };
+      return { action: "human_required", rationale: "The reviewer requires a human decision" };
     },
     emitThreadLive: (event) => {
       events.push(event);

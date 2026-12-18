@@ -1,3 +1,4 @@
+import { formatModelDisplayName } from "../shared/model-id";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
 import { withCodexLoginAccount } from "../shared/codex-auth-thread";
@@ -9,6 +10,7 @@ import type { CodexModelCatalogSnapshot } from "../shared/models";
 import type { OpenAIAccountQuota } from "../shared/openai-account";
 import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
+import { ComposerModelPickerTopbar, type ComposerHarnessControl } from "./ComposerHarnessPicker";
 import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
 import { FastModeIcon } from "./FastModeIcon";
 import { ComposerModelLabel, formatComposerModelName } from "./ComposerModelLabel";
@@ -25,6 +27,7 @@ type PickerDataKey = "custom" | "loginAccounts" | "oauthAccounts" | "loginModels
 type Account = { id: string; name: string; available?: boolean; statusLabel?: string; quota?: OpenAIAccountQuota | undefined; quotaError?: string | undefined };
 type PickerModel = { id: string; name: string; candidateModelId?: string;
   supportsFast?: boolean;
+  supportsPersistent?: boolean;
   reasoningEfforts?: ThinkingEffort[]; reasoningUnknown?: boolean; unsupportedCatalogEfforts?: string[] };
 export type ComposerModelProviderOption = { id: Source; name: string; color?: string; icon?: string; models: PickerModel[] };
 const THINKING_EFFORTS: readonly ThinkingEffort[] = ["off", "low", "medium", "high", "xhigh", "max"];
@@ -76,12 +79,14 @@ export function buildMainModelProviderOptions(
   includeLogin: boolean,
   includeOAuth = true,
   allowedCustomProviderIds?: ReadonlySet<string>,
+  eligibleCandidateIds?: ReadonlySet<string>,
 ): ComposerModelProviderOption[] {
   const custom = new Map<string, ComposerModelProviderOption>();
   for (const candidate of candidates) {
     if (!candidate.candidateModelId || candidate.providerId === "openai" ||
       candidate.providerId === "eco-coding-chatgpt") continue;
     if (allowedCustomProviderIds && !allowedCustomProviderIds.has(candidate.providerId)) continue;
+    if (eligibleCandidateIds && !eligibleCandidateIds.has(candidate.candidateModelId)) continue;
     let provider = custom.get(candidate.providerId);
     if (!provider) {
       const icon = resolveProviderBrandLogo({ name: candidate.providerName })?.iconSrc;
@@ -100,6 +105,7 @@ export function buildMainModelProviderOptions(
       models: loginModels.map((entry) => ({
       id: entry.modelId, name: entry.displayName,
       ...(entry.supportsFast !== undefined ? { supportsFast: entry.supportsFast } : {}),
+      ...(entry.reasoningEfforts?.includes("persistent") ? { supportsPersistent: true } : {}),
       ...(entry.reasoningEfforts ? { reasoningEfforts: catalogThinkingEfforts(entry.reasoningEfforts) } : {}),
     })) }] : []),
     ...(includeOAuth ? [{ id: "oauth", name: "ChatGPT OAuth", icon: "./provider-icons/openai.svg", models: [] }] : []),
@@ -127,11 +133,17 @@ export function ComposerMainModelPicker({
   showTooltip = true,
   includeOAuth = true,
   allowedCustomProviderIds,
+  eligibleCandidateIds,
   mainAccountId,
   onClear,
   onManageAccounts,
   allowModelRefresh = true,
+  localCatalogOnly = false,
+  allowLogin = true,
+  clearLabel,
+  emptyLabel,
   providerOptions,
+  harness,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   model?: ModelRef | undefined;
@@ -143,12 +155,18 @@ export function ComposerMainModelPicker({
   showTooltip?: boolean;
   includeOAuth?: boolean;
   allowedCustomProviderIds?: ReadonlySet<string> | undefined;
+  eligibleCandidateIds?: ReadonlySet<string> | undefined;
   mainAccountId?: string | undefined;
   onClear?: (() => void | Promise<void>) | undefined;
   onManageAccounts?: (() => void) | undefined;
   allowModelRefresh?: boolean;
+  localCatalogOnly?: boolean;
+  allowLogin?: boolean;
+  clearLabel?: string | undefined;
+  emptyLabel?: string | undefined;
   /** A caller-owned catalog whose accounts are managed outside the Composer. */
   providerOptions?: readonly ComposerModelProviderOption[] | undefined;
+  harness?: ComposerHarnessControl | undefined;
   openRequest?: number;
   disabled?: boolean | undefined;
   readOnly?: boolean | undefined;
@@ -194,7 +212,7 @@ export function ComposerMainModelPicker({
   const [accountModelsLoading, setAccountModelsLoading] = useState(false);
   const switchAccountIntent = useRef(false);
   const mainModel = purpose === "main" || purpose === "assistant";
-  const includeLogin = purpose === "subagent" || (mainModel && coreKind === "codex");
+  const includeLogin = allowLogin && (purpose === "subagent" || (mainModel && coreKind === "codex"));
   const managedCatalog = providerOptions !== undefined;
   const supportsThinking = mainModel || purpose === "subagent";
   const selectionLabel = t(purpose === "subagent" ? "composer.route.subagentModel" : mainModel ? "composer.route.mainModel" : purpose === "auxiliary"
@@ -338,12 +356,12 @@ export function ComposerMainModelPicker({
       loginAutoFetchAttemptedRef.current = false;
       return;
     }
-    if (managedCatalog || (source !== "login" && source !== "oauth")) return;
+    if (localCatalogOnly || managedCatalog || (source !== "login" && source !== "oauth")) return;
     if (!loginCatalogNeedsInitialFetch || loadingData.has("loginModels")) return;
     if (loginAutoFetchAttemptedRef.current || loginModelsRefreshInFlight.current) return;
     loginAutoFetchAttemptedRef.current = true;
     void refreshLoginModels();
-  }, [open, managedCatalog, source, loginCatalogNeedsInitialFetch, loadingData]);
+  }, [open, managedCatalog, localCatalogOnly, source, loginCatalogNeedsInitialFetch, loadingData]);
 
   useEffect(() => {
     if (!open || !includeLogin || source !== "login" || purpose !== "main" || !accountId || !window.eco) return;
@@ -394,7 +412,15 @@ export function ComposerMainModelPicker({
   }, [open, source, managedCatalog]);
 
   const providers = useMemo(() => providerOptions ?? buildMainModelProviderOptions(candidates, loginModels,
-    includeLogin, includeOAuth, allowedCustomProviderIds), [candidates, loginModels, includeLogin, includeOAuth, allowedCustomProviderIds, providerOptions]);
+    includeLogin, includeOAuth, allowedCustomProviderIds, eligibleCandidateIds),
+    [candidates, loginModels, includeLogin, includeOAuth, allowedCustomProviderIds, eligibleCandidateIds, providerOptions]);
+  // Scoped SubAgents only browse eligible candidates. Opening the only available API
+  // catalog saves no model and avoids an empty first panel until the user clicks the provider.
+  const onlyScopedProvider = purpose === "subagent" && eligibleCandidateIds && providers.length === 1
+    && providers[0]?.id !== "login" && providers[0]?.id !== "oauth" ? providers[0]?.id : undefined;
+  useEffect(() => {
+    if (open && !model && !source && onlyScopedProvider) setSource(onlyScopedProvider);
+  }, [open, model, source, onlyScopedProvider]);
   const selectedProvider = providers.find((provider) => provider.id === source);
   const accountMode = modelPickerAccountMode(source, purpose);
   const accountSource = !managedCatalog && accountMode === "select";
@@ -440,10 +466,12 @@ export function ComposerMainModelPicker({
   const unavailableSpeed = speedTier === "ultrafast" && ultrafastForAccount && !supportsUltrafast;
 
   const supportedEfforts = thinkingEffortsForModel(activeModel, candidateCapabilities);
+  const loginMain = purpose === "main" && coreKind === "codex" && source === "login";
+  const persistent = Boolean(loginMain && activeModel && activeChoice?.persistentMode);
   const capabilitiesLoading = Boolean((source === "oauth" && (loadingData.has("loginModels") || loginModelsRefreshing)) ||
     (source !== "oauth" && activeModel?.candidateModelId &&
       !candidateCapabilities[activeModel.candidateModelId] && !capabilitySettled.has(source)));
-  const sliderDisabled = capabilitiesLoading || Boolean(activeModel && supportedEfforts.length === 0);
+  const sliderDisabled = persistent || capabilitiesLoading || Boolean(activeModel && supportedEfforts.length === 0);
   const sliderEfforts = activeModel && supportedEfforts.length > 0 ? supportedEfforts : THINKING_EFFORTS;
 
   useEffect(() => {
@@ -488,6 +516,9 @@ export function ComposerMainModelPicker({
 
   const saveChoice = (choice: ModelRef): Promise<boolean> => {
     if (choice.providerId === "openai" && !includeLogin) return Promise.resolve(false);
+    if (eligibleCandidateIds && (!choice.candidateModelId || !eligibleCandidateIds.has(choice.candidateModelId))) {
+      return Promise.resolve(false);
+    }
     const { accountId: _accountId, ...withoutAccount } = choice;
     const selection = purpose === "subagent" && choice.providerId === "openai" ? withoutAccount : choice;
     const next = saveQueueRef.current.catch(() => {}).then(() => onSelect(selection));
@@ -509,12 +540,13 @@ export function ComposerMainModelPicker({
       ...(entry.candidateModelId ? { candidateModelId: entry.candidateModelId } : {}),
       ...(accountSource ? { accountId } : {}),
       ...(initialEffort ? { thinkingEffort: initialEffort } : {}),
+      ...(loginMain && entry.supportsPersistent && activeChoice?.persistentMode ? { persistentMode: true } : {}),
       ...(source === "login" && purpose !== "assistant" ? { serviceTier: activeChoice?.serviceTier === "ultrafast" && ultrafastForAccount?.modelIds.includes(entry.id)
         ? "ultrafast" : entry.supportsFast && activeChoice?.serviceTier === "fast" ? "fast" : "default" } : {}),
     };
     setActiveChoice(choice);
     if (initialEffort) setPreferredEffort(initialEffort);
-    void saveChoice(choice).then((saved) => { if (saved && !supportsThinking) setOpen(false); });
+    void saveChoice(choice).then((saved) => { if (saved && (!supportsThinking || localCatalogOnly)) setOpen(false); });
   };
 
   const chooseAccount = (nextAccountId: string) => {
@@ -570,13 +602,13 @@ export function ComposerMainModelPicker({
   };
 
   useEffect(() => {
-    if (!open || source !== "oauth" || !accountId || !window.eco) return;
+    if (localCatalogOnly || !open || source !== "oauth" || !accountId || !window.eco) return;
     loadOAuthModels(accountId, false);
     return () => {
       oauthModelsRequestIdRef.current += 1;
       setAccountModelsLoading(false);
     };
-  }, [open, source, accountId, purpose]);
+  }, [open, source, accountId, purpose, localCatalogOnly]);
 
   const chooseEffort = (effort: ThinkingEffort) => {
     if (readOnly) return;
@@ -588,14 +620,14 @@ export function ComposerMainModelPicker({
   };
 
   useEffect(() => {
-    if (!supportsThinking || readOnly || !open || !activeModel || !activeChoice || activeChoice.thinkingEffort || capabilitiesLoading) return;
+    if (localCatalogOnly || !supportsThinking || readOnly || !open || !activeModel || !activeChoice || activeChoice.thinkingEffort || capabilitiesLoading) return;
     const effort = resolvePickerThinkingEffort(preferredEffort, supportedEfforts);
     if (effort) {
       setActiveChoice({ ...activeChoice, thinkingEffort: effort });
       setPreferredEffort(effort);
       void saveChoice({ ...activeChoice, thinkingEffort: effort });
     }
-  }, [supportsThinking, readOnly, open, activeModel?.id, activeChoice?.thinkingEffort, preferredEffort, supportedEfforts, capabilitiesLoading]);
+  }, [localCatalogOnly, supportsThinking, readOnly, open, activeModel?.id, activeChoice?.thinkingEffort, preferredEffort, supportedEfforts, capabilitiesLoading]);
 
   const providerName = model?.providerId === "eco-coding-chatgpt" ? "ChatGPT OAuth"
     : model?.providerId === "openai" ? "ChatGPT Login"
@@ -606,12 +638,17 @@ export function ComposerMainModelPicker({
     : undefined;
   const speedLabel = model?.providerId === "openai" && model.serviceTier === "ultrafast" ? "Ultrafast"
     : model?.providerId === "openai" && model.serviceTier === "fast" ? "Fast" : undefined;
-  const hoverDetails = [providerName, accountName, speedLabel,
+  const showPersistentBadge = model?.providerId === "openai" && model.persistentMode === true;
+  const persistentLabel = showPersistentBadge ? t("composer.mainPicker.persistent") : undefined;
+  // The SubAgents column clips once at its measured width; the toolbar's
+  // middle-ellipsis would otherwise give it two sets of truncation marks.
+  const roleModelName = purpose === "subagent" && compactLabel && model ? formatModelDisplayName(model.modelId) : undefined;
+  const hoverDetails = [providerName, accountName, roleModelName && model?.modelId, speedLabel, persistentLabel,
     invalid ? invalidLabel : bindingError].filter(Boolean).join(" · ");
   const trigger = (
     <button ref={triggerRef} type="button"
       className={`composer-model-trigger${open ? " is-active" : ""}${model ? "" : " is-empty"}${invalid ? " is-invalid" : ""}`}
-      aria-label={`${selectionLabel}：${model?.modelId ?? t("composer.route.notConfigured")}${invalid && invalidLabel ? ` — ${invalidLabel}` : ""}`}
+      aria-label={`${selectionLabel}：${model?.modelId ?? emptyLabel ?? t("composer.route.notConfigured")}${persistentLabel ? ` · ${persistentLabel}` : ""}${invalid && invalidLabel ? ` — ${invalidLabel}` : ""}`}
       aria-invalid={invalid || Boolean(bindingError) || undefined}
       title={invalid ? invalidLabel : bindingError}
       aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
@@ -620,9 +657,9 @@ export function ComposerMainModelPicker({
         {!compactLabel ? (model.providerId === "eco-coding-chatgpt" ? `ChatGPT · ${selectedAccount?.name ?? (model.accountId && oauthAccountsLoaded ? t("composer.mainPicker.accountRemoved") : model.accountId ? t("composer.mainPicker.selectedAccount") : t("composer.route.selectAccount"))} · `
           : purpose !== "main" ? `${providerName} · ` : "") : null}
         {speedLabel ? <span className="composer-model-fast-badge" role="img" aria-label={speedLabel} title={speedLabel}><FastModeIcon enabled ultrafast={model.serviceTier === "ultrafast"} width={14} height={14} /></span> : null}
-        {supportsThinking ? <ComposerModelLabel modelId={model.modelId} thinkingEffort={model.thinkingEffort} size="medium" />
-          : <span>{formatComposerModelName(model.modelId)}</span>}
-      </span> : <span className="composer-model-empty-label">{t("composer.route.selectModel")}</span>}
+        {supportsThinking ? <ComposerModelLabel modelId={model.modelId} displayName={roleModelName} thinkingEffort={model.thinkingEffort} persistentMode={showPersistentBadge} size="medium" />
+          : <span>{roleModelName ?? formatComposerModelName(model.modelId)}</span>}
+      </span> : <span className="composer-model-empty-label">{emptyLabel ?? t("composer.route.selectModel")}</span>}
       <ChevronDown size={13} className="composer-model-picker-chevron" aria-hidden />
     </button>
   );
@@ -632,16 +669,18 @@ export function ComposerMainModelPicker({
       {trigger}
     </ComposerHoverTooltip> : trigger}
     {open ? <ComposerAbovePanel anchorRef={anchorRef} triggerRef={triggerRef}
-      className="composer-main-model-picker" label={selectionLabel}
+      className={purpose === "subagent" ? "composer-main-model-picker is-subagent-picker" : "composer-main-model-picker"} label={selectionLabel}
       width={Math.max(476, anchorRef.current?.getBoundingClientRect().width ?? 476)}
-      zIndex={panelZIndex} fixedHeight={420} minHeight={420} onClose={() => setOpen(false)}>
-      <div className="composer-main-model-picker-search">
-        <Search size={15} aria-hidden />
-        <input data-panel-autofocus value={query} onChange={(event) => setQuery(event.target.value)}
-          placeholder={t("composer.mainPicker.searchAccounts")} aria-label={t("composer.mainPicker.searchAccounts")} />
-      </div>
+      fitWindow={purpose === "subagent"} zIndex={panelZIndex} fixedHeight={420} minHeight={420} onClose={() => setOpen(false)}>
+      <ComposerModelPickerTopbar harness={harness} onSwitched={() => setOpen(false)}>
+        <div className="composer-main-model-picker-search">
+          <Search size={15} aria-hidden />
+          <input data-panel-autofocus value={query} onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("composer.mainPicker.searchAccounts")} aria-label={t("composer.mainPicker.searchAccounts")} />
+        </div>
+      </ComposerModelPickerTopbar>
       {onClear ? <button type="button" className="model-cascade-clear" disabled={readOnly}
-        onClick={() => { void Promise.resolve(onClear()).then(() => setOpen(false)).catch((cause: unknown) => setError(String(cause))); }}>{t("common.clear")}</button> : null}
+        onClick={() => { void Promise.resolve(onClear()).then(() => setOpen(false)).catch((cause: unknown) => setError(String(cause))); }}>{clearLabel ?? t("common.clear")}</button> : null}
       <div className="composer-main-model-picker-body">
         <div className="composer-main-model-picker-provider-column">
           <div className="composer-main-model-picker-section-label">{t("composer.mainPicker.providers")}</div>
@@ -757,6 +796,19 @@ export function ComposerMainModelPicker({
           </div>
           {supportsThinking ? <div className="composer-main-model-picker-effort">
             <ComposerThinkingEffortControl key={`${source}:${accountId}:${activeModel?.candidateModelId ?? activeModel?.id ?? "none"}`}
+              persistent={loginMain && activeChoice && (activeModel?.supportsPersistent || persistent) ? {
+                enabled: persistent,
+                disabled: readOnly || modelsLoading,
+                onChange: () => {
+                  const choice = { ...activeChoice };
+                  if (persistent) delete choice.persistentMode;
+                  else choice.persistentMode = true;
+                  setActiveChoice(choice);
+                  void saveChoice(choice).then((saved) => {
+                    if (!saved) setActiveChoice((current) => current === choice ? activeChoice : current);
+                  });
+                },
+              } : undefined}
               fast={purpose !== "assistant" && source === "login" && activeModel && activeChoice ? {
                 enabled: speedTier !== "default",
                 ultrafast: speedTier === "ultrafast",

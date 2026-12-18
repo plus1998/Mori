@@ -1,40 +1,29 @@
-import { SettingsResourceList, SettingsResourceRow } from "./components/SettingsResourceList";
-import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
-import "./capability-settings.css";
-import { CustomCombobox } from "./components/CustomCombobox";
-import {
-  SettingsSelect,
-  SettingsButton,
-  SettingsInput,
-  SettingsTextarea,
-} from "./components/SettingsControls";
-import { SettingsPage, SettingsSection } from "./components/SettingsPage";
-import { KeyRound, Mic, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { useCallback, useId, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  DOUBAO_ASR_DEFAULT_ENDPOINT,
-  DOUBAO_ASR_MODELS,
-  DOUBAO_ASR_REALTIME_MODEL,
-} from "../shared/asr";
+import { MEDIA_PROTOCOLS } from "../shared/api-compat";
+import { asrProtocol } from "../shared/asr";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import type { AsrApiMode, AsrProfileSaveInput, AsrProfileSnapshot, AsrProfilesSnapshot } from "../shared/ipc";
-import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
+import type { MediaCandidateOption } from "../shared/media-candidates";
 import {
   isAsrInputDeviceAvailable,
   SYSTEM_DEFAULT_ASR_INPUT_DEVICE_ID,
   useAsrInputDevices,
 } from "./asr-input-devices";
+import { SettingsButton, SettingsSelect, SettingsTextarea } from "./components/SettingsControls";
+import { SettingsPage } from "./components/SettingsPage";
+import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { SettingsSyncControl } from "./SettingsSyncControl";
+import "./asr-settings.css";
 
-interface AsrSettingsPanelProps {
+export interface AsrSettingsPanelProps {
   snapshot: AsrProfilesSnapshot;
   busy?: boolean;
+  embedded?: boolean;
+  active?: boolean;
   loadError?: string;
   onSave: (input: AsrProfileSaveInput) => Promise<AsrProfileSnapshot>;
-  onDelete: (profileId: string) => Promise<void>;
-  onActivate: (profileId: string) => Promise<void>;
   onInputDeviceChange: (deviceId: string) => Promise<void>;
   centerServerSyncVisible?: boolean;
   onSyncDomain?: (
@@ -44,23 +33,15 @@ interface AsrSettingsPanelProps {
 }
 
 interface ProfileDraft {
-  id?: string;
-  name: string;
-  endpoint: string;
-  apiMode: AsrApiMode;
-  model: string;
+  id: string;
+  candidateModelId: string;
+  disabled: boolean;
   systemPrompt: string;
-  apiKey: string;
 }
 
-const emptyDraft: ProfileDraft = {
-  name: "",
-  endpoint: "",
-  apiMode: "chat_completions",
-  model: "",
-  systemPrompt: "",
-  apiKey: "",
-};
+type Catalog = { state: "loading" | "failed" } | { state: "ready"; options: MediaCandidateOption[] };
+const DISABLED_MODEL = "off";
+const candidateValue = (id: string) => `candidate:${id}`;
 
 export function resolveAsrLoadErrorDetail(
   loadError: string | undefined,
@@ -72,12 +53,9 @@ export function resolveAsrLoadErrorDetail(
 export function profileToDraft(profile: AsrProfileSnapshot): ProfileDraft {
   return {
     id: profile.id,
-    name: profile.name,
-    endpoint: profile.endpoint,
-    apiMode: profile.apiMode,
-    model: profile.model,
+    candidateModelId: profile.candidateModelId ?? "",
+    disabled: profile.disconnected === true,
     systemPrompt: profile.systemPrompt,
-    apiKey: "",
   };
 }
 
@@ -85,205 +63,338 @@ export function isAsrProfileDraftDirty(
   draft: ProfileDraft,
   selected: AsrProfileSnapshot | undefined,
 ): boolean {
-  if (!selected) {
-    return Boolean(
-      draft.name.trim() ||
-        draft.endpoint.trim() ||
-        draft.model.trim() ||
-        draft.systemPrompt.trim() ||
-        draft.apiKey.trim() ||
-        draft.apiMode !== emptyDraft.apiMode,
-    );
-  }
+  if (!selected) return Boolean(draft.candidateModelId || draft.disabled || draft.systemPrompt.trim());
   return (
-    draft.name.trim() !== selected.name ||
-    draft.endpoint.trim() !== selected.endpoint ||
-    draft.apiMode !== selected.apiMode ||
-    draft.model.trim() !== selected.model ||
-    draft.systemPrompt !== selected.systemPrompt ||
-    draft.apiKey.trim().length > 0
+    draft.candidateModelId !== (selected.candidateModelId ?? "") ||
+    draft.disabled !== (selected.disconnected === true) ||
+    draft.systemPrompt !== selected.systemPrompt
   );
 }
 
 export function profileStatusLine(
-  profile: Pick<AsrProfileSnapshot, "apiMode" | "model">,
+  profile: Pick<AsrProfileSnapshot, "apiMode" | "model" | "providerName" | "apiCompat" | "bindingState">,
   labels: { notSet: string; doubao?: string },
 ): string {
-  const modeLabel =
-    profile.apiMode === "audio_transcriptions"
+  if (profile.bindingState && profile.bindingState !== "ready") return labels.notSet;
+  const modeLabel = profile.apiCompat
+    ? MEDIA_PROTOCOLS[profile.apiCompat].label
+    : profile.apiMode === "audio_transcriptions"
       ? "Audio Transcriptions"
       : profile.apiMode === "doubao"
         ? (labels.doubao ?? "Doubao")
         : "Chat Completions";
-  return [modeLabel, profile.model.trim() || labels.notSet].join(" · ");
+  return [profile.providerName, modeLabel, profile.model.trim() || labels.notSet].filter(Boolean).join(" · ");
 }
 
-const DOUBAO_ASR_MODEL_VALUES = new Set<string>(DOUBAO_ASR_MODELS.map((item) => item.value));
-
-function applyApiModeToDraft(draft: ProfileDraft, nextMode: AsrApiMode): ProfileDraft {
-  if (draft.apiMode === nextMode) return draft;
-  if (nextMode === "doubao") {
-    const currentEndpoint = draft.endpoint.trim();
-    const currentModel = draft.model.trim();
-    return {
-      ...draft,
-      apiMode: nextMode,
-      endpoint:
-        !currentEndpoint || currentEndpoint === "https://dashscope.aliyuncs.com/compatible-mode/v1"
-          ? DOUBAO_ASR_DEFAULT_ENDPOINT
-          : draft.endpoint,
-      model: !currentModel || currentModel === "qwen3-asr-flash" ? DOUBAO_ASR_REALTIME_MODEL : draft.model,
-    };
+function optionMode(option: MediaCandidateOption): AsrApiMode | undefined {
+  if (!option.capabilities?.includes("asr")) return undefined;
+  try {
+    return asrProtocol(option.apiCompat).apiMode;
+  } catch {
+    return undefined;
   }
-  const currentEndpoint = draft.endpoint.trim();
-  const currentModel = draft.model.trim();
-  return {
-    ...draft,
-    apiMode: nextMode,
-    endpoint: currentEndpoint === DOUBAO_ASR_DEFAULT_ENDPOINT ? "" : draft.endpoint,
-    model: DOUBAO_ASR_MODEL_VALUES.has(currentModel) ? "" : draft.model,
-  };
+}
+
+/** Keep normal choices short. Add the endpoint only when it disambiguates a supplier/model pair. */
+export function asrCandidateMenuOptions(options: readonly MediaCandidateOption[]) {
+  const byId = new Map<string, { option: MediaCandidateOption; base: string; mode: AsrApiMode }>();
+  for (const option of options) {
+    const mode = optionMode(option);
+    if (!mode || !option.candidateModelId || byId.has(option.candidateModelId)) continue;
+    const model =
+      option.displayName && option.displayName !== option.modelId
+        ? option.displayName + " (" + option.modelId + ")"
+        : option.modelId;
+    byId.set(option.candidateModelId, { option, mode, base: option.providerName + " · " + model });
+  }
+  const rows = Array.from(byId.values());
+  const counts = new Map<string, number>();
+  const routeCounts = new Map<string, number>();
+  for (const { option, base } of rows) {
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+    const route = base + " · " + option.endpointName;
+    routeCounts.set(route, (routeCounts.get(route) ?? 0) + 1);
+  }
+  const withHints = rows.map(({ option, mode, base }) => {
+    let label = base;
+    if ((counts.get(base) ?? 0) > 1) {
+      label += " · " + option.endpointName;
+      if ((routeCounts.get(label) ?? 0) > 1) {
+        let target = option.endpointId;
+        try {
+          const url = new URL(option.endpoint);
+          target = url.host + (url.pathname === "/" ? "" : url.pathname);
+        } catch {
+          // Backend normally returns a verified root. Never show an unparseable raw address.
+        }
+        label += " · " + target;
+      }
+    }
+    return { id: option.candidateModelId, label, mode };
+  });
+  const labelCounts = new Map<string, number>();
+  for (const row of withHints) labelCounts.set(row.label, (labelCounts.get(row.label) ?? 0) + 1);
+  return withHints.map((row) => ({
+    ...row,
+    label: (labelCounts.get(row.label) ?? 0) > 1 ? row.label + " · " + row.id : row.label,
+  }));
+}
+
+function useAsrCatalog(active: boolean) {
+  const [catalog, setCatalog] = useState<Catalog>({ state: "loading" });
+  const retry = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!active) return;
+    let mounted = true;
+    let generation = 0;
+    function refresh() {
+      const request = ++generation;
+      setCatalog({ state: "loading" });
+      void Promise.resolve()
+        .then(() => {
+          if (!window.eco?.listMediaCandidates) throw new Error("ASR catalog unavailable");
+          return window.eco.listMediaCandidates("asr");
+        })
+        .then(
+          (options) => {
+            if (mounted && request === generation) setCatalog({ state: "ready", options });
+          },
+          () => {
+            if (mounted && request === generation) setCatalog({ state: "failed" });
+          },
+        );
+    }
+    retry.current = refresh;
+    refresh();
+    window.addEventListener("mori:catalog-updated", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      mounted = false;
+      retry.current = () => {};
+      window.removeEventListener("mori:catalog-updated", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [active]);
+  return { catalog, refresh: () => retry.current() };
 }
 
 export function AsrSettingsPanel({
   snapshot,
   busy,
+  embedded = false,
+  active = true,
   loadError,
   onSave,
-  onDelete,
-  onActivate,
   onInputDeviceChange,
   centerServerSyncVisible = false,
   onSyncDomain,
 }: AsrSettingsPanelProps) {
   const { t } = useTranslation();
-  const modelFieldId = useId();
+  const modelNoticeId = useId();
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
-  const [editorError, setEditorError] = useState<string>();
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [error, setError] = useState<string>();
+  const [confirmLeaving, setConfirmLeaving] = useState(false);
+  const [working, setWorking] = useState(false);
+  const inFlight = useRef(false);
   const fallbackDeviceLabel = useCallback((index: number) => t("asr.inputDeviceNumber", { index }), [t]);
-  const inputDevices = useAsrInputDevices(fallbackDeviceLabel);
-  const selectedProfile = useMemo(
-    () => snapshot.profiles.find((profile) => profile.id === draft?.id),
-    [draft?.id, snapshot.profiles],
-  );
-  const dirty = draft ? isAsrProfileDraftDirty(draft, selectedProfile) : false;
-  const activeProfile = snapshot.profiles.find((profile) => profile.id === snapshot.activeProfileId);
+  const inputDevices = useAsrInputDevices(fallbackDeviceLabel, active);
+  const { catalog, refresh } = useAsrCatalog(active);
+
+  const profile = snapshot.profiles.find((profile) => profile.id === snapshot.activeProfileId);
+  const currentDraft = profile && (draft?.id === profile.id ? draft : profileToDraft(profile));
+  const dirty = currentDraft ? isAsrProfileDraftDirty(currentDraft, profile) : false;
+  const locked = Boolean(busy || working);
+  const currentDevice = snapshot.inputDeviceId ?? SYSTEM_DEFAULT_ASR_INPUT_DEVICE_ID;
   const selectedDeviceAvailable = isAsrInputDeviceAvailable(
-    snapshot.inputDeviceId ?? SYSTEM_DEFAULT_ASR_INPUT_DEVICE_ID,
+    currentDevice,
     inputDevices.devices.map((device) => ({ ...device, kind: "audioinput" as const })),
   );
-  const selectedDeviceLabel = (() => {
-    const deviceId = snapshot.inputDeviceId ?? SYSTEM_DEFAULT_ASR_INPUT_DEVICE_ID;
-    if (!deviceId) return t("asr.systemDefault");
-    if (!selectedDeviceAvailable) return t("asr.inputDeviceUnavailable");
-    return (
-      inputDevices.devices.find((device) => device.deviceId === deviceId)?.label ?? t("asr.systemDefault")
-    );
-  })();
-  const contextPromptNote =
-    draft?.apiMode === "audio_transcriptions"
+  const options = useMemo(
+    () => (catalog.state === "ready" ? asrCandidateMenuOptions(catalog.options) : []),
+    [catalog],
+  );
+  const selected = options.find((option) => option.id === currentDraft?.candidateModelId);
+  // A saved target can be listed for other consumers while ASR rejects its own transport. Do not
+  // turn that binding into an enabled preference on this page just because the ID is visible.
+  const blockedId = profile?.bindingState === "unavailable" ? profile.candidateModelId : undefined;
+  const usableOptions = blockedId ? options.filter((option) => option.id !== blockedId) : options;
+  const choice = selected?.id === blockedId ? undefined : selected;
+  const canChooseModel = Boolean(
+    profile &&
+      (usableOptions.length ||
+        profile.candidateModelId ||
+        profile.bindingState === "pending" ||
+        currentDraft?.disabled),
+  );
+  const currentMode = currentDraft?.disabled
+    ? undefined
+    : (choice?.mode ?? (profile?.bindingState === "ready" ? profile.apiMode : undefined));
+  const promptHint =
+    currentMode === "audio_transcriptions"
       ? t("asr.contextPromptNoteTranscriptions")
-      : draft?.apiMode === "doubao"
+      : currentMode === "doubao"
         ? t("asr.contextPromptNoteDoubao")
         : t("asr.contextPromptNote");
-  const apiModeSubtitle =
-    draft?.apiMode === "audio_transcriptions"
-      ? t("asr.subtitleTranscriptions")
-      : draft?.apiMode === "doubao"
-        ? t("asr.subtitleDoubao")
-        : t("asr.subtitleChat");
+  const bindingHint = currentDraft?.disabled
+    ? undefined
+    : profile?.bindingState === "pending" && !choice
+      ? t("asr.bindingPending")
+      : currentDraft?.candidateModelId && !choice && catalog.state === "ready"
+        ? t(
+            dirty && currentDraft.candidateModelId !== profile?.candidateModelId
+              ? "asr.draftModelUnavailable"
+              : "asr.bindingUnavailable",
+          )
+        : undefined;
+  const catalogHint =
+    catalog.state === "loading"
+      ? t("mediaCatalog.loading")
+      : catalog.state === "failed"
+        ? t("mediaCatalog.failed")
+        : !usableOptions.length
+          ? t("asr.noReadyModels")
+          : undefined;
+  const routeDirty = Boolean(
+    profile &&
+      currentDraft &&
+      (currentDraft.candidateModelId !== (profile.candidateModelId ?? "") ||
+        currentDraft.disabled !== (profile.disconnected === true)),
+  );
+  const allowSave = Boolean(
+    profile && !locked && dirty && (!routeDirty || choice || currentDraft?.disabled) && !confirmLeaving,
+  );
 
-  function openEditor(next: ProfileDraft) {
-    if (busy) return;
-    setEditorError(undefined);
-    setConfirmingDelete(false);
-    setDraft(next);
+  function resetEditor() {
+    setDraft(null);
+    setError(undefined);
+    setConfirmLeaving(false);
   }
 
-  function closeEditor() {
-    setEditorError(undefined);
-    setConfirmingDelete(false);
-    setDraft(null);
+  function changeDraft(
+    patch: Pick<ProfileDraft, "candidateModelId" | "disabled"> | Pick<ProfileDraft, "systemPrompt">,
+  ) {
+    if (!currentDraft || locked) return;
+    setConfirmLeaving(false);
+    setError(undefined);
+    setDraft({ ...currentDraft, ...patch });
+  }
+
+  async function withMutation(action: () => Promise<void>, fallback: string) {
+    if (locked || inFlight.current) return;
+    inFlight.current = true;
+    setWorking(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch (caught) {
+      setError(caught instanceof Error && caught.message ? caught.message : fallback);
+    } finally {
+      setWorking(false);
+      inFlight.current = false;
+    }
   }
 
   async function save() {
-    if (busy || !draft || !dirty) return;
-    const name = draft.name.trim();
-    if (!name) {
-      setEditorError(t("asr.profileNameRequired"));
+    if (!profile || !currentDraft || !allowSave) return;
+    const change = !routeDirty
+      ? { promptOnly: true as const }
+      : currentDraft.disabled
+        ? { disconnect: true }
+        : choice && { candidateModelId: choice.id };
+    if (!change) return;
+    await withMutation(async () => {
+      await onSave({ id: profile.id, name: profile.name, systemPrompt: currentDraft.systemPrompt, ...change });
+      resetEditor();
+    }, t("asr.saveError"));
+  }
+
+  function openProviders() {
+    if (locked) return;
+    if (dirty && !confirmLeaving) {
+      setConfirmLeaving(true);
       return;
     }
-    setEditorError(undefined);
-    try {
-      await onSave({
-        ...(draft.id ? { id: draft.id } : {}),
-        name,
-        endpoint: draft.endpoint,
-        apiMode: draft.apiMode,
-        model: draft.model,
-        systemPrompt: draft.systemPrompt,
-        ...(draft.apiKey.trim() ? { apiKey: draft.apiKey } : {}),
-      });
-      closeEditor();
-    } catch (caught) {
-      setEditorError(caught instanceof Error ? caught.message : t("asr.saveError"));
-    }
+    resetEditor();
+    window.dispatchEvent(new Event("mori:configure-providers"));
   }
 
-  async function remove() {
-    if (!draft?.id || busy) return;
-    if (!confirmingDelete) {
-      setConfirmingDelete(true);
-      setEditorError(undefined);
-      return;
-    }
-    setEditorError(undefined);
-    try {
-      await onDelete(draft.id);
-      closeEditor();
-    } catch (caught) {
-      setEditorError(caught instanceof Error ? caught.message : t("asr.deleteError"));
-    }
-  }
-
-  async function activate(profileId: string) {
-    if (busy) return;
-    try {
-      await onActivate(profileId);
-    } catch (caught) {
-      setEditorError(caught instanceof Error ? caught.message : t("asr.activateError"));
-    }
-  }
-
-  async function selectInputDevice(deviceId: string) {
-    if (busy) return;
-    try {
-      await onInputDeviceChange(deviceId);
-    } catch (caught) {
-      setEditorError(caught instanceof Error ? caught.message : t("asr.inputDeviceSaveError"));
-    }
-  }
-
-  return (
-    <SettingsPage
-      className="capability-settings-page"
-      title={t("asr.title")}
-      description={t("asr.pageSubtitle")}
-      actions={
-        <>
-          {onSyncDomain ? (
-            <SettingsSyncControl
-              domain="asr"
-              visible={centerServerSyncVisible}
-              disabled={busy}
-              onSync={onSyncDomain}
-            />
-          ) : null}
-        </>
-      }
+  const sync = onSyncDomain ? (
+    <SettingsSyncControl
+      domain="asr"
+      visible={centerServerSyncVisible}
+      disabled={locked || dirty}
+      onSync={onSyncDomain}
+    />
+  ) : undefined;
+  const description = [t("asr.pageSubtitle"), sync && centerServerSyncVisible && t("asr.promptSyncNote")]
+    .filter(Boolean)
+    .join(" ");
+  const form = (
+    <form
+      className="asr-settings-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
     >
       <SettingsGroup>
+        <SettingsRow
+          label={t("asr.candidateModel")}
+          description={t("asr.candidateSource")}
+          className="asr-settings-model-row"
+          stackControlOnNarrow
+          control={(controlProps) => (
+            <div className="asr-settings-candidate">
+              {canChooseModel ? (
+                <SettingsSelect
+                  {...controlProps}
+                  aria-describedby={[controlProps["aria-describedby"], bindingHint && modelNoticeId]
+                    .filter(Boolean)
+                    .join(" ")}
+                  value={currentDraft?.disabled ? DISABLED_MODEL : choice ? candidateValue(choice.id) : ""}
+                  title={
+                    currentDraft?.disabled ? t("asr.disabledChoice") : (choice?.label ?? t("asr.chooseModel"))
+                  }
+                  menuClassName="asr-settings-candidate-menu"
+                  disabled={locked}
+                  onValueChange={(value) => {
+                    if (value === DISABLED_MODEL) {
+                      changeDraft({ candidateModelId: "", disabled: true });
+                      return;
+                    }
+                    const option = usableOptions.find(({ id }) => candidateValue(id) === value);
+                    if (option) changeDraft({ candidateModelId: option.id, disabled: false });
+                  }}
+                >
+                  <option value="" disabled>
+                    {t("asr.chooseModel")}
+                  </option>
+                  <option value={DISABLED_MODEL}>{t("asr.disabledChoice")}</option>
+                  {usableOptions.map((option) => (
+                    <option key={option.id} value={candidateValue(option.id)}>
+                      {option.label}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              ) : null}
+              {catalogHint ? (
+                <p className="asr-settings-field-note" role="status">
+                  {catalogHint}
+                </p>
+              ) : null}
+              {bindingHint ? (
+                <p className="asr-settings-field-note" id={modelNoticeId} role="status">
+                  {bindingHint}
+                </p>
+              ) : null}
+              {catalog.state === "failed" ? (
+                <SettingsButton disabled={locked} onClick={refresh}>
+                  {t("common.retry")}
+                </SettingsButton>
+              ) : null}
+            </div>
+          )}
+        />
         <SettingsRow
           label={t("asr.inputDevice")}
           description={t("asr.inputDeviceSubtitle")}
@@ -294,13 +405,15 @@ export function AsrSettingsPanel({
                 <SettingsSelect
                   {...controlProps}
                   variant="inline"
-                  value={snapshot.inputDeviceId ?? SYSTEM_DEFAULT_ASR_INPUT_DEVICE_ID}
-                  disabled={busy}
-                  onChange={(event) => void selectInputDevice(event.target.value)}
+                  value={currentDevice}
+                  disabled={locked}
+                  onValueChange={(id) =>
+                    void withMutation(() => onInputDeviceChange(id), t("asr.inputDeviceSaveError"))
+                  }
                 >
                   <option value={SYSTEM_DEFAULT_ASR_INPUT_DEVICE_ID}>{t("asr.systemDefault")}</option>
-                  {!selectedDeviceAvailable && snapshot.inputDeviceId && (
-                    <option value={snapshot.inputDeviceId}>{t("asr.inputDeviceUnavailable")}</option>
+                  {!selectedDeviceAvailable && currentDevice && (
+                    <option value={currentDevice}>{t("asr.inputDeviceUnavailable")}</option>
                   )}
                   {inputDevices.devices.map((device) => (
                     <option key={device.deviceId} value={device.deviceId}>
@@ -312,9 +425,8 @@ export function AsrSettingsPanel({
               <SettingsButton
                 variant="ghost"
                 className="asr-icon-button"
-                type="button"
                 onClick={() => void inputDevices.refresh()}
-                disabled={busy || inputDevices.refreshing}
+                disabled={locked || inputDevices.refreshing}
                 title={t("asr.refreshInputDevices")}
                 aria-label={t("asr.refreshInputDevices")}
               >
@@ -323,398 +435,101 @@ export function AsrSettingsPanel({
             </div>
           )}
         />
+        <SettingsRow
+          label={t("asr.contextPrompt")}
+          description={promptHint}
+          className="asr-settings-prompt-row"
+          control={(controlProps) => (
+            <SettingsTextarea
+              {...controlProps}
+              value={currentDraft?.systemPrompt ?? ""}
+              onChange={(event) => changeDraft({ systemPrompt: event.currentTarget.value })}
+              rows={3}
+              disabled={locked || !profile}
+            />
+          )}
+        />
       </SettingsGroup>
 
-      {!selectedDeviceAvailable && snapshot.inputDeviceId && (
-        <p className="asr-inline-alert" role="alert">
+      {!profile && loadError === undefined ? (
+        <p className="asr-settings-info" role="status">
+          {t("asr.noCurrentSettings")}
+        </p>
+      ) : null}
+      {!selectedDeviceAvailable && currentDevice ? (
+        <p className="asr-settings-info" role="alert">
           {t("asr.inputDeviceUnavailableDetail")}
         </p>
-      )}
-      {inputDevices.error !== undefined && (
-        <p className="asr-inline-alert" role="alert">
+      ) : null}
+      {inputDevices.error !== undefined ? (
+        <p className="asr-settings-info" role="alert">
           {t("asr.inputDeviceLoadError", {
             detail: inputDevices.error || t("asr.loadErrorUnknown"),
           })}
         </p>
-      )}
-
-      <SettingsSection
-        title={t("asr.profiles")}
-        description={
-          <>
-            {t("asr.profileCount", { count: snapshot.profiles.length })}
-            {activeProfile ? t("asr.profileCountActiveSuffix") : ""}
-          </>
-        }
-        actions={
-          <>
-            <SettingsButton
-              variant="primary"
-              className="asr-add-button"
-              type="button"
-              disabled={busy}
-              onClick={() => openEditor(emptyDraft)}
-            >
-              <Plus size={15} aria-hidden />
-              {t("asr.addProfile")}
-            </SettingsButton>
-          </>
-        }
-      >
-        {snapshot.profiles.length === 0 ? (
-          <div className="asr-profile-empty">
-            <Mic size={22} aria-hidden />
-            <strong>{t("asr.emptyTitle")}</strong>
-            <small>{t("asr.emptyHint")}</small>
-            <SettingsButton
-              variant="primary"
-              type="button"
-              disabled={busy}
-              onClick={() => openEditor(emptyDraft)}
-            >
-              <Plus size={15} aria-hidden />
-              {t("asr.addProfile")}
-            </SettingsButton>
-          </div>
-        ) : (
-          <SettingsResourceList>
-            {snapshot.profiles.map((profile) => {
-              const active = profile.id === snapshot.activeProfileId;
-              const brand = resolveProviderBrandLogo({
-                name: profile.name,
-                model: profile.model,
-                protocol: profile.apiMode,
-                endpoint: profile.endpoint,
-              });
-              return (
-                <SettingsResourceRow
-                  key={profile.id}
-                  name={profile.name}
-                  description={
-                    <>
-                      <span className="asr-profile-card-subtitle-text">
-                        {profileStatusLine(profile, {
-                          notSet: t("asr.notSet"),
-                          doubao: t("asr.apiModeDoubao"),
-                        })}
-                      </span>
-                      {/* A saved key is the normal case; only a missing key is worth surfacing. */}
-                      {!profile.hasApiKey && (
-                        <em className="asr-profile-card-warning">{t("asr.missingApiKey")}</em>
-                      )}
-                    </>
-                  }
-                  icon={
-                    brand ? <img src={brand.iconSrc} alt="" aria-hidden /> : <Mic size={17} aria-hidden />
-                  }
-                  status={
-                    <button
-                      type="button"
-                      className="settings-ui-resource-state"
-                      aria-pressed={active}
-                      disabled={active || busy}
-                      title={active ? t("asr.active") : t("asr.setActive")}
-                      aria-label={active ? t("asr.active") : t("asr.setActive")}
-                      onClick={() => void activate(profile.id)}
-                    >
-                      <i aria-hidden />
-                      {active ? t("asr.active") : t("asr.inactive")}
-                    </button>
-                  }
-                  actions={
-                    <>
-                      <SettingsButton
-                        variant="secondary"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => openEditor(profileToDraft(profile))}
-                      >
-                        <Pencil size={14} aria-hidden />
-                        {t("asr.editProfileAction")}
-                      </SettingsButton>
-                    </>
-                  }
-                />
-              );
-            })}
-          </SettingsResourceList>
-        )}
-      </SettingsSection>
-
-      {loadError !== undefined && (
-        <p className="asr-inline-alert" role="alert">
+      ) : null}
+      {loadError !== undefined ? (
+        <p className="asr-settings-info" role="alert">
           {t("asr.loadError", {
             detail: resolveAsrLoadErrorDetail(loadError, t("asr.loadErrorUnknown")),
           })}
         </p>
-      )}
-      {!draft && editorError && (
-        <p className="asr-inline-alert" role="alert">
-          {editorError}
+      ) : null}
+      {error ? (
+        <p className="asr-settings-info" role="alert">
+          {error}
         </p>
-      )}
+      ) : null}
 
-      {draft
-        ? createPortal(
-            <div className="settings-modal-backdrop">
-              <button
-                type="button"
-                className="settings-modal-backdrop-close"
-                aria-label={t("common.close")}
-                disabled={busy}
-                onClick={closeEditor}
-                tabIndex={-1}
-              />
-              <form
-                className="settings-modal asr-profile-modal capability-settings-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="asr-profile-modal-title"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void save();
-                }}
-              >
-                <header className="settings-modal-header">
-                  <div>
-                    <h2 className="settings-modal-title" id="asr-profile-modal-title">
-                      {draft.id ? t("asr.editProfile") : t("asr.newProfile")}
-                    </h2>
-                    <p className="asr-profile-modal-subtitle">{t("asr.editorSubtitle")}</p>
-                  </div>
-                  <SettingsButton
-                    variant="ghost"
-                    type="button"
-                    aria-label={t("common.close")}
-                    disabled={busy}
-                    onClick={closeEditor}
-                  >
-                    <X size={17} aria-hidden />
-                  </SettingsButton>
-                </header>
-
-                <div className="settings-modal-body asr-profile-modal-body">
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("asr.profileName")}</span>
-                    <SettingsInput
-                      value={draft.name}
-                      onChange={(event) => {
-                        setConfirmingDelete(false);
-                        setDraft({ ...draft, name: event.target.value });
-                      }}
-                      disabled={busy}
-                      required
-                      placeholder={t("asr.profileNamePlaceholder")}
-                      autoComplete="off"
-                    />
-                  </label>
-
-                  <div className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("asr.apiMode")}</span>
-                    <div
-                      className="settings-segmented-control asr-segmented"
-                      role="group"
-                      aria-label={t("asr.apiMode")}
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={draft.apiMode === "chat_completions"}
-                        className={draft.apiMode === "chat_completions" ? "active" : undefined}
-                        onClick={() => {
-                          setConfirmingDelete(false);
-                          setDraft(applyApiModeToDraft(draft, "chat_completions"));
-                        }}
-                        disabled={busy}
-                      >
-                        {t("asr.apiModeChat")}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={draft.apiMode === "audio_transcriptions"}
-                        className={draft.apiMode === "audio_transcriptions" ? "active" : undefined}
-                        onClick={() => {
-                          setConfirmingDelete(false);
-                          setDraft(applyApiModeToDraft(draft, "audio_transcriptions"));
-                        }}
-                        disabled={busy}
-                      >
-                        {t("asr.apiModeTranscriptions")}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={draft.apiMode === "doubao"}
-                        className={draft.apiMode === "doubao" ? "active" : undefined}
-                        onClick={() => {
-                          setConfirmingDelete(false);
-                          setDraft(applyApiModeToDraft(draft, "doubao"));
-                        }}
-                        disabled={busy}
-                      >
-                        {t("asr.apiModeDoubao")}
-                      </button>
-                    </div>
-                    <small className="settings-ui-field-hint">{apiModeSubtitle}</small>
-                  </div>
-
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("asr.baseUrl")}</span>
-                    <SettingsInput
-                      value={draft.endpoint}
-                      onChange={(event) => {
-                        setConfirmingDelete(false);
-                        setDraft({ ...draft, endpoint: event.target.value });
-                      }}
-                      disabled={busy}
-                      placeholder={draft.apiMode === "doubao" ? DOUBAO_ASR_DEFAULT_ENDPOINT : "https://"}
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </label>
-
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label settings-ui-field-label-row">
-                      <span>{t("asr.apiKey")}</span>
-                      {selectedProfile?.hasApiKey ? <em>{t("asr.saved")}</em> : null}
-                    </span>
-                    <span className="asr-secure-input">
-                      <KeyRound size={15} aria-hidden />
-                      <SettingsInput
-                        type="password"
-                        value={draft.apiKey}
-                        onChange={(event) => {
-                          setConfirmingDelete(false);
-                          setDraft({ ...draft, apiKey: event.target.value });
-                        }}
-                        placeholder={selectedProfile?.hasApiKey ? t("asr.keepKey") : t("asr.enterKey")}
-                        autoComplete="off"
-                        disabled={busy || !snapshot.apiKeyEncryptionAvailable}
-                      />
-                    </span>
-                  </label>
-
-                  <div className="settings-form-field">
-                    <label className="settings-ui-field-label" htmlFor={modelFieldId}>
-                      {t("asr.model")}
-                    </label>
-                    {draft.apiMode === "doubao" ? (
-                      <>
-                        <CustomCombobox
-                          id={modelFieldId}
-                          inputClassName="settings-ui-input"
-                          value={draft.model}
-                          options={DOUBAO_ASR_MODELS}
-                          placeholder={DOUBAO_ASR_REALTIME_MODEL}
-                          disabled={busy}
-                          onChange={(model) => {
-                            setConfirmingDelete(false);
-                            setDraft({ ...draft, model });
-                          }}
-                        />
-                        <small className="settings-ui-field-hint">{t("asr.doubaoModelHint")}</small>
-                      </>
-                    ) : (
-                      <SettingsInput
-                        id={modelFieldId}
-                        value={draft.model}
-                        onChange={(event) => {
-                          setConfirmingDelete(false);
-                          setDraft({ ...draft, model: event.target.value });
-                        }}
-                        disabled={busy}
-                        placeholder="qwen3-asr-flash"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    )}
-                  </div>
-
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("asr.contextPrompt")}</span>
-                    <SettingsTextarea
-                      className="asr-profile-modal-textarea"
-                      value={draft.systemPrompt}
-                      onChange={(event) => {
-                        setConfirmingDelete(false);
-                        setDraft({ ...draft, systemPrompt: event.target.value });
-                      }}
-                      rows={4}
-                      disabled={busy}
-                    />
-                    <small className="settings-ui-field-hint">{contextPromptNote}</small>
-                  </label>
-                </div>
-
-                {!snapshot.apiKeyEncryptionAvailable && (
-                  <p className="asr-inline-alert" role="status">
-                    {t("asr.encryptionUnavailable")}
-                  </p>
-                )}
-                {editorError && (
-                  <p className="asr-inline-alert" role="alert">
-                    {editorError}
-                  </p>
-                )}
-
-                <footer className="settings-modal-footer">
-                  <SettingsButton
-                    variant="secondary"
-                    size="dialog"
-                    type="button"
-                    disabled={busy}
-                    onClick={closeEditor}
-                  >
-                    {t("common.cancel")}
-                  </SettingsButton>
-                  <div className="settings-modal-footer-actions">
-                    {draft.id ? (
-                      confirmingDelete ? (
-                        <div className="asr-delete-confirm" role="group" aria-label={t("asr.deleteConfirm")}>
-                          <span>{t("asr.deleteConfirm")}</span>
-                          <SettingsButton
-                            variant="danger"
-                            size="dialog"
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void remove()}
-                          >
-                            {t("asr.deleteConfirmAction")}
-                          </SettingsButton>
-                          <SettingsButton
-                            variant="ghost"
-                            size="dialog"
-                            type="button"
-                            disabled={busy}
-                            onClick={() => setConfirmingDelete(false)}
-                          >
-                            {t("asr.deleteCancel")}
-                          </SettingsButton>
-                        </div>
-                      ) : (
-                        <SettingsButton
-                          variant="danger"
-                          size="dialog"
-                          className="asr-delete-text"
-                          type="button"
-                          disabled={
-                            busy || draft.id === snapshot.activeProfileId || snapshot.profiles.length <= 1
-                          }
-                          onClick={() => void remove()}
-                        >
-                          <Trash2 size={14} aria-hidden />
-                          {t("asr.deleteProfile")}
-                        </SettingsButton>
-                      )
-                    ) : null}
-                    <SettingsButton variant="primary" size="dialog" type="submit" disabled={busy || !dirty}>
-                      {busy ? t("asr.saving") : t("common.save")}
-                    </SettingsButton>
-                  </div>
-                </footer>
-              </form>
-            </div>,
-            document.body,
-          )
-        : null}
+      <div className="asr-settings-footer">
+        <SettingsButton variant="ghost" disabled={locked || confirmLeaving} onClick={openProviders}>
+          {t("asr.manageProviders")}
+        </SettingsButton>
+        <div className="asr-settings-actions">
+          {dirty ? (
+            <SettingsButton disabled={locked} onClick={resetEditor}>
+              {t("common.cancel")}
+            </SettingsButton>
+          ) : null}
+          <SettingsButton variant="primary" type="submit" disabled={!allowSave}>
+            {working ? t("asr.saving") : t("common.save")}
+          </SettingsButton>
+        </div>
+      </div>
+      {confirmLeaving ? (
+        <fieldset className="asr-settings-confirm">
+          <legend>{t("asr.leaveDraft")}</legend>
+          <div className="asr-settings-actions">
+            <SettingsButton disabled={locked} onClick={() => setConfirmLeaving(false)}>
+              {t("common.cancel")}
+            </SettingsButton>
+            <SettingsButton variant="primary" disabled={locked} onClick={openProviders}>
+              {t("asr.leaveDraftProceed")}
+            </SettingsButton>
+          </div>
+        </fieldset>
+      ) : null}
+    </form>
+  );
+  if (embedded) {
+    return (
+      <div className="asr-settings-page">
+        <div className="voice-settings-input-header">
+          <p className="tts-settings-intro">{description}</p>
+          {sync}
+        </div>
+        {form}
+      </div>
+    );
+  }
+  return (
+    <SettingsPage
+      className="asr-settings-page"
+      title={t("asr.title")}
+      description={description}
+      actions={sync}
+    >
+      {form}
     </SettingsPage>
   );
 }

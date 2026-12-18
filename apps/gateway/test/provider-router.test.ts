@@ -192,3 +192,19 @@ describe("buildUpstreamUrl", () => {
     expect(buildUpstreamUrl(provider, "anthropic-messages")).toBe("https://api.anthropic.com/v1/messages");
   });
 });
+
+test("a model override owns the version segment for all native endpoint URLs", () => {
+  const main = defaultProviders()[0]!;
+  const provider = {
+    ...main, version: "v3", versionPolicy: "append" as const,
+    models: [main.upstreamModelId, "candidate"],
+    modelUpstreams: { candidate: {
+      baseUrl: "https://candidate.invalid/v4", requestPath: "/api", version: "v1",
+      versionPolicy: "none" as const, upstreamKind: "anthropic-messages" as const,
+    } },
+  };
+  const modelRoute = resolveProviderRoute("candidate", [provider], { providerId: main.id });
+  expect(buildUpstreamUrl(modelRoute.provider, modelRoute.upstreamKind)).toBe("https://candidate.invalid/v4/api/messages");
+  const mainRoute = resolveProviderRoute(main.upstreamModelId, [provider], { providerId: main.id });
+  expect(buildUpstreamUrl(mainRoute.provider, mainRoute.upstreamKind)).toEndWith("/v3/messages");
+});

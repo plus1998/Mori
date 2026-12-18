@@ -2,9 +2,26 @@ import { type RefObject, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/ipc";
 import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
+import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
+import { formatComposerModelName } from "./ComposerModelLabel";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { SettingsInput, SettingsSelect } from "./components/SettingsControls";
 import { assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
+
+export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSettings }) {
+  const { agent } = settings;
+  const core = agent === "cursor" || agent === "antigravity" ? "acp" : agent;
+  const acp = agent === "antigravity" ? agent : undefined;
+  const model = agent === "cursor" ? settings.cursorModel
+    : agent === "antigravity" ? settings.agyModel : settings.model;
+  const harness = coreDisplayName(core, acp);
+  return (
+    <span className="mori-harness-model" title={`${harness} · ${model}`}>
+      <img src={coreIconSrc(core, acp)} alt={harness} width={16} height={16} />
+      <span>{formatComposerModelName(model)}</span>
+    </span>
+  );
+}
 
 export function AssistantModelPicker({
   anchorRef,

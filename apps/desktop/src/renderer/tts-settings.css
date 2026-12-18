@@ -1,0 +1,143 @@
+.tts-settings-page {
+  container-type: inline-size;
+}
+
+.tts-settings-page > .settings-ui-page-header {
+  margin-bottom: 12px;
+}
+
+.tts-settings-navigation {
+  position: sticky;
+  z-index: 2;
+  inset-block-start: 0;
+  padding: 8px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-main);
+}
+
+.tts-settings-page .tts-settings-navigation .tts-settings-tabs {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0;
+}
+
+.tts-settings-tabs .models-settings-tab {
+  justify-content: center;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.tts-settings-navigation .tts-settings-tabs .models-settings-tab[aria-selected="true"] {
+  box-shadow:
+    inset 0 0 0 1px var(--border-subtle),
+    0 1px 2px rgb(0 0 0 / 8%);
+}
+
+.tts-settings-tabs .models-settings-tab svg {
+  flex: 0 0 auto;
+}
+
+.tts-settings-page :is(.models-settings-tab, [role="tabpanel"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tts-settings-page > [role="tabpanel"] {
+  min-width: 0;
+  scroll-margin-block-start: 64px;
+}
+
+.tts-settings-page > [role="tabpanel"] :is(button, input, textarea) {
+  scroll-margin-block-start: 68px;
+}
+
+.tts-settings-intro {
+  margin: 15px 0 14px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tts-settings-page .tts-settings-model-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.tts-settings-page .tts-settings-model-row .settings-ui-row-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: none;
+}
+
+.tts-settings-model-actions {
+  display: flex;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.tts-settings-page .read-aloud-configuration {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+}
+
+.tts-settings-page .tts-settings-reader-save {
+  justify-self: start;
+}
+
+.tts-settings-page .read-aloud-field > .settings-text-button {
+  justify-self: start;
+}
+
+.tts-settings-field-status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 290px) {
+  .tts-settings-tabs .models-settings-tab {
+    padding-inline: 6px;
+  }
+
+  .tts-settings-tabs .models-settings-tab svg {
+    display: none;
+  }
+}
+
+.voice-settings-page .tts-settings-navigation .tts-settings-tabs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.voice-settings-input-header {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+
+.voice-settings-input-header > .tts-settings-intro {
+  flex: 1 1 200px;
+}
+
+@container (max-width: 365px) {
+  .voice-settings-page .tts-settings-tabs .models-settings-tab {
+    min-width: 0;
+    padding-inline: 6px;
+  }
+
+  .voice-settings-page .tts-settings-tabs .models-settings-tab svg {
+    display: none;
+  }
+}

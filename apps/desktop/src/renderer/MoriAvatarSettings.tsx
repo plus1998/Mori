@@ -1,4 +1,3 @@
-import { WorkPortrait } from "./WorkPortrait";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState } from "react";
 import { MORI_PET_ANIMATIONS, type MoriPetAnimation, type MoriPetList } from "../shared/mori-pet";
@@ -25,10 +24,8 @@ export function MoriAvatarSettings({
   value,
   onChange,
   petList,
-  workName,
   onRefreshPets,
 }: {
-  workName?: string;
   value: AvatarSettings | null;
   onChange(value: AvatarSettings | null): void;
   petList?: MoriPetList | undefined;
@@ -74,8 +71,8 @@ export function MoriAvatarSettings({
       <p className="mori-settings-hint">{t("moriAvatar.intro")}</p>
       <div className="mori-avatar-options" role="group" aria-label={t("moriAvatar.chooseAssistantAvatar")}>
         <button type="button" aria-pressed={!value} onClick={() => onChange(null)}>
-          {workName === undefined ? <MoriAvatar size={48} /> : <WorkPortrait size={48} name={workName} />}
-          <span>{workName === undefined ? t("moriAvatar.defaultMori") : "昵称头像"}</span>
+          <MoriAvatar size={48} />
+          <span>{t("moriAvatar.defaultMori")}</span>
         </button>
         {list?.pets.map((pet) => (
           <button

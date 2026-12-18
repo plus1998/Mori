@@ -1,11 +1,28 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isValidAssistantId, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
 import type { GitCommandRunner } from "./workspace-git-setup";
 
 export const MORI_ASSISTANT_GIT_REMOTE = "mori-backup";
 
 export function legacyMoriAssistantWorkspace(dataDir: string): string {
   return path.join(dataDir, "mori-assistant", "workspace");
+}
+
+// Match the reserved layout even before assistants are initialized or after
+// a profile is removed. A normal project named "workspace" is still a project.
+export function createAssistantWorkspaceMatcher(dataDir: string, personalWorkspace: string) {
+  const personal = path.resolve(personalWorkspace);
+  const legacy = path.resolve(legacyMoriAssistantWorkspace(dataDir));
+  const assistantsRoot = path.resolve(dataDir, "assistants");
+  return (workspace: string) => {
+    const resolved = path.resolve(workspace);
+    if (resolved === personal || resolved === legacy) return true;
+    if (path.basename(resolved) !== "workspace") return false;
+    const root = path.dirname(resolved);
+    const id = path.basename(root);
+    return path.dirname(root) === assistantsRoot && id !== PERSONAL_ASSISTANT_ID && isValidAssistantId(id);
+  };
 }
 
 async function pathExists(filePath: string): Promise<boolean> {

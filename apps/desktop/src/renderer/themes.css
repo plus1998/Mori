@@ -25,6 +25,12 @@
   --nav-active: rgba(255, 255, 255, 0.075);
   --nav-hover-solid: #262626;
   --nav-active-solid: #2d2d2d;
+  --tab-selected-bg: #464646;
+  --tab-selected-edge: #999999;
+  --tab-selected-text: #ffffff;
+  --tab-selected-secondary: #e1e1e1;
+  --tab-hover-bg: #363636;
+  --tab-focus-ring: #bedcff;
   --accent: #3b82f6;
   --accent-hover: #2563eb;
   --accent-soft: rgba(59, 130, 246, 0.15);

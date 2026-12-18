@@ -322,3 +322,20 @@
     color: var(--danger);
   }
 }
+
+.media-candidate-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.media-candidate-field .settings-ui-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.media-candidate-field > button:not(.settings-ui-select) {
+  justify-self: start;
+}

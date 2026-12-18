@@ -74,8 +74,6 @@ export interface EcoProviderForModelCatalog {
 export interface CollectCodexGatewayCatalogRoutesInput {
   /** Provider defaults + candidate models (lowest priority). */
   providers?: readonly EcoProviderForModelCatalog[];
-  /** Persisted route-profile / coding route rows. */
-  routeConfigs?: readonly CodexGatewayCatalogRoute[];
   /** Orchestration agents (main + subagents). */
   orchestrationAgents?: readonly CodexGatewayCatalogRoute[];
   /** Current effective runtime / agent routes (highest priority). */
@@ -216,10 +214,10 @@ export function mergeCodexGatewayCatalogRoutes(
 }
 
 /**
- * Expand provider defaults, candidates, route configs, orchestration agents, and
+ * Expand provider defaults, candidates, orchestration agents, and
  * currently-effective runtime routes into deduped catalog aliases.
  *
- * Metadata priority (later wins): providers → routeConfigs → orchestrationAgents → effectiveRoutes.
+ * Metadata priority (later wins): providers → orchestrationAgents → effectiveRoutes.
  */
 export function collectCodexGatewayCatalogRoutes(
   input: CollectCodexGatewayCatalogRoutesInput,
@@ -261,7 +259,6 @@ export function collectCodexGatewayCatalogRoutes(
 
   return mergeCodexGatewayCatalogRoutes(
     fromProviders,
-    input.routeConfigs ?? [],
     input.orchestrationAgents ?? [],
     input.effectiveRoutes ?? [],
   );

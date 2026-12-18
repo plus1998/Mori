@@ -292,6 +292,8 @@ export interface ForcedPlanDelegationHookConfig {
     toolUseId?: string;
     agentKey: string;
   }) => { ok: true } | { ok: false; reason: string };
+  /** Roll back only this exact call when native route registration could not start. */
+  releaseUnstartedSpawn?: (input: { toolUseId: string }) => void;
   /** Mark the claim as started only after the SDK emits SubagentStart. */
   confirmSpawn?: (input: { agentKey: string; toolUseIds: readonly string[] }) => void;
 }
@@ -332,7 +334,18 @@ export function createForcedPlanDelegationSubagentStartHook(
   };
 }
 
+export interface ManagedClaudeRouteScope {
+  close(): void;
+  authorizeSpawn(sessionId: string, parentToolUseId: string, nativeRole: string): boolean;
+  noteSubagentStart(sessionId: string, agentId: string, nativeRole: string): void;
+  noteSdkMessage(message: unknown): void;
+}
+
+type SubagentRosterClaim = { ok: true } | { ok: false; reason: string };
+
 export interface EcoHookContext {
+  /** Exact native identities for a host-bound managed Claude query. */
+  managedClaudeRouteScope?: ManagedClaudeRouteScope;
   resolveApprovedPlanExecutionContext?: () => string;
   resolveChangedFiles?: () => Promise<readonly string[]>;
   onExitPlanMode?: (request: SdkExitPlanModeRequest & { toolUseId: string }) => void | Promise<void>;
@@ -342,10 +355,22 @@ export interface EcoHookContext {
   ) => Promise<PlanApprovalDecision>;
   /** Tracks ExitPlanMode captures to avoid duplicate Pre/Post hook submissions. */
   exitPlanCaptureState?: { capturedToolUseIds: Set<string> };
+  /** Managed Plan must end before approval can enable a different native tool roster. */
+  deferManagedClaudePlanApproval?: true;
   /** Execution resume: only this previously approved deferred ExitPlanMode call may complete. */
   approvedExitPlanToolUseId?: string;
   /** Forced one-shot plan delegation (see `ForcedPlanDelegationHookConfig`). */
   resolveForcedPlanDelegation?: () => ForcedPlanDelegationHookConfig | undefined;
+  /** Present for managed project turns. Missing gate in that scope denies rather than inheriting. */
+  resolveProjectSubagentTurnGate?: () => {
+    claim(roleId: string): SubagentRosterClaim;
+    claimAfterRegistration?(roleId: string, register: () => SubagentRosterClaim): SubagentRosterClaim;
+    managedClaudeRoster?: true;
+    authorizedRoleIds?: readonly string[];
+    requestedClaudeRoleKey?: string;
+  } | undefined;
+  /** A native managed query can launch only these definitions, and can run only their tool sets. */
+  managedClaudeAgentTools?: Readonly<Record<string, readonly string[]>>;
   /** Explicit current phase boundary; do not infer Agent mode from available callbacks. */
   planModeToolPolicy?: PlanModeToolPolicy;
   taskTracker?: EcoTaskTrackerHooks;
@@ -671,7 +696,7 @@ export function createExitPlanModeAwaitApprovalHook(
   };
 }
 
-/** @deprecated Defer-based plan capture removed; use createExitPlanModeAwaitApprovalHook. */
+/** Capture and defer ExitPlanMode when approval must reopen the same session with new tools. */
 export function createExitPlanModePreToolHook(
   delegate: EcoHookContext["onExitPlanMode"],
   state?: { capturedToolUseIds: Set<string> },
@@ -994,8 +1019,96 @@ function canonicalForcedAgentKey(value: string): string {
 /** Tools the parent may not use while a forced delegation is armed (it must not do the work). */
 const FORCED_DELEGATION_PARENT_DENY_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"]);
 
+export function createProjectSubagentTurnPreToolHook(
+  resolveGate: EcoHookContext["resolveProjectSubagentTurnGate"],
+  resolveForced: EcoHookContext["resolveForcedPlanDelegation"],
+  managedClaudeAgentTools?: EcoHookContext["managedClaudeAgentTools"],
+  routeScope?: ManagedClaudeRouteScope,
+): HookCallback | undefined {
+  if (!resolveGate && !managedClaudeAgentTools) return undefined;
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const pre = input as PreToolUseHookInput;
+    if (!["Agent", "Task", "SendMessage", "Workflow"].includes(pre.tool_name)) return {};
+    // A native message can wake an existing child without going through Agent/Task.
+    // No recipient-to-role/current-turn proof is available for that continuation.
+    if (pre.tool_name === "SendMessage" || pre.tool_name === "Workflow") {
+      return denyTool(pre.tool_name, "当前项目不支持通过此工具启动或继续 SubAgents。");
+    }
+    if (!pre.agent_id?.trim() && !pre.agent_type?.trim() && resolveToolPermissionActor(pre) === "main") {
+      const forced = resolveForced?.();
+      if (!managedClaudeAgentTools && forced) return {}; // Legacy approved-plan hook authorizes independently.
+      const toolInput = isRecord(pre.tool_input) ? pre.tool_input : {};
+      const requested = readAgentSubagentType(toolInput);
+      const gate = resolveGate?.();
+      const role = canonicalForcedAgentKey(forced?.agentKey ?? requested ?? "");
+      if (managedClaudeAgentTools) {
+        if (forced && requested && canonicalForcedAgentKey(requested) !== role)
+          return denyTool(pre.tool_name, "计划只能委派给用户指定的 SubAgent。");
+        const nativeRole = forced ? sdkAgentKeyForOrchestrationAgent(forced.agentKey) : requested;
+        // Only start new native children. The managed roster does not expose old sessions.
+        if (!nativeRole || !Object.hasOwn(managedClaudeAgentTools, nativeRole) ||
+            toolInput.resume || toolInput.agent_id || toolInput.isolation || toolInput.fork) {
+          return denyTool(pre.tool_name, "此 SubAgent 不在本会话可启动名单内，或请求了未开放的子任务方式。");
+        }
+        if (!gate?.managedClaudeRoster) return denyTool(pre.tool_name, "本会话的 SubAgents 配置已切换。");
+        const toolUseId = pre.tool_use_id?.trim();
+        const registerRoute = (): SubagentRosterClaim => {
+          if (!routeScope) return { ok: true };
+          try {
+            if (toolUseId && routeScope.authorizeSpawn(pre.session_id, toolUseId, nativeRole)) return { ok: true };
+          } catch {
+            // Nothing can start without a live native query binding.
+          }
+          return { ok: false, reason: "无法为此 Claude 子任务登记模型路由。" };
+        };
+        let decision: SubagentRosterClaim;
+        if (forced) {
+          if (!toolUseId || !gate.claimAfterRegistration || !forced.releaseUnstartedSpawn)
+            return denyTool(pre.tool_name, "无法确认这次已批准的计划委派。");
+          decision = gate.claimAfterRegistration(role, () => {
+            const claim = forced.claimSpawn({ agentKey: role, toolUseId });
+            if (!claim.ok) return claim;
+            const registration = registerRoute();
+            if (!registration.ok) forced.releaseUnstartedSpawn!({ toolUseId });
+            return registration;
+          });
+        } else if (gate.claimAfterRegistration) {
+          decision = gate.claimAfterRegistration(role, registerRoute);
+        } else {
+          decision = gate.claim(role);
+          if (decision.ok) decision = registerRoute();
+        }
+        if (!decision.ok) return denyTool(pre.tool_name, decision.reason);
+
+        // For managed children the registered role, not the model-generated
+        // Agent.model override, determines routing.
+        if (forced || Object.hasOwn(toolInput, "model")) {
+          const { model: _ignored, ...updatedInput } = toolInput;
+          if (forced) {
+            updatedInput.subagent_type = nativeRole;
+            updatedInput.prompt = forced.canonicalTask;
+            delete updatedInput.agent_type;
+          }
+          return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } };
+        }
+        return {};
+      }
+      if (role && gate?.claim(role).ok) return {};
+    }
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "本轮未明确授权该 SubAgents 角色，或调用许可已用完。",
+      },
+    };
+  };
+}
+
 export function createForcedPlanDelegationPreToolHook(
   resolveConfig?: () => ForcedPlanDelegationHookConfig | undefined,
+  managedSpawnHandledByRoster = false,
 ): HookCallback {
   return async (input) => {
     if (!resolveConfig || input.hook_event_name !== "PreToolUse") {
@@ -1003,7 +1116,8 @@ export function createForcedPlanDelegationPreToolHook(
     }
     const preInput = input as PreToolUseHookInput;
     const isSpawn = preInput.tool_name === "Agent" || preInput.tool_name === "Task";
-    if (!isSpawn && !FORCED_DELEGATION_PARENT_DENY_TOOLS.has(preInput.tool_name)) {
+    if ((isSpawn && managedSpawnHandledByRoster) ||
+      (!isSpawn && !FORCED_DELEGATION_PARENT_DENY_TOOLS.has(preInput.tool_name))) {
       return {};
     }
     if (resolveToolPermissionActor(preInput) !== "main") {
@@ -1225,6 +1339,7 @@ export function createToolPermissionPreToolHook(
     bashReviewMode?: ExecutionConfirmationMode;
     resolveBashReviewMode?: () => ExecutionConfirmationMode;
     onDecision?: (decision: EcoToolPermissionDecisionAudit) => void;
+    managedClaudeAgentTools?: EcoHookContext["managedClaudeAgentTools"];
   } = {},
 ): HookCallback | undefined {
   if (!policy) {
@@ -1235,6 +1350,30 @@ export function createToolPermissionPreToolHook(
       return {};
     }
     const preInput = input as PreToolUseHookInput;
+    let inheritedDecision: HookJSONOutput | undefined;
+    const managedActor = options.managedClaudeAgentTools && (preInput.agent_id?.trim() || preInput.agent_type?.trim())
+      ? preInput.agent_type?.trim() || preInput.agent_id!.trim()
+      : undefined;
+    if (managedActor) {
+      const exact = options.managedClaudeAgentTools!;
+      const allowed = Object.hasOwn(exact, managedActor) ? exact[managedActor] : undefined;
+      if (!allowed?.includes(preInput.tool_name)) {
+        return recordToolPermissionDecision(preInput, managedActor,
+          denyTool(preInput.tool_name, `Tool "${preInput.tool_name}" is not allowed for this SubAgent.`), options);
+      }
+      const parent = materializeRuntimeToolPermissionEntry(policy.main);
+      if (!parent || matchesAnyToolPattern(preInput.tool_name, parent.disallowed)) {
+        return recordToolPermissionDecision(preInput, managedActor,
+          denyTool(preInput.tool_name, `Tool "${preInput.tool_name}" is not allowed by the parent conversation.`), options);
+      }
+      const parentBoundary = evaluateStructuredToolPolicy(preInput, parent, { ...options, actor: "main" });
+      if (parentBoundary && "hookSpecificOutput" in parentBoundary &&
+          parentBoundary.hookSpecificOutput?.hookEventName === "PreToolUse" &&
+          parentBoundary.hookSpecificOutput.permissionDecision === "deny") {
+        return recordToolPermissionDecision(preInput, managedActor, parentBoundary, options);
+      }
+      inheritedDecision = parentBoundary;
+    }
     if (
       preInput.tool_name === "EnterPlanMode" ||
       preInput.tool_name === "ExitPlanMode" ||
@@ -1242,7 +1381,7 @@ export function createToolPermissionPreToolHook(
     ) {
       return {};
     }
-    const actor = resolveToolPermissionActor(preInput);
+    const actor = managedActor ?? resolveToolPermissionActor(preInput);
     const entry = materializeRuntimeToolPermissionEntry(resolveToolPermissionEntryForActor(policy, actor));
     if (!entry) {
       return recordToolPermissionDecision(
@@ -1268,7 +1407,7 @@ export function createToolPermissionPreToolHook(
     if (mcpDecision) {
       return recordToolPermissionDecision(preInput, actor, mcpDecision, options);
     }
-    return {};
+    return inheritedDecision ? recordToolPermissionDecision(preInput, actor, inheritedDecision, options) : {};
   };
 }
 
@@ -1484,7 +1623,7 @@ function denyTool(toolName: string, reason: string): HookJSONOutput {
   };
 }
 
-function matchesAnyToolPattern(toolName: string, patterns: readonly string[]): boolean {
+export function matchesAnyToolPattern(toolName: string, patterns: readonly string[]): boolean {
   return patterns.some((pattern) => matchesToolPattern(toolName, pattern));
 }
 
@@ -2099,7 +2238,11 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
     ...(ctx.workspacePath ? { workspacePath: ctx.workspacePath } : {}),
     ...(ctx.getPhaseTranscript ? { getPhaseTranscript: ctx.getPhaseTranscript } : {}),
   };
-  if (planModeToolPolicy === "user-approval" && ctx.awaitPlanApproval) {
+  if (planModeToolPolicy === "user-approval" && ctx.deferManagedClaudePlanApproval) {
+    pushHook(hooks, "PreToolUse",
+      createExitPlanModePreToolHook(ctx.onExitPlanMode, ctx.exitPlanCaptureState, exitPlanHookOptions),
+      "ExitPlanMode");
+  } else if (planModeToolPolicy === "user-approval" && ctx.awaitPlanApproval) {
     pushHook(
       hooks,
       "PermissionRequest",
@@ -2112,14 +2255,22 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
       "ExitPlanMode",
     );
   }
-  pushHook(hooks, "PreToolUse", createNormalizeSubagentPreToolHook(), "Agent|Task");
+  if (!ctx.managedClaudeAgentTools) pushHook(hooks, "PreToolUse", createNormalizeSubagentPreToolHook(), "Agent|Task");
   if (ctx.resolveApprovedPlanExecutionContext) {
     pushHook(hooks, "PostToolUse", async () => {
       const additionalContext = ctx.resolveApprovedPlanExecutionContext?.();
       return additionalContext ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext } } : {};
     }, "ExitPlanMode");
   }
-  pushHook(hooks, "PreToolUse", createForcedPlanDelegationPreToolHook(ctx.resolveForcedPlanDelegation));
+  pushHook(
+    hooks,
+    "PreToolUse",
+    createProjectSubagentTurnPreToolHook(
+      ctx.resolveProjectSubagentTurnGate, ctx.resolveForcedPlanDelegation, ctx.managedClaudeAgentTools, ctx.managedClaudeRouteScope,
+    ),
+    "Agent|Task|SendMessage|Workflow",
+  );
+  pushHook(hooks, "PreToolUse", createForcedPlanDelegationPreToolHook(ctx.resolveForcedPlanDelegation, !!ctx.managedClaudeAgentTools));
   pushHook(
     hooks,
     "SubagentStart",
@@ -2146,6 +2297,7 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
       ...(ctx.workspacePath && { workspacePath: ctx.workspacePath }),
       ...(ctx.implicitReadAllowRoots?.length ? { implicitReadAllowRoots: ctx.implicitReadAllowRoots } : {}),
       bashReviewMode: ctx.bashReviewMode ?? "always",
+      ...(ctx.managedClaudeAgentTools ? { managedClaudeAgentTools: ctx.managedClaudeAgentTools } : {}),
       ...(ctx.resolveBashReviewMode && { resolveBashReviewMode: ctx.resolveBashReviewMode }),
       ...(ctx.onToolPermissionDecision && { onDecision: ctx.onToolPermissionDecision }),
     }),
@@ -2157,14 +2309,16 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
     "PreToolUse",
     createImageGenerationApprovalPreToolHook(ctx.resolveImageGenerationApprovalMode),
   );
-  pushHook(hooks, "PreToolUse", createSubagentLaunchGatePreToolHook(ctx.subagentLaunchGate), "Agent|Task");
+  if (!ctx.managedClaudeAgentTools) {
+    pushHook(hooks, "PreToolUse", createSubagentLaunchGatePreToolHook(ctx.subagentLaunchGate), "Agent|Task");
+  }
   const subagentLaunchRegistry =
     ctx.subagentLaunchRegistry ??
     (ctx.subagentSessions || ctx.taskTracker || ctx.subagentAttribution
       ? new SubagentLaunchRegistry()
       : undefined);
 
-  if (ctx.subagentSessions) {
+  if (ctx.subagentSessions && !ctx.managedClaudeAgentTools) {
     const sessions = ctx.subagentSessions;
     pushHook(
       hooks,
@@ -2175,7 +2329,7 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
       "Agent|Task",
     );
   }
-  pushHook(hooks, "PreToolUse", createReviewerScopePreToolHook(ctx.resolveChangedFiles), "Agent|Task");
+  if (!ctx.managedClaudeAgentTools) pushHook(hooks, "PreToolUse", createReviewerScopePreToolHook(ctx.resolveChangedFiles), "Agent|Task");
   if (subagentLaunchRegistry) {
     pushHook(
       hooks,
@@ -2205,6 +2359,14 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
     ...(ctx.subagentAttribution && { attribution: ctx.subagentAttribution }),
     ...(ctx.subagentRuntimeLimit && { runtimeLimit: ctx.subagentRuntimeLimit }),
   };
+  if (ctx.managedClaudeRouteScope) {
+    pushHook(hooks, "SubagentStart", async (input) => {
+      if (input.hook_event_name === "SubagentStart") {
+        ctx.managedClaudeRouteScope?.noteSubagentStart(input.session_id, input.agent_id, input.agent_type);
+      }
+      return {};
+    });
+  }
   if (subagentHandlers.taskTracker || subagentHandlers.subagentSessions || subagentHandlers.runtimeLimit) {
     pushHook(hooks, "SubagentStart", createSubagentStartHook(subagentHandlers));
     pushHook(hooks, "SubagentStop", createSubagentStopHook(subagentHandlers));

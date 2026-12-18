@@ -1,4 +1,5 @@
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
+import type { ModelRef } from "./agent-orchestration";
 import type { ThreadRuntimeConfig, ThreadRuntimeConfigInput } from "./thread-runtime-config";
 
 export type CodexAuthMode = "login" | "api";
@@ -56,6 +57,13 @@ export interface ContextHandoffDetailPayload {
   reason?: string;
 }
 
+export const PREPARED_HARNESS_ERROR = {
+  modelUnavailable: "PREPARED_HARNESS_MODEL_UNAVAILABLE",
+  routeChanged: "PREPARED_HARNESS_ROUTE_CHANGED",
+  antigravityNotReady: "PREPARED_HARNESS_ANTIGRAVITY_NOT_READY",
+  grokNotReady: "PREPARED_HARNESS_GROK_NOT_READY",
+} as const;
+
 export interface ThreadHarnessSwitchRequest {
   principalId: string;
   clientCommandId: string;
@@ -64,10 +72,20 @@ export interface ThreadHarnessSwitchRequest {
   acpAgentId?: AcpAgentId;
   runtimeConfig: ThreadRuntimeConfigInput;
   expectedHistoryRevision: number;
+  /** The picker never hydrates a remote catalog or substitutes a different target route. */
+  requirePreparedTarget?: true;
 }
 
 export interface ThreadHarnessSwitchResult {
   thread: import("./ipc").ThreadSummary;
+}
+
+/** A prepared switch may resolve a unique candidate ID, but never change the model, provider, or account. */
+export function matchesPreparedHarnessModel(expected: ModelRef, actual: ModelRef | undefined): boolean {
+  return Boolean(actual && actual.providerId === expected.providerId &&
+    actual.modelId.trim() === expected.modelId.trim() &&
+    actual.accountId === expected.accountId &&
+    (!expected.candidateModelId || actual.candidateModelId === expected.candidateModelId));
 }
 
 export function resolveCodexProviderId(
@@ -113,7 +131,7 @@ export function resolveCodexAuthMode(
 /**
  * Deterministic native-session isolation key for a Harness in a thread.
  *
- * - `claude`, `pi`, and `acp:cursor` each maintain one reusable native session binding per thread.
+ * - `claude` and `pi` each maintain one reusable native session binding per thread.
  * - `codex` separates ChatGPT Login (`codex:login`) from custom API providers (`codex:api:<providerId>`
  *   or legacy `codex:api`), because Codex pins each saved thread to its `model_provider` on resume,
  *   while keeping ChatGPT Login account-to-account switches on the same `codex:login` binding so
@@ -121,6 +139,8 @@ export function resolveCodexAuthMode(
  * - `acp:antigravity` binds native sessions to `(accountId, loginGeneration)` on disk, so each
  *   Antigravity account/loginGeneration gets its own isolated bindingKey and triggers context
  *   handoff on switch.
+ * - `acp:cursor` (Grok) isolates each account in its own `GROK_HOME`, so each Grok `accountId`
+ *   gets its own bindingKey (`acp:cursor:<accountId>`) and triggers context handoff on switch.
  */
 export function resolveHarnessBindingKey(input: {
   coreKind: CoreKind;
@@ -129,6 +149,7 @@ export function resolveHarnessBindingKey(input: {
     ThreadRuntimeConfig,
     | "antigravityAccountId"
     | "antigravityLoginGeneration"
+    | "cursorAccountId"
     | "orchestrationSelection"
     | "mainAgentModelOverride"
     | "resolvedOrchestrationSnapshot"
@@ -139,13 +160,22 @@ export function resolveHarnessBindingKey(input: {
   codexProviderId?: string;
 }): string {
   if (input.coreKind === "acp") {
-    const agent = input.acpAgentId ?? (input.runtimeConfig?.antigravityAccountId || input.accountId ? "antigravity" : "cursor");
+    const agent =
+      input.acpAgentId ??
+      (input.runtimeConfig?.antigravityAccountId
+        ? "antigravity"
+        : input.runtimeConfig?.cursorAccountId
+          ? "cursor"
+          : input.accountId
+            ? "antigravity"
+            : "cursor");
     if (agent === "antigravity") {
       const accountId = (input.accountId ?? input.runtimeConfig?.antigravityAccountId ?? "").trim();
       const loginGen = (input.loginGeneration ?? input.runtimeConfig?.antigravityLoginGeneration ?? "").trim();
       return accountId ? `acp:antigravity:${accountId}:${loginGen}` : "acp:antigravity";
     }
-    return `acp:${agent}`;
+    const cursorAccountId = (input.accountId ?? input.runtimeConfig?.cursorAccountId ?? "").trim();
+    return cursorAccountId ? `acp:${agent}:${cursorAccountId}` : `acp:${agent}`;
   }
   if (input.coreKind === "codex") {
     const codexProviderId = (input.codexProviderId ?? resolveCodexProviderId(input.runtimeConfig) ?? "").trim();
@@ -157,6 +187,19 @@ export function resolveHarnessBindingKey(input: {
   return input.coreKind;
 }
 
+export function isSameHandoffHarness(
+  from: Pick<ContextHandoffEndpoint, "coreKind" | "acpAgentId">,
+  to: Pick<ContextHandoffEndpoint, "coreKind" | "acpAgentId">,
+): boolean {
+  if (from.coreKind !== to.coreKind) return false;
+  if (from.coreKind === "acp") {
+    const fromAgent = from.acpAgentId === "antigravity" ? "antigravity" : "cursor";
+    const toAgent = to.acpAgentId === "antigravity" ? "antigravity" : "cursor";
+    return fromAgent === toAgent;
+  }
+  return true;
+}
+
 export function buildContextHandoffEndpoint(input: {
   coreKind: CoreKind;
   acpAgentId?: AcpAgentId;
@@ -164,6 +207,7 @@ export function buildContextHandoffEndpoint(input: {
     ThreadRuntimeConfig,
     | "antigravityAccountId"
     | "antigravityLoginGeneration"
+    | "cursorAccountId"
     | "orchestrationSelection"
     | "mainAgentModelOverride"
     | "resolvedOrchestrationSnapshot"
@@ -176,11 +220,22 @@ export function buildContextHandoffEndpoint(input: {
 }): ContextHandoffEndpoint {
   const acpAgentId =
     input.coreKind === "acp"
-      ? (input.acpAgentId ?? (input.runtimeConfig?.antigravityAccountId || input.accountId ? "antigravity" : "cursor"))
+      ? (input.acpAgentId ??
+        (input.runtimeConfig?.antigravityAccountId
+          ? "antigravity"
+          : input.runtimeConfig?.cursorAccountId
+            ? "cursor"
+            : input.accountId
+              ? "antigravity"
+              : "cursor"))
       : undefined;
   const accountId =
     input.accountId ??
-    (acpAgentId === "antigravity" ? input.runtimeConfig?.antigravityAccountId : undefined);
+    (acpAgentId === "antigravity"
+      ? input.runtimeConfig?.antigravityAccountId
+      : acpAgentId === "cursor"
+        ? input.runtimeConfig?.cursorAccountId
+        : undefined);
   const loginGeneration =
     input.loginGeneration ??
     (acpAgentId === "antigravity" ? input.runtimeConfig?.antigravityLoginGeneration : undefined);

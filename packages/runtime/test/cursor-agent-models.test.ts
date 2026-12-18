@@ -78,4 +78,15 @@ describe("listCursorAgentModels helpers", () => {
       { id: "gpt-5.3-codex", displayName: "Codex 5.3", current: false, default: false },
     ]);
   });
+
+  test("parses Grok CLI models output", () => {
+    expect(
+      parseCursorAgentModelsOutput(
+        "Default model: grok-4.6\n\nAvailable models:\n  * grok-4.6 (default)\n    grok-4.5\n",
+      ),
+    ).toEqual([
+      { id: "grok-4.6", displayName: "grok-4.6", current: true, default: true },
+      { id: "grok-4.5", displayName: "grok-4.5", current: false, default: false },
+    ]);
+  });
 });

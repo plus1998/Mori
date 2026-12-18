@@ -167,10 +167,7 @@ function makeOperatorSnapshot(overrides?: Partial<OperatorSnapshot>): OperatorSn
     requestCards: [],
     pendingDraftJobs: [],
     memories: [],
-    memoryStats: {
-      counts: { people: 0, projects: 0, owner_facts: 0, episodic: 0 },
-      limits: { people: 100, projects: 100, owner_facts: 100, episodic: 100 },
-    },
+    mem0: { model: "", baseURL: "", dimension: 0, indexed: 0, hasApiKey: false },
     memoryProposals: [],
     knowledgeDocs: [],
     members: [makeOwnerPrincipal(true)],
@@ -185,6 +182,7 @@ function makeOperatorSnapshot(overrides?: Partial<OperatorSnapshot>): OperatorSn
         backend: "llm",
       },
     ],
+    externalChatModel: { modelId: "chat-model" },
     dispatchModelOptions: [
       {
         providerId: "prov-1",
@@ -261,6 +259,7 @@ describe("operator-setup-readiness", () => {
           backend: "system_one",
         },
       ],
+      externalChatModel: { error: "未配置默认辅助模型" },
       dispatchModelOptions: [],
       policy: {
         published: {
@@ -394,6 +393,24 @@ describe("operator-setup-readiness", () => {
 });
 
 describe("evaluatePersonalSetupReadiness", () => {
+  test("personal Cursor setup uses its own account and model without ChatGPT", () => {
+    const asst = makeAssistantSnapshot({
+      settings: {
+        enabled: true,
+        agent: "cursor",
+        cursorAccountId: "cursor-account",
+        cursorVersion: "v1",
+        cursorModel: "test-model",
+        accountIds: [],
+      },
+    });
+    const check = () => evaluatePersonalSetupReadiness(asst).checks.find((c) => c.id === "personal_assistant");
+    expect(check()?.status).toBe("done");
+    expect(check()?.detail).toContain("Cursor / test-model");
+    asst.settings.cursorModel = "";
+    expect(check()?.status).toBe("blocked");
+  });
+
   test("personal direct mode does not require Feishu or triage model", () => {
     const asst = makeAssistantSnapshot({
       wechat: { status: "connected" },

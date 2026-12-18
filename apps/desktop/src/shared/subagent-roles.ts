@@ -1,3 +1,4 @@
+import { AGY_OBSERVED_CHILD_ROLE } from "@eco/shared";
 import {
   isSubagentRole,
   SDK_GENERAL_PURPOSE_AGENT_KEY,
@@ -89,6 +90,9 @@ export function isAgentDisplayRole(role?: string): boolean {
 }
 
 export function resolveSubagentRunDisplayTitle(role: string, translate?: (key: string) => string): string {
+  if (role === AGY_OBSERVED_CHILD_ROLE) {
+    return translate?.("activity.agyChildRoleUnconfirmed") ?? "Agy · 角色未确认";
+  }
   const normalized = normalizeAgentDisplayRole(role) ?? role;
   const translationKey = SUBAGENT_ROLE_I18N_KEYS[normalized];
   if (translationKey && translate) {
@@ -103,7 +107,7 @@ export function resolveSubagentRunDisplayTitle(role: string, translate?: (key: s
   if (isAgentDisplayRole(normalized)) {
     return normalized.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
   }
-  return "子代理";
+  return "SubAgents";
 }
 
 /** Canonical runtime role for billing hooks when SDK sends eco_* keys or orchestration display ids. */

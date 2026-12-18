@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveCodexSkillExtraRoots, resolveCodexThreadSkills } from "../src/main/codex-skills-config";
 import {
   buildMoriAgentBrowserCodexSkillInfo,
   cleanupLegacyClaudeBrowserSkills,
@@ -15,7 +16,7 @@ import {
   ECO_AGENT_BROWSER_PROMPT_APPEND,
   LEGACY_ECO_AGENT_BROWSER_SKILL_NAME,
   MORI_AGENT_BROWSER_SKILL_NAME,
-  MORI_CLAUDE_BROWSER_SKILL_NAME,
+  MORI_BROWSER_PLUGIN_SKILL_NAME,
 } from "../src/shared/browser";
 import { buildRuntimeAgentSkillAssignments, resolveSdkSessionSkillConfig } from "../src/shared/skills";
 
@@ -46,6 +47,38 @@ test("Claude plugin, Codex and PI resolve the same packaged skill in development
   const codex = buildMoriAgentBrowserCodexSkillInfo(skillFile);
   expect(codex.name).toBe("mori-agent-browser");
   expect(codex.settingsKey).toBe(`builtin:mori-agent-browser:${skillFile}`);
+});
+
+test("Codex shares discovery roots but controls the packaged skill separately for each thread", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "mori-codex-skills-"));
+  try {
+    const file = resolveMoriAgentBrowserSkillFile();
+    if (!file) throw new Error("Packaged skill file is missing");
+    const pluginRoot = path.dirname(path.dirname(file));
+    expect(resolveCodexSkillExtraRoots(home)).toEqual([pluginRoot]);
+    const userRoot = path.join(home, ".codex", "skills");
+    const workspacePath = path.join(home, "project");
+    const projectRoot = path.join(workspacePath, ".agents", "skills");
+    for (const [root, name] of [[userRoot, "personal"], [projectRoot, "local"], [projectRoot, MORI_AGENT_BROWSER_SKILL_NAME]]) {
+      const dir = path.join(root, name);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\n`);
+    }
+    for (const browserEnabled of [true, false]) {
+      const entries = await resolveCodexThreadSkills({
+        workspacePath, homedir: home, browserEnabled, skillsEnabled: undefined,
+      });
+      expect(resolveCodexSkillExtraRoots(home)).toEqual([userRoot, pluginRoot]);
+      expect(Object.fromEntries(entries.map(({ skill, enabled }) => [skill.skillFilePath, enabled]))).toEqual({
+        [path.join(userRoot, "personal", "SKILL.md")]: false,
+        [path.join(projectRoot, "local", "SKILL.md")]: true,
+        [path.join(projectRoot, MORI_AGENT_BROWSER_SKILL_NAME, "SKILL.md")]: false,
+        [file]: browserEnabled,
+      });
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
 });
 
 test("plugin and shared skill resolve from the packaged resources layout", async () => {
@@ -128,10 +161,10 @@ test("cleanup preserves user symlinks even when their targets contain a managed 
 });
 
 test("browser prompts select the runtime skill name and retain session routing rules", () => {
-  const claudePrompt = buildEcoAgentBrowserPromptAppend("thr_test", MORI_CLAUDE_BROWSER_SKILL_NAME);
-  expect(claudePrompt).toContain("Skill `mori:mori-agent-browser`");
+  const pluginPrompt = buildEcoAgentBrowserPromptAppend("thr_test", MORI_BROWSER_PLUGIN_SKILL_NAME);
+  expect(pluginPrompt).toContain("Skill `mori:mori-agent-browser`");
   expect(ECO_AGENT_BROWSER_PROMPT_APPEND).toContain("Skill `mori-agent-browser`");
-  for (const prompt of [claudePrompt, ECO_AGENT_BROWSER_PROMPT_APPEND]) {
+  for (const prompt of [pluginPrompt, ECO_AGENT_BROWSER_PROMPT_APPEND]) {
     expect(prompt).toContain("do not pass a custom `session`");
     expect(prompt).toContain("binds the browser session automatically");
     expect(prompt).toContain("mori_agent_browser");

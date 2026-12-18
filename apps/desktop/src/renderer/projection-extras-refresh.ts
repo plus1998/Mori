@@ -7,6 +7,8 @@ export function isConversationV2ProjectionRefreshEffect(effect: ConversationEffe
       (effect.reason === "runtime.thinking.changed" || effect.reason === "runtime.tool_writing.changed")) ||
     effect.type === "message.create" ||
     effect.type === "tool.summary.upsert" ||
+    (effect.type === "agent.upsert" &&
+      (effect.agent.agentId.startsWith("acp-observed:") || effect.agent.agentId.startsWith("agy-child:"))) ||
     (effect.type === "run.upsert" && effect.run.status !== "running" && effect.run.status !== "queued")
   );
 }

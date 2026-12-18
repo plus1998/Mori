@@ -29,6 +29,7 @@ export type EventCenterEventKind =
   | "settings.updated"
   | "openai-accounts.changed"
   | "antigravity-models.refreshed"
+  | "grok-quota.changed"
   | "antigravity-quota.changed"
   | "scheduling.changed"
   | "project-todo.changed"
@@ -43,6 +44,7 @@ export type ThreadEventCenterEventKind = Exclude<
   EventCenterEventKind,
   | "openai-accounts.changed"
   | "antigravity-models.refreshed"
+  | "grok-quota.changed"
   | "antigravity-quota.changed"
   | "scheduling.changed"
   | "project-todo.changed"
@@ -152,6 +154,7 @@ export interface EventCenterPayloadMap {
   "settings.updated": ThreadLiveEvent;
   "openai-accounts.changed": Record<string, never>;
   "antigravity-models.refreshed": { accountId: string };
+  "grok-quota.changed": { accountId: string };
   "antigravity-quota.changed": { accountId: string };
   "scheduling.changed": Record<string, never>;
   "project-todo.changed": Record<string, never>;

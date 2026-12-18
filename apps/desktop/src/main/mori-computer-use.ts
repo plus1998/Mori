@@ -23,7 +23,9 @@ export interface MoriComputerUseAccess {
     path: string,
     prompt: string,
     signal: AbortSignal,
+    routingThreadId?: string,
   ): Promise<Record<string, unknown>>;
+  release?(threadId: string): void;
   close(): void;
 }
 
@@ -53,8 +55,7 @@ export class MoriComputerUse implements MoriComputerUseAccess {
   async callTool(threadId: string, name: string, args: Record<string, unknown>, signal: AbortSignal) {
     this.requireAvailable(signal);
     const engine = this.deps.settings().engine ?? DEFAULT_COMPUTER_USE_ENGINE;
-    if (!computerUseToolsForEngine(engine).includes(name))
-      throw new Error(`未知电脑操作工具：${name}`);
+    if (!computerUseToolsForEngine(engine).includes(name)) throw new Error(`未知电脑操作工具：${name}`);
     const result = await this.deps.gateway.callTool(name, args, signal);
     const paths = this.screenshots.get(threadId) ?? new Set<string>();
     bindScreenshotReferences(result, paths);
@@ -65,11 +66,20 @@ export class MoriComputerUse implements MoriComputerUseAccess {
     this.screenshots.set(threadId, paths);
     return result;
   }
-  async viewScreenshot(threadId: string, path: string, prompt: string, signal: AbortSignal) {
+  async viewScreenshot(
+    threadId: string,
+    path: string,
+    prompt: string,
+    signal: AbortSignal,
+    routingThreadId = threadId,
+  ) {
     this.requireAvailable(signal);
     if (!this.screenshots.get(threadId)?.has(path))
       throw new Error("只能分析当前 Mori 会话通过电脑操作获得的截图，请先重新读取应用状态。");
-    return this.deps.imageView.viewForThread(threadId, { path, prompt }, signal);
+    return this.deps.imageView.viewForThread(routingThreadId, { path, prompt }, signal);
+  }
+  release(threadId: string) {
+    this.screenshots.delete(threadId);
   }
   close(): void {
     this.screenshots.clear();

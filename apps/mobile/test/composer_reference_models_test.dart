@@ -132,7 +132,6 @@ void main() {
             tools: ToolPolicy(),
           ),
         ],
-        subagentEnabled: {'reviewer': true},
       );
       expect(items.map((item) => item.key), [
         'integration:browser',

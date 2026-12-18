@@ -47,7 +47,7 @@ let usageEventSeq = 0;
 function buildOpenAIUpstreamHeaders(
   providerApiKey: string,
   clientHeaders: Headers,
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -68,7 +68,7 @@ function buildOpenAIUpstreamHeaders(
     const value = clientHeaders.get(name);
     if (value) headers[name] = value;
   }
-  applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
+  applyUpstreamUserAgent(headers, clientHeaders, userAgentFallback);
   return headers;
 }
 
@@ -224,7 +224,7 @@ export async function forwardResponsesPassthrough(
   onLog: GatewayLogFn = () => undefined,
   onUsage?: GatewayUsageObserver,
   codexTurnMetadata?: GatewayCodexTurnMetadata,
-  upstreamUserAgent?: string,
+  userAgentFallback?: string,
   lifecycle?: RequestLifecycleContext,
   onToolWriteStarted?: GatewayToolWriteObserver,
 ): Promise<Response> {
@@ -256,7 +256,7 @@ export async function forwardResponsesPassthrough(
   };
 
   const upstreamUrl = buildUpstreamUrl(route.provider, route.upstreamKind);
-  const upstreamHeaders = buildOpenAIUpstreamHeaders(route.provider.apiKey, clientHeaders, upstreamUserAgent);
+  const upstreamHeaders = buildOpenAIUpstreamHeaders(route.provider.apiKey, clientHeaders, userAgentFallback);
   const payload = JSON.stringify(upstreamBody);
   onLog(
     `upstream POST ${upstreamUrl} provider=${route.provider.id} model=${route.upstreamModelId} bytes=${payload.length}`,
@@ -274,8 +274,8 @@ export async function forwardResponsesPassthrough(
       },
       lifecycle,
       onLog,
+      ...(route.singleUpstreamAttempt ? { maxAttempts: 1 } : {}),
       httpFailureContext: { route, upstreamUrl },
-      ...(route.provider.upstreamProxyUrl ? { upstreamProxyUrl: route.provider.upstreamProxyUrl } : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -85,7 +85,8 @@ function createTestManager(
   const conversations = new ConversationStore(convDb);
   conversations.initialize();
   const schedules = new SchedulingStore(path.join(dataDir, "schedules.sqlite"));
-  const mcpStore = new McpStore(path.join(dataDir, "mcp.sqlite"), noopSecretCodec);
+  const mcpStore = new McpStore(new DatabaseSync(path.join(dataDir, "mcp.sqlite")));
+  mcpStore.initialize();
 
   const manager = new MoriAssistantManager({
     dataDir,
@@ -213,21 +214,21 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect((await pm.service.listVaultEntries()).map((e) => e.key)).toEqual(["pm_analytics"]);
 
       // 2. Memory isolation
-      personal.operator.saveMemory({
-        layer: "owner_facts",
+      personal.operator.saveMemory("owner", {
+        type: "preference",
         visibilityScope: "owner_only",
         title: "个人作息",
         content: "晚上 11 点后不看工作消息",
       });
-      dev.operator.saveMemory({
-        layer: "projects",
+      dev.operator.saveMemory("owner", {
+        type: "fact",
         visibilityScope: "project_shared",
         projectPath: "/tmp/proj-dev",
         title: "研发发布窗口",
         content: "每周二和周四下午 3 点发版",
       });
-      pm.operator.saveMemory({
-        layer: "owner_facts",
+      pm.operator.saveMemory("owner", {
+        type: "preference",
         visibilityScope: "owner_only",
         title: "PRD 模板",
         content: "每份 PRD 必须附带验收标准表",
@@ -237,27 +238,53 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect(dev.operator.store.listMemories().map((m) => m.title)).toEqual(["研发发布窗口"]);
       expect(pm.operator.store.listMemories().map((m) => m.title)).toEqual(["PRD 模板"]);
 
+      const threadId = "task-without-dispatch-row";
+      const state = dev.service.store.state;
+      state.taskIds.push(threadId);
+      const deliver = () => manager.executeWorkAgentBridgeTool({
+        threadId, name: "operator_deliver", workspacePath: "/tmp/proj-dev",
+        args: {
+          technicalSummary: "done", taskRequester: "owner",
+          memoryProposals: [{ type: "fact", title: "任务提议", content: "按周发布" }],
+        },
+      });
+      expect(await deliver()).toMatchObject({ rejectedProposals: [{ error: expect.stringContaining("发起人") }] });
+      const sender = { channelId: "feishu:work", senderPlatformId: "ou_old_owner" };
+      state.taskRequesters = { [threadId]: sender };
+      dev.operator.store.bindIdentityToOwner(sender.channelId, "feishu", sender.senderPlatformId);
+      dev.operator.store.unbindIdentityFromOwner(sender.channelId, sender.senderPlatformId, "guest");
+      expect(await deliver()).toMatchObject({ rejectedProposals: [{ error: expect.stringContaining("访客") }] });
+      expect(dev.operator.store.listMemories()).toHaveLength(1);
+      state.taskRequesters[threadId] = "owner";
+      expect(await deliver()).toMatchObject({ autoArchivedMemories: [{ title: "任务提议" }] });
+      expect(dev.operator.store.listMemories()).toHaveLength(2);
+      expect(personal.operator.store.listMemories()).toHaveLength(1);
+
       // 3. Knowledge tool isolation (both personal and work assistants can save/search/read local knowledge docs)
-      const pDoc = (await personal.operator.executeMoriKnowledgeTool("mori_knowledge_save_local", {
+      const pDoc = (await personal.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_save_local", {
         title: "个人体检记录",
         markdownContent: "# 2026 体检\n各项指标正常。",
       })) as { id: string };
-      const dDoc = (await dev.operator.executeMoriKnowledgeTool("mori_knowledge_save_local", {
+      const dDoc = (await dev.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_save_local", {
         title: "网关排障手册",
         markdownContent: "# 网关 502\n检查上游连接池超时配置。",
       })) as { id: string };
 
-      const personalSearch = (await personal.operator.executeMoriKnowledgeTool("mori_knowledge_search", {
-        query: "网关",
-      })) as { docs: Array<{ id: string }> };
+      const personalSearch = (await personal.operator.executeMoriKnowledgeTool(
+        "owner",
+        "mori_knowledge_search",
+        {
+          query: "网关",
+        },
+      )) as { docs: Array<{ id: string }> };
       expect(personalSearch.docs).toEqual([]);
 
-      const devSearch = (await dev.operator.executeMoriKnowledgeTool("mori_knowledge_search", {
+      const devSearch = (await dev.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_search", {
         query: "体检",
       })) as { docs: Array<{ id: string }> };
       expect(devSearch.docs).toEqual([]);
 
-      const devOwnHit = (await dev.operator.executeMoriKnowledgeTool("mori_knowledge_search", {
+      const devOwnHit = (await dev.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_search", {
         query: "连接池",
       })) as { docs: Array<{ id: string }> };
       expect(devOwnHit.docs.map((d) => d.id)).toEqual([dDoc.id]);
@@ -598,5 +625,320 @@ test("custom work assistant keeps its nickname, avatar, independent role and ins
   } finally {
     await manager.close();
     fs.rmSync(dataDir,{recursive:true,force:true});
+  }
+});
+
+test("work portrait uploads stay with the selected assistant across edits, restarts and reset", async () => {
+  // Synthetic 128×128 PNGs. No user image, pet library or external image host is involved.
+  const first = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACAAQAAAADrRVxmAAAAGUlEQVR42mNgGAWjYBSMglEwCkbBKKAvAAAIgAABw1fMHQAAAABJRU5ErkJggg==";
+  const second = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACAAQAAAADrRVxmAAAAH0lEQVR42mP4jwYYRgVGBUYFRgVGBUYFRgVGBWgrAAAEoPhqTu77DgAAAABJRU5ErkJggg==";
+  const dataDir = makeTempDir("mori-work-avatar-");
+  let { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const a = await manager.createWorkAssistant({ name: "Kai A", avatar: first });
+    const b = await manager.createWorkAssistant({ name: "Kai B", avatar: second });
+    const portrait = (id: string) => manager.listSummaries().find((item) => item.id === id)?.avatar;
+    expect(portrait(a.id)).toBe(first);
+    expect(portrait(b.id)).toBe(second);
+    const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID).service;
+    await expect(personal.saveSettings({ ...personal.settings, avatar: first })).rejects.toThrow(/头像/);
+    const change = async (id: string, avatar: string | null) => {
+      const { service } = manager.requireInstance(id);
+      return service.saveSettings({ ...service.settings, avatar });
+    };
+    for (const invalid of ["https://invalid.test/avatar.png", "data:image/png;base64,incomplete", first.slice(0, -8),
+      "data:image/png;base64," + "0".repeat(100_000)]) {
+      await expect(change(a.id, invalid)).rejects.toThrow(/头像/);
+    }
+    expect(portrait(a.id)).toBe(first);
+    await change(b.id, first);
+    await change(a.id, second);
+    await manager.close();
+    ({ manager } = createTestManager(dataDir, new Map(), {}));
+    await manager.initialize();
+    expect(portrait(a.id)).toBe(second);
+    expect(portrait(b.id)).toBe(first);
+    await change(a.id, null);
+    expect(portrait(a.id)).toBeNull();
+    expect(portrait(b.id)).toBe(first);
+    expect(portrait(PERSONAL_ASSISTANT_ID)).toBeNull();
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复指令分别处理", async () => {
+  const dataDir = makeTempDir("mori-feishu-mention-");
+  const { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
+    const { service, operator } = manager.requireInstance(id);
+    Object.assign(service.settings, { enabled: true, agent: "antigravity" });
+    const channelId = operator.defaultFeishuChannelId;
+    const run = operator["deps"].runOwnerOperator!;
+    const received: Array<{ prompt: string; required?: boolean; candidates?: string[] }> = [];
+    service.send = async (prompt, source, _id, _images, options) => {
+      expect(source).toBe("feishu");
+      expect(options?.imMeta?.senderIsOwner).toBe(true);
+      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply, candidates: options?.imMeta?.mentionCandidateIds });
+    };
+    service.getRunAnswerText = () => "ok";
+    const receive = (text: string, rawMeta = {}) => run({
+      batch: { id: "batch", combinedText: text, attachments: [], eventIds: [], createdAt: new Date().toISOString() },
+      triageRun: { state: { recalledMemories: [], recalledKnowledge: [] } },
+      message: {
+        channelId, platform: "feishu", platformMessageId: "om_ping",
+        address: { channelId, platform: "feishu", chatType: "group", chatId: "oc_chat" },
+        senderPlatformId: "owner", mentionedBot: true, text, attachments: [], rawMeta,
+      },
+      principal: { role: "owner", identities: [], displayName: "主人" },
+    } as unknown as Parameters<typeof run>[0]);
+    const discussion = (id: string, text: string) => ({
+      channelId, platform: "feishu" as const, platformEventId: id, platformMessageId: id,
+      address: { channelId, platform: "feishu" as const, chatType: "group" as const, chatId: "oc_chat", threadKey: id },
+      senderPlatformId: "colleague", mentionedBot: false, text, attachments: [], rawMeta: {}, occurredAt: new Date().toISOString(),
+    });
+    operator.store.recordInboundEvent(discussion("om_prev", "活动页访问超时"), "ignored_no_mention");
+    operator.store.recordInboundEvent(discussion("om_more", "付款页也访问超时"), "ignored_no_mention");
+    operator.store.recordInboundEvent(discussion("om_denied", "不应出现的消息"), "ignored_chat_not_allowed");
+    operator.store.recordInboundEvent(discussion("om_recent", "域名昨天刚切换"), "accepted");
+    await receive("");
+    await receive("", { quotedMessageId: "om_previous", quotedText: "无需回复" });
+    await receive("仅记录，不用在飞书回复");
+    await receive("卡了吗");
+    expect(received.map(entry => entry.required)).toEqual([true, true, false, true]);
+    expect(received[2]?.prompt).not.toContain("progressOnly=true");
+    expect(received[3]?.prompt).toContain("状态未知就说尚未确认");
+    expect(received[3]?.prompt).toContain("progressOnly=true");
+    expect(received[0]?.prompt).toContain("仅收到 @ 提及");
+    expect(received[0]?.prompt).toContain("mori_im_acknowledge_messages");
+    expect(received[0]?.candidates?.sort()).toEqual(["om_more", "om_prev"]);
+    expect(received[0]?.prompt).toContain("活动页访问超时");
+    expect(received[0]?.prompt).toContain("域名昨天刚切换");
+    expect(received[0]?.prompt).not.toContain("不应出现的消息");
+    expect(received[0]?.prompt).toContain("能判断就直接简明回答");
+    expect(received[1]?.prompt).not.toContain("仅收到 @ 提及");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件人、同一话题的图片", async () => {
+  const dataDir = makeTempDir("mori-feishu-picture-");
+  const { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { service, operator } = manager.requireInstance(PERSONAL_ASSISTANT_ID);
+    Object.assign(service.settings, { enabled: true, agent: "antigravity" });
+    const channelId = operator.defaultFeishuChannelId;
+    const message: NormalizedInboundMessage = {
+      channelId, platform: "feishu", platformEventId: "ev_question", platformMessageId: "om_question",
+      address: { channelId, platform: "feishu", chatType: "group", chatId: "oc_chat", threadKey: "topic", inThread: true },
+      senderPlatformId: "owner", mentionedBot: true, text: "看下前面的截图", attachments: [],
+      occurredAt: new Date().toISOString(), rawMeta: { threadId: "topic" },
+    };
+    for (const [id, sender, thread] of [["photo", "owner", "topic"], ["other", "other", "topic"], ["another", "owner", "elsewhere"]] as const) {
+      operator.store.recordInboundEvent({
+        ...message, platformEventId: "ev_" + id, platformMessageId: "om_" + id, text: "",
+        senderPlatformId: sender, rawMeta: { threadId: thread },
+        attachments: [{ kind: "image", platformFileKey: "img_" + id }],
+      }, "accepted");
+    }
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64");
+    const downloads: string[][] = [];
+    operator.downloadInboundImage = async (...args) => {
+      downloads.push(args);
+      return { bytes: png };
+    };
+    const sent: Array<{ prompt: string; attachments: string[]; context: string[] }> = [];
+    service.send = async (prompt, source, _id, images, options) => {
+      expect(source).toBe("feishu");
+      sent.push({
+        prompt: String(prompt),
+        attachments: (images ?? []).map(image => image.path),
+        context: (options?.contextImages ?? []).map(image => image.path),
+      });
+    };
+    service.getRunAnswerText = () => "ok";
+    const run = operator["deps"].runOwnerOperator!;
+    const input = {
+      batch: { id: "batch", combinedText: message.text, attachments: [], eventIds: [], createdAt: new Date().toISOString() },
+      triageRun: { state: { recalledMemories: [], recalledKnowledge: [] } },
+      message,
+      principal: { role: "owner", identities: [], displayName: "主人" },
+    } as unknown as Parameters<typeof run>[0];
+    await run(input);
+    expect(downloads).toEqual([[channelId, "om_photo", "img_photo"]]);
+    expect(sent[0]?.prompt).toContain("先前的消息（msg=om_photo）");
+    expect(sent[0]?.attachments).toEqual([]);
+    expect(fs.readFileSync(sent[0]!.context[0]!)).toEqual(png);
+
+    message.text = "我们的业务你记住了吗";
+    input.batch.combinedText = message.text;
+    await run(input);
+    expect(downloads).toHaveLength(1);
+    expect(sent[1]?.prompt).not.toContain("先前的消息");
+    expect(sent[1]?.attachments).toEqual([]);
+    expect(sent[1]?.context).toEqual([]);
+
+    input.batch.attachments = [{ kind: "image", platformFileKey: "img_new" }];
+    await run(input);
+    expect(downloads.slice(1)).toEqual([[channelId, "om_question", "img_new"]]);
+    expect(sent[2]?.prompt).not.toContain("先前的消息");
+    expect(sent[2]?.attachments).toHaveLength(1);
+    expect(fs.readFileSync(sent[2]!.attachments[0]!)).toEqual(png);
+    expect(sent[2]?.context).toEqual([]);
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("飞书周期余额检查沿用同一条跟进事项，未触发提醒也能记录并推进下次巡检", async () => {
+  const dataDir = makeTempDir("mori-followup-monitor-");
+  const { manager, schedules } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
+    const { service, operator } = manager.requireInstance(id);
+    Object.assign(service.settings, { enabled: true });
+    const feishu = {
+      channelId: operator.defaultFeishuChannelId,
+      chatId: "oc_balance",
+      chatType: "group" as const,
+      mentionPlatformUserId: "ou_owner",
+    };
+    const objective = "每天 17:00（Asia/Shanghai）查余额，低于 50 元才提醒我";
+    const due = new Date();
+    due.setUTCHours(9, 0, 0, 0);
+    if (due.getTime() > Date.now()) due.setUTCDate(due.getUTCDate() - 1);
+    const next = new Date(due.getTime() + 86_400_000).toISOString();
+    await operator.executeMoriWorkTool("mori_work_upsert", {
+      title: "每日余额检查",
+      objective,
+      nextAction: "只读查询余额",
+      followUpPolicy: "check_only",
+      nextFollowUpAt: due.toISOString(),
+    }, { channel: "feishu", feishu });
+
+    service.send = async (prompt, source, _commandId, _images, options) => {
+      expect(source).toBe("feishu");
+      expect(options?.imMeta?.chatId).toBe(feishu.chatId);
+      expect(options?.imMeta?.requireFeishuReply).not.toBe(true);
+      expect(prompt).toContain(objective);
+      expect(prompt).toContain("未满足提醒条件的只记日志");
+      expect(prompt).toContain("按原时区和周期推进");
+      expect(prompt).toContain("mori_work_log");
+      await operator.executeMoriWorkTool("mori_work_log", {
+        workItemId: "W-001",
+        eventType: "check_result",
+        summary: "余额 50 元，未低于阈值",
+        nextFollowUpAt: next,
+      });
+    };
+    expect((await operator.runDueWorkFollowUpSweep("scheduled_scan")).triggered).toBe(true);
+    const { item, logs } = operator.getWorkItemDetail("W-001");
+    expect(logs[0]?.summary).toBe("余额 50 元，未低于阈值");
+    expect(item.nextFollowUpAt).toBe(next);
+    expect(item.notifyTarget?.feishu).toEqual(feishu);
+    expect(item.status).toBe("active");
+    expect(operator.listWorkItems()).toHaveLength(1);
+    expect(operator.listWorkItems({ dueOnly: true })).toHaveLength(0);
+    expect(schedules.list()).toHaveLength(0);
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("跟进巡检触发助理失败时，飞书与微信渠道收到脱敏失败提醒且原错误继续抛出", async () => {
+  const dataDir = makeTempDir("mori-followup-failure-");
+  const { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
+    const { service, operator } = manager.requireInstance(id);
+    Object.assign(service.settings, { enabled: true });
+    const runFollowUp = operator["deps"].runWorkTrackerFollowUp!;
+    const feishuTarget = {
+      channelId: operator.defaultFeishuChannelId,
+      chatId: "oc_followup",
+      chatType: "group" as const,
+      replyToMessageId: "om_origin",
+    };
+    const feishuSent: Array<{ target: unknown; text: string }> = [];
+    operator.canSendFeishuNotification = () => true;
+    operator.sendFeishuScheduledNotification = async (target, text) => {
+      feishuSent.push({ target, text });
+      return { messageId: "om_err_notice" };
+    };
+    service.send = async () => {
+      throw new Error('Post "https://internal.example.com/sse": Bad Gateway');
+    };
+    await expect(
+      runFollowUp({
+        trigger: "manual",
+        items: [
+          {
+            item: {
+              id: "wi_1",
+              code: "W-001",
+              title: "检查线上告警",
+              kind: "task",
+              status: "active",
+              priority: "normal",
+              notifyChannel: "feishu",
+              notifyTarget: { feishu: feishuTarget },
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            recentLogs: [],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Bad Gateway");
+    expect(feishuSent).toHaveLength(1);
+    expect(feishuSent[0]?.target).toEqual(feishuTarget);
+    expect(feishuSent[0]?.text).toContain("W-001");
+    expect(feishuSent[0]?.text).toContain("Bad Gateway");
+    expect(feishuSent[0]?.text).toContain("[URL_REDACTED]");
+    expect(feishuSent[0]?.text).not.toContain("internal.example.com");
+
+    const wechatSent: string[] = [];
+    service.canNotifyWechat = () => true;
+    service.onWechatReply = async (text) => {
+      wechatSent.push(text);
+    };
+    await expect(
+      runFollowUp({
+        trigger: "scheduled_scan",
+        items: [
+          {
+            item: {
+              id: "wi_2",
+              code: "W-002",
+              title: "跟进部署",
+              kind: "task",
+              status: "active",
+              priority: "normal",
+              notifyChannel: "wechat",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            recentLogs: [],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Bad Gateway");
+    expect(wechatSent).toHaveLength(1);
+    expect(wechatSent[0]).toContain("W-002");
+    expect(wechatSent[0]).toContain("Bad Gateway");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

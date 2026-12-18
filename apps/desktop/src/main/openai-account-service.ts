@@ -133,6 +133,16 @@ export function readAuthAccountId(content: string): string | undefined {
 
 export { startSocksToHttpBridge } from "./socks-http-bridge";
 
+async function cleanupLoginHome(codexHomeDir: string): Promise<void> {
+  try {
+    await fs.rm(codexHomeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (error) {
+    // Detached plugin downloads may outlive the app-server. Cleanup cannot
+    // change the outcome of authorization or the SQLite transaction.
+    console.warn("[codex-oauth] 登录临时目录清理失败", codexHomeDir, error);
+  }
+}
+
 export class OpenAIAccountService {
   private sharedAccounts: SharedCodexAccountProvider | undefined;
 
@@ -591,7 +601,7 @@ export class OpenAIAccountService {
         if (!result.success && await this.readFileOrNull(authPath) !== null) {
           return { ...result, message: `${result.message}。登录凭据已保留：${authPath}；可在恢复存储后重新保存 auth.json。` };
         }
-        await fs.rm(codexHomeDir, { recursive: true, force: true });
+        await cleanupLoginHome(codexHomeDir);
         return result;
       }).finally(() => {
         bridge?.close();
@@ -604,7 +614,7 @@ export class OpenAIAccountService {
       bridge?.close();
       // A failed startup is not a completed login; preserve any credential file.
       if (await this.readFileOrNull(path.join(codexHomeDir, "auth.json")) === null) {
-        await fs.rm(codexHomeDir, { recursive: true, force: true });
+        await cleanupLoginHome(codexHomeDir);
       }
       throw error;
     }
@@ -710,6 +720,19 @@ export class OpenAIAccountService {
   saveImageQuota(accountId: string, authJson: string, quota: OpenAIAccountImageQuota): void {
     this.getStore().saveImageQuota(accountId, authJson, quota);
     this.onAccountsChanged?.();
+  }
+
+  isLoginSubagentAccountAvailable(accountId: string): boolean | undefined {
+    if (isSharedCodexAccountId(accountId)) return undefined;
+    try {
+      const authJson = this.getStore().get(accountId)?.authJson;
+      return Boolean(authJson && readAuthAccountId(authJson) &&
+        !["missing", "expired", "reauthorization_required"].includes(this.accountAuthState(accountId, authJson)));
+    } catch {
+      // Credentials or the local keychain may be unreadable; that alone does
+      // not prove that the ChatGPT account became disconnected.
+      return undefined;
+    }
   }
 
   async listUltrafastModels(accountId: string): Promise<string[]> {
@@ -849,9 +872,11 @@ export class OpenAIAccountService {
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const displayedError = /\b401\b/u.test(message)
-        ? new Error(`登录令牌已过期，请重新登录该账号。（${message}）`, { cause: error })
-        : error;
+      const displayedError = isCodexReauthenticationRequired(error)
+        ? new Error(`登录凭据已失效，请重新登录该账号。（${message}）`, { cause: error })
+        : /\b401\b/u.test(message)
+          ? new Error(`额度查询未获授权，请稍后重试。（${message}）`, { cause: error })
+          : error;
       this.quotaRefreshPolicy.fail(accountId, credentials(), error, displayedError instanceof Error ? displayedError.message : undefined);
       this.recordCredentialFailure(accountId, before.authJson, error);
       throw displayedError;
@@ -954,7 +979,7 @@ export class OpenAIAccountService {
 
   private async withAccountClient<T>(
     accountId: string,
-    operation: (client: CodexQuotaClient, refreshToken: boolean, expectedAccountId: string) => Promise<T>,
+    operation: (client: CodexQuotaClient, refreshToken: boolean, expectedAccountId: string, codexHomeDir: string) => Promise<T>,
   ): Promise<T> {
     const account = await this.requireAccount(accountId);
     if (!account.authJson) throw new Error("该账号没有登录凭据，请先登录。");
@@ -983,7 +1008,7 @@ export class OpenAIAccountService {
           result = await this.runAccountClient({
             executable, codexHomeDir,
             proxy: proxyUrl ? { mode: "proxy", url: proxyUrl } : { mode: "direct" },
-          }, (client) => operation(client, refreshToken, chatgptAccountId));
+          }, (client) => operation(client, refreshToken, chatgptAccountId, codexHomeDir));
         } catch (error) {
           const failure = bridge?.getLastFailure();
           if (!failure) throw error;

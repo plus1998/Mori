@@ -142,7 +142,7 @@ test("resolveInjection uses shared HTTP MCP (no per-session Electron stdio)", as
       callTool: async () => ({ content: [image] }),
       close: async () => {},
     },
-    threadId => threadId === "thr_presence",
+    threadId => threadId === "thr_presence" ? "inline" : "codex",
   );
 
   try {
@@ -187,6 +187,8 @@ test("resolveInjection uses shared HTTP MCP (no per-session Electron stdio)", as
     expect(first.promptAppend).not.toContain("mori_image_view");
     expect(first.promptAppend).toContain("get_window_state");
     expect(await screenshot(first.sdkEntry)).toEqual([image]);
+    expect(second.promptAppend).toContain("native view_image");
+    expect(second.promptAppend).not.toContain("mori_image_view");
     expect(await screenshot(second.sdkEntry)).toEqual([
       { type: "text", text: expect.stringContaining("截图已保存") },
     ]);

@@ -1,3 +1,4 @@
+import { supportsModelCapability } from "../shared/api-compat";
 import { X } from "lucide-react";
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -339,7 +340,7 @@ function useCandidateModels(providerId: string): {
     window
       .eco!.listCandidateModels(providerId)
       .then((result) => {
-        if (!cancelled) setCandidates(result);
+        if (!cancelled) setCandidates(result.filter((model) => supportsModelCapability(model, "chat")));
       })
       .catch(() => {
         if (!cancelled) setCandidates([]);

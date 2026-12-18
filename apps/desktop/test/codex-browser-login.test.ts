@@ -17,13 +17,20 @@ test("recognizes the provider page that is waiting for the local callback", () =
   expect(isCodexAuthCompletionPageText("Signed in to Codex")).toBe(false);
 });
 
-async function start(options: { completed?: boolean; unrelated?: boolean; rpcError?: boolean; exit?: boolean; callback?: boolean; callbackStatus?: number; callbackHost?: string; redirectLocation?: string } = {}, onAuthenticated: (signal: AbortSignal) => Promise<void> = async () => {}) {
+async function start(options: { shutdownMarker?: string; completed?: boolean; unrelated?: boolean; rpcError?: boolean; exit?: boolean; callback?: boolean; callbackStatus?: number; callbackHost?: string; redirectLocation?: string } = {}, onAuthenticated: (signal: AbortSignal) => Promise<void> = async () => {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "eco-browser-login-"));
   cleanup.push(() => fs.rm(root, { recursive: true, force: true }));
   const executable = path.join(root, "codex");
   await fs.writeFile(executable, `#!/usr/bin/env node
 const readline = require('node:readline');
 const options = ${JSON.stringify(options)};
+if (options.shutdownMarker) {
+  setInterval(() => {}, 1000);
+  process.on('SIGTERM', () => setTimeout(() => {
+    require('node:fs').writeFileSync(options.shutdownMarker, 'stopped');
+    process.exit(0);
+  }, 50));
+}
 if (process.argv[2] !== 'app-server' || !process.argv.includes('--stdio')) process.exit(9);
 const send = (...messages) => process.stdout.write(messages.map(m => JSON.stringify(m)).join('\\n') + '\\n');
 readline.createInterface({ input: process.stdin }).on('line', line => {
@@ -77,6 +84,15 @@ posixOnly("batched login response and completion persist credentials before repo
   expect(login.authUrl).toStartWith("https://auth.openai.com/");
   expect(await login.result).toEqual({ success: true, message: "登录成功" });
   expect(saved).toBe(true);
+});
+
+posixOnly("login waits for the app-server to finish writing before releasing CODEX_HOME", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "eco-login-stop-"));
+  cleanup.push(() => fs.rm(root, { recursive: true, force: true }));
+  const shutdownMarker = path.join(root, "shutdown");
+  const login = await start({ completed: true, shutdownMarker });
+  expect((await login.result).success).toBe(true);
+  expect(await fs.readFile(shutdownMarker, "utf8")).toBe("stopped");
 });
 
 posixOnly("login exposes a ten-minute expiry deadline", async () => {

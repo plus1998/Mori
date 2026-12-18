@@ -146,7 +146,7 @@ test("compact cards show playback progress and open details in the sidebar witho
   expect(failed).not.toContain(artifact.text);
 });
 
-test("settings expose the Gemini model and custom Base URL; integration selection preserves TTS", () => {
+test("a migrated speech binding is usable without exposing a duplicate provider editor", () => {
   const panel = createElement(TtsSettingsPanel, {
     settings: {
       enabled: false,
@@ -158,29 +158,40 @@ test("settings expose the Gemini model and custom Base URL; integration selectio
           provider: "gemini",
           model: "gemini-3.8-flash-tts",
           baseUrl: "https://custom.example/v1beta",
-          hasApiKey: false,
+          apiCompat: "gemini_interactions",
+          candidateModelId: "migrated-gemini",
+          providerName: "Gemini",
+          hasApiKey: true,
           createdAt: artifact.createdAt,
           updatedAt: artifact.updatedAt,
         },
       ],
       apiKeyEncryptionAvailable: true,
     },
+    tab: "generation",
     onChange: () => {},
-    onError: () => {},
+    onTabChange: () => {},
   });
-  const markup = renderLocalized(panel, "zh-CN");
-  expect(markup).toContain("语音合成");
-  expect(markup).toContain("gemini-3.8-flash-tts");
-  expect(markup).toContain("https://custom.example/v1beta");
-  expect(markup).not.toContain("图片编辑");
-  const englishMarkup = renderLocalized(panel, "en-US");
-  expect(englishMarkup).toContain("Speech Generation");
-  expect(englishMarkup).toContain("Provider profiles");
-  expect(englishMarkup).toContain("Add profile");
-  expect(englishMarkup).toContain("1 profile");
-  expect(englishMarkup).toContain("1 active");
-  expect(englishMarkup).toContain("In use");
-  expect(englishMarkup).not.toMatch(/[\u3400-\u9fff]/u);
+  for (const [locale, label, unlink, reader, oldEditor] of [
+    ["zh-CN", "语音合成模型", "解除模型绑定", "在线朗读", "服务商配置"],
+    ["en-US", "Speech generation model", "Unlink model", "Online Read Aloud", "Provider profiles"],
+  ] as const) {
+    const markup = renderLocalized(panel, locale);
+    expect(markup).toContain(label);
+    expect(markup).toContain(unlink);
+    expect(markup).toContain(reader);
+    // The catalog is loaded after mounting; the persisted binding still makes an explicit enable action available.
+    const toggle = markup.match(/<button(?=[^>]*role="switch")(?=[^>]*aria-checked="false")[^>]*>/)?.[0];
+    expect(toggle).toBeDefined();
+    expect(toggle).not.toContain("disabled");
+    expect(markup).not.toContain(oldEditor);
+    expect(markup).not.toContain("https://custom.example/v1beta");
+    expect(markup).not.toContain(locale === "en-US" ? "Add profile" : "添加配置");
+    if (locale === "en-US") expect(markup).not.toMatch(/[\u3400-\u9fff]/u);
+  }
+});
+
+test("integration selection and activity preserve speech generation", () => {
   expect(normalizeIntegrationsEnabled({ tts: true, browser: false })).toEqual({ tts: true, browser: false });
   expect(resolveActionKind({ toolName: "mcp__mori_tts__create_speech" }).kind).toBe("speechCreate");
   expect(

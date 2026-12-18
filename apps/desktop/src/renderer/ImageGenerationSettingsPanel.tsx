@@ -1,46 +1,34 @@
-import { SettingsResourceList, SettingsResourceRow } from "./components/SettingsResourceList";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import "./capability-settings.css";
-import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
-import { SettingsPage, SettingsSection } from "./components/SettingsPage";
-import { Switch } from "./components/Switch";
-import type { TFunction } from "i18next";
-import { Image, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import {
   IMAGE_GENERATION_APPROVAL_MODES,
-  isImageGenerationLoginProvider,
   type ImageGenerationApprovalMode,
-  type ImageGenerationSource,
+  type ImageGenerationCapability,
   type ImageGenerationLoginRoute,
-  defaultImageGenerationEndpoint,
-  defaultImageGenerationModel,
-  defaultSupportsImageToImage,
   type ImageGenerationProfileSaveInput,
   type ImageGenerationProfileSnapshot,
-  type ImageGenerationProvider,
   type ImageGenerationSettingsSnapshot,
+  type ImageGenerationSource,
+  imageProviderForProtocol,
+  isImageGenerationLoginProvider,
 } from "../shared/image-generation";
-import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
+import type { MediaCandidateOption } from "../shared/media-candidates";
+import { SettingsSelect } from "./components/SettingsControls";
+import { SettingsPage } from "./components/SettingsPage";
+import { Switch } from "./components/Switch";
+import { ImageGenerationApiModels } from "./ImageGenerationApiModels";
 import { ImageGenerationLoginSettings } from "./ImageGenerationLoginSettings";
-import { SettingsSyncControl } from "./SettingsSyncControl";
 
 interface Props {
   settings: ImageGenerationSettingsSnapshot;
   onChange: (settings: ImageGenerationSettingsSnapshot) => void;
   onError: (message: string) => void;
   onManageAccounts?: () => void;
-  centerServerSyncVisible?: boolean;
-  onSyncDomain?: (
-    domain: CenterServerSyncDomain,
-    mode: "pull" | "push",
-  ) => Promise<CenterServerSyncDomainResult>;
 }
 
-function formFromProfile(profile: ImageGenerationProfileSnapshot): ImageGenerationProfileSaveInput {
+function loginProfileInput(profile: ImageGenerationProfileSnapshot): ImageGenerationProfileSaveInput {
   return {
     id: profile.id,
     name: profile.name,
@@ -52,65 +40,99 @@ function formFromProfile(profile: ImageGenerationProfileSnapshot): ImageGenerati
   };
 }
 
-function providerLabel(provider: ImageGenerationProvider, t: TFunction): string {
-  if (provider === "chatgpt_web") return t("settings.imageGeneration.providerChatgptWebShort");
-  if (provider === "codex") return t("settings.imageGeneration.providerCodexShort");
-  if (provider === "openai") return "OpenAI";
-  if (provider === "gemini") return "Gemini";
-  return t("settings.imageGeneration.providerOpenAiCompatible");
-}
-
-export function ImageGenerationSettingsPanel({
-  settings,
-  onChange,
-  onError,
-  onManageAccounts,
-  centerServerSyncVisible = false,
-  onSyncDomain,
-}: Props) {
+export function ImageGenerationSettingsPanel({ settings, onChange, onError, onManageAccounts }: Props) {
   const { t } = useTranslation();
   const activeProfile = settings.profiles.find((profile) => profile.id === settings.activeProfileId);
   const login = activeProfile && isImageGenerationLoginProvider(activeProfile.provider);
-  const apiProfiles = settings.profiles.filter(
-    (profile) => !isImageGenerationLoginProvider(profile.provider),
-  );
-  const [selectedId, setSelectedId] = useState(settings.activeProfileId);
-  const selected = useMemo(
-    () => settings.profiles.find((profile) => profile.id === selectedId),
-    [selectedId, settings.profiles],
-  );
-  const [form, setForm] = useState<ImageGenerationProfileSaveInput>(() =>
-    selected ? formFromProfile(selected) : newProfileForm("openai"),
-  );
+  const pending = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [editorOpen, setEditorOpen] = useState(false);
-
-  useEffect(() => {
-    if (selected) setForm(formFromProfile(selected));
-  }, [selected]);
 
   async function run(action: () => Promise<void>) {
-    if (busy) return;
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     try {
       await action();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }
 
-  function choose(profile: ImageGenerationProfileSnapshot) {
-    setSelectedId(profile.id);
-    setForm(formFromProfile(profile));
-    setEditorOpen(true);
+  function saveModel(
+    profile: ImageGenerationProfileSnapshot,
+    capability: ImageGenerationCapability,
+    option?: MediaCandidateOption,
+  ) {
+    if (
+      isImageGenerationLoginProvider(profile.provider) ||
+      (option && !option.capabilities.includes(capability))
+    )
+      return;
+    const generationId =
+      capability === "image_generation" ? option?.candidateModelId : profile.candidateModelId;
+    const editId = capability === "image_edit" ? option?.candidateModelId : profile.editCandidateModelId;
+    if (
+      !generationId ||
+      (generationId === profile.candidateModelId && editId === profile.editCandidateModelId)
+    )
+      return;
+    void run(async () => {
+      if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
+      await window.eco.saveImageGenerationProfile({
+        // This is the existing ownership record used by migration and snapshots, not a user-managed provider.
+        id: profile.id,
+        name: profile.name,
+        provider:
+          capability === "image_generation" && option
+            ? imageProviderForProtocol(option.apiCompat)
+            : profile.provider,
+        endpoint: "",
+        model: "",
+        candidateModelId: generationId,
+        expectedUpdatedAt: profile.updatedAt,
+        ...(editId ? { editCandidateModelId: editId } : {}),
+      });
+      onChange(await window.eco.getImageGenerationSettings());
+    });
   }
 
-  function startNewProfile() {
-    setSelectedId("");
-    setForm(newProfileForm("openai"));
-    setEditorOpen(true);
+  function unlinkGeneration(profile: ImageGenerationProfileSnapshot) {
+    if (
+      isImageGenerationLoginProvider(profile.provider) ||
+      (!profile.candidateModelId && !profile.editCandidateModelId)
+    )
+      return;
+    void run(async () => {
+      if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
+      await window.eco.saveImageGenerationProfile({
+        id: profile.id,
+        name: profile.name,
+        provider: profile.provider,
+        endpoint: "",
+        model: "",
+        ...(profile.candidateModelId ? { candidateModelId: profile.candidateModelId } : {}),
+        expectedUpdatedAt: profile.updatedAt,
+        disconnect: true,
+      });
+      onChange(await window.eco.getImageGenerationSettings());
+    });
+  }
+
+  function modelEditor(profile: ImageGenerationProfileSnapshot | undefined) {
+    return (
+      <ImageGenerationApiModels
+        key={profile?.id ?? "none"}
+        profile={profile}
+        busy={busy}
+        generationEnabled={settings.enabled}
+        onSelect={(capability, option) => profile && saveModel(profile, capability, option)}
+        onClearEdit={() => profile && saveModel(profile, "image_edit")}
+        onUnlinkGeneration={() => profile && unlinkGeneration(profile)}
+      />
+    );
   }
 
   return (
@@ -118,18 +140,6 @@ export function ImageGenerationSettingsPanel({
       className="image-generation-settings capability-settings-page"
       title={t("settings.imageGeneration.title")}
       description={t("settings.imageGeneration.pageDesc")}
-      actions={
-        <>
-          {onSyncDomain ? (
-            <SettingsSyncControl
-              domain="imageGeneration"
-              visible={centerServerSyncVisible}
-              disabled={busy}
-              onSync={onSyncDomain}
-            />
-          ) : null}
-        </>
-      }
     >
       <SettingsGroup>
         <SettingsRow
@@ -139,7 +149,14 @@ export function ImageGenerationSettingsPanel({
             <Switch
               {...controlProps}
               checked={settings.enabled}
-              disabled={busy}
+              disabled={
+                busy ||
+                (!settings.enabled &&
+                  !login &&
+                  (!activeProfile?.candidateModelId ||
+                    !activeProfile?.hasApiKey ||
+                    activeProfile.candidateUnavailable))
+              }
               onCheckedChange={(checked) =>
                 void run(async () => {
                   if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
@@ -218,7 +235,7 @@ export function ImageGenerationSettingsPanel({
             void run(async () => {
               if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
               await window.eco.saveImageGenerationProfile({
-                ...formFromProfile(activeProfile),
+                ...loginProfileInput(activeProfile),
                 chatModel,
               });
               onChange(await window.eco.getImageGenerationSettings());
@@ -228,7 +245,7 @@ export function ImageGenerationSettingsPanel({
             void run(async () => {
               if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
               await window.eco.saveImageGenerationProfile({
-                ...formFromProfile(activeProfile),
+                ...loginProfileInput(activeProfile),
                 model,
               });
               onChange(await window.eco.getImageGenerationSettings());
@@ -238,7 +255,7 @@ export function ImageGenerationSettingsPanel({
             void run(async () => {
               if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
               await window.eco.saveImageGenerationProfile({
-                ...formFromProfile(activeProfile),
+                ...loginProfileInput(activeProfile),
                 supportsImageToImage: checked,
               });
               onChange(await window.eco.getImageGenerationSettings());
@@ -254,319 +271,8 @@ export function ImageGenerationSettingsPanel({
           {...(onManageAccounts ? { onManageAccounts } : {})}
         />
       ) : (
-        <>
-          {!settings.apiKeyEncryptionAvailable ? (
-            <p className="browser-settings-error">{t("settings.imageGeneration.encryptionUnavailable")}</p>
-          ) : null}
-
-          {activeProfile && !activeProfile.hasApiKey ? (
-            <p className="browser-settings-error" role="status">
-              {t("settings.imageGeneration.apiKeyMissing")}
-            </p>
-          ) : null}
-          <SettingsSection
-            title={t("settings.imageGeneration.profiles")}
-            description={
-              <>
-                {t("settings.imageGeneration.profileCount", { count: apiProfiles.length })}
-                {activeProfile ? t("settings.imageGeneration.profileActiveSuffix") : ""}
-              </>
-            }
-            actions={
-              <>
-                <SettingsButton variant="primary" type="button" disabled={busy} onClick={startNewProfile}>
-                  <Plus size={15} aria-hidden />
-                  {t("settings.imageGeneration.addProfile")}
-                </SettingsButton>
-              </>
-            }
-          >
-            {apiProfiles.length === 0 ? (
-              <div className="image-generation-profile-empty">
-                <Image size={22} />
-                <strong>{t("settings.imageGeneration.emptyTitle")}</strong>
-                <small>{t("settings.imageGeneration.emptyHint")}</small>
-                <SettingsButton variant="primary" type="button" disabled={busy} onClick={startNewProfile}>
-                  <Plus size={15} />
-                  {t("settings.imageGeneration.addProfile")}
-                </SettingsButton>
-              </div>
-            ) : (
-              <SettingsResourceList>
-                {apiProfiles.map((profile) => {
-                  const active = settings.activeProfileId === profile.id;
-                  const brand = resolveProviderBrandLogo({
-                    name: profile.name,
-                    model: profile.model,
-                    protocol: profile.provider,
-                    endpoint: profile.endpoint,
-                  });
-                  return (
-                    <SettingsResourceRow
-                      key={profile.id}
-                      name={profile.name}
-                      description={
-                        <>
-                          {providerLabel(profile.provider, t)} · {profile.model}
-                        </>
-                      }
-                      icon={
-                        brand ? (
-                          <img src={brand.iconSrc} alt="" aria-hidden />
-                        ) : (
-                          <Image size={17} aria-hidden />
-                        )
-                      }
-                      metadata={
-                        <>
-                          <span>{t("settings.imageGeneration.baseUrlValue", { url: profile.endpoint })}</span>
-                          <span>
-                            {t(
-                              profile.supportsImageToImage
-                                ? "settings.imageGeneration.profileSupportsImageToImage"
-                                : "settings.imageGeneration.profileTextToImageOnly",
-                            )}
-                          </span>
-                        </>
-                      }
-                      status={
-                        <button
-                          type="button"
-                          className="settings-ui-resource-state"
-                          aria-pressed={active}
-                          disabled={active || busy}
-                          title={t(
-                            active
-                              ? "settings.imageGeneration.status.active"
-                              : "settings.imageGeneration.activate",
-                          )}
-                          aria-label={t(
-                            active
-                              ? "settings.imageGeneration.status.active"
-                              : "settings.imageGeneration.activate",
-                          )}
-                          onClick={() =>
-                            void run(async () => {
-                              if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
-                              onChange(await window.eco.activateImageGenerationProfile(profile.id));
-                            })
-                          }
-                        >
-                          <i aria-hidden />
-                          {t(
-                            active
-                              ? "settings.imageGeneration.status.active"
-                              : "settings.imageGeneration.status.disabled",
-                          )}
-                        </button>
-                      }
-                      actions={
-                        <>
-                          <SettingsButton
-                            variant="secondary"
-                            type="button"
-                            disabled={busy}
-                            onClick={() => choose(profile)}
-                          >
-                            <Pencil size={14} />
-                            {t("common.edit")}
-                          </SettingsButton>
-                        </>
-                      }
-                    />
-                  );
-                })}
-              </SettingsResourceList>
-            )}
-          </SettingsSection>
-        </>
+        modelEditor(activeProfile)
       )}
-
-      {editorOpen
-        ? createPortal(
-            <div className="settings-modal-backdrop">
-              <button
-                type="button"
-                className="settings-modal-backdrop-close"
-                aria-label={t("common.close")}
-                disabled={busy}
-                onClick={() => setEditorOpen(false)}
-                tabIndex={-1}
-              />
-              <form
-                className="settings-modal settings-modal-provider-editor image-generation-profile-modal capability-settings-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="image-generation-profile-title"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void run(async () => {
-                    if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
-                    const saved = await window.eco.saveImageGenerationProfile(form);
-                    const next = await window.eco.getImageGenerationSettings();
-                    onChange(next);
-                    setSelectedId(saved.id);
-                    setEditorOpen(false);
-                  });
-                }}
-              >
-                <header className="settings-modal-header">
-                  <div>
-                    <h2 className="settings-modal-title" id="image-generation-profile-title">
-                      {t(
-                        selected
-                          ? "settings.imageGeneration.editProfileTitle"
-                          : "settings.imageGeneration.addProfileTitle",
-                      )}
-                    </h2>
-                    <p className="image-generation-profile-modal-subtitle">
-                      {t("settings.imageGeneration.editorSubtitle")}
-                    </p>
-                  </div>
-                  <SettingsButton
-                    variant="ghost"
-                    type="button"
-                    aria-label={t("common.close")}
-                    disabled={busy}
-                    onClick={() => setEditorOpen(false)}
-                  >
-                    <X size={17} />
-                  </SettingsButton>
-                </header>
-                <div className="settings-modal-body image-generation-profile-modal-body">
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">
-                      {t("settings.imageGeneration.profileName")}
-                    </span>
-                    <SettingsInput
-                      value={form.name}
-                      disabled={busy}
-                      required
-                      onChange={(event) => setForm({ ...form, name: event.target.value })}
-                      autoFocus
-                    />
-                  </label>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("settings.imageGeneration.provider")}</span>
-                    <SettingsSelect
-                      value={form.provider}
-                      disabled={busy}
-                      onChange={(event) => {
-                        const provider = event.target.value as ImageGenerationProvider;
-                        setForm({
-                          ...form,
-                          provider,
-                          endpoint: defaultImageGenerationEndpoint(provider),
-                          model: defaultImageGenerationModel(provider),
-                          supportsImageToImage: defaultSupportsImageToImage(provider),
-                        });
-                      }}
-                    >
-                      <option value="openai">OpenAI</option>
-                      <option value="gemini">Gemini</option>
-                      <option value="openai_compatible">
-                        {t("settings.imageGeneration.providerOpenAiCompatible")}
-                      </option>
-                    </SettingsSelect>
-                  </label>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">Base URL</span>
-                    <SettingsInput
-                      type="url"
-                      value={form.endpoint}
-                      disabled={busy}
-                      required
-                      onChange={(event) => setForm({ ...form, endpoint: event.target.value })}
-                    />
-                  </label>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("settings.imageGeneration.model")}</span>
-                    <SettingsInput
-                      value={form.model}
-                      disabled={busy}
-                      required
-                      onChange={(event) => setForm({ ...form, model: event.target.value })}
-                    />
-                  </label>
-                  <label className="settings-form-field settings-form-field-checkbox">
-                    <span className="settings-ui-field-label">
-                      {t("settings.imageGeneration.supportsImageToImage")}
-                    </span>
-                    <Switch
-                      checked={form.supportsImageToImage ?? false}
-                      disabled={busy}
-                      aria-label={t("settings.imageGeneration.supportsImageToImage")}
-                      onCheckedChange={(checked) => setForm({ ...form, supportsImageToImage: checked })}
-                    />
-                    <small className="settings-ui-field-hint">
-                      {t("settings.imageGeneration.supportsImageToImageHint")}
-                    </small>
-                  </label>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">API Key</span>
-                    <SettingsInput
-                      type="password"
-                      value={form.apiKey ?? ""}
-                      disabled={busy || !settings.apiKeyEncryptionAvailable}
-                      placeholder={selected?.hasApiKey ? t("settings.imageGeneration.keyConfigured") : ""}
-                      onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
-                    />
-                  </label>
-                </div>
-                <footer className="settings-modal-footer">
-                  <SettingsButton
-                    variant="secondary"
-                    size="dialog"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setEditorOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </SettingsButton>
-                  <div className="settings-modal-footer-actions">
-                    {selected ? (
-                      <SettingsButton
-                        variant="danger"
-                        size="dialog"
-                        className="image-generation-danger-button"
-                        type="button"
-                        disabled={
-                          busy || settings.activeProfileId === selected.id || settings.profiles.length <= 1
-                        }
-                        onClick={() =>
-                          void run(async () => {
-                            if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
-                            onChange(await window.eco.deleteImageGenerationProfile(selected.id));
-                            setSelectedId(settings.activeProfileId);
-                            setEditorOpen(false);
-                          })
-                        }
-                      >
-                        <Trash2 size={14} />
-                        {t("common.delete")}
-                      </SettingsButton>
-                    ) : null}
-                    <SettingsButton variant="primary" size="dialog" type="submit" disabled={busy}>
-                      {t(busy ? "settings.imageGeneration.saving" : "common.save")}
-                    </SettingsButton>
-                  </div>
-                </footer>
-              </form>
-            </div>,
-            document.body,
-          )
-        : null}
     </SettingsPage>
   );
-}
-
-function newProfileForm(provider: ImageGenerationProvider): ImageGenerationProfileSaveInput {
-  return {
-    name: "",
-    provider,
-    endpoint: defaultImageGenerationEndpoint(provider),
-    model: defaultImageGenerationModel(provider),
-    supportsImageToImage: defaultSupportsImageToImage(provider),
-    apiKey: "",
-  };
 }

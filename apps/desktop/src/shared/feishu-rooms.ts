@@ -11,7 +11,7 @@ export interface FeishuGroup {
 
 export interface GroupResponse {
   assistantId: string;
-  status: MessageBatchStatus | "accepted";
+  status: MessageBatchStatus | "accepted" | "drop_ignore" | "low_confidence_ignore" | "block_injection";
   hop?: number;
 }
 
@@ -46,6 +46,9 @@ export const RESPONSE_LABELS = {
   dispatched: "已派发",
   replied: "已处理",
   awaiting_owner: "待审批",
-  ignored: "未处理",
+  drop_ignore: "无需处理",
+  low_confidence_ignore: "低置信度忽略",
+  block_injection: "安全拦截",
+  ignored: "未回复",
   failed: "处理失败",
 } satisfies Record<GroupResponse["status"], string>;

@@ -3,13 +3,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   DOUBAO_TTS_3_TEXT_LIMIT,
+  defaultReadAloudVoice,
   type GeneratedAudioFile,
   isDoubaoTts3,
+  isTtsApiCompat,
+  isTtsVoiceCompatible,
   resolveDoubaoTtsEndpoint,
   TTS_REQUEST_TIMEOUT_MS,
   TtsError,
   type TtsToolInput,
+  ttsProviderForApi,
 } from "../shared/tts";
+import type { ResolvedMediaCandidate } from "./media-candidates";
+import { withUpstreamProxyFetch } from "./provider-models";
+import { ttsCandidateConfig } from "./tts-candidates";
 import type { TtsClientConfig } from "./tts-store";
 
 export const MAX_TTS_AUDIO_BYTES = 64 * 1024 * 1024;
@@ -101,13 +108,93 @@ export interface SynthesizedSpeech {
   mimeType: string;
 }
 
-export async function synthesizeSpeech(input: {
+interface SpeechRequest {
   config: TtsClientConfig;
   toolInput: TtsToolInput;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
-}): Promise<SynthesizedSpeech> {
+}
+
+/** Invoked only by the provider panel's explicitly confirmed, potentially billable test. */
+export async function testTtsCandidate(route: ResolvedMediaCandidate, signal: AbortSignal): Promise<void> {
+  const config = ttsCandidateConfig(route);
+  const voice = defaultReadAloudVoice(config.provider, config.model, config.apiCompat) || "alloy";
+  // Validate the actual audio through the normal decoder; never create artifacts or reader cache entries.
+  await synthesizeSpeech({ config, signal, toolInput: { text: "你好。", voice, style: "自然、清晰。" } });
+}
+
+export function validateTtsDelivery(config: TtsClientConfig, args: TtsToolInput): void {
+  if (
+    (config.candidateModelId || config.apiCompat) &&
+    (!isTtsApiCompat(config.apiCompat) || ttsProviderForApi(config.apiCompat) !== config.provider)
+  ) {
+    throw new TtsError("invalid_input", "语音模型与端点协议不匹配，请重新选择。");
+  }
+  if (!isTtsVoiceCompatible(args.voice, config.apiCompat)) {
+    throw new TtsError("invalid_input", "音色与当前语音模型不匹配，请重新选择。");
+  }
+  if (config.provider === "doubao" && !DOUBAO_RESOURCE_ID_PATTERN.test(config.model)) {
+    throw new TtsError("invalid_input", "豆包模型（资源 ID）只能包含字母、数字、点、下划线或连字符。");
+  }
+  if (
+    isDoubaoTts3(config.provider, config.model, config.apiCompat) &&
+    args.text.length > DOUBAO_TTS_3_TEXT_LIMIT
+  ) {
+    throw new TtsError("invalid_input", `豆包 TTS 3.0 单次合成最多支持 ${DOUBAO_TTS_3_TEXT_LIMIT} 个字符。`);
+  }
+}
+
+export async function synthesizeSpeech(input: SpeechRequest): Promise<SynthesizedSpeech> {
   const args = normalizeTtsToolInput(input.toolInput);
+  const { config } = input;
+  validateTtsDelivery(config, args);
+  try {
+    // Keep the proxy dispatcher alive until the final stream frame has been read.
+    return await withUpstreamProxyFetch(config.proxyUrl, input.fetchImpl ?? fetch, (request) =>
+      requestSpeech(input, args, request),
+    );
+  } catch (error) {
+    if (!(error instanceof TtsError)) {
+      throw new TtsError(
+        "network_error",
+        config.proxyUrl ? "语音合成代理不可用，请检查服务商代理配置。" : "语音生成网络请求失败。",
+      );
+    }
+    // A gateway can echo an auth header or proxy credentials in an error or request ID.
+    const redact = (value: string) => {
+      const secrets = [config.apiKey, config.proxyUrl];
+      if (config.proxyUrl) {
+        try {
+          const proxy = new URL(config.proxyUrl);
+          secrets.push(
+            proxy.username,
+            proxy.password,
+            decodeURIComponent(proxy.username),
+            decodeURIComponent(proxy.password),
+          );
+        } catch {
+          return "语音合成代理配置无效。";
+        }
+      }
+      for (const secret of secrets) {
+        if (secret) value = value.replaceAll(secret, "[redacted]");
+      }
+      return value;
+    };
+    throw new TtsError(
+      error.code,
+      redact(error.message),
+      error.providerStatus,
+      error.requestId ? redact(error.requestId) : undefined,
+    );
+  }
+}
+
+async function requestSpeech(
+  input: SpeechRequest,
+  args: TtsToolInput,
+  request: typeof fetch,
+): Promise<SynthesizedSpeech> {
   const { config } = input;
   const signal = AbortSignal.any([
     AbortSignal.timeout(TTS_REQUEST_TIMEOUT_MS),
@@ -115,9 +202,10 @@ export async function synthesizeSpeech(input: {
   ]);
   function ensureActive(): void {
     if (signal.aborted) {
+      const timedOut = !input.signal?.aborted || signal.reason?.name === "TimeoutError";
       throw new TtsError(
-        input.signal?.aborted ? "cancelled" : "timeout",
-        input.signal?.aborted ? "语音生成已取消。" : "语音生成请求超时。",
+        timedOut ? "timeout" : "cancelled",
+        timedOut ? "语音生成请求超时。" : "语音生成已取消。",
       );
     }
   }
@@ -126,19 +214,18 @@ export async function synthesizeSpeech(input: {
   let mimeType: string;
   const gemini = config.provider === "gemini";
   const doubao = config.provider === "doubao";
-  if (doubao && !DOUBAO_RESOURCE_ID_PATTERN.test(config.model)) {
-    throw new TtsError("invalid_input", "豆包模型（资源 ID）只能包含字母、数字、点、下划线或连字符。");
-  }
   try {
-    if (isDoubaoTts3(config.provider, config.model)) {
-      const result = await synthesizeDoubao3(config, args, input.fetchImpl ?? fetch, signal);
+    if (isDoubaoTts3(config.provider, config.model, config.apiCompat)) {
+      const result = await synthesizeDoubao3(config, args, request, signal);
       ensureActive();
       return result;
     }
-    const response = await (input.fetchImpl ?? fetch)(
+    const response = await request(
       `${config.baseUrl.replace(/\/+$/, "")}/${gemini ? "interactions" : doubao ? DOUBAO_SPEECH_PATH : "audio/speech"}`,
       {
         method: "POST",
+        redirect: "error",
+        credentials: "omit",
         headers: {
           "Content-Type": "application/json",
           ...(gemini
@@ -248,16 +335,9 @@ export async function synthesizeSpeech(input: {
     }
     validateAudio(bytes, mimeType);
   } catch (error) {
+    ensureActive();
     if (error instanceof TtsError) throw error;
-    if (signal.aborted)
-      throw new TtsError(
-        input.signal?.aborted ? "cancelled" : "timeout",
-        input.signal?.aborted ? "语音生成已取消。" : "语音生成请求超时。",
-      );
-    throw new TtsError(
-      "network_error",
-      `语音生成请求失败：${ttsNetworkErrorMessage(error)}`,
-    );
+    throw new TtsError("network_error", `语音生成请求失败：${ttsNetworkErrorMessage(error)}`);
   }
   ensureActive();
   return { bytes, mimeType };
@@ -269,18 +349,16 @@ async function synthesizeDoubao3(
   request: typeof fetch,
   signal: AbortSignal,
 ): Promise<SynthesizedSpeech> {
-  if (args.text.length > DOUBAO_TTS_3_TEXT_LIMIT) {
-    throw new TtsError("invalid_input", `豆包 TTS 3.0 单次合成最多支持 ${DOUBAO_TTS_3_TEXT_LIMIT} 个字符。`);
-  }
-  // A dot segment would be removed by URL normalization, changing the endpoint.
-  if (args.voice === "." || args.voice === ".." || /[\uD800-\uDFFF]/u.test(args.voice)) {
-    throw new TtsError("invalid_input", "豆包 TTS 3.0 音色 ID 无效。");
-  }
-  const baseUrl = resolveDoubaoTtsEndpoint(config.baseUrl, config.model).replace(/\/+$/, "");
+  // A catalog endpoint is already authorized and final. Never swap official hosts by model name.
+  const baseUrl = (
+    config.apiCompat ? config.baseUrl : resolveDoubaoTtsEndpoint(config.baseUrl, config.model)
+  ).replace(/\/+$/, "");
   const response = await request(
     `${baseUrl}/api/v3/text-to-speech/${encodeURIComponent(args.voice)}/streaming`,
     {
       method: "POST",
+      redirect: "error",
+      credentials: "omit",
       headers: {
         "Content-Type": "application/json",
         "X-Api-Key": config.apiKey,

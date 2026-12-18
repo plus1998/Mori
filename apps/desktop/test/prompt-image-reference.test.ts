@@ -1,5 +1,20 @@
 import { expect, test } from "bun:test";
-import { buildPromptWithImageReferences } from "../src/shared/prompt-image-reference";
+import { buildPromptWithImageReferences, resolveCodexAsyncAnswerPrompt } from "../src/shared/prompt-image-reference";
+import { buildCodexAsyncQuestionReplyText, parseCodexAsyncQuestionReplyText } from "../src/shared/codex-async-questions";
+
+test("Login attachments use native paths in regular prompts and async answers", async () => {
+  const attachments = [{ mediaType: "image/png" as const, path: "/tmp/图片.png", contentRef: "sha256:abc", data: "secret-bytes" }];
+  const prompt = buildPromptWithImageReferences({ prompt: "请看图", attachments, codexNative: true });
+  expect(prompt).toContain("native view_image");
+  expect(prompt).toContain('path="/tmp/图片.png"');
+  expect(prompt).not.toMatch(/image_view|secret-bytes|sha256/);
+  const reply = buildCodexAsyncQuestionReplyText([{ questionItemId: "q", question: "哪张？", answer: "请看图" }]);
+  const resolved = await resolveCodexAsyncAnswerPrompt(reply, async text => text, text => text, attachments, true);
+  expect(parseCodexAsyncQuestionReplyText(resolved!)?.[0]?.answer).toBe(prompt);
+  expect(() => buildPromptWithImageReferences({
+    prompt: "", codexNative: true, attachments: [{ mediaType: "image/png", contentRef: "sha256:abc" }],
+  })).toThrow("本地图片路径");
+});
 
 test("main prompt carries a path handle without embedding image bytes", () => {
   const data = "a".repeat(4096);

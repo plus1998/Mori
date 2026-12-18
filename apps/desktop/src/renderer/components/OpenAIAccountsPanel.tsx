@@ -3,6 +3,7 @@ import { CustomSelect } from "./CustomSelect";
 import type { SchedulingProjectOption } from "../SchedulingProjectField";
 import { AccountQuotaSummary } from "./AccountQuotaSummary";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./LoginAccountEditor";
+import { AccountStatusPopover } from "./AccountStatusPopover";
 import { AccountWebEngineMenuItems } from "./AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./ClearAccountBrowserCacheDialog";
 import { CloakBrowserSetupDialog } from "./CloakBrowserSetupDialog";
@@ -76,12 +77,14 @@ import {
   readOpenAIAccountOrder,
   sortOpenAIAccounts,
 } from "../openai-account-order";
+import { ACCOUNT_LOGIN_FILTERS, type AccountLoginFilter } from "../account-login-filters";
+import { filterOpenAIAccounts, summarizeOpenAIAccountLogins } from "../openai-account-filter";
+import { AccountListFilterControls } from "./AccountListFilterControls";
 import "./openai-account-cards.css";
 
 const CODEX_ACCOUNT_ACTION_MENU_WIDTH = 220;
 const MENU_VIEWPORT_MARGIN = 8;
 const EMPTY_ACCOUNTS: OpenAIAccount[] = [];
-const hasAnyLogin = (account: OpenAIAccount) => canUseOpenAIAccountCredentials(account) || canUseOpenAIAccountWebCredentials(account);
 
 export function OpenAIAccountQuotaSummary({ quota, isLoggedIn, loading, error, showRefreshedAt = true }: {
   quota: OpenAIAccountQuota | undefined;
@@ -234,10 +237,8 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
               </span>
             ) : null}
           </div>
-          {!email || email.trim().toLocaleLowerCase() !== account.name.trim().toLocaleLowerCase() ? (
-            <span title={email}>
-              {email || (canUseCreds ? t("settings.openaiAccounts.oauthLoggedIn") : t("settings.openaiAccounts.notLoggedIn"))}
-            </span>
+          {email && email.trim().toLocaleLowerCase() !== account.name.trim().toLocaleLowerCase() ? (
+            <span title={email}>{email}</span>
           ) : null}
           {account.subscription?.status === "available" ? (
             <span>
@@ -278,7 +279,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                 <ChevronDown size={11} />
               </button>
               {openStatusMenuKind === "web" ? (
-                <div ref={statusMenuRef} className="codex-account-status-popover" role="menu" aria-label={t("settings.openaiAccounts.webSectionTitle")}>
+                <AccountStatusPopover ref={statusMenuRef} aria-label={t("settings.openaiAccounts.webSectionTitle")}>
                   <div className="codex-account-status-popover-header">
                     <span>{t("settings.openaiAccounts.webSectionTitle")}</span>
                     <strong className={`is-${account.webAuthState === "refreshable" ? "warning" : canUseWebCreds ? "ready" : "danger"}`}>
@@ -307,7 +308,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                     <KeyRound size={14} />
                     <span>{t("settings.openaiAccounts.openLoginAssistant")}</span>
                   </button>
-                </div>
+                </AccountStatusPopover>
               ) : null}
             </div>
             <div className="codex-account-status-wrap">
@@ -327,7 +328,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                 <ChevronDown size={11} />
               </button>
               {openStatusMenuKind === "codex" ? (
-                <div ref={statusMenuRef} className="codex-account-status-popover" role="menu" aria-label={t("settings.openaiAccounts.codexSectionTitle")}>
+                <AccountStatusPopover ref={statusMenuRef} aria-label={t("settings.openaiAccounts.codexSectionTitle")}>
                   <div className="codex-account-status-popover-header">
                     <span>{t("settings.openaiAccounts.codexSectionTitle")}</span>
                     <strong className={`is-${statusTone}`}><i />{status}</strong>
@@ -363,7 +364,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                     <KeyRound size={14} />
                     <span>{t("settings.openaiAccounts.openLoginAssistant")}</span>
                   </button>
-                </div>
+                </AccountStatusPopover>
               ) : null}
             </div>
           </div>
@@ -445,18 +446,18 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                     ? t("settings.openaiAccounts.proxyDirect")
                     : t("settings.openaiAccounts.proxySystem")}
               </button>
-              <span>
-                {account.lastLogin
-                  ? t("settings.openaiAccounts.lastLogin", {
-                      time: formatAppDateTime(locale, new Date(account.lastLogin), {
-                        month: "numeric",
-                        day: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      }),
-                    })
-                  : t("settings.openaiAccounts.notLoggedIn")}
-              </span>
+              {account.lastLogin ? (
+                <span>
+                  {t("settings.openaiAccounts.lastLogin", {
+                    time: formatAppDateTime(locale, new Date(account.lastLogin), {
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                  })}
+                </span>
+              ) : null}
             </div>
             {accountQuota ? (
               <div className="codex-account-details-row">
@@ -506,7 +507,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
     ? t("settings.openaiAccounts.orderLoadFailed", { message: initialOrder.error }) : "");
   const [searchQuery, setSearchQuery] = useState("");
   const [sharingAccountId, setSharingAccountId] = useState<string | null | undefined>();
-  const [statusFilter, setStatusFilter] = useState<"all" | "ready" | "missing">("all");
+  const [statusFilter, setStatusFilter] = useState<AccountLoginFilter>("all");
   const [busy, setBusy] = useState(false);
   const [loggingInId, setLoggingInId] = useState<string | null>(null);
   const [quotaErrors, setQuotaErrors] = useState<Record<string, { message: string; attemptedAt: number }>>({});
@@ -738,15 +739,18 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
         statusTriggerRef.current?.focus();
       }
     };
+    const onScroll = (event: Event) => {
+      if (!statusMenuRef.current?.contains(event.target as Node)) close();
+    };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", close);
-    document.addEventListener("scroll", close, true);
+    document.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", close);
-      document.removeEventListener("scroll", close, true);
+      document.removeEventListener("scroll", onScroll, true);
     };
   }, [statusMenu]);
 
@@ -880,11 +884,11 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Filter after ordering so hidden accounts retain their saved positions.
-  const filteredAccounts = useMemo(() => {
-    const query = deferredSearchQuery.trim().toLowerCase();
-    return orderedAccounts.filter((a) => (!query || a.name.toLowerCase().includes(query) || a.email?.toLowerCase().includes(query))
-      && (statusFilter === "all" || (statusFilter === "ready" ? hasAnyLogin(a) : !hasAnyLogin(a))));
-  }, [orderedAccounts, deferredSearchQuery, statusFilter]);
+  const filteredAccounts = useMemo(
+    () => filterOpenAIAccounts(orderedAccounts, statusFilter, deferredSearchQuery),
+    [orderedAccounts, deferredSearchQuery, statusFilter],
+  );
+  const loginCounts = useMemo(() => summarizeOpenAIAccountLogins(accounts), [accounts]);
 
   const filteredAccountsRef = useRef(filteredAccounts);
   filteredAccountsRef.current = filteredAccounts;
@@ -1200,7 +1204,6 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
     }
   }, [eco, importText, refresh, t]);
 
-  const loggedInCount = accounts.filter(hasAnyLogin).length;
   const defaultWakeModel = latestLunaModelId(wakeModels.map((model) => model.modelId));
   const wakeAccount = accounts.find((account) => account.id === wakeDialogAccountId);
   const currentWakeStatus = wakeDialogAccountId ? wakeStatus[wakeDialogAccountId] : undefined;
@@ -1332,44 +1335,19 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
       {operationError ? <div className="codex-account-sync-error">{operationError}</div> : null}
       {snapshot !== undefined ? (
         <>
-          <div className="codex-accounts-toolbar">
-            <span>
-              {t("settings.openaiAccounts.accountCount", { count: accounts.length })}
-              <span className="codex-toolbar-divider">·</span>
-              {t("settings.openaiAccounts.loggedInCount", { total: loggedInCount })}
-            </span>
+          <div className="codex-accounts-toolbar account-login-summary">
+            <span>{t("settings.openaiAccounts.accountCount", { count: loginCounts.all })}</span>
+            <span>{t("settings.openaiAccounts.webSignedInCount", { total: loginCounts.webIn })}</span>
+            <span>{t("settings.openaiAccounts.cliSignedInCount", { total: loginCounts.cliIn })}</span>
           </div>
 
-          <div className="codex-account-controls">
-            <div className="codex-account-filters" role="group" aria-label={t("settings.openaiAccounts.filterAria")}>
-              {([
-                ["all", t("settings.openaiAccounts.filterAll"), accounts.length],
-                ["ready", t("settings.openaiAccounts.filterReady"), loggedInCount],
-                ["missing", t("settings.openaiAccounts.filterMissing"), accounts.length - loggedInCount],
-              ] as const).map(([value, label, count]) =>
-                <button key={value} type="button" aria-pressed={statusFilter === value} className={statusFilter === value ? "is-selected" : ""} onClick={() => setStatusFilter(value)}>{label}<span>{count}</span></button>)}
-            </div>
-            <div className="codex-accounts-search">
-              <Search size={14} className="search-input-icon" />
-              <input
-                className="mcp-field-input search-input"
-                type="text"
-                value={searchQuery}
-                placeholder={t("settings.openaiAccounts.searchPlaceholder")}
-                onChange={(event) => setSearchQuery(event.target.value)}
-              />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  className="search-input-clear"
-                  aria-label={t("common.clearSearch")}
-                  onClick={() => setSearchQuery("")}
-                >
-                  <X size={12} />
-                </button>
-              ) : null}
-            </div>
-          </div>
+          <AccountListFilterControls
+            value={statusFilter}
+            options={ACCOUNT_LOGIN_FILTERS.map(({ value, labelKey }) => ({ value, label: t(labelKey), count: loginCounts[value] }))}
+            onChange={setStatusFilter}
+            search={searchQuery}
+            onSearchChange={setSearchQuery}
+          />
         </>
       ) : null}
 

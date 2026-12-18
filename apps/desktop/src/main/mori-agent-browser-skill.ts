@@ -7,7 +7,7 @@ import {
   LEGACY_ECO_AGENT_BROWSER_SKILL_NAME,
   MORI_AGENT_BROWSER_SKILL_NAME,
   MORI_BROWSER_PLUGIN_NAME,
-  MORI_CLAUDE_BROWSER_SKILL_NAME,
+  MORI_BROWSER_PLUGIN_SKILL_NAME,
 } from "../shared/browser";
 import { CLAUDE_SKILLS_REL, type SkillInfo } from "../shared/skills";
 
@@ -69,7 +69,7 @@ export function resolveClaudeBrowserPlugin(
   if (!directory) throw new Error("未找到打包的 Mori 浏览器插件（mori-agent-browser）。");
   return {
     plugins: [{ type: "local", path: directory }],
-    skillName: MORI_CLAUDE_BROWSER_SKILL_NAME,
+    skillName: MORI_BROWSER_PLUGIN_SKILL_NAME,
     skillDirectory: path.join(directory, "skills", MORI_AGENT_BROWSER_SKILL_NAME),
   };
 }

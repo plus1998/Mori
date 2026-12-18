@@ -1,24 +1,14 @@
-import type { ModelSettingsSnapshot, ProviderDeleteReference, ThreadSummary } from "../shared/ipc";
+import { projectRetiredSubagentPreset } from "../shared/retired-subagent-preset";
+import type { ProviderDeleteReference, ThreadSummary } from "../shared/ipc";
 
 const ACTIVE_THREAD_STATUSES = new Set<ThreadSummary["status"]>(["queued", "running"]);
 
 export function collectProviderDeleteReferences(
   providerId: string,
-  settings: ModelSettingsSnapshot,
   threads: readonly ThreadSummary[],
 ): ProviderDeleteReference[] {
   const targetId = providerId.trim();
   const references: ProviderDeleteReference[] = [];
-
-  for (const orchestration of settings.subagentOrchestrations) {
-    if (orchestration.agents.some((agent) => agent.modelRef.providerId === targetId)) {
-      references.push({
-        kind: "subagent_orchestration",
-        id: orchestration.id,
-        name: orchestration.name,
-      });
-    }
-  }
 
   for (const thread of threads) {
     if (!ACTIVE_THREAD_STATUSES.has(thread.status) || !threadReferencesProvider(thread, targetId)) {
@@ -34,29 +24,8 @@ export function collectProviderDeleteReferences(
   return references;
 }
 
-/** Active threads block deletion; subagent orchestrations are cascaded away. */
-export function partitionProviderDeleteReferences(references: readonly ProviderDeleteReference[]): {
-  blocking: ProviderDeleteReference[];
-  cascadeSubagentOrchestrations: ProviderDeleteReference[];
-} {
-  const blocking: ProviderDeleteReference[] = [];
-  const cascadeSubagentOrchestrations: ProviderDeleteReference[] = [];
-
-  for (const reference of references) {
-    if (reference.kind === "active_thread") {
-      blocking.push(reference);
-      continue;
-    }
-    if (reference.kind === "subagent_orchestration") {
-      cascadeSubagentOrchestrations.push(reference);
-    }
-  }
-
-  return { blocking, cascadeSubagentOrchestrations };
-}
-
 function threadReferencesProvider(thread: ThreadSummary, providerId: string): boolean {
-  const runtimeConfig = thread.runtimeConfig;
+  const runtimeConfig = thread.runtimeConfig && projectRetiredSubagentPreset(thread.runtimeConfig);
   if (!runtimeConfig) {
     return false;
   }

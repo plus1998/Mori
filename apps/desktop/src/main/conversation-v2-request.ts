@@ -5,6 +5,7 @@ import {
   type ConversationV2ErrorCode,
 } from "@eco/shared";
 import type { PromptImageAttachment } from "../shared/ipc";
+import { MAX_EXPLICIT_CODEX_SUBAGENTS } from "../shared/mori-subagent-mention";
 import { isPromptImageAttachmentRecord } from "./prompt-image-file-store";
 
 export interface AcceptedConversationMessageSchedule {
@@ -23,6 +24,9 @@ export interface ConversationV2SendMessageRequest {
   attachments: PromptImageAttachment[];
   turnId?: string;
   messageId?: string;
+  projectSubagentSelectionRevision?: number;
+  projectSubagentPickedRoleId?: string;
+  projectSubagentPickedRoleIds?: string[];
 }
 
 /** Message content may consist only of images; identity fields must still be non-empty. */
@@ -52,6 +56,11 @@ export function parseConversationV2SendMessageRequest(value: unknown): Conversat
   }
   const turnId = readOptionalConversationV2String(request.turnId, "turnId");
   const messageId = readOptionalConversationV2String(request.messageId, "messageId");
+  const revision = request.projectSubagentSelectionRevision;
+  if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0))
+    throw new ConversationV2Error(CONVERSATION_V2_ERROR.invalidParams, "Invalid SubAgents selection version.");
+  const pickedRoleId = parseProjectSubagentPickedRoleId(request.projectSubagentPickedRoleId);
+  const pickedRoleIds = parseProjectSubagentPickedRoleIds(request.projectSubagentPickedRoleIds, pickedRoleId);
   return {
     principalId: request.principalId,
     conversationId: request.conversationId,
@@ -60,7 +69,32 @@ export function parseConversationV2SendMessageRequest(value: unknown): Conversat
     attachments,
     ...(turnId ? { turnId } : {}),
     ...(messageId ? { messageId } : {}),
+    ...(revision !== undefined ? { projectSubagentSelectionRevision: revision } : {}),
+    ...(pickedRoleId ? { projectSubagentPickedRoleId: pickedRoleId } : {}),
+    ...(pickedRoleIds ? { projectSubagentPickedRoleIds: pickedRoleIds } : {}),
   };
+}
+
+export function parseProjectSubagentPickedRoleId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value || value.length > 512 || value.trim() !== value || /[\x00-\x1f\x7f]/u.test(value)) {
+    throw new ConversationV2Error(CONVERSATION_V2_ERROR.invalidParams, "Invalid SubAgents role selection.");
+  }
+  return value;
+}
+
+export function parseProjectSubagentPickedRoleIds(value: unknown, singular?: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  const rejected = () => new ConversationV2Error(CONVERSATION_V2_ERROR.invalidParams, "Invalid SubAgents role group.");
+  if (singular !== undefined || !Array.isArray(value) || value.length === 0 || value.length > MAX_EXPLICIT_CODEX_SUBAGENTS)
+    throw rejected();
+  const ids = value.map(id => {
+    const parsed = parseProjectSubagentPickedRoleId(id);
+    if (!parsed) throw rejected();
+    return parsed;
+  });
+  if (new Set(ids).size !== ids.length) throw rejected();
+  return ids;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

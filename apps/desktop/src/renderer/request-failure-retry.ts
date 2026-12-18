@@ -39,17 +39,16 @@ export function readUserPromptRetryIdentity(
   item: ThreadRunProjectionTimelineItem,
   options?: { allowEmptyPrompt?: boolean },
 ): RequestFailureRetryTarget | undefined {
+  if (item.role !== "user" || item.scope === "agent") return undefined;
+  const prompt = item.text.trim();
+  const hasImages = readPromptImagePreviews(item.metadata, true).length > 0;
   const imageOnlyRecordedPrompt =
-    options?.allowEmptyPrompt === true &&
-    !item.text.trim() &&
-    item.scope !== "agent" &&
-    item.role === "user" &&
-    item.metadata?.liveType === "thread.user_prompt";
+    (hasImages || options?.allowEmptyPrompt === true) &&
+    !prompt &&
+    (item.metadata?.liveType === "thread.user_prompt" || item.metadata?.liveType === "message.user");
   if (!isProjectionUserPromptItem(item) && !imageOnlyRecordedPrompt) {
     return undefined;
   }
-  const prompt = item.text.trim();
-  const hasImages = readPromptImagePreviews(item.metadata).length > 0;
   if (!prompt && !hasImages && !options?.allowEmptyPrompt) {
     return undefined;
   }

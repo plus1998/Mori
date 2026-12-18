@@ -109,6 +109,10 @@ export function SettingsSyncControl({
       } else if (/settings_sync_vault_required/i.test(raw)) {
         message = t("settings.center.vault.vaultRequired");
         onVaultRefresh?.();
+      } else if (/settings_sync_invalid_credential_snapshot/i.test(raw)) {
+        message = t("settings.center.vault.syncCredentialSnapshotInvalid");
+      } else if (/settings_sync_read_failed/i.test(raw)) {
+        message = t("settings.center.vault.syncReadFailed");
       } else if (/settings_sync_vault_decrypt/i.test(raw) || /OperationError|Cipher job failed/i.test(raw)) {
         message = `${t("settings.center.vault.vaultDecryptFailed")} ${raw}`;
         onVaultRefresh?.();

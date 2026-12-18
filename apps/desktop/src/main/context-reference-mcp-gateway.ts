@@ -1,3 +1,4 @@
+import { MEMORY_TYPES } from "../shared/im-operator";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { BROWSER_REFERENCE_ACTION_VALUES } from "../shared/browser-reference-actions";
@@ -30,6 +31,10 @@ function tool(
   };
 }
 export const contextReferenceTools = [
+  tool("file_share", "Share a single saved workspace file only on explicit user request. create requires path and channel. Desktop creates the share directly and displays a QR code with a random password. list and stop only access this thread's shares. Never returns passwords or bearer links.", {
+    action:{type:"string",enum:["create","list","stop"]}, path:string, channel:{type:"string",enum:["lan","tailscale","supabase"]},
+    seconds:{type:"integer",enum:[600,3600,86400,604800]}, id:string, host:string,
+  }, ["action"],false),
   tool("multi_agents_start", "Start collaboration in Agent mode using the exact saved configuration explicitly @Multi-Agents-referenced by the user. Pass configId and requestId from the reference. No approved plan is required. Returns the fixed roster and dispatch/acceptance instructions. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
   tool("multi_agents_status", "Read the current Multi-Agents run, or the specified runId, including its members, tasks, results and worktree integration status. Main conversation only.", { runId: string }, []),
   tool("multi_agents_stop", "Main conversation only: stop the specified independent-session Multi-Agents run without interrupting this conversation. Use the runId from start or status. Discards queued tasks and requests cancellation of active members. Returns stopping until cancellation is confirmed; check status or retry the same stop if it reports a failure. Preserves worktrees and results. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
@@ -158,20 +163,19 @@ export const contextReferenceTools = [
   ),
   tool(
     "operator_deliver",
-    "Submit structured delivery results from a dispatched work Agent back to Mori Operator: technical summary (for Owner), optional external reply suggestion, artifact paths, memoryProposals (ordinary project lessons auto-archive; sensitive identity/permission/approval rule proposals require Owner approval), and docWriteProposals.",
+    "Submit structured delivery results from a dispatched work Agent back to Mori Operator: technical summary (for Owner), optional external reply suggestion, artifact paths, memoryProposals (only ordinary Owner-task proposals auto-archive. Members may propose project_shared memories for authorized projects with Owner approval. Guests cannot propose memories), and docWriteProposals.",
     {
       technicalSummary: { type: "string", minLength: 1, maxLength: 6000 },
       externalReplySuggestion: { type: "string", maxLength: 3000 },
       artifactPaths: { type: "array", maxItems: 20, items: string },
       memoryProposals: {
         type: "array",
-        maxItems: 10,
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["layer", "title", "content"],
+          required: ["type", "title", "content"],
           properties: {
-            layer: { type: "string", enum: ["people", "projects", "owner_facts", "episodic"] },
+            type: { type: "string", enum: [...MEMORY_TYPES], description: "fact: stable fact, preference: user preference or rule, event: include when it happened, lesson: reusable learning" },
             visibilityScope: {
               type: "string",
               enum: ["owner_only", "project_shared", "external_safe"],
@@ -205,9 +209,12 @@ export const contextReferenceTools = [
   ),
   tool(
     "doc_list_catalog",
-    "Search or list locally organized knowledge documents (ingested from Feishu/docs into local Markdown + SQLite FTS5). Strictly local-only with zero remote API calls, filtered by the thread's visibility permissions.",
+    "Search or list locally organized knowledge documents (ingested from Feishu/docs into local Markdown + SQLite FTS5). Uses authorized search within this task.",
     {
       query: { type: "string", maxLength: 500 },
+      cursor: { type: "integer", minimum: 0 },
+      projectPath: string,
+      docId: string,
       limit: { type: "integer", minimum: 1, maximum: 30 },
     },
     [],
@@ -215,13 +222,14 @@ export const contextReferenceTools = [
   ),
   tool(
     "doc_read",
-    "Read a locally organized knowledge document's lossless Markdown content by docId with pagination. Strictly local-only (never calls remote Feishu APIs) and enforces visibilityScope permission boundaries.",
+    "Read a locally organized knowledge document's lossless Markdown content by docId or reference with pagination. Strictly local-only (never calls remote Feishu APIs) and enforces visibilityScope permission boundaries.",
     {
       docId: string,
+      reference: string,
       offset: { type: "integer", minimum: 0 },
       limit: { type: "integer", minimum: 1, maximum: 16000 },
     },
-    ["docId"],
+    [],
     true,
   ),
   tool(
@@ -263,6 +271,7 @@ export class ContextReferenceMcpGateway {
   private readonly secret = createBrowserMcpControlSecret();
   private server: http.Server | undefined;
   private starting: Promise<void> | undefined;
+  fileShare?: (threadId:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<unknown>;
   private operatorBridge: OperatorContextBridgeHandler | undefined;
   constructor(private readonly service: ComposerReferenceService, private readonly multiAgents?: MultiAgentsService) {}
   setOperatorBridge(handler: OperatorContextBridgeHandler | undefined): void {
@@ -314,6 +323,11 @@ export class ContextReferenceMcpGateway {
               const fields = definition.inputSchema!.properties as Record<string, unknown>;
               if (Object.keys(args).some((key) => !Object.hasOwn(fields, key)))
                 throw new Error("工具参数包含不允许的字段。");
+              if (name==="file_share") {
+                if (!this.fileShare) throw Error("文件分享尚未初始化");
+                const result=await this.fileShare(threadId,args,signal);
+                return {content:[{type:"text",text:JSON.stringify(result)}]};
+              }
               if (name.startsWith("multi_agents_")) {
                 if (!this.multiAgents) throw new Error("Multi-Agents 尚未初始化。");
                 const result = await this.multiAgents.tool(threadId, name, args);

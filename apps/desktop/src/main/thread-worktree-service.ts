@@ -3,6 +3,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { CommandRunner, WorktreePlan } from "@eco/workspace";
 import type { ThreadSummary } from "../shared/ipc";
+import { ANTIGRAVITY_SESSION_AGENTS_MARKER } from "../shared/antigravity-agent-management";
+import { canReleaseAntigravitySessionRoles, type AntigravityRoleWriteGuard } from "./antigravity-agent-files";
+import { forceReviewFiles, hasWorktreeSubmodules, readCleanupFiles } from "./worktree-cleanup-files";
 import type {
   ThreadWorkLocation,
   ThreadWorkLocationRequest,
@@ -10,6 +13,7 @@ import type {
   ThreadWorktreeRecord,
   ThreadWorktreeStatus,
   ManagedWorktree,
+  ManagedWorktreeForceReview,
 } from "../shared/thread-worktree";
 
 interface WorktreeStore {
@@ -32,7 +36,11 @@ export class ThreadWorktreeService {
   constructor(
     private readonly store: WorktreeStore,
     private readonly runner: CommandRunner,
-    private readonly options: { rootPath: () => string },
+    private readonly options: {
+      rootPath: () => string;
+      trashItem?: (absolutePath: string) => Promise<void>;
+      assertIdle?: (id: string) => Promise<void>;
+    },
   ) {}
 
   private async exclusive<T>(id: string, task: () => Promise<T>): Promise<T> {
@@ -68,7 +76,7 @@ export class ThreadWorktreeService {
     const result = await this.runner.run(["git", ...args], cwd);
     if (result.exitCode !== 0)
       throw new Error(
-        result.stderr.trim() || result.stdout.trim() || `git ${args[0]} failed (${result.exitCode})`,
+        result.stderr.trim() || result.stdout.trim() || `git ${args.join(" ")} failed (${result.exitCode})`,
       );
     return result.stdout.trim();
   }
@@ -128,21 +136,136 @@ export class ThreadWorktreeService {
 
   attach(threadId: string, worktreeId: string): Promise<ThreadWorktreeStatus> {
     const record = this.store.getWorktree(worktreeId);
-    if (!record) throw new Error("找不到工作树管理记录。");
     return this.exclusiveThread(threadId, async () => {
       const thread = this.thread(threadId);
       if (thread.workLocation && (thread.workLocation.mode !== "needs_choice" || thread.workLocation.worktree))
         throw new Error("该对话已有工作位置。");
+      // A failed request for isolation must not silently turn into work on the project directory.
       this.store.saveThreadWorkLocation(threadId, { mode: "needs_choice" });
+      if (!record) throw new Error("找不到工作树管理记录。");
       const status = await this.managedStatusInner(worktreeId);
       if (status.record.state === "removed" || !status.exists || status.error)
         throw new Error(status.error || "工作树已清理或丢失，无法在其中新建聊天。");
       if (path.resolve(thread.workspacePath) !== path.resolve(status.record.workspacePath))
         throw new Error("工作树不属于所选项目。");
+      await this.assertAntigravitySessionOwner(status.record, threadId);
       this.save(threadId, { mode: "isolated", worktree: status.record });
       return this.statusInner(threadId);
-    }, record.threadId);
+    }, record?.threadId);
   }
+
+  /** Roles can be discovered in ancestor directories, so protect the whole exclusive checkout. */
+  async assertAntigravityProjectAccess(workspacePath: string, threadId?: string): Promise<void> {
+    const resolved = await fs.realpath(workspacePath);
+    for (const candidate of this.store.listWorktrees()) {
+      if (candidate.state === "removed" || !candidate.gitIdentity || !candidate.gitDirectory) continue;
+      const checkout = await fs.realpath(candidate.worktreePath).catch(() => undefined);
+      if (!checkout) continue;
+      const relative = path.relative(checkout, resolved);
+      if (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
+        await this.assertAntigravitySessionOwner(candidate, threadId);
+      }
+    }
+  }
+
+  private async assertAntigravitySessionOwner(record: ThreadWorktreeRecord, threadId?: string) {
+    if (!record.gitDirectory || !record.gitIdentity) return;
+    const marker = path.join(record.gitDirectory, ANTIGRAVITY_SESSION_AGENTS_MARKER);
+    const stat = await fs.lstat(marker).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!stat) return;
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 512 ||
+        await fs.readFile(marker, "utf8") !== threadId) {
+      throw new Error("这个工作树已有会话专用的 Antigravity 角色，不能给其他会话使用。");
+    }
+  }
+
+  /** Lock against attaching/cleaning this checkout while changing its session-only definitions. */
+  async withExclusiveAntigravityRoles<T>(
+    threadId: string,
+    expectedWorktreePath: string,
+    operation: (commitRoleWrite: AntigravityRoleWriteGuard) => Promise<T>,
+    assertProjectExclusive?: () => Promise<void>,
+  ): Promise<T> {
+    return this.exclusiveThread(threadId, async () => {
+      const status = await this.statusInner(threadId);
+      const record = status.location?.worktree;
+      if (status.location?.mode !== "isolated" || !status.exists || status.error || !record?.gitDirectory ||
+          !record.gitIdentity || await fs.realpath(record.worktreePath) !== expectedWorktreePath ||
+          this.store.listWorktreeThreads(record.id).some(thread => thread.id !== threadId)) {
+        throw new Error("会话专用角色需要此会话独占的工作树。");
+      }
+      const marker = path.join(record.gitDirectory, ANTIGRAVITY_SESSION_AGENTS_MARKER);
+      await this.assertAntigravitySessionOwner(record, threadId);
+      // Preflight and the file commit both hold the worktree lock. Do not reserve
+      // the worktree until a role file is actually about to change.
+      let releaseCandidate: Awaited<ReturnType<typeof fs.lstat>> | undefined;
+      const result = await operation(async (write, options) => {
+        // Store only the local owner in verified Git admin data, not in the worktree or its commits.
+        const created = await fs.writeFile(marker, threadId, { mode: 0o600, flag: "wx" })
+          .then(() => fs.lstat(marker), error => {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            return undefined;
+          });
+        await this.assertAntigravitySessionOwner(record, threadId);
+        const releaseUnusedReservation = async () => {
+          if (!created) return;
+          const current = await fs.lstat(marker).catch(() => undefined);
+          if (current?.isFile() && current.nlink === 1 &&
+              current.ino === created.ino && current.dev === created.dev &&
+              await fs.readFile(marker, "utf8").catch(() => undefined) === threadId) {
+            await fs.unlink(marker).catch(() => undefined);
+          }
+        };
+        try {
+          // A direct-edit conversation that started before the reservation must
+          // already be registered. A later one sees the reservation and stops.
+          await assertProjectExclusive?.();
+        } catch (error) {
+          await releaseUnusedReservation();
+          throw error;
+        }
+        try {
+          const owner = options?.recheckSessionReservation ? await fs.lstat(marker) : undefined;
+          const result = await write();
+          if (owner) releaseCandidate = owner;
+          return result;
+        } catch (error) {
+          // A failed atomic no-overwrite link cannot have published a role. Never
+          // remove pre-existing markers or unlock after an uncertain/partial write.
+          if (options?.atomicNoOverwrite && (error as NodeJS.ErrnoException).code === "EEXIST") {
+            await releaseUnusedReservation();
+          }
+          throw error;
+        }
+      });
+      // Keep the owner if anything is ambiguous. A successful file deletion
+      // remains a successful deletion even if we cannot prove it is shareable.
+      if (releaseCandidate) {
+        try {
+          await assertProjectExclusive?.();
+          const current = await this.statusInner(threadId);
+          const verified = current.location?.worktree;
+          const owner = await fs.lstat(marker);
+          if (current.exists && !current.error && verified?.gitDirectory === record.gitDirectory &&
+              verified.gitIdentity === record.gitIdentity &&
+              !this.store.listWorktreeThreads(record.id).some(thread => thread.id !== threadId) &&
+              owner.isFile() && owner.nlink === 1 && owner.size <= 512 && owner.ino === releaseCandidate.ino &&
+              owner.dev === releaseCandidate.dev && await fs.readFile(marker, "utf8") === threadId &&
+              await canReleaseAntigravitySessionRoles(expectedWorktreePath, record.repositoryRoot ?? record.workspacePath)) {
+            // Recheck after the directory walk so a replacement marker is never removed.
+            const final = await fs.lstat(marker);
+            if (final.isFile() && final.nlink === 1 && final.ino === owner.ino && final.dev === owner.dev &&
+                final.size === owner.size && final.ctimeMs === owner.ctimeMs) await fs.unlink(marker);
+          }
+        } catch { /* Leave the worktree exclusive when proof is missing. */ }
+      }
+      return result;
+    });
+  }
+
   private async createInner(threadId: string): Promise<ThreadWorktreeStatus> {
     const thread = this.thread(threadId);
     const previous = thread.workLocation;
@@ -273,6 +396,8 @@ export class ThreadWorktreeService {
         status.canForget = !status.exists && record.state === "error";
         throw new Error(record.error || "项目仓库与创建记录不匹配。");
       }
+      if (!await this.present(workspacePath))
+        throw new Error("原项目目录不存在，无法核验工作树。请先恢复原仓库及其 Git 登记；不要直接删除目录。");
       if ((await this.repository(workspacePath)) !== record.repositoryPath)
         throw new Error("项目仓库与创建记录不匹配。");
       if (!record.repositoryRoot) record.repositoryRoot = await this.repositoryRoot(workspacePath);
@@ -305,23 +430,19 @@ export class ThreadWorktreeService {
         branchCommit = await this.commit(record.worktreePath, "HEAD");
         if (!branchCommit) throw new Error("工作树 HEAD 不是有效提交。");
         record.lastHeadCommit = branchCommit;
-        const result = await this.runner.run(
-          ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], record.worktreePath,
-        );
-        if (result.exitCode !== 0) throw new Error(result.stderr || "无法读取工作树状态。");
-        const fields = result.stdout.split("\0");
-        for (let i = 0; i < fields.length; i++) {
-          const field = fields[i];
-          if (!field) continue;
-          status.changedFiles.push(field.slice(3));
-          if (/[RC]/.test(field.slice(0, 2))) i++;
-        }
-        if (status.changedFiles.length) reasons.push(`工作树仍有未提交或未跟踪的文件：${status.changedFiles.join("、")}`);
-        const ignored = await this.git(record.worktreePath,
-          ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
-        status.ignoredFiles = ignored.split("\0").filter(Boolean);
-        if (status.ignoredFiles.length)
-          reasons.push(`工作树包含忽略文件，请先备份或移除后再清理：${status.ignoredFiles.join("、")}`);
+        const files = await readCleanupFiles(this.runner, record.worktreePath);
+        status.changedFiles = files.changedFiles;
+        status.ignoredFiles = files.ignoredFiles;
+        status.dependencyDirs = files.dependencyDirs;
+        status.protectedIgnoredFiles = files.protectedIgnoredFiles;
+        if (status.changedFiles.length)
+          reasons.push(`工作树仍有 ${status.changedFiles.length} 项未提交或未跟踪改动，请展开核对。`);
+        if (files.protectedIgnoredFiles.length)
+          reasons.push(`工作树仍有 ${files.protectedIgnoredFiles.length} 项受保护的忽略文件，请展开核对。`);
+        status.canForceDelete = Boolean(this.options.trashItem && !entry.locked && record.gitIdentity &&
+          await this.isUnderManagedRoot(record) && !await hasWorktreeSubmodules(this.runner, record.worktreePath));
+        if (files.dependencyDirs.length && !status.canForceDelete)
+          reasons.push("无法安全使用系统废纸篓清理此工作树的依赖目录。");
         if (record.state !== "removed") record.state = "active";
         delete record.error;
       } else {
@@ -369,6 +490,7 @@ export class ThreadWorktreeService {
       status.error = error instanceof Error ? error.message : String(error);
       reasons.push(status.error);
       status.canClean = false;
+      status.canForceDelete = false;
       status.canReattach = false;
       record.error = status.error;
     }
@@ -434,6 +556,127 @@ export class ThreadWorktreeService {
     });
   }
 
+  private async isUnderManagedRoot(record: ThreadWorktreeRecord): Promise<boolean> {
+    try {
+      const actual = await fs.realpath(record.worktreePath);
+      const root = await fs.realpath(this.options.rootPath());
+      const relative = path.relative(root, actual);
+      const [st, parent] = await Promise.all([fs.lstat(actual), fs.lstat(path.dirname(actual))]);
+      return st.isDirectory() && st.dev === parent.dev && actual === path.resolve(record.worktreePath) && actual !== record.repositoryRoot &&
+        actual !== path.resolve(record.workspacePath) && !path.isAbsolute(relative) && !relative.startsWith(".."+path.sep) &&
+        !relative.startsWith("..") && relative.split(path.sep).length === 2 &&
+        path.basename(actual) === record.id;
+    } catch {
+      return false;
+    }
+  }
+
+  private async forceReview(status: ThreadWorktreeStatus): Promise<ManagedWorktreeForceReview> {
+    if (status.canClean || status.canForget) throw new Error("当前工作树可以普通清理，请返回列表使用普通操作。");
+    const record = status.location?.worktree;
+    if (!status.canForceDelete || !status.exists || !status.branchCommit || !record ||
+        !await this.isUnderManagedRoot(record) ||
+        await hasWorktreeSubmodules(this.runner, record.worktreePath))
+      throw new Error("工作树归属、锁定状态或子模块无法安全核验，不能强制删除。");
+    const files = await forceReviewFiles(this.runner, record.worktreePath);
+    const head = status.branchCommit;
+    const branch = record.checkoutBranch || `mori-recovery/${record.id}-${head.slice(0, 12)}`;
+    const token = createHash("sha256").update(JSON.stringify([record.id, record.gitIdentity, head,
+      status.targetCommit, status.ownedBranchCommit, branch, files.digest])).digest("hex");
+    return { token, changedFiles: files.changedFiles, ignoredFiles: files.ignoredFiles, entryKinds: files.entryKinds, branch, head };
+  }
+
+  prepareManagedForceDelete(request: ThreadWorktreeActionRequest): Promise<ManagedWorktreeForceReview> {
+    return this.exclusiveThread(request.threadId, async () => {
+      await this.options.assertIdle?.(request.worktreeId);
+      return this.forceReview(await this.checked(request, true));
+    });
+  }
+
+  /** Move through Git so the original registration can be recovered if the OS refuses Trash. */
+  private async trashCheckout(record: ThreadWorktreeRecord, verify: (staged: string) => Promise<void>): Promise<void> {
+    if (!this.options.trashItem || !await this.isUnderManagedRoot(record) ||
+        await hasWorktreeSubmodules(this.runner, record.worktreePath))
+      throw new Error("不能验证受管理的工作树，或工作树包含子模块；没有删除任何文件。");
+    const original = record.worktreePath;
+    const originalStat = await fs.lstat(original, { bigint: true });
+    const stagingRoot = await fs.mkdtemp(path.join(path.dirname(original), `.mori-trash-${record.id}-`));
+    const staged = path.join(stagingRoot, `mori-worktree-${record.id}`);
+    let moved = false;
+    let trashed = false;
+    try {
+      await this.options.assertIdle?.(record.id);
+      await this.git(record.workspacePath, ["worktree", "move", original, staged]);
+      moved = true;
+      const stagedStat = await fs.lstat(staged, { bigint: true });
+      const admin = await fs.realpath(await this.git(staged, ["rev-parse", "--absolute-git-dir"]));
+      if (stagedStat.ino !== originalStat.ino || stagedStat.dev !== originalStat.dev ||
+          !stagedStat.isDirectory() || admin !== record.gitDirectory ||
+          !record.gitIdentity || await fs.readFile(path.join(admin, "mori-worktree-id"), "utf8") !== record.gitIdentity)
+        throw new Error("移动后的工作树 Git 身份已变化，不能清理。");
+      await verify(staged);
+      await this.options.assertIdle?.(record.id);
+      await this.options.trashItem(staged);
+      trashed = !await this.present(staged);
+      if (!trashed) throw new Error("系统废纸篓未移走工作树。");
+      // The staging path is absent; this unregisters only this worktree without --force.
+      await this.git(record.workspacePath, ["worktree", "remove", staged]);
+    } catch (error) {
+      if (moved && !trashed && await this.present(staged)) {
+        try { await this.git(record.workspacePath, ["worktree", "move", staged, original]); }
+        catch { throw new Error(`未能还原工作树，但文件仍保留在 ${staged}。没有强制覆盖原路径。`); }
+      }
+      if (moved && (trashed || !await this.present(original)))
+        throw new Error(`工作树可能已进入废纸篓，Git 登记尚未清理。分支未删除：${String(error)}`);
+      throw error;
+    } finally {
+      await fs.rmdir(stagingRoot).catch(() => undefined); // Never recursively delete a failed staging directory.
+    }
+  }
+
+  forceDeleteManaged(request: ThreadWorktreeActionRequest): Promise<ThreadWorktreeStatus> {
+    return this.exclusiveThread(request.threadId, async () => {
+      await this.options.assertIdle?.(request.worktreeId);
+      const status = await this.checked(request, true);
+      const record = status.location.worktree;
+      const review = await this.forceReview(status);
+      if (!request.expectedForceReview || request.expectedForceReview !== review.token)
+        throw new Error("工作树内容或分支已变化，请重新核验并确认强制删除。");
+      // A detached HEAD might otherwise lose its last reference; keep an explicit recovery branch.
+      if (!record.checkoutBranch) {
+        const ref = `refs/heads/${review.branch}`;
+        const existing = await this.commit(record.workspacePath, ref);
+        if (!existing)
+          await this.git(record.workspacePath, ["update-ref", ref, review.head, "0".repeat(review.head.length)]);
+        else if (existing !== review.head)
+          throw new Error("恢复分支已被占用，无法安全强制删除。");
+      }
+      await this.trashCheckout(record, async staged => {
+        const stagedFiles = await forceReviewFiles(this.runner, staged);
+        const head = await this.commit(staged, "HEAD");
+        const target = await this.commit(record.workspacePath, `refs/heads/${record.targetBranch}`);
+        const owned = await this.commit(record.workspacePath, `refs/heads/${record.branchName}`);
+        const branchTip = await this.commit(record.workspacePath, `refs/heads/${review.branch}`);
+        const token = createHash("sha256").update(JSON.stringify([record.id, record.gitIdentity, head,
+          target, owned, review.branch, stagedFiles.digest])).digest("hex");
+        if (token !== review.token || branchTip !== head)
+          throw new Error("工作树内容或分支已变化，请重新核验并确认强制删除。");
+      });
+      this.markRemoved(status.location);
+      return this.managedStatusInner(request.worktreeId);
+    });
+  }
+
+  private markRemoved(location: ThreadWorkLocation & { worktree: ThreadWorktreeRecord }): void {
+    const record = location.worktree;
+    record.state = "removed";
+    delete record.error;
+    location.mode = "needs_choice";
+    location.contextResetPending = true;
+    record.updatedAt = new Date().toISOString();
+    this.persistManaged(location);
+  }
+
   private async checked(
     request: ThreadWorktreeActionRequest,
     managed = false,
@@ -495,10 +738,32 @@ export class ThreadWorktreeService {
         if ((request.expectedBranchCommit !== undefined && request.expectedBranchCommit !== status.branchCommit) ||
           (request.expectedTargetCommit !== undefined && request.expectedTargetCommit !== status.targetCommit))
           throw new Error("分支提交已变化，请刷新状态后重新确认清理。");
-        if (!status.canClean) throw new Error(status.blockingReasons?.join("\n") || "不能清理该工作树。");
+        if (!status.canClean) {
+          const affected = [...status.changedFiles, ...(status.protectedIgnoredFiles ?? [])];
+          throw new Error([
+            ...(status.blockingReasons ?? ["不能清理该工作树。"]),
+            ...(affected.length ? [affected.slice(0, 12).join("、") + (affected.length > 12 ? "（其余请在详情展开）" : "")] : []),
+          ].join("\n"));
+        }
         const entries = await this.registrations(record.workspacePath);
         if (entries.some((e) => e.path === path.resolve(record.worktreePath))) {
-          await this.git(record.workspacePath, ["worktree", "remove", record.worktreePath]);
+          if (status.dependencyDirs?.length) {
+            await this.trashCheckout(record, async staged => {
+              const fresh = await readCleanupFiles(this.runner, staged);
+              if (fresh.changedFiles.length || fresh.protectedIgnoredFiles.length ||
+                  await this.commit(staged, "HEAD") !== status.branchCommit ||
+                  await this.commit(record.workspacePath, `refs/heads/${record.targetBranch}`) !== status.targetCommit ||
+                  await this.commit(record.workspacePath, `refs/heads/${record.branchName}`) !== status.ownedBranchCommit)
+                throw new Error("工作树或分支已变化，仍有改动或受保护的忽略文件，请刷新后再试。");
+            });
+          } else {
+            if (status.exists) {
+              const fresh = await readCleanupFiles(this.runner, record.worktreePath);
+              if (fresh.changedFiles.length || fresh.ignoredFiles.length)
+                throw new Error("工作树已变化，仍有改动或忽略文件，请刷新后再试。");
+            }
+            await this.git(record.workspacePath, ["worktree", "remove", record.worktreePath]);
+          }
         }
         if (await this.present(record.worktreePath)) throw new Error("工作树目录仍存在，未删除分支。");
         // Compare-and-delete only the acknowledged/proven tip. Never use branch -D or worktree --force.
@@ -509,12 +774,7 @@ export class ThreadWorktreeService {
             `refs/heads/${record.branchName}`,
             status.ownedBranchCommit,
           ]);
-        record.state = "removed";
-        delete record.error;
-        location.mode = "needs_choice";
-        location.contextResetPending = true;
-        record.updatedAt = new Date().toISOString();
-        this.persistManaged(location);
+        this.markRemoved(location);
       } catch (error) {
         record.error = error instanceof Error ? error.message : String(error);
         record.updatedAt = new Date().toISOString();
@@ -585,6 +845,10 @@ export class ThreadWorktreeService {
     const record = status.location?.worktree;
     if (isolated && !record) throw new Error("隔离工作树缺少创建记录，无法启动运行时。");
     const cwd = isolated && record ? record.worktreePath : thread.workspacePath;
+    if (record && isolated) await this.assertAntigravitySessionOwner(record, threadId);
+    if (thread.coreKind === "acp" && thread.acpAgentId === "antigravity") {
+      await this.assertAntigravityProjectAccess(cwd, threadId);
+    }
     return {
       cwd,
       isolated,

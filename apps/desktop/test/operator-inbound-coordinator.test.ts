@@ -198,3 +198,49 @@ describe("OperatorInboundCoordinator", () => {
     }
   });
 });
+
+test("飞书主人分身指令不合并，普通入站并发占满时仍可执行", async () => {
+  const seen: string[] = [];
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const coordinator = new OperatorInboundCoordinator({
+    ownerSubtaskControls: true,
+    getFlowControl: () => ({
+      debounceWindowMs: 500,
+      debounceMaxWaitMs: 1000,
+      maxTriageConcurrency: 1,
+      nonOwnerRpmLimit: 5,
+      sleepBacklogThresholdMinutes: 5,
+    }),
+    getPolicyRevision: () => 1,
+    onBatchUpdated: () => {},
+    onDispatchBatch: async (batch) => {
+      seen.push(batch.combinedText);
+      if (batch.combinedText === "普通消息") await held;
+    },
+  });
+  const submit = (id: string, text: string, owner = true, quote?: string) =>
+    coordinator.submit({
+      eventId: id,
+      principal: makePrincipal(owner ? "own" : "guest", owner ? "owner" : "colleague"),
+      message: {
+        ...makeMessage(id, text, owner ? "own" : "guest"),
+        rawMeta: quote ? { quotedMessageId: "om_ref", quotedText: quote } : {},
+      },
+    });
+  try {
+    submit("1", "普通消息");
+    coordinator.flushAll();
+    submit("2", "S-0123456789ab 追加 国内");
+    submit("3", "停止", true, "任务 S-0123456789ab");
+    submit("4", "S-0123456789ab 停止", false);
+    await Bun.sleep(5);
+    expect(seen).toEqual(["普通消息", "S-0123456789ab 追加 国内", "停止"]);
+    expect(coordinator.getStats().debouncing).toBe(1);
+  } finally {
+    finish();
+    coordinator.close();
+  }
+});

@@ -4,12 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/models/codex_account_models.dart';
-import '../../core/models/eco_types.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/network/desktop_rpc.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/desktop_bind_ready.dart';
-import '../../core/widgets/lifecycle_tracker.dart';
+import 'quota_cache_sync.dart';
 import 'thread_providers.dart';
 
 // Survives closing/reopening the sheet after an uncertain reset response.
@@ -21,28 +20,27 @@ final codexQuotaProvider =
       AsyncValue<CodexQuotaSnapshot>
     >((ref) {
       final rpc = ref.watch(desktopRpcProvider);
-      final config = ref.watch(runtimeConfigProvider);
-      final model = config == null ? null : resolveThreadMainModel(config);
+      final accountId = ref.watch(
+        runtimeConfigProvider.select((config) {
+          final model = config == null ? null : resolveThreadMainModel(config);
+          return model?.providerId == 'openai' ? model?.accountId : null;
+        }),
+      );
       final controller = CodexQuotaController(
         rpc: rpc,
         bindReady: () => ensureDesktopBindReady(ref),
         resetAttempts: ref.watch(_resetAttemptsProvider),
-        accountId: model?.providerId == 'openai' ? model?.accountId : null,
+        accountId: accountId,
       );
       ref.listen(ecoEventsProvider, (_, next) {
         next.whenData((event) {
           if (event.kind == 'openai-accounts.changed') {
-            unawaited(controller.refresh(query: false));
+            unawaited(controller.syncFromDesktop());
           }
         });
       });
-      ref.listen(connectionStatusProvider, (previous, next) {
-        if (next.valueOrNull?.state == EcoConnectionState.connected &&
-            previous?.valueOrNull?.state != EcoConnectionState.connected) {
-          unawaited(controller.refresh());
-        }
-      });
-      unawaited(controller.refresh());
+      watchQuotaCacheSync(ref, controller.syncFromDesktop);
+      unawaited(controller.syncFromDesktop());
       return controller;
     });
 
@@ -62,55 +60,22 @@ class CodexQuotaFailure implements Exception {
   String toString() => code;
 }
 
-/// Bound to one session account. A changed model creates a new controller.
-class CodexQuotaController
-    extends StateNotifier<AsyncValue<CodexQuotaSnapshot>> {
+/// Bound to the selected session account, independent of other model settings.
+class CodexQuotaController extends QuotaController<CodexQuotaSnapshot> {
   CodexQuotaController({
     required this.rpc,
     required this.bindReady,
     required this.resetAttempts,
     required this.accountId,
-  }) : super(const AsyncLoading()) {
-    _timer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (!AppLifecycleTracker.isForeground || _operation) return;
-      if (DateTime.now().difference(_lastQuery) >= const Duration(minutes: 2)) {
-        unawaited(refresh());
-      }
-    });
-  }
+  });
   final DesktopRpc? rpc;
   final Future<bool> Function() bindReady;
   final Map<String, String> resetAttempts;
   final String? accountId;
-  late final Timer _timer;
-  Future<void>? _inFlight;
-  bool _again = false;
-  bool _againQuery = false;
   bool _operation = false;
-  DateTime _lastQuery = DateTime.fromMillisecondsSinceEpoch(0);
 
-  Future<void> refresh({bool query = true}) {
-    if (!mounted) return Future.value();
-    if (_inFlight != null) {
-      _again = true;
-      _againQuery |= query;
-      return _inFlight!;
-    }
-    final work = _refresh(query);
-    _inFlight = work;
-    return work.whenComplete(() {
-      _inFlight = null;
-      if (_again && mounted) {
-        final queryAgain = _againQuery;
-        _again = false;
-        _againQuery = false;
-        unawaited(refresh(query: queryAgain));
-      }
-    });
-  }
-
-  Future<void> _refresh(bool query) async {
-    if (query) _lastQuery = DateTime.now();
+  @override
+  Future<void> loadQuota({required bool manual}) async {
     try {
       final remote = rpc;
       if (remote == null || !await bindReady()) {
@@ -135,9 +100,14 @@ class CodexQuotaController
       if (!account.canUseCredentials) {
         throw const CodexQuotaFailure('unavailable');
       }
-      final quota = query || account.quota == null
-          ? await remote.queryCodexAccountQuota(selectedId)
-          : account.quota!;
+      if (!mounted) return;
+      if (!manual) {
+        state = AsyncData(
+          CodexQuotaSnapshot(accountId: selectedId, accounts: accounts),
+        );
+        return;
+      }
+      final quota = await remote.queryCodexAccountQuota(selectedId);
       // Re-read after a remote call so deletion or logout cannot produce stale UI.
       accounts = await remote.listCodexAccounts();
       account = accounts.where((entry) => entry.id == selectedId).firstOrNull;
@@ -175,16 +145,10 @@ class CodexQuotaController
       final attempt = resetAttempts.putIfAbsent(key, () => const Uuid().v4());
       final outcome = await remote.resetCodexAccountQuota(id, attempt);
       resetAttempts.remove(key);
-      await refresh();
+      await syncFromDesktop();
       return outcome;
     } finally {
       _operation = false;
     }
-  }
-
-  @override
-  void dispose() {
-    _timer.cancel();
-    super.dispose();
   }
 }

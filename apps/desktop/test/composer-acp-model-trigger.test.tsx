@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { createElement, createRef } from "react";
 import type { TFunction } from "i18next";
+import { AssistantHarnessModel } from "../src/renderer/AssistantModelPicker";
+import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
 import { ComposerAcpModelTrigger } from "../src/renderer/ComposerAcpModelTrigger";
 import { describeAcpModelId, formatAcpModelLabel } from "../src/renderer/acp-model-display";
 import { renderLocalized } from "./i18n-test";
@@ -42,7 +44,7 @@ test("ACP composer trigger shows default label when no model is selected", () =>
   );
 
   expect(markup).toContain("跟随当前默认模型");
-  expect(markup).toContain("自动分配");
+  expect(markup).toContain("账号不可用");
 });
 
 test("ACP composer trigger aria-label includes the selected Cursor account", () => {
@@ -141,4 +143,13 @@ test("describeAcpModelId and formatAcpModelLabel normalize wire model IDs", () =
   expect(formatAcpModelLabel("claude-4.5-sonnet[context=1m,reasoning_effort=high]", t)).toBe(
     "claude-4.5-sonnet · 1M 上下文 · 高推理",
   );
+});
+
+test("assistant uses the Antigravity icon and a human-readable Gemini model name", () => {
+  const markup = renderLocalized(createElement(AssistantHarnessModel, {
+    settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent: "antigravity", agyModel: "gemini-4-hydrogen" },
+  }), "zh-CN");
+  expect(markup).toContain('src="./agent-icons/gemini.png"');
+  expect(markup).toContain('alt="Antigravity"');
+  expect(markup).toContain(">Gemini 4 Hydrogen</span>");
 });

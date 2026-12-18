@@ -1,10 +1,17 @@
+import { type KnowledgePage, OWNER_PRINCIPAL_ID } from "../shared/im-operator";
+import { digest, short, shouldRecallKnowledge } from "./knowledge-chunks";
+import { knowledgeScope } from "./knowledge-index";
+import { KnowledgeVectors } from "./knowledge-vectors";
+import {
+  type MemoryReadCaller,
+  type MemoryReader,
+  PUBLIC_MEMORY_PREVIEW,
+  resolveAssistantPrincipal,
+} from "./operator-memory-service";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type {
-  ExternalDocumentWriteRequest,
-  ExternalDocumentWriteResult,
-} from "../shared/external-document";
+import type { ExternalDocumentWriteRequest, ExternalDocumentWriteResult } from "../shared/external-document";
 import type {
   KnowledgeDocDetail,
   KnowledgeDocRecord,
@@ -16,7 +23,6 @@ import type {
   OperatorUpdateKnowledgeMetaInput,
   OperatorWriteKnowledgeFeishuInput,
   OperatorWriteKnowledgeFeishuResult,
-  PrincipalRecord,
   TriageState,
 } from "../shared/im-operator";
 import type { FetchedFeishuDocument } from "./feishu-im-adapter";
@@ -54,26 +60,225 @@ function nowIso(): string {
 
 function writeFileAtomic(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, content, "utf8");
-  fs.renameSync(tmpPath, filePath);
+  const tmpPath = filePath + ".tmp";
+  try {
+    fs.writeFileSync(tmpPath, content, "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
+  }
 }
 
-/**
- * M5 Local Organized Knowledge Library Service.
- * - No remote search: only fetches a Feishu docx/wiki URL when the user explicitly submits or refreshes it.
- * - Stores lossless Markdown + YAML frontmatter under `<dataDir>/operator-knowledge/<docId>.md`.
- * - Routine queries & triage recall read local SQLite FTS5 + Markdown ONLY, with SQL-level visibilityScope isolation.
- */
+export type KnowledgeCaller =
+  | MemoryReadCaller
+  | { channelId: string; senderPlatformId: string; expectedPrincipalId?: string; group: true };
+
+export function knowledgeLines(items: TriageState["recalledKnowledge"]) {
+  return items.map(
+    (k) =>
+      `- ${k.reference ? "[" + k.reference + "] " : ""}${k.title}${k.heading ? " › " + k.heading : ""}　${k.snippet}`,
+  );
+}
+
 export class OperatorKnowledgeService {
   readonly knowledgeDir: string;
+  readonly vectors: KnowledgeVectors;
+  private failures = new Map<string, string>();
+  private migrating = false;
+  private get index() {
+    return this.deps.store.knowledgeIndex;
+  }
 
   constructor(private readonly deps: OperatorKnowledgeServiceDeps) {
-    this.knowledgeDir = deps.knowledgeDir ? path.resolve(deps.knowledgeDir) : path.join(deps.dataDir, "operator-knowledge");
+    this.knowledgeDir = deps.knowledgeDir
+      ? path.resolve(deps.knowledgeDir)
+      : path.join(deps.dataDir, "operator-knowledge");
+    this.vectors = new KnowledgeVectors(deps.store, () => deps.onChanged?.());
+    this.migrate();
+  }
+
+  status() {
+    return this.vectors.status([...this.failures.values()]);
+  }
+
+  // Only remove files registered by this service. Never glob a directory of user documents.
+  private recoverWrites() {
+    const db = this.index.db;
+    for (const { file } of db.prepare("SELECT file FROM operator_knowledge_files").all()) {
+      if (typeof file !== "string" || path.dirname(file) !== this.knowledgeDir) continue;
+      try {
+        if (!db.prepare("SELECT 1 FROM operator_knowledge_docs WHERE local_markdown_path=?").get(file))
+          fs.rmSync(file, { force: true });
+        fs.rmSync(file + ".tmp", { force: true });
+        db.prepare("DELETE FROM operator_knowledge_files WHERE file=?").run(file);
+        this.failures.delete(file);
+      } catch {
+        this.failures.set(file, "旧版文件清理失败");
+      }
+    }
+  }
+
+  migrate() {
+    if (this.migrating) return;
+    this.recoverWrites();
+    this.migrating = true;
+    const pending = this.index.pendingDocs();
+    const next = () => {
+      if (this.deps.store.onClosing.signal.aborted) return;
+      for (const { id } of pending.splice(0, 4)) {
+        const doc = this.deps.store.getKnowledgeDoc(id);
+        if (!doc) continue;
+        try {
+          // AssistantRegistry moved legacy operator-knowledge along with the database.
+          if (
+            path.basename(path.dirname(doc.localMarkdownPath)) === "operator-knowledge" &&
+            path.basename(doc.localMarkdownPath) === doc.id + ".md" &&
+            !fs.existsSync(doc.localMarkdownPath)
+          ) {
+            doc.localMarkdownPath = path.join(this.knowledgeDir, path.basename(doc.localMarkdownPath));
+          }
+          if (path.resolve(path.dirname(doc.localMarkdownPath)) !== path.resolve(this.knowledgeDir))
+            throw new Error("invalid directory");
+          const body = splitKnowledgeMarkdownFrontmatter(
+            fs.readFileSync(doc.localMarkdownPath, "utf8"),
+          ).body.trim();
+          if (!body) throw new Error("empty");
+          this.deps.store.saveKnowledgeDoc(doc, body);
+          this.failures.delete(id);
+        } catch {
+          this.failures.set(id, doc.title);
+        }
+      }
+      this.vectors.schedule();
+      this.deps.onChanged?.();
+      if (pending.length) setImmediate(next);
+      else this.migrating = false;
+    };
+    if (pending.length) setImmediate(next);
+    else this.migrating = false;
   }
 
   private getMarkdownPath(docId: string): string {
-    return path.join(this.knowledgeDir, `${docId}.md`);
+    return path.join(this.knowledgeDir, `${docId}.${randomUUID()}.md`);
+  }
+
+  private save(record: KnowledgeDocRecord, body: string, markdown: string) {
+    const previous = this.deps.store.getKnowledgeDoc(record.id);
+    const file =
+      record.localMarkdownPath === previous?.localMarkdownPath
+        ? this.getMarkdownPath(record.id)
+        : record.localMarkdownPath;
+    const track = this.index.db.prepare("INSERT OR IGNORE INTO operator_knowledge_files VALUES(?)");
+    track.run(file);
+    if (previous) track.run(previous.localMarkdownPath);
+    let saved: KnowledgeDocRecord;
+    try {
+      writeFileAtomic(file, markdown);
+      saved = this.deps.store.saveKnowledgeDoc({ ...record, localMarkdownPath: file }, body);
+    } finally {
+      this.recoverWrites();
+    }
+    this.failures.delete(record.id);
+    this.vectors.schedule();
+    return saved;
+  }
+
+  principal(caller: KnowledgeCaller): MemoryReader {
+    if (caller === PUBLIC_MEMORY_PREVIEW) return { id: "public", role: "guest", allowedProjects: [] };
+    const principal = resolveAssistantPrincipal(this.deps.store, caller, "知识库");
+    if (typeof caller === "object" && "group" in caller && caller.group)
+      return { id: principal.id, role: "guest", allowedProjects: [] };
+    return principal;
+  }
+
+  requireOwner(caller: KnowledgeCaller) {
+    const p = this.principal(caller);
+    if (p.id !== OWNER_PRINCIPAL_ID || p.role !== "owner") throw new Error("仅主人可管理知识库。");
+  }
+
+  visibleDoc(caller: KnowledgeCaller, docId: string, project?: string) {
+    if (!docId || !this.index.lookup(knowledgeScope(this.principal(caller), { docId }, project)))
+      throw new Error("资料不存在或无权访问。");
+    return this.deps.store.getKnowledgeDoc(docId)!;
+  }
+
+  verify(caller: KnowledgeCaller, hits: TriageState["recalledKnowledge"]) {
+    for (const hit of hits) {
+      if (
+        !hit.reference ||
+        !this.index.lookup(knowledgeScope(this.principal(caller), { docId: hit.docId }), hit.reference)
+      )
+        throw new Error("知识库权限或原文已变更，已停止投递。");
+    }
+  }
+
+  verifyReferences(caller: KnowledgeCaller, refs: string[]) {
+    const scope = knowledgeScope(this.principal(caller), {});
+    if (refs.some((ref) => !ref || !this.index.lookup(scope, ref)))
+      throw new Error("知识资料已变更或超出接收人可见范围。");
+  }
+
+  bindCitation(messageId: string, reference: string) {
+    const hit = this.index.lookup(knowledgeScope(this.principal(OWNER_PRINCIPAL_ID), {}), reference);
+    if (!hit || hit.start === undefined) return undefined;
+    this.index.db
+      .prepare("INSERT OR IGNORE INTO operator_knowledge_citations VALUES(?,?)")
+      .run(messageId, reference);
+    const title = this.deps.store.getKnowledgeDoc(hit.id)!.title;
+    return short([title, hit.heading].filter(Boolean).join(" › "), 64).replace(/[【】|]/gu, " ");
+  }
+
+  openCitation(messageId: string, reference: string) {
+    if (
+      !this.index.db
+        .prepare("SELECT 1 FROM operator_knowledge_citations WHERE message_id=? AND reference=?")
+        .get(messageId, reference)
+    )
+      throw new Error("知识引用已失效或无权读取。");
+    return this.read(OWNER_PRINCIPAL_ID, { reference });
+  }
+
+  read(
+    caller: KnowledgeCaller,
+    input: { docId?: string; reference?: string; offset?: number; limit?: number },
+    project?: string,
+  ) {
+    if (!input.docId && !input.reference) throw new Error("请提供 docId 或 reference。");
+    const hit = this.index.lookup(knowledgeScope(this.principal(caller), input, project), input.reference);
+    if (!hit) throw new Error("知识引用已失效或无权读取。");
+    const doc = this.deps.store.getKnowledgeDoc(hit.id)!;
+    if (
+      path.resolve(path.dirname(doc.localMarkdownPath)) !== path.resolve(this.knowledgeDir) ||
+      !fs.existsSync(doc.localMarkdownPath)
+    )
+      throw new Error("知识库原文文件缺失。");
+    const body = splitKnowledgeMarkdownFrontmatter(
+      fs.readFileSync(doc.localMarkdownPath, "utf8"),
+    ).body.trim();
+    const located = hit.start !== undefined ? hit : undefined;
+    if (located && digest(body) !== located.body_hash) throw new Error("原文已修改，知识引用已失效。");
+    const offset = Math.max(0, Math.floor(input.offset ?? (located ? Math.max(0, located.start - 450) : 0)));
+    const limit = Math.max(1, Math.min(16000, Math.floor(input.limit ?? (located ? 2000 : 8000))));
+    const content = body.slice(offset, offset + limit);
+    const reference = input.reference || this.index.referenceAt(doc.id, offset);
+    return {
+      id: doc.id,
+      docId: doc.id,
+      title: doc.title,
+      purpose: doc.purpose,
+      sourcePlatform: doc.sourcePlatform,
+      visibilityScope: doc.visibilityScope,
+      updatedAt: doc.updatedAt,
+      syncedAt: doc.syncedAt,
+      ...(this.principal(caller).role === "owner" ? { sourceUrl: doc.sourceUrl } : {}),
+      ...(reference ? { reference } : {}),
+      ...(located ? { heading: located.heading, start: located.start, end: located.end } : {}),
+      offset,
+      nextOffset: offset + content.length,
+      hasMore: offset + content.length < body.length,
+      totalLength: body.length,
+      content,
+    };
   }
 
   listDocs(limit = 100): KnowledgeDocRecord[] {
@@ -116,7 +321,9 @@ export class OperatorKnowledgeService {
       throw new Error(`知识库文档不存在：${input.id.trim()}`);
     }
     if (existing && existing.sourcePlatform !== "manual") {
-      throw new Error(`文档《${existing.title}》来源于 ${existing.sourcePlatform}，请使用远端刷新或写回流程更新。`);
+      throw new Error(
+        `文档《${existing.title}》来源于 ${existing.sourcePlatform}，请使用远端刷新或写回流程更新。`,
+      );
     }
 
     const visibilityScope: MemoryVisibilityScope =
@@ -136,8 +343,8 @@ export class OperatorKnowledgeService {
 
     const docId = existing?.id ?? `kdoc_${randomUUID().slice(0, 12)}`;
     const now = nowIso();
-    const purpose = input.purpose !== undefined ? input.purpose.trim() : existing?.purpose ?? "";
-    const localMarkdownPath = existing?.localMarkdownPath || this.getMarkdownPath(docId);
+    const purpose = input.purpose !== undefined ? input.purpose.trim() : (existing?.purpose ?? "");
+    const localMarkdownPath = this.getMarkdownPath(docId);
 
     const fullMarkdown = buildKnowledgeMarkdownDocument(
       {
@@ -155,10 +362,10 @@ export class OperatorKnowledgeService {
       },
       cleanBody,
     );
-    writeFileAtomic(localMarkdownPath, fullMarkdown);
 
     const record: KnowledgeDocRecord = {
       id: docId,
+      ...(input.localOnly !== undefined ? { localOnly: input.localOnly } : {}),
       sourcePlatform: "manual",
       sourceType: "markdown",
       sourceUrl: "",
@@ -177,7 +384,7 @@ export class OperatorKnowledgeService {
       updatedAt: now,
     };
 
-    const saved = this.deps.store.saveKnowledgeDoc(record, cleanBody);
+    const saved = this.save(record, cleanBody, fullMarkdown);
     this.deps.onChanged?.();
     return {
       ...saved,
@@ -185,7 +392,11 @@ export class OperatorKnowledgeService {
     };
   }
 
-  async ingestUrl(input: OperatorIngestKnowledgeUrlInput): Promise<OperatorKnowledgeIngestResult> {
+  async ingestUrl(
+    input: OperatorIngestKnowledgeUrlInput,
+    caller?: KnowledgeCaller,
+  ): Promise<OperatorKnowledgeIngestResult> {
+    if (caller !== undefined) this.requireOwner(caller);
     const parsed = parseFeishuDocumentUrl(input.url);
     const existing = this.deps.store.findKnowledgeDocByRemote("feishu", parsed.token);
 
@@ -211,10 +422,16 @@ export class OperatorKnowledgeService {
     }
 
     const fetched = await this.deps.fetchFeishuDocument(parsed.normalizedUrl, input.channelId);
+    if (caller !== undefined) this.requireOwner(caller);
+    if (
+      this.deps.store.findKnowledgeDocByRemote("feishu", parsed.token)?.localMarkdownPath !==
+      existing?.localMarkdownPath
+    )
+      throw new Error("拉取期间本地文档已变更，请重试。");
     const docId = existing?.id ?? `kdoc_${randomUUID().slice(0, 12)}`;
     const now = nowIso();
     const purpose = input.purpose?.trim() ?? existing?.purpose ?? "";
-    const localMarkdownPath = existing?.localMarkdownPath || this.getMarkdownPath(docId);
+    const localMarkdownPath = this.getMarkdownPath(docId);
 
     const converted = convertFeishuDocxBlocksToMarkdown({
       blocks: fetched.blocks,
@@ -233,10 +450,9 @@ export class OperatorKnowledgeService {
       },
     });
 
-    writeFileAtomic(localMarkdownPath, converted.fullMarkdown);
-
     const record: KnowledgeDocRecord = {
       id: docId,
+      ...(input.localOnly !== undefined ? { localOnly: input.localOnly } : {}),
       sourcePlatform: "feishu",
       sourceType: fetched.sourceType,
       sourceUrl: fetched.sourceUrl,
@@ -256,7 +472,7 @@ export class OperatorKnowledgeService {
       updatedAt: now,
     };
 
-    const saved = this.deps.store.saveKnowledgeDoc(record, converted.markdownBody);
+    const saved = this.save(record, converted.markdownBody, converted.fullMarkdown);
     this.deps.onChanged?.();
 
     return {
@@ -269,7 +485,11 @@ export class OperatorKnowledgeService {
     };
   }
 
-  async refreshDoc(docId: string, channelId?: string): Promise<OperatorKnowledgeIngestResult> {
+  async refreshDoc(
+    docId: string,
+    channelId?: string,
+    caller?: KnowledgeCaller,
+  ): Promise<OperatorKnowledgeIngestResult> {
     const existing = this.deps.store.getKnowledgeDoc(docId);
     if (!existing) {
       throw new Error(`知识库文档不存在：${docId}`);
@@ -277,14 +497,17 @@ export class OperatorKnowledgeService {
     if (existing.sourcePlatform !== "feishu") {
       throw new Error(`文档来源为 ${existing.sourcePlatform}，暂不支持远端刷新。`);
     }
-    return this.ingestUrl({
-      url: existing.sourceUrl,
-      ...(channelId ? { channelId } : {}),
-      purpose: existing.purpose,
-      visibilityScope: existing.visibilityScope,
-      projectPath: existing.projectPath ?? null,
-      forceRefresh: true,
-    });
+    return this.ingestUrl(
+      {
+        url: existing.sourceUrl,
+        ...(channelId ? { channelId } : {}),
+        purpose: existing.purpose,
+        visibilityScope: existing.visibilityScope,
+        projectPath: existing.projectPath ?? null,
+        forceRefresh: true,
+      },
+      caller,
+    );
   }
 
   updateDocMeta(input: OperatorUpdateKnowledgeMetaInput): KnowledgeDocDetail {
@@ -296,7 +519,8 @@ export class OperatorKnowledgeService {
     const nextTitle = input.title?.trim() || existing.title;
     const nextPurpose = input.purpose !== undefined ? input.purpose.trim() : existing.purpose;
     const nextVisibility = input.visibilityScope ?? existing.visibilityScope;
-    const nextWritePolicy: KnowledgeWritePolicy = input.writePolicy ?? existing.writePolicy ?? "owner_confirm";
+    const nextWritePolicy: KnowledgeWritePolicy =
+      input.writePolicy ?? existing.writePolicy ?? "owner_confirm";
     const nextProjectPath =
       input.projectPath === null
         ? undefined
@@ -310,9 +534,7 @@ export class OperatorKnowledgeService {
       throw new Error("可见范围为「项目共享 (project_shared)」时必须绑定所属项目。");
     }
 
-    const rawDisk = fs.existsSync(existing.localMarkdownPath)
-      ? fs.readFileSync(existing.localMarkdownPath, "utf8")
-      : "";
+    const rawDisk = this.readDocDetail(existing.id).markdownContent;
     const { body } = splitKnowledgeMarkdownFrontmatter(rawDisk);
     const updatedAt = nowIso();
     const rebuilt = buildKnowledgeMarkdownDocument(
@@ -332,10 +554,10 @@ export class OperatorKnowledgeService {
       },
       body,
     );
-    writeFileAtomic(existing.localMarkdownPath, rebuilt);
 
     const updatedRecord: KnowledgeDocRecord = {
       ...existing,
+      localOnly: input.localOnly ?? existing.localOnly ?? false,
       title: nextTitle,
       purpose: nextPurpose,
       summary: body.trim() ? deriveKnowledgeSummary(body) : existing.summary,
@@ -348,7 +570,7 @@ export class OperatorKnowledgeService {
       delete updatedRecord.projectPath;
     }
 
-    const saved = this.deps.store.saveKnowledgeDoc(updatedRecord, body);
+    const saved = this.save(updatedRecord, body, rebuilt);
     this.deps.onChanged?.();
     return {
       ...saved,
@@ -361,9 +583,7 @@ export class OperatorKnowledgeService {
    * Feishu docx/wiki-docx with optimistic revision_id lock, then immediately syncs
    * the local organized Markdown file & SQLite FTS5 index.
    */
-  async writeToFeishu(
-    input: OperatorWriteKnowledgeFeishuInput,
-  ): Promise<OperatorWriteKnowledgeFeishuResult> {
+  async writeToFeishu(input: OperatorWriteKnowledgeFeishuInput): Promise<OperatorWriteKnowledgeFeishuResult> {
     if (!this.deps.writeFeishuDocument) {
       throw new Error("当前未配置飞书云文档写回能力（ExternalDocumentProvider.writeDocument 不可用）。");
     }
@@ -390,18 +610,22 @@ export class OperatorKnowledgeService {
     }
 
     const targetUrl =
-      input.mode === "create"
-        ? undefined
-        : (input.targetUrl?.trim() || existing?.sourceUrl || "").trim();
+      input.mode === "create" ? undefined : (input.targetUrl?.trim() || existing?.sourceUrl || "").trim();
     if (input.mode !== "create" && !targetUrl) {
       throw new Error(`模式为 ${input.mode} 时必须指定目标飞书文档链接或已绑定的知识库 docId。`);
     }
 
+    if (targetUrl) {
+      const known = this.deps.store.findKnowledgeDocByRemote(
+        "feishu",
+        parseFeishuDocumentUrl(targetUrl).token,
+      );
+      if ((known && known.id !== existing?.id) || (existing?.sourceUrl && targetUrl !== existing.sourceUrl))
+        throw new Error("写回链接与知识库文档不符，请核对绑定的 docId。");
+    }
     const title = (input.title?.trim() || existing?.title || "未命名文档").trim();
     const expectedRevisionId =
-      input.mode !== "create"
-        ? (input.expectedRevisionId ?? existing?.remoteRevision)
-        : undefined;
+      input.mode !== "create" ? (input.expectedRevisionId ?? existing?.remoteRevision) : undefined;
 
     const visibilityScope: MemoryVisibilityScope =
       input.visibilityScope ?? existing?.visibilityScope ?? "owner_only";
@@ -427,13 +651,18 @@ export class OperatorKnowledgeService {
       input.channelId,
     );
 
+    if (
+      existing &&
+      this.deps.store.getKnowledgeDoc(existing.id)?.localMarkdownPath !== existing.localMarkdownPath
+    )
+      throw new Error("飞书已写入，但本地资料已变更，请显式刷新。");
     const now = nowIso();
     const matchedRemote =
       existing && input.mode !== "create"
         ? existing
         : this.deps.store.findKnowledgeDocByRemote("feishu", written.remoteToken);
     const docId = matchedRemote?.id ?? `kdoc_${randomUUID().slice(0, 12)}`;
-    const localMarkdownPath = matchedRemote?.localMarkdownPath || this.getMarkdownPath(docId);
+    const localMarkdownPath = this.getMarkdownPath(docId);
     const purpose = input.purpose?.trim() ?? matchedRemote?.purpose ?? "";
     const writePolicy: KnowledgeWritePolicy =
       input.writePolicy ??
@@ -465,7 +694,6 @@ export class OperatorKnowledgeService {
       },
       finalLocalBody,
     );
-    writeFileAtomic(localMarkdownPath, fullMarkdown);
 
     const record: KnowledgeDocRecord = {
       id: docId,
@@ -488,7 +716,7 @@ export class OperatorKnowledgeService {
       updatedAt: now,
     };
 
-    const saved = this.deps.store.saveKnowledgeDoc(record, finalLocalBody);
+    const saved = this.save(record, finalLocalBody, fullMarkdown);
     this.deps.onChanged?.();
 
     return {
@@ -505,60 +733,68 @@ export class OperatorKnowledgeService {
   }
 
   deleteDoc(docId: string): { deleted: boolean } {
-    const removed = this.deps.store.deleteKnowledgeDoc(docId);
-    if (!removed) return { deleted: false };
-    try {
-      if (removed.localMarkdownPath && fs.existsSync(removed.localMarkdownPath)) {
-        fs.unlinkSync(removed.localMarkdownPath);
-      }
-    } catch {
-      // Ignore filesystem unlink error if already removed
-    }
+    const existing = this.deps.store.getKnowledgeDoc(docId);
+    if (!existing) return { deleted: false };
+    this.index.db
+      .prepare("INSERT OR IGNORE INTO operator_knowledge_files VALUES(?)")
+      .run(existing.localMarkdownPath);
+    this.deps.store.deleteKnowledgeDoc(docId);
+    this.failures.delete(docId);
+    this.recoverWrites();
+    this.vectors.schedule();
     this.deps.onChanged?.();
     return { deleted: true };
   }
 
-  /**
-   * Local-only FTS5 search with SQL-level visibilityScope enforcement.
-   * Never calls remote Feishu APIs.
-   */
+  // Local management preview. Model tools always pass a separately verified caller.
   searchLocal(input: OperatorSearchKnowledgeInput): KnowledgeDocRecord[] {
-    const effectivePrincipal = this.deps.store.getPrincipal(input.principalId ?? "owner");
-    if (!effectivePrincipal) throw new Error("知识库查询的成员身份已失效。");
-    const trimmed = input.query.trim();
-    const limit = Math.max(1, Math.min(20, input.limit ?? 10));
-    if (!trimmed) {
-      const all = this.deps.store.listKnowledgeDocs(limit * 3);
-      if (effectivePrincipal.role === "owner") return all.slice(0, limit);
-      const allowedSet = new Set(effectivePrincipal.allowedProjects);
-      return all
-        .filter(
-          (doc) =>
-            doc.visibilityScope === "external_safe" ||
-            (doc.visibilityScope === "project_shared" &&
-              doc.projectPath !== undefined &&
-              allowedSet.has(doc.projectPath)),
-        )
-        .slice(0, limit);
-    }
-    return this.deps.store.recallKnowledgeForPrincipal(effectivePrincipal, trimmed, limit);
+    return this.index.page(
+      knowledgeScope(this.principal(input.principalId ?? OWNER_PRINCIPAL_ID), input),
+      input,
+    ).docs;
   }
 
-  /**
-   * Local-only recall injected into TriageState.recalledKnowledge (and external reception).
-   * Strictly bounded and SQL-visibility filtered; zero remote network calls.
-   */
-  recallForTriage(
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects">,
-    query: string,
-    limit = 4,
-  ): TriageState["recalledKnowledge"] {
-    const docs = this.deps.store.recallKnowledgeForPrincipal(principal, query, limit);
-    return docs.map((doc) => ({
-      docId: doc.id,
-      title: doc.title,
-      purpose: doc.purpose || doc.sourceType,
-      snippet: doc.summary.slice(0, 220),
-    }));
+  async search(
+    caller: KnowledgeCaller,
+    input: OperatorSearchKnowledgeInput,
+    project?: string,
+    automatic = false,
+  ): Promise<KnowledgePage> {
+    const actor = this.principal(caller);
+    const scope = knowledgeScope(actor, input, project);
+    const result = await this.vectors.search(
+      input.query.trim(),
+      scope,
+      (input.cursor ?? 0) + (input.limit ?? 10) * 4,
+    );
+    const current = this.principal(caller);
+    if (
+      current.id !== actor.id ||
+      current.role !== actor.role ||
+      JSON.stringify(current.allowedProjects) !== JSON.stringify(actor.allowedProjects)
+    )
+      throw new Error("知识库权限已变更，请重新查询。");
+    const page = this.index.page(scope, input, [...result.hits], automatic);
+    return { ...page, mode: result.mode };
+  }
+
+  async recallForTriage(caller: KnowledgeCaller, query: string): Promise<TriageState["recalledKnowledge"]> {
+    if (!shouldRecallKnowledge(query)) return [];
+    const { docs } = await this.search(caller, { query, limit: 3 }, undefined, true);
+    const items: TriageState["recalledKnowledge"] = [];
+    for (const doc of docs) {
+      if (!doc.match) continue;
+      const item = {
+        docId: doc.id,
+        title: short(doc.title, 24),
+        purpose: "",
+        heading: short(doc.match.heading, 18),
+        reference: doc.match.reference,
+        snippet: doc.match.snippet,
+      };
+      if (Array.from(knowledgeLines([...items, item]).join("\n")).length > 555) break;
+      items.push(item);
+    }
+    return items;
   }
 }

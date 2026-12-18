@@ -8,6 +8,7 @@ import { resolveCandidateModelRequestRouteWithLimits } from "../src/main/candida
 import { createEcoSdkBridgeHandler } from "../src/main/eco-sdk-bridge";
 import { ModelsDevPricingCache } from "../src/main/models-dev-pricing-cache";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { removeTempDirectory } from "./helpers/temp-directory";
 
 async function withCandidate(
@@ -20,7 +21,7 @@ async function withCandidate(
 ) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-candidate-budget-"));
   try {
-    const store = await createProviderStore(path.join(dir, "eco.sqlite"));
+    const store = await createProviderStore(path.join(dir, "eco.sqlite"), testProviderCodec);
     const provider = store.saveProvider({
       name: "Budget test",
       baseUrl: "https://budget.test",

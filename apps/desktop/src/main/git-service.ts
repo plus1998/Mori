@@ -25,6 +25,8 @@ import type { AnthropicProxyRoute } from "./anthropic-proxy";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
 import { lookupCommitModelPricingHints } from "./billing-resolver";
 import { summarizeCommitMessage } from "./git-commit-message";
+import { GitCommitMessageError } from "./git-commit-generation";
+import { fingerprintGitCommitRoute } from "./git-commit-route-lock";
 import {
   checkoutGitBranch,
   collectCommitDiffContext,
@@ -88,13 +90,11 @@ export async function handleGitListCommitModelOptions(
     gitSettingsStore: GitSettingsStore;
     pricingCache: ModelsDevPricingCache;
   },
-  purpose: "general" | "approval" = "general",
 ): Promise<GitListCommitModelOptionsResult> {
   const providers = deps.providerStore.listProvidersWithSecrets();
   const candidates = listCommitMessageCandidateModels(
     providers,
     (providerId) => deps.providerStore.listStatelessModelCandidates(providerId),
-    purpose,
   );
   const hints =
     request.includePricing === false
@@ -156,46 +156,65 @@ export async function handleGitGenerateCommitMessage(
     pricingCache: ModelsDevPricingCache;
     run?: GitRunner;
     onCommitMessageDelta?: (text: string) => void;
+    signal?: AbortSignal;
+    fetcher?: typeof fetch;
   },
 ): Promise<GitGenerateCommitMessageResult> {
-  if (!request.modelSelection) requireCommitCandidateModelId(request.candidateModelId);
-  const { route, candidateModelId } = await resolveCommitProxyRoute({
-    ...(request.modelSelection ? { modelSelection: request.modelSelection } : {}),
-    ...(request.candidateModelId ? { candidateModelIdPreference: request.candidateModelId } : {}),
-    providerStore: deps.providerStore,
-  });
-  const run = deps.run ?? defaultGitRunner;
-  // Read staged, unstaged, and untracked diffs directly. Generation must not run `git add -A`:
-  // large untracked trees can make the dialog appear stuck and it changes the
-  // user's index before they have chosen to commit.
-  const context = await collectCommitDiffContext(request.workspacePath, request.includeUnstaged, run);
-  if (
-    !context.stagedNameStatus.trim() &&
-    !context.unstagedNameStatus?.trim() &&
-    !context.untrackedFiles?.length
-  ) {
-    throw new Error("没有可提交的变更。");
+  const checkCancellation = () => {
+    if (deps.signal?.aborted) throw new GitCommitMessageError("cancelled");
+  };
+  checkCancellation();
+  const resolveModel = async () => {
+    try {
+      return await resolveCommitProxyRoute({
+        ...(request.modelSelection ? { modelSelection: request.modelSelection } : {}),
+        ...(request.candidateModelId ? { candidateModelIdPreference: request.candidateModelId } : {}),
+        providerStore: deps.providerStore,
+      });
+    } catch {
+      checkCancellation();
+      throw new GitCommitMessageError("model_not_ready", "未指定或无法使用 Git 提交模型。");
+    }
+  };
+  const { route, candidateModelId } = await resolveModel();
+  const git = deps.run ?? defaultGitRunner;
+  const run: GitRunner = async (args, cwd) => {
+    checkCancellation();
+    const result = await git(args, cwd);
+    checkCancellation();
+    return result;
+  };
+  // Read without changing the index. Slow Git/file work must not trigger a model call after cancellation.
+  let context: Awaited<ReturnType<typeof collectCommitDiffContext>>;
+  try {
+    context = await collectCommitDiffContext(request.workspacePath, request.includeUnstaged, run);
+  } catch {
+    checkCancellation();
+    throw new GitCommitMessageError("git_read_failed");
+  }
+  checkCancellation();
+  if (!context.stagedNameStatus.trim() && !context.unstagedNameStatus?.trim() && !context.untrackedFiles?.length) {
+    throw new GitCommitMessageError("no_changes", "没有可提交的变更。");
+  }
+  const current = await resolveModel();
+  checkCancellation();
+  if (candidateModelId !== current.candidateModelId || fingerprintGitCommitRoute(route) !== fingerprintGitCommitRoute(current.route)) {
+    throw new GitCommitMessageError("model_not_ready");
   }
   const commitInstructions = deps.gitSettingsStore.get().commitMessageInstructions;
-  const message = await summarizeCommitMessage(
-    route,
-    context,
-    fetch,
-    commitInstructions,
-    deps.onCommitMessageDelta,
-  );
-  if (!message?.trim()) {
-    logUpstreamError("git-commit-message-failed", {
-      workspacePath: request.workspacePath,
-      candidateModelId,
-      modelId: route.modelId,
-      provider: route.provider.name,
-      stagedFiles: context.stagedNameStatus,
-      hasUnstaged: Boolean(context.unstagedNameStatus?.trim()),
-      untrackedFileCount: context.untrackedTotalCount ?? context.untrackedFiles?.length ?? 0,
-    });
-    throw new Error("模型未能生成有效的提交信息，请手动填写。");
+  let message: string;
+  try {
+    message = await summarizeCommitMessage(route, context, deps.fetcher, commitInstructions, deps.onCommitMessageDelta,
+      deps.signal ? { signal: deps.signal } : {});
+  } catch (error) {
+    if (error instanceof GitCommitMessageError) {
+      if (error.code !== "cancelled") logUpstreamError("git-commit-message-result", { code: error.code });
+      throw error;
+    }
+    checkCancellation();
+    throw new GitCommitMessageError("request_failed");
   }
+  checkCancellation();
   return {
     message,
     candidateModelId,
@@ -213,14 +232,13 @@ export async function handleGitCommit(
     gitSettingsStore: GitSettingsStore;
     pricingCache: ModelsDevPricingCache;
     run?: GitRunner;
+    fetcher?: typeof fetch;
   },
 ): Promise<GitCommitResult> {
   if (!request.message?.trim() && !request.modelSelection) {
     requireCommitCandidateModelId(request.candidateModelId);
   }
   const run = deps.run ?? defaultGitRunner;
-  await stageChanges(request.workspacePath, { includeUnstaged: request.includeUnstaged }, run);
-
   let message = request.message?.trim() ?? "";
   let generated = false;
   let candidateModelId: string | undefined;
@@ -234,6 +252,8 @@ export async function handleGitCommit(
     modelId = generatedResult.modelId;
   }
 
+  // An implicit draft must succeed before any Git mutation.
+  await stageChanges(request.workspacePath, { includeUnstaged: request.includeUnstaged }, run);
   const commitSha = await createCommit(request.workspacePath, message, run);
   return {
     commitSha,

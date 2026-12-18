@@ -1,6 +1,7 @@
 import { LoaderCircle, Mic, Send, X } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { AsrTranscribeRequest } from "../shared/ipc";
 import { isAsrAsyncTokenCurrent, nextAsrAsyncToken } from "./asr-async-token";
 import { downsampleToMono16k, encodePcm16Wav, MAX_ASR_SECONDS, wavToBase64 } from "./asr-audio";
 import { audioConstraintsForInputDevice, isAsrInputDeviceAvailable } from "./asr-input-devices";
@@ -86,7 +87,10 @@ export function useAsrRecorder({
   const streamRef = useRef<MediaStream | undefined>(undefined);
   const recorderRef = useRef<MediaRecorder | undefined>(undefined);
   const chunksRef = useRef<Blob[]>([]);
-  const profileIdRef = useRef<string | undefined>(undefined);
+  const bindingRef = useRef<Omit<AsrTranscribeRequest, "audioWavBase64" | "requestId"> | undefined>(
+    undefined,
+  );
+  const requestIdRef = useRef<string | undefined>(undefined);
   const startedAtRef = useRef(0);
   const timerRef = useRef<number | undefined>(undefined);
   const analyserRef = useRef<AnalyserNode | undefined>(undefined);
@@ -142,6 +146,18 @@ export function useAsrRecorder({
       return;
     }
     try {
+      // Check the current binding before opening the microphone. A stale settings page must not
+      // route a recording to a newly selected candidate while capture is in progress.
+      const selected = await window.eco?.getAsrSettings();
+      if (!isCurrentSession()) return;
+      if (
+        selected?.profileId !== capturedProfileId ||
+        !selected.hasApiKey ||
+        !selected.candidateModelId ||
+        !selected.targetId
+      ) {
+        throw new Error(t("asr.candidateUnavailable"));
+      }
       if (capturedInputDeviceId) {
         const devices = await navigator.mediaDevices.enumerateDevices();
         if (!isCurrentSession()) return;
@@ -166,7 +182,11 @@ export function useAsrRecorder({
       streamRef.current = localStream;
       recorderRef.current = localRecorder;
       chunksRef.current = [];
-      profileIdRef.current = capturedProfileId;
+      bindingRef.current = {
+        profileId: capturedProfileId,
+        candidateModelId: selected.candidateModelId,
+        targetId: selected.targetId,
+      };
       sendAfterTranscriptionRef.current = false;
       startedAtRef.current = Date.now();
       levelHistoryRef.current = Array.from({ length: 48 }, () => 0);
@@ -256,6 +276,9 @@ export function useAsrRecorder({
   }
 
   async function finish(recorder: MediaRecorder, cleanupOnce: () => void) {
+    const token = sessionTokenRef.current;
+    const current = () => isAsrAsyncTokenCurrent(token, sessionTokenRef.current, mountedRef.current);
+    const binding = bindingRef.current;
     const chunks = chunksRef.current.slice();
     const send = sendAfterTranscriptionRef.current;
     releaseCaptureResources();
@@ -265,24 +288,29 @@ export function useAsrRecorder({
       const context = new AudioContext();
       audioContextsRef.current.push(context);
       const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+      if (!current()) return;
       if (!decoded.length || !decoded.numberOfChannels) throw new Error(t("asr.error.empty"));
       const wav = encodePcm16Wav(downsampleToMono16k(decoded));
-      const profileId = profileIdRef.current;
-      if (!profileId) throw new Error(t("asr.error.noActiveProfile"));
+      if (!binding) throw new Error(t("asr.error.noActiveProfile"));
+      const requestId = crypto.randomUUID();
+      requestIdRef.current = requestId;
       const result = await window.eco?.transcribeAsr({
+        ...binding,
+        requestId,
         audioWavBase64: wavToBase64(wav),
-        profileId,
       });
+      if (!current()) return;
       if (!result?.text) throw new Error(t("asr.error.emptyResult"));
       if (mountedRef.current) {
         if (send) onSendText(result.text);
         else onText(result.text);
       }
     } catch (caught) {
-      if (mountedRef.current) reportAsrError(onError, caught, t("asr.error.transcribe"));
+      if (current()) reportAsrError(onError, caught, t("asr.error.transcribe"));
     } finally {
-      cleanupOnce();
-      if (mountedRef.current) {
+      if (current()) {
+        requestIdRef.current = undefined;
+        cleanupOnce();
         setBusy(false);
       }
     }
@@ -374,7 +402,10 @@ export function useAsrRecorder({
     }
     releaseCaptureResources();
     recorderRef.current = undefined;
-    profileIdRef.current = undefined;
+    const requestId = requestIdRef.current;
+    requestIdRef.current = undefined;
+    if (requestId) void window.eco?.cancelAsrTranscription?.(requestId).catch(() => {});
+    bindingRef.current = undefined;
     chunksRef.current = [];
     levelHistoryRef.current = Array.from({ length: 48 }, () => 0);
     displayLevelRef.current = 0;
@@ -477,7 +508,6 @@ export function AsrVoiceComposer({ session }: { session: AsrRecorderSession }) {
         title={t("asr.cancel")}
         aria-label={t("asr.cancel")}
         onClick={session.cancel}
-        disabled={finishing}
       >
         <X size={20} strokeWidth={2.2} />
       </button>

@@ -1,14 +1,12 @@
-import { moriOperatorUiText } from "./mori-ui-copy";
-import { FeishuRooms } from "./FeishuRooms";
-import { NewWorkAssistant } from "./WorkIdentity";
-import { WorkPortrait } from "./WorkPortrait";
+import { KnowledgeAssistant } from "./MoriKnowledgeCitations";
+import { FileShareHost } from "./FileSharePanel";
 import {
   Activity,
   ArrowDown,
   ArrowLeft,
-  Bot,
   ArrowUp,
   BookOpen,
+  Bot,
   Brain,
   Check,
   ChevronDown,
@@ -46,6 +44,7 @@ import { QRCodeSVG } from "qrcode.react";
 import {
   type CSSProperties,
   type ReactNode,
+  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -59,14 +58,9 @@ import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { moriBrowserScopeId } from "../shared/browser";
 import type { BrowserSelection } from "../shared/browser-selection";
-import type { FollowUpDeliveryMode, ThreadPendingFollowUp } from "../shared/ipc";
 import type { IMPlatform } from "../shared/im-channel";
 import type { OperatorSnapshot } from "../shared/im-operator";
-import {
-  type AssistantProfileSummary,
-  PERSONAL_ASSISTANT_ID,
-} from "../shared/mori-assistants";
-import { evaluateOperatorSetupReadiness } from "../shared/operator-setup-readiness";
+import type { FollowUpDeliveryMode, ThreadPendingFollowUp } from "../shared/ipc";
 import {
   DEFAULT_MORI_ASSISTANT_SETTINGS,
   EGO_LITE_GUIDE_URL,
@@ -75,14 +69,19 @@ import {
   type MoriMcpApprovalMode,
   moriPetSize,
 } from "../shared/mori-assistant";
+import { type AssistantProfileSummary, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
 import { type MoriPetAsset, type MoriPetHitMap, type MoriPetList, moriPetHitTest } from "../shared/mori-pet";
 import { type MoriPetReaction, moriPetAction, moriPetActionState } from "../shared/mori-pet-actions";
+import { evaluateOperatorSetupReadiness } from "../shared/operator-setup-readiness";
+import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
+import { AssistantHarnessModel, AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
+import { AssistantSubtasks, canDirect, latestDelivery } from "./AssistantSubtasks";
 import { BROWSER_SELECTION_INSERT_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import { ComposerFloatingLoading } from "./ComposerFloatingLoading";
 import { ComposerFloatingSettings } from "./ComposerFloatingSettings";
 import { useComposerIconOnlyToolbar } from "./ComposerHoverTooltip";
-import { AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
+import { WORKSPACE_FILE_REFERENCE_EVENT, type WorkspaceFileReference } from "./workspace-file-reference";
 import { formatComposerModelName } from "./ComposerModelLabel";
 import { ComposerSkillsInput, type ComposerSkillsInputHandle } from "./ComposerSkillsInput";
 import { ComposerSurface } from "./ComposerSurface";
@@ -91,7 +90,6 @@ import {
   ConversationWorkspaceLayout,
   type ConversationWorkspaceLayoutOptions,
 } from "./ConversationWorkspaceLayout";
-import { assistantModelPatch } from "./mori-assistant-model";
 import {
   SettingsButton,
   SettingsInput,
@@ -113,13 +111,15 @@ import {
   type ConversationV2RendererState,
   installConversationV2Bootstrap,
 } from "./conversation-v2-renderer-state";
+import { FeishuRooms } from "./FeishuRooms";
 import { FloatingConversationShell } from "./FloatingConversation";
 import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
-import { useComposerInputOverlaysHeight } from "./use-composer-input-overlays-height";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { shortcutMatches, useKeyboardShortcuts } from "./keyboard-shortcuts";
 import { LazyActivityLogView, LazyOpenAIAccountsPanel } from "./lazy-app-panels";
-import { MoriAvatar } from "./MoriAvatar";
+import { petAvatar } from "../shared/mori-avatar";
+import { MoriAssistantAvatar, MoriAvatar } from "./MoriAvatar";
+import { WorkAvatarSettings } from "./WorkAvatarSettings";
 import { MoriAvatarSettings } from "./MoriAvatarSettings";
 import { type FeishuSettingsHandle, MoriOperatorFeishuSettings } from "./MoriOperatorFeishuSettings";
 import { MoriOperatorInspector } from "./MoriOperatorInspector";
@@ -134,11 +134,13 @@ import { MoriOperatorWorkTrackerTab } from "./MoriOperatorWorkTrackerTab";
 import { MoriPersonalSetupWizard } from "./MoriPersonalSetupWizard";
 import { MoriPetSettings } from "./MoriPetSettings";
 import { MoriPetSprite } from "./MoriPetSprite";
-import { MoriWorkHome } from "./MoriWorkHome";
 import { MoriScheduledCards } from "./MoriScheduledCards";
 import { MoriSkillsSettings } from "./MoriSkillsSettings";
 import { MoriVaultSavePromptCard, MoriVaultSettings } from "./MoriVaultSettings";
+import { MoriWorkHome } from "./MoriWorkHome";
+import { assistantModelPatch } from "./mori-assistant-model";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { startPointerDragSession } from "./pointer-drag-session";
 import { APP_THEME_STORAGE_KEY, readStoredAppTheme, resolveAppTheme, subscribeToSystemTheme } from "./theme";
 import {
@@ -147,12 +149,21 @@ import {
   THINKING_DISPLAY_STORAGE_KEY,
   type ThinkingDisplayMode,
 } from "./thinking-display-preferences";
+import { useComposerInputOverlaysHeight } from "./use-composer-input-overlays-height";
+import { NewWorkAssistant } from "./WorkIdentity";
+import { WorkPortrait } from "./WorkPortrait";
 import { WorkspacePanelSection } from "./WorkspaceFloatingCards";
 import "./mori-assistant.css";
 
 function desktopApi() {
   if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
   return window.eco;
+}
+
+function AssistantWelcomePortrait({ personal, settings }: { personal: boolean; settings: MoriAssistantSettings }) {
+  return personal
+    ? <MoriAvatar avatar={petAvatar(settings.avatar)} size={60} animated />
+    : <WorkPortrait name={settings.name} avatar={settings.avatar} size={60} />;
 }
 
 function useAssistantsRegistry() {
@@ -351,7 +362,7 @@ function MoriAppearanceSettings({
       ) : null}
       <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.assistantAvatar")}>
         <MoriAvatarSettings
-          value={settings.avatar}
+          value={petAvatar(settings.avatar)}
           onChange={(value) => onPatch("avatar", value)}
           petList={petList}
           onRefreshPets={refreshPets}
@@ -541,6 +552,9 @@ export function MoriAssistantSettingsPanel({
     }
   }, [initialWizardOpen, wizardRequestNonce]);
   const [settings, setSettings] = useState<MoriAssistantSettings>();
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const agentOptions = useAssistantAgentSettings(settings);
+  const { needsModelSettings } = agentOptions;
   const [tab, setTab] = useState<MoriAssistantSettingsTab>(initialTab ?? "conversation");
   useEffect(() => {
     if (initialTab) {
@@ -735,18 +749,19 @@ export function MoriAssistantSettingsPanel({
   if (!settings || !snapshot) return <p role="status">{error || "正在读取助手设置…"}</p>;
   const custom = settings.modelSource === "custom";
   const selectedProvider = snapshot.customProviders.find((provider) => provider.id === settings.providerId);
-  const missingAccount = settings.enabled && !custom && !settings.accountIds.length;
+  const missingAccount = needsModelSettings && settings.enabled && !custom && !settings.accountIds.length;
   const unavailableAccountIds = settings.accountIds.filter(
     (id) => !snapshot.accounts.some((account) => account.id === id),
   );
   const missingProvider = custom && !selectedProvider;
   const invalid =
     missingAccount ||
-    (settings.enabled && !custom && unavailableAccountIds.length > 0) ||
-    (settings.enabled && missingProvider) ||
+    agentOptions.invalid ||
+    (needsModelSettings && settings.enabled && !custom && unavailableAccountIds.length > 0) ||
+    (needsModelSettings && settings.enabled && missingProvider) ||
     !settings.model.trim() ||
     !settings.name.trim();
-  const locked = busy || running;
+  const locked = busy || running || avatarBusy;
   const isFeishuTab = tab === "feishu";
   const isIndependentTab = INDEPENDENT_SETTINGS_TABS.has(tab);
   const anyUnsaved = dirty || (isFeishuTab && feishuForm.canSave);
@@ -788,7 +803,12 @@ export function MoriAssistantSettingsPanel({
           ).length,
         },
         { id: "memory", label: "记忆库", icon: Brain, badge: operatorSnapshot?.memories.length },
-        { id: "knowledge", label: "知识库", icon: BookOpen, badge: operatorSnapshot?.knowledgeDocs.length },
+        {
+          id: "knowledge",
+          label: "知识库",
+          icon: BookOpen,
+          badge: operatorSnapshot?.knowledgeIndex?.total ?? operatorSnapshot?.knowledgeDocs.length,
+        },
       ],
     },
     {
@@ -1001,12 +1021,20 @@ export function MoriAssistantSettingsPanel({
         <div className="mori-settings-pane">
           <div ref={settingsPaneScrollRef} className="mori-settings-pane-scroll">
             {running ? (
-              <p className="mori-notice" role="status">
+              <p className="mori-settings-notice" role="status">
                 {t("moriUi.moriAssistant.busySettings")}
               </p>
             ) : null}
             <fieldset disabled={locked}>
               {tab === "conversation" ? (
+                  <>
+                    <AssistantAgentSettings
+                      snapshot={snapshot}
+                      settings={settings}
+                      options={agentOptions}
+                      patch={patch}
+                    />
+                    {needsModelSettings && (
                 <>
                   <SettingsSection
                     className="mori-settings-section"
@@ -1193,6 +1221,8 @@ export function MoriAssistantSettingsPanel({
                     </SettingsSection>
                   ) : null}
                 </>
+                    )}
+                  </>
               ) : null}
               {tab === "appearance" ? <MoriAppearanceSettings settings={settings} onPatch={patch} /> : null}
               {tab === "preferences" ? (
@@ -1200,6 +1230,17 @@ export function MoriAssistantSettingsPanel({
                   className="mori-settings-section"
                   title={<>{t("moriUi.moriAssistant.preferences")}</>}
                 >
+                  {!isPersonal && (
+                    <WorkAvatarSettings
+                      key={effectiveAssistantId}
+                      name={settings.name}
+                      value={settings.avatar}
+                      disabled={locked}
+                      onBusyChange={setAvatarBusy}
+                      onChange={(value) => patch("avatar", value)}
+                    />
+                  )}
+                    {needsModelSettings && (
                   <AssistantModelField
                     settings={settings}
                     snapshot={snapshot}
@@ -1210,6 +1251,7 @@ export function MoriAssistantSettingsPanel({
                       setError("");
                     }}
                   />
+                    )}
                   <p className="mori-workspace-note">
                     <FolderOpen size={14} />
                     <span title={snapshot.workspacePath}>{snapshot.workspacePath}</span>
@@ -1331,10 +1373,6 @@ export function MoriAssistantSettingsPanel({
                       </label>
                     </div>
                   ) : null}
-                  {!isPersonal && <details className="mori-personality">
-                    <summary>{moriOperatorUiText("助理头像")}<ChevronDown size={14} /></summary>
-                    <MoriAvatarSettings workName={settings.name} value={settings.avatar} onChange={value => patch("avatar", value)} />
-                  </details>}
                   <details className="mori-personality" open={!isPersonal}>
                     <summary>
                       {t("moriUi.moriAssistant.nameAndInstructions")}
@@ -1705,6 +1743,7 @@ export function MoriAssistantSettingsPanel({
                 />
               ) : tab === "knowledge" ? (
                 <MoriOperatorKnowledgeTab
+                  onOpenMemory={() => setTab("memory")}
                   assistantId={effectiveAssistantId}
                   assistantKind={isPersonal ? "personal" : "work"}
                   snapshot={operatorSnapshot}
@@ -1822,6 +1861,10 @@ const taskStatus = {
   idle: "空闲",
 };
 
+const LazyFileViewer = lazy(() =>
+  import("./WorkspaceFileViewer").then(({ WorkspaceFileViewer }) => ({ default: WorkspaceFileViewer })),
+);
+
 const EMPTY_MORI_SKILLS = new Map();
 
 /** The standalone pet window has no workspace cards, feed panel split or main-window
@@ -1848,6 +1891,7 @@ export function MoriAssistantPanel({
   cardsControl = null,
   browserFullscreen = false,
   onBrowserEnabledChange,
+  onWorkspaceChange,
 }: {
   assistantId?: string;
   onActiveAssistantChange?: (assistantId: string) => void;
@@ -1863,6 +1907,7 @@ export function MoriAssistantPanel({
   cardsControl?: ReactNode;
   browserFullscreen?: boolean;
   onBrowserEnabledChange?: (enabled: boolean) => void;
+  onWorkspaceChange?: (workspace: { id: string; path: string }) => void;
 }) {
   const { t } = useTranslation();
   useKeyboardShortcuts();
@@ -1911,6 +1956,22 @@ export function MoriAssistantPanel({
   };
 
   const { snapshot, error, setError, refresh } = useAssistant(true, activeAssistantId);
+  const workspaceId = snapshot?.assistantId ?? PERSONAL_ASSISTANT_ID;
+  const workspacePath = snapshot?.workspacePath;
+  useLayoutEffect(() => {
+    if (workspacePath) onWorkspaceChange?.({ id: workspaceId, path: workspacePath });
+  }, [onWorkspaceChange, workspaceId, workspacePath]);
+  // The standalone window has no App task drawer to receive file links.
+  const [floatingFile, setFloatingFile] = useState<WorkspaceFileReference & { requestId: number }>();
+  useEffect(() => {
+    if (!floating) return;
+    const openFile = (event: Event) => {
+      const reference = (event as CustomEvent<WorkspaceFileReference>).detail;
+      if (reference?.path) setFloatingFile(current => ({ ...reference, requestId: (current?.requestId ?? 0) + 1 }));
+    };
+    window.addEventListener(WORKSPACE_FILE_REFERENCE_EVENT, openFile);
+    return () => window.removeEventListener(WORKSPACE_FILE_REFERENCE_EVENT, openFile);
+  }, [floating]);
   const browserEnabled = snapshot?.settings.builtInBrowserEnabled ?? false;
   useEffect(() => {
     onBrowserEnabledChange?.(browserEnabled);
@@ -1999,6 +2060,29 @@ export function MoriAssistantPanel({
   );
   const remoteDraft = snapshot?.draft;
   const sessionId = snapshot?.currentThreadId;
+  const [workerTarget, setWorkerTarget] = useState<{
+    assistantId: string;
+    threadId: string;
+    taskId: string;
+    runId: string;
+    title: string;
+  }>();
+  const [workerDrafts, setWorkerDrafts] = useState<Record<string, string>>({});
+  const [sendingToWorkers, setSendingToWorkers] = useState<string[]>([]);
+  const directed =
+    workerTarget && workerTarget.assistantId === activeAssistantId && workerTarget.threadId === sessionId
+      ? workerTarget
+      : undefined;
+  const directedTask = directed
+    ? snapshot?.subtasks?.find((t) => t.taskId === directed.taskId && t.runId === directed.runId)
+    : undefined;
+  const targetUnavailable = Boolean(directed && (!directedTask || !canDirect(directedTask)));
+  const delivery = directedTask && latestDelivery(directedTask);
+  const workerSending = !!directed && sendingToWorkers.includes(directed.runId);
+  const workerDraft = directed ? (workerDrafts[directed.runId] ?? "") : "";
+  useEffect(() => {
+    setWorkerTarget(undefined);
+  }, [activeAssistantId, sessionId]);
   const previousSession = useRef<string | undefined>(undefined);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -2228,6 +2312,10 @@ export function MoriAssistantPanel({
     [],
   );
   const addImages = async (files: File[]) => {
+    if (directed) {
+      setError("分身定向消息只支持文字。");
+      return;
+    }
     if (!snapshot?.settings.enabled || sending || sessionBusy) return;
     const revision = attachmentRevision.current;
     try {
@@ -2403,6 +2491,33 @@ export function MoriAssistantPanel({
     }
   };
   const send = async (deliveryOverride?: FollowUpDeliveryMode) => {
+    if (directed) {
+      if (workerSending || !workerDraft.trim() || !snapshot?.settings.enabled || sessionBusy) return;
+      if (targetUnavailable) {
+        setError("指定分身当前无法插话。草稿已保留，未发送给本体。");
+        return;
+      }
+      setSendingToWorkers((ids) => [...ids, directed.runId]);
+      setError("");
+      try {
+        await desktopApi().moriAssistantSubtask(activeAssistantId, {
+          taskId: directed.taskId,
+          runId: directed.runId,
+          action: "steer",
+          commandId: crypto.randomUUID(),
+          text: workerDraft,
+        });
+        setWorkerDrafts((prev) =>
+          prev[directed.runId] === workerDraft ? { ...prev, [directed.runId]: "" } : prev,
+        );
+        await refresh();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSendingToWorkers((ids) => ids.filter((id) => id !== directed.runId));
+      }
+      return;
+    }
     if (editingFollowUpId) {
       await saveEditingFollowUp();
       return;
@@ -2601,12 +2716,12 @@ export function MoriAssistantPanel({
     <div className="activity-feed">
       <div className="activity-messages-shell">
         <div className="activity-messages mori-messages" ref={setFeedRef} tabIndex={0}>
-          <div className="activity-feed-content">
+          <div className="activity-feed-content" data-markdown-workspace={workspacePath}>
             {!snapshot && !error ? <p role="status">{t("moriUi.moriAssistant.loading")}</p> : null}
             {snapshot && !snapshot.settings.enabled && !hasFeedContent ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
-                  {isPersonalAssistant ? <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated /> : <WorkPortrait name={snapshot.settings.name} avatar={snapshot.settings.avatar} size={60} />}
+                  <AssistantWelcomePortrait personal={isPersonalAssistant} settings={snapshot.settings} />
                 </span>
                 <h2>
                   {isPersonalAssistant
@@ -2665,7 +2780,7 @@ export function MoriAssistantPanel({
             {snapshot?.settings.enabled && !hasFeedContent ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
-                  <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated />
+                  <AssistantWelcomePortrait personal={isPersonalAssistant} settings={snapshot.settings} />
                 </span>
                 <h2>{t("moriUi.moriAssistant.todayPrompt")}</h2>
                 <p>{t("moriUi.moriAssistant.todayHint")}</p>
@@ -2749,6 +2864,7 @@ export function MoriAssistantPanel({
             )}
             {conversationFeed && hasFeedContent ? (
               <Suspense fallback={null}>
+                <KnowledgeAssistant.Provider value={activeAssistantId}>
                 <LazyActivityLogView
                   key={sessionId}
                   conversationV2={conversationFeed}
@@ -2762,6 +2878,7 @@ export function MoriAssistantPanel({
                   onComposerAgentSilenceChange={setComposerAgentSilenceVisible}
                   onFeedEndAnchorChange={handleFeedEndAnchorChange}
                 />
+                </KnowledgeAssistant.Provider>
               </Suspense>
             ) : null}
             {error || snapshot?.error ? (
@@ -2788,7 +2905,10 @@ export function MoriAssistantPanel({
   );
   /* The floating window is only 360-430px wide: the model picker moves into the
    * same above-input popover the maximized task panel uses, keeping the draft wide. */
-  const mainModelPicker = (
+  const harnessModel = settings && settings.agent !== "codex" ? (
+    <AssistantHarnessModel settings={settings} />
+  ) : null;
+  const mainModelPicker = harnessModel ?? (
     <AssistantModelPicker
       anchorRef={composer}
       settings={settings}
@@ -2799,23 +2919,28 @@ export function MoriAssistantPanel({
       onSelect={(choice) => updateConfig(assistantModelPatch(choice, configRef.current?.accountIds ?? []))}
     />
   );
-  const hasComposerContent = Boolean(draft.trim() || attachments.length);
-  const composerActionMode = editingFollowUpId
-    ? "save-follow-up"
-    : busy
-      ? hasComposerContent
-        ? "queue"
-        : "stop"
-      : "send";
-  const composerActionBusy = composerActionMode === "stop" ? stopping : sending;
+  const hasComposerContent = directed
+    ? Boolean(workerDraft.trim())
+    : Boolean(draft.trim() || attachments.length);
+  const composerActionMode = directed
+    ? "send"
+    : editingFollowUpId
+      ? "save-follow-up"
+      : busy
+        ? hasComposerContent
+          ? "queue"
+          : "stop"
+        : "send";
+  const composerActionBusy = directed ? workerSending : composerActionMode === "stop" ? stopping : sending;
   const composerActionDisabled =
     composerActionMode === "stop"
       ? stopping
       : composerActionMode === "save-follow-up"
         ? !draft.trim() || sending
-        : !hasComposerContent || sending || sessionBusy || !settings?.enabled;
-  const composerActionLabel =
-    composerActionMode === "stop"
+        : targetUnavailable || !hasComposerContent || composerActionBusy || sessionBusy || !settings?.enabled;
+  const composerActionLabel = directed
+    ? "发给分身 " + directed.title
+    : composerActionMode === "stop"
       ? stopping
         ? t("thread.action.stopping")
         : t("moriUi.moriAssistant.stopAndCancelQueue")
@@ -2936,11 +3061,50 @@ export function MoriAssistantPanel({
             if (!event.currentTarget.contains(event.relatedTarget)) editorFocused.current = false;
           }}
         >
+          {!!snapshot?.subtasks?.length && (
+            <AssistantSubtasks
+              key={activeAssistantId + ":" + sessionId}
+              tasks={snapshot.subtasks}
+              enabled={snapshot.settings.subtasksEnabled}
+              targetRunId={directed?.runId}
+              onTarget={(task) => {
+                if (editingFollowUpId) {
+                  setError("请先保存或取消正在编辑的排队消息。");
+                  return;
+                }
+                setWorkerTarget({
+                  assistantId: activeAssistantId,
+                  threadId: task.threadId,
+                  taskId: task.taskId,
+                  runId: task.runId,
+                  title: task.title,
+                });
+                requestAnimationFrame(() => editor.current?.focus());
+              }}
+              control={async (input) => {
+                await desktopApi().moriAssistantSubtask(activeAssistantId, input);
+                await refresh();
+              }}
+            />
+          )}
+          {directed && (
+            <div className="ma-target" data-unavailable={targetUnavailable}>
+              <Bot size={16} aria-hidden />
+              <strong title={directed.title}>{targetUnavailable ? "暂停发送" : "发给分身"} · {directed.title}</strong>
+              <small role="status" title={directed.taskId}>
+                {targetUnavailable ? "当前无法插话，草稿已保留" : workerSending ? "发送中" : delivery ?? directedTask?.progress}
+              </small>
+              <SettingsButton onClick={() => {
+                setWorkerTarget(undefined);
+                requestAnimationFrame(() => editor.current?.focus());
+              }}>{t("moriUi.assistant.back")}</SettingsButton>
+            </div>
+          )}
           <div className="composer-input-stack">
-            {composerAgentSilenceVisible && !pendingInput && queuedFollowUps.length === 0 ? (
+            {!directed && composerAgentSilenceVisible && !pendingInput && queuedFollowUps.length === 0 ? (
               <ComposerFloatingLoading />
             ) : null}
-            {queuedFollowUps.length > 0 ? (
+            {!directed && queuedFollowUps.length > 0 ? (
               <div ref={composerInputOverlaysRef} className="composer-input-overlays">
                 <FollowUpQueuePanel
                   variant={floating ? "floating" : "default"}
@@ -2975,20 +3139,26 @@ export function MoriAssistantPanel({
             >
               <div className="composer-primary">
                 <ComposerAttachmentStrip
-                  attachments={attachments}
+                  attachments={directed ? [] : attachments}
                   onRemove={removeImage}
                   removeDisabled={sending}
                 />
                 <ComposerSkillsInput
                   ref={editor}
-                  key={sessionId}
-                  value={draft}
-                  onChange={changeDraft}
+                  key={directed?.runId ?? sessionId}
+                  value={directed ? workerDraft : draft}
+                  onChange={
+                    directed
+                      ? (text) => setWorkerDrafts((prev) => ({ ...prev, [directed.runId]: text }))
+                      : changeDraft
+                  }
                   skillsByName={EMPTY_MORI_SKILLS}
                   placeholder={
-                    editingFollowUpId
-                      ? t("thread.composer.editFollowUp")
-                      : t("moriUi.moriAssistant.messageLabel")
+                    directed
+                      ? targetUnavailable ? "暂时无法发送，草稿已保留" : "向 " + directed.title + " 追加文字要求"
+                      : editingFollowUpId
+                        ? t("thread.composer.editFollowUp")
+                        : t("moriUi.moriAssistant.messageLabel")
                   }
                   disabled={!settings?.enabled || sessionBusy}
                   onPaste={(event) => {
@@ -3012,7 +3182,12 @@ export function MoriAssistantPanel({
                       editor.current?.insertNewline();
                       return;
                     }
-                    if (busy && !editingFollowUpId && shortcutMatches(event, "composer-opposite")) {
+                    if (
+                      !directed &&
+                      busy &&
+                      !editingFollowUpId &&
+                      shortcutMatches(event, "composer-opposite")
+                    ) {
                       event.preventDefault();
                       const opposite: FollowUpDeliveryMode =
                         followUpDeliveryMode === "queue" ? "steer" : "queue";
@@ -3031,7 +3206,13 @@ export function MoriAssistantPanel({
                       type="button"
                       className="composer-plus-trigger"
                       onClick={() => imageInput.current?.click()}
-                      disabled={!settings?.enabled || sending || sessionBusy || Boolean(editingFollowUpId)}
+                      disabled={
+                        Boolean(directed) ||
+                        !settings?.enabled ||
+                        sending ||
+                        sessionBusy ||
+                        Boolean(editingFollowUpId)
+                      }
                       title={t("composer.plus.image")}
                       aria-label={t("composer.plus.image")}
                     >
@@ -3053,7 +3234,11 @@ export function MoriAssistantPanel({
                   </div>
                   <div className="composer-footer-spacer" aria-hidden />
                   <div className="composer-footer-actions">
-                    {floating ? (
+                    {directed ? (
+                      <small className="ma-worker-model">
+                        {directedTask ? [directedTask.profile ?? directedTask.agent, directedTask.model].filter(Boolean).join(" · ") : "轮次已结束"}
+                      </small>
+                    ) : floating ? (
                       <ComposerFloatingSettings>{mainModelPicker}</ComposerFloatingSettings>
                     ) : (
                       mainModelPicker
@@ -3111,7 +3296,7 @@ export function MoriAssistantPanel({
         : busy
           ? "running"
           : "ready";
-    const modelSummary = settings?.model
+    const modelSummary = harnessModel ?? (settings?.model
       ? [
           formatComposerModelName(settings.model),
           settings.modelSource === "chatgpt"
@@ -3120,7 +3305,7 @@ export function MoriAssistantPanel({
         ]
           .filter(Boolean)
           .join(" · ")
-      : undefined;
+      : undefined);
     const floatingStatusText = stopping
       ? "正在停止…"
       : snapshot?.status === "waiting"
@@ -3144,10 +3329,13 @@ export function MoriAssistantPanel({
       });
     return (
       <div className="codex-main mori-panel mori-floating-window">
-        {embeddedSettingsOpen ? (
+        {embeddedSettingsOpen || floatingFile ? (
           <div className="mori-embedded-settings">
             <div className="mori-embedded-settings-bar">
-              <SettingsButton variant="ghost" type="button" onClick={() => setEmbeddedSettingsOpen(false)}>
+              <SettingsButton variant="ghost" type="button" onClick={() => {
+                setFloatingFile(undefined);
+                setEmbeddedSettingsOpen(false);
+              }}>
                 <ArrowLeft strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
                 {t("moriUi.moriAssistant.backToChat")}
               </SettingsButton>
@@ -3162,10 +3350,21 @@ export function MoriAssistantPanel({
               </button>
             </div>
             <div className="mori-embedded-settings-body">
-              <MoriAssistantSettingsPanel
-                assistantId={activeAssistantId}
-                onDone={() => setEmbeddedSettingsOpen(false)}
-              />
+              {floatingFile && workspacePath ? (
+                <Suspense fallback={<span>{t("fileBrowser.loadingPreview")}</span>}>
+                  <LazyFileViewer
+                    workspacePath={workspacePath}
+                    target={floatingFile}
+                    onViewedFileChange={setFloatingFile}
+                    readOnly
+                  />
+                </Suspense>
+              ) : (
+                <MoriAssistantSettingsPanel
+                  assistantId={activeAssistantId}
+                  onDone={() => setEmbeddedSettingsOpen(false)}
+                />
+              )}
             </div>
           </div>
         ) : (
@@ -3177,8 +3376,10 @@ export function MoriAssistantPanel({
             title={currentSession?.title ?? snapshot?.settings.name ?? "Mori"}
             leading={
               <span className="mori-mark is-compact">
-                <MoriAvatar
-                  avatar={snapshot?.settings.avatar}
+                {!isPersonalAssistant
+                  ? <WorkPortrait name={snapshot?.settings.name ?? activeAssistantProfile?.name ?? ""} avatar={snapshot?.settings.avatar} size={22} />
+                  : <MoriAvatar
+                  avatar={petAvatar(snapshot?.settings.avatar)}
                   size={22}
                   animated
                   mood={
@@ -3190,7 +3391,7 @@ export function MoriAssistantPanel({
                           ? "thinking"
                           : "idle"
                   }
-                />
+                />}
               </span>
             }
             status={floatingStatus}
@@ -3374,7 +3575,7 @@ export function MoriAssistantPanel({
                         onClick={() => void selectAssistant(item.id)}
                       >
                         {item.kind === "personal" ? (
-                          <User size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                          <MoriAssistantAvatar size={22} />
                         ) : (
                           <WorkPortrait name={item.name} avatar={item.avatar} size={22} />
                         )}
@@ -3559,7 +3760,7 @@ export function MoriAssistantPanel({
             <span className="mori-mark">
               {!isPersonalAssistant ? <WorkPortrait name={snapshot?.settings.name ?? activeAssistantProfile?.name ?? ""} avatar={snapshot?.settings.avatar} size={28} /> :
               <MoriAvatar
-                avatar={snapshot?.settings.avatar}
+                avatar={petAvatar(snapshot?.settings.avatar)}
                 size={28}
                 animated
                 mood={
@@ -3597,7 +3798,7 @@ export function MoriAssistantPanel({
             <div className="codex-main-topbar-actions">
               {!isPersonalAssistant && (
                 <nav className="mori-work-nav" aria-label={moriOperatorUiText("工作助理视图")}>
-                  {(["groups", "home", "chat", "inbox"] as const).map(page => (
+                  {(["home", "chat", "groups", "inbox"] as const).map(page => (
                     <button key={page} type="button" aria-current={page === workPage ? "page" : undefined}
                       onClick={() => setWorkPage(page)}>
                       {{ groups: "群聊", home: "主页", chat: "对话", inbox: "审批" }[page]}
@@ -3679,7 +3880,12 @@ function MoriAssistantPanelWindow() {
       offSystemTheme();
     };
   }, []);
-  return <MoriAssistantPanel floating />;
+  return (
+    <>
+      <MoriAssistantPanel floating />
+      <FileShareHost />
+    </>
+  );
 }
 
 export function MoriAssistantSurface({ mode }: { mode: "ball" | "panel" | "notice" }) {

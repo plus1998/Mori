@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mapApiCompatToUpstreamKind, type ResolvedProviderRoute, type UpstreamKind } from "@eco/gateway";
+import { type GatewayProvider, mapApiCompatToUpstreamKind, type ResolvedProviderRoute, type UpstreamKind } from "@eco/gateway";
 import {
   applyThinkingToMessagesBody,
   type GlobalMaxOutputTokens,
   type ParsedUsage,
-  resolveAppliedMaxOutputTokens,
+  resolveAppliedMaxOutputTokens, sdkAgentKeyForOrchestrationAgent,
 } from "@eco/runtime";
 import {
   containsImageInput,
@@ -20,6 +20,7 @@ import {
 } from "../shared/api-compat";
 import type {
   AgentRole,
+  ModelsDevMapping,
   PromptImageAttachment,
   RouteManualSpec,
   RuntimeAgentRole,
@@ -30,6 +31,7 @@ import { normalizeProviderTokenCountMode } from "../shared/provider-token-count"
 import {
   type ClaudeBridgeBinding,
   type ClaudeBridgeBindingRoute,
+  type ManagedClaudeBridgeRouting,
   type ClaudeBridgeMessagesRequestResult,
   extractClaudeBridgeCredential,
   globalClaudeBridgeBindingRegistry,
@@ -38,6 +40,8 @@ import {
 } from "./claude-bridge-binding";
 import { ensureGlobalEcoGateway, getGlobalEcoBridgeBaseUrl } from "./eco-gateway-lifecycle";
 import type { CandidateModelRequestRoute } from "./candidate-model-request-route";
+import { projectSubagentEndpointFingerprint } from "./project-subagent-runtime";
+import { ManagedClaudeRouteAuthority, ManagedClaudeRouteError, type ManagedClaudeRequestOwner } from "./managed-claude-route-authority";
 import type { BridgeRouteResolution } from "./eco-sdk-bridge";
 import { dedupeUpstreamModels, fetchUpstreamModelsFromCredentials } from "./provider-models";
 import type { ProviderConfigSecret } from "./provider-store";
@@ -79,6 +83,9 @@ export interface ClaudeMessagesRouteEntry {
 }
 export interface AnthropicProxyRoute {
   candidateModelId?: string;
+  endpointFingerprint?: string;
+  modelsDevMapping?: ModelsDevMapping;
+  manualSpec?: RouteManualSpec;
   accountId?: string;
   role: RuntimeAgentRole;
   provider: ProviderConfigSecret;
@@ -106,6 +113,7 @@ export interface RuntimeRouteProxySource {
   thinkingEffort?: ThinkingEffort;
   /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
   serviceTier?: "fast" | "ultrafast" | "default";
+  modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
 }
 
@@ -175,6 +183,8 @@ export function runtimeRouteToProxyRoute(
     ...(route.manualSpec?.supportsImageInput !== undefined && {
       supportsImageInput: route.manualSpec.supportsImageInput,
     }),
+    ...(route.manualSpec ? { manualSpec: route.manualSpec } : {}),
+    ...(route.modelsDevMapping ? { modelsDevMapping: route.modelsDevMapping } : {}),
     ...(options?.contextTokens !== undefined && { contextTokens: options.contextTokens }),
     ...(options?.compactionContextTokens !== undefined && {
       compactionContextTokens: options.compactionContextTokens,
@@ -206,7 +216,7 @@ export function resolveGatewayBindingModelLimits(route: ResolvedProviderRoute):
   const binding = globalClaudeBridgeBindingRegistry.getByBindingId(route.bridgeBindingId);
   if (!binding) throw new Error(`Missing model-limit binding for ${route.requestedModel}.`);
   const snapshot = route.logicalRequestId ? binding.requestRoutes.get(route.logicalRequestId) : undefined;
-  if (route.requestedModel.startsWith("cand-") && !snapshot)
+  if ((binding.managedClaude || route.requestedModel.startsWith("cand-")) && !snapshot)
     throw new Error(`Missing request model-limit snapshot for ${route.requestedModel}.`);
   const boundRoute = snapshot ?? resolveProxyRoute(binding.routes, route.requestedModel);
   if (
@@ -237,16 +247,22 @@ export interface AnthropicProxyMessagesRequestInfo {
   role: RuntimeAgentRole;
   modelId: string;
   requestHeaders?: Headers;
+  managedOwner?: ManagedClaudeRequestOwner;
 }
 
 export type AnthropicProxyMessagesRequestResult = ClaudeBridgeMessagesRequestResult;
 
 export interface AnthropicProxyUsageInfo {
+  managedProviderUsage?: true;
+  managedBillingRoutes?: readonly ClaudeBridgeBindingRoute[];
+  candidateModelId?: string;
+  endpointFingerprint?: string;
   role: RuntimeAgentRole;
   providerId: string;
   providerName: string;
   providerBaseUrl: string;
   modelId: string;
+  responseReportedModelId?: string;
   apiCompat: UpstreamApiCompat;
   requestedModel?: string;
   aliasModelId?: string;
@@ -272,6 +288,8 @@ export interface AnthropicProxyUsageInfo {
 export type AnthropicProxyUsageHandler = (info: AnthropicProxyUsageInfo) => void | Promise<unknown>;
 
 export interface AnthropicProxyStartOptions {
+  resolveManagedClaudeCandidate?: ManagedClaudeBridgeRouting["resolveCandidate"];
+  managedClaudeDynamicOutput?: boolean;
   threadId?: string;
   runAttemptId?: string;
   resolveRequestRole?: (headers: Headers) => RuntimeAgentRole | undefined;
@@ -291,6 +309,7 @@ export interface AnthropicProxyResolvedRoute extends AnthropicProxyRoute {
 }
 
 export interface StartedAnthropicProxy {
+  managedClaudeRouting?: ManagedClaudeRouteAuthority;
   apiKey: string;
   baseUrl: string;
   routes: AnthropicProxyResolvedRoute[];
@@ -307,17 +326,38 @@ export async function startAnthropicModelProxy(
   options?: AnthropicProxyStartOptions,
 ): Promise<StartedAnthropicProxy> {
   await ensureGlobalEcoGateway();
-  const baseUrl = getGlobalEcoBridgeBaseUrl();
+  return registerAnthropicModelBinding(getGlobalEcoBridgeBaseUrl(), routes, options);
+}
 
+/** The gateway transport and the authority share exactly this binding. */
+export function registerAnthropicModelBinding(
+  baseUrl: string, routes: readonly AnthropicProxyRoute[], options?: AnthropicProxyStartOptions,
+): StartedAnthropicProxy {
+  const resolveManaged = options?.resolveManagedClaudeCandidate;
+  const managedClaude = resolveManaged ? {
+    authority: new ManagedClaudeRouteAuthority(), resolveCandidate: resolveManaged,
+    ...(options?.managedClaudeDynamicOutput && { dynamicOutputBudget: true }),
+  } : undefined;
+  if (managedClaude && (!routes.some(route => route.role === "main") ||
+      routes.some(route => !route.candidateModelId || !route.endpointFingerprint || route.accountId ||
+        (route.provider.authMethod !== undefined && route.provider.authMethod !== "api_key")) ||
+      new Set(routes.map(route => route.role === "main" ? "main" : sdkAgentKeyForOrchestrationAgent(route.role))).size !== routes.length)) {
+    throw new Error("Claude 多服务商需要每个角色绑定唯一且已验证的 API 候选。没有启动请求。");
+  }
   const resolvedRoutes: AnthropicProxyResolvedRoute[] = routes.map((route) => ({
     role: route.role,
     ...(route.accountId ? { accountId: route.accountId } : {}),
     provider: route.provider,
     modelId: route.modelId,
     ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
+    ...(route.endpointFingerprint ? { endpointFingerprint: route.endpointFingerprint } : {}),
+    ...(route.modelsDevMapping ? { modelsDevMapping: route.modelsDevMapping } : {}),
+    ...(route.manualSpec ? { manualSpec: route.manualSpec } : {}),
     apiCompat: resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat),
     aliasModelId: toSdkModelAlias(
-      route.candidateModelId || createModelAlias(route.role, route.provider.id, route.modelId),
+      managedClaude ? "eco-claude-" + createHash("sha256")
+        .update(JSON.stringify([route.role, route.candidateModelId, route.endpointFingerprint])).digest("hex").slice(0, 24)
+        : route.candidateModelId || createModelAlias(route.role, route.provider.id, route.modelId),
       route.contextTokens,
     ),
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
@@ -338,6 +378,9 @@ export async function startAnthropicModelProxy(
     modelId: route.modelId,
     ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
     aliasModelId: route.aliasModelId,
+    ...(route.endpointFingerprint ? { endpointFingerprint: route.endpointFingerprint } : {}),
+    ...(route.modelsDevMapping ? { modelsDevMapping: route.modelsDevMapping } : {}),
+    ...(route.manualSpec ? { manualSpec: route.manualSpec } : {}),
     apiCompat: route.apiCompat,
     ...(route.thinkingEffort ? { thinkingEffort: route.thinkingEffort } : {}),
     ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
@@ -350,6 +393,7 @@ export async function startAnthropicModelProxy(
   }));
 
   const binding = globalClaudeBridgeBindingRegistry.create({
+    ...(managedClaude && { managedClaude }),
     routes: bindingRoutes,
     pendingImages: normalizePendingImages(options?.pendingImages),
     ...(options?.threadId?.trim() ? { threadId: options.threadId.trim() } : {}),
@@ -366,6 +410,7 @@ export async function startAnthropicModelProxy(
 
   let closed = false;
   return {
+    ...(managedClaude && { managedClaudeRouting: managedClaude.authority }),
     apiKey: binding.credential,
     baseUrl,
     routes: resolvedRoutes,
@@ -422,6 +467,7 @@ export function normalizeThinkingEffortFields(body: Record<string, unknown>): vo
 export async function prepareClaudeBridgeMessagesRequest(input: {
   path: string;
   requestUrl?: string;
+  signal?: AbortSignal;
   body: Record<string, unknown>;
   requestedModel: string | undefined;
   headers?: Headers;
@@ -435,6 +481,9 @@ export async function prepareClaudeBridgeMessagesRequest(input: {
       role: RuntimeAgentRole;
       accountId?: string;
       entry: ClaudeMessagesRouteEntry;
+      managedGatewayProvider?: GatewayProvider;
+      managedCandidateId?: string;
+      logicalRequestId?: string;
       /** Eco thread for gateway prompt_cache_key (PI / Claude multi-tool turns). */
       threadId?: string;
       bridgeBindingId: string;
@@ -480,6 +529,7 @@ export async function prepareClaudeBridgeMessagesRequest(input: {
       {
         path: input.path,
         ...(input.requestUrl ? { requestUrl: input.requestUrl } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
         body: input.body,
         requestedModel: input.requestedModel,
         ...(input.candidateRoute ? { candidateRoute: input.candidateRoute } : {}),
@@ -530,6 +580,11 @@ export async function prepareGatewayBindingForwardRequest(input: {
       kind: "response",
       response: unauthorizedClaudeBridgeResponse("Unknown or revoked Gateway bridge credential."),
     };
+  }
+  if (binding.managedClaude) {
+    return { kind: "response", response: managedClaudeError(
+      "claude_route_face_unsupported", "Claude 托管会话只接受 Messages 请求。", 400,
+    ) };
   }
   if (!globalClaudeBridgeBindingRegistry.acquire(binding)) {
     return {
@@ -642,6 +697,7 @@ async function prepareAgainstBinding(
   input: {
     path: string;
     requestUrl?: string;
+    signal?: AbortSignal;
     body: Record<string, unknown>;
     requestedModel: string | undefined;
     headers?: Headers;
@@ -657,6 +713,9 @@ async function prepareAgainstBinding(
       role: RuntimeAgentRole;
       accountId?: string;
       entry: ClaudeMessagesRouteEntry;
+      managedGatewayProvider?: GatewayProvider;
+      managedCandidateId?: string;
+      logicalRequestId?: string;
       threadId?: string;
       bridgeBindingId: string;
       runAttemptId?: string;
@@ -671,8 +730,59 @@ async function prepareAgainstBinding(
     return { kind: "response", response };
   }
 
-  const boundRoute = resolveRequestBindingRoute(binding, sessionRoutes, input.requestedModel, input.headers);
-  const route = boundRoute ? refreshCandidateBindingRoute(boundRoute, input.candidateRoute) : undefined;
+  let owner: ManagedClaudeRequestOwner | undefined;
+  let fresh = input.candidateRoute;
+  let route: AnthropicProxyResolvedRoute | undefined;
+  if (binding.managedClaude) {
+    // Only this binding's aliases are accepted. An SDK model override or a
+    // display/model-name match must never select the main provider by fallback.
+    const slot = sessionRoutes.find(entry => entry.aliasModelId === input.requestedModel ||
+      stripExtendedContextModelSuffix(entry.aliasModelId) === input.requestedModel);
+    if (!slot?.candidateModelId || !slot.endpointFingerprint) {
+      releaseLease();
+      return { kind: "response", response: managedClaudeError(
+        "claude_route_unknown_alias", "Claude 请求的模型未绑定到当前会话；没有回退到其他模型。", 400,
+      ) };
+    }
+    try {
+      owner = await binding.managedClaude.authority.admit(input.headers ?? new Headers(),
+        slot.role === "main" ? undefined : sdkAgentKeyForOrchestrationAgent(slot.role), input.signal);
+      input.signal?.throwIfAborted();
+    } catch (error) {
+      releaseLease();
+      const denied = error instanceof ManagedClaudeRouteError ? error : new ManagedClaudeRouteError("claude_route_session_closed");
+      return { kind: "response", response: managedClaudeError(denied.code, denied.message, 409) };
+    }
+    try {
+      fresh = binding.managedClaude.resolveCandidate(slot.candidateModelId);
+      if (!fresh.provider.enabled || (fresh.provider.authMethod && fresh.provider.authMethod !== "api_key") ||
+          fresh.candidate.id !== slot.candidateModelId || fresh.provider.id !== slot.provider.id ||
+          fresh.candidate.modelId !== slot.modelId || projectSubagentEndpointFingerprint(fresh.candidate) !== slot.endpointFingerprint) {
+        throw new Error("candidate changed");
+      }
+      route = refreshCandidateBindingRoute(slot, fresh);
+      const gatewayProvider: GatewayProvider = {
+        ...fresh.gatewayProvider,
+        managedClaudeRequest: true,
+        ...(fresh.candidate.versionPolicy && { versionPolicy: fresh.candidate.versionPolicy }),
+        ...(route.maxOutputTokens !== undefined && { modelMaxOutputTokens: { [route.modelId]: route.maxOutputTokens } }),
+        ...(binding.managedClaude.dynamicOutputBudget && route.contextTokens !== undefined && {
+          modelContextTokens: { [route.modelId]: route.contextTokens },
+        }),
+      };
+      fresh = { ...fresh, gatewayProvider };
+    } catch {
+      releaseLease();
+      return { kind: "response", response: managedClaudeError(
+        "claude_route_candidate_unavailable",
+        "已选服务商或候选端点已变更、停用或无法读取。请重新选择；没有回退到其他服务商。",
+        409,
+      ) };
+    }
+  } else {
+    const bound = resolveRequestBindingRoute(binding, sessionRoutes, input.requestedModel, input.headers);
+    route = bound ? refreshCandidateBindingRoute(bound, fresh) : undefined;
+  }
   if (!route) {
     releaseLease();
     return {
@@ -691,19 +801,21 @@ async function prepareAgainstBinding(
   const countTokens = input.path.includes("count_tokens");
   // Native gateway hint, authenticated by this binding; never infer from prompt text
   // or a session-wide "compacting" flag (background requests can overlap turns).
-  const compact = input.headers?.get("x-claude-code-request-class") === "compaction";
+  const compact = owner ? owner.requestClass === "compaction" :
+    input.headers?.get("x-claude-code-request-class") === "compaction";
+  const canInjectMainImages = !owner || (route.role === "main" && owner.requestClass === "main");
 
   const imageRejection = rejectDisabledImageInput(
     route,
     body,
-    binding.pendingImages.length > 0 && !binding.imagesInjected,
+    canInjectMainImages && binding.pendingImages.length > 0 && !binding.imagesInjected,
   );
   if (imageRejection) {
     releaseLease();
     return { kind: "response", response: imageRejection };
   }
 
-  if (binding.pendingImages.length > 0 && !binding.imagesInjected) {
+  if (canInjectMainImages && binding.pendingImages.length > 0 && !binding.imagesInjected) {
     // count_tokens may run before the real messages call — inject a view of the
     // pending images into this request body only; do not consume pending state.
     injectImagesIntoMessagesBody(body, binding.pendingImages);
@@ -758,8 +870,9 @@ async function prepareAgainstBinding(
               provider: route.provider,
               apiCompat: resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat),
               modelId: route.modelId,
-              ...(input.candidateRoute ? { gatewayProvider: input.candidateRoute.gatewayProvider } : {}),
+              ...(fresh ? { gatewayProvider: fresh.gatewayProvider } : {}),
               anthropicBody: body,
+              ...(input.signal ? { signal: input.signal } : {}),
               ...(input.requestUrl ? { requestUrl: input.requestUrl } : {}),
               ...(input.headers ? { clientHeaders: input.headers } : {}),
             });
@@ -783,7 +896,8 @@ async function prepareAgainstBinding(
       role: route.role,
       modelId: route.modelId,
       ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
-      ...(input.headers ? { requestHeaders: input.headers } : {}),
+      ...(!owner && input.headers ? { requestHeaders: input.headers } : {}),
+      ...(owner && { managedOwner: owner }),
     });
     logicalRequestId = readClaudeBridgeMessagesRequestLogicalId(result);
   }
@@ -827,8 +941,11 @@ async function prepareAgainstBinding(
     logicalRequestId ??= `compact_${randomUUID()}`;
     binding.compactionLogicalRequestIds.add(logicalRequestId);
   }
-  if (input.candidateRoute || route.candidateModelId) logicalRequestId ??= `request_${randomUUID()}`;
-  if (logicalRequestId) binding.requestRoutes.set(logicalRequestId, route);
+  if (owner || fresh || route.candidateModelId) logicalRequestId ??= "request_" + randomUUID();
+  if (logicalRequestId) {
+    binding.requestRoutes.set(logicalRequestId, route);
+    if (owner) binding.managedRequestOwners.set(logicalRequestId, owner);
+  }
   const compactRequestId = compact ? logicalRequestId : undefined;
   return {
     kind: "forward",
@@ -844,6 +961,7 @@ async function prepareAgainstBinding(
     ...(binding.threadId ? { threadId: binding.threadId } : {}),
     ...(binding.runAttemptId ? { runAttemptId: binding.runAttemptId } : {}),
     ...(logicalRequestId ? { logicalRequestId } : {}),
+    ...(owner && fresh ? { managedGatewayProvider: fresh.gatewayProvider, managedCandidateId: fresh.candidate.id } : {}),
     releaseLease: () => {
       if (compactRequestId) binding.compactionLogicalRequestIds.delete(compactRequestId);
       releaseLease();
@@ -876,6 +994,7 @@ export async function emitClaudeGatewayUsageIfSession(input: {
   providerId: string;
   requestedModel: string;
   upstreamModelId: string;
+  responseReportedModelId?: string;
   usage: ParsedUsage;
   requestId?: string;
   bridgeBindingId?: string;
@@ -900,6 +1019,10 @@ export async function emitClaudeGatewayUsageIfSession(input: {
   if (snapshot && (snapshot.provider.id !== input.providerId || snapshot.modelId !== input.upstreamModelId))
     return false;
   if (input.requestedModel.startsWith("cand-") && !snapshot) return false;
+  const admitted = input.logicalRequestId ? binding.managedRequestOwners.get(input.logicalRequestId) : undefined;
+  if (binding.managedClaude && (!snapshot || !admitted ||
+      (snapshot.aliasModelId !== input.requestedModel &&
+        stripExtendedContextModelSuffix(snapshot.aliasModelId) !== input.requestedModel))) return false;
   const route = snapshot ?? resolveClaudeSessionUsageRoute(routes, input);
   if (!route) {
     return false;
@@ -911,6 +1034,7 @@ export async function emitClaudeGatewayUsageIfSession(input: {
       providerName: route.provider.name,
       providerBaseUrl: route.provider.baseUrl,
       modelId: route.modelId,
+      ...(input.responseReportedModelId && { responseReportedModelId: input.responseReportedModelId }),
       ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
       apiCompat: route.apiCompat,
       aliasModelId: route.aliasModelId,
@@ -922,17 +1046,29 @@ export async function emitClaudeGatewayUsageIfSession(input: {
       ...(input.firstHeadersMs !== undefined && { firstHeadersMs: input.firstHeadersMs }),
       ...(input.firstTokenMs !== undefined && { firstTokenMs: input.firstTokenMs }),
       ...(binding.runAttemptId ? { stampedRunAttemptId: binding.runAttemptId } : {}),
-      ...(input.stampedAgentId?.trim() ? { stampedAgentId: input.stampedAgentId.trim() } : {}),
-      ...(input.stampedBillingRole ? { stampedBillingRole: input.stampedBillingRole } : {}),
-      ...(input.stampedParentToolUseId?.trim()
-        ? { stampedParentToolUseId: input.stampedParentToolUseId.trim() }
-        : {}),
+      ...(admitted ? {
+        managedProviderUsage: true as const,
+        managedBillingRoutes: binding.routes.map(configured => configured.role === route.role ? route : configured),
+        ...(route.candidateModelId && { candidateModelId: route.candidateModelId }),
+        ...(route.endpointFingerprint && { endpointFingerprint: route.endpointFingerprint }),
+        ...(admitted.agentId && { stampedAgentId: admitted.agentId }),
+        ...(admitted.parentToolUseId && { stampedParentToolUseId: admitted.parentToolUseId }),
+        stampedBillingRole: route.role,
+      } : {
+        ...(input.stampedAgentId?.trim() ? { stampedAgentId: input.stampedAgentId.trim() } : {}),
+        ...(input.stampedBillingRole ? { stampedBillingRole: input.stampedBillingRole } : {}),
+        ...(input.stampedParentToolUseId?.trim() ? { stampedParentToolUseId: input.stampedParentToolUseId.trim() } : {}),
+      }),
       usage: input.usage,
     }),
   );
   globalClaudeBridgeBindingRegistry.trackSettle(binding, work);
   await work;
   return true;
+}
+
+function managedClaudeError(code: string, message: string, status: number): Response {
+  return Response.json({ type: "error", error: { type: "invalid_request_error", code, message } }, { status });
 }
 
 /** Prefer exact alias / model match within the event provider; never cross-providers. */
@@ -1114,7 +1250,7 @@ export function resolveClaudeBridgeRoute(
   | undefined {
   const credential = extractClaudeBridgeCredential(headers);
   const binding = globalClaudeBridgeBindingRegistry.getByCredential(credential);
-  if (binding?.state !== "active") {
+  if (binding?.state !== "active" || binding.managedClaude) {
     return undefined;
   }
   const route = resolveProxyRoute(binding.routes as AnthropicProxyResolvedRoute[], model);

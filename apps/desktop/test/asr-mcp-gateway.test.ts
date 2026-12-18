@@ -9,6 +9,9 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { WebSocketServer } from "ws";
 import { AsrMcpGateway } from "../src/main/asr-mcp-gateway";
 import { AsrSettingsStore } from "../src/main/asr-settings-store";
+import { ProviderStore } from "../src/main/provider-store";
+import { MediaCandidateCatalog } from "../src/main/media-candidates";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { DOUBAO_ASR_FILE_TURBO_MODEL, DOUBAO_ASR_REALTIME_MODEL } from "../src/shared/asr";
 
 for (const apiMode of ["chat_completions", "audio_transcriptions"] as const) {
@@ -178,10 +181,15 @@ test("ASR MCP doubao: transcribes local audio files via realtime WebSocket and r
     const headers = injected.sdkEntry!.headers as Record<string, string>;
     client = new Client({ name: "asr-doubao-test", version: "1" });
     await client.connect(
-      new StreamableHTTPClientTransport(new URL(String(injected.sdkEntry!.url)), { requestInit: { headers } }),
+      new StreamableHTTPClientTransport(new URL(String(injected.sdkEntry!.url)), {
+        requestInit: { headers },
+      }),
     );
 
-    const realtimeRes = await client.callTool({ name: "transcribe_audio", arguments: { path: "sample.mp3" } });
+    const realtimeRes = await client.callTool({
+      name: "transcribe_audio",
+      arguments: { path: "sample.mp3" },
+    });
     expect(realtimeRes.structuredContent).toMatchObject({
       text: "豆包实时识别结果",
       model: DOUBAO_ASR_REALTIME_MODEL,
@@ -203,6 +211,111 @@ test("ASR MCP doubao: transcribes local audio files via realtime WebSocket and r
     await client?.close();
     await gateway.close();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
+    db.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ASR MCP uses the same candidate, prompt and rotated key as recording, without falling back", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-asr-catalog-tool-"));
+  const db = new Database(":memory:");
+  const providers = new ProviderStore(db as never, testProviderCodec);
+  providers.initialize();
+  const catalog = new MediaCandidateCatalog(providers, db as never);
+  const store = new AsrSettingsStore(db as never, testProviderCodec, catalog);
+  store.initialize();
+  const provider = providers.saveProvider({
+    name: "Loopback ASR",
+    apiKey: "key-before",
+    baseUrl: "https://provider.test/gateway",
+    apiCompat: "openai_audio_transcriptions",
+    enabled: true,
+    defaultModel: "speech",
+  });
+  const candidate = providers.saveCandidateModel({
+    providerId: provider.id,
+    modelId: "speech",
+    endpointId: "default",
+  });
+  const pref = store.save({ candidateModelId: candidate.id, systemPrompt: "Vocabulary to keep" });
+  const calls: { url: string; header: string | null; prompt: string | null; model: string | null }[] = [];
+  let onResolveWorkspace: (() => void) | undefined;
+  const gateway = new AsrMcpGateway({
+    store,
+    resolveWorkspacePath: () => {
+      onResolveWorkspace?.();
+      return root;
+    },
+    isSessionEnabled: () => true,
+    fetchImpl: (async (url, init) => {
+      const form = init?.body as FormData;
+      calls.push({
+        url: String(url),
+        header: new Headers(init?.headers).get("authorization"),
+        prompt: form.get("prompt") as string | null,
+        model: form.get("model") as string | null,
+      });
+      return Response.json({ text: "speech recognized" });
+    }) as typeof fetch,
+  });
+  let client: Client | undefined;
+  try {
+    await fs.writeFile(path.join(root, "sample.mp3"), "mock-audio");
+    const injection = await gateway.resolveInjection({ threadId: "asr-candidate", sessionEnabled: true });
+    expect(injection.enabled).toBe(true);
+    client = new Client({ name: "asr-candidate-test", version: "1" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(String(injection.sdkEntry?.url)), {
+        requestInit: { headers: injection.sdkEntry?.headers as Record<string, string> },
+      }),
+    );
+    const call = () => client!.callTool({ name: "transcribe_audio", arguments: { path: "sample.mp3" } });
+    expect((await call()).structuredContent).toMatchObject({ text: "speech recognized", model: "speech" });
+    providers.saveProvider({ ...provider, apiKey: "rotated-key" });
+    const recording = store.getClientConfig(pref.profileId, pref);
+    expect(recording).toMatchObject({
+      apiKey: "rotated-key",
+      model: "speech",
+      systemPrompt: "Vocabulary to keep",
+    });
+    expect((await call()).structuredContent).toMatchObject({
+      text: "speech recognized",
+      model: recording?.model,
+    });
+    expect(calls).toEqual(
+      ["key-before", "rotated-key"].map((key) => ({
+        url: "https://provider.test/gateway/v1/audio/transcriptions",
+        header: "Bearer " + key,
+        prompt: "Vocabulary to keep",
+        model: "speech",
+      })),
+    );
+    const replacement = providers.saveCandidateModel({
+      providerId: provider.id,
+      modelId: "replacement",
+      capabilities: ["asr"],
+    });
+    const incomingId = "00000000-0000-4000-8000-000000001002";
+    store.saveProfile(
+      { id: incomingId, name: "New binding", candidateModelId: replacement.id, systemPrompt: "" },
+      { fromSync: true, activeSelection: true },
+    );
+    onResolveWorkspace = () => {
+      onResolveWorkspace = undefined;
+      store.activateProfile(incomingId);
+    };
+    const interrupted = await call();
+    expect(interrupted.isError).toBe(true);
+    expect(JSON.stringify(interrupted.content)).toContain("音频未发送");
+    expect(calls).toHaveLength(2);
+    // A new, explicit tool call uses the now-authorized selection.
+    expect((await call()).structuredContent).toMatchObject({ model: "replacement" });
+    store.save({ disconnect: true, systemPrompt: "" });
+    expect((await call()).isError).toBe(true);
+    expect(calls).toHaveLength(3);
+  } finally {
+    await client?.close();
+    await gateway.close();
     db.close();
     await fs.rm(root, { recursive: true, force: true });
   }

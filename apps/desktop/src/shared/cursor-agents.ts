@@ -7,17 +7,19 @@
  */
 
 export type CursorAgentSource = "user" | "project";
-export type CursorAgentLayout = "cursor" | "claude" | "codex";
+export type CursorAgentLayout = "grok" | "cursor" | "claude" | "codex";
 
+export const GROK_AGENTS_REL = ".grok/agents" as const;
 export const CURSOR_AGENTS_REL = ".cursor/agents" as const;
 export const CLAUDE_AGENTS_REL = ".claude/agents" as const;
 export const CODEX_AGENTS_REL = ".codex/agents" as const;
 
-/** Lowest → highest precedence when names collide (Cursor docs). */
+/** Lowest → highest precedence when names collide (Grok Build / Cursor docs). */
 export const CURSOR_AGENT_ROOTS = [
   { rel: CODEX_AGENTS_REL, layout: "codex" as const },
   { rel: CLAUDE_AGENTS_REL, layout: "claude" as const },
   { rel: CURSOR_AGENTS_REL, layout: "cursor" as const },
+  { rel: GROK_AGENTS_REL, layout: "grok" as const },
 ] as const;
 
 /** Built-in Cursor ACP `cursor/task` subagentType strings (excluding unspecified). */

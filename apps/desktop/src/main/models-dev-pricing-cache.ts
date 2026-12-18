@@ -36,6 +36,15 @@ export interface ModelsDevRouteLookup {
   mapping?: ModelsDevMapping;
 }
 
+function findModelLimitsByKey(catalog: ModelsDevCatalog, providerKey: string, modelId: string): ModelLimitsLookup | null {
+  const found = findModelEntryByKey(catalog, providerKey, modelId);
+  const limits = found && extractLimitsFromModelEntry(found.entry);
+  return found && limits ? {
+    providerKey: found.providerKey, modelId: found.entry.id, limits,
+    ...(found.entry.name && { displayName: found.entry.name }),
+  } : null;
+}
+
 export class ModelsDevPricingCache {
   private catalog: ModelsDevCatalog | null = null;
   private loadedAt = 0;
@@ -102,21 +111,17 @@ export class ModelsDevPricingCache {
   }
 
   async lookupLimitsByKey(providerKey: string, modelId: string): Promise<ModelLimitsLookup | null> {
-    const catalog = await this.getCatalog();
-    const found = findModelEntryByKey(catalog, providerKey, modelId);
-    if (!found) {
-      return null;
-    }
-    const limits = extractLimitsFromModelEntry(found.entry);
-    if (!limits) {
-      return null;
-    }
-    return {
-      providerKey: found.providerKey,
-      modelId: found.entry.id,
-      limits,
-      ...(found.entry.name && { displayName: found.entry.name }),
-    };
+    return findModelLimitsByKey(await this.getCatalog(), providerKey, modelId);
+  }
+
+  // The project menu and save check reuse the already loaded catalog. They
+  // never query each provider per role. The run verifies again before dispatch.
+  peekContextTokensForRoute(input: ModelsDevRouteLookup): number | undefined {
+    if (!this.catalog) return undefined;
+    const lookup = input.mapping?.providerKey && input.mapping.modelId
+      ? findModelLimitsByKey(this.catalog, input.mapping.providerKey, input.mapping.modelId)
+      : lookupModelLimitsInCatalog(this.catalog, resolveProviderKeyFromBaseUrl(input.baseUrl), input.modelId);
+    return lookup?.limits.contextTokens;
   }
 
   async lookupLimitsForRoute(input: ModelsDevRouteLookup): Promise<ModelLimitsLookup | null> {

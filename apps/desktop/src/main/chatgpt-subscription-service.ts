@@ -12,6 +12,8 @@ import {
   type GatewayUpstreamErrorInfo,
 } from "@eco/gateway";
 import type { AccountUsageRecord } from "./account-usage-store";
+import type { UpstreamModelOption } from "../shared/models";
+import { knownCodexGatewayReasoningEfforts } from "../shared/codex-gateway-reasoning";
 
 const AUTHORIZATION_ENDPOINT = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN_ENDPOINT = "https://auth.openai.com/api/accounts/oauth/token";
@@ -161,6 +163,7 @@ export interface ChatGptSubscriptionAccountView {
   displayName: string;
   email?: string;
   proxyUrl?: string;
+  usesMigratedProxy?: boolean;
   subject?: string;
   status: ChatGptSubscriptionStatus;
   enabled: boolean;
@@ -204,6 +207,7 @@ interface StoredAccount {
   issuer?: string;
   email?: string;
   proxyUrl?: string;
+  migratedProxyUrl?: string;
   idToken?: string;
   accessToken?: string;
   refreshToken?: string;
@@ -277,7 +281,7 @@ export class ChatGptSubscriptionService {
     private readonly onUsage?: (record: AccountUsageRecord) => void,
   ) {}
 
-  async initialize(): Promise<void> {
+  async initialize({ legacyProxyUrl }: { legacyProxyUrl?: string } = {}): Promise<void> {
     if (this.initialized) return;
     if (!this.codec.isAvailable()) {
       throw new Error("系统安全存储不可用，无法安全保存 ChatGPT 订阅凭据");
@@ -287,12 +291,21 @@ export class ChatGptSubscriptionService {
       const raw = await fs.readFile(filePath, "utf8");
       this.state = JSON.parse(this.codec.decrypt(raw)) as PersistedState;
       this.validateState();
+      const inheritedProxy = normalizeAccountProxyUrl(legacyProxyUrl);
+      let migratedProxy = false;
       for (const account of this.state.accounts) {
+        // Preserve only the old authorizations' effective program route. It is
+        // not an application-wide fallback and never applies to new records.
+        if (inheritedProxy && !account.proxyUrl && !account.migratedProxyUrl) {
+          account.migratedProxyUrl = inheritedProxy;
+          migratedProxy = true;
+        }
         if (account.subscriptionUsagePause || account.subscriptionUsagePausedAt) {
           account.subscriptionUsagePausedAt ??= account.updatedAt || Date.now();
           account.status = account.enabled ? "subscription_usage_paused" : "disabled";
         }
       }
+      if (migratedProxy) await this.persist();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       await this.persist();
@@ -330,6 +343,7 @@ export class ChatGptSubscriptionService {
   async setProxyUrl(accountId: string, proxyUrl?: string): Promise<ChatGptSubscriptionAccountView> {
     const account = this.findRequiredAccount(accountId);
     const normalizedProxyUrl = normalizeAccountProxyUrl(proxyUrl);
+    delete account.migratedProxyUrl;
     if (normalizedProxyUrl) {
       account.proxyUrl = normalizedProxyUrl;
     } else {
@@ -523,10 +537,11 @@ export class ChatGptSubscriptionService {
     refreshed.lastUsedAt = Date.now();
     refreshed.updatedAt = Date.now();
     await this.persist();
+    const accountProxy = refreshed.proxyUrl || (!provider.upstreamProxyUrl ? refreshed.migratedProxyUrl : undefined);
     return {
       accessToken: refreshed.accessToken!,
       accountId: refreshed.accountId,
-      ...(refreshed.proxyUrl ? { upstreamProxyUrl: refreshed.proxyUrl } : {}),
+      ...(accountProxy ? { upstreamProxyUrl: accountProxy } : {}),
     };
   }
 
@@ -782,7 +797,7 @@ export class ChatGptSubscriptionService {
    * ChatGPT subscription providers must use this path instead of the generic
    * API-key model discovery request.
    */
-  async listModels(accountId?: string, signal?: AbortSignal): Promise<Array<{ id: string; displayName?: string }>> {
+  async listModels(accountId?: string, signal?: AbortSignal): Promise<UpstreamModelOption[]> {
     this.assertInitialized();
     let account: StoredAccount;
     if (accountId) {
@@ -834,7 +849,7 @@ export class ChatGptSubscriptionService {
       throw new Error(`官方模型列表获取失败（${response.status}）${errorCode === "subscription_sharing_user_not_eligible" ? "该账号当前不具备订阅共享资格" : responseBody.trim().slice(0, 240)}`);
     }
     const payload = JSON.parse(responseBody) as {
-      models?: Array<{ slug?: unknown; display_name?: unknown; visibility?: unknown }>;
+      models?: Array<{ slug?: unknown; display_name?: unknown; visibility?: unknown; supported_reasoning_levels?: unknown }>;
     };
     const models = Array.from(new Set(
       (payload.models ?? [])
@@ -842,9 +857,16 @@ export class ChatGptSubscriptionService {
         .map((model) => (typeof model.slug === "string" ? model.slug.trim() : ""))
         .filter(Boolean),
     )).map((id) => {
-      const model = payload.models?.find((entry) => entry.slug === id);
+      const namedEntries = payload.models?.filter(entry => entry.slug === id && entry.visibility === "list") ?? [];
+      const model = namedEntries[0];
+      // This endpoint's explicit per-account catalog can provide the Codex shape.
+      // A bare ID, duplicate entry, or a Login-side catalog is not evidence.
+      const levels = namedEntries.length === 1 && Array.isArray(model?.supported_reasoning_levels)
+        ? knownCodexGatewayReasoningEfforts(model.supported_reasoning_levels.filter(isRecord).map(level => level.effort))
+        : [];
       return {
         id,
+        ...(levels.length ? { codexGatewayReasoningEfforts: levels } : {}),
         ...(typeof model?.display_name === "string" && model.display_name.trim()
           ? { displayName: model.display_name.trim() }
           : {}),
@@ -1126,6 +1148,7 @@ export class ChatGptSubscriptionService {
       displayName: account.displayName,
       ...(account.email ? { email: account.email } : {}),
       ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
+      ...(account.migratedProxyUrl ? { usesMigratedProxy: true } : {}),
       ...(account.subject ? { subject: account.subject } : {}),
       status: account.status,
       enabled: account.enabled,
@@ -1148,15 +1171,15 @@ export class ChatGptSubscriptionService {
   }
 
   private fetchFor(account: StoredAccount): typeof fetch {
-    if (account.proxyUrl && this.explicitProxyFetchFactory) {
-      let fetcher = this.explicitProxyFetches.get(account.proxyUrl);
-      if (!fetcher) {
-        fetcher = this.explicitProxyFetchFactory(account.proxyUrl);
-        this.explicitProxyFetches.set(account.proxyUrl, fetcher);
-      }
-      return fetcher;
+    const proxyUrl = account.proxyUrl || account.migratedProxyUrl;
+    if (!proxyUrl) return this.fetchImpl;
+    if (!this.explicitProxyFetchFactory) throw new Error("ChatGPT OAuth 授权的代理不可用");
+    let fetcher = this.explicitProxyFetches.get(proxyUrl);
+    if (!fetcher) {
+      fetcher = this.explicitProxyFetchFactory(proxyUrl);
+      this.explicitProxyFetches.set(proxyUrl, fetcher);
     }
-    return this.fetchImpl;
+    return fetcher;
   }
 
   private releaseLogin(pending: PendingLogin): boolean {

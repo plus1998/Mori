@@ -1,3 +1,4 @@
+import { ShareAction } from "./FileSharePanel";
 import { ExternalLink, FileText, RefreshCw, RotateCcw, Search, Trash2 } from "lucide-react";
 import {
   type ReactNode,
@@ -43,7 +44,7 @@ interface WorkspaceDiffFileTreeProps {
   refreshing?: boolean;
 }
 
-function absoluteWorkspaceFilePath(workspacePath: string, filePath: string): string {
+export function absoluteWorkspaceFilePath(workspacePath: string, filePath: string): string {
   if (/^(?:[A-Za-z]:|\\\\)/.test(workspacePath)) {
     return `${workspacePath.replace(/[\\/]+$/, "")}\\${filePath}`.replaceAll("/", "\\");
   }
@@ -442,6 +443,7 @@ export function WorkspaceDiffFileTree({
               style={menuBox ?? { position: "fixed", visibility: "hidden" }}
               onContextMenu={(event) => event.preventDefault()}
             >
+              {workspacePath && fileToOpen && <ShareAction menu review path={absolutePath} root={workspacePath} done={closeContextMenu} disabled={fileToOpen.status==="deleted"}/>}
               {onOpenInFiles && fileToOpen && fileToOpen.status !== "deleted" ? (
                 <button
                   type="button"

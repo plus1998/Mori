@@ -1,3 +1,5 @@
+import { supportsModelCapability } from "../shared/api-compat";
+import { assertEndpointCredentialOrigin } from "../shared/provider-endpoints";
 import type { VisionModelSelection } from "../shared/vision-model";
 import type { RuntimeRoute } from "./billing-resolver";
 import type { ProviderStore } from "./provider-store";
@@ -48,9 +50,14 @@ export function resolveVisionModelRoute(
       `视觉模型配置已发生变化：预期 ${selection.modelId}，当前 ${candidate.modelId}。请重新选择。`,
     );
   }
+  if (candidate.apiCompat === "openai_embeddings") throw new Error("Embedding 端点不能用于对话。");
   if (candidate.apiCompat === "system_one") {
-    throw new Error(`模型 ${candidate.modelId} 使用 SystemOne 协议，仅可用于审批。`);
+    throw new Error(`模型 ${candidate.modelId} 使用 SystemOne 协议，不能作为视觉模型。`);
   }
+  if (!supportsModelCapability(candidate, "chat", provider.apiCompat)) {
+    throw new Error("候选模型未声明所需能力，请重新选择。");
+  }
+  assertEndpointCredentialOrigin(provider, candidate);
   if (!candidate.baseUrl || !candidate.apiCompat) {
     throw new Error(`模型 ${candidate.modelId} 缺少端点或协议配置，请重新编辑模型。`);
   }

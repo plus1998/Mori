@@ -1,5 +1,6 @@
+import { OperatorDispatchEditor } from "./OperatorDispatchEditor";
+import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
 import { moriOperatorUiText } from "./mori-ui-copy";
-import type { CoreKind } from "@eco/runtime/core-runtime";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -26,7 +27,6 @@ import {
   X,
 } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BashReviewMode } from "../shared/bash-review-ui";
 import type { ChannelChatSummary } from "../shared/im-channel";
 import {
   DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
@@ -187,6 +187,7 @@ export function MoriOperatorSetupWizard({
   const publishedDispatch = publishedBundle.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS;
   const [dispatchForm, setDispatchForm] = useState<OperatorDispatchDefaults>(publishedDispatch);
   const dispatchDirtyRef = useRef(false);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
   useEffect(() => {
     if (!dispatchDirtyRef.current) {
       setDispatchForm(publishedBundle.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS);
@@ -241,6 +242,7 @@ export function MoriOperatorSetupWizard({
     setStep(next);
   };
 
+  const agentOptions = useAssistantAgentSettings(asstForm);
   const patchAsst = <K extends keyof MoriAssistantSettings>(
     key: K,
     value: MoriAssistantSettings[K],
@@ -413,27 +415,32 @@ export function MoriOperatorSetupWizard({
     const selectedProvider = assistantSnapshot.customProviders.find(
       (p) => p.id === effectiveAsst.providerId,
     );
-    if (!isCustom) {
-      if (effectiveAsst.accountIds.length === 0) {
-        setError("请至少勾选 1 个 ChatGPT 账号，或切换为「自定义模型服务商」。");
-        return;
-      }
-      const hasUnavailable = effectiveAsst.accountIds.some(
-        (id) => !assistantSnapshot.accounts.some((acc) => acc.id === id),
-      );
-      if (hasUnavailable) {
-        setError("所选 ChatGPT 账号中存在不可用账号，请取消勾选并重新选择。");
-        return;
-      }
-    } else if (!selectedProvider) {
-      setError("请选择一个已启用的自定义模型服务商，或前往「模型服务商设置」添加。");
+    if (agentOptions.invalid) {
+      setError("请确认所选 Agent 的账号、模型和供应商设置。");
       return;
     }
-    if (!effectiveAsst.model.trim()) {
-      setError("请为工作伙伴选择或填写模型 ID。");
-      return;
+    if (agentOptions.needsModelSettings) {
+      if (!isCustom) {
+        if (effectiveAsst.accountIds.length === 0) {
+          setError("请至少勾选 1 个 ChatGPT 账号，或切换为「自定义模型服务商」。");
+          return;
+        }
+        const hasUnavailable = effectiveAsst.accountIds.some(
+          (id) => !assistantSnapshot.accounts.some((acc) => acc.id === id),
+        );
+        if (hasUnavailable) {
+          setError("所选 ChatGPT 账号中存在不可用账号，请取消勾选并重新选择。");
+          return;
+        }
+      } else if (!selectedProvider) {
+        setError("请选择一个已启用的自定义模型服务商，或前往「模型服务商设置」添加。");
+        return;
+      }
+      if (!effectiveAsst.model.trim()) {
+        setError("请为工作伙伴选择或填写模型 ID。");
+        return;
+      }
     }
-
     setBusy(true);
     clearFeedback();
     try {
@@ -915,6 +922,10 @@ export function MoriOperatorSetupWizard({
                           />
                         </label>
 
+                        <fieldset className="mori-op-wizard-field mori-op-wizard-field-full" disabled={busy}>
+                          <AssistantAgentSettings snapshot={assistantSnapshot} settings={asstForm} options={agentOptions} patch={patchAsst} />
+                        </fieldset>
+                        {agentOptions.needsModelSettings && <>
                         <label className="mori-op-wizard-field">
                           <span>{moriOperatorUiText("模型来源")}</span>
                           <SettingsSelect
@@ -1104,7 +1115,7 @@ export function MoriOperatorSetupWizard({
                               </div>
                             </div>
                           </div>
-                        ) : null}
+                        ) : null}</>}
                       </div>
                     );
                   })()
@@ -1123,7 +1134,7 @@ export function MoriOperatorSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      {moriOperatorUiText("主人消息直接进入工作伙伴主 Agent，每个飞书群/私聊独立维护上下文并支持跨群全局调度；非主人消息自动走隔离接待，无需额外配置分诊模型。")}
+                      {moriOperatorUiText("每个飞书群和私聊独立维护上下文。主人可直接 @ 助理，其他成员始终由隔离接待处理。")}
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -1159,7 +1170,7 @@ export function MoriOperatorSetupWizard({
                         <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("智能分流 + 审批")}</span>
                       </div>
                       <small className="mori-muted">
-                        {moriOperatorUiText("先判断意图与项目，外部需求走需求卡审批，主人高置信任务自动派发。")}
+                        {moriOperatorUiText("配置分诊模型并关闭「群聊要求 @机器人」后，自动判断是否需要介入。群内讨论不点表情、不回复，后续 @ 时结合上文回答。")}
                       </small>
                     </button>
                     <button
@@ -1245,93 +1256,12 @@ export function MoriOperatorSetupWizard({
                 ) : null}
 
                 {/* Collapsible Dispatch Defaults */}
-                <details className="mori-op-wizard-details">
-                  <summary>
-                    {moriOperatorUiText("高级（可选）：任务 Agent 默认派发预设 · 当前")} {dispatchForm.coreKind} /{" "}
-                    {dispatchForm.bashReviewMode === "allow_all"
-                      ? "完全访问"
-                      : dispatchForm.bashReviewMode === "auto"
-                        ? "AI 自动审批"
-                        : "每次确认"}
-                  </summary>
-                  <div className="mori-op-wizard-form-grid" style={{ marginTop: 10 }}>
-                    <label className="mori-op-wizard-field">
-                      <span>{moriOperatorUiText("默认 Harness")}</span>
-                      <SettingsSelect
-                        value={dispatchForm.coreKind}
-                        onChange={(e) => {
-                          dispatchDirtyRef.current = true;
-                          setDispatchForm({
-                            coreKind: e.target.value as CoreKind,
-                            bashReviewMode: dispatchForm.bashReviewMode,
-                          });
-                        }}
-                      >
-                        <option value="codex">Codex (codex)</option>
-                        <option value="claude">Claude Code (claude)</option>
-                        <option value="pi">Pi (pi)</option>
-                        <option value="acp">ACP (Antigravity / Cursor)</option>
-                      </SettingsSelect>
-                    </label>
-                    <label className="mori-op-wizard-field">
-                      <span>{moriOperatorUiText("默认执行权限")}</span>
-                      <SettingsSelect
-                        value={dispatchForm.bashReviewMode}
-                        onChange={(e) => {
-                          dispatchDirtyRef.current = true;
-                          setDispatchForm((prev) => ({
-                            ...prev,
-                            bashReviewMode: e.target.value as BashReviewMode,
-                          }));
-                        }}
-                      >
-                        <option value="allow_all">{moriOperatorUiText("完全访问 (allow_all)")}</option>
-                        <option value="auto">{moriOperatorUiText("AI 自动审批 (auto)")}</option>
-                        <option value="always">{moriOperatorUiText("每次确认 (always)")}</option>
-                      </SettingsSelect>
-                    </label>
-                    {dispatchForm.coreKind !== "acp" ? (
-                      <label className="mori-op-wizard-field">
-                        <span>{moriOperatorUiText("默认服务商 + 模型")}</span>
-                        <SettingsSelect
-                          value={
-                            dispatchForm.providerId && dispatchForm.modelId
-                              ? `${dispatchForm.providerId}::${dispatchForm.modelId}`
-                              : ""
-                          }
-                          onChange={(e) => {
-                            dispatchDirtyRef.current = true;
-                            const val = e.target.value;
-                            if (!val) {
-                              setDispatchForm((prev) => {
-                                const next = { ...prev };
-                                delete next.providerId;
-                                delete next.modelId;
-                                return next;
-                              });
-                              return;
-                            }
-                            const sep = val.indexOf("::");
-                            setDispatchForm((prev) => ({
-                              ...prev,
-                              providerId: val.slice(0, sep),
-                              modelId: val.slice(sep + 2),
-                            }));
-                          }}
-                        >
-                          <option value="">{moriOperatorUiText("跟随桌面端默认模型")}</option>
-                          {operatorSnapshot.dispatchModelOptions.map((opt) => {
-                            const val = `${opt.providerId}::${opt.modelId}`;
-                            return (
-                              <option key={val} value={val}>
-                                {opt.providerName} / {opt.displayName}
-                              </option>
-                            );
-                          })}
-                        </SettingsSelect>
-                      </label>
-                    ) : null}
-                  </div>
+                <details className="mori-op-wizard-details" open={dispatchOpen} onToggle={e => setDispatchOpen(e.currentTarget.open)}>
+                  <summary>{moriOperatorUiText("任务 Agent 全局默认派发预设")} · {1 + (dispatchForm.additionalCandidates?.length ?? 0)}</summary>
+                  {dispatchOpen && <OperatorDispatchEditor snapshot={operatorSnapshot} value={dispatchForm} onChange={next => {
+                    dispatchDirtyRef.current = true;
+                    setDispatchForm(next);
+                  }}/>}
                 </details>
               </section>
             </div>

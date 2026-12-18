@@ -196,8 +196,6 @@ describe("2A: Bridge compact intercept（不调 gateway/upstream）", () => {
         stop: () => undefined,
         getProviders: () => [],
         setProviders: () => undefined,
-        setUpstreamUserAgent: () => undefined,
-        setUpstreamUserAgents: () => undefined,
         setUpstreamProxyUrl: () => undefined,
         getUpstreamProxyUrl: () => undefined,
       },

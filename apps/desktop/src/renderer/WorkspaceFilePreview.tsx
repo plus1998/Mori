@@ -5,6 +5,7 @@ import { AudioLines, Check, Eye, Pencil, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { WorkspaceFileReadResult } from "../shared/ipc";
+import { ImageLightbox } from "./image-lightbox";
 import { MarkdownContent } from "./MarkdownContent";
 import { useImageCopyMenu } from "./use-image-copy-menu";
 import { WorkspaceTablePreview } from "./WorkspaceTablePreview";
@@ -18,6 +19,7 @@ const LazyDocxPreview = lazy(() => import("./WorkspaceDocxPreview"));
 
 export interface WorkspaceFilePreviewTarget {
   line?: number;
+  endLine?: number;
   column?: number;
   requestId: number;
 }
@@ -38,7 +40,7 @@ const LazyCodeMirror = lazy(async () => {
   const [
     { default: CodeMirror },
     { languages },
-    { EditorView, highlightActiveLine },
+    { Decoration, EditorView, highlightActiveLine },
     { HighlightStyle, LanguageDescription, syntaxHighlighting },
     { tags },
   ] = await Promise.all([
@@ -96,6 +98,7 @@ const LazyCodeMirror = lazy(async () => {
       content,
       path,
       targetLine,
+      targetEndLine,
       targetColumn,
       className,
       readOnly = true,
@@ -105,6 +108,7 @@ const LazyCodeMirror = lazy(async () => {
       content: string;
       path: string;
       targetLine?: number;
+      targetEndLine?: number;
       targetColumn?: number;
       className?: string;
       readOnly?: boolean;
@@ -185,11 +189,21 @@ const LazyCodeMirror = lazy(async () => {
         () => [
           EditorView.lineWrapping,
           highlightActiveLine(),
+          // Decorate only visible lines. Selecting an entire range would make typing overwrite it.
+          ...(targetLine ? [EditorView.decorations.of((view) => {
+            const { doc } = view.state;
+            const first = Math.max(targetLine, doc.lineAt(view.viewport.from).number);
+            const last = Math.min(targetEndLine ?? targetLine, doc.lineAt(view.viewport.to).number);
+            const mark = Decoration.line({ class: "workspace-file-reference-line" });
+            const ranges = [];
+            for (let n = first; n <= last; n++) ranges.push(mark.range(doc.line(n).from));
+            return Decoration.set(ranges);
+          })] : []),
           theme === "light" ? softLightHighlighting : softDarkHighlighting,
           ...(readOnly ? [] : [saveKeymap]),
           ...(extension ? [extension] : []),
         ],
-        [extension, readOnly, saveKeymap, theme],
+        [extension, readOnly, saveKeymap, targetLine, targetEndLine, theme],
       );
       // 语言就绪后再挂载编辑器，避免「先空挂再 reconfigure」导致高亮不刷新
       if (!ready) {
@@ -245,6 +259,7 @@ function WorkspaceMediaPreview({ file }: { file: WorkspaceFile }) {
   const { t } = useTranslation();
   const src = dataUrl(file);
   const copyMenu = useImageCopyMenu(src);
+  const [zoomed, setZoomed] = useState(false);
   const [failedSource, setFailedSource] = useState<string>();
   if (!src) {
     return <div className="workspace-file-browser__message">{t("fileBrowser.mediaMissing")}</div>;
@@ -257,12 +272,29 @@ function WorkspaceMediaPreview({ file }: { file: WorkspaceFile }) {
       {...(isImage ? { onContextMenu: copyMenu.openMenu } : {})}
     >
       {isImage ? (
-        <img
-          key={mediaKey}
-          className="workspace-file-browser__media"
+        <button
+          type="button"
+          className="workspace-file-browser__zoom"
+          aria-label={t("imageGallery.preview")}
+          title={t("fileBrowser.zoomIn")}
+          onClick={() => setZoomed(true)}
+        >
+          <img
+            key={mediaKey}
+            className="workspace-file-browser__media"
+            src={src}
+            alt={file.name}
+            onError={() => setFailedSource(src)}
+          />
+        </button>
+      ) : null}
+      {isImage && zoomed ? (
+        <ImageLightbox
           src={src}
+          title={file.name}
           alt={file.name}
-          onError={() => setFailedSource(src)}
+          dialogLabel={t("imageGallery.preview")}
+          onClose={() => setZoomed(false)}
         />
       ) : null}
       {file.kind === "audio" ? (
@@ -592,6 +624,7 @@ export function WorkspaceFilePreview({
             readOnly={!editable}
             {...(editable && handleChange ? { onChange: handleChange } : {})}
             {...(editable ? { onSave: () => void handleSave() } : {})}
+            {...(target?.endLine === undefined ? {} : { targetEndLine: target.endLine })}
             {...(targetLine === undefined ? {} : { targetLine })}
             {...(targetColumn === undefined ? {} : { targetColumn })}
           />

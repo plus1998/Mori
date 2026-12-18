@@ -178,13 +178,13 @@ export function validatePlanExecutionTarget(input: {
     return {
       ok: false,
       code: "unsupported_core",
-      reason: `当前 Harness（${input.coreKind ?? "unknown"}）不支持指定子代理执行计划。`,
+      reason: `当前 Harness（${input.coreKind ?? "unknown"}）不支持指定 SubAgents 执行计划。`,
     };
   }
 
   const agentKey = target.agentKey.trim();
   if (!agentKey) {
-    return { ok: false, code: "empty_agent_key", reason: "必须选择一个子代理。" };
+    return { ok: false, code: "empty_agent_key", reason: "必须选择一个 SubAgents。" };
   }
 
   const known = input.agents.find((agent) => agent.agentKey === agentKey);

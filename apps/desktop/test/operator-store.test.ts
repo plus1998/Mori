@@ -271,6 +271,10 @@ describe("OperatorStore", () => {
     const v2Bundle = structuredClone(DEFAULT_OPERATOR_POLICY_BUNDLE);
     v2Bundle.llmPrompt.extraRules = "提到收银台一律路由到支付中台";
     v2Bundle.thresholds.directAnswerMinConfidence = 0.9;
+    v2Bundle.dispatchDefaults = {
+      coreKind: "codex", accountId: "A", bashReviewMode: "auto",
+      additionalCandidates: [{ coreKind: "acp", antigravityAccountId: "B", modelId: "gemini" }],
+    };
 
     const draft = store.savePolicyDraft(v2Bundle, "测试草稿");
     expect(draft.status).toBe("draft");
@@ -278,6 +282,7 @@ describe("OperatorStore", () => {
 
     const publishedV2 = store.publishPolicy(undefined, "发布新规则");
     expect(publishedV2.status).toBe("published");
+    expect(publishedV2.bundle.dispatchDefaults).toEqual(v2Bundle.dispatchDefaults);
     expect(publishedV2.bundle.llmPrompt.extraRules).toBe("提到收银台一律路由到支付中台");
     expect(store.getDraftPolicy()).toBeUndefined();
 
@@ -285,6 +290,8 @@ describe("OperatorStore", () => {
     expect(rolledBack.status).toBe("published");
     expect(rolledBack.revision).toBeGreaterThan(publishedV2.revision);
     expect(rolledBack.bundle.thresholds.directAnswerMinConfidence).toBe(0.85);
+    expect(rolledBack.bundle.dispatchDefaults?.additionalCandidates).toBeUndefined();
+    expect(store.rollbackPolicy(publishedV2.revision).bundle.dispatchDefaults).toEqual(v2Bundle.dispatchDefaults);
   });
 
   test("deduplicates inbound events, tracks dispatch jobs, and coalesces pending outbox card patches", () => {

@@ -17,3 +17,18 @@ export class ComposerPromptCacheBaseline {
     return this.byThread.get(threadId)?.config;
   }
 }
+
+
+/** The composer draft and the last Feed can cross a navigation frame. Only a
+ * saved config belonging to both the selected and projected thread is evidence. */
+export function committedComposerPromptCacheConfig(input: {
+  selectedThreadId: string | undefined;
+  threadId: string | undefined;
+  projectedConversationId: string | undefined;
+  current: ThreadRuntimeConfig | undefined;
+  timelineLength: number;
+}): ThreadRuntimeConfig | undefined {
+  return input.threadId && input.threadId === input.selectedThreadId &&
+    input.projectedConversationId === input.threadId && input.timelineLength > 0
+    ? input.current : undefined;
+}

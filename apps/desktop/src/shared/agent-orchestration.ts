@@ -24,6 +24,8 @@ export interface ModelRef extends Pick<RuntimeRoleRouteConfig, "baseUrl" | "requ
   thinkingEffort?: ThinkingEffort;
   /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
   serviceTier?: "fast" | "ultrafast" | "default";
+  /** Codex Login main turns only. Keep the regular slider effort for switching back. */
+  persistentMode?: boolean;
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
   /** 引用供应商候选模型的稳定 ID；不存在时必须重新选择 */
@@ -71,6 +73,8 @@ export interface ToolPolicy {
 
 export interface AgentTemplate {
   id: string;
+  /** Runtime-only marker for canonical roles without a local compatibility grant. */
+  moriReadOnly?: true;
   name: string;
   description: string;
   prompt: string;
@@ -265,6 +269,7 @@ const MAIN_CODING_TOOLS: ToolPolicy = {
   network: { webSearch: true, webFetch: true },
 };
 
+/** Historical Mori templates. Only materialize by explicit stored reference, never as discovery. */
 export function createBuiltInAgentTemplates(): AgentTemplate[] {
   return [
     {
@@ -351,18 +356,16 @@ export function createBuiltInAgentTemplates(): AgentTemplate[] {
   ];
 }
 
-/** Merge store/user templates with built-ins without duplicate ids. User entries win. */
+/** Reserved Mori identities from older releases, not names or Harness roles. */
+const retiredMoriTemplateIds: ReadonlySet<string> = new Set(Object.values(CODING_AGENT_TEMPLATE_IDS));
+export function isRetiredMoriTemplateId(id: string): boolean {
+  return retiredMoriTemplateIds.has(id);
+}
+
+/** The selectable catalog never supplies compatibility presets, even from a stale registry. */
 export function resolveAgentTemplateCatalog(templates: readonly AgentTemplate[] = []): AgentTemplate[] {
-  const byId = new Map<string, AgentTemplate>();
-  for (const template of templates) {
-    byId.set(template.id, template);
-  }
-  for (const template of createBuiltInAgentTemplates()) {
-    if (!byId.has(template.id)) {
-      byId.set(template.id, template);
-    }
-  }
-  return [...byId.values()];
+  return [...new Map(templates.filter(template => !isRetiredMoriTemplateId(template.id))
+    .map(template => [template.id, template])).values()];
 }
 
 export function buildResourcesFromRouteProfile(
@@ -480,6 +483,7 @@ function routeToModelRef(route: RoleRouteConfig): ModelRef {
     ...(route.apiCompat && { apiCompat: route.apiCompat }),
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
     ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
+    ...(route.persistentMode ? { persistentMode: true } : {}),
     ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
     ...(route.manualSpec && { manualSpec: route.manualSpec }),
   };
@@ -523,6 +527,7 @@ function isModelRef(value: unknown): value is ModelRef {
   return typeof model.providerId === "string" && Boolean(model.providerId.trim()) &&
     typeof model.modelId === "string" && Boolean(model.modelId.trim()) &&
     (model.accountId === undefined || typeof model.accountId === "string") &&
+    (model.persistentMode === undefined || model.providerId === "openai" && typeof model.persistentMode === "boolean") &&
     (model.serviceTier === undefined || model.providerId === "openai" &&
       (model.serviceTier === "fast" || model.serviceTier === "ultrafast" || model.serviceTier === "default")) &&
     (model.candidateModelId === undefined || typeof model.candidateModelId === "string");
@@ -756,6 +761,7 @@ function cloneAgentInstance(agent: AgentInstanceConfig): AgentInstanceConfig {
 export function normalizeSubagentModelRef(modelRef: ModelRef): ModelRef {
   const normalized = cloneModelRef(modelRef);
   if (normalized.providerId === "openai") delete normalized.accountId;
+  delete normalized.persistentMode;
   return normalized;
 }
 
@@ -771,6 +777,7 @@ function cloneModelRef(modelRef: ModelRef): ModelRef {
     ...(modelRef.tokenCountMode && { tokenCountMode: modelRef.tokenCountMode }),
     ...(modelRef.thinkingEffort && { thinkingEffort: modelRef.thinkingEffort }),
     ...(modelRef.serviceTier ? { serviceTier: modelRef.serviceTier } : {}),
+    ...(modelRef.persistentMode ? { persistentMode: true } : {}),
     ...(modelRef.modelsDevMapping && { modelsDevMapping: { ...modelRef.modelsDevMapping } }),
     ...(modelRef.manualSpec && { manualSpec: { ...modelRef.manualSpec } }),
     ...(modelRef.candidateModelId && { candidateModelId: modelRef.candidateModelId }),

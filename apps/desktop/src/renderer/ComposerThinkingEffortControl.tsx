@@ -1,4 +1,5 @@
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
+import { Infinity as InfinityIcon } from "lucide-react";
 import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
@@ -38,6 +39,7 @@ export function ComposerThinkingEffortControl<Effort extends string>({
   formatEffort = formatComposerThinkingEffortLabel,
   onCommit,
   fast,
+  persistent,
 }: {
   efforts: readonly Effort[];
   value: Effort | undefined;
@@ -46,6 +48,7 @@ export function ComposerThinkingEffortControl<Effort extends string>({
   formatEffort?: (value: Effort) => string;
   onCommit(value: Effort): void;
   fast?: { enabled: boolean; disabled: boolean; hint: string; label: string; ultrafast: boolean; onChange(): void } | undefined;
+  persistent?: { enabled: boolean; disabled: boolean; onChange(): void } | undefined;
 }) {
   const { t } = useTranslation();
   const reducedMotion = Boolean(useReducedMotion());
@@ -199,6 +202,7 @@ export function ComposerThinkingEffortControl<Effort extends string>({
     <div
       className="composer-power-control"
       data-fast-mode={fastEnabled}
+      data-persistent={persistent?.enabled}
       data-fast-phase={fastPhase}
       data-maximum={isMaximum}
       data-disabled={inactive}
@@ -208,7 +212,7 @@ export function ComposerThinkingEffortControl<Effort extends string>({
         {fast ? (
           <ComposerHoverTooltip content={fast.hint}>
             <button
-              className="composer-power-fast"
+              className="composer-power-mode composer-power-fast"
               type="button"
               aria-label={fast.label}
               aria-pressed={fast.enabled}
@@ -226,7 +230,20 @@ export function ComposerThinkingEffortControl<Effort extends string>({
         <span className="composer-power-value" aria-hidden>
           {label}
         </span>
-        <span />
+        {persistent ? (
+          <ComposerHoverTooltip content={t("composer.mainPicker.persistentHint")}>
+            <button
+              className="composer-power-mode composer-power-persistent"
+              type="button"
+              aria-label={t("composer.mainPicker.persistent")}
+              aria-pressed={persistent.enabled}
+              disabled={persistent.disabled}
+              onClick={persistent.onChange}
+            >
+              <span><InfinityIcon aria-hidden strokeWidth={persistent.enabled ? 2.8 : 2} /></span>
+            </button>
+          </ComposerHoverTooltip>
+        ) : <span />}
       </div>
       <div
         ref={rail}

@@ -14,7 +14,7 @@ export function cursorTokenExpiry(token: string): number {
     // JSON parser errors may quote credential material.
   }
   if (typeof exp !== "number" || !Number.isSafeInteger(exp * 1000) || exp <= 0) {
-    throw new Error("Cursor 访问令牌缺少有效的到期时间。");
+    throw new Error("Grok 访问令牌缺少有效的到期时间。");
   }
   return exp * 1000;
 }
@@ -32,7 +32,7 @@ export function readCursorOAuthTokens(raw: string): CursorOAuthTokens {
   } catch {
     // JSON parser errors may quote credential material.
   }
-  throw new Error("Cursor 登录凭证格式无效，请重新授权。");
+  throw new Error("Grok 登录凭证格式无效，请重新授权。");
 }
 
 export async function renewCursorOAuthToken(fetcher: typeof fetch, refreshToken: string): Promise<CursorOAuthTokens> {
@@ -49,19 +49,19 @@ export async function renewCursorOAuthToken(fetcher: typeof fetch, refreshToken:
     signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) {
-    if (response.status === 401 || response.status === 403) throw new Error("Cursor 拒绝续期，请重新授权。");
-    throw new Error(`Cursor 续期失败（HTTP ${response.status}）。`);
+    if (response.status === 401 || response.status === 403) throw new Error("Grok 拒绝续期，请重新授权。");
+    throw new Error(`Grok 续期失败（HTTP ${response.status}）。`);
   }
 
   let result: { access_token?: unknown; refresh_token?: unknown; shouldLogout?: unknown } | null;
   try {
     result = await response.json();
   } catch {
-    throw new Error("Cursor 续期响应格式无效。");
+    throw new Error("Grok 续期响应格式无效。");
   }
-  if (result?.shouldLogout === true) throw new Error("Cursor 登录会话已终止，请重新授权。");
+  if (result?.shouldLogout === true) throw new Error("Grok 登录会话已终止，请重新授权。");
   if (typeof result?.access_token !== "string" || !result.access_token) {
-    throw new Error("Cursor 续期未返回访问令牌。");
+    throw new Error("Grok 续期未返回访问令牌。");
   }
   return {
     accessToken: result.access_token,
@@ -91,22 +91,35 @@ export class CursorOAuthCredentials {
     return pending;
   }
 
+  async tokens(accountId: string): Promise<{ tokens: CursorOAuthTokens; expiresAt: number }> {
+    const freshAccessToken = await this.accessToken(accountId);
+    const latest = this.deps.read(accountId);
+    const parsed = readCursorOAuthTokens(this.deps.decode(latest.value));
+    return {
+      tokens: {
+        accessToken: freshAccessToken,
+        ...(parsed.refreshToken ? { refreshToken: parsed.refreshToken } : {}),
+      },
+      expiresAt: latest.expiresAt,
+    };
+  }
+
   private async getOrRenew(accountId: string): Promise<string> {
     const current = this.deps.read(accountId);
     const tokens = readCursorOAuthTokens(this.deps.decode(current.value));
     if (current.expiresAt > Date.now() + RENEW_BEFORE_MS) return tokens.accessToken;
     if (!tokens.refreshToken) {
       if (current.expiresAt > Date.now()) return tokens.accessToken;
-      throw new Error("Cursor CLI 授权已过期，请重新授权。");
+      throw new Error("Grok CLI 授权已过期，请重新授权。");
     }
     const renewed = await this.deps.renew(current, tokens.refreshToken);
     const expiry = cursorTokenExpiry(renewed.accessToken);
-    if (expiry <= Date.now()) throw new Error("Cursor 续期返回了已过期的访问令牌。");
+    if (expiry <= Date.now()) throw new Error("Grok 续期返回了已过期的访问令牌。");
     const encrypted = this.deps.encode(JSON.stringify(renewed));
     if (this.deps.replace(current, encrypted, expiry)) return renewed.accessToken;
     // A concurrent browser login can overwrite the credentials during the request.
     const latest = this.deps.read(accountId);
-    if (latest.expiresAt <= Date.now()) throw new Error("Cursor CLI 授权已过期，请重新授权。");
+    if (latest.expiresAt <= Date.now()) throw new Error("Grok CLI 授权已过期，请重新授权。");
     return readCursorOAuthTokens(this.deps.decode(latest.value)).accessToken;
   }
 }

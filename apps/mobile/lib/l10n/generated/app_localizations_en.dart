@@ -9,12 +9,26 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get composerPersistentMode => 'Persistent mode';
+
+  @override
+  String get composerPersistentHint =>
+      'Persistent mode keeps working on the task and may use more tokens. Changes apply from the next turn.';
+
+  @override
   String get composerFastHint =>
       'Faster responses with higher account usage. Changes apply from the next turn.';
 
   @override
   String get composerFastUnavailable =>
       'Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.';
+
+  @override
+  String get composerStandardSpeed => 'Standard';
+
+  @override
+  String get composerUltrafastUnavailable =>
+      'Ultrafast is unavailable for this account and model. Choose another speed.';
 
   @override
   String get activityNamedShowMediaToUser => 'Show media to user';
@@ -698,6 +712,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get approvalSubmitEnter => 'Submit ↵';
 
   @override
+  String get approvalReviewEvidence => 'Review evidence';
+
+  @override
   String get approvalAutoReviewFailedTitle => 'Automatic approval declined';
 
   @override
@@ -754,8 +771,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Send the first message at a scheduled time';
 
   @override
-  String get composerPlusConfigHint =>
-      'Main agent, prompt, subagents and models';
+  String get composerPlusConfigHint => 'Main agent, prompt and models';
 
   @override
   String get composerPlusIntegrationsHint =>
@@ -769,7 +785,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerPlusSubagentsHint =>
-      'View subagents and their enabled status';
+      'Choose roles and models for this conversation';
 
   @override
   String get composerPlusEnabled => 'Enabled';
@@ -1250,7 +1266,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bashReviewAutoDescription =>
-      'Use the approval model; ask you when risk is detected or review fails';
+      'Relevant workspace file contents may be sent to the approval model. You decide if a risk is flagged or review fails.';
 
   @override
   String get bashReviewAllowAll => 'Full access';
@@ -2571,7 +2587,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerNoSubagents =>
-      'The current orchestration has no subagents';
+      'No enabled roles reported for this session';
 
   @override
   String get composerOrchestrationNotConfigured =>
@@ -2581,10 +2597,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerModel => 'Model';
 
   @override
-  String get composerAcpModelHint => 'Models come from Cursor Agent CLI';
+  String get composerAcpModelHint => 'Models come from Grok CLI';
 
   @override
-  String get composerAcpModelDefault => 'Cursor default';
+  String get composerAcpModelDefault => 'Grok default';
 
   @override
   String get composerAntigravityModelDefault => 'Antigravity default';
@@ -2604,14 +2620,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerAcpModelDefaultHint =>
-      'Same as Cursor CLI\'s current configuration';
+      'Same as Grok CLI\'s current configuration';
 
   @override
   String get composerAcpModelCurrent => 'Current';
 
   @override
   String get composerAcpModelLoadFailed =>
-      'Could not load models from Cursor Agent CLI';
+      'Could not load models from Grok CLI';
 
   @override
   String get composerAuxiliaryModel => 'Auxiliary model';
@@ -2649,7 +2665,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerVisionModelHintAcp =>
-      'Used by the image_view tool; falls back to the Cursor model when unset';
+      'Used by the image_view tool; falls back to the Grok model when unset';
 
   @override
   String get composerCoreKind => 'Harness';
@@ -2684,7 +2700,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerOrchestration => 'Orchestration';
 
   @override
-  String get composerSubagents => 'Subagents';
+  String get composerSubagents => 'SubAgents';
 
   @override
   String get composerOrchestrationComponents => 'Orchestration components';
@@ -2700,10 +2716,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'The Harness is locked for this session';
 
   @override
-  String get composerOrchestrationLocked =>
-      'Orchestration cannot be edited for this session';
-
-  @override
   String get composerMainAgent => 'Profile';
 
   @override
@@ -2711,17 +2723,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerBuiltinMainAgentPrompt => 'Follow built-in agent prompt';
-
-  @override
-  String get composerNoSubagentOrchestration => 'No subagents';
-
-  @override
-  String composerAgentsCount(int count) {
-    return '$count agents';
-  }
-
-  @override
-  String get composerAlwaysEnabled => 'Always enabled';
 
   @override
   String get composerMcpDisabledHint =>
@@ -2795,11 +2796,132 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get composerSubagentOrchestration => 'Subagents';
+  String get composerSessionSubagentsReadOnly =>
+      'Last reported roles (read-only).';
 
   @override
-  String get composerSubagentOrchestrationSubtitle =>
-      'Control which subagents this session can call';
+  String get composerSubagentDraftChooseProject =>
+      'Choose a project to configure SubAgents for this draft.';
+
+  @override
+  String get composerSubagentDraftOnly =>
+      'Only this draft. Project defaults stay unchanged.';
+
+  @override
+  String get composerSubagentDraftSaved =>
+      'Saved to this draft. Applies to its first message.';
+
+  @override
+  String get composerSubagentDraftRestore => 'Use project defaults';
+
+  @override
+  String get composerSubagentDraftReview =>
+      'The project, SubAgents, or main model changed. Review and save these selections again.';
+
+  @override
+  String get composerSubagentDisconnected =>
+      'Connect to the desktop to change Subagents.';
+
+  @override
+  String get composerSubagentLoadFailed =>
+      'Could not read Subagents from the desktop.';
+
+  @override
+  String get composerSubagentUpgradeHost =>
+      'Update the desktop app to edit Subagents here.';
+
+  @override
+  String get composerSubagentHarnessManaged =>
+      'This Harness manages its own roles. They cannot be configured here.';
+
+  @override
+  String get composerSubagentWaitForIdle =>
+      'Wait for this conversation to finish its current run before editing.';
+
+  @override
+  String get composerSubagentCodexReadOnly =>
+      'This Codex conversation cannot reload its role list now. Wait for it to become idle or start a new conversation.';
+
+  @override
+  String get composerSubagentSavedNextTurn =>
+      'Saved. Codex will apply the changes on the next turn that can delegate.';
+
+  @override
+  String get composerSubagentPendingCodex =>
+      'The saved changes are waiting for a turn that can delegate.';
+
+  @override
+  String get composerSubagentApplyFailed =>
+      'Codex could not apply the saved configuration.';
+
+  @override
+  String get composerSubagentSaved => 'Saved to this conversation.';
+
+  @override
+  String get composerSubagentSaveFailed =>
+      'The desktop did not save these changes. Check the selection and try again.';
+
+  @override
+  String get composerSubagentSaveConflict =>
+      'The desktop has a newer configuration. Review it before making more changes.';
+
+  @override
+  String get composerSubagentSaveUncertain =>
+      'Could not verify the save. Reload from the desktop before editing again.';
+
+  @override
+  String get composerSubagentNoAvailableRoles =>
+      'No roles are available for this conversation.';
+
+  @override
+  String get composerSubagentLoginCatalogLoading =>
+      'The current Codex Login account’s model list is not loaded. Refresh or follow the main model.';
+
+  @override
+  String composerSubagentLoadOauth(String account) {
+    return 'Load models for $account';
+  }
+
+  @override
+  String get composerSubagentRestore =>
+      'Restore the last applied configuration';
+
+  @override
+  String get composerSubagentFollowMain => 'Follow main model';
+
+  @override
+  String get composerSubagentModel => 'Subagent model';
+
+  @override
+  String get composerSubagentModelDefault => 'Model default';
+
+  @override
+  String get composerSubagentDisableShell => 'Disable shell for this role';
+
+  @override
+  String get composerSubagentCodexBuiltin => 'Built into Codex';
+
+  @override
+  String get composerSubagentRemovedRole => 'Removed role';
+
+  @override
+  String get composerSubagentMinimal => 'Minimal';
+
+  @override
+  String get composerSubagentClaudeContext =>
+      'Claude requires at least 100k tokens of context on both models and in the global limit.';
+
+  @override
+  String get composerSubagentLoginAccount =>
+      'Use a model from this conversation’s Codex Login account.';
+
+  @override
+  String get composerSubagentEffortUnavailable =>
+      'Choose a reasoning level confirmed for this model.';
+
+  @override
+  String get composerSubagentRouteUnavailable =>
+      'This route is unavailable. Choose another one or turn off this role.';
 
   @override
   String get composerAgents => 'Agents';
@@ -3180,7 +3302,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerApprovalModelHint =>
-      'Used for automatic tool reviews; supports chat models and SystemOne (Jev)';
+      'Select a chat model for automatic reviews. It can inspect workspace files on demand.';
 
   @override
   String get composerApprovalModelManualFallback =>
@@ -3192,7 +3314,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerApprovalModelHintAcp =>
-      'Used for automatic tool reviews; supports chat models and SystemOne (Jev)';
+      'Select a chat model for automatic reviews. It can inspect workspace files on demand.';
 
   @override
   String get schedulingContent => 'Content';
@@ -4223,6 +4345,34 @@ class AppLocalizationsEn extends AppLocalizations {
   String get multiAgentsLoadFailed => 'Unable to load Multi-Agents status';
 
   @override
+  String get grokQuotaTitle => 'Grok account usage';
+
+  @override
+  String get grokQuotaTotal => 'Monthly total';
+
+  @override
+  String get grokQuotaAuto => 'Grok models';
+
+  @override
+  String get grokQuotaApi => 'Other models';
+
+  @override
+  String get grokQuotaNoAccount => 'No Grok account assigned';
+
+  @override
+  String get grokQuotaLogin =>
+      'Authorize and enable the Grok account on your desktop to refresh usage.';
+
+  @override
+  String get grokQuotaUnavailable => 'Grok usage unavailable';
+
+  @override
+  String get grokQuotaTimeout => 'Grok usage request timed out';
+
+  @override
+  String get grokQuotaFailed => 'Grok usage request failed';
+
+  @override
   String get antigravityQuotaTitle => 'Antigravity account quota';
 
   @override
@@ -4300,4 +4450,154 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get liveActivityAndroidStop => 'Stop live notification';
+
+  @override
+  String get settingsAboutAndUpdates => 'About & Updates';
+
+  @override
+  String get settingsCheckForUpdates => 'Check for updates';
+
+  @override
+  String get settingsCurrentVersion => 'Current version';
+
+  @override
+  String updateBadgeFound(String version) {
+    return 'v$version available';
+  }
+
+  @override
+  String get updateStatusChecking => 'Checking…';
+
+  @override
+  String get updateStatusUpToDate => 'Up to date';
+
+  @override
+  String updateStatusDownloading(int percent) {
+    return 'Downloading $percent%';
+  }
+
+  @override
+  String get updateStatusPatching => 'Applying patch…';
+
+  @override
+  String get updateStatusReady => 'Ready';
+
+  @override
+  String get updateSheetTitleAvailable => 'New Mori update available';
+
+  @override
+  String get updateSheetTitlePreparing => 'Preparing update';
+
+  @override
+  String get updateSheetTitleReady => 'Update ready';
+
+  @override
+  String get updateSheetTitlePermission => 'Install permission needed';
+
+  @override
+  String updateChipPatch(String size) {
+    return 'Delta patch · $size';
+  }
+
+  @override
+  String updateChipPatchAbi(String abi) {
+    return '$abi delta patch';
+  }
+
+  @override
+  String updateChipFullApk(String abi, String size) {
+    return '$abi APK · $size';
+  }
+
+  @override
+  String get updateNotesTitle => 'What\'s new';
+
+  @override
+  String get updateNotesEmpty =>
+      'Includes stability and experience improvements.';
+
+  @override
+  String get updateActionLater => 'Later';
+
+  @override
+  String updateActionUpdateNow(String size) {
+    return 'Update now ($size)';
+  }
+
+  @override
+  String updateActionRetry(String size) {
+    return 'Retry ($size)';
+  }
+
+  @override
+  String get updateActionBackground => 'Background';
+
+  @override
+  String get updateActionCancel => 'Cancel';
+
+  @override
+  String get updateActionInstallNow => 'Install now';
+
+  @override
+  String get updateActionOpenSettings => 'Open settings';
+
+  @override
+  String get updateStageDownloadingPatch => 'Downloading delta patch…';
+
+  @override
+  String get updateStagePatching => 'Building updated APK…';
+
+  @override
+  String get updateStageFallbackFull => 'Patch failed, switching to full APK…';
+
+  @override
+  String get updateStageDownloadingFull => 'Downloading full APK…';
+
+  @override
+  String get updateStageVerifying => 'Verifying package integrity…';
+
+  @override
+  String get updateProgressFooter => 'Auto-verifies and installs when done';
+
+  @override
+  String get updateReadyBanner =>
+      'Package verified with SHA-256. Tap Install now to continue.';
+
+  @override
+  String get updatePermissionBody =>
+      'Android requires \"Install unknown apps\" permission for Mori to install updates. Enable it in settings and return here to continue.';
+
+  @override
+  String get updateSnackUpToDate => 'Mori is already up to date.';
+
+  @override
+  String get updateErrorTimeout =>
+      'Update request timed out. Please try again.';
+
+  @override
+  String get updateErrorNetwork =>
+      'Unable to reach GitHub update feed. Check your network connection.';
+
+  @override
+  String get updateErrorInvalidFeed =>
+      'Update feed metadata is invalid. Please try again later.';
+
+  @override
+  String get updateErrorUnsupportedAbi =>
+      'No compatible APK is available for this device architecture.';
+
+  @override
+  String get updateErrorDownloadFailed =>
+      'Failed to download the update package. Please try again.';
+
+  @override
+  String get updateErrorVerificationFailed =>
+      'Update integrity check failed. Please try again.';
+
+  @override
+  String get updateErrorInstallFailed =>
+      'Unable to open the Android installer. Please try again.';
+
+  @override
+  String get updateErrorGeneric => 'Update failed. Please try again.';
 }

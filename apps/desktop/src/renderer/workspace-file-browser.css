@@ -1250,3 +1250,19 @@
   gap: 12px;
   flex: 0 0 auto;
 }
+
+.workspace-file-browser__zoom {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.workspace-file-browser__editor .cm-line.workspace-file-reference-line {
+  background-color: color-mix(in srgb, var(--accent, #3984ef) 14%, transparent);
+}

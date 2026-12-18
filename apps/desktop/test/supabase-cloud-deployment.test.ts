@@ -239,11 +239,12 @@ class Cloud {
 test("bundled deployment contains all migrations/functions and respects JWT config", async () => {
   const directory = fileURLToPath(new URL("../../../supabase", import.meta.url));
   const loaded = await readSupabaseDeploymentBundle(directory, "0.1.0-beta.12");
-  expect(loaded.version.schema).toBe("20261208113000");
-  expect(loaded.version.release).toBe("1.2.0");
+  expect(loaded.version.schema).toBe("20261217113000");
+  expect(loaded.version.release).toBe("1.3.1");
   expect(loaded.version.apiVersion).toBe(1);
   expect(loaded.desktopVersion).toBe("0.1.0-beta.12");
-  expect(loaded.functions).toHaveLength(13);
+  expect(loaded.functions).toHaveLength(14);
+  expect(loaded.functions.find((fn) => fn.name === "file-share")?.verifyJwt).toBe(false);
   expect(loaded.functions.find((fn) => fn.name === "html-page-view")?.verifyJwt).toBe(false);
   expect(loaded.functions.find((fn) => fn.name === "device-register")?.verifyJwt).toBe(true);
   expect(loaded.files.some((file) => file.name === "_shared/supabase.ts")).toBe(true);

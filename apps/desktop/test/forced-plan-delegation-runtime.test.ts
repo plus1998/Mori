@@ -27,7 +27,7 @@ test("an Agent call rejected before SubagentStart remains armed for retry", () =
   const settlement = settleForcedPlanDelegation(THREAD_ID, { ok: true });
   expect(settlement).toEqual({
     outcome: "failed",
-    reason: "指定的子代理「coder」未能启动；已保留批准计划，可直接重试。",
+    reason: "指定的 SubAgents「coder」未能启动；已保留批准计划，可直接重试。",
   });
   expect(forcedPlanDelegationStore.get(THREAD_ID)?.status).toBe("armed");
 

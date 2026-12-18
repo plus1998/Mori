@@ -1,5 +1,5 @@
-import { Copy, Pencil, Plus, Trash2, X } from "lucide-react";
-import { type Dispatch, type SetStateAction, useMemo, useState } from "react";
+import { ChevronRight, Copy, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { type Dispatch, type ReactNode, type SetStateAction, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AgentTemplate, McpServerConfigView } from "../shared/ipc";
 import {
@@ -10,13 +10,15 @@ import {
   buildAgentTemplatePermissionChips,
   createBlankAgentTemplateForm,
   createCopiedAgentTemplateForm,
-  formatAgentSource,
 } from "./agent-template-form";
 import { i18n } from "./i18n";
 import { ToolCapabilityPanel } from "./ToolCapabilityPanel";
+import "./subagents-settings.css";
 
 interface SubagentSettingsSectionProps {
   templates: AgentTemplate[];
+  standalone?: boolean;
+  headerAction?: ReactNode;
   mcpServers?: McpServerConfigView[] | undefined;
   registryDisabled?: boolean | undefined;
   onRegistryChange: () => Promise<void> | void;
@@ -25,6 +27,8 @@ interface SubagentSettingsSectionProps {
 
 export function SubagentSettingsSection({
   templates,
+  standalone = false,
+  headerAction,
   mcpServers = [],
   registryDisabled,
   onRegistryChange,
@@ -36,6 +40,9 @@ export function SubagentSettingsSection({
   const [editorError, setEditorError] = useState<string>();
   const [registrySaving, setRegistrySaving] = useState(false);
   const [registryMessage, setRegistryMessage] = useState<string>();
+  const [query, setQuery] = useState("");
+  const [expandedId, setExpandedId] = useState<string>();
+  const listId = useId();
 
   const sortedTemplates = useMemo(
     () =>
@@ -48,6 +55,14 @@ export function SubagentSettingsSection({
       }),
     [templates],
   );
+
+  const hasTemplateSearch = sortedTemplates.length > SEARCH_THRESHOLD;
+  const filteredTemplates = filterRoles(sortedTemplates, hasTemplateSearch ? query : "", template => template.name);
+  const groups = [
+    { label: t("agent.source.builtin"), records: filteredTemplates.filter(template => sourceRank(template) === 0) },
+    { label: t("subagentSettings.customRoles"), records: filteredTemplates.filter(template => sourceRank(template) === 1) },
+    { label: t("agent.source.derived"), records: filteredTemplates.filter(template => sourceRank(template) === 2) },
+  ].filter(group => group.records.length > 0);
 
   const editorTemplate = editingTemplateId
     ? templates.find((template) => template.id === editingTemplateId)
@@ -131,105 +146,77 @@ export function SubagentSettingsSection({
 
   return (
     <>
-      <section className="models-agent-library">
-        <div className="mcp-list-toolbar mcp-list-toolbar--actions-end">
-          <div className="models-section-actions">
-            <button
-              type="button"
-              className="mcp-add-button"
-              disabled={registryBusy}
-              onClick={openCreateTemplate}
-            >
-              <Plus size={16} aria-hidden />
-              {t("subagentSettings.newTemplate")}
-            </button>
-          </div>
+      {standalone ? <header className="settings-page-header settings-page-header-with-action subagents-settings-heading">
+        <h1>{t("settings.subagents")}</h1>
+        <div className="subagents-settings-heading-actions">
+          {headerAction}
+          <button type="button" className="mcp-add-button" disabled={registryBusy} onClick={openCreateTemplate}>
+            <Plus size={16} aria-hidden />
+            {t("subagentSettings.newTemplate")}
+          </button>
         </div>
+      </header> : null}
+      <section className="models-agent-library subagents-settings-library" aria-label={t("settings.subagents")}>
+        {!standalone && <div className="subagents-settings-heading-actions">
+          <button type="button" className="mcp-add-button" disabled={registryBusy} onClick={openCreateTemplate}>
+            <Plus size={16} aria-hidden />
+            {t("subagentSettings.newTemplate")}
+          </button>
+        </div>}
+        {hasTemplateSearch && <SubagentSearch query={query} onChange={setQuery} label={t("subagentSettings.search")} />}
+        {registryMessage ? <p className="models-agent-registry-message" role="status">{registryMessage}</p> : null}
 
-        {registryMessage ? <p className="models-agent-registry-message">{registryMessage}</p> : null}
-
-        {sortedTemplates.length === 0 ? (
-          <p className="mcp-list-empty">{t("subagentSettings.empty")}</p>
-        ) : (
-          <ul className="models-agent-template-list">
-            {sortedTemplates.map((template) => {
-              const editable =
-                !template.builtIn && template.source !== "built_in" && template.source !== "derived";
-              const permissionChips = buildAgentTemplatePermissionChips(template);
-              return (
-                <li key={template.id} className="models-agent-template-row">
-                  <div className="models-agent-template-main">
-                    <div className="models-agent-template-title-row">
-                      <span className="models-route-role">{template.name}</span>
-                      <span className="models-route-role-id">{template.id}</span>
-                      <span className="models-agent-source-badge">{formatAgentSource(template)}</span>
-                    </div>
-                    <p className="models-subagent-card-desc">{template.description}</p>
-                    <div className="models-agent-template-meta">
-                      <span>{formatModelBinding(template)}</span>
-                      <span>{formatTools(template)}</span>
-                      {template.mcpServers.length > 0 ? (
-                        <span>{template.mcpServers.length} 个连接器</span>
-                      ) : null}
-                    </div>
-                    <div className="models-agent-template-permissions">
-                      {permissionChips.map((chip) => (
-                        <span
-                          key={`${template.id}:${chip.label}`}
-                          className={`models-agent-permission-chip is-${chip.tone}`}
-                        >
-                          {chip.label}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="mcp-server-actions">
-                    <button
-                      type="button"
-                      className="mcp-icon-button"
-                      onClick={() => openCopyTemplate(template)}
-                      aria-label={t("subagentSettings.copyNamed", { name: template.name })}
-                      title={t("subagentSettings.copyNamed", { name: template.name })}
-                      disabled={registryBusy}
-                    >
-                      <Copy size={18} />
+        {groups.length === 0 ? (
+          <p className="mcp-list-empty">{t(sortedTemplates.length ? "subagentSettings.noResults" : "subagentSettings.empty")}</p>
+        ) : groups.map(group => (
+          <div key={group.label} className="subagents-settings-group">
+            <h2>{group.label}</h2>
+            <ul className="subagents-settings-list">
+              {group.records.map(template => {
+                const expanded = expandedId === template.id;
+                const editable = sourceRank(template) === 1;
+                const detailsId = listId + "-" + encodeURIComponent(template.id);
+                return (
+                  <li key={template.id} className="subagents-settings-item">
+                    <button type="button" className="subagents-settings-row subagents-settings-trigger"
+                      aria-expanded={expanded} aria-controls={expanded ? detailsId : undefined}
+                      onClick={() => setExpandedId(expanded ? undefined : template.id)}>
+                      <span>{template.name}</span>
+                      <ChevronRight size={14} aria-hidden />
                     </button>
-                    <button
-                      type="button"
-                      className="mcp-icon-button"
-                      onClick={() => openEditTemplate(template)}
-                      aria-label={
-                        editable
-                          ? t("subagentSettings.editNamed", { name: template.name })
-                          : t("subagentSettings.copyNamed", { name: template.name })
-                      }
-                      title={
-                        editable
-                          ? t("subagentSettings.editNamed", { name: template.name })
-                          : t("subagentSettings.copyNamed", { name: template.name })
-                      }
-                      disabled={registryBusy}
-                    >
-                      <Pencil size={18} />
-                    </button>
-                    {editable ? (
-                      <button
-                        type="button"
-                        className="mcp-icon-button"
-                        onClick={() => void deleteTemplate(template)}
-                        aria-label={t("subagentSettings.deleteNamed", { name: template.name })}
-                        title={t("subagentSettings.deleteNamed", { name: template.name })}
-                        disabled={registryBusy}
-                      >
-                        <Trash2 size={18} />
-                      </button>
-                    ) : null}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                    {expanded && <div id={detailsId} className="subagents-settings-details">
+                      {template.description && <p>{template.description}</p>}
+                      <p className="subagents-settings-model">{formatModelBinding(template)}</p>
+                      <details className="subagents-settings-policies">
+                        <summary>{t("subagentSettings.permissions")}</summary>
+                        <div className="models-agent-template-permissions">
+                          {buildAgentTemplatePermissionChips(template).map(chip =>
+                            <span key={chip.label} className={`models-agent-permission-chip is-${chip.tone}`}>{chip.label}</span>
+                          )}
+                        </div>
+                      </details>
+                      <div className="subagents-settings-actions">
+                        {editable && <button type="button" className="settings-secondary-button" onClick={() => openEditTemplate(template)}
+                          aria-label={t("subagentSettings.editNamed", { name: template.name })} disabled={registryBusy}>
+                          <Pencil size={14} aria-hidden />{t("subagentSettings.edit")}
+                        </button>}
+                        <button type="button" className="settings-secondary-button" onClick={() => openCopyTemplate(template)}
+                          aria-label={t("subagentSettings.copyNamed", { name: template.name })} disabled={registryBusy}>
+                          <Copy size={14} aria-hidden />{t("subagentSettings.copy")}
+                        </button>
+                        {editable && <button type="button" className="mcp-icon-button subagents-settings-delete"
+                          onClick={() => void deleteTemplate(template)} aria-label={t("subagentSettings.deleteNamed", { name: template.name })}
+                          title={t("subagentSettings.deleteNamed", { name: template.name })} disabled={registryBusy}>
+                          <Trash2 size={15} aria-hidden />
+                        </button>}
+                      </div>
+                    </div>}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
       </section>
 
       {editorForm && (
@@ -427,17 +414,29 @@ function formatModelBinding(template: AgentTemplate): string {
   return i18n.t("subagentSettings.orchestrationBindsModel");
 }
 
-function formatTools(template: AgentTemplate): string {
-  const disallowedCount = template.defaultTools.disallowed.length;
-  if (disallowedCount === 0) {
-    return i18n.t("subagentSettings.toolsAllowed");
-  }
-  return i18n.t("subagentSettings.toolsDisabled", { count: disallowedCount });
+function sourceRank(template: AgentTemplate): number {
+  if (template.builtIn || template.source === "built_in") return 0;
+  return template.source === "derived" ? 2 : 1;
 }
 
-function sourceRank(template: AgentTemplate): number {
-  if (template.builtIn || template.source === "built_in") {
-    return 0;
-  }
-  return 1;
+const SEARCH_THRESHOLD = 8;
+
+function filterRoles<T>(roles: readonly T[], query: string, name: (role: T) => string): readonly T[] {
+  const normalized = query.trim().toLocaleLowerCase();
+  return normalized ? roles.filter(role => name(role).toLocaleLowerCase().includes(normalized)) : roles;
+}
+
+function SubagentSearch({ query, onChange, label }: {
+  query: string; onChange: (query: string) => void; label: string;
+}) {
+  const { t } = useTranslation();
+  return <div className="provider-list-search subagents-settings-search">
+    <Search size={14} className="provider-list-search-icon" aria-hidden />
+    <input type="search" value={query} placeholder={label} aria-label={label}
+      onChange={event => onChange(event.currentTarget.value)} />
+    {query && <button type="button" aria-label={t("common.clearSearch")} onClick={event => {
+      event.currentTarget.parentElement?.querySelector("input")?.focus();
+      onChange("");
+    }}><X size={13} aria-hidden /></button>}
+  </div>;
 }

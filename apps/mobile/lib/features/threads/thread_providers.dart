@@ -554,6 +554,8 @@ class ThreadListNotifier extends AsyncNotifier<List<ThreadSummary>> {
   Future<void> _liveEventChain = Future<void>.value();
   int _dataEpoch = 0;
   bool _synchronizing = false;
+  String? _loadedDesktopId;
+  String? get loadedDesktopId => _loadedDesktopId;
 
   @override
   Future<List<ThreadSummary>> build() async {
@@ -591,7 +593,13 @@ class ThreadListNotifier extends AsyncNotifier<List<ThreadSummary>> {
     if (epoch != _dataEpoch) {
       return state.valueOrNull ?? const [];
     }
-    _clearPageMetadata();
+    final previous = rpc != null && _loadedDesktopId == rpc.desktopDeviceId
+        ? state.valueOrNull
+        : null;
+    if (previous == null) {
+      _loadedDesktopId = null;
+      _clearPageMetadata();
+    }
 
     if (rpc == null) {
       if (epoch == _dataEpoch) {
@@ -631,8 +639,44 @@ class ThreadListNotifier extends AsyncNotifier<List<ThreadSummary>> {
 
       final initial = await withDesktopRpcRetry(rpc.listInitialThreads);
       if (epoch != _dataEpoch) return initial.threads;
-      _setPageMetadata(initial.pages);
-      return await _publishSynchronizedList(initial.threads, epoch);
+      var threads = initial.threads;
+      final pages = {...initial.pages};
+      // Reconcile previously expanded projects before publishing. Replacing
+      // them with the first page alone would shrink the list under the user.
+      if (previous != null) {
+        final counts = <String, int>{};
+        for (final thread in previous) {
+          final key = normalizeProjectPath(thread.workspacePath);
+          counts[key] = (counts[key] ?? 0) + 1;
+        }
+        for (final thread in threads) {
+          final key = normalizeProjectPath(thread.workspacePath);
+          counts[key] = (counts[key] ?? 0) - 1;
+        }
+        for (final entry in initial.pages.entries) {
+          var remaining = counts[normalizeProjectPath(entry.key)] ?? 0;
+          var page = entry.value;
+          while (remaining > 0 && page.hasMore && page.nextCursor != null) {
+            final cursor = page.nextCursor!;
+            final more = await withDesktopRpcRetry(
+              () => rpc.listMoreThreads(
+                workspacePath: entry.key,
+                cursor: cursor,
+                limit: remaining.clamp(1, threadListMorePageSize),
+              ),
+            );
+            if (epoch != _dataEpoch) return threads;
+            page = more;
+            pages[entry.key] = more;
+            if (more.threads.isEmpty) break;
+            threads = _mergeThreadSummaries(threads, more.threads);
+            remaining -= more.threads.length;
+          }
+        }
+      }
+      _loadedDesktopId = rpc.desktopDeviceId;
+      _setPageMetadata(pages);
+      return await _publishSynchronizedList(threads, epoch);
     } finally {
       if (epoch == _dataEpoch) _synchronizing = false;
     }
@@ -660,6 +704,7 @@ class ThreadListNotifier extends AsyncNotifier<List<ThreadSummary>> {
         }
         final threads = await withDesktopRpcRetry(rpc.listThreads);
         if (epoch != _dataEpoch) return threads;
+        _loadedDesktopId = rpc.desktopDeviceId;
         _setFullListMetadata(threads);
         return await _drainPendingLiveEvents(threads, epoch);
       });

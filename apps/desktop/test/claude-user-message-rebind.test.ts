@@ -129,3 +129,13 @@ test("planClaudeUserMessageRebindMappings keeps a session line without a provide
 
   expect(plan.mappings).toEqual([{ activityLineId: "user:b", upstreamMessageId: "sdk_b" }]);
 });
+
+test("legacy picker text is stripped for comparison only for the exact known main message id", async () => {
+  const { claudePickedRoleHint } = await import("../src/main/claude-subagent-picker-hint");
+  const records = [prompt("user:a", "review", "native-a")];
+  const suffix = "\n\n" + claudePickedRoleHint("eco_reviewer_a");
+  expect(resolveClaudeCurrentSessionUserMessageId(records, [sessionLine("native-a", "review" + suffix)], "user:a")).toBe("native-a");
+  expect(() => resolveClaudeCurrentSessionUserMessageId(records, [sessionLine("other", "review" + suffix)], "user:a")).toThrow();
+  expect(planClaudeUserMessageRebindMappings([prompt("user:a", "review")], [sessionLine("other", "review" + suffix)]).mappings).toEqual([]);
+  expect(() => resolveClaudeCurrentSessionUserMessageId(records, [sessionLine("native-a", "review" + suffix + "extra")], "user:a")).toThrow();
+});

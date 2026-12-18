@@ -67,6 +67,7 @@ export function resolveThreadRuntimeConfig(
         : resolveUpstreamApiCompat(route.apiCompat, resolvedProvider.apiCompat),
       ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
       ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
+      ...(route.persistentMode ? { persistentMode: true } : {}),
       ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
       ...(route.manualSpec && { manualSpec: route.manualSpec }),
     };
@@ -120,6 +121,7 @@ export function roleRoutesFromRuntime(routes: readonly RuntimeRoute[]): RuntimeR
     apiCompat: resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat),
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
     ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
+    ...(route.persistentMode ? { persistentMode: true } : {}),
     ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
     ...(route.manualSpec && { manualSpec: route.manualSpec }),
   }));
@@ -199,6 +201,7 @@ export function buildDriverRoutesFromRuntime(
       fallbacks: [],
       ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
       ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
+      ...(route.persistentMode ? { persistentMode: true } : {}),
     };
   });
 }

@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import { Agent as HttpAgent, type IncomingMessage } from "node:http";
+import { Agent as HttpsAgent } from "node:https";
+import { createUpstreamFetchController } from "@eco/gateway";
+import { SocksProxyAgent } from "socks-proxy-agent";
 import WebSocket from "ws";
-import { type DoubaoAsrTransport, resolveDoubaoAsrTransport } from "../shared/asr";
+import { asrProtocol, type DoubaoAsrTransport, isAsrApiMode, resolveDoubaoAsrTransport } from "../shared/asr";
+import { encodePcm16Wav } from "../shared/asr-wav";
+import type { ResolvedMediaCandidate } from "./media-candidates";
 import { asrDataUrlByteLength, MAX_ASR_DATA_URL_BYTES } from "../shared/asr-limits";
 import {
   type AsrApiMode,
   type AsrClientConfig,
-  normalizeAsrApiMode,
+  asrCandidateConfig,
   normalizeAsrEndpoint,
+  normalizeAsrProxyUrl,
 } from "./asr-settings-store";
 
 export interface AsrTranscribeRequest {
@@ -68,8 +74,8 @@ export function asrRequestPath(apiMode: AsrApiMode, model?: string): string {
   return "/chat/completions";
 }
 
-export function resolveDoubaoRealtimeWsUrl(endpoint: string): string {
-  const base = normalizeAsrEndpoint(endpoint, "doubao");
+export function resolveDoubaoRealtimeWsUrl(endpoint: string, resolvedRoot = false): string {
+  const base = resolvedRoot ? endpoint : normalizeAsrEndpoint(endpoint, "doubao");
   const wsBase = base.startsWith("https://")
     ? `wss://${base.slice("https://".length)}`
     : base.startsWith("http://")
@@ -391,7 +397,9 @@ function formatDoubaoRealtimeError(
 ): string {
   const code = typeof error?.code === "string" && error.code ? error.code : undefined;
   const message =
-    typeof error?.message === "string" && error.message.trim() ? error.message.trim().slice(0, 1200) : "未知错误";
+    typeof error?.message === "string" && error.message.trim()
+      ? error.message.trim().slice(0, 1200)
+      : "未知错误";
   const codeSuffix = code ? `（${code}）` : "";
   const logidSuffix = logid ? ` [logid: ${logid}]` : "";
   return `${prefix}${codeSuffix}：${message}${logidSuffix}`;
@@ -476,15 +484,39 @@ function sendWsJson(ws: WebSocket, payload: Record<string, unknown>): Promise<vo
   });
 }
 
+function asrSocketAgent(wsUrl: string, proxyUrl?: string) {
+  if (!proxyUrl) return undefined;
+  // Bun's WebSocket implementation ignores node:http Agent. Fail closed outside the Electron Node runtime.
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (
+    process.versions.bun ||
+    !major ||
+    major < 22 ||
+    (major === 22 && (minor ?? 0) < 21) ||
+    major === 23 ||
+    (major === 24 && (minor ?? 0) < 5)
+  ) {
+    throw new Error("当前运行环境不支持实时识别代理，已阻止直连。");
+  }
+  if (/^socks5?:/i.test(proxyUrl)) {
+    return new SocksProxyAgent(proxyUrl.replace(/^socks5?:/i, "socks5h:"));
+  }
+  // Both HTTP and HTTPS agents are scoped to one recording; never mutate the global environment.
+  const proxyEnv = { HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl };
+  return wsUrl.startsWith("wss:") ? new HttpsAgent({ proxyEnv }) : new HttpAgent({ proxyEnv });
+}
+
 async function transcribeDoubaoRealtime(
   config: AsrClientConfig,
   request: AsrTranscribeRequest,
   signal: AbortSignal,
+  probe: boolean,
 ): Promise<AsrTranscribeResult> {
   signal.throwIfAborted();
   const bytes = Buffer.from(request.audioWavBase64, "base64");
   const audio = prepareDoubaoRealtimeAudio(bytes, request.mimeType, request.filename);
-  const wsUrl = resolveDoubaoRealtimeWsUrl(config.endpoint);
+  const wsUrl = resolveDoubaoRealtimeWsUrl(config.endpoint, !!config.apiCompat);
+  const agent = asrSocketAgent(wsUrl, normalizeAsrProxyUrl(config.proxyUrl));
 
   return await new Promise<AsrTranscribeResult>((resolve, reject) => {
     let settled = false;
@@ -497,6 +529,8 @@ async function transcribeDoubaoRealtime(
     const itemList: DoubaoTranscriptItem[] = [];
 
     const ws = new WebSocket(wsUrl, {
+      ...(agent ? { agent } : {}),
+      followRedirects: false,
       headers: {
         "X-Api-Key": config.apiKey,
       },
@@ -515,13 +549,17 @@ async function transcribeDoubaoRealtime(
     function cleanup(): void {
       signal.removeEventListener("abort", onAbort);
       ws.removeAllListeners();
+      // ws emits an asynchronous error when aborting a pending handshake.
+      ws.on("error", () => {});
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
         try {
-          ws.close();
+          if (signal.aborted || ws.readyState === WebSocket.CONNECTING) ws.terminate();
+          else ws.close();
         } catch {
           ws.terminate();
         }
       }
+      agent?.destroy();
     }
 
     function fail(error: unknown): void {
@@ -606,7 +644,8 @@ async function transcribeDoubaoRealtime(
         fail(new Error("豆包实时语音识别返回了非预期的二进制消息。"));
         return;
       }
-      const raw = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
+      const raw =
+        typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
       let event: unknown;
       try {
         event = JSON.parse(raw);
@@ -672,10 +711,7 @@ async function transcribeDoubaoRealtime(
           break;
         }
         case "error": {
-          const detail = formatDoubaoRealtimeError(
-            isRecord(event.error) ? event.error : undefined,
-            logid,
-          );
+          const detail = formatDoubaoRealtimeError(isRecord(event.error) ? event.error : undefined, logid);
           lastErrorEvent = detail;
           if (!sessionCreated) {
             fail(new Error(detail));
@@ -683,14 +719,18 @@ async function transcribeDoubaoRealtime(
           break;
         }
         case "session.failed": {
-          fail(
-            new Error(
-              formatDoubaoRealtimeError(isRecord(event.error) ? event.error : undefined, logid),
-            ),
-          );
+          fail(new Error(formatDoubaoRealtimeError(isRecord(event.error) ? event.error : undefined, logid)));
           break;
         }
         case "session.closed": {
+          if (!sessionCreated || !closeRequested) {
+            fail(new Error("豆包实时语音识别在接收音频前便已关闭。"));
+            return;
+          }
+          if (probe && !lastErrorEvent) {
+            succeed("");
+            return;
+          }
           const ordered = orderDoubaoTranscriptItems(itemList);
           const text = ordered
             .map((item) => (item.completed ? item.transcript : item.partial))
@@ -757,6 +797,16 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+function validDoubaoFileResult(payload: Record<string, unknown> | undefined): boolean {
+  if (payload?.error || !isRecord(payload?.result)) return false;
+  const { text, utterances } = payload.result;
+  return (
+    typeof text === "string" ||
+    (Array.isArray(utterances) &&
+      utterances.every((entry) => isRecord(entry) && typeof entry.text === "string"))
+  );
+}
+
 function formatDoubaoFileError(
   statusCode: string | undefined,
   apiMessage: string | undefined,
@@ -780,9 +830,10 @@ async function transcribeDoubaoFile(
   transport: Exclude<DoubaoAsrTransport, "realtime">,
   signal: AbortSignal,
   fetchImpl: typeof fetch,
+  probe: boolean,
   pollIntervalMs?: number,
 ): Promise<AsrTranscribeResult> {
-  const baseUrl = normalizeAsrEndpoint(config.endpoint, "doubao");
+  const baseUrl = config.apiCompat ? config.endpoint : normalizeAsrEndpoint(config.endpoint, "doubao");
   const format = resolveDoubaoFileAudioFormat(request.mimeType, request.filename);
   const requestId = randomUUID();
   const submitUrl =
@@ -794,6 +845,7 @@ async function transcribeDoubaoFile(
 
   const submitResponse = await fetchImpl(submitUrl, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       "X-Api-Key": config.apiKey,
@@ -810,10 +862,15 @@ async function transcribeDoubaoFile(
   const submitMessage = submitResponse.headers.get("x-api-message")?.trim() || undefined;
   const submitLogid = submitResponse.headers.get("x-tt-logid")?.trim() || undefined;
 
+  signal.throwIfAborted();
+  if (probe && submitResponse.ok && submitCode === DOUBAO_STATUS_SILENT) return { text: "" };
   if (!submitResponse.ok || (submitCode && submitCode !== DOUBAO_STATUS_SUCCESS)) {
     throw formatDoubaoFileError(submitCode, submitMessage, submitResponse.status, submitRaw, submitLogid);
   }
 
+  if (probe && submitCode !== DOUBAO_STATUS_SUCCESS) {
+    throw new Error("豆包语音识别响应缺少有效的任务状态。");
+  }
   if (transport === "file_flash") {
     let payload: Record<string, unknown> | undefined;
     try {
@@ -822,7 +879,7 @@ async function transcribeDoubaoFile(
       payload = undefined;
     }
     const text = parseDoubaoFileText(payload).trim();
-    if (!text) {
+    if (probe ? !validDoubaoFileResult(payload) : !text) {
       throw new Error("ASR 返回为空或格式无效。");
     }
     return { text };
@@ -844,6 +901,7 @@ async function transcribeDoubaoFile(
 
     const queryResponse = await fetchImpl(queryUrl, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         "X-Api-Key": config.apiKey,
@@ -858,13 +916,15 @@ async function transcribeDoubaoFile(
     const queryMessage = queryResponse.headers.get("x-api-message")?.trim() || undefined;
     const queryLogid = queryResponse.headers.get("x-tt-logid")?.trim() || undefined;
 
+    signal.throwIfAborted();
+    if (probe && queryResponse.ok && queryCode === DOUBAO_STATUS_SILENT) return { text: "" };
     if (!queryResponse.ok) {
       throw formatDoubaoFileError(queryCode, queryMessage, queryResponse.status, queryRaw, queryLogid);
     }
     if (queryCode === DOUBAO_STATUS_PROCESSING || queryCode === DOUBAO_STATUS_QUEUED) {
       continue;
     }
-    if (queryCode && queryCode !== DOUBAO_STATUS_SUCCESS) {
+    if ((probe || queryCode) && queryCode !== DOUBAO_STATUS_SUCCESS) {
       throw formatDoubaoFileError(queryCode, queryMessage, queryResponse.status, queryRaw, queryLogid);
     }
 
@@ -875,17 +935,92 @@ async function transcribeDoubaoFile(
       payload = undefined;
     }
     const text = parseDoubaoFileText(payload).trim();
-    if (!text) {
+    if (probe ? !validDoubaoFileResult(payload) : !text) {
       throw new Error("ASR 返回为空或格式无效。");
     }
     return { text };
   }
 }
 
+/** Synthesize a short, local silent WAV. Empty text is only valid for this explicit protocol probe. */
+export async function testAsrCandidate(route: ResolvedMediaCandidate, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const audioWavBase64 = Buffer.from(encodePcm16Wav(new Float32Array(16_000))).toString("base64");
+  await performAsr(asrCandidateConfig(route), { audioWavBase64 }, { signal }, true);
+}
+
 export async function transcribeAsr(
   config: AsrClientConfig,
   request: AsrTranscribeRequest,
   options: TranscribeAsrOptions = {},
+): Promise<AsrTranscribeResult> {
+  // Pin endpoint, authentication and model for the entire stream/polling lifecycle.
+  return performAsr({ ...config }, request, options, false);
+}
+
+function validSilentResult(payload: Record<string, unknown> | undefined, mode: AsrApiMode): boolean {
+  if (payload?.error) return false;
+  if (mode === "audio_transcriptions") return typeof payload?.text === "string";
+  const first: unknown = Array.isArray(payload?.choices) ? payload.choices[0] : undefined;
+  const content = isRecord(first) && isRecord(first.message) ? first.message.content : undefined;
+  return (
+    typeof content === "string" ||
+    (Array.isArray(content) && content.some((part) => isRecord(part) && typeof part.text === "string"))
+  );
+}
+
+async function transcribeOpenAi(
+  config: AsrClientConfig,
+  request: AsrTranscribeRequest,
+  signal: AbortSignal,
+  fetchImpl: typeof fetch,
+  probe: boolean,
+): Promise<AsrTranscribeResult> {
+  const { apiMode } = config;
+  const base = config.apiCompat ? config.endpoint : normalizeAsrEndpoint(config.endpoint, apiMode);
+  const url = `${base}${asrRequestPath(apiMode, config.model)}`;
+  const headers: Record<string, string> = { authorization: `Bearer ${config.apiKey}` };
+  let body: BodyInit;
+  if (apiMode === "audio_transcriptions") {
+    const form = buildAsrTranscriptionsFormData(
+      config,
+      request.audioWavBase64,
+      request.mimeType,
+      request.filename,
+    );
+    if (config.proxyUrl) {
+      // Electron and the gateway's undici version may use different FormData constructors.
+      // Encode once with its original implementation, including the exact multipart boundary.
+      const encoded = new Response(form);
+      headers["content-type"] = encoded.headers.get("content-type")!;
+      body = await encoded.arrayBuffer();
+    } else {
+      body = form;
+    }
+  } else {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(buildAsrRequestBody(config, request.audioWavBase64, request.mimeType));
+  }
+  signal.throwIfAborted();
+  const response = await fetchImpl(url, { method: "POST", redirect: "error", headers, body, signal });
+  const data: unknown = await response.json().catch(() => undefined);
+  signal.throwIfAborted();
+  const payload = isRecord(data) ? data : undefined;
+  if (!response.ok || payload?.error) throw parseAsrApiError(payload, response.status);
+  const text = (
+    apiMode === "audio_transcriptions" ? parseTranscriptionsText(payload) : parseChatCompletionsText(payload)
+  ).trim();
+  if (probe ? !validSilentResult(payload, apiMode) : !text) {
+    throw new Error("ASR 返回为空或格式无效。");
+  }
+  return { text };
+}
+
+async function performAsr(
+  config: AsrClientConfig,
+  request: AsrTranscribeRequest,
+  options: TranscribeAsrOptions,
+  probe: boolean,
 ): Promise<AsrTranscribeResult> {
   if (
     !request.audioWavBase64 ||
@@ -894,72 +1029,71 @@ export async function transcribeAsr(
   ) {
     throw new Error("录音数据无效。");
   }
-  const apiMode = normalizeAsrApiMode(config.apiMode);
+  const protocol = config.apiCompat ? asrProtocol(config.apiCompat) : undefined;
+  if (
+    !isAsrApiMode(config.apiMode) ||
+    (protocol && protocol.apiMode !== config.apiMode) ||
+    (config.candidateModelId && !protocol)
+  ) {
+    throw new Error("语音识别端点协议无效，请重新选择模型。");
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_ASR_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+  let proxy: ReturnType<typeof createUpstreamFetchController> | undefined;
   try {
-    if (apiMode === "doubao") {
-      const transport = resolveDoubaoAsrTransport(config.model);
-      if (transport === "realtime") {
-        return await transcribeDoubaoRealtime(config, request, signal);
-      }
+    signal.throwIfAborted();
+    const proxyUrl = normalizeAsrProxyUrl(config.proxyUrl);
+    const transport =
+      config.apiMode === "doubao"
+        ? protocol && "transport" in protocol
+          ? protocol.transport
+          : resolveDoubaoAsrTransport(config.model)
+        : undefined;
+    if (transport === "realtime") {
+      return await transcribeDoubaoRealtime(config, request, signal, probe);
+    }
+    if (proxyUrl) proxy = createUpstreamFetchController(proxyUrl);
+    const fetcher = proxy?.fetch ?? options.fetch ?? fetch;
+    if (transport) {
       return await transcribeDoubaoFile(
         config,
         request,
         transport,
         signal,
-        options.fetch ?? fetch,
+        fetcher,
+        probe,
         options.pollIntervalMs,
       );
     }
-
-    const url = `${normalizeAsrEndpoint(config.endpoint, apiMode)}${asrRequestPath(apiMode, config.model)}`;
-    const response =
-      apiMode === "audio_transcriptions"
-        ? await (options.fetch ?? fetch)(url, {
-            method: "POST",
-            headers: { authorization: `Bearer ${config.apiKey}` },
-            body: buildAsrTranscriptionsFormData(
-              config,
-              request.audioWavBase64,
-              request.mimeType,
-              request.filename,
-            ),
-            signal,
-          })
-        : await (options.fetch ?? fetch)(url, {
-            method: "POST",
-            headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
-            body: JSON.stringify(buildAsrRequestBody(config, request.audioWavBase64, request.mimeType)),
-            signal,
-          });
-    const rawText = await response.text().catch(() => "");
-    let payload: Record<string, unknown> | undefined;
-    try {
-      payload = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : undefined;
-    } catch {
-      payload = undefined;
-    }
-    if (!response.ok) {
-      throw parseAsrApiError(payload, response.status);
-    }
-    const normalizedContent =
-      apiMode === "audio_transcriptions"
-        ? parseTranscriptionsText(payload)
-        : parseChatCompletionsText(payload);
-    if (!normalizedContent.trim()) {
-      throw new Error("ASR 返回为空或格式无效。");
-    }
-    return { text: normalizedContent.trim() };
+    return await transcribeOpenAi(config, request, signal, fetcher, probe);
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason;
     if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
       throw new Error("ASR 请求超时。");
     }
-    throw error;
+    // A failed proxy or provider can echo the entire Authorization header back to the renderer/MCP.
+    let message = error instanceof Error ? error.message : "语音识别请求失败。";
+    if (config.apiKey) message = message.replaceAll(config.apiKey, "[redacted]");
+    if (config.proxyUrl) {
+      message = message.replaceAll(config.proxyUrl, "[redacted]");
+      try {
+        const { username, password } = new URL(config.proxyUrl);
+        for (const secret of [username, password]) {
+          if (!secret) continue;
+          message = message
+            .replaceAll(secret, "[redacted]")
+            .replaceAll(decodeURIComponent(secret), "[redacted]");
+        }
+      } catch {
+        throw new Error("语音识别代理地址无效，请检查服务商代理设置。");
+      }
+      if (error instanceof TypeError) message = "语音识别代理连接失败，请检查代理和上游地址。";
+    }
+    throw new Error(message.slice(0, 1500));
   } finally {
     clearTimeout(timer);
+    proxy?.close();
   }
 }
 

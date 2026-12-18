@@ -1,3 +1,4 @@
+import { readSubagentModelBadge } from "./subagent-observed-model";
 import { ImageGenerationArtifactDetail } from "./ImageGenerationArtifactDetail";
 import { ImageGenerationToolPanel, SpeechGenerationToolPanel } from "./GenerationToolPanel";
 import { parseTtsTaskTabId, ttsTaskTabId, type TtsArtifact } from "../shared/tts";
@@ -47,7 +48,10 @@ import type {
   WorkspaceDiffResult,
 } from "../shared/ipc";
 import type { SshBookmarkView } from "../shared/ssh-bookmarks";
-import { ProjectionSubagentDetailFeed } from "./ActivityLogView";
+import { ProjectionSubagentDetailFeed, conversationV2SubagentPageTimeline } from "./ActivityLogView";
+import type {
+  ConversationSubagentOversizedEntry, ConversationSubagentPage, ConversationSubagentTextChunk,
+} from "../shared/conversation-feed-window";
 import { resolveSubagentRunDisplayTitle } from "./activity-log";
 import { BrowserTaskWorkspace } from "./BrowserTaskWorkspace";
 import type { BrowserSplitLayout } from "./browser-split-layout";
@@ -187,6 +191,7 @@ function subagentCardSignature(card: ThreadRunProjectionSubagentCard): string {
   const usage = card.agent.usage;
   return [
     card.agent.agentId,
+    card.agent.agentInstanceId ?? "",
     card.agent.status,
     card.agent.endedAt ?? "",
     card.missionText,
@@ -194,6 +199,7 @@ function subagentCardSignature(card: ThreadRunProjectionSubagentCard): string {
     card.agent.mission ?? "",
     card.agent.delegationPrompt ?? "",
     card.agent.delegationSummary ?? "",
+    JSON.stringify(card.agent.codexNativeLaunch) ?? "",
     card.statusText ?? "",
     card.agent.latestActivity ?? "",
     timeline.map(subagentTimelineItemSignature).join("|"),
@@ -205,6 +211,7 @@ function subagentCardSignature(card: ThreadRunProjectionSubagentCard): string {
           usage.cacheCreationTokens,
           usage.ecoCostUsd,
           usage.modelId ?? "",
+          usage.observedModelId ?? "",
         ].join("/")
       : "",
     card.agent.context?.occupancyPct ?? "",
@@ -303,10 +310,66 @@ function useStableSubagentRequestSpansById(
   return snapshot.spansById;
 }
 
-function SubagentProjectionDetail({
+export function ObservedAcpSubagentCancellation({
+  live, threadId, agentId,
+}: { live: boolean; threadId: string | undefined; agentId: string }) {
+  if (!live || !threadId) return null;
+  return <CancelObservedAcpSubagent
+    key={JSON.stringify([threadId, agentId])}
+    threadId={threadId} agentId={agentId}
+  />;
+}
+
+function CancelObservedAcpSubagent({ threadId, agentId }: { threadId: string; agentId: string }) {
+  const { t } = useTranslation();
+  const [available, setAvailable] = useState(false);
+  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  useEffect(() => {
+    if (state !== "idle") return;
+    let current = true;
+    let pending = false;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const ids = await window.eco?.listCancellableAcpSubagents?.(threadId);
+        if (current) setAvailable(Boolean(ids?.includes(agentId)));
+      } catch {
+        if (current) setAvailable(false);
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 1200);
+    return () => { current = false; clearInterval(timer); };
+  }, [agentId, state, threadId]);
+  if (state === "sent") return <p role="status" className="subagent-task-detail-empty">
+    {t("activity.subagentCancelRequested")}
+  </p>;
+  if (!available) return null;
+  return <button type="button" className="mcp-action-button" disabled={state === "sending"}
+    onClick={async () => {
+      setState("sending");
+      try {
+        const sent = await window.eco?.cancelAcpObservedSubagent?.(threadId, agentId);
+        if (sent) setState("sent");
+        else { setAvailable(false); setState("idle"); }
+      } catch {
+        setAvailable(false);
+        setState("idle");
+      }
+    }}>
+    {t("activity.subagentCancel")}
+  </button>;
+}
+
+export function SubagentProjectionDetail({
   card,
+  projection,
   requestSpansById,
   threadActive,
+  v2Only,
 }: {
   card: ThreadRunProjectionSubagentCard;
   projection?: ThreadRunProjectionSnapshot;
@@ -314,14 +377,131 @@ function SubagentProjectionDetail({
   threadActive: boolean;
   v2Only?: boolean;
 }) {
+  const { t } = useTranslation();
+  const [state, setState] = useState<{ page?: ConversationSubagentPage; busy: boolean; failed: boolean }>({
+    busy: false, failed: false,
+  });
+  const [before, setBefore] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  const conversationId = projection?.thread.threadId;
+  const historyRevision = projection?.historyRevision;
+  const { agentId, agentInstanceId, status } = card.agent;
+  const detailAvailable = Boolean(v2Only && conversationId && agentInstanceId &&
+    window.eco?.conversationV2SubagentPage);
+  // Read the latest again on terminal transitions. While active, the selected
+  // child also receives live V2 rows; paging uses the committed snapshot only.
+  const livePhase = before ? "" : `${status}:${threadActive}`;
+  useEffect(() => {
+    const api = window.eco;
+    if (!detailAvailable || !conversationId || !agentInstanceId || !api?.conversationV2SubagentPage) return;
+    let current = true;
+    setState(previous => ({ ...previous, busy: true, failed: false }));
+    void api.conversationV2SubagentPage(conversationId, agentInstanceId, before)
+      .then(page => {
+        if (!current) return;
+        if (page.conversationId !== conversationId || page.agentInstanceId !== agentInstanceId ||
+            page.agentId !== agentId || (historyRevision !== undefined && page.historyRevision !== historyRevision)) {
+          setState({ busy: false, failed: true });
+          return;
+        }
+        setState({ page, busy: false, failed: false });
+      })
+      .catch(() => { if (current) setState({ busy: false, failed: true }); });
+    return () => { current = false; };
+  }, [agentId, agentInstanceId, before, conversationId, detailAvailable, historyRevision, livePhase, retry]);
+  const page = state.page?.conversationId === conversationId && state.page?.agentInstanceId === agentInstanceId &&
+    state.page?.agentId === agentId && (historyRevision === undefined || state.page?.historyRevision === historyRevision)
+    ? state.page : undefined;
+  const agent = useMemo(() => {
+    if (!detailAvailable) return card.agent;
+    const persisted = page ? conversationV2SubagentPageTimeline(page, card.agent.startedAt) : [];
+    const timeline = new Map(persisted.map(item => [item.id, item]));
+    if (!before) {
+      for (const item of card.agent.timeline) {
+        if (item.metadata?.conversationV2AgentInstanceId !== agentInstanceId) continue;
+        const existing = timeline.get(item.id);
+        const version = (row: typeof item) => Number(row.metadata?.conversationV2VersionSeq ?? row.sequence);
+        if (!existing || version(item) > version(existing)) timeline.set(item.id, item);
+      }
+    }
+    return { ...card.agent, timeline: [...timeline.values()].sort((a, b) =>
+      a.at.localeCompare(b.at) || a.sequence - b.sequence || a.id.localeCompare(b.id)) };
+  }, [agentInstanceId, before, card.agent, detailAvailable, page]);
+  const oversizedEntries = useMemo(() => page?.oversized?.map(entry => (
+    <SubagentLongEntry key={entry.key + ":" + (entry.textCursor ?? "")} page={page} entry={entry} />
+  )), [page]);
   return (
-    <ProjectionSubagentDetailFeed
-      agent={card.agent}
-      missionText={card.missionText}
-      requestSpansById={requestSpansById}
-      threadActive={threadActive}
-      {...(card.promptImages && { images: card.promptImages })}
-    />
+    <>
+      {detailAvailable && (before || page?.olderCursor || state.failed) ? (
+        <div className="subagent-task-detail-pagination">
+          {before ? <button type="button" className="mcp-action-button" disabled={state.busy}
+            onClick={() => setBefore(undefined)}>{t("activity.subagentLatest")}</button> : null}
+          {page?.olderCursor ? <button type="button" className="mcp-action-button" disabled={state.busy}
+            onClick={() => setBefore(page.olderCursor)}>{t("activity.subagentEarlier")}</button> : null}
+          {state.failed ? <button type="button" className="mcp-action-button"
+            onClick={() => setRetry(value => value + 1)}>
+            {t("activity.subagentRetry")}</button> : null}
+        </div>
+      ) : null}
+      <ProjectionSubagentDetailFeed
+        agent={agent}
+        missionText={card.missionText}
+        requestSpansById={requestSpansById}
+        threadActive={threadActive}
+        detailState={detailAvailable ? state.failed ? "error" : !page || state.busy ? "loading" : undefined : undefined}
+        extraPageEntries={oversizedEntries}
+        {...(card.promptImages && { images: card.promptImages })}
+      />
+    </>
+  );
+}
+
+function SubagentLongEntry({ page, entry }: { page: ConversationSubagentPage; entry: ConversationSubagentOversizedEntry }) {
+  const { t } = useTranslation();
+  const [cursor, setCursor] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  const [read, setRead] = useState<{ chunk?: ConversationSubagentTextChunk; error?: boolean }>({});
+  const { conversationId, agentInstanceId, historyRevision } = page;
+  const readChunk = Boolean(window.eco?.conversationV2SubagentTextChunk);
+  const firstCursor = readChunk ? entry.textCursor : undefined;
+  useEffect(() => {
+    if (!cursor) return;
+    const api = window.eco;
+    if (!api?.conversationV2SubagentTextChunk) return;
+    let current = true;
+    setRead({});
+    void api.conversationV2SubagentTextChunk(conversationId, agentInstanceId, cursor)
+      .then(chunk => {
+        if (current) setRead(chunk.conversationId === conversationId && chunk.agentInstanceId === agentInstanceId &&
+          chunk.historyRevision === historyRevision ? { chunk } : { error: true });
+      })
+      .catch(() => { if (current) setRead({ error: true }); });
+    return () => { current = false; };
+  }, [agentInstanceId, conversationId, cursor, historyRevision, retry]);
+  const label = t(entry.kind === "message" ? "activity.subagentLongMessage" :
+    entry.kind === "detail" ? "activity.subagentLongDetail" : "activity.subagentLongTool");
+  if (!firstCursor) {
+    return <p className="subagent-task-detail-empty">{label} · {t("activity.subagentLongTextUnavailable")}</p>;
+  }
+  const chunk = read.chunk;
+  return (
+    <details className="subagent-task-long-entry" onToggle={event => {
+      if (event.currentTarget.open && !cursor) setCursor(firstCursor);
+    }}>
+      <summary>{label}</summary>
+      {cursor && !chunk && !read.error ? <p role="status">{t("activity.subagentLoading")}</p> : null}
+      {read.error ? <button type="button" className="mcp-action-button"
+        onClick={() => setRetry(previous => previous + 1)}>{t("activity.subagentRetry")}</button> : null}
+      {chunk ? (
+        <>
+          <pre tabIndex={0}>{chunk.text}</pre>
+          {cursor !== firstCursor ? <button type="button" className="mcp-action-button"
+            onClick={() => setCursor(firstCursor)}>{t("activity.subagentLongTextBeginning")}</button> : null}
+          {chunk.nextCursor ? <button type="button" className="mcp-action-button"
+            onClick={() => setCursor(chunk.nextCursor)}>{t("activity.subagentLongTextNext")}</button> : null}
+        </>
+      ) : null}
+    </details>
   );
 }
 
@@ -603,6 +783,7 @@ function ImageDisplayArtifactDetail({ artifact, onDelete }: {
 export function SubagentTaskDrawer({
   open,
   surfaceActive = open,
+  liveAcpSubagents = false,
   fullscreen,
   cards,
   projection,
@@ -720,6 +901,7 @@ export function SubagentTaskDrawer({
   onSelectReview: () => void;
   workspacePath: string;
   threadId?: string;
+  liveAcpSubagents?: boolean;
   fileTarget?: WorkspaceFileReference & { requestId: number };
   fileBrowserTarget?: { workspacePath: string; path: string; requestId: number };
   onSelectFiles: () => void;
@@ -738,7 +920,7 @@ export function SubagentTaskDrawer({
   onOpenHomeTool: (sourceTabId: string, tool: TaskPanelHomeTool) => void;
   onNavigateNewTab: (tabId: string, url: string) => Promise<void>;
   onSelectNewTab: (tabId: string) => void;
-  onNewBrowserTab: () => void;
+  onNewBrowserTab?: () => void;
   onSelectReviewItem: (selection: WorkspaceDiffSelection) => void;
   onOpenTerminalTask: (task: BackgroundTerminalTask) => void;
   onStopTerminalTask: (task: BackgroundTerminalTask) => void;
@@ -1186,7 +1368,7 @@ export function SubagentTaskDrawer({
           })}
           {openSubagentCards.map((card) => {
             const roleLabel = subagentRoleLabel(card.agent.role, agentDisplayNames);
-            const modelId = card.agent.usage?.modelId ?? card.agent.context?.modelId;
+            const modelId = readSubagentModelBadge(card.agent)?.modelId;
             const modelShort = modelId ? shortenModelId(modelId) : undefined;
             const runningStatusText = card.running
               ? card.statusText?.trim() || t("task.processing")
@@ -1390,15 +1572,17 @@ export function SubagentTaskDrawer({
             </span>
           ))}
         </TaskPanelTabOrder>
-        <button
-          type="button"
-          className="subagent-task-panel-tab-add"
-          aria-label={t("browser.newTab")}
-          title={t("browser.newTab")}
-          onClick={onNewBrowserTab}
-        >
-          <Plus size={17} aria-hidden />
-        </button>
+        {onNewBrowserTab ? (
+          <button
+            type="button"
+            className="subagent-task-panel-tab-add"
+            aria-label={t("browser.newTab")}
+            title={t("browser.newTab")}
+            onClick={onNewBrowserTab}
+          >
+            <Plus size={17} aria-hidden />
+          </button>
+        ) : null}
       </header>
 
       <div className="subagent-task-panel-body">
@@ -1524,7 +1708,14 @@ export function SubagentTaskDrawer({
             role="tabpanel"
           >
             <div className="subagent-task-detail">
+              <ObservedAcpSubagentCancellation
+                live={liveAcpSubagents && surfaceActive && isThreadActive(threadStatus) &&
+                  isSubagentActive(activeSubagentCard)}
+                threadId={threadId} agentId={activeSubagentCard.agent.agentId}
+              />
               <SubagentProjectionDetail
+                key={JSON.stringify([threadId, activeSubagentCard.agent.agentInstanceId ?? activeSubagentCard.key,
+                  projection?.historyRevision])}
                 card={activeSubagentCard}
                 {...(projection && { projection })}
                 requestSpansById={requestSpansById}

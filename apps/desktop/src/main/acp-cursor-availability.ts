@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import {
   AcpClient,
   AcpJsonRpcPeer,
+  agentSupportsSessionClose,
   agentSupportsSessionDelete,
   cursorAcpSpawnError,
   isAcpSessionDeleteMethodNotFound,
@@ -95,13 +96,13 @@ export async function listCursorAcpModels(options: AcpCursorHandshakeOptions = {
       const session = await client.newSession({ cwd });
       try {
         const models = parseAcpAvailableModels(session);
-        if (!models.length) throw new Error("Cursor ACP session/new returned no availableModels");
-        const currentModelId = (session.models as { currentModelId?: unknown }).currentModelId;
+        if (!models.length) throw new Error("Grok ACP session/new returned no availableModels");
+        const currentModelId = (session.models as { currentModelId?: unknown } | undefined)?.currentModelId;
         return models.map(({ modelId, name }) => ({
           id: modelId,
           displayName: name ?? modelId,
           current: modelId === currentModelId,
-          default: modelId === "default[]",
+          default: modelId === "default" || modelId === "default[]",
         }));
       } finally {
         if (agentSupportsSessionDelete(capabilities)) {
@@ -112,6 +113,9 @@ export async function listCursorAcpModels(options: AcpCursorHandshakeOptions = {
             await removeCursorAcpSessionDir(session.sessionId, { ...process.env, ...options.env });
           }
         } else {
+          if (agentSupportsSessionClose(capabilities)) {
+            await client.closeSession({ sessionId: session.sessionId }).catch(() => {});
+          }
           await removeCursorAcpSessionDir(session.sessionId, { ...process.env, ...options.env });
         }
       }

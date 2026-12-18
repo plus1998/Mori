@@ -26,7 +26,9 @@ export const ANTIGRAVITY_WORKSPACE_AGENT_ROOTS = [
   ".agents/agents",
 ] as const;
 
-/** Built-in subagent types exposed to `agy acp` sessions. */
+/** Google-documented Agy roles (https://antigravity.google/docs/subagents/#built-in-subagents).
+ * Reference only: the ACP login/initialize handshake does not enumerate the
+ * built-ins of a particular session. App/CLI-specific features are not added here. */
 export const ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES = [
   "self",
   "research",
@@ -52,7 +54,7 @@ export interface AntigravityAgentsListResult {
   workspacePath?: string;
   /** Deduped custom subagents (`subagent !== false`, project wins over account). */
   agents: AntigravityAgentInfo[];
-  /** Built-in Antigravity ACP subagents. */
+  /** Google-documented built-in roles, not an ACP capability response. */
   builtins: readonly AntigravityBuiltinSubagentType[];
   scannedAt: string;
 }

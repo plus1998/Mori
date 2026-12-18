@@ -13,6 +13,7 @@ import {
 import type { I18nKey } from "../shared/i18n-catalogs";
 import { AcpModelTags, describeAcpModel, describeAcpModelId } from "./acp-model-display";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
+import { ComposerModelPickerTopbar, type ComposerHarnessControl } from "./ComposerHarnessPicker";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
 import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
@@ -45,6 +46,7 @@ export interface ComposerAcpModelTriggerProps {
   panelZIndex?: number | undefined;
   /** Compact toolbar hides the account in the label; hover shows it instead. */
   showTooltip?: boolean;
+  harness?: ComposerHarnessControl | undefined;
 }
 
 const VENDOR_LABEL_KEYS: Record<AcpModelVendor, I18nKey> = {
@@ -83,6 +85,7 @@ export function ComposerAcpModelTrigger({
   onChange,
   panelZIndex,
   showTooltip = true,
+  harness,
 }: ComposerAcpModelTriggerProps) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -150,8 +153,7 @@ export function ComposerAcpModelTrigger({
 
   const accountQueryMatches = Boolean(
     normalizedQuery &&
-      ((!antigravity && t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery)) ||
-        accountEntries.some((account) => account.name.toLocaleLowerCase().includes(normalizedQuery))),
+      accountEntries.some((account) => account.name.toLocaleLowerCase().includes(normalizedQuery)),
   );
 
   const searching = normalizedQuery.length > 0;
@@ -179,10 +181,6 @@ export function ComposerAcpModelTrigger({
   const visibleAccounts = accountEntries.filter((account) =>
     !accountQueryMatches || account.name.toLocaleLowerCase().includes(normalizedQuery),
   );
-  const showAutoAccount =
-    showAccounts && !antigravity &&
-    (!accountQueryMatches ||
-      t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery));
 
   const selectedModel =
     models.find((model) => model.id === selectedModelId) ??
@@ -202,7 +200,7 @@ export function ComposerAcpModelTrigger({
     : undefined;
   const selectedAccountName = selectedAccountId
     ? selectedAccount?.name ?? t("settings.cursorApiKeys.unavailableAccount")
-    : t("settings.cursorApiKeys.autoAccount");
+    : t("settings.cursorApiKeys.unavailableAccount");
   const hoverDetails = [
     ...(loading ? [t("settings.acpModel.loading")] : []),
     ...selectedTags,
@@ -269,17 +267,19 @@ export function ComposerAcpModelTrigger({
           minHeight={PANEL_FIXED_HEIGHT}
           onClose={() => setOpen(false)}
         >
-          <div className="composer-main-model-picker-search">
-            <Search size={15} aria-hidden />
-            <input
-              data-panel-autofocus
-              value={query}
-              disabled={disabled || loading}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("settings.acpModel.searchPlaceholder")}
-              aria-label={t("settings.acpModel.searchPlaceholder")}
-            />
-          </div>
+          <ComposerModelPickerTopbar harness={harness} onSwitched={() => setOpen(false)}>
+            <div className="composer-main-model-picker-search">
+              <Search size={15} aria-hidden />
+              <input
+                data-panel-autofocus
+                value={query}
+                disabled={disabled || loading}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("settings.acpModel.searchPlaceholder")}
+                aria-label={t("settings.acpModel.searchPlaceholder")}
+              />
+            </div>
+          </ComposerModelPickerTopbar>
           {!antigravity && <button
             type="button"
             className={`model-cascade-clear${!selectedModelId ? " is-active" : ""}`}
@@ -334,22 +334,6 @@ export function ComposerAcpModelTrigger({
                     ref={accountListRef}
                     className="composer-main-model-picker-account-list"
                   >
-                    {showAutoAccount ? (
-                      <button
-                        type="button"
-                        className={!selectedAccountId ? "is-selected" : ""}
-                        aria-pressed={!selectedAccountId}
-                        disabled={accountReadOnly}
-                        onClick={() => chooseAccount(undefined)}
-                      >
-                        <span className="composer-main-model-picker-account-details">
-                          <span className="composer-main-model-picker-account-name">
-                            {t("settings.cursorApiKeys.autoAccount")}
-                          </span>
-                        </span>
-                        {!selectedAccountId ? <Check size={14} aria-hidden /> : null}
-                      </button>
-                    ) : null}
                     {visibleAccounts.map((account) => {
                       const unavailable = !account.enabled || account.oauthExpiresAt === 0;
                       const selected = account.id === selectedAccountId;
@@ -379,7 +363,7 @@ export function ComposerAcpModelTrigger({
                         </button>
                       );
                     })}
-                    {!accountEntries.length && !showAutoAccount ? (
+                    {!accountEntries.length ? (
                       <p className="composer-main-model-picker-hint">
                         {t(antigravity ? "settings.antigravityAccounts.empty" : "settings.cursorApiKeys.empty")}
                       </p>

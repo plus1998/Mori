@@ -1,0 +1,93 @@
+/*
+ * Dark-only panel tabs: the inset edge is the selection indicator, while the
+ * outline belongs to keyboard focus. Keep existing tab geometry and state
+ * handling. Explicitly opt in legacy view switchers; ordinary pressed buttons,
+ * radios, switches, and menu items are not tabs.
+ */
+:root[data-theme="dark"] :is(
+  button[role="tab"][aria-selected="true"]:not(:where(.terminal-panel-tab-button, .usage-breakdown-events-tab)),
+  :where(.image-library-tabs, .mori-settings-tabs, .share-tabs, .sidebar-search-categories) button[aria-pressed="true"],
+  .mori-work-nav > button[aria-current="page"],
+  .mcp-mode-toggle > .mcp-mode-btn.is-active,
+  :where(.workspace-file-browser__mode-toggle:not(.workspace-docx-preview__toolbar, .workspace-pdf-preview__toolbar)) > .workspace-file-browser__mode-btn.is-active,
+  :where(.terminal-panel-tab, .usage-breakdown-events-tab-shell):has(> button[role="tab"][aria-selected="true"])
+) {
+  background-color: var(--tab-selected-bg);
+  border-color: transparent;
+  color: var(--tab-selected-text);
+  box-shadow: inset 0 0 0 1px var(--tab-selected-edge);
+
+  @media (forced-colors: active) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
+/* Tabs with a separate close or details button paint a single pill around both. */
+:root[data-theme="dark"] :is(.terminal-panel-tab-button, .usage-breakdown-events-tab)[aria-selected="true"] {
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--tab-selected-text);
+}
+
+:root[data-theme="dark"] :is(.subagent-task-side-panel, .terminal-panel) {
+  --tab-hover-bg: var(--bg-elevated-hover);
+}
+
+:root[data-theme="dark"] :is(
+  button[role="tab"][aria-selected="false"]:not(:where(.terminal-panel-tab-button, .usage-breakdown-events-tab)):hover:not(:disabled),
+  :where(.image-library-tabs, .mori-settings-tabs, .share-tabs, .sidebar-search-categories) button[aria-pressed="false"]:hover:not(:disabled),
+  .mori-work-nav > button:not([aria-current="page"], :disabled):hover,
+  .mcp-mode-toggle > .mcp-mode-btn:not(.is-active, :disabled):hover,
+  :where(.workspace-file-browser__mode-toggle:not(.workspace-docx-preview__toolbar, .workspace-pdf-preview__toolbar)) > .workspace-file-browser__mode-btn:not(.is-active, :disabled):hover,
+  :where(.terminal-panel-tab, .usage-breakdown-events-tab-shell):has(> button[role="tab"][aria-selected="false"]:hover:not(:disabled))
+) {
+  background-color: var(--tab-hover-bg);
+  color: var(--text-primary);
+}
+
+:root[data-theme="dark"] :is(.terminal-panel-tab-button, .usage-breakdown-events-tab)[aria-selected="false"]:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+:root[data-theme="dark"] :is(
+  button[role="tab"][aria-selected],
+  :where(.image-library-tabs, .mori-settings-tabs, .share-tabs, .sidebar-search-categories) button[aria-pressed],
+  .mori-work-nav > button,
+  .mcp-mode-toggle > .mcp-mode-btn,
+  :where(.workspace-file-browser__mode-toggle:not(.workspace-docx-preview__toolbar, .workspace-pdf-preview__toolbar)) > .workspace-file-browser__mode-btn
+):focus-visible {
+  outline: 2px solid var(--tab-focus-ring);
+  outline-offset: 2px;
+
+  @media (forced-colors: active) {
+    outline-color: ButtonText;
+  }
+}
+
+/* The outer focus ring would be clipped by these scrollable strips. */
+:root[data-theme="dark"] :is(
+  .subagent-task-panel-tabs,
+  .terminal-panel-tabs,
+  .cs-cloud-tabs,
+  .workspace-spreadsheet-preview__tabs
+) button[role="tab"]:focus-visible,
+:root[data-theme="dark"] .sidebar-search-categories button[aria-pressed]:focus-visible {
+  outline-offset: -3px;
+}
+
+:root[data-theme="dark"] :is(
+  button[role="tab"][aria-selected="true"] :is(.models-settings-tab-count, .mori-identity-count),
+  .subagent-task-panel-tab[aria-selected="true"] + .subagent-task-panel-tab-close:not(:hover)
+) {
+  color: var(--tab-selected-secondary);
+}
+
+/* Sharing used an underline on light themes; dark selection uses the C edge. */
+:root[data-theme="dark"] .share-tabs button {
+  border-radius: var(--radius-control);
+}
+
+:root[data-theme="dark"] .share-tabs button[aria-pressed="true"]::after {
+  background: transparent;
+}

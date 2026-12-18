@@ -540,7 +540,7 @@ void main() {
         hasError: false,
         projectionReady: false,
         projectionSettled: true,
-        projectionSynchronizing: false,
+        projectionSynchronizing: true,
         loading: false,
         thread: thread,
       ),

@@ -5220,3 +5220,83 @@ test("Claude hook heartbeats never create tool activities", () => {
     { type: "tool.started", payload: { tool_use_id: "toolu_123", tool_name: "Bash" } },
   ]);
 });
+
+test("managed Claude omits only an unusable child; explicit selection fails before the SDK query", async () => {
+  let requested = false;
+  const queries: Record<string, unknown>[] = [];
+  const probes: string[] = [];
+  const driver = new ClaudeAgentSdkDriver({
+    managedClaudeSession: true, apiKey: "test-key", baseUrl: "http://127.0.0.1:36037",
+    onContextProbe: (phase, detail) => { if (phase === "subagent_compaction_unavailable") probes.push(String(detail.key)); },
+    hookContext: { resolveProjectSubagentTurnGate: () => ({
+      managedClaudeRoster: true, authorizedRoleIds: ["explore", "researcher"],
+      ...(requested && { requestedClaudeRoleKey: "researcher" }),
+      claim: () => ({ ok: true }),
+    }) },
+    loadSdk: async () => ({
+      query: ({ options }) => {
+        queries.push(options);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "system", subtype: "init", session_id: "roster-window", uuid: "init" };
+            yield { type: "result", subtype: "success", session_id: "roster-window", uuid: "done" };
+          },
+          close: () => {},
+        };
+      },
+    }),
+  });
+  const opening = routes[0]!;
+  const input = {
+    threadId: "small-child", prompt: "只回答一加一等于几", workspacePath: "/tmp/workspace", worktreePath: "/tmp/worktree",
+    routes: [...routes.filter(item => item.role === "main" || item.role === "explore"),
+      { ...opening, role: "researcher" as const, primary: { ...opening.primary, modelId: "child-b", contextWindow: 32_000 } }],
+    signal: new AbortController().signal, agentRegistry: universalAgentRegistry,
+  };
+  const run = async () => { for await (const _event of driver.run(input)) { /* drain */ } };
+  await run();
+  expect(queries).toHaveLength(1);
+  expect(Object.keys(queries[0]?.agents as object)).toEqual(["eco_explore"]);
+  expect(JSON.stringify(queries[0]?.systemPrompt)).not.toContain("Evidence Researcher");
+  expect(probes).toEqual(["eco_researcher"]);
+  requested = true;
+  await expect(run()).rejects.toThrow("32000 tokens");
+  expect(queries).toHaveLength(1);
+});
+
+test("managed Claude uses the explicitly configured timer in the SubagentStart hook", async () => {
+  const delays: Array<number | undefined> = [];
+  const driver = new ClaudeAgentSdkDriver({
+    managedClaudeSession: true, apiKey: "test-key", baseUrl: "http://127.0.0.1:36037",
+    hookContext: { subagentMaxRuntimeMs: 60_000, resolveProjectSubagentTurnGate: () => ({
+      managedClaudeRoster: true, authorizedRoleIds: ["explore"], claim: () => ({ ok: true }),
+    }) },
+    loadSdk: async () => ({
+      query: ({ options }) => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "system", subtype: "init", session_id: "runtime-limit", uuid: "init" };
+          const { SubagentStart } = options.hooks as NonNullable<import("@anthropic-ai/claude-agent-sdk").Options["hooks"]>;
+          if (!SubagentStart?.length) throw new Error("Expected the native SubagentStart hook");
+          const original = globalThis.setTimeout;
+          try {
+            globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+              delays.push(args[1]);
+              return original(...args);
+            }) as typeof setTimeout;
+            for (const entry of SubagentStart) for (const invoke of entry.hooks) await invoke({
+              hook_event_name: "SubagentStart", cwd: "/tmp/workspace", session_id: "runtime-limit",
+              transcript_path: "", agent_type: "eco_explore", agent_id: "child-one", permission_mode: "default",
+            }, undefined, { signal: new AbortController().signal });
+          } finally { globalThis.setTimeout = original; }
+          yield { type: "result", subtype: "success", session_id: "runtime-limit", uuid: "done" };
+        },
+        close: () => {},
+      }),
+    }),
+  });
+  for await (const _event of driver.run({
+    threadId: "explicit-time-limit", prompt: "Use the research role.", workspacePath: "/tmp/workspace",
+    worktreePath: "/tmp/worktree", routes, signal: new AbortController().signal, agentRegistry: universalAgentRegistry,
+  })) { /* drain */ }
+  expect(delays).toEqual([60_000]);
+});

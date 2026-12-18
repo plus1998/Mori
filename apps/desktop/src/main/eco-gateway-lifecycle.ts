@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { loadCodexReasoningKey } from "./codex-reasoning-key";
 import {
   type EcoGatewayServer,
   type GatewayCredentialResult,
@@ -16,8 +18,7 @@ import {
   resolveAppliedMaxOutputTokens,
   resolveEcoGatewayPort,
 } from "@eco/runtime";
-import type { UpstreamApiCompat } from "../shared/api-compat";
-import type { UpstreamAgentCore } from "../shared/ipc";
+import { isChatApiCompat, type UpstreamApiCompat } from "../shared/api-compat";
 import { normalizeProviderTokenCountMode, type ProviderTokenCountMode } from "../shared/provider-token-count";
 import { appendUpstreamLogLine } from "./upstream-log";
 import {
@@ -41,7 +42,7 @@ export interface EcoProviderForGateway {
   apiKey: string;
   authMethod?: "api_key" | "oauth" | "auth_json" | "chatgpt_subscription";
   credentialPoolId?: string;
-  /** Per-provider upstream proxy; empty/missing = global proxy setting. */
+  /** The selected provider’s own outbound proxy; empty/missing means direct. */
   upstreamProxyUrl?: string;
   apiCompat: UpstreamApiCompat;
   tokenCountMode?: ProviderTokenCountMode;
@@ -53,6 +54,7 @@ export interface EcoProviderForGateway {
     baseUrl?: string;
     requestPath?: string;
     version?: string;
+    versionPolicy?: GatewayProvider["versionPolicy"];
     apiCompat?: UpstreamApiCompat;
     tokenCountMode?: ProviderTokenCountMode;
     maxOutputTokens?: number;
@@ -84,21 +86,18 @@ export interface GatewayProviderPayload {
 export interface EcoGatewayLifecycleOptions {
   ecoDataDir: string;
   resolveCandidateModel?: EcoSdkBridgeOptions["resolveCandidateModel"];
+  admitCodexProjectRoute?: EcoSdkBridgeOptions["admitCodexProjectRoute"];
   resolveLegacyCandidateId?: EcoSdkBridgeOptions["resolveLegacyCandidateId"];
   listProviders: () => readonly EcoProviderForGateway[] | Promise<readonly EcoProviderForGateway[]>;
-  /** Global Proxy Bridge User-Agent override; undefined = passthrough / Eco default. */
-  getUpstreamUserAgent?: () => string | undefined;
-  /** Per Harness (codex/claude/pi) User-Agent overrides; empty = SDK UA. */
-  getUpstreamUserAgents?: () => Partial<Record<UpstreamAgentCore, string>> | undefined;
   /** Eco fallback UA (`Eco-Coding/<version> (<platform> <release>; <arch>)`). */
   getDefaultUpstreamUserAgent?: () => string | undefined;
   /** Outbound SOCKS/HTTP proxy URL for gateway upstream fetch. */
-  getUpstreamProxyUrl?: () => string | undefined;
   getGatewayCredentialResolver?: () =>
     | ((input: {
         provider: GatewayProvider;
         request?: Request;
-      }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string }>)
+        boundAccountId?: string;
+      }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string | undefined }>)
     | undefined;
   getGatewayCredentialReporter?: () => ((input: GatewayCredentialResult) => void | Promise<void>) | undefined;
   /** Fixed ceiling or per-request remaining-window budget. */
@@ -189,10 +188,7 @@ export class EcoGatewayLifecycle {
     const gatewayProviders = built.providers.map((provider) =>
       normalizeProvider(provider as GatewayProvider),
     );
-    const upstreamUserAgent = this.options.getUpstreamUserAgent?.()?.trim() || undefined;
-    const upstreamUserAgents = this.options.getUpstreamUserAgents?.();
     const userAgentDefault = this.options.getDefaultUpstreamUserAgent?.()?.trim() || undefined;
-    const upstreamProxyUrl = this.options.getUpstreamProxyUrl?.()?.trim() || undefined;
     const credentialResolver = this.options.getGatewayCredentialResolver?.();
     const credentialReporter = this.options.getGatewayCredentialReporter?.();
 
@@ -207,11 +203,16 @@ export class EcoGatewayLifecycle {
     };
 
     if (!this.gateway) {
+      const codexReasoningKey = await loadCodexReasoningKey(this.options.ecoDataDir).catch(() => {
+        log("Codex protected reasoning verifier storage unavailable; using a process-local key.");
+        return randomBytes(32);
+      });
       this.gateway = await startEcoGateway(
         {
           host: "127.0.0.1",
           port: this.port,
           providers: gatewayProviders,
+          codexReasoningKey,
           resolveModelLimits: async (route) => {
             const { resolveGatewayBindingModelLimits } = await import("./anthropic-proxy");
             return resolveGatewayBindingModelLimits(route);
@@ -222,12 +223,13 @@ export class EcoGatewayLifecycle {
               const { countGatewayInputTokens } = await import("./provider-token-counter");
               return countGatewayInputTokens(input);
             }),
-          ...(upstreamUserAgent ? { upstreamUserAgent } : {}),
-          ...(upstreamUserAgents && Object.keys(upstreamUserAgents).length > 0 ? { upstreamUserAgents } : {}),
           ...(userAgentDefault ? { userAgentDefault } : {}),
-          ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
           ...(credentialResolver ? { resolveCredential: credentialResolver } : {}),
           ...(credentialReporter ? { reportCredentialResult: credentialReporter } : {}),
+          observeCodexDelegation: (summary) => {
+            // Local daily upstream log only; this observer has no telemetry sink.
+            appendUpstreamLogLine(`[codex-delegation] ${JSON.stringify(summary)}\n`);
+          },
         },
         {
           embedded: true,
@@ -247,9 +249,6 @@ export class EcoGatewayLifecycle {
       log(`embedded gateway ready (no public listen)`);
     } else {
       this.gateway.setProviders(gatewayProviders);
-      this.gateway.setUpstreamUserAgent(upstreamUserAgent);
-      this.gateway.setUpstreamUserAgents(upstreamUserAgents, userAgentDefault);
-      this.gateway.setUpstreamProxyUrl(upstreamProxyUrl);
       this.gateway.setCredentialResolver(credentialResolver);
       this.gateway.setCredentialReporter(credentialReporter);
       log(`providers updated (${gatewayProviders.length})`);
@@ -259,6 +258,7 @@ export class EcoGatewayLifecycle {
       try {
         this.bridge = await startEcoSdkBridge("127.0.0.1", this.port, {
           gateway: this.gateway,
+          ...(this.options.admitCodexProjectRoute ? { admitCodexProjectRoute: this.options.admitCodexProjectRoute } : {}),
           ...(this.options.resolveLegacyCandidateId
             ? { resolveLegacyCandidateId: this.options.resolveLegacyCandidateId }
             : {}),
@@ -275,11 +275,12 @@ export class EcoGatewayLifecycle {
             })) ?? [],
           prepareClaudeMessages:
             this.options.prepareClaudeMessages ??
-            (async ({ path, requestUrl, body, model, headers, candidateRoute }) => {
+            (async ({ path, requestUrl, signal, body, model, headers, candidateRoute }) => {
               const { prepareClaudeBridgeMessagesRequest } = await import("./anthropic-proxy");
               return prepareClaudeBridgeMessagesRequest({
                 path,
                 ...(requestUrl ? { requestUrl } : {}),
+                ...(signal ? { signal } : {}),
                 body,
                 requestedModel: model,
                 candidateRoute,
@@ -326,12 +327,6 @@ export class EcoGatewayLifecycle {
     // Refresh registry pointer each ensure (registry is module-level singleton).
     // Bridge captures registry at call time via options on each resolve — re-create not needed.
 
-    if (upstreamUserAgent) {
-      log(`upstreamUserAgent override=${upstreamUserAgent}`);
-    }
-    if (upstreamProxyUrl) {
-      log(`upstreamProxyUrl set`);
-    }
 
     for (const provider of built.providers) {
       log(
@@ -409,8 +404,10 @@ export async function probeLocalBridgeHealth(port: number): Promise<boolean> {
 
 export function mapApiCompatToUpstreamKind(apiCompat: UpstreamApiCompat): GatewayUpstreamKind {
   switch (apiCompat) {
+    case "openai_embeddings":
+      throw new Error("Embedding 端点不能注册到聊天 Gateway。");
     case "system_one":
-      throw new Error("SystemOne 供应商仅可用于审批，不能注册到聊天 Gateway。");
+      throw new Error("SystemOne 供应商不能注册到聊天 Gateway。");
     case "anthropic":
       return "anthropic-messages";
     case "openai_responses":
@@ -418,8 +415,7 @@ export function mapApiCompatToUpstreamKind(apiCompat: UpstreamApiCompat): Gatewa
     case "openai_chat_completions":
       return "openai-chat";
     default: {
-      const _exhaustive: never = apiCompat;
-      return _exhaustive;
+      throw new Error("语音和绘画端点不能注册到聊天 Gateway。");
     }
   }
 }
@@ -475,6 +471,7 @@ export function buildGatewayProvidersFromEcoProviders(
   const out: GatewayProviderPayload[] = [];
 
   for (const provider of enabled) {
+    if (!isChatApiCompat(provider.apiCompat ?? "anthropic")) continue;
     const id = provider.id.trim();
     const version = normalizeGatewayApiVersion(provider.version);
     const baseUrl = normalizeGatewayBaseUrl(provider.baseUrl, version);
@@ -487,7 +484,7 @@ export function buildGatewayProvidersFromEcoProviders(
       incompleteProviderIds.push(id || provider.id || "(unknown)");
       continue;
     }
-    const gatewayModels = (provider.models ?? []).filter((model) => model.apiCompat !== "system_one");
+    const gatewayModels = (provider.models ?? []).filter((model) => isChatApiCompat(model.apiCompat ?? provider.apiCompat ?? "anthropic"));
     const upstreamModels = uniqueNonEmpty([
       defaultModel,
       ...gatewayModels.map((model) => model.modelId),
@@ -503,7 +500,7 @@ export function buildGatewayProvidersFromEcoProviders(
     out.push({
       id,
       name: provider.name.trim() || id,
-      upstreamKind: mapApiCompatToUpstreamKind(provider.apiCompat),
+      upstreamKind: mapApiCompatToUpstreamKind(provider.apiCompat ?? "anthropic"),
       baseUrl,
       ...(requestPath ? { requestPath } : {}),
       version,
@@ -519,11 +516,14 @@ export function buildGatewayProvidersFromEcoProviders(
           .map((model) => [
             model.modelId,
             {
-              baseUrl: normalizeGatewayBaseUrl(model.baseUrl!, model.version),
+              baseUrl: model.versionPolicy === "none"
+                ? model.baseUrl!.trim().replace(/\/+$/, "")
+                : normalizeGatewayBaseUrl(model.baseUrl!, model.version),
               ...(model.requestPath !== undefined
                 ? { requestPath: normalizeGatewayRequestPath(model.requestPath) }
                 : {}),
               version: normalizeGatewayApiVersion(model.version),
+              ...(model.versionPolicy && { versionPolicy: model.versionPolicy }),
               upstreamKind: mapApiCompatToUpstreamKind(model.apiCompat!),
               ...(model.tokenCountMode ? { tokenCountMode: model.tokenCountMode } : {}),
             },

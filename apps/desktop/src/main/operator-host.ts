@@ -1,5 +1,8 @@
+import { selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
+import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { matchSubtaskCommand } from "../shared/assistant-subtask";
 import type { ApprovalModelSelection } from "../shared/approval-model";
 import type {
   CardActionResponse,
@@ -32,8 +35,11 @@ import {
   type InboundEventIngestStatus,
   type InboundEventRecord,
   type KnowledgeDocDetail,
+  type KnowledgeConfig,
   type KnowledgeDocRecord,
-  type MemoryLayer,
+  isMemoryType,
+  type EmbeddingModelOption,
+  type SaveMem0SettingsInput,
   type MemoryProposalStatus,
   type MemoryVisibilityScope,
   type MessageBatchRecord,
@@ -42,8 +48,9 @@ import {
   type OperatorBatchTraceDetail,
   type OperatorBindOwnerIdentityInput,
   type OperatorDeleteWorkItemInput,
+  DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
+  type OperatorDispatchCandidate,
   type OperatorDispatchAccountOption,
-  type OperatorDispatchDefaults,
   type OperatorDispatchModelOption,
   type OperatorDryRunTriageInput,
   type OperatorIngestKnowledgeUrlInput,
@@ -110,8 +117,7 @@ import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action"
 import type { ProjectTodoStatus } from "../shared/project-todos";
 import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
 import type { AnthropicProxyRoute } from "./anthropic-proxy";
-import type { ApprovalModelRoute } from "./approval-model-route";
-import { postAuxiliaryBridgeRequest } from "./bridge-auxiliary-request";
+import type { TriageModelRoute } from "./operator-triage-model-route";
 import {
   FEISHU_CAPABILITIES,
   FeishuIMAdapter,
@@ -120,6 +126,11 @@ import {
 } from "./feishu-im-adapter";
 import { extractFeishuDocUrlsFromText, parseFeishuDocumentUrl } from "./feishu-docx-markdown";
 import { IMChannelRegistry } from "./im-channel-registry";
+import {
+  formatFeishuAssistantFailureNotice,
+  markFeishuReplyNotDispatched,
+  requestsNoFeishuReply,
+} from "./mori-feishu-reply";
 import {
   type AssistantGroupPeerCollaborationSettings,
   type AssistantKind,
@@ -143,13 +154,17 @@ import {
   type DispatchStartThreadResult,
   type DispatchThreadSnapshot,
 } from "./operator-dispatch-service";
-import { runIsolatedExternalReception } from "./operator-external-reception";
+import { runIsolatedExternalReception, type ReceptionResult } from "./operator-external-reception";
 import {
   OperatorKnowledgeService,
+  type KnowledgeCaller,
   type OperatorKnowledgeIngestResult,
 } from "./operator-knowledge-service";
 import {
   OperatorMemoryService,
+  PUBLIC_MEMORY_PREVIEW,
+  type MemoryCaller,
+  type MemoryReadCaller,
   type ConversationHistoryHit,
 } from "./operator-memory-service";
 import { OperatorOutboxWorker } from "./operator-outbox-worker";
@@ -234,15 +249,17 @@ export interface OperatorHostDeps {
   ) => Promise<ExternalDocumentWriteResult>;
   /** List enabled SystemOne (Jev) and LLM models selectable for Gate 1 triage. */
   listTriageModelOptions?: () => OperatorTriageModelOption[];
+  listEmbeddingModels?: () => EmbeddingModelOption[];
+  resolveEmbeddingProvider?: import("./embedding-client").ResolveEmbeddingProvider;
   /** List enabled chat-capable providers/models selectable for dispatching work Agents. */
   listDispatchModelOptions?: () => OperatorDispatchModelOption[];
   /** List logged-in Codex ChatGPT / Antigravity / Cursor accounts selectable for dispatching work Agents. */
+  createDispatchProbe?: () => DispatchProbe;
   listDispatchAccountOptions?: () => Promise<OperatorDispatchAccountOption[]> | OperatorDispatchAccountOption[];
   /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */
-  resolveTriageModelRoute?: (selection: ApprovalModelSelection) => ApprovalModelRoute;
-  /** Resolve a stateless chat LLM route (never SystemOne) for external reception & async memory reflection. */
-  resolveAuxiliaryChatRoute?: () => AnthropicProxyRoute | undefined;
-  getGlobalProxyUrl?: () => string | undefined;
+  resolveTriageModelRoute?: (selection: ApprovalModelSelection) => TriageModelRoute;
+  /** Resolve a stateless chat LLM route (never SystemOne) for external reception. */
+  resolveAuxiliaryChatRoute?: (policy: OperatorPolicyBundle) => AnthropicProxyRoute | undefined;
   /** Optional custom fetch for unit tests. */
   triageFetcher?: typeof fetch;
   /** Optional low-level override hook (bypassing default Gate 1 triage, mainly for tests). */
@@ -396,10 +413,11 @@ export class OperatorHost {
   private readonly deps: OperatorHostDeps;
   private readonly ipcChannels: string[] = [];
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
-  private readonly deliveredJobIds = new Set<string>();
   private readonly readingInboundCards = new Set<string>();
+  private readonly readingInboundMergeForwards = new Set<string>();
   private readonly readingInboundQuotes = new Set<string>();
-  private readonly pendingReflectionTasks = new Set<Promise<void>>();
+  private readonly pendingMentionGets = new Map<string, Set<string>>();
+  private readonly mentionGets = new Set<string>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
   private readonly chatNameChannelFetchedAt = new Map<string, number>();
   private readonly chatNameSingleFetchedAt = new Map<string, number>();
@@ -448,20 +466,17 @@ export class OperatorHost {
   private workFollowUpWarmupTimer: ReturnType<typeof setTimeout> | null = null;
   private workFollowUpInFlight = false;
   private readonly workFollowUpAttemptedAt = new Map<string, number>();
+  private readonly repliedOwnerFailureChatsByError = new WeakMap<Error, Set<string>>();
 
   constructor(deps: OperatorHostDeps) {
     this.deps = deps;
     const { searchConversationHistory } = deps;
     const dbPath = deps.dbPath ?? path.join(deps.dataDir, "mori-operator.sqlite");
-    this.store = new OperatorStore(dbPath, deps.secretCodec, this.assistantKind === "work");
+    this.store = new OperatorStore(dbPath, deps.secretCodec, this.assistantKind === "work", deps.resolveEmbeddingProvider);
     this.memory = new OperatorMemoryService({
       store: this.store,
-      listVisibleProjects: (principal) => {
-        const all = this.listEnabledProjects();
-        if (principal.role === "owner") return all;
-        const allowed = new Set(principal.allowedProjects);
-        return all.filter((p) => allowed.has(p.projectPath));
-      },
+      reportError: (error) => this.deps.reportError?.(error),
+      onIndexed: () => { if (!this.closed) this.notifyChanged(); },
       ...(searchConversationHistory
         ? {
             searchConversationHistory: (input) => {
@@ -511,6 +526,7 @@ export class OperatorHost {
       },
     });
     this.coordinator = new OperatorInboundCoordinator({
+      ownerSubtaskControls: this.assistantKind === "work" && Boolean(deps.runOwnerOperator),
       getFlowControl: () => extractFlowControl(this.store.getPublishedPolicy().bundle),
       getPolicyRevision: () => this.store.getPublishedPolicy().revision,
       onBatchUpdated: (batch) => {
@@ -518,7 +534,9 @@ export class OperatorHost {
         this.notifyChanged();
       },
       onDispatchBatch: (batch, message, principal) =>
-        this.executeReadyBatch(batch, message, principal),
+        this.executeReadyBatch(batch, message, principal).finally(() => {
+          this.pendingMentionGets.delete(batch.id);
+        }),
     });
     this.outboxWorker = new OperatorOutboxWorker({
       store: this.store,
@@ -565,6 +583,7 @@ export class OperatorHost {
         registry: this.registry,
         getPolicy: () => this.store.getPublishedPolicy().bundle,
         getProjectProfile: (projectPath) => this.store.getProjectProfile(projectPath),
+        selectDispatch: (projectPath) => this.resolveDispatchDefaultsForProject(projectPath),
         startProjectThread: deps.projectDispatch.startProjectThread,
         sendToProjectThread: deps.projectDispatch.sendToProjectThread,
         ...(deps.projectDispatch.cancelProjectThread
@@ -581,7 +600,6 @@ export class OperatorHost {
             }
           : {}),
         notifyOwner: (payload) => this.notifyOwnerAlert(payload).then(() => undefined),
-        onJobCompleted: (payload) => this.handleCompletedDispatchMemory(payload),
         onOutboxEnqueued: () => this.outboxWorker.triggerSoon(5_000),
         onChanged: () => this.notifyChanged(),
         ...(deps.reportError ? { reportError: deps.reportError } : {}),
@@ -858,10 +876,16 @@ export class OperatorHost {
     return this.cachedDispatchAccounts;
   }
 
-  resolveDispatchDefaultsForProject(projectPath: string): OperatorDispatchDefaults {
+  async resolveDispatchDefaultsForProject(projectPath: string, explicit?: Partial<OperatorDispatchCandidate>) {
     const policy = this.store.getPublishedPolicy().bundle;
     const profile = projectPath ? this.store.getProjectProfile(projectPath) : undefined;
-    return resolveProjectDispatchDefaults(policy, profile);
+    const defaults = policy.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS;
+    const probe = this.deps.createDispatchProbe?.();
+    if (!probe) {
+      if (defaults.additionalCandidates?.length) throw new Error("派发额度服务未就绪");
+      return { ...resolveProjectDispatchDefaults(policy, profile), skipped: [] as string[] };
+    }
+    return selectDispatch(defaults, projectPath, profile, probe, explicit);
   }
 
   async onSystemResume(): Promise<void> {
@@ -928,20 +952,24 @@ export class OperatorHost {
       void this.backfillMissingGroupChatNames(missingGroupChats);
     }
 
+    const policy = this.getPolicyState();
     return {
       activation: this.store.getActivationState(),
       channels,
       chatNames,
-      policy: this.getPolicyState(),
+      policy,
+      externalChatModel: this.describeExternalChatModel(policy.published.bundle),
       recentEvents,
       recentBatches,
       recentTriageRuns: this.store.listRecentTriageRuns(30, { includeDryRuns: true }),
       requestCards: this.store.listRequestCards(50),
       pendingDraftJobs: this.store.listDispatchJobsByStatus(["awaiting_reply_review"]),
-      memories: this.store.listMemories({ limit: 150 }),
-      memoryStats: this.store.getMemoryQuotaStats(),
+      memories: this.store.listMemories(),
+      mem0: this.store.mem0.settings(),
+      embeddingModelOptions: this.deps.listEmbeddingModels?.() ?? [],
       memoryProposals: this.store.listMemoryProposals({ limit: 80 }),
       knowledgeDocs: this.store.listKnowledgeDocs(100),
+      knowledgeIndex: this.knowledge.status(),
       pendingDocWriteRequests: this.store.listDocWriteRequests("pending_owner", 30),
       workItems: this.store.listWorkItems({ limit: 200 }),
       ...(this.assistantKind === "work" ? { workRules: this.store.workRules() } : {}),
@@ -1278,16 +1306,26 @@ export class OperatorHost {
    * Used to ground Agent replies in the live IM conversation (including deterministic shortcuts
    * such as failed Feishu doc ingests) instead of drifting into unrelated desktop/project history.
    */
-  buildRecentChatTranscript(options: {
+  buildRecentChatContext(options: {
     channelId: string;
     chatId: string;
+    groupMention?: boolean;
+    quotedMessageId?: string;
+    before?: string;
+    topicId?: string;
     excludeEventIds?: readonly string[];
     excludePlatformMessageId?: string;
     limit?: number;
-  }): string[] {
+    imageFollowUp?: {
+      senderPlatformId: string;
+      threadId?: string;
+      before: string;
+      text: string;
+    };
+  }) {
     const channelId = options.channelId.trim();
     const chatId = options.chatId.trim();
-    if (!channelId || !chatId) return [];
+    if (!channelId || !chatId) return { lines: [], images: [], mentionCandidateIds: [] };
 
     const limit = Math.max(1, Math.min(24, options.limit ?? 12));
     const excludeEventIdSet = new Set(options.excludeEventIds ?? []);
@@ -1298,7 +1336,7 @@ export class OperatorHost {
       principalNameById.set(principal.id, principal.displayName || principal.id);
     }
 
-    type Entry = { ts: number; tsLabel: string; line: string };
+    type Entry = { ts: number; tsLabel: string; line: string; inbound?: InboundEventRecord };
     const entries: Entry[] = [];
 
     const formatClock = (iso: string): { ts: number; label: string } => {
@@ -1312,16 +1350,26 @@ export class OperatorHost {
       };
     };
 
-    const inbound = this.store.listRecentInboundEventsForChat(channelId, chatId, limit + 4);
+    const inbound = this.store.listRecentInboundEventsForChat(channelId, chatId, options.topicId ? 100 : limit + 4).reverse();
     for (const ev of inbound) {
-      if (ev.ingestStatus !== "accepted") continue;
+      const missed = options.groupMention && ev.chatType === "group" &&
+        ev.ingestStatus === "ignored_no_mention" && ev.rawMeta.senderType !== "app";
+      if (ev.ingestStatus !== "accepted" && !missed) continue;
+      if (options.before && ev.receivedAt > options.before) continue;
+      if (options.topicId && ev.threadKey !== options.topicId && ev.platformMessageId !== options.topicId) continue;
       if (excludeEventIdSet.has(ev.id)) continue;
       if (excludePlatformMsgId && ev.platformMessageId === excludePlatformMsgId) continue;
       const textPart = ev.textContent.trim();
       const imageCount = ev.attachments.filter((att) => att.kind === "image").length;
       const otherLabels = ev.attachments
         .filter((att) => att.kind !== "image")
-        .map((att) => (att.fileName ? `[${att.kind}: ${att.fileName}]` : `[${att.kind}]`));
+        .map((att) =>
+          att.kind === "unsupported" && att.unsupportedReason
+            ? `[${att.unsupportedReason}]`
+            : att.fileName
+              ? `[${att.kind}: ${att.fileName}]`
+              : `[${att.kind}]`,
+        );
       const attPart = [
         ...(imageCount > 0 ? [imageCount > 1 ? `[图片×${imageCount}]` : "[图片]"] : []),
         ...otherLabels,
@@ -1334,10 +1382,19 @@ export class OperatorHost {
         ev.senderPlatformId ||
         "用户";
       const replyTag = ev.replyToMessageId ? `，引用 msg=${ev.replyToMessageId}` : "";
+      const isMergeForward = ev.rawMeta?.messageType === "merge_forward";
+      const maxBodyChars = isMergeForward ? 6_000 : 800;
+      const clippedBody =
+        body.length > maxBodyChars
+          ? isMergeForward
+            ? `${body.slice(0, maxBodyChars)}\n…（合并转发历史内容已截断，原长 ${body.length} 字符）`
+            : body.slice(0, maxBodyChars)
+          : body;
       entries.push({
         ts,
         tsLabel: label,
-        line: `- [${label}] ${sender}（用户，msg=${ev.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+        inbound: ev,
+        line: `- [${label}] ${sender}（用户，msg=${ev.platformMessageId}${replyTag}）：${clippedBody}`,
       });
     }
 
@@ -1347,7 +1404,8 @@ export class OperatorHost {
       limit: limit + 4,
     });
     for (const out of outbound) {
-      if (out.recalledAt) continue;
+      if (out.recalledAt || (options.before && out.createdAt > options.before)) continue;
+      if (options.topicId && !entries.some(entry => entry.inbound?.platformMessageId === out.replyToMessageId)) continue;
       const body = out.contentPreview.trim();
       if (!body) continue;
       const { ts, label } = formatClock(out.createdAt);
@@ -1355,12 +1413,40 @@ export class OperatorHost {
       entries.push({
         ts,
         tsLabel: label,
-        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : out.msgType === "image" ? "图片" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
       });
     }
 
     entries.sort((a, b) => a.ts - b.ts || a.tsLabel.localeCompare(b.tsLabel));
-    return entries.slice(-limit).map((item) => item.line);
+    const recent = entries.slice(-limit);
+    const lines = recent.map((item) => item.line);
+    const visibleIds = recent.flatMap(({ inbound }) => {
+      if (!inbound || (!options.topicId && inbound.rawMeta.threadId)) return [];
+      return [inbound.platformMessageId];
+    });
+    if (options.quotedMessageId) visibleIds.push(options.quotedMessageId);
+    const mentionCandidateIds = options.groupMention
+      ? this.store.mentionCandidates(channelId, chatId, visibleIds)
+          .map(item => item.messageId)
+          .filter(id => !this.mentionGets.has(JSON.stringify([channelId, id])))
+      : [];
+    const followUp = options.imageFollowUp;
+    if (!followUp) return { lines, images: [], mentionCandidateIds };
+
+    // Ordinary group messages each have their own threadKey. Only actual
+    // Feishu topics share a threadId. Never reuse another sender's attachments.
+    const asksAboutImage = /截图|图片|照片|上图|图中|图里|这张图|那张图|screenshot|image|photo/i.test(followUp.text);
+    if (!asksAboutImage) return { lines, images: [], mentionCandidateIds };
+    for (const { inbound: ev } of recent.reverse()) {
+      if (!ev || ev.receivedAt > followUp.before || ev.senderPlatformId !== followUp.senderPlatformId) continue;
+      if (ev.rawMeta.threadId !== followUp.threadId) continue;
+      const images = ev.attachments.filter((att) => att.kind === "image").map((att) => ({
+        ...att,
+        platformMessageId: att.platformMessageId || ev.platformMessageId,
+      }));
+      if (images.length) return { lines, images, mentionCandidateIds };
+    }
+    return { lines, images: [], mentionCandidateIds };
   }
 
   async toggleChannel(input: OperatorToggleChannelInput): Promise<IMChannelPublicRecord> {
@@ -1590,58 +1676,76 @@ export class OperatorHost {
     return this.deps.getGroupPeerCollaboration?.() ?? DEFAULT_GROUP_PEER_COLLABORATION;
   }
 
-  recallDynamicKnowledgeForOwner(query: string, limit = 4): TriageState["recalledKnowledge"] {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner) return [];
-    return this.knowledge.recallForTriage(owner, query, limit);
+  recallDynamicKnowledgeForOwner(query: string) {
+    return this.knowledge.recallForTriage(OWNER_PRINCIPAL_ID, query);
   }
 
-  async executeMoriKnowledgeTool(name: string, args: Record<string, unknown>): Promise<unknown> {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner) {
-      throw new Error("未找到主人身份记录，知识库服务暂不可用。");
-    }
+  private async knowledgeToolRead(
+    caller: KnowledgeCaller,
+    name: string,
+    args: Record<string, unknown>,
+    project?: string,
+  ) {
     const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
-    if (name === "mori_knowledge_search") {
-      const query = str("query");
-      const projectPath = str("projectPath");
-      const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
-        ? Math.max(1, Math.min(30, Math.round(args.limit)))
-        : 10;
-      const docs = this.knowledge.searchLocal({
-        query,
-        ...(projectPath ? { projectPath } : {}),
-        limit,
-      });
-      return {
-        docs: docs.map((d) => ({
-          id: d.id,
-          title: d.title,
-          purpose: d.purpose,
-          summary: d.summary,
-          sourcePlatform: d.sourcePlatform,
-          visibilityScope: d.visibilityScope,
-          ...(d.projectPath ? { projectPath: d.projectPath } : {}),
-          updatedAt: d.updatedAt,
-        })),
-      };
+    const num = (key: string, def: number) =>
+      typeof args[key] === "number" && Number.isFinite(args[key]) ? Math.max(0, Math.floor(args[key])) : def;
+    const docId = str("docId");
+    if (name === "mori_knowledge_read" || name === "doc_read") {
+      const { content, ...detail } = this.knowledge.read(
+        caller,
+        {
+          ...(docId ? { docId } : {}),
+          reference: str("reference"),
+          ...(typeof args.offset === "number" ? { offset: num("offset", 0) } : {}),
+          ...(typeof args.limit === "number" ? { limit: num("limit", 8000) } : {}),
+        },
+        project,
+      );
+      return name === "doc_read" ? { ...detail, content } : { ...detail, markdownContent: content };
     }
-    if (name === "mori_knowledge_read") {
-      const docId = str("docId");
-      if (!docId) throw new Error("缺少 docId 参数。");
-      const detail = this.knowledge.readDocDetail(docId);
-      return {
-        id: detail.id,
-        title: detail.title,
-        purpose: detail.purpose,
-        sourcePlatform: detail.sourcePlatform,
-        sourceUrl: detail.sourceUrl,
-        visibilityScope: detail.visibilityScope,
-        ...(detail.projectPath ? { projectPath: detail.projectPath } : {}),
-        markdownContent: detail.markdownContent,
-        updatedAt: detail.updatedAt,
-      };
-    }
+    const { docs, ...page } = await this.knowledge.search(
+      caller,
+      {
+        query: str("query"),
+        projectPath: str("projectPath"),
+        cursor: num("cursor", 0),
+        limit: Math.min(30, num("limit", 10)),
+        ...(docId ? { docId } : {}),
+      },
+      project,
+    );
+    const principalRole = this.knowledge.principal(caller).role;
+    return {
+      ...page,
+      principalRole,
+      count: docs.length,
+      docs: docs.map((d) => ({
+        id: d.id,
+        docId: d.id,
+        title: d.title,
+        purpose: d.purpose,
+        summary: d.match?.snippet ?? d.summary,
+        ...(d.match ? { heading: d.match.heading, reference: d.match.reference } : {}),
+        sourcePlatform: d.sourcePlatform,
+        visibilityScope: d.visibilityScope,
+        updatedAt: d.updatedAt,
+        sourceType: d.sourceType,
+        contentCharCount: d.contentCharCount,
+        syncedAt: d.syncedAt,
+        ...(principalRole === "owner" && d.projectPath ? { projectPath: d.projectPath } : {}),
+      })),
+    };
+  }
+
+  async executeMoriKnowledgeTool(
+    caller: KnowledgeCaller,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (name === "mori_knowledge_search" || name === "mori_knowledge_read")
+      return this.knowledgeToolRead(caller, name, args);
+    this.knowledge.requireOwner(caller);
+    const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
     if (name === "mori_knowledge_save_local") {
       const title = str("title");
       const markdownContent = typeof args.markdownContent === "string" ? args.markdownContent : "";
@@ -1655,6 +1759,7 @@ export class OperatorHost {
           : undefined;
       const projectPath = str("projectPath");
       const saved = this.saveLocalKnowledgeDoc({
+        ...(args.localOnly === true ? { localOnly: true } : {}),
         ...(id ? { id } : {}),
         title,
         markdownContent,
@@ -1667,7 +1772,6 @@ export class OperatorHost {
         id: saved.id,
         title: saved.title,
         visibilityScope: saved.visibilityScope,
-        localMarkdownPath: saved.localMarkdownPath,
       };
     }
     if (name === "mori_knowledge_ingest_url") {
@@ -1681,14 +1785,18 @@ export class OperatorHost {
           ? args.visibilityScope
           : undefined;
       const projectPath = str("projectPath");
-      const result = await this.ingestKnowledgeUrl({
-        url,
-        channelId: this.defaultFeishuChannelId,
-        ...(purpose !== undefined ? { purpose } : {}),
-        ...(visibilityScope ? { visibilityScope } : {}),
-        ...(projectPath ? { projectPath } : {}),
-        forceRefresh: args.forceRefresh === true,
-      });
+      const result = await this.knowledge.ingestUrl(
+        {
+          ...(args.localOnly === true ? { localOnly: true } : {}),
+          url,
+          channelId: this.defaultFeishuChannelId,
+          ...(purpose !== undefined ? { purpose } : {}),
+          ...(visibilityScope ? { visibilityScope } : {}),
+          ...(projectPath ? { projectPath } : {}),
+          forceRefresh: args.forceRefresh === true,
+        },
+        caller,
+      );
       return {
         id: result.doc.id,
         title: result.doc.title,
@@ -1700,7 +1808,7 @@ export class OperatorHost {
     if (name === "mori_knowledge_refresh") {
       const docId = str("docId");
       if (!docId) throw new Error("缺少 docId 参数。");
-      const result = await this.refreshKnowledgeDoc(docId, this.defaultFeishuChannelId);
+      const result = await this.knowledge.refreshDoc(docId, this.defaultFeishuChannelId, caller);
       return {
         id: result.doc.id,
         title: result.doc.title,
@@ -1765,7 +1873,15 @@ export class OperatorHost {
     return published;
   }
 
-  assembleTriageState(input: {
+  private groupKnowledgeCaller(caller: MemoryReadCaller): KnowledgeCaller {
+    if (typeof caller === "object") return { ...caller, group: true };
+    if (caller !== PUBLIC_MEMORY_PREVIEW) this.knowledge.principal(caller);
+    return PUBLIC_MEMORY_PREVIEW;
+  }
+
+  async assembleTriageState(input: {
+    ambientGroup?: boolean;
+    memoryCaller?: MemoryReadCaller;
     policyRevision: number;
     platform: "feishu" | "wechat";
     chatType: "direct" | "group";
@@ -1775,13 +1891,15 @@ export class OperatorHost {
     batchId: string;
     combinedText: string;
     attachmentSummary: string[];
-  }): TriageState {
+  }): Promise<TriageState> {
     const isOwner = input.principal.role === "owner";
     const allowedSet = new Set(input.principal.allowedProjects);
-    const visibleProjects = this.listEnabledProjects().filter((proj) => isOwner || allowedSet.has(proj.projectPath));
+    // The owner only needs an intent check. External requests still need project routing for approvals.
+    const checkIntentOnly = input.ambientGroup && isOwner;
+    const visibleProjects = checkIntentOnly ? [] : this.listEnabledProjects().filter((proj) => isOwner || allowedSet.has(proj.projectPath));
     const visibleProjectPathSet = new Set(visibleProjects.map((p) => p.projectPath));
 
-    const allThreads = this.deps.listThreads?.() ?? [];
+    const allThreads = checkIntentOnly ? [] : this.deps.listThreads?.() ?? [];
     const candidateThreads = allThreads
       .filter((t) => visibleProjectPathSet.has(t.workspacePath))
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
@@ -1854,10 +1972,17 @@ export class OperatorHost {
         boundToCurrentChat: Boolean(input.chatId && p.boundChatIds.includes(input.chatId)),
       })),
       candidateThreads,
-      recalledKnowledge: this.knowledge.recallForTriage(input.principal, input.combinedText, 4),
-      recalledMemories: this.memory.recallForTriage(input.principal, input.combinedText, {
-        limit: 8,
-      }),
+      recalledKnowledge: input.ambientGroup
+        ? []
+        : await this.knowledge.recallForTriage(
+            input.chatType === "group"
+              ? this.groupKnowledgeCaller(input.memoryCaller ?? input.principal.id)
+              : (input.memoryCaller ?? input.principal.id),
+            input.combinedText,
+          ),
+      recalledMemories: input.ambientGroup
+        ? []
+        : await this.memory.recallForTriage(input.memoryCaller ?? input.principal.id, input.combinedText),
     };
   }
 
@@ -1888,6 +2013,25 @@ export class OperatorHost {
 
   deleteKnowledgeDoc(docId: string): { deleted: boolean } {
     return this.knowledge.deleteDoc(docId);
+  }
+
+  knowledgePage(input: OperatorSearchKnowledgeInput) {
+    return this.knowledge.search(input.principalId ?? OWNER_PRINCIPAL_ID, input);
+  }
+
+  configureKnowledge(input: KnowledgeConfig) {
+    if (input.action === "retry") {
+      this.knowledge.migrate();
+      this.knowledge.vectors.schedule(this.knowledge.status().enabled || !!this.knowledge.status().error);
+    } else {
+      this.knowledge.vectors.configure(input.action === "enable", {
+        endpoint: input.endpoint ?? "",
+        model: input.model ?? "",
+        ...(input.candidateModelId ? { candidateModelId: input.candidateModelId } : {}),
+        ...(input.dimension !== undefined ? { dimension: input.dimension } : {}),
+      });
+    }
+    this.notifyChanged();
   }
 
   searchKnowledgeDocs(input: OperatorSearchKnowledgeInput): KnowledgeDocRecord[] {
@@ -1935,6 +2079,14 @@ export class OperatorHost {
     }
 
     try {
+      const requester = this.knowledge.principal(existing.requestedByPrincipalId);
+      if (
+        requester.role === "guest" ||
+        (requester.role !== "owner" &&
+          (!existing.projectPath || !requester.allowedProjects.includes(existing.projectPath)))
+      )
+        throw new Error("申请人已无写回权限。");
+      if (existing.docId) this.knowledge.visibleDoc(requester.id, existing.docId, existing.projectPath);
       const writeResult = await this.knowledge.writeToFeishu({
         mode: existing.mode,
         ...(existing.docId ? { docId: existing.docId } : {}),
@@ -2030,7 +2182,7 @@ export class OperatorHost {
    * Allows Mori to actively list chats/members/messages, reply with @mentions,
    * create/update interactive cards, and recall messages sent by the bot.
    */
-  async executeMoriImTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta): Promise<unknown> {
     if (!this.store.getActivationState().enabled) {
       throw new Error("接线员功能尚未开通，请先在 Mori 界面点击「接线员」开通后再使用 IM 机器人工具。");
     }
@@ -2041,6 +2193,9 @@ export class OperatorHost {
       typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
 
     const resolveChannelId = (): string => str("channelId") || this.defaultFeishuChannelId;
+
+    if (name === "mori_im_acknowledge_messages")
+      return this.acknowledgeSelectedMessages(meta, args.messageIds);
 
     if (name === "mori_im_list_channels") {
       return this.listChannelsWithLiveStatus().map((ch) => {
@@ -2283,7 +2438,7 @@ export class OperatorHost {
 
     if (name === "mori_im_send_message") {
       const text = str("text");
-      if (!text) throw new Error("发送 IM 消息失败：text 不能为空。");
+      if (!text) throw markFeishuReplyNotDispatched(new Error("发送 IM 消息失败：text 不能为空。"));
       const mentions = this.parseMoriImMentions(args.mentions, channelId);
       const replyToMessageId = str("replyToMessageId");
       const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
@@ -2301,7 +2456,7 @@ export class OperatorHost {
       }
 
       if (!chatId && !replyToMessageId) {
-        throw new Error("发送 IM 消息失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+        throw markFeishuReplyNotDispatched(new Error("发送 IM 消息失败：请提供 chatId、replyToMessageId 或 platformUserId。"));
       }
 
       const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
@@ -2331,7 +2486,7 @@ export class OperatorHost {
       const title = str("title");
       const markdownBody = str("markdownBody");
       if (!title || !markdownBody) {
-        throw new Error("发送卡片失败：title 和 markdownBody 均不能为空。");
+        throw markFeishuReplyNotDispatched(new Error("发送卡片失败：title 和 markdownBody 均不能为空。"));
       }
       const tone = this.parseMoriCardTone(args.tone);
       const buttons = this.parseMoriCardButtons(args.buttons);
@@ -2359,7 +2514,7 @@ export class OperatorHost {
       }
 
       if (!chatId && !replyToMessageId) {
-        throw new Error("发送卡片失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+        throw markFeishuReplyNotDispatched(new Error("发送卡片失败：请提供 chatId、replyToMessageId 或 platformUserId。"));
       }
 
       const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
@@ -2383,6 +2538,56 @@ export class OperatorHost {
         chatId,
         ...(replyToMessageId ? { replyToMessageId } : {}),
         mentionCount: mentions.length,
+      };
+    }
+
+    if (name === "mori_im_send_image") {
+      const imagePath = str("imagePath");
+      const imageUrl = str("imageUrl");
+      if (!imagePath && !imageUrl) {
+        throw markFeishuReplyNotDispatched(new Error("发送图片失败：请提供 imagePath（本地绝对路径）或 imageUrl（图片链接）。"));
+      }
+      if (imagePath && imageUrl) {
+        throw markFeishuReplyNotDispatched(new Error("发送图片失败：imagePath 和 imageUrl 只能提供其中之一。"));
+      }
+      const image = imagePath ? { path: imagePath } : { url: imageUrl };
+      const replyToMessageId = str("replyToMessageId");
+      const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
+      const platformUserId = str("platformUserId");
+      const chatId = str("chatId");
+
+      if (platformUserId && !chatId && !replyToMessageId) {
+        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { image });
+        return {
+          sent: true,
+          channelId,
+          messageId: res.messageId,
+          ...(res.imageKey ? { imageKey: res.imageKey } : {}),
+          target: { platformUserId },
+        };
+      }
+
+      if (!chatId && !replyToMessageId) {
+        throw markFeishuReplyNotDispatched(new Error("发送图片失败：请提供 chatId、replyToMessageId 或 platformUserId。"));
+      }
+
+      const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
+      const address: ChannelAddress = {
+        channelId,
+        platform: channel.platform,
+        chatType,
+        chatId,
+        threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+      };
+      const res = await this.registry.sendImage(address, image, { replyInThread });
+      return {
+        sent: true,
+        channelId,
+        messageId: res.messageId,
+        ...(res.imageKey ? { imageKey: res.imageKey } : {}),
+        chatId,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
       };
     }
 
@@ -2431,12 +2636,10 @@ export class OperatorHost {
    * - `operator_ask_owner`: escalates a structured question/confirmation to the Owner's IM channel.
    * - `doc_list_catalog` & `doc_read`: strictly local SQLite/Markdown knowledge access with hard visibility isolation.
    */
-  async executeWorkAgentBridgeTool(input: {
-    threadId: string;
-    workspacePath?: string;
-    name: string;
-    args: Record<string, unknown>;
-  }): Promise<unknown> {
+  async executeWorkAgentBridgeTool(
+    input: { threadId: string; workspacePath?: string; name: string; args: Record<string, unknown> },
+    taskRequester?: MemoryCaller,
+  ): Promise<unknown> {
     const { threadId, workspacePath, name, args } = input;
     const str = (key: string): string => (typeof args[key] === "string" ? args[key].trim() : "");
     const num = (key: string): number | undefined =>
@@ -2446,22 +2649,33 @@ export class OperatorHost {
     const activeJob = activeJobs[0];
     const effectiveProjectPath = activeJob?.projectPath || (workspacePath ? path.resolve(workspacePath) : undefined);
 
-    const resolveEffectivePrincipal = (): Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> => {
-      const principalJob = activeJobs.find((job) => job.principalId !== OWNER_PRINCIPAL_ID) ??
-        activeJob ?? this.store.listDispatchJobsByThread(threadId)[0];
-      if (principalJob && principalJob.principalId !== OWNER_PRINCIPAL_ID) {
-        const requester = this.store.getPrincipal(principalJob.principalId);
-        if (requester) return requester;
-        return {
-          id: principalJob.principalId,
-          role: "colleague",
-          allowedProjects: [],
-        };
-      }
+    const resolvePrincipalJob = () => activeJobs.find((job) => job.principalId !== OWNER_PRINCIPAL_ID) ??
+      activeJob ?? this.store.listDispatchJobsByThread(threadId)[0];
+    const knowledgeRequester = () => {
+      const current = this.store.listDispatchJobsByThread(threadId, true);
+      const job =
+        current.find((j) => j.principalId !== OWNER_PRINCIPAL_ID) ??
+        current[0] ??
+        this.store.listDispatchJobsByThread(threadId)[0];
+      const caller =
+        job?.ownerIdentity && job.principalId === OWNER_PRINCIPAL_ID
+          ? {
+              channelId: job.ownerIdentity.channelId,
+              senderPlatformId: job.ownerIdentity.platformUserId,
+              expectedPrincipalId: job.principalId,
+            }
+          : (job?.principalId ?? taskRequester);
+      if (!caller) throw new Error("无法确认知识库任务发起人。");
+      const group = Boolean(
+        job?.originAddress.chatType === "group" ||
+          (typeof caller === "object" && "group" in caller && caller.group),
+      );
       return {
-        id: OWNER_PRINCIPAL_ID,
-        role: "owner",
-        allowedProjects: effectiveProjectPath ? [effectiveProjectPath] : [],
+        caller,
+        group,
+        project: job?.projectPath ?? effectiveProjectPath,
+        jobId: job?.id,
+        review: job?.autoDeliverReply === false,
       };
     };
 
@@ -2514,14 +2728,19 @@ export class OperatorHost {
           const progressCard: OutboundCardSpec = {
             title: `任务执行中 · ${projectName}`,
             tone: "blue",
-            markdownBody: [
-              `**会话**：\`${threadId}\``,
-              stage ? `**当前阶段**：${stage}` : "",
-              percent !== undefined ? `**进度**：${percent}%` : "",
-              `**最新进展**：${summary}`,
-            ]
-              .filter(Boolean)
-              .join("\n"),
+            markdownBody:
+              activeJob.originAddress.chatType === "group" && !activeJob.autoDeliverReply
+                ? percent === undefined
+                  ? "任务处理中"
+                  : `任务进度 ${percent}%`
+                : [
+                    `**会话**：\`${threadId}\``,
+                    stage ? `**当前阶段**：${stage}` : "",
+                    percent !== undefined ? `**进度**：${percent}%` : "",
+                    `**最新进展**：${summary}`,
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
             buttons: [
               {
                 label: "取消任务",
@@ -2718,9 +2937,11 @@ export class OperatorHost {
             .filter((item) => item.title && item.summary)
         : [];
 
-      const principal = resolveEffectivePrincipal();
+      // A dispatch approval only authorizes execution. Resolve the actual requester
+      // separately for memory proposals, including assistant-started tasks.
+      const proposalJob = resolvePrincipalJob();
       const rawMemoryProposals = Array.isArray(args.memoryProposals)
-        ? args.memoryProposals.slice(0, 10)
+        ? args.memoryProposals
         : [];
       const autoArchivedMemories: Array<{ proposalId: string; memoryId: string; title: string }> = [];
       const pendingOwnerProposals: Array<{
@@ -2733,15 +2954,12 @@ export class OperatorHost {
       for (const rawItem of rawMemoryProposals) {
         if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
         const item = rawItem as Record<string, unknown>;
-        const pLayer =
-          item.layer === "people" ||
-          item.layer === "projects" ||
-          item.layer === "owner_facts" ||
-          item.layer === "episodic"
-            ? (item.layer as MemoryLayer)
-            : "episodic";
+        if (!isMemoryType(item.type)) {
+          rejectedProposals.push({ title: String(item.title ?? ""), error: "请指定 fact、preference、event 或 lesson。" });
+          continue;
+        }
         const defaultScope: MemoryVisibilityScope =
-          principal.role === "owner" ? "owner_only" : "project_shared";
+          !proposalJob || proposalJob.principalId === OWNER_PRINCIPAL_ID ? "owner_only" : "project_shared";
         const pScope: MemoryVisibilityScope =
           item.visibilityScope === "owner_only" ||
           item.visibilityScope === "project_shared" ||
@@ -2758,19 +2976,32 @@ export class OperatorHost {
         const pPinned = item.pinned === true;
 
         try {
-          const outcome = await this.submitMemoryProposalAndNotifyOwner({
-            ...(activeJob ? { sourceJobId: activeJob.id } : {}),
+          // A previous proposal may have awaited an IM owner notification.
+          const job = proposalJob && this.store.getDispatchJob(proposalJob.id);
+          if (proposalJob && (!job || job.principalId !== proposalJob.principalId))
+            throw new Error("任务发起人已变更，无法提交记忆提议。");
+          const caller = job?.principalId === OWNER_PRINCIPAL_ID && job.ownerIdentity
+            ? {
+                channelId: job.ownerIdentity.channelId,
+                senderPlatformId: job.ownerIdentity.platformUserId,
+                expectedPrincipalId: job.principalId,
+              }
+            : job?.principalId ?? taskRequester;
+          if (!caller) throw new Error("无法确认任务发起人，不能提交记忆提议。");
+          const projectPath = job?.projectPath ?? effectiveProjectPath;
+          const outcome = await this.submitMemoryProposalAndNotifyOwner(caller, {
+            ...(job ? { sourceJobId: job.id } : {}),
             sourceThreadId: threadId,
-            ...(activeJob?.batchId ? { sourceBatchId: activeJob.batchId } : {}),
-            ...(effectiveProjectPath ? { projectPath: effectiveProjectPath } : {}),
-            layer: pLayer,
+            ...(job?.batchId ? { sourceBatchId: job.batchId } : {}),
+            ...(projectPath ? { projectPath } : {}),
+            type: item.type,
             visibilityScope: pScope,
             title: pTitle,
             content: pContent,
             importance: pImportance,
             pinned: pPinned,
             ...(pReason ? { reason: pReason } : {}),
-            ...(activeJob?.originChannelId ? { originChannelId: activeJob.originChannelId } : {}),
+            ...(job?.originChannelId ? { originChannelId: job.originChannelId } : {}),
           });
           if (outcome.autoArchived && outcome.savedMemory) {
             autoArchivedMemories.push({
@@ -2795,10 +3026,10 @@ export class OperatorHost {
         }
       }
 
-      if (activeJob) {
-        this.deliveredJobIds.add(activeJob.id);
+      const currentJob = activeJob && this.store.getDispatchJob(activeJob.id);
+      if (currentJob) {
         const preferredSummary =
-          activeJob.principalId === OWNER_PRINCIPAL_ID
+          currentJob.principalId === OWNER_PRINCIPAL_ID
             ? technicalSummary
             : externalReplySuggestion || technicalSummary;
         const summaryWithArtifacts =
@@ -2806,19 +3037,19 @@ export class OperatorHost {
             ? `${preferredSummary}\n\n产物路径：\n${artifactPaths.map((p) => `- \`${p}\``).join("\n")}`
             : preferredSummary;
         this.store.saveDispatchJob({
-          ...activeJob,
+          ...currentJob,
           resultSummary: summaryWithArtifacts.slice(0, 4000),
           progressText: "工作 Agent 已提交结构化交付",
           updatedAt: nowIso(),
         });
-        if (activeJob.batchId) {
+        if (currentJob.batchId) {
           this.store.appendTraceStep({
-            batchId: activeJob.batchId,
+            batchId: currentJob.batchId,
             stage: "agent_exec",
             status: "ok",
             summary: `工作 Agent 已通过 operator_deliver 交付（自动归档记忆 ${autoArchivedMemories.length} 条，待主人确认提议 ${pendingOwnerProposals.length} 条）。`,
             detail: {
-              jobId: activeJob.id,
+              jobId: currentJob.id,
               threadId,
               artifactPaths,
               autoArchivedMemories,
@@ -2826,27 +3057,6 @@ export class OperatorHost {
               rejectedProposals,
               docWriteProposalsCount: docWriteProposals.length,
             },
-          });
-        }
-      }
-
-      // If no explicit memory proposal was archived, still record a concise episodic summary of this delivery
-      if (autoArchivedMemories.length === 0 && effectiveProjectPath) {
-        const projectName =
-          this.store.getProjectProfile(effectiveProjectPath)?.displayName ||
-          path.basename(effectiveProjectPath);
-        const episode = this.memory.recordCompletedDispatchEpisode({
-          projectPath: effectiveProjectPath,
-          title: `${projectName} 交付摘要`,
-          summary: technicalSummary,
-          principalRole: principal.role,
-          ...(activeJob?.batchId ? { batchId: activeJob.batchId } : {}),
-        });
-        if (episode) {
-          autoArchivedMemories.push({
-            proposalId: "direct_delivery_episode",
-            memoryId: episode.id,
-            title: episode.title,
           });
         }
       }
@@ -2862,70 +3072,25 @@ export class OperatorHost {
       };
     }
 
-    if (name === "doc_list_catalog") {
-      const principal = resolveEffectivePrincipal();
-      const query = str("query");
-      const limit = Math.max(1, Math.min(30, num("limit") ?? 15));
-      const docs = this.knowledge.searchLocal({
-        query,
-        principalId: principal.id,
-        limit,
-      });
-      return {
-        source: "local_only",
-        principalRole: principal.role,
-        count: docs.length,
-        docs: docs.map((d) => ({
-          docId: d.id,
-          title: d.title,
-          purpose: d.purpose,
-          summary: d.summary,
-          visibilityScope: d.visibilityScope,
-          ...(d.projectPath ? { projectPath: d.projectPath } : {}),
-          sourceType: d.sourceType,
-          contentCharCount: d.contentCharCount,
-          syncedAt: d.syncedAt,
-        })),
-      };
-    }
-
-    if (name === "doc_read") {
-      const docId = str("docId");
-      if (!docId) throw new Error("读取知识库文档失败：docId 不能为空。");
-      const principal = resolveEffectivePrincipal();
-      const detail = this.knowledge.readDocDetail(docId);
-
-      // Enforce hard visibility isolation for non-owner dispatched threads
-      if (principal.role !== "owner") {
-        const allowed =
-          detail.visibilityScope === "external_safe" ||
-          (detail.visibilityScope === "project_shared" &&
-            detail.projectPath !== undefined &&
-            principal.allowedProjects.includes(detail.projectPath));
-        if (!allowed) {
-          throw new Error(`无权读取知识库文档 ${docId}（可见范围：${detail.visibilityScope}）。`);
-        }
-      }
-
-      const offset = Math.max(0, Math.floor(num("offset") ?? 0));
-      const limit = Math.max(1, Math.min(16_000, Math.floor(num("limit") ?? 8_000)));
-      const full = detail.markdownContent;
-      const chunk = full.slice(offset, offset + limit);
-      const nextOffset = offset + chunk.length;
-      return {
-        source: "local_only",
-        docId: detail.id,
-        title: detail.title,
-        purpose: detail.purpose,
-        sourceUrl: detail.sourceUrl,
-        visibilityScope: detail.visibilityScope,
-        syncedAt: detail.syncedAt,
-        offset,
-        nextOffset,
-        hasMore: nextOffset < full.length,
-        totalLength: full.length,
-        content: chunk,
-      };
+    if (name === "doc_list_catalog" || name === "doc_read") {
+      const context = knowledgeRequester();
+      const { caller, group, project } = context;
+      const principal = this.knowledge.principal(caller);
+      // Only reviewed drafts may use non-public project evidence in a group.
+      const publicOnly = group && (!context.review || principal.role === "owner");
+      const result = await this.knowledgeToolRead(
+        publicOnly ? PUBLIC_MEMORY_PREVIEW : caller,
+        name,
+        args,
+        project,
+      );
+      const current = knowledgeRequester();
+      if (
+        JSON.stringify(current) !== JSON.stringify(context) ||
+        principal.role !== this.knowledge.principal(current.caller).role
+      )
+        throw new Error("任务权限已变更。");
+      return { ...result, principalRole: principal.role };
     }
 
     if (name === "doc_write") {
@@ -2942,12 +3107,27 @@ export class OperatorHost {
       const folderToken = str("folderToken") || undefined;
       const expectedRevisionId = num("expectedRevisionId");
       const purpose = str("purpose") || undefined;
-      const principal = resolveEffectivePrincipal();
-
-      const existingDoc = docId ? this.store.getKnowledgeDoc(docId) : undefined;
-      if (docId && !existingDoc) {
-        throw new Error(`未找到本地知识库文档：${docId}`);
-      }
+      const { caller, group, project } = knowledgeRequester();
+      const principal = this.knowledge.principal(caller);
+      if (principal.role === "guest" || (group && principal.role === "owner"))
+        throw new Error("访客或群聊主人任务无权自动写回知识库。");
+      const existingDoc = docId ? this.knowledge.visibleDoc(caller, docId, project) : undefined;
+      if (existingDoc && targetUrl && targetUrl !== existingDoc.sourceUrl)
+        throw new Error("写回目标与知识文档不符。");
+      if (
+        principal.role !== "owner" &&
+        (!project ||
+          !principal.allowedProjects.includes(project) ||
+          (modeRaw !== "create" && (!existingDoc || existingDoc.projectPath !== project)))
+      )
+        throw new Error("无权申请写回该项目的文档。");
+      if (
+        modeRaw !== "create" &&
+        !existingDoc &&
+        targetUrl &&
+        this.store.findKnowledgeDocByRemote("feishu", parseFeishuDocumentUrl(targetUrl).token)
+      )
+        throw new Error("请使用已收录文档的 docId 写回。");
       if (existingDoc && existingDoc.writePolicy === "read_only") {
         throw new Error(
           `文档《${existingDoc.title}》写回策略为只读（read_only），禁止写回飞书。`,
@@ -2961,7 +3141,12 @@ export class OperatorHost {
       const visibilityScope: MemoryVisibilityScope =
         rawVis === "owner_only" || rawVis === "project_shared" || rawVis === "external_safe"
           ? rawVis
-          : existingDoc?.visibilityScope ?? (effectiveProjectPath ? "project_shared" : "owner_only");
+          : (existingDoc?.visibilityScope ?? (effectiveProjectPath ? "project_shared" : "owner_only"));
+      if (
+        principal.role !== "owner" &&
+        visibilityScope !== (existingDoc?.visibilityScope ?? "project_shared")
+      )
+        throw new Error("仅主人可变更知识库可见范围。");
       const effectiveTitle = str("title") || existingDoc?.title || "Mori 整理文档";
 
       // Policy gate:
@@ -3244,22 +3429,23 @@ export class OperatorHost {
     return buttons;
   }
 
-  saveMemory(input: OperatorSaveMemoryInput): { record: OperatorMemoryRecord; evictedCount: number } {
-    const res = this.memory.saveMemory(input);
+  saveMemory(caller: MemoryCaller, input: OperatorSaveMemoryInput): { record: OperatorMemoryRecord } {
+    const res = this.memory.saveMemory(caller, input);
     this.notifyChanged();
     return res;
   }
 
-  deleteMemory(id: string): boolean {
-    const ok = this.memory.deleteMemory(id);
+  deleteMemory(caller: MemoryCaller, id: string): boolean {
+    const ok = this.memory.deleteMemory(caller, id);
     if (ok) this.notifyChanged();
     return ok;
   }
 
   mergeMemories(
+    caller: MemoryCaller,
     input: OperatorMergeMemoriesInput,
-  ): { record: OperatorMemoryRecord; removedIds: string[]; evictedCount: number } {
-    const res = this.memory.mergeMemories(input);
+  ): { record: OperatorMemoryRecord; removedIds: string[] } {
+    const res = this.memory.mergeMemories(caller, input);
     this.notifyChanged();
     return res;
   }
@@ -3269,13 +3455,14 @@ export class OperatorHost {
   }
 
   async submitMemoryProposalAndNotifyOwner(
+    caller: MemoryCaller,
     input: OperatorSubmitMemoryProposalInput & { originChannelId?: string },
   ): Promise<{
     proposal: OperatorMemoryProposalRecord;
     autoArchived: boolean;
     savedMemory?: OperatorMemoryRecord;
   }> {
-    const outcome = this.memory.submitMemoryProposal(input);
+    const outcome = this.memory.submitMemoryProposal(caller, input);
     if (!outcome.autoArchived) {
       const originChannelId =
         input.originChannelId ||
@@ -3285,10 +3472,13 @@ export class OperatorHost {
         ? this.store.getProjectProfile(input.projectPath)?.displayName ||
           path.basename(input.projectPath)
         : "全局";
+      const title = outcome.proposal.proposalKind === "sensitive_policy"
+        ? `敏感记忆提议待审批 · ${outcome.proposal.title}`
+        : `成员记忆提议待审批 · ${outcome.proposal.title}`;
       const cardBody = [
         `**提议编号**：\`${outcome.proposal.id}\``,
         `**来源**：${projectName}${input.sourceThreadId ? `（会话 \`${input.sourceThreadId}\`）` : ""}`,
-        `**层级 / 可见域**：\`${outcome.proposal.layer}\` / \`${outcome.proposal.visibilityScope}\``,
+        `**类型 / 可见域**：\`${outcome.proposal.type}\` / \`${outcome.proposal.visibilityScope}\``,
         outcome.proposal.sensitivityReason
           ? `**需确认原因**：${outcome.proposal.sensitivityReason}`
           : "",
@@ -3299,10 +3489,10 @@ export class OperatorHost {
         .join("\n");
       await this.notifyOwnerAlert({
         originChannelId,
-        title: `敏感记忆提议待审批 · ${outcome.proposal.title}`,
+        title,
         body: cardBody,
         card: {
-          title: `敏感记忆提议待审批 · ${outcome.proposal.title}`,
+          title,
           tone: "orange",
           markdownBody: cardBody,
           buttons: [
@@ -3328,41 +3518,30 @@ export class OperatorHost {
   }
 
   resolveMemoryProposal(
+    caller: MemoryCaller,
     input: OperatorResolveMemoryProposalInput,
   ): { proposal: OperatorMemoryProposalRecord; savedMemory?: OperatorMemoryRecord } {
-    const res = this.memory.resolveMemoryProposal(input);
+    const res = this.memory.resolveMemoryProposal(caller, input);
     this.notifyChanged();
     return res;
   }
 
-  /**
-   * Returns the session-scoped immutable Hermes Frozen Snapshot for Owner Mori Assistant.
-   * Mid-session memory writes persist immediately to SQLite/FTS5 WITHOUT mutating this frozen prefix.
-   */
-  getFrozenMemorySnapshotForOwnerSession(sessionKey: string): string {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner) return "";
-    return this.memory.getOrFreezeSessionSnapshot(sessionKey, owner, {
-      includeMicroIndex: true,
-    }).text;
+  async saveMem0Settings(input: SaveMem0SettingsInput): Promise<void> {
+    try {
+      await this.store.mem0.configure(input);
+      this.knowledge.vectors.settingsChanged();
+      await this.store.mem0.syncPending();
+    } finally {
+      this.notifyChanged();
+    }
   }
 
-  /**
-   * Dynamic per-turn FTS5 recall for Owner Mori Assistant (injected on the user-message side).
-   */
-  recallDynamicMemoriesForOwner(
-    query: string,
-    limit = 6,
-  ): Array<{ memoryId: string; layer: string; summary: string }> {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner || !query.trim()) return [];
-    return this.memory.recallForTriage(owner, query, { limit });
+  async recallDynamicMemoriesForOwner(query: string): Promise<TriageState["recalledMemories"]> {
+    return this.memory.recallForTriage(OWNER_PRINCIPAL_ID, query);
   }
 
-  /**
-   * Privileged Owner Memory & Conversation V2 FTS5 tool executor for MoriAssistantService.
-   */
   async executeMoriMemoryTool(
+    caller: MemoryCaller,
     name: string,
     args: Record<string, unknown>,
   ): Promise<unknown> {
@@ -3371,43 +3550,25 @@ export class OperatorHost {
       typeof args[key] === "boolean" ? args[key] : undefined;
     const num = (key: string): number | undefined =>
       typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID)!;
+    // Reject before looking up a target ID, including when it does not exist.
+    if (name === "mori_memory_add" || name === "mori_memory_replace" || name === "mori_memory_remove") {
+      this.memory.requireOwner(caller);
+    }
 
+    const type = args.type;
+    if (type !== undefined && !isMemoryType(type)) throw new Error("无效的记忆类型。");
     if (name === "mori_memory_search") {
-      const query = str("query");
-      const rawLayer = str("layer");
-      const layer =
-        rawLayer === "people" ||
-        rawLayer === "projects" ||
-        rawLayer === "owner_facts" ||
-        rawLayer === "episodic"
-          ? (rawLayer as MemoryLayer)
-          : undefined;
-      const projectPath = str("projectPath") || undefined;
-      const limit = Math.max(1, Math.min(30, Math.round(num("limit") ?? 12)));
-      const hits = this.store.recallMemoriesForPrincipal(owner, query, {
-        ...(layer ? { layer } : {}),
+      const projectPath = str("projectPath");
+      const hits = await this.memory.search(caller, str("query"), {
+        ...(type ? { type } : {}),
         ...(projectPath ? { projectPath } : {}),
-        limit,
-        includePinned: !query,
+        limit: Math.round(num("limit") ?? 12),
       });
-      return {
-        count: hits.length,
-        memories: hits,
-        quotaStats: this.store.getMemoryQuotaStats(),
-      };
+      return { count: hits.length, memories: hits };
     }
 
     if (name === "mori_memory_add") {
-      const rawLayer = str("layer");
-      if (
-        rawLayer !== "people" &&
-        rawLayer !== "projects" &&
-        rawLayer !== "owner_facts" &&
-        rawLayer !== "episodic"
-      ) {
-        throw new Error("写入记忆失败：layer 必须是 people / projects / owner_facts / episodic。");
-      }
+      if (!type) throw new Error("请指定 fact、preference、event 或 lesson。");
       const rawScope = str("visibilityScope");
       const visibilityScope: MemoryVisibilityScope =
         rawScope === "project_shared" || rawScope === "external_safe" || rawScope === "owner_only"
@@ -3419,8 +3580,8 @@ export class OperatorHost {
       const subjectPrincipalId = str("subjectPrincipalId") || undefined;
       const pinned = bool("pinned") ?? false;
       const importance = num("importance") ?? 3;
-      const result = this.saveMemory({
-        layer: rawLayer,
+      const result = this.saveMemory(caller, {
+        type,
         visibilityScope,
         ...(projectPath ? { projectPath } : {}),
         ...(subjectPrincipalId ? { subjectPrincipalId } : {}),
@@ -3432,8 +3593,7 @@ export class OperatorHost {
       return {
         saved: true,
         memory: result.record,
-        evictedCount: result.evictedCount,
-        note: "已持久化写入 SQLite 并更新 FTS5 索引（当前会话 Frozen Snapshot 保持冻结以保护 Prompt Cache）。",
+        indexing: this.store.mem0.configured ? "queued" : "unconfigured",
       };
     }
 
@@ -3442,14 +3602,6 @@ export class OperatorHost {
       if (!id) throw new Error("更新记忆失败：id 不能为空。");
       const existing = this.store.getMemory(id);
       if (!existing) throw new Error(`未找到要更新的记忆条目：${id}`);
-      const rawLayer = str("layer");
-      const layer: MemoryLayer =
-        rawLayer === "people" ||
-        rawLayer === "projects" ||
-        rawLayer === "owner_facts" ||
-        rawLayer === "episodic"
-          ? rawLayer
-          : existing.layer;
       const rawScope = str("visibilityScope");
       const visibilityScope: MemoryVisibilityScope =
         rawScope === "owner_only" || rawScope === "project_shared" || rawScope === "external_safe"
@@ -3463,9 +3615,9 @@ export class OperatorHost {
       const nextSubjectId = hasSubjectArg
         ? (args.subjectPrincipalId as string).trim() || null
         : existing.subjectPrincipalId ?? null;
-      const result = this.saveMemory({
+      const result = this.saveMemory(caller, {
         id,
-        layer,
+        type: type ?? existing.type,
         visibilityScope,
         projectPath: nextProjectPath,
         subjectPrincipalId: nextSubjectId,
@@ -3477,14 +3629,14 @@ export class OperatorHost {
       return {
         replaced: true,
         memory: result.record,
-        evictedCount: result.evictedCount,
+        indexing: this.store.mem0.configured ? "queued" : "unconfigured",
       };
     }
 
     if (name === "mori_memory_remove") {
       const id = str("id");
       if (!id) throw new Error("删除记忆失败：id 不能为空。");
-      const deleted = this.deleteMemory(id);
+      const deleted = this.deleteMemory(caller, id);
       if (!deleted) {
         throw new Error(`未找到要删除的记忆条目：${id}`);
       }
@@ -3496,7 +3648,7 @@ export class OperatorHost {
       if (!query) throw new Error("检索历史会话失败：query 不能为空。");
       const projectPath = str("projectPath") || undefined;
       const limit = Math.max(1, Math.min(20, Math.round(num("limit") ?? 8)));
-      const hits = this.memory.searchConversationHistoryForPrincipal(owner, query, {
+      const hits = this.memory.searchConversationHistoryForPrincipal(caller, query, {
         ...(projectPath ? { projectPath } : {}),
         limit,
       });
@@ -3510,216 +3662,32 @@ export class OperatorHost {
     throw new Error(`未知的记忆工具：${name}`);
   }
 
-  /**
-   * Post-dispatch memory capture + non-blocking async background reflection.
-   */
-  private handleCompletedDispatchMemory(payload: {
-    job: DispatchJobRecord;
-    thread: DispatchThreadSnapshot;
-    summary: string;
-  }): void {
-    const { job, thread, summary } = payload;
-    const principal = this.store.getPrincipal(job.principalId);
-    const principalRole: PrincipalRole = principal?.role ?? (job.principalId === OWNER_PRINCIPAL_ID ? "owner" : "colleague");
-    const projectName =
-      this.store.getProjectProfile(job.projectPath)?.displayName || path.basename(job.projectPath);
-
-    // 1. Always capture concise episodic memory if operator_deliver didn't already handle this job
-    if (!this.deliveredJobIds.has(job.id)) {
-      const recorded = this.memory.recordCompletedDispatchEpisode({
-        projectPath: job.projectPath,
-        title: `${projectName}：${thread.title.slice(0, 50) || "任务完成"}`,
-        summary: `需求：${job.promptBrief.slice(0, 120)}；结论：${summary.slice(0, 260)}`,
-        principalRole,
-        ...(job.batchId ? { batchId: job.batchId } : {}),
-      });
-      if (recorded) {
-        this.notifyChanged();
-      }
-    } else {
-      this.deliveredJobIds.delete(job.id);
+  private resolveStatelessChatRoute(policy: OperatorPolicyBundle): AnthropicProxyRoute {
+    if (this.getRoutingMode() === "triage" && policy.triageModel && this.deps.resolveTriageModelRoute) {
+      const route = this.deps.resolveTriageModelRoute(policy.triageModel);
+      if (!("kind" in route && route.kind === "system_one")) return route as AnthropicProxyRoute;
     }
-
-    // 2. Schedule non-blocking background reflection (never blocks foreground IM reply)
-    this.scheduleBackgroundReflection({
-      job,
-      thread,
-      summary,
-      principalRole,
-      projectName,
-    });
+    const chat = this.deps.resolveAuxiliaryChatRoute?.(policy);
+    if (!chat) throw new Error("未配置同事接待模型，请在工作流设置中选择默认辅助模型。");
+    return chat;
   }
 
-  private resolveStatelessChatRoute(policy: OperatorPolicyBundle): AnthropicProxyRoute | undefined {
-    const selection = policy.triageModel;
-    if (selection && this.deps.resolveTriageModelRoute) {
-      try {
-        const route = this.deps.resolveTriageModelRoute(selection);
-        if (!("kind" in route && route.kind === "system_one")) {
-          return route as AnthropicProxyRoute;
-        }
-      } catch {
-        // Fall through to auxiliary chat route
-      }
-    }
+  private describeExternalChatModel(policy: OperatorPolicyBundle) {
     try {
-      return this.deps.resolveAuxiliaryChatRoute?.();
-    } catch {
-      return undefined;
+      return { modelId: this.resolveStatelessChatRoute(policy).modelId };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
     }
   }
 
-  private scheduleBackgroundReflection(input: {
-    job: DispatchJobRecord;
-    thread: DispatchThreadSnapshot;
-    summary: string;
-    principalRole: PrincipalRole;
-    projectName: string;
-  }): void {
-    if (this.closed) return;
-    const llmRoute = this.resolveStatelessChatRoute(this.store.getPublishedPolicy().bundle);
-    if (!llmRoute) return;
-
-    const task = (async () => {
-      try {
-        await this.runBackgroundReflectionWithLlm(llmRoute, input);
-      } catch (error) {
-        this.deps.reportError?.(error);
-      }
-    })();
-    this.pendingReflectionTasks.add(task);
-    void task.finally(() => {
-      this.pendingReflectionTasks.delete(task);
-    });
-  }
-
-  /** Wait for all scheduled background reflection tasks (used in tests and graceful shutdown). */
-  async flushPendingReflections(): Promise<void> {
-    if (this.pendingReflectionTasks.size === 0) return;
-    await Promise.allSettled([...this.pendingReflectionTasks]);
-  }
-
-  private async runBackgroundReflectionWithLlm(
-    route: AnthropicProxyRoute,
-    input: {
-      job: DispatchJobRecord;
-      thread: DispatchThreadSnapshot;
-      summary: string;
-      principalRole: PrincipalRole;
-      projectName: string;
-    },
-  ): Promise<void> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20_000);
-    try {
-      const response = await postAuxiliaryBridgeRequest({
-        route,
-        prompt: {
-          temperature: 0,
-          disableThinking: true,
-          maxTokens: Math.min(route.maxOutputTokens ?? 600, 600),
-          system: [
-            "你是 Mori 后台异步复盘助手。从刚完成的项目任务中提炼 0~2 条真正值得长期记住的精炼经验（项目架构事实、踩坑排障经验或长期结论）。",
-            "规则：",
-            "1. 如果任务只是琐碎一次性操作没有长期沉淀价值，返回 {\"proposals\":[]}。",
-            "2. 严禁写入任何密钥、Token、密码或临时日志噪音。",
-            "3. 输出严格 JSON：{\"proposals\":[{\"layer\":\"projects|episodic|owner_facts|people\",\"visibilityScope\":\"owner_only|project_shared|external_safe\",\"title\":\"...\",\"content\":\"...\",\"importance\":1-5,\"reason\":\"...\"}]}。",
-          ].join("\n"),
-          messages: [
-            {
-              role: "user",
-              content: JSON.stringify(
-                {
-                  projectName: input.projectName,
-                  projectPath: input.job.projectPath,
-                  threadTitle: input.thread.title,
-                  requesterRole: input.principalRole,
-                  taskBrief: input.job.promptBrief.slice(0, 600),
-                  resultSummary: input.summary.slice(0, 1500),
-                },
-                null,
-                2,
-              ),
-            },
-          ],
-        },
-        signal: controller.signal,
-        logEventPrefix: "mori-operator-memory-reflection",
-        ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
-      });
-
-      if (!response.ok || !response.text?.trim()) return;
-      const raw = response.text.trim();
-      const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-      const parsed = JSON.parse((fenced?.[1] ?? raw).trim()) as {
-        proposals?: Array<Record<string, unknown>>;
-      };
-      if (!Array.isArray(parsed?.proposals) || parsed.proposals.length === 0) return;
-
-      for (const item of parsed.proposals.slice(0, 2)) {
-        const layer: MemoryLayer =
-          item.layer === "projects" ||
-          item.layer === "episodic" ||
-          item.layer === "owner_facts" ||
-          item.layer === "people"
-            ? (item.layer as MemoryLayer)
-            : "projects";
-        const defaultScope: MemoryVisibilityScope =
-          input.principalRole === "owner" ? "owner_only" : "project_shared";
-        const visibilityScope: MemoryVisibilityScope =
-          item.visibilityScope === "owner_only" ||
-          item.visibilityScope === "project_shared" ||
-          item.visibilityScope === "external_safe"
-            ? (item.visibilityScope as MemoryVisibilityScope)
-            : defaultScope;
-        const title = typeof item.title === "string" ? item.title.trim() : "";
-        const content = typeof item.content === "string" ? item.content.trim() : "";
-        if (!title || !content) continue;
-        try {
-          await this.submitMemoryProposalAndNotifyOwner({
-            sourceJobId: input.job.id,
-            sourceThreadId: input.thread.id,
-            ...(input.job.batchId ? { sourceBatchId: input.job.batchId } : {}),
-            projectPath: input.job.projectPath,
-            layer,
-            visibilityScope,
-            title,
-            content,
-            importance:
-              typeof item.importance === "number" && Number.isFinite(item.importance)
-                ? item.importance
-                : 3,
-            reason:
-              typeof item.reason === "string" && item.reason.trim()
-                ? `后台异步复盘：${item.reason.trim()}`
-                : "后台异步复盘自动提炼",
-            originChannelId: input.job.originChannelId,
-          });
-        } catch {
-          // Secret violation or invalid proposal — safely skipped
-        }
-      }
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  searchMemories(input: OperatorSearchMemoriesInput): OperatorMemoryRecord[] {
-    const principal =
-      (input.principalId ? this.store.getPrincipal(input.principalId) : undefined) ??
-      this.store.getPrincipal(OWNER_PRINCIPAL_ID)!;
-    return this.store.recallMemoriesForPrincipal(principal, input.query, {
-      ...(input.layer ? { layer: input.layer } : {}),
-      ...(input.projectPath ? { projectPath: input.projectPath } : {}),
-      limit: input.limit ?? 20,
-      includePinned: !input.query.trim(),
-    });
+  async searchMemories(input: OperatorSearchMemoriesInput): Promise<OperatorMemoryRecord[]> {
+    return this.memory.search(input.principalId ?? OWNER_PRINCIPAL_ID, input.query, input);
   }
 
   private resolveValidatedPolicyAndRoute(bundleOverride?: unknown): {
     policy: OperatorPolicyBundle;
     policyRevision: number;
-    route: ApprovalModelRoute;
+    route: TriageModelRoute;
     providerId: string;
     modelId: string;
   } {
@@ -3755,9 +3723,9 @@ export class OperatorHost {
     const { policy, policyRevision, route, providerId, modelId } =
       this.resolveValidatedPolicyAndRoute(input.bundleOverride);
 
-    let principal: PrincipalRecord | undefined = input.principalId
-      ? this.store.getPrincipal(input.principalId)
-      : undefined;
+    let principal = input.principalId !== undefined ? this.store.getPrincipal(input.principalId) : undefined;
+    if (input.principalId !== undefined && !principal) throw new Error("找不到模拟分诊的成员身份。");
+    const publicPreview = !principal && input.senderRole !== undefined && input.senderRole !== "owner";
     if (!principal) {
       const fallbackRole: PrincipalRole = input.senderRole ?? "owner";
       const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
@@ -3780,7 +3748,8 @@ export class OperatorHost {
       }
     }
 
-    const state = this.assembleTriageState({
+    const state = await this.assembleTriageState({
+      memoryCaller: publicPreview ? PUBLIC_MEMORY_PREVIEW : principal.id,
       policyRevision,
       platform: "feishu",
       chatType: input.chatType ?? "group",
@@ -3792,7 +3761,6 @@ export class OperatorHost {
       attachmentSummary: [],
     });
 
-    const proxyUrl = this.deps.getGlobalProxyUrl?.();
     const run = await runTriageOnce({
       route,
       providerId,
@@ -3801,7 +3769,6 @@ export class OperatorHost {
       policy,
       policyRevision,
       isDryRun: true,
-      ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
 
@@ -3838,7 +3805,6 @@ export class OperatorHost {
       throw new Error("暂无可供重放的历史分诊样本，请先执行一次 Dry-Run 测试或接收一条消息。");
     }
 
-    const proxyUrl = this.deps.getGlobalProxyUrl?.();
     const result = await replayTriageRunsWithPolicy({
       runs: sourceRuns,
       route,
@@ -3846,7 +3812,6 @@ export class OperatorHost {
       modelId,
       policy,
       policyRevision,
-      ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
 
@@ -3855,6 +3820,14 @@ export class OperatorHost {
     }
     this.notifyChanged();
     return result;
+  }
+
+  private resolveFeishuSenderName(channelId: string, platformUserId: string): string | undefined {
+    const trimmedId = platformUserId.trim();
+    if (!trimmedId) return undefined;
+    const principal = this.store.findPrincipalByIdentity(channelId, trimmedId);
+    const name = principal?.displayName?.trim();
+    return name && name !== trimmedId ? name : undefined;
   }
 
   /**
@@ -3949,6 +3922,50 @@ export class OperatorHost {
       this.deps.peerCollaboration?.resetHops(message.address.chatId, message.address.threadKey);
     }
 
+    const canExpandMergeForward =
+      isFeishu &&
+      message.rawMeta?.messageType === "merge_forward" &&
+      (!rejectedStatus || (rejectedStatus === "ignored_no_mention" && message.senderType !== "app"));
+    if (canExpandMergeForward) {
+      const eventKey = JSON.stringify([message.channelId, message.platformEventId]);
+      if (
+        this.readingInboundMergeForwards.has(eventKey) ||
+        this.store.hasInboundEvent(message.channelId, message.platformEventId)
+      ) return;
+
+      this.readingInboundMergeForwards.add(eventKey);
+      try {
+        const adapter = this.registry.get(message.channelId);
+        if (!adapter?.readInboundMessage) throw new Error("飞书通道无法读取合并转发消息内容");
+        const expanded = await adapter.readInboundMessage(message.platformMessageId, {
+          resolveSenderName: (uid) => this.resolveFeishuSenderName(message.channelId, uid),
+        });
+        message = {
+          ...message,
+          text: expanded.text,
+          ...(expanded.attachments.length > 0
+            ? { attachments: [...message.attachments, ...expanded.attachments] }
+            : {}),
+        };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        message = {
+          ...message,
+          attachments: [
+            ...message.attachments,
+            {
+              kind: "unsupported",
+              platformMessageId: message.platformMessageId,
+              unsupportedReason: `读取飞书合并转发消息失败：${reason}`,
+            },
+          ],
+        };
+      } finally {
+        this.readingInboundMergeForwards.delete(eventKey);
+      }
+      if (this.closed) return;
+    }
+
     if (rejectedStatus) {
       this.store.recordInboundEvent(message, rejectedStatus, {
         principalId: principal.id,
@@ -4014,7 +4031,9 @@ export class OperatorHost {
       if (adapter?.readInboundMessage) {
         this.readingInboundQuotes.add(eventKey);
         try {
-          const quoted = await adapter.readInboundMessage(quotedParentId);
+          const quoted = await adapter.readInboundMessage(quotedParentId, {
+            resolveSenderName: (uid) => this.resolveFeishuSenderName(message.channelId, uid),
+          });
           const existingKeys = new Set(
             message.attachments
               .filter((att) => att.kind === "image" && att.platformFileKey)
@@ -4027,17 +4046,41 @@ export class OperatorHost {
               platformMessageId: att.platformMessageId || quoted.messageId || quotedParentId,
             }))
             .filter((att) => !existingKeys.has(`${att.platformMessageId}:${att.platformFileKey}`));
+          const existingUnsupportedReasons = new Set(
+            message.attachments
+              .filter((att) => att.kind === "unsupported" && att.unsupportedReason)
+              .map((att) => att.unsupportedReason!),
+          );
+          const quotedUnsupported = quoted.attachments
+            .filter(
+              (att) =>
+                att.kind === "unsupported" &&
+                att.unsupportedReason &&
+                !existingUnsupportedReasons.has(att.unsupportedReason),
+            )
+            .map((att) => ({
+              ...att,
+              platformMessageId: att.platformMessageId || quoted.messageId || quotedParentId,
+            }));
           const quotedText = quoted.text.trim();
+          const maxQuotedChars = quoted.messageType === "merge_forward" ? 16_000 : 600;
+          const clippedQuotedText =
+            quotedText.length > maxQuotedChars
+              ? quoted.messageType === "merge_forward"
+                ? `${quotedText.slice(0, maxQuotedChars)}\n…（被引用合并转发内容已截断，共 ${quotedText.length} 字符）`
+                : quotedText.slice(0, maxQuotedChars)
+              : quotedText;
+          const inheritedAttachments = [...quotedImages, ...quotedUnsupported];
           message = {
             ...message,
-            ...(quotedImages.length > 0
-              ? { attachments: [...message.attachments, ...quotedImages] }
+            ...(inheritedAttachments.length > 0
+              ? { attachments: [...message.attachments, ...inheritedAttachments] }
               : {}),
             rawMeta: {
               ...message.rawMeta,
               quotedMessageId: quotedParentId,
               quotedMessageType: quoted.messageType,
-              ...(quotedText ? { quotedText: quotedText.slice(0, 600) } : {}),
+              ...(clippedQuotedText ? { quotedText: clippedQuotedText } : {}),
               ...(quotedImages.length > 0 ? { quotedImageCount: quotedImages.length } : {}),
             },
           };
@@ -4077,7 +4120,7 @@ export class OperatorHost {
               principal,
               reason: preGuard.reason,
             });
-          } else if (preGuard.ingestStatus === "rate_limited") {
+          } else if (preGuard.ingestStatus === "rate_limited" && (message.address.chatType !== "group" || message.mentionedBot)) {
             const nowMs = Date.now();
             const lastNotice = this.rateLimitNotifiedAt.get(principal.id) ?? 0;
             if (nowMs - lastNotice >= 60_000) {
@@ -4163,21 +4206,9 @@ export class OperatorHost {
       return;
     }
 
-    // 4. Active mode: immediately acknowledge accepted message with "Get" reaction (best-effort, non-blocking)
-    void this.registry
-      .addReactionIfSupported(message.channelId, message.platformMessageId, "get")
-      .catch((error) => this.deps.reportError?.(error));
-
-    // 4.5 Non-owner shared Feishu doc links: send Owner confirmation card while letting message continue normally.
-    // Owner messages NEVER use regex shortcuts — they always go directly into the main Agent (Codex).
-    if (principal.role === "trusted" || principal.role === "colleague") {
-      const sharedUrls = extractFeishuDocUrlsFromText(message.text);
-      if (sharedUrls.length > 0) {
-        void this.notifyOwnerExternalDocLinks(sharedUrls, principal, message).catch((error) =>
-          this.deps.reportError?.(error),
-        );
-      }
-    }
+    // Ambient group traffic must pass triage before producing any visible effect.
+    if (message.address.chatType !== "group" || message.mentionedBot)
+      this.acknowledgeInbound(message, principal, message.text);
 
     // 5. Submit into debounce coalescing & P0-P3 priority queue
     const { batch, coalesced } = this.coordinator.submit({
@@ -4218,12 +4249,145 @@ export class OperatorHost {
     this.notifyChanged();
   }
 
+  private async addMentionGet(channelId: string, messageId: string) {
+    const key = JSON.stringify([channelId, messageId]);
+    if (this.mentionGets.has(key)) return "duplicate";
+    this.mentionGets.add(key);
+    if (this.mentionGets.size > 256) this.mentionGets.delete(this.mentionGets.values().next().value!);
+    try {
+      if (!(await this.registry.addReactionIfSupported(channelId, messageId, "get")))
+        throw new Error("当前通道不支持表情回应。");
+      return "added";
+    } catch (error) {
+      this.mentionGets.delete(key);
+      throw error;
+    }
+  }
+
+  private async acknowledgeSelectedMessages(meta: MoriAssistantImMessageMeta | undefined, ids: unknown) {
+    if (meta?.platform !== "feishu" || !meta.mentionedBot || meta.chatType !== "group" ||
+        !meta.senderIsOwner || !meta.channelId || !meta.chatId || !meta.senderPlatformId ||
+        this.store.findPrincipalByIdentity(meta.channelId, meta.senderPlatformId)?.role !== "owner")
+      throw new Error("仅支持主人在当前飞书群 @ 助理后补点 Get。");
+    const { channelId, chatId } = meta;
+    if (!Array.isArray(ids) || !ids.length ||
+        !ids.every(id => typeof id === "string" && meta.mentionCandidateIds?.includes(id)))
+      throw new Error("只能选择本轮 @ 提供的候选消息编号。");
+    this.assertImChannelReadyForOutbound(channelId);
+    const selected = [...new Set<string>(ids)];
+    const candidates = this.store.mentionCandidates(channelId, chatId, selected);
+    if (candidates.length !== selected.length) throw new Error("部分消息已不符合补点条件，未发送。");
+    const results = await Promise.all(candidates.map(async ({ messageId, pendingBatchId }) => {
+      if (pendingBatchId) {
+        // A quick mention can arrive before triage. Accepted work gets its own normal reaction.
+        const pending = this.pendingMentionGets.get(pendingBatchId) ?? new Set<string>();
+        pending.add(messageId);
+        this.pendingMentionGets.set(pendingBatchId, pending);
+        return { messageId, status: "pending_triage" };
+      }
+      try {
+        return { messageId, status: await this.addMentionGet(channelId, messageId) };
+      } catch (error) {
+        return { messageId, status: "failed", error: error instanceof Error ? error.message : String(error) };
+      }
+    }));
+    return { results };
+  }
+
+  private acknowledgeInbound(message: NormalizedInboundMessage, principal: PrincipalRecord, text: string) {
+    void this.registry.addReactionIfSupported(message.channelId, message.platformMessageId, "get")
+      .catch(error => this.deps.reportError?.(error));
+    if (principal.role === "trusted" || principal.role === "colleague") {
+      const urls = extractFeishuDocUrlsFromText(text);
+      if (urls.length) void this.notifyOwnerExternalDocLinks(urls, principal, message)
+        .catch(error => this.deps.reportError?.(error));
+    }
+  }
+
+  private groupContext(batch: MessageBatchRecord, message: NormalizedInboundMessage) {
+    if (batch.chatType !== "group") return;
+    const { lines } = this.buildRecentChatContext({
+      channelId: batch.channelId,
+      chatId: batch.chatId,
+      groupMention: message.mentionedBot,
+      before: batch.createdAt,
+      excludeEventIds: batch.eventIds,
+      excludePlatformMessageId: message.platformMessageId,
+      ...(message.address.inThread ? { topicId: batch.threadKey } : {}),
+    });
+    return {
+      mentionedBot: message.mentionedBot,
+      recentMessages: lines,
+      ...(typeof message.rawMeta.quotedText === "string" ? { quotedText: message.rawMeta.quotedText } : {}),
+    };
+  }
+
+  private async replyOwnerFailureToIm(
+    batch: MessageBatchRecord,
+    message: NormalizedInboundMessage,
+    error: unknown,
+  ): Promise<{ sent: boolean; deduplicated?: boolean; messageId?: string; sendError?: string }> {
+    if (this.closed) return { sent: false };
+    if (!this.registry.get(message.channelId)) return { sent: false };
+    const channel = this.store.getChannelPublic(message.channelId);
+    if (channel?.platform === "feishu") {
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (cfg.processingMode === "observe_only") return { sent: false };
+    }
+    if (
+      this.store.findPrincipalByIdentity(message.channelId, message.senderPlatformId)?.role !== "owner"
+    ) {
+      return { sent: false };
+    }
+    if (
+      message.platform === "feishu" &&
+      batch.chatType === "group" &&
+      requestsNoFeishuReply(batch.combinedText)
+    ) {
+      return { sent: false };
+    }
+    const chatKey = `${message.channelId}::${message.address.chatId}`;
+    if (error instanceof Error) {
+      let repliedChats = this.repliedOwnerFailureChatsByError.get(error);
+      if (repliedChats?.has(chatKey)) {
+        return { sent: false, deduplicated: true };
+      }
+      if (!repliedChats) {
+        repliedChats = new Set<string>();
+        this.repliedOwnerFailureChatsByError.set(error, repliedChats);
+      }
+      repliedChats.add(chatKey);
+    }
+    try {
+      const res = await this.registry.sendText(
+        message.address,
+        formatFeishuAssistantFailureNotice(error),
+        { replyInThread: Boolean(message.address.inThread) },
+      );
+      return { sent: true, ...(res.messageId ? { messageId: res.messageId } : {}) };
+    } catch (sendErr) {
+      if (error instanceof Error) {
+        this.repliedOwnerFailureChatsByError.get(error)?.delete(chatKey);
+      }
+      this.deps.reportError?.(sendErr);
+      return {
+        sent: false,
+        sendError: sendErr instanceof Error ? sendErr.message : String(sendErr),
+      };
+    }
+  }
+
   private async executeReadyBatch(
     batch: MessageBatchRecord,
     message: NormalizedInboundMessage,
     principal: PrincipalRecord,
   ): Promise<void> {
     if (this.closed) return;
+    const memoryCaller = {
+      channelId: message.channelId,
+      senderPlatformId: message.senderPlatformId,
+      expectedPrincipalId: principal.id,
+    };
     const assertOwnerStillBound = () => {
       if (
         principal.role === "owner" &&
@@ -4233,9 +4397,14 @@ export class OperatorHost {
       }
     };
 
+    const ambient = batch.chatType === "group" && !message.mentionedBot;
+    const acknowledgeAmbient = () => {
+      if (ambient) this.acknowledgeInbound(message, principal, batch.combinedText);
+    };
     // Optional test override hook
     if (this.deps.onAcceptedBatch) {
       try {
+        acknowledgeAmbient();
         await this.deps.onAcceptedBatch(batch, message, principal);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -4259,14 +4428,25 @@ export class OperatorHost {
       return;
     }
 
-    // Direct Agent-first path for Owner: all Owner messages go straight into this assistant's main Agent (Codex)
-    // without Jev/Gate 1 triage or deterministic shortcuts, while still recalling scoped memories & local knowledge.
-    if (principal.role === "owner" && this.deps.runOwnerOperator) {
+    const currentPolicy = this.store.getPublishedPolicy();
+    // Missing configuration must not turn a quiet group into a direct-response channel.
+    const triage = this.getRoutingMode() === "triage" && (ambient || Boolean(currentPolicy.bundle.triageModel));
+    const control = principal.role === "owner" && !batch.attachments.length && matchSubtaskCommand(
+      batch.combinedText, typeof message.rawMeta.quotedText === "string" ? message.rawMeta.quotedText : undefined,
+    );
+    // Explicit owner calls and subtask controls must not get dropped by an intent classifier.
+    if (principal.role === "owner" && this.deps.runOwnerOperator && (!ambient || !triage || control)) {
       try {
         assertOwnerStillBound();
+        acknowledgeAmbient();
         const startedAt = nowIso();
-        const recalledMemories = this.recallDynamicMemoriesForOwner(batch.combinedText, 6);
-        const recalledKnowledge = this.recallDynamicKnowledgeForOwner(batch.combinedText, 4);
+        const recalledMemories = await this.memory.recallForTriage(memoryCaller, batch.combinedText);
+        assertOwnerStillBound();
+        const recalledKnowledge = await this.knowledge.recallForTriage(
+          batch.chatType === "group" ? this.groupKnowledgeCaller(memoryCaller) : memoryCaller,
+          batch.combinedText,
+        );
+        assertOwnerStillBound();
         const directTriageState: TriageState = {
           policyRevision: this.store.getPublishedPolicy().revision,
           channel: {
@@ -4312,8 +4492,8 @@ export class OperatorHost {
             targetProjectConfidence: 1,
             targetThreadId: "none",
             targetThreadConfidence: 1,
-            localKnowledgeSufficient: recalledKnowledge.length > 0,
-            localKnowledgeSufficientProb: recalledKnowledge.length > 0 ? 1 : 0,
+            localKnowledgeSufficient: false,
+            localKnowledgeSufficientProb: 0,
             needsClarification: false,
             needsClarificationProb: 0,
             injectionRisk: false,
@@ -4340,9 +4520,12 @@ export class OperatorHost {
         });
         const sentOutbound = this.store.listRecentOutboundMessages({
           channelId: message.channelId,
+          chatId: message.address.chatId,
           sinceIso: startedAt,
           limit: 20,
-        });
+        }).filter((outbound) => outbound.replyToMessageId
+          ? outbound.replyToMessageId === message.platformMessageId
+          : !message.address.inThread);
         this.store.saveMessageBatch({
           ...batch,
           status: sentOutbound.length > 0 ? "replied" : "ignored",
@@ -4370,12 +4553,18 @@ export class OperatorHost {
           error: msg,
           updatedAt: nowIso(),
         });
+        const errorReply = await this.replyOwnerFailureToIm(batch, message, error);
         this.store.appendTraceStep({
           batchId: batch.id,
           stage: "gate2_operator",
           status: "error",
           summary: "直进助理处理失败",
-          detail: {},
+          detail: {
+            errorReplySent: errorReply.sent,
+            ...(errorReply.deduplicated ? { errorReplyDeduplicated: true } : {}),
+            ...(errorReply.messageId ? { errorReplyMessageId: errorReply.messageId } : {}),
+            ...(errorReply.sendError ? { errorReplyError: errorReply.sendError } : {}),
+          },
           error: msg,
         });
         this.deps.reportError?.(error);
@@ -4387,17 +4576,15 @@ export class OperatorHost {
 
     // Non-owner direct isolated reception when no optional triage model is configured (or routingMode === "direct"):
     // strictly enforces SQL visibility isolation and never touches Owner's privileged runtime.
-    const currentPolicy = this.store.getPublishedPolicy();
-    if (
-      principal.role !== "owner" &&
-      (this.getRoutingMode() === "direct" || !currentPolicy.bundle.triageModel)
-    ) {
+    if (principal.role !== "owner" && !triage) {
       try {
+        acknowledgeAmbient();
         const startedAt = nowIso();
         const attachmentSummary = batch.attachments.map(
           (att) => att.fileName || att.unsupportedReason || att.kind,
         );
-        const state = this.assembleTriageState({
+        const state = await this.assembleTriageState({
+          memoryCaller,
           policyRevision: currentPolicy.revision,
           platform: message.platform,
           chatType: batch.chatType,
@@ -4408,6 +4595,8 @@ export class OperatorHost {
           combinedText: batch.combinedText,
           attachmentSummary,
         });
+        const group = this.groupContext(batch, message);
+        if (group) state.message.groupContext = group;
         const syntheticRun: TriageRunRecord = {
           id: `trg_ext_direct_${batch.id}`,
           batchId: batch.id,
@@ -4426,8 +4615,8 @@ export class OperatorHost {
             targetProjectConfidence: 1,
             targetThreadId: "none",
             targetThreadConfidence: 1,
-            localKnowledgeSufficient: state.recalledKnowledge.length > 0,
-            localKnowledgeSufficientProb: state.recalledKnowledge.length > 0 ? 1 : 0,
+            localKnowledgeSufficient: false,
+            localKnowledgeSufficientProb: 0,
             needsClarification: false,
             needsClarificationProb: 0,
             injectionRisk: false,
@@ -4476,6 +4665,7 @@ export class OperatorHost {
       updatedAt: nowIso(),
     };
     this.store.saveMessageBatch(triagingBatch);
+    let operatorBatch: MessageBatchRecord | undefined;
     this.notifyChanged();
 
     try {
@@ -4486,7 +4676,9 @@ export class OperatorHost {
       const attachmentSummary = batch.attachments.map(
         (att) => att.fileName || att.unsupportedReason || att.kind,
       );
-      const state = this.assembleTriageState({
+      const state = await this.assembleTriageState({
+        memoryCaller,
+        ambientGroup: ambient,
         policyRevision,
         platform: message.platform,
         chatType: batch.chatType,
@@ -4498,6 +4690,8 @@ export class OperatorHost {
         attachmentSummary,
       });
 
+      const group = this.groupContext(batch, message);
+      if (group) state.message.groupContext = group;
       this.store.appendTraceStep({
         batchId: batch.id,
         stage: "context_assemble",
@@ -4531,7 +4725,6 @@ export class OperatorHost {
         return;
       }
 
-      const proxyUrl = this.deps.getGlobalProxyUrl?.();
       const run = await runTriageOnce({
         route,
         providerId,
@@ -4541,7 +4734,6 @@ export class OperatorHost {
         policyRevision,
         batchId: batch.id,
         isDryRun: false,
-        ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
         ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
       });
       this.store.saveTriageRun(run);
@@ -4603,8 +4795,24 @@ export class OperatorHost {
       };
       this.store.saveMessageBatch(updatedBatch);
 
+      if (run.gateOutcome === "drop_ignore") {
+        for (const id of this.pendingMentionGets.get(batch.id) ?? [])
+          void this.addMentionGet(message.channelId, id).catch(error => this.deps.reportError?.(error));
+      }
       if (run.gateOutcome !== "error" && run.gateOutcome !== "drop_ignore" && run.gateOutcome !== "block_injection") {
         assertOwnerStillBound();
+        acknowledgeAmbient();
+        // Never run memory retrieval for ignored group discussions.
+        if (ambient) {
+          run.state.recalledMemories = await this.memory.recallForTriage(memoryCaller, batch.combinedText);
+          assertOwnerStillBound();
+          run.state.recalledKnowledge = await this.knowledge.recallForTriage(
+            this.groupKnowledgeCaller(memoryCaller),
+            batch.combinedText,
+          );
+          assertOwnerStillBound();
+        }
+        operatorBatch = updatedBatch;
         if (this.deps.onGate1Decision) {
           await this.deps.onGate1Decision(updatedBatch, run, message, principal);
         } else {
@@ -4615,17 +4823,30 @@ export class OperatorHost {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.store.saveMessageBatch({
-        ...triagingBatch,
+        ...(operatorBatch ?? triagingBatch),
         status: "failed",
         error: msg,
         updatedAt: nowIso(),
       });
+      const errorReply =
+        principal.role === "owner" && operatorBatch
+          ? await this.replyOwnerFailureToIm(operatorBatch, message, error)
+          : undefined;
       this.store.appendTraceStep({
         batchId: batch.id,
-        stage: "gate1_triage",
+        stage: operatorBatch ? "gate2_operator" : "gate1_triage",
         status: "error",
-        summary: "第一关分诊执行失败",
-        detail: {},
+        summary: operatorBatch ? "助理处理或回复消息失败" : "第一关分诊执行失败",
+        detail: {
+          ...(errorReply
+            ? {
+                errorReplySent: errorReply.sent,
+                ...(errorReply.deduplicated ? { errorReplyDeduplicated: true } : {}),
+                ...(errorReply.messageId ? { errorReplyMessageId: errorReply.messageId } : {}),
+                ...(errorReply.sendError ? { errorReplyError: errorReply.sendError } : {}),
+              }
+            : {}),
+        },
         error: msg,
       });
       this.deps.reportError?.(error);
@@ -4741,9 +4962,12 @@ export class OperatorHost {
         // IM replies are actively executed by Mori via mori_im_* tools (never auto-echoed by program).
         const sentOutbound = this.store.listRecentOutboundMessages({
           channelId: message.channelId,
+          chatId: message.address.chatId,
           sinceIso: startedAt,
           limit: 20,
-        });
+        }).filter((outbound) => outbound.replyToMessageId
+          ? outbound.replyToMessageId === message.platformMessageId
+          : !message.address.inThread);
         this.store.saveMessageBatch({
           ...batch,
           status: sentOutbound.length > 0 ? "replied" : "ignored",
@@ -4925,16 +5149,9 @@ export class OperatorHost {
         });
       }
 
-      const ackText = await this.invokeIsolatedExternalReception({
-        batch,
-        triageRun: run,
-        message,
-        principal,
-        policy,
-        createdRequestCardId: cardRecord.id,
-      });
-      if (ackText.trim() && this.registry.get(message.channelId)) {
-        await this.registry.sendText(message.address, ackText.trim(), {
+      const ackText = `已登记需求 ${cardRecord.id}，等待负责人确认。`;
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(message.address, ackText, {
           replyInThread: Boolean(message.address.inThread),
         });
       }
@@ -4947,7 +5164,7 @@ export class OperatorHost {
         batchId: batch.id,
         stage: "gate2_operator",
         status: "waiting",
-        summary: `已创建外部需求审批卡 ${cardRecord.id}${todoId ? `（联动待办 ${todoId}）` : ""} 并通知主人确认。`,
+        summary: `已创建外部需求审批卡 ${cardRecord.id}${todoId ? `（联动待办 ${todoId}）` : ""}，${sentOwner ? "已通知主人确认" : "未能私信主人，请在桌面端审核"}。`,
         detail: {
           runtime: "external_isolated",
           requestCardId: cardRecord.id,
@@ -4960,29 +5177,59 @@ export class OperatorHost {
     }
 
     // External non-engineering message (clarify / direct_answer / general): physically isolated zero-privilege pool
-    const reply = await this.invokeIsolatedExternalReception({
-      batch,
-      triageRun: run,
-      message,
-      principal,
-      policy,
-    });
-    if (reply.trim() && this.registry.get(message.channelId)) {
-      await this.registry.sendText(message.address, reply.trim(), {
-        replyInThread: Boolean(message.address.inThread),
+    let result: ReceptionResult;
+    try {
+      result = await this.invokeIsolatedExternalReception({ batch, triageRun: run, message, principal, policy });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.store.saveMessageBatch({ ...batch, status: "failed", error: reason, updatedAt: nowIso() });
+      this.store.appendTraceStep({
+        batchId: batch.id, stage: "gate2_operator", status: "error", summary: "同事消息处理失败",
+        detail: { runtime: "external_isolated" }, error: reason,
       });
+      this.deps.reportError?.(error);
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(message.address, "抱歉，这次处理消息时出错了，请稍后重试。", {
+          replyInThread: Boolean(message.address.inThread),
+        });
+      }
+      return;
     }
+    let reply: string;
+    let notified = false;
+    if ("ownerRequest" in result) {
+      const source = batch.chatType === "group"
+        ? await this.resolveChatName(message.channelId, batch.chatId) || batch.chatId : "私聊";
+      const sent = await this.notifyOwnerAlert({
+        originChannelId: message.channelId,
+        jobId: batch.id,
+        title: "同事请求需要你确认",
+        body: [
+          `来源：${source} · ${principal.displayName || principal.id}`,
+          `对方原话：${batch.combinedText.slice(0, 300)}`,
+          `待核实事项：${result.ownerRequest.slice(0, 300)}`,
+          "尚未执行。请核实原消息。如同意，请在原群或私聊中向助理明确说明允许的操作和范围。",
+        ].join("\n"),
+        plainText: true,
+      });
+      notified = Boolean(sent);
+      reply = notified ? "这一步需要负责人确认，我已私下通知负责人，暂未执行。"
+        : "这一步需要负责人确认，但我没能联系上负责人，请联系负责人确认。";
+    } else {
+      reply = result.reply;
+    }
+    await this.registry.sendText(message.address, reply, {
+      replyInThread: Boolean(message.address.inThread),
+    });
+    const failed = "ownerRequest" in result && !notified;
+    const summary = failed ? "未能通知主人确认同事请求" : notified ? "已私信主人，等待确认" : "已回复同事消息";
     this.store.saveMessageBatch({
-      ...batch,
-      status: "replied",
-      updatedAt: nowIso(),
+      ...batch, status: failed ? "failed" : notified ? "awaiting_owner" : "replied",
+      ...(failed ? { error: summary } : {}), updatedAt: nowIso(),
     });
     this.store.appendTraceStep({
-      batchId: batch.id,
-      stage: "gate2_operator",
-      status: "ok",
-      summary: "已由物理隔离的无特权外部接待池回复。",
-      detail: { runtime: "external_isolated", replyLength: reply.length },
+      batchId: batch.id, stage: "gate2_operator", status: failed ? "error" : notified ? "waiting" : "ok",
+      summary, detail: { runtime: "external_isolated", replyLength: reply.length },
     });
   }
 
@@ -4992,22 +5239,33 @@ export class OperatorHost {
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
     policy: OperatorPolicyBundle;
-    createdRequestCardId?: string;
-  }): Promise<string> {
+  }): Promise<ReceptionResult> {
+    const verify = () => {
+      const caller = {
+        channelId: input.message.channelId,
+        senderPlatformId: input.message.senderPlatformId,
+        expectedPrincipalId: input.principal.id,
+        ...(input.batch.chatType === "group" ? { group: true as const } : {}),
+      };
+      this.knowledge.verify(caller, input.triageRun.state.recalledKnowledge);
+    };
+    verify();
     if (this.deps.runExternalReception) {
-      return this.deps.runExternalReception(input);
+      const reply = await this.deps.runExternalReception(input);
+      verify();
+      return { reply };
     }
-    // Use triage chat LLM if available, otherwise fall back to configured auxiliary chat LLM (so SystemOne-first setups still get natural LLM replies)
     const llmRoute = this.resolveStatelessChatRoute(input.policy);
-    return runIsolatedExternalReception({
+    const reply = await runIsolatedExternalReception({
       messageText: input.batch.combinedText,
       principal: input.principal,
       triageRun: input.triageRun,
       policy: input.policy,
-      ...(input.createdRequestCardId ? { createdRequestCardId: input.createdRequestCardId } : {}),
-      ...(llmRoute ? { llmRoute } : {}),
+      llmRoute,
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
+    verify();
+    return reply;
   }
 
   async resolveRequestCard(input: OperatorResolveRequestCardInput): Promise<RequestCardRecord> {
@@ -5442,6 +5700,7 @@ export class OperatorHost {
     title: string;
     body: string;
     card?: OutboundCardSpec;
+    plainText?: boolean;
     jobId: string;
   }): Promise<{ channelId: string; messageId?: string } | undefined> {
     const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
@@ -5458,7 +5717,7 @@ export class OperatorHost {
         const ownerIdentity = owner?.identities.find((i) => i.channelId === channelId);
         if (!ownerIdentity) continue;
         try {
-          if (adapter.capabilities.interactiveCards) {
+          if (!payload.plainText && adapter.capabilities.interactiveCards) {
             const sent = await this.registry.sendDirectToUser(channelId, ownerIdentity.platformUserId, {
               card: payload.card ?? {
                 title: payload.title,
@@ -5886,13 +6145,13 @@ export class OperatorHost {
       const decisionAction = action.value.action === "approve" ? "approve" : action.value.action === "reject" ? "reject" : undefined;
       const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
       if (!operator || operator.role !== "owner") {
-        return { toast: { type: "warning", content: "仅主人可审批敏感记忆提议。" } };
+        return { toast: { type: "warning", content: "仅主人可审批记忆提议。" } };
       }
       if (!proposalId || !decisionAction) {
         return { toast: { type: "error", content: "记忆提议审批参数不完整。" } };
       }
       try {
-        const result = this.resolveMemoryProposal({
+        const result = this.resolveMemoryProposal(operator.id, {
           proposalId,
           action: decisionAction,
           resolvedByPrincipalId: operator.id,
@@ -6171,13 +6430,14 @@ export class OperatorHost {
     this.handle(C.resolveDraftReply, (input) =>
       this.resolveDraftReply(input as OperatorResolveDraftReplyInput),
     );
-    this.handle(C.listMemories, () => this.store.listMemories({ limit: 150 }));
+    this.handle(C.saveMem0Settings, input => this.saveMem0Settings(input as SaveMem0SettingsInput));
+    this.handle(C.listMemories, () => this.store.listMemories());
     this.handle(C.saveMemory, (input) =>
-      this.saveMemory(input as OperatorSaveMemoryInput),
+      this.saveMemory(OWNER_PRINCIPAL_ID, input as OperatorSaveMemoryInput),
     );
-    this.handle(C.deleteMemory, (id) => this.deleteMemory(String(id)));
+    this.handle(C.deleteMemory, (id) => this.deleteMemory(OWNER_PRINCIPAL_ID, String(id)));
     this.handle(C.mergeMemories, (input) =>
-      this.mergeMemories(input as OperatorMergeMemoriesInput),
+      this.mergeMemories(OWNER_PRINCIPAL_ID, input as OperatorMergeMemoriesInput),
     );
     this.handle(C.searchMemories, (input) =>
       this.searchMemories(input as OperatorSearchMemoriesInput),
@@ -6188,7 +6448,7 @@ export class OperatorHost {
       ),
     );
     this.handle(C.resolveMemoryProposal, (input) =>
-      this.resolveMemoryProposal(input as OperatorResolveMemoryProposalInput),
+      this.resolveMemoryProposal(OWNER_PRINCIPAL_ID, input as OperatorResolveMemoryProposalInput),
     );
     this.handle(C.listKnowledgeDocs, (limit) =>
       this.listKnowledgeDocs(typeof limit === "number" ? limit : 100),
@@ -6212,9 +6472,10 @@ export class OperatorHost {
     this.handle(C.updateKnowledgeDocMeta, (input) =>
       this.updateKnowledgeDocMeta(input as OperatorUpdateKnowledgeMetaInput),
     );
-    this.handle(C.deleteKnowledgeDoc, (docId) =>
-      this.deleteKnowledgeDoc(String(docId)),
-    );
+    this.handle(C.deleteKnowledgeDoc, (docId) => this.deleteKnowledgeDoc(String(docId)));
+    this.handle(C.knowledgePage, (input) => this.knowledgePage(input as OperatorSearchKnowledgeInput));
+    this.handle(C.knowledgeCitation, (msg, ref) => this.knowledge.openCitation(String(msg), String(ref)));
+    this.handle(C.configureKnowledge, (input) => this.configureKnowledge(input as KnowledgeConfig));
     this.handle(C.searchKnowledgeDocs, (input) =>
       this.searchKnowledgeDocs(input as OperatorSearchKnowledgeInput),
     );

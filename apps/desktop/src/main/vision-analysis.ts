@@ -77,7 +77,7 @@ export async function runVisionAnalysis(
 ): Promise<string> {
   const sourceRoute = host.resolveRoute(input.threadId, input.routesOverride);
   if (!sourceRoute) {
-    throw new Error("看图子代理缺少可用的模型路由。");
+    throw new Error("看图 SubAgents 缺少可用的模型路由。");
   }
   if (sourceRoute.provider.authMethod === "chatgpt_subscription" && !sourceRoute.accountId?.trim()) {
     throw new Error("ChatGPT OAuth 视觉模型尚未选择账号，请先选择账号和模型。");
@@ -114,7 +114,7 @@ export async function runVisionAnalysis(
       ...(input.runAttemptId ? { runAttemptId: input.runAttemptId } : {}),
     });
     if (!proxy.aliasModelId) {
-      throw new Error("看图子代理没有生成可调用的模型别名。");
+      throw new Error("看图 SubAgents 没有生成可调用的模型别名。");
     }
     const modelRoute = runtimeRouteToProxyRoute(visionRoute);
     const visionPrompt = buildVisionObservationPrompt({

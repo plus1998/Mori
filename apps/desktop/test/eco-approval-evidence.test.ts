@@ -296,6 +296,11 @@ test("policy markdown is loaded into system prompt", async () => {
   expect(system).toContain("`userRequest` is the latest user message");
   expect(system).toContain("withdrawal takes precedence");
   expect(system).toContain("简体中文");
+  expect(system).toContain("decide without tools");
+  expect(system).toContain("inspect its contents before approving");
+  expect(system).toContain("single line of raw valid JSON");
+  expect(system).toContain("No headings, markdown, code fences");
+  expect(JSON.parse(system.split("Example final format: ").at(-1) ?? "").step.rationale).toBe("只读检查。");
 });
 
 test("reviewer asks for English rationale when locale is en-US", async () => {
@@ -335,4 +340,7 @@ test("reviewer asks for English rationale when locale is en-US", async () => {
   });
   expect(system).toContain("Write the `rationale` field in English");
   expect(system).not.toContain("简体中文");
+  expect(JSON.parse(system.split("Example final format: ").at(-1) ?? "").step.rationale).toBe(
+    "Read-only inspection.",
+  );
 });

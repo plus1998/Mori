@@ -1,8 +1,96 @@
 /** Upstream API surface used for chat and connection tests. */
 export type ChatApiCompat = "anthropic" | "openai_responses" | "openai_chat_completions";
-export type UpstreamApiCompat = ChatApiCompat | "system_one";
+export type ModelCapability =
+  | "chat"
+  | "triage"
+  | "embedding"
+  | "asr"
+  | "tts"
+  | "image_generation"
+  | "image_edit";
+
+export const MEDIA_PROTOCOLS = {
+  openai_audio_transcriptions: { label: "OpenAI Audio Transcriptions", type: "asr", transport: "multipart" },
+  openai_chat_audio: { label: "Chat Completions · Audio", type: "asr", transport: "json" },
+  doubao_asr_realtime: { label: "Doubao ASR · Realtime", type: "asr", transport: "ws" },
+  doubao_asr_flash: { label: "Doubao ASR · Flash", type: "asr", transport: "json" },
+  doubao_asr_file: { label: "Doubao ASR · File", type: "asr", transport: "poll" },
+  doubao_asr_idle: { label: "Doubao ASR · Idle", type: "asr", transport: "poll" },
+  openai_audio_speech: { label: "OpenAI Audio Speech", type: "tts", transport: "binary" },
+  gemini_interactions: { label: "Gemini Interactions", type: "tts", transport: "json" },
+  doubao_tts_sse: { label: "Doubao TTS · SSE", type: "tts", transport: "sse" },
+  doubao_tts_v3: { label: "Doubao TTS · 3.0", type: "tts", transport: "stream" },
+  openai_images: { label: "OpenAI Images", type: "image_generation", transport: "images" },
+  openai_compatible_images: {
+    label: "OpenAI Compatible · Images",
+    type: "image_generation",
+    transport: "images",
+  },
+  gemini_generate_content: { label: "Gemini GenerateContent", type: "image_generation", transport: "json" },
+} as const;
+
+export type MediaApiCompat = keyof typeof MEDIA_PROTOCOLS;
+export type UpstreamApiCompat = ChatApiCompat | "system_one" | "openai_embeddings" | MediaApiCompat;
+
+export function isMediaApiCompat(value: unknown): value is MediaApiCompat {
+  return typeof value === "string" && Object.hasOwn(MEDIA_PROTOCOLS, value);
+}
+
+export function isChatApiCompat(value: unknown): value is ChatApiCompat {
+  return value === "anthropic" || value === "openai_responses" || value === "openai_chat_completions";
+}
+
+export function capabilitiesForProtocol(value: UpstreamApiCompat): ModelCapability[] {
+  if (isChatApiCompat(value)) return ["chat", "triage"];
+  if (value === "openai_embeddings") return ["embedding"];
+  if (value === "system_one") return ["triage"];
+  if (!isMediaApiCompat(value)) throw new Error("未知的上游端点协议，请重新选择。");
+  const capability = MEDIA_PROTOCOLS[value].type;
+  return capability === "image_generation" ? ["image_generation", "image_edit"] : [capability];
+}
+
+/** Supported wire operations are not a declaration that an individual model implements them. */
+export function normalizeModelCapabilities(
+  apiCompat: UpstreamApiCompat,
+  capabilities?: readonly ModelCapability[],
+): ModelCapability[] {
+  const supported = capabilitiesForProtocol(apiCompat);
+  if (capabilities === undefined) return supported.filter((item) => item !== "image_edit");
+  if (
+    !Array.isArray(capabilities) ||
+    !capabilities.length ||
+    capabilities.some((item) => !supported.includes(item))
+  ) {
+    throw new Error("候选模型能力不符合端点协议，请重新选择。");
+  }
+  return supported.filter((item) => capabilities.includes(item));
+}
+
+export function supportsModelCapability(
+  model: { apiCompat?: UpstreamApiCompat; capabilities?: readonly ModelCapability[] },
+  capability: ModelCapability,
+  fallback?: UpstreamApiCompat,
+): boolean {
+  const protocol = model.apiCompat ?? fallback;
+  if (!protocol) return false;
+  try {
+    return normalizeModelCapabilities(protocol, model.capabilities).includes(capability);
+  } catch {
+    // A corrupt or newer declaration must not make a model eligible for an unrelated tool.
+    return false;
+  }
+}
+
+const mediaThemes = Object.fromEntries(
+  Object.entries(MEDIA_PROTOCOLS).map(([key, info]) => [
+    key,
+    { label: info.label, color: { asr: "#167c91", tts: "#8856c7", image_generation: "#bd4c7d" }[info.type] },
+  ]),
+) as Record<MediaApiCompat, { label: string; color: string }>;
 
 export const API_COMPAT_THEME: Record<UpstreamApiCompat, { label: string; color: string }> = {
+  ...mediaThemes,
+  openai_embeddings: { label: "Embedding", color: "#0d9488" },
   system_one: { label: "SystemOne", color: "#7c3aed" },
   anthropic: {
     label: "Anthropic",
@@ -30,7 +118,9 @@ export function isOpenAICompat(apiCompat: UpstreamApiCompat): boolean {
 }
 
 export function requestPathPlaceholderForApiCompat(apiCompat: UpstreamApiCompat): string {
+  if (isMediaApiCompat(apiCompat)) return "/";
   switch (apiCompat) {
+    case "openai_embeddings":
     case "system_one":
       return "/";
     case "openai_responses":
@@ -54,7 +144,7 @@ export const UPSTREAM_API_COMPAT_OPTIONS: Array<{
   label: string;
   hint: string;
 }> = [
-  { value: "system_one", label: "SystemOne", hint: "POST …/v1/systemone（Jev 等决策模型，仅用于审批）" },
+  { value: "system_one", label: "SystemOne", hint: "POST …/v1/systemone（Jev 等决策模型，用于 IM 分诊）" },
   {
     value: "anthropic",
     label: "Anthropic Messages",
@@ -74,6 +164,7 @@ export const UPSTREAM_API_COMPAT_OPTIONS: Array<{
 
 /** Legacy stored value `openai` maps to Responses. */
 export function normalizeUpstreamApiCompat(value?: string | null): UpstreamApiCompat {
+  if (value === "openai_embeddings" || isMediaApiCompat(value)) return value;
   if (value === "system_one") {
     return "system_one";
   }
@@ -114,9 +205,11 @@ export function resolveUpstreamApiCompat(
   providerCompat?: UpstreamApiCompat,
 ): ChatApiCompat {
   const resolved = normalizeUpstreamApiCompat(routeCompat ?? providerCompat);
+  if (resolved === "openai_embeddings") throw new Error("Embedding 端点不支持聊天请求。");
   if (providerCompat === "system_one" || resolved === "system_one") {
-    throw new Error("SystemOne 供应商仅可用于审批模型，不能用于聊天、辅助模型或视觉模型。");
+    throw new Error("SystemOne 供应商可用于 IM 分诊，不支持聊天、辅助、审批或视觉模型。");
   }
+  if (!isChatApiCompat(resolved)) throw new Error("音频及绘画端点不能用于聊天，请重新选择模型。");
   return resolved;
 }
 

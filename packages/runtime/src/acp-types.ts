@@ -151,7 +151,23 @@ export type {
   AcpTaskRequest,
 } from "./acp-cursor-extensions.js";
 
+export interface AcpObservedSubagent {
+  readonly sessionId: string;
+  readonly parentSessionId: string;
+  readonly rootSessionId: string;
+  readonly stopReason?: string;
+  readonly title?: string;
+  readonly state?: "running" | "requires_action" | "idle" | "unknown";
+  readonly canCancel: boolean;
+}
+
+export type AcpSubagentEvent =
+  | { kind: "subagent"; child: AcpObservedSubagent }
+  | { kind: "update"; child: AcpObservedSubagent; update: Readonly<Record<string, unknown>> };
+
 export interface AcpClientOptions {
+  /** Experimental, read-only ACP v1 child observation. Child host operations fail closed. */
+  onSubagentEvent?: (event: AcpSubagentEvent) => void;
   peer: AcpJsonRpcPeer;
   clientInfo?: AcpClientInfo;
   /** Required for Plan mode — without it create_plan is rejected (no silent auto-accept). */
@@ -202,6 +218,7 @@ export const ACP_PROTOCOL = {
     sessionNew: "session/new",
     sessionLoad: "session/load",
     sessionFork: "session/fork",
+    sessionClose: "session/close",
     sessionDelete: "session/delete",
     sessionPrompt: "session/prompt",
     sessionSetMode: "session/set_mode",

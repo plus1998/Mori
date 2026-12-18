@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +17,18 @@ function readPort(raw: string, label: string): number {
     throw new Error(`Invalid ${label} port: ${raw}`);
   }
   return port;
+}
+
+async function allocateLoopbackPort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const server = createServer().once("error", reject).listen(0, "127.0.0.1", () => {
+      const bound = server.address();
+      server.close(error => {
+        if (error || !bound || typeof bound === "string") reject(error ?? new Error("No IPv4 loopback port"));
+        else resolve(bound.port);
+      });
+    });
+  });
 }
 
 function delay(ms: number): Promise<void> {
@@ -54,15 +67,19 @@ function runBuild(script: string): void {
 }
 
 export default async function globalSetup(): Promise<void> {
-  stopExistingEcoDesktopProcesses();
+  // An upgrade fixture uses its own named profile. It must not stop a
+  // developer's existing work or another test profile to make room for it.
+  const isolated = /^LegacyRetirement-[a-z0-9]+$/i.test(process.env.ECO_DEV_USER_DATA_SUFFIX ?? "");
+  if (!isolated) stopExistingEcoDesktopProcesses();
   runBuild("build:main");
   runBuild("build:preload");
 
-  const rendererPort = readPort(process.env.ECO_RENDERER_PORT ?? "5173", "renderer");
+  const rendererPort = process.env.ECO_RENDERER_PORT !== undefined
+    ? readPort(process.env.ECO_RENDERER_PORT, "renderer") : isolated ? await allocateLoopbackPort() : 5173;
   const rendererUrl = `http://127.0.0.1:${rendererPort}/`;
-
   let viteProcess: ReturnType<typeof spawn> | null = null;
   const rendererAlreadyRunning = await isRendererReady(rendererUrl);
+  if (isolated && rendererAlreadyRunning) throw new Error("Isolated upgrade test renderer port is already in use");
   if (!rendererAlreadyRunning) {
     viteProcess = spawn(
       "./node_modules/.bin/vite",
@@ -73,16 +90,29 @@ export default async function globalSetup(): Promise<void> {
         stdio: "pipe",
       },
     );
-    await waitForRenderer(rendererUrl);
+    try {
+      await waitForRenderer(rendererUrl);
+    } catch (error) {
+      viteProcess.kill();
+      throw error;
+    }
   }
 
-  writeFileSync(
-    envFile,
-    JSON.stringify({
-      rendererUrl,
-      rendererPort,
-      vitePid: viteProcess?.pid ?? null,
-      startedVite: viteProcess !== null,
-    }),
-  );
+  try {
+    const gatewayPort = isolated && process.env.ECO_GATEWAY_PORT === undefined
+      ? await allocateLoopbackPort() : undefined;
+    writeFileSync(
+      envFile,
+      JSON.stringify({
+        rendererUrl,
+        rendererPort,
+        ...(gatewayPort !== undefined && { gatewayPort }),
+        vitePid: viteProcess?.pid ?? null,
+        startedVite: viteProcess !== null,
+      }),
+    );
+  } catch (error) {
+    viteProcess?.kill();
+    throw error;
+  }
 }

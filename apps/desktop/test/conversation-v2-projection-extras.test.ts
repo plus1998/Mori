@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import { ConversationStore } from "../src/main/conversation-store";
 import { buildThreadRunProjectionRequestSpans } from "../src/main/conversation-v2-runtime-projection";
-import { projectUsageLedger } from "../src/main/usage-ledger";
+import { projectUsageLedger, USAGE_LEDGER_OBSERVED_MODEL_ID, USAGE_LEDGER_PROXY_REPORTED_MODEL_ID } from "../src/main/usage-ledger";
 import type { ThreadRunEventInput } from "../src/shared/thread-run-events";
 
 for (const storageMode of ["legacy_compat", "v2_only"] as const) {
@@ -577,4 +577,40 @@ test("transaction-only request span reads never survive rollback", () => {
   } finally {
     db.close();
   }
+});
+
+test("cached billing panels use only current ledger evidence for the displayed child model", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new ConversationStore(db, { freshStorageMode: "v2_only" });
+    store.initialize();
+    const threadId = "cached-model-evidence", at = "2026-12-18T09:00:00.000Z";
+    store.saveThread({ id: threadId, title: "Fixture", prompt: "Fixture", workspacePath: "/tmp/fixture",
+      status: "completed", message: "", coreKind: "claude", createdAt: at, updatedAt: at });
+    const childId = "the-child";
+    const cached = {
+      ecoCostUsd: 0.12,
+      totalTokens: { input: 20, output: 2, cacheRead: 0, cacheCreation: 0 },
+      subagents: [{ agentId: childId, role: "coder", modelId: "billing-route",
+        observedModelId: "legacy-route-promoted-to-evidence", inputTokens: 20, outputTokens: 2, ecoCostUsd: 0.12 }],
+    };
+    const appendUsage = (id: string, metadata: Record<string, string>) => store.appendUsageLedgerEvent({
+      id, idempotencyKey: id, threadId, role: "coder", source: "proxy", sourceEventId: id,
+      usageKind: "request_final", inputTokens: 20, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0,
+      observedAt: at, agentId: childId, attribution: { status: "attributed", agentId: childId }, metadata,
+    });
+    appendUsage("legacy-usage", { [USAGE_LEDGER_OBSERVED_MODEL_ID]: "legacy-route-promoted-to-evidence" });
+    store.conversationV2().saveProjectionSnapshot(threadId, { billing: cached });
+    const old = store.getConversationV2ProjectionExtras(threadId)?.billing;
+    expect(old?.ecoCostUsd).toBe(0.12);
+    expect(old?.subagents?.[0]?.modelId).toBe("billing-route");
+    expect(old?.subagents?.[0]?.observedModelId).toBeUndefined();
+
+    appendUsage("actual-response", { [USAGE_LEDGER_PROXY_REPORTED_MODEL_ID]: "provider-reported-build" });
+    const now = store.getConversationV2ProjectionExtras(threadId)?.billing;
+    expect(now?.subagents?.[0]?.observedModelId).toBe("provider-reported-build");
+    expect(now?.subagents?.[0]?.modelId).toBe("billing-route");
+    expect(now?.ecoCostUsd).toBe(0.12);
+    expect(store.conversationV2().getProjectionSnapshot(threadId)?.billing).toEqual(cached);
+  } finally { db.close(); }
 });

@@ -1,4 +1,5 @@
 import type { ToolWriteKind } from "@eco/shared";
+import type { CodexDelegationDiagnosticObserver } from "./codex-delegation-diagnostics.js";
 import type { ParsedUsage } from "./usage-normalize.js";
 
 export type UpstreamKind = "anthropic-messages" | "responses" | "openai-chat" | "gateway-delegated";
@@ -18,12 +19,15 @@ export interface GatewayProvider {
    * Final path looks like `{baseUrl}{requestPath}/{version}/messages`.
    */
   version?: string;
+  versionPolicy?: "append" | "none";
+  /** Set only on the exact, in-process provider snapshot for a managed Claude request. */
+  managedClaudeRequest?: true;
   apiKey: string;
   /** Provider authentication mode. ChatGPT plan credentials are resolved locally at request time. */
   authMethod?: "api_key" | "oauth" | "auth_json" | "chatgpt_subscription";
   /** Local credential pool selected by the desktop client. */
   credentialPoolId?: string;
-  /** Optional per-provider outbound proxy; requests to this provider's origin bypass the global proxy. */
+  /** Explicit outbound proxy for this provider, regardless of the upstream origin. */
   upstreamProxyUrl?: string;
   /** Wire model id sent to the real upstream. */
   upstreamModelId: string;
@@ -34,6 +38,7 @@ export interface GatewayProvider {
     baseUrl: string;
     requestPath?: string;
     version?: string;
+    versionPolicy?: GatewayProvider["versionPolicy"];
     upstreamKind: UpstreamKind;
     tokenCountMode?: GatewayProvider["tokenCountMode"];
   }>;
@@ -65,6 +70,8 @@ export interface ResolvedProviderRoute {
   logicalRequestId?: string;
   /** Local account selected for a chatgpt_subscription provider. */
   credentialAccountId?: string;
+  /** Scoped Codex generation must not be replayed after an uncertain acceptance. */
+  singleUpstreamAttempt?: true;
 }
 
 export type GatewayUpstreamResultType = "completed" | "failed" | "cancelled";
@@ -103,6 +110,10 @@ export interface GatewayConfig {
   host: string;
   port: number;
   providers: GatewayProvider[];
+  /** Set only by the trusted embedded bridge, not an incoming header. */
+  scopedCodexGeneration?: true;
+  /** Local verifier for the Responses representation of Anthropic protected reasoning. */
+  codexReasoningKey?: Uint8Array;
   /** Trusted per-role model limits from the product's request binding. */
   resolveModelLimits?: (route: ResolvedProviderRoute) => Promise<
     | {
@@ -131,20 +142,20 @@ export interface GatewayConfig {
   resolveCredential?: (input: {
     provider: GatewayProvider;
     request?: Request;
-  }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string }>;
+    /** Provided only by the local, already-authorized Codex Bridge. */
+    boundAccountId?: string;
+  }) => Promise<{
+    accessToken: string;
+    accountId?: string;
+    /** Present undefined means explicit direct; omission keeps this provider's own configuration. */
+    upstreamProxyUrl?: string | undefined;
+  }>;
   /** Reports the real upstream attempt terminal back to the local account pool. */
   reportCredentialResult?: (input: GatewayCredentialResult) => void | Promise<void>;
-  /**
-   * Global upstream User-Agent override (from Proxy Bridge settings).
-   * When unset, passthrough client UA or fall back to Eco default.
-   */
-  upstreamUserAgent?: string;
-  /** Per Harness overrides; a cleared entry falls back to the SDK UA. */
-  upstreamUserAgents?: Partial<Record<GatewayAgentCore, string>>;
-  /** Eco fallback UA (app version + OS) for requests without any client UA. */
+  /** Optional in-process, sanitized observer. No logging or export by default. */
+  observeCodexDelegation?: CodexDelegationDiagnosticObserver;
+  /** Host's startup Mori identity (app version and OS), only when the client sends no UA. */
   userAgentDefault?: string;
-  /** Optional global outbound HTTP/HTTPS/SOCKS proxy URL for upstream fetch. */
-  upstreamProxyUrl?: string;
 }
 
 /** Exact Codex request identity from the `x-codex-turn-metadata` header. */
@@ -169,6 +180,8 @@ export interface GatewayUsageEvent {
   providerId: string;
   requestedModel: string;
   upstreamModelId: string;
+  /** Literal model identity observed in the raw provider response, never a routing fallback. */
+  responseReportedModelId?: string;
   usage: ParsedUsage;
   stream: boolean;
   observedAt: string;

@@ -27,7 +27,9 @@ import {
 } from "./proxy-usage-pending-settlement";
 import { buildUsageRequestKey } from "./thread-usage-accumulator";
 import type { UpstreamProxyCallBilling } from "./upstream-proxy-log";
-import type { UsageAttribution, UsageLedgerEvent } from "./usage-ledger";
+import {
+  USAGE_LEDGER_OBSERVED_MODEL_ID, USAGE_LEDGER_PROXY_REPORTED_MODEL_ID, type UsageAttribution, type UsageLedgerEvent,
+} from "./usage-ledger";
 import { buildSingleUsageLedgerEvent } from "./usage-ledger-adapters";
 import {
   USAGE_LEDGER_FIRST_HEADERS_MS_METADATA_KEY,
@@ -107,6 +109,7 @@ export interface ResolveSingleUsageBillingArtifactsInput {
   sourceDedupId?: string;
   routeRole?: RuntimeAgentRole;
   attributionPending?: boolean;
+  responseReportedModelId?: string;
   aliasModelId?: string;
   providerId?: string;
   ttftMs?: number;
@@ -252,6 +255,14 @@ export async function resolveSingleUsageBillingArtifacts(
       ...(input.sourceReportedCostUsd !== undefined && { reportedCostUsd: input.sourceReportedCostUsd }),
       metadata: {
         path: "processUsageBilling",
+        ...(source === "pi" && input.modelId?.trim() && {
+          [USAGE_LEDGER_OBSERVED_MODEL_ID]: input.modelId.trim(),
+        }),
+        // Store provider response telemetry apart from the billing route. Legacy
+        // proxy rows used the Pi key for their outbound model and are not evidence.
+        ...(source === "proxy" && input.responseReportedModelId?.trim() && {
+          [USAGE_LEDGER_PROXY_REPORTED_MODEL_ID]: input.responseReportedModelId.trim(),
+        }),
         ...(input.routeRole && { [USAGE_LEDGER_ROUTE_ROLE_METADATA_KEY]: input.routeRole }),
         [USAGE_LEDGER_BILLING_ROLE_METADATA_KEY]: billingRole,
         ...(input.aliasModelId && { [USAGE_LEDGER_ALIAS_MODEL_ID_METADATA_KEY]: input.aliasModelId }),

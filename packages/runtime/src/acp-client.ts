@@ -37,6 +37,8 @@ import {
   type AcpAskQuestionRequest,
   type AcpClientInfo,
   type AcpClientOptions,
+  type AcpObservedSubagent,
+  type AcpSubagentEvent,
   type AcpCreatePlanHandler,
   type AcpCreatePlanOutcome,
   type AcpCreatePlanRequest,
@@ -49,6 +51,11 @@ import {
   type AcpPermissionOutcome,
   type AcpSessionModeId,
 } from "./acp-types.js";
+
+// ACP v1 does not retire a child ID when it becomes idle. Retain ownership until
+// the peer closes, but bound connection memory. The driver separately retires live resources.
+const MAX_CONNECTION_CHILD_IDENTITIES = 65_536;
+const MAX_CHILD_SESSION_ID_LENGTH = 512;
 
 const DEFAULT_CLIENT_INFO: AcpClientInfo = {
   name: "eco",
@@ -65,6 +72,14 @@ export function agentSupportsSessionFork(initializeResult: {
 }): boolean {
   const caps = initializeResult.agentCapabilities?.sessionCapabilities;
   return isRecord(caps) && isRecord(caps.fork);
+}
+
+/** True when `initialize` advertised standard ACP `sessionCapabilities.close`. */
+export function agentSupportsSessionClose(initializeResult: {
+  agentCapabilities?: { sessionCapabilities?: unknown };
+}): boolean {
+  const caps = initializeResult.agentCapabilities?.sessionCapabilities;
+  return isRecord(caps) && isRecord(caps.close);
 }
 
 /**
@@ -106,6 +121,21 @@ export function buildAntigravityPerTurnForkMeta(messageId: string): Record<strin
   };
 }
 
+/** True when `initialize` advertised Antigravity CLI >= 1.5.31, which handles `/usage` in `agy acp`. */
+export function agentSupportsAntigravityAcpUsage(initializeResult: {
+  agentInfo?: unknown;
+  [key: string]: unknown;
+}): boolean {
+  const agentInfo = isRecord(initializeResult.agentInfo) ? initializeResult.agentInfo : undefined;
+  const raw = typeof agentInfo?.version === "string" ? agentInfo.version.trim() : "";
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw);
+  if (!match) return false;
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (major !== 1) return major > 1;
+  if (minor !== 5) return minor > 5;
+  return patch >= 31;
+}
+
 /** True when `initialize` advertised Antigravity `_meta.antigravity.autoReview`. */
 export function agentSupportsAutoReview(initializeResult: {
   agentCapabilities?: Record<string, unknown>;
@@ -128,9 +158,63 @@ export class AcpClient {
   private readonly onGenerateImage: AcpGenerateImageHandler | undefined;
   private initializeResult: AcpInitializeResult | undefined;
   private activeSessionId: string | undefined;
+  private readonly onSubagentEvent: ((event: AcpSubagentEvent) => void) | undefined;
+  private readonly roots = new Set<string>();
+  private readonly children = new Map<string, AcpObservedSubagent>();
+
+  private supportsChildObservation(): boolean {
+    return Boolean(this.onSubagentEvent && this.initializeResult?.protocolVersion === 1);
+  }
+
+  private rememberRoot(sessionId: string): void {
+    this.assertNotChild(sessionId);
+    if (this.supportsChildObservation()) this.roots.add(sessionId);
+  }
+
+  private assertNotChild(sessionId: string): void {
+    if (this.children.has(sessionId)) throw new Error("ACP child sessions cannot be controlled by this method");
+  }
+
+  private handleSubagentUpdate(params: unknown): void {
+    if (!this.supportsChildObservation() || !isRecord(params) || typeof params.sessionId !== "string" ||
+      !isRecord(params.update)) return;
+    const parentId = params.sessionId;
+    const update = params.update;
+    if (update.sessionUpdate !== "subagent_update") {
+      const child = this.children.get(parentId);
+      if (child) this.onSubagentEvent?.({ kind: "update", child: { ...child }, update });
+      return;
+    }
+    if (!this.roots.has(parentId) && !this.children.has(parentId)) return;
+    const id = update.sessionId;
+    if (typeof id !== "string" || !id.trim() || id.length > MAX_CHILD_SESSION_ID_LENGTH || id === parentId || this.roots.has(id)) return;
+    const previous = this.children.get(id);
+    if ((previous && previous.parentSessionId !== parentId) || (!previous && this.children.size >= MAX_CONNECTION_CHILD_IDENTITIES)) return;
+    const title = update.title === undefined ? previous?.title : typeof update.title === "string" ? update.title.slice(0, 512) : undefined;
+    const reported = isRecord(update.state) ? update.state.state : undefined;
+    const state = update.state === undefined ? previous?.state :
+      reported === "running" || reported === "requires_action" || reported === "idle" || reported === "unknown" ? reported : undefined;
+    const stopReason = update.state === undefined ? previous?.stopReason :
+      isRecord(update.state) && typeof update.state.stopReason === "string" ? update.state.stopReason.slice(0, 64) : undefined;
+    const child: AcpObservedSubagent = {
+      sessionId: id, parentSessionId: parentId,
+      rootSessionId: this.children.get(parentId)?.rootSessionId ?? parentId,
+      ...(stopReason !== undefined ? { stopReason } : {}),
+      canCancel: update.capabilities === undefined ? previous?.canCancel ?? false :
+        isRecord(update.capabilities) && isRecord(update.capabilities.cancel),
+      ...(title !== undefined ? { title } : {}),
+      ...(state !== undefined ? { state } : {}),
+    };
+    this.children.set(id, child);
+    this.onSubagentEvent?.({ kind: "subagent", child: { ...child } });
+  }
 
   constructor(options: AcpClientOptions) {
     this.peer = options.peer;
+    this.onSubagentEvent = options.onSubagentEvent;
+    if (this.onSubagentEvent) {
+      this.peer.onNotification(ACP_PROTOCOL.notifications.sessionUpdate, params => this.handleSubagentUpdate(params));
+    }
     this.clientInfo = options.clientInfo ?? DEFAULT_CLIENT_INFO;
     this.onCreatePlan = options.onCreatePlan;
     this.onAskQuestion = options.onAskQuestion;
@@ -149,7 +233,10 @@ export class AcpClient {
       protocolVersion: ACP_PROTOCOL.protocolVersion,
       // Empty fs/terminal capabilities: Cursor uses its own FS.
       // session/request_permission is answered by Eco (or auto-allow when no handler).
-      clientCapabilities: this.onElicitation ? { elicitation: { form: {} } } : {},
+      clientCapabilities: {
+        ...(this.onElicitation ? { elicitation: { form: {} } } : {}),
+        ...(this.onSubagentEvent ? { subagents: {} } : {}),
+      },
       clientInfo: this.clientInfo,
     });
     if (!isRecord(result) || typeof result.protocolVersion !== "number") {
@@ -178,6 +265,7 @@ export class AcpClient {
       throw new Error("ACP session/new returned no sessionId");
     }
     const session = { ...(result as AcpNewSessionResult) };
+    this.rememberRoot(session.sessionId);
     this.activeSessionId = session.sessionId;
     return session;
   }
@@ -193,6 +281,7 @@ export class AcpClient {
     mcpServers?: readonly AcpMcpServer[];
     meta?: Record<string, unknown>;
   }): Promise<Record<string, unknown>> {
+    this.assertNotChild(input.sessionId);
     const caps = this.initializeResult?.agentCapabilities;
     if (!caps || caps.loadSession !== true) {
       throw new Error(`${ACP_LOAD_SESSION_UNSUPPORTED}: agent did not advertise loadSession: true`);
@@ -208,6 +297,7 @@ export class AcpClient {
         },
         { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
       );
+      this.rememberRoot(input.sessionId);
       this.activeSessionId = input.sessionId;
       return isRecord(result) ? result : {};
     } catch (error) {
@@ -229,6 +319,7 @@ export class AcpClient {
     mcpServers?: readonly AcpMcpServer[];
     meta?: Record<string, unknown>;
   }): Promise<{ sessionId: string } & Record<string, unknown>> {
+    this.assertNotChild(input.sessionId);
     if (!agentSupportsSessionFork(this.initializeResult ?? {})) {
       throw new Error(
         `${ACP_SESSION_FORK_UNSUPPORTED}: agent did not advertise sessionCapabilities.fork`,
@@ -249,6 +340,7 @@ export class AcpClient {
         throw new Error("ACP session/fork returned no sessionId");
       }
       const session = { ...(result as AcpNewSessionResult) };
+      this.rememberRoot(session.sessionId);
       this.activeSessionId = session.sessionId;
       return session;
     } catch (error) {
@@ -261,6 +353,7 @@ export class AcpClient {
   }
 
   async setMode(input: { sessionId: string; modeId: AcpSessionModeId }): Promise<void> {
+    this.assertNotChild(input.sessionId);
     try {
       await this.peer.request(ACP_PROTOCOL.methods.sessionSetMode, {
         sessionId: input.sessionId,
@@ -273,6 +366,7 @@ export class AcpClient {
   }
 
   async setModel(input: { sessionId: string; modelId: string }): Promise<void> {
+    this.assertNotChild(input.sessionId);
     try {
       await this.peer.request(ACP_PROTOCOL.methods.sessionSetModel, {
         sessionId: input.sessionId,
@@ -285,17 +379,19 @@ export class AcpClient {
   }
 
   async setConfigOption(input: { sessionId: string; configId: string; value: string }): Promise<unknown> {
+    this.assertNotChild(input.sessionId);
     return this.peer.request(ACP_PROTOCOL.methods.sessionSetConfigOption, input);
   }
 
-  async prompt(input: { sessionId: string; prompt: unknown }): Promise<unknown> {
+  async prompt(input: { sessionId: string; prompt: unknown; timeoutMs?: number }): Promise<unknown> {
+    this.assertNotChild(input.sessionId);
     return this.peer.request(
       ACP_PROTOCOL.methods.sessionPrompt,
       {
         sessionId: input.sessionId,
         prompt: input.prompt,
       },
-      { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
+      input.timeoutMs !== undefined ? input.timeoutMs : { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
     );
   }
 
@@ -304,12 +400,34 @@ export class AcpClient {
    * Measured: `session/cancel` is a JSON-RPC **notification** (request → -32601).
    */
   async cancel(input: { sessionId: string }): Promise<void> {
+    if (this.supportsChildObservation() && !this.roots.has(input.sessionId) &&
+      !this.children.get(input.sessionId)?.canCancel) {
+      throw new Error("ACP session does not allow cancellation");
+    }
     this.peer.notify(ACP_PROTOCOL.notifications.sessionCancel, {
       sessionId: input.sessionId,
     });
   }
 
+  /** Only observed, live ACP children of this exact root can be cancelled by the activity UI. */
+  canCancelObservedSubagent(rootSessionId: string, childSessionId: string): boolean {
+    const child = this.children.get(childSessionId);
+    return this.supportsChildObservation() && child?.rootSessionId === rootSessionId && child.canCancel &&
+      (child.state === "running" || child.state === "requires_action");
+  }
+
+  async closeSession(input: { sessionId: string }): Promise<void> {
+    this.assertNotChild(input.sessionId);
+    if (!agentSupportsSessionClose(this.initializeResult ?? {})) {
+      return;
+    }
+    await this.peer.request(ACP_PROTOCOL.methods.sessionClose, {
+      sessionId: input.sessionId,
+    });
+  }
+
   async deleteSession(input: { sessionId: string }): Promise<void> {
+    this.assertNotChild(input.sessionId);
     if (!agentSupportsSessionDelete(this.initializeResult ?? {})) {
       throw new Error(
         `${ACP_SESSION_DELETE_UNSUPPORTED}: agent did not advertise sessionCapabilities.delete`,
@@ -321,13 +439,23 @@ export class AcpClient {
   }
 
   onSessionUpdate(handler: (params: unknown) => void): () => void {
-    return this.peer.onNotification(ACP_PROTOCOL.notifications.sessionUpdate, handler);
+    return this.peer.onNotification(ACP_PROTOCOL.notifications.sessionUpdate, params => {
+      if (isRecord(params) && isRecord(params.update) && params.update.sessionUpdate === "subagent_update") return;
+      if (this.supportsChildObservation() &&
+        (!isRecord(params) || typeof params.sessionId !== "string" || !this.roots.has(params.sessionId))) return;
+      handler(params);
+    });
   }
 
   private bindCursorExtensionNotifications(): void {
     const bind = (canonical: string, handler: (params: unknown) => void) => {
-      this.peer.onNotification(canonical, handler);
-      this.peer.onNotification(`_${canonical}`, handler);
+      const guarded = (params: unknown) => {
+        if (this.supportsChildObservation() && (!isRecord(params) ||
+          (typeof params.sessionId === "string" && !this.roots.has(params.sessionId)))) return;
+        handler(params);
+      };
+      this.peer.onNotification(canonical, guarded);
+      this.peer.onNotification(`_${canonical}`, guarded);
     };
     bind(ACP_PROTOCOL.clientMethods.cursorUpdateTodos, (params) => {
       void this.resolveUpdateTodos(params);
@@ -341,6 +469,18 @@ export class AcpClient {
   }
 
   private async handleIncomingRequest(request: JsonRpcRequest, signal: AbortSignal): Promise<unknown> {
+    const sessionId = isRecord(request.params) ? request.params.sessionId : undefined;
+    const scoped = request.method === ACP_PROTOCOL.clientMethods.sessionRequestPermission ||
+      request.method === ACP_PROTOCOL.clientMethods.elicitationCreate ||
+      request.method === ACP_PROTOCOL.clientMethods.fsReadTextFile ||
+      request.method === ACP_PROTOCOL.clientMethods.fsWriteTextFile;
+    if (this.supportsChildObservation() && (typeof sessionId === "string" ? !this.roots.has(sessionId) : scoped)) {
+      if (request.method === ACP_PROTOCOL.clientMethods.sessionRequestPermission) {
+        return { outcome: { outcome: "cancelled" } };
+      }
+      if (request.method === ACP_PROTOCOL.clientMethods.elicitationCreate) return { action: "cancel" };
+      throw Object.assign(new Error("ACP child host operations are not enabled in read-only observation"), { code: -32602 });
+    }
     if (request.method === ACP_PROTOCOL.clientMethods.sessionRequestPermission) {
       return this.resolvePermission(request.params);
     }
@@ -588,4 +728,4 @@ export function parseAcpAskQuestionRequest(params: unknown): AcpAskQuestionReque
   };
 }
 
-export type { AcpClientOptions } from "./acp-types.js";
+export type { AcpClientOptions, AcpObservedSubagent, AcpSubagentEvent } from "./acp-types.js";

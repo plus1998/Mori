@@ -38,7 +38,7 @@ void main() {
     (tester) async {
       final rpc = _Rpc();
       final c = controller(rpc);
-      await c.refresh();
+      await c.refreshManually();
       await tester.pumpWidget(
         _app(c, const Center(child: ComposerQuotaBars())),
       );
@@ -49,7 +49,7 @@ void main() {
         [0.8, 0.8],
       );
       rpc.usage['a'] = 100;
-      await c.refresh();
+      await c.refreshManually();
       await tester.pump();
       expect(
         tester
@@ -58,7 +58,7 @@ void main() {
         [0.0, 0.0],
       );
       rpc.queryError = StateError('offline');
-      await c.refresh();
+      await c.refreshManually();
       await tester.pump();
       expect(find.byIcon(Icons.error_outline), findsOneWidget);
       expect(find.byType(FractionallySizedBox), findsNothing);
@@ -91,6 +91,19 @@ void main() {
         );
         expect(snapshot.account, eligible ? account : isNull);
       }
+    },
+  );
+
+  test(
+    'Ultrafast RPC queries the selected account and reads model IDs',
+    () async {
+      final client = _WireClient()..result = ['gpt-test'];
+      final rpc = DesktopRpc(client, 'desktop');
+      expect(await rpc.listCodexUltrafastModels('B'), {'gpt-test'});
+      expect(client.channel, 'openai-accounts:ultrafast-models');
+      expect(client.args, [
+        {'accountId': 'B'},
+      ]);
     },
   );
 
@@ -186,15 +199,24 @@ void main() {
     },
   );
 
+  test('desktop sync uses one list call even without a cached quota', () async {
+    final rpc = _Rpc();
+    final c = controller(rpc, accountId: 'empty');
+    await c.syncFromDesktop();
+    expect(c.state.value!.account!.quota, isNull);
+    expect(rpc.listCalls, 1);
+    expect(rpc.queries, isEmpty);
+  });
+
   test(
     'fresh quota and cached account signal do not create a refresh feedback loop',
     () async {
       final rpc = _Rpc();
       final c = controller(rpc);
-      await c.refresh();
+      await c.refreshManually();
       expect(c.state.value!.account!.id, 'a');
       expect(rpc.queries, ['a']);
-      await c.refresh(query: false);
+      await c.syncFromDesktop();
       expect(rpc.queries, ['a']);
       expect(c.state.value!.accountId, 'a');
     },
@@ -207,11 +229,11 @@ void main() {
       final wait = Completer<CodexAccountQuota>();
       rpc.queryWait = wait;
       final first = controller(rpc);
-      final pending = first.refresh();
+      final pending = first.refreshManually();
       await _until(() => rpc.queries.isNotEmpty);
       first.dispose();
       final second = controller(rpc, accountId: 'b');
-      await second.refresh();
+      await second.refreshManually();
       wait.complete(_quota(used: 99));
       await pending;
       expect(second.state.value!.account!.id, 'b');
@@ -223,7 +245,7 @@ void main() {
   test('missing session account never selects another account', () async {
     final rpc = _Rpc();
     final c = controller(rpc, accountId: null);
-    await c.refresh();
+    await c.refreshManually();
     expect(c.state.value!.account, isNull);
     expect(rpc.queries, isEmpty);
   });
@@ -239,17 +261,17 @@ void main() {
         resetAttempts: attempts,
         accountId: 'a',
       );
-      await first.refresh();
+      await first.refreshManually();
       await expectLater(first.reset(), throwsStateError);
       first.dispose();
       expect(attempts, hasLength(1));
       final second = controller(rpc, attempts: attempts);
-      await second.refresh();
+      await second.refreshManually();
       rpc.resetError = null;
       expect(await second.reset(), 'reset');
       expect(rpc.resetKeys[0], rpc.resetKeys[1]);
       expect(attempts, isEmpty);
-      expect(rpc.queries.length, greaterThanOrEqualTo(3));
+      expect(rpc.queries, ['a', 'a']);
     },
   );
 
@@ -258,11 +280,11 @@ void main() {
     () async {
       final rpc = _Rpc()..queryError = StateError('quota API unavailable');
       final c = controller(rpc);
-      await c.refresh();
+      await c.refreshManually();
       expect(c.state.hasError, isTrue);
       expect(c.state.valueOrNull, isNull);
       rpc.queryError = null;
-      await c.refresh();
+      await c.refreshManually();
       expect(c.state.value!.account!.quota!.windows.first.remaining, 80);
     },
   );
@@ -272,11 +294,16 @@ void main() {
     (tester) async {
       final rpc = _Rpc();
       final c = controller(rpc, accountId: 'b');
-      await c.refresh();
+      await c.syncFromDesktop();
       await tester.pumpWidget(_app(c, const CodexQuotaPage()));
       expect(find.text('此会话账号：账号 b'), findsOneWidget);
       expect(find.text('剩余 80%'), findsNWidgets(2));
       expect(find.text('切换账号'), findsNothing);
+      await tester.pump(const Duration(minutes: 3));
+      expect(rpc.queries, isEmpty);
+      await tester.tap(find.byTooltip('刷新额度'));
+      await tester.pumpAndSettle();
+      expect(rpc.queries, ['b']);
       expect(tester.takeException(), isNull);
     },
   );
@@ -293,7 +320,7 @@ void main() {
           {'id': 'same-expiry', 'expiresAt': 2000000000},
         ];
       final c = controller(rpc);
-      await c.refresh();
+      await c.refreshManually();
       for (final locale in ['zh', 'en']) {
         await tester.pumpWidget(
           _app(c, const CodexQuotaPage(), locale: Locale(locale)),
@@ -325,7 +352,7 @@ void main() {
 
   testWidgets('count-only reset credits show unknown expiry', (tester) async {
     final c = controller(_Rpc());
-    await c.refresh();
+    await c.refreshManually();
     await tester.pumpWidget(_app(c, const CodexQuotaPage()));
     expect(find.text('1 张 · 有效期未知'), findsOneWidget);
     expect(find.textContaining('不过期'), findsNothing);
@@ -340,7 +367,7 @@ void main() {
     (tester) async {
       final rpc = _Rpc()..credits = null;
       final c = controller(rpc);
-      await c.refresh();
+      await c.refreshManually();
       await tester.pumpWidget(_app(c, const CodexQuotaPage()));
       final button = find.widgetWithText(FilledButton, '使用重置');
       expect(find.text('暂无重置卡数量'), findsOneWidget);
@@ -348,12 +375,12 @@ void main() {
       expect(find.text('当前账号没有可用重置次数'), findsNothing);
       expect(tester.widget<FilledButton>(button).onPressed, isNull);
       rpc.credits = 0;
-      await c.refresh();
+      await c.refreshManually();
       await tester.pump();
       expect(find.text('当前账号没有可用重置次数'), findsOneWidget);
       expect(tester.widget<FilledButton>(button).onPressed, isNull);
       rpc.credits = 1;
-      await c.refresh();
+      await c.refreshManually();
       await tester.pump();
       await tester.ensureVisible(button);
       await tester.tap(button);
@@ -371,7 +398,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final c = controller(_Rpc());
-      await c.refresh();
+      await c.refreshManually();
       Future<void> open(bool show) async {
         await tester.pumpWidget(
           _app(
@@ -481,17 +508,22 @@ class _Rpc extends DesktopRpc {
   Object? queryError;
   Completer<CodexAccountQuota>? queryWait;
   @override
-  Future<List<CodexAccount>> listCodexAccounts() async => [
-    _account('a', used: usage['a'] ?? 20, credits: credits),
-    _account('b', used: usage['b'] ?? 20, credits: credits),
-    const CodexAccount(
-      id: 'empty',
-      name: '未查询账号',
-      email: '',
-      isLoggedIn: true,
-      authState: 'configured',
-    ),
-  ];
+  Future<List<CodexAccount>> listCodexAccounts() async {
+    listCalls++;
+    return [
+      _account('a', used: usage['a'] ?? 20, credits: credits),
+      _account('b', used: usage['b'] ?? 20, credits: credits),
+      const CodexAccount(
+        id: 'empty',
+        name: '未查询账号',
+        email: '',
+        isLoggedIn: true,
+        authState: 'configured',
+      ),
+    ];
+  }
+
+  int listCalls = 0;
   @override
   Future<CodexAccountQuota> queryCodexAccountQuota(String id) async {
     queries.add(id);

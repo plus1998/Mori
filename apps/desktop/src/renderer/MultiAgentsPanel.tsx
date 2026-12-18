@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/agent-orchestration";
 import type { ModelSettingsSnapshot, ThreadRuntimeConfig } from "../shared/ipc";
+import type { ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import {
   MULTI_AGENTS_CHANGED,
   resolveMultiAgentsTaskDisplayStatus,
@@ -98,8 +99,8 @@ function memberConfig(base: ThreadRuntimeConfig, model?: ModelRef): ThreadRuntim
   return next;
 }
 
-const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Cursor · ACP" };
-const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "cursor.ico" };
+const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Grok · ACP" };
+const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "grok.ico" };
 
 function providerLabel(id: string, settings?: ModelSettingsSnapshot) {
   if (id === "openai") return "ChatGPT Login";
@@ -243,12 +244,35 @@ function MemberEditor({
   );
 }
 
+/** The host passes the selected project's or conversation's own roster. Never
+ * offer a member merely because a stored Multi-Agents recipe mentions its key. */
+export function multiAgentsNativeChoices(view: ProjectSubagentSettingsView | undefined): Map<string, string> {
+  const choices = new Map<string, string>();
+  if (!view?.capability.canDispatch || !["codex", "claude", "pi"].includes(view.coreKind)) return choices;
+  const enabled = new Set(view.roles.filter(role => role.enabled).map(role => role.roleId));
+  const invalid = new Set(view.issues.map(issue => issue.roleId));
+  const ambiguous = new Set<string>();
+  for (const def of view.definitions) {
+    if (!enabled.has(def.roleId) || invalid.has(def.roleId) ||
+        (def.source !== "mori" && def.source !== "codex-native" && !def.template?.builtIn) ||
+        !def.agentKey || def.agentKey === "main") continue;
+    if (choices.has(def.agentKey)) ambiguous.add(def.agentKey);
+    choices.set(def.agentKey, def.name || def.agentKey);
+  }
+  for (const key of ambiguous) choices.delete(key);
+  return choices;
+}
+
 export function MultiAgentsSettingsPanel({
   baseConfig,
   settings,
+  nativeRoster,
+  nativeRosterLoading = false,
 }: {
   baseConfig: ThreadRuntimeConfig | null;
   settings: ModelSettingsSnapshot;
+  nativeRoster?: ProjectSubagentSettingsView | undefined;
+  nativeRosterLoading?: boolean | undefined;
 }) {
   const { t } = useTranslation();
   const { snapshot, error, refresh } = useMultiAgentsSnapshot();
@@ -275,15 +299,10 @@ export function MultiAgentsSettingsPanel({
       disposed = true;
     };
   }, []);
-  const agentOptions = [
-    ...new Map(
-      settings.subagentOrchestrations.flatMap((config) =>
-        config.agents
-          .filter((agent) => agent.enabled)
-          .map((agent) => [agent.agentKey, agent.displayName || agent.agentKey] as const),
-      ),
-    ).entries(),
-  ];
+  const agentOptions = multiAgentsNativeChoices(nativeRosterLoading ? undefined : nativeRoster);
+  const missingKeys = draft?.mode === "subagents" ? draft.agentKeys.filter(key => !agentOptions.has(key)) : [];
+  const canSave = draft?.mode !== "subagents" ||
+    (!nativeRosterLoading && Boolean(nativeRoster) && draft.agentKeys.length > 0 && !missingKeys.length);
   const addMember = () => {
     if (!draft || !baseConfig) return;
     const member: MultiAgentsMember = {
@@ -364,7 +383,7 @@ export function MultiAgentsSettingsPanel({
                     config.mode === "sessions"
                       ? config.members.map((member) => member.name).join("、")
                       : config.agentKeys
-                          .map((key) => agentOptions.find((option) => option[0] === key)?.[1] ?? key)
+                          .map((key) => agentOptions.get(key) ?? key)
                           .join("、")
                   }
                   actions={
@@ -404,6 +423,7 @@ export function MultiAgentsSettingsPanel({
           className="multi-agents-editor"
           onSubmit={(event) => {
             event.preventDefault();
+            if (!canSave) return;
             void mutate(() => window.eco!.saveMultiAgentsConfig(draft));
           }}
         >
@@ -540,9 +560,9 @@ export function MultiAgentsSettingsPanel({
                 title={t("multiAgents.nativeSubagents")}
                 description={t("multiAgents.nativeMembersHint")}
               >
-                {agentOptions.length > 0 ? (
+                {nativeRosterLoading ? <p role="status">{t("common.loading")}</p> : agentOptions.size > 0 ? (
                   <SettingsResourceList>
-                    {agentOptions.map(([key, name]) => (
+                    {[...agentOptions].map(([key, name]) => (
                       <SettingsResourceRow
                         key={key}
                         name={name}
@@ -568,15 +588,28 @@ export function MultiAgentsSettingsPanel({
                 ) : (
                   <div className="multi-agents-empty is-compact">
                     <Bot size={22} aria-hidden />
-                    <strong>{t("multiAgents.noNativeSubagentsYet")}</strong>
-                    <p>{t("multiAgents.addNativeSubagentsHint")}</p>
+                    <strong>{t(nativeRoster ? "multiAgents.noNativeSubagentsYet" : "settings.defaultAgent.unavailable")}</strong>
                   </div>
+                )}
+                {!nativeRosterLoading && nativeRoster && missingKeys.length > 0 && (
+                  <SettingsResourceList aria-label={t("multiAgents.membersUnavailableInThisSession")}>
+                    {missingKeys.map(key => (
+                      <SettingsResourceRow
+                        key={key} name={key} description={t("multiAgents.membersUnavailableInThisSession")}
+                        actions={<SettingsButton variant="ghost"
+                          aria-label={t("multiAgents.removeMemberName", { name: key })}
+                          onClick={() => setDraft({ ...draft, agentKeys: draft.agentKeys.filter(value => value !== key) })}>
+                          <Trash2 size={14} aria-hidden />
+                        </SettingsButton>}
+                      />
+                    ))}
+                  </SettingsResourceList>
                 )}
               </SettingsSection>
             )}
             <footer className="multi-agents-editor-footer">
               <SettingsButton onClick={() => setDraft(undefined)}>{t("multiAgents.cancel")}</SettingsButton>
-              <SettingsButton type="submit" variant="primary">
+              <SettingsButton type="submit" variant="primary" disabled={!canSave}>
                 {busy ? (
                   <LoaderCircle size={14} className="spinning" aria-hidden />
                 ) : (

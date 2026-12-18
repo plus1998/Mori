@@ -8,6 +8,7 @@ import {
   Loader2,
   Play,
   Plus,
+  Square,
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -30,7 +31,11 @@ import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { OverflowFadeText } from "./OverflowFadeText";
 import { useEcoWorkspaceFileDiffLoader, WorkspaceDiffDrawer } from "./WorkspaceDiffDrawer";
 import { resolveWorkspaceDiffSelection, type WorkspaceDiffSelection } from "./workspace-diff-paths";
-import { getWorkspaceGitCommitEntryLabel, useWorkspaceGitAction } from "./workspace-git-action-store";
+import {
+  cancelWorkspaceGitGeneration,
+  getWorkspaceGitCommitEntryLabel,
+  useWorkspaceGitAction,
+} from "./workspace-git-action-store";
 
 export interface WorkspaceGitSectionProps {
   worktreeControl?: ReactNode;
@@ -139,7 +144,11 @@ export function WorkspaceGitSection({
   latestWorkspacePathRef.current = workspacePath;
   const workspaceGitAction = useWorkspaceGitAction(workspacePath);
   const commitEntryBusy = workspaceGitAction !== null;
-  const commitEntryLabel = getWorkspaceGitCommitEntryLabel(workspaceGitAction?.phase);
+  const canCancelCommitGeneration =
+    workspaceGitAction?.phase === "generating" && Boolean(workspaceGitAction.generationRequestId);
+  const commitEntryLabel = canCancelCommitGeneration
+    ? t("git.commit.cancelGeneration")
+    : getWorkspaceGitCommitEntryLabel(workspaceGitAction?.phase);
 
   // Keep the dialog bound to the workspace that opened it; close on project switch.
   useEffect(() => {
@@ -618,11 +627,16 @@ export function WorkspaceGitSection({
             <button
               type="button"
               className="thread-info-workspace-git-row-button"
-              disabled={gitBusy || commitDisabled || commitEntryBusy}
+              disabled={!canCancelCommitGeneration && (gitBusy || commitDisabled || commitEntryBusy)}
               onClick={() => {
-                if (commitEntryBusy || !workspacePath) {
+                if (!workspacePath) return;
+                if (canCancelCommitGeneration && workspaceGitAction) {
+                  cancelWorkspaceGitGeneration(workspacePath, workspaceGitAction.operationId, (requestId) =>
+                    window.eco?.cancelGitCommitMessage({ requestId }) ?? Promise.resolve(false),
+                  );
                   return;
                 }
+                if (commitEntryBusy) return;
                 // The dialog can generate from the working tree while the richer
                 // status (remote, branches and ahead/behind) refreshes in the
                 // background. Avoid blocking the first interaction on a forced
@@ -633,7 +647,9 @@ export function WorkspaceGitSection({
                 onActionsClose?.();
               }}
             >
-              {commitEntryBusy ? (
+              {canCancelCommitGeneration ? (
+                <Square size={16} aria-hidden />
+              ) : commitEntryBusy ? (
                 <Loader2 size={16} className="spinning" aria-hidden />
               ) : (
                 <GitCommitHorizontal size={16} aria-hidden />
@@ -744,6 +760,7 @@ export function WorkspaceGitSection({
 
       {showCommitEntry && commitDialogWorkspacePath ? (
         <GitCommitDialog
+          key={commitDialogWorkspacePath}
           open={commitDialogOpen && commitDialogWorkspacePath === workspacePath}
           workspacePath={commitDialogWorkspacePath}
           statusLoading={gitStatusLoading && commitDialogWorkspacePath === workspacePath}

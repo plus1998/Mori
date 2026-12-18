@@ -73,7 +73,6 @@ List<ComposerReference> buildComposerCapabilityReferences({
   required List<McpServerConfigView> mcpServers,
   required Map<String, bool> mcpServersEnabled,
   required List<AgentInstanceConfig> agents,
-  required Map<String, bool> subagentEnabled,
 }) {
   const integrations = {
     'browser': ('浏览器', 'browser 浏览器 网页操作'),
@@ -101,8 +100,7 @@ List<ComposerReference> buildComposerCapabilityReferences({
     for (final agent in agents)
       if (agent.enabled &&
           agent.agentKey.trim().isNotEmpty &&
-          agent.modelRef.modelId.trim().isNotEmpty &&
-          subagentEnabled[agent.agentKey] != false)
+          agent.modelRef.modelId.trim().isNotEmpty)
         ComposerReference(
           kind: 'subagent',
           id: agent.agentKey,

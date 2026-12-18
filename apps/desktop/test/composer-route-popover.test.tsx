@@ -18,24 +18,46 @@ const noopHandlers = {
   onManageAccounts: () => {},
   onSelectMainAgentConfig: async () => {},
   onSelectMainPrompt: async () => {},
-  onSelectSubagents: async () => {},
   onSelectAuxiliaryModel: async () => {},
   onSelectApprovalModel: async () => {},
   onSelectVisionModel: async () => {},
   onOpenFullSettings: () => {},
 };
 
-test("a cleared main model leaves the model picker and subagent selector editable", () => {
-  const markup = renderLocalized(
-    <ComposerRouteCardBody settings={emptySettings} canEdit runtimeConfig={{
+test("Codex Login hides the independent vision picker even with a saved selection", () => {
+  const render = (providerId: string) => renderLocalized(
+    <ComposerRouteCardBody settings={emptySettings} canEdit coreKind="codex" runtimeConfig={{
       ...buildAcpThreadRuntimeConfig(),
-      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+      orchestrationSelection: {
+        mainModel: { providerId, modelId: "gpt-test" },
+        mainPrompt: { mode: "builtin" }, subagents: { mode: "none" },
+      },
+      visionModel: { providerId: "custom", candidateModelId: "v", modelId: "vision" },
+    }} {...noopHandlers} />,
+    "zh-CN",
+  );
+  expect(render("openai")).not.toContain("视觉模型");
+  expect(render("openai")).toContain("辅助模型");
+  expect(render("eco-coding-chatgpt")).toContain("视觉模型");
+  expect(render("custom")).toContain("视觉模型");
+});
+
+test("a cleared main model stays editable without exposing the retired preset selector", () => {
+  const markup = renderLocalized(
+    <ComposerRouteCardBody settings={{ ...emptySettings, subagentOrchestrations: [{
+      id: "old-set", name: "Old set must not show", agents: [], strategy: { kind: "autonomous" },
+      source: "user", updatedAt: "",
+    }] }} canEdit runtimeConfig={{
+      ...buildAcpThreadRuntimeConfig(),
+      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "orchestration", orchestrationId: "old-set" } },
     }} {...noopHandlers} />,
     "zh-CN",
   );
   expect(markup).toContain("主模型");
   expect(markup).toContain('aria-label="主模型：未配置"');
-  expect(markup).toContain("不使用子 Agent");
+  expect(markup).not.toContain("不使用 SubAgents");
+  expect(markup).not.toContain("Old set must not show");
+  expect(markup).not.toContain("SubAgents 协作");
   expect(markup).not.toMatch(/<button[^>]*composer-field-select-trigger[^>]*\sdisabled/);
   expect(markup).not.toMatch(/<button[^>]*composer-model-trigger[^>]*\sdisabled/);
 });
@@ -84,7 +106,8 @@ test("ComposerRouteCardBody hides Eco orchestration fields for ACP", () => {
 
   expect(markup).toContain("辅助模型");
   expect(markup).toContain("审批模型");
-  expect(markup).toContain("SystemOne（Jev）");
+  expect(markup).toContain("用于自动审批的聊天模型");
+  expect(markup).not.toContain("SystemOne");
   expect(markup).toContain("视觉模型");
   expect(markup).toContain("用于 Git 提交信息生成");
   expect(markup).toContain("ACP 没有 Mori 主模型可回退");

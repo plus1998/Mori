@@ -127,6 +127,31 @@ function summarizeStep(
   };
 }
 
+function assistantModelReadiness({ settings, accounts, customProviders }: MoriAssistantSnapshot) {
+  const cursor = settings.agent === "cursor";
+  const agy = settings.agent === "antigravity";
+  const custom = settings.modelSource === "custom";
+  const chatgpt = !cursor && !agy && !custom;
+  const provider = customProviders.find((p) => p.id === settings.providerId);
+  return {
+    missingAccount: chatgpt && settings.accountIds.length === 0,
+    unavailableAccounts: chatgpt
+      ? settings.accountIds.filter((id) => !accounts.some((account) => account.id === id))
+      : [],
+    missingProvider: !cursor && !agy && custom && !provider,
+    missingModel: cursor
+      ? !settings.cursorAccountId || !settings.cursorVersion || !settings.cursorModel
+      : agy
+        ? !settings.agyAccountId || !settings.agyGeneration || !settings.agyModel
+        : !settings.model.trim(),
+    sourceLabel: cursor
+      ? `Cursor / ${settings.cursorModel}`
+      : agy
+        ? `Antigravity / ${settings.agyModel}`
+        : `${custom ? provider?.name : "ChatGPT 账号"} / ${settings.model}`,
+  };
+}
+
 /**
  * Computes honest, non-masked readiness diagnostics for Feishu Operator setup.
  * Every check mirrors the real runtime preconditions in OperatorHost & MoriAssistantService.
@@ -164,17 +189,10 @@ export function evaluateOperatorSetupReadiness(
       detail: "正在读取助理配置状态…",
     });
   } else {
-    const asst = assistantSnapshot.settings;
-    const isCustom = asst.modelSource === "custom";
-    const selectedProvider = assistantSnapshot.customProviders.find((p) => p.id === asst.providerId);
-    const missingAccount = !isCustom && asst.accountIds.length === 0;
-    const unavailableAccounts = !isCustom
-      ? asst.accountIds.filter((id) => !assistantSnapshot.accounts.some((acc) => acc.id === id))
-      : [];
-    const missingProvider = isCustom && !selectedProvider;
-    const missingModel = !asst.model.trim();
+    const { missingAccount, unavailableAccounts, missingProvider, missingModel, sourceLabel } =
+      assistantModelReadiness(assistantSnapshot);
 
-    if (!asst.enabled) {
+    if (!assistantSnapshot.settings.enabled) {
       checks.push({
         id: "assistant",
         stepId: "models",
@@ -220,9 +238,6 @@ export function evaluateOperatorSetupReadiness(
         detail: `${assistantLabel}尚未填写或选择具体模型。`,
       });
     } else {
-      const sourceLabel = isCustom
-        ? `${selectedProvider?.name ?? asst.providerId} / ${asst.model}`
-        : `ChatGPT 账号 / ${asst.model}`;
       checks.push({
         id: "assistant",
         stepId: "models",
@@ -274,30 +289,17 @@ export function evaluateOperatorSetupReadiness(
     });
   }
 
-  // 3. Auxiliary chat model check (non-system_one model needed for external reception & memory reflection)
-  const hasAnyChatLlm =
-    operatorSnapshot.dispatchModelOptions.length > 0 ||
-    (assistantSnapshot?.settings.modelSource === "custom" &&
-      assistantSnapshot.customProviders.some((p) => p.id === assistantSnapshot.settings.providerId));
-  if (matchedTriageOption?.backend === "system_one" && !hasAnyChatLlm) {
-    checks.push({
-      id: "external_chat_model",
-      stepId: "models",
-      severity: "recommended",
-      status: "warn",
-      title: "外部接待聊天模型",
-      detail: "当前仅配置了 SystemOne 判别模型，未检测到可用的对话 LLM；外部同事消息将无法生成自然语言接待回复。",
-    });
-  } else {
-    checks.push({
-      id: "external_chat_model",
-      stepId: "models",
-      severity: "optional",
-      status: "done",
-      title: "外部接待聊天模型",
-      detail: hasAnyChatLlm ? "已检测到可用对话 LLM" : "未配置外部对话 LLM（仅影响非主人接待）",
-    });
-  }
+  // Candidate lists alone cannot tell us which chat model will actually be used.
+  const chat = operatorSnapshot.externalChatModel;
+  const missingChat = "error" in chat;
+  checks.push({
+    id: "external_chat_model",
+    stepId: "models",
+    severity: missingChat ? "recommended" : "optional",
+    status: missingChat ? "warn" : "done",
+    title: "外部接待聊天模型",
+    detail: missingChat ? chat.error : `同事消息使用 ${chat.modelId}`,
+  });
 
   // 4. Feishu credentials
   if (!operatorSnapshot.secretStorageAvailable) {
@@ -623,17 +625,10 @@ export function evaluatePersonalSetupReadiness(
       detail: "正在读取个人助理配置…",
     });
   } else {
-    const asst = assistantSnapshot.settings;
-    const isCustom = asst.modelSource === "custom";
-    const selectedProvider = assistantSnapshot.customProviders.find((p) => p.id === asst.providerId);
-    const missingAccount = !isCustom && asst.accountIds.length === 0;
-    const unavailableAccounts = !isCustom
-      ? asst.accountIds.filter((id) => !assistantSnapshot.accounts.some((acc) => acc.id === id))
-      : [];
-    const missingProvider = isCustom && !selectedProvider;
-    const missingModel = !asst.model.trim();
+    const { missingAccount, unavailableAccounts, missingProvider, missingModel, sourceLabel } =
+      assistantModelReadiness(assistantSnapshot);
 
-    if (!asst.enabled) {
+    if (!assistantSnapshot.settings.enabled) {
       checks.push({
         id: "personal_assistant",
         stepId: "identity_model",
@@ -679,9 +674,6 @@ export function evaluatePersonalSetupReadiness(
         detail: `${label}尚未填写或选择具体模型。`,
       });
     } else {
-      const sourceLabel = isCustom
-        ? `${selectedProvider?.name ?? asst.providerId} / ${asst.model}`
-        : `ChatGPT 账号 / ${asst.model}`;
       checks.push({
         id: "personal_assistant",
         stepId: "identity_model",

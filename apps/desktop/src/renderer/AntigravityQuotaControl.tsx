@@ -1,16 +1,101 @@
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { classifyAcpModelVendor, type AcpModelVendor } from "../shared/acp-model-vendor";
+import { classifyAcpModelVendor, antigravityQuotaGroups as quotaGroups } from "../shared/acp-model-vendor";
 import type { AntigravityAccountQuota, AntigravityQuotaChange } from "../shared/ipc";
 import { AccountQuotaCard, AccountQuotaWindowBar, CodexQuotaMiniBars } from "./CodexQuotaReminder";
 import { ThreadInfoFloatControl } from "./ThreadInfoPanel";
 
-const quotaGroups: Partial<Record<AcpModelVendor, string>> = {
-  google: "gemini models",
-  anthropic: "claude and gpt models",
-  gpt: "claude and gpt models",
-};
+const GEMINI_QUOTA_GROUP = "gemini models";
+
+export type AntigravityQuotaTab = "gemini" | "other";
+
+function isGeminiQuotaGroup(group: string): boolean {
+  return group.trim().toLowerCase() === GEMINI_QUOTA_GROUP;
+}
+
+export function resolveDefaultAntigravityQuotaTab(
+  model: { id: string; displayName?: string } | undefined,
+): AntigravityQuotaTab {
+  const group = model ? quotaGroups[classifyAcpModelVendor(model)] : undefined;
+  return group && group !== GEMINI_QUOTA_GROUP ? "other" : "gemini";
+}
+
+export function filterAntigravityQuotaTabWindows(
+  quota: AntigravityAccountQuota | undefined,
+  tab: AntigravityQuotaTab,
+): AntigravityAccountQuota["windows"] {
+  return quota?.windows.filter(window =>
+    tab === "gemini" ? isGeminiQuotaGroup(window.group) : !isGeminiQuotaGroup(window.group),
+  ) ?? [];
+}
+
+export function AntigravityQuotaPopoverBody({
+  accountName,
+  quota,
+  activeTab,
+  onSelectTab,
+  loading,
+  error,
+  onRefresh,
+  onDismiss,
+}: {
+  accountName?: string | undefined;
+  quota?: AntigravityAccountQuota | undefined;
+  activeTab: AntigravityQuotaTab;
+  onSelectTab: (tab: AntigravityQuotaTab) => void;
+  loading: boolean;
+  error?: string | undefined;
+  onRefresh: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  const tabWindows = filterAntigravityQuotaTabWindows(quota, activeTab);
+  const tabEmptyStatus = error
+    ? t("codexQuota.refreshFailed")
+    : t(loading ? "settings.openaiAccounts.quotaLoading" : quota
+      ? "antigravityQuota.modelQuotaUnavailable" : "settings.openaiAccounts.quotaIdle");
+  return (
+    <div className="codex-quota-popover">
+      <AccountQuotaCard title={t("antigravityQuota.accountQuota")} accountName={accountName ?? "Antigravity"}
+        fetchedAt={quota?.fetchedAt} onDismiss={onDismiss} billing loading={loading}>
+        <div className="antigravity-quota-tabs" role="tablist" aria-label={t("antigravityQuota.accountQuota")}>
+          {(["gemini", "other"] as const).map(tab => {
+            const selected = activeTab === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className={`antigravity-quota-tab${selected ? " is-active" : ""}`}
+                onClick={() => onSelectTab(tab)}
+              >
+                {t(tab === "gemini" ? "antigravityQuota.tabGemini" : "antigravityQuota.tabOther")}
+              </button>
+            );
+          })}
+        </div>
+        {tabWindows.map(bucket => (
+          <AccountQuotaWindowBar key={bucket.id}
+            label={`${bucket.group} · ${bucket.window === "weekly"
+              ? t("settings.openaiAccounts.weeklyQuota")
+              : bucket.window === "5h" ? t("settings.openaiAccounts.windowHours", { count: 5 }) : bucket.name}`}
+            remaining={Math.round(bucket.remainingFraction * 100)}
+            resetAt={bucket.resetAt}
+          />
+        ))}
+        {error ? <p className="codex-quota-reminder-error" role="alert">{error}</p> : !tabWindows.length ? <p>{tabEmptyStatus}</p> : null}
+        <div className="codex-quota-reminder-actions">
+          <button type="button" disabled={loading} onClick={onRefresh}>
+            {loading && <LoaderCircle size={12} className="mcp-spin" aria-hidden="true" />}
+            {t(loading ? "settings.openaiAccounts.refreshing" : "settings.openaiAccounts.refreshQuota")}
+          </button>
+        </div>
+      </AccountQuotaCard>
+    </div>
+  );
+}
 
 export function AntigravityQuotaControl({ accountId, loginGeneration, accountName, model, initialQuota }: {
   accountId: string;
@@ -23,6 +108,9 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
   const [quota, setQuota] = useState<AntigravityAccountQuota | undefined>(initialQuota);
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
+  const group = model ? quotaGroups[classifyAcpModelVendor(model)] : undefined;
+  const defaultTab = resolveDefaultAntigravityQuotaTab(model);
+  const [activeTab, setActiveTab] = useState<AntigravityQuotaTab>(defaultTab);
   const hasInitialQuotaRef = useRef(Boolean(initialQuota));
   const apply = useCallback((event: AntigravityQuotaChange) => {
     if (event.accountId !== accountId || (loginGeneration && event.loginGeneration !== loginGeneration)) return;
@@ -33,6 +121,10 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
       setError(event.error);
     }
   }, [accountId, loginGeneration]);
+
+  useEffect(() => {
+    setActiveTab(defaultTab);
+  }, [defaultTab]);
 
   useEffect(() => {
     if (!initialQuota) return;
@@ -60,18 +152,27 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
     if (!hasInitialQuotaRef.current) void refresh(false);
   }, [refresh]);
 
-  const group = model ? quotaGroups[classifyAcpModelVendor(model)] : undefined;
   const windows = group ? quota?.windows.filter(window => window.group.trim().toLowerCase() === group) ?? [] : [];
-  const remaining = windows.length ? Math.min(...windows.map(window => window.remainingFraction * 100)) : undefined;
-  const miniWindows = ["5h", "weekly"].flatMap(period => {
-    const periodWindows = windows.filter(window => window.window === period);
-    return periodWindows.length ? [{ usedPercent: (1 - Math.min(...periodWindows.map(window => window.remainingFraction))) * 100 }] : [];
-  });
-  const percent = remaining === undefined ? undefined : Math.round(remaining * 100) / 100;
+  const remainingFor = (period: string) => {
+    const fractions = windows.filter(bucket => bucket.window === period).map(bucket => bucket.remainingFraction);
+    return fractions.length ? Math.min(...fractions) : undefined;
+  };
+  const fiveHour = remainingFor("5h");
+  const weekly = remainingFor("weekly");
+  const selected = weekly !== undefined && weekly < 0.1 ? weekly : fiveHour ?? weekly;
+  const remaining = selected !== undefined ? selected * 100
+    : windows.length ? Math.min(...windows.map(bucket => bucket.remainingFraction * 100)) : undefined;
+  const miniWindows = [fiveHour, weekly].flatMap(fraction =>
+    fraction === undefined ? [] : [{ usedPercent: (1 - fraction) * 100 }],
+  );
+  const percent = remaining === undefined ? undefined : Math.round(remaining);
   const status = error ? t("codexQuota.refreshFailed") : percent === undefined
     ? t(loading ? "settings.openaiAccounts.quotaLoading" : quota
       ? "antigravityQuota.modelQuotaUnavailable" : "settings.openaiAccounts.quotaIdle")
     : t("codexSwitch.remaining", { percent });
+
+  const tabWindows = filterAntigravityQuotaTabWindows(quota, activeTab);
+
   return (
     <ThreadInfoFloatControl
       label={<span className="codex-quota-mini"
@@ -83,32 +184,21 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
       ariaLabel={`${t("antigravityQuota.accountQuota")} · ${status}`}
       hoverTooltip={`Antigravity · ${status}`}
       width={320}
-      minHeight={windows.length ? 340 : 140}
+      minHeight={tabWindows.length ? 376 : 176}
       openOn="click"
       align="end"
     >
       {closePanel => (
-        <div className="codex-quota-popover">
-          <AccountQuotaCard title={t("antigravityQuota.accountQuota")} accountName={accountName ?? "Antigravity"}
-            fetchedAt={quota?.fetchedAt} onDismiss={closePanel} billing loading={loading}>
-            {windows.map(bucket => (
-              <AccountQuotaWindowBar key={bucket.id}
-                label={`${bucket.group} · ${bucket.window === "weekly"
-                  ? t("settings.openaiAccounts.weeklyQuota")
-                  : bucket.window === "5h" ? t("settings.openaiAccounts.windowHours", { count: 5 }) : bucket.name}`}
-                remaining={Math.round(bucket.remainingFraction * 10_000) / 100}
-                resetAt={bucket.resetAt}
-              />
-            ))}
-            {error ? <p className="codex-quota-reminder-error" role="alert">{error}</p> : !windows.length ? <p>{status}</p> : null}
-            <div className="codex-quota-reminder-actions">
-              <button type="button" disabled={loading} onClick={() => void refresh(true)}>
-                {loading && <LoaderCircle size={12} className="mcp-spin" aria-hidden="true" />}
-                {t(loading ? "settings.openaiAccounts.refreshing" : "settings.openaiAccounts.refreshQuota")}
-              </button>
-            </div>
-          </AccountQuotaCard>
-        </div>
+        <AntigravityQuotaPopoverBody
+          accountName={accountName}
+          quota={quota}
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          loading={loading}
+          error={error}
+          onRefresh={() => void refresh(true)}
+          onDismiss={closePanel}
+        />
       )}
     </ThreadInfoFloatControl>
   );

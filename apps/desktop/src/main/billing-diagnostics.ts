@@ -177,15 +177,15 @@ function diagnosticFromProjectionIssue(issue: BillingProjectionReconciliationIss
 function subagentDiagnosticMessage(issue: BillingProjectionReconciliationIssue): string {
   switch (issue.type) {
     case "subagent_missing_projection":
-      return `子代理 ${issue.agentId ?? "unknown"} 缺少 ledger 计费投影。`;
+      return `SubAgents ${issue.agentId ?? "unknown"} 缺少 ledger 计费投影。`;
     case "subagent_missing_metrics":
-      return `子代理 ${issue.agentId ?? "unknown"} 缺少 metrics 快照，子代理面板可能不完整。`;
+      return `SubAgents ${issue.agentId ?? "unknown"} 缺少 metrics 快照，SubAgents 面板可能不完整。`;
     case "subagent_token_mismatch":
-      return `子代理 ${issue.agentId ?? "unknown"} token 校验不一致：${issue.field ?? "unknown"} 相差 ${formatDelta(issue.delta)}。`;
+      return `SubAgents ${issue.agentId ?? "unknown"} token 校验不一致：${issue.field ?? "unknown"} 相差 ${formatDelta(issue.delta)}。`;
     case "subagent_cost_mismatch":
-      return `子代理 ${issue.agentId ?? "unknown"} 成本校验不一致：${issue.field ?? "unknown"} 相差 ${formatCostDelta(issue.delta)}。`;
+      return `SubAgents ${issue.agentId ?? "unknown"} 成本校验不一致：${issue.field ?? "unknown"} 相差 ${formatCostDelta(issue.delta)}。`;
     default:
-      return "子代理计费校验不一致。";
+      return "SubAgents 计费校验不一致。";
   }
 }
 

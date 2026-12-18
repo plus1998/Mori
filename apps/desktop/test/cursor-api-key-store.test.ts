@@ -143,7 +143,7 @@ test.skipIf(!sqliteAvailable)("rotates OAuth accounts with API keys and preserve
     expect(store.credentialForThread("oauth-thread")).toEqual({
       kind: "oauth", accountId: "oauth", value: "encrypted-token", expiresAt: expiry,
     });
-    expect(store.credentialForThread("api-thread")).toEqual({ kind: "apiKey", value: "api-secret" });
+    expect(store.credentialForThread("api-thread")).toEqual({ kind: "apiKey", accountId: key.id, value: "api-secret" });
     expect(store.listWithSecrets().map((account) => account.id)).toEqual([key.id]);
     expect(JSON.stringify(store.list())).not.toContain("encrypted-token");
 
@@ -154,8 +154,8 @@ test.skipIf(!sqliteAvailable)("rotates OAuth accounts with API keys and preserve
     const expiredAt = Date.now() - 60_000;
     store.saveOAuth("oauth", "Browser login", "expired-token", expiredAt);
     const replacement = store.save({ name: "New API key", apiKey: "new-api-secret" });
-    expect(store.firstCredential()).toEqual({ kind: "apiKey", value: "new-api-secret" });
-    expect(store.credentialForThread("new-thread")).toEqual({ kind: "apiKey", value: "new-api-secret" });
+    expect(store.firstCredential()).toEqual({ kind: "apiKey", accountId: replacement.id, value: "new-api-secret" });
+    expect(store.credentialForThread("new-thread")).toEqual({ kind: "apiKey", accountId: replacement.id, value: "new-api-secret" });
     expect(store.credentialForThread("oauth-thread")).toEqual({
       kind: "oauth", accountId: "oauth", value: "expired-token", expiresAt: expiredAt,
     });
@@ -215,8 +215,43 @@ test.skipIf(!sqliteAvailable)("preserves each account's local proxy through upda
     expect(store.credentialForThread("key")).toMatchObject({ kind: "apiKey", proxy: { mode: "direct" } });
     const updated = store.save({ id: key.id, name: key.name, proxyMode: "system" });
     expect(updated.proxyMode).toBeUndefined();
-    expect(store.credentialForThread("key")).toEqual({ kind: "apiKey", value: "key" });
+    expect(store.credentialForThread("key")).toEqual({ kind: "apiKey", accountId: key.id, value: "key" });
   } finally {
     db.close();
+  }
+});
+
+test.skipIf(!sqliteAvailable)("persists account quota across restarts and resets it on OAuth reauthorization", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-quota-persist-"));
+  try {
+    const dbPath = path.join(dir, "eco.sqlite");
+    const store = await createCursorApiKeyStore(dbPath);
+    const expiresAt = Date.now() + 60_000;
+    const account = store.saveOAuth("oauth-quota", "OAuth Account", "encrypted-token", expiresAt);
+    expect(account.quota).toBeUndefined();
+
+    const quota = {
+      planType: "Free",
+      fetchedAt: 1_700_000_000_000,
+      resetAt: 1_700_100_000_000,
+      buckets: [{ kind: "total" as const, usedPercent: 42 }],
+    };
+    const saved = store.saveQuota(account.id, quota);
+    expect(saved?.quota).toEqual(quota);
+    const snapshot = { id: account.id, name: account.name, canRefresh: true, quota };
+    expect(store.quotaSnapshot()).toEqual(snapshot);
+    expect(store.quotaSnapshot("unassigned")).toBeNull();
+    expect(store.credentialForThread("unassigned", false)).toBeUndefined();
+    expect(store.quotaSnapshot("thread", account.id)).toEqual(snapshot);
+    expect(store.quotaSnapshot("thread", "deleted")).toBeNull();
+
+    const reopened = await createCursorApiKeyStore(dbPath);
+    expect(reopened.list().find((item) => item.id === account.id)?.quota).toEqual(quota);
+
+    const reauthed = reopened.saveOAuth(account.id, "OAuth Account", "new-encrypted-token", expiresAt + 60_000);
+    expect(reauthed.quota).toBeUndefined();
+    expect(reopened.saveQuota("missing-account", quota)).toBeUndefined();
+  } finally {
+    await removeTempDirectory(dir);
   }
 });

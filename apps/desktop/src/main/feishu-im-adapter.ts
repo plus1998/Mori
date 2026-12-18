@@ -1,6 +1,11 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
-import type { Readable } from "node:stream";
+import MarkdownIt from "markdown-it";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
+import { markFeishuReplyNotDispatched } from "./mori-feishu-reply";
 import {
   parseFeishuDocumentUrl,
   prepareFeishuConvertedBlocksForInsert,
@@ -26,9 +31,11 @@ import type {
   NormalizedInboundAttachment,
   NormalizedInboundMessage,
   OutboundCardSpec,
+  OutboundImageSource,
   OutboundMention,
   OutboundSendOptions,
   ReactionEmoji,
+  ReadInboundMessageOptions,
   SyncedChannelMember,
 } from "../shared/im-channel";
 
@@ -62,6 +69,7 @@ export const FEISHU_DOCUMENT_CAPABILITIES: DocumentProviderCapabilities = {
 export function applyFeishuTextMentions(
   text: string,
   mentions?: readonly OutboundMention[],
+  separator = " ",
 ): string {
   if (!mentions || mentions.length === 0) return text;
   const tags: string[] = [];
@@ -81,7 +89,27 @@ export function applyFeishuTextMentions(
     }
   }
   if (tags.length === 0) return text;
-  return `${tags.join(" ")} ${text}`.trim();
+  return `${tags.join(" ")}${separator}${text}`.trim();
+}
+
+// Feishu post.md supports GFM, excluding Setext headings and indented code.
+// Inspect tokens only. Feishu receives the original source, never rendered HTML.
+const messageMarkdown = new MarkdownIt().disable(["lheading", "code"]);
+function feishuMessageBody(text: string, mentions?: readonly OutboundMention[]) {
+  const rich = messageMarkdown.parse(text, {}).some((token) =>
+    (token.nesting === 1 && token.type !== "paragraph_open") ||
+    token.type === "fence" || token.type === "hr" ||
+    token.children?.some((child) => child.nesting === 1 || child.type === "code_inline" || child.type === "image"),
+  );
+  if (!rich) {
+    return { msg_type: "text", content: JSON.stringify({ text: applyFeishuTextMentions(text, mentions) }) };
+  }
+  // Keep mentions off the first Markdown line so headings, lists and fences still parse.
+  const body = applyFeishuTextMentions(text, mentions, "\n\n");
+  return {
+    msg_type: "post",
+    content: JSON.stringify({ zh_cn: { content: [[{ tag: "md", text: body }]] } }),
+  };
 }
 
 /**
@@ -265,6 +293,18 @@ export function parseFeishuMessageContent(
   messageType: string,
   rawContent: string,
 ): { text: string; attachments: NormalizedInboundAttachment[] } {
+  if (messageType === "merge_forward") {
+    return {
+      text: "",
+      attachments: [
+        {
+          kind: "unsupported",
+          unsupportedReason: "合并转发消息需通过飞书消息接口展开子消息内容",
+        },
+      ],
+    };
+  }
+
   let parsed: Record<string, unknown> = {};
   try {
     const val = JSON.parse(rawContent) as unknown;
@@ -299,14 +339,17 @@ export function parseFeishuMessageContent(
       for (const node of row) {
         if (!node || typeof node !== "object") continue;
         const item = node as Record<string, unknown>;
-        if (item.tag === "text" && typeof item.text === "string") parts.push(item.text);
-        else if (item.tag === "a" && typeof item.href === "string") {
+        if ((item.tag === "text" || item.tag === "md" || item.tag === "code_block") && typeof item.text === "string") {
+          parts.push(item.text);
+        } else if (item.tag === "a" && typeof item.href === "string") {
           const label = typeof item.text === "string" && item.text.trim() ? item.text.trim() : item.href;
           parts.push(label === item.href ? item.href : `${label} (${item.href})`);
         } else if (item.tag === "at" && typeof item.user_name === "string") {
           parts.push(`@${item.user_name}`);
         } else if (item.tag === "img" && typeof item.image_key === "string") {
           attachments.push({ kind: "image", platformFileKey: item.image_key });
+        } else if (item.tag === "media") {
+          parts.push("[视频]");
         }
       }
       const line = parts.join("").trim();
@@ -409,6 +452,539 @@ export function parseFeishuCardText(rawContent: string): string {
 
   if (lines.length === 0) throw new Error("飞书卡片没有可解析的文本内容");
   return lines.join("\n\n");
+}
+
+export interface FeishuApiMessageItem {
+  message_id?: string | undefined;
+  msg_type?: string | undefined;
+  create_time?: string | undefined;
+  deleted?: boolean | undefined;
+  upper_message_id?: string | undefined;
+  sender?: {
+    id?: string | undefined;
+    id_type?: string | undefined;
+    sender_type?: string | undefined;
+    sender_name?: string | undefined;
+    sender_i18n_names?: {
+      zh_cn?: string | undefined;
+      en_us?: string | undefined;
+      ja_jp?: string | undefined;
+    } | undefined;
+  } | undefined;
+  body?: {
+    content?: string | undefined;
+  } | undefined;
+  mentions?: ReadonlyArray<{
+    key?: string | undefined;
+    id?: string | undefined;
+    name?: string | undefined;
+  }> | undefined;
+}
+
+const MAX_MERGE_FORWARD_DEPTH = 5;
+const MAX_MERGE_FORWARD_NESTED_FETCHES = 10;
+
+export function applyFeishuApiMentions(
+  text: string,
+  mentions?: FeishuApiMessageItem["mentions"],
+): string {
+  if (!text || !mentions || mentions.length === 0) return text;
+  let result = text;
+  for (const mention of mentions) {
+    const key = typeof mention.key === "string" ? mention.key : "";
+    const name = typeof mention.name === "string" ? mention.name.trim() : "";
+    if (key && name) {
+      result = result.split(key).join(`@${name}`);
+    }
+  }
+  return result;
+}
+
+function parseFeishuJsonObject(rawContent: string): Record<string, unknown> | undefined {
+  if (!rawContent) return undefined;
+  try {
+    const value = JSON.parse(rawContent) as unknown;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function parseFeishuCreateTimeMs(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  // Feishu create_time is normally milliseconds (13 digits), guard against seconds (10 digits).
+  return parsed < 1e12 ? parsed * 1000 : parsed;
+}
+
+function formatFeishuItemClock(createTime: string | undefined): string | undefined {
+  const ms = parseFeishuCreateTimeMs(createTime);
+  if (ms === undefined) return undefined;
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function resolveFeishuApiSenderLabel(
+  sender: FeishuApiMessageItem["sender"],
+  context: {
+    botOpenId?: string;
+    botName?: string;
+    resolveSenderName?: (platformUserId: string) => string | undefined;
+  },
+): string {
+  const directName =
+    sender?.sender_name?.trim() ||
+    sender?.sender_i18n_names?.zh_cn?.trim() ||
+    sender?.sender_i18n_names?.en_us?.trim() ||
+    sender?.sender_i18n_names?.ja_jp?.trim();
+  if (directName) return directName;
+
+  const senderId = sender?.id?.trim() || "";
+  if (senderId && context.botOpenId && senderId === context.botOpenId && context.botName?.trim()) {
+    return context.botName.trim();
+  }
+  if (senderId) {
+    const resolved = context.resolveSenderName?.(senderId)?.trim();
+    if (resolved) return resolved;
+    return sender?.sender_type === "app" ? `应用(${senderId})` : senderId;
+  }
+  return sender?.sender_type === "app" ? "应用" : "未知发送者";
+}
+
+function sortFeishuMergeForwardChildren(
+  items: readonly FeishuApiMessageItem[],
+): FeishuApiMessageItem[] {
+  return items
+    .map((item, index) => ({
+      item,
+      index,
+      ts: parseFeishuCreateTimeMs(item.create_time),
+    }))
+    .sort((a, b) => {
+      if (a.ts !== undefined && b.ts !== undefined && a.ts !== b.ts) {
+        return a.ts - b.ts;
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => entry.item);
+}
+
+function indexMergeForwardChildren(
+  containerId: string,
+  items: readonly FeishuApiMessageItem[],
+  target: Map<string, FeishuApiMessageItem[]>,
+): void {
+  const seenInParent = new Map<string, Set<string>>();
+  for (const [parentId, existing] of target.entries()) {
+    const ids = new Set<string>();
+    for (const entry of existing) {
+      if (entry.message_id) ids.add(entry.message_id);
+    }
+    seenInParent.set(parentId, ids);
+  }
+
+  for (const entry of items) {
+    if (entry.message_id === containerId && entry.msg_type === "merge_forward") {
+      continue;
+    }
+    const parentId = entry.upper_message_id?.trim() || containerId;
+    const existingList = target.get(parentId) ?? [];
+    const seenIds = seenInParent.get(parentId) ?? new Set<string>();
+    if (entry.message_id && seenIds.has(entry.message_id)) {
+      continue;
+    }
+    if (entry.message_id) seenIds.add(entry.message_id);
+    existingList.push(entry);
+    target.set(parentId, existingList);
+    seenInParent.set(parentId, seenIds);
+  }
+}
+
+export async function formatFeishuMergeForwardMessages(input: {
+  rootMessageId: string;
+  items: readonly FeishuApiMessageItem[];
+  botOpenId?: string;
+  botName?: string;
+  resolveSenderName?: (platformUserId: string) => string | undefined;
+  loadNestedItems?: (messageId: string) => Promise<readonly FeishuApiMessageItem[]>;
+}): Promise<{ text: string; attachments: NormalizedInboundAttachment[]; childCount: number }> {
+  const childrenByParent = new Map<string, FeishuApiMessageItem[]>();
+  indexMergeForwardChildren(input.rootMessageId, input.items, childrenByParent);
+
+  const visitedIds = new Set<string>([input.rootMessageId]);
+  const attachments: NormalizedInboundAttachment[] = [];
+  const seenImageKeys = new Set<string>();
+  const pushForwardedImage = (imageKey: string) => {
+    const trimmedKey = imageKey.trim();
+    if (!trimmedKey || seenImageKeys.has(trimmedKey)) return;
+    seenImageKeys.add(trimmedKey);
+    // Feishu requires the outermost merge_forward container message_id for
+    // messageResource.get downloads (passing a child message_id fails with 234003).
+    attachments.push({
+      kind: "image",
+      platformMessageId: input.rootMessageId,
+      platformFileKey: trimmedKey,
+    });
+  };
+  let nestedFetchCount = 0;
+  let totalChildCount = 0;
+
+  const renderContainer = async (containerId: string, depth: number): Promise<string | undefined> => {
+    const rawChildren = childrenByParent.get(containerId) ?? [];
+    if (rawChildren.length === 0) return undefined;
+
+    const children = sortFeishuMergeForwardChildren(rawChildren);
+    const indent = "  ".repeat(depth);
+    const lines: string[] = [`${indent}[合并转发消息（共 ${children.length} 条）]`];
+
+    for (const child of children) {
+      totalChildCount += 1;
+      const senderLabel = resolveFeishuApiSenderLabel(child.sender, input);
+      const clock = formatFeishuItemClock(child.create_time);
+      const prefix = `${indent}${clock ? `[${clock}] ` : ""}${senderLabel}：`;
+
+      if (child.deleted) {
+        lines.push(`${prefix}[该消息已撤回]`);
+        continue;
+      }
+
+      const subType = typeof child.msg_type === "string" && child.msg_type ? child.msg_type : "unknown";
+      const rawContent = typeof child.body?.content === "string" ? child.body.content : "";
+
+      if (subType === "merge_forward") {
+        const subId = child.message_id?.trim() || "";
+        if (!subId) {
+          lines.push(`${prefix}[嵌套合并转发缺少 message_id，无法展开]`);
+          continue;
+        }
+        if (visitedIds.has(subId)) {
+          lines.push(`${prefix}[嵌套合并转发存在循环引用，已跳过]`);
+          continue;
+        }
+        if (depth + 1 > MAX_MERGE_FORWARD_DEPTH) {
+          lines.push(`${prefix}[嵌套合并转发超过 ${MAX_MERGE_FORWARD_DEPTH} 层，未继续展开]`);
+          continue;
+        }
+        visitedIds.add(subId);
+
+        let nestedChildren = childrenByParent.get(subId);
+        if (!nestedChildren || nestedChildren.length === 0) {
+          if (!input.loadNestedItems) {
+            lines.push(`${prefix}[嵌套合并转发（msg=${subId}），未拉取子消息]`);
+            continue;
+          }
+          if (nestedFetchCount >= MAX_MERGE_FORWARD_NESTED_FETCHES) {
+            lines.push(`${prefix}[嵌套合并转发请求次数超过上限（${MAX_MERGE_FORWARD_NESTED_FETCHES}），未继续展开]`);
+            continue;
+          }
+          nestedFetchCount += 1;
+          try {
+            const loaded = await input.loadNestedItems(subId);
+            indexMergeForwardChildren(subId, loaded, childrenByParent);
+            nestedChildren = childrenByParent.get(subId);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            lines.push(`${prefix}[嵌套合并转发读取失败：${reason}]`);
+            continue;
+          }
+        }
+
+        const nestedRendered = await renderContainer(subId, depth + 1);
+        if (nestedRendered) {
+          lines.push(`${prefix}\n${nestedRendered}`);
+        } else {
+          lines.push(`${prefix}[嵌套合并转发未返回子消息内容]`);
+        }
+        continue;
+      }
+
+      let bodyText = "";
+      if (subType === "text") {
+        const parsed = parseFeishuMessageContent("text", rawContent);
+        bodyText = applyFeishuApiMentions(parsed.text, child.mentions);
+      } else if (subType === "post") {
+        const parsed = parseFeishuMessageContent("post", rawContent);
+        const textWithMentions = applyFeishuApiMentions(parsed.text, child.mentions);
+        const postImages = parsed.attachments.filter((att) => att.kind === "image");
+        for (const img of postImages) {
+          if (img.platformFileKey) pushForwardedImage(img.platformFileKey);
+        }
+        const imageCount = postImages.length;
+        const imageMarker = imageCount > 1 ? `[图片×${imageCount}]` : imageCount === 1 ? "[图片]" : "";
+        bodyText = [textWithMentions, imageMarker]
+          .filter(Boolean)
+          .join(textWithMentions.includes("\n") ? "\n" : " ");
+      } else if (subType === "image") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const imageKey = typeof obj?.image_key === "string" ? obj.image_key.trim() : "";
+        if (imageKey) {
+          pushForwardedImage(imageKey);
+        } else {
+          attachments.push({
+            kind: "unsupported",
+            platformMessageId: child.message_id?.trim() || input.rootMessageId,
+            unsupportedReason: "合并转发中的图片子消息缺少 image_key",
+          });
+        }
+        bodyText = "[图片]";
+      } else if (subType === "file") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const fileName = typeof obj?.file_name === "string" ? obj.file_name.trim() : "";
+        bodyText = fileName ? `[文件: ${fileName}]` : "[文件]";
+      } else if (subType === "audio") {
+        bodyText = "[语音]";
+      } else if (subType === "media") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const fileName = typeof obj?.file_name === "string" ? obj.file_name.trim() : "";
+        bodyText = fileName ? `[视频: ${fileName}]` : "[视频]";
+      } else if (subType === "interactive") {
+        if (!rawContent) {
+          bodyText = "[卡片消息（飞书未返回正文内容）]";
+        } else {
+          try {
+            bodyText = parseFeishuCardText(rawContent);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            bodyText = `[卡片消息（无法解析：${reason}）]`;
+          }
+        }
+      } else if (subType === "sticker") {
+        bodyText = "[表情包]";
+      } else if (subType === "share_chat") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const chatId = typeof obj?.chat_id === "string" ? obj.chat_id.trim() : "";
+        bodyText = chatId ? `[分享群名片: ${chatId}]` : "[分享群名片]";
+      } else if (subType === "share_user") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const userId = typeof obj?.user_id === "string" ? obj.user_id.trim() : "";
+        bodyText = userId ? `[分享个人名片: ${userId}]` : "[分享个人名片]";
+      } else if (subType === "system") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const template =
+          typeof obj?.template === "string" && obj.template.trim()
+            ? obj.template.trim()
+            : typeof obj?.text === "string" && obj.text.trim()
+              ? obj.text.trim()
+              : "";
+        bodyText = template ? `[系统消息] ${template}` : "[系统消息]";
+      } else {
+        bodyText = `[暂不支持的子消息类型：${subType}]`;
+      }
+
+      const normalizedBody = bodyText.trim() || "[空消息]";
+      if (normalizedBody.includes("\n")) {
+        const indentedBody = normalizedBody
+          .split("\n")
+          .map((line) => `${indent}  ${line}`)
+          .join("\n");
+        lines.push(`${prefix}\n${indentedBody}`);
+      } else {
+        lines.push(`${prefix}${normalizedBody}`);
+      }
+    }
+
+    return lines.join("\n");
+  };
+
+  const rendered = await renderContainer(input.rootMessageId, 0);
+  if (!rendered) {
+    throw new Error("飞书未返回该合并转发消息的子消息内容。");
+  }
+
+  return {
+    text: rendered,
+    attachments,
+    childCount: totalChildCount,
+  };
+}
+
+export const FEISHU_IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+
+const FEISHU_SUPPORTED_IMAGE_EXTENSIONS = new Set([
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".ico",
+  ".tif",
+  ".tiff",
+  ".heic",
+]);
+
+function isSupportedFeishuImageMagic(bytes: Buffer): boolean {
+  if (bytes.length < 4) return false;
+  // PNG
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true;
+  // JPEG
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  // GIF87a / GIF89a
+  if (bytes.subarray(0, 6).toString("ascii") === "GIF87a" || bytes.subarray(0, 6).toString("ascii") === "GIF89a") {
+    return true;
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return true;
+  }
+  // BMP
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return true;
+  // ICO
+  if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) return true;
+  // TIFF (little-endian II*\0 or big-endian MM\0*)
+  if (
+    (bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+    (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a)
+  ) {
+    return true;
+  }
+  // HEIC / HEIF ISO BMFF ftyp box
+  if (bytes.length >= 12 && bytes.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = bytes.subarray(8, 12).toString("ascii").toLowerCase();
+    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(brand)) return true;
+  }
+  return false;
+}
+
+function isSupportedFeishuImageContentType(contentType: string | undefined): boolean {
+  if (!contentType) return false;
+  return /^image\/(?:png|jpe?g|webp|gif|bmp|x-icon|vnd\.microsoft\.icon|tiff|heic|heif)$/.test(
+    contentType.split(";")[0]?.trim().toLowerCase() ?? "",
+  );
+}
+
+async function readLocalFileHeaderBytes(filePath: string, maxBytes = 32): Promise<Buffer> {
+  const handle = await fsp.open(filePath, "r");
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function prepareFeishuOutboundImageStream(
+  source: OutboundImageSource,
+): Promise<{ stream: Readable; cleanup?: () => void }> {
+  const localPath = source.path?.trim() || "";
+  const remoteUrl = source.url?.trim() || "";
+  if ((localPath ? 1 : 0) + (remoteUrl ? 1 : 0) !== 1) {
+    throw new Error("发送飞书图片失败：请提供本地绝对路径（imagePath）或 HTTP(S) 图片链接（imageUrl）其中之一。");
+  }
+
+  if (localPath) {
+    if (!path.isAbsolute(localPath)) {
+      throw new Error("发送飞书图片失败：imagePath 必须是绝对路径。");
+    }
+    let stat: fs.Stats;
+    try {
+      stat = await fsp.stat(localPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") {
+        throw new Error(`发送飞书图片失败：找不到图片文件（${localPath}）。`);
+      }
+      throw new Error(`发送飞书图片失败：无法读取图片文件（${error instanceof Error ? error.message : String(error)}）。`);
+    }
+    if (!stat.isFile()) {
+      throw new Error(`发送飞书图片失败：指定路径不是文件（${localPath}）。`);
+    }
+    if (stat.size <= 0) {
+      throw new Error("发送飞书图片失败：图片文件为空（0 字节）。");
+    }
+    if (stat.size > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+      throw new Error("发送飞书图片失败：图片大小超过飞书 10 MB 限制。");
+    }
+    const ext = path.extname(localPath).toLowerCase();
+    const headerBytes = await readLocalFileHeaderBytes(localPath);
+    if (!isSupportedFeishuImageMagic(headerBytes) && !FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(ext)) {
+      throw new Error("发送飞书图片失败：仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC 格式的图片。");
+    }
+    const stream = fs.createReadStream(localPath);
+    return {
+      stream,
+      cleanup: () => {
+        if (stream.listenerCount("error") === 0) {
+          stream.on("error", () => {});
+        }
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+      },
+    };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(remoteUrl);
+  } catch {
+    throw new Error("发送飞书图片失败：imageUrl 不是有效的 URL。");
+  }
+  if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+    throw new Error("发送飞书图片失败：imageUrl 仅支持 HTTP 或 HTTPS 协议。");
+  }
+
+  const response = await fetch(parsedUrl, { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) {
+    throw new Error(`发送飞书图片失败：下载远程图片失败（HTTP ${response.status}）。`);
+  }
+  const declaredLen = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLen) && declaredLen > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+    throw new Error("发送飞书图片失败：远程图片大小超过飞书 10 MB 限制。");
+  }
+  const body = response.body;
+  let bytes: Buffer;
+  if (body) {
+    const reader = body.getReader();
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+          await reader.cancel();
+          throw new Error("发送飞书图片失败：远程图片大小超过飞书 10 MB 限制。");
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    bytes = Buffer.concat(chunks, totalBytes);
+  } else {
+    bytes = Buffer.from(await response.arrayBuffer());
+  }
+
+  if (bytes.length <= 0) {
+    throw new Error("发送飞书图片失败：远程图片内容为空（0 字节）。");
+  }
+  if (bytes.length > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+    throw new Error("发送飞书图片失败：远程图片大小超过飞书 10 MB 限制。");
+  }
+  const headerContentType = response.headers.get("content-type") ?? undefined;
+  const urlExt = path.extname(parsedUrl.pathname).toLowerCase();
+  if (
+    !isSupportedFeishuImageMagic(bytes) &&
+    !isSupportedFeishuImageContentType(headerContentType) &&
+    !FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(urlExt)
+  ) {
+    throw new Error("发送飞书图片失败：远程资源不是飞书支持的图片格式（仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC）。");
+  }
+
+  return { stream: Readable.from(bytes) };
 }
 
 export function buildFeishuCardJson(spec: OutboundCardSpec): Record<string, unknown> {
@@ -583,8 +1159,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           messageType,
           rawContent,
         });
-        // The receive event may only contain a client upgrade notice for a card.
-        const parsed = messageType === "interactive"
+        // The receive event may only contain a client upgrade notice for a card,
+        // and merge_forward only carries the literal placeholder until expanded via im.v1.message.get.
+        const parsed = messageType === "interactive" || messageType === "merge_forward"
           ? { text: "", attachments: [] }
           : parseFeishuMessageContent(messageType, rawContent);
         let cleanedText = parsed.text;
@@ -775,8 +1352,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     text: string,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string }> {
-    const finalText = applyFeishuTextMentions(text, opts?.mentions);
-    const content = JSON.stringify({ text: finalText });
+    const body = feishuMessageBody(text, opts?.mentions);
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -784,8 +1360,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           const res = await this.client.im.v1.message.reply({
             path: { message_id: address.replyToMessageId },
             data: {
-              msg_type: "text",
-              content,
+              ...body,
               reply_in_thread: replyInThread,
             },
           });
@@ -796,7 +1371,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           if (replyInThread && code === 230072) {
             const fallback = await this.client.im.v1.message.reply({
               path: { message_id: address.replyToMessageId },
-              data: { msg_type: "text", content, reply_in_thread: false },
+              data: { ...body, reply_in_thread: false },
             });
             return { messageId: fallback?.data?.message_id ?? "" };
           }
@@ -805,7 +1380,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "text", content },
+        data: { receive_id: address.chatId, ...body },
       });
       return { messageId: res?.data?.message_id ?? "" };
     } catch (error) {
@@ -858,6 +1433,108 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
+  private async uploadOutboundImage(source: OutboundImageSource): Promise<string> {
+    let prepared: { stream: Readable; cleanup?: () => void };
+    try {
+      prepared = await prepareFeishuOutboundImageStream(source);
+    } catch (error) {
+      throw markFeishuReplyNotDispatched(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    try {
+      const res = (await this.client.im.v1.image.create({
+        data: {
+          image_type: "message",
+          image: prepared.stream as unknown as Buffer,
+        },
+      })) as {
+        code?: number;
+        msg?: string;
+        image_key?: string;
+        data?: { image_key?: string };
+      } | null;
+      if (res && typeof res.code === "number" && res.code !== 0) {
+        throw new Error(`飞书接口错误 (${res.code})：${res.msg ?? "上传图片失败"}`);
+      }
+      const imageKey = res?.image_key?.trim() || res?.data?.image_key?.trim() || "";
+      if (!imageKey) {
+        throw new Error("上传飞书图片失败：飞书接口未返回 image_key。");
+      }
+      return imageKey;
+    } catch (error) {
+      const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 99991672 || code === 234009 || detail.includes("99991672") || detail.includes("im:resource")) {
+        throw markFeishuReplyNotDispatched(
+          new Error(
+            `飞书应用缺少上传图片权限（im:resource），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+          ),
+        );
+      }
+      if (code === 234007) {
+        throw markFeishuReplyNotDispatched(
+          new Error(`飞书应用未开启机器人能力，无法上传图片。原始错误：${detail}`),
+        );
+      }
+      if (code === 234001) {
+        throw markFeishuReplyNotDispatched(
+          new Error(
+            `飞书图片上传参数或格式校验失败（请确认图片不超过 10 MB，格式为 JPG/PNG/WEBP/GIF/BMP/ICO/TIFF/HEIC 且分辨率未超限）。原始错误：${detail}`,
+          ),
+        );
+      }
+      if (error instanceof Error && (error.message.startsWith("发送飞书图片失败") || error.message.startsWith("上传飞书图片失败"))) {
+        throw markFeishuReplyNotDispatched(error);
+      }
+      throw markFeishuReplyNotDispatched(new Error(`上传飞书图片失败：${detail}`));
+    } finally {
+      prepared.cleanup?.();
+    }
+  }
+
+  async sendImage(
+    address: ChannelAddress,
+    image: OutboundImageSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; imageKey: string }> {
+    const imageKey = await this.uploadOutboundImage(image);
+    const content = JSON.stringify({ image_key: imageKey });
+    try {
+      if (address.replyToMessageId) {
+        const replyInThread = opts?.replyInThread ?? address.inThread === true;
+        try {
+          const res = await this.client.im.v1.message.reply({
+            path: { message_id: address.replyToMessageId },
+            data: {
+              msg_type: "image",
+              content,
+              reply_in_thread: replyInThread,
+            },
+          });
+          return { messageId: res?.data?.message_id ?? "", imageKey };
+        } catch (err) {
+          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
+          if (replyInThread && code === 230072) {
+            const fallback = await this.client.im.v1.message.reply({
+              path: { message_id: address.replyToMessageId },
+              data: { msg_type: "image", content, reply_in_thread: false },
+            });
+            return { messageId: fallback?.data?.message_id ?? "", imageKey };
+          }
+          throw err;
+        }
+      }
+      const res = await this.client.im.v1.message.create({
+        params: { receive_id_type: "chat_id" },
+        data: { receive_id: address.chatId, msg_type: "image", content },
+      });
+      return { messageId: res?.data?.message_id ?? "", imageKey };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
   async patchCard(cardMessageId: string, card: OutboundCardSpec): Promise<void> {
     try {
       await this.client.im.v1.message.patch({
@@ -903,18 +1580,26 @@ export class FeishuIMAdapter implements IMChannelAdapter {
 
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec },
-  ): Promise<{ messageId: string }> {
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
+  ): Promise<{ messageId: string; imageKey?: string }> {
+    let uploadedImageKey: string | undefined;
+    if (payload.image) {
+      uploadedImageKey = await this.uploadOutboundImage(payload.image);
+    }
     try {
-      const msgType = payload.card ? "interactive" : "text";
-      const content = payload.card
-        ? JSON.stringify(buildFeishuCardJson(payload.card))
-        : JSON.stringify({ text: payload.text ?? "" });
+      const body = payload.card
+        ? { msg_type: "interactive", content: JSON.stringify(buildFeishuCardJson(payload.card)) }
+        : uploadedImageKey
+          ? { msg_type: "image", content: JSON.stringify({ image_key: uploadedImageKey }) }
+          : feishuMessageBody(payload.text ?? "");
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "open_id" },
-        data: { receive_id: platformUserId, msg_type: msgType, content },
+        data: { receive_id: platformUserId, ...body },
       });
-      return { messageId: res?.data?.message_id ?? "" };
+      return {
+        messageId: res?.data?.message_id ?? "",
+        ...(uploadedImageKey ? { imageKey: uploadedImageKey } : {}),
+      };
     } catch (error) {
       throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
     }
@@ -964,27 +1649,55 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
-  async readInboundMessage(messageId: string): Promise<InboundMessageDetail> {
+  private async fetchMessageItems(messageId: string): Promise<FeishuApiMessageItem[]> {
+    const result = await this.client.im.v1.message.get({
+      path: { message_id: messageId },
+      params: {
+        user_id_type: "open_id",
+        card_msg_content_type: "user_card_content",
+        with_sender_name: true,
+      },
+    });
+    if (result.code !== undefined && result.code !== 0) {
+      throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
+    }
+    return (result.data?.items ?? []) as FeishuApiMessageItem[];
+  }
+
+  async readInboundMessage(
+    messageId: string,
+    options?: ReadInboundMessageOptions,
+  ): Promise<InboundMessageDetail> {
     const trimmed = messageId.trim();
     if (!trimmed) {
       throw new Error("读取飞书消息失败：缺少 message_id。");
     }
     try {
-      const result = await this.client.im.v1.message.get({
-        path: { message_id: trimmed },
-        params: { card_msg_content_type: "user_card_content" },
-      });
-      if (result.code !== undefined && result.code !== 0) {
-        throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
-      }
+      const items = await this.fetchMessageItems(trimmed);
       const item =
-        result.data?.items?.find((entry) => entry.message_id === trimmed) ??
-        result.data?.items?.[0];
+        items.find((entry) => entry.message_id === trimmed) ??
+        items[0];
       if (!item) {
         throw new Error("飞书未返回该消息内容。");
       }
       const messageType = typeof item.msg_type === "string" ? item.msg_type : "unknown";
       const rawContent = typeof item.body?.content === "string" ? item.body.content : "";
+      if (messageType === "merge_forward") {
+        const expanded = await formatFeishuMergeForwardMessages({
+          rootMessageId: trimmed,
+          items,
+          ...(this.botOpenId ? { botOpenId: this.botOpenId } : {}),
+          ...(this.botName ? { botName: this.botName } : {}),
+          ...(options?.resolveSenderName ? { resolveSenderName: options.resolveSenderName } : {}),
+          loadNestedItems: (nestedId) => this.fetchMessageItems(nestedId),
+        });
+        return {
+          messageId: trimmed,
+          messageType,
+          text: expanded.text,
+          attachments: expanded.attachments,
+        };
+      }
       if (messageType === "interactive") {
         if (!rawContent) {
           return {
@@ -1005,7 +1718,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       return {
         messageId: trimmed,
         messageType,
-        text: parsed.text,
+        text: applyFeishuApiMentions(parsed.text, item.mentions),
         attachments: parsed.attachments.map((att) => ({
           ...att,
           platformMessageId: trimmed,

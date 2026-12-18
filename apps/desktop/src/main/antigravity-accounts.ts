@@ -1,3 +1,4 @@
+import { canReuseDispatchQuota } from "./dispatch-quota-refresh";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
@@ -29,7 +30,11 @@ import type {
   AntigravityModelCatalog,
   AntigravityQuotaChange,
 } from "../shared/ipc";
-import { parseAntigravityQuota, parseCachedAntigravityQuota } from "./antigravity-quota";
+import {
+  parseAntigravityAcpUsageMarkdown,
+  parseAntigravityQuota,
+  parseCachedAntigravityQuota,
+} from "./antigravity-quota";
 import { readCliVersionOutputAsync } from "./packaged-runtime-executables";
 
 export interface AntigravitySecretCodec {
@@ -93,6 +98,7 @@ const STORAGE_MARKER = "Using file-based token storage because AGY_CLI_FORCE_FIL
 const execFileAsync = promisify(execFile);
 
 const MAX_RETAINED_MORI_LOG_FILES = 24;
+const ANTIGRAVITY_POST_USAGE_QUOTA_COOLDOWN_MS = 3 * 60_000;
 const INSTALL_AGY_ERROR = "Install the Antigravity CLI (agy).";
 const WINDOWS_DEFAULT_PATHEXT = [".EXE", ".CMD", ".BAT", ".COM"] as const;
 const WINDOWS_PASSTHROUGH_ENV_KEYS = [
@@ -337,6 +343,14 @@ export function resolveAntigravityPosixBrowserOpener(platform: NodeJS.Platform =
   return platform === "darwin" ? "open" : "xdg-open";
 }
 
+// Newer agy versions serve the ACP sign-in page from their own loopback server.
+export function isAntigravityAcpOnboardingUrl(url: URL): boolean {
+  return url.protocol === "http:" && url.hostname === "127.0.0.1" && Boolean(url.port) &&
+    !url.username && !url.password && url.pathname === "/onboarding" && !url.hash &&
+    url.searchParams.size === 2 && url.searchParams.get("login") === "true" &&
+    url.searchParams.get("acpOnboarding") === "1";
+}
+
 type Login = {
   id: string;
   status: AntigravityLoginStatus;
@@ -351,6 +365,8 @@ export class AntigravityAccounts {
   private readonly saving = new Set<string>();
   private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
   private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
+  private readonly warmQuotaRefreshInFlight = new Set<string>();
+  private readonly lastWarmQuotaRefreshAttemptAt = new Map<string, number>();
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogRefreshes = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogCache = new Map<string, AntigravityModelCatalog>();
@@ -368,6 +384,7 @@ export class AntigravityAccounts {
       },
     ) => Promise<{ close: () => Promise<void> }>,
     private readonly secretCodec?: AntigravitySecretCodec,
+    private readonly queryWarmAcpUsage?: (accountId: string, loginGeneration: string) => Promise<string | undefined>,
   ) {}
 
   private accountDir(id: unknown): string {
@@ -972,6 +989,8 @@ export class AntigravityAccounts {
       return undefined;
     }
     if (!parsed) return undefined;
+    const latest = this.quotaCache.get(key);
+    if (latest) return latest;
     this.quotaCache.set(key, parsed);
     return parsed;
   }
@@ -991,7 +1010,7 @@ export class AntigravityAccounts {
     }
   }
 
-  async queryQuota(id: unknown, force = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
+  async queryQuota(id: unknown, force: boolean | "dispatch" = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     const generation = await this.assertReady(id);
     if (expectedGeneration !== undefined && generation !== expectedGeneration) {
@@ -1000,9 +1019,12 @@ export class AntigravityAccounts {
     const key = JSON.stringify([id, generation]);
     const existing = this.quotaRequests.get(key);
     if (existing) return existing;
-    if (!force) {
+    if (force !== true) {
       const cached = await this.readCachedQuota(id, generation);
-      if (cached) return cached;
+      // Another dispatch or a manual refresh may have started while reading the disk cache.
+      const pending = this.quotaRequests.get(key);
+      if (pending) return pending;
+      if (cached && (force === false || canReuseDispatchQuota(cached))) return cached;
     }
     const request = this.readQuota(id, generation).then(async quota => {
       this.quotaCache.set(key, quota);
@@ -1017,10 +1039,60 @@ export class AntigravityAccounts {
     return request;
   }
 
+  /**
+   * Silent post-turn quota refresh triggered after an Antigravity turn records billed usage.
+   * Uses ONLY an already-warm idle ACP >= 1.5.31 `/usage` session with a 3-minute per-account
+   * cooldown, never spawns cold `agy usage --json`, and never surfaces background errors to UI.
+   */
+  async refreshQuotaAfterUsage(
+    id: unknown,
+    expectedGeneration?: string,
+    options?: { cooldownMs?: number; now?: number },
+  ): Promise<AntigravityAccountQuota | undefined> {
+    if (!this.queryWarmAcpUsage || !isAntigravityAccountId(id)) return undefined;
+    let generation: string;
+    try {
+      generation = await this.assertReady(id);
+    } catch {
+      return undefined;
+    }
+    if (expectedGeneration !== undefined && generation !== expectedGeneration) return undefined;
+
+    const key = JSON.stringify([id, generation]);
+    if (this.quotaRequests.has(key) || this.warmQuotaRefreshInFlight.has(key)) return undefined;
+
+    const cooldownMs = options?.cooldownMs ?? ANTIGRAVITY_POST_USAGE_QUOTA_COOLDOWN_MS;
+    const now = options?.now ?? Date.now();
+    const cached = await this.readCachedQuota(id, generation);
+    const lastAttemptAt = this.lastWarmQuotaRefreshAttemptAt.get(key) ?? 0;
+    const lastActivityAt = Math.max(cached?.fetchedAt ?? 0, lastAttemptAt);
+    if (lastActivityAt > 0 && now - lastActivityAt < cooldownMs) return undefined;
+
+    this.warmQuotaRefreshInFlight.add(key);
+    this.lastWarmQuotaRefreshAttemptAt.set(key, now);
+    try {
+      const markdown = await this.queryWarmAcpUsage(id, generation);
+      if (typeof markdown !== "string" || !markdown.trim()) return undefined;
+      const quota = parseAntigravityAcpUsageMarkdown(markdown, options?.now ?? Date.now());
+      await this.assertThreadReady(id, generation);
+      this.quotaCache.set(key, quota);
+      await this.writeCachedQuota(id, generation, quota);
+      this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
+      return quota;
+    } catch {
+      return undefined;
+    } finally {
+      this.warmQuotaRefreshInFlight.delete(key);
+    }
+  }
+
   private clearQuotaState(id: string): void {
     const prefix = `${JSON.stringify([id]).slice(0, -1)},`;
     for (const key of this.quotaCache.keys()) {
       if (key.startsWith(prefix)) this.quotaCache.delete(key);
+    }
+    for (const key of this.lastWarmQuotaRefreshAttemptAt.keys()) {
+      if (key.startsWith(prefix)) this.lastWarmQuotaRefreshAttemptAt.delete(key);
     }
     this.clearModelCatalogCache(id);
   }
@@ -1033,6 +1105,20 @@ export class AntigravityAccounts {
   }
 
   private async readQuota(id: string, generation: string): Promise<AntigravityAccountQuota> {
+    if (this.queryWarmAcpUsage) {
+      await this.assertThreadReady(id, generation);
+      try {
+        const markdown = await this.queryWarmAcpUsage(id, generation);
+        if (typeof markdown === "string" && markdown.trim()) {
+          const parsed = parseAntigravityAcpUsageMarkdown(markdown, Date.now());
+          await this.assertThreadReady(id, generation);
+          return parsed;
+        }
+      } catch {
+        // Fall back to `agy usage --json` when no warm ACP session is usable or output is unparseable.
+      }
+      await this.assertThreadReady(id, generation);
+    }
     const executable = await findAntigravityExecutableAsync();
     if (!executable) throw new Error(INSTALL_AGY_ERROR);
     const profile = await this.profile(id);
@@ -1079,6 +1165,19 @@ export class AntigravityAccounts {
     } finally {
       await fs.rm(home, { recursive: true, force: true });
     }
+  }
+
+  /** Local-only lookup for a Harness switch. Never starts a CLI or refreshes credentials/catalogs. */
+  async readCachedHarnessModels(id: unknown, loginGeneration?: unknown): Promise<AntigravityModelCatalog | null> {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    const generation = await this.assertReady(id);
+    if (typeof loginGeneration === "string" && loginGeneration !== generation) return null;
+    const cacheFile = this.modelCatalogCacheFile(id, generation);
+    const cached = this.catalogCache.get(cacheFile) ?? await this.readModelCatalogCache(cacheFile);
+    if (!cached?.modelId || !cached.models.some((model) => model.id === cached.modelId)) return null;
+    await this.assertThreadReady(id, generation);
+    this.catalogCache.set(cacheFile, cached);
+    return cached;
   }
 
   async listModels(id: unknown, modelId?: unknown, force = false): Promise<AntigravityModelCatalog> {
@@ -1410,12 +1509,6 @@ export class AntigravityAccounts {
             .catch(() => { throw new Error("Google browser authorization did not complete."); }),
           (async () => {
             const url = await this.waitForBrowserAuthorizationUrl(urlFile, browserSignal);
-            const redirect = URL.parse(url.searchParams.get("redirect_uri") ?? "");
-            if (!redirect || redirect.protocol !== "http:" || !redirect.port ||
-              !["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname) || redirect.username || redirect.password ||
-              !url.searchParams.get("state")) {
-              throw new Error("Antigravity did not provide a valid local authorization callback.");
-            }
             if (!this.openCloakAuthSession) {
               throw new Error("CloakBrowser 授权服务尚未就绪。");
             }
@@ -1585,8 +1678,20 @@ export class AntigravityAccounts {
         throw error;
       });
       if (args !== undefined) {
-        const candidate = args.split("\n").find(arg => arg.startsWith("https://accounts.google.com/"));
-        return new URL(this.authorizationUrl(candidate));
+        const argv = args.split("\n");
+        for (const arg of argv) {
+          const url = URL.parse(arg);
+          if (url && isAntigravityAcpOnboardingUrl(url)) return url;
+        }
+        const candidate = argv.find(arg => arg.startsWith("https://accounts.google.com/"));
+        const url = new URL(this.authorizationUrl(candidate));
+        const redirect = URL.parse(url.searchParams.get("redirect_uri") ?? "");
+        if (!redirect || redirect.protocol !== "http:" || !redirect.port ||
+          !["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname) || redirect.username || redirect.password ||
+          !url.searchParams.get("state")) {
+          throw new Error("Antigravity did not provide a valid local authorization callback.");
+        }
+        return url;
       }
       await delay(100, undefined, { signal });
     }

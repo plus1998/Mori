@@ -1,0 +1,87 @@
+/* The gateway diagram is presented on About Mori, not in editable gateway settings. */
+.gateway-arch {
+  & :is(.gateway-arch-accounts h3, .gateway-arch-diagram-title) {
+    align-self: flex-start;
+    margin: 0 0 10px;
+    color: var(--text-primary);
+    font-size: 14px;
+    font-weight: 550;
+    line-height: 20px;
+  }
+
+  & .gateway-arch-accounts {
+    width: 100%;
+    margin-top: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  & .gateway-arch-account {
+    padding: 5px 0;
+  }
+
+  & .gateway-arch-account h4 {
+    margin: 0 0 3px;
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 550;
+  }
+
+  & .gateway-arch-account p {
+    margin: 0 0 4px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 18px;
+    overflow-wrap: anywhere;
+  }
+
+  & :is(.gateway-arch-agent-name, .gateway-arch-core-title, .gateway-arch-upstream-title) {
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: inherit;
+  }
+
+  &
+    :is(
+      .gateway-arch-agent-protocol,
+      .gateway-arch-core-address,
+      .gateway-arch-core-label,
+      .gateway-arch-core-protocols code,
+      .gateway-arch-core-credential-label,
+      .gateway-arch-core-credential-value,
+      .gateway-arch-outbound-title,
+      .gateway-arch-upstream-list li,
+      .gateway-arch-upstream-hint,
+      .gateway-arch-notes li
+    ) {
+    font-size: 12px;
+    line-height: 16px;
+    letter-spacing: inherit;
+    overflow-wrap: anywhere;
+  }
+
+  & :is(.gateway-arch-core-label, .gateway-arch-core-credential-label) {
+    font-weight: 500;
+    text-transform: none;
+  }
+
+  & .gateway-arch-core {
+    box-sizing: border-box;
+    padding: 13px;
+    border-color: var(--border-subtle);
+    border-radius: 12px;
+    background: var(--card-surface-bg, var(--bg-elevated));
+    box-shadow: none;
+  }
+
+  & .gateway-arch-core-head {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+
+  & .gateway-arch-upstream {
+    box-sizing: border-box;
+    padding: 12px;
+    border-radius: 12px;
+  }
+}

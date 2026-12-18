@@ -5,12 +5,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAgentOrchestrationStore } from "../src/main/agent-orchestration-store";
 import { createProviderStore } from "../src/main/provider-store";
+import { testProviderCodec } from "./helpers/provider-secret-codec";
 
 test("removes legacy main config table after migrating defaults, projects, threads and schedules", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-main-config-migration-"));
   const filename = path.join(dir, "app.sqlite");
   try {
-    const providers = await createProviderStore(filename);
+    const providers = await createProviderStore(filename, testProviderCodec);
     const provider = providers.saveProvider({
       name: "Custom", baseUrl: "https://api.test", apiKey: "key", defaultModel: "m1", enabled: true,
     });
@@ -105,4 +106,37 @@ test("migrates the saved ChatGPT Login model and pins the active account", async
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test("legacy migration never picks an arbitrary endpoint or replaces a persisted candidate ID", async () => {
+  const { migrateMainAgentConfigs } = await import("../src/main/main-agent-config-migration");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE provider_candidate_models (id TEXT PRIMARY KEY, provider_id TEXT, model_id TEXT);
+      INSERT INTO provider_candidate_models VALUES ('chat', 'p', 'shared'), ('voice', 'p', 'shared'),
+        ('replacement', 'p', 'single');
+      CREATE TABLE main_agent_configs (id TEXT PRIMARY KEY, value_json TEXT);
+      CREATE TABLE threads (id TEXT PRIMARY KEY, runtime_config_json TEXT);
+    `);
+    for (const [id, modelId, candidateModelId] of [
+      ["ambiguous", "shared", undefined], ["explicit", "shared", "chat"],
+      ["stale", "single", "removed-id"], ["implicit", "single", undefined],
+    ] as const) {
+      const modelRef = { providerId: "p", modelId, candidateModelId };
+      db.prepare("INSERT INTO main_agent_configs VALUES (?, ?)").run(id, JSON.stringify({ modelRef }));
+      db.prepare("INSERT INTO threads VALUES (?, ?)").run(id, JSON.stringify({
+        orchestrationSelection: { mainAgentConfigId: id },
+        ...(id === "explicit" || id === "stale" ? { resolvedOrchestrationSnapshot: { mainAgent: { modelRef } } } : {}),
+      }));
+    }
+    migrateMainAgentConfigs(db);
+    const ref = (id: string) => JSON.parse(String(db.prepare(
+      "SELECT runtime_config_json FROM threads WHERE id=?",
+    ).get(id)?.runtime_config_json)).orchestrationSelection.mainModel;
+    expect(ref("ambiguous")).not.toHaveProperty("candidateModelId");
+    expect(ref("explicit").candidateModelId).toBe("chat");
+    expect(ref("stale").candidateModelId).toBe("removed-id");
+    expect(ref("implicit").candidateModelId).toBe("replacement");
+  } finally { db.close(); }
 });

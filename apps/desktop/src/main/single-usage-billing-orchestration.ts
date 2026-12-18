@@ -36,6 +36,7 @@ export interface SingleUsageBillingRequest {
   fillSdkPrimaryForSubagent?: boolean;
   routeRole?: RuntimeAgentRole;
   attributionPending?: boolean;
+  responseReportedModelId?: string;
   aliasModelId?: string;
   providerId?: string;
   /** Aggregate usage has no individual request sizes for long-context tier selection. */
@@ -102,6 +103,7 @@ export async function resolveSingleUsageBillingOrchestration(
     ...(request.observedAt !== undefined && { observedAt: request.observedAt }),
     ...(sourceReportedCostUsd !== undefined && { sourceReportedCostUsd }),
     ...(request.modelId && { modelId: request.modelId }),
+    ...(request.responseReportedModelId && { responseReportedModelId: request.responseReportedModelId }),
     ...(request.messageId && { messageId: request.messageId }),
     ...(request.runAttemptId && { runAttemptId: request.runAttemptId }),
     ...(request.plannerAgentId && { plannerAgentId: request.plannerAgentId }),

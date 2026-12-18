@@ -3,11 +3,13 @@ import path from "node:path";
 import type { CodexInjectHistoryOptions } from "@eco/runtime/codex-app-server-driver";
 import {
   buildContextHandoffEndpoint,
+  isSameHandoffHarness,
   type ContextHandoffDeliveryMode,
   type ContextHandoffDetailPayload,
   type ContextHandoffEndpoint,
   type PendingContextHandoffSummary,
 } from "../shared/thread-context-handoff";
+import type { PromptImageFileStore } from "./prompt-image-file-store";
 import type { ThreadSummary } from "../shared/ipc";
 import type { ConversationStore } from "./conversation-store";
 import {
@@ -20,6 +22,7 @@ import {
 
 export interface ThreadContextHandoffServiceDeps {
   conversationStore: ConversationStore;
+  imageStore?: Pick<PromptImageFileStore, "historicalImagePath">;
   resolveCurrentRunAttemptId(threadId: string): string | undefined;
   scheduleProjectionUpdated(threadId: string): void;
   emitThreadUpdated?(thread: ThreadSummary): void;
@@ -50,18 +53,30 @@ export type PrepareContextHandoffResult =
   | { kind: "deferred" }
   | { kind: "ready"; prepared: PreparedContextHandoff };
 
-function endpointDisplayName(endpoint: ContextHandoffEndpoint): string {
+function endpointDisplayName(
+  endpoint: ContextHandoffEndpoint,
+  options: { showAccount: boolean; source: boolean },
+): string {
   const base =
     endpoint.coreKind === "acp"
       ? endpoint.acpAgentId === "antigravity"
         ? "Antigravity"
-        : "Cursor"
+        : "Grok"
       : endpoint.coreKind === "claude"
         ? "Claude Code"
         : endpoint.coreKind === "codex"
           ? "Codex"
           : "Pi";
-  return endpoint.accountLabel ? `${base} (${endpoint.accountLabel})` : base;
+  if (!options.showAccount) return base;
+  let detail = endpoint.accountLabel?.trim();
+  if (!detail && endpoint.coreKind === "codex") {
+    if (endpoint.codexAuthMode === "login") detail = "ChatGPT";
+    if (endpoint.codexAuthMode === "api") detail = "API 提供商";
+  }
+  if (!detail && endpoint.coreKind === "acp") {
+    detail = options.source ? "原账号" : "新账号";
+  }
+  return detail ? `${base} (${detail})` : base;
 }
 
 export function formatContextHandoffMessage(input: {
@@ -70,8 +85,9 @@ export function formatContextHandoffMessage(input: {
   to: ContextHandoffEndpoint;
   reason?: string;
 }): string {
-  const fromName = endpointDisplayName(input.from);
-  const toName = endpointDisplayName(input.to);
+  const showAccount = isSameHandoffHarness(input.from, input.to);
+  const fromName = endpointDisplayName(input.from, { showAccount, source: true });
+  const toName = endpointDisplayName(input.to, { showAccount, source: false });
   if (input.stage === "failed") {
     return input.reason
       ? `${fromName} 的上下文交接至 ${toName} 失败：${input.reason}`
@@ -147,17 +163,26 @@ export class ThreadContextHandoffService {
     const excludedMessageIdSet = input.excludeMessageIds?.length
       ? new Set(input.excludeMessageIds)
       : undefined;
-    const filterCurrentTurnPrompt = (messages: typeof source.messages) => {
+    const prepareMessages = async (messages: typeof source.messages) => {
       let next = excludedMessageIdSet
         ? messages.filter((message) => !excludedMessageIdSet.has(message.messageId))
         : messages;
-      if (trimmedPrompt && next.length > 0) {
+      if (!excludedMessageIdSet && trimmedPrompt && next.length > 0) {
         const last = next.at(-1);
         if (last && last.role === "user" && last.body.trim() === trimmedPrompt) {
           next = next.slice(0, -1);
         }
       }
-      return next;
+      return Promise.all(next.map(async message => {
+        if (!message.images.length) return message;
+        const paths = await Promise.all(message.images.map(image => this.deps.imageStore?.historicalImagePath(image)));
+        const references = paths.map((filePath, index) =>
+          filePath
+            ? `[Historical image ${index + 1} path=${JSON.stringify(filePath)}]`
+            : `[Historical image ${index + 1} original unavailable]`,
+        );
+        return { ...message, body: [message.body, ...references].join("\n") };
+      }));
     };
     const effectiveLatestSeqFor = (
       filteredMessages: typeof source.messages,
@@ -177,7 +202,7 @@ export class ThreadContextHandoffService {
       return Math.min(rawLatestSeq, maxSeq);
     };
 
-    const filteredMessages = filterCurrentTurnPrompt(source.messages);
+    const filteredMessages = await prepareMessages(source.messages);
     let built = buildContextHandoff({
       threadId: input.thread.id,
       from: pending.from,
@@ -216,7 +241,7 @@ export class ThreadContextHandoffService {
         store.clearSdkSession(input.thread.id);
       }
       source = v2.readHandoffSourceItems(input.thread.id, 0);
-      const rebuiltMessages = filterCurrentTurnPrompt(source.messages);
+      const rebuiltMessages = await prepareMessages(source.messages);
       built = buildContextHandoff({
         threadId: input.thread.id,
         from: pending.from,

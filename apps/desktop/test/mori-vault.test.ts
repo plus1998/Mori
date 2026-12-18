@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { runProjectBash } from "../src/main/mori-assistant-bash";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -265,6 +266,20 @@ test("vault placeholder resolution blocks exfiltration tools, rejects inline bas
   expect(bashPrepared?.resolveEnv().env).toEqual({ MORI_VAULT_SITE_PWD: "P@ss/word+99!" });
 });
 
+function createVaultRuntime(root: string) {
+  return new MoriAssistantRuntime({
+    executable: "unused",
+    home: path.join(root, "home"),
+    cwd: path.join(root, "cwd"),
+    connection: { type: "custom", providerId: "custom", apiCompat: "openai_responses", gatewayBaseUrl: "http://127.0.0.1:1" },
+    resolveSystemProxy: async () => "DIRECT",
+    tools: MORI_ASSISTANT_TOOLS,
+    callTool: async () => ({}),
+    onText: () => {},
+    onActivity: () => {},
+  });
+}
+
 async function createServiceHarness(options: {
   callBrowserTool?: (name: string, args: Record<string, unknown>) => Promise<string>;
 } = {}) {
@@ -344,6 +359,7 @@ async function createServiceHarness(options: {
   });
 
   await service.initialize();
+  await fs.mkdir(service.workspacePath, { recursive: true });
   const threadId = "mori-vault-test-thread";
   const runId = "mori-vault-test-run";
   conversations.saveThread({
@@ -361,14 +377,6 @@ async function createServiceHarness(options: {
     activeThreadId: string;
     runId: string;
     runAbort: AbortController;
-    runtime: {
-      runProjectBash: (
-        cwd: string,
-        command: string,
-        signal: AbortSignal,
-        env?: Record<string, string>,
-      ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
-    };
     executeTool: (name: string, args: Record<string, unknown>, callId: string) => Promise<unknown>;
   };
   priv.activeThreadId = threadId;
@@ -441,15 +449,9 @@ test("MoriAssistantService approves placeholders without leaking plaintext, inje
 test("MoriAssistantService injects vaultKeys into mori_run_project_bash env without placing secrets in command text", async () => {
   const { service, conversations, threadId, priv } = await createServiceHarness();
   const bashInvocations: Array<{ command: string; env?: Record<string, string> }> = [];
-  priv.runtime = {
-    runProjectBash: async (_cwd, command, _signal, env) => {
-      bashInvocations.push({ command, ...(env ? { env } : {}) });
-      return {
-        exitCode: 0,
-        stdout: `token=${env?.MORI_VAULT_EGO_API_KEY ?? ""}`,
-        stderr: "",
-      };
-    },
+  service["deps"].runProjectBash = async (cwd, command, signal, env) => {
+    bashInvocations.push({ command, ...(env ? { env } : {}) });
+    return runProjectBash(cwd, command, signal, env);
   };
 
   await service.saveVaultEntry({
@@ -463,7 +465,7 @@ test("MoriAssistantService injects vaultKeys into mori_run_project_bash env with
   const output = (await priv.executeTool(
     "mori_run_project_bash",
     {
-      command: 'ego-browser auth --token "$MORI_VAULT_EGO_API_KEY"',
+      command: 'printf "token=%s" "$MORI_VAULT_EGO_API_KEY"',
       vaultKeys: ["ego_api_key"],
     },
     "call-bash-1",
@@ -471,13 +473,50 @@ test("MoriAssistantService injects vaultKeys into mori_run_project_bash env with
 
   expect(bashInvocations).toEqual([
     {
-      command: 'ego-browser auth --token "$MORI_VAULT_EGO_API_KEY"',
+      command: 'printf "token=%s" "$MORI_VAULT_EGO_API_KEY"',
       env: { MORI_VAULT_EGO_API_KEY: "ego_live_987654321" },
     },
   ]);
   expect(output.stdout).toBe("token=[已隐藏:vault:ego_api_key]");
   const record = conversations.conversationV2().findTool(threadId, "call-bash-1");
   expect(JSON.stringify(record)).not.toContain("ego_live_987654321");
+});
+
+test("ego-browser receives one approved script via stdin, with no vault values in argv, child env or logs", async () => {
+  const { service, conversations, threadId, priv } = await createServiceHarness();
+  const value = "probe'\"$()\n中文%\\end";
+  await service.saveVaultEntry({ key: "demo.key", name: "Demo", value, approvalMode: "always_ask" });
+  let calls = 0;
+  service["deps"].runProjectBash = async (cwd, command, signal, env) => {
+    calls++;
+    expect(command).not.toContain("probe");
+    // Simulate the CLI contract without requiring an installed browser.
+    const cli = `ego-browser() {
+      [[ "$#" == 1 && "$1" == nodejs ]] || return 2
+      node --input-type=module
+    }`;
+    const result = await runProjectBash(cwd, cli + "\n" + command, signal, env);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toBe(value);
+    return result;
+  };
+  const args = {
+    egoBrowserNodejs: true,
+    command: `if (process.env.MORI_EGO_VAULT_JSON) throw Error("unexpected env");
+console.log(JSON.stringify(await Promise.resolve(moriVault['demo.key'])));`,
+  };
+  await expect(priv.executeTool("mori_run_project_bash", args, "empty")).rejects.toThrow("vaultKeys");
+  const pending = priv.executeTool("mori_run_project_bash", { ...args, vaultKeys: ["demo.key"] }, "ego");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const { pendingInput } = await service.snapshot();
+  expect(pendingInput?.detail).toContain("ego-browser nodejs");
+  expect(pendingInput?.detail).not.toContain("probe");
+  expect(calls).toBe(0);
+  await service.respond(pendingInput!.id, "允许");
+  const output = await pending;
+  expect(calls).toBe(1);
+  expect(JSON.stringify(output)).toContain("[已隐藏:vault:demo.key]");
+  expect(JSON.stringify(conversations.conversationV2().findTool(threadId, "ego"))).not.toContain("probe");
 });
 
 test("mori_vault_request_save stores secrets directly without entering chat history and rejects chat/wechat text replies", async () => {
@@ -538,17 +577,7 @@ test("mori_vault_request_save stores secrets directly without entering chat hist
 test("MoriAssistantRuntime injects built-in vault instructions on both start and resume", async () => {
   const root = await tempDir();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const runtime = new MoriAssistantRuntime({
-    executable: "unused",
-    home: path.join(root, "home"),
-    cwd: path.join(root, "cwd"),
-    connection: { type: "custom", providerId: "custom", apiCompat: "openai_responses", gatewayBaseUrl: "http://127.0.0.1:1" },
-    resolveSystemProxy: async () => "DIRECT",
-    tools: MORI_ASSISTANT_TOOLS,
-    callTool: async () => ({}),
-    onText: () => {},
-    onActivity: () => {},
-  });
+  const runtime = createVaultRuntime(root);
 
   // Bypass process spawn by attaching a mock CodexAppServerClient directly.
   (runtime as unknown as { client: { isInitialized: boolean; request: (method: string, params: Record<string, unknown>) => Promise<unknown> } }).client = {
@@ -576,6 +605,7 @@ test("MoriAssistantRuntime injects built-in vault instructions on both start and
     expect(serialized).toContain("mcp__mori_tasks__mori_vault_list");
     expect(serialized).toContain("mcp__mori_tasks__mori_vault_request_save");
     expect(serialized).toContain("保险箱");
+    expect(serialized).toContain("egoBrowserNodejs=true");
   }
 });
 

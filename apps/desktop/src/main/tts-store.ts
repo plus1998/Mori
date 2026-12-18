@@ -9,9 +9,11 @@ import {
   defaultTtsModel,
   type GeneratedAudioFile,
   isTtsProvider,
+  isTtsVoiceCompatible,
   type ReadAloudSettingsInput,
   type ReadAloudSettingsSnapshot,
   resolveDoubaoTtsEndpoint,
+  type TtsApiCompat,
   type TtsArtifact,
   type TtsArtifactStatus,
   type TtsProfileSaveInput,
@@ -20,6 +22,13 @@ import {
   type TtsSettingsSnapshot,
   type TtsToolInput,
 } from "../shared/tts";
+import type { MediaCandidateService } from "./media-candidates";
+import {
+  legacyTtsProtocol,
+  normalizeTtsEndpoint,
+  ttsCandidateConfig,
+  ttsRouteFingerprint,
+} from "./tts-candidates";
 
 export const DEFAULT_TTS_PROFILE_ID = "00000000-0000-4000-8000-000000000003";
 
@@ -35,10 +44,21 @@ interface ProfileRow {
   provider: string;
   baseUrl: string;
   model: string;
+  candidate_model_id: string | null;
+  candidate_detached: number;
   encrypted_api_key: string;
   read_aloud_voice: string;
   read_aloud_style: string;
   created_at: string;
+  updated_at: string;
+}
+
+interface ReaderRow {
+  profile_id: string | null;
+  candidate_model_id: string | null;
+  route_fingerprint: string;
+  voice: string;
+  style: string;
   updated_at: string;
 }
 
@@ -62,6 +82,11 @@ interface ArtifactRow {
 }
 
 export interface TtsClientConfig {
+  candidateModelId?: string;
+  providerId?: string;
+  providerName?: string;
+  apiCompat?: TtsApiCompat;
+  proxyUrl?: string;
   profileId: string;
   profileName: string;
   provider: TtsProvider;
@@ -75,10 +100,14 @@ export interface TtsProfileSecret {
   apiKey: string;
 }
 
-export async function createTtsStore(dbPath: string, secretCodec?: TtsSecretCodec): Promise<TtsStore> {
+export async function createTtsStore(
+  dbPath: string,
+  secretCodec?: TtsSecretCodec,
+  candidates?: MediaCandidateService,
+): Promise<TtsStore> {
   await fs.mkdir(path.dirname(dbPath), { recursive: true });
   const sqlite = await import("node:sqlite");
-  const store = new TtsStore(new sqlite.DatabaseSync(dbPath), secretCodec);
+  const store = new TtsStore(new sqlite.DatabaseSync(dbPath), secretCodec, candidates);
   store.initialize();
   return store;
 }
@@ -87,6 +116,7 @@ export class TtsStore {
   constructor(
     private readonly db: DatabaseSyncType,
     private readonly secretCodec?: TtsSecretCodec,
+    private readonly candidates?: MediaCandidateService,
   ) {}
 
   initialize(): void {
@@ -141,6 +171,12 @@ export class TtsStore {
       const columns = this.db.prepare("PRAGMA table_info(tts_profiles)").all() as unknown as {
         name: string;
       }[];
+      if (!columns.some((column) => column.name === "candidate_model_id")) {
+        this.db.exec("ALTER TABLE tts_profiles ADD COLUMN candidate_model_id TEXT");
+      }
+      if (!columns.some((column) => column.name === "candidate_detached")) {
+        this.db.exec("ALTER TABLE tts_profiles ADD COLUMN candidate_detached INTEGER NOT NULL DEFAULT 0");
+      }
       if (!columns.some((column) => column.name === "read_aloud_voice")) {
         this.db.exec("ALTER TABLE tts_profiles ADD COLUMN read_aloud_voice TEXT NOT NULL DEFAULT ''");
         this.db.exec(
@@ -173,12 +209,12 @@ export class TtsStore {
         )
         .run(
           DEFAULT_TTS_PROFILE_ID,
-          "Gemini 3.8 Flash TTS",
+          this.candidates ? "Speech" : "Gemini 3.8 Flash TTS",
           "gemini",
-          defaultTtsEndpoint("gemini"),
-          defaultTtsModel("gemini"),
-          defaultReadAloudVoice("gemini"),
-          DEFAULT_READ_ALOUD_STYLE,
+          this.candidates ? "" : defaultTtsEndpoint("gemini"),
+          this.candidates ? "" : defaultTtsModel("gemini"),
+          this.candidates ? "" : defaultReadAloudVoice("gemini"),
+          this.candidates ? "" : DEFAULT_READ_ALOUD_STYLE,
           now,
           now,
         );
@@ -216,6 +252,26 @@ export class TtsStore {
         SELECT 1, p.id, p.read_aloud_voice, p.read_aloud_style, p.updated_at
         FROM tts_profiles p JOIN tts_settings s ON s.active_profile_id = p.id WHERE s.singleton = 1;
     `);
+    const readerColumns = this.db.prepare("PRAGMA table_info(tts_read_aloud_settings)").all() as unknown as {
+      name: string;
+    }[];
+    if (!readerColumns.some((column) => column.name === "candidate_model_id")) {
+      this.db.exec("ALTER TABLE tts_read_aloud_settings ADD COLUMN candidate_model_id TEXT");
+    }
+    if (!readerColumns.some((column) => column.name === "route_fingerprint")) {
+      this.db.exec(
+        "ALTER TABLE tts_read_aloud_settings ADD COLUMN route_fingerprint TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    this.migrateCandidates();
+    this.archiveInactiveProfiles();
+  }
+
+  private archiveInactiveProfiles(): void {
+    if (!this.candidates) return;
+    this.db.prepare(`UPDATE tts_profiles SET candidate_model_id = NULL, candidate_detached = 1
+      WHERE id <> (SELECT active_profile_id FROM tts_settings WHERE singleton = 1)
+        AND (candidate_model_id IS NOT NULL OR candidate_detached = 0)`).run();
   }
 
   /** SQLite cannot alter CHECK constraints: rebuild tts_profiles to accept the doubao provider. */
@@ -249,14 +305,155 @@ export class TtsStore {
     }
   }
 
+  private migrateCandidates(): void {
+    if (!this.candidates) return;
+    // No remote requests and no write transaction held across the catalog's own SQLite connection.
+    // Encrypted legacy fields are left untouched for explicit recovery, never for request fallback.
+    const { active_profile_id: generationId } = this.requireSettingsRow();
+    const reader = this.readReadAloudSettingsRow();
+    const readerLegacyId = reader.candidate_model_id ? null : reader.profile_id;
+    const rows = this.db
+      .prepare(`SELECT * FROM tts_profiles
+        WHERE candidate_model_id IS NULL AND candidate_detached = 0 AND encrypted_api_key <> ''
+          AND (id = ? OR id = ?) ORDER BY id`)
+      .all(generationId, readerLegacyId) as unknown as ProfileRow[];
+    for (const row of rows) {
+      try {
+        const provider = normalizeProvider(row.provider);
+        const modelId = normalizeModel(row.model);
+        const apiCompat = legacyTtsProtocol(provider, modelId);
+        const endpoint = normalizeTtsEndpoint(
+          provider === "doubao" ? resolveDoubaoTtsEndpoint(row.baseUrl, modelId) : row.baseUrl,
+        );
+        const apiKey = this.decryptStoredApiKey(row.encrypted_api_key);
+        if (!apiKey.trim()) throw new Error("语音服务商凭据为空。");
+        const candidateModelId = this.candidates.migrate({
+          feature: "tts",
+          profileId: row.id,
+          name: row.name,
+          endpoint,
+          modelId,
+          apiCompat,
+          apiKey,
+          capabilities: ["tts"],
+        });
+        const config = this.resolveCandidate(candidateModelId, row);
+        if (
+          config.apiCompat !== apiCompat ||
+          config.baseUrl !== endpoint ||
+          config.model !== modelId ||
+          config.apiKey !== apiKey
+        ) {
+          throw new Error("语音模型迁移校验失败。");
+        }
+        this.transaction(() => {
+          if (row.id === generationId) {
+            this.db
+              .prepare(
+                "UPDATE tts_profiles SET candidate_model_id = ? WHERE id = ? AND candidate_model_id IS NULL",
+              )
+              .run(candidateModelId, row.id);
+          }
+          // Copy the reader binding only once, for its old selected profile. Later profile edits
+          // or changes of the active generation model must NOT change the read-aloud destination.
+          this.db
+            .prepare(
+              "UPDATE tts_read_aloud_settings SET candidate_model_id = ?, route_fingerprint = ? WHERE profile_id = ? AND candidate_model_id IS NULL",
+            )
+            .run(candidateModelId, ttsRouteFingerprint(config), row.id);
+        });
+        this.candidates.markBound("tts", row.id, candidateModelId);
+      } catch {
+        // No decoder/provider exception text in the journal or snapshots.
+        this.candidates.markPending("tts", row.id);
+      }
+    }
+  }
+
+  private transaction(fn: () => void): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      fn();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private resolveCandidate(
+    id: unknown,
+    profile?: { id: string; name: string },
+  ): ReturnType<typeof ttsCandidateConfig> {
+    if (typeof id !== "string" || !id.trim()) {
+      throw new Error("请先选择支持语音合成的候选模型。");
+    }
+    if (!this.candidates) throw new Error("语音候选服务不可用，请重新启动 Mori。");
+    const route = this.candidates.resolve(id, "tts");
+    if (route.candidateModelId !== id) throw new Error("语音候选模型绑定不匹配，请重新选择。");
+    return ttsCandidateConfig(route, profile);
+  }
+
+  private saveCandidateProfile(
+    id: string,
+    name: string,
+    input: TtsProfileSaveInput,
+    existing: ProfileRow | undefined,
+  ): TtsProfileSnapshot {
+    if (input.apiKey !== undefined) throw new Error("请在服务商设置中管理 API Key。");
+    if (!existing && input.id) throw new Error("语音合成配置已删除，请刷新重试。");
+    const settings = this.requireSettingsRow();
+    if (!existing || settings.active_profile_id !== id) {
+      throw new Error("只能配置当前选用的语音合成模型。");
+    }
+    if (input.disconnect === true) {
+      if (!existing?.candidate_model_id || existing.candidate_model_id !== input.candidateModelId) {
+        throw new Error("语音绑定已改变，请刷新重试。");
+      }
+      if (settings.enabled) {
+        throw new Error("请先关闭语音合成，再解除当前模型的绑定。");
+      }
+      // A deliberately detached legacy row must not be imported again on restart.
+      this.db
+        .prepare(
+          "UPDATE tts_profiles SET candidate_model_id = NULL, candidate_detached = 1, updated_at = ? WHERE id = ?",
+        )
+        .run(new Date().toISOString(), id);
+      return this.toProfileSnapshot(this.readProfile(id));
+    }
+    const config = this.resolveCandidate(input.candidateModelId);
+    const duplicate = this.db
+      .prepare("SELECT id FROM tts_profiles WHERE name = ? COLLATE NOCASE AND id <> ?")
+      .get(name, id);
+    if (duplicate) throw new Error(`语音生成 Profile 名称已存在：${name}`);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        "UPDATE tts_profiles SET name = ?, candidate_model_id = ?, candidate_detached = 0, updated_at = ? WHERE id = ?",
+      )
+      .run(name, config.candidateModelId, now, id);
+    if (existing?.encrypted_api_key && !existing.candidate_model_id && !existing.candidate_detached) {
+      this.candidates?.markBound("tts", id, config.candidateModelId);
+    }
+    return this.toProfileSnapshot(this.readProfile(id));
+  }
+
+  isGenerationEnabled(): boolean {
+    return this.requireSettingsRow().enabled === 1;
+  }
+
+  isGenerationAvailable(): boolean {
+    try {
+      this.getGenerationClientConfig();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   getSettings(): TtsSettingsSnapshot {
     const settings = this.requireSettingsRow();
-    const profiles = this.db
-      .prepare(
-        `SELECT id, name, provider, baseUrl, model, encrypted_api_key, read_aloud_voice, read_aloud_style, created_at, updated_at
-         FROM tts_profiles ORDER BY name COLLATE NOCASE, created_at, id`,
-      )
-      .all() as unknown as ProfileRow[];
+    const profiles = this.listProfileRows();
     return {
       enabled: settings.enabled === 1,
       activeProfileId: settings.active_profile_id,
@@ -269,7 +466,7 @@ export class TtsStore {
     enabled: boolean,
     options?: { /** Cloud sync may flip enabled before secrets are applied. */ skipApiKeyCheck?: boolean },
   ): TtsSettingsSnapshot {
-    if (enabled && !options?.skipApiKeyCheck) this.getActiveClientConfig();
+    if (enabled && (this.candidates || !options?.skipApiKeyCheck)) this.getActiveClientConfig();
     this.db
       .prepare("UPDATE tts_settings SET enabled = ?, updated_at = ? WHERE singleton = 1")
       .run(enabled ? 1 : 0, new Date().toISOString());
@@ -279,11 +476,20 @@ export class TtsStore {
   saveProfile(input: TtsProfileSaveInput): TtsProfileSnapshot {
     const id = input.id ? normalizeUuid(input.id) : randomUUID();
     const name = normalizeName(input.name);
+    const existing = this.readProfileOptional(id);
+    if (
+      this.candidates ||
+      existing?.candidate_model_id ||
+      existing?.candidate_detached ||
+      input.candidateModelId !== undefined ||
+      input.disconnect
+    ) {
+      return this.saveCandidateProfile(id, name, input, existing);
+    }
     const provider = normalizeProvider(input.provider);
     const model = normalizeModel(input.model);
-    const endpoint = normalizeEndpoint(input.baseUrl);
+    const endpoint = normalizeTtsEndpoint(input.baseUrl);
     const baseUrl = provider === "doubao" ? resolveDoubaoTtsEndpoint(endpoint, model) : endpoint;
-    const existing = this.readProfileOptional(id);
     const duplicate = this.db
       .prepare("SELECT id FROM tts_profiles WHERE name = ? COLLATE NOCASE AND id <> ?")
       .get(name, id) as { id: string } | undefined;
@@ -323,12 +529,15 @@ export class TtsStore {
     },
   ): TtsSettingsSnapshot {
     const profile = this.readProfile(normalizeUuid(id));
-    if (!options?.skipApiKeyCheck) {
+    if (this.candidates || !options?.skipApiKeyCheck) {
       this.requireClientConfig(profile);
     }
-    this.db
-      .prepare("UPDATE tts_settings SET active_profile_id = ?, updated_at = ? WHERE singleton = 1")
-      .run(profile.id, new Date().toISOString());
+    this.transaction(() => {
+      this.db
+        .prepare("UPDATE tts_settings SET active_profile_id = ?, updated_at = ? WHERE singleton = 1")
+        .run(profile.id, new Date().toISOString());
+      this.archiveInactiveProfiles();
+    });
     return this.getSettings();
   }
 
@@ -353,54 +562,149 @@ export class TtsStore {
     return this.requireClientConfig(this.readProfile(settings.active_profile_id));
   }
 
+  /** Resolve only the active candidate, once, for both the explicit tool and MCP. */
+  getGenerationClientConfig(expected?: { profileId?: string; profileUpdatedAt?: string }): TtsClientConfig {
+    const settings = this.requireSettingsRow();
+    if (!settings.enabled) throw new Error("语音生成集成已关闭。");
+    const row = this.readProfile(settings.active_profile_id);
+    const config = this.requireClientConfig(row);
+    if (
+      (expected?.profileId && expected.profileId !== row.id) ||
+      (expected?.profileUpdatedAt && expected.profileUpdatedAt !== this.profileVersion(row, config))
+    ) {
+      throw new Error("生成配置已改变，请刷新工具后重试。");
+    }
+    return config;
+  }
+
+  private profileVersion(row: ProfileRow, config: TtsClientConfig): string {
+    return config.candidateModelId ? `${row.updated_at}:${ttsRouteFingerprint(config)}` : row.updated_at;
+  }
+
   getReadAloudSettings(): ReadAloudSettingsSnapshot {
     const reader = this.readReadAloudSettingsRow();
-    return {
-      profileId: reader.profile_id ?? "",
-      voice: reader.voice,
-      style: reader.style,
-      profiles: this.getSettings().profiles.map(({ id, name, provider, model, hasApiKey }) => ({
+    const useCatalog = Boolean(this.candidates || reader.candidate_model_id);
+    const profiles = (useCatalog ? [] : this.listProfileRows()).map((preset) => {
+      const { id, name, provider, model, hasApiKey, candidateModelId, apiCompat } =
+        this.toProfileSnapshot(preset);
+      return {
         id,
         name,
         provider,
         model,
         hasApiKey,
-      })),
+        ...(candidateModelId ? { candidateModelId } : {}),
+        ...(apiCompat ? { apiCompat } : {}),
+        ...(candidateModelId ? { voice: preset.read_aloud_voice, style: preset.read_aloud_style } : {}),
+      };
+    });
+    const snapshot: ReadAloudSettingsSnapshot = {
+      // A legacy profile can still label old output; online reading has one independent selection.
+      profileId: useCatalog ? "" : reader.profile_id ?? "",
+      voice: reader.voice,
+      style: reader.style,
+      profiles,
     };
+    if (!useCatalog) return snapshot;
+
+    snapshot.candidateModelId = reader.candidate_model_id ?? "";
+    if (!reader.candidate_model_id) return snapshot;
+    try {
+      const config = this.resolveCandidate(reader.candidate_model_id);
+      snapshot.model = config.model;
+      if (config.apiCompat) snapshot.apiCompat = config.apiCompat;
+      if (config.providerName) snapshot.providerName = config.providerName;
+      snapshot.requiresConfirmation = ttsRouteFingerprint(config) !== reader.route_fingerprint;
+    } catch (error) {
+      snapshot.unavailableReason = error instanceof Error ? error.message : "请重新选择朗读模型。";
+    }
+    return snapshot;
   }
 
   saveReadAloudSettings(input: ReadAloudSettingsInput): ReadAloudSettingsSnapshot {
-    const profile = this.readProfile(normalizeUuid(input.profileId));
+    if (input.disconnect === true) {
+      const reader = this.readReadAloudSettingsRow();
+      if (!reader.candidate_model_id || reader.candidate_model_id !== input.candidateModelId) {
+        throw new Error("朗读绑定已改变，请刷新重试。");
+      }
+      this.db
+        .prepare(
+          "UPDATE tts_read_aloud_settings SET candidate_model_id = NULL, profile_id = NULL, route_fingerprint = '', updated_at = ? WHERE singleton = 1",
+        )
+        .run(new Date().toISOString());
+      return this.getReadAloudSettings();
+    }
     const voice = normalizeReadAloudField(input.voice, 256);
     const style = normalizeReadAloudField(input.style, 4000);
     if (!voice || !style) throw new Error("请填写朗读音色和风格。");
-    this.db
-      .prepare(
-        "UPDATE tts_read_aloud_settings SET profile_id = ?, voice = ?, style = ?, updated_at = ? WHERE singleton = 1",
-      )
-      .run(profile.id, voice, style, new Date().toISOString());
+    const now = new Date().toISOString();
+    if (
+      this.candidates ||
+      input.candidateModelId !== undefined ||
+      this.readReadAloudSettingsRow().candidate_model_id
+    ) {
+      const config = this.resolveCandidate(input.candidateModelId);
+      if (!isTtsVoiceCompatible(voice, config.apiCompat))
+        throw new Error("音色与朗读模型不匹配，请重新选择。");
+      // A named profile is an optional preset, not the source of the reader's routing or credentials.
+      const preset = input.profileId ? this.readProfile(normalizeUuid(input.profileId)) : undefined;
+      if (preset && preset.candidate_model_id !== config.candidateModelId) {
+        throw new Error("朗读偏好对应的模型已改变，请重新选择。");
+      }
+      this.transaction(() => {
+        this.db
+          .prepare(
+            `UPDATE tts_read_aloud_settings SET profile_id = ?, candidate_model_id = ?, route_fingerprint = ?,
+           voice = ?, style = ?, updated_at = ? WHERE singleton = 1`,
+          )
+          .run(preset?.id ?? null, config.candidateModelId, ttsRouteFingerprint(config), voice, style, now);
+        if (preset) {
+          this.db
+            .prepare("UPDATE tts_profiles SET read_aloud_voice = ?, read_aloud_style = ? WHERE id = ?")
+            .run(voice, style, preset.id);
+        }
+      });
+    } else {
+      const profile = this.readProfile(normalizeUuid(input.profileId));
+      this.db
+        .prepare(
+          "UPDATE tts_read_aloud_settings SET profile_id = ?, voice = ?, style = ?, updated_at = ? WHERE singleton = 1",
+        )
+        .run(profile.id, voice, style, now);
+    }
     return this.getReadAloudSettings();
   }
 
-  private readReadAloudSettingsRow(): {
-    profile_id: string | null;
-    voice: string;
-    style: string;
-    updated_at: string;
-  } {
+  private readReadAloudSettingsRow(): ReaderRow {
     const row = this.db
-      .prepare("SELECT profile_id, voice, style, updated_at FROM tts_read_aloud_settings WHERE singleton = 1")
-      .get() as { profile_id: string | null; voice: string; style: string; updated_at: string } | undefined;
+      .prepare(
+        "SELECT profile_id, candidate_model_id, route_fingerprint, voice, style, updated_at FROM tts_read_aloud_settings WHERE singleton = 1",
+      )
+      .get() as unknown as ReaderRow | undefined;
     if (!row) throw new Error("正文朗读设置缺失。");
     return row;
   }
 
   getReadAloudConfig(): { config: TtsClientConfig; voice: string; style: string; version: string } {
     const reader = this.readReadAloudSettingsRow();
+    const voice = normalizeReadAloudField(reader.voice, 256);
+    const style = normalizeReadAloudField(reader.style, 4000);
+    if (this.candidates || reader.candidate_model_id) {
+      const preset = reader.profile_id ? this.readProfileOptional(reader.profile_id) : undefined;
+      const config = this.resolveCandidate(
+        reader.candidate_model_id,
+        preset,
+      );
+      if (ttsRouteFingerprint(config) !== reader.route_fingerprint) {
+        throw new Error("朗读模型或端点已改变，请在朗读面板重新确认音色和风格。");
+      }
+      if (!style || !isTtsVoiceCompatible(voice, config.apiCompat)) {
+        throw new Error("请在朗读面板中确认当前模型的音色与风格。");
+      }
+      return { config, voice, style, version: reader.updated_at };
+    }
     if (!reader.profile_id) throw new Error("请在朗读面板中选择供应商。");
     const row = this.readProfile(reader.profile_id);
-    const voice = reader.voice.trim();
-    const style = reader.style.trim();
     if (!voice || !style) throw new Error("请在朗读面板中补齐音色和风格。");
     return {
       config: this.requireClientConfig(row),
@@ -410,12 +714,29 @@ export class TtsStore {
     };
   }
 
-  /** Decrypt every configured profile key for account snapshot sync. */
+  /** Before each new segment, allow key rotation but never re-route an in-progress reading. */
+  refreshReadAloudRoute(pinned: TtsClientConfig): TtsClientConfig {
+    if (!pinned.candidateModelId) return pinned;
+    if (this.readReadAloudSettingsRow().candidate_model_id !== pinned.candidateModelId) {
+      throw new Error("朗读绑定已解除或改变，请重新开始。");
+    }
+    const live = this.resolveCandidate(pinned.candidateModelId, {
+      id: pinned.profileId,
+      name: pinned.profileName,
+    });
+    if (ttsRouteFingerprint(live) !== ttsRouteFingerprint(pinned) || live.proxyUrl !== pinned.proxyUrl) {
+      throw new Error("朗读服务商、模型或端点已改变，请停止后重新开始。");
+    }
+    return live;
+  }
+
+  /** Legacy callers only. TTS preferences and migration backups must never join account sync. */
   listProfileSecrets(): TtsProfileSecret[] {
+    if (this.candidates) return [];
     const rows = this.db
       .prepare(
         `SELECT id, encrypted_api_key FROM tts_profiles
-         WHERE encrypted_api_key <> '' ORDER BY id`,
+         WHERE encrypted_api_key <> '' AND candidate_model_id IS NULL AND candidate_detached = 0 ORDER BY id`,
       )
       .all() as unknown as Array<Pick<ProfileRow, "id" | "encrypted_api_key">>;
     return rows.map((row) => ({
@@ -426,6 +747,13 @@ export class TtsStore {
 
   clearProfileApiKey(profileId: string): void {
     const id = normalizeUuid(profileId);
+    if (
+      this.candidates ||
+      this.readProfile(id).candidate_model_id ||
+      this.readProfile(id).candidate_detached
+    ) {
+      throw new Error("请在服务商设置中管理 API Key。");
+    }
     const result = this.db
       .prepare("UPDATE tts_profiles SET encrypted_api_key = '', updated_at = ? WHERE id = ?")
       .run(new Date().toISOString(), id);
@@ -533,6 +861,10 @@ export class TtsStore {
   }
 
   private requireClientConfig(row: ProfileRow): TtsClientConfig {
+    // A migrated profile must fail closed, even if opened without a catalog (e.g. recovery tooling).
+    if (this.candidates || row.candidate_model_id || row.candidate_detached) {
+      return this.resolveCandidate(row.candidate_model_id, row);
+    }
     if (!row.encrypted_api_key) throw new Error(`语音生成 Profile “${row.name}” 尚未配置 API Key。`);
     const apiKey = this.decryptStoredApiKey(row.encrypted_api_key);
     const { id, name, provider, baseUrl, model } = this.toProfileSnapshot(row);
@@ -552,8 +884,8 @@ export class TtsStore {
     }
     try {
       return this.secretCodec.decrypt(stored);
-    } catch (error) {
-      throw new Error(`语音生成 API Key 解密失败：${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      throw new Error("语音生成 API Key 解密失败，请在服务商设置中重新配置。");
     }
   }
 
@@ -569,10 +901,16 @@ export class TtsStore {
     return row;
   }
 
+  private listProfileRows(): ProfileRow[] {
+    return this.db
+      .prepare("SELECT * FROM tts_profiles ORDER BY name COLLATE NOCASE, created_at, id")
+      .all() as unknown as ProfileRow[];
+  }
+
   private readProfileOptional(id: string): ProfileRow | undefined {
     return this.db
       .prepare(
-        `SELECT id, name, provider, baseUrl, model, encrypted_api_key, read_aloud_voice, read_aloud_style, created_at, updated_at
+        `SELECT id, name, provider, baseUrl, model, candidate_model_id, candidate_detached, encrypted_api_key, read_aloud_voice, read_aloud_style, created_at, updated_at
          FROM tts_profiles WHERE id = ?`,
       )
       .get(id) as unknown as ProfileRow | undefined;
@@ -585,6 +923,45 @@ export class TtsStore {
   }
 
   private toProfileSnapshot(row: ProfileRow): TtsProfileSnapshot {
+    if (this.candidates || row.candidate_model_id || row.candidate_detached) {
+      const summary = {
+        id: row.id,
+        name: row.name,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        ...(row.candidate_model_id ? { candidateModelId: row.candidate_model_id } : {}),
+      };
+      try {
+        const config = this.requireClientConfig(row);
+        return {
+          ...summary,
+          provider: config.provider,
+          baseUrl: config.baseUrl,
+          model: config.model,
+          hasApiKey: true,
+          ...(config.apiCompat ? { apiCompat: config.apiCompat } : {}),
+          ...(config.providerName ? { providerName: config.providerName } : {}),
+          // The generation form's existing optimistic concurrency token also covers catalog edits.
+          updatedAt: this.profileVersion(row, config),
+        };
+      } catch (error) {
+        const migrationPending =
+          !row.candidate_model_id && !row.candidate_detached && Boolean(row.encrypted_api_key);
+        return {
+          ...summary,
+          provider: isTtsProvider(row.provider) ? row.provider : "gemini",
+          baseUrl: "",
+          model: "",
+          hasApiKey: false,
+          migrationPending,
+          unavailableReason: migrationPending
+            ? "旧配置迁移未完成，请检查密钥或重新选择语音模型。"
+            : error instanceof Error
+              ? error.message
+              : "请重新选择语音模型。",
+        };
+      }
+    }
     const provider = normalizeProvider(row.provider);
     return {
       id: row.id,
@@ -619,25 +996,6 @@ function normalizeName(value: unknown): string {
 function normalizeProvider(value: unknown): TtsProvider {
   if (!isTtsProvider(value)) throw new Error("语音生成供应商渠道无效。");
   return value;
-}
-
-function normalizeEndpoint(value: unknown): string {
-  const raw = typeof value === "string" ? value.trim() : "";
-  const baseUrl = raw;
-  if (!baseUrl) throw new Error("语音生成 Base URL 不能为空。");
-  let parsed: URL;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error("语音生成 Base URL 无效。");
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("语音生成 Base URL 必须使用 HTTP 或 HTTPS。");
-  }
-  if (parsed.search || parsed.hash || parsed.username || parsed.password) {
-    throw new Error("语音生成 Base URL 不能包含查询参数、片段或账号密码。");
-  }
-  return parsed.toString().replace(/\/+$/, "");
 }
 
 function normalizeModel(value: unknown): string {

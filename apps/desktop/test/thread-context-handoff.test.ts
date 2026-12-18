@@ -1,3 +1,13 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { PromptImageFileStore } from "../src/main/prompt-image-file-store";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { boundConversationFeedState } from "../src/renderer/conversation-v2-feed-window-state";
+import { ActivityLogView } from "../src/renderer/ActivityLogView";
+import {
+  applyConversationV2Effects,
+  installConversationV2Bootstrap,
+} from "../src/renderer/conversation-v2-renderer-state";
 import { describe, expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -8,12 +18,16 @@ import {
 } from "../src/main/context-handoff-builder";
 import { ConversationStore } from "../src/main/conversation-store";
 import { decideAcpResume } from "../src/main/acp-runtime-run";
-import { ThreadContextHandoffService } from "../src/main/thread-context-handoff-service";
+import {
+  formatContextHandoffMessage,
+  ThreadContextHandoffService,
+} from "../src/main/thread-context-handoff-service";
 import { resolveQuotaPoolSwitchPolicy } from "../src/renderer/quota-pool";
 import { buildThreadRunTurnFeedSections } from "../src/renderer/conversation-v2-turn-feed";
 import type { ThreadRunProjectionMainFeedEntry } from "../src/renderer/conversation-v2-projection-view";
 import {
   buildContextHandoffEndpoint,
+  isSameHandoffHarness,
   resolveHarnessBindingKey,
 } from "../src/shared/thread-context-handoff";
 
@@ -245,6 +259,19 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       const bootstrap = v2.bootstrap("thr_switch");
       expect(bootstrap.details.some((d) => d.type === "context.handoff.completed")).toBe(true);
 
+      const request = { conversationId: "thr_switch", skeleton: true };
+      const skeleton = v2.feedWindow(request);
+      // A live handoff arrives outside the active run. Reopening loads the same boundary.
+      for (const snapshot of [bootstrap, skeleton]) {
+        const state = boundConversationFeedState({
+          ...installConversationV2Bootstrap(snapshot),
+          feedWindow: { mode: "latest", request, skeleton: true, toolPages: skeleton.toolPages },
+        });
+        const html = renderToStaticMarkup(createElement(ActivityLogView, { conversationV2: state }));
+        expect(html.match(/上下文已由/g)).toHaveLength(1);
+        expect(html).not.toContain("上下文将由");
+      }
+
       // Add a Codex-era message
       v2.sendMessage({
         principalId: "desktop",
@@ -310,7 +337,10 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
     expect(keyA).not.toBe(keyB);
 
     const { db, store } = makeStore();
+    const imageDir = mkdtempSync("/tmp/mori-handoff-images-");
     try {
+      const imageStore = new PromptImageFileStore(imageDir);
+      const original = await imageStore.persistImageBytes(Buffer.from("original"), "image/png");
       const now = new Date().toISOString();
       const cwd = "/tmp/mori-agy-handoff";
       store.saveThread({
@@ -338,11 +368,15 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         cwd,
       });
       const v2 = store.conversationV2();
-      v2.sendMessage({
+      const previous = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_agy_switch",
         clientCommandId: "agy_cmd_1",
-        text: "Task on Account A",
+        text: "",
+        attachments: [
+          { ...original, data: "preview-only" },
+          { mediaType: "image/png", contentRef: "sha256:" + "b".repeat(64) },
+        ],
       });
       const seqA = v2.latestStreamSeq("thr_agy_switch");
       // Simulate Account A finishing a turn without accountLabel cached on last_executed_binding
@@ -385,7 +419,68 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       expect(switched.pendingContextHandoff?.to.accountLabel).toBe("Work Gmail");
       expect(store.getThreadCoreSession("thr_agy_switch")).toBeUndefined();
       expect(store.getThreadHarnessBinding("thr_agy_switch", keyA)?.externalSessionId).toBe("agy_sess_a");
+
+      // Live skeleton feed shows pending takeover before markDelivered, then updates in-place via sync effects.
+      const request = { conversationId: "thr_agy_switch", skeleton: true };
+      const beforeSkeleton = v2.feedWindow(request);
+      const mountedState = {
+        ...installConversationV2Bootstrap(beforeSkeleton),
+        feedWindow: { mode: "latest" as const, request, skeleton: true, toolPages: beforeSkeleton.toolPages },
+      };
+      const pendingHtml = renderToStaticMarkup(
+        createElement(ActivityLogView, {
+          conversationV2: mountedState,
+          pendingContextHandoff: switched.pendingContextHandoff,
+        }),
+      );
+      expect(pendingHtml).toContain("上下文将由");
+      expect(pendingHtml.replace(/<[^>]+>/g, "")).toContain("Personal Gmail的上下文将由Work Gmail接管");
+
+      const service = new ThreadContextHandoffService({
+        conversationStore: store,
+        imageStore,
+        resolveCurrentRunAttemptId: () => undefined,
+        scheduleProjectionUpdated: () => {},
+      });
+      const accepted = v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_agy_switch",
+        clientCommandId: "agy_cmd_2",
+        text: "Continue on Account B",
+        attachments: [{ mediaType: "image/png", contentRef: "sha256:" + "d".repeat(64) }],
+      });
+      const prep = await service.prepareForTurn({
+        thread: switched,
+        cwd,
+        prompt: "Continue on Account B",
+        excludeMessageIds: [accepted.messageId],
+        inlineOnly: true,
+      });
+      expect(prep.kind).toBe("ready");
+      if (prep.kind === "ready") {
+        expect(prep.prepared.inlinePrompt("continue")).toContain(original.path);
+        expect(prep.prepared.built.inlineText).toContain(previous.messageId);
+        expect(JSON.stringify(prep.prepared.built.codexInjectItems)).toContain(original.path);
+        expect(prep.prepared.built.inlineText).toContain("image 2 original unavailable");
+        expect(prep.prepared.built.inlineText).not.toContain(accepted.messageId);
+        expect(JSON.stringify(prep.prepared.built)).not.toContain("preview-only");
+        prep.prepared.markDelivered({ mode: "inline_prompt" });
+      }
+      const synced = v2.sync("thr_agy_switch", mountedState.storeEpoch, mountedState.appliedSeq);
+      const liveState = applyConversationV2Effects(mountedState, synced.effects);
+      const liveHtml = renderToStaticMarkup(
+        createElement(ActivityLogView, {
+          conversationV2: liveState,
+          pendingContextHandoff: store.getThread("thr_agy_switch")?.pendingContextHandoff,
+        }),
+      );
+      expect(liveHtml.match(/上下文已由/g)).toHaveLength(1);
+      expect(liveHtml.replace(/<[^>]+>/g, "")).toContain("Personal Gmail的上下文已由Work Gmail接管");
+      expect(liveHtml).not.toContain("上下文将由");
+      expect(liveHtml).not.toContain('<button type="button" class="context-handoff-pill"');
+      expect(liveHtml).not.toContain("mori_context");
     } finally {
+      rmSync(imageDir, { recursive: true, force: true });
       db.close();
     }
   });
@@ -531,6 +626,13 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       const latestRecord = store.listContextHandoffs("thr_failed_agy").at(-1);
       expect(latestRecord?.deliveryStatus).toBe("failed");
       expect(latestRecord?.errorMessage).toContain("Simulated preflight failure");
+      const failedHtml = renderToStaticMarkup(
+        createElement(ActivityLogView, {
+          conversationV2: installConversationV2Bootstrap(v2.bootstrap("thr_failed_agy")),
+        }),
+      );
+      expect(failedHtml).toContain("Simulated preflight failure");
+      expect(failedHtml).not.toContain("mori_context");
     } finally {
       db.close();
     }
@@ -809,5 +911,144 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
     expect(
       afterDelivered.map((s) => (s.kind === "entry" ? s.entry.key : s.kind)),
     ).toEqual(["msg-old", "msg-failed", "handoff-done", "msg-new", "turn"]);
+  });
+
+  test("isolates Grok (acp:cursor) binding keys per accountId so account switches trigger context handoff", () => {
+    const endpointA = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+      accountLabel: "Account A",
+    });
+    const endpointB = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      runtimeConfig: { cursorAccountId: "cursor-oauth-acctB" },
+      accountLabel: "Account B",
+    });
+    expect(endpointA.bindingKey).toBe("acp:cursor:cursor:key:acctA");
+    expect(endpointA.accountId).toBe("cursor:key:acctA");
+    expect(endpointB.bindingKey).toBe("acp:cursor:cursor-oauth-acctB");
+    expect(endpointB.accountId).toBe("cursor-oauth-acctB");
+    expect(endpointA.bindingKey).not.toBe(endpointB.bindingKey);
+    expect(
+      resolveHarnessBindingKey({
+        coreKind: "acp",
+        acpAgentId: "cursor",
+        runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+      }),
+    ).toBe("acp:cursor:cursor:key:acctA");
+  });
+
+  test("renders Harness names without account labels for cross-Harness handoffs and keeps account labels for same-Harness switches", () => {
+    const grokA = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctA",
+      accountLabel: "CarlyBlack1394@outlook.com",
+    });
+    const grokB = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctB",
+      accountLabel: "SecondGrok@outlook.com",
+    });
+    const grokNoLabelA = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctA",
+    });
+    const grokNoLabelB = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      accountId: "cursor:acctB",
+    });
+    const codexLogin = buildContextHandoffEndpoint({
+      coreKind: "codex",
+      codexAuthMode: "login",
+    });
+    const codexApi = buildContextHandoffEndpoint({
+      coreKind: "codex",
+      codexAuthMode: "api",
+      codexProviderId: "openrouter",
+      accountLabel: "OpenRouter",
+    });
+    const agyNoLabel = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      accountId: "agy_1",
+    });
+    const claude = buildContextHandoffEndpoint({ coreKind: "claude" });
+
+    expect(isSameHandoffHarness(grokA, codexLogin)).toBe(false);
+    expect(isSameHandoffHarness(grokA, agyNoLabel)).toBe(false);
+    expect(isSameHandoffHarness(grokA, grokB)).toBe(true);
+    expect(isSameHandoffHarness(codexLogin, codexApi)).toBe(true);
+
+    const { db, store } = makeStore();
+    try {
+      const now = "2026-12-16T02:00:00.000Z";
+      store.saveThread({
+        id: "thr_handoff_labels",
+        title: "Handoff labels",
+        prompt: "hi",
+        workspacePath: "/tmp/ws",
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "acp",
+        acpAgentId: "cursor",
+        message: "",
+      });
+      const v2 = store.conversationV2();
+      v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_handoff_labels",
+        clientCommandId: "cmd_label_1",
+        text: "hello",
+      });
+      const baseState = installConversationV2Bootstrap(v2.bootstrap("thr_handoff_labels"));
+
+      const renderPending = (from: typeof grokA, to: typeof grokA) =>
+        renderToStaticMarkup(
+          createElement(ActivityLogView, {
+            conversationV2: baseState,
+            pendingContextHandoff: {
+              from,
+              to,
+              strategy: "full",
+              switchedAt: now,
+            },
+          }),
+        ).replace(/<[^>]+>/g, "");
+
+      // Cross-Harness: show Harness names only, never account emails or auth mode labels.
+      expect(renderPending(grokA, codexLogin)).toContain("Grok的上下文将由Codex接管");
+      expect(renderPending(grokA, codexLogin)).not.toContain("CarlyBlack1394@outlook.com");
+      expect(renderPending(grokA, codexLogin)).not.toContain("ChatGPT");
+      expect(renderPending(grokA, codexApi)).toContain("Grok的上下文将由Codex接管");
+      expect(renderPending(grokA, codexApi)).not.toContain("OpenRouter");
+      expect(renderPending(grokA, agyNoLabel)).toContain("Grok的上下文将由Antigravity接管");
+      expect(renderPending(agyNoLabel, claude)).toContain("Antigravity的上下文将由Claude Code接管");
+      expect(renderPending(agyNoLabel, claude)).not.toContain("原账号");
+
+      // Same-Harness: show account / auth-mode / provider labels.
+      expect(renderPending(grokA, grokB)).toContain("CarlyBlack1394@outlook.com的上下文将由SecondGrok@outlook.com接管");
+      expect(renderPending(grokNoLabelA, grokNoLabelB)).toContain("原账号的上下文将由新账号接管");
+      expect(renderPending(codexLogin, codexApi)).toContain("ChatGPT的上下文将由OpenRouter接管");
+
+      // Main-process persisted message formatting matches cross- vs same-Harness rule.
+      expect(formatContextHandoffMessage({ stage: "completed", from: grokA, to: codexLogin })).toBe(
+        "Grok 的上下文已由 Codex 接管",
+      );
+      expect(formatContextHandoffMessage({ stage: "completed", from: grokA, to: grokB })).toBe(
+        "Grok (CarlyBlack1394@outlook.com) 的上下文已由 Grok (SecondGrok@outlook.com) 接管",
+      );
+      expect(formatContextHandoffMessage({ stage: "completed", from: codexLogin, to: codexApi })).toBe(
+        "Codex (ChatGPT) 的上下文已由 Codex (OpenRouter) 接管",
+      );
+    } finally {
+      db.close();
+    }
   });
 });

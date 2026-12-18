@@ -380,3 +380,14 @@ test("feed markdown click handler prevents top-level navigation for unresolved f
     globalThis.HTMLAnchorElement = prevAnchor;
   }
 });
+
+test("absolute Markdown paths keep code fragments out of the filename", () => {
+  const doc = createFeedMarkdownDoc("[ScreenCapture](/repo/My%20App/ScreenCapture.kt#L28-L36)");
+  const ref = doc.firstChild?.firstChild;
+  expect(ref?.type.name).toBe("file_ref");
+  expect(parseWorkspaceFileReferenceHref(ref?.attrs.href)).toEqual({
+    path: "/repo/My App/ScreenCapture.kt",
+    line: 28,
+    endLine: 36,
+  });
+});
