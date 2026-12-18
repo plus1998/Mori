@@ -159,11 +159,18 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
   }, [refresh]);
 
   const windows = group ? quota?.windows.filter(window => window.group.trim().toLowerCase() === group) ?? [] : [];
-  const remaining = windows.length ? Math.min(...windows.map(window => window.remainingFraction * 100)) : undefined;
-  const miniWindows = ["5h", "weekly"].flatMap(period => {
-    const periodWindows = windows.filter(window => window.window === period);
-    return periodWindows.length ? [{ usedPercent: (1 - Math.min(...periodWindows.map(window => window.remainingFraction))) * 100 }] : [];
-  });
+  const remainingFor = (period: string) => {
+    const fractions = windows.filter(bucket => bucket.window === period).map(bucket => bucket.remainingFraction);
+    return fractions.length ? Math.min(...fractions) : undefined;
+  };
+  const fiveHour = remainingFor("5h");
+  const weekly = remainingFor("weekly");
+  const selected = weekly !== undefined && weekly < 0.1 ? weekly : fiveHour ?? weekly;
+  const remaining = selected !== undefined ? selected * 100
+    : windows.length ? Math.min(...windows.map(bucket => bucket.remainingFraction * 100)) : undefined;
+  const miniWindows = [fiveHour, weekly].flatMap(fraction =>
+    fraction === undefined ? [] : [{ usedPercent: (1 - fraction) * 100 }],
+  );
   const percent = remaining === undefined ? undefined : Math.round(remaining);
   const status = error ? t("codexQuota.refreshFailed") : percent === undefined
     ? t(loading ? "settings.openaiAccounts.quotaLoading" : quota

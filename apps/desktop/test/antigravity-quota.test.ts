@@ -108,6 +108,20 @@ test("composer quota shows only the selected model group's percentage and mini b
   expect(missingGroup).toContain('class="codex-quota-mini-value">—');
 });
 
+test("composer prefers five-hour quota unless weekly remaining is below 10%", () => {
+  const quota = parseAntigravityQuota(quotaOutput(0.92), Date.now());
+  const [gemini] = quota.windows;
+  if (!gemini) throw new Error("Expected Gemini quota");
+  for (const [weekly, expected] of [[0.52, 92], [0.1, 92], [0.0999, 10], [0, 0]] as const) {
+    const windows = [{ ...gemini, id: "gemini-weekly", window: "weekly", remainingFraction: weekly }, gemini];
+    const html = renderLocalized(createElement(AntigravityQuotaControl, {
+      accountId: "A", initialQuota: { ...quota, windows }, model: { id: "gemini-4-neon" },
+    }), "zh-CN");
+    expect(html).toContain(`class="codex-quota-mini-value">${expected}%`);
+    expect(html).toContain(`剩余 ${expected}%`);
+  }
+});
+
 test("quota popover tabs default to active model group and switch between Gemini and other models", () => {
   expect(resolveDefaultAntigravityQuotaTab({ id: "gemini-4-neon" })).toBe("gemini");
   expect(resolveDefaultAntigravityQuotaTab({ id: "claude-opus-5-5" })).toBe("other");
