@@ -3798,7 +3798,7 @@ export function MoriAssistantPanel({
             <div className="codex-main-topbar-actions">
               {!isPersonalAssistant && (
                 <nav className="mori-work-nav" aria-label={moriOperatorUiText("工作助理视图")}>
-                  {(["groups", "home", "chat", "inbox"] as const).map(page => (
+                  {(["home", "chat", "groups", "inbox"] as const).map(page => (
                     <button key={page} type="button" aria-current={page === workPage ? "page" : undefined}
                       onClick={() => setWorkPage(page)}>
                       {{ groups: "群聊", home: "主页", chat: "对话", inbox: "审批" }[page]}
