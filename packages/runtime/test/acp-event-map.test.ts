@@ -6,6 +6,7 @@ import {
   isAcpSubagentAgentId,
   mapAcpCursorTask,
   mapAcpCursorUpdateTodos,
+  mapAcpObservedSubagentEvent,
   mapAcpSessionUpdate,
   parseAcpSubagentForwardedToolCallId,
 } from "../src/acp-event-map.js";
@@ -1220,12 +1221,24 @@ test("maps Antigravity agy acp read_file PascalCase Path/StartLine/EndLine and i
   expect(subagentStartEvents[0]?.payload).toMatchObject({
     tool_name: "Agent",
     tool_use_id: "call_sub_1",
+    delegation_observation: "tool_activity_only",
     input: {
       subagent_type: "Subagent A Runner",
       agent_type: "self",
       prompt: "Run echo subA_start && sleep 12 && echo subA_done",
     },
   });
+
+  for (const status of [undefined, "in_progress", "pending", "unknown"]) {
+    expect(mapAcpSessionUpdate({
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call_update", toolCallId: "call_sub_1",
+        ...(status ? { status } : {}),
+        content: [{ type: "content", content: { type: "text", text: "partial activity" } }],
+      },
+    }, ctx)).toEqual([]);
+  }
 
   const subagentEndEvents = mapAcpSessionUpdate(
     {
@@ -1247,6 +1260,15 @@ test("maps Antigravity agy acp read_file PascalCase Path/StartLine/EndLine and i
     ctx,
   );
   expect(subagentEndEvents.map((e) => e.type)).toEqual(["tool.completed"]);
+  expect(subagentEndEvents[0]?.payload).toMatchObject({ delegation_observation: "tool_activity_only" });
+  const cancelled = mapAcpSessionUpdate({
+    sessionId: "sess_agy",
+    update: { sessionUpdate: "tool_call_update", toolCallId: "call_sub_1", status: "cancelled" },
+  }, ctx);
+  expect(cancelled.map((event) => event.type)).toEqual(["tool.failed"]);
+  expect(cancelled[0]?.payload).toMatchObject({
+    delegation_observation: "tool_activity_only", non_execution_kind: "cancelled",
+  });
 });
 
 test("maps cancelled ACP tool_call_update to tool.failed with non_execution_kind cancelled", () => {
@@ -1514,4 +1536,23 @@ test("maps Antigravity single-shot completed write_file plan artifact with Reque
     ctx,
   );
   expect(subagentPlan.map((event) => event.type)).toEqual(["tool.completed"]);
+});
+
+test("standard ACP observation marks real failures and only completes a confirmed end turn", () => {
+  const children = new Map();
+  const child = {
+    sessionId: "child", parentSessionId: "root", rootSessionId: "root",
+    state: "running" as const, canCancel: false,
+  };
+  const map = (fields = {}) =>
+    mapAcpObservedSubagentEvent({ kind: "subagent", child: { ...child, ...fields } }, CTX, children);
+  expect(map().map(event => event.type)).toEqual(["tool.started", "agent.started"]);
+  expect(map({ state: "idle" })).toEqual([]);
+  const failure = map({ state: "idle", stopReason: "error" });
+  expect(failure.map(event => event.type)).toEqual(["tool.failed", "agent.completed"]);
+  expect(failure.at(-1)?.payload.failed).toBe(true);
+  expect(map().map(event => event.type)).toEqual(["tool.started", "agent.started"]);
+  expect(map({ state: "idle", stopReason: "end_turn" }).map(event => event.type)).toEqual([
+    "tool.completed", "agent.completed",
+  ]);
 });

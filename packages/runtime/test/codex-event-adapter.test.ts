@@ -1883,7 +1883,8 @@ test("subAgentActivity started with queued Orchestration role opens agent.starte
     role: "explore",
     eventType: "agent.started",
     metadata: {
-      delegationPrompt: "Scan weather for Guangzhou",
+      taskName: "weather_check",
+      codexNativeLaunch: {},
     },
   });
 });
@@ -1928,7 +1929,7 @@ test("subAgentActivity started consumes queued spawn payload only once", () => {
     agentId: "thr_codex_child_single_dequeue",
     role: "explore",
     metadata: {
-      delegationPrompt: "Explore the repository shape",
+      taskName: "repo_scan",
     },
   });
   expect(queued.map((entry) => entry.agentRole)).toEqual(["coder"]);
@@ -1969,7 +1970,7 @@ test("subAgentActivity started accepts queued custom Orchestration role", () => 
     role: "Deep_Research",
     metadata: {
       orchestrationRole: "Deep_Research",
-      delegationPrompt: "Investigate integration risks",
+      taskName: "integration_risks",
     },
   });
 });
@@ -2113,7 +2114,7 @@ test("thread/started without role evidence waits for subAgentActivity call_id be
     role: "coder",
     metadata: {
       orchestrationRole: "coder",
-      delegationPrompt: "Implement the precise fix",
+      taskName: "precise_fix",
     },
   });
   expect(attributionByThread.get("thr_codex_child_precise_role")).toMatchObject({
@@ -2412,7 +2413,6 @@ test("subAgentActivity with task_name path opens general agent card", () => {
         parentThreadId: CODEX_THREAD,
         agentRole: "general",
         spawnCallId: "item_sub_activity_001",
-        spawnMessage: "weather_check",
       },
     },
   ]);
@@ -2425,7 +2425,7 @@ test("subAgentActivity with task_name path opens general agent card", () => {
   });
 });
 
-test("subAgentActivity started uses dequeued spawn message for card mission text", () => {
+test("native V2 uses the task title but never turns a spawn payload into task text", () => {
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({
       resolveEcoThreadId,
@@ -2453,7 +2453,10 @@ test("subAgentActivity started uses dequeued spawn message for card mission text
     });
   });
 
-  expect(events[0]?.metadata?.delegationPrompt).toBe("Find all API entry points under src/auth");
+  expect(events[0]?.metadata?.taskName).toBe("auth_scan");
+  expect(events[0]?.metadata?.delegationPrompt).toBeUndefined();
+  expect(events[0]?.metadata?.delegationSummary).toBeUndefined();
+  expect(JSON.stringify(events)).not.toContain("Find all API entry points under src/auth");
 });
 
 test("thread/started with agentRole opens agent.started card on parent eco thread", () => {

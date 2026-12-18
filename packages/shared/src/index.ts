@@ -38,6 +38,7 @@ export type {
   ConversationToolsPage,
   ConversationTurnSummary,
   ConversationV2ErrorCode,
+  CodexNativeAgentLaunch,
 } from "./conversation-v2";
 export {
   CONVERSATION_V2_DEFAULT_MAX_BYTES,
@@ -56,6 +57,7 @@ export {
   estimateConversationBytes,
   isConversationMessageOrigin,
   limitConversationToolSummaryPayload,
+  readCodexNativeAgentLaunch,
   stableHash,
   stableJson,
 } from "./conversation-v2";
@@ -339,3 +341,12 @@ export function createAgentEvent<TPayload>(
     timestamp: event.timestamp ?? new Date().toISOString(),
   };
 }
+
+export {
+  AGY_OBSERVED_CHILD_ROLE,
+  agyChildActivityId,
+  agyObservedChildToolCallId,
+  normalizeAgyChildSessionId,
+  readAgyChildActivitySessionId,
+  readAgyForwardedChildSessionId,
+} from "./antigravity-subagent-observation";

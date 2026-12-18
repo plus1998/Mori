@@ -6,6 +6,7 @@ import {
   isWeakAgentToolDetail,
   missionFromAgentToolDetail,
   parseSubagentMissionMessage,
+  readDisplayableDelegationText,
   resolveMissionDisplayText,
   summarizeAgentObjective,
 } from "../src/agent-mission";
@@ -60,4 +61,10 @@ test("detects generic mission summaries and weak agent tool labels", () => {
 test("normalizes explore labels in agent tool detail", () => {
   expect(missionFromAgentToolDetail("探索 · 搜索代码库")?.role).toBe("explore");
   expect(missionFromAgentToolDetail("编码 (Explore)")?.role).toBe("Explore");
+});
+
+test("long descriptive task slugs do not disappear from the SubAgent timeline", () => {
+  const title = "collect_reporting_metrics_and_prepare_monthly_summary_for_review";
+  expect(readDisplayableDelegationText(title)).toBe(title);
+  expect(readDisplayableDelegationText(formatSubagentMissionMessage("reviewer", title))).toBe(title);
 });

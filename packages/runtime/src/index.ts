@@ -18,6 +18,8 @@ export interface ThreadStartRequest {
 export type EcoSettingSource = "user" | "project" | "local";
 
 export interface EcoSdkSessionOptions {
+  /** Host-only instructions for this query, never part of user history. */
+  claudePickerHint?: string;
   /** Loads CLAUDE.md, rules, skills, hooks, and project .mcp.json */
   settingSources?: EcoSettingSource[];
   /** Local plugins loaded for this query, including resumed sessions. */
@@ -316,6 +318,7 @@ export type {
   SessionCapturedPayload,
 } from "../../shared/src";
 export * from "./acp-agent-driver.js";
+export type { AcpObservedChildActivity } from "./acp-child-observation.js";
 export * from "./acp-client.js";
 export * from "./acp-cursor-agent.js";
 export * from "./acp-cursor-extensions.js";

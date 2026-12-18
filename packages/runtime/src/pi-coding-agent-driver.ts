@@ -51,7 +51,8 @@ import {
   PI_TOOL_APPROVAL_EXTENSION_NAME,
   PI_TOOL_APPROVAL_HANDLER_MISSING,
 } from "./pi-tool-approval.js";
-import type { PiWebSearchBackend } from "./pi-web-search-plan.js";
+import { createPiScopedFileOperations } from "./pi-workspace-file-operations.js";
+import { PI_WEB_SEARCH_TOOL_NAME, type PiWebSearchBackend } from "./pi-web-search-plan.js";
 import { appendPiWebSearchSessionParts } from "./pi-web-search-session.js";
 
 export interface PiSideEventBus {
@@ -204,6 +205,7 @@ export interface PiSessionHandle {
    */
   updateSkillPaths: (skillPaths: readonly string[]) => Promise<void>;
   /** Parent-only: re-arm spawn handler for this run (session reuse). */
+  subagentToolRosterFingerprint?: string;
   armSubagentSpawn?: (handler: import("./pi-subagent.js").PiSubagentSpawnHandler | undefined) => void;
   /** Parent-only: re-arm tool permission handler for this run (session reuse). */
   armToolPermission?: (handler: SdkToolPermissionHandler | undefined) => void;
@@ -262,6 +264,8 @@ export interface PiSessionFactoryInput {
   systemPromptOverride?: string;
   /** Explicit tool allowlist; defaults to builtins (+ mcp proxies when MCP present). */
   toolsAllowlist?: readonly string[];
+  /** Managed PI children scope file-tool I/O to their worktree; writes always scoped. */
+  workspaceFileScope?: { read: boolean };
   /** Extra Eco extension factories (Agent tool, tests). */
   extensionFactories?: readonly {
     name: string;
@@ -710,8 +714,14 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
     const mcpDrift =
       Boolean(session) &&
       canonicalizePiMcpFingerprint(session!.mcpFingerprint) !== canonicalizePiMcpFingerprint(mcpFingerprint);
-    const wantsAgentTool = sessionMode === "agent" && listEnabledPiSubagents(input.agentRegistry).length > 0;
-    const agentToolDrift = Boolean(session) && wantsAgentTool !== Boolean(session!.armSubagentSpawn);
+    const enabledSubagents = listEnabledPiSubagents(input.agentRegistry);
+    const wantsAgentTool = sessionMode === "agent" && enabledSubagents.length > 0;
+    const subagentToolRosterFingerprint = wantsAgentTool
+      ? JSON.stringify(enabledSubagents.map(({agentKey, description}) => [agentKey, description]))
+      : "";
+    const agentToolDrift = Boolean(session) &&
+      (subagentToolRosterFingerprint !== (session!.subagentToolRosterFingerprint ?? "") ||
+        wantsAgentTool !== Boolean(session!.armSubagentSpawn));
     const modeDrift = Boolean(session) && (session!.sessionMode ?? "agent") !== sessionMode;
     const webSearchBackend = input.piSession?.webSearchBackend ?? "none";
     const webSearchDrift = Boolean(session) && (session!.webSearchBackend ?? "none") !== webSearchBackend;
@@ -763,7 +773,6 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
     const planReadyBridge: {
       emit: ((plan: string, toolCallId: string) => void) | undefined;
     } = { emit: undefined };
-    const enabledSubagents = listEnabledPiSubagents(input.agentRegistry);
     const extensionFactories: Array<{
       name: string;
       factory: (pi: unknown) => void | Promise<void>;
@@ -886,6 +895,7 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
             })
           : undefined;
       };
+      session.subagentToolRosterFingerprint = subagentToolRosterFingerprint;
       this.registry.set(piParentSessionKey(input.threadId), session);
     } else if (session.bindingId !== bridge.bindingId) {
       // Same session identity — rebind attempt credential; never reuse old attempt key.
@@ -1045,10 +1055,22 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
   const systemPromptText = input.systemPromptOverride?.trim();
 
   const extensionFactories: Array<{ name: string; factory: (pi: unknown) => void | Promise<void> }> = [];
+  const fileScope = input.workspaceFileScope
+    ? await createPiScopedFileOperations(input.cwd, pi.detectSupportedImageMimeTypeFromFile) : undefined;
+  const scopedRead = input.workspaceFileScope?.read && fileScope
+    ? (withoutImages: boolean) => pi.createReadToolDefinition(input.cwd, { operations: fileScope.read(withoutImages) })
+    : undefined;
   extensionFactories.push({
     name: "eco-pi-image-input",
-    factory: createEcoPiImageInputExtensionFactory(pi.createReadToolDefinition(input.cwd)) as never,
+    factory: createEcoPiImageInputExtensionFactory(pi.createReadToolDefinition(input.cwd), scopedRead) as never,
   });
+  if (fileScope) {
+    const factory: ExtensionFactory = api => {
+      api.registerTool(pi.createEditToolDefinition(input.cwd, { operations: fileScope.edit }));
+      api.registerTool(pi.createWriteToolDefinition(input.cwd, { operations: fileScope.write }));
+    };
+    extensionFactories.push({ name: "eco-pi-workspace-files", factory: factory as never });
+  }
   if (mcpFactory) {
     extensionFactories.push({
       name: "eco-pi-mcp",
@@ -1084,12 +1106,13 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
   }
 
   const toolsAllowlistBase =
-    input.toolsAllowlist && input.toolsAllowlist.length > 0
+    input.toolsAllowlist !== undefined
       ? [...input.toolsAllowlist]
       : // No explicit list (headless harnesses): use the Agent policy rather than
         // a second, drifting copy of it.
         piToolsForSessionMode("agent", { hasMcpServers });
-  const webSearchBackend = input.webSearchBackend ?? "none";
+  const webSearchBackend = input.eventAgentId && input.toolsAllowlist !== undefined &&
+      !input.toolsAllowlist.includes(PI_WEB_SEARCH_TOOL_NAME) ? "none" : input.webSearchBackend ?? "none";
   await appendPiWebSearchSessionParts({
     backend: webSearchBackend,
     ...(input.integratedWebSearchProvider ? { integratedProvider: input.integratedWebSearchProvider } : {}),
@@ -1136,7 +1159,7 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
       ? {
           extensionFactories: extensionFactories.map((entry) => ({
             name: entry.name,
-            factory: hasMcpServers
+            factory: hasMcpServers || fileScope
               ? scopedFactory(entry.name, entry.factory as ExtensionFactory)
               : (entry.factory as never),
           })),
@@ -1188,7 +1211,7 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
             (name) => !allowedTools.has(name),
           ),
         }
-      : { tools: toolsAllowlist }),
+      : toolsAllowlist.length ? { tools: toolsAllowlist } : { noTools: "all" as const }),
     sessionManager,
     settingsManager,
   });
@@ -1217,7 +1240,8 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
     assertPiImageInputAllowed(model, context.messages);
     return nativeStream(model, context, options);
   };
-  session.setActiveToolsByName([...session.getActiveToolNames(), ...toolsAllowlist]);
+  session.setActiveToolsByName(toolsAllowlist.length || hasMcpServers
+    ? [...session.getActiveToolNames(), ...toolsAllowlist] : []);
   try {
     await session.bindExtensions({
       mode: "rpc",

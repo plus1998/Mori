@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { type AgentEvent, createAgentEvent } from "../../shared/src";
+import { AcpConnectionChildObservation, type AcpChildObservationTarget } from "./acp-child-observation.js";
 import { AcpClient, agentSupportsAntigravityAcpUsage } from "./acp-client.js";
 import {
   cursorAcpSpawnError,
@@ -17,6 +18,7 @@ import {
   mapAcpCursorTask,
   mapAcpCursorUpdateTodos,
   mapAcpSessionUpdate,
+  mapAcpObservedSubagentEvent,
 } from "./acp-event-map.js";
 import { AcpFsHandler } from "./acp-fs.js";
 import { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
@@ -123,6 +125,8 @@ export type AcpAgentRunInput = {
   onSessionOpening?: () => void;
   /** Called once Antigravity's initial `session/prompt` is in flight and accepts mid-turn steering. */
   onMidTurnReady?: () => void;
+  /** Durable read-side sink; observation outlives this foreground run. */
+  childObservation?: AcpChildObservationTarget;
 };
 
 export type AcpMidTurnSteerResult =
@@ -145,6 +149,9 @@ export interface AcpDriverProcessSnapshot {
 export type AcpStopProcessResult = "stopped" | "busy" | "not_found";
 
 export type AcpAgentDriverOptions = {
+  /** Explicit experimental opt-in: observational activity during the parent turn only. */
+  observeStandardSubagents?: boolean;
+
   executable?: string;
   env?: NodeJS.ProcessEnv;
   spawnFn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
@@ -184,6 +191,8 @@ type AcpLiveTurn = {
   mapCtx: AcpEventMapContext;
   enqueue: (events: AgentEvent[]) => void;
   openToolCallIds: Set<string>;
+  observedSubagents: Map<string, { agentId: string; toolCallId: string }>;
+  observedCancelPending: Set<string>;
   openAnonymousToolCalls: number;
   suppressSessionUpdates: boolean;
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
@@ -221,6 +230,7 @@ type AcpConnection = {
   retireWhenIdle: boolean;
   lastActivityAt: number;
   turn: AcpLiveTurn | null;
+  childObservation?: AcpConnectionChildObservation;
   /** Short-lived internal read-only probe (e.g. AGY `/usage`) serialized ahead of user turns. */
   internalProbe?: Promise<void>;
   internalProbeCapture?: { sessionId: string; chunks: string[] };
@@ -602,6 +612,7 @@ export class AcpAgentDriver {
         agentMessageText: { value: "" },
         turnProgress: { tools: false, thoughts: false },
         openSubagents: new Map(),
+        ...(input.acpAgentId === "antigravity" && { agyDelegationLinks: new Map() }),
       };
       connection.turn = {
         input,
@@ -609,6 +620,8 @@ export class AcpAgentDriver {
         mapCtx,
         enqueue,
         openToolCallIds: new Set<string>(),
+        observedSubagents: new Map(),
+        observedCancelPending: new Set(),
         openAnonymousToolCalls: 0,
         suppressSessionUpdates: false,
         planAcceptedThisRun: false,
@@ -641,6 +654,18 @@ export class AcpAgentDriver {
           cwd: input.workspacePath,
         },
       });
+
+      if (this.options.observeStandardSubagents && input.childObservation) {
+        const existing = connection.childObservation;
+        if (existing?.rootSessionId === sessionId) {
+          existing.bindTurn(input.childObservation);
+        } else {
+          existing?.dispose();
+          connection.childObservation = new AcpConnectionChildObservation(
+            input.threadId, input.acpAgentId, sessionId, input.childObservation,
+          );
+        }
+      }
 
       if (requestedModel && input.acpAgentId === "cursor") {
         try {
@@ -1377,6 +1402,55 @@ export class AcpAgentDriver {
     return resultPromise;
   }
 
+  private cancellableObservedSubagents(threadId: string): Array<{
+    agentId: string; childSessionId: string; connection: AcpConnection; pending: Set<string>;
+  }> {
+    const connection = this.connections.get(threadId);
+    const turn = connection?.turn;
+    const rootSessionId = connection?.sessionId;
+    // No change in permission: the host action is only available during the root's active turn.
+    if (!connection || !turn || !rootSessionId || connection.disposing ||
+      turn.abortController.signal.aborted || turn.suppressSessionUpdates) return [];
+    const observer = connection.childObservation;
+    const pending = observer?.pendingCancel ?? turn.observedCancelPending;
+    const candidates = observer?.liveEntries() ??
+      Array.from(turn.observedSubagents, ([childSessionId, { agentId }]) => ({ childSessionId, agentId }));
+    return candidates.filter(target => !pending.has(target.childSessionId) &&
+      connection.client.canCancelObservedSubagent(rootSessionId, target.childSessionId))
+      .map(target => ({ ...target, connection, pending }));
+  }
+
+  claimsObservedAgyAlias(threadId: string, sessionId: string): boolean {
+    const connection = this.connections.get(threadId);
+    return Boolean(connection && !connection.disposing && connection.childObservation?.claimsAgyAlias(sessionId));
+  }
+
+  /** Display evidence, not a cancellation capability. Never restored across processes. */
+  listLiveObservedChildren(threadId: string): string[] {
+    const connection = this.connections.get(threadId);
+    return !connection || connection.disposing ? [] :
+      connection.childObservation?.liveEntries().map(entry => entry.agentId) ?? [];
+  }
+
+  listCancellableObservedSubagents(threadId: string): string[] {
+    return this.cancellableObservedSubagents(threadId).map(target => target.agentId);
+  }
+
+  async cancelObservedSubagent(threadId: string, agentId: string): Promise<boolean> {
+    const target = this.cancellableObservedSubagents(threadId).find(entry => entry.agentId === agentId);
+    if (!target) return false;
+    const { connection, childSessionId, pending } = target;
+    // No await between the liveness check, closing the local action, and sending session/cancel.
+    pending.add(childSessionId);
+    try {
+      await connection.client.cancel({ sessionId: childSessionId });
+      return true;
+    } catch {
+      pending.delete(childSessionId);
+      return false;
+    }
+  }
+
   /**
    * Soft-cancel the in-flight prompt (session/cancel). Keeps the process alive for reuse.
    * Also rejects pending JSON-RPC requests so Eco can finish the turn as cancelled without
@@ -1421,6 +1495,8 @@ export class AcpAgentDriver {
     const connection = this.connections.get(threadId);
     if (!connection) return false;
     connection.disposing = true;
+    connection.childObservation?.dispose();
+    delete connection.childObservation;
     connection.cancelRequested = true;
     if (connection.turn) {
       connection.turn.acceptingMidTurn = false;
@@ -1538,6 +1614,21 @@ export class AcpAgentDriver {
 
     const client = new AcpClient({
       peer,
+      ...(this.options.observeStandardSubagents ? { onSubagentEvent: event => {
+        const conn = connectionHolder.current;
+        if (!conn || conn.disposing || this.connections.get(conn.threadId) !== conn ||
+            conn.sessionId !== event.child.rootSessionId) return;
+        if (conn.childObservation?.rootSessionId === event.child.rootSessionId) {
+          if (conn.childObservation.receive(event)) conn.lastActivityAt = Date.now();
+          return;
+        }
+        const turn = conn.turn;
+        if (!turn || turn.input.childObservation || turn.suppressSessionUpdates) return;
+        if (event.kind === "subagent" && event.child.state === "idle") {
+          turn.observedCancelPending.delete(event.child.sessionId);
+        }
+        turn.enqueue(mapAcpObservedSubagentEvent(event, turn.mapCtx, turn.observedSubagents));
+      } } : {}),
       clientInfo: { name: "eco", version: "0.0.0" },
       onCreatePlan: async (request) => {
         const conn = connectionHolder.current;
@@ -1804,6 +1895,8 @@ export class AcpAgentDriver {
 
     child.once("exit", () => {
       if (connection.disposing) return;
+      connection.childObservation?.dispose();
+      delete connection.childObservation;
       try {
         peer.dispose();
       } catch {
@@ -1903,6 +1996,10 @@ export class AcpAgentDriver {
         });
         connection.availableModels = parseAcpAvailableModels(loaded);
         connection.sessionConfig = loaded;
+        if (connection.childObservation?.rootSessionId !== resumeId) {
+          connection.childObservation?.dispose();
+          delete connection.childObservation;
+        }
         connection.sessionId = resumeId;
         return resumeId;
       } catch (error) {

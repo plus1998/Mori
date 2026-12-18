@@ -2968,3 +2968,150 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     await new Promise((r) => setTimeout(r, 5));
   }
 }
+
+test("ACP standard child appears in existing activity only for the opted-in parent turn", async () => {
+  const fake = createFakeAcpChild();
+  const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+  const driver = new AcpAgentDriver({ observeStandardSubagents: true, spawnFn: () => fake.child });
+  const answer = async (method: string, result: object) => {
+    await waitFor(() => fake.parseWritten().some(request => request.method === method));
+    const request = fake.parseWritten().find(item => item.method === method)!;
+    fake.emitLine({ jsonrpc: "2.0", id: request.id, result });
+    return request;
+  };
+  const notify = (sessionId: string, update: object) => fake.emitLine({
+    jsonrpc: "2.0", method: "session/update", params: { sessionId, update },
+  });
+  const eventsPromise = Array.fromAsync(driver.run({
+    threadId: "standard-acp", prompt: "Analyse", workspacePath: "/tmp/ws",
+    acpAgentId: "antigravity", prepareAntigravity: async () => ({
+      executable: "fake-acp", args: [], env: {}, verifyStorage: async () => {},
+    }),
+  }));
+  try {
+    expect((await answer("initialize", INIT_RESULT)).params).toMatchObject({ clientCapabilities: { subagents: {} } });
+    await answer("session/new", { sessionId: "root" });
+    await waitFor(() => fake.parseWritten().some(q => q.method === "session/prompt"));
+    notify("foreign", { sessionUpdate: "subagent_update", sessionId: "foreign-child", state: { state: "running" } });
+    notify("foreign-child", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "foreign output" } });
+    notify("root", { sessionUpdate: "subagent_update", sessionId: "child", title: "Review", state: { state: "running" }, capabilities: { cancel: {} } });
+    notify("child", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child output" } });
+    await waitFor(() => driver.listCancellableObservedSubagents("standard-acp").length === 1);
+    const visibleId = driver.listCancellableObservedSubagents("standard-acp")[0]!;
+    expect(visibleId).not.toBe("child");
+    expect(await driver.cancelObservedSubagent("other-thread", visibleId)).toBe(false);
+    expect(await driver.cancelObservedSubagent("standard-acp", "root")).toBe(false);
+    expect(await driver.cancelObservedSubagent("standard-acp", "child")).toBe(false);
+    expect(await driver.cancelObservedSubagent("standard-acp", visibleId)).toBe(true);
+    expect(await driver.cancelObservedSubagent("standard-acp", visibleId)).toBe(false);
+    expect(fake.parseWritten().filter(request => request.method === "session/cancel")).toEqual([
+      { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "child" } },
+    ]);
+    expect(driver.listCancellableObservedSubagents("standard-acp")).toEqual([]);
+    notify("root", { sessionUpdate: "subagent_update", sessionId: "child", state: { state: "idle", stopReason: "cancelled" } });
+    await answer("session/prompt", { stopReason: "end_turn" });
+    const events = await eventsPromise;
+    const lifecycle = events.filter(event => event.payload.source === "agy_child_observation");
+    expect(lifecycle.map(event => event.payload.status)).toEqual(["running", "cancelled"]);
+    expect(lifecycle[0]?.agentId).toBe(visibleId);
+    expect(lifecycle[1]?.agentId).toBe(visibleId);
+    expect(events.some(event => event.type === "tool.started" && event.payload.tool_name === "Agent")).toBe(false);
+    expect(events.filter(event => event.type === "message.delta").map(event => [event.agentId, event.payload.text]))
+      .toEqual([[lifecycle[0]?.agentId, "child output"]]);
+  } finally {
+    fake.child.kill();
+  }
+});
+
+test("ACP native child lifecycle remains observable after the parent ends and on the next prompt", async () => {
+  const fake = createFakeAcpChild();
+  const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+  const driver = new AcpAgentDriver({ observeStandardSubagents: true, spawnFn: () => fake.child });
+  type Observation = import("../src/acp-child-observation.js").AcpObservedChildActivity;
+  const observed: Observation[] = [];
+  const run = (runId: string) => Array.fromAsync(driver.run({
+    threadId: "acp-cross-turn", prompt: "Inspect", workspacePath: "/tmp/ws",
+    acpAgentId: "antigravity", prepareAntigravity: async () => ({
+      executable: "fake-acp", args: [], env: {}, verifyStorage: async () => {},
+    }),
+    childObservation: { runId, publish: activity => { observed.push(activity); } },
+  }));
+  const answer = async (method: string, result: object, index = 0) => {
+    const requests = () => fake.parseWritten().filter(request => request.method === method);
+    await waitFor(() => requests().length > index);
+    fake.emitLine({ jsonrpc: "2.0", id: requests()[index]!.id, result });
+  };
+  const notify = (sessionId: string, update: object) => fake.emitLine({
+    jsonrpc: "2.0", method: "session/update", params: { sessionId, update },
+  });
+  const lifecycle = (sessionId: string, state: object) => notify("parent", {
+    sessionUpdate: "subagent_update", sessionId, state, capabilities: { cancel: {} },
+  });
+  const text = (sessionId: string, body: string) =>
+    notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: body } });
+  try {
+    const turn1 = run("attempt-a");
+    await answer("initialize", INIT_RESULT);
+    await answer("session/new", { sessionId: "parent" });
+    await waitFor(() => fake.parseWritten().some(m => m.method === "session/prompt"));
+    lifecycle("child-a", { state: "running" });
+    await waitFor(() => observed.length === 1);
+    const childId = observed[0]!.agentId;
+    expect(driver.listLiveObservedChildren("acp-cross-turn")).toEqual([childId]);
+    await answer("session/prompt", { stopReason: "end_turn" });
+    expect((await turn1).filter(event => event.agentId === childId)).toEqual([]);
+    expect(driver.listLiveObservedChildren("acp-cross-turn")).toEqual([childId]);
+    expect(driver.listCancellableObservedSubagents("acp-cross-turn")).toEqual([]);
+
+    text("child-a", "late child output");
+    lifecycle("child-a", { state: "idle", stopReason: "end_turn" });
+    await waitFor(() => observed.length === 3);
+    expect(observed.map(item => [item.agentId, item.anchorRunId, item.event.kind]))
+      .toEqual([[childId, "attempt-a", "subagent"], [childId, "attempt-a", "update"], [childId, "attempt-a", "subagent"]]);
+    expect(observed.at(-1)?.event.child.stopReason).toBe("end_turn");
+    expect(driver.listLiveObservedChildren("acp-cross-turn")).toEqual([]);
+
+    const turn2 = run("attempt-b");
+    await waitFor(() => fake.parseWritten().filter(m => m.method === "session/prompt").length === 2);
+    lifecycle("child-a", { state: "running" }); // Native reuse of the same child.
+    lifecycle("child-b", { state: "running" });
+    await waitFor(() => observed.length === 5);
+    const newId = observed[4]!.agentId;
+    expect(newId).not.toBe(childId);
+    expect(observed.slice(3).map(item => [item.agentId, item.anchorRunId]))
+      .toEqual([[childId, "attempt-a"], [newId, "attempt-b"]]);
+    expect(fake.parseWritten().filter(m => m.method === "session/prompt").map(m => m.params))
+      .toEqual([expect.objectContaining({ sessionId: "parent" }), expect.objectContaining({ sessionId: "parent" })]);
+    expect(fake.parseWritten().filter(m => m.method === "session/load")).toEqual([]);
+    await answer("session/prompt", { stopReason: "end_turn" }, 1);
+    await turn2;
+
+    expect(driver.dispose("acp-cross-turn")).toBe(true);
+    expect(observed.slice(5).map(item => [item.agentId, item.event.kind]))
+      .toEqual([[childId, "detached"], [newId, "detached"]]);
+    expect(driver.listLiveObservedChildren("acp-cross-turn")).toEqual([]);
+  } finally {
+    driver.disposeAll();
+  }
+});
+
+test("exact Agy forwarding aliases are not reassigned across different ACP connections", async () => {
+  const { AcpConnectionChildObservation } = await import("../src/acp-child-observation.js");
+  const seen = new Set<string>();
+  const native = "2dd83496-2e83-4c9b-ae14-83dc0b4db7c5";
+  const bind = (runId: string) => ({
+    runId, publish: ({ agentId }: { agentId: string }) => { seen.add(agentId); },
+    hasPriorAgyAlias: (id: string) => seen.has(id),
+  });
+  const first = new AcpConnectionChildObservation("thread", "antigravity", "parent", bind("one"));
+  const last = new AcpConnectionChildObservation("thread", "antigravity", "parent", bind("two"));
+  const observation = { kind: "subagent" as const, child: { sessionId: native, parentSessionId: "parent",
+    rootSessionId: "parent", canCancel: false, state: "running" as const } };
+  expect(first.receive(observation)).toBe(true);
+  expect(first.liveEntries()[0]?.agentId).toBe(`agy-child:thread:${native}`);
+  first.dispose();
+  expect(last.receive(observation)).toBe(true);
+  expect(last.liveEntries()[0]?.agentId).toStartWith("acp-observed:");
+  expect(seen.size).toBe(2);
+  last.dispose();
+});
