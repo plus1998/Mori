@@ -570,6 +570,11 @@ export class MoriAssistantManager {
           ...(message.senderPlatformId ? { senderPlatformId: message.senderPlatformId } : {}),
           senderDisplayName,
           senderIsOwner: principal.role === "owner",
+          ...(message.platform === "feishu" && message.address.chatType === "direct" &&
+              !quotedMessageId && !isPureMergeForward && !batch.attachments.length &&
+              mentionCandidateIds.length === 0 && batch.combinedText.trim() && {
+            standaloneFeishuText: true as const,
+          }),
           ...(mentionCandidateIds.length ? { mentionCandidateIds } : {}),
           requireFeishuReply:
             message.platform === "feishu" &&

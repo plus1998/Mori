@@ -73,13 +73,16 @@
   line-height: 1.6;
   resize: vertical;
 }
-.work-create-body summary {
-  cursor: pointer;
-  width: max-content;
-  color: var(--text-secondary);
+.work-avatar-settings {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
-.work-create-body details[open] summary {
-  margin-bottom: 12px;
+.work-avatar-settings [role="alert"] {
+  flex-basis: 100%;
+  color: var(--text-error, #d35a50);
+  font-size: 12px;
 }
 .work-create-presets {
   flex-wrap: wrap;

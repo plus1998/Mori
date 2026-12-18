@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { moriAvatarCrop, type MoriAvatarSettings } from "../shared/mori-avatar";
 import { MORI_PET_CELL_HEIGHT, MORI_PET_CELL_WIDTH } from "../shared/mori-pet";
@@ -14,8 +14,10 @@ export function MoriAssistantAvatar({ size }: { size: number }) {
   const { t } = useTranslation();
   const { avatar, error } = useSyncExternalStore(subscribeMoriAvatar, getMoriAvatarSnapshot);
   if (error) return (
-    <span className="mori-avatar has-error" style={{ width: size, height: size }}
-      role="img" aria-label={t("moriAvatar.settingsFailed", { message: error })} title={error}>!</span>
+    <span className="mori-avatar" style={{ width: size, height: size }}
+      role="img" aria-label={t("moriAvatar.settingsFailed", { message: error })} title={error}>
+      <MoriIcon size={size} />
+    </span>
   );
   return <MoriAvatar avatar={avatar} size={size} />;
 }
@@ -42,7 +44,8 @@ function loadAtlas(key: string) {
   return pending;
 }
 
-export function MoriAvatar({ avatar, size = 34, mood = "idle", animated = false }: {
+export function MoriAvatar({ avatar, size = 34, mood = "idle", animated = false, fallback }: {
+  fallback?: ReactNode;
   avatar?: MoriAvatarSettings | null | undefined;
   size?: number;
   mood?: MoriIconMood;
@@ -76,11 +79,12 @@ export function MoriAvatar({ avatar, size = 34, mood = "idle", animated = false 
   }, [petKey, animation, frame, zoom, key]);
   if (!avatar) return <MoriIcon size={size} mood={mood} animated={animated} />;
   const current = result?.key === key ? result : undefined;
+  if (current?.error && fallback) return fallback;
   return (
-    <span className={`mori-avatar${current?.error ? " has-error" : ""}`} style={{ width: size, height: size }}
+    <span className="mori-avatar" style={{ width: size, height: size }}
       role="img" aria-label={current?.error ? t("moriAvatar.loadFailed", { message: current.error }) : t("moriUi.moriAssistant.assistantAvatar")}
       title={current?.error}>
-      {current?.image ? <img src={current.image} alt="" /> : current?.error ? "!" : null}
+      {current?.image ? <img src={current.image} alt="" /> : current?.error ? <MoriIcon size={size} mood={mood} animated={animated} /> : null}
     </span>
   );
 }

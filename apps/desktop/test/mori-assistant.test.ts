@@ -1,3 +1,4 @@
+import { automaticSubtask } from "../src/main/mori-assistant-routing";
 import { OperatorStore } from "../src/main/operator-store";
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -4007,6 +4008,117 @@ test("工作助理默认向 Codex 说明派发时机，关闭后恢复会话仅�
   }
 });
 
+test("自动派发识别独立工作汇总和明确的调研请求，保留本体、追问和混合任务", () => {
+  for (const text of [
+    "总结一下今天的工作", "根据规则总结一下今天的工作", "总结今天的工作",
+    "总结一下今天的工作，按照规则来", "请帮我写一份周报", "梳理一下本周的代码提交记录",
+  ]) expect(automaticSubtask(text)?.title).toBe("工作汇总");
+  expect(automaticSubtask("让分身核查售后工单 123 的记录")?.prompt).toBe("核查售后工单 123 的记录");
+  expect(automaticSubtask("对比 Claude 和 Codex 的价格")?.title).toBe("调研与核对");
+  for (const text of [
+    "你亲自总结今天的工作", "总结一下今天的工作，不用分身", "刚才的分身进度如何",
+    "查一下天气", "总结今天的工作是什么意思？", "明天提醒我写日报", "帮我改代码再写周报",
+    "对比这两个方案然后提交代码", "用分身继续刚才的任务", "用分身查一下这个",
+    "每天帮我总结今天的工作", "引用消息：总结今天的工作", "用分身做有什么好处",
+  ]) expect(automaticSubtask(text)).toBeUndefined();
+});
+
+test("桌面工作总结直接调用分身一次，保留工具回执、验收结果和关闭开关", async () => {
+  const f = await fixture();
+  const { service } = f;
+  try {
+    const prompt = "总结一下今天的工作";
+    await service.saveSettings({ ...service.settings, subtasksEnabled: true });
+    await service.send("普通对话", "desktop", "before");
+    await service.send(prompt, "desktop", "daily");
+    await service.send(prompt, "desktop", "daily");
+    const threadId = service.store.state.currentThreadId!;
+    const tools = f.conversations.conversationV2().toolsPage(threadId, "mori-run-daily").tools;
+    expect(tools.map(t => t.name)).toEqual(["mori_start_subtask"]);
+    const task = async () => (await service.snapshot()).subtasks?.[0];
+    const id = (await task())!.taskId;
+    expect(tools[0]?.output).toMatchObject({ taskId: id });
+    expect(service.getRunAnswerText("daily")).toContain(id);
+    for (let i = 0; i < 300 && !(await task())?.report; i++) await Bun.sleep(10);
+    expect(await task()).toMatchObject({ review: "accepted", report: "sent" });
+    expect((await task())?.result).toContain("mori_run_project_bash");
+    await service.send("你亲自总结今天的工作", "desktop", "personal");
+    expect(service.getRunAnswerText("personal")).toContain("你亲自总结今天的工作");
+    await service.saveSettings({ ...service.settings, subtasksEnabled: false });
+    await service.send(prompt, "desktop", "off");
+    expect(service.getRunAnswerText("off")).toContain(prompt);
+    expect((await service.snapshot()).subtasks).toHaveLength(1);
+  } finally {
+    await service.close();
+    f.db.close();
+  }
+});
+
+test("仅飞书主人私聊的独立文本自动派发，回执和结果回原私聊", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const { service } = f;
+  const replies: string[] = [];
+  service.sendSubtaskReport = async (target, text) => { replies.push(target.chatId + ":" + text); };
+  try {
+    const targetThreadId = await service.resolveOrCreateImSession("feishu:test::owner-dm", "owner-dm", "feishu");
+    const imMeta = { platform: "feishu", channelId: "feishu:test", chatId: "owner-dm", chatType: "direct" as const, standaloneFeishuText: true as const,
+      senderIsOwner: true, senderPlatformId: "owner", platformMessageId: "msg", requireFeishuReply: true };
+    await service.send("会话历史不发给分身", "feishu", "daily-private", [], {
+      targetThreadId, imMeta, displayBody: "总结一下今天的工作",
+    });
+    for (let i = 0; i < 300 && replies.length < 2; i++) await Bun.sleep(10);
+    expect(replies).toHaveLength(2);
+    expect(replies[0]).toMatch(/^owner-dm:.*S-[a-f0-9]{12}/);
+    expect(replies[1]).toContain("owner-dm:工作汇总");
+    expect(replies[1]).not.toContain("会话历史不发给分身");
+  } finally {
+    await service.close();
+    f.db.close();
+  }
+});
+
+
+test("飞书群和带上下文的私聊不走只读原文自动派发", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const { service } = f;
+  const replies: string[] = [];
+  service.sendSubtaskReport = async (_target, text) => { replies.push(text); };
+  try {
+    for (const chatType of ["group", "direct"] as const) {
+      const targetThreadId = await service.resolveOrCreateImSession(`feishu:test::${chatType}`, chatType, "feishu");
+      const imMeta = { platform: "feishu", channelId: "feishu:test", chatId: chatType, chatType,
+        senderIsOwner: true, senderPlatformId: "owner", platformMessageId: chatType, requireFeishuReply: true };
+      // The fake foreground model cannot send a reply. Reaching that path
+      // proves the message was not consumed by the standalone dispatcher.
+      await expect(service.send("必须保留正文之外的上下文", "feishu", chatType, [], {
+        targetThreadId, imMeta, displayBody: "总结一下今天的工作",
+      })).rejects.toThrow("未调用飞书发送工具");
+    }
+    expect(replies).toEqual([]);
+    expect((await service.snapshot()).subtasks).toEqual([]);
+  } finally {
+    await service.close();
+    f.db.close();
+  }
+});
+test("微信自动派发回传验收结果并使用原消息标识", async () => {
+  const f = await fixture();
+  const { service } = f;
+  const replies: string[] = [];
+  service.onWechatReply = async (text, id) => { replies.push(id + ":" + text); };
+  try {
+    await service.saveSettings({ ...service.settings, subtasksEnabled: true });
+    const result = await service.sendWechat("总结今天的工作", "wechat-daily");
+    expect(result.reply).toMatch(/S-[a-f0-9]{12}/);
+    for (let i = 0; i < 300 && !replies.length; i++) await Bun.sleep(10);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("wechat-daily:工作汇总");
+  } finally {
+    await service.close();
+    f.db.close();
+  }
+});
+
 test("后台分身默认继承工作助理的工具，在授权项目执行 Bash，不能递归派发或访问未导入目录", async () => {
   const f = await fixture({ assistantKind: "work" });
   const { service } = f;
@@ -4254,6 +4366,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("acp");
     for (let i = 0; i < 200 && !(await task(1))?.report; i++) await Bun.sleep(10);
     expect(await task(1)).toMatchObject({ agent: "codex", status: "completed", review:"accepted",reviewText:"AGY 验收通过" });
+    await service.saveSettings({ ...settings, agent: "antigravity", subtaskAgent: "inherit" });
+    await service.send("总结一下今天的工作", "desktop", "agy-summary");
+    for (let i = 0; i < 200 && !(await task(2))?.report; i++) await Bun.sleep(10);
+    expect(await task(2)).toMatchObject({
+      agent: "antigravity", title: "工作汇总", status: "completed", review: "accepted", report: "sent",
+    });
+    expect(service.getRunAnswerText("agy-summary")).toContain((await task(2))!.taskId);
     await service.saveSettings(settings);
     await service.send("回到 Codex", "desktop", "switch-back");
     expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("codex");

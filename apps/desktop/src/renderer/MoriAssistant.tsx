@@ -117,7 +117,9 @@ import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { shortcutMatches, useKeyboardShortcuts } from "./keyboard-shortcuts";
 import { LazyActivityLogView, LazyOpenAIAccountsPanel } from "./lazy-app-panels";
-import { MoriAvatar } from "./MoriAvatar";
+import { petAvatar } from "../shared/mori-avatar";
+import { MoriAssistantAvatar, MoriAvatar } from "./MoriAvatar";
+import { WorkAvatarSettings } from "./WorkAvatarSettings";
 import { MoriAvatarSettings } from "./MoriAvatarSettings";
 import { type FeishuSettingsHandle, MoriOperatorFeishuSettings } from "./MoriOperatorFeishuSettings";
 import { MoriOperatorInspector } from "./MoriOperatorInspector";
@@ -156,6 +158,12 @@ import "./mori-assistant.css";
 function desktopApi() {
   if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
   return window.eco;
+}
+
+function AssistantWelcomePortrait({ personal, settings }: { personal: boolean; settings: MoriAssistantSettings }) {
+  return personal
+    ? <MoriAvatar avatar={petAvatar(settings.avatar)} size={60} animated />
+    : <WorkPortrait name={settings.name} avatar={settings.avatar} size={60} />;
 }
 
 function useAssistantsRegistry() {
@@ -354,7 +362,7 @@ function MoriAppearanceSettings({
       ) : null}
       <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.assistantAvatar")}>
         <MoriAvatarSettings
-          value={settings.avatar}
+          value={petAvatar(settings.avatar)}
           onChange={(value) => onPatch("avatar", value)}
           petList={petList}
           onRefreshPets={refreshPets}
@@ -544,6 +552,7 @@ export function MoriAssistantSettingsPanel({
     }
   }, [initialWizardOpen, wizardRequestNonce]);
   const [settings, setSettings] = useState<MoriAssistantSettings>();
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const agentOptions = useAssistantAgentSettings(settings);
   const { needsModelSettings } = agentOptions;
   const [tab, setTab] = useState<MoriAssistantSettingsTab>(initialTab ?? "conversation");
@@ -752,7 +761,7 @@ export function MoriAssistantSettingsPanel({
     (needsModelSettings && settings.enabled && missingProvider) ||
     !settings.model.trim() ||
     !settings.name.trim();
-  const locked = busy || running;
+  const locked = busy || running || avatarBusy;
   const isFeishuTab = tab === "feishu";
   const isIndependentTab = INDEPENDENT_SETTINGS_TABS.has(tab);
   const anyUnsaved = dirty || (isFeishuTab && feishuForm.canSave);
@@ -1221,6 +1230,16 @@ export function MoriAssistantSettingsPanel({
                   className="mori-settings-section"
                   title={<>{t("moriUi.moriAssistant.preferences")}</>}
                 >
+                  {!isPersonal && (
+                    <WorkAvatarSettings
+                      key={effectiveAssistantId}
+                      name={settings.name}
+                      value={settings.avatar}
+                      disabled={locked}
+                      onBusyChange={setAvatarBusy}
+                      onChange={(value) => patch("avatar", value)}
+                    />
+                  )}
                     {needsModelSettings && (
                   <AssistantModelField
                     settings={settings}
@@ -1354,10 +1373,6 @@ export function MoriAssistantSettingsPanel({
                       </label>
                     </div>
                   ) : null}
-                  {!isPersonal && <details className="mori-personality">
-                    <summary>{moriOperatorUiText("助理头像")}<ChevronDown size={14} /></summary>
-                    <MoriAvatarSettings workName={settings.name} value={settings.avatar} onChange={value => patch("avatar", value)} />
-                  </details>}
                   <details className="mori-personality" open={!isPersonal}>
                     <summary>
                       {t("moriUi.moriAssistant.nameAndInstructions")}
@@ -2706,7 +2721,7 @@ export function MoriAssistantPanel({
             {snapshot && !snapshot.settings.enabled && !hasFeedContent ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
-                  {isPersonalAssistant ? <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated /> : <WorkPortrait name={snapshot.settings.name} avatar={snapshot.settings.avatar} size={60} />}
+                  <AssistantWelcomePortrait personal={isPersonalAssistant} settings={snapshot.settings} />
                 </span>
                 <h2>
                   {isPersonalAssistant
@@ -2765,7 +2780,7 @@ export function MoriAssistantPanel({
             {snapshot?.settings.enabled && !hasFeedContent ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
-                  <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated />
+                  <AssistantWelcomePortrait personal={isPersonalAssistant} settings={snapshot.settings} />
                 </span>
                 <h2>{t("moriUi.moriAssistant.todayPrompt")}</h2>
                 <p>{t("moriUi.moriAssistant.todayHint")}</p>
@@ -3361,8 +3376,10 @@ export function MoriAssistantPanel({
             title={currentSession?.title ?? snapshot?.settings.name ?? "Mori"}
             leading={
               <span className="mori-mark is-compact">
-                <MoriAvatar
-                  avatar={snapshot?.settings.avatar}
+                {!isPersonalAssistant
+                  ? <WorkPortrait name={snapshot?.settings.name ?? activeAssistantProfile?.name ?? ""} avatar={snapshot?.settings.avatar} size={22} />
+                  : <MoriAvatar
+                  avatar={petAvatar(snapshot?.settings.avatar)}
                   size={22}
                   animated
                   mood={
@@ -3374,7 +3391,7 @@ export function MoriAssistantPanel({
                           ? "thinking"
                           : "idle"
                   }
-                />
+                />}
               </span>
             }
             status={floatingStatus}
@@ -3558,7 +3575,7 @@ export function MoriAssistantPanel({
                         onClick={() => void selectAssistant(item.id)}
                       >
                         {item.kind === "personal" ? (
-                          <User size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                          <MoriAssistantAvatar size={22} />
                         ) : (
                           <WorkPortrait name={item.name} avatar={item.avatar} size={22} />
                         )}
@@ -3743,7 +3760,7 @@ export function MoriAssistantPanel({
             <span className="mori-mark">
               {!isPersonalAssistant ? <WorkPortrait name={snapshot?.settings.name ?? activeAssistantProfile?.name ?? ""} avatar={snapshot?.settings.avatar} size={28} /> :
               <MoriAvatar
-                avatar={snapshot?.settings.avatar}
+                avatar={petAvatar(snapshot?.settings.avatar)}
                 size={28}
                 animated
                 mood={

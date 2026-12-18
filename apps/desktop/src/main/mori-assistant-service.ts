@@ -11,6 +11,7 @@ import {
   assistantSteering,
   matchSubtaskCommand,
   type SubtaskAction,
+  type SubtaskView,
   workerResources,
 } from "../shared/assistant-subtask";
 import { isBashReviewMode } from "../shared/bash-review-ui";
@@ -103,6 +104,7 @@ import {
 import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
 import type { WechatNotification } from "./mori-assistant-wechat";
 import { MORI_WORK_TOOL_NAME_SET, MORI_WORK_TOOLS } from "./mori-assistant-work-tools";
+import { automaticSubtask } from "./mori-assistant-routing";
 import { requestedResources, withAssistantResource, workerToolAccess } from "./mori-assistant-worker-tools";
 import { runProjectBash } from "./mori-assistant-bash";
 import { configureMoriAssistantGit, legacyMoriAssistantWorkspace, migrateMoriAssistantWorkspace } from "./mori-assistant-workspace";
@@ -186,7 +188,7 @@ interface WorkerToolContext {
 export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   tool(
     "mori_start_subtask",
-    "派发独立非项目后台分身。可指定 agent 或 profile。需要合并验收时传相同 group。分身继承当前助理的工具与权限，无需传 resources。仅 Codex 开放内置网页搜索。需要中途追加时传 requireSteer=true，仅可选已验证的 codex 或 pi。只返回接单状态，不要轮询。相同派发重试使用相同 key。",
+    "派发可独立执行的后台任务，包括跨项目工作汇总、只读核查与多来源调研。可指定 agent 或 profile。需要合并验收时传相同 group。分身继承当前助理的工具与权限，无需传 resources。仅 Codex 开放内置网页搜索。需要中途追加时传 requireSteer=true，仅可选已验证的 codex 或 pi。只返回接单状态，不要轮询。相同派发重试使用相同 key。",
     {
       title: text,
       prompt: text,
@@ -741,6 +743,16 @@ export class MoriAssistantService {
         return this.backgroundSession(binding, host, path.join(dir, task.taskId, "home"), events.captured);
       },
       question: async (task) => {
+        if (task.origin.source === "wechat") {
+          if (!this.onWechatReply) throw new SubtaskReportBlocked("微信回复渠道不可用。");
+          await this.onWechatReply(
+            task.title + " · " + task.taskId + " 请在桌面分身卡片" +
+              (task.approvalDetail !== undefined ? "核对操作审批。" : "回答问题。"),
+            task.origin.commandId,
+            "mori-subtask-question-" + task.questionId,
+          );
+          return;
+        }
         const target = task.origin.feishu;
         if (!target) return;
         if (
@@ -780,6 +792,11 @@ export class MoriAssistantService {
             { role: "assistant", body, status: "final", channel: "answer" },
             id,
           );
+        if (task.origin.source === "wechat") {
+          if (!this.onWechatReply) throw new SubtaskReportBlocked("微信回复渠道不可用。");
+          await this.onWechatReply(body, task.origin.commandId, id);
+          return;
+        }
         const target = task.origin.feishu;
         if (target) {
           if (
@@ -1122,6 +1139,8 @@ export class MoriAssistantService {
 
   private async applySettings(value: unknown): Promise<void> {
     const settings = parseAssistantSettings(value, this.deps.defaultSettings);
+    if (this.assistantKind !== "work" && typeof settings.avatar === "string")
+      throw new Error("只有工作助理可以上传头像。");
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");
     if (settings.agent === "cursor" || settings.subtaskAgent === "cursor") {
@@ -2029,6 +2048,49 @@ export class MoriAssistantService {
     return { threadId, duplicate: false };
   }
 
+  private async dispatchStandaloneTask(
+    source: MoriAssistantMessageSource,
+    threadId: string,
+    userId: string,
+    prompt: string,
+  ): Promise<boolean> {
+    if (!this.settings.subtasksEnabled || (!this.isLocalOwnerSource(source) && source !== "feishu")) return false;
+    const meta = this.activeImMeta;
+    if (source === "feishu") {
+      // Auto-dispatch reads only the owner's private, standalone text. Groups,
+      // quotes/attachments, and old messages without ingress evidence use the
+      // normal contextual foreground path instead of auto-reporting cross-project data.
+      if (meta?.chatType !== "direct" || !meta.standaloneFeishuText ||
+          !meta.senderIsOwner || !meta.requireFeishuReply || meta.mentionCandidateIds?.length ||
+          !meta.senderPlatformId || !this.sendSubtaskReport || meta.workScope === "ignore") return false;
+    } else if (meta || (source === "wechat" && !this.onWechatReply)) return false;
+
+    // The Feishu model prompt includes history, other people's messages and reply instructions.
+    const message = source === "feishu"
+      ? this.deps.conversations.conversationV2().getMessage(threadId, userId)?.body
+      : prompt;
+    const request = message && automaticSubtask(message);
+    if (!request) return false;
+    this.activeRunSteerable = false;
+    const task = await this.executeTool(
+      "mori_start_subtask", { ...request, key: "standalone" }, "auto-subtask-" + userId,
+    ) as SubtaskView;
+    const receipt = task.status === "waiting" ? "已加入分身队列" : "已派给后台分身";
+    const text = `${receipt}「${task.title}」 (${task.taskId})，完成后会在这里汇报。`;
+    this.persistText("dispatch-" + task.runId, text, true);
+    if (source === "feishu") {
+      const { feishu } = this.getActiveOriginContext();
+      try {
+        if (!feishu || !this.sendSubtaskReport) throw new Error("原飞书通道不可用。");
+        await this.sendSubtaskReport(feishu, text);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`分身 ${task.taskId} 已接单，飞书接单回执未确认，请勿重复派发。${detail}`);
+      }
+    }
+    return true;
+  }
+
   private async run(
     prompt: string,
     source: MoriAssistantMessageSource,
@@ -2101,13 +2163,15 @@ export class MoriAssistantService {
         this.verifyKnowledge?.(actor, knowledgeRefs);
         for (const ref of knowledgeRefs) this.knowledgeRefs.add(ref);
       }
+      const dispatched = !scheduled && !images.length &&
+        await this.dispatchStandaloneTask(source, threadId, userId, prompt);
       // IM batches already carry the scoped recall for the original sender.
       // Do this once outside provider/account retries and keep the stored message clean.
       const enriched =
-        this.activeImMeta || scheduled || !this.isLocalOwnerSource(source) || prompt === "[微信图片]"
+        dispatched || this.activeImMeta || scheduled || !this.isLocalOwnerSource(source) || prompt === "[微信图片]"
           ? prompt
           : await this.withRecalledContext(prompt, userId);
-      while (true) {
+      while (!dispatched) {
         let accountId: string | undefined;
         let hasAlternative = false;
         try {
@@ -2120,7 +2184,7 @@ export class MoriAssistantService {
           let modelPrompt = enriched;
           if (
             !scheduled &&
-            (source === "desktop" || (source === "feishu" && this.activeImMeta?.senderIsOwner))
+            (this.isLocalOwnerSource(source) || (source === "feishu" && this.activeImMeta?.senderIsOwner))
           ) {
             const { feishu } = this.getActiveOriginContext();
             const recent = this.subtasks.summaries({ threadId, ...(feishu ? { feishu } : {}) }).slice(-10);
@@ -2198,7 +2262,7 @@ export class MoriAssistantService {
       this.append("run.completed", threadId, runId, { status: "completed" });
       this.deps.conversations.updateThread(threadId, { status: "completed", message: "" });
       const settledThread = this.deps.conversations.getThread(threadId);
-      if (settledThread && !settledThread.pendingContextHandoff) {
+      if (!dispatched && settledThread && !settledThread.pendingContextHandoff) {
         const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
         this.deps.conversations.recordThreadLastExecutedBinding(
           threadId,

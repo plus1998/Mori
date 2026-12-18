@@ -1,7 +1,7 @@
 import type { ConversationFeedWindow } from "./conversation-feed-window";
 import type { ConversationMessage } from "@eco/shared";
 import type { ComputerUseActionApprovalMode } from "./computer-use";
-import type { MoriAvatarSettings } from "./mori-avatar";
+import type { AssistantPortrait } from "./mori-avatar";
 import type { MoriPetActionOverrides } from "./mori-pet-actions";
 import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc";
 import type { PendingContextHandoffSummary } from "./thread-context-handoff";
@@ -38,7 +38,7 @@ export interface MoriAssistantSettings {
   enabled: boolean;
   builtInBrowserEnabled: boolean;
   name: string;
-  avatar: MoriAvatarSettings | null;
+  avatar: AssistantPortrait | null;
   instructions: string;
   workspaceGitRemote: string;
   modelSource: "chatgpt" | "custom";
@@ -87,6 +87,8 @@ export interface MoriAssistantSession {
 export type MoriAssistantMessageSource = "desktop" | "wechat" | "feishu" | "task" | "schedule";
 
 export interface MoriAssistantImMessageMeta {
+  /** Verified at ingress: direct, standalone text with no quote or attachment. */
+  standaloneFeishuText?: true;
   requireFeishuReply?: boolean;
   platform: "feishu" | "wechat" | string;
   channelId?: string;

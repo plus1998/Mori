@@ -33,7 +33,7 @@ export interface AssistantProfileRecord {
 }
 
 export interface AssistantProfileSummary extends AssistantProfileRecord {
-  avatar?: import("./mori-avatar").MoriAvatarSettings | null;
+  avatar?: import("./mori-avatar").AssistantPortrait | null;
   enabled: boolean;
   status: "idle" | "running" | "waiting" | "error";
   hasFeishuChannel: boolean;
@@ -43,7 +43,7 @@ export interface AssistantProfileSummary extends AssistantProfileRecord {
 }
 
 export interface CreateWorkAssistantInput {
-  avatar?: import("./mori-avatar").MoriAvatarSettings | null;
+  avatar?: import("./mori-avatar").AssistantPortrait | null;
   name: string;
   roleTitle?: string;
   description?: string;

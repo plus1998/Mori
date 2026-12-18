@@ -83,9 +83,9 @@ export function assistantSubtaskInstructions(host: AssistantSessionHost, setting
       : `默认分身为 ${agent}，也可指定 ${settings.agent}。`;
   return [
     canStart &&
-      "简短问答、解释、改一句话、单次查询由你直接处理。项目开发继续用 mori_start_task。用户要求你亲自做时不要派发。",
+      "先判断任务能否独立交付。简短问答、解释、改一句话、单次查询由你直接处理。修改项目代码用 mori_start_task。用户要求你亲自做时不要派发。",
     canStart &&
-      "能独立完成的非项目工作，用户明确要求后台执行，或预计要多次检索、交叉核对、长时间整理时，主动调用 mori_start_subtask。例如比较多款产品的价格、汇总多份会议记录。无需用户说“用分身”。",
+      "用户明确要求后台执行，或工作需要多次检索、交叉核对、长时间整理时，在开始检索前主动调用 mori_start_subtask。包括跨项目 Git 工作汇总、核查多张表的记录、比较多款产品和汇总多份会议记录。无需用户说“用分身”。混合任务先拆出可独立核查的部分，执行中发现要多方核对时也要重新判断。不要重复执行已派发的部分。",
     canStart &&
       (settings.defaultSubtaskProfile ? "默认使用分身配置 " + settings.defaultSubtaskProfile + "。" : agents),
     canStart &&

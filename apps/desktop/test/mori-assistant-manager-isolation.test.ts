@@ -628,6 +628,47 @@ test("custom work assistant keeps its nickname, avatar, independent role and ins
   }
 });
 
+test("work portrait uploads stay with the selected assistant across edits, restarts and reset", async () => {
+  // Synthetic 128×128 PNGs. No user image, pet library or external image host is involved.
+  const first = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACAAQAAAADrRVxmAAAAGUlEQVR42mNgGAWjYBSMglEwCkbBKKAvAAAIgAABw1fMHQAAAABJRU5ErkJggg==";
+  const second = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACAAQAAAADrRVxmAAAAH0lEQVR42mP4jwYYRgVGBUYFRgVGBUYFRgVGBWgrAAAEoPhqTu77DgAAAABJRU5ErkJggg==";
+  const dataDir = makeTempDir("mori-work-avatar-");
+  let { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const a = await manager.createWorkAssistant({ name: "Kai A", avatar: first });
+    const b = await manager.createWorkAssistant({ name: "Kai B", avatar: second });
+    const portrait = (id: string) => manager.listSummaries().find((item) => item.id === id)?.avatar;
+    expect(portrait(a.id)).toBe(first);
+    expect(portrait(b.id)).toBe(second);
+    const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID).service;
+    await expect(personal.saveSettings({ ...personal.settings, avatar: first })).rejects.toThrow(/头像/);
+    const change = async (id: string, avatar: string | null) => {
+      const { service } = manager.requireInstance(id);
+      return service.saveSettings({ ...service.settings, avatar });
+    };
+    for (const invalid of ["https://invalid.test/avatar.png", "data:image/png;base64,incomplete", first.slice(0, -8),
+      "data:image/png;base64," + "0".repeat(100_000)]) {
+      await expect(change(a.id, invalid)).rejects.toThrow(/头像/);
+    }
+    expect(portrait(a.id)).toBe(first);
+    await change(b.id, first);
+    await change(a.id, second);
+    await manager.close();
+    ({ manager } = createTestManager(dataDir, new Map(), {}));
+    await manager.initialize();
+    expect(portrait(a.id)).toBe(second);
+    expect(portrait(b.id)).toBe(first);
+    await change(a.id, null);
+    expect(portrait(a.id)).toBeNull();
+    expect(portrait(b.id)).toBe(first);
+    expect(portrait(PERSONAL_ASSISTANT_ID)).toBeNull();
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复指令分别处理", async () => {
   const dataDir = makeTempDir("mori-feishu-mention-");
   const { manager } = createTestManager(dataDir, new Map(), {});

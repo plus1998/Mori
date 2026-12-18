@@ -7,6 +7,16 @@ export interface MoriAvatarSettings {
   zoom: number;
 }
 
+/** Work assistants store a small, local square thumbnail, never a path or the original file. */
+export const WORK_AVATAR_SIZE = 128;
+export const WORK_AVATAR_PREFIX = "data:image/png;base64,";
+export type WorkAvatarImage = `${typeof WORK_AVATAR_PREFIX}${string}`;
+export type AssistantPortrait = MoriAvatarSettings | WorkAvatarImage;
+
+export function petAvatar(avatar?: AssistantPortrait | null): MoriAvatarSettings | null {
+  return typeof avatar === "string" ? null : avatar ?? null;
+}
+
 /** Measure only the chosen cell: other poses must not shrink a portrait. */
 export function moriAvatarCrop(pixels: Uint8ClampedArray, atlasWidth: number, avatar: MoriAvatarSettings) {
   const originX = avatar.frame * MORI_PET_CELL_WIDTH;
