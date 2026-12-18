@@ -134,3 +134,16 @@ test("pre-dispatch send failure (e.g. image upload missing im:resource) still al
   await expect(uncertainThenPreDispatch.call("mori_im_send_image", target, async () => { throw uploadErr; })).rejects.toThrow("im:resource");
   await expect(uncertainThenPreDispatch.finish(async () => { throw new Error("should not replay"); })).rejects.toThrow("有效发送回执");
 });
+
+test.each([true, false])("progress receipt still requires a final reply (explicit final = %s)", async (explicit) => {
+  const guard = FeishuReplyDelivery.forMessage(meta)!;
+  await guard.call("mori_im_send_message", { ...target, progressOnly: true }, async () => receipt);
+  const sendFinal = () => guard.call("mori_im_send_message", target, async () => ({ ...receipt, messageId: "om_final" }));
+  if (explicit) await sendFinal();
+  let asked = false;
+  await guard.finish(async () => {
+    asked = true;
+    await sendFinal();
+  });
+  expect(asked).toBe(!explicit);
+});

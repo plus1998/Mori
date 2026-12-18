@@ -95,6 +95,7 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
         description:
           "可选，是否以话题形式回复。不要主动为普通群消息创建新话题：普通群聊消息请留空或传 false 直接在群里回复；仅当原消息本身已在话题内（inThread=true）时传 true 回复到原话题。",
       },
+      progressOnly: { type: "boolean", description: "仅用于飞书主人请求的中途进度通知，仍需另发最终答复。直接回答进度问题时省略。" },
       text: { type: "string", maxLength: 30_000, description: "直接写消息正文。日常回复优先简短纯文本。需要排版时可用标题、加粗、列表、表格和代码块，飞书按富文本发送。不要用代码围栏包裹整条回复，不要传 HTML 或飞书 JSON。@成员请用 mentions。" },
       mentions: {
         type: "array",

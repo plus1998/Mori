@@ -99,6 +99,7 @@ export class FeishuReplyDelivery {
   async call(name: string, args: Record<string, unknown>, invoke: (args: Record<string, unknown>) => Promise<unknown>) {
     this.checkTool(name);
     if (name !== "mori_im_send_message" && name !== "mori_im_send_card" && name !== "mori_im_send_image") return invoke(args);
+    const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
     if (this.completing) {
       if (!this.matches(args) || (args.chatId && args.chatId !== this.destination.chatId) || args.platformUserId)
         throw new Error("飞书回复目标与原消息不一致。");
@@ -114,7 +115,7 @@ export class FeishuReplyDelivery {
       const receipt = result as Record<string, unknown> | undefined;
       if (receipt?.sent === true && receipt.channelId === this.destination.channelId &&
           typeof receipt.messageId === "string" && receipt.messageId.trim() && this.matches(receipt)) {
-        this.delivered = true;
+        if (!progressOnly) this.delivered = true;
       } else {
         this.uncertainAttempt = true;
       }
@@ -142,7 +143,7 @@ export class FeishuReplyDelivery {
         ? `（此前调用发送工具在发出消息前已失败：${sanitizeFeishuFailureReason(this.preDispatchFailure)}）`
         : "";
       await ask([
-        `[飞书回复待完成] 你刚才只在桌面回答，原飞书消息还没有收到回复${failureHint}。`,
+        `[飞书回复待完成] 原飞书消息尚未收到最终答复${failureHint}。`,
         "现在只调用一次 mori_im_send_message。根据上轮结论单独撰写适合原会话的简短答复（如遇权限或参数受阻请直接说明原因），勿复制内部日志、服务器地址、凭据或本地路径。不要重新查询或执行任务。",
         "使用以下目标参数并添加 text，拿到 messageId 后结束。",
         JSON.stringify(this.destination),

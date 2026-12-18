@@ -708,7 +708,11 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     await receive("");
     await receive("", { quotedMessageId: "om_previous", quotedText: "无需回复" });
     await receive("仅记录，不用在飞书回复");
-    expect(received.map(entry => entry.required)).toEqual([true, true, false]);
+    await receive("卡了吗");
+    expect(received.map(entry => entry.required)).toEqual([true, true, false, true]);
+    expect(received[2]?.prompt).not.toContain("progressOnly=true");
+    expect(received[3]?.prompt).toContain("状态未知就说尚未确认");
+    expect(received[3]?.prompt).toContain("progressOnly=true");
     expect(received[0]?.prompt).toContain("仅收到 @ 提及");
     expect(received[0]?.prompt).toContain("mori_im_acknowledge_messages");
     expect(received[0]?.candidates?.sort()).toEqual(["om_more", "om_prev"]);

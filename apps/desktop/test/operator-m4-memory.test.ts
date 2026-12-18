@@ -796,6 +796,8 @@ describe("Mem0 OSS assistant memory", () => {
       });
       expect(reply).toEqual({ reply: "线上故障响应时间为 15 分钟内。" });
       expect(capturedPayload).toContain("对外 SLA 口径");
+      expect(capturedPayload).toContain("不回答了😂");
+      expect(capturedPayload).toContain("不能声称正在排查");
       expect(capturedPayload).not.toContain("周五封版规则");
 
       const removed = (await host.executeMoriMemoryTool("owner", "mori_memory_remove", {
