@@ -1,5 +1,5 @@
 export { validateChatGptResponsesRequest } from "./chatgpt-responses-policy.js";
-export { pickAnthropicClientHeaders, withAnthropicBetaQuery } from "./upstream/anthropic-request.js";
+export { pickAnthropicClientHeaders, stripManagedClaudeLocalHeaders, withAnthropicBetaQuery } from "./upstream/anthropic-request.js";
 export {
   IncrementalSseParser,
   parseResponsesSseFrame,

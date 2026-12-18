@@ -19,6 +19,9 @@ export interface GatewayProvider {
    * Final path looks like `{baseUrl}{requestPath}/{version}/messages`.
    */
   version?: string;
+  versionPolicy?: "append" | "none";
+  /** Set only on the exact, in-process provider snapshot for a managed Claude request. */
+  managedClaudeRequest?: true;
   apiKey: string;
   /** Provider authentication mode. ChatGPT plan credentials are resolved locally at request time. */
   authMethod?: "api_key" | "oauth" | "auth_json" | "chatgpt_subscription";
@@ -35,6 +38,7 @@ export interface GatewayProvider {
     baseUrl: string;
     requestPath?: string;
     version?: string;
+    versionPolicy?: GatewayProvider["versionPolicy"];
     upstreamKind: UpstreamKind;
     tokenCountMode?: GatewayProvider["tokenCountMode"];
   }>;
@@ -176,6 +180,8 @@ export interface GatewayUsageEvent {
   providerId: string;
   requestedModel: string;
   upstreamModelId: string;
+  /** Literal model identity observed in the raw provider response, never a routing fallback. */
+  responseReportedModelId?: string;
   usage: ParsedUsage;
   stream: boolean;
   observedAt: string;

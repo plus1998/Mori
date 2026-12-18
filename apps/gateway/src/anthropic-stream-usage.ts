@@ -21,6 +21,7 @@ export interface AnthropicStreamUsageTracker {
   stopped: boolean;
   finalUsageSeen: boolean;
   responseId?: string;
+  responseModel?: string;
   usage?: ParsedUsage;
   rejectionReason?: AnthropicStreamUsageRejectionReason;
 }
@@ -67,6 +68,7 @@ export function trackAnthropicStreamUsage(
       return;
     }
     tracker.responseId = responseId;
+    tracker.responseModel = modelId;
     tracker.usage = usage;
     return;
   }

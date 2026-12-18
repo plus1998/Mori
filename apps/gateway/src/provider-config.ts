@@ -21,6 +21,8 @@ function parseProvidersFromEnv(): GatewayProvider[] | null {
 }
 
 export function normalizeProvider(provider: GatewayProvider): GatewayProvider {
+  // Config/env/PUT are not request-scope authority. The embedded caller adds
+  // private scope after this normalization, separately from provider data.
   if (!provider.id?.trim()) {
     throw new Error("Gateway provider id is required");
   }
@@ -45,14 +47,19 @@ export function normalizeProvider(provider: GatewayProvider): GatewayProvider {
           throw new Error(`Gateway provider ${provider.id}: invalid endpoint for ${modelId}`);
         }
         return [modelId, {
-          ...upstream,
+          upstreamKind: upstream.upstreamKind,
+          ...(upstream.tokenCountMode && { tokenCountMode: upstream.tokenCountMode }),
+          ...(upstream.versionPolicy === "append" || upstream.versionPolicy === "none" ? { versionPolicy: upstream.versionPolicy } : {}),
           baseUrl: trimTrailingSlash(baseUrl),
           requestPath: normalizeRequestPath(upstream.requestPath),
           version: normalizeApiVersion(upstream.version),
         }];
       }))
     : undefined;
-  const { requestPath: _ignoredRequestPath, modelMaxOutputTokens: _ignoredMax, upstreamProxyUrl: _ignoredProxy, ...rest } = provider;
+  const {
+    requestPath: _ignoredRequestPath, modelMaxOutputTokens: _ignoredMax, upstreamProxyUrl: _ignoredProxy,
+    managedClaudeRequest: _internalMarker, ...rest
+  } = provider;
   return {
     ...rest,
     baseUrl: trimTrailingSlash(provider.baseUrl),

@@ -86,7 +86,7 @@ export function createGatewayFetchHandler(
     }
     const onLog: GatewayLogFn = omitContent ? () => {} : sharedLog;
     const onRequestLifecycle = omitContent && sharedLifecycle ? metadataOnly(sharedLifecycle) : sharedLifecycle;
-    let config = provider ? { ...sharedConfig, providers: [normalizeProvider(provider)] } : sharedConfig;
+    let config = provider ? { ...sharedConfig, providers: [{ ...normalizeProvider(provider), ...(provider.managedClaudeRequest && { managedClaudeRequest: true as const }) }] } : sharedConfig;
     // Account state can persist subscription errors. Keep the machine code
     // for cooldown / quota policy, not a provider's echo of the request.
     const accountId = codexBoundary?.accountId;
@@ -95,7 +95,7 @@ export function createGatewayFetchHandler(
     const resolveCredential = config.resolveCredential;
     if (accountId && resolveCredential)
       config = { ...config, resolveCredential: input => resolveCredential({ ...input, boundAccountId: accountId }) };
-    const routeFetch: typeof fetch = scoped
+    const routeFetch: typeof fetch = scoped || provider?.managedClaudeRequest
       ? (input, init) => fetchImpl(input, { ...init, redirect: "error" })
       : fetchImpl;
     const report = config.reportCredentialResult;
@@ -162,7 +162,7 @@ export function createGatewayFetchHandler(
       const response = await handlePostMessages(
         request,
         config,
-        fetchImpl,
+        routeFetch,
         onLog,
         onUsage,
         onRequestLifecycle,
@@ -172,7 +172,7 @@ export function createGatewayFetchHandler(
     }
 
     if (request.method === "POST" && path === "/v1/messages/count_tokens") {
-      const response = await handlePostMessagesCountTokens(request, config, fetchImpl, onLog);
+      const response = await handlePostMessagesCountTokens(request, config, routeFetch, onLog);
       onLog(`POST /v1/messages/count_tokens → ${response.status} (${Date.now() - startedAt}ms)`);
       return response;
     }

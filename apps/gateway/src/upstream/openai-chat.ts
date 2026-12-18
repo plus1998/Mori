@@ -111,6 +111,7 @@ export async function forwardOpenAIChat(
   codexTurnMetadata?: GatewayCodexTurnMetadata,
   userAgentFallback?: string,
   lifecycle?: RequestLifecycleContext,
+  observeProviderResponseModel?: (value: unknown) => void,
 ): Promise<Response> {
   const toolContext = buildCodexToolContextFromRequest(responsesBody);
   const chatBody = responsesToChatCompletionsRequest(responsesBody);
@@ -211,6 +212,7 @@ export async function forwardOpenAIChat(
     try {
       const chatMessage = JSON.parse(text) as ChatCompletionsResponse;
       const finishReason = chatMessage.choices[0]?.finish_reason;
+      observeProviderResponseModel?.(chatMessage.model);
       onLog(
         `chat response terminal provider=${route.provider.id} model=${route.upstreamModelId} finish_reason=${typeof finishReason === "string" && finishReason ? finishReason : "(missing)"}`,
       );
@@ -363,6 +365,7 @@ export async function forwardOpenAIChat(
         if (!parsed.chunk) {
           return false;
         }
+        observeProviderResponseModel?.(parsed.chunk.model);
         if (typeof parsed.chunk.id === "string" && parsed.chunk.id.trim()) {
           lastChatResponseId = parsed.chunk.id.trim();
         }
