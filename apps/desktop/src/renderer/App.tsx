@@ -1398,7 +1398,14 @@ function App() {
     void handleOpenProjectFromDrop(projectPath);
   };
   useEffect(() => {
-    const offOpen = window.eco?.onMoriAssistantOpenRequested?.(() => { setMoriOpen(true); setSettingsOpen(false); setSchedulingOpen(false); });
+    const offOpen = window.eco?.onMoriAssistantOpenRequested?.(() => {
+      setMoriOpen(true);
+      setSettingsOpen(false);
+      setSchedulingOpen(false);
+      void window.eco?.moriAssistantsActiveGet?.().then((id) => {
+        if (id) setActiveMoriAssistantId(id);
+      }).catch((error) => setError(errorMessage(error)));
+    });
     const offTask = window.eco?.onThreadOpenRequested?.(() => setMoriOpen(false));
     const offProject = window.eco?.onMoriAssistantProjectOpenRequested?.(path => moriProjectOpenRef.current(path));
     return () => { offOpen?.(); offTask?.(); offProject?.(); };

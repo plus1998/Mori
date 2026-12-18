@@ -70,7 +70,7 @@ import { McpHubGateway } from "./mcp-hub-gateway";
 import type { MoriAssistantHost } from "./mori-assistant-host";
 import { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { SubtaskReportBlocked } from "./mori-assistant-subtasks";
-import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
+import { type MoriAssistantDeps, MoriAssistantService, QUIET_FOLLOW_UP_REPLY, SCHEDULED_FOLLOW_UP_PREFIX } from "./mori-assistant-service";
 import type { McpStore } from "./mcp-store";
 import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
 import type { PromptImageAttachment } from "../shared/ipc";
@@ -664,7 +664,8 @@ export class MoriAssistantManager {
 
         const replies: string[] = [];
         for (const group of groups.values()) {
-          const commandId = `work-followup-${randomUUID().slice(0, 12)}`;
+          const prefix = trigger === "scheduled_scan" ? SCHEDULED_FOLLOW_UP_PREFIX : "work-followup-manual-";
+          const commandId = prefix + randomUUID().slice(0, 12);
           const codes = group.entries.map((entry) => entry.item.code).join("、");
           const displayBody =
             trigger === "manual"
@@ -1642,6 +1643,9 @@ function buildWorkTrackerFollowUpPrompt(
     '2. 每项都必须调用 mori_work_log 记录真实结论，更新 nextAction 和 nextFollowUpAt。周期事项按原时区和周期推进到下一个未来时间点，即使未触发提醒或本次核查失败也要继续。不要另建定时任务。仅在停止跟进时传 nextFollowUpAt=""。',
     "3. 逐项判断是否需要通知。没有附加条件的照常汇报。已核实未满足提醒条件的只记日志，不发消息，也不要混入其他事项的通知。无法核实时如实说明失败原因，严禁猜测或当作正常结果。",
     deliveryRule,
+    ...(trigger === "scheduled_scan" && delivery.channel !== "feishu"
+      ? [`若整批均已核实无需提醒，最终回复仅写「${QUIET_FOLLOW_UP_REPLY}」。否则第一行写给主人的提醒正文，发送失败时明确说明。`]
+      : []),
     "",
     ...blocks,
   ].join("\n");

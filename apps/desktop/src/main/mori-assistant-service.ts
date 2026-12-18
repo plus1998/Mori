@@ -380,6 +380,7 @@ export interface MoriAssistantDeps {
   /** Optional allowlist provider for projectScopeMode === "allowlist". */
   allowedProjectPaths?: () => readonly string[];
   schedules: SchedulingStore;
+  notifyPersonalReply?(threadId: string, text: string, proactive: boolean): void;
   notifyScheduled(threadId: string, notification: MoriScheduledNotification, text: string, id: string): Promise<void>;
   dataDir: string;
   workspacePath: string;
@@ -478,6 +479,19 @@ class AssistantQueueCancelledError extends Error {
   constructor() {
     super("已取消排队消息。");
   }
+}
+
+export const SCHEDULED_FOLLOW_UP_PREFIX = "work-followup-scheduled-";
+export const QUIET_FOLLOW_UP_REPLY = "本次巡检无需提醒。";
+
+// Follow-up runs have their own deduplication key, but no inbound WeChat message.
+function wechatReplyMessageId(commandId: string | undefined): string | undefined {
+  return commandId?.startsWith("work-followup-") ? undefined : commandId;
+}
+
+function wechatOrigin(commandId: string | undefined) {
+  const messageId = wechatReplyMessageId(commandId);
+  return { channel: "wechat" as const, ...(messageId ? { messageId } : {}) };
 }
 
 export class MoriAssistantService {
@@ -748,7 +762,7 @@ export class MoriAssistantService {
           await this.onWechatReply(
             task.title + " · " + task.taskId + " 请在桌面分身卡片" +
               (task.approvalDetail !== undefined ? "核对操作审批。" : "回答问题。"),
-            task.origin.commandId,
+            wechatReplyMessageId(task.origin.commandId),
             "mori-subtask-question-" + task.questionId,
           );
           return;
@@ -794,7 +808,7 @@ export class MoriAssistantService {
           );
         if (task.origin.source === "wechat") {
           if (!this.onWechatReply) throw new SubtaskReportBlocked("微信回复渠道不可用。");
-          await this.onWechatReply(body, task.origin.commandId, id);
+          await this.onWechatReply(body, wechatReplyMessageId(task.origin.commandId), id);
           return;
         }
         const target = task.origin.feishu;
@@ -879,10 +893,7 @@ export class MoriAssistantService {
       };
     }
     if (this.activeSource === "wechat") {
-      return {
-        channel: "wechat",
-        ...(this.activeCommand ? { messageId: this.activeCommand } : {}),
-      };
+      return wechatOrigin(this.activeCommand);
     }
     return { channel: "desktop" };
   }
@@ -2259,8 +2270,15 @@ export class MoriAssistantService {
         }));
       this.recordRunOutcome(runId, { answers, unconfirmedSteerCommandIds });
       scheduled?.reply(answers.filter((message) => !message.interrupted).map((message) => message.body).join("\n\n"));
+      const reply = answers.findLast((message) => !message.interrupted && message.body.trim())?.body.trim();
       this.append("run.completed", threadId, runId, { status: "completed" });
       this.deps.conversations.updateThread(threadId, { status: "completed", message: "" });
+      const proactive = commandId.startsWith(SCHEDULED_FOLLOW_UP_PREFIX);
+      if (this.assistantKind === "personal" && !scheduled && reply &&
+          (source === "desktop" || (source === "wechat" && proactive)) &&
+          !(proactive && reply === QUIET_FOLLOW_UP_REPLY)) {
+        this.deps.notifyPersonalReply?.(threadId, reply, proactive);
+      }
       const settledThread = this.deps.conversations.getThread(threadId);
       if (!dispatched && settledThread && !settledThread.pendingContextHandoff) {
         const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
@@ -4004,7 +4022,7 @@ export class MoriAssistantService {
       this.store.state.taskOrigins[result.thread.id] =
         feishuOrigin && requestId ? { ...feishuOrigin, requestId } :
         source === "wechat" && args.notifyWechat === true
-          ? { channel: "wechat", messageId: commandId }
+          ? wechatOrigin(commandId)
           : { channel: args.notifyWechat === true ? "wechat" : "desktop" };
       await this.store.save();
       schedule?.agent(result.thread.id);
@@ -4046,7 +4064,7 @@ export class MoriAssistantService {
           : {}),
       };
       if (!this.onWechatNotification) throw new Error("微信发送能力尚未就绪。");
-      await this.onWechatNotification(notification, source === "wechat" ? commandId : undefined,
+      await this.onWechatNotification(notification, source === "wechat" ? wechatReplyMessageId(commandId) : undefined,
         wechatNotificationId(`${sourceThreadId}:${commandId}`, notification));
       return { sent: true, hasImage: Boolean(imagePath || imageUrl) };
     }
@@ -4142,7 +4160,7 @@ export class MoriAssistantService {
       if (feishuOrigin && requestId) {
         this.store.state.taskOrigins[target.id] = { ...feishuOrigin, requestId };
       } else if (source === "wechat" && args.notifyWechat !== false) {
-        this.store.state.taskOrigins[target.id] = { channel: "wechat", messageId: commandId };
+        this.store.state.taskOrigins[target.id] = wechatOrigin(commandId);
       } else if (args.notifyWechat === true) {
         this.store.state.taskOrigins[target.id] = { channel: "wechat" };
       } else if (!this.store.state.taskOrigins[target.id] || this.store.state.taskOrigins[target.id]?.channel === "feishu") {
@@ -4259,7 +4277,7 @@ export class MoriAssistantService {
             : input.kind === "vault_save"
               ? `${input.title}${input.detail ? `\n${input.detail}` : ""}\n请回到电脑端 Mori 窗口安全录入，切勿在微信中直接发送密码或密钥。`
               : input.title;
-        await this.onWechatReply(text, origin ? origin.commandId : this.activeCommand, `mori-question-${input.id}`);
+        await this.onWechatReply(text, wechatReplyMessageId(origin ? origin.commandId : this.activeCommand), `mori-question-${input.id}`);
       }
       return await answer;
     } finally {

@@ -215,6 +215,7 @@ async function fixture(options: {
   defaultRuntimeConfig?: MoriAssistantDeps["defaultRuntimeConfig"];
   settingsChanged?: MoriAssistantDeps["settingsChanged"];
   manageModels?: MoriAssistantDeps["manageModels"];
+  notifyPersonalReply?: MoriAssistantDeps["notifyPersonalReply"];
   assistantKind?: MoriAssistantDeps["assistantKind"];
   callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
   browserSettings?: MoriAssistantDeps["browserSettings"];
@@ -248,7 +249,7 @@ const callMcp=async(server,name,args,quotaAfter=false)=>{
 };
 const complete=()=>{
  const report=text.startsWith('工作会话 ')&&text.includes('直接发回原飞书会话')?JSON.parse(text.split('\\n').at(-1)):null;
- const answer=report?(report.pendingPlan?"建议先让少量用户试用，确认正常后再全部切换。可以这样做吗？":
+ const answer=text==='quiet-scan'?'本次巡检无需提醒。':report?(report.pendingPlan?"建议先让少量用户试用，确认正常后再全部切换。可以这样做吗？":
   report.currentError?.message||report.messages.at(-1).body.split("验证记录。").at(-1)):
   text.startsWith('MORI_REVIEW')?JSON.stringify({decision:"accept",text:JSON.parse(text.slice("MORI_REVIEW".length)).map(item=>item.result).join(" + ")}):text.startsWith('工作会话 ')?'任务已完成，已修复 loading 图标旋转。':'收到：'+text;
  send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'answer-'+epoch+'-'+thread+'-'+turn,delta:answer}});
@@ -481,6 +482,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     ...(options.callBrowserTool ? { callBrowserTool: options.callBrowserTool } : {}),
     ...(options.browserSettings ? { browserSettings: options.browserSettings } : {}),
     ...(options.sshBookmarks ? { sshBookmarks: options.sshBookmarks } : {}),
+    ...(options.notifyPersonalReply ? { notifyPersonalReply: options.notifyPersonalReply } : {}),
     schedules: schedulingStore,
     notifyScheduled: async (threadId, notification, text, id) => {
       if (notificationError) throw new Error(notificationError);
@@ -2797,6 +2799,24 @@ test("Agent 已发送的任务结果不再被手动关注重复通知", async ()
     f.service.onWechatNotification = async (_notification, _messageId, id) => { sent.push(id); };
     await f.service.taskChanged(task.id);
     expect(sent).toEqual([]);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("个人助理微信巡检使用绑定会话并向桌面提醒，普通微信回复不重复提醒", async () => {
+  const notify: unknown[] = [];
+  const f = await fixture({ assistantKind: "personal", notifyPersonalReply: (...args) => notify.push(args) });
+  try {
+    const sent: Array<string | undefined> = [];
+    f.service.canNotifyWechat = () => true;
+    f.service.onWechatNotification = async (_, id) => { sent.push(id); };
+    const prompt = `mcp-tool:${JSON.stringify({ name: "mori_send_wechat", args: { text: "充电" } })}`;
+    await f.service.send(prompt, "wechat", "work-followup-scheduled-123");
+    await f.service.send(prompt, "wechat", "123");
+    await f.service.send("quiet-scan", "desktop", "work-followup-scheduled-456");
+    expect(sent).toEqual([undefined, "123"]);
+    expect(notify).toEqual([[f.service.store.state.currentThreadId, expect.any(String), true]]);
+    await f.service.send("你好");
+    expect(notify.at(-1)).toEqual([f.service.store.state.currentThreadId, expect.stringContaining("你好"), false]);
   } finally { await f.service.close(); f.db.close(); }
 });
 

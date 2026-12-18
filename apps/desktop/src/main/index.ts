@@ -328,6 +328,7 @@ import {
   type BrowserViewState,
   ECO_AGENT_BROWSER_MCP_SERVER,
   MORI_BROWSER_PLUGIN_SKILL_NAME,
+  MORI_BROWSER_SCOPE_ID,
   extractUrlFromBrowserOpenToolPayload,
   isBuiltinAgentBrowserSkillName,
   isEcoAgentBrowserOpenToolName,
@@ -11218,6 +11219,23 @@ async function registerIpcHandlers(): Promise<void> {
     } satisfies import("./mori-assistant-acp").AssistantAgyAccess,
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
+    notifyPersonalReply(threadId: string, text: string, proactive: boolean) {
+      try {
+        const personal = getPersonalAssistantHost();
+        const selected = personal?.service.store.state.currentThreadId === threadId;
+        const focused = BrowserWindow.getFocusedWindow();
+        const panelFocused = focused && personal?.windows.isPanelSender(focused.webContents.id);
+        const viewing = selected && (panelFocused || browserHost?.getState().uiScopeId === MORI_BROWSER_SCOPE_ID);
+        const gate = evaluateDesktopNotificationPolicy(
+          "completion", viewing, Notification.isSupported(), notificationSettingsStore.get(),
+          panelFocused ? focused : getMainWindow(),
+        );
+        if (!gate.ok) return;
+        showDesktopNotification({ title: proactive ? "Mori 个人助理提醒" : "Mori 个人助理", body: text.slice(0, 240) }, threadId, "completion");
+      } catch (error) {
+        logEcoDiag("mori.personal.notification.failed", { error: errorMessage(error) });
+      }
+    },
     dataDir: app.getPath("userData"),
     imageStore: promptImageFileStore,
     conversations: conversationStore,
