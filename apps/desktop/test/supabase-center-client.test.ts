@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { generateVaultKey } from "@eco/shared";
+import { generateVaultKey, wrapVaultKeyWithPassword } from "@eco/shared";
 import type { CenterServerSettingsSecret, CenterServerStore } from "../src/main/center-server-store";
 import { DesktopEventCenter } from "../src/main/event-center";
 import { SupabaseCenterDesktopClient } from "../src/main/supabase-center-client";
@@ -983,7 +983,7 @@ test("supabase center client retains vault key when a cloud secret is corrupt", 
       ]);
     }
     if (url.includes("/rest/v1/user_secrets")) {
-      return jsonResponse([
+      return new Response(JSON.stringify([
         {
           id: "secret-1",
           user_id: USER_ID,
@@ -994,7 +994,7 @@ test("supabase center client retains vault key when a cloud secret is corrupt", 
           key_version: 1,
           updated_at: "2030-01-01T00:00:00.000Z",
         },
-      ]);
+      ]), { headers: { "content-type": "application/json", "content-range": "0-0/1" } });
     }
     throw new Error(`Unexpected fetch: ${url}`);
   };
@@ -1025,7 +1025,8 @@ test("supabase center client retains vault key when a cloud secret is corrupt", 
     hasVaultKey: true,
     state: "error",
   });
-  expect(client.getVaultStatus().error).toContain("provider:provider-corrupt");
+  expect(client.getVaultStatus().error).toContain("settings_sync_vault_decrypt");
+  expect(client.getVaultStatus().error).not.toContain("provider-corrupt");
   expect(settingsApplied).toBe(false);
   expect(secretsApplied).toBe(false);
   client.dispose();
@@ -1351,3 +1352,42 @@ function toView(settings: CenterServerSettingsSecret): CenterServerSettingsView 
     ...(settings.lastError ? { lastError: settings.lastError } : {}),
   };
 }
+
+test("a Vault unlock may save only under the same signed-in session", async () => {
+  const candidateKey = await generateVaultKey();
+  const password = "fixture password";
+  const wrap = await wrapVaultKeyWithPassword(candidateKey, password);
+  for (const switchSession of [false, true]) {
+    const store = createFakeStore({
+      enabled: true, supabaseUrl: "https://vault-fixture.invalid", deviceId: DEVICE_ID,
+      anonKey: "fixture", accessToken: ACCESS_JWT, accessTokenExpiresAt: "2030-01-01T01:00:00.000Z",
+      refreshToken: "fixture-prev-token",
+    });
+    const client = new SupabaseCenterDesktopClient({
+      store, now: fixedNow, eventCenter: new DesktopEventCenter(),
+      fetch: (async input => {
+        const url = String(input);
+        if (url.includes("/auth/v1/user")) {
+          return jsonResponse({ id: USER_ID, aud: "authenticated", user_metadata: {}, app_metadata: {} });
+        }
+        if (url.includes("/rest/v1/user_vault_wraps")) {
+          if (switchSession) store.saveTokens({
+            accessToken: REFRESHED_ACCESS_JWT, refreshToken: "fixture-next-token",
+            accessTokenExpiresAt: "2030-01-01T02:00:00.000Z",
+          });
+          return jsonResponse([{ ...wrap, user_id: USER_ID, updated_at: "2030-01-01T00:00:00Z" }]);
+        }
+        throw new Error("Unexpected fixture request");
+      }) as typeof fetch,
+    });
+    try {
+      if (switchSession) {
+        await expect(client.unlockVaultWithPassword(password)).rejects.toMatchObject({ code: "vault_account_changed" });
+        expect(store.getVaultKey()).toBe("");
+      } else {
+        await expect(client.unlockVaultWithPassword(password)).resolves.toMatchObject({ hasVaultKey: true, vaultStatus: { state: "ready" } });
+        expect(store.getVaultKey()).toBe(candidateKey);
+      }
+    } finally { client.dispose(); }
+  }
+});

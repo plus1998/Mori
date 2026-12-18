@@ -3591,6 +3591,7 @@ app
     (await getOpenAIAccountService()).setSharedAccountProvider(codexAccountSharing);
     centerServerClient.setSettingsSyncHooks(
       createDesktopSettingsSyncHooks({
+        moriSubagentRoleStore,
         catalogSync: { db: mediaCatalogDb, codec: providerCodec, snapshotReady, references: listCandidateReferences },
         providerStore,
         cursorApiKeyStore,
@@ -15421,6 +15422,13 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.centerServerGetSyncStatus, async () =>
     centerServerClient.getSyncStatus(),
   );
+
+  // These personal labels are visible only in the signed-in desktop's own settings.
+  ipcMain.handle(IPC_CHANNELS.centerServerDiagnoseVaultCredentials, async (event) => {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw new Error("Credential diagnosis is available only in desktop settings.");
+    return centerServerClient.diagnoseVaultCredentials();
+  });
 
   registerDesktopCommand(IPC_CHANNELS.centerServerUnlockVaultWithPassword, async (password: string) => {
     if (typeof password !== "string") {

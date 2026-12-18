@@ -598,7 +598,7 @@ test("syncAccountConfig pull reports cloudEmpty when remote settings missing", a
   expect(result.cloudEmpty).toBe(true);
 });
 
-test("syncAccountConfig reports the corrupt secret and applies none of the snapshot", async () => {
+test("syncAccountConfig redacts the corrupt credential identity and applies none of the snapshot", async () => {
   const vaultKey = await generateVaultKey();
   const remotePayload = {
     ...emptyEcoSyncedSettingsPayload(),
@@ -681,7 +681,7 @@ test("syncAccountConfig reports the corrupt secret and applies none of the snaps
     }),
   ).rejects.toMatchObject({
     code: SETTINGS_SYNC_VAULT_DECRYPT_CODE,
-    message: expect.stringContaining("provider:provider-corrupt"),
+    message: expect.stringContaining("A cloud credential could not be decrypted"),
   });
   expect(settingsApplied).toBe(false);
   expect(secretsApplied).toBe(false);
@@ -920,6 +920,10 @@ test("syncAccountConfigDomain push merges only the requested domain", async () =
   let pushedPayload: typeof remote | undefined;
   const client = {
     from(table: string) {
+      if (table === "user_secrets") return {
+        select() { return this; }, eq() { return this; }, order() { return this; },
+        async range() { return { data: [], count: 0, error: null }; },
+      };
       return {
         select() {
           return this;
@@ -1001,6 +1005,10 @@ test("defaultAgent domain push keeps remote workflow payload and only pushes sec
   const vaultKey = await generateVaultKey();
   const client = {
     from(table: string) {
+      if (table === "user_secrets") return {
+        select() { return this; }, eq() { return this; }, order() { return this; },
+        async range() { return { data: [], count: 0, error: null }; },
+      };
       return {
         select() {
           return this;

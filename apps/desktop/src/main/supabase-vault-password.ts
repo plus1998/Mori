@@ -107,6 +107,9 @@ export async function unlockVaultKeyWithPassword(input: {
       VAULT_PASSWORD_WRAP_MISSING_CODE,
     );
   }
+  if (row.user_id !== input.userId) {
+    throw new VaultPasswordError("The password-wrapped key belongs to a different account.", "vault_wrap_owner_mismatch");
+  }
   try {
     return await unwrapVaultKeyWithPassword(rowToPasswordWrappedVaultKey(row), input.password);
   } catch (error) {

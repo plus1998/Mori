@@ -50,6 +50,7 @@ import {
   type CenterServerVaultStatus,
   type CenterServerWrapVaultResult,
   type HtmlHostingCapability,
+  type VaultCredentialCheckResult,
   centerServerAuthRecoveryMessage,
   classifyCenterServerAuthError,
   isCenterServerAuthCredentialError,
@@ -78,14 +79,19 @@ import { MobileRemoteEventPublisher } from "./mobile-remote-event-publisher";
 import { SupabaseRealtimeRpc } from "./supabase-realtime-rpc";
 import {
   computeDomainSyncStatuses,
+  decryptSecretsForDomainStatuses,
+  diagnoseVaultCredentialsForDomain,
   type DomainSettingsSyncHooks,
-  decryptUserSecrets,
   isEcoSyncedSettingsPayload,
   markDeviceVaultSynced,
   pullUserSecrets,
   pullUserSettings,
+  pullUserSubagentRoleCatalog,
+  readCloudMoriSubagentRoles,
   SettingsSyncConflictError,
+  SettingsSyncMoriRolesUnsupportedError,
   SettingsSyncVaultDecryptError,
+  SettingsSyncReadError,
   SettingsSyncVaultRequiredError,
   syncAccountConfig,
   syncAccountConfigDomain,
@@ -195,6 +201,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   private hasMobileBindings = false;
   private settingsSyncHooks: DomainSettingsSyncHooks | undefined;
   private supabase: SupabaseClient | undefined;
+  private authBindingEpoch = 0;
   private realtime: CenterRealtimeTransport | undefined;
   private readonly remotePublisher: MobileRemoteEventPublisher;
   private bindingsRefreshTimer: ReturnType<typeof setInterval> | undefined;
@@ -919,17 +926,20 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
 
     try {
       const hasVaultKey = this.store.getVaultKey().length > 0;
+      const deviceId = settings.deviceId;
       const result = await syncAccountConfig({
         client,
         userId,
-        deviceId: settings.deviceId,
+        deviceId,
         getVaultKey: () => this.store.getVaultKey(),
         saveVaultKey: (vaultKey) => this.store.saveVaultKey(vaultKey),
         hooks: this.settingsSyncHooks,
-        allowCreateVaultKey:
-          mode !== "pull" && (hasVaultKey || (await this.shouldBootstrapVaultKey(client, settings.deviceId))),
+        allowCreateVaultKey: async () => mode !== "pull" &&
+          (hasVaultKey || await this.shouldBootstrapVaultKey(client, deviceId)),
         mode,
       });
+      if (result.subagentRolesPulled || result.subagentRolesPushed)
+        this.store.markDomainSynced("agentLibrary", result.syncedAt);
       if (
         !result.needsUserChoice &&
         (result.settingsPulled ||
@@ -958,6 +968,8 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
         mode: result.mode,
         settingsPushed: result.settingsPushed,
         settingsPulled: result.settingsPulled,
+        ...(result.subagentRolesPulled && { subagentRolesPulled: true }),
+        ...(result.subagentRolesPushed && { subagentRolesPushed: true }),
         secretsPushed: result.secretsPushed,
         secretsPulled: result.secretsPulled,
         syncedAt: result.syncedAt,
@@ -986,7 +998,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
           ...this.getVaultStatus(),
           state: "error",
           error: error.message,
-          hint: "The vault key was retained. No settings or API keys were applied; inspect the reported cloud secret before explicitly reauthorizing or resetting the vault.",
+          hint: "The vault key was retained. No settings or credentials were applied. Retry the affected settings section before changing vault authorization.",
         });
         throw error;
       }
@@ -1023,7 +1035,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       throw new Error("Settings sync hooks are not configured.");
     }
 
-    const isPromptOnly = domain === "asr";
+    const isPromptOnly = domain === "asr" || domain === "agentLibrary";
     if (!isPromptOnly) {
       const { error: _previousError, ...currentVaultStatus } = this.getVaultStatus();
       this.setVaultStatus({
@@ -1106,7 +1118,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
           ...this.getVaultStatus(),
           state: "error",
           error: error.message,
-          hint: "The vault key was retained. No settings or API keys were applied; inspect the reported cloud secret before explicitly reauthorizing or resetting the vault.",
+          hint: "The vault key was retained. No settings or credentials were applied. Retry the affected settings section before changing vault authorization.",
         });
         throw error;
       }
@@ -1127,6 +1139,21 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
     }
   }
 
+  async diagnoseVaultCredentials(): Promise<VaultCredentialCheckResult[]> {
+    const settings = this.store.getSettingsWithSecrets();
+    const vaultKey = settings.vaultKey?.trim();
+    if (!vaultKey) throw new SettingsSyncVaultRequiredError();
+    const client = this.requireClient(settings);
+    await this.ensureAccessToken(settings, client);
+    const userId = await this.requireUserId(client);
+    const results = await Promise.all((["providers", "sshBookmarks"] as const).map(domain =>
+      diagnoseVaultCredentialsForDomain({ client, userId, vaultKey, domain })));
+    if (await this.requireUserId(client) !== userId || this.store.getSettingsWithSecrets().vaultKey?.trim() !== vaultKey) {
+      throw new Error("The signed-in account or device key changed during diagnosis. Try again from the current account.");
+    }
+    return results;
+  }
+
   async getSyncStatus(): Promise<CenterServerSyncStatusSnapshot> {
     if (!this.settingsSyncHooks) {
       return { domains: [] };
@@ -1141,25 +1168,36 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       const userId = await this.requireUserId(client);
       const localPayload = this.settingsSyncHooks.collectSettingsPayload();
       const localSecrets = this.settingsSyncHooks.collectPlainSecrets();
+      const collectRoles = this.settingsSyncHooks.collectMoriSubagentRoles;
+      let roleStatus: Parameters<typeof computeDomainSyncStatuses>[0]["moriSubagentRoles"];
       const remote = await pullUserSettings(client, userId);
-      const remotePayload = remote && isEcoSyncedSettingsPayload(remote.payload) ? remote.payload : null;
-      let remoteSecrets: ReturnType<DomainSettingsSyncHooks["collectPlainSecrets"]> = [];
-      const vaultKey = this.store.getVaultKey().trim();
-      if (vaultKey && remotePayload) {
-        const secretRows = await pullUserSecrets(client, userId);
-        if (secretRows.length > 0) {
-          const plain = await decryptUserSecrets(vaultKey, secretRows);
-          remoteSecrets = plain.secrets;
+      if (collectRoles) {
+        const local = collectRoles();
+        try {
+          const catalog = await pullUserSubagentRoleCatalog(client, userId);
+          roleStatus = { local, cloud: readCloudMoriSubagentRoles(catalog, remote) };
+        } catch (error) {
+          // A role-only status must not hide any healthy legacy domain.
+          roleStatus = { unavailable: error instanceof SettingsSyncMoriRolesUnsupportedError
+            ? "requires_server_update" : error instanceof SettingsSyncReadError ? "read_failed" : "invalid_snapshot" };
         }
       }
+      const remotePayload = remote && isEcoSyncedSettingsPayload(remote.payload) ? remote.payload : null;
+      const vaultKey = this.store.getVaultKey().trim();
+      const domainSecrets = vaultKey && remotePayload
+        ? await decryptSecretsForDomainStatuses(vaultKey, userId, remotePayload, await pullUserSecrets(client, userId))
+        : { secrets: [], unavailable: [], invalid: [] };
       return {
         domains: computeDomainSyncStatuses({
           localPayload,
           remotePayload,
           localSecrets,
-          remoteSecrets,
+          remoteSecrets: domainSecrets.secrets,
+          unavailableSecretDomains: domainSecrets.unavailable,
+          invalidSecretDomains: domainSecrets.invalid,
           hasVaultKey: vaultKey.length > 0,
           domainSyncTimes: this.store.getDomainSyncTimes(),
+          ...(roleStatus && { moriSubagentRoles: roleStatus }),
         }),
       };
     } catch {
@@ -1173,13 +1211,31 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       throw new VaultPasswordError("Password is required.", "vault_password_required");
     }
     const settings = this.store.getSettingsWithSecrets();
-    if (settings.vaultKey) {
-      return { hasVaultKey: true, vaultStatus: this.getVaultStatus() };
-    }
     const client = this.requireClient(settings);
-    await this.ensureAccessToken(settings, client);
+    const accessToken = await this.ensureAccessToken(settings, client);
     const userId = await this.requireUserId(client);
+    const before = this.store.getSettingsWithSecrets();
+    const epoch = this.authBindingEpoch;
+    const bindingChanged = () => new VaultPasswordError(
+      "The signed-in account or session changed during verification. No vault key was saved.", "vault_account_changed",
+    );
+    if (before.supabaseUrl !== settings.supabaseUrl || before.deviceId !== settings.deviceId ||
+        before.accessToken !== accessToken) throw bindingChanged();
     const vaultKey = await unlockVaultKeyWithPassword({ client, userId, password: trimmed });
+    const activeUser = await this.requireUserId(client).catch(() => undefined);
+    const current = this.store.getSettingsWithSecrets();
+    if (activeUser !== userId || this.authBindingEpoch !== epoch ||
+        current.supabaseUrl !== before.supabaseUrl || current.deviceId !== before.deviceId ||
+        current.accessToken !== before.accessToken || current.refreshToken !== before.refreshToken) throw bindingChanged();
+    if (current.vaultKey !== settings.vaultKey) {
+      throw new VaultPasswordError("The device key changed during verification. No key was changed by this check.", "vault_key_changed");
+    }
+    if (settings.vaultKey) {
+      if (settings.vaultKey !== vaultKey) {
+        throw new VaultPasswordError("This device's key does not match the account's verified key. Neither key was changed.", "vault_local_account_key_mismatch");
+      }
+      return { hasVaultKey: true, verifiedExistingKey: true, vaultStatus: this.getVaultStatus() };
+    }
     this.store.saveVaultKey(vaultKey);
     this.setVaultStatus({
       ...this.buildVaultStatusAfterSync(),
@@ -2050,6 +2106,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   }
 
   private teardownClient(): void {
+    this.authBindingEpoch++;
     this.updateMobileActivityBindings(0);
     this.codexSharing?.disconnect();
     this.stopBindingsRefreshLoop();

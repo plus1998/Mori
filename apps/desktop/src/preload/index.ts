@@ -2087,10 +2087,10 @@ const api = {
   getCenterServerSyncStatus(): Promise<CenterServerSyncStatusSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.centerServerGetSyncStatus);
   },
-  unlockCenterServerVaultWithPassword(password: string): Promise<{
-    hasVaultKey: boolean;
-    vaultStatus: CenterServerVaultStatus;
-  }> {
+  diagnoseCenterServerVaultCredentials(): Promise<import("../shared/center-server").VaultCredentialCheckResult[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.centerServerDiagnoseVaultCredentials);
+  },
+  unlockCenterServerVaultWithPassword(password: string): Promise<import("../shared/center-server").CenterServerUnlockVaultResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.centerServerUnlockVaultWithPassword, password);
   },
   wrapCenterServerVaultWithPassword(password: string): Promise<{

@@ -407,6 +407,7 @@ export const IPC_CHANNELS = {
   centerServerSyncConfig: "center-server:sync-config",
   centerServerSyncConfigDomain: "center-server:sync-config-domain",
   centerServerGetSyncStatus: "center-server:get-sync-status",
+  centerServerDiagnoseVaultCredentials: "center-server:diagnose-vault-credentials",
   centerServerUnlockVaultWithPassword: "center-server:unlock-vault-with-password",
   centerServerWrapVaultWithPassword: "center-server:wrap-vault-with-password",
   centerServerRequestVaultClaim: "center-server:request-vault-claim",

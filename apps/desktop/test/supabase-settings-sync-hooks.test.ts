@@ -241,7 +241,7 @@ test.skipIf(!sqliteAvailable)(
         [{ kind: "provider-proxy", key: "missing", value: "socks5://x:1080" }],
         "providers",
       ),
-    ).toThrow("Cloud provider proxy secret references missing provider: missing");
+    ).toThrow("A cloud proxy credential references a missing provider.");
   },
 );
 
@@ -442,3 +442,93 @@ test.skipIf(!sqliteAvailable)(
     expect(hooks.collectPlainSecrets().some((row) => row.key === ECO_PROXY_URL_SECRET)).toBe(false);
   },
 );
+
+test.skipIf(!sqliteAvailable)("the live desktop hooks never replace legacy local authority with v1 cloud templates", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { MoriSubagentRoleStore } = await import("../src/main/mori-subagent-role-store");
+  const { createBuiltInAgentTemplates } = await import("../src/shared/agent-orchestration");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-subagent-role-hooks-"));
+  const db = new DatabaseSync(path.join(dir, "config.sqlite"));
+  const file = path.join(dir, "config.sqlite");
+  try {
+    const codec = createLocalSecretCodec();
+    const orchestration = await createAgentOrchestrationStore(file);
+    const legacy = { ...createBuiltInAgentTemplates()[0]!, id: "old-review", name: "Local review",
+      description: "Local role", source: "user" as const, builtIn: false,
+      prompt: "Original local instructions", mcpServers: ["private-local-grant"] };
+    orchestration.saveAgentTemplate(legacy);
+    const roleStore = new MoriSubagentRoleStore(db); roleStore.initialize();
+    roleStore.importLegacyTemplates(orchestration.listAgentTemplates());
+    const hooks = createDesktopSettingsSyncHooks({
+      moriSubagentRoleStore: roleStore,
+      providerStore: await createProviderStore(file, testProviderCodec),
+      asrSettingsStore: await createAsrSettingsStore(file),
+      workflowSettingsStore: await createWorkflowSettingsStore(file),
+      agentOrchestrationStore: orchestration,
+      integratedWebSearchSettingsStore: await createIntegratedWebSearchSettingsStore(file, codec),
+      gitSettingsStore: await createGitSettingsStore(file),
+      personalizationSettingsStore: await createPersonalizationSettingsStore(file),
+      packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "args.json")),
+      sshBookmarkStore: await createSshBookmarkStore(file, codec),
+    });
+    const outgoing = hooks.collectSettingsPayload();
+    expect(outgoing.agentTemplates).toBeUndefined();
+    expect(JSON.stringify(hooks.collectMoriSubagentRoles!())).not.toContain("private-local-grant");
+    await hooks.applySettingsPayload({ ...outgoing, agentTemplates: [
+      { ...legacy, id: "cloud-only-legacy", mcpServers: ["foreign-grant"] },
+      { ...legacy, mcpServers: ["foreign-grant"] },
+    ] });
+    expect(orchestration.listAgentTemplates().find(x => x.id === legacy.id)?.mcpServers).toEqual(["private-local-grant"]);
+    expect(orchestration.listAgentTemplates().some(x => x.id === "cloud-only-legacy")).toBe(false);
+    await hooks.applySettingsPayload({ ...outgoing, agentTemplates: [] });
+    expect(orchestration.listAgentTemplates().some(x => x.id === legacy.id)).toBe(true);
+    await hooks.applyMoriSubagentRoles!({ retiredIds: [], roles: [{
+      id: legacy.id, name: legacy.name, description: legacy.description, instructions: "Modern synced instructions",
+      updatedAt: "2050-01-01T00:00:00.000Z",
+    }] });
+    expect(roleStore.list().find(x => x.id === legacy.id)?.instructions).toBe("Modern synced instructions");
+    expect(roleStore.localCompatibilityTemplates().find(x => x.id === legacy.id)?.mcpServers).toEqual(["private-local-grant"]);
+  } finally {
+    db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!sqliteAvailable)("an existing but unreadable local SSH credential blocks SSH and full pushes, not providers", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-ssh-unreadable-"));
+  const dbPath = path.join(dir, "fixture.sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    const codec = createLocalSecretCodec();
+    const ssh = await createSshBookmarkStore(dbPath, codec);
+    const saved = ssh.save({ name: "Fixture bookmark", host: "fixture.invalid", username: "fictional", port: 22,
+      authType: "password", password: "sample-only-local" });
+    db.prepare("UPDATE ssh_bookmark_secrets SET encrypted_value = ? WHERE bookmark_id = ?")
+      .run("safe-v1:synthetic-old-platform-value", saved.id);
+    const hooks = createDesktopSettingsSyncHooks({
+      providerStore: await createProviderStore(dbPath, testProviderCodec),
+      asrSettingsStore: await createAsrSettingsStore(dbPath),
+      workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
+      agentOrchestrationStore: await createAgentOrchestrationStore(dbPath),
+      integratedWebSearchSettingsStore: await createIntegratedWebSearchSettingsStore(dbPath, codec),
+      gitSettingsStore: await createGitSettingsStore(dbPath),
+      personalizationSettingsStore: await createPersonalizationSettingsStore(dbPath),
+      packageScriptArgsStore: createPackageScriptArgsStore(path.join(dir, "args.json")),
+      sshBookmarkStore: ssh,
+    });
+    expect(ssh.list()[0]?.hasPassword).toBe(true);
+    expect(ssh.getPassword(saved.id)).toBeUndefined();
+    expect(() => hooks.assertLocalSecretsReadableForPush?.("providers")).not.toThrow();
+    expect(() => hooks.assertLocalSecretsReadableForPush?.("sshBookmarks")).toThrow("Nothing was uploaded");
+    expect(() => hooks.assertLocalSecretsReadableForPush?.()).toThrow("Nothing was uploaded");
+    const { sshBookmarks: _unsynced, ...withoutSsh } = hooks.collectSettingsPayload();
+    await hooks.applySettingsPayload(withoutSsh);
+    await hooks.applyPlainSecrets([], { preserveSsh: true });
+    expect(ssh.getPublic(saved.id)?.name).toBe("Fixture bookmark");
+    expect(ssh.list()[0]?.hasPassword).toBe(true);
+  } finally {
+    db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

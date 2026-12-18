@@ -175,11 +175,7 @@ function mergeProviders(input: CatalogStores, payload: EcoSyncedSettingsPayload)
     }
     store.saveCandidateModel(saved);
   }
-  if (payload.routeProfiles !== undefined && (modern || payload.routeProfiles.length)) {
-    store.replaceRouteProfilesForSync(payload.routeProfiles);
-  }
-  // Check the final synced routes. Local media selections, assistants, projects and
-  // workflow preferences are outside this account slice and may still block removal.
+  // Only current bindings can block a modern provider-catalog replacement.
   return () => {
     if (!modern || payload.candidateModels === undefined) return;
     const existing = store.listProviders().filter((provider) => !isLocalMediaProvider(provider.id));
@@ -188,16 +184,6 @@ function mergeProviders(input: CatalogStores, payload: EcoSyncedSettingsPayload)
     );
     for (const model of removals) checkReferences(model.id);
     const providersToRemove = existing.filter((provider) => !providerIds.has(provider.id));
-    const removedProviderIds = new Set(providersToRemove.map((provider) => provider.id));
-    // A legacy route can still refer to a provider without a candidate ID. Do not let
-    // deleteProvider silently cascade that route if it remains in the final plan.
-    if (
-      store
-        .listRouteProfiles()
-        .some((profile) => profile.routes.some((route) => removedProviderIds.has(route.providerId)))
-    ) {
-      throw new Error("同步会删除仍被路由引用的服务商，请先改绑路由。");
-    }
     for (const model of removals) store.deleteCandidateModel(model.id);
     for (const provider of providersToRemove) store.deleteProvider(provider.id);
     // Remove obsolete endpoints only after every moved candidate points at its new endpoint.

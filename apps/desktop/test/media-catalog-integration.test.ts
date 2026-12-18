@@ -67,14 +67,7 @@ async function desktop() {
     catalogSync: {
       db,
       codec,
-      references: (id, transactionStore) => [
-        ...mediaBindings(db, id),
-        ...transactionStore
-          .listRouteProfiles()
-          .flatMap((profile) =>
-            profile.routes.some((route) => route.candidateModelId === id) ? [profile.name] : [],
-          ),
-      ],
+      references: (id) => mediaBindings(db, id),
     },
     workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
     agentOrchestrationStore: await createAgentOrchestrationStore(dbPath),
@@ -579,12 +572,17 @@ test("desktop pull rolls metadata, profile references, provider keys and proxies
   expect(b.store.getProviderWithSecret(m.provider.id)?.apiKey).toBe("");
 });
 
-test("a full pull replaces an account route without deleting a candidate used by local drawing", async () => {
+test("a full pull ignores old presets without deleting a candidate used by local drawing", async () => {
   const a = await desktop();
   const b = await desktop();
   const m = populate(a);
-  const route = a.store.saveRouteProfile({ name: "chat route", routes: allRoutes(m.chat) });
-  await pullAccountThroughMock(b, a.hooks.collectSettingsPayload(), a.hooks.collectPlainSecrets());
+  const local = a.hooks.collectSettingsPayload();
+  expect(local.routeProfiles).toBeUndefined();
+  await pullAccountThroughMock(b, {
+    ...local, routeProfiles: [{ id: "remote-older", name: "Cloud preset", routes: allRoutes(m.chat) }],
+  }, a.hooks.collectPlainSecrets());
+  expect(b.store.listRouteProfiles()).toEqual([]);
+  b.store.saveRouteProfile({ id: "local-older", name: "Local preset", routes: allRoutes(m.chat) });
   b.image.saveProfile({
     id: b.image.getSettings().activeProfileId,
     name: "Local drawing",
@@ -598,9 +596,12 @@ test("a full pull replaces an account route without deleting a candidate used by
     modelId: "new-chat",
     endpointId: "protocol:openai_chat_completions",
   });
-  a.store.saveRouteProfile({ id: route.id, name: route.name, routes: allRoutes(chat) });
   a.store.deleteCandidateModel(m.chat.id);
-  const remote = a.hooks.collectSettingsPayload();
+  const remote = {
+    ...a.hooks.collectSettingsPayload(),
+    // Unsupported or malformed retired rows must not break the canonical provider pull.
+    routeProfiles: [{ id: "remote-older", name: "Cloud preset", routes: [] }],
+  };
   const removal = structuredClone(remote);
   removal.candidateModels = (removal.candidateModels ?? []).filter(
     (candidate) => candidate.id !== m.drawing.id,
@@ -611,7 +612,9 @@ test("a full pull replaces an account route without deleting a candidate used by
   expect(b.store.listRouteProfiles()[0]?.routes[0]?.candidateModelId).toBe(m.chat.id);
   expect(await pullAccountThroughMock(b, remote, secrets)).toMatchObject({ settingsPulled: true });
   expect(b.image.getActiveClientConfig().candidateModelId).toBe(m.drawing.id);
-  expect(b.store.listRouteProfiles()[0]?.routes[0]?.candidateModelId).toBe(chat.id);
+  expect(b.store.listRouteProfiles()[0]?.routes[0]?.candidateModelId).toBe(m.chat.id);
+  expect(b.store.getSettings().routeProfiles).toEqual([]);
+  expect(b.store.getCandidateModel(chat.id)?.modelId).toBe("new-chat");
   expect(b.store.getCandidateModel(m.chat.id)).toBeUndefined();
 });
 
@@ -635,14 +638,14 @@ test("a full pull preserves an out-of-scope local speech binding and rolls back 
   expect(b.asr.getActiveSystemPrompt()).toBe("Names");
 });
 
-test("omitted provider slice data is not interpreted as an empty catalog or routes", async () => {
+test("omitted provider slice data preserves candidates and never writes the retired presets", async () => {
   const d = await desktop();
   const m = populate(d);
   d.store.saveRouteProfile({ name: "saved route", routes: allRoutes(m.chat) });
   const local = d.hooks.collectSettingsPayload();
   const partial = structuredClone(local);
   delete partial.candidateModels;
-  delete partial.routeProfiles;
+  partial.routeProfiles = [{ id: "old-remote", name: "Old cloud", routes: [] }];
   const merged = mergeDomainIntoPayload(local, partial, "providers");
   expect(merged.candidateModels).toBeUndefined();
   expect(merged.routeProfiles).toBeUndefined();
@@ -820,15 +823,19 @@ test("account push never writes local drawing or ASR profile data and preserves 
               }),
             }),
           };
-        if (table === "user_secrets")
-          return {
-            select: () => ({
-              eq: async () => ({
-                data: previous ? [legacySecret, legacyAsrSecret] : [],
-                error: null,
-              }),
+        if (table === "user_secrets") {
+          // PostgREST's exact-count read model used before replacing any snapshot.
+          const rows = previous ? [legacySecret, legacyAsrSecret].map((secret, i) => ({
+            ...secret, id: `fixture-secret-${i}`, user_id: "fixture-user", updated_at: "",
+          })) : [];
+          const query = {
+            range: async (from: number, to: number) => ({
+              data: rows.slice(from, to + 1), count: rows.length, error: null,
             }),
+            order: () => query,
           };
+          return { select: () => ({ eq: () => query }) };
+        }
         throw new Error(`Unexpected mock table: ${table}`);
       },
       async rpc(name: string, args: typeof written) {

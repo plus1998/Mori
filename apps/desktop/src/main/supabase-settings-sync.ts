@@ -8,6 +8,11 @@ import { isRetiredMoriTemplateId } from "../shared/agent-orchestration";
 
 import { decryptSecretWithVaultKey, encryptSecretWithVaultKey, generateVaultKey } from "@eco/shared";
 import { readSyncedAsrSystemPrompt } from "./asr-prompt-sync";
+import {
+  legacyMoriSubagentCloudSnapshot, localMoriSubagentCloudSnapshot, mergeMoriSubagentCloudSnapshots,
+  parseMoriSubagentCloudSnapshot, type MoriSubagentCloudSnapshot,
+} from "./mori-subagent-cloud";
+import type { MoriSubagentRoleSyncSnapshot } from "../shared/mori-subagent-roles";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
   AgentTemplate,
@@ -23,7 +28,8 @@ import type {
   IntegratedWebSearchSettingsSnapshot,
   RouteProfileInput,
 } from "../shared/ipc";
-import type { SshBookmarkPublic } from "../shared/ssh-bookmarks";
+import { sshBookmarkSecretKeyKey, sshBookmarkSecretPasswordKey, type SshBookmarkPublic } from "../shared/ssh-bookmarks";
+import type { VaultCredentialCheckDomain, VaultCredentialCheckKind, VaultCredentialCheckResult } from "../shared/center-server";
 import { defaultGitSettings, normalizeGitSettingsSnapshot } from "./git-settings-store";
 import { normalizeIntegratedWebSearchProvider } from "./integrated-web-search-settings-store";
 import { normalizePersonalizationSettingsSnapshot } from "./personalization-settings-store";
@@ -102,6 +108,8 @@ export interface EcoSyncedSettingsPayload {
   providerCatalogVersion?: 2;
   version: typeof ECO_SYNCED_SETTINGS_VERSION;
   providers: EcoSyncedProvider[];
+  /** Key-set checksums, never values or row identifiers. Older writers may omit this safely. */
+  credentialInventory?: { version: 1; domains: Record<VaultSyncDomain, string> };
   /** The sole live ASR sync field. An empty string explicitly clears it. */
   asrPrompt?: string;
   /** Read-only fields left by older clients. Never collected from device settings. */
@@ -168,6 +176,9 @@ export interface UserSettingsRow {
   revision: number;
 }
 
+type UserSubagentRoleCatalogRow = UserSettingsRow;
+const MORI_ROLE_CATALOG = "user_subagent_roles_v2";
+
 export interface UserSecretRow {
   id: string;
   user_id: string;
@@ -181,6 +192,8 @@ export interface UserSecretRow {
 
 export interface SettingsSyncHooks {
   collectSettingsPayload: () => EcoSyncedSettingsPayload;
+  collectMoriSubagentRoles?: () => MoriSubagentRoleSyncSnapshot;
+  applyMoriSubagentRoles?: (snapshot: MoriSubagentRoleSyncSnapshot) => void | Promise<void>;
   applySettingsPayload: (payload: EcoSyncedSettingsPayload) => void | Promise<void>;
   /** Desktop can atomically commit catalog metadata, feature bindings and their separately encrypted secrets. */
   applyCatalogBatch?: (
@@ -189,7 +202,9 @@ export interface SettingsSyncHooks {
     domain?: "providers" | "asr",
   ) => Promise<void>;
   collectPlainSecrets: () => EcoPlainSecret[];
-  applyPlainSecrets: (secrets: EcoPlainSecret[]) => void | Promise<void>;
+  /** Prevent replacement snapshots from translating unreadable local secrets into deletions. */
+  assertLocalSecretsReadableForPush?: (domain?: EcoSettingsSyncDomain) => void;
+  applyPlainSecrets: (secrets: EcoPlainSecret[], options?: { preserveSsh: boolean }) => void | Promise<void>;
 }
 
 function isEcoSyncedIntegratedWebSearchSettings(
@@ -289,13 +304,24 @@ export function emptyEcoSyncedSettingsPayload(): EcoSyncedSettingsPayload {
     providers: [],
     mainAgentConfigs: [],
     mainAgentPrompts: [],
-    subagentOrchestrations: [],
     agentTemplates: [],
     candidateModels: [],
-    routeProfiles: [],
     proxyBridge: {},
-    sshBookmarks: [],
   };
+}
+
+// Read-only compatibility for an unreconciled preview server. The final
+// migration moves its role data and removes these exact placeholder rows.
+function isMoriRolesOnlySettings(value: unknown): boolean {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === 1 && (value as Record<string, unknown>).moriSubagentRolesOnly === true;
+}
+
+export class SettingsSyncMoriRolesUnsupportedError extends Error {
+  constructor() {
+    super("当前同步服务器还不支持 SubAgents V2，需要先更新服务器；没有覆盖云端或本机角色。");
+    this.name = "SettingsSyncMoriRolesUnsupportedError";
+  }
 }
 
 /** Ensure a vault_key exists locally; generate once when first syncing secrets. */
@@ -316,22 +342,54 @@ export async function pullUserSettings(
   client: SupabaseClient,
   userId: string,
 ): Promise<UserSettingsRow | null> {
-  const { data, error } = await client
-    .from("user_settings")
-    .select("user_id, payload, updated_at, revision")
-    .eq("user_id", userId)
-    .maybeSingle();
-  if (error) {
-    throw new Error(error.message);
-  }
+  const { data, error } = await client.from("user_settings")
+    .select("user_id, payload, updated_at, revision").eq("user_id", userId).maybeSingle();
+  if (error) throw new Error(error.message);
   const row = data as UserSettingsRow | null;
   if (row && row.user_id !== userId) throw new Error("The settings snapshot belongs to a different account.");
+  return row;
+}
+
+export async function pullUserSubagentRoleCatalog(
+  client: SupabaseClient,
+  userId: string,
+): Promise<UserSubagentRoleCatalogRow | null> {
+  const { data, error } = await client.from(MORI_ROLE_CATALOG)
+    .select("user_id, payload, updated_at, revision").eq("user_id", userId).maybeSingle();
+  if (error) {
+    if (["42P01", "PGRST205", "42703", "PGRST204"].includes(error.code ?? ""))
+      throw new SettingsSyncMoriRolesUnsupportedError();
+    throw new SettingsSyncReadError(error);
+  }
+  const row = data as UserSubagentRoleCatalogRow | null;
+  if (row && (row.user_id !== userId || !Number.isSafeInteger(row.revision) || row.revision < 1))
+    throw new Error("SubAgents 云目录账号或版本无法核验；未覆盖任何角色。");
   return row;
 }
 
 export const SETTINGS_SYNC_CONFLICT_CODE = "settings_sync_conflict";
 export const SETTINGS_SYNC_VAULT_DECRYPT_CODE = "settings_sync_vault_decrypt";
 export const SETTINGS_SYNC_VAULT_REQUIRED_CODE = "settings_sync_vault_required";
+export const SETTINGS_SYNC_INVALID_CREDENTIAL_SNAPSHOT_CODE = "settings_sync_invalid_credential_snapshot";
+export const SETTINGS_SYNC_READ_ERROR_CODE = "settings_sync_read_failed";
+
+export class SettingsSyncReadError extends Error {
+  readonly code = SETTINGS_SYNC_READ_ERROR_CODE;
+
+  constructor(cause?: unknown) {
+    super(`${SETTINGS_SYNC_READ_ERROR_CODE}: Could not read cloud settings. Check the connection and sign-in, then retry. Nothing was applied.`, { cause });
+    this.name = "SettingsSyncReadError";
+  }
+}
+
+export class SettingsSyncInvalidCredentialSnapshotError extends Error {
+  readonly code = SETTINGS_SYNC_INVALID_CREDENTIAL_SNAPSHOT_CODE;
+
+  constructor() {
+    super(`${SETTINGS_SYNC_INVALID_CREDENTIAL_SNAPSHOT_CODE}: The cloud credential snapshot for this settings section is incomplete or invalid. Nothing was applied.`);
+    this.name = "SettingsSyncInvalidCredentialSnapshotError";
+  }
+}
 
 export class SettingsSyncConflictError extends Error {
   readonly code = SETTINGS_SYNC_CONFLICT_CODE;
@@ -420,6 +478,38 @@ export async function pushUserSettings(
   return data as UserSettingsRow;
 }
 
+/** A role-only edit can't create a row or advance a revision in user_settings. */
+async function pushMoriSubagentRoleSnapshot(
+  client: SupabaseClient,
+  userId: string,
+  snapshot: MoriSubagentCloudSnapshot,
+  expectedRevision?: number,
+): Promise<void> {
+  const updatedAt = new Date().toISOString();
+  const table = client.from(MORI_ROLE_CATALOG);
+  const mutation = expectedRevision === undefined
+    ? table.insert({ user_id: userId, payload: snapshot, updated_at: updatedAt, revision: 1 })
+    : table.update({ payload: snapshot, updated_at: updatedAt, revision: expectedRevision + 1 })
+        .eq("user_id", userId).eq("revision", expectedRevision);
+  const { data, error } = await mutation.select("user_id").maybeSingle();
+  if (isUniqueViolation(error) || (!error && !data)) throw new SettingsSyncConflictError();
+  if (error) throw new Error(error.message);
+  if (data?.user_id !== userId) throw new Error("The role catalog belongs to a different account.");
+}
+
+export function readCloudMoriSubagentRoles(
+  catalog: UserSubagentRoleCatalogRow | null, legacy: UserSettingsRow | null,
+): MoriSubagentCloudSnapshot | null {
+  // Even an explicitly empty catalog permanently ends the legacy bootstrap.
+  if (catalog) {
+    const snapshot = parseMoriSubagentCloudSnapshot(catalog.payload);
+    if (!snapshot) throw new Error("SubAgents 云目录为空或无效；未覆盖任何角色。");
+    return snapshot;
+  }
+  return legacy && isEcoSyncedSettingsPayload(legacy.payload)
+    ? legacyMoriSubagentCloudSnapshot(legacy.payload.agentTemplates) : null;
+}
+
 function isUniqueViolation(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) {
     return false;
@@ -448,6 +538,9 @@ function activeSettingsPayload(payload: EcoSyncedSettingsPayload): EcoSyncedSett
   const {
     asr: _legacyAsr,
     imageGeneration: _legacyDrawing,
+    routeProfiles: _legacyModelPresets,
+    subagentOrchestrations: _legacySubagentPresets,
+    credentialInventory: _credentialInventory,
     asrPrompt: _prompt,
     proxyBridge,
     ...current
@@ -471,13 +564,16 @@ function preserveRemoteRetiredSettings(
   payload: EcoSyncedSettingsPayload,
   previous?: EcoSyncedSettingsPayload | null,
 ): EcoSyncedSettingsPayload {
-  const { asr: _legacyAsr, imageGeneration: _legacyDrawing, proxyBridge, ...current } = payload;
+  const { asr: _legacyAsr, imageGeneration: _legacyDrawing, routeProfiles: _legacyModelPresets,
+    subagentOrchestrations: _legacySubagentPresets, proxyBridge, ...current } = payload;
   const { upstreamUserAgent: _localUa, upstreamUserAgents: _localUas, ...currentBridge } = proxyBridge ?? {};
   const previousBridge = previous?.proxyBridge;
   return {
     ...current,
     ...(previous?.asr !== undefined ? { asr: previous.asr } : {}),
     ...(previous?.imageGeneration !== undefined ? { imageGeneration: previous.imageGeneration } : {}),
+    ...(previous?.routeProfiles !== undefined ? { routeProfiles: previous.routeProfiles } : {}),
+    ...(previous?.subagentOrchestrations !== undefined ? { subagentOrchestrations: previous.subagentOrchestrations } : {}),
     ...(proxyBridge !== undefined || hasRetiredUserAgents(previousBridge)
       ? {
           proxyBridge: {
@@ -556,14 +652,10 @@ export function normalizeEcoSyncedSettingsPayload(
     ...(workflow ? { workflow } : {}),
     mainAgentConfigs: [],
     mainAgentPrompts: payload.mainAgentPrompts ?? [],
-    subagentOrchestrations: payload.subagentOrchestrations ?? [],
     agentTemplates: payload.agentTemplates ?? [],
     // For an authoritative v2 snapshot, omitted catalog data is not an empty replacement.
     ...(payload.providerCatalogVersion !== 2 || payload.candidateModels !== undefined
       ? { candidateModels: payload.candidateModels ?? [] }
-      : {}),
-    ...(payload.providerCatalogVersion !== 2 || payload.routeProfiles !== undefined
-      ? { routeProfiles: payload.routeProfiles ?? [] }
       : {}),
     proxyBridge: normalizeEcoSyncedProxyBridgeSettings(payload.proxyBridge),
     ...(payload.git !== undefined ? { git: payload.git } : {}),
@@ -572,7 +664,9 @@ export function normalizeEcoSyncedSettingsPayload(
     ...(payload.packageScriptPrefixes !== undefined
       ? { packageScriptPrefixes: payload.packageScriptPrefixes }
       : {}),
-    sshBookmarks: payload.sshBookmarks ?? [],
+    // An absent SSH section is not an explicit deletion. Preserve this through
+    // unrelated scoped writes (including the first settings write after roles).
+    ...(payload.sshBookmarks !== undefined ? { sshBookmarks: payload.sshBookmarks } : {}),
   };
 }
 
@@ -610,6 +704,7 @@ export async function pushAccountConfigSnapshot(
     expectedRevision?: number;
     secrets: readonly EcoEncryptedSecretSnapshot[];
     expectedUserId?: string;
+    moriSubagentRoles?: { snapshot: MoriSubagentCloudSnapshot; expectedRevision?: number };
   },
 ): Promise<UserSettingsRow> {
   let accessToken: string | undefined;
@@ -626,11 +721,22 @@ export async function pushAccountConfigSnapshot(
     throw new Error("Cannot preserve retired headers without an account-bound session.");
   }
 
-  const request = client.rpc("eco_replace_account_config", {
-    p_payload: input.payload,
-    p_expected_revision: input.expectedRevision ?? null,
-    p_secrets: input.secrets,
-  });
+  if (input.moriSubagentRoles && !accessToken) {
+    throw new Error("Cannot sync SubAgents without an account-bound session.");
+  }
+  const payload = input.expectedUserId
+    ? { ...input.payload, credentialInventory: await collectCredentialInventory(input.secrets) }
+    : input.payload;
+  const request = client.rpc(input.moriSubagentRoles
+    ? "eco_replace_account_config_with_role_catalog" : "eco_replace_account_config", {
+      p_payload: payload,
+      p_expected_revision: input.expectedRevision ?? null,
+      p_secrets: input.secrets,
+      ...(input.moriSubagentRoles ? {
+        p_subagent_roles_v2: input.moriSubagentRoles.snapshot,
+        p_expected_role_revision: input.moriSubagentRoles.expectedRevision ?? null,
+      } : {}),
+    });
   // The RPC derives its owner from Authorization, not from the previous user_settings row.
   // Freeze it to the account whose opaque ciphertext this snapshot carries.
   const { data, error } = await (accessToken
@@ -657,32 +763,68 @@ export async function pushAccountConfigSnapshot(
 }
 
 export async function pullUserSecrets(client: SupabaseClient, userId: string): Promise<UserSecretRow[]> {
-  return readUserSecretRows(client, userId, false);
+  const query = client.from("user_secrets").select(SECRET_ROW_FIELDS, { count: "exact" }).eq("user_id", userId);
+  const filtered = typeof query.or === "function"
+    ? query.or(`secret_kind.neq.proxy,secret_key.neq.${ECO_PROXY_URL_SECRET}`)
+    : query;
+  const rows = typeof filtered.range === "function"
+    ? await readCompleteSecretPages<UserSecretRow>(filtered.order("id"), userId)
+    : await readLegacySecretRows<UserSecretRow>(filtered);
+  return rows.filter(row => !isRetiredGatewayProxySecret(row.secret_kind, row.secret_key));
 }
 
-/** Only a whole-snapshot replacement needs old rows, and only to pass through existing ciphertext. */
-async function readUserSecretRows(
-  client: SupabaseClient,
+/** A destructive replacement never proceeds with an unverified/stale partial list. */
+async function readCompleteSecretPages<T extends SecretRowMetadata>(
+  query: { range(from: number, to: number): PromiseLike<{ data: unknown; error: unknown; count: number | null }> },
   userId: string,
-  forReplacement: boolean,
-): Promise<UserSecretRow[]> {
-  const query = client
-    .from("user_secrets")
-    .select("id, user_id, secret_kind, secret_key, ciphertext, nonce, key_version, updated_at")
-    .eq("user_id", userId);
-  const { data, error } = await (!forReplacement && typeof query.or === "function"
-    ? query.or(`secret_kind.neq.proxy,secret_key.neq.${ECO_PROXY_URL_SECRET}`)
-    : query);
-  if (error) {
-    throw new Error(error.message);
-  }
-  return ((data ?? []) as UserSecretRow[]).filter((row) => {
-    if (isRetiredGatewayProxySecret(row.secret_kind, row.secret_key)) {
-      // Do not carry opaque bytes obtained outside the exact authenticated account, or read on pulls.
-      return forReplacement && row.user_id === userId;
+): Promise<T[]> {
+  const limit = 100;
+  const rows: T[] = [];
+  const ids = new Set<string>();
+  const keys = new Set<string>();
+  let expected: number | undefined;
+  do {
+    const { data, error, count } = await query.range(rows.length, rows.length + limit - 1);
+    if (error) throw new SettingsSyncReadError(error);
+    if (count === null || !Number.isSafeInteger(count) || count < 0 ||
+      (expected !== undefined && expected !== count) || !Array.isArray(data)) {
+      throw invalidDomainCredentials();
     }
-    return true;
-  });
+    expected = count;
+    if (rows.length + data.length > expected || (!data.length && rows.length < expected)) {
+      throw invalidDomainCredentials();
+    }
+    for (const row of data as T[]) {
+      const key = JSON.stringify([row?.secret_kind, row?.secret_key]);
+      if (row?.user_id !== userId || !row.id || !row.secret_kind || !row.secret_key ||
+          ids.has(row.id) || keys.has(key)) throw invalidDomainCredentials();
+      ids.add(row.id);
+      keys.add(key);
+      rows.push(row);
+    }
+  } while (rows.length < expected);
+  return rows;
+}
+
+async function readLegacySecretRows<T>(query: PromiseLike<{ data?: unknown; error: unknown }>): Promise<T[]> {
+  const { data, error } = await query;
+  if (error) throw new SettingsSyncReadError(error);
+  return (data ?? []) as T[];
+}
+
+async function readSecretsForReplacement(client: SupabaseClient, userId: string): Promise<UserSecretRow[]> {
+  let query = client.from("user_secrets").select(SECRET_ROW_FIELDS, { count: "exact" }).eq("user_id", userId);
+  if (typeof query.order !== "function" || typeof query.range !== "function") throw invalidDomainCredentials();
+  if (typeof client.auth?.getSession === "function" && typeof query.setHeader === "function") {
+    const { data, error } = await client.auth.getSession();
+    const session = data.session;
+    if (error || session?.user.id !== userId || !session.access_token) {
+      throw new SettingsSyncReadError(error);
+    }
+    // Every page must see the same account even if the app switches sessions.
+    query = query.setHeader("Authorization", `Bearer ${session.access_token}`);
+  }
+  return readCompleteSecretPages<UserSecretRow>(query.order("id"), userId);
 }
 
 export async function upsertEncryptedSecret(
@@ -732,7 +874,7 @@ export async function decryptUserSecrets(
     if (isRetiredSyncedSecret(row.secret_kind, row.secret_key)) continue;
     const kind = parseSecretKind(row.secret_kind);
     if (!kind) {
-      throw new Error(`Unsupported cloud secret kind: ${row.secret_kind}`);
+      throw new SettingsSyncVaultDecryptError("The cloud snapshot has an unsupported credential kind. Nothing was applied.");
     }
     attempted += 1;
     try {
@@ -740,7 +882,7 @@ export async function decryptUserSecrets(
       secrets.push({ kind, key: row.secret_key, value });
     } catch {
       throw new SettingsSyncVaultDecryptError(
-        `${SETTINGS_SYNC_VAULT_DECRYPT_CODE}: Failed to decrypt ${row.secret_kind}:${row.secret_key}. The settings snapshot was not applied.`,
+        `${SETTINGS_SYNC_VAULT_DECRYPT_CODE}: A cloud credential could not be decrypted. The settings snapshot was not applied.`,
       );
     }
   }
@@ -795,6 +937,9 @@ export interface SyncAccountConfigResult {
   vaultMarkFailed?: string;
   /** Cloud secret rows that could not be decrypted with the local vault_key (stale / other key). */
   secretsSkipped?: number;
+  /** Role catalog is independent of account settings and does not mark secrets synced. */
+  subagentRolesPulled?: boolean;
+  subagentRolesPushed?: boolean;
   /** Pull requested but cloud has no user_settings row yet (nothing to apply). */
   cloudEmpty?: boolean;
 }
@@ -804,10 +949,9 @@ export function isSparseEcoSyncedSettings(payload: EcoSyncedSettingsPayload): bo
     payload.providers.length === 0 &&
     !readSyncedAsrSystemPrompt(payload)?.trim() &&
     (payload.mainAgentPrompts?.length ?? 0) === 0 &&
-    (payload.subagentOrchestrations?.length ?? 0) === 0 &&
     (payload.agentTemplates?.length ?? 0) === 0 &&
     (payload.candidateModels?.length ?? 0) === 0 &&
-    (payload.routeProfiles?.length ?? 0) === 0 &&
+    (payload.sshBookmarks?.length ?? 0) === 0 &&
     !payload.proxyBridge?.integratedWebSearch?.enabled
   );
 }
@@ -827,8 +971,8 @@ export async function syncAccountConfig(input: {
   getVaultKey: () => string;
   saveVaultKey: (vaultKey: string) => void;
   hooks: SettingsSyncHooks;
-  /** When true, create vault_key if missing so secrets can be pushed (first device). */
-  allowCreateVaultKey: boolean;
+  /** Check bootstrap eligibility only when ordinary settings/secrets actually need a push. */
+  allowCreateVaultKey: boolean | (() => Promise<boolean>);
   mode: EcoSettingsSyncMode;
 }): Promise<SyncAccountConfigResult> {
   const syncedAt = new Date().toISOString();
@@ -840,43 +984,73 @@ export async function syncAccountConfig(input: {
   let vaultKeyCreated = false;
 
   const localBefore = input.hooks.collectSettingsPayload();
-  const remote = await pullUserSettings(input.client, input.userId);
+  const collectRoles = input.hooks.collectMoriSubagentRoles;
+  const applyRoles = input.hooks.applyMoriSubagentRoles;
+  const syncRoles = Boolean(collectRoles && applyRoles);
+  const [remote, remoteRoleCatalog] = await Promise.all([
+    pullUserSettings(input.client, input.userId),
+    syncRoles ? pullUserSubagentRoleCatalog(input.client, input.userId) : null,
+  ]);
   const remotePayload = remote && isEcoSyncedSettingsPayload(remote.payload) ? remote.payload : null;
+  const cloudRoles = syncRoles ? readCloudMoriSubagentRoles(remoteRoleCatalog, remote) : null;
 
-  if (remote && !remotePayload) {
+  if (remote && !remotePayload && !isMoriRolesOnlySettings(remote.payload)) {
     throw new Error("Cloud user_settings payload is invalid or uses an unsupported version.");
   }
 
-  if (input.mode === "reconcile") {
-    if (remotePayload && !isSparseEcoSyncedSettings(localBefore)) {
-      if (!ecoSyncedSettingsPayloadEqual(localBefore, remotePayload)) {
-        return {
-          mode: input.mode,
-          settingsPushed: false,
-          settingsPulled: false,
-          secretsPushed: 0,
-          secretsPulled: 0,
-          syncedAt,
-          vaultKeyCreated: false,
-          needsUserChoice: true,
-        };
-      }
-      // Already aligned. Reconcile leaves replacement-style secret snapshots untouched below.
-    }
-  }
+  const withoutLegacyRoles = ({ agentTemplates: _legacy, ...payload }: EcoSyncedSettingsPayload) => payload;
+  const localComparable = syncRoles ? withoutLegacyRoles(localBefore) : localBefore;
+  const remoteComparable = remotePayload && (syncRoles ? withoutLegacyRoles(remotePayload) : remotePayload);
+  const settingsDomains = ECO_SETTINGS_SYNC_DOMAINS.filter(domain => domain !== "agentLibrary");
+  // Compare the actual domain values, not empty SSH arrays, default Git
+  // structs or the presence of a modern provider-catalog version marker.
+  const defaultLocal = syncRoles && settingsDomains.every(domain => isDomainEmptyInLocal(localComparable, domain));
+  const sparseLocal = syncRoles ? defaultLocal : isSparseEcoSyncedSettings(localComparable);
+  const reconciling = input.mode === "reconcile";
+  const settingsDiffer = Boolean(reconciling && remoteComparable &&
+    (syncRoles ? settingsDomains.some(domain => !domainPayloadEqual(localComparable, remoteComparable, domain))
+      : !ecoSyncedSettingsPayloadEqual(localComparable, remoteComparable)));
+  const needsUserChoice = settingsDiffer && !sparseLocal;
 
   let vaultKey = input.getVaultKey().trim();
-  const settingsShouldBePulled = Boolean(
-    remotePayload &&
-      (input.mode === "pull" || (input.mode === "reconcile" && isSparseEcoSyncedSettings(localBefore))),
-  );
+  const settingsShouldBePulled = Boolean(remotePayload &&
+    (input.mode === "pull" || (reconciling && sparseLocal && (!syncRoles || settingsDiffer))));
   // A secret snapshot is replacement data. During reconcile, apply it only as
   // part of the same sparse-local bootstrap so an older cloud snapshot cannot
   // silently delete a local-only key when the non-secret settings already match.
   const secretsShouldBePulled = Boolean(remotePayload && (input.mode === "pull" || settingsShouldBePulled));
-  const snapshotShouldBePushed = input.mode === "push" || (input.mode === "reconcile" && !remotePayload);
+  const plainLocalRoles = syncRoles && collectRoles ? localMoriSubagentCloudSnapshot(collectRoles()) : null;
+  const roleDataExists = Boolean(cloudRoles || plainLocalRoles?.roles.length || plainLocalRoles?.retiredIds.length);
+  const snapshotShouldBePushed = input.mode === "push" || (reconciling && !remotePayload &&
+    (!roleDataExists || !defaultLocal));
 
-  if (!vaultKey && input.allowCreateVaultKey && snapshotShouldBePushed) {
+  let subagentRolesPulled = false;
+  let subagentRolesPushed = false;
+  // Roles are mergeable, unlike the replacement-style settings/secrets. Reconcile
+  // them even when ordinary settings match, need an explicit choice, or the
+  // device hasn't unlocked its vault. Only an explicit full push replaces
+  // the settings/secrets and role snapshot together in one transaction.
+  if (reconciling && plainLocalRoles && applyRoles) {
+    const merged = localMoriSubagentCloudSnapshot(mergeMoriSubagentCloudSnapshots(plainLocalRoles, cloudRoles));
+    if ((merged.roles.length || merged.retiredIds.length) &&
+        (!remoteRoleCatalog || JSON.stringify(merged) !== JSON.stringify(cloudRoles))) {
+      await pushMoriSubagentRoleSnapshot(input.client, input.userId, merged, remoteRoleCatalog?.revision);
+      subagentRolesPushed = true;
+    }
+    if (JSON.stringify(merged) !== JSON.stringify(plainLocalRoles)) {
+      await applyRoles(merged);
+      subagentRolesPulled = true;
+    }
+  }
+  if (needsUserChoice) {
+    return { mode: input.mode, settingsPushed, settingsPulled, secretsPushed, secretsPulled,
+      syncedAt, vaultKeyCreated, needsUserChoice: true, subagentRolesPulled, subagentRolesPushed };
+  }
+
+  if (snapshotShouldBePushed) input.hooks.assertLocalSecretsReadableForPush?.();
+
+  if (!vaultKey && snapshotShouldBePushed &&
+      (typeof input.allowCreateVaultKey === "function" ? await input.allowCreateVaultKey() : input.allowCreateVaultKey)) {
     const ensured = await ensureLocalVaultKey(input.getVaultKey, input.saveVaultKey);
     vaultKey = ensured.vaultKey;
     vaultKeyCreated = ensured.created;
@@ -886,7 +1060,15 @@ export async function syncAccountConfig(input: {
   }
 
   if (vaultKey && secretsShouldBePulled) {
-    const secretRows = await pullUserSecrets(input.client, input.userId);
+    const preserveSsh = remotePayload?.sshBookmarks === undefined;
+    const secretRows = (await pullUserSecrets(input.client, input.userId)).filter(
+      row => !preserveSsh || row.secret_kind !== "ssh",
+    );
+    if (remotePayload) for (const domain of VAULT_SYNC_DOMAINS) {
+      if (domain !== "sshBookmarks" || !preserveSsh) {
+        await assertCredentialInventory(remotePayload, domain, secretRows);
+      }
+    }
     // Decrypt first so a bad vault key cannot partially apply settings without secrets.
     const plain = await decryptUserSecrets(vaultKey, secretRows);
     if (settingsShouldBePulled && remotePayload && input.hooks.applyCatalogBatch) {
@@ -897,7 +1079,7 @@ export async function syncAccountConfig(input: {
         await input.hooks.applySettingsPayload(activeSettingsPayload(remotePayload));
         settingsPulled = true;
       }
-      await input.hooks.applyPlainSecrets(plain.secrets);
+      await input.hooks.applyPlainSecrets(plain.secrets, { preserveSsh });
     }
     secretsPulled = plain.secrets.length;
     secretsSkipped += plain.skipped;
@@ -907,13 +1089,22 @@ export async function syncAccountConfig(input: {
     settingsPulled = true;
   }
 
+  if (input.mode === "pull" && applyRoles && cloudRoles) {
+    await applyRoles(cloudRoles);
+    subagentRolesPulled = true;
+  }
+
   if (snapshotShouldBePushed && vaultKey) {
-    const localPayload = preserveRemoteRetiredSettings(input.hooks.collectSettingsPayload(), remotePayload);
+    const collectedPayload = preserveRemoteRetiredSettings(input.hooks.collectSettingsPayload(), remotePayload);
+    const localPayload = syncRoles ? withoutLegacyRoles(collectedPayload) : collectedPayload;
+    const pushedRoles = input.mode === "push" && syncRoles && collectRoles
+      ? localMoriSubagentCloudSnapshot(mergeMoriSubagentCloudSnapshots(localMoriSubagentCloudSnapshot(collectRoles()), cloudRoles))
+      : undefined;
     const secrets = input.hooks
       .collectPlainSecrets()
       .filter((secret) => !isRetiredSyncedSecret(secret.kind, secret.key) && secret.value.trim());
     // Preserve existing retired ciphertext even if it cannot be decrypted by this device.
-    const remoteSecrets = await readUserSecretRows(input.client, input.userId, true);
+    const remoteSecrets = await readSecretsForReplacement(input.client, input.userId);
     const retained = remoteSecrets.flatMap((row) => {
       const encrypted = isRetiredSyncedSecret(row.secret_kind, row.secret_key)
         ? existingEncryptedSecret(row)
@@ -926,7 +1117,17 @@ export async function syncAccountConfig(input: {
       expectedUserId: input.userId,
       ...(remote ? { expectedRevision: remote.revision } : {}),
       secrets: encryptedSecrets,
+      ...(pushedRoles ? { moriSubagentRoles: {
+        snapshot: pushedRoles, ...(remoteRoleCatalog && { expectedRevision: remoteRoleCatalog.revision }),
+      } } : {}),
     });
+    // Apply only after both revisions commit. A racing writer cannot make
+    // remote changes appear as locally committed.
+    if (pushedRoles && applyRoles) {
+      await applyRoles(pushedRoles);
+      subagentRolesPushed = true;
+      subagentRolesPulled = Boolean(plainLocalRoles && JSON.stringify(pushedRoles) !== JSON.stringify(plainLocalRoles));
+    }
     settingsPushed = true;
     secretsPushed = secrets.length;
   }
@@ -941,13 +1142,13 @@ export async function syncAccountConfig(input: {
   return {
     mode: input.mode,
     settingsPushed,
-    settingsPulled,
+    settingsPulled, subagentRolesPulled, subagentRolesPushed,
     secretsPushed,
     secretsPulled,
     syncedAt,
     vaultKeyCreated,
     ...(secretsSkipped > 0 ? { secretsSkipped } : {}),
-    ...(input.mode === "pull" && !remotePayload ? { cloudEmpty: true } : {}),
+    ...(input.mode === "pull" && !remotePayload && !subagentRolesPulled ? { cloudEmpty: true } : {}),
   };
 }
 
@@ -1013,7 +1214,9 @@ export function syncableAgentTemplates(templates: readonly AgentTemplate[] | und
   );
 }
 
-export type EcoDomainSyncState = "synced" | "dirty" | "never_synced" | "cloud_empty" | "needs_vault";
+export type EcoDomainSyncUnavailableState = "requires_server_update" | "invalid_snapshot" | "read_failed";
+export type EcoDomainSyncState =
+  "synced" | "dirty" | "never_synced" | "cloud_empty" | "needs_vault" | EcoDomainSyncUnavailableState;
 
 export interface EcoDomainSyncStatusEntry {
   domain: EcoSettingsSyncDomain;
@@ -1048,18 +1251,171 @@ export function secretKindsForDomain(domain: EcoSettingsSyncDomain): readonly Ec
   }
 }
 
+/** Domain selection is based on row metadata, before inspecting ciphertext. */
+function isSecretForDomain(kind: string, key: string, domain: EcoSettingsSyncDomain): boolean {
+  switch (domain) {
+    case "providers":
+      return kind === "provider" || kind === "provider-proxy" ||
+        (kind === "workflow" && key === ECO_CURSOR_API_KEYS_SECRET);
+    case "defaultAgent":
+      return kind === "workflow" && key === ECO_WORKFLOW_CURSOR_API_KEY_SECRET;
+    case "proxyBridge":
+      return kind === "proxy" && key === ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET;
+    case "sshBookmarks":
+      return kind === "ssh";
+    default:
+      return false;
+  }
+}
+
 export function filterSecretsForDomain(
   secrets: readonly EcoPlainSecret[],
   domain: EcoSettingsSyncDomain,
 ): EcoPlainSecret[] {
-  const kinds = new Set(secretKindsForDomain(domain));
-  return secrets.filter((secret) => {
-    if (isRetiredSyncedSecret(secret.kind, secret.key)) return false;
-    if (secret.kind === "workflow") {
-      return secret.key === ECO_CURSOR_API_KEYS_SECRET ? domain === "providers" : domain === "defaultAgent";
+  return secrets.filter(({ kind, key }) => isSecretForDomain(kind, key, domain));
+}
+
+const VAULT_SYNC_DOMAINS = ["providers", "defaultAgent", "proxyBridge", "sshBookmarks"] as const;
+type VaultSyncDomain = (typeof VAULT_SYNC_DOMAINS)[number];
+type CredentialKey = { secret_kind: string; secret_key: string };
+
+async function domainCredentialFingerprint(domain: EcoSettingsSyncDomain, rows: readonly CredentialKey[]): Promise<string> {
+  const keys = rows.filter(row => isSecretForDomain(row.secret_kind, row.secret_key, domain))
+    .map(row => JSON.stringify([row.secret_kind, row.secret_key])).sort();
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(keys)));
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function collectCredentialInventory(rows: readonly CredentialKey[]): Promise<NonNullable<EcoSyncedSettingsPayload["credentialInventory"]>> {
+  const checksums = await Promise.all(VAULT_SYNC_DOMAINS.map(async (domain) =>
+    [domain, await domainCredentialFingerprint(domain, rows)] as const));
+  return { version: 1, domains: Object.fromEntries(checksums) as Record<VaultSyncDomain, string> };
+}
+
+async function assertCredentialInventory(
+  payload: EcoSyncedSettingsPayload, domain: EcoSettingsSyncDomain, rows: readonly CredentialKey[],
+): Promise<void> {
+  const inventory = payload.credentialInventory;
+  if (inventory === undefined) return; // Legacy writers define tombstones by a complete row enumeration.
+  const expected = inventory && inventory.version === 1 ? inventory.domains?.[domain as VaultSyncDomain] : undefined;
+  if (typeof expected !== "string" || expected !== await domainCredentialFingerprint(domain, rows))
+    throw invalidDomainCredentials();
+}
+
+type SecretRowMetadata = Omit<UserSecretRow, "ciphertext" | "nonce">;
+const SECRET_ROW_METADATA_FIELDS = "id, user_id, secret_kind, secret_key, key_version, updated_at";
+const SECRET_ROW_FIELDS = `${SECRET_ROW_METADATA_FIELDS}, ciphertext, nonce`;
+
+function invalidDomainCredentials(): SettingsSyncInvalidCredentialSnapshotError {
+  return new SettingsSyncInvalidCredentialSnapshotError();
+}
+
+function selectDomainSecretMetadata<T extends SecretRowMetadata>(
+  rows: readonly T[],
+  payload: EcoSyncedSettingsPayload,
+  userId: string,
+  domain: EcoSettingsSyncDomain,
+): T[] {
+  const selected = rows.filter(row => isSecretForDomain(row.secret_kind, row.secret_key, domain));
+  const providerIds = domain === "providers" ? new Set(payload.providers.map(provider => provider.id)) : undefined;
+  const sshKeys = domain === "sshBookmarks" ? new Set((payload.sshBookmarks ?? []).flatMap(bookmark =>
+    bookmark.authType === "password" ? [sshBookmarkSecretPasswordKey(bookmark.id)]
+      : bookmark.authType === "key" && bookmark.keySource === "stored" ? [sshBookmarkSecretKeyKey(bookmark.id)] : [],
+  )) : undefined;
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  for (const row of selected) {
+    const pair = `${row.secret_kind}:${row.secret_key}`;
+    if (row.user_id !== userId || row.key_version !== 1 || !row.id || !row.secret_key ||
+      seenIds.has(row.id) || seenKeys.has(pair) ||
+      (providerIds && (row.secret_kind === "provider" || row.secret_kind === "provider-proxy") && !providerIds.has(row.secret_key)) ||
+      (sshKeys && !sshKeys.has(row.secret_key))) throw invalidDomainCredentials();
+    seenIds.add(row.id);
+    seenKeys.add(pair);
+  }
+  return selected;
+}
+
+async function pullDomainSecretRows(
+  client: SupabaseClient, userId: string, payload: EcoSyncedSettingsPayload, domain: EcoSettingsSyncDomain,
+): Promise<UserSecretRow[]> {
+  const kinds = secretKindsForDomain(domain);
+  const initial = client.from("user_secrets").select(SECRET_ROW_METADATA_FIELDS, { count: "exact" }).eq("user_id", userId);
+  // Production PostgREST supports a server-side kind filter and stable pagination. Keep
+  // the local allow-list too, so a compatibility adapter cannot widen the requested scope.
+  const filtered = typeof initial.in === "function" ? initial.in("secret_kind", [...kinds]) : initial;
+  const query = typeof filtered.or === "function"
+    ? filtered.or(`secret_kind.neq.proxy,secret_key.neq.${ECO_PROXY_URL_SECRET}`) : filtered;
+  const metadata = typeof query.order === "function" && typeof query.range === "function"
+    ? await readCompleteSecretPages<SecretRowMetadata>(query.order("id"), userId)
+    : await readLegacySecretRows<SecretRowMetadata>(query);
+  const expected = selectDomainSecretMetadata(metadata, payload, userId, domain);
+  await assertCredentialInventory(payload, domain, expected);
+  if (!expected.length) return [];
+
+  const encryptedRows: UserSecretRow[] = [];
+  const batchSize = 50;
+  for (let i = 0; i < expected.length; i += batchSize) {
+    const batch = expected.slice(i, i + batchSize);
+    const ids = new Set(batch.map(row => row.id));
+    const cipherQuery = client.from("user_secrets").select(SECRET_ROW_FIELDS).eq("user_id", userId);
+    const { data, error } = await (typeof cipherQuery.in === "function"
+      ? cipherQuery.in("id", [...ids]) : cipherQuery);
+    if (error) throw new SettingsSyncReadError(error);
+    const found = ((data ?? []) as UserSecretRow[]).filter(row => ids.has(row.id));
+    const byId = new Map(found.map(row => [row.id, row]));
+    if (found.length !== batch.length || byId.size !== batch.length) throw invalidDomainCredentials();
+    for (const meta of batch) {
+      const row = byId.get(meta.id);
+      if (!row || row.user_id !== userId || row.secret_kind !== meta.secret_kind ||
+          row.secret_key !== meta.secret_key || row.key_version !== meta.key_version ||
+          row.updated_at !== meta.updated_at) throw invalidDomainCredentials();
+      encryptedRows.push(row);
     }
-    return kinds.has(secret.kind);
-  });
+  }
+  return encryptedRows;
+}
+
+/** Explicit, desktop-only diagnostic. No catalog apply, vault replacement, or cloud write. */
+export async function diagnoseVaultCredentialsForDomain(input: {
+  client: SupabaseClient; userId: string; vaultKey: string; domain: VaultCredentialCheckDomain;
+}): Promise<VaultCredentialCheckResult> {
+  const { client, userId, vaultKey, domain } = input;
+  const empty: VaultCredentialCheckResult = { domain, checked: 0, failures: [] };
+  const before = await pullUserSettings(client, userId);
+  if (!before || before.user_id !== userId || !isEcoSyncedSettingsPayload(before.payload)) return { ...empty, unavailable: true };
+  const payload = before.payload;
+  try {
+    const rows = await pullDomainSecretRows(client, userId, payload, domain);
+    const failures: VaultCredentialCheckResult["failures"] = [];
+    for (const row of rows) {
+      try {
+        await decryptUserSecrets(vaultKey, [row]);
+      } catch (error) {
+        if (!(error instanceof SettingsSyncVaultDecryptError)) throw error;
+        let label = "";
+        let kind: VaultCredentialCheckKind;
+        if (row.secret_kind === "workflow") {
+          kind = "cursorKeys";
+        } else if (domain === "providers") {
+          label = payload.providers.find(provider => provider.id === row.secret_key)?.name ?? "";
+          kind = row.secret_kind === "provider-proxy" ? "providerProxy" : "providerKey";
+        } else {
+          const bookmark = payload.sshBookmarks?.find(entry =>
+            [sshBookmarkSecretPasswordKey(entry.id), sshBookmarkSecretKeyKey(entry.id)].includes(row.secret_key));
+          label = bookmark?.name ?? "";
+          kind = row.secret_key.startsWith("ssh_password:") ? "sshPassword" : "sshPrivateKey";
+        }
+        failures.push({ label: label.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ").trim().slice(0, 96), kind });
+      }
+    }
+    const latest = await pullUserSettings(client, userId);
+    if (!latest || latest.user_id !== userId || latest.revision !== before.revision) return { ...empty, unavailable: true };
+    return { domain, checked: rows.length, failures };
+  } catch (error) {
+    if (error instanceof SettingsSyncInvalidCredentialSnapshotError) return { ...empty, unavailable: true };
+    throw error;
+  }
 }
 
 export function mergeDomainSecrets(
@@ -1090,7 +1446,6 @@ export function extractDomainPayloadSlice(
           : {}),
         providers: normalized.providers,
         candidateModels: normalized.candidateModels,
-        routeProfiles: normalized.routeProfiles,
       };
     case "proxyBridge":
       return normalized.proxyBridge ?? {};
@@ -1103,7 +1458,6 @@ export function extractDomainPayloadSlice(
     case "orchestration":
       return {
         mainAgentPrompts: normalized.mainAgentPrompts,
-        subagentOrchestrations: normalized.subagentOrchestrations,
       };
     case "agentLibrary":
       return {
@@ -1147,9 +1501,6 @@ export function mergeDomainIntoPayload(
         ...(normalizedSource.candidateModels !== undefined
           ? { candidateModels: normalizedSource.candidateModels }
           : {}),
-        ...(normalizedSource.routeProfiles !== undefined
-          ? { routeProfiles: normalizedSource.routeProfiles }
-          : {}),
       };
     }
     case "proxyBridge":
@@ -1172,7 +1523,6 @@ export function mergeDomainIntoPayload(
       return {
         ...normalizedBase,
         mainAgentPrompts: normalizedSource.mainAgentPrompts ?? [],
-        subagentOrchestrations: normalizedSource.subagentOrchestrations ?? [],
       };
     case "agentLibrary":
       return {
@@ -1262,12 +1612,10 @@ export function canonicalizeDomainPayloadSlice(domain: EcoSettingsSyncDomain, sl
       const record = slice as {
         providers?: EcoSyncedSettingsPayload["providers"];
         candidateModels?: CandidateModelInput[];
-        routeProfiles?: RouteProfileInput[];
       };
       return {
         providers: sortById(record.providers ?? []),
         candidateModels: sortById(record.candidateModels ?? []),
-        routeProfiles: sortById(record.routeProfiles ?? []),
       };
     }
     case "proxyBridge": {
@@ -1285,16 +1633,10 @@ export function canonicalizeDomainPayloadSlice(domain: EcoSettingsSyncDomain, sl
     case "orchestration": {
       const record = slice as {
         mainAgentPrompts?: MainAgentPromptResource[];
-        subagentOrchestrations?: SubagentOrchestrationResource[];
       };
       return {
         mainAgentPrompts: sortById(
           (record.mainAgentPrompts ?? [])
-            .filter((row) => isUserOwnedSyncSource(row.source))
-            .map((row) => stripUpdatedAt(row)),
-        ),
-        subagentOrchestrations: sortById(
-          (record.subagentOrchestrations ?? [])
             .filter((row) => isUserOwnedSyncSource(row.source))
             .map((row) => stripUpdatedAt(row)),
         ),
@@ -1349,12 +1691,10 @@ function isDomainSliceEmpty(domain: EcoSettingsSyncDomain, slice: unknown): bool
       const record = slice as {
         providers?: unknown[];
         candidateModels?: unknown[];
-        routeProfiles?: unknown[];
       };
       return (
         (record.providers?.length ?? 0) === 0 &&
-        (record.candidateModels?.length ?? 0) === 0 &&
-        (record.routeProfiles?.length ?? 0) === 0
+        (record.candidateModels?.length ?? 0) === 0
       );
     }
     case "proxyBridge": {
@@ -1370,9 +1710,8 @@ function isDomainSliceEmpty(domain: EcoSettingsSyncDomain, slice: unknown): bool
     case "orchestration": {
       const canonical = canonicalizeDomainPayloadSlice(domain, slice) as {
         mainAgentPrompts: unknown[];
-        subagentOrchestrations: unknown[];
       };
-      return canonical.mainAgentPrompts.length === 0 && canonical.subagentOrchestrations.length === 0;
+      return canonical.mainAgentPrompts.length === 0;
     }
     case "agentLibrary":
       return (
@@ -1446,8 +1785,7 @@ export function buildDomainSyncSummary(
     case "defaultAgent":
       return normalized.workflow?.defaultCoreKind ? "1" : "";
     case "orchestration": {
-      const count =
-        (normalized.mainAgentPrompts?.length ?? 0) + (normalized.subagentOrchestrations?.length ?? 0);
+      const count = normalized.mainAgentPrompts?.length ?? 0;
       return count > 0 ? String(count) : "";
     }
     case "agentLibrary": {
@@ -1513,6 +1851,30 @@ export async function syncAccountConfigDomain(input: {
 }): Promise<SyncAccountConfigDomainResult> {
   if (input.domain === "imageGeneration") throw new Error("创意绘画设置仅保存在本机，已停止云同步。");
   const syncedAt = new Date().toISOString();
+  if (input.domain === "agentLibrary" && input.hooks.collectMoriSubagentRoles &&
+      input.hooks.applyMoriSubagentRoles) {
+    const catalog = await pullUserSubagentRoleCatalog(input.client, input.userId);
+    // The legacy blob is only a seed for accounts without a V2 catalog.
+    const legacy = catalog ? null : await pullUserSettings(input.client, input.userId);
+    const cloud = readCloudMoriSubagentRoles(catalog, legacy);
+    const result = {
+      domain: input.domain, mode: input.mode, syncedAt,
+      secretsPulled: 0, secretsPushed: 0, vaultKeyCreated: false,
+    };
+    if (input.mode === "pull") {
+      if (cloud) await input.hooks.applyMoriSubagentRoles(cloud);
+      return { ...result, settingsPushed: false, settingsPulled: Boolean(cloud),
+        ...(!cloud ? { cloudEmpty: true } : {}) };
+    }
+    const local = localMoriSubagentCloudSnapshot(input.hooks.collectMoriSubagentRoles());
+    const next = localMoriSubagentCloudSnapshot(mergeMoriSubagentCloudSnapshots(local, cloud));
+    await pushMoriSubagentRoleSnapshot(input.client, input.userId, next, catalog?.revision);
+    await input.hooks.applyMoriSubagentRoles(next);
+    return {
+      ...result, settingsPushed: true,
+      settingsPulled: JSON.stringify(next) !== JSON.stringify(local),
+    };
+  }
   let settingsPulled = false;
   let settingsPushed = false;
   let secretsPulled = 0;
@@ -1522,7 +1884,7 @@ export async function syncAccountConfigDomain(input: {
   const remote = await pullUserSettings(input.client, input.userId);
   const remotePayload = remote && isEcoSyncedSettingsPayload(remote.payload) ? remote.payload : null;
 
-  if (remote && !remotePayload) {
+  if (remote && !remotePayload && !isMoriRolesOnlySettings(remote.payload)) {
     throw new Error("Cloud user_settings payload is invalid or uses an unsupported version.");
   }
 
@@ -1530,7 +1892,7 @@ export async function syncAccountConfigDomain(input: {
   let vaultKey = input.getVaultKey().trim();
 
   if (input.mode === "pull") {
-    if (!remotePayload) {
+    if (!remotePayload || (input.domain === "sshBookmarks" && remotePayload.sshBookmarks === undefined)) {
       return {
         domain: input.domain,
         mode: input.mode,
@@ -1546,12 +1908,14 @@ export async function syncAccountConfigDomain(input: {
     if (domainHasSecrets && !vaultKey) {
       throw new SettingsSyncVaultRequiredError();
     }
-    // Verify the secure channel before modifying local bindings, just like a full pull.
-    const plain =
-      domainHasSecrets && vaultKey
-        ? await decryptUserSecrets(vaultKey, await pullUserSecrets(input.client, input.userId))
-        : undefined;
-    const domainSecrets = plain && filterSecretsForDomain(plain.secrets, input.domain);
+    let domainSecrets: EcoPlainSecret[] | undefined;
+    if (domainHasSecrets && vaultKey) {
+      const rows = await pullDomainSecretRows(input.client, input.userId, remotePayload, input.domain);
+      const latest = await pullUserSettings(input.client, input.userId);
+      if (!latest || latest.user_id !== input.userId || latest.revision !== remote?.revision)
+        throw new SettingsSyncConflictError();
+      domainSecrets = (await decryptUserSecrets(vaultKey, rows)).secrets;
+    }
     let committed = false;
     if (input.domain === "asr") {
       const prompt = readSyncedAsrSystemPrompt(remotePayload);
@@ -1561,11 +1925,11 @@ export async function syncAccountConfigDomain(input: {
         settingsPulled = true;
       }
     } else if (!isSecretsOnlySyncDomain(input.domain)) {
-      const mergedForApply = mergeDomainIntoPayload(
+      const mergedForApply = activeSettingsPayload(mergeDomainIntoPayload(
         input.hooks.collectSettingsPayload(),
         remotePayload,
         input.domain,
-      );
+      ));
       if (domainSecrets && input.hooks.applyCatalogBatch && input.domain === "providers") {
         await input.hooks.applyCatalogBatch(mergedForApply, domainSecrets, input.domain);
         committed = true;
@@ -1579,6 +1943,7 @@ export async function syncAccountConfigDomain(input: {
       secretsPulled = domainSecrets.length;
     }
   } else {
+    if (domainHasSecrets) input.hooks.assertLocalSecretsReadableForPush?.(input.domain);
     if (!vaultKey && domainHasSecrets && input.allowCreateVaultKey) {
       const ensured = await ensureLocalVaultKey(input.getVaultKey, input.saveVaultKey);
       vaultKey = ensured.vaultKey;
@@ -1607,17 +1972,20 @@ export async function syncAccountConfigDomain(input: {
       const localSecrets = filterSecretsForDomain(input.hooks.collectPlainSecrets(), input.domain).filter(
         (secret) => secret.value.trim(),
       );
-      const remoteRows = await readUserSecretRows(input.client, input.userId, true);
-      const retained = remoteRows.flatMap((row) => {
-        const encrypted = existingEncryptedSecret(row);
-        if (!encrypted) return [];
-        const belongsHere =
-          filterSecretsForDomain(
-            [{ kind: encrypted.secret_kind, key: encrypted.secret_key, value: "" }],
-            input.domain,
-          ).length > 0;
-        return belongsHere ? [] : [encrypted];
-      });
+      const remoteRows = await readSecretsForReplacement(input.client, input.userId);
+      const retained = remoteRows
+        .filter(row => !isSecretForDomain(row.secret_kind, row.secret_key, input.domain))
+        .map(row => {
+          const encrypted = existingEncryptedSecret(row);
+          if (!encrypted || encrypted.key_version !== 1 || !encrypted.ciphertext || !encrypted.nonce)
+            throw invalidDomainCredentials();
+          return encrypted;
+        });
+      if (remotePayload) {
+        for (const domain of VAULT_SYNC_DOMAINS) {
+          if (domain !== input.domain) await assertCredentialInventory(remotePayload, domain, retained);
+        }
+      }
       const secrets = [...(await encryptSecretSnapshot(vaultKey, localSecrets)), ...retained];
       await pushAccountConfigSnapshot(input.client, {
         payload: mergedPayload,
@@ -1650,31 +2018,81 @@ export async function syncAccountConfigDomain(input: {
   };
 }
 
+/** Status is best-effort by section; a broken vault row must not hide healthy sections.
+ * Unlike account pull, this is read-only and never returns half of one section. */
+export async function decryptSecretsForDomainStatuses(
+  vaultKey: string, userId: string, payload: EcoSyncedSettingsPayload, rows: readonly UserSecretRow[],
+): Promise<{ secrets: EcoPlainSecret[]; unavailable: EcoSettingsSyncDomain[]; invalid: EcoSettingsSyncDomain[] }> {
+  const domains = await Promise.all(VAULT_SYNC_DOMAINS.map(async (domain) => {
+    try {
+      const scoped = selectDomainSecretMetadata(rows, payload, userId, domain);
+      await assertCredentialInventory(payload, domain, scoped);
+      return { secrets: (await decryptUserSecrets(vaultKey, scoped)).secrets };
+    } catch (error) {
+      if (error instanceof SettingsSyncInvalidCredentialSnapshotError) return { secrets: [], invalid: domain };
+      if (error instanceof SettingsSyncVaultDecryptError) return { secrets: [], unavailable: domain };
+      throw error;
+    }
+  }));
+  return {
+    secrets: domains.flatMap(result => result.secrets),
+    unavailable: domains.flatMap(result => result.unavailable ? [result.unavailable] : []),
+    invalid: domains.flatMap(result => result.invalid ? [result.invalid] : []),
+  };
+}
+
 export function computeDomainSyncStatuses(input: {
   localPayload: EcoSyncedSettingsPayload;
   remotePayload: EcoSyncedSettingsPayload | null;
   localSecrets: readonly EcoPlainSecret[];
   remoteSecrets: readonly EcoPlainSecret[];
   hasVaultKey: boolean;
+  unavailableSecretDomains?: readonly EcoSettingsSyncDomain[];
+  invalidSecretDomains?: readonly EcoSettingsSyncDomain[];
   domainSyncTimes: Partial<Record<EcoSettingsSyncDomain, string>>;
+  moriSubagentRoles?: { local: MoriSubagentRoleSyncSnapshot; cloud: MoriSubagentCloudSnapshot | null }
+    | { unavailable: EcoDomainSyncUnavailableState };
 }): EcoDomainSyncStatusEntry[] {
   return ECO_SETTINGS_SYNC_DOMAINS.map((domain) => {
     const lastSyncedAt = input.domainSyncTimes[domain];
+    if (domain === "agentLibrary" && input.moriSubagentRoles) {
+      if ("unavailable" in input.moriSubagentRoles) {
+        return { domain, state: input.moriSubagentRoles.unavailable, ...(lastSyncedAt ? { lastSyncedAt } : {}) };
+      }
+      const local = localMoriSubagentCloudSnapshot(input.moriSubagentRoles.local);
+      const cloud = input.moriSubagentRoles.cloud;
+      const hasLocal = local.roles.length > 0 || local.retiredIds.length > 0;
+      const count = local.roles.length || cloud?.roles.length || 0;
+      return {
+        domain,
+        state: cloud ? JSON.stringify(local) === JSON.stringify(cloud) ? "synced" : "dirty"
+          : hasLocal ? "never_synced" : "cloud_empty",
+        ...(count ? { summary: String(count) } : {}),
+        ...(lastSyncedAt ? { lastSyncedAt } : {}),
+      };
+    }
     const summary =
       buildDomainSyncSummary(input.localPayload, domain) ||
       (input.remotePayload ? buildDomainSyncSummary(input.remotePayload, domain) : "");
 
-    if (!input.remotePayload) {
+    if (!input.remotePayload || (domain === "sshBookmarks" && input.remotePayload.sshBookmarks === undefined)) {
       return {
         domain,
-        state: "cloud_empty" as const,
+        state: domain === "sshBookmarks" && !isDomainEmptyInLocal(input.localPayload, domain)
+          ? "never_synced" as const : "cloud_empty" as const,
         ...(summary ? { summary } : {}),
         ...(lastSyncedAt ? { lastSyncedAt } : {}),
       };
     }
 
     const domainHasSecrets = secretKindsForDomain(domain).length > 0;
-    if (domainHasSecrets && !input.hasVaultKey) {
+    if (domainHasSecrets && input.invalidSecretDomains?.includes(domain)) {
+      return {
+        domain, state: "invalid_snapshot",
+        ...(summary ? { summary } : {}), ...(lastSyncedAt ? { lastSyncedAt } : {}),
+      };
+    }
+    if (domainHasSecrets && (!input.hasVaultKey || input.unavailableSecretDomains?.includes(domain))) {
       return {
         domain,
         state: "needs_vault" as const,
@@ -1686,6 +2104,14 @@ export function computeDomainSyncStatuses(input: {
     const payloadMatch = domainPayloadEqual(input.localPayload, input.remotePayload, domain);
     const secretsMatch =
       !domainHasSecrets || domainSecretsEqual(input.localSecrets, input.remoteSecrets, domain);
+    if (domain === "sshBookmarks") {
+      // Metadata is present here, even when explicitly empty: a difference is
+      // a local/cloud disagreement, not a never-uploaded section.
+      return {
+        domain, state: payloadMatch && secretsMatch ? "synced" : "dirty",
+        ...(summary ? { summary } : {}), ...(lastSyncedAt ? { lastSyncedAt } : {}),
+      };
+    }
     const cloudEmpty = isDomainEmptyInCloud(input.remotePayload, domain);
     const localEmpty = isDomainEmptyInLocal(input.localPayload, domain);
 

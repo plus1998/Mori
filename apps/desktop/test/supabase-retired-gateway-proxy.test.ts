@@ -60,15 +60,20 @@ async function seal(vaultKey: string, secret: EcoPlainSecret): Promise<Ciphertex
 }
 
 function userRow(owner: Owner, secret: Ciphertext): UserSecretRow {
-  return { ...secret, id: `${owner}:${secret.secret_key}`, user_id: owner, updated_at: "" };
+  return { ...secret, id: `${owner}:${secret.secret_kind}:${secret.secret_key}`, user_id: owner, updated_at: "" };
 }
 
-function fakeCloud(a: Account, b: Account) {
+function fakeCloud(a: Account, b: Account, pageCap = Number.POSITIVE_INFINITY) {
   const accounts = { a, b };
   const reads: { owner: Owner; excludeRetired: boolean; sawRetired: boolean }[] = [];
   const writes: { owner: Owner; secrets: Ciphertext[]; revision: number | null }[] = [];
   let signedIn: Owner = "a";
   let switchDuringWrite: Owner | undefined;
+  let removeOnCipherRead: string | undefined;
+  let changeRevisionOnCipherRead = false;
+  let replacementReadCount = 0;
+  let incompleteReplacementRead = false;
+  const cipherReads: Array<Array<{ kind: string; key: string }>> = [];
 
   const client = {
     auth: {
@@ -81,15 +86,25 @@ function fakeCloud(a: Account, b: Account) {
     },
     from(table: string) {
       return {
-        select() {
+        select(columns: string) {
           return {
             eq(column: string, requestedOwner: Owner) {
               expect(column).toBe("user_id");
               let excludeRetired = false;
+              let scope: [keyof UserSecretRow, Set<string>] | undefined;
+              let range: [number, number] | undefined;
               return {
                 or(filter: string) {
                   expect(filter).toBe("secret_kind.neq.proxy,secret_key.neq.upstream_proxy_url");
                   excludeRetired = true;
+                  return this;
+                },
+                in(key: keyof UserSecretRow, choices: string[]) {
+                  scope = [key, new Set(choices)]; return this;
+                },
+                order() { return this; },
+                range(from: number, to: number) {
+                  range = [from, to];
                   return this;
                 },
                 async maybeSingle() {
@@ -106,16 +121,33 @@ function fakeCloud(a: Account, b: Account) {
                     error: null,
                   };
                 },
-                then(resolve: (value: { data: UserSecretRow[]; error: null }) => void) {
+                then(resolve: (value: { data: UserSecretRow[]; error: null; count: number }) => void) {
                   expect(table).toBe("user_secrets");
-                  const rows =
-                    signedIn !== requestedOwner
-                      ? []
-                      : accounts[requestedOwner].secrets.filter(
-                          (secret) => !excludeRetired || !retired(secret),
-                        );
+                  const exactRead = columns.includes("ciphertext") && scope?.[0] === "id";
+                  if (exactRead && removeOnCipherRead) {
+                    accounts[requestedOwner].secrets = accounts[requestedOwner].secrets.filter(row => row.secret_key !== removeOnCipherRead);
+                    removeOnCipherRead = undefined;
+                  }
+                  if (exactRead && changeRevisionOnCipherRead) {
+                    accounts[requestedOwner].revision++;
+                    changeRevisionOnCipherRead = false;
+                  }
+                  const rows = signedIn !== requestedOwner ? [] :
+                    accounts[requestedOwner].secrets.filter((secret) => !excludeRetired || !retired(secret))
+                      .map((secret) => userRow(requestedOwner, secret))
+                      .filter(row => !scope || scope[1].has(String(row[scope[0]])));
+                  if (exactRead) cipherReads.push(rows.map(row => ({ kind: row.secret_kind, key: row.secret_key })));
                   reads.push({ owner: requestedOwner, excludeRetired, sawRetired: rows.some(retired) });
-                  resolve({ data: rows.map((secret) => userRow(requestedOwner, secret)), error: null });
+                  let page = rows;
+                  if (range) {
+                    const [from, to] = range;
+                    if (!excludeRetired && columns.includes("ciphertext")) replacementReadCount++;
+                    page = incompleteReplacementRead && !excludeRetired && from > 0
+                      ? [] : rows.slice(from, Math.min(to + 1, from + pageCap));
+                  }
+                  resolve({ data: columns.includes("ciphertext") ? page : page.map(({ ciphertext, nonce, ...meta }) =>
+                    meta as UserSecretRow), error: null, count: rows.length });
+
                 },
               };
             },
@@ -175,6 +207,11 @@ function fakeCloud(a: Account, b: Account) {
     client,
     reads,
     writes,
+    cipherReads,
+    get replacementReadCount() { return replacementReadCount; },
+    interruptReplacementRead() { incompleteReplacementRead = true; },
+    removeOnCipherRead(key: string) { removeOnCipherRead = key; },
+    changeRevisionOnCipherRead() { changeRevisionOnCipherRead = true; },
     signIn(owner: Owner) {
       signedIn = owner;
     },
@@ -215,17 +252,20 @@ function localSettings() {
   return { pulled, snapshots, hooks };
 }
 
-async function fixture() {
+async function fixture(pageCap?: number) {
   const vaultKey = await generateVaultKey();
   const remotePayload: EcoSyncedSettingsPayload = {
     ...emptyEcoSyncedSettingsPayload(),
     proxyBridge: { ...legacyRemoteHeaders, integratedWebSearch: remoteSearch },
+    providers: [{ id: "test-provider", name: "Fixture provider", baseUrl: "https://upstream.invalid",
+      version: "", requestPath: "", apiCompat: "anthropic", defaultModel: "", enabled: true }],
   };
   const encryptedActive = await Promise.all(activeSecrets.map((secret) => seal(vaultKey, secret)));
   const cloud = fakeCloud(
     { revision: 5, payload: remotePayload, secrets: [opaqueLegacy, ...encryptedActive] },
     // Identical revision to exercise account binding, not accidental CAS revision mismatch.
     { revision: 5, payload: emptyEcoSyncedSettingsPayload(), secrets: [] },
+    pageCap,
   );
   const local = localSettings();
   const input = (userId: Owner) => ({
@@ -247,7 +287,12 @@ test("account, domain and sync status reads never request or decrypt the retired
   const getStatusRows = await pullUserSecrets(cloud.client, "a");
 
   expect(cloud.reads).toEqual(
-    Array.from({ length: 3 }, () => ({ owner: "a", excludeRetired: true, sawRetired: false })),
+    [
+      { owner: "a", excludeRetired: true, sawRetired: false },
+      { owner: "a", excludeRetired: true, sawRetired: false },
+      { owner: "a", excludeRetired: false, sawRetired: false }, // exact selected row ID
+      { owner: "a", excludeRetired: true, sawRetired: false },
+    ],
   );
   expect(full.secretsPulled).toBe(2);
   expect(proxy.secretsPulled).toBe(1);
@@ -348,4 +393,178 @@ test("retired headers alone cannot cross to a snapshot without a bound session",
       secrets: [],
     }),
   ).rejects.toThrow("account-bound session");
+});
+
+test("full and domain sync ignore retired model/role presets on pull and preserve the prior remote value on push", async () => {
+  const { cloud, local, input } = await fixture();
+  const oldModels = [{ id: "remote-only-model-preset", name: "From an old device", routes: [] }];
+  const oldRoles = [{ id: "remote-only-role-preset", name: "From an old device", source: "user" as const,
+    updatedAt: "", agents: [], strategy: { kind: "autonomous" as const, guidancePrompt: "Not executed" } }];
+  Object.assign(cloud.accounts.a.payload, { routeProfiles: oldModels, subagentOrchestrations: oldRoles });
+  const collect = local.hooks.collectSettingsPayload;
+  local.hooks.collectSettingsPayload = () => ({ ...collect(),
+    routeProfiles: [{ ...oldModels[0]!, id: "ignore-local-model-preset" }],
+    subagentOrchestrations: [{ ...oldRoles[0]!, id: "ignore-local-role-preset" }],
+  });
+  await syncAccountConfig({ ...input("a"), mode: "pull" });
+  await syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "providers" });
+  await syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "orchestration" });
+  for (const snapshot of local.snapshots) {
+    expect(snapshot.routeProfiles).toBeUndefined();
+    expect(snapshot.subagentOrchestrations).toBeUndefined();
+  }
+  await syncAccountConfig({ ...input("a"), mode: "push" });
+  await syncAccountConfigDomain({ ...input("a"), mode: "push", domain: "providers" });
+  expect(cloud.accounts.a.payload.routeProfiles).toEqual(oldModels);
+  expect(cloud.accounts.a.payload.subagentOrchestrations).toEqual(oldRoles);
+  cloud.signIn("b");
+  await syncAccountConfig({ ...input("b"), mode: "push" });
+  expect(cloud.accounts.b.payload.routeProfiles).toBeUndefined();
+  expect(cloud.accounts.b.payload.subagentOrchestrations).toBeUndefined();
+});
+
+test("bad SSH and former Cursor rows cannot be fetched or decrypted by a provider-only pull", async () => {
+  const { cloud, local, input, vaultKey } = await fixture();
+  const fromDifferentVault = await generateVaultKey();
+  const { ECO_CURSOR_API_KEYS_SECRET, ECO_WORKFLOW_CURSOR_API_KEY_SECRET, decryptSecretsForDomainStatuses } =
+    await import("../src/main/supabase-settings-sync");
+  const providerKey = { kind: "provider" as const, key: "test-provider", value: "fixture-only-provider-key" };
+  const sshKey = { kind: "ssh" as const, key: "ssh_password:synthetic-bookmark", value: "fixture-only-ssh" };
+  const cursorKeys = { kind: "workflow" as const, key: ECO_CURSOR_API_KEYS_SECRET, value: "fixture-cursor-list" };
+  cloud.accounts.a.payload.sshBookmarks = [{
+    id: "synthetic-bookmark", name: "Fixture", host: "host.invalid", port: 22, username: "fixture",
+    authType: "password", order: 0,
+  }];
+  cloud.accounts.a.secrets.push(
+    await seal(vaultKey, providerKey), await seal(vaultKey, cursorKeys),
+    await seal(fromDifferentVault, sshKey),
+    await seal(fromDifferentVault, { kind: "workflow", key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET, value: "old-Cursor" }),
+  );
+
+  expect(await syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "providers" }))
+    .toMatchObject({ secretsPulled: 3, settingsPulled: true });
+  expect(cloud.cipherReads).toEqual([[
+    { kind: "provider-proxy", key: "test-provider" }, { kind: "provider", key: "test-provider" },
+    { kind: "workflow", key: ECO_CURSOR_API_KEYS_SECRET },
+  ]]);
+  expect(local.pulled.at(-1)).toEqual([activeSecrets[1], providerKey, cursorKeys]);
+  const statuses = await decryptSecretsForDomainStatuses(vaultKey, "a", cloud.accounts.a.payload,
+    cloud.accounts.a.secrets.map(row => userRow("a", row)));
+  expect(statuses.unavailable).toEqual(["defaultAgent", "sshBookmarks"]);
+  expect(statuses.secrets).toContainEqual(providerKey);
+  await expect(syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "sshBookmarks" }))
+    .rejects.toThrow("A cloud credential could not be decrypted");
+  expect(local.snapshots).toHaveLength(1);
+  expect(local.pulled).toHaveLength(1);
+  await expect(syncAccountConfig({ ...input("a"), mode: "pull" })).rejects.toThrow("A cloud credential could not be decrypted");
+  expect(local.snapshots).toHaveLength(1);
+  expect(cloud.writes).toEqual([]);
+});
+
+test("a provider-scoped damaged, duplicate, orphaned, lost or changing row fails atomically before any apply", async () => {
+  for (const scenario of ["corrupt", "duplicate", "orphan", "disappears", "revision"] as const) {
+    const { cloud, local, input, vaultKey } = await fixture();
+    const good = await seal(vaultKey, { kind: "provider", key: "test-provider", value: "fixture-only" });
+    cloud.accounts.a.secrets.push(good);
+    switch (scenario) {
+      case "corrupt": cloud.accounts.a.secrets.at(-1)!.ciphertext = "fixture-cannot-decrypt"; break;
+      case "duplicate": cloud.accounts.a.secrets.push({ ...good }); break;
+      case "orphan": good.secret_key = "not-in-provider-catalog"; break;
+      case "disappears": cloud.removeOnCipherRead("test-provider"); break;
+      case "revision": cloud.changeRevisionOnCipherRead(); break;
+    }
+    let failure: unknown;
+    try { await syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "providers" }); }
+    catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(Error);
+    expect(String(failure)).not.toMatch(/test-provider|not-in-provider-catalog|fixture-only/);
+    expect(local.snapshots).toEqual([]);
+    expect(local.pulled).toEqual([]);
+    expect(cloud.writes).toEqual([]);
+  }
+});
+
+test("the authenticated inventory distinguishes a lost cloud row from an intentionally empty scope", async () => {
+  const { cloud, local, input, vaultKey } = await fixture();
+  const provider = cloud.accounts.a.payload.providers[0]!;
+  local.hooks.collectSettingsPayload = () => ({ ...emptyEcoSyncedSettingsPayload(), providers: [provider] });
+  const providerKey = { kind: "provider" as const, key: provider.id, value: "fixture-new-provider-key" };
+  local.hooks.collectPlainSecrets = () => [providerKey];
+  await syncAccountConfigDomain({ ...input("a"), mode: "push", domain: "providers" });
+  expect(cloud.accounts.a.payload.credentialInventory?.version).toBe(1);
+  expect(JSON.stringify(cloud.accounts.a.payload.credentialInventory)).not.toContain(provider.id);
+  cloud.accounts.a.secrets = cloud.accounts.a.secrets.filter(row => row.secret_kind !== "provider");
+  await expect(syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "providers" }))
+    .rejects.toThrow("incomplete or invalid");
+  expect(local.snapshots).toEqual([]);
+  expect(local.pulled).toEqual([]);
+  local.hooks.collectPlainSecrets = () => []; // An intentional deletion in a later complete snapshot.
+  await syncAccountConfigDomain({ ...input("a"), mode: "push", domain: "providers" });
+  expect(await syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "providers" }))
+    .toMatchObject({ settingsPulled: true, secretsPulled: 0 });
+  expect(local.pulled).toEqual([[]]);
+  const proxy = cloud.accounts.a.secrets.find(row => row.secret_key === ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET)!;
+  expect((await decryptUserSecrets(vaultKey, [userRow("a", proxy)])).secrets).toEqual(activeSecrets.slice(0, 1));
+});
+
+test("read-only diagnosis identifies every failed credential by declared display name and type only", async () => {
+  const { cloud, vaultKey } = await fixture();
+  const foreignKey = await generateVaultKey();
+  const { diagnoseVaultCredentialsForDomain } = await import("../src/main/supabase-settings-sync");
+  const provider = cloud.accounts.a.payload.providers[0]!;
+  cloud.accounts.a.payload.providers[0] = { ...provider, name: "Synthetic Provider" };
+  cloud.accounts.a.payload.sshBookmarks = [{
+    id: "raw-ssh-internal-id", name: "Synthetic SSH bookmark", host: "private-host.invalid", port: 22,
+    username: "fixture", authType: "password", order: 0,
+  }];
+  cloud.accounts.a.secrets.push(
+    await seal(foreignKey, { kind: "provider", key: provider.id, value: "never-print-api-key" }),
+    await seal(foreignKey, { kind: "ssh", key: "ssh_password:raw-ssh-internal-id", value: "never-print-password" }),
+  );
+  const run = (domain: "providers" | "sshBookmarks") =>
+    diagnoseVaultCredentialsForDomain({ client: cloud.client, userId: "a", vaultKey, domain });
+  const providerDiagnosis = await run("providers");
+  const sshDiagnosis = await run("sshBookmarks");
+  expect(providerDiagnosis).toEqual({
+    domain: "providers", checked: 2, failures: [{ label: "Synthetic Provider", kind: "providerKey" }],
+  });
+  expect(sshDiagnosis).toEqual({
+    domain: "sshBookmarks", checked: 1, failures: [{ label: "Synthetic SSH bookmark", kind: "sshPassword" }],
+  });
+  expect(JSON.stringify([providerDiagnosis, sshDiagnosis])).not.toMatch(/raw-ssh-internal|private-host|test-provider|never-print|ciphertext/);
+  expect(cloud.writes).toEqual([]);
+});
+
+test("a provider push preserves unrelated encrypted rows across server-limited pages", async () => {
+  const { cloud, input, vaultKey } = await fixture(1);
+  const ssh = await seal(vaultKey, { kind: "ssh", key: "ssh_password:fixture-bookmark", value: "fixture-ssh" });
+  cloud.accounts.a.secrets.push(ssh);
+  const retained = cloud.accounts.a.secrets.filter(row => row.secret_kind !== "provider" && row.secret_kind !== "provider-proxy");
+  await syncAccountConfigDomain({ ...input("a"), mode: "push", domain: "providers" });
+  expect(cloud.replacementReadCount).toBeGreaterThan(1);
+  expect(cloud.writes).toHaveLength(1);
+  for (const ciphertext of retained) expect(cloud.accounts.a.secrets).toContainEqual(ciphertext);
+});
+
+test("an unfinished credential inventory never reaches the replacement RPC", async () => {
+  const { cloud, input } = await fixture(1);
+  const before = structuredClone(cloud.accounts.a);
+  cloud.interruptReplacementRead();
+  await expect(syncAccountConfigDomain({ ...input("a"), mode: "push", domain: "providers" }))
+    .rejects.toMatchObject({ code: "settings_sync_invalid_credential_snapshot" });
+  expect(cloud.writes).toEqual([]);
+  expect(cloud.accounts.a).toEqual(before);
+});
+
+test("an unrelated inventory mismatch blocks a domain push without replacing cloud state", async () => {
+  const { cloud, input, vaultKey } = await fixture();
+  const ssh = await seal(vaultKey, { kind: "ssh", key: "ssh_password:fixture-bookmark", value: "fixture-ssh" });
+  cloud.accounts.a.secrets.push(ssh);
+  await syncAccountConfigDomain({ ...input("a"), mode: "push", domain: "providers" });
+  cloud.accounts.a.secrets = cloud.accounts.a.secrets.filter(row => row.secret_kind !== "ssh");
+  const before = structuredClone(cloud.accounts.a);
+  await expect(syncAccountConfigDomain({ ...input("a"), mode: "push", domain: "providers" }))
+    .rejects.toMatchObject({ code: "settings_sync_invalid_credential_snapshot" });
+  expect(cloud.writes).toHaveLength(1);
+  expect(cloud.accounts.a).toEqual(before);
 });

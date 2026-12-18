@@ -45,6 +45,7 @@ import type {
   CenterServerVaultStatus,
   CenterServerWrapVaultResult,
   HtmlHostingCapability,
+  VaultCredentialCheckResult,
 } from "../shared/center-server";
 import {
   CENTER_SERVER_EMAIL_NOT_CONFIRMED_MESSAGE,
@@ -137,6 +138,14 @@ export function CenterServerSettingsPanel({
 }: CenterServerSettingsPanelProps) {
   const { t } = useTranslation();
   const [view, setView] = useState<PanelView>("list");
+  const [credentialCheck, setCredentialCheck] = useState<VaultCredentialCheckResult[]>();
+  const [checkingCredentials, setCheckingCredentials] = useState(false);
+  const credentialCheckRun = useRef(0);
+  useEffect(() => {
+    credentialCheckRun.current++;
+    setCredentialCheck(undefined);
+    setCheckingCredentials(false);
+  }, [snapshot.settings.deviceId, snapshot.settings.supabaseUrl, snapshot.settings.hasVaultKey]);
   const [form, setForm] = useState<CenterServerSettingsInput>(() => viewToInput(snapshot.settings));
   const [authMode, setAuthMode] = useState<AccountAuthMode>("signup");
   const [email, setEmail] = useState("");
@@ -193,6 +202,8 @@ export function CenterServerSettingsPanel({
   const deviceLabel = snapshot.settings.deviceName || t("settings.center.remoteService");
   const activeBindings = bindings.filter((binding) => binding.revokedAt == null);
   const hasVaultKey = vaultStatus?.hasVaultKey ?? snapshot.settings.hasVaultKey;
+  const vaultDecryptFailed = /settings_sync_vault_decrypt/i.test(vaultStatus?.error ?? "");
+  const verifyingVaultKey = hasVaultKey && vaultDecryptFailed && vaultStatus?.hasPasswordWrap !== false;
   const centerPanelTabs: Array<{ id: CenterPanelTab; label: string }> = [
     { id: "sync", label: t("settings.center.tab.sync") },
     { id: "devices", label: t("settings.center.tab.devices") },
@@ -540,6 +551,23 @@ export function CenterServerSettingsPanel({
     setPairingSheetOpen(false);
   }
 
+  async function diagnoseCredentials() {
+    const run = ++credentialCheckRun.current;
+    setError(undefined);
+    setCredentialCheck(undefined);
+    setCheckingCredentials(true);
+    try {
+      const diagnose = window.eco?.diagnoseCenterServerVaultCredentials;
+      if (!diagnose) throw new Error("Credential diagnosis is not available.");
+      const result = await diagnose();
+      if (run === credentialCheckRun.current) setCredentialCheck(result);
+    } catch {
+      if (run === credentialCheckRun.current) setError(t("settings.center.vault.credentialCheckUnavailable"));
+    } finally {
+      if (run === credentialCheckRun.current) setCheckingCredentials(false);
+    }
+  }
+
   async function handleUnlockVaultWithPassword() {
     setError(undefined);
     setVaultBusy(true);
@@ -547,9 +575,11 @@ export function CenterServerSettingsPanel({
       const result = await onUnlockVaultWithPassword(vaultPassword);
       setVaultStatus(result.vaultStatus);
       setVaultPassword("");
-      setInfoNotice(t("settings.center.vault.unlockDone"));
+      setInfoNotice(t(result.verifiedExistingKey ? "settings.center.vault.verifyExistingDone" : "settings.center.vault.unlockDone"));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      const message = caught instanceof Error ? caught.message : String(caught);
+      setVaultPassword("");
+      setError(/neither key was changed/i.test(message) ? t("settings.center.vault.verifyExistingMismatch") : message);
     } finally {
       setVaultBusy(false);
     }
@@ -970,7 +1000,7 @@ export function CenterServerSettingsPanel({
                       <span
                         className={`cs-vault-status-dot cs-vault-status-dot--${
                           hasVaultKey
-                            ? "ready"
+                            ? vaultDecryptFailed ? "need-auth" : "ready"
                             : vaultStatus?.state === "needs_password" || vaultStatus?.hasPasswordWrap
                               ? "need-auth"
                               : vaultStatus?.state === "claim_pending" || vaultStatus?.activeClaimId
@@ -980,7 +1010,7 @@ export function CenterServerSettingsPanel({
                         aria-hidden
                       />
                       {hasVaultKey
-                        ? t("settings.center.vault.statusReady")
+                        ? t(vaultDecryptFailed ? "settings.center.vault.statusNeedsVerification" : "settings.center.vault.statusReady")
                         : vaultStatus?.state === "needs_password" || vaultStatus?.hasPasswordWrap
                           ? t("settings.center.vault.statusNeedPassword")
                           : vaultStatus?.state === "claim_pending" || vaultStatus?.activeClaimId
@@ -991,7 +1021,8 @@ export function CenterServerSettingsPanel({
                       <span className="cs-vault-status-meta">{t("settings.center.vault.needsWrapHint")}</span>
                     ) : null}
                   </div>
-                  {!hasVaultKey || vaultStatus?.needsPasswordWrap ? (
+                  {!hasVaultKey || verifyingVaultKey ||
+                    (vaultStatus?.needsPasswordWrap && vaultStatus.state !== "error") ? (
                     <div className="cs-vault-password-row">
                       <input
                         type="password"
@@ -1002,14 +1033,14 @@ export function CenterServerSettingsPanel({
                         disabled={actionBusy || vaultBusy}
                         onChange={(event) => setVaultPassword(event.target.value)}
                       />
-                      {!hasVaultKey ? (
+                      {!hasVaultKey || verifyingVaultKey ? (
                         <button
                           type="button"
                           className="cs-btn cs-btn--accent"
                           disabled={actionBusy || vaultBusy || !vaultPassword.trim()}
                           onClick={() => void handleUnlockVaultWithPassword()}
                         >
-                          {t("settings.center.vault.unlockWithPassword")}
+                          {t(verifyingVaultKey ? "settings.center.vault.verifyExisting" : "settings.center.vault.unlockWithPassword")}
                         </button>
                       ) : (
                         <button
@@ -1025,6 +1056,24 @@ export function CenterServerSettingsPanel({
                   ) : null}
                 </div>
 
+                {hasVaultKey && (
+                  <button type="button" className="cs-text-action" disabled={checkingCredentials || actionBusy || vaultBusy}
+                    onClick={() => void diagnoseCredentials()}>
+                    {t(checkingCredentials ? "common.loading" : "settings.center.vault.credentialCheck")}
+                  </button>
+                )}
+                {credentialCheck?.map(result => (
+                  <div key={result.domain} role="status" className="cs-vault-status-copy">
+                    <strong>{domainSyncLabel(result.domain)}: {t(
+                      result.unavailable ? "settings.center.vault.credentialCheckUnavailable" : "settings.center.vault.credentialCheckSummary",
+                      { checked: result.checked, failed: result.failures.length })}</strong>
+                    {result.failures.length > 0 && (
+                      <ul>{result.failures.map((entry, index) => (
+                        <li key={index}>{entry.label ? `${entry.label} · ` : ""}{t(`settings.center.vault.credentialKind.${entry.kind}`)}</li>
+                      ))}</ul>
+                    )}
+                  </div>
+                ))}
                 {vaultStatus?.error ? (
                   <p className="cs-error cs-vault-inline-error">
                     {vaultStatus.error === "vault_no_synced_device" ||
@@ -1986,6 +2035,12 @@ function domainSyncStateLabel(state: CenterServerDomainSyncState): string {
       return i18n.t("settings.center.syncStatus.state.cloudEmpty");
     case "needs_vault":
       return i18n.t("settings.center.syncStatus.state.needsVault");
+    case "requires_server_update":
+      return i18n.t("settings.center.syncStatus.state.requiresServerUpdate");
+    case "invalid_snapshot":
+      return i18n.t("settings.center.syncStatus.state.invalidSnapshot");
+    case "read_failed":
+      return i18n.t("settings.center.syncStatus.state.readFailed");
   }
 }
 

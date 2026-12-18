@@ -2,7 +2,7 @@
  * Build SettingsSyncHooks from Desktop provider / ASR / image / workflow / orchestration stores.
  */
 
-import type { CandidateModelInput, RouteProfileInput } from "../shared/ipc";
+import type { CandidateModelInput } from "../shared/ipc";
 import type { AgentOrchestrationStore } from "./agent-orchestration-store";
 import type { AsrSettingsStore } from "./asr-settings-store";
 import type { CursorApiKeyStore } from "./cursor-api-key-store";
@@ -10,6 +10,8 @@ import { type GitSettingsStore, normalizeGitSettingsSnapshot } from "./git-setti
 import type { ImageGenerationStore } from "./image-generation-store";
 import type { IntegratedWebSearchSettingsStore } from "./integrated-web-search-settings-store";
 import { isLocalMediaProvider } from "./media-candidates";
+import type { MoriSubagentRoleStore } from "./mori-subagent-role-store";
+import { bindMoriCloudRoleIdsToLocal } from "./mori-subagent-cloud";
 import type { PackageScriptArgsStore } from "./package-script-args-store";
 import {
   normalizePersonalizationSettingsSnapshot,
@@ -52,6 +54,7 @@ export function createDesktopSettingsSyncHooks(input: {
   imageGenerationStore?: ImageGenerationStore;
   workflowSettingsStore: WorkflowSettingsStore;
   agentOrchestrationStore: AgentOrchestrationStore;
+  moriSubagentRoleStore?: MoriSubagentRoleStore;
   /** Legacy caller compatibility; this store is no longer used by sync. */
   proxyBridgeSettingsStore?: ProxyBridgeSettingsStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
@@ -62,8 +65,14 @@ export function createDesktopSettingsSyncHooks(input: {
   sshBookmarkStore: SshBookmarkStore;
 }): DomainSettingsSyncHooks {
   let protectedProviders = new Set<string>();
+  const roleStore = input.moriSubagentRoleStore;
   return {
     collectSettingsPayload: () => collectPayload(input),
+    ...(roleStore ? {
+      collectMoriSubagentRoles: () => roleStore.exportSyncSnapshot(),
+      applyMoriSubagentRoles: (snapshot) =>
+        roleStore.applySyncSnapshot(bindMoriCloudRoleIdsToLocal(snapshot, roleStore.exportSyncSnapshot())),
+    } : {}),
     collectAsrSystemPrompt: () => input.asrSettingsStore.getActiveSystemPrompt(),
     applyAsrSystemPrompt: (prompt) => input.asrSettingsStore.saveActiveSystemPrompt(prompt),
     applySettingsPayload: async (payload) => {
@@ -108,14 +117,27 @@ export function createDesktopSettingsSyncHooks(input: {
             }
             if (!domain) {
               for (const other of ["defaultAgent", "proxyBridge", "sshBookmarks"] as const) {
-                applyDomainSecrets({ ...input, protectedProviders }, secrets, other);
+                if (other !== "sshBookmarks" || payload.sshBookmarks !== undefined) {
+                  applyDomainSecrets({ ...input, protectedProviders }, secrets, other);
+                }
               }
             }
           },
         }
       : {}),
     collectPlainSecrets: () => collectSecrets(input),
-    applyPlainSecrets: (secrets) => applySecrets({ ...input, protectedProviders }, secrets),
+    assertLocalSecretsReadableForPush: (domain) => {
+      if (!domain || domain === "sshBookmarks") {
+        for (const bookmark of input.sshBookmarkStore.list()) {
+          if ((bookmark.hasPassword && !input.sshBookmarkStore.getPassword(bookmark.id)) ||
+              (bookmark.hasStoredKey && !input.sshBookmarkStore.getStoredKey(bookmark.id))) {
+            throw new Error("A saved SSH credential on this device cannot be read. Nothing was uploaded. Restore it on a device that can read it before attempting a push.");
+          }
+        }
+      }
+    },
+    applyPlainSecrets: (secrets, options) =>
+      applySecrets({ ...input, protectedProviders }, secrets, options?.preserveSsh),
     applyDomainPlainSecrets: (secrets, domain) =>
       applyDomainSecrets({ ...input, protectedProviders }, secrets, domain),
   };
@@ -130,6 +152,7 @@ function collectPayload(input: {
   asrSettingsStore: AsrSettingsStore;
   workflowSettingsStore: WorkflowSettingsStore;
   agentOrchestrationStore: AgentOrchestrationStore;
+  moriSubagentRoleStore?: MoriSubagentRoleStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   gitSettingsStore: GitSettingsStore;
   personalizationSettingsStore: PersonalizationSettingsStore;
@@ -165,10 +188,7 @@ function collectPayload(input: {
     asrPrompt: input.asrSettingsStore.getActiveSystemPrompt(),
     mainAgentConfigs: [],
     mainAgentPrompts: orchestration.listMainAgentPrompts().filter((row) => isUserOwnedSource(row.source)),
-    subagentOrchestrations: orchestration
-      .listSubagentOrchestrations()
-      .filter((row) => isUserOwnedSource(row.source)),
-    agentTemplates: syncableAgentTemplates(orchestration.listAgentTemplates()),
+    ...(!input.moriSubagentRoleStore ? { agentTemplates: syncableAgentTemplates(orchestration.listAgentTemplates()) } : {}),
     candidateModels: providers.flatMap((provider) =>
       input.providerStore.listCandidateModels(provider.id).map(
         (candidate): CandidateModelInput => ({
@@ -183,13 +203,6 @@ function collectPayload(input: {
           sortOrder: candidate.sortOrder,
         }),
       ),
-    ),
-    routeProfiles: input.providerStore.listRouteProfiles().map(
-      (profile): RouteProfileInput => ({
-        id: profile.id,
-        name: profile.name,
-        routes: profile.routes,
-      }),
     ),
     proxyBridge: {
       integratedWebSearch: {
@@ -213,6 +226,7 @@ async function applyPayload(
     asrSettingsStore: AsrSettingsStore;
     workflowSettingsStore: WorkflowSettingsStore;
     agentOrchestrationStore: AgentOrchestrationStore;
+  moriSubagentRoleStore?: MoriSubagentRoleStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
     gitSettingsStore: GitSettingsStore;
     personalizationSettingsStore: PersonalizationSettingsStore;
@@ -230,14 +244,12 @@ async function applyPayload(
 
   const remoteTemplateIds = new Set((payload.agentTemplates ?? []).map((template) => template.id));
   const remoteMainPromptIds = new Set((payload.mainAgentPrompts ?? []).map((prompt) => prompt.id));
-  const remoteSubagentIds = new Set(
-    (payload.subagentOrchestrations ?? []).map((orchestration) => orchestration.id),
-  );
-
   applyProviderCatalog(input, payload, applyProtectedFields, catalogDomain);
 
+  // Modern clients retain existing local backings, never rehydrate privileges from an old
+  // cloud role, and apply only the portable V2 definitions through the role store.
   // Templates before orchestrations that reference them; configs/prompts before workflow selection.
-  for (const template of payload.agentTemplates ?? []) {
+  for (const template of input.moriSubagentRoleStore ? [] : payload.agentTemplates ?? []) {
     if (!isUserOwnedSource(template.source) || template.builtIn) {
       continue;
     }
@@ -253,16 +265,6 @@ async function applyPayload(
     }
     input.agentOrchestrationStore.saveMainAgentPrompt({ ...prompt, source: "user" });
   }
-  for (const orchestration of payload.subagentOrchestrations ?? []) {
-    if (!isUserOwnedSource(orchestration.source)) {
-      continue;
-    }
-    input.agentOrchestrationStore.saveSubagentOrchestration({
-      ...orchestration,
-      source: "user",
-    });
-  }
-
   const integratedSearch = payload.proxyBridge?.integratedWebSearch;
   if (integratedSearch) {
     input.integratedWebSearchSettingsStore.save({
@@ -273,7 +275,7 @@ async function applyPayload(
   }
 
   // Drop local-only user orchestration after workflow defaults point at the cloud snapshot.
-  for (const template of input.agentOrchestrationStore.listAgentTemplates()) {
+  for (const template of input.moriSubagentRoleStore ? [] : input.agentOrchestrationStore.listAgentTemplates()) {
     if (!isUserOwnedSource(template.source) || template.builtIn) {
       continue;
     }
@@ -289,13 +291,6 @@ async function applyPayload(
     input.projectOrchestrationSettingsStore?.clearMainAgentPromptReference(prompt.id);
     input.agentOrchestrationStore.deleteMainAgentPrompt(prompt.id);
   }
-  for (const orchestration of input.agentOrchestrationStore.listSubagentOrchestrations()) {
-    if (!isUserOwnedSource(orchestration.source) || remoteSubagentIds.has(orchestration.id)) {
-      continue;
-    }
-    input.agentOrchestrationStore.deleteSubagentOrchestration(orchestration.id);
-  }
-
   if (payload.git !== undefined) {
     input.gitSettingsStore.save(normalizeGitSettingsSnapshot(payload.git));
   }
@@ -397,11 +392,12 @@ function applySecrets(
     sshBookmarkStore: SshBookmarkStore;
   },
   secrets: EcoPlainSecret[],
+  preserveSsh = false,
 ): void {
   applyDomainSecrets(input, secrets, "providers");
   applyDomainSecrets(input, secrets, "defaultAgent");
   applyDomainSecrets(input, secrets, "proxyBridge");
-  applyDomainSecrets(input, secrets, "sshBookmarks");
+  if (!preserveSsh) applyDomainSecrets(input, secrets, "sshBookmarks");
 }
 
 function applyDomainSecrets(
@@ -450,7 +446,7 @@ function applyDomainSecrets(
         if (secret.kind === "provider") {
           const existing = input.providerStore.getProvider(secret.key);
           if (!existing) {
-            throw new Error(`Cloud provider secret references missing provider: ${secret.key}`);
+            throw new Error("A cloud API key references a missing provider.");
           }
           input.providerStore.saveProvider({
             id: existing.id,
@@ -470,7 +466,7 @@ function applyDomainSecrets(
         if (secret.kind === "provider-proxy") {
           const existing = input.providerStore.getProvider(secret.key);
           if (!existing) {
-            throw new Error(`Cloud provider proxy secret references missing provider: ${secret.key}`);
+            throw new Error("A cloud proxy credential references a missing provider.");
           }
           // Unlike the masked renderer edit form, a secret pull explicitly owns the proxy authentication.
           input.providerStore.clearProviderUpstreamProxy(existing.id);

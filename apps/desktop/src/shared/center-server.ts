@@ -167,6 +167,8 @@ export interface CenterServerConnectQrResult {
 
 export interface CenterServerUnlockVaultResult {
   hasVaultKey: boolean;
+  /** Password-verified against this account, existing local key was not changed. */
+  verifiedExistingKey?: true;
   vaultStatus: CenterServerVaultStatus;
 }
 
@@ -264,6 +266,16 @@ export interface CenterServerVaultStatus {
   needsPasswordWrap?: boolean;
 }
 
+export type VaultCredentialCheckDomain = "providers" | "sshBookmarks";
+export type VaultCredentialCheckKind = "providerKey" | "providerProxy" | "cursorKeys" | "sshPassword" | "sshPrivateKey";
+export interface VaultCredentialCheckResult {
+  domain: VaultCredentialCheckDomain;
+  checked: number;
+  failures: Array<{ label: string; kind: VaultCredentialCheckKind }>;
+  /** Metadata/revision prevented a complete check; no credential is identified by guesswork. */
+  unavailable?: true;
+}
+
 export interface CenterServerVaultClaimView {
   id: string;
   requesterDeviceId: string;
@@ -295,6 +307,8 @@ export interface CenterServerSyncConfigResult {
   mode: "pull" | "push" | "reconcile";
   settingsPushed: boolean;
   settingsPulled: boolean;
+  subagentRolesPushed?: boolean;
+  subagentRolesPulled?: boolean;
   secretsPushed: number;
   secretsPulled: number;
   syncedAt: string;
@@ -324,7 +338,8 @@ export type CenterServerSyncDomain =
   | "sshBookmarks"
   | "personalization";
 
-export type CenterServerDomainSyncState = "synced" | "dirty" | "never_synced" | "cloud_empty" | "needs_vault";
+export type CenterServerDomainSyncState =
+  "synced" | "dirty" | "never_synced" | "cloud_empty" | "needs_vault" | "requires_server_update" | "invalid_snapshot" | "read_failed";
 
 export interface CenterServerDomainSyncStatusEntry {
   domain: CenterServerSyncDomain;

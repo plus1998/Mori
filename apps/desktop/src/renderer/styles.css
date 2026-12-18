@@ -24585,7 +24585,9 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 
 .cs-sync-status-badge.is-dirty,
 .cs-sync-status-badge.is-never_synced,
-.cs-sync-status-badge.is-needs_vault {
+.cs-sync-status-badge.is-needs_vault,
+.cs-sync-status-badge.is-requires_server_update,
+.cs-sync-status-badge.is-invalid_snapshot {
   color: var(--warning, #b45309);
 }
 
