@@ -468,3 +468,115 @@
     width: 28px;
   }
 }
+
+.worktrees-review-paths {
+  margin-top: 8px;
+  padding: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-main);
+}
+
+.worktrees-review-paths > h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  padding: 2px 6px 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.worktrees-review-paths > h3 span,
+.worktrees-review-count,
+.worktrees-review-page {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.worktrees-review-level {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.worktrees-review-node { min-width: 0; }
+
+.worktrees-review-row,
+.worktrees-dialog .worktrees-review-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 25px;
+  padding: 2px 7px 2px 25px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 12px/1.45 var(--font-mono, monospace);
+  text-align: start;
+}
+
+.worktrees-review-row > svg { flex: none; color: var(--text-muted); }
+
+.worktrees-dialog .worktrees-review-disclosure {
+  padding-inline-start: 6px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.worktrees-review-disclosure[aria-expanded="true"],
+.worktrees-review-disclosure:hover {
+  background: var(--nav-hover);
+}
+
+.worktrees-review-path-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktrees-review-count {
+  flex: none;
+  padding-left: 8px;
+  font: 11px/1.35 var(--font-body, system-ui);
+}
+
+.worktrees-review-children {
+  margin-inline-start: min(12px, 3%);
+  padding-inline-start: 2px;
+  border-inline-start: 1px solid var(--border-subtle);
+}
+
+.worktrees-review-page {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  margin: 3px 5px 0;
+  font-size: 11px;
+}
+
+.worktrees-review-page button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.worktrees-review-page button:hover:not(:disabled) { background: var(--nav-hover); }
+.worktrees-review-page button:disabled { opacity: 0.35; cursor: default; }

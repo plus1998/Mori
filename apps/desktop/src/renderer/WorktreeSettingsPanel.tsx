@@ -10,6 +10,7 @@ import type {
   WorktreeSettingsSnapshot,
 } from "../shared/thread-worktree";
 import "./worktree-settings.css";
+import { WorktreeReviewPaths } from "./WorktreeReviewPaths";
 
 interface Props {
   onOpenThread: (threadId: string) => void;
@@ -168,8 +169,10 @@ function WorktreeConfirmationDialog({ state, onCancel, onAccept, onRetry }: {
             <p className="worktrees-dialog-preserved">{t("worktrees.forceBranch", {
               branch: review.branch, commit: review.head.slice(0, 12),
             })}</p>
-            <FileList label={t("worktrees.changedList")} paths={review.changedFiles} />
-            <FileList label={t("worktrees.forceIgnoredList")} paths={review.ignoredFiles} />
+            <WorktreeReviewPaths key={review.token + ":changed"} label={t("worktrees.reviewChanged")}
+              paths={review.changedFiles} kinds={review.entryKinds?.changed} />
+            <WorktreeReviewPaths key={review.token + ":ignored"} label={t("worktrees.reviewIgnored")}
+              paths={review.ignoredFiles} kinds={review.entryKinds?.ignored} />
           </div>
         ) : null}
       </div>

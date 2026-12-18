@@ -189,8 +189,19 @@ try {
   await resolveReview();
   await expect(confirm).toBeEnabled();
   await expect(dialog).toContainText("未提交或未跟踪：1 项；忽略：2 项");
-  await dialog.getByText("将移入废纸篓的全部忽略条目", { exact: false }).click();
-  await expect(dialog.getByRole("textbox", { name: "将移入废纸篓的全部忽略条目" })).toHaveValue("data/session.sqlite\ndata/another");
+  const changed = dialog.locator(".worktrees-review-paths").nth(0);
+  const ignored = dialog.locator(".worktrees-review-paths").nth(1);
+  await expect(changed.getByRole("heading")).toContainText("未提交或未跟踪");
+  await expect(ignored.getByRole("heading")).toContainText("忽略项");
+  const dataFolder = ignored.getByRole("button", { name: "data", exact: true });
+  await expect(dataFolder).toHaveAttribute("aria-expanded", "false");
+  await expect(ignored.getByText("session.sqlite", { exact: true })).toHaveCount(0);
+  await dataFolder.focus();
+  await page.keyboard.press("Enter");
+  await expect(dataFolder).toHaveAttribute("aria-expanded", "true");
+  await expect(ignored.getByText("session.sqlite", { exact: true })).toBeVisible();
+  await expect(ignored.getByText("another", { exact: true })).toBeVisible();
+  assert.equal(await page.evaluate(() => (window as any).forceCalls.length), 0);
 
   await page.evaluate(() => { (window as any).rows.find((row: any) => row.record.id === "dirty").canClean = true; });
   await confirm.click();

@@ -466,7 +466,7 @@ export class ThreadWorktreeService {
     const branch = record.checkoutBranch || `mori-recovery/${record.id}-${head.slice(0, 12)}`;
     const token = createHash("sha256").update(JSON.stringify([record.id, record.gitIdentity, head,
       status.targetCommit, status.ownedBranchCommit, branch, files.digest])).digest("hex");
-    return { token, changedFiles: files.changedFiles, ignoredFiles: files.ignoredFiles, branch, head };
+    return { token, changedFiles: files.changedFiles, ignoredFiles: files.ignoredFiles, entryKinds: files.entryKinds, branch, head };
   }
 
   prepareManagedForceDelete(request: ThreadWorktreeActionRequest): Promise<ManagedWorktreeForceReview> {

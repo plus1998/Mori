@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { CommandRunner } from "@eco/workspace";
+import type { WorktreeReviewEntryKind } from "../shared/thread-worktree";
 
 export interface CleanupFiles {
   changedFiles: string[];
@@ -94,7 +95,8 @@ async function isDependencyDirectory(
 }
 
 /** Metadata only: never read user file contents or follow links. */
-async function walkMetadata(root: string, inputs: string[], limit: number, allowMissing: boolean) {
+async function walkMetadata(root: string, inputs: string[], limit: number, allowMissing: boolean,
+  kinds?: Map<string, WorktreeReviewEntryKind>) {
   const device = (await fs.lstat(root, { bigint: true })).dev;
   const seen = new Map<string, string>();
   const visit = async (relative: string, allowAbsent: boolean, verifiedParent = false): Promise<void> => {
@@ -127,6 +129,8 @@ async function walkMetadata(root: string, inputs: string[], limit: number, allow
     }
     if (s.dev !== device || !(s.isDirectory() || s.isFile() || s.isSymbolicLink()))
       throw new Error("工作树内有挂载点或特殊文件，不能安全清理。");
+    if (s.isDirectory()) kinds?.set(relative, "directory");
+    else if (s.isSymbolicLink()) kinds?.set(relative, "symlink");
     seen.set(relative, [s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(":"));
     if (s.isDirectory()) {
       const children = (await fs.readdir(full)).sort();
@@ -139,11 +143,20 @@ async function walkMetadata(root: string, inputs: string[], limit: number, allow
 export async function forceReviewFiles(runner: CommandRunner, cwd: string) {
   const files = await readCleanupFiles(runner, cwd, false);
   const changedFiles = [...new Set(files.changedFiles)];
-  const changed = await walkMetadata(cwd, changedFiles, 100_000, true);
-  const ignored = await walkMetadata(cwd, files.ignoredFiles, 100_000, false);
+  const changedKinds = new Map<string, WorktreeReviewEntryKind>();
+  const ignoredKinds = new Map<string, WorktreeReviewEntryKind>();
+  const changed = await walkMetadata(cwd, changedFiles, 100_000, true, changedKinds);
+  const ignored = await walkMetadata(cwd, files.ignoredFiles, 100_000, false, ignoredKinds);
   return {
     changedFiles,
     ignoredFiles: [...ignored.keys()],
+    entryKinds: {
+      changed: Object.fromEntries(changedFiles.flatMap(file => {
+        const kind = changedKinds.get(file.replace(/\/$/, ""));
+        return kind ? [[file, kind]] : [];
+      })),
+      ignored: Object.fromEntries(ignoredKinds),
+    },
     digest: createHash("sha256").update(JSON.stringify([files.porcelain, [...changed], [...ignored]])).digest("hex"),
   };
 }
