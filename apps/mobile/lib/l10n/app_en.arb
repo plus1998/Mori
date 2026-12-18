@@ -281,7 +281,7 @@
   "composerPlusIntegrationsHint": "Built-in browser, computer use and more",
   "composerPlusMcpHint": "Connect external services and tools",
   "composerPlusSkillsHint": "Choose skills for this conversation",
-  "composerPlusSubagentsHint": "View subagents and their enabled status",
+  "composerPlusSubagentsHint": "View roles reported for this session",
   "composerPlusEnabled": "Enabled",
   "composerPlusBack": "Back to menu",
   "composerPrimaryAgent": "Main agent",
@@ -864,7 +864,7 @@
   "composerReasoningHigh": "High",
   "composerReasoningExtraHigh": "Extra high",
   "composerReasoningMaximum": "Max",
-  "composerNoSubagents": "The current orchestration has no subagents",
+  "composerNoSubagents": "No enabled roles reported for this session",
   "composerOrchestrationNotConfigured": "Orchestration not configured",
   "composerModel": "Model",
   "composerAcpModelHint": "Models come from Grok CLI",
@@ -902,20 +902,9 @@
   "composerSessionOnly": "Settings apply only to this session",
   "composerRuntimeCore": "Harness",
   "composerRuntimeCoreLocked": "The Harness is locked for this session",
-  "composerOrchestrationLocked": "Orchestration cannot be edited for this session",
   "composerMainAgent": "Profile",
   "composerMainAgentPrompt": "Prompt",
   "composerBuiltinMainAgentPrompt": "Follow built-in agent prompt",
-  "composerNoSubagentOrchestration": "No subagents",
-  "composerAgentsCount": "{count} agents",
-  "@composerAgentsCount": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "composerAlwaysEnabled": "Always enabled",
   "composerMcpDisabledHint": "When disabled, this session will not call tools from this server",
   "composerNoSwitchableAgent": "No switchable Agent is available for this session",
   "composerNoSwitchableModel": "The current orchestration has no switchable models",
@@ -935,8 +924,7 @@
   "composerSelectOrchestration": "Select orchestration",
   "composerSelectOrchestrationSelection": "Select orchestration",
   "composerOrchestrationSummary": "Orchestration {summary}",
-  "composerSubagentOrchestration": "Subagents",
-  "composerSubagentOrchestrationSubtitle": "Control which subagents this session can call",
+  "composerSessionSubagentsReadOnly": "Shows the roles enabled in this conversation.",
   "composerAgents": "Agents",
   "composerContext": "Context",
   "followUpReorder": "Drag to reorder messages",

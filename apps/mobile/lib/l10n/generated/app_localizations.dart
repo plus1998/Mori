@@ -1457,7 +1457,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerPlusSubagentsHint.
   ///
   /// In en, this message translates to:
-  /// **'View subagents and their enabled status'**
+  /// **'View roles reported for this session'**
   String get composerPlusSubagentsHint;
 
   /// No description provided for @composerPlusEnabled.
@@ -4517,7 +4517,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerNoSubagents.
   ///
   /// In en, this message translates to:
-  /// **'The current orchestration has no subagents'**
+  /// **'No enabled roles reported for this session'**
   String get composerNoSubagents;
 
   /// No description provided for @composerOrchestrationNotConfigured.
@@ -4742,12 +4742,6 @@ abstract class AppLocalizations {
   /// **'The Harness is locked for this session'**
   String get composerRuntimeCoreLocked;
 
-  /// No description provided for @composerOrchestrationLocked.
-  ///
-  /// In en, this message translates to:
-  /// **'Orchestration cannot be edited for this session'**
-  String get composerOrchestrationLocked;
-
   /// No description provided for @composerMainAgent.
   ///
   /// In en, this message translates to:
@@ -4765,24 +4759,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Follow built-in agent prompt'**
   String get composerBuiltinMainAgentPrompt;
-
-  /// No description provided for @composerNoSubagentOrchestration.
-  ///
-  /// In en, this message translates to:
-  /// **'No subagents'**
-  String get composerNoSubagentOrchestration;
-
-  /// No description provided for @composerAgentsCount.
-  ///
-  /// In en, this message translates to:
-  /// **'{count} agents'**
-  String composerAgentsCount(int count);
-
-  /// No description provided for @composerAlwaysEnabled.
-  ///
-  /// In en, this message translates to:
-  /// **'Always enabled'**
-  String get composerAlwaysEnabled;
 
   /// No description provided for @composerMcpDisabledHint.
   ///
@@ -4898,17 +4874,11 @@ abstract class AppLocalizations {
   /// **'Orchestration {summary}'**
   String composerOrchestrationSummary(Object summary);
 
-  /// No description provided for @composerSubagentOrchestration.
+  /// No description provided for @composerSessionSubagentsReadOnly.
   ///
   /// In en, this message translates to:
-  /// **'Subagents'**
-  String get composerSubagentOrchestration;
-
-  /// No description provided for @composerSubagentOrchestrationSubtitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Control which subagents this session can call'**
-  String get composerSubagentOrchestrationSubtitle;
+  /// **'Read only here. Select this session’s subagents on desktop.'**
+  String get composerSessionSubagentsReadOnly;
 
   /// No description provided for @composerAgents.
   ///

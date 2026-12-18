@@ -35,14 +35,6 @@ ModelSettingsSnapshot _settings() {
         tools: const ToolPolicy(mcp: ToolPolicyMcp(allowedServers: ['mongo'])),
       ),
     ],
-    subagentOrchestrations: const [
-      SubagentOrchestrationResource(
-        id: 'orch-1',
-        name: 'Subagents',
-        agents: [],
-        strategy: OrchestrationStrategy(kind: 'autonomous'),
-      ),
-    ],
   );
 }
 
@@ -51,12 +43,11 @@ ResolvedOrchestrationSnapshot _snapshot() {
     const OrchestrationSelection(
       mainAgentConfigId: 'main-1',
       mainPrompt: BuiltinMainAgentPromptSelection(),
-      subagents: OrchestrationSubagentSelection(orchestrationId: 'orch-1'),
+      subagents: NoneSubagentSelection(),
     ),
     OrchestrationResourceLookup(
       mainAgentConfigs: _settings().mainAgentConfigs,
       mainAgentPrompts: const [],
-      subagentOrchestrations: _settings().subagentOrchestrations,
     ),
   );
 }
@@ -82,7 +73,7 @@ void main() {
       orchestrationSelection: const OrchestrationSelection(
         mainAgentConfigId: 'main-1',
         mainPrompt: BuiltinMainAgentPromptSelection(),
-        subagents: OrchestrationSubagentSelection(orchestrationId: 'orch-1'),
+        subagents: NoneSubagentSelection(),
       ),
       resolvedOrchestrationSnapshot: _snapshot(),
       subagentEnabled: defaultSubagentAvailability(),
@@ -111,7 +102,7 @@ void main() {
         defaultOrchestrationSelection: OrchestrationSelection(
           mainAgentConfigId: 'main-1',
           mainPrompt: BuiltinMainAgentPromptSelection(),
-          subagents: OrchestrationSubagentSelection(orchestrationId: 'orch-1'),
+          subagents: NoneSubagentSelection(),
         ),
       ),
       mcpServers: _servers,
@@ -131,9 +122,7 @@ void main() {
           defaultOrchestrationSelection: OrchestrationSelection(
             mainAgentConfigId: 'main-1',
             mainPrompt: BuiltinMainAgentPromptSelection(),
-            subagents: OrchestrationSubagentSelection(
-              orchestrationId: 'orch-1',
-            ),
+            subagents: NoneSubagentSelection(),
           ),
         ),
         mcpServers: _servers,

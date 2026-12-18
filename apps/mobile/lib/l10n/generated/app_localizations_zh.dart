@@ -716,7 +716,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerPlusSkillsHint => '选择当前对话可用的技能';
 
   @override
-  String get composerPlusSubagentsHint => '查看当前方案的子代理与启用状态';
+  String get composerPlusSubagentsHint => '查看桌面端为此会话返回的角色';
 
   @override
   String get composerPlusEnabled => '当前开启';
@@ -2462,7 +2462,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerReasoningMaximum => '最高';
 
   @override
-  String get composerNoSubagents => '当前方案未配置子 Agent';
+  String get composerNoSubagents => '桌面端未返回此会话的已启用角色';
 
   @override
   String get composerOrchestrationNotConfigured => '编排未配置';
@@ -2576,9 +2576,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerRuntimeCoreLocked => '当前对话的 Harness 已锁定';
 
   @override
-  String get composerOrchestrationLocked => '当前对话不可编辑编排';
-
-  @override
   String get composerMainAgent => '配置';
 
   @override
@@ -2586,17 +2583,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerBuiltinMainAgentPrompt => '跟随 Agent 内置提示词';
-
-  @override
-  String get composerNoSubagentOrchestration => '不使用子 Agent';
-
-  @override
-  String composerAgentsCount(int count) {
-    return '$count 个代理';
-  }
-
-  @override
-  String get composerAlwaysEnabled => '始终启用';
 
   @override
   String get composerMcpDisabledHint => '关闭后当前对话不再调用该服务器工具';
@@ -2662,10 +2648,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get composerSubagentOrchestration => '子 Agent';
-
-  @override
-  String get composerSubagentOrchestrationSubtitle => '控制当前对话可调用的子 Agent';
+  String get composerSessionSubagentsReadOnly => '此处仅供查看。请在桌面端勾选此会话的子代理。';
 
   @override
   String get composerAgents => '代理';

@@ -40,14 +40,6 @@ import 'composer_main_model_picker.dart';
 import 'composer_runtime_config_provider.dart';
 import 'composer_thinking_slider.dart';
 
-const _subagentRoleLabels = {
-  'explore': 'Explore',
-  'architect': 'Architect',
-  'coder': 'Coder',
-  'reviewer': 'Reviewer',
-  'tester': 'Tester',
-};
-
 List<({String value, String label})> composerThinkingEffortOptions(
   AppLocalizations l10n,
 ) => [
@@ -295,7 +287,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
     final mainAgentPrompts = settings.mainAgentPrompts
         .where((prompt) => prompt.mode == 'custom_append')
         .toList(growable: false);
-    final subagentOrchestrations = settings.subagentOrchestrations;
     final selection =
         runtimeConfig.orchestrationSelection ?? emptyOrchestrationSelection();
     final selectedMainAgentConfigId = selection.mainAgentConfigId;
@@ -313,21 +304,9 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
             )
         ? selectedMainPromptValue
         : '';
-    final subagentsValue = subagentSelectionValue(selection.subagents);
-    final subagentOrchestrationId =
-        subagentsValue != subagentsNoneValue &&
-            subagentOrchestrations.any(
-              (orchestration) => orchestration.id == subagentsValue,
-            )
-        ? subagentsValue
-        : subagentsValue == subagentsNoneValue
-        ? subagentsNoneValue
-        : '';
-
     Future<void> applyPatch({
       OrchestrationModelRef? mainModel,
       MainAgentPromptSelection? mainPrompt,
-      SubagentSelection? subagents,
     }) async {
       final nextConfig = applyOrchestrationSelectionPatch(
         settings: settings,
@@ -336,7 +315,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
         remembered: rememberedMcp,
         mainModel: mainModel,
         mainPrompt: mainPrompt,
-        subagents: subagents,
       );
       final saved = await persistRuntimeConfig(
         ref,
@@ -388,18 +366,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
                   ?.name ??
               context.l10n.commonNotConfigured;
 
-    final selectedSubagent = subagentOrchestrations
-        .where((orchestration) => orchestration.id == subagentOrchestrationId)
-        .firstOrNull;
-    final selectedSubagentLabel = subagentOrchestrationId.isEmpty
-        ? context.l10n.commonNotConfigured
-        : subagentOrchestrationId == subagentsNoneValue
-        ? context.l10n.composerNoSubagentOrchestration
-        : selectedSubagent?.name ?? context.l10n.commonNotConfigured;
-    final selectedSubagentDetail = selectedSubagent == null
-        ? null
-        : context.l10n.composerAgentsCount(selectedSubagent.agents.length);
-
     final canEditModels = canEditStatelessModels ?? canEdit;
     final children = <Widget>[];
     if (showOrchestrationPickers) {
@@ -450,41 +416,6 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
                     mainPrompt: value == builtinMainPromptValue
                         ? const BuiltinMainAgentPromptSelection()
                         : CustomAppendMainAgentPromptSelection(promptId: value),
-                  ),
-                ),
-        ),
-        const EcoGroupedDivider(indent: 16),
-        _OrchestrationPickerRow(
-          label: context.l10n.composerSubagentOrchestration,
-          value: selectedSubagentLabel,
-          detail: selectedSubagentDetail,
-          enabled: canEdit,
-          onTap: !canEdit
-              ? null
-              : () => _showOrchestrationOptionSheet(
-                  context,
-                  title: context.l10n.composerSubagentOrchestration,
-                  options: [
-                    _OrchestrationPickerOption(
-                      value: subagentsNoneValue,
-                      title: context.l10n.composerNoSubagentOrchestration,
-                    ),
-                    for (final orchestration in subagentOrchestrations)
-                      _OrchestrationPickerOption(
-                        value: orchestration.id,
-                        title: orchestration.name,
-                        subtitle: context.l10n.composerAgentsCount(
-                          orchestration.agents.length,
-                        ),
-                      ),
-                  ],
-                  selectedValue: subagentOrchestrationId,
-                  onSelected: (value) => applyPatch(
-                    subagents: value == subagentsNoneValue
-                        ? const NoneSubagentSelection()
-                        : OrchestrationSubagentSelection(
-                            orchestrationId: value,
-                          ),
                   ),
                 ),
         ),
@@ -575,15 +506,10 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
 }
 
 class _OrchestrationPickerOption {
-  const _OrchestrationPickerOption({
-    required this.value,
-    required this.title,
-    this.subtitle,
-  });
+  const _OrchestrationPickerOption({required this.value, required this.title});
 
   final String value;
   final String title;
-  final String? subtitle;
 }
 
 class _OrchestrationPickerRow extends StatelessWidget {
@@ -709,7 +635,6 @@ Future<void> _showOrchestrationOptionSheet(
                   if (i > 0) const EcoGroupedDivider(indent: 16),
                   EcoSheetOptionTile(
                     title: options[i].title,
-                    subtitle: options[i].subtitle,
                     selected: options[i].value == selectedValue,
                     onTap: () {
                       HapticFeedback.selectionClick();
@@ -725,89 +650,6 @@ Future<void> _showOrchestrationOptionSheet(
       ),
     ),
   );
-}
-
-class _ComposerSubagentSwitchList extends ConsumerWidget {
-  const _ComposerSubagentSwitchList({
-    required this.fallbackConfig,
-    required this.threadId,
-    required this.snapshot,
-    required this.canEdit,
-    required this.onChanged,
-  });
-
-  final ThreadRuntimeConfigInput fallbackConfig;
-  final String threadId;
-  final ResolvedOrchestrationSnapshot? snapshot;
-  final bool canEdit;
-  final ValueChanged<ThreadRuntimeConfigInput> onChanged;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final runtimeConfig = watchedComposerRuntimeConfig(ref, fallbackConfig);
-    final roles = configuredOrchestrationSubagentRoles(snapshot);
-    if (roles.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-        child: Text(
-          context.l10n.composerNoSubagents,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: ecoColors(context).textMuted),
-        ),
-      );
-    }
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var i = 0; i < roles.length; i++) ...[
-          if (i > 0) const EcoGroupedDivider(indent: 16),
-          Builder(
-            builder: (context) {
-              final role = roles[i];
-              final enabled = isRuntimeSubagentEnabled(
-                runtimeConfig.subagentEnabled,
-                role,
-              );
-              final toggleable =
-                  canEdit && isSubagentToggleable(snapshot, role);
-              final configured = isSubagentConfiguredInSnapshot(snapshot, role);
-              return EcoSheetSwitchTile(
-                title: _subagentRoleLabels[role] ?? role,
-                subtitle: !configured
-                    ? context.l10n.composerOrchestrationNotConfigured
-                    : enabled
-                    ? context.l10n.commonEnabled
-                    : context.l10n.commonDisabled,
-                value: enabled,
-                enabled: toggleable,
-                onChanged: !toggleable
-                    ? null
-                    : (value) {
-                        final next = Map<String, bool>.from(
-                          normalizedRuntimeSubagentEnabled(
-                            runtimeConfig.subagentEnabled,
-                          ),
-                        );
-                        next[role] = value;
-                        persistRuntimeConfig(
-                          ref,
-                          previousConfig: runtimeConfig,
-                          reportFailure: true,
-                          threadId: threadId,
-                          config: runtimeConfig.copyWith(subagentEnabled: next),
-                          onChanged: onChanged,
-                        );
-                      },
-              );
-            },
-          ),
-        ],
-      ],
-    );
-  }
 }
 
 ThreadRuntimeConfigInput watchedComposerRuntimeConfig(
@@ -985,11 +827,9 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
       (
         value: ComposerRouteCategory.subagents,
         label: context.l10n.composerSubagents,
-        summary: _firstEnabledSubagentLabel(
-          runtimeConfig,
+        summary: configuredOrchestrationSubagents(
           snapshot,
-          context.l10n,
-        ),
+        ).length.toString(),
         icon: EcoIcons.subagents,
       ),
     ];
@@ -1095,79 +935,26 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                   if (_selectedCategory == ComposerRouteCategory.subagents)
                     EcoGroupedSection(
                       label: context.l10n.composerSubagents,
-                      topSpacing: snapshot == null ? 4 : 20,
-                      footer: canEdit
-                          ? null
-                          : context.l10n.composerOrchestrationLocked,
+                      topSpacing: 4,
+                      footer:
+                          context.l10n.composerSessionSubagentsReadOnly,
                       child: Column(
                         children: [
-                          EcoGroupedTile(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        context.l10n.composerMainAgent,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodyLarge
-                                            ?.copyWith(
-                                              fontSize: 17,
-                                              letterSpacing: -0.2,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        context.l10n.composerAlwaysEnabled,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: ecoColors(
-                                                context,
-                                              ).textMuted,
-                                            ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: ecoColors(context).statusAllowBg,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    child: Text(
-                                      context.l10n.commonEnable,
-                                      style: TextStyle(
-                                        color: ecoColors(
-                                          context,
-                                        ).statusAllowText,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                          if (configuredOrchestrationSubagents(snapshot).isEmpty)
+                            _ComposerRouteEmptyState(
+                              message: context.l10n.composerNoSubagents,
                             ),
-                          ),
-                          const EcoGroupedDivider(indent: 16),
-                          _ComposerSubagentSwitchList(
-                            fallbackConfig: fallbackConfig,
-                            threadId: threadId,
-                            snapshot: snapshot,
-                            canEdit: canEdit,
-                            onChanged: onChanged,
-                          ),
+                          for (final agent in configuredOrchestrationSubagents(snapshot))
+                              ListTile(
+                                title: Text(
+                                  agent.displayName?.trim().isNotEmpty == true
+                                      ? agent.displayName!
+                                      : agent.agentKey,
+                                ),
+                                subtitle: agent.modelRef.modelId.isEmpty
+                                    ? null
+                                    : Text(agent.modelRef.modelId),
+                              ),
                         ],
                       ),
                     ),
@@ -1577,19 +1364,6 @@ class _ComposerRouteCategoryTile extends StatelessWidget {
       ),
     );
   }
-}
-
-String _firstEnabledSubagentLabel(
-  ThreadRuntimeConfigInput runtimeConfig,
-  ResolvedOrchestrationSnapshot? snapshot,
-  AppLocalizations l10n,
-) {
-  for (final role in configuredOrchestrationSubagentRoles(snapshot)) {
-    if (isRuntimeSubagentEnabled(runtimeConfig.subagentEnabled, role)) {
-      return _subagentRoleLabels[role] ?? role;
-    }
-  }
-  return l10n.composerNotEnabled;
 }
 
 class ComposerAuxiliaryModelSection extends ConsumerWidget {
@@ -2267,147 +2041,6 @@ Future<void> persistProjectOrchestrationSelection(
         ref.context,
       ).showSnackBar(SnackBar(content: Text('新对话模型偏好保存失败：$error')));
     }
-  }
-}
-
-class ComposerOrchestrationControl extends ConsumerWidget {
-  const ComposerOrchestrationControl({
-    super.key,
-    required this.runtimeConfig,
-    required this.threadId,
-    required this.canEdit,
-    required this.onChanged,
-    this.compact = true,
-  });
-
-  final ThreadRuntimeConfigInput runtimeConfig;
-  final String threadId;
-  final bool canEdit;
-  final ValueChanged<ThreadRuntimeConfigInput> onChanged;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final modelSettings = ref.watch(modelSettingsProvider).valueOrNull;
-    final snapshot = resolveThreadOrchestrationSnapshot(
-      modelSettings,
-      runtimeConfig,
-    );
-    final enabledCount = countEnabledSubagents(runtimeConfig.subagentEnabled);
-    final totalCount = countConfiguredSubagents(snapshot);
-    final summary = totalCount > 0
-        ? '$enabledCount/$totalCount'
-        : '$enabledCount';
-
-    return ComposerContextTrigger(
-      icon: EcoIcons.subagents,
-      label: compact
-          ? summary
-          : context.l10n.composerOrchestrationSummary(summary),
-      enabled: canEdit,
-      compact: compact,
-      onTap: canEdit
-          ? () => _showOrchestrationSheet(
-              context,
-              ref,
-              runtimeConfig: runtimeConfig,
-              threadId: threadId,
-              snapshot: snapshot,
-              onChanged: onChanged,
-            )
-          : null,
-    );
-  }
-
-  Future<void> _showOrchestrationSheet(
-    BuildContext context,
-    WidgetRef ref, {
-    required ThreadRuntimeConfigInput runtimeConfig,
-    required String threadId,
-    required ResolvedOrchestrationSnapshot? snapshot,
-    required ValueChanged<ThreadRuntimeConfigInput> onChanged,
-  }) async {
-    await showEcoActionSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => EcoSheetScaffold(
-        title: context.l10n.composerSubagentOrchestration,
-        subtitle: context.l10n.composerSubagentOrchestrationSubtitle,
-        maxHeightFactor: 0.7,
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.only(bottom: 8),
-          children: [
-            EcoGroupedSection(
-              label: context.l10n.composerAgents,
-              topSpacing: 4,
-              child: Column(
-                children: [
-                  EcoGroupedTile(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                context.l10n.composerMainAgent,
-                                style: Theme.of(context).textTheme.bodyLarge
-                                    ?.copyWith(
-                                      fontSize: 17,
-                                      letterSpacing: -0.2,
-                                    ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                context.l10n.composerAlwaysEnabled,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      color: ecoColors(context).textMuted,
-                                    ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: ecoColors(context).statusAllowBg,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            child: Text(
-                              context.l10n.commonEnable,
-                              style: TextStyle(
-                                color: ecoColors(context).statusAllowText,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const EcoGroupedDivider(indent: 16),
-                  _ComposerSubagentSwitchList(
-                    fallbackConfig: runtimeConfig,
-                    threadId: threadId,
-                    snapshot: snapshot,
-                    canEdit: canEdit,
-                    onChanged: onChanged,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }
 

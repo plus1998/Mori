@@ -138,22 +138,6 @@ void main() {
         prompt: 'Be concise.',
       ),
     ],
-    subagentOrchestrations: [
-      SubagentOrchestrationResource(
-        id: 'orch-1',
-        name: 'Coding Subagents',
-        agents: [
-          AgentInstanceConfig(
-            agentKey: 'coder',
-            templateId: 'builtin.coding.coder',
-            enabled: true,
-            modelRef: templateModel,
-            tools: ToolPolicy(),
-          ),
-        ],
-        strategy: OrchestrationStrategy(kind: 'autonomous'),
-      ),
-    ],
     providers: [modelProvider],
   );
   const candidates = [
@@ -696,84 +680,77 @@ void main() {
     );
   });
 
-  testWidgets('runtime config switches main agent prompt and subagents', (
-    tester,
-  ) async {
-    final changes = <ThreadRuntimeConfigInput>[];
-    final controller = TextEditingController();
-    addTearDown(controller.dispose);
-    var config = modelRuntimeConfig;
-    await tester.pumpWidget(
-      _TestApp(
-        modelSettings: modelSettings,
-        candidates: candidates,
-        child: StatefulBuilder(
-          builder: (context, setState) => Align(
-            alignment: Alignment.bottomCenter,
-            child: SessionComposer(
-              controller: controller,
-              attachments: const [],
-              runtimeConfig: config,
-              threadId: 'thread-1',
-              isRunning: false,
-              hasActivity: true,
-              onPickImage: () {},
-              onRemoveAttachment: (_) {},
-              onSend: () {},
-              onStop: () {},
-              onRuntimeConfigChanged: (next) {
-                changes.add(next);
-                setState(() => config = next);
-              },
+  testWidgets(
+    'runtime config switches model and prompt without offering retired agent combinations',
+    (tester) async {
+      final changes = <ThreadRuntimeConfigInput>[];
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      var config = modelRuntimeConfig;
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          candidates: candidates,
+          child: StatefulBuilder(
+            builder: (context, setState) => Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionComposer(
+                controller: controller,
+                attachments: const [],
+                runtimeConfig: config,
+                threadId: 'thread-1',
+                isRunning: false,
+                hasActivity: true,
+                onPickImage: () {},
+                onRemoveAttachment: (_) {},
+                onSend: () {},
+                onStop: () {},
+                onRuntimeConfigChanged: (next) {
+                  changes.add(next);
+                  setState(() => config = next);
+                },
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(EcoIcons.add));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Runtime config'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Main model'));
-    await tester.pumpAndSettle();
-    expect(find.text('Fast'), findsOneWidget);
-    await tester.tap(find.text('Fast'));
-    await tester.pumpAndSettle();
-    expect(changes, isNotEmpty);
-    expect(changes.last.orchestrationSelection?.mainAgentConfigId, '');
-    expect(
-      changes.last.orchestrationSelection?.mainModel?.modelId,
-      'gpt-5.6-fast',
-    );
-    expect(changes.last.mainAgentModelOverride, isNull);
-    await tester.tapAt(const Offset(10, 10));
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Runtime config'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Main model'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fast'), findsOneWidget);
+      await tester.tap(find.text('Fast'));
+      await tester.pumpAndSettle();
+      expect(changes, isNotEmpty);
+      expect(changes.last.orchestrationSelection?.mainAgentConfigId, '');
+      expect(
+        changes.last.orchestrationSelection?.mainModel?.modelId,
+        'gpt-5.6-fast',
+      );
+      expect(changes.last.mainAgentModelOverride, isNull);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Prompt'));
-    await tester.pumpAndSettle();
-    expect(find.text('Strict style'), findsOneWidget);
-    await tester.tap(find.text('Strict style'));
-    await tester.pumpAndSettle();
-    final prompt = changes.last.orchestrationSelection?.mainPrompt;
-    expect(prompt, isA<CustomAppendMainAgentPromptSelection>());
-    expect(
-      (prompt as CustomAppendMainAgentPromptSelection).promptId,
-      'prompt-1',
-    );
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
+      expect(find.text('Strict style'), findsOneWidget);
+      await tester.tap(find.text('Strict style'));
+      await tester.pumpAndSettle();
+      final prompt = changes.last.orchestrationSelection?.mainPrompt;
+      expect(prompt, isA<CustomAppendMainAgentPromptSelection>());
+      expect(
+        (prompt as CustomAppendMainAgentPromptSelection).promptId,
+        'prompt-1',
+      );
 
-    await tester.tap(find.text('Subagents'));
-    await tester.pumpAndSettle();
-    expect(find.text('Coding Subagents'), findsOneWidget);
-    await tester.tap(find.text('Coding Subagents'));
-    await tester.pumpAndSettle();
-    final subagents = changes.last.orchestrationSelection?.subagents;
-    expect(subagents, isA<OrchestrationSubagentSelection>());
-    expect(
-      (subagents as OrchestrationSubagentSelection).orchestrationId,
-      'orch-1',
-    );
-  });
+      expect(find.text('Subagents'), findsNothing);
+      expect(find.text('Coding Subagents'), findsNothing);
+      expect(changes.last.orchestrationSelection?.subagents.mode, 'none');
+    },
+  );
 
   testWidgets(
     'composer route category sheet shows locked skills mcp or subagents',
@@ -812,6 +789,59 @@ void main() {
       expect(find.text('Subagents'), findsNothing);
       expect(find.text('Orchestration'), findsNothing);
       expect(find.text('Profile'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Subagents shows the current host-reported session roles without a preset or writable toggles',
+    (tester) async {
+      final current = ThreadRuntimeConfig.fromJson({
+        ...modelRuntimeConfig.toJson(),
+        'subagentEnabled': {'coder': false},
+        'resolvedOrchestrationSnapshot': {
+          ...resolvedSnapshot.toJson(),
+          'agents': [
+            {
+              'agentKey': 'custom-review',
+              'displayName': 'Session A checker',
+              'enabled': true,
+              'modelRef': {'providerId': 'p1', 'modelId': 'session-a-model'},
+            },
+            {
+              'agentKey': 'old-disabled',
+              'displayName': 'Disabled role',
+              'enabled': false,
+            },
+          ],
+        },
+      });
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          child: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showComposerRouteCategorySheet(
+                context: context,
+                threadId: 'session-a',
+                workspacePath: '',
+                runtimeConfig: current,
+                canEdit: true,
+                onChanged: (_) => fail('No legacy writes'),
+                category: ComposerRouteCategory.subagents,
+              ),
+              child: const Text('Open session roles'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open session roles'));
+      await tester.pumpAndSettle();
+      expect(find.text('Session A checker'), findsOneWidget);
+      expect(find.text('session-a-model'), findsOneWidget);
+      expect(find.text('Disabled role'), findsNothing);
+      expect(find.text('Coding Subagents'), findsNothing);
+      expect(find.byType(Switch), findsNothing);
+      expect(find.textContaining('on desktop'), findsOneWidget);
     },
   );
 
@@ -1008,7 +1038,7 @@ void main() {
         config.orchestrationSelection?.mainPrompt,
         isA<CustomAppendMainAgentPromptSelection>(),
       );
-      expect(find.text('Subagents'), findsOneWidget);
+      expect(find.text('Subagents'), findsNothing);
       expect(find.text('Integrations'), findsNothing);
       expect(find.text('MCP Servers'), findsNothing);
       expect(find.text('Skills'), findsNothing);

@@ -786,7 +786,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerPlusSubagentsHint =>
-      'View subagents and their enabled status';
+      'View roles reported for this session';
 
   @override
   String get composerPlusEnabled => 'Enabled';
@@ -2588,7 +2588,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerNoSubagents =>
-      'The current orchestration has no subagents';
+      'No enabled roles reported for this session';
 
   @override
   String get composerOrchestrationNotConfigured =>
@@ -2717,10 +2717,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'The Harness is locked for this session';
 
   @override
-  String get composerOrchestrationLocked =>
-      'Orchestration cannot be edited for this session';
-
-  @override
   String get composerMainAgent => 'Profile';
 
   @override
@@ -2728,17 +2724,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerBuiltinMainAgentPrompt => 'Follow built-in agent prompt';
-
-  @override
-  String get composerNoSubagentOrchestration => 'No subagents';
-
-  @override
-  String composerAgentsCount(int count) {
-    return '$count agents';
-  }
-
-  @override
-  String get composerAlwaysEnabled => 'Always enabled';
 
   @override
   String get composerMcpDisabledHint =>
@@ -2812,11 +2797,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get composerSubagentOrchestration => 'Subagents';
-
-  @override
-  String get composerSubagentOrchestrationSubtitle =>
-      'Control which subagents this session can call';
+  String get composerSessionSubagentsReadOnly =>
+      'Read only here. Select this session’s subagents on desktop.';
 
   @override
   String get composerAgents => 'Agents';

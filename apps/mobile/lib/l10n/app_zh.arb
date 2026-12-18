@@ -246,7 +246,7 @@
   "composerPlusIntegrationsHint": "浏览器、电脑操作等内置能力",
   "composerPlusMcpHint": "连接外部服务与工具",
   "composerPlusSkillsHint": "选择当前对话可用的技能",
-  "composerPlusSubagentsHint": "查看当前方案的子代理与启用状态",
+  "composerPlusSubagentsHint": "查看桌面端为此会话返回的角色",
   "composerPlusEnabled": "当前开启",
   "composerPlusBack": "返回菜单",
   "composerPrimaryAgent": "主 Agent",
@@ -806,7 +806,7 @@
   "composerReasoningHigh": "高",
   "composerReasoningExtraHigh": "极高",
   "composerReasoningMaximum": "最高",
-  "composerNoSubagents": "当前方案未配置子 Agent",
+  "composerNoSubagents": "桌面端未返回此会话的已启用角色",
   "composerOrchestrationNotConfigured": "编排未配置",
   "composerModel": "模型",
   "composerAcpModelHint": "模型来自 Grok CLI",
@@ -844,20 +844,9 @@
   "composerSessionOnly": "配置仅作用于当前对话",
   "composerRuntimeCore": "Harness",
   "composerRuntimeCoreLocked": "当前对话的 Harness 已锁定",
-  "composerOrchestrationLocked": "当前对话不可编辑编排",
   "composerMainAgent": "配置",
   "composerMainAgentPrompt": "提示词",
   "composerBuiltinMainAgentPrompt": "跟随 Agent 内置提示词",
-  "composerNoSubagentOrchestration": "不使用子 Agent",
-  "composerAgentsCount": "{count} 个代理",
-  "@composerAgentsCount": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "composerAlwaysEnabled": "始终启用",
   "composerMcpDisabledHint": "关闭后当前对话不再调用该服务器工具",
   "composerNoSwitchableAgent": "当前对话未提供可切换的 Agent",
   "composerNoSwitchableModel": "当前方案未配置可切换模型",
@@ -877,8 +866,7 @@
   "composerSelectOrchestration": "选择编排",
   "composerSelectOrchestrationSelection": "选择协作配置",
   "composerOrchestrationSummary": "编排 {summary}",
-  "composerSubagentOrchestration": "子 Agent",
-  "composerSubagentOrchestrationSubtitle": "控制当前对话可调用的子 Agent",
+  "composerSessionSubagentsReadOnly": "此处仅显示本会话已启用的角色。",
   "composerAgents": "代理",
   "composerContext": "上下文",
   "followUpReorder": "拖动调整消息顺序",
