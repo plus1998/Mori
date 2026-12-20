@@ -10,23 +10,25 @@ AGY 指 Antigravity CLI，Mori 以 `coreKind: "acp"`、`acpAgentId: "antigravity
 | 会话与取消 | `initialize`、`session/new`、按能力 `session/load`。持久化外部会话 ID，使用 workspace/worktree cwd，抑制恢复重放。以 `session/prompt` 的结果终结回合，以 `session/cancel` 通知取消。已开始的对话恢复失败时保留失败状态。 | [ACP client](../../../../packages/runtime/src/acp-client.ts)、[桌面回合编排](../../../../apps/desktop/src/main/acp-runtime-run.ts) |
 | 模式、模型、推理档位 | 通过 `configOptions` 发现选择项，以 `session/set_config_option` 顺序设置模式、模型、推理档位，核对返回值并消费 `config_option_update`。Mori 的 Agent 对应 AGY `default`，Plan 对应 `plan`，Ask 显式拒绝。 | [配置解析](../../../../packages/runtime/src/acp-session-config.ts)、[driver](../../../../packages/runtime/src/acp-agent-driver.ts) |
 | 输入与回合中追加 | 文本和经 `promptCapabilities.image` 验证的图片；原生斜杠命令保留在输入开头。回合中追加使用同一 AGY session 的并发 `session/prompt` 实现有序接力，区分被拒绝和投递未知，并保留各段用量。 | [prompt blocks](../../../../packages/runtime/src/acp-prompt.ts)、[桌面回合编排](../../../../apps/desktop/src/main/acp-runtime-run.ts)、[driver](../../../../packages/runtime/src/acp-agent-driver.ts) |
-| Mori MCP Hub | new/load 均接收 `mcpServers`；AGY 路径注入 Mori MCP Hub 的 HTTP 配置和工具名称提示，并在 `session/new` / `session/load` 传 `_meta.antigravity.eagerMcpServers: ["mori_mcp"]`，配合 Hub `tools/list` 上的 `_meta["antigravity/alwaysLoad"]: true`（AGY `1.5.26+`），避免 `mori_mcp` 被懒加载隐藏；CLI 未声明 HTTP MCP 时明确失败。 | [桌面主进程](../../../../apps/desktop/src/main/index.ts) 中的 `resolveAcpMcpResources`、[MCP Hub](../../../../apps/desktop/src/main/mcp-hub.ts)、[driver](../../../../packages/runtime/src/acp-agent-driver.ts) |
+| Mori MCP Hub | new/load 均接收 `mcpServers`；AGY 路径注入 Mori MCP Hub 的 HTTP 配置和工具名称提示，并在 `session/new` / `session/load` 传 `_meta.antigravity.eagerMcpServers: ["mori_mcp"]`，配合 Hub `tools/list` 上的 `_meta["antigravity/alwaysLoad"]: true`（AGY `1.5.26+`）以及 `search_tools` 的 `annotations: { readOnlyHint: true, destructiveHint: false }`（AGY `1.6.0+` Consumer Auto Mode 自动放行只读发现），避免 `mori_mcp` 被懒加载隐藏或反复弹窗；CLI 未声明 HTTP MCP 时明确失败。 | [桌面主进程](../../../../apps/desktop/src/main/index.ts) 中的 `resolveAcpMcpResources`、[MCP Hub](../../../../apps/desktop/src/main/mcp-hub.ts)、[driver](../../../../packages/runtime/src/acp-agent-driver.ts) |
 | 审批与提问 | `session/request_permission` 接宿主审批，AGY 当前回合缺 handler 时取消；兼容 AGY `1.5.25+` 的 `autoReview` 元数据并在审批卡片中透传升级原因。表单型 `elicitation/create` 接澄清 UI，按活动 session、工具和 JSON-RPC ID 关联；取消请求或结束回合会清理等待。 | [审批桥](../../../../apps/desktop/src/main/acp-permission-bridge.ts)、[权限解析](../../../../packages/runtime/src/acp-permission.ts)、[表单桥](../../../../apps/desktop/src/main/acp-elicitation-bridge.ts)、[driver](../../../../packages/runtime/src/acp-agent-driver.ts) |
 | Feed、计划与子代理 | 映射标题、文本、思考、工具、diff、计划进度及子代理卡片。兼容 AGY 一次发出终态的 `tool_call`、转发的子代理工具 ID、`TodoWrite` 和请求反馈的 AGY 计划产物。计划正文可从工具内容、diff 或文件读取后进入 `plan.ready`。审批后保存计划与 Agent 模式，续跑原 ACP 会话。另有账号和工作区的原生 agent 定义扫描及内置子代理列表。 | [事件映射](../../../../packages/runtime/src/acp-event-map.ts)、[计划进度](../../../../apps/desktop/src/main/acp-plan-progress.ts)、[agent 定义扫描](../../../../apps/desktop/src/main/antigravity-agents-discovery.ts) |
 | 用量、账单与失败 | `usage_update` 提供上下文用量；prompt 结果的 `usage` 提供实际用量，按会话账号归属到用量历史，按已知模型价格估算并记录可测的 TTFT 等指标。AGY 返回 `NOT_FOUND (code 404): Requested entity was not found.` 时，等待 15 秒后在原生会话中继续一次。停止可取消等待，下一轮独立计数。通用 ACP 耗尽重试仍限于未启动的非持久化派发。 | [usage 解析](../../../../packages/runtime/src/antigravity-usage.ts)、[上下文调度](../../../../apps/desktop/src/main/context-snapshot-scheduler.ts)、[计价](../../../../apps/desktop/src/main/antigravity-api-pricing.ts)、[重试编排](../../../../apps/desktop/src/main/acp-runtime-run.ts) |
 
 当前范围包括 `session/list` 存储验证探针和模型探测 session 按能力 `session/close`。删除 Mori 会话会释放 ACP 进程，并在会话绑定的账号目录内用 `agy conversations clean --yes <完整 ID>` 删除原生历史。旧登录代次无法定位其归档历史时会明确报错。AGY 原生斜杠命令能透传，`available_commands_update` 未投影为 UI 命令列表。共享 client 有 workspace 范围的文件读写 handler，当前握手未声明 FS 或 terminal 能力。设置里的外部终端入口是独立 CLI 启动能力。Cursor 的 `cursor/*` 扩展、计划审批 RPC 和本地会话目录删除只适用于 Cursor。
 
-## 会话历史操作（1.5.29 实测与剩余缺口）
+## 会话历史操作与 1.6.0 / 1.6.1 适配基线
 
-AGY `1.5.23+` 开放整会话尾部 `session/fork`；AGY `1.5.28+`（已在 `1.5.29` 实测）新增**按轮次原生分叉**：
+AGY `1.5.23+` 开放整会话尾部 `session/fork`；AGY `1.5.28+`（已在 `1.5.29` / `1.6.0` 验证）新增**按轮次原生分叉**，`1.5.30`–`1.6.1` 补齐了 ACP 权限规则生效、热连接 `/usage`、`readOnlyHint` 自动放行与 `read_file` 去行号省 token：
 - **已接入**：
   1. `agent_message_chunk` / `agent_thought_chunk` 携带 step-keyed `messageId`（如 `step-1`、`step-3`），Mori 通过 `metadata.sdkMessageId` 持久化并在 `snapshotForkHistory` 映射为 `acpMessageIds`。
-  2. 从任意已完成主 Agent 回复分叉：最后一条主回复可走整会话尾部 `session/fork`（兼容 `1.5.23+`）；早期已完成主回复通过 `_meta.jetbrains.air.fork.messageId` 精确截断分叉（已实测 `1.5.29` 保留目标轮次前文并丢弃后续轮次，非法 ID 返回 `-32602`）。若本地 CLI 低于 `1.5.28` 或历史消息缺少 `acpMessageIds`，显式报错拒绝，不静默退化为全量尾部分叉。
+  2. 从任意已完成主 Agent 回复分叉：最后一条主回复可走整会话尾部 `session/fork`（兼容 `1.5.23+`）；早期已完成主回复通过 `_meta.jetbrains.air.fork.messageId` 精确截断分叉（已实测保留目标轮次前文并丢弃后续轮次，非法 ID 返回 `-32602`）。若本地 CLI 低于 `1.5.28` 或历史消息缺少 `acpMessageIds`，显式报错拒绝，不静默退化为全量尾部分叉。
   3. 多模态能力层（`acp-prompt.ts`）已同步支持 `1.5.27+` 的 `promptCapabilities.audio` 与 `embeddedContext`（`audio/*`、`video/*`、`application/pdf`）校验与块构建。
+  4. 额度解析层（`antigravity-quota.ts`）兼容 `1.5.28+` JSON 省略 `remaining_fraction` 与 `1.5.29+`/`1.5.31+` `/usage` Markdown 的 `"Quota info unavailable"` / `"<N> remaining"`，跳过无百分比指标的桶而不伪造 `0%`；当全部桶都无百分比指标时仍显式报错。
+  5. `1.6.1` `read_file` 默认移除 `<line>:` 行号前缀，Mori 的 ACP 事件映射与权限解析不依赖行号前缀，保持兼容。
 - **未支持（上游缺口）**：
   1. 用户消息边界不具备 AGY step-keyed `messageId`，UI 仅在已完成主回复展示分叉按钮，后端显式拒绝用户消息边界分叉。
-  2. `session/rewind` 在 `1.5.29` 上仍实测返回 `-32601 Method not found`，因此 AGY 的历史消息编辑/改写入口继续保持关闭，不做 PTY 屏幕模拟绕道。[ACP rewind](https://github.com/google-antigravity/antigravity-cli/issues/1834)
+  2. `session/rewind` 在 `1.6.0`/`1.6.1` 上仍未实现（上游 issue 跟踪中），因此 AGY 的历史消息编辑/改写入口继续保持关闭，不做 PTY 屏幕模拟绕道。[ACP rewind](https://github.com/google-antigravity/antigravity-cli/issues/1834)
 
 ## 多账号
 
