@@ -301,6 +301,8 @@ test("MCP Hub exposes only fixed search and call wrappers to the transport", asy
   const handlers = hub.createStreamableHttpHandlers();
   const listed = await handlers.listTools({ headers: {}, signal: new AbortController().signal });
   expect(listed.tools.map((tool) => tool.name)).toEqual(["search_tools", "call_tool"]);
+  expect(listed.tools[0]?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
+  expect(listed.tools[1]?.annotations).toBeUndefined();
   expect(listed.tools[0]?.description).toContain(ECO_MCP_HUB_SEARCH_QUERY_DESCRIPTION);
   expect(listed.tools[0]?.inputSchema).toMatchObject({
     properties: { query: { type: "string", description: ECO_MCP_HUB_SEARCH_QUERY_DESCRIPTION } },

@@ -382,7 +382,10 @@ export class McpHub {
             // Antigravity CLI 1.5.26+ defaults client-configured ACP MCP servers to lazy loading
             // via `call_mcp_tool`. Mark the Hub's two fixed entrypoints as always-loaded so AGY
             // keeps exposing `mcp_mori_mcp_search_tools` / `mcp_mori_mcp_call_tool` eagerly.
+            // AGY 1.6.0+ Consumer Auto Mode auto-approves MCP tools declaring readOnlyHint: true
+            // without destructiveHint: true; keep call_tool unannotated since it dispatches writes.
             _meta: { "antigravity/alwaysLoad": true },
+            annotations: { readOnlyHint: true, destructiveHint: false },
             inputSchema: {
               type: "object",
               properties: {
