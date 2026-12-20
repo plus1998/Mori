@@ -342,7 +342,10 @@ export class CodexRuntimeLifecycle {
     appendUpstreamLogLine(`${spawnMessage}\n`);
     try {
       await Promise.race([
-        client.initialize({ clientInfo: moriCodexClientInfo(), capabilities: { experimentalApi: true } }),
+        client.initialize({
+          clientInfo: moriCodexClientInfo(),
+          capabilities: { experimentalApi: true, requiredHumanApproval: true },
+        }),
         spawnFailure,
       ]);
       if (authProvider && this.options.accountId) {

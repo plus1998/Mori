@@ -263,4 +263,42 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       await fs.rm(ecoDataDir, { recursive: true, force: true });
     }
   });
+
+  test("negotiates experimentalApi and requiredHumanApproval during initialize", async () => {
+    const ecoDataDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-codex-init-caps-"));
+    const executable = path.join(ecoDataDir, "fake-codex");
+    await fs.writeFile(
+      executable,
+      `#!/usr/bin/env node
+const readline = require('node:readline');
+let initParams = null;
+readline.createInterface({input:process.stdin}).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialized') return;
+  if (msg.method === 'initialize') {
+    initParams = msg.params;
+    process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');
+    return;
+  }
+  if (msg.method === 'test/init-params') {
+    process.stdout.write(JSON.stringify({ id: msg.id, result: initParams }) + '\\n');
+    return;
+  }
+  process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');
+});`,
+      { mode: 0o755 },
+    );
+    const lifecycle = new CodexRuntimeLifecycle({ ecoDataDir, codexExecutable: executable });
+    try {
+      const client = await lifecycle.start();
+      const negotiated = await client.request<{ capabilities?: Record<string, unknown> }>("test/init-params");
+      expect(negotiated.capabilities).toEqual({
+        experimentalApi: true,
+        requiredHumanApproval: true,
+      });
+    } finally {
+      await lifecycle.stop();
+      await fs.rm(ecoDataDir, { recursive: true, force: true });
+    }
+  });
 });

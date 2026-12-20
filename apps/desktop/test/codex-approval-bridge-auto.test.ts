@@ -701,3 +701,62 @@ test("Codex dispatches the local photo tool to the gateway, which owns per-call 
   })).resolves.toEqual({ action: "accept", content: {} });
   expect(claims).toEqual([["drawing-test", "create_image", "native-image-item"]]);
 });
+
+test("Codex 0.179+ sandbox retry on active itemId skips model auto-approval even without sandbox wording in reason", async () => {
+  const events: ThreadLiveEvent[] = [];
+  let reviews = 0;
+  const deps: CodexApprovalBridgeDeps = {
+    resolveEcoThreadId: () => "thread-sandbox-retry",
+    getThread: () => ({ prompt: "Run build", workspacePath: "/workspace" }),
+    getWorktreePath: () => "/workspace",
+    getPlannerAgentId: () => "planner-1",
+    getRoutesJson: () => "[]",
+    savePendingPlan: () => undefined,
+    emitThreadLive: (event) => {
+      events.push(event);
+      if (event.type === "bash_approval.requested" && event.bashApproval) {
+        const id = event.bashApproval.toolUseId;
+        queueMicrotask(() => resolvePendingCodexBashApproval(id, { decision: "approved" }));
+      }
+    },
+    updateThreadStatus: () => undefined,
+    getApprovalMode: () => "auto",
+    reviewApproval: async () => {
+      reviews += 1;
+      return { action: "allow", rationale: "Would have auto-allowed if not bypassed." };
+    },
+  };
+
+  handleCodexApprovalNotification(deps, "item/started", {
+    threadId: "codex-sandbox-retry",
+    item: { id: "cmd-item-1", type: "commandExecution" },
+  });
+
+  await expect(
+    handleCodexServerRequest(deps, CODEX_COMMAND_EXECUTION_REQUEST_APPROVAL, {
+      threadId: "codex-sandbox-retry",
+      turnId: "turn-1",
+      itemId: "cmd-item-1",
+      approvalId: "retry-opaque-id-1",
+      startedAtMs: 1,
+      command: "cargo build",
+      cwd: "/workspace",
+      reason: "Command failed and requests retry.",
+    }),
+  ).resolves.toEqual({ decision: "accept" });
+
+  expect(reviews).toBe(0);
+  expect(events[0]).toMatchObject({
+    type: "bash_approval.requested",
+    bashApproval: {
+      toolUseId: "retry-opaque-id-1",
+      sandboxRetry: true,
+      suppressAlwaysAllowRule: true,
+    },
+  });
+
+  handleCodexApprovalNotification(deps, "item/completed", {
+    threadId: "codex-sandbox-retry",
+    item: { id: "cmd-item-1", type: "commandExecution" },
+  });
+});

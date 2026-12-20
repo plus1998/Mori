@@ -3041,6 +3041,10 @@ export interface BashApprovalRequest {
   kind?: BashApprovalKind;
   /** Codex 0.167+ marks interactive commands as human-only approvals. */
   humanCommand?: boolean;
+  /** Codex 0.179+ unsandboxed retry callback carrying a distinct approvalId. */
+  sandboxRetry?: boolean;
+  /** Codex interactive writeStdin approval prompt. */
+  writeStdin?: boolean;
   /** When set, this approval is for a filesystem tool outside the workspace. */
   filesystemTool?: string;
   filesystemPath?: string;

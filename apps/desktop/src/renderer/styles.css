@@ -8903,7 +8903,9 @@ button.sidebar-settings-meta {
 }
 
 .bash-approval-queue-badge,
-.bash-approval-subagent-badge {
+.bash-approval-subagent-badge,
+.bash-approval-sandbox-retry-badge,
+.bash-approval-stdin-badge {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -8920,6 +8922,18 @@ button.sidebar-settings-meta {
   border: 1px solid rgba(251, 191, 36, 0.32);
   background: rgba(251, 191, 36, 0.12);
   color: #fde68a;
+}
+
+.bash-approval-sandbox-retry-badge {
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+}
+
+.bash-approval-stdin-badge {
+  border: 1px solid rgba(196, 181, 253, 0.35);
+  background: rgba(139, 92, 246, 0.14);
+  color: #ddd6fe;
 }
 
 .bash-approval-subagent-badge {

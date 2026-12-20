@@ -77,6 +77,12 @@ const pendingFileChanges = new Map<
   string,
   Array<{ itemId: string; ecoThreadId: string; changes: unknown[] }>
 >();
+/**
+ * Tracks active command itemIds per Codex thread so Codex 0.179+ unsandboxed
+ * retry callbacks (same itemId, distinct non-null approvalId) are identified
+ * reliably even when the server omits a "sandbox" keyword in `reason`.
+ */
+const activeCommandApprovalItems = new Map<string, Map<string, string>>();
 
 /**
  * Detect Codex / MCP “Allow the X MCP server to run tool "Y"?” tool-run confirmations.
@@ -282,6 +288,7 @@ export interface CodexApprovalBridge {
 export function createCodexApprovalBridge(deps: CodexApprovalBridgeDeps): CodexApprovalBridge {
   pendingMcpToolCalls.clear();
   pendingFileChanges.clear();
+  activeCommandApprovalItems.clear();
   return {
     handleServerRequest: (method, params) => handleCodexServerRequest(deps, method, params),
     handleNotification: (method, params) => handleCodexApprovalNotification(deps, method, params),
@@ -327,6 +334,11 @@ export function handleCodexApprovalNotification(
     const threadId = readString(params, "threadId");
     const item = isRecord(params.item) ? params.item : undefined;
     const itemId = item ? readString(item, "id") : undefined;
+    if (threadId && itemId && item?.type === "commandExecution") {
+      const seen = activeCommandApprovalItems.get(threadId) ?? new Map<string, string>();
+      seen.set(itemId, deps.resolveEcoThreadId(threadId));
+      activeCommandApprovalItems.set(threadId, seen);
+    }
     if (threadId && itemId && item?.type === "fileChange" && Array.isArray(item.changes)) {
       const changes = item.changes;
       const entries = (pendingFileChanges.get(threadId) ?? []).filter((entry) => entry.itemId !== itemId);
@@ -348,6 +360,11 @@ export function handleCodexApprovalNotification(
     const entries = (pendingFileChanges.get(threadId) ?? []).filter((entry) => entry.itemId !== itemId);
     if (entries.length) pendingFileChanges.set(threadId, entries);
     else pendingFileChanges.delete(threadId);
+    const seenCommands = activeCommandApprovalItems.get(threadId);
+    if (seenCommands) {
+      seenCommands.delete(itemId);
+      if (seenCommands.size === 0) activeCommandApprovalItems.delete(threadId);
+    }
   }
   handlePlanItemCompleted(deps, params);
 }
@@ -356,6 +373,11 @@ export function cancelCodexApprovalsForThread(threadId: string, reason: string):
   for (const [codexThreadId, entries] of pendingFileChanges) {
     if (entries.some((entry) => entry.ecoThreadId === threadId) || codexThreadId === threadId)
       pendingFileChanges.delete(codexThreadId);
+  }
+  for (const [codexThreadId, items] of activeCommandApprovalItems) {
+    if (codexThreadId === threadId || [...items.values()].some((ecoId) => ecoId === threadId)) {
+      activeCommandApprovalItems.delete(codexThreadId);
+    }
   }
   cancelClarificationsForThread(threadId, reason);
   cancelBashApprovalsForThread(threadId, reason);
@@ -381,7 +403,8 @@ async function handleCommandExecutionRequestApproval(
 
   const command = resolveCommandExecutionLabel(params);
   const cwd = readString(params, "cwd") ?? deps.getWorktreePath(ecoThreadId) ?? thread.workspacePath;
-  const reason = readString(params, "reason") ?? "Codex requires your approval before running this command.";
+  const rawReason = readString(params, "reason");
+  const reason = rawReason ?? "Codex requires your approval before running this command.";
   const plannerAgentId = deps.getPlannerAgentId(ecoThreadId) ?? `${ecoThreadId}:main`;
   const isNetwork = Boolean(params.networkApprovalContext);
   const humanCommand =
@@ -389,6 +412,34 @@ async function handleCommandExecutionRequestApproval(
     params.kind === "human_command" ||
     params.humanCommand === true ||
     params.human_command === true;
+  const isWriteStdin = params.kind === "writeStdin" || params.kind === "write_stdin";
+  const hasDistinctApprovalId = typeof params.approvalId === "string" && params.approvalId.trim().length > 0;
+  const seenThreadCommands = activeCommandApprovalItems.get(codexThreadId);
+  const isSandboxRetry =
+    hasDistinctApprovalId &&
+    !isWriteStdin &&
+    !isNetwork &&
+    !humanCommand &&
+    (Boolean(seenThreadCommands?.has(itemId)) ||
+      /\b(?:sandbox|unsandboxed|without\s+sandbox|outside\s+(?:the\s+)?sandbox|escalat\w*)\b/i.test(
+        rawReason ?? "",
+      ));
+  // Record itemId so a subsequent sandbox retry callback on the same itemId is recognized.
+  if (!seenThreadCommands) {
+    activeCommandApprovalItems.set(codexThreadId, new Map([[itemId, ecoThreadId]]));
+  } else {
+    seenThreadCommands.set(itemId, ecoThreadId);
+  }
+  // An explicit user approval takes precedence over a later model review, just
+  // as it does for the other runtimes. Network gates, writeStdin prompts, and
+  // distinct approvalId callbacks (including Codex 0.179+ unsandboxed retries)
+  // require separate approval and must not be bypassed by a remembered prefix.
+  const canRememberCommand =
+    !humanCommand &&
+    !isNetwork &&
+    !isWriteStdin &&
+    !hasDistinctApprovalId &&
+    Boolean(readString(params, "command"));
   const proposedExecpolicyAmendment = readStringArray(
     params.proposedExecpolicyAmendment ?? params.proposed_execpolicy_amendment,
   );
@@ -405,6 +456,9 @@ async function handleCommandExecutionRequestApproval(
     description: reason,
     kind: humanCommand ? "human_command" : isNetwork ? "network" : "command",
     ...(humanCommand ? { humanCommand: true } : {}),
+    ...(isSandboxRetry ? { sandboxRetry: true } : {}),
+    ...(isWriteStdin ? { writeStdin: true } : {}),
+    ...(!humanCommand && !isNetwork && !canRememberCommand ? { suppressAlwaysAllowRule: true } : {}),
     ...(proposedExecpolicyAmendment.length > 0 ? { proposedExecpolicyAmendment } : {}),
     ...(proposedNetworkPolicyAmendments.length > 0 ? { proposedNetworkPolicyAmendments } : {}),
   };
@@ -413,9 +467,6 @@ async function handleCommandExecutionRequestApproval(
     return { decision: "accept" };
   }
 
-  // An explicit user approval takes precedence over a later model review, just
-  // as it does for the other runtimes. Network gates are separate permissions.
-  const canRememberCommand = !humanCommand && !isNetwork && Boolean(readString(params, "command"));
   if (
     !humanCommand &&
     canRememberCommand &&
@@ -424,12 +475,15 @@ async function handleCommandExecutionRequestApproval(
     return { decision: "accept" };
   }
 
-  const automatic = humanCommand
-    ? undefined
-    : await reviewCodexApprovalIfEnabled(deps, ecoThreadId, approvalRequest, {
-        toolName: "Bash",
-        toolInput: params,
-      });
+  // Interactive humanCommand and Codex 0.179+ unsandboxed retry approvals must
+  // not be silently auto-approved by the auxiliary model reviewer.
+  const automatic =
+    humanCommand || isSandboxRetry
+      ? undefined
+      : await reviewCodexApprovalIfEnabled(deps, ecoThreadId, approvalRequest, {
+          toolName: "Bash",
+          toolInput: params,
+        });
   if (automatic?.action === "allow") {
     emitAutomaticApproval(deps, { ...approvalRequest, ...reviewFields(automatic) }, command);
     return { decision: "accept" };

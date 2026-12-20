@@ -72,10 +72,20 @@ export function BashApprovalPanel({
           suppressAlwaysAllowRule: request.suppressAlwaysAllowRule,
         }),
         includeRememberPrefix:
-          !request.filesystemTool && (request.kind === undefined || request.kind === "command"),
+          !request.filesystemTool &&
+          !request.sandboxRetry &&
+          !request.writeStdin &&
+          (request.kind === undefined || request.kind === "command"),
         includeRememberMcpTool: Boolean(request.mcpToolApproval),
       }).map((choice) => ({ choice })),
-    [request.filesystemTool, request.kind, request.suppressAlwaysAllowRule, request.mcpToolApproval],
+    [
+      request.filesystemTool,
+      request.sandboxRetry,
+      request.writeStdin,
+      request.kind,
+      request.suppressAlwaysAllowRule,
+      request.mcpToolApproval,
+    ],
   );
 
   function resolveChoice(choice: BashApprovalChoice) {
@@ -291,8 +301,15 @@ export function BashApprovalPanel({
 
   const showQueueBadge = typeof queueCount === "number" && queueCount > 1;
   const subagentConversationId = request.subagentConversationId?.trim();
+  const showSandboxRetryBadge = Boolean(request.sandboxRetry);
+  const showWriteStdinBadge = Boolean(request.writeStdin);
   const showRiskBadge = !request.filesystemTool && !docked;
-  const showTopBadges = showQueueBadge || Boolean(subagentConversationId) || showRiskBadge;
+  const showTopBadges =
+    showQueueBadge ||
+    Boolean(subagentConversationId) ||
+    showSandboxRetryBadge ||
+    showWriteStdinBadge ||
+    showRiskBadge;
 
   const panelBody = (
     <>
@@ -300,6 +317,22 @@ export function BashApprovalPanel({
         <p className="bash-approval-title">{title}</p>
         {showTopBadges ? (
           <div className="bash-approval-top-badges">
+            {showSandboxRetryBadge ? (
+              <span
+                className="bash-approval-sandbox-retry-badge"
+                title={t("approval.bash.sandboxRetryTitle")}
+              >
+                {t("approval.bash.sandboxRetry")}
+              </span>
+            ) : null}
+            {showWriteStdinBadge ? (
+              <span
+                className="bash-approval-stdin-badge"
+                title={t("approval.bash.writeStdinTitle")}
+              >
+                {t("approval.bash.writeStdin")}
+              </span>
+            ) : null}
             {subagentConversationId ? (
               <span
                 className="bash-approval-subagent-badge"
