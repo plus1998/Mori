@@ -11,7 +11,7 @@ import type { ImageLibraryQuery, ImageLibraryPage, LibraryImage, ImageLibraryRea
 import type { KeyboardShortcutsSnapshot, ShortcutBindings } from "../shared/keyboard-shortcuts";
 import type { AccountUsageHistory, AccountUsageQuery, UsageOverview, UsageOverviewQuery } from "../shared/account-usage";
 import { MORI_ASSISTANT_CHANNELS as MORI } from "../shared/mori-assistant";
-import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
+import type { MoriAssistantNotice, MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
 import { MORI_ASSISTANTS_CHANNELS as MORI_ASSISTANTS } from "../shared/mori-assistants";
 import type {
   AssistantChangedEvent,
@@ -533,8 +533,8 @@ const api = {
   moriAssistantMoveBall(x: number, y: number): Promise<void> { return ipcRenderer.invoke(MORI.ballMove, { x, y }); },
   moriAssistantPetHitMap(map: import("../shared/mori-pet").MoriPetHitMap): Promise<void> { return ipcRenderer.invoke(MORI.petHitMap, map); },
   moriAssistantPetDragging(active: boolean): Promise<void> { return ipcRenderer.invoke(MORI.petDragging, active); },
-  moriAssistantNotice(): Promise<{ title: string; body: string; threadId: string } | undefined> { return ipcRenderer.invoke(MORI.noticeGet); },
-  moriAssistantOpenNotice(): Promise<void> { return ipcRenderer.invoke(MORI.noticeOpen); },
+  moriAssistantNotice(): Promise<MoriAssistantNotice | undefined> { return ipcRenderer.invoke(MORI.noticeGet); },
+  moriAssistantOpenNotice(id: number, dismiss = false): Promise<void> { return ipcRenderer.invoke(MORI.noticeOpen, id, dismiss); },
   moriPetsList(): Promise<import("../shared/mori-pet").MoriPetList> { return ipcRenderer.invoke(MORI.petList); },
   moriPetsImport(): Promise<import("../shared/mori-pet").MoriPetInfo | undefined> { return ipcRenderer.invoke(MORI.petImport); },
   moriPetAsset(key: string): Promise<import("../shared/mori-pet").MoriPetAsset> { return ipcRenderer.invoke(MORI.petAsset, key); },

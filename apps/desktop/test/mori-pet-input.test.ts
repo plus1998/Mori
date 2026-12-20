@@ -350,3 +350,33 @@ test("floating assistant windows use toolbar type on Windows so they stay out of
     expect(win.options.type).toBe(process.platform === "win32" ? "toolbar" : undefined);
   }
 });
+
+test("pet reminders survive transient notices and stale clicks until individually acknowledged", async () => {
+  const { windows } = await setup();
+  try {
+    const content = { title: "提醒", body: "手表充电", threadId: "thr_1" };
+    windows.showNotice(content, "reminder");
+    await Bun.sleep(10);
+    const first = windows.currentNotice!;
+    expect(Reflect.get(windows, "noticeTimer")).toBeUndefined();
+    windows.showNotice({ ...content, body: "开会" }, "reminder");
+    await Bun.sleep(0);
+    const second = windows.currentNotice!;
+    expect(second.pending).toBe(1);
+    expect(windows.takeNotice(first.id)).toBeUndefined();
+    windows.showNotice(content, "approval");
+    await Bun.sleep(0);
+    expect(Reflect.get(windows, "noticeTimer")).toBeDefined();
+    expect(windows.currentNotice?.pending).toBe(2);
+    windows.takeNotice(windows.currentNotice!.id);
+    await Bun.sleep(0);
+    expect(windows.currentNotice).toEqual(second);
+    windows.takeNotice(second.id);
+    await Bun.sleep(0);
+    expect(windows.currentNotice).toEqual(first);
+    windows.takeNotice(first.id);
+    expect(windows.currentNotice).toBeUndefined();
+  } finally {
+    windows.close();
+  }
+});

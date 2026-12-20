@@ -257,9 +257,10 @@ export class MoriAssistantHost {
     handlePet(C.petHitMap, (map: MoriPetHitMap) => this.windows.setPetHitMap(map));
     handlePet(C.petDragging, (active: boolean) => this.windows.setPetDragging(active));
     handle(C.noticeGet, () => this.windows.currentNotice);
-    handle(C.noticeOpen, async () => {
-      const notice = this.windows.takeNotice();
-      if (notice) await deps.openThread(notice.threadId);
+    handle(C.noticeOpen, async (id: unknown, dismiss: unknown) => {
+      if (typeof id !== "number") return;
+      const notice = this.windows.takeNotice(id);
+      if (notice && dismiss !== true) await deps.openThread(notice.threadId);
     });
     handle(C.petList, () => this.pets.list());
     handle(C.petAsset, (key: string) => this.pets.asset(key));

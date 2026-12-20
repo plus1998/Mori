@@ -988,42 +988,86 @@
 }
 /* Standalone pet notification toast window (data-mori-surface="notice"). */
 :root[data-mori-surface="notice"] .mori-notice {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  text-align: left;
+  position: relative;
+  box-sizing: border-box;
   width: 264px;
-  height: 80px;
-  margin: 8px;
-  padding: 10px 13px;
-  overflow: hidden;
-  border-radius: 15px;
-  background: #faf7ee;
-  color: #344b3d;
-  box-shadow: 0 3px 9px #243d3026;
-  cursor: pointer;
+  height: 68px;
+  margin: 14px 8px;
+  border-radius: 24px;
+  background:
+    radial-gradient(ellipse 55% 35% at 20% 0, #c0f4ff66, transparent),
+    radial-gradient(ellipse 50% 35% at 85% 100%, #fbd5ff66, transparent),
+    #ffffffb8;
+  box-shadow: 0 2px 6px #37446514;
+  color: #283344;
 }
-.mori-notice:focus-visible {
-  outline: 2px solid #527b65;
+.mori-notice::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(from 50deg, #ffc6eeaa, #b1aaff99, #90edff99, #ffffffcc, #a2dfffaa, #ffc6eeaa);
+  mask: linear-gradient(white 0 0) content-box, linear-gradient(white 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.mori-notice button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.mori-notice button:focus-visible {
+  outline: 2px solid #6266c8;
   outline-offset: -2px;
 }
-.mori-notice-label {
-  font-size: 10px;
-  font-weight: 600;
-  color: #718d79;
+.mori-notice .mori-notice-open {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
+  height: 100%;
+  padding: 0 18px;
+  border-radius: inherit;
+  text-align: left;
 }
 .mori-notice strong {
-  font-size: 12px;
+  max-width: calc(100% - 24px);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
+  color: #505972;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .mori-notice-body {
-  font-size: 11px;
-  color: #647569;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 17px;
+}
+.mori-notice-close {
+  position: absolute;
+  top: 3px;
+  opacity: 0.45;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
+.mori-notice .mori-notice-close:is(:hover, :focus-visible) {
+  opacity: 1;
+  background: #ffffffbf;
 }
 .mori-ball {
   margin: 0;
@@ -1178,15 +1222,15 @@
   transform: translate(-50%, -50%);
   overflow: visible;
   fill: none;
-  stroke: #8c622e;
+  stroke: #514699;
   stroke-width: 2.4;
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: none;
 }
 .mori-pet-indicator-shell {
-  fill: #fff8e9;
-  stroke: #b79a70;
+  fill: #e4faffed;
+  stroke: #ab9bf0;
   stroke-width: 1.2;
 }
 .mori-pet-indicator.is-error {

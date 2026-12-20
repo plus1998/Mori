@@ -1405,9 +1405,10 @@ export class MoriAssistantManager {
     this.handle(M.petHitMap, (map: unknown) => this.personalHost?.windows.setPetHitMap(map as MoriPetHitMap));
     this.handle(M.petDragging, (active: unknown) => this.personalHost?.windows.setPetDragging(Boolean(active)));
     this.handle(M.noticeGet, () => this.personalHost?.windows.currentNotice);
-    this.handle(M.noticeOpen, async () => {
-      const notice = this.personalHost?.windows.takeNotice();
-      if (notice) await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
+    this.handle(M.noticeOpen, async (id: unknown, dismiss: unknown) => {
+      if (typeof id !== "number") return;
+      const notice = this.personalHost?.windows.takeNotice(id);
+      if (notice && dismiss !== true) await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
     });
     this.handle(M.petList, () => this.personalHost?.pets.list() ?? []);
     this.handle(M.petAsset, (key: unknown) => this.personalHost?.pets.asset(String(key)));

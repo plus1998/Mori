@@ -22,6 +22,14 @@ import { MORI_BROWSER_SCOPE_ID } from "./browser";
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
 
+export interface MoriAssistantNotice {
+  id: number;
+  title: string;
+  body: string;
+  threadId: string;
+  pending: number;
+}
+
 export interface MoriAssistantSettings {
   agent: import("./assistant-subtask").AssistantAgent;
   subtaskAgent: import("./assistant-subtask").AssistantAgent | "inherit";

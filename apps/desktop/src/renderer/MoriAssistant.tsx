@@ -64,6 +64,7 @@ import type { FollowUpDeliveryMode, ThreadPendingFollowUp } from "../shared/ipc"
 import {
   DEFAULT_MORI_ASSISTANT_SETTINGS,
   EGO_LITE_GUIDE_URL,
+  type MoriAssistantNotice,
   type MoriAssistantSettings,
   type MoriAssistantSnapshot,
   type MoriMcpApprovalMode,
@@ -3902,7 +3903,7 @@ export function MoriAssistantSurface({ mode }: { mode: "ball" | "panel" | "notic
 function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
   const { t } = useTranslation();
   const { snapshot, error } = useAssistant();
-  const [notice, setNotice] = useState<{ title: string; body: string; threadId: string }>();
+  const [notice, setNotice] = useState<MoriAssistantNotice>();
   const [pet, setPet] = useState<MoriPetAsset | undefined>(DEFAULT_MORI_PET);
   const [petError, setPetError] = useState("");
   const [direction, setDirection] = useState<number | null>(null);
@@ -4000,15 +4001,16 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
   }, [mode, snapshot?.settings.petKey]);
   if (mode === "notice")
     return notice ? (
-      <button
-        className="mori-notice"
-        type="button"
-        onClick={() => void desktopApi().moriAssistantOpenNotice()}
-      >
-        <span className="mori-notice-label">{t("moriUi.moriAssistant.newActivity")}</span>
-        <strong>{notice.title}</strong>
-        <span className="mori-notice-body">{notice.body}</span>
-      </button>
+      <div className="mori-notice">
+        <button className="mori-notice-open" type="button" onClick={() => void desktopApi().moriAssistantOpenNotice(notice.id)}>
+          <strong>{notice.title}{notice.pending > 0 && <small> +{notice.pending}</small>}</strong>
+          <span className="mori-notice-body">{notice.body.replace(/\*\*|`/g, "")}</span>
+        </button>
+        <button className="mori-notice-close" type="button" aria-label={t("common.close")}
+          onClick={() => void desktopApi().moriAssistantOpenNotice(notice.id, true)}>
+          <X size={14} aria-hidden />
+        </button>
+      </div>
     ) : null;
   const status =
     snapshot?.status === "error"

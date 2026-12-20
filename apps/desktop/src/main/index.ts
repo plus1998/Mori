@@ -7078,6 +7078,7 @@ async function notifyMoriSchedule(threadId: string, target: import("../shared/mo
     await personalHost.service.onWechatReply(text, target.messageId, id);
     return;
   }
+  getPersonalAssistantHost()?.windows.showNotice({ title: "Mori 定时提醒", body: text.slice(0, 240), threadId }, "reminder");
   if (!Notification.isSupported()) throw new Error("当前系统不支持桌面通知。");
   const notification = new Notification({ title: "Mori 定时提醒", body: text, ...(appIcon ? { icon: appIcon } : {}) });
   notification.on("click", () => { void openThreadFromDesktopNotification(threadId).catch(error => logEcoDiag("mori.schedule.open.failed", { error: errorMessage(error) })); });
@@ -7108,6 +7109,10 @@ function showDesktopNotification(
   kind: "completion" | "approval" | "question",
 ): void {
   getPersonalAssistantHost()?.windows.showNotice({ ...content, threadId }, kind);
+  showNativeNotification(content, threadId);
+}
+
+function showNativeNotification(content: { title: string; body: string }, threadId: string): void {
   const notification = new Notification({
     title: content.title,
     body: content.body,
@@ -11228,6 +11233,8 @@ async function registerIpcHandlers(): Promise<void> {
     notifyPersonalReply(threadId: string, text: string, proactive: boolean) {
       try {
         const personal = getPersonalAssistantHost();
+        const content = { title: proactive ? "Mori 个人助理提醒" : "Mori 个人助理", body: text.slice(0, 240) };
+        if (proactive) personal?.windows.showNotice({ ...content, threadId }, "reminder");
         const selected = personal?.service.store.state.currentThreadId === threadId;
         const focused = BrowserWindow.getFocusedWindow();
         const panelFocused = focused && personal?.windows.isPanelSender(focused.webContents.id);
@@ -11237,7 +11244,8 @@ async function registerIpcHandlers(): Promise<void> {
           panelFocused ? focused : getMainWindow(),
         );
         if (!gate.ok) return;
-        showDesktopNotification({ title: proactive ? "Mori 个人助理提醒" : "Mori 个人助理", body: text.slice(0, 240) }, threadId, "completion");
+        if (proactive) showNativeNotification(content, threadId);
+        else showDesktopNotification(content, threadId, "completion");
       } catch (error) {
         logEcoDiag("mori.personal.notification.failed", { error: errorMessage(error) });
       }
