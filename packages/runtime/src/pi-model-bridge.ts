@@ -41,12 +41,69 @@ export const ECO_PI_EXTENDED_THINKING_LEVEL_MAP = {
   max: "max",
 } as const satisfies EcoPiThinkingLevelMap;
 
+/**
+ * Matches Pi 1.10.0 (`@earendil-works/pi-ai` openai.json) for `gpt-6.3-astra`:
+ * `off` and `minimal` are unsupported (`null`); minimum valid level is `low`.
+ */
+export const ECO_PI_GPT63_ASTRA_THINKING_LEVEL_MAP = {
+  off: null,
+  minimal: null,
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "xhigh",
+  max: "max",
+} as const satisfies EcoPiThinkingLevelMap;
+
+export function isPiGpt63AstraModelId(modelId: string | undefined): boolean {
+  const trimmed = modelId?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const withoutProvider = trimmed.includes("__")
+    ? trimmed.slice(trimmed.lastIndexOf("__") + 2)
+    : trimmed.includes("/")
+      ? trimmed.slice(trimmed.lastIndexOf("/") + 1)
+      : trimmed;
+  return /^gpt-6\.3-astra(?:$|[-_.])/iu.test(withoutProvider);
+}
+
 /** Eco thinkingEffort → PI thinkingLevel. Unknown / unset fail closed to off. */
 export function mapEcoThinkingEffortToPiThinkingLevel(effort: string | undefined): PiThinkingLevel {
   if (!effort || !isThinkingEffort(effort) || effort === "off") {
     return "off";
   }
   return effort;
+}
+
+/**
+ * Model-aware Eco thinkingEffort → PI thinkingLevel.
+ * Enforces Pi 1.10.0 `gpt-6.3-astra` constraints: explicit `"off"` or `"minimal"`
+ * throws instead of silently downgrading; unset defaults to `"low"`.
+ */
+export function resolveEcoPiThinkingLevel(
+  effort: string | undefined,
+  modelId: string | undefined,
+): PiThinkingLevel {
+  if (!isPiGpt63AstraModelId(modelId)) {
+    return mapEcoThinkingEffortToPiThinkingLevel(effort);
+  }
+  const normalized = effort?.trim();
+  if (!normalized) {
+    return "low";
+  }
+  if (normalized === "off" || normalized === "minimal") {
+    throw new Error(
+      `Pi model ${modelId!.trim()} does not support thinkingEffort "${normalized}" (minimum supported effort is "low").`,
+    );
+  }
+  const mapped = mapEcoThinkingEffortToPiThinkingLevel(normalized);
+  if (mapped === "off" || mapped === "minimal") {
+    throw new Error(
+      `Pi model ${modelId!.trim()} does not support thinkingEffort "${normalized}" (minimum supported effort is "low").`,
+    );
+  }
+  return mapped;
 }
 
 /**
@@ -170,7 +227,10 @@ export function buildEcoPiModel(input: BuildEcoPiModelInput): EcoPiModelSpec {
   const apiCompat = resolveEcoApiCompat(input.apiCompat, input.route);
   const api = mapApiCompatToPiApi(apiCompat);
   const provider = mapApiCompatToPiAuthProvider(apiCompat);
-  const thinkingLevel = mapEcoThinkingEffortToPiThinkingLevel(input.route?.thinkingEffort);
+  const effectiveModelId =
+    input.route?.upstreamModelId?.trim() || input.route?.primary.modelId?.trim() || bridgeModelId;
+  const isAstra = isPiGpt63AstraModelId(effectiveModelId);
+  const thinkingLevel = resolveEcoPiThinkingLevel(input.route?.thinkingEffort, effectiveModelId);
 
   const declaredContextWindow =
     input.contextWindow ?? input.route?.primary.contextWindow ?? DEFAULT_CONTEXT_LIMIT;
@@ -199,8 +259,12 @@ export function buildEcoPiModel(input: BuildEcoPiModelInput): EcoPiModelSpec {
     api,
     provider,
     baseUrl,
-    reasoning: thinkingLevel !== "off",
-    ...(thinkingLevel !== "off" ? { thinkingLevelMap: { ...ECO_PI_EXTENDED_THINKING_LEVEL_MAP } } : {}),
+    reasoning: isAstra || thinkingLevel !== "off",
+    ...(isAstra
+      ? { thinkingLevelMap: { ...ECO_PI_GPT63_ASTRA_THINKING_LEVEL_MAP } }
+      : thinkingLevel !== "off"
+        ? { thinkingLevelMap: { ...ECO_PI_EXTENDED_THINKING_LEVEL_MAP } }
+        : {}),
     input: input.supportsImageInput === false ? ["text"] : ["text", "image"],
     cost: {
       input: input.route?.primary.inputCostPerMillion ?? 0,
@@ -254,11 +318,13 @@ export function computePiRouteFingerprint(input: {
       const compat = resolveRouteApiCompat(route);
       const providerId = route.providerId?.trim() || "";
       const modelId = route.upstreamModelId?.trim() || route.primary.modelId.trim();
-      const thinkingLevel = mapEcoThinkingEffortToPiThinkingLevel(route.thinkingEffort);
+      const isAstra = isPiGpt63AstraModelId(modelId);
+      const thinkingLevel = resolveEcoPiThinkingLevel(route.thinkingEffort, modelId);
+      const thinkingMapKeys = Object.keys(
+        isAstra ? ECO_PI_GPT63_ASTRA_THINKING_LEVEL_MAP : ECO_PI_EXTENDED_THINKING_LEVEL_MAP,
+      ).join(",");
       const thinkingPart =
-        thinkingLevel === "off"
-          ? ""
-          : `:te=${thinkingLevel}:tlmap=${Object.keys(ECO_PI_EXTENDED_THINKING_LEVEL_MAP).join(",")}`;
+        !isAstra && thinkingLevel === "off" ? "" : `:te=${thinkingLevel}:tlmap=${thinkingMapKeys}`;
       return `${route.role}:${providerId}:${modelId}:${compat}:cw=${route.primary.contextWindow ?? ""}${thinkingPart}`;
     })
     .sort()

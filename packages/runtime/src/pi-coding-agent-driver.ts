@@ -28,8 +28,8 @@ import {
   type EcoApiCompat,
   type EcoPiModelSpec,
   mapApiCompatToPiAuthProvider,
-  mapEcoThinkingEffortToPiThinkingLevel,
   type PiThinkingLevel,
+  resolveEcoPiThinkingLevel,
   resolvePiPlannerRoute,
 } from "./pi-model-bridge.js";
 import { streamPiPromptEvents } from "./pi-prompt-event-stream.js";
@@ -681,7 +681,10 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
       }),
       ...(bridge.headers && { headers: bridge.headers }),
     } satisfies BuildEcoPiModelInput);
-    const thinkingLevel = mapEcoThinkingEffortToPiThinkingLevel(planner.thinkingEffort);
+    const thinkingLevel = resolveEcoPiThinkingLevel(
+      planner.thinkingEffort,
+      planner.upstreamModelId ?? planner.primary.modelId ?? bridge.bridgeModelId,
+    );
 
     const fullFingerprint = computePiRouteFingerprint({
       cwd,

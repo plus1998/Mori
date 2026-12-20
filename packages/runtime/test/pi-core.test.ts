@@ -802,6 +802,54 @@ test("buildEcoPiModel opts in xhigh/max so PI does not clamp max thinking to hig
   expect(clampThinkingLevel(model, "xhigh")).toBe("xhigh");
 });
 
+test("buildEcoPiModel enforces Pi 1.10.0 gpt-6.3-astra thinkingLevelMap and rejects off/minimal", () => {
+  const defaultAstra = buildEcoPiModel({
+    bridgeBaseUrl: "http://127.0.0.1:18765",
+    bridgeModelId: "openai__gpt-6.3-astra",
+    apiCompat: "openai_responses",
+    route: {
+      role: "main",
+      providerId: "openai",
+      modelId: "gpt-6.3-astra",
+      upstreamModelId: "gpt-6.3-astra",
+      primary: { modelId: "gpt-6.3-astra" },
+      fallbacks: [],
+    },
+  });
+  expect(defaultAstra.reasoning).toBe(true);
+  expect(defaultAstra.thinkingLevelMap).toEqual({
+    off: null,
+    minimal: null,
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: "xhigh",
+    max: "max",
+  });
+  expect(clampThinkingLevel(defaultAstra, "low")).toBe("low");
+  expect(clampThinkingLevel(defaultAstra, "off")).toBe("low");
+  expect(clampThinkingLevel(defaultAstra, "minimal")).toBe("low");
+
+  for (const forbidden of ["off", "minimal"] as const) {
+    expect(() =>
+      buildEcoPiModel({
+        bridgeBaseUrl: "http://127.0.0.1:18765",
+        bridgeModelId: "openai__gpt-6.3-astra",
+        apiCompat: "openai_responses",
+        route: {
+          role: "main",
+          providerId: "openai",
+          modelId: "gpt-6.3-astra",
+          upstreamModelId: "gpt-6.3-astra",
+          primary: { modelId: "gpt-6.3-astra" },
+          fallbacks: [],
+          thinkingEffort: forbidden,
+        },
+      }),
+    ).toThrow(`does not support thinkingEffort "${forbidden}"`);
+  }
+});
+
 test("computePiRouteFingerprint includes thinkingEffort so changing it rebuilds the PI session", () => {
   const base = {
     cwd: "/w",
