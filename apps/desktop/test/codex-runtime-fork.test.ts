@@ -41,11 +41,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (req.method === 'initialize') result = { userAgent: 'offline-fork-fixture' };
   else if (req.method === 'fixture/calls') result = calls;
   else if (req.method === 'thread/read') result = { thread: {
-    id: p.threadId, status: { type: status }, cwd: '/tmp/source-worktree', turns: [
-      { id: 'keep', items: [{ type: 'userMessage', id: 'u1' }] },
-      { id: 'drop', items: [{ type: 'userMessage', id: 'u2' }] },
-    ],
+    id: p.threadId, status: { type: status }, cwd: '/tmp/source-worktree',
   } };
+  else if (req.method === 'thread/turns/list') result = { data: [
+    { id: 'keep', status: 'completed', items: [{ type: 'userMessage', id: 'u1' }] },
+    { id: 'drop', status: 'completed', items: [{ type: 'userMessage', id: 'u2' }] },
+  ], nextCursor: null };
   else if (req.method === 'thread/resume') { status = 'idle'; result = { thread: { id: p.threadId } }; }
   else if (req.method === 'thread/fork') {
     result = {

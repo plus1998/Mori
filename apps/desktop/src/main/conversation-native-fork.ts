@@ -12,6 +12,7 @@ import {
   buildAntigravityPerTurnForkMeta,
   ensurePiSessionsDir,
   killChildProcessTree,
+  readCodexThreadTurns,
   resolvePiAgentDir,
   spawnManagedProcess,
   wrapForWindowsShellScript,
@@ -370,33 +371,37 @@ export async function forkNativeConversation(
       status: string;
       items: Array<{ id: string; clientId?: string; type: string; text?: string }>;
     };
-    type Thread = { id: string; path?: string; forkedFromId?: string; turns: Turn[] };
-    const source = await client.request<{ thread: Thread }>("thread/read", {
-      threadId: input.sessionId,
-      includeTurns: true,
-    });
+    type Thread = {
+      id: string;
+      path?: string;
+      forkedFromId?: string;
+      turns: Turn[];
+      turnsBackwardsCursor?: string | null;
+    };
+    const sourceRead = await readCodexThreadTurns(client, input.sessionId);
+    const sourceTurns = sourceRead.turns as Turn[];
     const mappedTurnId = input.history.codexTurnIds?.[boundaryUser.messageId];
-    const targetIndex = source.thread.turns.findIndex((turn) =>
+    const targetIndex = sourceTurns.findIndex((turn) =>
       mappedTurnId
         ? turn.id === mappedTurnId
-        : turn.items.some(
+        : (turn.items ?? []).some(
             (item) =>
               item.type === "userMessage" && (item.id === nativeTarget || item.clientId === nativeTarget),
           ),
     );
     if (targetIndex < 0) throw new Error("Codex 源会话中不存在所选用户节点；请刷新消息身份后重试。");
-    const target = source.thread.turns[targetIndex];
+    const target = sourceTurns[targetIndex];
     if (!target || target.status === "inProgress") throw new Error("Codex 所选轮次尚未结束。");
     if (
       afterAssistant &&
-      target.items.findLast((item) => item.type === "agentMessage")?.text?.trim() !==
+      (target.items ?? []).findLast((item) => item.type === "agentMessage")?.text?.trim() !==
         input.history.target.body.trim()
     )
       throw new Error("Codex 所选回复不是该原生轮次的最后一条回答。");
     const expected = input.history.messages.filter((message) => message.role === "user");
-    const nativeUsers = source.thread.turns
+    const nativeUsers = sourceTurns
       .slice(0, targetIndex + (afterAssistant ? 1 : 0))
-      .flatMap((turn) => turn.items.filter((item) => item.type === "userMessage"));
+      .flatMap((turn) => (turn.items ?? []).filter((item) => item.type === "userMessage"));
     if (nativeUsers.length !== expected.length) throw new Error("Codex 原生历史与 Mori 分叉边界不一致。");
     const fork = await client.request<{
       thread: Thread;
@@ -435,8 +440,11 @@ export async function forkNativeConversation(
         `Codex 分支 model 校验失败：请求 ${input.codexModel}，返回 ${fork.model ?? "(missing)"}。`,
       );
     }
-    const forkUsers = fork.thread.turns.flatMap((turn) =>
-      turn.items.filter((item) => item.type === "userMessage"),
+    const forkTurns = fork.thread.turnsBackwardsCursor
+      ? ((await readCodexThreadTurns(client, fork.thread.id)).turns as Turn[])
+      : fork.thread.turns;
+    const forkUsers = forkTurns.flatMap((turn) =>
+      (turn.items ?? []).filter((item) => item.type === "userMessage"),
     );
     if (forkUsers.length !== expected.length) throw new Error("Codex 分支历史未按指定轮次截断。");
     const userIds: Record<string, string> = {};
@@ -445,9 +453,9 @@ export async function forkNativeConversation(
       const sourceItem = nativeUsers[index];
       const persistedTurnId = input.history.codexTurnIds?.[message.messageId];
       const turn = sourceItem
-        ? source.thread.turns
+        ? sourceTurns
             .slice(0, targetIndex + (afterAssistant ? 1 : 0))
-            .find((turn) => turn.items.includes(sourceItem))
+            .find((turn) => (turn.items ?? []).includes(sourceItem))
         : undefined;
       if (
         !item ||
