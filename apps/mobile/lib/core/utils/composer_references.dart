@@ -69,14 +69,19 @@ class ComposerPromptSegment {
   final String? detail;
 
   bool get isReference => kind != null;
-  String get displayText => isReference ? '@$label' : text;
+  String get displayText => kind == 'file'
+      ? label!
+      : isReference
+      ? '@$label'
+      : text;
 }
 
 // Keep this list in sync with the desktop durable reference kinds. In
 // particular, `multi_agents` is returned by an unfiltered search and must
 // not make the whole mobile picker fail to parse its result.
 const composerReferencePatternSource =
-    r'@(project|ssh|todo|plan|web|web_selection|conversation|integration|subagent|multi_agents|mcp)\{([^{}\s]+)\}';
+    r'@(project|ssh|todo|plan|web|web_selection|conversation|integration|subagent|multi_agents|mcp)\{([^{}\s]+)\}'
+    r'|@file\{([^{}\r\n]+)\}';
 
 final _referencePattern = RegExp(composerReferencePatternSource);
 
@@ -101,6 +106,22 @@ List<ComposerPromptSegment> parseComposerPrompt(String text) {
 }
 
 ComposerPromptSegment? _parseReference(RegExpMatch match) {
+  // Desktop file tokens contain a literal absolute path, not encoded JSON.
+  final path = match.group(3)?.trim();
+  if (path != null) {
+    if (!RegExp(r'^(?:/(?!/)|[A-Za-z]:[\\/])').hasMatch(path)) return null;
+    final name = path
+        .replaceFirst(RegExp(r'[\\/]+$'), '')
+        .split(RegExp(r'[\\/]'))
+        .last;
+    return ComposerPromptSegment.reference(
+      text: match.group(0)!,
+      kind: 'file',
+      id: path,
+      label: name.isEmpty ? path : name,
+      detail: path,
+    );
+  }
   try {
     final data = jsonDecode(Uri.decodeComponent(match.group(2)!));
     if (data is! Map<String, dynamic>) return null;

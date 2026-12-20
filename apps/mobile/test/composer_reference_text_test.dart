@@ -52,6 +52,19 @@ void main() {
   }
 
   testWidgets(
+    'desktop file paths render inline in plain and Markdown prompts',
+    (tester) async {
+      const path = '/Users/plus/My Projects/ai-xiaodingdang';
+      for (final body in ['你看为什么deploy报ssh错误', '**检查部署**']) {
+        await showPrompt(tester, '@file{$path} $body');
+        expect(find.text('ai-xiaodingdang'), findsOneWidget);
+        expect(find.byTooltip('ai-xiaodingdang · $path'), findsOneWidget);
+        expect(find.byIcon(Icons.insert_drive_file_outlined), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
     'encoded details do not expand a short reference; copy keeps token',
     (tester) async {
       final raw = '处理 ${_token('移动端适配', detail: '详情' * 400)}';
