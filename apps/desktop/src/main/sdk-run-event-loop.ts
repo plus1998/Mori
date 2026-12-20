@@ -69,7 +69,7 @@ export async function consumeSdkRunEvents<TEvent extends SdkRunEventLike>(
       continue;
     }
 
-    if (event.type === "context.usage.updated") {
+    if (event.type === "context.usage.updated" || event.type === "available_commands.updated") {
       await input.onEvent?.(event);
       continue;
     }

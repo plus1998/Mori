@@ -696,19 +696,32 @@ test("user_message_chunk is ignored because Eco already recorded the user prompt
   expect(events).toEqual([]);
 });
 
-test("available_commands_update is ignored so it does not pollute the feed", () => {
-  expect(
-    mapAcpSessionUpdate(
-      {
-        sessionId: "sess_1",
-        update: {
-          sessionUpdate: "available_commands_update",
-          availableCommands: [{ name: "copy-request-id" }],
-        },
+test("available_commands_update maps normalized commands to available_commands.updated without polluting the feed", async () => {
+  const { formatAgentEventLine } = await import("../src/runtime-activity-display");
+  const events = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_1",
+      update: {
+        sessionUpdate: "available_commands_update",
+        availableCommands: [
+          { name: "/usage", description: "Show current usage" },
+          { name: "compact", description: "Compact context", input: { hint: "optional focus" } },
+          { name: "USAGE", description: "Duplicate ignored" },
+          { name: "bad name with spaces" },
+        ],
       },
-      CTX,
-    ),
-  ).toEqual([]);
+    },
+    CTX,
+  );
+  expect(events).toHaveLength(1);
+  expect(events[0]?.type).toBe("available_commands.updated");
+  expect(events[0]?.payload).toEqual({
+    commands: [
+      { name: "usage", description: "Show current usage" },
+      { name: "compact", description: "Compact context", inputHint: "optional focus" },
+    ],
+  });
+  expect(formatAgentEventLine(events[0]!)).toBeNull();
 });
 
 test("maps session_info_update title to session.title", () => {

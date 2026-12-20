@@ -132,6 +132,39 @@ export function applySlashSkillSelection(
   return { next, cursor: selection.start + replacement.length };
 }
 
+export function applySlashCommandSelection(
+  text: string,
+  selection: { start: number; end: number },
+  commandName: string,
+): { next: string; cursor: number } {
+  const normalized = commandName.trim().replace(/^\/+/u, "");
+  const replacement = `/${normalized} `;
+  const next = `${text.slice(0, selection.start)}${replacement}${text.slice(selection.end)}`;
+  return { next, cursor: selection.start + replacement.length };
+}
+
+export function filterAcpCommandsForSlash(
+  query: string,
+  commands: readonly import("@eco/shared").AcpAvailableCommand[],
+): import("@eco/shared").AcpAvailableCommand[] {
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) {
+    return [...commands];
+  }
+  const prefixMatches: import("@eco/shared").AcpAvailableCommand[] = [];
+  const otherMatches: import("@eco/shared").AcpAvailableCommand[] = [];
+  for (const command of commands) {
+    const name = command.name.toLowerCase();
+    const desc = (command.description ?? "").toLowerCase();
+    if (name.startsWith(trimmed)) {
+      prefixMatches.push(command);
+    } else if (name.includes(trimmed) || desc.includes(trimmed)) {
+      otherMatches.push(command);
+    }
+  }
+  return [...prefixMatches, ...otherMatches];
+}
+
 export function filterSkillsForSlash(
   query: string,
   skills: readonly SkillInfo[],

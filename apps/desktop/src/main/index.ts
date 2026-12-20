@@ -17820,6 +17820,19 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
             contextScheduler.applyAntigravityContextUsage(threadId, used, size);
             return;
           }
+          if (event.type === "available_commands.updated" && isRecord(event.payload) && Array.isArray(event.payload.commands)) {
+            const currentThread = conversationStore.getThread(threadId);
+            desktopEventCenter.publishThreadLiveEvent(
+              {
+                threadId,
+                type: "acp.available_commands",
+                message: "",
+                acpAvailableCommands: event.payload.commands as import("@eco/shared").AcpAvailableCommand[],
+              },
+              currentThread?.workspacePath?.trim(),
+            );
+            return;
+          }
           if (event.type === "todo.updated" && isAcpPlanTodoPayload(event.payload)) {
             applyAcpPlanProgress({
               threadId,

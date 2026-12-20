@@ -3115,3 +3115,159 @@ test("exact Agy forwarding aliases are not reassigned across different ACP conne
   expect(seen.size).toBe(2);
   last.dispose();
 });
+
+test("antigravity session/load preserves early config_option_update when loadSession omits configOptions", async () => {
+  const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+  const fake = createFakeAcpChild();
+  const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+  const config = (model: string) => ({
+    configOptions: [
+      { id: "mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "default" }, { value: "plan" }] },
+      { id: "model", category: "model", type: "select", currentValue: model, options: [{ value: "neon" }, { value: "carbon" }] },
+    ],
+  });
+  const respond = async (method: string, result: object, index = 0) => {
+    await waitFor(() => fake.parseWritten().filter(request => request.method === method).length > index);
+    const request = fake.parseWritten().filter(item => item.method === method)[index]!;
+    fake.emitLine({ jsonrpc: "2.0", id: request.id, result });
+    return request;
+  };
+  try {
+    const eventsPromise = Array.fromAsync(driver.run({
+      threadId: "thr_agy_load_config_update",
+      prompt: "continue",
+      workspacePath: "/tmp/ws",
+      acpAgentId: "antigravity",
+      resumeSessionId: "agy-resumed",
+      model: "carbon",
+      prepareAntigravity: async () => ({
+        executable: "agy",
+        args: ["acp"],
+        env: {},
+        verifyStorage: async () => {},
+      }),
+    }));
+    await respond("initialize", { ...INIT_RESULT, agentCapabilities: { loadSession: true, promptCapabilities: { image: false } } });
+    await waitFor(() => fake.parseWritten().some(request => request.method === "session/load"));
+    // AGY pushes config_option_update during session/load replay before loadSession resolves with `{}`.
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "agy-resumed",
+        update: { sessionUpdate: "config_option_update", ...config("neon") },
+      },
+    });
+    await respond("session/load", {});
+    const selection = await respond("session/set_config_option", config("carbon"));
+    expect(selection.params).toEqual({ sessionId: "agy-resumed", configId: "model", value: "carbon" });
+    await respond("session/prompt", { stopReason: "end_turn" });
+    const events = await eventsPromise;
+    expect(events.at(-1)?.type).toBe("run.terminal");
+    expect(events.at(-1)?.payload).toMatchObject({ status: "completed" });
+  } finally {
+    driver.dispose("thr_agy_load_config_update");
+  }
+});
+
+test("antigravity missing model selector fails explicitly with stage, configOptions summary, and redacted stderr", async () => {
+  const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+  const fake = createFakeAcpChild();
+  const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+  const respond = async (method: string, result: object, index = 0) => {
+    await waitFor(() => fake.parseWritten().filter(request => request.method === method).length > index);
+    const request = fake.parseWritten().filter(item => item.method === method)[index]!;
+    fake.emitLine({ jsonrpc: "2.0", id: request.id, result });
+    return request;
+  };
+  try {
+    const eventsPromise = Array.fromAsync(driver.run({
+      threadId: "thr_agy_no_model_selector",
+      prompt: "hello",
+      workspacePath: "/tmp/ws",
+      acpAgentId: "antigravity",
+      model: "carbon",
+      prepareAntigravity: async () => ({
+        executable: "agy",
+        args: ["acp"],
+        env: {},
+        verifyStorage: async () => {},
+      }),
+    }));
+    await respond("initialize", INIT_RESULT);
+    await waitFor(() => fake.parseWritten().some(request => request.method === "session/new"));
+    fake.child.stderr?.write("model catalog fetch failed access_token=secret123456");
+    await respond("session/new", {
+      sessionId: "agy-empty-models",
+      configOptions: [
+        { id: "mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "default" }] },
+      ],
+    });
+    const events = await eventsPromise;
+    const terminal = events.find(event => event.type === "run.terminal");
+    expect(terminal?.payload).toMatchObject({ status: "failed" });
+    const error = String((terminal?.payload as { error?: unknown } | undefined)?.error ?? "");
+    expect(error).toContain("Antigravity ACP session/set_config_option failed:");
+    expect(error).toContain("The Antigravity session did not expose a model selector");
+    expect(error).toContain("stage=session/new");
+    expect(error).toContain("configOptions=[mode]");
+    expect(error).toContain("access_token=[REDACTED]");
+    expect(error).not.toContain("secret123456");
+  } finally {
+    driver.dispose("thr_agy_no_model_selector");
+  }
+});
+
+test("antigravity buffers early available_commands_update emitted during session/new and flushes it after session capture", async () => {
+  const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+  const fake = createFakeAcpChild();
+  const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+  const respond = async (method: string, result: object, index = 0) => {
+    await waitFor(() => fake.parseWritten().filter(request => request.method === method).length > index);
+    const request = fake.parseWritten().filter(item => item.method === method)[index]!;
+    fake.emitLine({ jsonrpc: "2.0", id: request.id, result });
+    return request;
+  };
+  try {
+    const eventsPromise = Array.fromAsync(driver.run({
+      threadId: "thr_agy_early_commands",
+      prompt: "hello",
+      workspacePath: "/tmp/ws",
+      acpAgentId: "antigravity",
+      prepareAntigravity: async () => ({
+        executable: "agy",
+        args: ["acp"],
+        env: {},
+        verifyStorage: async () => {},
+      }),
+    }));
+    await respond("initialize", INIT_RESULT);
+    await waitFor(() => fake.parseWritten().some(request => request.method === "session/new"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "agy-cmd-sess",
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [
+            { name: "usage", description: "Show usage" },
+            { name: "compact", description: "Compact history" },
+          ],
+        },
+      },
+    });
+    await respond("session/new", { sessionId: "agy-cmd-sess" });
+    await respond("session/prompt", { stopReason: "end_turn" });
+    const events = await eventsPromise;
+    const cmdEvent = events.find(event => event.type === "available_commands.updated");
+    expect(cmdEvent?.payload).toEqual({
+      commands: [
+        { name: "usage", description: "Show usage" },
+        { name: "compact", description: "Compact history" },
+      ],
+    });
+  } finally {
+    driver.dispose("thr_agy_early_commands");
+  }
+});

@@ -6,6 +6,7 @@ import { type AgentEvent, createAgentEvent } from "../../shared/src";
 import { AcpConnectionChildObservation, type AcpChildObservationTarget } from "./acp-child-observation.js";
 import { AcpClient, agentSupportsAntigravityAcpUsage } from "./acp-client.js";
 import {
+  captureCursorAcpDiagnostics,
   cursorAcpSpawnError,
   getCursorAcpDiagnostics,
   killChildProcessTree,
@@ -196,6 +197,8 @@ type AcpLiveTurn = {
   openAnonymousToolCalls: number;
   suppressSessionUpdates: boolean;
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
+  pendingAvailableCommands?: { sessionId: string; events: AgentEvent[] };
+  pendingSessionConfig?: { sessionId: string; config: unknown };
   planAcceptedThisRun: boolean;
   acceptingMidTurn: boolean;
   abortController: AbortController;
@@ -223,6 +226,7 @@ type AcpConnection = {
   initializeResult?: AcpInitializeResult;
   availableModels: readonly AcpAvailableModel[];
   sessionConfig?: unknown;
+  sessionOpenStage?: "session/new" | "session/load" | "reused";
   sessionId?: string;
   initializing: boolean;
   busy: boolean;
@@ -265,6 +269,27 @@ function acpStageError(
   return new Error(`${agent === "antigravity" ? "Antigravity" : "Cursor"} ACP ${stage} failed: ${message}`, {
     cause: error,
   });
+}
+
+function hasAcpConfigOptions(value: unknown): boolean {
+  return Array.isArray((value as { configOptions?: unknown } | null)?.configOptions);
+}
+
+function describeAcpConfigOptions(value: unknown): string {
+  const options = (value as { configOptions?: unknown } | null)?.configOptions;
+  if (!Array.isArray(options)) return "missing";
+  if (options.length === 0) return "[]";
+  const ids = options.map((entry) => {
+    if (!entry || typeof entry !== "object") return "invalid";
+    const record = entry as { id?: unknown; category?: unknown; type?: unknown };
+    const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : "?";
+    const category = typeof record.category === "string" && record.category.trim() ? record.category.trim() : undefined;
+    const type = typeof record.type === "string" && record.type.trim() ? record.type.trim() : undefined;
+    return [id, category && category !== id ? `category=${category}` : undefined, type && type !== "select" ? `type=${type}` : undefined]
+      .filter(Boolean)
+      .join(":");
+  });
+  return `[${ids.join(", ")}]`;
 }
 
 function withCursorProcessDiagnostics(error: unknown, child: ChildProcess): string {
@@ -639,6 +664,9 @@ export class AcpAgentDriver {
       const pendingContext = connection.turn.pendingContextUpdate;
       delete connection.turn.pendingContextUpdate;
       if (pendingContext?.sessionId === sessionId) enqueue(pendingContext.events);
+      const pendingCommands = connection.turn.pendingAvailableCommands;
+      delete connection.turn.pendingAvailableCommands;
+      if (pendingCommands?.sessionId === sessionId) enqueue(pendingCommands.events);
       const availableModels = connection.availableModels;
 
       yield createAgentEvent({
@@ -684,12 +712,13 @@ export class AcpAgentDriver {
               throw new Error(`Antigravity does not offer mode "${targetMode}" for this session.`);
             }
             if (modeConfig.currentValue !== targetMode) {
-              connection.sessionConfig = await connection.client.setConfigOption({
+              const updated = await connection.client.setConfigOption({
                 sessionId,
                 configId: modeConfig.configId,
                 value: targetMode,
               });
-              if (parseAcpModeConfig(connection.sessionConfig)?.currentValue !== targetMode) {
+              if (hasAcpConfigOptions(updated)) connection.sessionConfig = updated;
+              if (parseAcpModeConfig(updated)?.currentValue !== targetMode) {
                 throw new Error(`Antigravity did not apply mode "${targetMode}".`);
               }
             }
@@ -698,14 +727,19 @@ export class AcpAgentDriver {
           }
           if (requestedModel) {
             const config = parseAcpModelConfig(connection.sessionConfig);
-            if (!config) throw new Error("The Antigravity session did not expose a model selector.");
+            if (!config) {
+              throw new Error(
+                `The Antigravity session did not expose a model selector (stage=${connection.sessionOpenStage ?? "unknown"}, configOptions=${describeAcpConfigOptions(connection.sessionConfig)}).`,
+              );
+            }
             if (config.currentModelId !== requestedModel) {
-              connection.sessionConfig = await connection.client.setConfigOption({
+              const updated = await connection.client.setConfigOption({
                 sessionId,
                 configId: config.configId,
                 value: requestedModel,
               });
-              if (parseAcpModelConfig(connection.sessionConfig)?.currentModelId !== requestedModel) {
+              if (hasAcpConfigOptions(updated)) connection.sessionConfig = updated;
+              if (parseAcpModelConfig(updated)?.currentModelId !== requestedModel) {
                 throw new Error(`Antigravity did not apply model "${requestedModel}".`);
               }
             }
@@ -716,12 +750,13 @@ export class AcpAgentDriver {
               throw new Error(`Antigravity does not offer thinking level "${thinkingLevel}" for this model.`);
             }
             if (config.currentValue !== thinkingLevel) {
-              connection.sessionConfig = await connection.client.setConfigOption({
+              const updated = await connection.client.setConfigOption({
                 sessionId,
                 configId: config.configId,
                 value: thinkingLevel,
               });
-              if (parseAcpThoughtLevelConfig(connection.sessionConfig)?.currentValue !== thinkingLevel) {
+              if (hasAcpConfigOptions(updated)) connection.sessionConfig = updated;
+              if (parseAcpThoughtLevelConfig(updated)?.currentValue !== thinkingLevel) {
                 throw new Error(`Antigravity did not apply thinking level "${thinkingLevel}".`);
               }
             }
@@ -1592,7 +1627,7 @@ export class AcpAgentDriver {
           ...(Object.keys(env).length > 0 ? { env } : {}),
           ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
         });
-    if (launch) child.stderr?.resume();
+    if (launch) captureCursorAcpDiagnostics(child);
     const spawnFailure = cursorAcpSpawnError(child);
     if (!child.stdin || !child.stdout) {
       killChildProcessTree(child);
@@ -1821,10 +1856,44 @@ export class AcpAgentDriver {
           return;
         }
       }
+      if (connection && params && typeof params === "object") {
+        const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
+        if (update?.sessionUpdate === "available_commands_update") {
+          const turn = connection.turn;
+          if (!turn || typeof sessionId !== "string") return;
+          const events = mapAcpSessionUpdate(params, turn.mapCtx);
+          if (events.length === 0) return;
+          if (!turn.suppressSessionUpdates && connection.sessionId === sessionId) {
+            turn.enqueue(events);
+          } else if (
+            turn.input.resumeSessionId?.trim() === sessionId ||
+            (!turn.input.resumeSessionId && !connection.sessionId)
+          ) {
+            turn.pendingAvailableCommands = { sessionId, events };
+          }
+          return;
+        }
+      }
       if (connection && input.acpAgentId === "antigravity" && params && typeof params === "object") {
         const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
-        if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
-          connection.sessionConfig = update;
+        if (update?.sessionUpdate === "config_option_update") {
+          if (hasAcpConfigOptions(update)) {
+            if (sessionId === connection.sessionId) {
+              connection.sessionConfig = update;
+              const updatedModels = parseAcpAvailableModels(update);
+              if (updatedModels.length > 0) connection.availableModels = updatedModels;
+            } else {
+              const turn = connection.turn;
+              if (
+                turn &&
+                typeof sessionId === "string" &&
+                (turn.input.resumeSessionId?.trim() === sessionId ||
+                  (!turn.input.resumeSessionId && !connection.sessionId))
+              ) {
+                turn.pendingSessionConfig = { sessionId, config: update };
+              }
+            }
+          }
           return;
         }
         if (update?.sessionUpdate === "usage_update") {
@@ -1981,12 +2050,16 @@ export class AcpAgentDriver {
         : undefined;
 
     if (connection.sessionId && (!resumeId || resumeId === connection.sessionId)) {
+      connection.sessionOpenStage = "reused";
       return connection.sessionId;
     }
 
     input.onSessionOpening?.();
     if (resumeId) {
-      if (turn) turn.suppressSessionUpdates = true;
+      if (turn) {
+        turn.suppressSessionUpdates = true;
+        delete turn.pendingSessionConfig;
+      }
       try {
         const loaded = await connection.client.loadSession({
           sessionId: resumeId,
@@ -1994,8 +2067,16 @@ export class AcpAgentDriver {
           mcpServers,
           ...(sessionMeta ? { meta: sessionMeta } : {}),
         });
-        connection.availableModels = parseAcpAvailableModels(loaded);
-        connection.sessionConfig = loaded;
+        const pendingConfig = turn?.pendingSessionConfig?.sessionId === resumeId
+          ? turn.pendingSessionConfig.config
+          : undefined;
+        if (turn) delete turn.pendingSessionConfig;
+        const resolvedConfig = hasAcpConfigOptions(loaded)
+          ? loaded
+          : pendingConfig ?? loaded;
+        connection.availableModels = parseAcpAvailableModels(resolvedConfig);
+        connection.sessionConfig = resolvedConfig;
+        connection.sessionOpenStage = "session/load";
         if (connection.childObservation?.rootSessionId !== resumeId) {
           connection.childObservation?.dispose();
           delete connection.childObservation;
@@ -2009,14 +2090,23 @@ export class AcpAgentDriver {
       }
     }
 
+    if (turn) delete turn.pendingSessionConfig;
     try {
       const created = await connection.client.newSession({
         cwd: input.workspacePath,
         mcpServers,
         ...(sessionMeta ? { meta: sessionMeta } : {}),
       });
-      connection.availableModels = parseAcpAvailableModels(created);
-      connection.sessionConfig = created;
+      const pendingConfig = turn?.pendingSessionConfig?.sessionId === created.sessionId
+        ? turn.pendingSessionConfig.config
+        : undefined;
+      if (turn) delete turn.pendingSessionConfig;
+      const resolvedConfig = hasAcpConfigOptions(created)
+        ? created
+        : pendingConfig ?? created;
+      connection.availableModels = parseAcpAvailableModels(resolvedConfig);
+      connection.sessionConfig = resolvedConfig;
+      connection.sessionOpenStage = "session/new";
       connection.sessionId = created.sessionId;
       return created.sessionId;
     } catch (error) {

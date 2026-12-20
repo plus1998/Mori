@@ -272,7 +272,12 @@ export function formatAgentEventDisplay(
 }
 
 export function formatAgentEventLine(event: Pick<AgentEvent, "type" | "payload" | "role">): string | null {
-  if (event.type === "run.terminal" || event.type === "session.captured" || event.type === "session.title") {
+  if (
+    event.type === "run.terminal" ||
+    event.type === "session.captured" ||
+    event.type === "session.title" ||
+    event.type === "available_commands.updated"
+  ) {
     return null;
   }
   if (event.type === "usage.recorded" || event.type === "todo.updated") {

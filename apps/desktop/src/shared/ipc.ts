@@ -3468,6 +3468,8 @@ export interface ThreadLiveEvent {
   settingsDigest?: string;
   /** ACP/Codex/PI session id captured for resume; patches ThreadSummary.externalSessionId. */
   externalSessionId?: string;
+  /** ACP `available_commands_update` slash commands advertised for this session (e.g. AGY `/usage`, `/compact`). */
+  acpAvailableCommands?: import("@eco/shared").AcpAvailableCommand[];
   tool?: ThreadRunToolMetadata;
   /** Restore composer after a zero-output ACP start failure discarded the turn. */
   composerRestore?: {

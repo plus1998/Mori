@@ -148,6 +148,43 @@ function readSubagentOutputText(content: unknown): string | undefined {
  * `{ sessionId, update: { sessionUpdate, ... } }`.
  * Turn end is on `session/prompt` result `{ stopReason }`, not on session/update.
  */
+/**
+ * Parse ACP `available_commands_update` (`update.availableCommands`) into normalized
+ * slash commands. Returns `undefined` if the payload omits the array so malformed
+ * notifications do not wipe out previously advertised commands.
+ */
+export function parseAcpAvailableCommands(
+  update: Record<string, unknown> | undefined,
+): import("@eco/shared").AcpAvailableCommand[] | undefined {
+  if (!update || !Array.isArray(update.availableCommands)) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const result: import("@eco/shared").AcpAvailableCommand[] = [];
+  for (const entry of update.availableCommands) {
+    if (!isRecord(entry) || typeof entry.name !== "string") continue;
+    const rawName = entry.name.trim().replace(/^\/+/u, "").trim();
+    if (!rawName || /\s/u.test(rawName)) continue;
+    const key = rawName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const description =
+      typeof entry.description === "string" && entry.description.trim()
+        ? entry.description.trim()
+        : undefined;
+    const inputHint =
+      isRecord(entry.input) && typeof entry.input.hint === "string" && entry.input.hint.trim()
+        ? entry.input.hint.trim()
+        : undefined;
+    result.push({
+      name: rawName,
+      ...(description ? { description } : {}),
+      ...(inputHint ? { inputHint } : {}),
+    });
+  }
+  return result;
+}
+
 export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): AgentEvent[] {
   const base = {
     threadId: ctx.threadId,
@@ -176,8 +213,21 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
   }
 
   // Eco already persisted the user prompt; load replay also emits these.
-  if (kind === "user_message_chunk" || kind === "available_commands_update") {
+  if (kind === "user_message_chunk") {
     return [];
+  }
+
+  if (kind === "available_commands_update") {
+    const commands = parseAcpAvailableCommands(update);
+    if (!commands) return [];
+    return [
+      createAgentEvent({
+        id,
+        ...base,
+        type: "available_commands.updated",
+        payload: { commands },
+      }),
+    ];
   }
 
   if (kind === "session_info_update") {

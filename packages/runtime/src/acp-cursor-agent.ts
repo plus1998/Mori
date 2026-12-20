@@ -70,7 +70,7 @@ export function redactCursorAcpStderr(value: string): string {
     .replace(COMMON_API_KEY_VALUE, "[REDACTED_API_KEY]");
 }
 
-function captureCursorAcpDiagnostics(child: ChildProcess): void {
+export function captureCursorAcpDiagnostics(child: ChildProcess): void {
   let stderr = "";
   const decoder = new StringDecoder("utf8");
   const update = (next: Partial<CursorAcpDiagnostics>) => {

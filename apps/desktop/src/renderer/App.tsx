@@ -440,9 +440,11 @@ import {
 } from "./composer-model-availability";
 import { appendPlanReference, planHandoffForSend } from "./composer-plan-handoff";
 import {
+  applySlashCommandSelection,
   applySlashSkillSelection,
   buildSkillMap,
   fileAttachmentToken,
+  filterAcpCommandsForSlash,
   filterSkillsForSlash,
   parseSlashQuery,
 } from "./composer-skills";
@@ -1901,6 +1903,9 @@ function App() {
     useComposerInputOverlaysHeight();
   const [composerCursor, setComposerCursor] = useState(0);
   const [composerSkillActiveIndex, setComposerSkillActiveIndex] = useState(0);
+  const [acpAvailableCommandsByThread, setAcpAvailableCommandsByThread] = useState<
+    Record<string, import("@eco/shared").AcpAvailableCommand[]>
+  >({});
   const [isLoadingSkills, setIsLoadingSkills] = useState(false);
   const [skillsLinking, setSkillsLinking] = useState(false);
   const [skillsLinkResult, setSkillsLinkResult] = useState<LinkAgentsSkillsResult>();
@@ -3391,6 +3396,14 @@ function App() {
         setThreads((current) =>
           current.map((thread) => (thread.id === event.threadId ? { ...thread, runtimeConfig } : thread)),
         );
+      }
+
+      if (event.type === "acp.available_commands" && Array.isArray(event.acpAvailableCommands)) {
+        const commands = event.acpAvailableCommands;
+        setAcpAvailableCommandsByThread((current) => ({
+          ...current,
+          [event.threadId]: commands,
+        }));
       }
 
       if (event.externalSessionId) {
@@ -6087,6 +6100,12 @@ function App() {
   const showProjectSkillsPanel =
     Boolean(currentProjectPath) &&
     (isLoadingSkills || projectCoreSkills.length > 0 || projectAgentsOnly.length > 0);
+  const activeAcpCommands = useMemo(() => {
+    if (composerCoreKind !== "acp" || !activeThread?.id) {
+      return [];
+    }
+    return acpAvailableCommandsByThread[activeThread.id] ?? [];
+  }, [acpAvailableCommandsByThread, activeThread?.id, composerCoreKind]);
   const composerSkillSlash = useMemo(() => parseSlashQuery(prompt, composerCursor), [prompt, composerCursor]);
   const referencedSkillNames = useMemo(() => new Set(parseExplicitSkillNames(prompt)), [prompt]);
   const composerSkillMatches = useMemo(() => {
@@ -6095,12 +6114,22 @@ function App() {
     }
     return filterSkillsForSlash(composerSkillSlash.query, slashPickerSkills, referencedSkillNames);
   }, [composerSkillSlash, slashPickerSkills, referencedSkillNames]);
+  const composerAcpCommandMatches = useMemo(() => {
+    if (!composerSkillSlash || activeAcpCommands.length === 0) {
+      return [];
+    }
+    return filterAcpCommandsForSlash(composerSkillSlash.query, activeAcpCommands);
+  }, [composerSkillSlash, activeAcpCommands]);
+  const composerSlashTotalMatches = composerSkillMatches.length + composerAcpCommandMatches.length;
   const composerSkillPopoverOpen =
-    !answerRequest && composerSupportsSkills && Boolean(composerSkillSlash) && slashPickerSkills.length > 0;
+    !answerRequest &&
+    composerSupportsSkills &&
+    Boolean(composerSkillSlash) &&
+    (slashPickerSkills.length > 0 || activeAcpCommands.length > 0);
 
   useEffect(() => {
-    setComposerSkillActiveIndex(Math.max(0, composerSkillMatches.length - 1));
-  }, [composerSkillSlash?.query, composerSkillSlash?.start, composerSkillMatches.length]);
+    setComposerSkillActiveIndex(Math.max(0, composerSlashTotalMatches - 1));
+  }, [composerSkillSlash?.query, composerSkillSlash?.start, composerSlashTotalMatches]);
 
   const buildComposerDefaultConfig = useCallback(
     (options?: {
@@ -13890,30 +13919,58 @@ function App() {
     });
   }
 
+  function selectComposerAcpCommand(command: import("@eco/shared").AcpAvailableCommand) {
+    const composer = composerRef.current;
+    if (!composerSkillSlash || !composer) {
+      return;
+    }
+    const selectionEnd = composer.getSelectionEnd();
+    const { next, cursor } = applySlashCommandSelection(
+      prompt,
+      { start: composerSkillSlash.start, end: selectionEnd },
+      command.name,
+    );
+    setPrompt(next);
+    setComposerSkillActiveIndex(0);
+    queueMicrotask(() => {
+      composer.setCursor(cursor);
+      composer.focus();
+      composer.fitHeight();
+      setComposerCursor(cursor);
+    });
+  }
+
   function handleComposerKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (composerReferencesMenu.onKeyDown(event)) return;
     if (composerSkillPopoverOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
         setComposerSkillActiveIndex((current) =>
-          composerSkillMatches.length === 0 ? 0 : (current + 1) % composerSkillMatches.length,
+          composerSlashTotalMatches === 0 ? 0 : (current + 1) % composerSlashTotalMatches,
         );
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
         setComposerSkillActiveIndex((current) =>
-          composerSkillMatches.length === 0
+          composerSlashTotalMatches === 0
             ? 0
-            : (current - 1 + composerSkillMatches.length) % composerSkillMatches.length,
+            : (current - 1 + composerSlashTotalMatches) % composerSlashTotalMatches,
         );
         return;
       }
       if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
-        const match = composerSkillMatches[composerSkillActiveIndex];
-        if (match) {
-          selectComposerSkill(match.skill);
+        if (composerSkillActiveIndex < composerSkillMatches.length) {
+          const match = composerSkillMatches[composerSkillActiveIndex];
+          if (match) {
+            selectComposerSkill(match.skill);
+          }
+        } else {
+          const command = composerAcpCommandMatches[composerSkillActiveIndex - composerSkillMatches.length];
+          if (command) {
+            selectComposerAcpCommand(command);
+          }
         }
         return;
       }
@@ -15254,10 +15311,12 @@ function App() {
                   query={composerSkillSlash?.query ?? ""}
                   skills={slashPickerSkills}
                   matches={composerSkillMatches}
+                  acpCommands={composerAcpCommandMatches}
                   activeIndex={composerSkillActiveIndex}
                   anchorRef={composerAnchorRef}
                   onActiveIndexChange={setComposerSkillActiveIndex}
                   onSelect={selectComposerSkill}
+                  onSelectAcpCommand={selectComposerAcpCommand}
                   onClose={() => syncComposerCursor()}
                 />
                 <div className="composer-primary">
