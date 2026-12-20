@@ -5603,7 +5603,7 @@ function codexSubagentSessionIsIdle(thread: ThreadSummary) {
 
 async function assertPinnedCodexSubagentCapabilities(): Promise<void> {
   const probe = await probeCodexCliAsync();
-  if (!probe.version?.match(/(?:^|\s)0\.177\.4(?:$|\s)/u))
+  if (!probe.version?.match(/(?:^|\s)0\.179\.0(?:$|\s)/u))
     throw new Error("当前 Codex 版本尚未验证会话名单重载或独立关闭 Shell；配置未改变。");
 }
 
