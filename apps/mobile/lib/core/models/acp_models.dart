@@ -75,15 +75,99 @@ class AntigravityQuotaWindow {
       : DateTime.fromMillisecondsSinceEpoch(resetAt!);
 }
 
+class AntigravityQuotaCountedBucket {
+  const AntigravityQuotaCountedBucket({
+    required this.id,
+    required this.group,
+    required this.name,
+    required this.window,
+    required this.remainingAmount,
+    this.resetAt,
+  });
+
+  factory AntigravityQuotaCountedBucket.fromJson(Map<String, dynamic> json) {
+    final rawResetAt = json['resetAt'];
+    final rawAmount = json['remainingAmount'];
+    return AntigravityQuotaCountedBucket(
+      id: (json['id'] as String? ?? '').trim(),
+      group: (json['group'] as String? ?? '').trim(),
+      name: (json['name'] as String? ?? '').trim(),
+      window: (json['window'] as String? ?? '').trim(),
+      remainingAmount: rawAmount is num && rawAmount.isFinite
+          ? rawAmount.toInt()
+          : -1,
+      resetAt: rawResetAt is num && rawResetAt.isFinite
+          ? rawResetAt.toInt()
+          : null,
+    );
+  }
+
+  final String id;
+  final String group;
+  final String name;
+  final String window;
+  final int remainingAmount;
+  final int? resetAt;
+
+  bool get valid => id.isNotEmpty && remainingAmount >= 0;
+
+  DateTime? get resetDateTime => resetAt == null || resetAt! <= 0
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(resetAt!);
+}
+
+class AntigravityQuotaUnavailableBucket {
+  const AntigravityQuotaUnavailableBucket({
+    required this.id,
+    required this.group,
+    required this.name,
+    required this.window,
+    this.resetAt,
+  });
+
+  factory AntigravityQuotaUnavailableBucket.fromJson(
+    Map<String, dynamic> json,
+  ) {
+    final rawResetAt = json['resetAt'];
+    return AntigravityQuotaUnavailableBucket(
+      id: (json['id'] as String? ?? '').trim(),
+      group: (json['group'] as String? ?? '').trim(),
+      name: (json['name'] as String? ?? '').trim(),
+      window: (json['window'] as String? ?? '').trim(),
+      resetAt: rawResetAt is num && rawResetAt.isFinite
+          ? rawResetAt.toInt()
+          : null,
+    );
+  }
+
+  final String id;
+  final String group;
+  final String name;
+  final String window;
+  final int? resetAt;
+
+  bool get valid => id.isNotEmpty;
+
+  DateTime? get resetDateTime => resetAt == null || resetAt! <= 0
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(resetAt!);
+}
+
 class AntigravityAccountQuota {
   const AntigravityAccountQuota({
     required this.fetchedAt,
     required this.windows,
+    this.countedBuckets = const [],
+    this.unavailableBuckets = const [],
+    this.informationalGroups = const [],
   });
 
   factory AntigravityAccountQuota.fromJson(Map<String, dynamic> json) {
     final rawFetched = json['fetchedAt'];
     final rawWindows = json['windows'] as List? ?? const [];
+    final rawCounted = json['countedBuckets'] as List? ?? const [];
+    final rawUnavailable = json['unavailableBuckets'] as List? ?? const [];
+    final rawInfoGroups = json['informationalGroups'] as List? ?? const [];
     return AntigravityAccountQuota(
       fetchedAt: rawFetched is num ? rawFetched.toInt() : 0,
       windows: rawWindows
@@ -95,11 +179,65 @@ class AntigravityAccountQuota {
           )
           .where((window) => window.valid)
           .toList(growable: false),
+      countedBuckets: rawCounted
+          .whereType<Map>()
+          .map(
+            (entry) => AntigravityQuotaCountedBucket.fromJson(
+              Map<String, dynamic>.from(entry),
+            ),
+          )
+          .where((bucket) => bucket.valid)
+          .toList(growable: false),
+      unavailableBuckets: rawUnavailable
+          .whereType<Map>()
+          .map(
+            (entry) => AntigravityQuotaUnavailableBucket.fromJson(
+              Map<String, dynamic>.from(entry),
+            ),
+          )
+          .where((bucket) => bucket.valid)
+          .toList(growable: false),
+      informationalGroups: rawInfoGroups
+          .whereType<String>()
+          .map((group) => group.trim())
+          .where((group) => group.isNotEmpty)
+          .toList(growable: false),
     );
   }
 
   final int fetchedAt;
   final List<AntigravityQuotaWindow> windows;
+  final List<AntigravityQuotaCountedBucket> countedBuckets;
+  final List<AntigravityQuotaUnavailableBucket> unavailableBuckets;
+  final List<String> informationalGroups;
+
+  bool get hasAnyQuota =>
+      windows.isNotEmpty ||
+      countedBuckets.isNotEmpty ||
+      unavailableBuckets.isNotEmpty ||
+      informationalGroups.isNotEmpty;
+
+  List<AntigravityQuotaCountedBucket> countedBucketsForModel({
+    String? modelId,
+    String? displayName,
+  }) {
+    final group = vendorQuotaGroup(modelId, displayName: displayName);
+    if (group == null) return const [];
+    return countedBuckets
+        .where((b) => b.group.trim().toLowerCase() == group)
+        .toList(growable: false);
+  }
+
+  List<AntigravityQuotaUnavailableBucket> unavailableBucketsForModel({
+    String? modelId,
+    String? displayName,
+  }) {
+    final group = vendorQuotaGroup(modelId, displayName: displayName);
+    if (group == null) return const [];
+    return unavailableBuckets
+        .where((b) => b.group.trim().toLowerCase() == group)
+        .toList(growable: false);
+  }
 
   static String? vendorQuotaGroup(String? modelId, {String? displayName}) {
     final text = '${modelId ?? ''} ${displayName ?? ''}'.trim().toLowerCase();

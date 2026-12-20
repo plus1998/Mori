@@ -69,6 +69,172 @@ test("rejects malformed quotas and ordinary agy print output", () => {
   }
 });
 
+test("preserves AGY 1.5.28+/1.5.29+ counted, unavailable, and informational quota buckets without fabricating zero", () => {
+  const fetchedAt = Date.parse("2026-12-20T04:00:00Z");
+  const partial = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.75 },
+              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly" },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              {
+                id: "3p-daily",
+                name: "Daily Messages",
+                window: "daily",
+                remaining_amount: 12,
+                reset_time: "2026-12-21T00:00:00Z",
+              },
+            ],
+          },
+          {
+            name: "Workspace Shared Pool",
+            buckets: [],
+          },
+        ],
+      },
+    },
+  });
+  const parsed = parseAntigravityQuota(partial, fetchedAt);
+  expect(parsed).toEqual({
+    fetchedAt,
+    windows: [
+      {
+        id: "gemini-5h",
+        group: "Gemini Models",
+        name: "Five Hour Limit Remaining",
+        window: "5h",
+        remainingFraction: 0.75,
+      },
+    ],
+    countedBuckets: [
+      {
+        id: "3p-daily",
+        group: "Claude and GPT models",
+        name: "Daily Messages",
+        window: "daily",
+        remainingAmount: 12,
+        resetAt: Date.parse("2026-12-21T00:00:00Z"),
+      },
+    ],
+    unavailableBuckets: [
+      {
+        id: "gemini-weekly",
+        group: "Gemini Models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
+      },
+    ],
+    informationalGroups: ["Workspace Shared Pool"],
+  });
+  expect(parseCachedAntigravityQuota(parsed)).toEqual(parsed);
+
+  // An empty groups array still fails explicitly.
+  const emptyGroups = JSON.stringify({
+    status: "SUCCESS",
+    command: { name: "usage", data: { groups: [] } },
+  });
+  expect(() => parseAntigravityQuota(emptyGroups, fetchedAt)).toThrow("did not report any quota windows");
+});
+
+test("parses and renders AGY 1.5.29+/1.5.31+ ACP /usage markdown with counted, unavailable, and informational entries", () => {
+  const fetchedAt = Date.parse("2026-12-20T04:00:00Z");
+  const markdown = [
+    "### Quota",
+    "- **Gemini Models**",
+    "  - Five Hour Limit Remaining: 91% (resets 2026-12-20 09:00 UTC)",
+    "  - Weekly Limit Remaining: Quota info unavailable",
+    "- **Claude and GPT models**",
+    "  - Daily Messages: 12 remaining (resets 2026-12-21 00:00 UTC)",
+    "- **Workspace Shared Pool**",
+  ].join("\n");
+  const parsed = parseAntigravityAcpUsageMarkdown(markdown, fetchedAt);
+  expect(parsed).toEqual({
+    fetchedAt,
+    windows: [
+      {
+        id: "gemini-5h",
+        group: "Gemini Models",
+        name: "Five Hour Limit Remaining",
+        window: "5h",
+        remainingFraction: 0.91,
+        resetAt: Date.parse("2026-12-20T09:00:00Z"),
+      },
+    ],
+    countedBuckets: [
+      {
+        id: "3p-daily-messages",
+        group: "Claude and GPT models",
+        name: "Daily Messages",
+        window: "daily-messages",
+        remainingAmount: 12,
+        resetAt: Date.parse("2026-12-21T00:00:00Z"),
+      },
+    ],
+    unavailableBuckets: [
+      {
+        id: "gemini-weekly",
+        group: "Gemini Models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
+      },
+    ],
+    informationalGroups: ["Workspace Shared Pool"],
+  });
+
+  const geminiPopover = renderLocalized(
+    createElement(AntigravityQuotaPopoverBody, {
+      accountName: "大号",
+      quota: parsed,
+      activeTab: "gemini",
+      onSelectTab: () => {},
+      loading: false,
+      onRefresh: () => {},
+      onDismiss: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(geminiPopover).toContain("剩余 91%");
+  expect(geminiPopover).toContain("暂未提供百分比额度");
+
+  const otherPopover = renderLocalized(
+    createElement(AntigravityQuotaPopoverBody, {
+      accountName: "大号",
+      quota: parsed,
+      activeTab: "other",
+      onSelectTab: () => {},
+      loading: false,
+      onRefresh: () => {},
+      onDismiss: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(otherPopover).toContain("剩余 12 次");
+  expect(otherPopover).toContain("Workspace Shared Pool");
+  expect(otherPopover).toContain("共享额度池（无独立计量窗口）");
+
+  // Composer mini pill shows counted remaining amount when percentage is absent for the active vendor group.
+  const countedMini = renderLocalized(
+    createElement(AntigravityQuotaControl, {
+      accountId: "A",
+      initialQuota: parsed,
+      model: { id: "claude-sonnet-5-5" },
+    }),
+    "zh-CN",
+  );
+  expect(countedMini).toContain('class="codex-quota-mini-value">12');
+  expect(countedMini).toContain("剩余 12 次");
+});
+
 test("composer quota shows only the selected model group's percentage and mini bars", () => {
   const initialQuota = parseAntigravityQuota(quotaOutput(0), Date.now());
   const [gemini, claudeGpt] = initialQuota.windows;
@@ -411,11 +577,11 @@ test("parses agy acp /usage markdown into structured quota windows and rejects m
   const parsedLocal = parseAntigravityAcpUsageMarkdown(localSample, fetchedAt);
   expect(parsedLocal.windows[0]?.resetAt).toBe(new Date(2026, 11, 21, 15, 34, 0).getTime());
 
-  // Rejects missing Quota section, unavailable/counted buckets, and out-of-range percentages.
+  // Rejects missing/empty Quota section, out-of-range percentages, and unparseable reset times.
   for (const bad of [
     "",
     "### Session\n- Total tokens: 0",
-    "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: Quota info unavailable",
+    "### Quota\n",
     "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 120%",
     "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 80% (resets soon)",
   ]) {

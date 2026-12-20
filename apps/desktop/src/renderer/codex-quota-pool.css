@@ -709,6 +709,12 @@
   box-shadow: 0 2px 10px #5145780d;
 }
 
+body:has(.codex-chat-shell.is-landing .composer-footer-actions .composer-model-trigger) .composer-quota-bubble {
+  top: calc(anchor(bottom) + 10px);
+  bottom: auto;
+  right: anchor(right);
+}
+
 .composer-quota-bubble::before {
   content: "";
   position: absolute;

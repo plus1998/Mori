@@ -732,6 +732,23 @@ export interface AntigravityModelCatalog {
   currentThinkingLevel?: string;
 }
 
+export interface AntigravityQuotaCountedBucket {
+  id: string;
+  group: string;
+  name: string;
+  window: string;
+  remainingAmount: number;
+  resetAt?: number;
+}
+
+export interface AntigravityQuotaUnavailableBucket {
+  id: string;
+  group: string;
+  name: string;
+  window: string;
+  resetAt?: number;
+}
+
 export interface AntigravityAccountQuota {
   fetchedAt: number;
   windows: {
@@ -742,6 +759,12 @@ export interface AntigravityAccountQuota {
     remainingFraction: number;
     resetAt?: number;
   }[];
+  /** AGY 1.5.29+ count-based buckets (`remaining_amount` / `<N> remaining`) without a percentage fraction. */
+  countedBuckets?: AntigravityQuotaCountedBucket[];
+  /** AGY 1.5.28+ buckets whose remaining telemetry is omitted / `"Quota info unavailable"`. */
+  unavailableBuckets?: AntigravityQuotaUnavailableBucket[];
+  /** AGY 1.5.28+ groups that report no metered buckets (e.g. shared/informational pools). */
+  informationalGroups?: string[];
 }
 
 export type AntigravityQuotaChange = { accountId: string; loginGeneration: string } &

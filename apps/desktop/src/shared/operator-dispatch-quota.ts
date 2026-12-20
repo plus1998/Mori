@@ -13,7 +13,11 @@ export function nextDispatchQuotaResetAt(quota: DispatchQuotaSnapshot): number |
           w ? codexQuotaResetAt(w, quota.fetchedAt) : undefined,
         )
       : "windows" in quota
-        ? quota.windows.map((w) => w.resetAt)
+        ? [
+            ...quota.windows.map((w) => w.resetAt),
+            ...(quota.countedBuckets ?? []).map((b) => b.resetAt),
+            ...(quota.unavailableBuckets ?? []).map((b) => b.resetAt),
+          ]
         : [quota.resetAt];
   const pending = times.filter(
     (at): at is number => at !== undefined && Number.isFinite(at) && at > quota.fetchedAt,
@@ -90,21 +94,36 @@ export function agyDispatchQuota(quota: AntigravityAccountQuota, model: AcpModel
 // Outside an AGY conversation the pool shows every group. Rank by the best usable one.
 export function antigravityPoolQuota(quota: AntigravityAccountQuota, model: AcpModelOption | undefined, now: number) {
   if (model) return agyDispatchQuota(quota, model);
-  const groups = new Set(quota.windows.map(b => b.group.trim().toLowerCase()));
+  const groups = new Set([...quota.windows, ...(quota.countedBuckets ?? [])].map(b => b.group.trim().toLowerCase()));
   return [...groups].map(group => agyGroupDispatchQuota(quota, group))
     .filter(q => !q.blocked).sort((a, b) => compareDispatchQuota(a, b, now))[0];
 }
 
 function agyGroupDispatchQuota(quota: AntigravityAccountQuota, group: string | undefined): DispatchQuota {
-  return summarize(
-    quota.windows
-      .filter((w) => w.group.trim().toLowerCase() === group)
-      .map((w) => ({
+  const matchingWindows = quota.windows.filter((w) => w.group.trim().toLowerCase() === group);
+  if (matchingWindows.length > 0) {
+    return summarize(
+      matchingWindows.map((w) => ({
         period: w.window,
         remaining: w.remainingFraction * 100,
         resetAt: w.resetAt,
       })),
-  );
+    );
+  }
+  const matchingCounted = (quota.countedBuckets ?? []).filter((b) => b.group.trim().toLowerCase() === group);
+  if (matchingCounted.length > 0) {
+    const minRemaining = Math.min(...matchingCounted.map((b) => b.remainingAmount));
+    const resetTimes = matchingCounted
+      .map((b) => b.resetAt)
+      .filter((at): at is number => at !== undefined && Number.isFinite(at));
+    const resetAt = resetTimes.length ? Math.min(...resetTimes) : undefined;
+    return {
+      other: minRemaining,
+      ...(resetAt !== undefined ? { resetAt } : {}),
+      ...(minRemaining <= 0 ? { blocked: "额度已耗尽" } : {}),
+    };
+  }
+  return summarize([]);
 }
 
 export function cursorDispatchQuota(quota: CursorAccountQuota): DispatchQuota {
