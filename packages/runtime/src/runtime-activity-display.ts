@@ -545,7 +545,27 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return formatSkillActivityLabel(skillName);
     }
     const detail = formatToolResultDisplayDetail(payload.tool_name, payload.input, payload.content);
-    return detail ? `Tool: ${payload.tool_name} · ${detail}` : `Tool: ${payload.tool_name}`;
+    const annotations: string[] = [];
+    if (typeof payload.notText === "string" && payload.notText.trim()) {
+      annotations.push(`non-text (${payload.notText.trim()})`);
+    }
+    if (
+      isRecord(payload.notebookPart) &&
+      typeof payload.notebookPart.firstCell === "number" &&
+      typeof payload.notebookPart.totalCells === "number"
+    ) {
+      annotations.push(`from cell ${payload.notebookPart.firstCell}/${payload.notebookPart.totalCells}`);
+    }
+    if (Array.isArray(payload.openBlockers)) {
+      const blockers = payload.openBlockers.filter(
+        (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+      );
+      if (blockers.length > 0) {
+        annotations.push(`blocked by ${blockers.join(", ")}`);
+      }
+    }
+    const combined = [detail, ...annotations].filter(Boolean).join(" · ");
+    return combined ? `Tool: ${payload.tool_name} · ${combined}` : `Tool: ${payload.tool_name}`;
   }
 
   if (payload.type === "tool_use_summary" && typeof payload.summary === "string") {

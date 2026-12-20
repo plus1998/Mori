@@ -2520,6 +2520,9 @@ export function applyEcoSdkSettings(
       ANTHROPIC_BASE_URL: baseUrl.replace(/\/+$/, ""),
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
       CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1",
+      // SDK 0.3.351+: reap idle background shell tasks when system memory is critically low.
+      CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP:
+        existingEnv.CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP ?? "1",
       ...(options.contextWindow !== undefined
         ? {
             CLAUDE_CODE_MAX_CONTEXT_TOKENS: serializeSdkContextWindow(options.contextWindow),
@@ -3828,6 +3831,9 @@ function mapUserToolResultEvents(
   const hasFailedAgentOutput = isFailedAgentOutput(agentOutput);
   const detached = agentOutput?.detachedToolCall === true;
   const structuredContentOmitted = agentOutput?.structuredContentOmitted === true;
+  const readNotText = parseSdkReadNotText(agentOutput);
+  const notebookPart = parseSdkNotebookPart(agentOutput);
+  const openBlockers = parseSdkOpenBlockers(agentOutput);
   const resourceLinks = parseSdkResourceLinks(
     (agentOutput && (agentOutput.resourceLinks ?? agentOutput.resource_links)) ??
       message.resourceLinks ??
@@ -3865,6 +3871,9 @@ function mapUserToolResultEvents(
                 ...(descriptor?.input && { input: descriptor.input }),
                 message: output || "Tool execution failed.",
                 ...(nonExecutionKind ? { non_execution_kind: nonExecutionKind } : {}),
+                ...(readNotText && { notText: readNotText }),
+                ...(notebookPart && { notebookPart }),
+                ...(openBlockers && { openBlockers }),
                 ...(resourceLinks && { resource_links: resourceLinks }),
               }
             : {
@@ -3878,6 +3887,9 @@ function mapUserToolResultEvents(
                 ...(agentOutput?.structuredContent !== undefined && {
                   structuredContent: agentOutput.structuredContent,
                 }),
+                ...(readNotText && { notText: readNotText }),
+                ...(notebookPart && { notebookPart }),
+                ...(openBlockers && { openBlockers }),
                 tool_name: descriptor?.name ?? "Tool",
                 ...(toolUseId && { tool_use_id: toolUseId }),
                 ...(descriptor?.input && { input: descriptor.input }),
@@ -3930,6 +3942,81 @@ function normalizeSdkToolNonExecutionKind(value: unknown): SdkToolNonExecutionKi
     return value;
   }
   return undefined;
+}
+
+export type SdkReadNotTextReason = "utf16be" | "utf32le" | "not_utf8" | "nul" | "utf16le_odd_length";
+
+export interface SdkNotebookPart {
+  firstCell: number;
+  totalCells: number;
+}
+
+function parseSdkReadNotText(agentOutput: Record<string, unknown> | undefined): SdkReadNotTextReason | undefined {
+  if (!agentOutput || !isRecord(agentOutput.file)) {
+    return undefined;
+  }
+  const value = agentOutput.file.notText;
+  if (
+    value === "utf16be" ||
+    value === "utf32le" ||
+    value === "not_utf8" ||
+    value === "nul" ||
+    value === "utf16le_odd_length"
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseSdkNotebookPart(agentOutput: Record<string, unknown> | undefined): SdkNotebookPart | undefined {
+  if (!agentOutput || !isRecord(agentOutput.part)) {
+    return undefined;
+  }
+  const { firstCell, totalCells } = agentOutput.part;
+  if (
+    typeof firstCell === "number" &&
+    Number.isInteger(firstCell) &&
+    firstCell >= 1 &&
+    typeof totalCells === "number" &&
+    Number.isInteger(totalCells) &&
+    totalCells >= firstCell
+  ) {
+    return { firstCell, totalCells };
+  }
+  return undefined;
+}
+
+function parseSdkOpenBlockers(agentOutput: Record<string, unknown> | undefined): string[] | undefined {
+  if (!agentOutput || !Array.isArray(agentOutput.openBlockers)) {
+    return undefined;
+  }
+  const blockers = agentOutput.openBlockers
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .map((entry) => entry.trim());
+  return blockers.length > 0 ? blockers : undefined;
+}
+
+function formatSdkToolResultAnnotations(payload: Record<string, unknown>): string | null {
+  const notes: string[] = [];
+  if (typeof payload.notText === "string" && payload.notText.trim()) {
+    notes.push(`non-text (${payload.notText.trim()})`);
+  }
+  if (
+    isRecord(payload.notebookPart) &&
+    typeof payload.notebookPart.firstCell === "number" &&
+    typeof payload.notebookPart.totalCells === "number"
+  ) {
+    notes.push(`from cell ${payload.notebookPart.firstCell}/${payload.notebookPart.totalCells}`);
+  }
+  if (Array.isArray(payload.openBlockers)) {
+    const blockers = payload.openBlockers.filter(
+      (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+    );
+    if (blockers.length > 0) {
+      notes.push(`blocked by ${blockers.join(", ")}`);
+    }
+  }
+  return notes.length > 0 ? notes.join(" · ") : null;
 }
 
 function extractToolResultText(content: unknown): string {
@@ -4809,7 +4896,9 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return formatSkillActivityLabel(skillName);
     }
     const detail = formatToolInputSummary(payload.tool_name, payload.input);
-    return detail ? `Tool: ${payload.tool_name} · ${detail}` : `Tool: ${payload.tool_name}`;
+    const annotations = formatSdkToolResultAnnotations(payload);
+    const combined = [detail, annotations].filter(Boolean).join(" · ");
+    return combined ? `Tool: ${payload.tool_name} · ${combined}` : `Tool: ${payload.tool_name}`;
   }
 
   if (payload.type === "tool_use_summary" && typeof payload.summary === "string") {
