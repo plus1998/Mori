@@ -56,6 +56,7 @@ import {
   type QuotaPoolBlockReason,
   type QuotaPoolProvider,
   quotaPoolProviderLabel,
+  readAllQuotaPools,
   resolveQuotaPoolSwitchPolicy,
 } from "./quota-pool";
 import {
@@ -138,6 +139,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  Suspense,
   startTransition,
   useCallback,
   useEffect,
@@ -486,6 +488,7 @@ import {
   LazyBrowserSettingsPanel,
   LazyBrowserWebviewLayer,
   LazyCodexQuotaPoolDialog,
+  LazyComposerQuotaSuggestion,
   LazyCenterServerSettingsPanel,
   LazyComputerUseSettingsPanel,
   LazyContextWindowSettingsPanel,
@@ -15462,6 +15465,7 @@ function App() {
                         agentThemes={activeRuntimeAgentThemes}
                         agentModelLabels={agentModelLabels}
                       /> : null}
+                      {!answerRequest && !taskPanelFullscreenOpen && renderCodexQuotaPool(true)}
                       {!answerRequest && (taskPanelFullscreenOpen ? (
                         <ComposerFloatingSettings>
                           {renderComposerModelControl(composerAnchorRef, false, true)}
@@ -15684,8 +15688,9 @@ function App() {
     );
   };
 
-  const renderCodexQuotaPool = () => {
-    if (!codexQuotaPoolOpen) return null;
+  const quotaPools = useMemo(() => readAllQuotaPools(), [codexQuotaPoolOpen]);
+  const renderCodexQuotaPool = (suggestion = false) => {
+    if (suggestion ? codexQuotaPoolOpen : !codexQuotaPoolOpen) return null;
     const thread = moriOpen ? undefined : activeThread;
     const policy = resolveQuotaPoolSwitchPolicy({
       moriOpen,
@@ -15701,6 +15706,17 @@ function App() {
       isSavingSettings,
       coreAvailability,
     });
+
+    const modelId = composerAntigravitySelectedModelId ?? antigravityDefaultModelId;
+    const antigravityModel = composerAntigravity && modelId
+      ? antigravityCatalog?.catalog?.models.find(model => model.id === modelId) ?? { id: modelId, displayName: modelId }
+      : undefined;
+    const provider = policy.currentHarness;
+    if (suggestion && (!provider || policy.blockedByTab[provider] || !quotaPools[provider].ids.length ||
+      (provider === "antigravity" && !antigravityModel) ||
+      (provider === "codex" && !composerUsesCodexAccount))) {
+      return null;
+    }
 
     const formatBlockReason = (reason: QuotaPoolBlockReason | undefined): string | undefined => {
       if (!reason) return undefined;
@@ -16011,9 +16027,27 @@ function App() {
       refreshCursorModels(accountId, undefined);
     };
 
+    if (suggestion && provider) {
+      return (
+        <Suspense fallback={null}>
+          <LazyComposerQuotaSuggestion
+            key={provider === "cursor" ? cursorAccountRevision : provider === "antigravity"
+              ? JSON.stringify(antigravityAccounts.map(a => [a.id, a.connected, a.loginGeneration]))
+              : provider}
+            pools={quotaPools}
+            provider={provider}
+            currentId={policy.currentAccountByTab[provider]}
+            antigravityModel={antigravityModel}
+            onSwitch={switchQuotaPoolAccount}
+            onError={setError}
+          />
+        </Suspense>
+      );
+    }
     return (
       <SuspensePanel>
         <LazyCodexQuotaPoolDialog
+          antigravityModel={antigravityModel}
           initialTab={policy.initialTab}
           currentHarness={policy.currentHarness}
           canSwitchHarness={policy.canSwitchHarness}

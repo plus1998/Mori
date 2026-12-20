@@ -4,7 +4,7 @@ import {
   type OperatorDispatchDefaults,
   type ProjectProfileRecord,
 } from "../shared/im-operator";
-import type { DispatchQuota } from "../shared/operator-dispatch-quota";
+import { compareDispatchQuota, type DispatchQuota } from "../shared/operator-dispatch-quota";
 
 type Candidate = OperatorDispatchCandidate;
 export type DispatchProbe = (
@@ -59,13 +59,7 @@ export async function selectDispatch(
   const skipped = results.flatMap((r) => (r.reason ? [r.reason] : []));
   const ready = results.flatMap((r) => (r.candidate ? [r] : []));
   const now = Date.now();
-  const reset = (q: DispatchQuota) => (q.resetAt && q.resetAt > now ? q.resetAt : Infinity);
-  ready.sort(
-    (a, b) =>
-      Number(a.quota.weekly === undefined) - Number(b.quota.weekly === undefined) ||
-      reset(a.quota) - reset(b.quota) ||
-      a.index - b.index,
-  );
+  ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
   for (const { candidate, resolveModel, index } of ready) {
     try {
       const resolvedModel = resolveModel ? { modelId: await resolveModel() } : {};

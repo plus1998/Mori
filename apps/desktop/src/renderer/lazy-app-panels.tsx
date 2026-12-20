@@ -120,6 +120,7 @@ export const LazyVoiceSettingsPanel = lazy(() =>
 
 export const LazyKeyboardShortcutsSettings = lazy(() => import("./KeyboardShortcutsSettings").then(m => ({ default: m.KeyboardShortcutsSettings })));
 
+export const LazyComposerQuotaSuggestion = lazy(() => import("./CodexQuotaPoolDialog").then(m => ({ default: m.ComposerQuotaSuggestion })));
 export const LazyCodexQuotaPoolDialog = lazy(() => import("./CodexQuotaPoolDialog").then(m => ({ default: m.CodexQuotaPoolDialog })));
 
 export const LazyImageLibraryPanel = lazy(() => import("./ImageLibraryPanel").then(m => ({ default: m.ImageLibraryPanel })));

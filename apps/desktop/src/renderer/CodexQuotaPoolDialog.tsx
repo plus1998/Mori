@@ -1,3 +1,6 @@
+import type { AcpModelOption } from "../shared/acp-model-vendor";
+import { antigravityPoolQuota, codexDispatchQuota, cursorDispatchQuota } from "../shared/operator-dispatch-quota";
+import { rankPoolAccounts } from "./quota-recommendation";
 import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -189,6 +192,7 @@ function buildAntigravityMeterWindows(
 }
 
 export interface CodexQuotaPoolDialogProps {
+  antigravityModel: AcpModelOption | undefined;
   initialTab: QuotaPoolProvider;
   currentHarness: QuotaPoolProvider | undefined;
   canSwitchHarness: boolean;
@@ -198,34 +202,17 @@ export interface CodexQuotaPoolDialogProps {
   onClose: () => void;
 }
 
-export function CodexQuotaPoolDialog({
-  initialTab,
-  currentHarness,
-  canSwitchHarness,
-  currentAccountByTab,
-  switchBlockedByTab,
-  onSwitch,
-  onClose,
-}: CodexQuotaPoolDialogProps) {
-  const { t } = useTranslation();
-  const titleId = useId();
-  const radioName = useId();
-  const tabIdPrefix = useId();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-
-  const [activeTab, setActiveTab] = useState<QuotaPoolProvider>(initialTab);
-  const [pools, setPools] = useState(readAllQuotaPools);
-  const [storageErrors, setStorageErrors] = useState<Partial<Record<QuotaPoolProvider, string>>>({});
-  const [editing, setEditing] = useState(false);
-  const [selectedByTab, setSelectedByTab] = useState<Record<QuotaPoolProvider, string | undefined>>(
-    () => ({ ...currentAccountByTab }),
-  );
-  const [switchError, setSwitchError] = useState<string>();
-  const [switching, setSwitching] = useState(false);
+function useQuotaPoolData(
+  pools: ReturnType<typeof readAllQuotaPools>,
+  activeTab: QuotaPoolProvider,
+  editing: boolean,
+  antigravityModel: AcpModelOption | undefined,
+  suggestion: boolean,
+) {
   const [now, setNow] = useState(Date.now);
 
   // Codex accounts + quota requests
-  const { accounts: codexAccounts, error: codexError, refresh: reloadCodexAccounts } = useOpenAIAccountsData();
+  const { accounts: codexAccounts, error: codexError, refresh: reloadCodexAccounts } = useOpenAIAccountsData(!suggestion || activeTab === "codex");
   const [codexRequests, setCodexRequests] = useState<Record<string, CodexQuotaRequest>>({});
   const codexInFlight = useRef(new Set<string>());
 
@@ -244,15 +231,8 @@ export function CodexQuotaPoolDialog({
   const cursorAutoFetched = useRef(new Set<string>());
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    const previousFocus = document.activeElement;
-    dialog?.showModal();
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => {
-      window.clearInterval(timer);
-      dialog?.close();
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
-    };
+    return () => window.clearInterval(timer);
   }, []);
 
   // Load Antigravity accounts
@@ -307,10 +287,14 @@ export function CodexQuotaPoolDialog({
     }
   }, []);
 
+  const loadAntigravity = !suggestion || activeTab === "antigravity";
+  const loadCursor = !suggestion || activeTab === "cursor";
   useEffect(() => {
-    void reloadAntigravityAccounts();
-    void reloadCursorAccounts();
-  }, [reloadAntigravityAccounts, reloadCursorAccounts]);
+    if (loadAntigravity) void reloadAntigravityAccounts();
+  }, [loadAntigravity, reloadAntigravityAccounts]);
+  useEffect(() => {
+    if (loadCursor) void reloadCursorAccounts();
+  }, [loadCursor, reloadCursorAccounts]);
 
   // Live Cursor/Grok quota updates from shared session cache
   useEffect(() => {
@@ -461,13 +445,15 @@ export function CodexQuotaPoolDialog({
     for (const account of antigravityAccounts) {
       if (!watchedIds.has(account.id) || !account.connected) continue;
       const key = antigravityQuotaKey(account);
-      if (antigravityAutoFetched.current.has(key)) continue;
+
       const quota = antigravityQuotas[key]?.quota ?? account.quota;
       if (quota && !antigravityQuotaResetIsDue(quota, currentTime)) continue;
-      antigravityAutoFetched.current.add(key);
+      const requestKey = JSON.stringify([key, quota?.fetchedAt]);
+      if (antigravityAutoFetched.current.has(requestKey)) continue;
+      antigravityAutoFetched.current.add(requestKey);
       void refreshAntigravityQuota(account, Boolean(quota));
     }
-  }, [activeTab, editing, antigravityAccounts, pools.antigravity.ids, antigravityQuotas, refreshAntigravityQuota]);
+  }, [now, activeTab, editing, antigravityAccounts, pools.antigravity.ids, antigravityQuotas, refreshAntigravityQuota]);
 
   // Auto-fetch uncached or reset-due watched Cursor accounts when viewing Cursor tab
   useEffect(() => {
@@ -477,36 +463,133 @@ export function CodexQuotaPoolDialog({
     for (const account of cursorAccounts) {
       if (!watchedIds.has(account.id)) continue;
       if (!account.enabled || account.oauthExpiresAt === undefined || account.oauthExpiresAt === 0) continue;
-      if (cursorAutoFetched.current.has(account.id)) continue;
+
       const cached = resolveEffectiveCursorQuotaResult(
         cursorQuotas[account.id]?.result ?? getCachedCursorQuota(account.id),
         account.quota,
       );
       if (cached && (!cached.ok || !cursorQuotaResetIsDue(cached.quota, currentTime))) continue;
-      cursorAutoFetched.current.add(account.id);
+      const requestKey = JSON.stringify([account.id, cached?.ok && cached.quota.fetchedAt]);
+      if (cursorAutoFetched.current.has(requestKey)) continue;
+      cursorAutoFetched.current.add(requestKey);
       void refreshCursorQuota(account.id);
     }
-  }, [activeTab, editing, cursorAccounts, pools.cursor.ids, cursorQuotas, refreshCursorQuota]);
+  }, [now, activeTab, editing, cursorAccounts, pools.cursor.ids, cursorQuotas, refreshCursorQuota]);
 
-  // Derived per-tab collections
-  const codexById = new Map(codexAccounts?.map((account) => [account.id, account]));
-  const watchedCodex = pools.codex.ids.flatMap((id) => {
-    const account = codexById.get(id);
-    return account ? [account] : [];
-  });
+  const codexById = new Map(codexAccounts?.map(account => [account.id, account]));
+  const antigravityById = new Map(antigravityAccounts?.map(account => [account.id, account]));
+  const cursorById = new Map(cursorAccounts?.map(account => [account.id, account]));
+  const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(pools.codex.ids, codexById, account => {
+    if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account) || !account.quota ||
+        account.quotaRefresh?.error || codexQuotaResetIsDue(account, now)) return;
+    return codexDispatchQuota(account.quota);
+  }, now);
+  const { accounts: watchedAntigravity, recommended: antigravity } = rankPoolAccounts(
+    pools.antigravity.ids, antigravityById, account => {
+      const state = antigravityQuotas[antigravityQuotaKey(account)];
+      const quota = state?.quota ?? account.quota;
+      if (!canSwitchAntigravityAccount(account) || state?.error || !quota || antigravityQuotaResetIsDue(quota, now)) return;
+      return antigravityPoolQuota(quota, antigravityModel, now);
+    }, now);
+  const { accounts: watchedCursor, recommended: cursor } = rankPoolAccounts(pools.cursor.ids, cursorById, account => {
+    const result = resolveEffectiveCursorQuotaResult(cursorQuotas[account.id]?.result ?? getCachedCursorQuota(account.id), account.quota);
+    if (!canSwitchCursorAccount(account) || !result?.ok || cursorQuotaResetIsDue(result.quota, now)) return;
+    return cursorDispatchQuota(result.quota);
+  }, now);
+  return {
+    now, codexAccounts, codexError, reloadCodexAccounts, codexRequests, refreshCodexQuota, codexById, watchedCodex,
+    antigravityAccounts, antigravityError, reloadAntigravityAccounts, antigravityQuotas, refreshAntigravityQuota,
+    antigravityById, watchedAntigravity, cursorAccounts, cursorError, reloadCursorAccounts, cursorQuotas,
+    refreshCursorQuota, cursorById, watchedCursor,
+    recommended: { codex, antigravity, cursor }[activeTab],
+  };
+}
 
-  const antigravityById = new Map(antigravityAccounts?.map((account) => [account.id, account]));
-  const watchedAntigravity = pools.antigravity.ids.flatMap((id) => {
-    const account = antigravityById.get(id);
-    return account ? [account] : [];
-  });
+export function ComposerQuotaSuggestion({ pools, provider, currentId, antigravityModel, onSwitch, onError }: {
+  pools: ReturnType<typeof readAllQuotaPools>;
+  provider: QuotaPoolProvider;
+  currentId: string | undefined;
+  antigravityModel: AcpModelOption | undefined;
+  onSwitch: CodexQuotaPoolDialogProps["onSwitch"];
+  onError: (message: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [switching, setSwitching] = useState(false);
+  const { recommended } = useQuotaPoolData(pools, provider, false, antigravityModel, true);
+  const [dismissed, setDismissed] = useState<string>();
+  if (!recommended || recommended.id === currentId || recommended.id === dismissed) return null;
+  const name = ("email" in recommended && recommended.email) || recommended.name;
+  return createPortal(
+    <div className="composer-quota-bubble">
+      <button
+        type="button"
+        className="composer-quota-suggestion"
+        title={name}
+        disabled={switching}
+        onClick={async () => {
+          setSwitching(true);
+          try {
+            await onSwitch(provider, recommended.id);
+          } catch (error) {
+            onError(errorMessage(error));
+          } finally {
+            setSwitching(false);
+          }
+        }}
+      >
+        <span>{t("codexQuotaPool.suggestAccount")}</span>
+        <strong>{name}</strong>
+      </button>
+      <button type="button" className="composer-quota-dismiss" aria-label={t("common.close")}
+        onClick={() => setDismissed(recommended.id)}>
+        <X size={12} aria-hidden />
+      </button>
+    </div>,
+    document.body,
+  );
+}
 
-  const cursorById = new Map(cursorAccounts?.map((account) => [account.id, account]));
-  const watchedCursor = pools.cursor.ids.flatMap((id) => {
-    const account = cursorById.get(id);
-    return account ? [account] : [];
-  });
+export function CodexQuotaPoolDialog({
+  antigravityModel,
+  initialTab,
+  currentHarness,
+  canSwitchHarness,
+  currentAccountByTab,
+  switchBlockedByTab,
+  onSwitch,
+  onClose,
+}: CodexQuotaPoolDialogProps) {
+  const { t } = useTranslation();
+  const titleId = useId();
+  const radioName = useId();
+  const tabIdPrefix = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
+  const [activeTab, setActiveTab] = useState<QuotaPoolProvider>(initialTab);
+  const [pools, setPools] = useState(readAllQuotaPools);
+  const [storageErrors, setStorageErrors] = useState<Partial<Record<QuotaPoolProvider, string>>>({});
+  const [editing, setEditing] = useState(false);
+  const [selectedByTab, setSelectedByTab] = useState<Record<QuotaPoolProvider, string | undefined>>(
+    () => ({ ...currentAccountByTab }),
+  );
+  const [switchError, setSwitchError] = useState<string>();
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const previousFocus = document.activeElement;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, []);
+
+  const {
+    now, codexAccounts, codexError, reloadCodexAccounts, codexRequests, refreshCodexQuota, codexById, watchedCodex,
+    antigravityAccounts, antigravityError, reloadAntigravityAccounts, antigravityQuotas, refreshAntigravityQuota,
+    antigravityById, watchedAntigravity, cursorAccounts, cursorError, reloadCursorAccounts, cursorQuotas,
+    refreshCursorQuota, cursorById, watchedCursor,
+  } = useQuotaPoolData(pools, activeTab, editing, antigravityModel, false);
   const watchedCountByTab: Record<QuotaPoolProvider, number> = {
     codex: codexAccounts ? watchedCodex.length : pools.codex.ids.length,
     antigravity: antigravityAccounts ? watchedAntigravity.length : pools.antigravity.ids.length,

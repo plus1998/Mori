@@ -30,15 +30,23 @@ export interface DispatchQuota {
   blocked?: string;
 }
 
+/** Prefer a weekly window, then the earliest upcoming reset. Keep ties stable. */
+export function compareDispatchQuota(a: DispatchQuota, b: DispatchQuota, now: number): number {
+  const reset = (q: DispatchQuota) => (q.resetAt && q.resetAt > now ? q.resetAt : Infinity);
+  return Number(a.weekly === undefined) - Number(b.weekly === undefined) || reset(a) - reset(b) || 0;
+}
+
 type Window = { period: string; remaining: number; resetAt: number | undefined };
 
+export class DispatchQuotaDataError extends Error {}
+
 function summarize(windows: Window[]): DispatchQuota {
-  if (!windows.length) throw new Error("未获取到对应模型的额度");
+  if (!windows.length) throw new DispatchQuotaDataError("未获取到对应模型的额度");
   const result: DispatchQuota = {};
   const hasWeek = windows.some((w) => w.period === "weekly");
   for (const w of windows) {
     const key = w.period === "weekly" ? "weekly" : w.period === "5h" ? "fiveHour" : "other";
-    if (!Number.isFinite(w.remaining)) throw new Error("额度数据无效");
+    if (!Number.isFinite(w.remaining)) throw new DispatchQuotaDataError("额度数据无效");
     result[key] = Math.min(result[key] ?? 100, w.remaining);
     if (w.resetAt && (!hasWeek || key === "weekly"))
       result.resetAt = Math.min(result.resetAt ?? Infinity, w.resetAt);
@@ -76,6 +84,18 @@ export function codexDispatchQuota(quota: OpenAIAccountQuota): DispatchQuota {
 
 export function agyDispatchQuota(quota: AntigravityAccountQuota, model: AcpModelOption): DispatchQuota {
   const group = antigravityQuotaGroups[classifyAcpModelVendor(model)];
+  return agyGroupDispatchQuota(quota, group);
+}
+
+// Outside an AGY conversation the pool shows every group. Rank by the best usable one.
+export function antigravityPoolQuota(quota: AntigravityAccountQuota, model: AcpModelOption | undefined, now: number) {
+  if (model) return agyDispatchQuota(quota, model);
+  const groups = new Set(quota.windows.map(b => b.group.trim().toLowerCase()));
+  return [...groups].map(group => agyGroupDispatchQuota(quota, group))
+    .filter(q => !q.blocked).sort((a, b) => compareDispatchQuota(a, b, now))[0];
+}
+
+function agyGroupDispatchQuota(quota: AntigravityAccountQuota, group: string | undefined): DispatchQuota {
   return summarize(
     quota.windows
       .filter((w) => w.group.trim().toLowerCase() === group)
