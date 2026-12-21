@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { SubtaskAction, SubtaskView, WorkerResource } from "../shared/assistant-subtask";
+import { canDeleteSubtask, type SubtaskAction, type SubtaskView, type WorkerResource } from "../shared/assistant-subtask";
 import type { MoriAssistantSettings, MoriAssistantRequester, MoriAssistantImMessageMeta, MoriAssistantMessageSource } from "../shared/mori-assistant";
 import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action";
 import type { AssistantSession } from "./mori-assistant-session";
@@ -591,6 +591,14 @@ export class AssistantSubtasks {
     if (!task || (origin && !inScope(task, origin)) || this.closed) throw new Error("当前会话无此分身。");
     if (task.runId !== input.runId || !input.commandId?.trim()) throw new Error("分身轮次不匹配。");
     const active = this.active.get(task.taskId);
+    if (input.action === "delete") {
+      if (origin) throw new Error("仅可从桌面删除分身记录。");
+      if (active || !canDeleteSubtask(task)) throw new Error("分身仍在处理，请稍后再删除。");
+      rmSync(path.join(this.host.dir, task.taskId + ".json"));
+      this.tasks.delete(task.taskId);
+      this.host.changed();
+      return view(task);
+    }
     if (input.action === "cancel") {
       if (task.status === "waiting") {
         task.status = "cancelled";

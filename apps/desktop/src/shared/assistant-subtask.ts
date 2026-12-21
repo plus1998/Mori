@@ -24,7 +24,7 @@ export interface WorkerProfile {
 }
 
 export type SubtaskAction = {
-  action: "steer" | "cancel" | "resume" | "answer" | "approve" | "reject" | "recover" | "review";
+  action: "steer" | "cancel" | "resume" | "answer" | "approve" | "reject" | "recover" | "review" | "delete";
   taskId: string;
   runId: string;
   commandId: string;
@@ -70,6 +70,16 @@ export interface SubtaskView {
     text: string;
     status: "submitted" | "accepted" | "consumed" | "unknown" | "rejected";
   }>;
+}
+
+export function canDeleteSubtask(task: SubtaskView) {
+  return (
+    ["completed", "cancelled", "failed", "interrupted"].includes(task.status) &&
+    task.review !== "pending" &&
+    task.review !== "reviewing" &&
+    task.report !== "pending" &&
+    task.report !== "sending"
+  );
 }
 
 /** Classifies control messages only. The host still checks principal, original thread and run. */
