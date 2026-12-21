@@ -1,7 +1,7 @@
 <div align="center">
   <img src="apps/desktop/public/splash-icon.png" width="112" alt="Mori Logo" />
   <h1>Mori</h1>
-  <p>Mori is an open-source desktop AI coding workspace built on leading Agent Harnesses<br/>Designed to orchestrate different models at lower cost and provide a more open, flexible development experience.</p>
+  <p><strong>Codex, Claude Code, Antigravity, Grok, and Pi in one desktop app</strong><br/>Separate accounts that don't collide · Per-session tools &amp; models · Clear cost tracking</p>
   <p>
     <a href="README.md">简体中文</a> · <strong>English</strong>
   </p>
@@ -13,37 +13,72 @@
   </p>
 </div>
 
-> Currently in Beta. The desktop app is free to download. Mobile and self-hosted Supabase Center live in this repo; mobile has not been publicly released yet.
-
-A multi-agent coding workspace for Codex, Claude Code, and PI—with model routing, subagent orchestration, cost observability, and cross-device sync.
+<p align="center">
+  <a href="https://github.com/plus1998/Mori/releases"><strong>Download Desktop</strong></a> ·
+  <a href="#quick-start"><strong>Quick Start</strong></a> ·
+  <a href="docs/acp-isolation.en.md"><strong>Isolation &amp; ACP</strong></a> ·
+  <a href="docs/USER_GUIDE.en.md"><strong>User Guide</strong></a> ·
+  <a href="docs/TECHNICAL.en.md"><strong>Technical Docs</strong></a>
+</p>
 
 ![Mori dark workspace with the project sidebar, task conversation, and Agent workspace](docs/assets/eco-product-overview-dark.jpg)
 
-<p align="center"><sub>Each session independently configures subagents, integrations, Skills, and MCP.</sub></p>
+<p align="center"><sub>Different chats in the same project can run different AI coding tools, accounts, and models side by side.</sub></p>
+
+---
+
+## Why use Mori
+
+- **One app instead of five windows**: Run **Codex**, **Claude Code**, **Pi**, **Antigravity (`agy acp`)**, and **Grok ACP** in one workspace—pick per chat, and hand off context when you switch.
+- **Accounts don't step on each other**: Separate directories keep Antigravity and Grok logins isolated; if isolation fails to verify, Mori stops with an error instead of falling back to your system account. → [Isolation design](docs/acp-isolation.en.md)
+- **No shady API proxying**: Codex uses official OAuth + `codex app-server`, Antigravity runs `agy acp`, and Grok runs Grok ACP—official runtimes directly, no subscription-to-API proxying.
+- **No fake "resumed" chats**: If a past session can't be resumed, Mori tells you straight instead of quietly starting a blank chat.
+- **Cut top-tier model spend**: Let a strong model plan and verify while multiple low-cost Coders execute in parallel—with full spend and prompt-cache tracking.
+- **Clean context per chat**: Toggle MCP, Skills, built-in browser (with verified element references), and permissions per chat. Tools load on demand via the Mori MCP Hub instead of flooding the prompt.
+
+---
+
+## Highlights
+
+### Multi-Agents parallel collaboration
+
+Save reusable configurations with members, roles, accounts/models, and concurrency caps. Dispatch across **isolated sessions + Git worktrees** or **native SubAgents**, collect evidence, and let the lead integrate, verify, or send work back.
+
+![Mori Multi-Agents workflow: saved config dispatched by Lead Agent across isolated session worktrees or native SubAgents, followed by evidence reporting, unified acceptance, and rework loop](docs/assets/mori-multi-agents-flow-dark.jpg)
+
+### Parallel low-cost Coders
+
+Keep planning and acceptance on a frontier model while dispatching independent slices to multiple faster, cheaper Coders in clean contexts.
+
+![Mori dark orchestration diagram: lead planner with multiple low-cost Coders running in parallel](docs/assets/eco-orchestration-future-dark.jpg)
+
+### Clear spend &amp; prompt-cache tracking
+
+Track cost and cache hit rate by chat, role, and model—and compare against a single-model estimate.
+
+![Mori dark billing and prompt-cache panel](docs/assets/eco-cost-cache-dark.jpg)
+
+### Stay on top from your phone
+
+The open-source Flutter companion connects via self-hosted Supabase or Tailscale pairing—check progress, reply, approve actions, send images/voice, and follow tasks with iOS Live Activities and Android live notifications.
 
 ![Mori mobile: session list and remote Agent chat](docs/assets/eco-mobile-demo.png)
 
-<p align="center"><sub>Browse Sessions on your phone, follow tasks, and keep talking with the Agent while away from the desk.</sub></p>
+> For more features (multi-instance Feishu work assistants with isolated knowledge bases, CloakBrowser proxy isolation, QR + PIN file sharing over LAN / Tailscale / Supabase, scheduling, DOCX/SVG/media preview, and more), see the [User Guide](docs/USER_GUIDE.en.md) and [Changelog](CHANGELOG.md).
 
-## Why Mori
-
-If you already use Codex or Claude Code, Mori puts them in one workspace and adds what most official clients leave out:
-
-- **Mix models** — Combine GPT, Claude, DeepSeek, Kimi, and more across Responses / Messages / Chat Completions
-- **Split work, cut cost** — Lead agent plans and accepts; subagents search, code, and test in parallel on cheaper models
-- **Session isolation** — MCP, Skills, and tool policies per project or session—no global context pollution
-- **Dedicated vision** — Give any model its own eyes (vision) and brush (image generation)
-- **Transparent billing** — Know exactly what you spent per session, plus cache hit rate
-- **Mobile sync** — Open-source Flutter client: remote sessions, approvals, images, and voice input; pairs with desktop over self-hosted Supabase—no subscription
-- **Fully open stack** — macOS / Windows / Linux desktop + Supabase Center, MIT License
-
-Prefer a single model? That works too—multi-agent is optional.
+---
 
 ## Quick start
 
-**[Download the desktop app →](https://github.com/plus1998/Mori/releases)** (macOS / Windows / Linux)
+### Download
 
-Run from source (Bun `1.4.0`+ and Node.js `22.14.0`+ recommended):
+Grab the installer for macOS 13+, Windows 10/11, or Linux x64 from **[GitHub Releases](https://github.com/plus1998/Mori/releases)**.
+
+> macOS Beta builds aren't Apple-signed or notarized yet—see the [User Guide](docs/USER_GUIDE.en.md) for first-launch steps.
+
+### Run from source
+
+Requires Bun `1.4.0+` and Node.js `22.14.0+`.
 
 ```bash
 git clone https://github.com/plus1998/Mori.git
@@ -52,116 +87,34 @@ bun install
 bun run dev
 ```
 
-After the first launch, add API credentials under Settings → Model Providers, then create a runtime configuration. The macOS Beta has no Apple-recognized signing or notarization—see the [User Guide](docs/USER_GUIDE.en.md).
+After launch, add API keys under **Settings → Model Providers**, or connect Codex / Claude Code / Antigravity / Grok from account management.
 
-## Capability overview
-
-| Area | Capability |
-| --- | --- |
-| Harness | Codex, Claude Code, and PI; selected per session |
-| Orchestration | Custom lead config, subagent roster, models, and tool policies |
-| Model routing | Multiple providers; Responses / Messages / Chat Completions |
-| Session modes | Agent, Plan, Ask |
-| Context | Occupancy, compaction, handoff recovery |
-| Cost | Tokens, cost, cache I/O, hit rate, breakdown and comparison |
-| Integrations | MCP, Skills, built-in browser, image generation, vision model, ASR |
-| Engineering workflow | Git diff, Worktrees, terminal, code review |
-| Mobile collaboration | Device pairing, remote sessions, approvals, images, voice input |
-
-## Supported platforms
-
-| Platform | Architecture | Artifact | Update behavior |
-| --- | --- | --- | --- |
-| macOS 13+ | Apple Silicon, Intel | DMG / ZIP | Fixed self-signed builds support in-app updates |
-| Windows 10/11 | x64 | NSIS installer | In-app updates supported |
-| Linux | x64 | AppImage | In-app updates supported |
-
-## Highlights
-
-- **Three Harnesses**: choose Codex, Claude Code, or PI per session; run different Harnesses in the same project.
-- **Session-scoped isolation**: enable MCP, Skills, browser, and image generation per session; auto-discover project Skills.
-- **Multi-protocol gateway**: OpenAI Responses, Anthropic Messages, Chat Completions, and local compatible endpoints.
-- **Dedicated vision and integrations**: separate vision models; image-generation APIs and mobile ASR.
-- **Fully open stack**: Electron desktop + self-hosted Supabase Center + Flutter mobile, MIT License.
-
-### Cross-provider Agent Teams
-
-Bind lead and subagents independently to providers, models, protocols, MCP, and Skills; built-in Explore / Architect / Coder / Reviewer / Tester templates.
-
-![Mori dark Agent Team configuration with Explore, Coder, and Tester on MyCodex Luna](docs/assets/eco-agent-team-dark.jpg)
-
-<p align="center"><sub>Lead and subagents can bind different providers, models, protocols, and tool policies.</sub></p>
-
-### Observable cost and cache
-
-Track cost and cache by session, agent, and model; compare orchestrated vs unorchestrated estimates.
-
-![Mori dark billing and prompt-cache panel](docs/assets/eco-cost-cache-dark.jpg)
-
-<p align="center"><sub>Track cost and cache hit rate by session, agent, and model; compare orchestrated vs unorchestrated estimates.</sub></p>
-
-## Orchestration and cost philosophy
-
-Subagents and multi-agent setups address the division of complex work. A single high-capability model can complete complex tasks alone, but leaving it to search, implement, test, and review for long stretches makes context noisy and bills every step at the highest unit price. The lead agent can stay user-facing: understand goals, dispatch work, and own acceptance; concrete work goes to faster, cheaper, or locally running models. Subagents matter because they get independent task contexts, parallelize independent work, and let models of different cost and capability do what they fit.
-
-This is Mori's core idea. Almost every major model lab is shipping large and small models in the same family—exactly this trend. DeepSeek Flash's speed and ultra-low price, OpenCode 2's rewrite philosophy, and the recent ~80% cut in GPT Luna pricing all feel like part of the same wave. The idea took shape a few months ago; watching the field move step by step in this direction made it urgent to ship and open-source Mori early.
-
-![Mori dark orchestration diagram: lead planner with parallel Explore, Coder, and Tester workers](docs/assets/eco-orchestration-future-dark.jpg)
-
-<p align="center"><sub>Lead plans and accepts; workers run in parallel with isolated context and tiered pricing.</sub></p>
-
-### A reusable setup
-
-In Mori, `gpt-5.6-sol` can serve as the lead agent or planner: it understands the request, breaks down the work, decides whether to delegate, and owns acceptance. Assign `gpt-5.6-luna` with `max` reasoning effort to execution roles such as Explore, Coder, and Tester. This is a working style validated in real use. On long tasks, actual cost can drop by about 60%–80%.
-
-With custom prompts:
-
-```
-(to be filled in)
-```
-
-### Clear price gaps
-
-| Route example | Input price | Input gap | Output price | Output gap |
-| --- | ---: | ---: | ---: | ---: |
-| `gpt-5.6-sol` vs `gpt-5.6-luna` | `$5.00` vs `$0.20` | Sol is about `25x` | `$30.00` vs `$1.20` | Sol is about `25x` |
-| `Claude Opus 4.8` vs `DeepSeek V4 Flash` | `$5.00` vs `$0.14` | Claude is about `35.7x` | `$25.00` vs `$0.28` | Claude is about `89.3x` |
+---
 
 ## Documentation
 
-- [User Guide](docs/USER_GUIDE.en.md): installation, providers, Agent Teams, MCP, Skills, mobile, and troubleshooting
-- [Technical Documentation](docs/TECHNICAL.en.md): architecture, runtimes, gateway, context, billing, storage, and releases
-- [Supabase deploy (Cloud)](docs/supabase-deploy.md): first-time and incremental cloud deploy
-- [Supabase self-host](docs/supabase-self-host.md): Docker self-host + Mori schema/functions (human and agent runnable)
-- [Volcengine Supabase (experimental)](docs/supabase-volcengine.md): manual Workspace and CLI deploy
+### Guides &amp; overview
 
-## Repository layout
+| Doc | What's inside |
+| --- | --- |
+| [User Guide](docs/USER_GUIDE.en.md) | Setup, accounts, providers, MCP, Skills, Multi-Agents, mobile, and FAQ |
+| [Technical Docs](docs/TECHNICAL.en.md) | Architecture, runtimes, multi-protocol gateway, context, billing, storage, and releases |
+| [Changelog](CHANGELOG.md) | Release notes across desktop and mobile |
+| Supabase relay | [Cloud deploy](docs/supabase-deploy.md) · [Docker self-host](docs/supabase-self-host.md) · [Volcengine (experimental)](docs/supabase-volcengine.md) |
 
-```text
-apps/
-  desktop/                    Electron + React desktop app
-  gateway/                    Multi-protocol model gateway (local)
-  mobile/                     Flutter mobile client
-supabase/                     User-owned Supabase: migrations + Edge Functions
-packages/
-  runtime/                    Harnesses, context, and orchestration runtime
-  shared/                     Cross-client contracts and shared types
-  openai-anthropic-bridge/    OpenAI / Anthropic protocol conversion
-  model-router/               Model routing
-  workspace/                  Workspace and Worktree workflows
-```
+### Architecture &amp; design
 
-## Project status
+| Doc | What's inside |
+| --- | --- |
+| [Architecture Decisions](docs/architecture/INDEX.md) | Codex / Claude / Pi / Antigravity native subagents, custom provider routing &amp; role catalog sync |
+| [Antigravity (`agy acp`) Isolation &amp; ACP Design](docs/acp-isolation.en.md) | Account directory isolation, forced file storage checks, process-per-session, version gating &amp; `cannot_resume` |
+| [Mori MCP Hub Design](docs/mcp-hub.en.md) | Two-tool on-demand discovery, scoped search, session inheritance &amp; call auditing |
+| [Built-In Browser &amp; Element References](docs/browser-reference.en.md) | Thread-isolated browser, scoped CDP, immutable selections &amp; stale checks |
+| [Feishu Work Assistants &amp; Isolation](docs/feishu-assistants.en.md) | 1 personal + N isolated work assistants, multi-app Feishu, triage &amp; knowledge bases |
+| More design docs (zh) | [Session fork](docs/agent-session-fork.md) · [Approval scenarios](docs/agent-approval-scenarios.md) · [Queued messages](docs/queued-message-scenarios.md) · [Scheduling](docs/scheduling-design.md) · [Account login](docs/account-login-design.md) · [TTS](docs/tts-integration.md) |
 
-Mori is evolving quickly. Beta releases are intended for evaluation, feedback, and development.
+## Status &amp; License
 
-Current priorities:
+Desktop is currently in Beta (`v0.3.4`), and macOS builds aren't Apple-signed or notarized yet. The mobile client and self-hosted Supabase relay live in this repo—feedback and bug reports are welcome via Issues.
 
-- macOS signing and notarization
-- Reproducible multi-agent quality and cost benchmarks
-- Mobile release workflow
-- Contribution guide, security policy, and end-to-end coverage
-
-## License
-
-Mori is open source under the [MIT License](LICENSE). The project name, logo, and official distribution channels are not automatically licensed as trademarks by the MIT software license.
+Open source under the [MIT License](LICENSE). The project name, logo, and official distribution channels are not automatically licensed as trademarks under the MIT license.
