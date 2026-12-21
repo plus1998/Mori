@@ -1,3 +1,4 @@
+import { isAntigravityAccountId } from "./antigravity-accounts";
 import { migrateGrokMultiAgents } from "./grok-migration";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -175,6 +176,21 @@ export class MultiAgentsService {
     });
     return { configs: this.configs(), runs, groups };
   }
+  private validateMembers(config: MultiAgentsConfig) {
+    for (const member of config.members) {
+      if (member.coreKind !== "acp") continue;
+      const { antigravityAccountId, antigravityModelId, grokModelId, grokAccountId } = member.runtimeConfig;
+      if (antigravityAccountId !== undefined || antigravityModelId !== undefined) {
+        if (!isAntigravityAccountId(antigravityAccountId)) throw new Error(`${member.name}: 请选择 Antigravity 账号。`);
+        if (!antigravityModelId?.trim()) throw new Error(`${member.name}: 请选择 Antigravity 模型。`);
+        if (grokModelId || grokAccountId) throw new Error(`${member.name}: 不能同时配置 Grok 和 Antigravity。`);
+      } else if (!grokModelId?.trim()) {
+        throw new Error(`${member.name}: 请选择 Grok 模型。`);
+      }
+    }
+    this.host.validateMember(config);
+  }
+
   saveConfig(raw: MultiAgentsConfig): MultiAgentsConfig {
     if (
       !raw ||
@@ -232,7 +248,7 @@ export class MultiAgentsService {
       members: raw.mode === "sessions" ? raw.members : [],
       agentKeys: raw.mode === "subagents" ? raw.agentKeys : [],
     });
-    this.host.validateMember(config);
+    this.validateMembers(config);
     this.db
       .prepare(
         "INSERT INTO multi_agents_configs VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json",
@@ -353,7 +369,7 @@ export class MultiAgentsService {
       throw new Error("成员会话不能递归启动 Multi-Agents。");
     const config = this.configs().find((value) => value.id === configId);
     if (!config) throw new Error("Multi-Agents 配置已删除，请重新选择。");
-    this.host.validateMember(config);
+    this.validateMembers(config);
     if (config.mode === "subagents") {
       const thread = this.host.thread(sourceThreadId);
       if (!["claude", "codex", "pi"].includes(thread?.coreKind ?? ""))

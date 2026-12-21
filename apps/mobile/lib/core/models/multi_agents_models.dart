@@ -44,6 +44,7 @@ class MultiAgentsMember {
     required this.coreKind,
     this.mainModel,
     this.grokModelId,
+    this.antigravityModelId,
   });
 
   factory MultiAgentsMember.fromJson(Map<String, dynamic> json) {
@@ -54,6 +55,7 @@ class MultiAgentsMember {
         ? Map<String, dynamic>.from(runtime['orchestrationSelection'] as Map)
         : const <String, dynamic>{};
     final rawMainModel = orchestration['mainModel'];
+    final antigravityModel = runtime['antigravityModelId'];
     final grokModel = runtime['grokModelId'] ?? runtime['cursorModelId'];
     return MultiAgentsMember(
       id: (json['id'] as String? ?? '').trim(),
@@ -67,6 +69,10 @@ class MultiAgentsMember {
               Map<String, dynamic>.from(rawMainModel),
             )
           : null,
+      antigravityModelId:
+          antigravityModel is String && antigravityModel.trim().isNotEmpty
+          ? antigravityModel.trim()
+          : null,
       grokModelId: grokModel is String && grokModel.trim().isNotEmpty
           ? grokModel.trim()
           : null,
@@ -79,11 +85,13 @@ class MultiAgentsMember {
   final String coreKind;
   final MultiAgentsModelRef? mainModel;
   final String? grokModelId;
+  final String? antigravityModelId;
 
   String get harnessLabel => switch (coreKind) {
     'codex' => 'Codex',
     'claude' => 'Claude Code',
     'pi' => 'π',
+    'acp' when antigravityModelId != null => 'Antigravity · ACP',
     'acp' => 'Grok · ACP',
     _ => coreKind,
   };

@@ -17,6 +17,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('ACP members distinguish Antigravity from Grok', () {
+    final member = MultiAgentsMember.fromJson({
+      'coreKind': 'acp',
+      'runtimeConfig': {'antigravityModelId': 'gemini-test'},
+    });
+    expect(member.harnessLabel, 'Antigravity · ACP');
+    expect(member.antigravityModelId, 'gemini-test');
+    expect(
+      MultiAgentsMember.fromJson({'coreKind': 'acp'}).harnessLabel,
+      'Grok · ACP',
+    );
+  });
+
   final parentThread = ThreadSummary.fromJson({
     'id': 'thr_parent',
     'title': 'Implement mobile Multi-Agents',

@@ -81,6 +81,13 @@
   max-width: 100%;
   align-items: center;
 }
+.multi-agents-antigravity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .multi-agents-model-field {
   display: flex;
   min-width: 0;

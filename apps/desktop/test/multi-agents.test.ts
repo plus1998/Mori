@@ -127,7 +127,7 @@ test("snapshot includes staged, unstaged and untracked changes without touching 
   expect(await fs.readFile(path.join(dir, "base.txt"), "utf8")).toBe("parent\n");
 });
 
-async function setup() {
+async function setup(initialConfig = config()) {
   const dir = await repo();
   // Put database outside the repository so it is never included in a snapshot.
   const dbDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-multi-agents-db-"));
@@ -166,7 +166,10 @@ async function setup() {
         workLocation: { mode: "isolated" as const, worktree: { worktreePath: child } as any },
       };
       threads.set(id, item);
-      started.push({ id, accountId: request.runtimeConfig.orchestrationSelection.mainModel.accountId });
+      item.coreKind = request.coreKind;
+      item.runtimeConfig = request.runtimeConfig;
+      started.push({ id, accountId: request.runtimeConfig.antigravityAccountId ??
+        request.runtimeConfig.orchestrationSelection.mainModel?.accountId });
     },
     resume: async (id: string, _prompt: string, key: string) => {
       if (id === "main" && notifyFails) throw new Error("offline");
@@ -184,7 +187,7 @@ async function setup() {
   };
   const service = new MultiAgentsService(new DatabaseSync(database), host);
   services.push(service);
-  service.saveConfig(config());
+  service.saveConfig(initialConfig);
   threads.get("main")!.runtimeConfig = normalizeThreadRuntimeConfig({ sessionMode: "agent" });
   const plan = {
     referenceId: "plan-1",
@@ -287,6 +290,36 @@ test("Agent references reject plan mode, stale configurations, missing native me
   })).rejects.toThrow("不能递归");
   service.disposeThread("main");
   await expect(service.tool("main", "multi_agents_start", args)).rejects.toThrow("明确 @ 引用");
+});
+
+test("Antigravity and Grok dispatch distinct ACP configurations into isolated sessions", async () => {
+  const team = config();
+  const [agy, grok] = team.members;
+  const accountId = "agy_00000000-0000-0000-0000-000000000001";
+  for (const member of team.members) {
+    member.coreKind = "acp";
+    delete member.runtimeConfig.orchestrationSelection!.mainModel;
+  }
+  agy!.runtimeConfig.antigravityAccountId = accountId;
+  agy!.runtimeConfig.antigravityModelId = "gemini-test";
+  grok!.runtimeConfig.grokModelId = "auto";
+  const { service, started, threads } = await setup(team);
+  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x"), task("y", "b")] });
+  await service.tick();
+  const children = started.map(({ id }) => threads.get(id)!);
+  expect(children.map(child => child.coreKind)).toEqual(["acp", "acp"]);
+  expect(children[0]!.runtimeConfig?.antigravityAccountId).toBe(accountId);
+  expect(children[0]!.runtimeConfig?.antigravityModelId).toBe("gemini-test");
+  expect(children[1]!.runtimeConfig?.grokModelId).toBe("auto");
+  expect(children[1]!.runtimeConfig?.antigravityAccountId).toBeUndefined();
+  agy!.runtimeConfig.grokModelId = "auto";
+  expect(() => service.saveConfig(team)).toThrow("不能同时配置");
+  delete agy!.runtimeConfig.grokModelId;
+  delete agy!.runtimeConfig.antigravityModelId;
+  expect(() => service.saveConfig(team)).toThrow("请选择 Antigravity 模型");
+  agy!.runtimeConfig.antigravityModelId = "gemini-test";
+  delete agy!.runtimeConfig.antigravityAccountId;
+  expect(() => service.saveConfig(team)).toThrow("请选择 Antigravity 账号");
 });
 
 test("independent accounts, bounded concurrency, dependency snapshots, result wake-up and explicit acceptance", async () => {

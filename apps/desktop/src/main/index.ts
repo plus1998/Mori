@@ -4662,11 +4662,7 @@ app
         if (config.mode !== "sessions") return;
         const settings = getModelSettingsSnapshot();
         for (const member of config.members) {
-          if (member.coreKind === "acp") {
-            if (member.runtimeConfig.antigravityAccountId) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
-            if (!member.runtimeConfig.grokModelId?.trim()) throw new Error(`${member.name}: 请选择 Grok 模型。`);
-            continue;
-          }
+          if (member.coreKind === "acp") continue;
           member.runtimeConfig = materializeThreadRuntimeConfig(settings, member.runtimeConfig);
           const mainModel = member.runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
           if (mainModel && isCodexLoginProvider(mainModel.providerId, settings.providers)) {
@@ -20853,7 +20849,6 @@ async function startNewThread(
   let parsedRuntimeConfig = projectRetiredSubagentPreset(parseThreadRuntimeConfigInput(payload.runtimeConfig), true);
   const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
   if (antigravityAccountId) {
-    if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
     if (parsedRuntimeConfig.sessionMode === "ask") throw new Error("Antigravity 不支持 Ask 模式。");
     const generation = await antigravityAccounts.assertReady(antigravityAccountId);
     if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;

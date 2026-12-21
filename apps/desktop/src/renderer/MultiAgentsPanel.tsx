@@ -21,7 +21,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/agent-orchestration";
-import type { ModelSettingsSnapshot, ThreadRuntimeConfig } from "../shared/ipc";
+import type { AntigravityAccountView, AntigravityModelCatalog, ModelSettingsSnapshot, ThreadRuntimeConfig } from "../shared/ipc";
 import type { ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import {
   MULTI_AGENTS_CHANGED,
@@ -89,6 +89,12 @@ function memberConfig(base: ThreadRuntimeConfig, model?: ModelRef): ThreadRuntim
   const next = structuredClone(base);
   delete next.resolvedOrchestrationSnapshot;
   delete next.mainAgentModelOverride;
+  delete next.grokAccountId;
+  delete next.grokModelId;
+  delete next.antigravityAccountId;
+  delete next.antigravityLoginGeneration;
+  delete next.antigravityModelId;
+  delete next.antigravityThinkingLevel;
   next.sessionMode = "agent";
   next.subagentEnabled = { explore: false, architect: false, coder: false, reviewer: false, tester: false };
   next.orchestrationSelection = {
@@ -99,8 +105,73 @@ function memberConfig(base: ThreadRuntimeConfig, model?: ModelRef): ThreadRuntim
   return next;
 }
 
-const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Grok · ACP" };
-const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "grok.ico" };
+const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Grok · ACP", antigravity: "Antigravity · ACP" };
+const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "grok.ico", antigravity: "gemini.png" };
+
+function memberHarness(member: MultiAgentsMember) {
+  return member.coreKind === "acp" && member.runtimeConfig.antigravityAccountId !== undefined
+    ? "antigravity"
+    : member.coreKind;
+}
+
+function AntigravityMemberPicker({ config, onChange }: {
+  config: ThreadRuntimeConfig;
+  onChange: (config: ThreadRuntimeConfig) => void;
+}) {
+  const { t } = useTranslation();
+  const [accounts, setAccounts] = useState<AntigravityAccountView[]>();
+  const [models, setModels] = useState<AntigravityModelCatalog["models"]>();
+  const [error, setError] = useState("");
+  const accountId = config.antigravityAccountId ?? "";
+  const connected = accounts?.some(account => account.id === accountId && account.connected);
+  useEffect(() => {
+    let disposed = false;
+    void window.eco!.listAntigravityAccounts().then(
+      result => { if (!disposed) setAccounts(result); },
+      reason => { if (!disposed) setError(String(reason)); },
+    );
+    return () => { disposed = true; };
+  }, []);
+  useEffect(() => {
+    if (!connected || !accountId) return;
+    let disposed = false;
+    void window.eco!.listAntigravityModels(accountId).then(
+      catalog => { if (!disposed) setModels(catalog.models); },
+      reason => { if (!disposed) setError(String(reason)); },
+    );
+    return () => { disposed = true; };
+  }, [accountId, connected]);
+  return (
+    <div className="multi-agents-antigravity">
+      <SettingsSelect aria-label={t("moriUi.assistant.selectAccount")} value={accountId}
+        onChange={event => {
+          setError("");
+          setModels(undefined);
+          onChange({ ...memberConfig(config), antigravityAccountId: event.target.value });
+        }}>
+        <option value="" disabled>{t("moriUi.assistant.selectAccount")}</option>
+        {accountId && accounts && !connected && <option disabled value={accountId}>{accountId} · {t("multiAgents.unavailable")}</option>}
+        {accounts?.filter(account => account.connected).map(account => (
+          <option key={account.id} value={account.id}>{account.name || account.id}</option>
+        ))}
+      </SettingsSelect>
+      {accounts && !accounts.some(account => account.connected) && <span>{t("multiAgents.signInAntigravity")}</span>}
+      <SettingsSelect aria-label={t("moriUi.assistant.selectModel")} value={config.antigravityModelId ?? ""}
+        disabled={!models?.length}
+        onChange={event => onChange({
+          ...memberConfig(config), antigravityAccountId: accountId, antigravityModelId: event.target.value,
+        })}>
+        <option value="" disabled>{t("moriUi.assistant.selectModel")}</option>
+        {config.antigravityModelId && !models?.some(model => model.id === config.antigravityModelId) && (
+          <option disabled value={config.antigravityModelId}>{config.antigravityModelId}{models && ' · ' + t("multiAgents.unavailable")}</option>
+        )}
+        {models?.map(model => <option key={model.id} value={model.id}>{model.displayName}</option>)}
+      </SettingsSelect>
+      {models?.length === 0 && <span>{t("multiAgents.noModels")}</span>}
+      {error && <span role="alert">{error}</span>}
+    </div>
+  );
+}
 
 function providerLabel(id: string, settings?: ModelSettingsSnapshot) {
   if (id === "openai") return "ChatGPT Login";
@@ -131,7 +202,7 @@ function MemberEditor({
   return (
     <section className="multi-agents-member" aria-label={t("multiAgents.memberConfiguration", { name: member.name || t("multiAgents.unnamedMember") })}>
       <header className="multi-agents-member-header">
-        <img src={`./agent-icons/${harnessIcons[member.coreKind]}`} alt="" aria-hidden />
+        <img src={`./agent-icons/${harnessIcons[memberHarness(member)]}`} alt="" aria-hidden />
         <h3>{member.name || t("multiAgents.unnamedMember")}</h3>
         <SettingsButton variant="ghost" onClick={onDuplicate} disabled={duplicateDisabled}
           aria-label={t("multiAgents.duplicateMemberName", { name: member.name })}
@@ -169,18 +240,20 @@ function MemberEditor({
                 {...controlProps}
                 variant="inline"
                 aria-label={t("multiAgents.memberHarness")}
-                value={member.coreKind}
+                value={memberHarness(member)}
                 onChange={(event) => {
                   const runtimeConfig = memberConfig(member.runtimeConfig);
-                  if (event.target.value === "acp") runtimeConfig.grokModelId = "auto";
+                  const kind = event.target.value as keyof typeof harnessLabels;
+                  if (kind === "antigravity") runtimeConfig.antigravityAccountId = "";
+                  if (kind === "acp") runtimeConfig.grokModelId = "auto";
                   onChange({
                     ...member,
-                    coreKind: event.target.value as MultiAgentsMember["coreKind"],
+                    coreKind: kind === "antigravity" ? "acp" : kind,
                     runtimeConfig,
                   });
                 }}
               >
-                {(["codex", "claude", "pi", "acp"] as const).map((kind) => (
+                {(["codex", "claude", "pi", "acp", "antigravity"] as const).map((kind) => (
                   <option key={kind} value={kind}>
                     {harnessLabels[kind]}
                   </option>
@@ -199,7 +272,10 @@ function MemberEditor({
           stackControlOnNarrow
           control={(controlProps) => (
             <div ref={anchor} className="multi-agents-model-field" {...controlProps}>
-              {member.coreKind === "acp" ? (
+              {memberHarness(member) === "antigravity" ? (
+                <AntigravityMemberPicker config={member.runtimeConfig}
+                  onChange={runtimeConfig => onChange({ ...member, runtimeConfig })} />
+              ) : member.coreKind === "acp" ? (
                 <SettingsInput
                   aria-label={t("multiAgents.grokModel")}
                   value={member.runtimeConfig.grokModelId ?? "auto"}
@@ -301,8 +377,10 @@ export function MultiAgentsSettingsPanel({
   }, []);
   const agentOptions = multiAgentsNativeChoices(nativeRosterLoading ? undefined : nativeRoster);
   const missingKeys = draft?.mode === "subagents" ? draft.agentKeys.filter(key => !agentOptions.has(key)) : [];
-  const canSave = draft?.mode !== "subagents" ||
-    (!nativeRosterLoading && Boolean(nativeRoster) && draft.agentKeys.length > 0 && !missingKeys.length);
+  const canSave = draft?.mode === "sessions"
+    ? draft.members.every(member => memberHarness(member) !== "antigravity" ||
+        Boolean(member.runtimeConfig.antigravityAccountId && member.runtimeConfig.antigravityModelId))
+    : Boolean(draft && !nativeRosterLoading && nativeRoster && draft.agentKeys.length > 0 && !missingKeys.length);
   const addMember = () => {
     if (!draft || !baseConfig) return;
     const member: MultiAgentsMember = {
@@ -833,7 +911,7 @@ export function MultiAgentsRunPanel({
                       >
                         <div className="multi-agents-task-heading">
                           {member && (
-                            <img src={`./agent-icons/${harnessIcons[member.coreKind]}`} alt="" aria-hidden />
+                            <img src={`./agent-icons/${harnessIcons[memberHarness(member)]}`} alt="" aria-hidden />
                           )}
                           <strong>{task.title}</strong>
                           {task.threadId && onNavigate && !isCurrentTask && (
@@ -854,7 +932,7 @@ export function MultiAgentsRunPanel({
                             <span className="multi-agents-current-session">{t("multiAgents.currentSession")}</span>
                           )}
                           {member?.name && <span>{member.name}</span>}
-                          {member && <span>{harnessLabels[member.coreKind]}</span>}
+                          {member && <span>{harnessLabels[memberHarness(member)]}</span>}
                           <span>{t("multiAgents.attempt", { attempt: task.attempt })}</span>
                           {integrated && (
                             <span className="multi-agents-integrated">
@@ -863,6 +941,11 @@ export function MultiAgentsRunPanel({
                             </span>
                           )}
                         </div>
+                        {member?.coreKind === "acp" && (
+                          <p className="multi-agents-task-model">
+                            {member.runtimeConfig.antigravityModelId ?? member.runtimeConfig.grokModelId}
+                          </p>
+                        )}
                         {model && (
                           <p className="multi-agents-task-model">
                             {providerLabel(model.providerId)} · {model.modelId}

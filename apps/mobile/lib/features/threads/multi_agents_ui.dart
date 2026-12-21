@@ -972,11 +972,8 @@ class _TaskFlowCard extends StatelessWidget {
     final eco = ecoColors(context);
     final l10n = context.l10n;
     final model = task.model ?? member?.mainModel;
-    final modelLabel = model != null
-        ? model.displayLabel
-        : (member?.grokModelId?.isNotEmpty == true
-              ? member!.grokModelId!
-              : null);
+    final modelLabel =
+        model?.displayLabel ?? member?.antigravityModelId ?? member?.grokModelId;
     final specKey = '${task.id}:spec';
     final historyKey = '${task.id}:history';
     final resultKey = '${task.id}:result';
