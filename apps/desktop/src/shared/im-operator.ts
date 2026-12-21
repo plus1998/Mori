@@ -160,7 +160,7 @@ export interface TriageState {
     batchId: string;
     combinedText: string;
     attachmentSummary: string[];
-    groupContext?: { mentionedBot: boolean; recentMessages: string[]; quotedText?: string };
+    groupContext?: { mentionedBot: boolean; recentMessages: string[]; imageSourceId?: string; quotedText?: string };
     isReplyToActiveDispatch?: {
       dispatchId: string;
       projectPath: string;

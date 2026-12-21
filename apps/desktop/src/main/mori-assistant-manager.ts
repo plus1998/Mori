@@ -73,7 +73,7 @@ import { SubtaskReportBlocked } from "./mori-assistant-subtasks";
 import { type MoriAssistantDeps, MoriAssistantService, QUIET_FOLLOW_UP_REPLY, SCHEDULED_FOLLOW_UP_PREFIX } from "./mori-assistant-service";
 import type { McpStore } from "./mcp-store";
 import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
-import type { PromptImageAttachment } from "../shared/ipc";
+import { detectInboundImageMediaType } from "./inbound-image";
 import {
   isPromptImageAttachmentRecord,
   PromptImageFileStore,
@@ -135,7 +135,6 @@ export interface MoriAssistantManagerDeps {
     assistantId: string;
     assistantKind: "personal" | "work";
     paths: AssistantPaths;
-    getAssistantSettings: () => MoriAssistantSettings;
     /** Exclude other assistant sessions from conversation history search. */
     isOtherAssistantSession: (threadId: string) => boolean;
   }) => Omit<
@@ -321,7 +320,6 @@ export class MoriAssistantManager {
       assistantId: profile.id,
       assistantKind: profile.kind,
       paths,
-      getAssistantSettings: () => service.settings,
       isOtherAssistantSession: (threadId) => this.isOtherAssistantSession(profile.id, threadId),
     });
 
@@ -334,6 +332,11 @@ export class MoriAssistantManager {
       defaultFeishuChannelId,
       dataDir: this.deps.dataDir,
       dbPath: paths.storeDbPath,
+      imOnlyApprovals: true,
+      colleagueHome: path.join(paths.rootDir, "colleague-sessions"),
+      prepareColleagueSession: () => service.prepareColleagueSession(),
+      configuredAssistantModel: () => service.settings.agent === "cursor" ? service.settings.cursorModel
+        : service.settings.agent === "antigravity" ? service.settings.agyModel : service.settings.model,
       knowledgeDir: paths.knowledgeDir,
       projectScopeMode: () => service.settings.projectScopeMode,
       getRoutingMode: () => service.settings.routingMode,
@@ -356,7 +359,7 @@ export class MoriAssistantManager {
             },
           }
         : {}),
-      runOwnerOperator: async ({ batch, triageRun, message, principal }) => {
+      runOwnerOperator: async ({ batch, triageRun, message, principal, singleApprovalId }) => {
         if (!service.settings.enabled) {
           throw new Error(`助理「${service.settings.name}」尚未启用，请先在桌面端启用该助理。`);
         }
@@ -392,7 +395,7 @@ export class MoriAssistantManager {
         const canAttachHistory = message.platform === "feishu" && !batch.attachments.length &&
           !message.rawMeta.parentId && !message.rawMeta.quotedMessageId &&
           ["antigravity", "cursor", "codex"].includes(service.settings.agent);
-        const { lines: recentChatLines, images: historyImages, mentionCandidateIds } = operator.buildRecentChatContext({
+        const { lines: recentChatLines, images: historyImages, mentionCandidateIds } = singleApprovalId ? { lines: [], images: [], mentionCandidateIds: [] } : operator.buildRecentChatContext({
           channelId: message.channelId,
           chatId: message.address.chatId,
           ...(canAttachHistory ? {
@@ -574,7 +577,7 @@ export class MoriAssistantManager {
           ...(message.senderPlatformId ? { senderPlatformId: message.senderPlatformId } : {}),
           senderDisplayName,
           senderIsOwner: principal.role === "owner",
-          ...(message.platform === "feishu" && message.address.chatType === "direct" &&
+          ...(!singleApprovalId && message.platform === "feishu" && message.address.chatType === "direct" &&
               !quotedMessageId && !isPureMergeForward && !batch.attachments.length &&
               mentionCandidateIds.length === 0 && batch.combinedText.trim() && {
             standaloneFeishuText: true as const,
@@ -590,7 +593,9 @@ export class MoriAssistantManager {
           ...(recalledMemoryLines.length > 0 ? { recalledMemoryCount: recalledMemoryLines.length } : {}),
           ...(recalledKnowledgeLines.length > 0 ? { recalledKnowledgeCount: recalledKnowledgeLines.length } : {}),
         };
-        const chatKey = `${message.channelId}::${message.address.chatId}`;
+        const chatKey = singleApprovalId ? JSON.stringify(["single-approval", message.channelId, singleApprovalId]) : message.address.inThread
+          ? JSON.stringify([message.channelId, message.address.chatId, message.address.threadKey])
+          : `${message.channelId}::${message.address.chatId}`;
         const sessionTitle =
           message.address.chatType === "group"
             ? `飞书群 · ${chatName || message.address.chatId}`
@@ -607,7 +612,7 @@ export class MoriAssistantManager {
               : isPureMergeForward
                 ? "[飞书合并转发消息（读取失败）]"
                 : "[飞书消息]");
-        if (message.platform === "feishu" && !batch.attachments.length) {
+        if (!singleApprovalId && message.platform === "feishu" && !batch.attachments.length) {
           const handled = await service.directFeishuSubtask(targetThreadId, imMeta, displayBody, commandId, quotedMessageId ? quotedText : undefined);
           if (handled) return handled;
         }
@@ -1651,15 +1656,4 @@ function buildWorkTrackerFollowUpPrompt(
     "",
     ...blocks,
   ].join("\n");
-}
-
-function detectInboundImageMediaType(bytes: Buffer): PromptImageAttachment["mediaType"] {
-  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
-  if (bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
-  const gifHeader = bytes.toString("latin1", 0, 6);
-  if (gifHeader === "GIF87a" || gifHeader === "GIF89a") return "image/gif";
-  if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
-    return "image/webp";
-  }
-  throw new Error("飞书图片格式无法识别；目前支持 JPEG、PNG、GIF 和 WebP。");
 }

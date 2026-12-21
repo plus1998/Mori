@@ -80,6 +80,7 @@ function createTestManager(
   dataDir: string,
   adapterHandles: Map<string, MockFeishuAdapterHandle>,
   botIdByAppId: Record<string, { openId: string; name: string }>,
+  withProvider = false,
 ) {
   const convDb = new DatabaseSync(path.join(dataDir, "conversations.sqlite"));
   const conversations = new ConversationStore(convDb);
@@ -108,7 +109,7 @@ function createTestManager(
             throw new Error("not used");
           },
         }) as never,
-      executable: () => undefined,
+      executable: () => withProvider ? "codex" : undefined,
       resolveSystemProxy: async () => ({ mode: "direct" }),
       invoke: async (channel, args) => {
         if (channel !== "thread:start") return {};
@@ -127,8 +128,9 @@ function createTestManager(
       modelSettings: () => ({}),
       manageModels: async () => ({}),
       defaultScheduleProfile: () => ({ coreKind: "codex", runtimeConfig: {} as never }),
-      customProviders: () => [],
+      customProviders: () => withProvider ? [{ id: "test", name: "Test", models: [] }] : [],
       prepareCustomProvider: async () => {
+        if (withProvider) return { providerId: "test", apiCompat: "anthropic", gatewayBaseUrl: "http://127.0.0.1:1" };
         throw new Error("not used");
       },
       currentProject: () => undefined,
@@ -937,6 +939,43 @@ test("跟进巡检触发助理失败时，飞书与微信渠道收到脱敏失�
     expect(wechatSent).toHaveLength(1);
     expect(wechatSent[0]).toContain("W-002");
     expect(wechatSent[0]).toContain("Bad Gateway");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("同事会话随工作助理切换引擎和模型，不能沿用旧会话或替换不支持的引擎", async () => {
+  const dataDir = makeTempDir("mori-work-engine-");
+  const { manager } = createTestManager(dataDir, new Map(), {}, true);
+  try {
+    await manager.initialize();
+    const work = await manager.createWorkAssistant({ name: "林莹", templateId: "developer" });
+    const { service } = manager.requireInstance(work.id);
+    const host = {
+      restricted: { instructions: "仅限本群", verify() {} },
+      cwd: dataDir, tools: [], onText() {}, onActivity() {}, callTool: async () => ({}),
+    };
+    let previous: Awaited<ReturnType<typeof service.prepareColleagueSession>> | undefined;
+    for (const agent of ["codex", "claude", "pi", "cursor", "antigravity"] as const) {
+      service.store.state.settings = {
+        ...service.settings, enabled: true, agent, modelSource: "custom", providerId: "test", model: agent + "-model",
+      };
+      const prepared = await service.prepareColleagueSession();
+      expect(prepared.settings.model).toBe(agent + "-model");
+      expect(prepared.current()).toBe(true);
+      expect(prepared.binding).not.toBe(previous?.binding);
+      if (previous) expect(previous.current()).toBe(false);
+      previous = prepared;
+      const creating = prepared.create(host, dataDir, () => {});
+      if (agent === "cursor" || agent === "antigravity") {
+        await expect(creating).rejects.toThrow("无法隔离");
+      } else {
+        const session = await creating;
+        expect(session.constructor.name).toBe(agent === "codex" ? "MoriAssistantRuntime" : "AssistantSdkSession");
+        await session.close();
+      }
+    }
   } finally {
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

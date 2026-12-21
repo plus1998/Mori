@@ -687,7 +687,6 @@ import { resolveApprovalModelRoute } from "./approval-model-route";
 import { resolveTriageModelRoute } from "./operator-triage-model-route";
 import { transcribeAsr } from "./asr-client";
 import { type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
-import { resolveReceptionRoute } from "./operator-reception-route";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
 import { BackgroundTerminalTaskRegistry } from "./background-terminal-tasks";
 import { createStartupScriptStore, type StartupScriptStore } from "./startup-script-store";
@@ -11412,7 +11411,7 @@ async function registerIpcHandlers(): Promise<void> {
         return result.canceled ? undefined : result.filePaths[0];
       },
     },
-    createOperatorBaseDeps: ({ assistantId, getAssistantSettings }) => ({
+    createOperatorBaseDeps: ({ assistantId }) => ({
       secretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
       desktopProjects: () => desktopProjects ?? [],
       listThreads: () =>
@@ -11583,9 +11582,6 @@ async function registerIpcHandlers(): Promise<void> {
         return options;
       },
       resolveTriageModelRoute: (selection) => resolveTriageModelRoute(selection, providerStore),
-      resolveAuxiliaryChatRoute: policy => resolveReceptionRoute(
-        providerStore, getAssistantSettings(), policy.dispatchDefaults, workflowSettingsStore.get().defaultAuxiliaryModel,
-      ),
       projectDispatch: {
         startProjectThread: async (request) => {
           const baseConfig = buildTaskRuntimeDefaults(request.coreKind, request.workspacePath);
