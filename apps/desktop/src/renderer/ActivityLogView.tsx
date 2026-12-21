@@ -6970,12 +6970,36 @@ function UserPromptBlock({
   const [editLoading, setEditLoading] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | undefined>();
-  const [lightboxImage, setLightboxImage] = useState<{
-    image: PromptImagePreview;
-    alt: string;
-    label: string;
+  const [lightboxTarget, setLightboxTarget] = useState<{
+    id: string;
+    source: "images" | "edit";
   } | null>(null);
-  const closeLightbox = useCallback(() => setLightboxImage(null), []);
+  const closeLightbox = useCallback(() => setLightboxTarget(null), []);
+  const lightboxSourceImages = lightboxTarget?.source === "edit" ? editImages : images;
+  const lightboxPreviewImages = useMemo(
+    () => lightboxSourceImages.filter((entry) => Boolean(entry.contentRef || entry.data)),
+    [lightboxSourceImages],
+  );
+  const lightboxIndex = lightboxTarget
+    ? lightboxPreviewImages.findIndex((entry) => entry.id === lightboxTarget.id)
+    : -1;
+  const lightboxImage = lightboxIndex >= 0 ? lightboxPreviewImages[lightboxIndex] : undefined;
+  const lightboxNumber = lightboxImage ? lightboxSourceImages.indexOf(lightboxImage) + 1 : 0;
+  const lightboxNavigation =
+    lightboxImage && lightboxPreviewImages.length > 1
+      ? {
+          index: lightboxIndex,
+          count: lightboxPreviewImages.length,
+          onPrevious: () => {
+            const prev = lightboxPreviewImages[lightboxIndex - 1];
+            if (prev && lightboxTarget) setLightboxTarget({ id: prev.id, source: lightboxTarget.source });
+          },
+          onNext: () => {
+            const next = lightboxPreviewImages[lightboxIndex + 1];
+            if (next && lightboxTarget) setLightboxTarget({ id: next.id, source: lightboxTarget.source });
+          },
+        }
+      : undefined;
   const canEdit = Boolean(
     allowUserMessageRewrite && rewindTarget && onLoadUserMessageEdit && onRewriteUserMessage,
   );
@@ -7245,7 +7269,7 @@ function UserPromptBlock({
                     <button
                       type="button"
                       className="run-log-user-prompt-edit-attachment-preview"
-                      onClick={() => setLightboxImage({ image, alt, label: openLabel })}
+                      onClick={() => setLightboxTarget({ id: image.id, source: "edit" })}
                       aria-label={openLabel}
                       disabled={editLoading || editSaving}
                     >
@@ -7358,7 +7382,7 @@ function UserPromptBlock({
                             image={image}
                             index={index}
                             contextKey={imageContextKey}
-                            onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                            onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
                           />
                         ))}
                       </div>
@@ -7386,7 +7410,7 @@ function UserPromptBlock({
                     image={image}
                     index={index}
                     contextKey={imageContextKey}
-                    onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                    onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
                   />
                 ))}
               </div>
@@ -7449,9 +7473,10 @@ function UserPromptBlock({
 
       {lightboxImage ? (
         <PromptImageLightbox
-          image={lightboxImage.image}
-          alt={lightboxImage.alt}
-          label={lightboxImage.label}
+          image={lightboxImage}
+          alt={i18n.t("activity.userImageAlt", { count: lightboxNumber })}
+          label={i18n.t("activity.userImageOpen", { count: lightboxNumber })}
+          {...(lightboxNavigation ? { navigation: lightboxNavigation } : {})}
           onClose={closeLightbox}
         />
       ) : null}

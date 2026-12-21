@@ -460,16 +460,45 @@
 
 .codex-pool-window-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
-.codex-pool-window-heading > span {
+.codex-pool-window-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.codex-pool-window-label-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.codex-pool-group-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.codex-pool-group-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
+[data-theme="dark"] .codex-pool-group-icon[data-vendor="gpt"] {
+  filter: brightness(0) invert(1);
+  opacity: 0.88;
 }
 
 .codex-pool-window-heading strong {

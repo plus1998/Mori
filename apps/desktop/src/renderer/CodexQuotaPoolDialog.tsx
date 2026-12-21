@@ -1,4 +1,4 @@
-import type { AcpModelOption } from "../shared/acp-model-vendor";
+import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import { antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota } from "../shared/operator-dispatch-quota";
 import { rankPoolAccounts } from "./quota-recommendation";
@@ -56,6 +56,8 @@ function antigravityQuotaKey(account: Pick<AntigravityAccountView, "id" | "login
 interface MeterWindow {
   id: string;
   label: string;
+  displayLabel?: string | undefined;
+  vendorIcons?: readonly AcpModelVendor[] | undefined;
   remaining: number;
   resetAt?: number | undefined;
   fetchedAt: number;
@@ -63,7 +65,22 @@ interface MeterWindow {
   showUnknownReset?: boolean | undefined;
 }
 
-function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; now: number }) {
+export function resolveAntigravityQuotaGroupVendors(group: string): AcpModelVendor[] {
+  const text = group.trim().toLowerCase();
+  const vendors: AcpModelVendor[] = [];
+  if (text.includes("gemini") || text.includes("gemma") || text.includes("google")) {
+    vendors.push("google");
+  }
+  if (text.includes("claude") || text.includes("anthropic")) {
+    vendors.push("anthropic");
+  }
+  if (text.includes("gpt") || text.includes("openai") || text.includes("chatgpt")) {
+    vendors.push("gpt");
+  }
+  return vendors;
+}
+
+export function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; now: number }) {
   const { t, i18n } = useTranslation();
   const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   return (
@@ -82,10 +99,26 @@ function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; 
         const resetDate = window.resetAt === undefined ? undefined : new Date(window.resetAt);
         const hasValidReset = Boolean(resetDate && Number.isFinite(resetDate.getTime()));
         const due = window.resetAt !== undefined && window.fetchedAt < window.resetAt && window.resetAt <= now;
+        const visibleLabel = window.displayLabel ?? window.label;
         return (
           <span className="codex-pool-window" data-level={level} key={window.id}>
             <span className="codex-pool-window-heading">
-              <span title={window.label}>{window.label}</span>
+              <span className="codex-pool-window-label" title={window.label}>
+                {window.vendorIcons?.length ? (
+                  <span className="codex-pool-group-icons" aria-hidden="true">
+                    {window.vendorIcons.map((vendor) => (
+                      <img
+                        key={vendor}
+                        className="codex-pool-group-icon"
+                        data-vendor={vendor}
+                        src={ACP_MODEL_VENDOR_ICONS[vendor]}
+                        alt=""
+                      />
+                    ))}
+                  </span>
+                ) : null}
+                <span className="codex-pool-window-label-text">{visibleLabel}</span>
+              </span>
               <strong data-level={level}>{formattedPercent}%</strong>
             </span>
             <span
@@ -172,24 +205,28 @@ function buildCodexMeterWindows(quota: OpenAIAccountQuota, t: ReturnType<typeof 
   });
 }
 
-function buildAntigravityMeterWindows(
+export function buildAntigravityMeterWindows(
   quota: AntigravityAccountQuota,
   t: ReturnType<typeof useTranslation>["t"],
 ): MeterWindow[] {
-  return sortAntigravityQuotaBuckets(quota.windows).map((bucket) => ({
-    id: bucket.id,
-    label: `${bucket.group} · ${
+  return sortAntigravityQuotaBuckets(quota.windows).map((bucket) => {
+    const periodLabel =
       bucket.window === "weekly"
         ? t("settings.openaiAccounts.weeklyQuota")
         : bucket.window === "5h"
           ? t("settings.openaiAccounts.windowHours", { count: 5 })
-          : bucket.name
-    }`,
-    remaining: Math.round(bucket.remainingFraction * 100),
-    resetAt: bucket.resetAt,
-    fetchedAt: quota.fetchedAt,
-    showUnknownReset: true,
-  }));
+          : bucket.name;
+    const vendorIcons = resolveAntigravityQuotaGroupVendors(bucket.group);
+    return {
+      id: bucket.id,
+      label: `${bucket.group} · ${periodLabel}`,
+      ...(vendorIcons.length > 0 ? { displayLabel: periodLabel, vendorIcons } : {}),
+      remaining: Math.round(bucket.remainingFraction * 100),
+      resetAt: bucket.resetAt,
+      fetchedAt: quota.fetchedAt,
+      showUnknownReset: true,
+    };
+  });
 }
 
 export interface CodexQuotaPoolDialogProps {

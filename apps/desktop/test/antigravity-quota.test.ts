@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createElement } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AntigravityAccounts,
   buildAntigravityQuotaArgs,
@@ -19,6 +20,11 @@ import {
   AntigravityQuotaPopoverBody,
   resolveDefaultAntigravityQuotaTab,
 } from "../src/renderer/AntigravityQuotaControl";
+import {
+  QuotaMeterWindows,
+  buildAntigravityMeterWindows,
+  resolveAntigravityQuotaGroupVendors,
+} from "../src/renderer/CodexQuotaPoolDialog";
 import { renderLocalized } from "./i18n-test";
 
 const quotaOutput = (remaining: unknown = 0.9988) => JSON.stringify({
@@ -803,4 +809,51 @@ test("refreshQuotaAfterUsage enforces 3-minute cooldown, uses warm ACP only, and
     else process.env.PATH = previousPath;
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test("quota pool renders vendor icons instead of long group names for Antigravity windows", () => {
+  expect(resolveAntigravityQuotaGroupVendors("Gemini Models")).toEqual(["google"]);
+  expect(resolveAntigravityQuotaGroupVendors("Claude and GPT models")).toEqual(["anthropic", "gpt"]);
+  expect(resolveAntigravityQuotaGroupVendors("Claude Models")).toEqual(["anthropic"]);
+  expect(resolveAntigravityQuotaGroupVendors("GPT Models")).toEqual(["gpt"]);
+  expect(resolveAntigravityQuotaGroupVendors("Custom Pool")).toEqual([]);
+
+  const fetchedAt = Date.parse("2026-12-21T07:51:47Z");
+  const quota = {
+    fetchedAt,
+    windows: [
+      { id: "gemini-5h", group: "Gemini Models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 1 },
+      { id: "gemini-weekly", group: "Gemini Models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.46 },
+      { id: "3p-5h", group: "Claude and GPT models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 1 },
+      { id: "3p-weekly", group: "Claude and GPT models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.69 },
+      { id: "custom-5h", group: "Custom Pool", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 0.5 },
+    ],
+  };
+
+  let windows: ReturnType<typeof buildAntigravityMeterWindows> = [];
+  function CaptureWindows() {
+    const { t } = useTranslation();
+    windows = buildAntigravityMeterWindows(quota, t);
+    return createElement(QuotaMeterWindows, { windows, now: fetchedAt });
+  }
+  const html = renderLocalized(createElement(CaptureWindows), "zh-CN");
+  expect(windows[0]?.displayLabel).toBe("5 小时额度");
+  expect(windows[0]?.label).toBe("Gemini Models · 5 小时额度");
+  expect(windows[0]?.vendorIcons).toEqual(["google"]);
+  expect(windows[2]?.displayLabel).toBe("5 小时额度");
+  expect(windows[2]?.label).toBe("Claude and GPT models · 5 小时额度");
+  expect(windows[2]?.vendorIcons).toEqual(["anthropic", "gpt"]);
+  expect(windows[4]?.displayLabel).toBeUndefined();
+  expect(windows[4]?.vendorIcons).toBeUndefined();
+  expect(windows[4]?.label).toBe("Custom Pool · 5 小时额度");
+  expect(html).toContain('src="./agent-icons/gemini.png"');
+  expect(html).toContain('src="./agent-icons/claude-code.ico"');
+  expect(html).toContain('src="./agent-icons/codex.ico"');
+  expect(html).toContain('title="Gemini Models · 5 小时额度"');
+  expect(html).toContain('title="Claude and GPT models · 5 小时额度"');
+  expect(html).toContain('aria-label="Claude and GPT models · 5 小时额度"');
+  expect(html).toContain('<span class="codex-pool-window-label-text">5 小时额度</span>');
+  expect(html).toContain('<span class="codex-pool-window-label-text">周额度</span>');
+  expect(html).toContain('<span class="codex-pool-window-label-text">Custom Pool · 5 小时额度</span>');
+  expect(html).not.toContain('<span class="codex-pool-window-label-text">Claude and GPT models · 5 小时额度</span>');
 });
