@@ -519,7 +519,7 @@ export function ComposerQuotaSuggestion({ pools, provider, currentId, antigravit
   const { recommended } = useQuotaPoolData(pools, provider, false, antigravityModel, true);
   const [dismissed, setDismissed] = useState<string>();
   if (!recommended || recommended.id === currentId || recommended.id === dismissed) return null;
-  const name = ("email" in recommended && recommended.email) || recommended.name;
+  const name = recommended.name;
   return createPortal(
     <div className="composer-quota-bubble">
       <button
