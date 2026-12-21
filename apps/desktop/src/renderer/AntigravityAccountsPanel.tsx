@@ -12,6 +12,7 @@ import { isCloakBrowserReadyForAccount, useCloakBrowserState } from "./cloakbrow
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
+import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import type { AntigravityAccountInput, AntigravityAccountQuota, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
 import {
@@ -508,14 +509,14 @@ export function AntigravityAccountsPanel({
                 {quotaState && (
                   <div className="codex-account-quotas">
                     <AccountQuotaSummary
-                      windows={quota?.windows.map(bucket => ({
+                      windows={quota ? sortAntigravityQuotaBuckets(quota.windows).map(bucket => ({
                         id: bucket.id,
                         label: `${bucket.group} · ${bucket.window === "weekly"
                           ? t("settings.openaiAccounts.weeklyQuota")
                           : bucket.window === "5h" ? t("settings.openaiAccounts.windowHours", { count: 5 }) : bucket.name}`,
                         usedPercent: (1 - bucket.remainingFraction) * 100,
                         resetAt: bucket.resetAt,
-                      }))}
+                      })) : undefined}
                       fetchedAt={quota?.fetchedAt}
                       loading={quotaState.loading}
                       error={quotaState.loading === false ? quotaState.error : undefined}

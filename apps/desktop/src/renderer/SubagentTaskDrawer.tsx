@@ -10,6 +10,8 @@ import {
   Play,
   Bot,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   Copy,
   ExternalLink,
@@ -653,17 +655,55 @@ function PlanDetailPanel({ plan }: { plan: ThreadPendingPlan }) {
   );
 }
 
-function ImageDisplayArtifactDetail({ artifact, onDelete }: {
+function isImageDisplayLightboxItem(artifact: ImageDisplayArtifact): boolean {
+  return !artifact.mimeType.startsWith("video/") && !artifact.mimeType.startsWith("audio/");
+}
+
+export function ImageDisplayArtifactDetail({
+  artifact,
+  artifacts = [artifact],
+  onNavigate,
+  onDelete,
+}: {
   artifact: ImageDisplayArtifact;
+  artifacts?: readonly ImageDisplayArtifact[];
+  onNavigate?: (toArtifactId: string) => void;
   onDelete?: (artifactId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  const detailRef = useRef<HTMLElement>(null);
   const [src, setSrc] = useState<string>();
   const [fileName, setFileName] = useState<string>();
   const [filePath, setFilePath] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const closeLightbox = useCallback(() => setLightboxOpen(false), []);
+  const isLightboxable = isImageDisplayLightboxItem(artifact);
+  const activeIndex = artifacts.findIndex((item) => item.id === artifact.id);
+  const canNavigate = Boolean(onNavigate) && activeIndex >= 0 && artifacts.length > 1;
+  const previousArtifact = canNavigate ? artifacts[activeIndex - 1] : undefined;
+  const nextArtifact = canNavigate ? artifacts[activeIndex + 1] : undefined;
+  const lightboxArtifacts = useMemo(() => artifacts.filter(isImageDisplayLightboxItem), [artifacts]);
+  const lightboxIndex = lightboxArtifacts.findIndex((item) => item.id === artifact.id);
+  const lightboxNavigation =
+    onNavigate && lightboxIndex >= 0 && lightboxArtifacts.length > 1
+      ? {
+          index: lightboxIndex,
+          count: lightboxArtifacts.length,
+          onPrevious: () => {
+            const prev = lightboxArtifacts[lightboxIndex - 1];
+            if (prev) onNavigate(prev.id);
+          },
+          onNext: () => {
+            const next = lightboxArtifacts[lightboxIndex + 1];
+            if (next) onNavigate(next.id);
+          },
+        }
+      : undefined;
+
+  useEffect(() => {
+    if (!isLightboxable) setLightboxOpen(false);
+  }, [isLightboxable]);
 
   useEffect(() => {
     let cancelled = false;
@@ -672,7 +712,6 @@ function ImageDisplayArtifactDetail({ artifact, onDelete }: {
     setFileName(undefined);
     setFilePath(undefined);
     setLoadError(undefined);
-    setLightboxOpen(false);
     if (!window.eco?.readImageDisplay) {
       setLoadError(t("activity.imageDisplay.error.bridgeUnavailable"));
       return;
@@ -732,8 +771,56 @@ function ImageDisplayArtifactDetail({ artifact, onDelete }: {
     });
   }, [filePath]);
 
+  const navigateTo = useCallback(
+    (target: ImageDisplayArtifact | undefined, keepContainerFocus = false) => {
+      if (!target || !onNavigate) return;
+      if (keepContainerFocus) {
+        detailRef.current?.focus({ preventScroll: true });
+      }
+      onNavigate(target.id);
+    },
+    [onNavigate],
+  );
+
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (
+        !canNavigate ||
+        lightboxOpen ||
+        event.defaultPrevented ||
+        event.nativeEvent.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          'input, textarea, select, video, audio, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"], [role="menu"]',
+        )
+      ) {
+        return;
+      }
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const target = event.key === "ArrowLeft" ? previousArtifact : nextArtifact;
+      const inMediaStage =
+        event.target instanceof Element && Boolean(event.target.closest(".image-artifact-gallery--display"));
+      navigateTo(target, inMediaStage);
+    },
+    [canNavigate, lightboxOpen, previousArtifact, nextArtifact, navigateTo],
+  );
+
   return (
-    <section className="image-artifact-detail image-artifact-detail--display">
+    <section
+      ref={detailRef}
+      className="image-artifact-detail image-artifact-detail--display"
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+    >
       <header>
         <div className="image-artifact-detail-heading">
           <p className="image-artifact-detail-title" title={title}>
@@ -766,13 +853,53 @@ function ImageDisplayArtifactDetail({ artifact, onDelete }: {
           />
         </div>
       ) : null}
-      {lightboxOpen && src ? (
+      {canNavigate ? (
+        <nav className="image-artifact-nav" aria-label={t("imageGallery.keyboardHint")}>
+          <button
+            type="button"
+            onClick={() => navigateTo(previousArtifact, activeIndex === 1)}
+            disabled={!previousArtifact}
+            aria-label={t("imageGallery.previous")}
+            title={`${t("imageGallery.previous")} (←)`}
+            aria-keyshortcuts="ArrowLeft"
+          >
+            <ChevronLeft size={15} aria-hidden />
+          </button>
+          <span
+            className="image-artifact-nav-position"
+            role="status"
+            aria-label={t("imageGallery.position", {
+              current: activeIndex + 1,
+              total: artifacts.length,
+            })}
+          >
+            {activeIndex + 1}
+            <span aria-hidden> / </span>
+            {artifacts.length}
+          </span>
+          <button
+            type="button"
+            onClick={() => navigateTo(nextArtifact, activeIndex === artifacts.length - 2)}
+            disabled={!nextArtifact}
+            aria-label={t("imageGallery.next")}
+            title={`${t("imageGallery.next")} (→)`}
+            aria-keyshortcuts="ArrowRight"
+          >
+            <ChevronRight size={15} aria-hidden />
+          </button>
+          <span className="image-artifact-nav-hint">{t("imageGallery.keyboardHint")}</span>
+        </nav>
+      ) : null}
+      {lightboxOpen && isLightboxable ? (
         <ImageLightbox
-          src={src}
+          src={src ?? ""}
+          loading={!src && !loadError}
+          error={loadError}
           alt={previewAlt}
           title={title}
           dialogLabel={t("activity.imageDisplay.open", { name: title })}
-          onOpenFolder={revealInFolder}
+          {...(filePath ? { onOpenFolder: revealInFolder } : {})}
+          {...(lightboxNavigation ? { navigation: lightboxNavigation } : {})}
           onClose={closeLightbox}
         />
       ) : null}
@@ -845,6 +972,7 @@ export function SubagentTaskDrawer({
   onStopTerminalTask,
   onSelectImageArtifact,
   onSelectImageDisplayArtifact,
+  onNavigateImageDisplayArtifact,
   sshBookmarks = [],
   onSelectSshBookmarks,
   onSelectStartupScripts,
@@ -926,6 +1054,7 @@ export function SubagentTaskDrawer({
   onStopTerminalTask: (task: BackgroundTerminalTask) => void;
   onSelectImageArtifact: (artifactId: string) => void;
   onSelectImageDisplayArtifact: (artifactId: string) => void;
+  onNavigateImageDisplayArtifact?: (fromArtifactId: string, toArtifactId: string) => void;
   sshBookmarks?: readonly SshBookmarkView[];
   onSelectSshBookmarks: () => void;
   onSelectStartupScripts: () => void;
@@ -1698,7 +1827,17 @@ export function SubagentTaskDrawer({
             className="subagent-task-panel-tab-pane subagent-task-panel-tab-pane--image-artifact"
             role="tabpanel"
           >
-            <ImageDisplayArtifactDetail artifact={activeImageDisplayArtifact} {...(onDeleteImageDisplayArtifact ? { onDelete: onDeleteImageDisplayArtifact } : {})} />
+            <ImageDisplayArtifactDetail
+              artifact={activeImageDisplayArtifact}
+              artifacts={imageDisplayArtifacts}
+              {...(onNavigateImageDisplayArtifact
+                ? {
+                    onNavigate: (toArtifactId: string) =>
+                      onNavigateImageDisplayArtifact(activeImageDisplayArtifact.id, toArtifactId),
+                  }
+                : {})}
+              {...(onDeleteImageDisplayArtifact ? { onDelete: onDeleteImageDisplayArtifact } : {})}
+            />
           </div>
         ) : null}
         {activeSubagentCard ? (

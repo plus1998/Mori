@@ -1,3 +1,4 @@
+import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import type {
   AntigravityAccountQuota,
   AntigravityQuotaCountedBucket,
@@ -25,11 +26,14 @@ function finalizeAntigravityQuota(input: {
   ) {
     throw new Error(emptyError);
   }
+  const sortedWindows = sortAntigravityQuotaBuckets(windows);
+  const sortedCounted = sortAntigravityQuotaBuckets(countedBuckets);
+  const sortedUnavailable = sortAntigravityQuotaBuckets(unavailableBuckets);
   return {
     fetchedAt,
-    windows,
-    ...(countedBuckets.length ? { countedBuckets } : {}),
-    ...(unavailableBuckets.length ? { unavailableBuckets } : {}),
+    windows: sortedWindows,
+    ...(sortedCounted.length ? { countedBuckets: sortedCounted } : {}),
+    ...(sortedUnavailable.length ? { unavailableBuckets: sortedUnavailable } : {}),
     ...(informationalGroups.length ? { informationalGroups } : {}),
   };
 }
@@ -441,11 +445,15 @@ export function parseCachedAntigravityQuota(raw: unknown): AntigravityAccountQuo
     return undefined;
   }
 
+  const sortedWindows = sortAntigravityQuotaBuckets(windows);
+  const sortedCounted = sortAntigravityQuotaBuckets(countedBuckets);
+  const sortedUnavailable = sortAntigravityQuotaBuckets(unavailableBuckets);
+
   return {
     fetchedAt: raw.fetchedAt,
-    windows,
-    ...(countedBuckets.length ? { countedBuckets } : {}),
-    ...(unavailableBuckets.length ? { unavailableBuckets } : {}),
+    windows: sortedWindows,
+    ...(sortedCounted.length ? { countedBuckets: sortedCounted } : {}),
+    ...(sortedUnavailable.length ? { unavailableBuckets: sortedUnavailable } : {}),
     ...(informationalGroups.length ? { informationalGroups } : {}),
   };
 }

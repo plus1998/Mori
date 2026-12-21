@@ -2283,6 +2283,10 @@ void main() {
         expect(find.text('Session account: Work AGY'), findsOneWidget);
         expect(find.text('82% remaining'), findsOneWidget);
         expect(find.text('65% remaining'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('82% remaining')).dy,
+          lessThan(tester.getTopLeft(find.text('65% remaining')).dy),
+        );
         expect(find.text('Other model groups'), findsNothing);
         expect(find.text('40% remaining'), findsNothing);
 
@@ -2589,14 +2593,6 @@ class _AntigravityModelRpc extends DesktopRpc {
   AntigravityAccountQuota _workQuota() => AntigravityAccountQuota(
     fetchedAt: _refreshedQuota ? 1760000100000 : 1760000000000,
     windows: [
-      AntigravityQuotaWindow(
-        id: 'gemini_5h',
-        group: 'gemini models',
-        name: 'Gemini 5h',
-        window: '5h',
-        remainingFraction: _refreshedQuota ? 0.75 : 0.82,
-        resetAt: 1760018000000,
-      ),
       const AntigravityQuotaWindow(
         id: 'gemini_weekly',
         group: 'gemini models',
@@ -2604,6 +2600,14 @@ class _AntigravityModelRpc extends DesktopRpc {
         window: 'weekly',
         remainingFraction: 0.65,
         resetAt: 1760600000000,
+      ),
+      AntigravityQuotaWindow(
+        id: 'gemini_5h',
+        group: 'gemini models',
+        name: 'Gemini 5h',
+        window: '5h',
+        remainingFraction: _refreshedQuota ? 0.75 : 0.82,
+        resetAt: 1760018000000,
       ),
       const AntigravityQuotaWindow(
         id: 'claude_5h',

@@ -153,6 +153,43 @@ class AntigravityQuotaUnavailableBucket {
       : DateTime.fromMillisecondsSinceEpoch(resetAt!);
 }
 
+int _antigravityWindowRank(String window) => switch (window.trim().toLowerCase()) {
+  '5h' => 0,
+  'daily' => 1,
+  'weekly' => 2,
+  _ => 3,
+};
+
+List<T> _sortAntigravityBuckets<T>(
+  Iterable<T> buckets,
+  String Function(T) groupOf,
+  String Function(T) windowOf,
+) {
+  final list = buckets.toList(growable: false);
+  if (list.length <= 1) return list;
+  final groupOrder = <String, int>{};
+  final indexed = <({T bucket, int groupRank, int windowRank, int index})>[];
+  for (var i = 0; i < list.length; i++) {
+    final bucket = list[i];
+    final groupKey = groupOf(bucket).trim().toLowerCase();
+    final groupRank = groupOrder.putIfAbsent(groupKey, () => groupOrder.length);
+    indexed.add((
+      bucket: bucket,
+      groupRank: groupRank,
+      windowRank: _antigravityWindowRank(windowOf(bucket)),
+      index: i,
+    ));
+  }
+  indexed.sort((a, b) {
+    final byGroup = a.groupRank.compareTo(b.groupRank);
+    if (byGroup != 0) return byGroup;
+    final byWindow = a.windowRank.compareTo(b.windowRank);
+    if (byWindow != 0) return byWindow;
+    return a.index.compareTo(b.index);
+  });
+  return indexed.map((entry) => entry.bucket).toList(growable: false);
+}
+
 class AntigravityAccountQuota {
   const AntigravityAccountQuota({
     required this.fetchedAt,
@@ -170,33 +207,42 @@ class AntigravityAccountQuota {
     final rawInfoGroups = json['informationalGroups'] as List? ?? const [];
     return AntigravityAccountQuota(
       fetchedAt: rawFetched is num ? rawFetched.toInt() : 0,
-      windows: rawWindows
-          .whereType<Map>()
-          .map(
-            (entry) => AntigravityQuotaWindow.fromJson(
-              Map<String, dynamic>.from(entry),
-            ),
-          )
-          .where((window) => window.valid)
-          .toList(growable: false),
-      countedBuckets: rawCounted
-          .whereType<Map>()
-          .map(
-            (entry) => AntigravityQuotaCountedBucket.fromJson(
-              Map<String, dynamic>.from(entry),
-            ),
-          )
-          .where((bucket) => bucket.valid)
-          .toList(growable: false),
-      unavailableBuckets: rawUnavailable
-          .whereType<Map>()
-          .map(
-            (entry) => AntigravityQuotaUnavailableBucket.fromJson(
-              Map<String, dynamic>.from(entry),
-            ),
-          )
-          .where((bucket) => bucket.valid)
-          .toList(growable: false),
+      windows: _sortAntigravityBuckets(
+        rawWindows
+            .whereType<Map>()
+            .map(
+              (entry) => AntigravityQuotaWindow.fromJson(
+                Map<String, dynamic>.from(entry),
+              ),
+            )
+            .where((window) => window.valid),
+        (w) => w.group,
+        (w) => w.window,
+      ),
+      countedBuckets: _sortAntigravityBuckets(
+        rawCounted
+            .whereType<Map>()
+            .map(
+              (entry) => AntigravityQuotaCountedBucket.fromJson(
+                Map<String, dynamic>.from(entry),
+              ),
+            )
+            .where((bucket) => bucket.valid),
+        (b) => b.group,
+        (b) => b.window,
+      ),
+      unavailableBuckets: _sortAntigravityBuckets(
+        rawUnavailable
+            .whereType<Map>()
+            .map(
+              (entry) => AntigravityQuotaUnavailableBucket.fromJson(
+                Map<String, dynamic>.from(entry),
+              ),
+            )
+            .where((bucket) => bucket.valid),
+        (b) => b.group,
+        (b) => b.window,
+      ),
       informationalGroups: rawInfoGroups
           .whereType<String>()
           .map((group) => group.trim())
@@ -223,9 +269,11 @@ class AntigravityAccountQuota {
   }) {
     final group = vendorQuotaGroup(modelId, displayName: displayName);
     if (group == null) return const [];
-    return countedBuckets
-        .where((b) => b.group.trim().toLowerCase() == group)
-        .toList(growable: false);
+    return _sortAntigravityBuckets(
+      countedBuckets.where((b) => b.group.trim().toLowerCase() == group),
+      (b) => b.group,
+      (b) => b.window,
+    );
   }
 
   List<AntigravityQuotaUnavailableBucket> unavailableBucketsForModel({
@@ -234,9 +282,11 @@ class AntigravityAccountQuota {
   }) {
     final group = vendorQuotaGroup(modelId, displayName: displayName);
     if (group == null) return const [];
-    return unavailableBuckets
-        .where((b) => b.group.trim().toLowerCase() == group)
-        .toList(growable: false);
+    return _sortAntigravityBuckets(
+      unavailableBuckets.where((b) => b.group.trim().toLowerCase() == group),
+      (b) => b.group,
+      (b) => b.window,
+    );
   }
 
   static String? vendorQuotaGroup(String? modelId, {String? displayName}) {
@@ -274,11 +324,15 @@ class AntigravityAccountQuota {
   }) {
     final group = vendorQuotaGroup(modelId, displayName: displayName);
     if (group == null) {
-      return fallbackToAllIfNoModel ? windows : const [];
+      return fallbackToAllIfNoModel
+          ? _sortAntigravityBuckets(windows, (w) => w.group, (w) => w.window)
+          : const [];
     }
-    return windows
-        .where((w) => w.group.trim().toLowerCase() == group)
-        .toList(growable: false);
+    return _sortAntigravityBuckets(
+      windows.where((w) => w.group.trim().toLowerCase() == group),
+      (w) => w.group,
+      (w) => w.window,
+    );
   }
 
   /// Compact `5h` and `weekly` track remaining percentages (0..100),

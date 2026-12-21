@@ -330,6 +330,73 @@ test("quota popover tabs default to active model group and switch between Gemini
   expect(otherTabHtml).not.toContain("Gemini Models");
 });
 
+test("orders 5-hour quota above weekly quota in popover, parsed JSON, and cached payloads", () => {
+  const fetchedAt = Date.parse("2026-12-21T07:51:47Z");
+  const reversedJson = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.79 },
+              { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.98 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.6 },
+              { id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.9 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const parsed = parseAntigravityQuota(reversedJson, fetchedAt);
+  expect(parsed.windows.map(w => w.id)).toEqual(["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]);
+
+  const unsortedCached = {
+    fetchedAt,
+    windows: [
+      { id: "gemini-weekly", group: "Gemini Models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.79 },
+      { id: "gemini-5h", group: "Gemini Models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 0.98 },
+      { id: "3p-weekly", group: "Claude and GPT models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.6 },
+      { id: "3p-5h", group: "Claude and GPT models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 0.9 },
+    ],
+  };
+  expect(parseCachedAntigravityQuota(unsortedCached)?.windows.map(w => w.id)).toEqual([
+    "gemini-5h",
+    "gemini-weekly",
+    "3p-5h",
+    "3p-weekly",
+  ]);
+
+  // Even when a caller passes an unsorted quota directly, the popover renders 5h above weekly.
+  for (const tab of ["gemini", "other"] as const) {
+    const html = renderLocalized(
+      createElement(AntigravityQuotaPopoverBody, {
+        accountName: "大号",
+        quota: unsortedCached,
+        activeTab: tab,
+        onSelectTab: () => {},
+        loading: false,
+        onRefresh: () => {},
+        onDismiss: () => {},
+      }),
+      "zh-CN",
+    );
+    const fiveHourIndex = html.indexOf("5 小时额度");
+    const weeklyIndex = html.indexOf("周额度");
+    expect(fiveHourIndex).toBeGreaterThan(-1);
+    expect(weeklyIndex).toBeGreaterThan(-1);
+    expect(fiveHourIndex).toBeLessThan(weeklyIndex);
+  }
+});
+
 test("validates persisted cached quotas and rejects malformed payloads", () => {
   const valid = {
     fetchedAt: Date.parse("2026-11-29T05:00:00Z"),
@@ -536,14 +603,6 @@ test("parses agy acp /usage markdown into structured quota windows and rejects m
     fetchedAt,
     windows: [
       {
-        id: "gemini-weekly",
-        group: "Gemini Models",
-        name: "Weekly Limit Remaining",
-        window: "weekly",
-        remainingFraction: 0.85,
-        resetAt: Date.parse("2026-12-21T07:34:00Z"),
-      },
-      {
         id: "gemini-5h",
         group: "Gemini Models",
         name: "Five Hour Limit Remaining",
@@ -552,17 +611,25 @@ test("parses agy acp /usage markdown into structured quota windows and rejects m
         resetAt: Date.parse("2026-12-15T15:14:00+08:00"),
       },
       {
-        id: "3p-weekly",
-        group: "Claude and GPT models",
+        id: "gemini-weekly",
+        group: "Gemini Models",
         name: "Weekly Limit Remaining",
         window: "weekly",
-        remainingFraction: 1,
+        remainingFraction: 0.85,
+        resetAt: Date.parse("2026-12-21T07:34:00Z"),
       },
       {
         id: "3p-5h",
         group: "Claude and GPT models",
         name: "Five Hour Limit Remaining",
         window: "5h",
+        remainingFraction: 1,
+      },
+      {
+        id: "3p-weekly",
+        group: "Claude and GPT models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
         remainingFraction: 1,
       },
     ],
@@ -638,20 +705,20 @@ test("queryQuota prefers warm ACP /usage fast path and updates cache + broadcast
     expect(proxyCalls).toBe(0);
     expect(quota.windows).toEqual([
       {
-        id: "gemini-weekly",
-        group: "Gemini Models",
-        name: "Weekly Limit Remaining",
-        window: "weekly",
-        remainingFraction: 0.84,
-        resetAt: Date.parse("2026-12-21T07:34:00Z"),
-      },
-      {
         id: "gemini-5h",
         group: "Gemini Models",
         name: "Five Hour Limit Remaining",
         window: "5h",
         remainingFraction: 0.97,
         resetAt: Date.parse("2026-12-15T12:14:00Z"),
+      },
+      {
+        id: "gemini-weekly",
+        group: "Gemini Models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
+        remainingFraction: 0.84,
+        resetAt: Date.parse("2026-12-21T07:34:00Z"),
       },
     ]);
     expect(broadcasted).toHaveLength(1);

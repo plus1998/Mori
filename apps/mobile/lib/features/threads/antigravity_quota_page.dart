@@ -284,15 +284,13 @@ class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage> {
     final account = snapshot?.account;
     final quota = snapshot?.quota;
 
-    final targetGroup = AntigravityAccountQuota.vendorQuotaGroup(
-      widget.modelId,
-      displayName: widget.modelDisplayName,
-    );
-    final primaryWindows = quota == null || targetGroup == null
+    final primaryWindows = quota == null
         ? const <AntigravityQuotaWindow>[]
-        : quota.windows
-              .where((w) => w.group.trim().toLowerCase() == targetGroup)
-              .toList(growable: false);
+        : quota.windowsForModel(
+            modelId: widget.modelId,
+            displayName: widget.modelDisplayName,
+            fallbackToAllIfNoModel: false,
+          );
     final primaryCounted = quota == null
         ? const <AntigravityQuotaCountedBucket>[]
         : quota.countedBucketsForModel(

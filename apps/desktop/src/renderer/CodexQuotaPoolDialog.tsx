@@ -1,4 +1,5 @@
 import type { AcpModelOption } from "../shared/acp-model-vendor";
+import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import { antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota } from "../shared/operator-dispatch-quota";
 import { rankPoolAccounts } from "./quota-recommendation";
 import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
@@ -175,7 +176,7 @@ function buildAntigravityMeterWindows(
   quota: AntigravityAccountQuota,
   t: ReturnType<typeof useTranslation>["t"],
 ): MeterWindow[] {
-  return quota.windows.map((bucket) => ({
+  return sortAntigravityQuotaBuckets(quota.windows).map((bucket) => ({
     id: bucket.id,
     label: `${bucket.group} · ${
       bucket.window === "weekly"

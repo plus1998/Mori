@@ -8391,6 +8391,27 @@ function App() {
     [revealTaskPanel],
   );
 
+  const navigateImageDisplayArtifact = useCallback(
+    (fromArtifactId: string, toArtifactId: string) => {
+      if (fromArtifactId === toArtifactId) return;
+      if (deletedImageDisplayArtifactIdsRef.current.has(toArtifactId)) return;
+      const fromTabId = imageDisplayTaskTabId(fromArtifactId);
+      const toTabId = imageDisplayTaskTabId(toArtifactId);
+      setOpenTaskPanelTabIds((current) => {
+        if (current.includes(toTabId)) return current.filter((id) => id !== fromTabId);
+        const index = current.indexOf(fromTabId);
+        if (index < 0) return addOpenTaskPanelTab(current, toTabId);
+        const next = [...current];
+        next[index] = toTabId;
+        return next;
+      });
+      setTaskPanelActiveTab(toTabId);
+      setSelectedSubagentAgentId(undefined);
+      revealTaskPanel();
+    },
+    [revealTaskPanel],
+  );
+
   const openImageDisplayTool = useCallback(
     (toolUseId: string) => {
       const threadId = activeThread?.id;
@@ -14406,6 +14427,7 @@ function App() {
             onSelectImageArtifact={openImageGenerationArtifact}
             imageDisplayArtifacts={activeThread ? (imageDisplayArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectImageDisplayArtifact={openImageDisplayArtifact}
+            onNavigateImageDisplayArtifact={navigateImageDisplayArtifact}
             onDeleteImageDisplayArtifact={deleteImageDisplayArtifact}
             {...(reviewDiff && { reviewDiff })}
             reviewLoading={reviewDiffLoading}

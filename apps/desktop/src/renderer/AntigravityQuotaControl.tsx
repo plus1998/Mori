@@ -2,6 +2,7 @@ import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { classifyAcpModelVendor, antigravityQuotaGroups as quotaGroups } from "../shared/acp-model-vendor";
+import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import type {
   AntigravityAccountQuota,
   AntigravityQuotaChange,
@@ -34,21 +35,27 @@ export function filterAntigravityQuotaTabWindows(
   quota: AntigravityAccountQuota | undefined,
   tab: AntigravityQuotaTab,
 ): AntigravityAccountQuota["windows"] {
-  return quota?.windows.filter(window => matchesAntigravityQuotaTab(window.group, tab)) ?? [];
+  return sortAntigravityQuotaBuckets(
+    quota?.windows.filter(window => matchesAntigravityQuotaTab(window.group, tab)) ?? [],
+  );
 }
 
 export function filterAntigravityQuotaTabCountedBuckets(
   quota: AntigravityAccountQuota | undefined,
   tab: AntigravityQuotaTab,
 ): AntigravityQuotaCountedBucket[] {
-  return quota?.countedBuckets?.filter(bucket => matchesAntigravityQuotaTab(bucket.group, tab)) ?? [];
+  return sortAntigravityQuotaBuckets(
+    quota?.countedBuckets?.filter(bucket => matchesAntigravityQuotaTab(bucket.group, tab)) ?? [],
+  );
 }
 
 export function filterAntigravityQuotaTabUnavailableBuckets(
   quota: AntigravityAccountQuota | undefined,
   tab: AntigravityQuotaTab,
 ): AntigravityQuotaUnavailableBucket[] {
-  return quota?.unavailableBuckets?.filter(bucket => matchesAntigravityQuotaTab(bucket.group, tab)) ?? [];
+  return sortAntigravityQuotaBuckets(
+    quota?.unavailableBuckets?.filter(bucket => matchesAntigravityQuotaTab(bucket.group, tab)) ?? [],
+  );
 }
 
 export function filterAntigravityQuotaTabInformationalGroups(
