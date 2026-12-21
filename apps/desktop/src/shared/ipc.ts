@@ -1792,6 +1792,8 @@ export interface CommitModelOptionView {
   candidateModelId: string;
   providerId: string;
   providerName: string;
+  providerBaseUrl?: string;
+  providerApiCompat?: UpstreamApiCompat;
   modelId: string;
   modelLabel: string;
   providerColor: string;

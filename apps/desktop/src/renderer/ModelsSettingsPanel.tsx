@@ -40,6 +40,11 @@ import {
 import { useTranslation } from "react-i18next";
 import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
 import { API_COMPAT_THEME, isChatApiCompat, isMediaApiCompat, MEDIA_PROTOCOLS, requestPathPlaceholderForApiCompat } from "../shared/api-compat";
+import {
+  PROVIDER_BRAND_LOGOS,
+  type ProviderBrandId,
+  resolveOfficialProviderHostBrand,
+} from "../shared/provider-brand-logo";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import type {
   AuxiliaryModelSelection,
@@ -178,34 +183,40 @@ function providerProtocolPresentation(
   return { label: translate("settings.models.customApi"), iconSrc: undefined };
 }
 
-const OFFICIAL_PROVIDER_HOSTS: Record<string, { label: string; iconSrc: string }> = {
-  "api.typesafe.ai": { label: "TypeSafe (Jev)", iconSrc: "./provider-icons/system-one.png" },
-  "api.openai.com": { label: "OpenAI", iconSrc: "./provider-icons/openai.svg" },
-  "api.anthropic.com": { label: "Anthropic", iconSrc: "./provider-icons/claude.ico" },
-  "generativelanguage.googleapis.com": { label: "Google Gemini", iconSrc: "./agent-icons/gemini.png" },
-  "api.deepseek.com": { label: "DeepSeek", iconSrc: "./provider-icons/deepseek.ico" },
-  "api.minimax.io": { label: "MiniMax", iconSrc: "./provider-icons/minimax.ico" },
-  "api.moonshot.cn": { label: "Kimi", iconSrc: "./provider-icons/kimi.ico" },
-  "dashscope.aliyuncs.com": { label: "百炼", iconSrc: "./provider-icons/bailian.png" },
-  "tokenhub.tencentmaas.com": { label: "Tencent Hunyuan", iconSrc: "./provider-icons/tencent-hunyuan.png" },
-  "api.xiaomimimo.com": { label: "Xiaomi MiMo", iconSrc: "./provider-icons/xiaomi-mimo.ico" },
-  "opencode.ai": { label: "OpenCode Zen", iconSrc: "./provider-icons/opencode-zen.ico" },
+const OFFICIAL_PROVIDER_BRAND_LABELS: Record<ProviderBrandId, string> = {
+  grok: "Grok",
+  google: "Google Gemini",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  deepseek: "DeepSeek",
+  doubao: "Doubao",
+  bailian: "百炼",
+  kimi: "Kimi",
+  minimax: "MiniMax",
+  hunyuan: "Tencent Hunyuan",
+  xiaomi: "Xiaomi MiMo",
+  opencode: "OpenCode Zen",
+  openrouter: "OpenRouter",
+  "system-one": "TypeSafe (Jev)",
 };
 
 function providerBrandPresentation(
   provider: Pick<ProviderConfigView, "id" | "baseUrl" | "apiCompat">,
   translate: (key: string) => string,
 ) {
+  const hostBrand = resolveOfficialProviderHostBrand(provider.baseUrl);
+  if (hostBrand) {
+    return {
+      label: hostBrand === "bailian" ? translate("candidateModels.bailian") : OFFICIAL_PROVIDER_BRAND_LABELS[hostBrand],
+      iconSrc: PROVIDER_BRAND_LOGOS[hostBrand],
+    };
+  }
   let hostname = "";
   try {
     hostname = new URL(provider.baseUrl).hostname.toLowerCase();
   } catch {
     // Keep protocol fallback for historical or incomplete URLs.
   }
-  const official = OFFICIAL_PROVIDER_HOSTS[hostname];
-  if (official) return hostname === "dashscope.aliyuncs.com"
-    ? { ...official, label: translate("candidateModels.bailian") }
-    : official;
   const preset = getProviderPresetById(provider.id);
   if (preset) {
     try {

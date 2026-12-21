@@ -8,6 +8,7 @@ import {
 } from "../shared/acp-model-vendor";
 import type { I18nKey } from "../shared/i18n-catalogs";
 import type { CommitModelOptionView, CommitModelPricingHint } from "../shared/ipc";
+import { resolveConfiguredProviderBrandLogo } from "../shared/provider-brand-logo";
 import { AcpModelTags, describeAcpModel } from "./acp-model-display";
 import { CommitModelPricingCompact } from "./CommitModelPricingCompact";
 import type { ModelCascadeOption, ModelCascadeSelection } from "./ModelCascadeSelect";
@@ -79,19 +80,27 @@ export interface CandidateModelSelection {
 
 /** Map commit-model options into the unified cascade option shape. */
 export function mapCommitModelOptions(options: readonly CommitModelOptionView[]): ModelCascadeOption[] {
-  return options.map((option) => ({
-    key: option.candidateModelId,
-    providerId: option.providerId,
-    providerName: option.providerName,
-    providerColor: option.providerColor,
-    ...(option.providerId === "eco-coding-chatgpt"
-      ? { providerIcon: "./provider-icons/openai.svg" }
-      : option.providerId === "openai"
-        ? { providerIcon: "./agent-icons/codex.ico" }
-        : {}),
-    modelId: option.modelId,
-    label: option.modelLabel,
-  }));
+  return options.map((option) => {
+    const providerIcon =
+      option.providerId === "eco-coding-chatgpt"
+        ? "./provider-icons/openai.svg"
+        : option.providerId === "openai"
+          ? "./agent-icons/codex.ico"
+          : resolveConfiguredProviderBrandLogo({
+              name: option.providerName,
+              baseUrl: option.providerBaseUrl,
+              apiCompat: option.providerApiCompat,
+            })?.iconSrc;
+    return {
+      key: option.candidateModelId,
+      providerId: option.providerId,
+      providerName: option.providerName,
+      providerColor: option.providerColor,
+      ...(providerIcon ? { providerIcon } : {}),
+      modelId: option.modelId,
+      label: option.modelLabel,
+    };
+  });
 }
 
 /** Map a candidate-model selection (auxiliary/vision) into a cascade selection. */

@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import type { CandidateModelView, CommitModelOptionView, ModelRef, ThinkingEffort } from "../shared/ipc";
 import type { CodexModelCatalogSnapshot } from "../shared/models";
 import type { OpenAIAccountQuota } from "../shared/openai-account";
-import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
+import { resolveConfiguredProviderBrandLogo } from "../shared/provider-brand-logo";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
 import { ComposerModelPickerTopbar, type ComposerHarnessControl } from "./ComposerHarnessPicker";
 import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
@@ -89,7 +89,11 @@ export function buildMainModelProviderOptions(
     if (eligibleCandidateIds && !eligibleCandidateIds.has(candidate.candidateModelId)) continue;
     let provider = custom.get(candidate.providerId);
     if (!provider) {
-      const icon = resolveProviderBrandLogo({ name: candidate.providerName })?.iconSrc;
+      const icon = resolveConfiguredProviderBrandLogo({
+        name: candidate.providerName,
+        baseUrl: candidate.providerBaseUrl,
+        apiCompat: candidate.providerApiCompat,
+      })?.iconSrc;
       provider = { id: candidate.providerId, name: candidate.providerName,
         color: candidate.providerColor,
         ...(icon ? { icon } : {}),

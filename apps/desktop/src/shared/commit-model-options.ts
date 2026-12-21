@@ -1,3 +1,4 @@
+import type { UpstreamApiCompat } from "./api-compat";
 import type { CommitModelPricingHint } from "./ipc";
 import { type CommitMessageCandidateModel, commitModelPriceScore } from "./resolve-commit-message-route";
 
@@ -6,6 +7,8 @@ export interface CommitModelOption {
   candidateModelId: string;
   providerId: string;
   providerName: string;
+  providerBaseUrl?: string;
+  providerApiCompat?: UpstreamApiCompat;
   modelId: string;
   modelLabel: string;
   providerColor: string;
@@ -88,6 +91,8 @@ export function buildCommitModelOptions(
       candidateModelId: candidate.candidateModelId,
       providerId: candidate.providerId,
       providerName,
+      ...(candidate.providerBaseUrl && { providerBaseUrl: candidate.providerBaseUrl }),
+      ...(candidate.providerApiCompat && { providerApiCompat: candidate.providerApiCompat }),
       modelId,
       modelLabel: formatCommitModelDisplayName(modelId, candidate.displayName),
       providerColor: resolveProviderAccentColor(providerName),

@@ -11,7 +11,13 @@ for (const includePricing of [false, undefined]) {
     let pricingCalls = 0;
     const deps = {
       providerStore: {
-        listProvidersWithSecrets: () => [{ id: "local", name: "Local", enabled: true, apiCompat: "openai_responses" }],
+        listProvidersWithSecrets: () => [{
+          id: "local",
+          name: "Local",
+          enabled: true,
+          baseUrl: "https://local.example",
+          apiCompat: "openai_responses",
+        }],
         listStatelessModelCandidates: () => [{ id: "local-model", modelId: "model", displayName: "Local model" }],
       },
       pricingCache: {
@@ -23,7 +29,12 @@ for (const includePricing of [false, undefined]) {
     );
     expect(pricingCalls).toBe(includePricing === false ? 0 : 1);
     expect(result.options).toMatchObject([{
-      candidateModelId: "local-model", providerId: "local", modelId: "model", modelLabel: "Local model",
+      candidateModelId: "local-model",
+      providerId: "local",
+      providerBaseUrl: "https://local.example",
+      providerApiCompat: "openai_responses",
+      modelId: "model",
+      modelLabel: "Local model",
     }]);
   });
 }
