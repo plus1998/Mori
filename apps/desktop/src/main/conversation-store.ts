@@ -1,3 +1,4 @@
+import { migrateGrokThreads } from "./grok-migration";
 import type { ThreadWorkLocation, ThreadWorktreeRecord } from "../shared/thread-worktree";
 import { PlanExecutionStore, planReferenceId } from "./plan-execution-store";
 import { buildFtsIndexedText, buildFtsMatchQuery } from "./operator-fts-tokenizer";
@@ -65,7 +66,7 @@ import {
 import { keepsOutputPreview, projectThreadRunToolMetadata } from "../shared/thread-run-tool-projection.js";
 import { parseThreadRuntimeConfigJson, serializeThreadRuntimeConfig } from "../shared/thread-runtime-config";
 import { parseThreadRunGrepToolTarget, parseThreadRunReadToolTarget } from "../shared/tool-target.js";
-import { upgradeLegacyCursorCore } from "../shared/upgrade-legacy-cursor-core";
+import { upgradeLegacyGrokCore } from "../shared/upgrade-legacy-grok-core";
 import { withBillingDiagnostics } from "./billing-diagnostics";
 import { observedSubagentModelsFromLedger, projectBillingFromUsageLedger } from "./billing-projector";
 import {
@@ -1829,6 +1830,7 @@ export class ConversationStore {
 
     `);
     this.ensureCommonSchemaColumns();
+    migrateGrokThreads(this.db);
     this.planExecutions.initialize();
     if (this.storageMode === "legacy_compat") {
       this.initializeLegacyStorageTables();
@@ -3685,7 +3687,7 @@ export class ConversationStore {
       if (!existing) {
         throw new Error(`Thread not found: ${threadId}`);
       }
-      const upgraded = upgradeLegacyCursorCore({
+      const upgraded = upgradeLegacyGrokCore({
         coreKind: existing.core_kind,
         acpAgentId: existing.acp_agent_id,
       });
@@ -3694,14 +3696,14 @@ export class ConversationStore {
           `Thread Harness mismatch: ${threadId} is ${existing.core_kind ?? "unknown"}, requested ${coreKind}`,
         );
       }
-      if (existing.core_kind === "cursor" && coreKind === "acp") {
+      if (existing.core_kind === "grok" && coreKind === "acp") {
         this.db
           .prepare(
             `UPDATE threads
              SET core_kind = ?, acp_agent_id = ?, updated_at = ?
-             WHERE id = ? AND core_kind = 'cursor'`,
+             WHERE id = ? AND core_kind = 'grok'`,
           )
-          .run("acp", upgraded.acpAgentId ?? "cursor", lockedAt, threadId);
+          .run("acp", upgraded.acpAgentId ?? "grok", lockedAt, threadId);
       }
       if (!existing.core_locked_at) {
         this.db
@@ -3774,8 +3776,8 @@ export class ConversationStore {
     if (!row) {
       return undefined;
     }
-    const sessionUpgraded = upgradeLegacyCursorCore({ coreKind: row.core_kind });
-    const threadUpgraded = upgradeLegacyCursorCore({ coreKind: row.thread_core_kind });
+    const sessionUpgraded = upgradeLegacyGrokCore({ coreKind: row.core_kind });
+    const threadUpgraded = upgradeLegacyGrokCore({ coreKind: row.thread_core_kind });
     const sessionCoreKind = sessionUpgraded.coreKind;
     const threadCoreKind = threadUpgraded.coreKind;
     if (!sessionCoreKind) {
@@ -3786,19 +3788,19 @@ export class ConversationStore {
         `Harness session mismatch: ${row.thread_id} is ${row.thread_core_kind ?? "unknown"}, binding is ${row.core_kind}`,
       );
     }
-    if (row.core_kind === "cursor" || row.thread_core_kind === "cursor") {
+    if (row.core_kind === "grok" || row.thread_core_kind === "grok") {
       const now = new Date().toISOString();
-      if (row.thread_core_kind === "cursor") {
+      if (row.thread_core_kind === "grok") {
         this.db
           .prepare(
-            `UPDATE threads SET core_kind = ?, acp_agent_id = COALESCE(acp_agent_id, ?), updated_at = ? WHERE id = ? AND core_kind = 'cursor'`,
+            `UPDATE threads SET core_kind = ?, acp_agent_id = COALESCE(acp_agent_id, ?), updated_at = ? WHERE id = ? AND core_kind = 'grok'`,
           )
-          .run("acp", "cursor", now, row.thread_id);
+          .run("acp", "grok", now, row.thread_id);
       }
-      if (row.core_kind === "cursor") {
+      if (row.core_kind === "grok") {
         this.db
           .prepare(
-            `UPDATE thread_core_sessions SET core_kind = ?, updated_at = ? WHERE thread_id = ? AND core_kind = 'cursor'`,
+            `UPDATE thread_core_sessions SET core_kind = ?, updated_at = ? WHERE thread_id = ? AND core_kind = 'grok'`,
           )
           .run("acp", now, row.thread_id);
       }
@@ -3879,7 +3881,7 @@ export class ConversationStore {
       updated_at: string;
     }>;
     return rows.flatMap((row) => {
-      const upgraded = upgradeLegacyCursorCore({ coreKind: row.core_kind, acpAgentId: row.acp_agent_id });
+      const upgraded = upgradeLegacyGrokCore({ coreKind: row.core_kind, acpAgentId: row.acp_agent_id });
       if (!upgraded.coreKind) return [];
       const metadata = parseCoreSessionMetadata(row.metadata_json, row.thread_id);
       const status: ThreadHarnessBindingStatus =
@@ -4034,7 +4036,7 @@ export class ConversationStore {
       if (!row) {
         throw new Error(`Thread not found: ${id}`);
       }
-      const upgraded = upgradeLegacyCursorCore({
+      const upgraded = upgradeLegacyGrokCore({
         coreKind: row.core_kind,
         acpAgentId: row.acp_agent_id,
       });
@@ -4209,7 +4211,7 @@ export class ConversationStore {
         )
         .run(
           input.target.coreKind,
-          input.target.coreKind === "acp" ? (input.target.acpAgentId ?? "cursor") : null,
+          input.target.coreKind === "acp" ? (input.target.acpAgentId ?? "grok") : null,
           input.runtimeConfig ? serializeThreadRuntimeConfig(input.runtimeConfig) : row.runtime_config_json,
           nextSdkSessionId,
           nextSdkCwd,
@@ -5294,7 +5296,7 @@ export class ConversationStore {
     if (!row) {
       throw new Error(`Thread not found: ${threadId}`);
     }
-    const upgraded = upgradeLegacyCursorCore({
+    const upgraded = upgradeLegacyGrokCore({
       coreKind: row.core_kind,
       acpAgentId: row.acp_agent_id,
     });
@@ -5304,15 +5306,15 @@ export class ConversationStore {
         `Thread Harness mismatch: ${threadId} is ${row.core_kind ?? "unknown"}, requested ${coreKind}`,
       );
     }
-    if (row.core_kind === "cursor" && coreKind === "acp") {
+    if (row.core_kind === "grok" && coreKind === "acp") {
       const now = new Date().toISOString();
       this.db
         .prepare(
           `UPDATE threads
            SET core_kind = ?, acp_agent_id = ?, updated_at = ?
-           WHERE id = ? AND core_kind = 'cursor'`,
+           WHERE id = ? AND core_kind = 'grok'`,
         )
-        .run("acp", upgraded.acpAgentId ?? "cursor", now, threadId);
+        .run("acp", upgraded.acpAgentId ?? "grok", now, threadId);
     }
     if (!row.core_locked_at) {
       const lockedAt = new Date().toISOString();
@@ -5377,11 +5379,11 @@ export class ConversationStore {
     const threadRuntimeConfig = parseThreadRuntimeConfigJson(threadMeta?.runtime_config_json ?? null);
     const acpAgentId =
       input.coreKind === "acp"
-        ? (threadMeta?.acp_agent_id === "antigravity" || threadMeta?.acp_agent_id === "cursor"
+        ? (threadMeta?.acp_agent_id === "antigravity" || threadMeta?.acp_agent_id === "grok"
             ? threadMeta.acp_agent_id
             : threadRuntimeConfig?.antigravityAccountId
               ? "antigravity"
-              : "cursor")
+              : "grok")
         : undefined;
     const accountId =
       acpAgentId === "antigravity" ? threadRuntimeConfig?.antigravityAccountId : undefined;
@@ -10158,7 +10160,7 @@ export class ConversationStore {
       acpAgentId: string | null;
     }>;
     return rows.map((row) => {
-      const upgraded = upgradeLegacyCursorCore({
+      const upgraded = upgradeLegacyGrokCore({
         coreKind: row.coreKind,
         acpAgentId: row.acpAgentId,
       });
@@ -12409,7 +12411,7 @@ function isThreadFollowUpBoundary(value: unknown): value is ThreadFollowUpBounda
 
 function rowToThread(row: ThreadRow): ThreadSummary {
   const runtimeConfig = parseThreadRuntimeConfigJson(row.runtime_config_json);
-  const upgraded = upgradeLegacyCursorCore({
+  const upgraded = upgradeLegacyGrokCore({
     coreKind: row.core_kind,
     acpAgentId: row.acp_agent_id,
   });

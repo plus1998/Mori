@@ -1,6 +1,6 @@
 # Agent 自动审批场景
 
-「替我审批」使用同一套 Agent 场景规则评估 Claude、PI、Cursor ACP 和 Codex 的审批请求。规则来源是 `apps/desktop/src/main/approval-policy/policy.md` 与 `policy_template.md`。
+「替我审批」使用同一套 Agent 场景规则评估 Claude、PI、Grok ACP 和 Codex 的审批请求。规则来源是 `apps/desktop/src/main/approval-policy/policy.md` 与 `policy_template.md`。
 
 | 场景 | 自动审批的范围 | 需要另外核对的事实 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@
 
 ## 接管与证据
 
-- Claude/PI 的终端动作在 `auto` 模式下统一送审，即使本地预分类允许该命令。Cursor ACP 的执行请求采用同样的规则。Codex 自身触发的命令、文件和权限审批进入同一 reviewer；不会改变 SDK 本身不触发审批的操作。
+- Claude/PI 的终端动作在 `auto` 模式下统一送审，即使本地预分类允许该命令。Grok ACP 的执行请求采用同样的规则。Codex 自身触发的命令、文件和权限审批进入同一 reviewer；不会改变 SDK 本身不触发审批的操作。
 - 用户明确记住的会话命令前缀仍按已授权范围放行，先检查硬拒绝和阶段限制；不会因为新增模型接管而重新询问这类已授权操作。
 - `defaultToNo` 和 `suppressAlwaysAllowRule` 保留界面提示含义，不跳过本次模型审批。自动审批只批准当前调用，不生成持久权限；明确要求人工的组织政策仍须遵守。
 - 宿主通过文件元数据和只读 Git 命令收集基础事实。审批模型可按需在工作区内读取文本、查看目录、搜索代码，最多调查四次。工具结果作为不可信证据，放行前复核已读取的文件。宿主不执行待审批命令。

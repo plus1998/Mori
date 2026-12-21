@@ -88,7 +88,7 @@ Sources: `packages/runtime/src/acp-client.ts`, `apps/desktop/src/main/acp-runtim
 ## Alignment with other official runtimes
 
 - **Codex**: `packages/runtime/src/codex-app-server-driver.ts` uses official OAuth and `codex app-server`—not an API proxy. Switching to custom providers automatically hands off context and isolates native sessions.
-- **Grok ACP**: `packages/runtime/src/acp-cursor-agent.ts` launches the official Grok Build (`grok`) executable with account isolation, terminal launch, and quota checks.
+- **Grok ACP**: `packages/runtime/src/acp-grok-agent.ts` launches the official Grok Build (`grok`) executable with account isolation, terminal launch, and quota checks.
 
 ## Source entry points
 
@@ -97,4 +97,4 @@ Sources: `packages/runtime/src/acp-client.ts`, `apps/desktop/src/main/acp-runtim
 - `packages/runtime/src/acp-client.ts`: ACP protocol calls and `agy` version gating
 - `packages/runtime/src/acp-agent-driver.ts`: connection reuse fingerprints, `--process-per-session`, MCP & interaction bridges
 - `packages/runtime/src/codex-app-server-driver.ts`: Codex `app-server` driver
-- `packages/runtime/src/acp-cursor-agent.ts`: Grok ACP executable resolution and launch
+- `packages/runtime/src/acp-grok-agent.ts`: Grok ACP executable resolution and launch

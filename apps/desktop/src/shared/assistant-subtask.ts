@@ -1,4 +1,4 @@
-export const assistantAgents = ["codex", "antigravity", "claude", "pi", "cursor"] as const;
+export const assistantAgents = ["codex", "antigravity", "claude", "pi", "grok"] as const;
 export type AssistantAgent = (typeof assistantAgents)[number];
 
 // Describes the current Mori adapters. Each session must also check its live turn before delivery.
@@ -7,7 +7,7 @@ export const assistantSteering = {
   pi: "accepted",
   antigravity: "experimental",
   claude: "unsupported",
-  cursor: "unsupported",
+  grok: "unsupported",
 } as const satisfies Record<AssistantAgent, string>;
 
 export const workerResources = ["browser", "computer", "mcp", "files"] as const;

@@ -79,7 +79,7 @@ export interface ApplicationShutdownDeps {
   stopGlobalCodexRuntime: () => Promise<void>;
   /** Flush Codex auth.json and close its SQLite account store after the runtime stops. */
   closeOpenAIAccountService?: () => Promise<void>;
-  /** Tear down Cursor ACP process trees Eco spawned this session (tracked only). */
+  /** Tear down Grok ACP process trees Eco spawned this session (tracked only). */
   stopAllAcpRuntimes: () => void;
   stopGlobalEcoGateway: () => Promise<void>;
   disposeDesktopUpdateService: () => void;

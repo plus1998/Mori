@@ -185,7 +185,7 @@ test("normalizeWorkflowSettingsSnapshot preserves a valid default Core", () => {
     expect(normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", defaultCoreKind })).toEqual({
       ...defaultWorkflowSettingsExpectation,
       defaultCoreKind,
-      ...(defaultCoreKind === "acp" ? { defaultAcpAgentId: "cursor" } : {}),
+      ...(defaultCoreKind === "acp" ? { defaultAcpAgentId: "grok" } : {}),
     });
   }
   expect(normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", defaultCoreKind: "unknown" })).toEqual(

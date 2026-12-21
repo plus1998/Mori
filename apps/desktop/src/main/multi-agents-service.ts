@@ -1,3 +1,4 @@
+import { migrateGrokMultiAgents } from "./grok-migration";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ThreadPendingPlan, ThreadStartRequest, ThreadSummary } from "../shared/ipc";
@@ -51,6 +52,7 @@ export class MultiAgentsService {
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS multi_agents_configs (id TEXT PRIMARY KEY, value_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS multi_agents_runs (id TEXT PRIMARY KEY, value_json TEXT NOT NULL);`);
+    migrateGrokMultiAgents(db);
     // A process restart never silently redispatches an uncertain attempt.
     for (const run of this.runs()) {
       if (run.status === "stopping" && !run.stop?.requestsIssued) {

@@ -1,24 +1,24 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { CursorAgentInfo, CursorBuiltinSubagentType } from "../shared/ipc";
+import type { GrokAgentInfo, GrokBuiltinSubagentType } from "../shared/ipc";
 
-export interface CursorAgentsRosterCardBodyProps {
-  agents: readonly CursorAgentInfo[];
-  builtins: readonly CursorBuiltinSubagentType[];
+export interface GrokAgentsRosterCardBodyProps {
+  agents: readonly GrokAgentInfo[];
+  builtins: readonly GrokBuiltinSubagentType[];
 }
 
-function formatSourceLabel(agent: CursorAgentInfo, t: TFunction): string {
+function formatSourceLabel(agent: GrokAgentInfo, t: TFunction): string {
   const scope =
     agent.source === "project"
-      ? t("workspaceCards.cursorAgents.sourceProject")
-      : t("workspaceCards.cursorAgents.sourceUser");
-  return t("workspaceCards.cursorAgents.sourceLayout", {
+      ? t("workspaceCards.grokAgents.sourceProject")
+      : t("workspaceCards.grokAgents.sourceUser");
+  return t("workspaceCards.grokAgents.sourceLayout", {
     scope,
     layout: agent.layout,
   });
 }
 
-export function CursorAgentsRosterCardBody({ agents, builtins }: CursorAgentsRosterCardBodyProps) {
+export function GrokAgentsRosterCardBody({ agents, builtins }: GrokAgentsRosterCardBodyProps) {
   const { t } = useTranslation();
 
   return (
@@ -28,17 +28,17 @@ export function CursorAgentsRosterCardBody({ agents, builtins }: CursorAgentsRos
           <div key={`builtin:${type}`} className="composer-mcp-row">
             <div className="composer-mcp-row-main">
               <span className="composer-mcp-row-name">{type}</span>
-              <span className="composer-mcp-row-transport">{t("workspaceCards.cursorAgents.builtin")}</span>
+              <span className="composer-mcp-row-transport">{t("workspaceCards.grokAgents.builtin")}</span>
             </div>
-            <span className="composer-mcp-row-status">{t("workspaceCards.cursorAgents.readOnly")}</span>
+            <span className="composer-mcp-row-status">{t("workspaceCards.grokAgents.readOnly")}</span>
           </div>
         ))}
         {agents.map((agent) => {
           const meta = [
             formatSourceLabel(agent, t),
             agent.model?.trim() || undefined,
-            agent.readonly ? t("workspaceCards.cursorAgents.readonlyFlag") : undefined,
-            agent.isBackground ? t("workspaceCards.cursorAgents.backgroundFlag") : undefined,
+            agent.readonly ? t("workspaceCards.grokAgents.readonlyFlag") : undefined,
+            agent.isBackground ? t("workspaceCards.grokAgents.backgroundFlag") : undefined,
           ]
             .filter(Boolean)
             .join(" · ");
@@ -53,12 +53,12 @@ export function CursorAgentsRosterCardBody({ agents, builtins }: CursorAgentsRos
                   {meta}
                 </span>
                 {description ? (
-                  <span className="composer-mcp-row-transport workspace-cursor-agent-description">
+                  <span className="composer-mcp-row-transport workspace-grok-agent-description">
                     {description}
                   </span>
                 ) : null}
               </div>
-              <span className="composer-mcp-row-status">{t("workspaceCards.cursorAgents.readOnly")}</span>
+              <span className="composer-mcp-row-status">{t("workspaceCards.grokAgents.readOnly")}</span>
             </div>
           );
         })}

@@ -52,7 +52,7 @@ export function AcpApiKeySettingsDialog({
       >
         <header className="settings-modal-header settings-modal-header-with-action">
           <h2 id="acp-api-key-settings-title" className="settings-modal-title">
-            {title ?? t("settings.defaultAgent.cursorApiKey")}
+            {title ?? t("settings.defaultAgent.grokApiKey")}
           </h2>
           {onSyncDomain ? (
             <SettingsSyncControl
@@ -66,14 +66,14 @@ export function AcpApiKeySettingsDialog({
         </header>
         <div className="settings-modal-body">
           <div className="settings-field">
-            <label htmlFor="acp-cursor-api-key">{t("settings.defaultAgent.cursorApiKey")}</label>
+            <label htmlFor="acp-grok-api-key">{t("settings.defaultAgent.grokApiKey")}</label>
             <input
-              id="acp-cursor-api-key"
+              id="acp-grok-api-key"
               type="password"
               autoComplete="off"
               spellCheck={false}
               value={draft}
-              placeholder={t("settings.defaultAgent.cursorApiKeyPlaceholder")}
+              placeholder={t("settings.defaultAgent.grokApiKeyPlaceholder")}
               disabled={busy}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
@@ -83,7 +83,7 @@ export function AcpApiKeySettingsDialog({
                 }
               }}
             />
-            <span className="settings-field-hint">{t("settings.defaultAgent.cursorApiKeyHint")}</span>
+            <span className="settings-field-hint">{t("settings.defaultAgent.grokApiKeyHint")}</span>
           </div>
         </div>
         <footer className="settings-modal-footer">

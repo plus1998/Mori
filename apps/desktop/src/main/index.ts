@@ -1,4 +1,4 @@
-import { CursorQuotaRequests } from "./dispatch-quota-refresh";
+import { GrokQuotaRequests } from "./dispatch-quota-refresh";
 import { createDispatchProbe } from "./operator-dispatch-probe";
 import { AcpChildObservationRecorder } from "./acp-child-observation";
 import { appendAgyChildObservation } from "./agy-child-observation";
@@ -158,9 +158,9 @@ import {
   composeCanUseToolHandlers,
   createAskUserQuestionHandler,
   defaultSubagentAvailability,
-  deleteCursorAcpSession,
-  deleteCursorAcpSessionsBatch,
-  removeCursorAcpSessionDir,
+  deleteGrokAcpSession,
+  deleteGrokAcpSessionsBatch,
+  removeGrokAcpSessionDir,
   type EcoAgentRuntimeConfig,
   type EcoPlanningContext,
   type EcoSdkResumeOptions,
@@ -280,7 +280,7 @@ import {
   requiredConversationV2Integer,
   requiredConversationV2String,
 } from "./conversation-v2-request";
-import { getAntigravityVersionAsync, getClaudeVersionAsync, getCursorVersionAsync } from "./core-version";
+import { getAntigravityVersionAsync, getClaudeVersionAsync, getGrokVersionAsync } from "./core-version";
 import { applyDesktopActivationPolicy, applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
 import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
@@ -636,9 +636,9 @@ import {
 import { createAcpAskQuestionHandler } from "./acp-ask-question-bridge";
 import { createAcpElicitationHandler } from "./acp-elicitation-bridge";
 import {
-  intersectCursorAcpModelLists,
-  listCursorAcpModels,
-} from "./acp-cursor-availability";
+  intersectGrokAcpModelLists,
+  listGrokAcpModels,
+} from "./acp-grok-availability";
 import { createAcpPermissionHandler } from "./acp-permission-bridge";
 import {
   applyAcpPlanProgress,
@@ -943,7 +943,7 @@ import { CodexRosterRuntimeEvidence, readCodexRosterBootIdentity } from "./codex
 import { createThreadDeleteCommandCoordinator } from "./conversation-thread-delete-command";
 import { listDiscoveredAntigravityAgents } from "./antigravity-agents-discovery";
 import { createAntigravityAgentsManagement } from "./antigravity-agent-management-main";
-import { listDiscoveredCursorAgents } from "./cursor-agents-discovery";
+import { listDiscoveredGrokAgents } from "./grok-agents-discovery";
 import { DesktopNotificationRetainer } from "./desktop-notification-retainer";
 import { presentDesktopWindow } from "./desktop-single-instance";
 import { DesktopUpdateService } from "./desktop-update-service";
@@ -1309,11 +1309,11 @@ import {
 } from "./thread-runtime-routes";
 import { createThreadSdkTaskRuntime } from "./thread-sdk-task-runtime";
 import {
-  createCursorApiKeyStore,
-  type CursorApiKeyStore,
-  type CursorCredential,
-  type CursorOAuthCredential,
-} from "./cursor-api-key-store";
+  createGrokApiKeyStore,
+  type GrokApiKeyStore,
+  type GrokCredential,
+  type GrokOAuthCredential,
+} from "./grok-api-key-store";
 import {
   AntigravityAccounts,
   findAntigravityExecutableAsync,
@@ -1324,7 +1324,7 @@ import {
   launchAntigravityExternalTerminal,
   prepareAntigravityTerminalCommand,
 } from "./antigravity-terminal";
-import { resolveCursorAgentExecutable } from "@eco/runtime/acp-cursor-agent";
+import { resolveGrokAgentExecutable } from "@eco/runtime/acp-grok-agent";
 import {
   launchGrokExternalTerminal,
   prepareGrokTerminalCommand,
@@ -1333,16 +1333,16 @@ import {
 } from "./grok-terminal";
 import { CodexTerminalSessions } from "./codex-terminal";
 import { assertValidWorkspaceDirectory, isExternalTerminalId, launchMacExternalTerminal, listInstalledExternalTerminals } from "./external-terminal";
-import { runCursorBrowserLogin } from "./cursor-browser-login";
+import { runGrokBrowserLogin } from "./grok-browser-login";
 import {
   buildGrokIsolatedAccountEnv,
   prepareGrokAccountHome,
   removeGrokAccountHome,
   resolveGrokAccountHome,
 } from "./grok-account-isolation";
-import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
-import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
-import { queryGrokCliAccountQuota } from "./cursor-account-quota";
+import { GrokOAuthCredentials, renewGrokOAuthToken } from "./grok-oauth-credentials";
+import { type AccountProxyRoute, GrokAccountProxy } from "./grok-account-proxy";
+import { queryGrokCliAccountQuota } from "./grok-account-quota";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
 import {
@@ -1383,7 +1383,7 @@ import {
   createWorkflowSettingsStore,
   isWorkflowSettingsSnapshot,
   normalizeWorkflowSettingsSnapshot,
-  resolveAcpCursorApiKeyForSave,
+  resolveAcpGrokApiKeyForSave,
   type WorkflowSettingsStore,
 } from "./workflow-settings-store";
 import {
@@ -1969,7 +1969,7 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
 
-let cursorApiKeyStore: CursorApiKeyStore;
+let grokApiKeyStore: GrokApiKeyStore;
 let projectMcpSettingsStore: ProjectMcpSettingsStore;
 let projectIntegrationsSettingsStore: ProjectIntegrationsSettingsStore;
 let projectOrchestrationSettingsStore: ProjectOrchestrationSettingsStore;
@@ -3271,17 +3271,17 @@ app
       },
     });
     workflowSettingsStore = await createWorkflowSettingsStore(dbPath);
-    cursorApiKeyStore = await createCursorApiKeyStore(dbPath);
-    const cursorView = providerStore.getProvider("cursor");
-    if (cursorView?.baseUrl === "https://api.cursor.com" && !cursorView.credentialError) {
-      const migratedCursorProvider = providerStore.getProviderWithSecret("cursor")!;
-      cursorApiKeyStore.migrateLegacy(migratedCursorProvider.apiKey);
+    grokApiKeyStore = await createGrokApiKeyStore(dbPath);
+    const legacyProvider = providerStore.getProvider("cursor");
+    if (legacyProvider?.baseUrl === "https://api.cursor.com" && !legacyProvider.credentialError) {
+      const migratedProvider = providerStore.getProviderWithSecret("cursor")!;
+      grokApiKeyStore.migrateLegacy(migratedProvider.apiKey);
       providerStore.deleteProvider("cursor");
     }
-    const legacyCursorApiKey = workflowSettingsStore.get().acpCursorApiKey?.trim();
-    if (legacyCursorApiKey) {
-      cursorApiKeyStore.migrateLegacy(legacyCursorApiKey);
-      workflowSettingsStore.save({ ...workflowSettingsStore.get(), acpCursorApiKey: "" });
+    const legacyGrokApiKey = workflowSettingsStore.get().acpGrokApiKey?.trim();
+    if (legacyGrokApiKey) {
+      grokApiKeyStore.migrateLegacy(legacyGrokApiKey);
+      workflowSettingsStore.save({ ...workflowSettingsStore.get(), acpGrokApiKey: "" });
     }
     logStartupStage("initial-settings.loaded");
     projectMcpSettingsStore = await createProjectMcpSettingsStore(dbPath);
@@ -3333,7 +3333,7 @@ app
     });
     app.once("before-quit", () => {
       for (const controller of webChatProxyControllers.values()) controller.dispose();
-      cursorAccountProxy.dispose();
+      grokAccountProxy.dispose();
     });
     sshBookmarkStore = await createSshBookmarkStore(dbPath, createLocalSecretCodec());
     notificationSettingsStore = await createNotificationSettingsStore(dbPath);
@@ -3616,7 +3616,7 @@ app
         moriSubagentRoleStore,
         catalogSync: { db: mediaCatalogDb, codec: providerCodec, snapshotReady, references: listCandidateReferences },
         providerStore,
-        cursorApiKeyStore,
+        grokApiKeyStore,
         asrSettingsStore,
         imageGenerationStore,
         workflowSettingsStore,
@@ -4664,7 +4664,7 @@ app
         for (const member of config.members) {
           if (member.coreKind === "acp") {
             if (member.runtimeConfig.antigravityAccountId) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
-            if (!member.runtimeConfig.cursorModelId?.trim()) throw new Error(`${member.name}: 请选择 Cursor 模型。`);
+            if (!member.runtimeConfig.grokModelId?.trim()) throw new Error(`${member.name}: 请选择 Grok 模型。`);
             continue;
           }
           member.runtimeConfig = materializeThreadRuntimeConfig(settings, member.runtimeConfig);
@@ -5458,11 +5458,11 @@ function buildTaskRuntimeDefaults(
   if (coreKind === "acp") {
     const rawWorkflow = workflowSettingsStore.get();
     const useAntigravity = rawWorkflow.defaultAcpAgentId === "antigravity" && Boolean(rawWorkflow.defaultAntigravityAccountId);
-    const cursorModelId = project?.cursorModelId === undefined ? workflow.acpCursorModelId : project.cursorModelId;
+    const grokModelId = project?.grokModelId === undefined ? workflow.acpGrokModelId : project.grokModelId;
     return buildAcpThreadRuntimeConfig({
       ...(useAntigravity
         ? { antigravityAccountId: rawWorkflow.defaultAntigravityAccountId! }
-        : cursorModelId ? { cursorModelId } : {}),
+        : grokModelId ? { grokModelId } : {}),
       ...(workflow.defaultBashReviewMode ? { bashReviewMode: workflow.defaultBashReviewMode } : {}),
       ...(workflow.defaultAuxiliaryModel ? { auxiliaryModel: workflow.defaultAuxiliaryModel } : {}),
       ...(workflow.defaultApprovalModel ? { approvalModel: workflow.defaultApprovalModel } : {}),
@@ -6946,22 +6946,24 @@ function mainText(
   return translateCatalog(currentAppLocale(), key, variables);
 }
 
-function isCursorOAuthAccountId(id: string): boolean {
-  return /^cursor-oauth-[a-f0-9-]{36}$/u.test(id);
+function isGrokOAuthAccountId(id: string): boolean {
+  return /^(?:grok|cursor)-oauth-[a-f0-9-]{36}$/u.test(id);
 }
 
-function cursorBrowserAccountId(id: string): string {
-  return isCursorOAuthAccountId(id) ? id : `cursor-web:${encodeURIComponent(id)}`;
+function grokBrowserAccountId(id: string): string {
+  if (isGrokOAuthAccountId(id)) return id;
+  const prefix = id.startsWith("cursor-") || id.startsWith("cursor:") ? "cursor-web" : "grok-web";
+  return `${prefix}:${encodeURIComponent(id)}`;
 }
 
-const cursorAccountProxy = new CursorAccountProxy();
+const grokAccountProxy = new GrokAccountProxy();
 
 const codexTerminalSessions = new CodexTerminalSessions({
   dataDir: () => app.getPath("userData"),
   executable: resolveCodexExecutable,
   accountTokens: async (id, previousToken) =>
     (await getOpenAIAccountService()).getExternalChatGptTokens(id, previousToken),
-  proxyRoute: async (id) => cursorAccountProxy.route(
+  proxyRoute: async (id) => grokAccountProxy.route(
     await (await getOpenAIAccountService()).getAccountProxyConfig(id),
     resolveSystemProxyResolution,
   ),
@@ -6973,46 +6975,46 @@ function closeCodexTerminalAfterLogin(accountId: string): void {
   });
 }
 
-function cursorProxyRoute(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<AccountProxyRoute> {
-  return cursorAccountProxy.route(proxy, () => session.defaultSession.resolveProxy("https://api2.cursor.sh"));
+function grokProxyRoute(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<AccountProxyRoute> {
+  return grokAccountProxy.route(proxy, () => session.defaultSession.resolveProxy("https://api2.cursor.sh"));
 }
 
-function cursorProxyEnv(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<NodeJS.ProcessEnv> {
-  return cursorProxyRoute(proxy).then((route) => route.env);
+function grokProxyEnv(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<NodeJS.ProcessEnv> {
+  return grokProxyRoute(proxy).then((route) => route.env);
 }
 
 function antigravityProxyRoute(
   profile: import("../shared/ipc").AntigravityAccountInput,
 ): Promise<AccountProxyRoute> {
-  return cursorAccountProxy.route(
+  return grokAccountProxy.route(
     { mode: profile.proxyMode, ...(profile.proxyUrl ? { proxyUrl: profile.proxyUrl } : {}) },
     () => session.defaultSession.resolveProxy("https://daily-cloudcode-pa.googleapis.com/"),
   );
 }
 
-const cursorOAuthCredentials = new CursorOAuthCredentials({
+const grokOAuthCredentials = new GrokOAuthCredentials({
   read: (id) => {
-    const credential = cursorApiKeyStore.credentialForAccount(id);
-    if (credential.kind !== "oauth") throw new Error("该 Cursor 账号使用 API Key。");
+    const credential = grokApiKeyStore.credentialForAccount(id);
+    if (credential.kind !== "oauth") throw new Error("该 Grok 账号使用 API Key。");
     return credential;
   },
   decode: (encrypted) => safeStorage.decryptString(Buffer.from(encrypted, "base64")),
   encode: (raw) => safeStorage.encryptString(raw).toString("base64"),
   renew: async (credential, refreshToken) => {
-    const env = await cursorProxyEnv(credential.proxy);
-    return withUpstreamProxyFetch(env.HTTPS_PROXY, fetch, (fetcher) => renewCursorOAuthToken(fetcher, refreshToken));
+    const env = await grokProxyEnv(credential.proxy);
+    return withUpstreamProxyFetch(env.HTTPS_PROXY, fetch, (fetcher) => renewGrokOAuthToken(fetcher, refreshToken));
   },
-  replace: (current, encrypted, expiry) => cursorApiKeyStore.replaceOAuthCredential(current, encrypted, expiry),
+  replace: (current, encrypted, expiry) => grokApiKeyStore.replaceOAuthCredential(current, encrypted, expiry),
 });
 
-async function cursorCredentialRoute(credential: CursorCredential | undefined): Promise<AccountProxyRoute | undefined> {
+async function grokCredentialRoute(credential: GrokCredential | undefined): Promise<AccountProxyRoute | undefined> {
   if (!credential) return undefined;
-  const route = await cursorProxyRoute(credential.proxy);
+  const route = await grokProxyRoute(credential.proxy);
   const paths = await prepareGrokAccountHome(app.getPath("userData"), credential.accountId);
   const isolatedCredential =
     credential.kind === "apiKey"
       ? { kind: "apiKey" as const, value: credential.value }
-      : { kind: "oauth" as const, accessToken: await cursorOAuthCredentials.accessToken(credential.accountId) };
+      : { kind: "oauth" as const, accessToken: await grokOAuthCredentials.accessToken(credential.accountId) };
   return {
     ...route,
     env: buildGrokIsolatedAccountEnv({
@@ -7023,8 +7025,8 @@ async function cursorCredentialRoute(credential: CursorCredential | undefined): 
   };
 }
 
-async function cursorCredentialEnv(credential: CursorCredential | undefined): Promise<NodeJS.ProcessEnv> {
-  return (await cursorCredentialRoute(credential))?.env ?? {};
+async function grokCredentialEnv(credential: GrokCredential | undefined): Promise<NodeJS.ProcessEnv> {
+  return (await grokCredentialRoute(credential))?.env ?? {};
 }
 
 function localizeExpectedIpcError(error: unknown): unknown {
@@ -7548,7 +7550,7 @@ async function approveThreadPlan(payload: unknown) {
             sessionMode: "agent",
           });
           commitThreadPlanApprovalToAgentMode(threadId, "acp_plan_approved");
-          // Disconnect fallback only: live create_plan bridge is preferred (Cursor blocking contract).
+          // Disconnect fallback only: live create_plan bridge is preferred (Grok blocking contract).
           cancelPlanApprovalsForThreadKeepPending(threadId, "acp plan approved via disconnect fallback");
           const runtimeDispatch = prepareConversationCommandDispatch({
             v2: conversationStore.conversationV2(),
@@ -8298,8 +8300,8 @@ async function registerIpcHandlers(): Promise<void> {
     if (typeof accountId !== "string" || !accountId.trim()) {
       throw new Error("Grok 账号 ID 无效。");
     }
-    const credential = cursorApiKeyStore.credentialForAccount(accountId);
-    const resolvedExecutable = resolveCommandExecutable(resolveCursorAgentExecutable());
+    const credential = grokApiKeyStore.credentialForAccount(accountId);
+    const resolvedExecutable = resolveCommandExecutable(resolveGrokAgentExecutable());
     const executableExists = path.isAbsolute(resolvedExecutable)
       && await fs.access(resolvedExecutable).then(() => true, () => false);
     if (!executableExists) {
@@ -8307,13 +8309,13 @@ async function registerIpcHandlers(): Promise<void> {
     }
     const executable = resolvedExecutable;
     const paths = await prepareGrokAccountHome(app.getPath("userData"), accountId);
-    const proxyRoute = await cursorProxyRoute(credential.proxy);
+    const proxyRoute = await grokProxyRoute(credential.proxy);
     if (credential.proxy?.mode === "manual" && !proxyRoute.env.HTTPS_PROXY) {
       throw new Error("无法配置该 Grok 账号的手动代理。");
     }
     let auth: GrokTerminalAuth;
     if (credential.kind === "oauth") {
-      const { tokens, expiresAt } = await cursorOAuthCredentials.tokens(accountId);
+      const { tokens, expiresAt } = await grokOAuthCredentials.tokens(accountId);
       await writeGrokTerminalOAuthHome(paths.grokHome, tokens, expiresAt);
       auth = { kind: "oauth", grokHome: paths.grokHome };
     } else {
@@ -8331,7 +8333,7 @@ async function registerIpcHandlers(): Promise<void> {
       usesMoriProxyBridge: proxyRoute.bridgeEndpoint !== undefined,
     };
   };
-  ipcMain.handle(IPC_CHANNELS.cursorOpenTerminal, async (_event, payload: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.grokOpenTerminal, async (_event, payload: unknown) => {
     if (!isRecord(payload)) {
       throw new Error("Invalid Grok terminal launch request.");
     }
@@ -8349,7 +8351,7 @@ async function registerIpcHandlers(): Promise<void> {
     });
   });
   ipcMain.handle(
-    IPC_CHANNELS.cursorBuildTerminalCommand,
+    IPC_CHANNELS.grokBuildTerminalCommand,
     async (_event, accountId: unknown, workspacePath: unknown) => {
       const ctx = await resolveGrokTerminalLaunchContext(accountId);
       return prepareGrokTerminalCommand({
@@ -8362,24 +8364,24 @@ async function registerIpcHandlers(): Promise<void> {
     },
   );
 
-  registerDesktopCommand(IPC_CHANNELS.cursorModelsList, async (accountId?: unknown, threadId?: unknown) => {
+  registerDesktopCommand(IPC_CHANNELS.grokModelsList, async (accountId?: unknown, threadId?: unknown) => {
     if (accountId !== undefined && (typeof accountId !== "string" || !accountId.trim())) {
-      throw new Error("Cursor 账号 ID 无效。");
+      throw new Error("Grok 账号 ID 无效。");
     }
     if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
-      throw new Error("Cursor 会话 ID 无效。");
+      throw new Error("Grok 会话 ID 无效。");
     }
     const credentials = typeof accountId === "string"
-      ? [cursorApiKeyStore.credentialForAccount(accountId)]
-      : cursorApiKeyStore.credentialsForModelCatalog(typeof threadId === "string" ? threadId : undefined);
-    if (!credentials.length) return listCursorAcpModels();
+      ? [grokApiKeyStore.credentialForAccount(accountId)]
+      : grokApiKeyStore.credentialsForModelCatalog(typeof threadId === "string" ? threadId : undefined);
+    if (!credentials.length) return listGrokAcpModels();
     const catalogs = await Promise.all(credentials.map(async credential =>
-      listCursorAcpModels({ env: await cursorCredentialEnv(credential) }),
+      listGrokAcpModels({ env: await grokCredentialEnv(credential) }),
     ));
-    return intersectCursorAcpModelLists(catalogs);
+    return intersectGrokAcpModelLists(catalogs);
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorApiKeysList, () => cursorApiKeyStore.list());
-  registerDesktopCommand(IPC_CHANNELS.cursorApiKeySave, async (payload: unknown) => {
+  registerDesktopCommand(IPC_CHANNELS.grokApiKeysList, () => grokApiKeyStore.list());
+  registerDesktopCommand(IPC_CHANNELS.grokApiKeySave, async (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.name !== "string"
       || (payload.id !== undefined && (typeof payload.id !== "string" || !payload.id.trim()))
       || (payload.apiKey !== undefined && typeof payload.apiKey !== "string")
@@ -8388,9 +8390,9 @@ async function registerIpcHandlers(): Promise<void> {
       || (payload.authKind !== undefined && payload.authKind !== "oauth")
       || (payload.authKind === "oauth" && payload.apiKey !== undefined)
       || (payload.enabled !== undefined && typeof payload.enabled !== "boolean")) {
-      throw new Error("Cursor API Key 参数无效。");
+      throw new Error("Grok API Key 参数无效。");
     }
-    const input: import("../shared/ipc").CursorApiKeyInput = {
+    const input: import("../shared/ipc").GrokApiKeyInput = {
       ...(typeof payload.id === "string" ? { id: payload.id } : {}),
       name: payload.name,
       ...(payload.proxyMode !== undefined ? { proxyMode: payload.proxyMode } : {}),
@@ -8399,45 +8401,45 @@ async function registerIpcHandlers(): Promise<void> {
       ...(typeof payload.apiKey === "string" ? { apiKey: payload.apiKey } : {}),
       ...(typeof payload.enabled === "boolean" ? { enabled: payload.enabled } : {}),
     };
-    if (!input.id) return cursorApiKeyStore.save(input);
-    const browserId = cursorBrowserAccountId(input.id);
+    if (!input.id) return grokApiKeyStore.save(input);
+    const browserId = grokBrowserAccountId(input.id);
     return accountBrowser.run(browserId, async () => {
-      const account = cursorApiKeyStore.save(input);
+      const account = grokApiKeyStore.save(input);
       await accountBrowser.refreshProxy(browserId);
-      invalidateAcpAccountProcesses("cursor", account.id);
-      moriAssistantManager?.invalidateAgentAccount("cursor", account.id);
+      invalidateAcpAccountProcesses("grok", account.id);
+      moriAssistantManager?.invalidateAgentAccount("grok", account.id);
       return account;
     });
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorApiKeyDelete, async (payload: unknown) => {
-    if (typeof payload !== "string" || !payload.trim()) throw new Error("Cursor API Key ID 无效。");
-    const browserId = cursorBrowserAccountId(payload);
+  registerDesktopCommand(IPC_CHANNELS.grokApiKeyDelete, async (payload: unknown) => {
+    if (typeof payload !== "string" || !payload.trim()) throw new Error("Grok API Key ID 无效。");
+    const browserId = grokBrowserAccountId(payload);
     await accountBrowser.run(browserId, async () => {
       await accountBrowser.remove(browserId);
-      await cloakBrowserRuntime?.removeAccount("cursor", payload);
-      cursorApiKeyStore.remove(payload);
-      invalidateAcpAccountProcesses("cursor", payload);
-      moriAssistantManager?.invalidateAgentAccount("cursor", payload);
+      await cloakBrowserRuntime?.removeAccount("grok", payload);
+      grokApiKeyStore.remove(payload);
+      invalidateAcpAccountProcesses("grok", payload);
+      moriAssistantManager?.invalidateAgentAccount("grok", payload);
       await removeGrokAccountHome(app.getPath("userData"), payload).catch((error) => {
         logEcoDiag("grok-account.home-cleanup.failed", { accountId: payload, error: errorMessage(error) });
       });
     });
     return { ok: true as const };
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorApiKeySetEnabled, (payload: unknown) => {
+  registerDesktopCommand(IPC_CHANNELS.grokApiKeySetEnabled, (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.id !== "string" || typeof payload.enabled !== "boolean") {
-      throw new Error("Cursor API Key 状态参数无效。");
+      throw new Error("Grok API Key 状态参数无效。");
     }
-    const updated = cursorApiKeyStore.setEnabled(payload.id, payload.enabled);
+    const updated = grokApiKeyStore.setEnabled(payload.id, payload.enabled);
     if (!payload.enabled) {
-      invalidateAcpAccountProcesses("cursor", payload.id);
-      moriAssistantManager?.invalidateAgentAccount("cursor", payload.id);
+      invalidateAcpAccountProcesses("grok", payload.id);
+      moriAssistantManager?.invalidateAgentAccount("grok", payload.id);
     }
     return updated;
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorApiKeysImport, (payload: unknown) => {
-    if (typeof payload !== "string") throw new Error("Cursor API Key 导入内容无效。");
-    return cursorApiKeyStore.importText(payload);
+  registerDesktopCommand(IPC_CHANNELS.grokApiKeysImport, (payload: unknown) => {
+    if (typeof payload !== "string") throw new Error("Grok API Key 导入内容无效。");
+    return grokApiKeyStore.importText(payload);
   });
 
   const resolveCoreAvailability = async () => {
@@ -8445,11 +8447,11 @@ async function registerIpcHandlers(): Promise<void> {
     const claude = app.isPackaged
       ? resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() })
       : resolveDevClaudeExecutable(app.getAppPath());
-    const [pi, codex, claudeVersion, cursorVersion, antigravityVersion] = await Promise.all([
+    const [pi, codex, claudeVersion, grokVersion, antigravityVersion] = await Promise.all([
       probePiCoreAvailability(),
       probeCodexCliAsync(),
       getClaudeVersionAsync(claude),
-      getCursorVersionAsync(),
+      getGrokVersionAsync(),
       getAntigravityVersionAsync(agy),
     ]);
     return {
@@ -8477,10 +8479,10 @@ async function registerIpcHandlers(): Promise<void> {
         available: Boolean(agy),
         ...(antigravityVersion ? { version: antigravityVersion } : {}),
       },
-      cursor: {
-        available: Boolean(cursorVersion),
-        ...(!cursorVersion && { reason: mainText("native.cursorUnavailable") }),
-        ...(cursorVersion && { version: cursorVersion }),
+      grok: {
+        available: Boolean(grokVersion),
+        ...(!grokVersion && { reason: mainText("native.grokUnavailable") }),
+        ...(grokVersion && { version: grokVersion }),
       },
     };
   };
@@ -9385,14 +9387,14 @@ async function registerIpcHandlers(): Promise<void> {
     if (processes.length === 0) return [];
     const needAntigravity = processes.some((item) => item.acpAgentId === "antigravity" && item.accountId);
     const antigravityList = needAntigravity ? await antigravityAccounts.list() : [];
-    const cursorList = processes.some((item) => item.acpAgentId === "cursor" && item.accountId)
-      ? cursorApiKeyStore.list()
+    const grokList = processes.some((item) => item.acpAgentId === "grok" && item.accountId)
+      ? grokApiKeyStore.list()
       : [];
     return processes.map((item): import("../shared/ipc").AcpProcessView => {
       const account = item.accountId
         ? item.acpAgentId === "antigravity"
           ? antigravityList.find((entry) => entry.id === item.accountId)
-          : cursorList.find((entry) => entry.id === item.accountId)
+          : grokList.find((entry) => entry.id === item.accountId)
         : undefined;
       const proxyMode = account?.proxyMode;
       return {
@@ -10408,8 +10410,8 @@ async function registerIpcHandlers(): Promise<void> {
               stored,
               listModels: (accountId) => antigravityAccounts.listModels(accountId),
             });
-          } else if (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity" && stored?.cursorAccountId) {
-            incoming.cursorAccountId = stored.cursorAccountId;
+          } else if (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity" && stored?.grokAccountId) {
+            incoming.grokAccountId = stored.grokAccountId;
           }
           const existing = stored ? clean(stored) : undefined;
           let runtimeConfig = incoming;
@@ -10599,7 +10601,7 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error(`Unsupported target Harness: ${String(coreKind)}`);
     }
     const acpAgentId =
-      payload.acpAgentId === "antigravity" || payload.acpAgentId === "cursor"
+      payload.acpAgentId === "antigravity" || payload.acpAgentId === "grok"
         ? payload.acpAgentId
         : undefined;
     const request: ThreadHarnessSwitchRequest = {
@@ -10668,7 +10670,7 @@ async function registerIpcHandlers(): Promise<void> {
           if (request.coreKind === "acp") {
             const requestedAgyAccountId = incoming.antigravityAccountId?.trim();
             targetAcpAgentId =
-              request.acpAgentId ?? (requestedAgyAccountId ? "antigravity" : "cursor");
+              request.acpAgentId ?? (requestedAgyAccountId ? "antigravity" : "grok");
             if (targetAcpAgentId === "antigravity") {
               if (!requestedAgyAccountId) {
                 throw new Error("切换至 Antigravity 需要选择已登录账号。");
@@ -10710,27 +10712,27 @@ async function registerIpcHandlers(): Promise<void> {
               delete incoming.antigravityLoginGeneration;
               delete incoming.antigravityModelId;
               delete incoming.antigravityThinkingLevel;
-              const requestedCursorAccountId = incoming.cursorAccountId?.trim();
-              const cursorAccounts = cursorApiKeyStore.list();
+              const requestedGrokAccountId = incoming.grokAccountId?.trim();
+              const grokAccounts = grokApiKeyStore.list();
               if (request.requirePreparedTarget &&
-                !cursorAccounts.some((account) => account.enabled && account.id === requestedCursorAccountId)) {
+                !grokAccounts.some((account) => account.enabled && account.id === requestedGrokAccountId)) {
                 throw new Error(PREPARED_HARNESS_ERROR.grokNotReady);
               }
-              if (requestedCursorAccountId) {
-                cursorApiKeyStore.credentialForAccount(requestedCursorAccountId);
-                incoming.cursorAccountId = requestedCursorAccountId;
-                targetAccountLabel = cursorAccounts.find((acc) => acc.id === requestedCursorAccountId)?.name;
-              } else if (cursorAccounts.length > 0) {
+              if (requestedGrokAccountId) {
+                grokApiKeyStore.credentialForAccount(requestedGrokAccountId);
+                incoming.grokAccountId = requestedGrokAccountId;
+                targetAccountLabel = grokAccounts.find((acc) => acc.id === requestedGrokAccountId)?.name;
+              } else if (grokAccounts.length > 0) {
                 throw new Error("切换至 Grok 需要选择可用账号。");
               }
               const prevExecuted = conversationStore.getThreadLastExecutedBinding(thread.id);
-              const outgoingCursorAccountId =
-                (prevExecuted?.acpAgentId === "cursor" ? prevExecuted.accountId : undefined) ??
+              const outgoingGrokAccountId =
+                (prevExecuted?.acpAgentId === "grok" ? prevExecuted.accountId : undefined) ??
                 (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity"
-                  ? thread.runtimeConfig?.cursorAccountId
+                  ? thread.runtimeConfig?.grokAccountId
                   : undefined);
-              if (outgoingCursorAccountId) {
-                outgoingAccountLabel = cursorAccounts.find((acc) => acc.id === outgoingCursorAccountId)?.name;
+              if (outgoingGrokAccountId) {
+                outgoingAccountLabel = grokAccounts.find((acc) => acc.id === outgoingGrokAccountId)?.name;
               }
             }
           } else {
@@ -10742,11 +10744,11 @@ async function registerIpcHandlers(): Promise<void> {
             } else if (
               thread.coreKind === "acp" &&
               thread.acpAgentId !== "antigravity" &&
-              thread.runtimeConfig?.cursorAccountId
+              thread.runtimeConfig?.grokAccountId
             ) {
-              outgoingAccountLabel = cursorApiKeyStore
+              outgoingAccountLabel = grokApiKeyStore
                 .list()
-                .find((acc) => acc.id === thread.runtimeConfig?.cursorAccountId)?.name;
+                .find((acc) => acc.id === thread.runtimeConfig?.grokAccountId)?.name;
             }
             if (request.coreKind === "codex" && !resolveCodexExecutable()) {
               throw new Error("未检测到 Codex CLI，无法切换至 Codex。");
@@ -10806,7 +10808,7 @@ async function registerIpcHandlers(): Promise<void> {
             (request.coreKind !== "acp" ||
               thread.acpAgentId !== targetAcpAgentId ||
               thread.runtimeConfig?.antigravityAccountId !== nextRuntimeConfig.antigravityAccountId ||
-              thread.runtimeConfig?.cursorAccountId !== nextRuntimeConfig.cursorAccountId)
+              thread.runtimeConfig?.grokAccountId !== nextRuntimeConfig.grokAccountId)
           ) {
             disposeAcpThread(thread.id);
           }
@@ -11224,24 +11226,24 @@ async function registerIpcHandlers(): Promise<void> {
       if (!cli || !existsSync(cli)) throw new Error("未找到内置 Claude Code。");
       return cli;
     },
-    assistantCursor: {
+    assistantGrok: {
       env: async (id, version) => {
-        const current = cursorApiKeyStore.list().find(item => item.id === id && item.enabled);
-        if (!current || current.updatedAt !== version) throw new Error("Cursor 账号绑定已变更，请重新选择。");
-        const route = await cursorCredentialRoute(cursorApiKeyStore.credentialForAccount(id));
-        if (!route) throw new Error("无法建立 Cursor 账号连接。");
+        const current = grokApiKeyStore.list().find(item => item.id === id && item.enabled);
+        if (!current || current.updatedAt !== version) throw new Error("Grok 账号绑定已变更，请重新选择。");
+        const route = await grokCredentialRoute(grokApiKeyStore.credentialForAccount(id));
+        if (!route) throw new Error("无法建立 Grok 账号连接。");
         return route.env;
       },
-    } satisfies import("./mori-assistant-acp").AssistantCursorAccess,
+    } satisfies import("./mori-assistant-acp").AssistantGrokAccess,
     assistantAgy: {
       validate: async ({ accountId, loginGeneration, model }) => {
         await antigravityAccounts.assertThreadReady(accountId, loginGeneration);
         const catalog = await antigravityAccounts.listModels(accountId);
         if (!catalog.models.some(item => item.id === model)) throw new Error("当前 Antigravity 账号不可使用所选模型。");
       },
-      launch: async ({ accountId, loginGeneration }) => {
+      launch: async ({ accountId, loginGeneration }, colleagueHome) => {
         const route = await antigravityAccounts.proxyRoute(accountId);
-        return antigravityAccounts.runtime(accountId, route.env, loginGeneration, { processPerSession: true });
+        return antigravityAccounts.runtime(accountId, route.env, loginGeneration, colleagueHome ? { colleagueHome } : { processPerSession: true });
       },
     } satisfies import("./mori-assistant-acp").AssistantAgyAccess,
     schedules: schedulingService.store,
@@ -11381,7 +11383,7 @@ async function registerIpcHandlers(): Promise<void> {
       ),
   });
 
-  const cursorQuotaRequests = new CursorQuotaRequests();
+  const grokQuotaRequests = new GrokQuotaRequests();
   moriAssistantManager = new MoriAssistantManager({
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
@@ -11515,17 +11517,17 @@ async function registerIpcHandlers(): Promise<void> {
             await antigravityAccounts.assertThreadReady(id, generation);
             return { quota, catalog };
           },
-          defaultCursor: () => cursorApiKeyStore.firstCredential()?.accountId,
-          cursor: async (id) => {
-            const credential = cursorApiKeyStore.credentialForAccount(id);
+          defaultGrok: () => grokApiKeyStore.firstCredential()?.accountId,
+          grok: async (id) => {
+            const credential = grokApiKeyStore.credentialForAccount(id);
             if (credential.kind === "apiKey") return undefined;
-            const result = await queryCursorQuota(id, "dispatch");
-            if (!result.ok) throw new Error("Cursor 额度查询失败 · " + result.code);
+            const result = await queryGrokQuota(id, "dispatch");
+            if (!result.ok) throw new Error("Grok 额度查询失败 · " + result.code);
             return result.quota;
           },
-          cursorModels: async (id) => {
-            const credential = cursorApiKeyStore.credentialForAccount(id);
-            return listCursorAcpModels({ env: await cursorCredentialEnv(credential) });
+          grokModels: async (id) => {
+            const credential = grokApiKeyStore.credentialForAccount(id);
+            return listGrokAcpModels({ env: await grokCredentialEnv(credential) });
           },
         });
       },
@@ -11583,18 +11585,18 @@ async function registerIpcHandlers(): Promise<void> {
           // Ignore if Antigravity accounts unavailable
         }
         try {
-          for (const acc of cursorApiKeyStore.list()) {
+          for (const acc of grokApiKeyStore.list()) {
             options.push({
-              kind: "cursor",
+              kind: "grok",
               unavailable: !acc.enabled || acc.oauthExpiresAt === 0,
               version: acc.updatedAt,
               quotaUnsupported: acc.oauthExpiresAt === undefined,
               id: acc.id,
-              label: `Cursor: ${acc.name || acc.id}`,
+              label: `Grok: ${acc.name || acc.id}`,
             });
           }
         } catch {
-          // Ignore if Cursor accounts unavailable
+          // Ignore if Grok accounts unavailable
         }
         return options;
       },
@@ -11613,20 +11615,20 @@ async function registerIpcHandlers(): Promise<void> {
                 antigravityAccountId: request.antigravityAccountId,
                 ...(request.modelId ? { antigravityModelId: request.modelId } : {}),
               };
-              delete runtimeConfig.cursorAccountId;
-              delete runtimeConfig.cursorModelId;
-            } else if (request.cursorAccountId) {
+              delete runtimeConfig.grokAccountId;
+              delete runtimeConfig.grokModelId;
+            } else if (request.grokAccountId) {
               runtimeConfig = {
                 ...runtimeConfig,
-                cursorAccountId: request.cursorAccountId,
-                ...(request.modelId ? { cursorModelId: request.modelId } : {}),
+                grokAccountId: request.grokAccountId,
+                ...(request.modelId ? { grokModelId: request.modelId } : {}),
               };
               delete runtimeConfig.antigravityAccountId;
               delete runtimeConfig.antigravityModelId;
             } else if (request.modelId) {
               runtimeConfig = runtimeConfig.antigravityAccountId
                 ? { ...runtimeConfig, antigravityModelId: request.modelId }
-                : { ...runtimeConfig, cursorModelId: request.modelId };
+                : { ...runtimeConfig, grokModelId: request.modelId };
             }
           } else {
             if (request.accountId && request.coreKind === "codex") {
@@ -11944,9 +11946,9 @@ async function registerIpcHandlers(): Promise<void> {
           ...(proxyUrl ? { proxyUrl } : {}),
         };
       }
-      case "cursor": {
-        const account = cursorApiKeyStore.list().find((item) => item.id === accountId);
-        if (!account) throw new Error("找不到 Cursor 账号。");
+      case "grok": {
+        const account = grokApiKeyStore.list().find((item) => item.id === accountId);
+        if (!account) throw new Error("找不到 Grok 账号。");
         return {
           provider,
           accountId,
@@ -12133,14 +12135,14 @@ async function registerIpcHandlers(): Promise<void> {
           ...(proxyUrl ? { proxyUrl } : {}),
         };
       }
-      if (isCursorOAuthAccountId(accountId) || accountId.startsWith("cursor-web:")) {
-        const id = isCursorOAuthAccountId(accountId) ? accountId : decodeURIComponent(accountId.slice("cursor-web:".length));
-        const account = cursorApiKeyStore.list().find((item) => item.id === id);
-        if (!account) throw new Error("找不到 Cursor 账号。");
+      if (isGrokOAuthAccountId(accountId) || /^(?:grok|cursor)-web:/.test(accountId)) {
+        const id = isGrokOAuthAccountId(accountId) ? accountId : decodeURIComponent(accountId.slice(accountId.indexOf(":") + 1));
+        const account = grokApiKeyStore.list().find((item) => item.id === id);
+        if (!account) throw new Error("找不到 Grok 账号。");
         return {
           partition: `persist:${accountId}`,
           name: account.name,
-          siteTitle: "Cursor",
+          siteTitle: "Grok",
           proxyMode: account.proxyMode ?? "system",
           ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
         };
@@ -12263,10 +12265,10 @@ async function registerIpcHandlers(): Promise<void> {
     switch (provider) {
       case "claude":
         return claudeLogin.logoutWeb(id, true);
-      case "cursor": {
-        const browserId = cursorBrowserAccountId(id);
+      case "grok": {
+        const browserId = grokBrowserAccountId(id);
         return accountBrowser.run(browserId, async () => {
-          await cloakRuntime.clearProfile("cursor", id);
+          await cloakRuntime.clearProfile("grok", id);
           await accountBrowser.replace(browserId);
         });
       }
@@ -12297,13 +12299,13 @@ async function registerIpcHandlers(): Promise<void> {
     }
     return {
       account: typeof threadId === "string"
-        ? cursorApiKeyStore.quotaSnapshot(threadId, conversationStore.getThread(threadId)?.runtimeConfig?.cursorAccountId)
-        : cursorApiKeyStore.quotaSnapshot(),
+        ? grokApiKeyStore.quotaSnapshot(threadId, conversationStore.getThread(threadId)?.runtimeConfig?.grokAccountId)
+        : grokApiKeyStore.quotaSnapshot(),
     };
   });
-  async function queryCursorQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
+  async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
     if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
-    const account = cursorApiKeyStore.get(id);
+    const account = grokApiKeyStore.get(id);
     if (account.oauthExpiresAt === undefined) {
       return { ok: false as const, code: "quotaUnavailable" as const };
     }
@@ -12313,19 +12315,19 @@ async function registerIpcHandlers(): Promise<void> {
     if (!account.enabled) {
       throw new Error("请先启用该 Grok 账号，再刷新额度。");
     }
-    const credential = cursorApiKeyStore.credentialForAccount(id);
+    const credential = grokApiKeyStore.credentialForAccount(id);
     if (credential.kind !== "oauth") {
       return { ok: false as const, code: "quotaUnavailable" as const };
     }
-    return cursorQuotaRequests.query(account, reason, async () => {
+    return grokQuotaRequests.query(account, reason, async () => {
       try {
         const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
-          cursorOAuthCredentials.tokens(id),
-          cursorProxyEnv(credential.proxy),
+          grokOAuthCredentials.tokens(id),
+          grokProxyEnv(credential.proxy),
         ]);
         const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
         if (cliResult.ok) {
-          cursorApiKeyStore.saveQuota(id, cliResult.quota);
+          grokApiKeyStore.saveQuota(id, cliResult.quota);
           desktopEventCenter.publish({
             kind: "grok-quota.changed",
             payload: { accountId: id },
@@ -12333,28 +12335,28 @@ async function registerIpcHandlers(): Promise<void> {
           });
           return cliResult;
         }
-        logEcoDiag("cursor-account.cli-quota.non-ok", {
+        logEcoDiag("grok-account.cli-quota.non-ok", {
           accountId: id,
           code: cliResult.code,
         });
         return cliResult;
       } catch (error) {
         const message = errorMessage(error);
-        logEcoDiag("cursor-account.cli-quota.failed", { accountId: id, error: message });
+        logEcoDiag("grok-account.cli-quota.failed", { accountId: id, error: message });
         return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
           ? { ok: false as const, code: "quotaLoginRequired" as const }
           : { ok: false as const, code: "quotaRequestFailed" as const };
       }
     });
   }
-  registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, queryCursorQuota);
-  registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown, engine?: unknown) => {
+  registerDesktopCommand(IPC_CHANNELS.grokAccountQueryQuota, queryGrokQuota);
+  registerDesktopCommand(IPC_CHANNELS.grokAccountOpenWeb, async (id: unknown, engine?: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
     if (engine === "builtin") {
       throw new Error("Grok 不支持内置浏览器，请使用 CloakBrowser。");
     }
-    await cloakManager.setAccountEngine("cursor", id, "cloakbrowser");
-    const ctx = await resolveCloakLaunchContext("cursor", id);
+    await cloakManager.setAccountEngine("grok", id, "cloakbrowser");
+    const ctx = await resolveCloakLaunchContext("grok", id);
     await cloakRuntime.openHeaded(ctx, "https://grok.com/dashboard");
   });
 
@@ -12444,91 +12446,91 @@ async function registerIpcHandlers(): Promise<void> {
       return cloakManager.setAccountLicenseKey(provider, accountId, licenseKey);
     },
   );
-  const cursorExternalLogins = new Map<string, {
+  const grokExternalLogins = new Map<string, {
     attemptId: string;
     controller: AbortController;
-    status: import("../shared/ipc").CursorExternalLoginStatus;
+    status: import("../shared/ipc").GrokExternalLoginStatus;
   }>();
 
-  function assertCursorOAuthLoginAvailable(id: unknown): asserts id is string {
-    if (typeof id !== "string" || !isCursorOAuthAccountId(id)) throw new Error("Cursor OAuth 账号 ID 无效。");
+  function assertGrokOAuthLoginAvailable(id: unknown): asserts id is string {
+    if (typeof id !== "string" || !isGrokOAuthAccountId(id)) throw new Error("Grok OAuth 账号 ID 无效。");
     if (!safeStorage.isEncryptionAvailable()
       || (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) {
-      throw new Error("系统凭证加密不可用，无法保存 Cursor 登录。");
+      throw new Error("系统凭证加密不可用，无法保存 Grok 登录。");
     }
   }
 
-  function readCursorOAuthAccount(id: string) {
-    const account = cursorApiKeyStore.list().find(item => item.id === id && item.oauthExpiresAt !== undefined);
-    if (!account) throw new Error("找不到 Cursor OAuth 账号。");
+  function readGrokOAuthAccount(id: string) {
+    const account = grokApiKeyStore.list().find(item => item.id === id && item.oauthExpiresAt !== undefined);
+    if (!account) throw new Error("找不到 Grok OAuth 账号。");
     return account;
   }
 
-  async function resolveCursorOAuthProxy(id: string) {
-    const account = readCursorOAuthAccount(id);
-    return cursorProxyEnv({ mode: account.proxyMode ?? "system", ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}) });
+  async function resolveGrokOAuthProxy(id: string) {
+    const account = readGrokOAuthAccount(id);
+    return grokProxyEnv({ mode: account.proxyMode ?? "system", ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}) });
   }
 
-  function saveCursorOAuthLogin(id: string, result: Awaited<ReturnType<typeof runCursorBrowserLogin>>) {
-    const account = readCursorOAuthAccount(id);
-    return cursorApiKeyStore.saveOAuth(id, account.name, safeStorage.encryptString(JSON.stringify(result.tokens)).toString("base64"), result.expiresAt);
+  function saveGrokOAuthLogin(id: string, result: Awaited<ReturnType<typeof runGrokBrowserLogin>>) {
+    const account = readGrokOAuthAccount(id);
+    return grokApiKeyStore.saveOAuth(id, account.name, safeStorage.encryptString(JSON.stringify(result.tokens)).toString("base64"), result.expiresAt);
   }
 
-  ipcMain.handle(IPC_CHANNELS.cursorExternalLoginStart, (_event, id: unknown) => {
-    assertCursorOAuthLoginAvailable(id);
-    readCursorOAuthAccount(id);
-    cursorExternalLogins.get(id)?.controller.abort();
+  ipcMain.handle(IPC_CHANNELS.grokExternalLoginStart, (_event, id: unknown) => {
+    assertGrokOAuthLoginAvailable(id);
+    readGrokOAuthAccount(id);
+    grokExternalLogins.get(id)?.controller.abort();
     const attemptId = randomUUID();
     const controller = new AbortController();
-    const attempt: NonNullable<ReturnType<typeof cursorExternalLogins.get>> = {
+    const attempt: NonNullable<ReturnType<typeof grokExternalLogins.get>> = {
       attemptId, controller, status: { state: "pending" },
     };
-    cursorExternalLogins.set(id, attempt);
+    grokExternalLogins.set(id, attempt);
     void accountBrowser.run(id, async () => {
-      const proxyEnv = await resolveCursorOAuthProxy(id);
-      const result = await runCursorBrowserLogin(proxyEnv, controller.signal, url => {
+      const proxyEnv = await resolveGrokOAuthProxy(id);
+      const result = await runGrokBrowserLogin(proxyEnv, controller.signal, url => {
         attempt.status = { state: "pending", url };
       });
       controller.signal.throwIfAborted();
-      attempt.status = { state: "connected", account: saveCursorOAuthLogin(id, result) };
+      attempt.status = { state: "connected", account: saveGrokOAuthLogin(id, result) };
     }).catch(error => {
       attempt.status = controller.signal.aborted
         ? { state: "cancelled" }
         : { state: "failed", message: errorMessage(error) };
     }).finally(() => {
       const expiry = setTimeout(() => {
-        if (cursorExternalLogins.get(id) === attempt) cursorExternalLogins.delete(id);
+        if (grokExternalLogins.get(id) === attempt) grokExternalLogins.delete(id);
       }, 60_000);
       expiry.unref();
     });
     return attemptId;
   });
-  ipcMain.handle(IPC_CHANNELS.cursorExternalLoginStatus, (_event, id: unknown, attemptId: unknown) => {
-    const attempt = typeof id === "string" ? cursorExternalLogins.get(id) : undefined;
+  ipcMain.handle(IPC_CHANNELS.grokExternalLoginStatus, (_event, id: unknown, attemptId: unknown) => {
+    const attempt = typeof id === "string" ? grokExternalLogins.get(id) : undefined;
     return attempt && attempt.attemptId === attemptId ? attempt.status : { state: "cancelled" };
   });
-  ipcMain.handle(IPC_CHANNELS.cursorExternalLoginCancel, (_event, id: unknown, attemptId: unknown) => {
-    const attempt = typeof id === "string" ? cursorExternalLogins.get(id) : undefined;
+  ipcMain.handle(IPC_CHANNELS.grokExternalLoginCancel, (_event, id: unknown, attemptId: unknown) => {
+    const attempt = typeof id === "string" ? grokExternalLogins.get(id) : undefined;
     if (attempt && attempt.attemptId === attemptId) attempt.controller.abort();
   });
-  app.once("will-quit", () => { for (const attempt of cursorExternalLogins.values()) attempt.controller.abort(); });
+  app.once("will-quit", () => { for (const attempt of grokExternalLogins.values()) attempt.controller.abort(); });
 
-  registerDesktopCommand(IPC_CHANNELS.cursorOAuthLogin, async (id: unknown) => {
-    assertCursorOAuthLoginAvailable(id);
-    cursorExternalLogins.get(id)?.controller.abort();
+  registerDesktopCommand(IPC_CHANNELS.grokOAuthLogin, async (id: unknown) => {
+    assertGrokOAuthLoginAvailable(id);
+    grokExternalLogins.get(id)?.controller.abort();
     return accountBrowser.run(id, async () => {
-      const proxyEnv = await resolveCursorOAuthProxy(id);
-      await cloakManager.setAccountEngine("cursor", id, "cloakbrowser");
-      const cloakContext = await resolveCloakLaunchContext("cursor", id);
+      const proxyEnv = await resolveGrokOAuthProxy(id);
+      await cloakManager.setAccountEngine("grok", id, "cloakbrowser");
+      const cloakContext = await resolveCloakLaunchContext("grok", id);
       const controller = new AbortController();
       let cloakBrowser: { close: () => Promise<void> } | undefined;
       try {
-        const result = await runCursorBrowserLogin(proxyEnv, controller.signal, async (url) => {
+        const result = await runGrokBrowserLogin(proxyEnv, controller.signal, async (url) => {
           cloakBrowser = await cloakRuntime.openAuthorizationSession(cloakContext, url, {
             onClosed: () => controller.abort(),
           });
         });
-        return saveCursorOAuthLogin(id, result);
+        return saveGrokOAuthLogin(id, result);
       } finally {
         await cloakBrowser?.close().catch((error) => {
           logEcoDiag("grok-oauth.cloak-close.failed", { accountId: id, error: errorMessage(error) });
@@ -13648,12 +13650,12 @@ async function registerIpcHandlers(): Promise<void> {
     return listDiscoveredSkills(pathToScan);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.cursorAgentsList, async (workspacePath: unknown) => {
+  registerDesktopCommand(IPC_CHANNELS.grokAgentsList, async (workspacePath: unknown) => {
     const pathToScan =
       typeof workspacePath === "string" && workspacePath.trim()
         ? workspacePath.trim()
         : currentWorkspace?.path;
-    return listDiscoveredCursorAgents(pathToScan);
+    return listDiscoveredGrokAgents(pathToScan);
   });
 
   registerDesktopCommand(IPC_CHANNELS.skillsLinkAgents, async (payload: unknown) => {
@@ -13792,11 +13794,11 @@ async function registerIpcHandlers(): Promise<void> {
     }
     const { workspacePath, coreKind } = payload;
     if (coreKind === "acp") {
-      const cursorModelId = payload.cursorModelId;
-      if (cursorModelId !== null && (typeof cursorModelId !== "string" || !cursorModelId.trim() || cursorModelId.trim().length > 256)) {
-        throw new Error("Invalid project Cursor model.");
+      const grokModelId = payload.grokModelId;
+      if (grokModelId !== null && (typeof grokModelId !== "string" || !grokModelId.trim() || grokModelId.trim().length > 256)) {
+        throw new Error("Invalid project Grok model.");
       }
-      return projectOrchestrationSettingsStore.save({ workspacePath, coreKind, cursorModelId: cursorModelId?.trim() ?? null });
+      return projectOrchestrationSettingsStore.save({ workspacePath, coreKind, grokModelId: grokModelId?.trim() ?? null });
     }
     if ((coreKind !== undefined && !isOrchestrationHarness(coreKind)) ||
         !isOrchestrationSelection(payload.orchestrationSelection)) {
@@ -13943,7 +13945,7 @@ async function registerIpcHandlers(): Promise<void> {
           providerStore.getProviderWithSecret(selection.providerId)?.apiCompat,
         );
     }
-    // Legacy acpAgentsEnabled.cursor is no longer a user-facing gate; Cursor ACP
+    // Legacy acpAgentsEnabled.grok is no longer a user-facing gate; Grok ACP
     // is allowed whenever the CLI probe succeeds (checked below for default=acp).
     const gated: typeof normalized = { ...normalized };
     if (normalized.harnessSelections) {
@@ -13959,19 +13961,19 @@ async function registerIpcHandlers(): Promise<void> {
       gated.codexAuthModel = previous.codexAuthModel;
     }
     delete gated.acpAgentsEnabled;
-    // The Cursor ACP API key is a device-local secret that partial-update callers
+    // The Grok ACP API key is a device-local secret that partial-update callers
     // (e.g. the mobile `workflow-settings:save`) omit. Preserve it unless the payload
     // explicitly sets (a value) or clears (a blank string) it.
-    const resolvedCursorKey = resolveAcpCursorApiKeyForSave(payload, previous.acpCursorApiKey);
-    if (resolvedCursorKey === undefined) {
-      delete gated.acpCursorApiKey;
+    const resolvedGrokKey = resolveAcpGrokApiKeyForSave(payload, previous.acpGrokApiKey);
+    if (resolvedGrokKey === undefined) {
+      delete gated.acpGrokApiKey;
     } else {
-      gated.acpCursorApiKey = resolvedCursorKey;
+      gated.acpGrokApiKey = resolvedGrokKey;
     }
 
     if (gated.defaultCoreKind === "acp") {
       if (!("defaultAcpAgentId" in payload) && previous.defaultCoreKind === "acp") {
-        gated.defaultAcpAgentId = previous.defaultAcpAgentId ?? "cursor";
+        gated.defaultAcpAgentId = previous.defaultAcpAgentId ?? "grok";
       }
       if (gated.defaultAcpAgentId === "antigravity") {
         const accountId = gated.defaultAntigravityAccountId ?? previous.defaultAntigravityAccountId;
@@ -13981,9 +13983,9 @@ async function registerIpcHandlers(): Promise<void> {
         }
         gated.defaultAntigravityAccountId = accountId;
       } else {
-        const wasCursorDefault = previous.defaultCoreKind === "acp" && previous.defaultAcpAgentId !== "antigravity";
-        if (!wasCursorDefault && !(await getCursorVersionAsync())) throw new Error(mainText("native.cursorUnavailable"));
-        gated.defaultAcpAgentId = "cursor";
+        const wasGrokDefault = previous.defaultCoreKind === "acp" && previous.defaultAcpAgentId !== "antigravity";
+        if (!wasGrokDefault && !(await getGrokVersionAsync())) throw new Error(mainText("native.grokUnavailable"));
+        gated.defaultAcpAgentId = "grok";
       }
     } else {
       delete gated.defaultAcpAgentId;
@@ -15005,7 +15007,7 @@ async function registerIpcHandlers(): Promise<void> {
         },
         prepareBatchDeleteThreads: async (candidates) => {
           const predeletedAntigravityThreadIds = new Set<string>();
-          const predeletedCursorThreadIds = new Set<string>();
+          const predeletedGrokThreadIds = new Set<string>();
           const failedThreadErrors = new Map<string, string>();
 
           // 1. Group Antigravity sessions by (accountId, generation) so each group
@@ -15018,9 +15020,9 @@ async function registerIpcHandlers(): Promise<void> {
               entries: Array<{ threadId: string; sessionId: string }>;
             }
           >();
-          // 2. Group Cursor ACP sessions so we probe the ACP process at most once per credential.
-          const cursorExpired: Array<{ threadId: string; sessionId: string }> = [];
-          const cursorProtocolGroups = new Map<
+          // 2. Group Grok ACP sessions so we probe the ACP process at most once per credential.
+          const grokExpired: Array<{ threadId: string; sessionId: string }> = [];
+          const grokProtocolGroups = new Map<
             string,
             {
               env: NodeJS.ProcessEnv;
@@ -15045,16 +15047,16 @@ async function registerIpcHandlers(): Promise<void> {
               }
               group.entries.push({ threadId: thread.id, sessionId: acpSessionId });
             } else {
-              const credential = cursorApiKeyStore.credentialForThread(thread.id, false);
+              const credential = grokApiKeyStore.credentialForThread(thread.id, false);
               if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
-                cursorExpired.push({ threadId: thread.id, sessionId: acpSessionId });
+                grokExpired.push({ threadId: thread.id, sessionId: acpSessionId });
               } else {
-                const envExtra = await cursorCredentialEnv(credential);
+                const envExtra = await grokCredentialEnv(credential);
                 const credKey = stableHash(envExtra);
-                let group = cursorProtocolGroups.get(credKey);
+                let group = grokProtocolGroups.get(credKey);
                 if (!group) {
                   group = { env: { ...process.env, ...envExtra }, entries: [] };
-                  cursorProtocolGroups.set(credKey, group);
+                  grokProtocolGroups.set(credKey, group);
                 }
                 group.entries.push({ threadId: thread.id, sessionId: acpSessionId });
               }
@@ -15086,13 +15088,13 @@ async function registerIpcHandlers(): Promise<void> {
             }
           }
 
-          if (cursorExpired.length > 0) {
+          if (grokExpired.length > 0) {
             await Promise.all(
-              cursorExpired.map(async (entry) => {
+              grokExpired.map(async (entry) => {
                 disposeAcpThread(entry.threadId);
                 try {
-                  await removeCursorAcpSessionDir(entry.sessionId);
-                  predeletedCursorThreadIds.add(entry.threadId);
+                  await removeGrokAcpSessionDir(entry.sessionId);
+                  predeletedGrokThreadIds.add(entry.threadId);
                 } catch (error) {
                   failedThreadErrors.set(entry.threadId, errorMessage(error));
                 }
@@ -15100,18 +15102,18 @@ async function registerIpcHandlers(): Promise<void> {
             );
           }
 
-          for (const group of cursorProtocolGroups.values()) {
+          for (const group of grokProtocolGroups.values()) {
             for (const entry of group.entries) {
               disposeAcpThread(entry.threadId);
             }
-            const res = await deleteCursorAcpSessionsBatch({
+            const res = await deleteGrokAcpSessionsBatch({
               sessionIds: group.entries.map((entry) => entry.sessionId),
               env: group.env,
             });
             const deletedSessionSet = new Set(res.deletedIds);
             for (const entry of group.entries) {
               if (deletedSessionSet.has(entry.sessionId)) {
-                predeletedCursorThreadIds.add(entry.threadId);
+                predeletedGrokThreadIds.add(entry.threadId);
               } else if (res.errors[entry.sessionId]) {
                 failedThreadErrors.set(entry.threadId, res.errors[entry.sessionId]!);
               }
@@ -15120,7 +15122,7 @@ async function registerIpcHandlers(): Promise<void> {
 
           return {
             predeletedAntigravityThreadIds,
-            predeletedCursorThreadIds,
+            predeletedGrokThreadIds,
             failedThreadErrors,
           };
         },
@@ -16051,7 +16053,7 @@ function enqueueThreadFollowUpCommand(
           request.followUpDeliveryMode ?? workflowSettingsStore.get().followUpDeliveryMode ?? "steer";
         const metadata = resolveThreadFollowUpEnqueueMetadata(thread.id);
         const queuePaused = Boolean(thread.followUpQueuePaused);
-        // Cursor ACP has no mid-turn: steer means interrupt + resume. Claude/Codex/PI/Antigravity ACP inject natively.
+        // Grok ACP has no mid-turn: steer means interrupt + resume. Claude/Codex/PI/Antigravity ACP inject natively.
         // Ordinary messages wait for Resume; submitted question answers use their own delivery lane.
         const preferEscalate =
           !queuePaused &&
@@ -17914,8 +17916,8 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     onAntigravityUsageTurnFinished: ({ accountId, loginGeneration }) => {
       void antigravityAccounts.refreshQuotaAfterUsage(accountId, loginGeneration).catch(() => {});
     },
-    resolveAcpCursorProxy: (threadId, accountId) =>
-      cursorCredentialRoute(accountId ? cursorApiKeyStore.credentialForAccount(accountId) : cursorApiKeyStore.credentialForThread(threadId)),
+    resolveAcpGrokProxy: (threadId, accountId) =>
+      grokCredentialRoute(accountId ? grokApiKeyStore.credentialForAccount(accountId) : grokApiKeyStore.credentialForThread(threadId)),
     resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {
       const isAntigravity = acpAgentId === "antigravity";
       const prepared = await resolvePiSessionResourcesForThread(
@@ -18020,7 +18022,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         ? createThreadToolPermissionHandler(threadId, "execution", true)
         : undefined;
       return createAcpPermissionHandler(threadId, {
-        agentName: isAntigravity ? "Antigravity" : "Cursor",
+        agentName: isAntigravity ? "Antigravity" : "Grok",
         getBashReviewMode: () => {
           const thread = conversationStore.getThread(threadId);
           return thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.bashReviewMode ?? "always" : "always";
@@ -20615,7 +20617,7 @@ function validateSchedulingProfile(profile: ScheduleExecutionProfile): void {
       }
       return;
     }
-    if (!profile.runtimeConfig.cursorModelId?.trim()) throw new Error("Cursor 任务缺少固定模型。");
+    if (!profile.runtimeConfig.grokModelId?.trim()) throw new Error("Grok 任务缺少固定模型。");
     return;
   }
   const routes = roleRoutesForThreadConfig(getModelSettingsSnapshot(), profile.runtimeConfig);
@@ -20949,7 +20951,7 @@ async function startNewThread(
   if ((options.scheduled || projectSubagentSelection) && !resolvedRuntimeConfig.ok) throw new Error(resolvedRuntimeConfig.reason);
   const status: ThreadSummary["status"] = resolvedRuntimeConfig.ok ? "running" : "blocked";
   const now = new Date().toISOString();
-  const acpAgentId = coreKind === "acp" ? (antigravityAccountId ? "antigravity" as const : "cursor" as const) : undefined;
+  const acpAgentId = coreKind === "acp" ? (antigravityAccountId ? "antigravity" as const : "grok" as const) : undefined;
   const thread: ThreadSummary = {
     id: options.threadId ?? `thr_${randomUUID()}`,
     title: options.title ?? resolvePendingThreadTitle(currentAppLocale()),
@@ -23868,27 +23870,27 @@ async function cleanupThreadExternalState(
   threadContextHandoffService?.clearArmedHandoff(threadId);
   await imageDisplayStore?.deleteThreadArtifacts(threadId);
   ttsStore?.deleteThreadArtifacts(threadId);
-  const cursorSessionIds = new Set<string>();
+  const grokSessionIds = new Set<string>();
   if (acpSessionId && thread?.acpAgentId !== "antigravity") {
-    cursorSessionIds.add(acpSessionId);
+    grokSessionIds.add(acpSessionId);
   }
   for (const binding of allBindings) {
     if (binding.coreKind === "acp" && binding.acpAgentId !== "antigravity" && binding.externalSessionId) {
-      cursorSessionIds.add(binding.externalSessionId);
+      grokSessionIds.add(binding.externalSessionId);
     }
   }
-  if (cursorSessionIds.size > 0 && !options?.skipCursorSessionDelete) {
-    const credential = cursorApiKeyStore.credentialForThread(threadId, false);
-    for (const sessionId of cursorSessionIds) {
+  if (grokSessionIds.size > 0 && !options?.skipGrokSessionDelete) {
+    const credential = grokApiKeyStore.credentialForThread(threadId, false);
+    for (const sessionId of grokSessionIds) {
       if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
-        await removeCursorAcpSessionDir(sessionId, {
+        await removeGrokAcpSessionDir(sessionId, {
           ...process.env,
           GROK_HOME: resolveGrokAccountHome(app.getPath("userData"), credential.accountId),
         });
       } else {
-        await deleteCursorAcpSession({
+        await deleteGrokAcpSession({
           sessionId,
-          env: { ...process.env, ...(await cursorCredentialEnv(credential)) },
+          env: { ...process.env, ...(await grokCredentialEnv(credential)) },
         });
       }
     }

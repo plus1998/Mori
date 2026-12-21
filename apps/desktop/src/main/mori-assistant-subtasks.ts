@@ -188,7 +188,7 @@ export class AssistantSubtasks {
     for (const task of this.tasks.values()) this.track(task);
   }
 
-  async invalidate(agent: "antigravity" | "cursor", accountId: string) {
+  async invalidate(agent: "antigravity" | "grok", accountId: string) {
     const changes = [];
     for (const task of this.tasks.values()) {
       if (task.agent !== agent || task.binding.accountId !== accountId) continue;

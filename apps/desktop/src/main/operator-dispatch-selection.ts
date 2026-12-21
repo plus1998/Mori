@@ -26,7 +26,7 @@ export async function selectDispatch(
   if (Object.keys(explicit).length) {
     const kind =
       explicit.coreKind ??
-      (explicit.cursorAccountId || explicit.antigravityAccountId
+      (explicit.grokAccountId || explicit.antigravityAccountId
         ? "acp"
         : explicit.accountId
           ? "codex"
@@ -36,7 +36,7 @@ export async function selectDispatch(
         (!kind || c.coreKind === kind) &&
         (!explicit.providerId || c.providerId === explicit.providerId) &&
         (!explicit.accountId || c.accountId === explicit.accountId) &&
-        (!explicit.cursorAccountId || c.cursorAccountId === explicit.cursorAccountId) &&
+        (!explicit.grokAccountId || c.grokAccountId === explicit.grokAccountId) &&
         (!explicit.antigravityAccountId || c.antigravityAccountId === explicit.antigravityAccountId),
     );
     candidates = matches.length
@@ -85,12 +85,12 @@ export function projectDefaults(
     modelId: profile.defaultModelId,
     accountId: profile.defaultAccountId,
     antigravityAccountId: profile.defaultAntigravityAccountId,
-    cursorAccountId: profile.defaultCursorAccountId,
+    grokAccountId: profile.defaultGrokAccountId,
   };
   if (project && Object.values(project).some(Boolean)) {
     const coreKind =
       project.coreKind ??
-      (project.antigravityAccountId || project.cursorAccountId
+      (project.antigravityAccountId || project.grokAccountId
         ? "acp"
         : project.accountId
           ? "codex"
@@ -102,7 +102,7 @@ export function projectDefaults(
       ...(project.modelId ? { modelId: project.modelId } : {}),
       ...(project.accountId ? { accountId: project.accountId } : {}),
       ...(project.antigravityAccountId ? { antigravityAccountId: project.antigravityAccountId } : {}),
-      ...(project.cursorAccountId ? { cursorAccountId: project.cursorAccountId } : {}),
+      ...(project.grokAccountId ? { grokAccountId: project.grokAccountId } : {}),
     };
   }
   return { ...defaults, bashReviewMode };

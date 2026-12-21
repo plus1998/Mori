@@ -386,7 +386,7 @@ void main() {
           prompt: 'restore me',
           revision: 'revision_1',
           updatedAt: '2026-08-22T00:00:00.000Z',
-          recoveryReason: 'Cursor session failed',
+          recoveryReason: 'Grok session failed',
           attachments: [
             PromptImageAttachment(mediaType: 'image/png', data: 'AQI='),
           ],
@@ -442,7 +442,7 @@ void main() {
         prompt: 'restore after reconnect',
         revision: 'revision_2',
         updatedAt: '2026-08-22T00:00:01.000Z',
-        recoveryReason: 'Cursor reconnect failure',
+        recoveryReason: 'Grok reconnect failure',
       );
       statuses.add(
         const CenterServerConnectionStatus(

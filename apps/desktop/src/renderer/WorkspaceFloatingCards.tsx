@@ -44,8 +44,8 @@ import type {
   PiBashTask,
   ClaudeBackgroundTask,
   CodexBackgroundTerminal,
-  CursorAgentInfo,
-  CursorBuiltinSubagentType,
+  GrokAgentInfo,
+  GrokBuiltinSubagentType,
   GitSettingsSnapshot,
   GitWorkingTreeStatus,
   ImageGenerationArtifact,
@@ -73,7 +73,7 @@ import { ComposerAgentModelsCardBody } from "./ComposerAgentModels";
 import { ComposerIntegrationsCardBody } from "./ComposerIntegrations";
 import { ComposerMcpCardBody } from "./ComposerMcpServers";
 import { ComposerSkillsCardBody } from "./ComposerSkillsControl";
-import { CursorAgentsRosterCardBody } from "./CursorAgentsRosterCardBody";
+import { GrokAgentsRosterCardBody } from "./GrokAgentsRosterCardBody";
 import type { ComposerAgentModelLabel } from "./composer-agent-model-labels";
 import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtime-agent-display";
 import { type RuntimeAgentThemes, resolveSubagentRowThemeStyle } from "./runtime-agent-theme";
@@ -145,10 +145,10 @@ export interface WorkspaceFloatingCardsProps {
   projectSubagents?: WorkspaceProjectSubagentsProps;
   /** Agy reference roster is independent of the run cards and of file discovery. */
   showAntigravityBuiltinReference?: boolean;
-  /** ACP Cursor: read-only roster from `.cursor/agents` (no toggles). */
-  cursorAgentsRoster?: {
-    agents: readonly CursorAgentInfo[];
-    builtins: readonly CursorBuiltinSubagentType[];
+  /** ACP Grok: read-only roster from `.grok/agents` (no toggles). */
+  grokAgentsRoster?: {
+    agents: readonly GrokAgentInfo[];
+    builtins: readonly GrokBuiltinSubagentType[];
   };
   composerRuntimeConfig?: ThreadRuntimeConfig;
   subagentEnabled?: SubagentEnabledSettings;
@@ -854,7 +854,7 @@ export function WorkspaceFloatingCards({
   agentModelLabels = [],
   projectSubagents,
   showAntigravityBuiltinReference,
-  cursorAgentsRoster,
+  grokAgentsRoster,
   composerRuntimeConfig,
   subagentEnabled,
   canEditComposerConfig,
@@ -937,9 +937,9 @@ export function WorkspaceFloatingCards({
     (skill) => composerSkillsEnabled?.[skill.settingsKey ?? skill.skillFilePath],
   ).length;
   const subagentLabels = agentModelLabels.filter((label) => !label.main);
-  const cursorAgentsCount =
-    (cursorAgentsRoster?.agents.length ?? 0) + (cursorAgentsRoster?.builtins.length ?? 0);
-  const showCursorAgentsRoster = Boolean(hasActiveThread && cursorAgentsRoster && cursorAgentsCount > 0);
+  const grokAgentsCount =
+    (grokAgentsRoster?.agents.length ?? 0) + (grokAgentsRoster?.builtins.length ?? 0);
+  const showGrokAgentsRoster = Boolean(hasActiveThread && grokAgentsRoster && grokAgentsCount > 0);
   const subagentSettings = composerRuntimeConfig?.subagentEnabled ?? subagentEnabled;
   const composerConfigEditableInWorkspace = Boolean(canEditComposerConfig);
   const enabledSubagents = subagentLabels.filter(
@@ -1371,7 +1371,7 @@ export function WorkspaceFloatingCards({
           >
             <WorkspaceProjectSubagents {...projectSubagents} />
           </WorkspacePanelSection>
-        ) : hasActiveThread && subagentLabels.length > 0 && !showCursorAgentsRoster ? (
+        ) : hasActiveThread && subagentLabels.length > 0 && !showGrokAgentsRoster ? (
           <WorkspacePanelSection
             id="workspace-agents"
             title={t("workspaceCards.orchestration")}
@@ -1409,22 +1409,22 @@ export function WorkspaceFloatingCards({
           </WorkspacePanelSection>
         ) : null}
 
-        {showCursorAgentsRoster && cursorAgentsRoster ? (
+        {showGrokAgentsRoster && grokAgentsRoster ? (
           <WorkspacePanelSection
-            id="workspace-cursor-agents"
+            id="workspace-grok-agents"
             title={t("workspaceCards.orchestration")}
-            defaultExpanded={defaultConfigSectionExpanded(cursorAgentsCount)}
+            defaultExpanded={defaultConfigSectionExpanded(grokAgentsCount)}
             summary={
               <>
                 <Users size={14} aria-hidden />
-                <span>{cursorAgentsCount}</span>
+                <span>{grokAgentsCount}</span>
               </>
             }
             maxBodyHeight={320}
           >
-            <CursorAgentsRosterCardBody
-              agents={cursorAgentsRoster.agents}
-              builtins={cursorAgentsRoster.builtins}
+            <GrokAgentsRosterCardBody
+              agents={grokAgentsRoster.agents}
+              builtins={grokAgentsRoster.builtins}
             />
           </WorkspacePanelSection>
         ) : null}

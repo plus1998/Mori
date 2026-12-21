@@ -23,7 +23,7 @@ export function resolveReceptionRoute(
     }, store);
   };
 
-  if (settings.agent !== "antigravity" && settings.agent !== "cursor") {
+  if (settings.agent !== "antigravity" && settings.agent !== "grok") {
     if (settings.modelSource === "custom" && settings.providerId && settings.model)
       return selected(settings.providerId, settings.model);
     if (settings.agent === "codex" && settings.modelSource === "chatgpt" && settings.accountIds[0])

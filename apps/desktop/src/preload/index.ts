@@ -211,12 +211,12 @@ import {
   type ComposerDraftSaveRequest,
   type ConversationV2ProjectionExtras,
   type CoreAvailabilitySnapshot,
-  type CursorAgentsListResult,
-  type CursorApiKeyImportResult,
-  type CursorApiKeyInput,
-  type CursorApiKeyView,
-  type CursorAccountQuotaResult,
-  type CursorModelOption,
+  type GrokAgentsListResult,
+  type GrokApiKeyImportResult,
+  type GrokApiKeyInput,
+  type GrokApiKeyView,
+  type GrokAccountQuotaResult,
+  type GrokModelOption,
   type GitCheckoutBranchRequest,
   type GitCommitRequest,
   type GitCommitResult,
@@ -744,55 +744,55 @@ const api = {
   buildCodexTerminalCommand(accountId: string, workspacePath: string): Promise<string> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexBuildTerminalCommand, accountId, workspacePath);
   },
-  openCursorTerminal(
+  openGrokTerminal(
     request: import("../shared/ipc").AccountTerminalLaunchRequest,
-  ): Promise<import("../shared/ipc").CursorTerminalLaunchResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorOpenTerminal, request);
+  ): Promise<import("../shared/ipc").GrokTerminalLaunchResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokOpenTerminal, request);
   },
-  buildCursorTerminalCommand(
+  buildGrokTerminalCommand(
     accountId: string,
     workspacePath: string,
-  ): Promise<import("../shared/ipc").CursorTerminalCommandResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorBuildTerminalCommand, accountId, workspacePath);
+  ): Promise<import("../shared/ipc").GrokTerminalCommandResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokBuildTerminalCommand, accountId, workspacePath);
   },
-  listCursorModels(accountId?: string, threadId?: string): Promise<CursorModelOption[]> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorModelsList, accountId, threadId);
+  listGrokModels(accountId?: string, threadId?: string): Promise<GrokModelOption[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokModelsList, accountId, threadId);
   },
-  listCursorApiKeys(): Promise<CursorApiKeyView[]> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeysList);
+  listGrokApiKeys(): Promise<GrokApiKeyView[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeysList);
   },
-  queryCursorAccountQuota(id: string, reason: "manual" | "dispatch" = "manual"): Promise<CursorAccountQuotaResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountQueryQuota, id, reason);
+  queryGrokAccountQuota(id: string, reason: "manual" | "dispatch" = "manual"): Promise<GrokAccountQuotaResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokAccountQueryQuota, id, reason);
   },
-  openCursorAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountOpenWeb, id, engine);
+  openGrokAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokAccountOpenWeb, id, engine);
   },
   clearAccountBrowserCache(provider: import("../shared/ipc").AccountBrowserProvider, id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.accountBrowserClearCache, provider, id);
   },
-  startCursorExternalLogin(id: string): Promise<string> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorExternalLoginStart, id);
+  startGrokExternalLogin(id: string): Promise<string> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokExternalLoginStart, id);
   },
-  getCursorExternalLoginStatus(id: string, attemptId: string): Promise<import("../shared/ipc").CursorExternalLoginStatus> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorExternalLoginStatus, id, attemptId);
+  getGrokExternalLoginStatus(id: string, attemptId: string): Promise<import("../shared/ipc").GrokExternalLoginStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokExternalLoginStatus, id, attemptId);
   },
-  cancelCursorExternalLogin(id: string, attemptId: string): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorExternalLoginCancel, id, attemptId);
+  cancelGrokExternalLogin(id: string, attemptId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokExternalLoginCancel, id, attemptId);
   },
-  loginCursorOAuth(id: string): Promise<CursorApiKeyView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorOAuthLogin, id);
+  loginGrokOAuth(id: string): Promise<GrokApiKeyView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokOAuthLogin, id);
   },
-  saveCursorApiKey(input: CursorApiKeyInput): Promise<CursorApiKeyView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeySave, input);
+  saveGrokApiKey(input: GrokApiKeyInput): Promise<GrokApiKeyView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeySave, input);
   },
-  deleteCursorApiKey(id: string): Promise<{ ok: true }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeyDelete, id);
+  deleteGrokApiKey(id: string): Promise<{ ok: true }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeyDelete, id);
   },
-  setCursorApiKeyEnabled(id: string, enabled: boolean): Promise<CursorApiKeyView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeySetEnabled, { id, enabled });
+  setGrokApiKeyEnabled(id: string, enabled: boolean): Promise<GrokApiKeyView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeySetEnabled, { id, enabled });
   },
-  importCursorApiKeys(text: string): Promise<CursorApiKeyImportResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeysImport, text);
+  importGrokApiKeys(text: string): Promise<GrokApiKeyImportResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeysImport, text);
   },
   openWorkspace(): Promise<WorkspaceOpenResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.workspaceOpen);
@@ -1393,8 +1393,8 @@ const api = {
   listSkills(workspacePath?: string): Promise<SkillsListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.skillsList, workspacePath);
   },
-  listCursorAgents(workspacePath?: string): Promise<CursorAgentsListResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAgentsList, workspacePath);
+  listGrokAgents(workspacePath?: string): Promise<GrokAgentsListResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokAgentsList, workspacePath);
   },
   linkAgentsSkills(request: LinkAgentsSkillsRequest): Promise<LinkAgentsSkillsResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.skillsLinkAgents, request);

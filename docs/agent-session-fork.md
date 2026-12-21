@@ -1,6 +1,6 @@
 # 从指定节点 fork 新会话：实现与 Claude / Codex / Pi 原生接口调查
 
-调查时间：2026-10-15。范围是项目三个主要 Harness Claude、Codex、Pi；另有 Cursor/ACP，未纳入本次三种 Harness 结论。
+调查时间：2026-10-15。范围是项目三个主要 Harness Claude、Codex、Pi；另有 Grok/ACP，未纳入本次三种 Harness 结论。
 
 **已接通桌面端 Claude、Codex、Pi 的“从此处分叉”。** 在已发送用户消息上选择分叉，新会话保留该消息之前的历史，该消息文本和图片进入新会话草稿；分叉本身不会请求模型。源会话和原生绑定保持独立。实现与测试说明见 [验收记录](agent-session-fork-test-report.md)。
 

@@ -371,9 +371,9 @@ export function validateOperatorPolicyBundle(
         typeof row.antigravityAccountId === "string"
           ? row.antigravityAccountId.trim()
           : "";
-      const cursorAccountId =
-        typeof row.cursorAccountId === "string"
-          ? row.cursorAccountId.trim()
+      const grokAccountId =
+        typeof row.grokAccountId === "string"
+          ? row.grokAccountId.trim()
           : "";
       if (modelId && !providerId && rawCoreKind !== "acp") {
         issues.push({
@@ -389,7 +389,7 @@ export function validateOperatorPolicyBundle(
         ...(modelId ? { modelId } : {}),
         ...(accountId ? { accountId } : {}),
         ...(antigravityAccountId ? { antigravityAccountId } : {}),
-        ...(cursorAccountId ? { cursorAccountId } : {}),
+        ...(grokAccountId ? { grokAccountId } : {}),
       };
       if (!hasCompatibleDispatchAccount(candidate)) {
         issues.push({ field, message: "请为派发候选选择与 Harness 匹配的账号和服务商。" });

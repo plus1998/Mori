@@ -24,10 +24,10 @@ export function freezeSchedulingProfile(
       if (!isAntigravityAccountId(config.antigravityAccountId)) {
         throw new Error("Antigravity 定时任务缺少有效的账号。");
       }
-      const { cursorModelId: _cursorModel, cursorAccountId: _cursorAccount, ...rest } = config;
+      const { grokModelId: _grokModel, grokAccountId: _grokAccount, ...rest } = config;
       return { coreKind: profile.coreKind, runtimeConfig: { ...rest, sessionMode: "agent" } };
     }
-    if (!config.cursorModelId?.trim()) throw new Error("请为 Cursor 定时任务选择明确的模型。");
+    if (!config.grokModelId?.trim()) throw new Error("请为 Grok 定时任务选择明确的模型。");
     return { coreKind: profile.coreKind, runtimeConfig: config };
   }
   const existingSnapshot = resolveThreadOrchestrationSnapshot(settings, config);

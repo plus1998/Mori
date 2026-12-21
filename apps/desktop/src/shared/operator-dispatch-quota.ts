@@ -1,9 +1,9 @@
 import { antigravityQuotaGroups, classifyAcpModelVendor, type AcpModelOption } from "./acp-model-vendor";
 import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-window";
-import type { AntigravityAccountQuota, CursorAccountQuota } from "./ipc";
+import type { AntigravityAccountQuota, GrokAccountQuota } from "./ipc";
 import type { OpenAIAccountQuota } from "./openai-account";
 
-export type DispatchQuotaSnapshot = OpenAIAccountQuota | AntigravityAccountQuota | CursorAccountQuota;
+export type DispatchQuotaSnapshot = OpenAIAccountQuota | AntigravityAccountQuota | GrokAccountQuota;
 
 /** Only resets after the snapshot can invalidate it, even when that reset is already overdue. */
 export function nextDispatchQuotaResetAt(quota: DispatchQuotaSnapshot): number | undefined {
@@ -126,7 +126,7 @@ function agyGroupDispatchQuota(quota: AntigravityAccountQuota, group: string | u
   return summarize([]);
 }
 
-export function cursorDispatchQuota(quota: CursorAccountQuota): DispatchQuota {
+export function grokDispatchQuota(quota: GrokAccountQuota): DispatchQuota {
   return summarize(
     quota.buckets
       .filter((b) => b.kind === "total")

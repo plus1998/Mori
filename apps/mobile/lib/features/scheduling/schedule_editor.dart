@@ -293,7 +293,7 @@ class _ScheduleEditorState extends ConsumerState<ScheduleEditor> {
           ) ||
           (_coreKind == 'acp' &&
               (config.antigravityAccountId?.trim().isEmpty ?? true) &&
-              (config.cursorModelId?.trim().isEmpty ?? true))) {
+              (config.grokModelId?.trim().isEmpty ?? true))) {
         throw FormatException(l.schedulingConfigRequired);
       }
       fields.addAll({

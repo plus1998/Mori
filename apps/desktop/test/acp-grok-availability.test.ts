@@ -5,16 +5,16 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import {
-  assertAcpCursorRunnable,
-  handshakeAcpCursor,
-  intersectCursorAcpModelLists,
-  listCursorAcpModels,
-  probeAcpCursorAvailability,
-  reconcileAcpCursorEnabled,
-} from "../src/main/acp-cursor-availability";
+  assertAcpGrokRunnable,
+  handshakeAcpGrok,
+  intersectGrokAcpModelLists,
+  listGrokAcpModels,
+  probeAcpGrokAvailability,
+  reconcileAcpGrokEnabled,
+} from "../src/main/acp-grok-availability";
 
 test("probe fails when executable missing", async () => {
-  const result = await probeAcpCursorAvailability({
+  const result = await probeAcpGrokAvailability({
     resolveExecutable: () => "/missing/agent",
     executableExists: () => false,
     handshake: async () => {},
@@ -23,7 +23,7 @@ test("probe fails when executable missing", async () => {
 });
 
 test("probe fails when handshake throws", async () => {
-  const result = await probeAcpCursorAvailability({
+  const result = await probeAcpGrokAvailability({
     resolveExecutable: () => "/bin/agent",
     executableExists: () => true,
     handshake: async () => {
@@ -39,7 +39,7 @@ test("probe fails when handshake throws", async () => {
 
 test("probe succeeds when handshake completes", async () => {
   let called = false;
-  const result = await probeAcpCursorAvailability({
+  const result = await probeAcpGrokAvailability({
     resolveExecutable: () => "/bin/agent",
     executableExists: () => true,
     handshake: async () => {
@@ -52,25 +52,25 @@ test("probe succeeds when handshake completes", async () => {
 
 test("reconcile clears enabled and falls back default core from acp", () => {
   expect(
-    reconcileAcpCursorEnabled({
-      acpCursorEnabled: true,
+    reconcileAcpGrokEnabled({
+      acpGrokEnabled: true,
       defaultCoreKind: "acp",
       probe: { available: false, reasonKey: "missingCli" },
     }),
-  ).toEqual({ acpCursorEnabled: false, defaultCoreKind: "claude" });
+  ).toEqual({ acpGrokEnabled: false, defaultCoreKind: "claude" });
 });
 
 test("reconcile no-op when healthy", () => {
   expect(
-    reconcileAcpCursorEnabled({
-      acpCursorEnabled: true,
+    reconcileAcpGrokEnabled({
+      acpGrokEnabled: true,
       defaultCoreKind: "acp",
       probe: { available: true },
     }),
   ).toBeUndefined();
 });
 
-test("probe maps spawn ENOENT (Cursor not installed) to missingCli without crashing", async () => {
+test("probe maps spawn ENOENT (Grok not installed) to missingCli without crashing", async () => {
   const fakeChild = new EventEmitter() as ChildProcess;
   fakeChild.stdin = new PassThrough() as unknown as ChildProcess["stdin"];
   fakeChild.stdout = new PassThrough() as unknown as ChildProcess["stdout"];
@@ -83,12 +83,12 @@ test("probe maps spawn ENOENT (Cursor not installed) to missingCli without crash
     return fakeChild;
   }) as typeof import("node:child_process").spawn;
 
-  const result = await probeAcpCursorAvailability({
-    // Cursor absent: resolver falls back to bare "agent" (not path-like), so
+  const result = await probeAcpGrokAvailability({
+    // Grok absent: resolver falls back to bare "agent" (not path-like), so
     // the probe must rely on the handshake failing cleanly with ENOENT.
     resolveExecutable: () => "agent",
     executableExists: () => false,
-    handshake: () => handshakeAcpCursor({ spawnFn }),
+    handshake: () => handshakeAcpGrok({ spawnFn }),
   });
 
   expect(result).toMatchObject({ available: false, reasonKey: "missingCli" });
@@ -125,7 +125,7 @@ test("catalog probe reads ACP wire IDs and cleans up without prompting", async (
     }
   });
   try {
-    const models = await listCursorAcpModels({
+    const models = await listGrokAcpModels({
       resolveExecutable: () => "agent",
       env: { CURSOR_API_KEY: "catalog-test" },
       spawnFn: (_command, args, options) => {
@@ -141,7 +141,7 @@ test("catalog probe reads ACP wire IDs and cleans up without prompting", async (
       { id: "default[]", displayName: "Auto", current: false, default: true },
       { id: modelId, displayName: "Composer", current: true, default: false },
     ]);
-    expect(intersectCursorAcpModelLists([models, [{ ...models[0]!, current: true }]])).toEqual([models[0]!]);
+    expect(intersectGrokAcpModelLists([models, [{ ...models[0]!, current: true }]])).toEqual([models[0]!]);
   } finally {
     rl.close();
     stdin.destroy();
@@ -149,18 +149,18 @@ test("catalog probe reads ACP wire IDs and cleans up without prompting", async (
   }
 });
 
-test("assertAcpCursorRunnable throws when probe unavailable", () => {
+test("assertAcpGrokRunnable throws when probe unavailable", () => {
   expect(() =>
-    assertAcpCursorRunnable({
+    assertAcpGrokRunnable({
       probe: { available: false, reasonKey: "missingCli" },
       unavailableMessage: "unavailable",
     }),
   ).toThrow("unavailable");
 });
 
-test("assertAcpCursorRunnable allows when probe available (legacy switch ignored)", () => {
+test("assertAcpGrokRunnable allows when probe available (legacy switch ignored)", () => {
   expect(() =>
-    assertAcpCursorRunnable({
+    assertAcpGrokRunnable({
       probe: { available: true },
       unavailableMessage: "unavailable",
     }),

@@ -14,7 +14,7 @@ function toSafeGrokAccountDirName(accountId: string): string {
   if (SAFE_DIRECT_DIR_RE.test(trimmed)) {
     return trimmed;
   }
-  // Legacy / cloud-synced Cursor/Grok IDs (e.g. `cursor:key:<hex>`) contain `:` which is
+  // Legacy / cloud-synced Grok IDs (e.g. `grok:key:<hex>`) contain `:` which is
   // illegal in Windows path segments; map deterministically to a safe, collision-free folder name.
   const stem = trimmed
     .replace(/[^A-Za-z0-9._-]+/gu, "_")

@@ -260,7 +260,7 @@ export interface OperatorHostDeps {
   resolveEmbeddingProvider?: import("./embedding-client").ResolveEmbeddingProvider;
   /** List enabled chat-capable providers/models selectable for dispatching work Agents. */
   listDispatchModelOptions?: () => OperatorDispatchModelOption[];
-  /** List logged-in Codex ChatGPT / Antigravity / Cursor accounts selectable for dispatching work Agents. */
+  /** List logged-in Codex ChatGPT / Antigravity / Grok accounts selectable for dispatching work Agents. */
   createDispatchProbe?: () => DispatchProbe;
   listDispatchAccountOptions?: () => Promise<OperatorDispatchAccountOption[]> | OperatorDispatchAccountOption[];
   /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */

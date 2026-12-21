@@ -17,7 +17,7 @@ test("vendor catalog is Anthropic, GPT, Grok, Google, Other with icons", () => {
   expect(ACP_MODEL_VENDOR_ICONS.other).toContain("other.svg");
 });
 
-test("classifies Cursor-style model ids into vendor buckets", () => {
+test("classifies Grok-style model ids into vendor buckets", () => {
   expect(classifyAcpModelVendor({ id: "claude-4-sonnet" })).toBe("anthropic");
   expect(classifyAcpModelVendor({ id: "anthropic/claude-opus-4" })).toBe("anthropic");
   expect(classifyAcpModelVendor({ id: "gpt-5.3-codex" })).toBe("gpt");
@@ -59,7 +59,7 @@ test("filters models by id or display name", () => {
   ]);
 });
 
-test("ACP composer trigger prefers the selected model, then Cursor current, then default label", () => {
+test("ACP composer trigger prefers the selected model, then Grok current, then default label", () => {
   const models = [
     { id: "claude-4-sonnet", displayName: "Sonnet 4", current: false },
     { id: "gpt-5.3-codex", displayName: "GPT-5.3 Codex", current: true },

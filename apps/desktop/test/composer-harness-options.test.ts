@@ -8,7 +8,7 @@ const availability: CoreAvailabilitySnapshot = {
   codex: { available: true },
   claude: { available: true },
   pi: { available: false, reason: "Fixture Pi unavailable" },
-  cursor: { available: true },
+  grok: { available: true },
   antigravity: { available: true },
 };
 const t = (key: keyof (typeof i18nCatalogs)["en-US"]["translation"]) =>
@@ -38,7 +38,7 @@ test("the picker reuses the brand catalog and requires a prepared harness and co
     "Connect a usable Grok account first.",
     "Load this account's model list in Antigravity first.",
   ]);
-  expect(composerHarnessId("acp", "cursor")).toBe("acp");
+  expect(composerHarnessId("acp", "grok")).toBe("acp");
   expect(composerHarnessId("acp", "antigravity")).toBe("antigravity");
   expect(composerHarnessId("codex")).toBe("codex");
   expect(

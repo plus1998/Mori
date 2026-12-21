@@ -11,7 +11,7 @@ import { ChatGPTSubscriptionAccountsPanel } from "./ChatGPTSubscriptionAccountsP
 import { ClaudeLoginPanel } from "./ClaudeLoginPanel";
 import { AntigravityAccountsPanel } from "./AntigravityAccountsPanel";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
-import { CursorApiKeysPanel } from "./CursorApiKeysPanel";
+import { GrokApiKeysPanel } from "./GrokApiKeysPanel";
 import {
   Check,
   ChevronDown,
@@ -104,7 +104,7 @@ export type ModelsSettingsTab =
   | "openaiAccounts"
   | "claudeLogin"
   | "chatgptAccounts"
-  | "cursorApiKeys"
+  | "grokApiKeys"
   | "antigravityAccounts";
 
 type RuntimeConfigTab = "defaults" | "prompt";
@@ -346,7 +346,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       icon: "./provider-icons/openai.svg",
     },
     {
-      id: "cursorApiKeys",
+      id: "grokApiKeys",
       label: "Grok",
       icon: "./agent-icons/grok.ico",
     },
@@ -377,7 +377,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     [t],
   );
   const openAIAccountsData = useOpenAIAccountsData(mode === "providerSettings" || activeTab === "openaiAccounts");
-  const [cursorKeysRevision, setCursorKeysRevision] = useState(0);
+  const [grokKeysRevision, setGrokKeysRevision] = useState(0);
   const [runtimeConfigTab, setRuntimeConfigTab] = useState<RuntimeConfigTab>("defaults");
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [providerForm, setProviderForm] = useState<ProviderConfigInput>(() => providerToForm());
@@ -402,7 +402,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
         disabled={busy === true}
         onSync={async (domain, syncMode) => {
           const result = await onSyncDomain(domain, syncMode);
-          if (syncMode === "pull") setCursorKeysRevision((value) => value + 1);
+          if (syncMode === "pull") setGrokKeysRevision((value) => value + 1);
           return result;
         }}
       />
@@ -940,10 +940,10 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
           currentProjectPath={currentProjectPath}
         />
       )}
-      {activeTab === "cursorApiKeys" && (
-        <CursorApiKeysPanel
+      {activeTab === "grokApiKeys" && (
+        <GrokApiKeysPanel
           busy={busy}
-          revision={cursorKeysRevision}
+          revision={grokKeysRevision}
           projects={projects}
           currentProjectPath={currentProjectPath}
         />

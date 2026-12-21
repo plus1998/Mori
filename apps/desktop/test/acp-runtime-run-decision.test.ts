@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { resolveAcpThreadRunDecision } from "../src/main/acp-runtime-run";
 
-test("ACP plan mode keeps awaiting_plan when Cursor drops after create_plan", () => {
+test("ACP plan mode keeps awaiting_plan when Grok drops after create_plan", () => {
   expect(
     resolveAcpThreadRunDecision({
       mode: "plan",

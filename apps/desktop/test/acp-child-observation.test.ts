@@ -18,7 +18,7 @@ test("passive child result on an old run cannot replace the active retry or sett
   store.initialize();
   let n = 0;
   function activity(event: AcpObservedChildActivity["event"], id = agentId) {
-    recorder.record(store, { event, threadId, acpAgentId: "cursor", rootSessionId: "root",
+    recorder.record(store, { event, threadId, acpAgentId: "grok", rootSessionId: "root",
       agentId: id, eventId: `acp-child-observe:test-${++n}`, anchorRunId: "old", observedAt });
   }
   function runtime(runId: string, status: "run.started" | "run.completed" | "run.failed") {
@@ -78,7 +78,7 @@ test("most recent and live ACP child cards survive a restore after more than one
   const recorder = new AcpChildObservationRecorder();
   const record = (id: number, child: AcpObservedChildActivity["event"]["child"]) => {
     const agentId = `acp-observed:${id.toString(16).padStart(64, "0")}`;
-    recorder.record(store, { threadId, acpAgentId: "cursor", rootSessionId: "root", anchorRunId: "old",
+    recorder.record(store, { threadId, acpAgentId: "grok", rootSessionId: "root", anchorRunId: "old",
       agentId, eventId: `acp-child-observe:many-${id}`, observedAt, event: { kind: "subagent", child } });
     return agentId;
   };

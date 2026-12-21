@@ -1735,17 +1735,17 @@ void main() {
       subagentEnabled: {},
       sessionMode: 'agent',
       bashReviewMode: 'always',
-      cursorModelId: 'cursor-sonnet',
+      grokModelId: 'grok-sonnet',
     );
-    const cursorModels = [
-      CursorModelOption(
-        id: 'cursor-sonnet',
+    const grokModels = [
+      GrokModelOption(
+        id: 'grok-sonnet',
         displayName: 'Sonnet 4.5',
         current: true,
         isDefault: false,
       ),
-      CursorModelOption(
-        id: 'cursor-haiku',
+      GrokModelOption(
+        id: 'grok-haiku',
         displayName: 'Haiku 4.5',
         current: false,
         isDefault: false,
@@ -1777,7 +1777,7 @@ void main() {
           modelSettings: modelSettings,
           candidates: candidates,
           overrides: [
-            cursorModelsProvider.overrideWith((ref) async => cursorModels),
+            grokModelsProvider.overrideWith((ref) async => grokModels),
           ],
           child: ComposerRouteSummary(
             runtimeConfig: coreKind == 'acp'
@@ -1832,7 +1832,7 @@ void main() {
             modelSettings: modelSettings,
             candidates: candidates,
             overrides: [
-              cursorModelsProvider.overrideWith((ref) async => cursorModels),
+              grokModelsProvider.overrideWith((ref) async => grokModels),
               antigravityAccountsProvider.overrideWith((ref) async => []),
             ],
             child: Align(
@@ -1881,7 +1881,7 @@ void main() {
         expect(find.text('Reasoning'), findsOneWidget);
 
         await changeHarness('Grok');
-        expect(picked.last, ('acp', 'cursor'));
+        expect(picked.last, ('acp', 'grok'));
         expect(find.text('Sonnet 4.5'), findsWidgets);
         expect(find.text('ChatGPT Login'), findsNothing);
 
@@ -1898,7 +1898,7 @@ void main() {
         await changeHarness('Grok');
         await tester.tap(find.text('Haiku 4.5'));
         await tester.pumpAndSettle();
-        expect(savedConfig?.cursorModelId, 'cursor-haiku');
+        expect(savedConfig?.grokModelId, 'grok-haiku');
         expect(find.text('Harness'), findsNothing);
 
         await tester.tap(find.byIcon(EcoIcons.add));
@@ -1990,7 +1990,7 @@ void main() {
         },
       });
       var config = thread.runtimeConfig!;
-      var cursorCatalogRequests = 0;
+      var grokCatalogRequests = 0;
       final rpc = _AntigravityModelRpc(thread);
       await tester.pumpWidget(
         _TestApp(
@@ -1998,9 +1998,9 @@ void main() {
             desktopRpcProvider.overrideWithValue(rpc),
             desktopBindReadyOverrideProvider.overrideWithValue(true),
             workflowSettingsProvider.overrideWith((ref) async => null),
-            cursorModelsProvider.overrideWith((ref) async {
-              cursorCatalogRequests++;
-              return cursorModels;
+            grokModelsProvider.overrideWith((ref) async {
+              grokCatalogRequests++;
+              return grokModels;
             }),
           ],
           child: StatefulBuilder(
@@ -2027,7 +2027,7 @@ void main() {
 
       expect(find.text('Antigravity default'), findsNothing);
       expect(find.text('Grok default'), findsNothing);
-      expect(cursorCatalogRequests, 0);
+      expect(grokCatalogRequests, 0);
       expect(rpc.catalogThreadId, thread.id);
       await tester.tap(find.text('Gemini Flash'));
       await tester.pumpAndSettle();
@@ -2187,8 +2187,8 @@ void main() {
         final thread = ThreadSummary.fromJson({
           'id': 'grok-thread',
           'coreKind': 'acp',
-          'acpAgentId': 'cursor',
-          'runtimeConfig': {'cursorModelId': 'grok'},
+          'acpAgentId': 'grok',
+          'runtimeConfig': {'grokModelId': 'grok'},
         });
         final rpc = _GrokRpc();
         await tester.pumpWidget(
@@ -2202,7 +2202,7 @@ void main() {
               runtimeConfig: thread.runtimeConfig!,
               threadId: thread.id,
               coreKind: 'acp',
-              acpAgentId: 'cursor',
+              acpAgentId: 'grok',
               canEdit: false,
               onChanged: (_) {},
             ),

@@ -25938,7 +25938,7 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   --storage-tone-checkpoints: #0d9488;
   --storage-tone-codex: #d97706;
   --storage-tone-pi: #0284c7;
-  --storage-tone-cursor: #10b981;
+  --storage-tone-grok: #10b981;
   --storage-tone-antigravity: #6366f1;
   --storage-tone-media: #db2777;
   --storage-tone-image-library: #f59e0b;
@@ -25968,8 +25968,8 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 .storage-tone-pi {
   --storage-tone: var(--storage-tone-pi);
 }
-.storage-tone-cursor {
-  --storage-tone: var(--storage-tone-cursor);
+.storage-tone-grok {
+  --storage-tone: var(--storage-tone-grok);
 }
 .storage-tone-antigravity {
   --storage-tone: var(--storage-tone-antigravity);
@@ -39100,7 +39100,7 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   color: var(--text-muted);
 }
 
-.workspace-cursor-agent-description {
+.workspace-grok-agent-description {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -44372,7 +44372,7 @@ body.is-resizing-browser-split::before {
   font-size: 10.5px;
 }
 
-/* ACP (Cursor) model selection via the unified cascade component */
+/* ACP (Grok) model selection via the unified cascade component */
 .model-cascade-provider-icon {
   flex-shrink: 0;
   width: 16px;

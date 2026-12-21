@@ -2,9 +2,9 @@ import type {
   AntigravityAccountQuota,
   AntigravityAccountView,
   CoreAvailabilitySnapshot,
-  CursorAccountQuota,
-  CursorAccountQuotaResult,
-  CursorApiKeyView,
+  GrokAccountQuota,
+  GrokAccountQuotaResult,
+  GrokApiKeyView,
   ThreadSummary,
 } from "../shared/ipc";
 import { canUseOpenAIAccountCredentials, type OpenAIAccount } from "../shared/openai-account";
@@ -12,19 +12,19 @@ import { codexAccountIdForThread, isCodexAuthThread } from "../shared/codex-auth
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { ModelRef } from "../shared/agent-orchestration";
 
-export const QUOTA_POOL_PROVIDERS = ["codex", "antigravity", "cursor"] as const;
+export const QUOTA_POOL_PROVIDERS = ["codex", "antigravity", "grok"] as const;
 export type QuotaPoolProvider = (typeof QUOTA_POOL_PROVIDERS)[number];
 
 export const QUOTA_POOL_PROVIDER_ICONS: Record<QuotaPoolProvider, string> = {
   codex: "./agent-icons/codex.ico",
   antigravity: "./agent-icons/gemini.png",
-  cursor: "./agent-icons/grok.ico",
+  grok: "./agent-icons/grok.ico",
 };
 
 export const QUOTA_POOL_STORAGE_KEYS: Record<QuotaPoolProvider, string> = {
   codex: "eco.codex-quota-pool.v1",
   antigravity: "eco.antigravity-quota-pool.v1",
-  cursor: "eco.cursor-quota-pool.v1",
+  grok: "eco.grok-quota-pool.v1",
 };
 
 export interface QuotaPoolListState {
@@ -43,7 +43,16 @@ export function readQuotaPoolForProvider(
   storage: Storage = window.localStorage,
 ): QuotaPoolListState {
   try {
-    const raw = storage.getItem(QUOTA_POOL_STORAGE_KEYS[provider]);
+    const key = QUOTA_POOL_STORAGE_KEYS[provider];
+    let raw = storage.getItem(key);
+    if (provider === "grok" && raw === null) {
+      const legacyKey = "eco.cursor-quota-pool.v1";
+      raw = storage.getItem(legacyKey);
+      if (raw !== null) {
+        storage.setItem(key, raw);
+        storage.removeItem(legacyKey);
+      }
+    }
     if (raw === null) return { ids: [] };
     const value: unknown = JSON.parse(raw);
     if (!Array.isArray(value) || !value.every((id) => typeof id === "string" && id.trim())) {
@@ -59,7 +68,7 @@ export function readAllQuotaPools(storage: Storage = window.localStorage): Quota
   return {
     codex: readQuotaPoolForProvider("codex", storage),
     antigravity: readQuotaPoolForProvider("antigravity", storage),
-    cursor: readQuotaPoolForProvider("cursor", storage),
+    grok: readQuotaPoolForProvider("grok", storage),
   };
 }
 
@@ -92,7 +101,7 @@ export interface QuotaPoolSwitchPolicyInput {
   composerCoreKind: CoreKind;
   composerAntigravity: boolean;
   composerAntigravityAccountId: string | undefined;
-  composerCursorAccountId: string | undefined;
+  composerGrokAccountId: string | undefined;
   composerCodexModel: ModelRef | undefined;
   canEditComposerConfig: boolean;
   canEditComposerModel: boolean;
@@ -115,7 +124,7 @@ export function quotaPoolProviderLabel(provider: QuotaPoolProvider): string {
       return "Codex";
     case "antigravity":
       return "Antigravity";
-    case "cursor":
+    case "grok":
       return "Grok";
   }
 }
@@ -142,7 +151,7 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
     composerCoreKind,
     composerAntigravity,
     composerAntigravityAccountId,
-    composerCursorAccountId,
+    composerGrokAccountId,
     composerCodexModel,
     canEditComposerConfig,
     canEditComposerModel,
@@ -159,12 +168,12 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
         : activeThread.coreKind === "acp"
           ? activeThread.acpAgentId === "antigravity"
             ? "antigravity"
-            : "cursor"
+            : "grok"
           : undefined
       : composerAntigravity
         ? "antigravity"
         : composerCoreKind === "acp"
-          ? "cursor"
+          ? "grok"
           : composerCoreKind === "codex"
             ? "codex"
             : undefined;
@@ -188,14 +197,14 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
         : composerAntigravity
           ? composerAntigravityAccountId
           : undefined,
-    cursor: moriOpen
+    grok: moriOpen
       ? undefined
       : activeThread
         ? activeThread.coreKind === "acp" && activeThread.acpAgentId !== "antigravity"
-          ? activeThread.runtimeConfig?.cursorAccountId
+          ? activeThread.runtimeConfig?.grokAccountId
           : undefined
         : composerCoreKind === "acp" && !composerAntigravity
-          ? composerCursorAccountId
+          ? composerGrokAccountId
           : undefined,
   };
 
@@ -208,7 +217,7 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
       blockedByTab: {
         codex: { kind: "moriOpen" },
         antigravity: { kind: "moriOpen" },
-        cursor: { kind: "moriOpen" },
+        grok: { kind: "moriOpen" },
       },
     };
   }
@@ -227,11 +236,11 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
       if (provider === "antigravity" && coreAvailability && coreAvailability.antigravity?.available !== true) {
         return { kind: "harnessUnavailable", provider };
       }
-      if (provider === "cursor" && coreAvailability && coreAvailability.cursor.available !== true) {
+      if (provider === "grok" && coreAvailability && coreAvailability.grok.available !== true) {
         return {
           kind: "harnessUnavailable",
           provider,
-          ...(coreAvailability.cursor.reason ? { detail: coreAvailability.cursor.reason } : {}),
+          ...(coreAvailability.grok.reason ? { detail: coreAvailability.grok.reason } : {}),
         };
       }
       return undefined;
@@ -245,7 +254,7 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
       blockedByTab: {
         codex: blockedForDraft("codex"),
         antigravity: blockedForDraft("antigravity"),
-        cursor: blockedForDraft("cursor"),
+        grok: blockedForDraft("grok"),
       },
     };
   }
@@ -279,11 +288,11 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
         provider: "antigravity",
       };
     }
-    if (provider === "cursor" && coreAvailability && coreAvailability.cursor.available !== true) {
+    if (provider === "grok" && coreAvailability && coreAvailability.grok.available !== true) {
       return {
         kind: "harnessUnavailable",
-        provider: "cursor",
-        ...(coreAvailability.cursor.reason ? { detail: coreAvailability.cursor.reason } : {}),
+        provider: "grok",
+        ...(coreAvailability.grok.reason ? { detail: coreAvailability.grok.reason } : {}),
       };
     }
     return undefined;
@@ -297,7 +306,7 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
     blockedByTab: {
       codex: blockedForExisting("codex"),
       antigravity: blockedForExisting("antigravity"),
-      cursor: blockedForExisting("cursor"),
+      grok: blockedForExisting("grok"),
     },
   };
 }
@@ -310,7 +319,7 @@ export function canSwitchAntigravityAccount(account: AntigravityAccountView): bo
   return account.connected;
 }
 
-export function canSwitchCursorAccount(account: CursorApiKeyView): boolean {
+export function canSwitchGrokAccount(account: GrokApiKeyView): boolean {
   return account.enabled && account.oauthExpiresAt !== 0;
 }
 
@@ -321,15 +330,15 @@ export function antigravityQuotaResetIsDue(quota: AntigravityAccountQuota | unde
   );
 }
 
-export function cursorQuotaResetIsDue(quota: CursorAccountQuota | undefined, now: number): boolean {
+export function grokQuotaResetIsDue(quota: GrokAccountQuota | undefined, now: number): boolean {
   if (!quota || quota.resetAt === undefined) return false;
   return quota.resetAt <= now && quota.fetchedAt < quota.resetAt;
 }
 
-export function resolveEffectiveCursorQuotaResult(
-  cached: CursorAccountQuotaResult | undefined,
-  persisted: CursorAccountQuota | undefined,
-): CursorAccountQuotaResult | undefined {
+export function resolveEffectiveGrokQuotaResult(
+  cached: GrokAccountQuotaResult | undefined,
+  persisted: GrokAccountQuota | undefined,
+): GrokAccountQuotaResult | undefined {
   if (cached && persisted) {
     if (cached.ok && cached.quota.fetchedAt >= persisted.fetchedAt) return cached;
     if (!cached.ok) return cached;
@@ -339,59 +348,59 @@ export function resolveEffectiveCursorQuotaResult(
 }
 
 // Session-scoped cache for real-time sync and in-flight dedupe across Composer, Quota Pool, and Settings
-// (persisted snapshots are loaded from CursorApiKeyView.quota).
-const cursorQuotaSessionCache = new Map<string, CursorAccountQuotaResult>();
-const cursorQuotaListeners = new Set<() => void>();
-const cursorQuotaInFlight = new Map<string, Promise<CursorAccountQuotaResult>>();
+// (persisted snapshots are loaded from GrokApiKeyView.quota).
+const grokQuotaSessionCache = new Map<string, GrokAccountQuotaResult>();
+const grokQuotaListeners = new Set<() => void>();
+const grokQuotaInFlight = new Map<string, Promise<GrokAccountQuotaResult>>();
 
-function notifyCursorQuotaListeners(): void {
-  for (const listener of cursorQuotaListeners) listener();
+function notifyGrokQuotaListeners(): void {
+  for (const listener of grokQuotaListeners) listener();
 }
 
-export function subscribeCachedCursorQuota(listener: () => void): () => void {
-  cursorQuotaListeners.add(listener);
+export function subscribeCachedGrokQuota(listener: () => void): () => void {
+  grokQuotaListeners.add(listener);
   return () => {
-    cursorQuotaListeners.delete(listener);
+    grokQuotaListeners.delete(listener);
   };
 }
 
-export function getCachedCursorQuota(accountId: string): CursorAccountQuotaResult | undefined {
-  return cursorQuotaSessionCache.get(accountId);
+export function getCachedGrokQuota(accountId: string): GrokAccountQuotaResult | undefined {
+  return grokQuotaSessionCache.get(accountId);
 }
 
-export function setCachedCursorQuota(accountId: string, result: CursorAccountQuotaResult): void {
-  cursorQuotaSessionCache.set(accountId, result);
-  notifyCursorQuotaListeners();
+export function setCachedGrokQuota(accountId: string, result: GrokAccountQuotaResult): void {
+  grokQuotaSessionCache.set(accountId, result);
+  notifyGrokQuotaListeners();
 }
 
-export function deleteCachedCursorQuota(accountId: string): void {
-  if (!cursorQuotaSessionCache.delete(accountId)) return;
-  notifyCursorQuotaListeners();
+export function deleteCachedGrokQuota(accountId: string): void {
+  if (!grokQuotaSessionCache.delete(accountId)) return;
+  notifyGrokQuotaListeners();
 }
 
-export function clearCachedCursorQuotas(): void {
-  if (!cursorQuotaSessionCache.size) return;
-  cursorQuotaSessionCache.clear();
-  notifyCursorQuotaListeners();
+export function clearCachedGrokQuotas(): void {
+  if (!grokQuotaSessionCache.size) return;
+  grokQuotaSessionCache.clear();
+  notifyGrokQuotaListeners();
 }
 
-export function fetchCachedCursorQuota(
+export function fetchCachedGrokQuota(
   accountId: string,
-  query: (id: string) => Promise<CursorAccountQuotaResult>,
-): Promise<CursorAccountQuotaResult> {
-  const existing = cursorQuotaInFlight.get(accountId);
+  query: (id: string) => Promise<GrokAccountQuotaResult>,
+): Promise<GrokAccountQuotaResult> {
+  const existing = grokQuotaInFlight.get(accountId);
   if (existing) return existing;
   const pending = Promise.resolve()
     .then(() => query(accountId))
     .then((result) => {
-      setCachedCursorQuota(accountId, result);
+      setCachedGrokQuota(accountId, result);
       return result;
     })
     .finally(() => {
-      if (cursorQuotaInFlight.get(accountId) === pending) {
-        cursorQuotaInFlight.delete(accountId);
+      if (grokQuotaInFlight.get(accountId) === pending) {
+        grokQuotaInFlight.delete(accountId);
       }
     });
-  cursorQuotaInFlight.set(accountId, pending);
+  grokQuotaInFlight.set(accountId, pending);
   return pending;
 }

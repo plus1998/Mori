@@ -19,20 +19,20 @@ interface SidebarCoreSelectorProps {
   piAvailable?: boolean;
   piUnavailableReason?: string;
   piVersion?: string;
-  cursorAvailable?: boolean;
+  grokAvailable?: boolean;
   antigravitySelected?: boolean;
   antigravityVersion?: string;
   onSelectAntigravity?: () => void;
-  cursorUnavailableReason?: string;
-  cursorVersion?: string;
+  grokUnavailableReason?: string;
+  grokVersion?: string;
   claudeVersion?: string;
-  cursorProbeLoading?: boolean;
+  grokProbeLoading?: boolean;
   /** @deprecated ACP region is always shown; kept so callers compiling against older props still typecheck. */
-  acpCursorEnabled?: boolean;
-  /** @deprecated Selecting Cursor starts the check; kept for older callers. */
-  onAcpCursorEnabledChange?: (enabled: boolean) => void;
-  /** @deprecated Selecting Cursor starts the check; kept for older callers. */
-  onReprobeCursor?: () => void;
+  acpGrokEnabled?: boolean;
+  /** @deprecated Selecting Grok starts the check; kept for older callers. */
+  onAcpGrokEnabledChange?: (enabled: boolean) => void;
+  /** @deprecated Selecting Grok starts the check; kept for older callers. */
+  onReprobeGrok?: () => void;
   /** @deprecated ACP region is always shown; kept so callers compiling against older props still typecheck. */
   acpCoreVisible?: boolean;
   attentionItems: readonly SidebarAttentionItem[];
@@ -52,7 +52,7 @@ const coreOptions: Array<{ kind: CoreKind; label: string; iconSrc: string }> = [
   { kind: "acp", label: "Grok", iconSrc: "./agent-icons/grok.ico" },
 ];
 
-/** Built-in Eco cores only. ACP/Cursor lives in its own menu region. */
+/** Built-in Eco cores only. ACP/Grok lives in its own menu region. */
 export function runtimeCoreOptions(): typeof coreOptions {
   return coreOptions.filter((option) => option.kind !== "acp");
 }
@@ -174,14 +174,14 @@ export function SidebarCoreSelector({
   piAvailable = true,
   piUnavailableReason,
   piVersion,
-  cursorAvailable = false,
+  grokAvailable = false,
   antigravitySelected = false,
   antigravityVersion,
   onSelectAntigravity,
-  cursorUnavailableReason,
-  cursorVersion,
+  grokUnavailableReason,
+  grokVersion,
   claudeVersion,
-  cursorProbeLoading = false,
+  grokProbeLoading = false,
   attentionItems,
   onChange,
   onOpenSearch,
@@ -327,11 +327,11 @@ export function SidebarCoreSelector({
               role="menuitemradio"
               aria-checked={coreKind === "acp" && !antigravitySelected}
               className={coreKind === "acp" && !antigravitySelected ? "is-selected" : ""}
-              {...(cursorVersion ? { version: cursorVersion } : {})}
-              {...(cursorProbeLoading
-                ? { hint: t("settings.defaultAgent.cursorProbing") }
-                : !cursorAvailable && cursorUnavailableReason
-                  ? { hint: cursorUnavailableReason }
+              {...(grokVersion ? { version: grokVersion } : {})}
+              {...(grokProbeLoading
+                ? { hint: t("settings.defaultAgent.grokProbing") }
+                : !grokAvailable && grokUnavailableReason
+                  ? { hint: grokUnavailableReason }
                   : {})}
               onClick={() => {
                 onChange("acp");

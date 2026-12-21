@@ -15,7 +15,7 @@ AGY 指 Antigravity CLI，Mori 以 `coreKind: "acp"`、`acpAgentId: "antigravity
 | Feed、计划与子代理 | 映射标题、文本、思考、工具、diff、计划进度及子代理卡片。兼容 AGY 一次发出终态的 `tool_call`、转发的子代理工具 ID、`TodoWrite` 和请求反馈的 AGY 计划产物。计划正文可从工具内容、diff 或文件读取后进入 `plan.ready`。审批后保存计划与 Agent 模式，续跑原 ACP 会话。另有账号和工作区的原生 agent 定义扫描及内置子代理列表。 | [事件映射](../../../../packages/runtime/src/acp-event-map.ts)、[计划进度](../../../../apps/desktop/src/main/acp-plan-progress.ts)、[agent 定义扫描](../../../../apps/desktop/src/main/antigravity-agents-discovery.ts) |
 | 用量、账单与失败 | `usage_update` 提供上下文用量；prompt 结果的 `usage` 提供实际用量，按会话账号归属到用量历史，按已知模型价格估算并记录可测的 TTFT 等指标。AGY 返回 `NOT_FOUND (code 404): Requested entity was not found.` 时，等待 15 秒后在原生会话中继续一次。停止可取消等待，下一轮独立计数。通用 ACP 耗尽重试仍限于未启动的非持久化派发。 | [usage 解析](../../../../packages/runtime/src/antigravity-usage.ts)、[上下文调度](../../../../apps/desktop/src/main/context-snapshot-scheduler.ts)、[计价](../../../../apps/desktop/src/main/antigravity-api-pricing.ts)、[重试编排](../../../../apps/desktop/src/main/acp-runtime-run.ts) |
 
-当前范围包括 `session/list` 存储验证探针和模型探测 session 按能力 `session/close`。删除 Mori 会话会释放 ACP 进程，并在会话绑定的账号目录内用 `agy conversations clean --yes <完整 ID>` 删除原生历史。旧登录代次无法定位其归档历史时会明确报错。AGY 原生斜杠命令能透传，`available_commands_update` 未投影为 UI 命令列表。共享 client 有 workspace 范围的文件读写 handler，当前握手未声明 FS 或 terminal 能力。设置里的外部终端入口是独立 CLI 启动能力。Cursor 的 `cursor/*` 扩展、计划审批 RPC 和本地会话目录删除只适用于 Cursor。
+当前范围包括 `session/list` 存储验证探针和模型探测 session 按能力 `session/close`。删除 Mori 会话会释放 ACP 进程，并在会话绑定的账号目录内用 `agy conversations clean --yes <完整 ID>` 删除原生历史。旧登录代次无法定位其归档历史时会明确报错。AGY 原生斜杠命令能透传，`available_commands_update` 未投影为 UI 命令列表。共享 client 有 workspace 范围的文件读写 handler，当前握手未声明 FS 或 terminal 能力。设置里的外部终端入口是独立 CLI 启动能力。Grok 的 `grok/*` 扩展、计划审批 RPC 和本地会话目录删除只适用于 Grok。
 
 ## 会话历史操作与 1.6.0 / 1.6.1 适配基线
 

@@ -57,7 +57,7 @@ import type { ConversationStore } from "./conversation-store";
 import {
   AssistantAcpSession,
   type AssistantAgyAccess,
-  type AssistantCursorAccess,
+  type AssistantGrokAccess,
 } from "./mori-assistant-acp";
 import { moriToolActivity } from "./mori-assistant-activity";
 import { MORI_IM_TOOL_NAME_SET, MORI_IM_TOOLS } from "./mori-assistant-im-tools";
@@ -87,7 +87,7 @@ import {
 } from "./mori-assistant-scheduling";
 import { AssistantSdkSession } from "./mori-assistant-sdk";
 import type { AssistantSession, AssistantSessionHost, PreparedAssistantSession } from "./mori-assistant-session";
-import { steerDeliveryUnknown, UnsupportedIsolationError } from "./mori-assistant-session";
+import { steerDeliveryUnknown } from "./mori-assistant-session";
 import {
   MORI_SKILL_TOOL_NAMES,
   MORI_SKILL_TOOLS,
@@ -303,7 +303,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_start_task",
-    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Cursor 可传 antigravityAccountId 或 cursorAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
+    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Grok 可传 antigravityAccountId 或 grokAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
     {
       todoId: text,
       workItemId: text,
@@ -315,7 +315,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
       providerId: { type: "string" },
       accountId: text,
       antigravityAccountId: text,
-      cursorAccountId: text,
+      grokAccountId: text,
       bashReviewMode: { type: "string", enum: ["allow_all", "auto", "always"] },
       notifyWechat: { type: "boolean" },
     },
@@ -392,7 +392,7 @@ export interface MoriAssistantDeps {
   imageStore?: PromptImageFileStore;
   accounts(): Promise<OpenAIAccountService>;
   assistantAgy?: AssistantAgyAccess;
-  assistantCursor?: AssistantCursorAccess;
+  assistantGrok?: AssistantGrokAccess;
   claudeExecutable?(): string | undefined;
   executable(): string | undefined;
   resolveSystemProxy: SystemProxyResolver;
@@ -946,11 +946,11 @@ export class MoriAssistantService {
     this.subtasks.load();
   }
 
-  async invalidateAgentAccount(agent: "antigravity" | "cursor", accountId: string) {
+  async invalidateAgentAccount(agent: "antigravity" | "grok", accountId: string) {
     const workers = this.subtasks.invalidate(agent, accountId);
     if (
       this.settings.agent === agent &&
-      (agent === "antigravity" ? this.settings.agyAccountId : this.settings.cursorAccountId) === accountId
+      (agent === "antigravity" ? this.settings.agyAccountId : this.settings.grokAccountId) === accountId
     ) {
       this.subtasks.invalidateReview();
       if (this.runtime) await this.cancel();
@@ -1156,9 +1156,9 @@ export class MoriAssistantService {
       throw new Error("只有工作助理可以上传头像。");
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");
-    if (settings.agent === "cursor" || settings.subtaskAgent === "cursor") {
-      if (!this.deps.assistantCursor) throw new Error("当前助理不支持 Cursor。");
-      await this.deps.assistantCursor.env(settings.cursorAccountId, settings.cursorVersion);
+    if (settings.agent === "grok" || settings.subtaskAgent === "grok") {
+      if (!this.deps.assistantGrok) throw new Error("当前助理不支持 Grok。");
+      await this.deps.assistantGrok.env(settings.grokAccountId, settings.grokVersion);
       if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
     }
     if (settings.agent === "antigravity" || settings.subtaskAgent === "antigravity") {
@@ -1198,9 +1198,9 @@ export class MoriAssistantService {
           )
         )
           throw new Error("分身配置 " + profile.name + " 的账号不可用。");
-      } else if (profile.agent === "cursor") {
-        if (!this.deps.assistantCursor) throw new Error("Cursor 未接入。");
-        await this.deps.assistantCursor.env(profile.accountId!, profile.generation!);
+      } else if (profile.agent === "grok") {
+        if (!this.deps.assistantGrok) throw new Error("Grok 未接入。");
+        await this.deps.assistantGrok.env(profile.accountId!, profile.generation!);
       } else {
         if (!this.deps.assistantAgy) throw new Error("Antigravity 未接入。");
         await this.deps.assistantAgy.validate({
@@ -2500,13 +2500,13 @@ export class MoriAssistantService {
       model:
         agent === "antigravity"
           ? this.settings.agyModel
-          : agent === "cursor"
-            ? this.settings.cursorModel
+          : agent === "grok"
+            ? this.settings.grokModel
             : model,
       ...(agent === "antigravity"
         ? { accountId: this.settings.agyAccountId, generation: this.settings.agyGeneration }
-        : agent === "cursor"
-          ? { accountId: this.settings.cursorAccountId, generation: this.settings.cursorVersion }
+        : agent === "grok"
+          ? { accountId: this.settings.grokAccountId, generation: this.settings.grokVersion }
           : accountId && modelSource === "chatgpt"
             ? { accountId }
             : {}),
@@ -2527,20 +2527,20 @@ export class MoriAssistantService {
       )
     )
       throw new Error("分身配置已变更，不能换用其他身份恢复。");
-    if (binding.agent === "cursor") {
+    if (binding.agent === "grok") {
       if (
-        !this.deps.assistantCursor ||
+        !this.deps.assistantGrok ||
         !binding.accountId ||
         !binding.generation ||
         (!profile &&
-          (binding.accountId !== this.settings.cursorAccountId ||
-            binding.generation !== this.settings.cursorVersion))
+          (binding.accountId !== this.settings.grokAccountId ||
+            binding.generation !== this.settings.grokVersion))
       )
-        throw new Error("Cursor 账号绑定已变更。");
+        throw new Error("Grok 账号绑定已变更。");
       return new AssistantAcpSession(
         host,
         { accountId: binding.accountId, loginGeneration: binding.generation, model: binding.model },
-        this.deps.assistantCursor,
+        this.deps.assistantGrok,
         captured,
       );
     }
@@ -2615,7 +2615,7 @@ export class MoriAssistantService {
 
   private newSessionCore() {
     const agent = this.settings.agent;
-    return agent === "antigravity" || agent === "cursor"
+    return agent === "antigravity" || agent === "grok"
       ? { coreKind: "acp" as const, acpAgentId: agent }
       : { coreKind: agent };
   }
@@ -2629,15 +2629,15 @@ export class MoriAssistantService {
   }
 
   private resolveAssistantHandoffEndpoint(settings: MoriAssistantSettings = this.settings): ContextHandoffEndpoint {
-    if (settings.agent === "cursor") {
+    if (settings.agent === "grok") {
       const endpoint = buildContextHandoffEndpoint({
         coreKind: "acp",
-        acpAgentId: "cursor",
-        accountId: settings.cursorAccountId,
+        acpAgentId: "grok",
+        accountId: settings.grokAccountId,
       });
       return {
         ...endpoint,
-        bindingKey: "acp:cursor:" + settings.cursorAccountId + ":" + settings.cursorVersion,
+        bindingKey: "acp:grok:" + settings.grokAccountId + ":" + settings.grokVersion,
       };
     }
     if (settings.agent === "pi" || settings.agent === "claude")
@@ -2755,7 +2755,7 @@ export class MoriAssistantService {
     return {
       settings,
       binding: JSON.stringify([endpoint.bindingKey, settings.agent, settings.model, settings.providerId,
-        connection?.type === "chatgpt" ? connection.accountId : undefined, settings.agyModel, settings.cursorModel,
+        connection?.type === "chatgpt" ? connection.accountId : undefined, settings.agyModel, settings.grokModel,
         settings.name, settings.roleTitle, settings.roleDescription, settings.instructions]),
       current: () => !this.closed && settings === this.settings && settings.enabled,
       create: (host, home, captured) => {
@@ -2775,16 +2775,13 @@ export class MoriAssistantService {
       if (!executable || !connection) throw new Error("未找到 Codex CLI 或账号连接。");
       return new MoriAssistantRuntime({ ...host, executable, connection, home, resolveSystemProxy: this.deps.resolveSystemProxy });
     }
-    if (agent === "antigravity" || agent === "cursor") {
-      // ACP permission callbacks do not cover native reads that the CLI auto-approves.
-      if (host.restricted) throw new UnsupportedIsolationError(
-        (agent === "cursor" ? "Cursor" : "Antigravity") + " 当前无法隔离原生文件读取，未启动同事会话。");
+    if (agent === "antigravity" || agent === "grok") {
       if (agent === "antigravity" && this.deps.assistantAgy)
         return new AssistantAcpSession(host, this.agyBinding(settings), this.deps.assistantAgy, captured);
-      if (agent === "cursor" && this.deps.assistantCursor)
+      if (agent === "grok" && this.deps.assistantGrok)
         return new AssistantAcpSession(host, {
-          accountId: settings.cursorAccountId, loginGeneration: settings.cursorVersion, model: settings.cursorModel,
-        }, this.deps.assistantCursor, captured);
+          accountId: settings.grokAccountId, loginGeneration: settings.grokVersion, model: settings.grokModel,
+        }, this.deps.assistantGrok, captured);
     }
     if ((agent === "claude" || agent === "pi") && settings.modelSource === "custom") {
       return new AssistantSdkSession(host, agent, home, await this.deps.prepareCustomProvider(settings.providerId),
@@ -2811,7 +2808,7 @@ export class MoriAssistantService {
     const configuration = JSON.stringify([
       targetEndpoint.bindingKey,
       this.settings.agyModel,
-      this.settings.cursorModel,
+      this.settings.grokModel,
       this.settings.name,
       this.settings.roleTitle,
       this.settings.roleDescription,
@@ -3959,12 +3956,12 @@ export class MoriAssistantService {
       if (explicitCoreKind && !isCoreKind(explicitCoreKind)) throw new Error(`Unsupported Harness: ${explicitCoreKind}`);
       const explicit: Partial<OperatorDispatchCandidate> = {};
       if (isCoreKind(explicitCoreKind)) explicit.coreKind = explicitCoreKind;
-      for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "cursorAccountId"] as const) {
+      for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "grokAccountId"] as const) {
         if (str(key)) explicit[key] = str(key);
       }
       const dispatchDefaults = await this.resolveTaskDispatchDefaults?.(projectPath, explicit);
       const { coreKind = "codex", providerId = "", modelId = "", accountId = "",
-        antigravityAccountId = "", cursorAccountId = "" } = { ...dispatchDefaults, ...explicit };
+        antigravityAccountId = "", grokAccountId = "" } = { ...dispatchDefaults, ...explicit };
 
       let config = this.deps.defaultRuntimeConfig(coreKind, projectPath);
       if (coreKind === "acp") {
@@ -3974,20 +3971,20 @@ export class MoriAssistantService {
             antigravityAccountId,
             ...(modelId ? { antigravityModelId: modelId } : {}),
           };
-          delete config.cursorAccountId;
-          delete config.cursorModelId;
-        } else if (cursorAccountId) {
+          delete config.grokAccountId;
+          delete config.grokModelId;
+        } else if (grokAccountId) {
           config = {
             ...config,
-            cursorAccountId,
-            ...(modelId ? { cursorModelId: modelId } : {}),
+            grokAccountId,
+            ...(modelId ? { grokModelId: modelId } : {}),
           };
           delete config.antigravityAccountId;
           delete config.antigravityModelId;
         } else if (modelId) {
           config = config.antigravityAccountId
             ? { ...config, antigravityModelId: modelId }
-            : { ...config, cursorModelId: modelId };
+            : { ...config, grokModelId: modelId };
         }
       } else if (accountId) {
         config = await this.bindWorkAccount(coreKind, config, accountId, providerId, modelId);

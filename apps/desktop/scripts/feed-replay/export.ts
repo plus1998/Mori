@@ -24,7 +24,7 @@ import { buildThreadRunProjectionRequestSpans } from "../../src/main/conversatio
 import type { AgentInstanceRecord } from "../../src/main/usage-ledger";
 import type { ThreadRunEvent, ThreadSummary } from "../../src/shared/ipc";
 import { parseThreadRuntimeConfigJson } from "../../src/shared/thread-runtime-config";
-import { upgradeLegacyCursorCore } from "../../src/shared/upgrade-legacy-cursor-core";
+import { upgradeLegacyGrokCore } from "../../src/shared/upgrade-legacy-grok-core";
 import { type FeedReplayEvent, type FeedReplayFixture, replayThreadStatus } from "./types";
 
 interface EventRow {
@@ -48,7 +48,7 @@ function readThread(db: Database, id: string): ThreadSummary {
     .get(id);
   if (!row) throw new Error(`Thread not found: ${id}`);
   const string = (name: string) => (typeof row[name] === "string" ? (row[name] as string) : undefined);
-  const core = upgradeLegacyCursorCore({ coreKind: string("core_kind"), acpAgentId: string("acp_agent_id") });
+  const core = upgradeLegacyGrokCore({ coreKind: string("core_kind"), acpAgentId: string("acp_agent_id") });
   const runtimeConfig = parseThreadRuntimeConfigJson(string("runtime_config_json") ?? null);
   return {
     id,

@@ -98,7 +98,7 @@ test("maps execute toolCall command into Eco bash approval request", () => {
   expect(mapped.toolUseId).toBe("call_sh");
 });
 
-test("approved_remember_prefix selects allow_always when Cursor offers it", () => {
+test("approved_remember_prefix selects allow_always when Grok offers it", () => {
   expect(mapBashResolutionToAcpPermission(EXECUTE_REQUEST, { decision: "approved_remember_prefix" })).toEqual(
     { outcome: { outcome: "selected", optionId: "allow-always" } },
   );
@@ -248,7 +248,7 @@ function createAutoHandler(input: {
   });
 }
 
-test("替我审批 uses Eco auxiliary review, not Cursor config", async () => {
+test("替我审批 uses Eco auxiliary review, not Grok config", async () => {
   const parked: BashApprovalRequest[] = [];
   const reviewed: Array<{ toolName: string }> = [];
   const handler = createAutoHandler({ parked, reviewed });
@@ -695,7 +695,7 @@ test("Antigravity Plan mode honors auto auxiliary review and always remembered p
 
 test("image generation always_allow skips auxiliary review under ACP auto mode", async () => {
   const imageReq: AcpPermissionRequest = {
-    sessionId: "sess_cursor_image",
+    sessionId: "sess_grok_image",
     toolCall: {
       toolCallId: "call_create_image",
       name: "mori_image_generation-create_image",

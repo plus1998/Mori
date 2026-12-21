@@ -513,7 +513,7 @@ void main() {
     expect(client.args, ['thread:thr_1']);
     expect(draft?.prompt, 'restore this');
     expect(draft?.revision, 'revision_1');
-    expect(draft?.recoveryReason, 'Cursor session failed');
+    expect(draft?.recoveryReason, 'Grok session failed');
     expect(draft?.attachments.single.mediaType, 'image/png');
 
     final deleted = await rpc.deleteComposerDraft(
@@ -537,18 +537,18 @@ void main() {
     expect(client.args, ['thread']);
     expect(account!.quota, isNull);
     expect(await rpc.refreshGrokQuota(account.id), 'quotaUnavailable');
-    expect(client.channel, 'cursor-account:query-quota');
+    expect(client.channel, 'grok-account:query-quota');
     expect(client.args, ['work']);
   });
 
-  test('listCursorModels uses the dedicated Grok CLI channel', () async {
+  test('listGrokModels uses the dedicated Grok CLI channel', () async {
     final client = _RecordingEcoCenterClient();
     final rpc = DesktopRpc(client, 'desktop_1');
 
-    final models = await rpc.listCursorModels();
+    final models = await rpc.listGrokModels();
 
     expect(client.desktopDeviceId, 'desktop_1');
-    expect(client.channel, 'cursor:models-list');
+    expect(client.channel, 'grok:models-list');
     expect(client.args, isEmpty);
     expect(models, hasLength(2));
     expect(models.first.id, 'auto');
@@ -1371,7 +1371,7 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
             'attachments': [
               {'mediaType': 'image/png', 'data': 'AQI='},
             ],
-            'recoveryReason': 'Cursor session failed',
+            'recoveryReason': 'Grok session failed',
             'revision': 'revision_1',
             'updatedAt': '2026-08-22T00:00:00.000Z',
           }
@@ -1448,7 +1448,7 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
     if (channel == 'composer-draft:delete') {
       return {'ok': true, 'deleted': true} as T;
     }
-    if (channel == 'cursor:models-list') {
+    if (channel == 'grok:models-list') {
       return [
             {
               'id': 'auto',
@@ -1489,7 +1489,7 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
           }
           as T;
     }
-    if (channel == 'cursor-account:query-quota') {
+    if (channel == 'grok-account:query-quota') {
       return {'ok': false, 'code': 'quotaUnavailable'} as T;
     }
     if (channel == 'antigravity:accounts-list') {

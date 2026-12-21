@@ -30,7 +30,7 @@ export function sanitizeProxyEndpoint(proxyUrl: string): string | undefined {
   }
 }
 
-export class CursorAccountProxy {
+export class GrokAccountProxy {
   // ACP processes can survive a turn. Keep their original bridge alive until app shutdown.
   private readonly bridges = new Map<string, Promise<SocksHttpBridge>>();
 
@@ -50,7 +50,7 @@ export class CursorAccountProxy {
       bridgeEndpoint = `http://127.0.0.1:${(await bridge).port}`;
       envUrl = bridgeEndpoint;
     }
-    // Cursor's spawn helpers overlay these values on process.env.
+    // Grok's spawn helpers overlay these values on process.env.
     const env = buildCodexProxyEnv({}, { mode: "proxy", url: envUrl ?? "" });
     if (!upstream) env.NO_PROXY = env.no_proxy = "*";
     const endpoint = upstream ? sanitizeProxyEndpoint(upstream) : undefined;

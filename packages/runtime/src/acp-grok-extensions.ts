@@ -3,10 +3,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Cursor sometimes prefixes extension methods with `_` (agent-shell #386).
+ * Grok sometimes prefixes extension methods with `_` (agent-shell #386).
  * Docs: `cursor/update_todos`; live captures also used `_cursor/update_todos`.
  */
-export function isCursorMethod(method: string, canonical: string): boolean {
+export function isGrokMethod(method: string, canonical: string): boolean {
   return method === canonical || method === `_${canonical}`;
 }
 
@@ -50,8 +50,8 @@ export type AcpGenerateImageHandler = (
   request: AcpGenerateImageRequest,
 ) => Promise<AcpGenerateImageOutcome> | AcpGenerateImageOutcome;
 
-/** Cursor built-in subagent types from `cursor/task` docs. */
-export type AcpCursorSubagentType =
+/** Grok built-in subagent types from `cursor/task` docs. */
+export type AcpGrokSubagentType =
   | "unspecified"
   | "computer_use"
   | "explore"
@@ -66,9 +66,9 @@ export type AcpTaskRequest = {
   description?: string;
   prompt?: string;
   title?: string;
-  subagentType?: AcpCursorSubagentType;
+  subagentType?: AcpGrokSubagentType;
   model?: string;
-  /** Cursor subagent id — resume / attribute when present. */
+  /** Grok subagent id — resume / attribute when present. */
   agentId?: string;
   /** When set, this update is treated as an already-finished task. */
   durationMs?: number;
@@ -82,7 +82,7 @@ export type AcpTaskOutcome =
 
 export type AcpTaskHandler = (request: AcpTaskRequest) => Promise<AcpTaskOutcome> | AcpTaskOutcome;
 
-export function formatAcpCursorSubagentType(value: unknown): string {
+export function formatAcpGrokSubagentType(value: unknown): string {
   if (typeof value === "string" && value.trim()) {
     return value.trim();
   }
@@ -100,7 +100,7 @@ export function parseAcpTaskRequest(params: unknown): AcpTaskRequest | undefined
     typeof params.durationMs === "number" && Number.isFinite(params.durationMs)
       ? params.durationMs
       : undefined;
-  const subagentType = parseAcpCursorSubagentType(params.subagentType);
+  const subagentType = parseAcpGrokSubagentType(params.subagentType);
   return {
     ...params,
     toolCallId: params.toolCallId.trim(),
@@ -116,9 +116,9 @@ export function parseAcpTaskRequest(params: unknown): AcpTaskRequest | undefined
   };
 }
 
-function parseAcpCursorSubagentType(value: unknown): AcpCursorSubagentType | undefined {
+function parseAcpGrokSubagentType(value: unknown): AcpGrokSubagentType | undefined {
   if (typeof value === "string" && value.trim()) {
-    return value.trim() as AcpCursorSubagentType;
+    return value.trim() as AcpGrokSubagentType;
   }
   if (isRecord(value) && typeof value.custom === "string" && value.custom.trim()) {
     return { custom: value.custom.trim() };

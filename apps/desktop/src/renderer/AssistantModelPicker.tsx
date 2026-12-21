@@ -10,9 +10,9 @@ import { assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
 
 export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSettings }) {
   const { agent } = settings;
-  const core = agent === "cursor" || agent === "antigravity" ? "acp" : agent;
+  const core = agent === "grok" || agent === "antigravity" ? "acp" : agent;
   const acp = agent === "antigravity" ? agent : undefined;
-  const model = agent === "cursor" ? settings.cursorModel
+  const model = agent === "grok" ? settings.grokModel
     : agent === "antigravity" ? settings.agyModel : settings.model;
   const harness = coreDisplayName(core, acp);
   return (

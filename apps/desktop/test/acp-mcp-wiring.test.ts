@@ -44,7 +44,7 @@ test("shared PI/ACP session resource builder and ACP permission handler do not e
   expect(permissionHandler).not.toContain("getWebSearchApprovalMode");
 });
 
-test("ACP continuation persists Composer runtime config before the next Cursor session/load", () => {
+test("ACP continuation persists Composer runtime config before the next Grok session/load", () => {
   const body = declarationBody(indexSource, "async function startAcpThreadContinuation");
   expect(body).toContain("runtimeConfigInput");
   expect(body).toContain("saveThreadRuntimeConfig");
@@ -89,7 +89,7 @@ test("ACP processes are exposed in IPC and invalidated when account proxy settin
   expect(indexSource).toContain("IPC_CHANNELS.acpProcessList");
   expect(indexSource).toContain("IPC_CHANNELS.acpProcessStop");
   expect(indexSource).toContain('invalidateAcpAccountProcesses("antigravity", id)');
-  expect(indexSource).toContain('invalidateAcpAccountProcesses("cursor", account.id)');
-  expect(indexSource).toContain('invalidateAcpAccountProcesses("cursor", payload.id)');
+  expect(indexSource).toContain('invalidateAcpAccountProcesses("grok", account.id)');
+  expect(indexSource).toContain('invalidateAcpAccountProcesses("grok", payload.id)');
   expect(runSource).toContain("idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS");
 });

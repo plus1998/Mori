@@ -168,7 +168,7 @@ export interface ThreadRunProjectionRequestSpan {
   pendingThinkingMessageId?: string;
   /**
    * Provider-reported completion tokens for this request when ledger usage can
-   * be joined. Absent for cores that never emit usage (e.g. Cursor ACP).
+   * be joined. Absent for cores that never emit usage (e.g. Grok ACP).
    */
   outputTokens?: number;
   /** Subset of {@link outputTokens} billed as reasoning/thinking, when provider reports it. */

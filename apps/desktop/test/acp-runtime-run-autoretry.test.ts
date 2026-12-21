@@ -61,7 +61,7 @@ test("resolveAcprAutoRetry gates on unstarted retriable failures only", () => {
   expect(
     resolveAcprAutoRetry({
       ...base,
-      result: { ok: false, reason: "Cursor ACP session/new failed: boom", unstarted: true },
+      result: { ok: false, reason: "Grok ACP session/new failed: boom", unstarted: true },
     }),
   ).toBe(false);
   expect(
@@ -208,14 +208,14 @@ function makeInput(overrides: Partial<AcpThreadStartRunInput> = {}): AcpThreadSt
   };
 }
 
-test("ACP passes the conversation's Cursor key as ENV on initial run and retry", async () => {
+test("ACP passes the conversation's Grok key as ENV on initial run and retry", async () => {
   const driver = makeFakeDriver([
     { status: "failed", error: KEEPALIVE_ERROR, unstarted: true },
     { status: "completed" },
   ]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  deps.resolveAcpCursorProxy = async (threadId) => {
+  deps.resolveAcpGrokProxy = async (threadId) => {
     expect(threadId).toBe("t1");
     return { env: { CURSOR_API_KEY: "conversation-key" } };
   };
@@ -228,7 +228,7 @@ test("ACP injects the selected account's access token for each conversation", as
   const driver = makeFakeDriver([{ status: "completed" }, { status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  deps.resolveAcpCursorProxy = async (threadId, accountId) => {
+  deps.resolveAcpGrokProxy = async (threadId, accountId) => {
     expect(accountId).toBe(`account-${threadId}`);
     // The child env holds Mori's loopback forwarder; the report must carry the account's upstream.
     return {
@@ -237,7 +237,7 @@ test("ACP injects the selected account's access token for each conversation", as
     };
   };
   for (const id of ["t1", "t2"]) {
-    const runtimeConfig = { cursorAccountId: `account-${id}`, sessionMode: "agent", subagentEnabled: {}, bashReviewMode: "auto" } as const;
+    const runtimeConfig = { grokAccountId: `account-${id}`, sessionMode: "agent", subagentEnabled: {}, bashReviewMode: "auto" } as const;
     const thread = { ...makeInput().thread, id, runtimeConfig } as AcpThreadStartRunInput["thread"];
     await startAcpThreadRunWithDriver(makeInput({ thread }), deps, driver);
   }
@@ -250,7 +250,7 @@ test("ACP injects the selected account's access token for each conversation", as
   expect(routes.state.proxyEndpoints).toEqual(["socks5://proxy.example.test:1080", "socks5://proxy.example.test:1080"]);
 });
 
-test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and the directory before the resolved user prompt", async (acpAgentId) => {
+test.each(["grok", "antigravity"] as const)("%s ACP receives MCP servers and the directory before the resolved user prompt", async (acpAgentId) => {
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
@@ -268,7 +268,7 @@ test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and t
   expect(state.userPromptsForPlan).toEqual(["hello"]);
 });
 
-test("Cursor adds the bundled browser skill only to enabled threads and keeps one Hub protocol", async () => {
+test("Grok adds the bundled browser skill only to enabled threads and keeps one Hub protocol", async () => {
   const driver = makeFakeDriver([{ status: "completed" }, { status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
@@ -281,7 +281,7 @@ test("Cursor adds the bundled browser skill only to enabled threads and keeps on
   });
   const input = makeInput();
   for (const id of ["enabled", "disabled"]) {
-    await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, id, acpAgentId: "cursor" } }, deps, driver);
+    await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, id, acpAgentId: "grok" } }, deps, driver);
   }
   const { state } = driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[] } };
   const [enabled, disabled] = state.prompts;
@@ -310,7 +310,7 @@ test("Antigravity keeps its existing browser instructions and native Hub names",
   ]);
 });
 
-test.each(["cursor", "antigravity"] as const)("%s ACP sends resolved image-only attachments again on retry", async acpAgentId => {
+test.each(["grok", "antigravity"] as const)("%s ACP sends resolved image-only attachments again on retry", async acpAgentId => {
   const driver = makeFakeDriver([
     { status: "failed", error: KEEPALIVE_ERROR, unstarted: true },
     { status: "completed" },
@@ -525,8 +525,8 @@ test.each([
 });
 
 test.each([
-  ["cursor", AGY_NOT_FOUND],
-  ["cursor", AGY_NETWORK_ISSUE],
+  ["grok", AGY_NOT_FOUND],
+  ["grok", AGY_NETWORK_ISSUE],
   ["antigravity", "NOT_FOUND (code 404): Another resource was not found."],
 ] as const)("ACP does not schedule AGY recovery for %s reporting %s", async (acpAgentId, error) => {
   const driver = makeFakeDriver([{ status: "failed", error }]);
@@ -570,7 +570,7 @@ test("exhausts retries then falls back to discardUnstartedTurn", async () => {
 
 test("does not retry non-retriable failures (original discard path)", async () => {
   const driver = makeFakeDriver([
-    { status: "failed", error: "Cursor ACP session/new failed: boom", unstarted: true },
+    { status: "failed", error: "Grok ACP session/new failed: boom", unstarted: true },
   ]);
   const calls: Calls = {
     runOnce: 0,
@@ -711,7 +711,7 @@ test("Antigravity ACP forwards onMidTurnReady callback with threadId to the driv
   expect(readyThreads).toEqual(["thr_agy_ready"]);
 });
 
-test("AGY elicitation returns selected schema values in the same ACP run and Cursor stays unchanged", async () => {
+test("AGY elicitation returns selected schema values in the same ACP run and Grok stays unchanged", async () => {
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);

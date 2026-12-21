@@ -29,7 +29,7 @@ class AcpModelOption {
   final bool isDefault;
 }
 
-typedef CursorModelOption = AcpModelOption;
+typedef GrokModelOption = AcpModelOption;
 
 class AntigravityQuotaWindow {
   const AntigravityQuotaWindow({

@@ -2,29 +2,29 @@ import { describe, expect, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
-  buildCursorAgentCliEnv,
-  listCursorAgentModels,
-  parseCursorAgentModelsOutput,
-} from "../src/cursor-agent-models.js";
+  buildGrokAgentCliEnv,
+  listGrokAgentModels,
+  parseGrokAgentModelsOutput,
+} from "../src/grok-agent-models.js";
 
-describe("buildCursorAgentCliEnv", () => {
+describe("buildGrokAgentCliEnv", () => {
   test("merges caller env over process env and injects CURSOR_API_KEY when present", () => {
-    const env = buildCursorAgentCliEnv({ CUSTOM_VAR: "x" }, "  ck-test-123  ");
+    const env = buildGrokAgentCliEnv({ CUSTOM_VAR: "x" }, "  ck-test-123  ");
     expect(env.CURSOR_API_KEY).toBe("ck-test-123");
     expect(env.CUSTOM_VAR).toBe("x");
     expect(env.HOME ?? env.USERPROFILE).toBe(process.env.HOME ?? process.env.USERPROFILE);
   });
 
   test("leaves CURSOR_API_KEY untouched for blank or absent keys", () => {
-    const withBlank = buildCursorAgentCliEnv(undefined, "   ");
-    const without = buildCursorAgentCliEnv(undefined);
+    const withBlank = buildGrokAgentCliEnv(undefined, "   ");
+    const without = buildGrokAgentCliEnv(undefined);
     for (const env of [withBlank, without]) {
       expect(env.CURSOR_API_KEY).toBe(process.env.CURSOR_API_KEY);
     }
   });
 });
 
-describe("listCursorAgentModels", () => {
+describe("listGrokAgentModels", () => {
   test("regression: partial per-call env (just CURSOR_API_KEY) must not hide process.env for spawn", async () => {
     const calls: Array<{
       file: string;
@@ -46,9 +46,9 @@ describe("listCursorAgentModels", () => {
         fakeChild.emit("close", 0);
       });
       return fakeChild;
-    }) as import("../src/cursor-agent-models.js").CursorAgentModelListOptions["spawnFn"];
+    }) as import("../src/grok-agent-models.js").GrokAgentModelListOptions["spawnFn"];
 
-    const models = await listCursorAgentModels({
+    const models = await listGrokAgentModels({
       executable: "/bin/eco-fake-agent",
       env: { CURSOR_API_KEY: "ck-test-123" },
       spawnFn,
@@ -67,10 +67,10 @@ describe("listCursorAgentModels", () => {
   });
 });
 
-describe("listCursorAgentModels helpers", () => {
+describe("listGrokAgentModels helpers", () => {
   test("parses the account-owned CLI model catalog", () => {
     expect(
-      parseCursorAgentModelsOutput(
+      parseGrokAgentModelsOutput(
         "Available models\n\nauto - Auto (current, default)\ngpt-5.3-codex - Codex 5.3\n\u001b[2mTip: use --model <id>\u001b[0m\n",
       ),
     ).toEqual([
@@ -81,7 +81,7 @@ describe("listCursorAgentModels helpers", () => {
 
   test("parses Grok CLI models output", () => {
     expect(
-      parseCursorAgentModelsOutput(
+      parseGrokAgentModelsOutput(
         "Default model: grok-4.6\n\nAvailable models:\n  * grok-4.6 (default)\n    grok-4.5\n",
       ),
     ).toEqual([

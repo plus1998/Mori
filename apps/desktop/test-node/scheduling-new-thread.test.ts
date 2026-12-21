@@ -25,7 +25,7 @@ async function fixture(t: test.TestContext) {
   const deps: SchedulingDeps = {
     inheritProfile: () => { throw new Error("Not an agent wakeup"); },
     assertThread: id => { assert.ok(conversations.getThread(id)); },
-    validateProfile: profile => { if (!profile.runtimeConfig.cursorModelId) throw new Error("Missing model"); },
+    validateProfile: profile => { if (!profile.runtimeConfig.grokModelId) throw new Error("Missing model"); },
     createThreadWithSchedule: (d, key, input) => { saveNewScheduledMessageThread(d, key, input, conversations, schedules); },
     canDispatch: () => true,
     dispatch: async occurrence => {
@@ -41,7 +41,7 @@ async function fixture(t: test.TestContext) {
     name: "First message", prompt: "Run only after the chosen time",
     trigger: { type: "at", at: new Date(now + 60_000).toISOString() },
     newThread: { workspacePath: directory, executionProfile: {
-      coreKind: "acp", runtimeConfig: buildAcpThreadRuntimeConfig({ cursorModelId: "fixed-model" }),
+      coreKind: "acp", runtimeConfig: buildAcpThreadRuntimeConfig({ grokModelId: "fixed-model" }),
     } },
   };
   t.after(async () => { service.stop(); schedules.close(); db.close(); await fs.rm(directory, { recursive: true, force: true }); });
@@ -57,7 +57,7 @@ test("a new conversation and first image schedule commit together without starti
   const thread = f.conversations.getThread("thr_reserved")!;
   assert.equal(thread.status, "idle");
   assert.equal(thread.prompt, "");
-  assert.equal(thread.runtimeConfig?.cursorModelId, "fixed-model");
+  assert.equal(thread.runtimeConfig?.grokModelId, "fixed-model");
   assert.equal(f.conversations.getThreadCoreSession(thread.id), undefined);
   for (const table of ["conversation_messages_v2", "conversation_runs_v2", "conversation_followups_v2"])
     assert.equal((f.db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n, 0);

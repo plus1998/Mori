@@ -4,7 +4,7 @@ import path from "node:path";
 /**
  * ACP client-side `fs/*` request handlers.
  *
- * Cursor `agent acp` (and other ACP agents) may issue `fs/read_text_file` and
+ * Grok `grok acp` (and other ACP agents) may issue `fs/read_text_file` and
  * `fs/write_text_file` requests to the host for file access. Without these
  * handlers the peer answers `-32601 Method not found`, which makes subagent file
  * operations fail and can cause the agent to end the turn early.

@@ -6,8 +6,8 @@ import {
   resolveAcpHostUiFeatures,
 } from "../src/acp-host-ui-features.js";
 
-test("cursor hides context usage and billing", () => {
-  expect(resolveAcpHostUiFeatures({ coreKind: "acp", acpAgentId: "cursor" })).toEqual({
+test("grok hides context usage and billing", () => {
+  expect(resolveAcpHostUiFeatures({ coreKind: "acp", acpAgentId: "grok" })).toEqual({
     contextUsage: "hide",
     billing: "hide",
   });

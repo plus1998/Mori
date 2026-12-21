@@ -109,6 +109,8 @@ function createTestManager(
             throw new Error("not used");
           },
         }) as never,
+      assistantGrok: { env: async () => ({}) },
+      assistantAgy: { validate: async () => {}, launch: async () => { throw new Error("unexpected launch"); } },
       executable: () => withProvider ? "codex" : undefined,
       resolveSystemProxy: async () => ({ mode: "direct" }),
       invoke: async (channel, args) => {
@@ -957,7 +959,7 @@ test("同事会话随工作助理切换引擎和模型，不能沿用旧会话�
       cwd: dataDir, tools: [], onText() {}, onActivity() {}, callTool: async () => ({}),
     };
     let previous: Awaited<ReturnType<typeof service.prepareColleagueSession>> | undefined;
-    for (const agent of ["codex", "claude", "pi", "cursor", "antigravity"] as const) {
+    for (const agent of ["codex", "claude", "pi", "grok", "antigravity"] as const) {
       service.store.state.settings = {
         ...service.settings, enabled: true, agent, modelSource: "custom", providerId: "test", model: agent + "-model",
       };
@@ -968,8 +970,10 @@ test("同事会话随工作助理切换引擎和模型，不能沿用旧会话�
       if (previous) expect(previous.current()).toBe(false);
       previous = prepared;
       const creating = prepared.create(host, dataDir, () => {});
-      if (agent === "cursor" || agent === "antigravity") {
-        await expect(creating).rejects.toThrow("无法隔离");
+      if (agent === "grok" || agent === "antigravity") {
+        const session = await creating;
+        expect(session.constructor.name).toBe("AssistantAcpSession");
+        await session.close();
       } else {
         const session = await creating;
         expect(session.constructor.name).toBe(agent === "codex" ? "MoriAssistantRuntime" : "AssistantSdkSession");

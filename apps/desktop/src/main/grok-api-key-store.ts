@@ -1,15 +1,16 @@
+import { migrateGrokAccountName, migrateGrokAccounts } from "./grok-migration";
 import { randomUUID } from "node:crypto";
 import type { OpenAIAccountProxyConfig, OpenAIAccountProxyMode } from "../shared/openai-account";
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import type {
-  CursorAccountQuota,
-  CursorApiKeyImportResult,
-  CursorApiKeyInput,
-  CursorApiKeyView,
+  GrokAccountQuota,
+  GrokApiKeyImportResult,
+  GrokApiKeyInput,
+  GrokApiKeyView,
 } from "../shared/ipc";
 
-export type CursorOAuthCredential = {
+export type GrokOAuthCredential = {
   kind: "oauth";
   accountId: string;
   value: string;
@@ -17,10 +18,10 @@ export type CursorOAuthCredential = {
   proxy?: OpenAIAccountProxyConfig;
 };
 
-export type CursorCredential = CursorOAuthCredential
+export type GrokCredential = GrokOAuthCredential
   | { kind: "apiKey"; accountId: string; value: string; proxy?: OpenAIAccountProxyConfig };
 
-interface CursorApiKeyRow {
+interface GrokApiKeyRow {
   id: string;
   name: string;
   api_key: string;
@@ -33,21 +34,22 @@ interface CursorApiKeyRow {
   updated_at: string;
 }
 
-export async function createCursorApiKeyStore(dbPath: string): Promise<CursorApiKeyStore> {
+export async function createGrokApiKeyStore(dbPath: string): Promise<GrokApiKeyStore> {
   const sqlite = await import("node:sqlite");
-  const store = new CursorApiKeyStore(new sqlite.DatabaseSync(dbPath));
+  const store = new GrokApiKeyStore(new sqlite.DatabaseSync(dbPath));
   store.initialize();
   return store;
 }
 
-export class CursorApiKeyStore {
+export class GrokApiKeyStore {
   private rotationIndex = 0;
 
   constructor(private readonly db: DatabaseSyncType) {}
 
   initialize(): void {
+    migrateGrokAccounts(this.db);
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS cursor_api_keys (
+      CREATE TABLE IF NOT EXISTS grok_api_keys (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         api_key TEXT NOT NULL,
@@ -56,30 +58,30 @@ export class CursorApiKeyStore {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_cursor_api_keys_order
-        ON cursor_api_keys(sort_order, created_at);
-      CREATE TABLE IF NOT EXISTS cursor_api_key_assignments (
+      CREATE INDEX IF NOT EXISTS idx_grok_api_keys_order
+        ON grok_api_keys(sort_order, created_at);
+      CREATE TABLE IF NOT EXISTS grok_api_key_assignments (
         thread_id TEXT PRIMARY KEY,
         api_key_id TEXT NOT NULL
       );
     `);
-    const columns = this.db.prepare("PRAGMA table_info(cursor_api_keys)").all();
+    const columns = this.db.prepare("PRAGMA table_info(grok_api_keys)").all();
     if (!columns.some((column) => column.name === "oauth_expires_at")) {
-      this.db.exec("ALTER TABLE cursor_api_keys ADD COLUMN oauth_expires_at INTEGER");
+      this.db.exec("ALTER TABLE grok_api_keys ADD COLUMN oauth_expires_at INTEGER");
     }
     if (!columns.some((column) => column.name === "proxy_mode")) {
-      this.db.exec("ALTER TABLE cursor_api_keys ADD COLUMN proxy_mode TEXT NOT NULL DEFAULT 'system'");
+      this.db.exec("ALTER TABLE grok_api_keys ADD COLUMN proxy_mode TEXT NOT NULL DEFAULT 'system'");
     }
     if (!columns.some((column) => column.name === "proxy_url")) {
-      this.db.exec("ALTER TABLE cursor_api_keys ADD COLUMN proxy_url TEXT");
+      this.db.exec("ALTER TABLE grok_api_keys ADD COLUMN proxy_url TEXT");
     }
     if (!columns.some((column) => column.name === "quota_json")) {
-      this.db.exec("ALTER TABLE cursor_api_keys ADD COLUMN quota_json TEXT");
+      this.db.exec("ALTER TABLE grok_api_keys ADD COLUMN quota_json TEXT");
     }
     this.migrateProviderApiKeys();
   }
 
-  list(): CursorApiKeyView[] {
+  list(): GrokApiKeyView[] {
     return this.rows().map((row) => this.toView(row));
   }
 
@@ -94,11 +96,11 @@ export class CursorApiKeyStore {
       id: row.id,
       name: row.name,
       canRefresh: row.enabled === 1 && (row.oauth_expires_at ?? 0) > 0,
-      quota: parseStoredCursorQuota(row.quota_json),
+      quota: parseStoredGrokQuota(row.quota_json),
     };
   }
 
-  listWithSecrets(): Array<CursorApiKeyView & { apiKey: string }> {
+  listWithSecrets(): Array<GrokApiKeyView & { apiKey: string }> {
     return this.rows().filter((row) => row.oauth_expires_at === null).map((row) => ({ ...this.toView(row, false), apiKey: row.api_key }));
   }
 
@@ -106,11 +108,11 @@ export class CursorApiKeyStore {
     return this.nextEnabledAccount(this.rows().filter((row) => row.oauth_expires_at === null))?.api_key;
   }
 
-  firstCredential(): CursorCredential | undefined {
+  firstCredential(): GrokCredential | undefined {
     return this.credentialsForModelCatalog()[0];
   }
 
-  credentialsForModelCatalog(threadId?: string): CursorCredential[] {
+  credentialsForModelCatalog(threadId?: string): GrokCredential[] {
     const assigned = threadId ? this.credentialForThread(threadId, false) : undefined;
     if (assigned) return [assigned];
     const { active, enabled } = this.eligibleAccountRows();
@@ -118,26 +120,26 @@ export class CursorApiKeyStore {
     return rows.map(row => this.toCredential(row));
   }
 
-  credentialForAccount(id: string): CursorCredential {
+  credentialForAccount(id: string): GrokCredential {
     const row = this.getRow(id);
     if (!row || row.enabled !== 1) throw new Error("指定的 Grok 账号不存在或已停用。");
     if (!row.api_key) throw new Error("指定的 Grok 账号尚未完成 CLI 授权。");
     return this.toCredential(row);
   }
 
-  credentialForThread(threadId: string, assign = true): CursorCredential | undefined {
+  credentialForThread(threadId: string, assign = true): GrokCredential | undefined {
     const assignment = this.db.prepare(
-      `SELECT k.* FROM cursor_api_key_assignments a
-       JOIN cursor_api_keys k ON k.id = a.api_key_id
+      `SELECT k.* FROM grok_api_key_assignments a
+       JOIN grok_api_keys k ON k.id = a.api_key_id
        WHERE a.thread_id = ? AND k.enabled = 1 AND k.api_key <> ''`,
-    ).get(threadId) as unknown as CursorApiKeyRow | undefined;
+    ).get(threadId) as unknown as GrokApiKeyRow | undefined;
     if (assignment) return this.toCredential(assignment);
     if (!assign) return undefined;
     const { active, enabled } = this.eligibleAccountRows();
     const account = this.nextEnabledAccount(active);
     if (!account) return enabled[0] && this.toCredential(enabled[0]);
     this.db.prepare(
-      `INSERT INTO cursor_api_key_assignments (thread_id, api_key_id) VALUES (?, ?)
+      `INSERT INTO grok_api_key_assignments (thread_id, api_key_id) VALUES (?, ?)
        ON CONFLICT(thread_id) DO UPDATE SET api_key_id = excluded.api_key_id`,
     ).run(threadId, account.id);
     return this.toCredential(account);
@@ -152,14 +154,14 @@ export class CursorApiKeyStore {
     return credential?.kind === "apiKey" ? credential.value : undefined;
   }
 
-  private eligibleAccountRows(): { active: CursorApiKeyRow[]; enabled: CursorApiKeyRow[] } {
+  private eligibleAccountRows(): { active: GrokApiKeyRow[]; enabled: GrokApiKeyRow[] } {
     const enabled = this.rows().filter(row => row.enabled === 1 && row.api_key !== "");
     const now = Date.now();
     const active = enabled.filter(row => row.oauth_expires_at === null || row.oauth_expires_at > now);
     return { active, enabled };
   }
 
-  private nextEnabledAccount(rows: CursorApiKeyRow[]): CursorApiKeyRow | undefined {
+  private nextEnabledAccount(rows: GrokApiKeyRow[]): GrokApiKeyRow | undefined {
     const enabled = rows.filter((row) => row.enabled === 1);
     if (enabled.length === 0) return undefined;
     const account = enabled[this.rotationIndex % enabled.length];
@@ -167,7 +169,7 @@ export class CursorApiKeyStore {
     return account;
   }
 
-  private toCredential(row: CursorApiKeyRow): CursorCredential {
+  private toCredential(row: GrokApiKeyRow): GrokCredential {
     const proxy: OpenAIAccountProxyConfig | undefined = row.proxy_mode === "system" ? undefined : {
       mode: row.proxy_mode,
       ...(row.proxy_url ? { proxyUrl: row.proxy_url } : {}),
@@ -177,12 +179,12 @@ export class CursorApiKeyStore {
       : { kind: "oauth", accountId: row.id, value: row.api_key, expiresAt: row.oauth_expires_at, ...(proxy ? { proxy } : {}) };
   }
 
-  saveOAuth(id: string, name: string, encryptedToken: string, expiresAt: number, proxy?: OpenAIAccountProxyConfig): CursorApiKeyView {
+  saveOAuth(id: string, name: string, encryptedToken: string, expiresAt: number, proxy?: OpenAIAccountProxyConfig): GrokApiKeyView {
     const prior = this.getRow(id);
     if (prior?.oauth_expires_at === null) throw new Error("该 Grok 账号使用 API Key。");
     const now = new Date().toISOString();
     this.db.prepare(
-      `INSERT INTO cursor_api_keys
+      `INSERT INTO grok_api_keys
         (id, name, api_key, oauth_expires_at, enabled, sort_order, created_at, updated_at, proxy_mode, proxy_url)
        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET api_key = excluded.api_key,
@@ -191,23 +193,23 @@ export class CursorApiKeyStore {
     return this.get(id);
   }
 
-  saveQuota(id: string, quota: CursorAccountQuota | undefined): CursorApiKeyView | undefined {
+  saveQuota(id: string, quota: GrokAccountQuota | undefined): GrokApiKeyView | undefined {
     const serialized = quota ? JSON.stringify(quota) : null;
     const result = this.db
-      .prepare("UPDATE cursor_api_keys SET quota_json = ? WHERE id = ?")
+      .prepare("UPDATE grok_api_keys SET quota_json = ? WHERE id = ?")
       .run(serialized, id);
     return result.changes === 1 ? this.get(id) : undefined;
   }
 
-  replaceOAuthCredential(current: CursorOAuthCredential, encrypted: string, expiresAt: number): boolean {
+  replaceOAuthCredential(current: GrokOAuthCredential, encrypted: string, expiresAt: number): boolean {
     const result = this.db.prepare(
-      `UPDATE cursor_api_keys SET api_key = ?, oauth_expires_at = ?, updated_at = ?
+      `UPDATE grok_api_keys SET api_key = ?, oauth_expires_at = ?, updated_at = ?
        WHERE id = ? AND api_key = ? AND oauth_expires_at = ? AND enabled = 1`,
     ).run(encrypted, expiresAt, new Date().toISOString(), current.accountId, current.value, current.expiresAt);
     return result.changes === 1;
   }
 
-  save(input: CursorApiKeyInput): CursorApiKeyView {
+  save(input: GrokApiKeyInput): GrokApiKeyView {
     const name = input.name.trim();
     if (!name) throw new Error("Grok API Key 名称不能为空。");
     const prior = input.id ? this.getRow(input.id) : undefined;
@@ -223,21 +225,21 @@ export class CursorApiKeyStore {
     if (input.authKind === "oauth") {
       if (prior?.oauth_expires_at === null) throw new Error("该 Grok 账号使用 API Key。");
       if (prior) {
-        this.db.prepare("UPDATE cursor_api_keys SET name = ?, updated_at = ?, proxy_mode = ?, proxy_url = ? WHERE id = ?")
+        this.db.prepare("UPDATE grok_api_keys SET name = ?, updated_at = ?, proxy_mode = ?, proxy_url = ? WHERE id = ?")
           .run(name, new Date().toISOString(), proxyMode, proxyUrl, prior.id);
         return this.get(prior.id);
       }
-      return this.saveOAuth(`cursor-oauth-${randomUUID()}`, name, "", 0, { mode: proxyMode, ...(proxyUrl ? { proxyUrl } : {}) });
+      return this.saveOAuth(`grok-oauth-${randomUUID()}`, name, "", 0, { mode: proxyMode, ...(proxyUrl ? { proxyUrl } : {}) });
     }
     if (prior && prior.oauth_expires_at !== null) throw new Error("该 Grok 账号使用 CLI 授权。");
     const apiKey = input.apiKey?.trim() || prior?.api_key || "";
     if (!apiKey) throw new Error("Grok API Key 不能为空。");
-    const id = input.id?.trim() || `cursor-key-${randomUUID()}`;
+    const id = input.id?.trim() || `grok-key-${randomUUID()}`;
     const now = new Date().toISOString();
     const sortOrder = prior ? this.sortOrder(input.id as string) : this.nextSortOrder();
     this.db
       .prepare(
-        `INSERT INTO cursor_api_keys
+        `INSERT INTO grok_api_keys
           (id, name, api_key, enabled, sort_order, created_at, updated_at, proxy_mode, proxy_url)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
@@ -254,21 +256,21 @@ export class CursorApiKeyStore {
   }
 
   remove(id: string): void {
-    const result = this.db.prepare("DELETE FROM cursor_api_keys WHERE id = ?").run(id);
+    const result = this.db.prepare("DELETE FROM grok_api_keys WHERE id = ?").run(id);
     if (result.changes === 0) throw new Error("找不到 Grok API Key。");
-    this.db.prepare("DELETE FROM cursor_api_key_assignments WHERE api_key_id = ?").run(id);
+    this.db.prepare("DELETE FROM grok_api_key_assignments WHERE api_key_id = ?").run(id);
     this.rotationIndex = 0;
   }
 
-  setEnabled(id: string, enabled: boolean): CursorApiKeyView {
+  setEnabled(id: string, enabled: boolean): GrokApiKeyView {
     const result = this.db
-      .prepare("UPDATE cursor_api_keys SET enabled = ?, updated_at = ? WHERE id = ?")
+      .prepare("UPDATE grok_api_keys SET enabled = ?, updated_at = ? WHERE id = ?")
       .run(enabled ? 1 : 0, new Date().toISOString(), id);
     if (result.changes === 0) throw new Error("找不到 Grok API Key。");
     return this.get(id);
   }
 
-  importText(text: string): CursorApiKeyImportResult {
+  importText(text: string): GrokApiKeyImportResult {
     const rows = text.split(/\r?\n/u).flatMap((line, index) => {
       const value = line.trim();
       return value && !value.startsWith("#") ? [parseImportLine(value, index + 1)] : [];
@@ -318,10 +320,10 @@ export class CursorApiKeyStore {
         || ids.has(entry.id)) throw new Error("云端 Grok 密钥列表格式无效。");
       if (this.getRow(entry.id)?.oauth_expires_at != null) throw new Error("云端 Grok 密钥与本地 OAuth 账号冲突。");
       ids.add(entry.id);
-      return { id: entry.id, name: entry.name.trim(), apiKey: entry.apiKey.trim(), enabled: entry.enabled };
+      return { id: entry.id, name: migrateGrokAccountName(entry.name.trim()), apiKey: entry.apiKey.trim(), enabled: entry.enabled };
     });
     const upsert = this.db.prepare(
-      `INSERT INTO cursor_api_keys (id, name, api_key, enabled, sort_order, created_at, updated_at)
+      `INSERT INTO grok_api_keys (id, name, api_key, enabled, sort_order, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET name = excluded.name, api_key = excluded.api_key,
          enabled = excluded.enabled, sort_order = excluded.sort_order, updated_at = excluded.updated_at`,
@@ -331,11 +333,11 @@ export class CursorApiKeyStore {
       const now = new Date().toISOString();
       keys.forEach((key, index) => upsert.run(key.id, key.name, key.apiKey, Number(key.enabled), index, now, now));
       if (keys.length) {
-        this.db.prepare(`DELETE FROM cursor_api_keys WHERE oauth_expires_at IS NULL AND id NOT IN (${keys.map(() => "?").join(",")})`).run(...ids);
+        this.db.prepare(`DELETE FROM grok_api_keys WHERE oauth_expires_at IS NULL AND id NOT IN (${keys.map(() => "?").join(",")})`).run(...ids);
       } else {
-        this.db.exec("DELETE FROM cursor_api_keys WHERE oauth_expires_at IS NULL");
+        this.db.exec("DELETE FROM grok_api_keys WHERE oauth_expires_at IS NULL");
       }
-      this.db.exec("DELETE FROM cursor_api_key_assignments WHERE api_key_id NOT IN (SELECT id FROM cursor_api_keys)");
+      this.db.exec("DELETE FROM grok_api_key_assignments WHERE api_key_id NOT IN (SELECT id FROM grok_api_keys)");
       this.db.exec("COMMIT");
       this.rotationIndex = 0;
     } catch (error) {
@@ -352,13 +354,13 @@ export class CursorApiKeyStore {
     return true;
   }
 
-  private rows(): CursorApiKeyRow[] {
+  private rows(): GrokApiKeyRow[] {
     return this.db
       .prepare(
         `SELECT id, name, api_key, oauth_expires_at, quota_json, proxy_mode, proxy_url, enabled, created_at, updated_at
-         FROM cursor_api_keys ORDER BY sort_order ASC, created_at ASC`,
+         FROM grok_api_keys ORDER BY sort_order ASC, created_at ASC`,
       )
-      .all() as unknown as CursorApiKeyRow[];
+      .all() as unknown as GrokApiKeyRow[];
   }
 
   private migrateProviderApiKeys(): void {
@@ -382,14 +384,21 @@ export class CursorApiKeyStore {
       updated_at: string;
     }>;
     const insert = this.db.prepare(
-      `INSERT OR IGNORE INTO cursor_api_keys
+      `INSERT INTO grok_api_keys
         (id, name, api_key, enabled, sort_order, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const row of rows) {
-        insert.run(row.id, row.name, row.api_key, row.enabled, row.sort_order, row.created_at, row.updated_at);
+        const existing = this.getRow(row.id);
+        if (existing) {
+          if (existing.oauth_expires_at !== null || existing.api_key !== row.api_key) {
+            throw new Error("旧版供应商密钥与 Grok 账号 ID 冲突，已保留原始数据。");
+          }
+          continue;
+        }
+        insert.run(row.id, migrateGrokAccountName(row.name), row.api_key, row.enabled, row.sort_order, row.created_at, row.updated_at);
       }
       this.db.prepare("DELETE FROM provider_api_keys WHERE provider_id = 'cursor'").run();
       this.db.exec("COMMIT");
@@ -399,23 +408,23 @@ export class CursorApiKeyStore {
     }
   }
 
-  private getRow(id: string): CursorApiKeyRow | undefined {
+  private getRow(id: string): GrokApiKeyRow | undefined {
     return this.db
       .prepare(
         `SELECT id, name, api_key, oauth_expires_at, quota_json, proxy_mode, proxy_url, enabled, created_at, updated_at
-         FROM cursor_api_keys WHERE id = ?`,
+         FROM grok_api_keys WHERE id = ?`,
       )
-      .get(id) as unknown as CursorApiKeyRow | undefined;
+      .get(id) as unknown as GrokApiKeyRow | undefined;
   }
 
-  get(id: string): CursorApiKeyView {
+  get(id: string): GrokApiKeyView {
     const row = this.getRow(id);
     if (!row) throw new Error("找不到 Grok API Key。");
     return this.toView(row);
   }
 
-  private toView(row: CursorApiKeyRow, includeProxy = true): CursorApiKeyView {
-    const quota = parseStoredCursorQuota(row.quota_json);
+  private toView(row: GrokApiKeyRow, includeProxy = true): GrokApiKeyView {
+    const quota = parseStoredGrokQuota(row.quota_json);
     return {
       id: row.id,
       name: row.name,
@@ -431,14 +440,14 @@ export class CursorApiKeyStore {
   }
 
   private sortOrder(id: string): number {
-    const row = this.db.prepare("SELECT sort_order FROM cursor_api_keys WHERE id = ?").get(id) as
+    const row = this.db.prepare("SELECT sort_order FROM grok_api_keys WHERE id = ?").get(id) as
       | { sort_order: number }
       | undefined;
     return row?.sort_order ?? this.nextSortOrder();
   }
 
   private nextSortOrder(): number {
-    const row = this.db.prepare("SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM cursor_api_keys").get() as
+    const row = this.db.prepare("SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM grok_api_keys").get() as
       | { max_order: number }
       | undefined;
     return (row?.max_order ?? -1) + 1;
@@ -463,7 +472,7 @@ function previewSecret(secret: string): string {
   return `${value.slice(0, 4)}••••${value.slice(-4)}`;
 }
 
-function parseStoredCursorQuota(raw: string | null): CursorAccountQuota | undefined {
+function parseStoredGrokQuota(raw: string | null): GrokAccountQuota | undefined {
   if (!raw) return undefined;
   try {
     const value: unknown = JSON.parse(raw);
@@ -475,7 +484,7 @@ function parseStoredCursorQuota(raw: string | null): CursorAccountQuota | undefi
       return undefined;
     }
     if (!Array.isArray(record.buckets) || record.buckets.length === 0) return undefined;
-    const buckets: CursorAccountQuota["buckets"] = [];
+    const buckets: GrokAccountQuota["buckets"] = [];
     for (const bucket of record.buckets) {
       if (!bucket || typeof bucket !== "object") return undefined;
       const item = bucket as Record<string, unknown>;

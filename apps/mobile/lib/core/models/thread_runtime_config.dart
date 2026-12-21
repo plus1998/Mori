@@ -278,7 +278,7 @@ ThreadRuntimeConfig applyOrchestrationSelectionPatch({
 ThreadRuntimeConfig buildAcpRuntimeConfig({
   WorkflowSettingsSnapshot? workflow,
   String? acpAgentId,
-  String? cursorModelId,
+  String? grokModelId,
   String? antigravityAccountId,
   String? antigravityModelId,
   String? antigravityThinkingLevel,
@@ -302,13 +302,13 @@ ThreadRuntimeConfig buildAcpRuntimeConfig({
       isAntigravity && selectedAntigravityModelId?.isNotEmpty == true
       ? antigravityThinkingLevel?.trim()
       : null;
-  final selectedCursorModelId = isAntigravity
+  final selectedGrokModelId = isAntigravity
       ? null
-      : (cursorModelId ?? workflow?.acpCursorModelId)?.trim();
+      : (grokModelId ?? workflow?.acpGrokModelId)?.trim();
   return ThreadRuntimeConfig(
-    cursorModelId: selectedCursorModelId?.isEmpty == true
+    grokModelId: selectedGrokModelId?.isEmpty == true
         ? null
-        : selectedCursorModelId,
+        : selectedGrokModelId,
     antigravityAccountId: selectedAntigravityAccountId?.isEmpty == true
         ? null
         : selectedAntigravityAccountId,

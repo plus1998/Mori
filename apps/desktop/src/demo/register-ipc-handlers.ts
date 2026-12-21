@@ -289,7 +289,7 @@ const handlers: Partial<Record<string, DemoHandler>> = {
     reason: "preference_disabled",
   }),
   [IPC_CHANNELS.coreAvailabilityGet]: () => demoCoreAvailability,
-  [IPC_CHANNELS.cursorModelsList]: () => [],
+  [IPC_CHANNELS.grokModelsList]: () => [],
   [IPC_CHANNELS.workspaceGetCurrent]: () => demoWorkspace,
   [IPC_CHANNELS.workspaceGetHomePath]: () => demoWorkspace.path,
   [IPC_CHANNELS.workspaceGetUserHomePath]: () => "/Users/demo",

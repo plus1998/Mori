@@ -88,7 +88,7 @@ test("project info panel shows Grok ACP session id next to the eco thread id", (
       projectPath: "/Users/plus/Desktop/workspace/ai/eco-coding",
       threadCount: 1,
       threadId: "thr_1234567890",
-      acpSessionId: "cursor-acp-session-abc",
+      acpSessionId: "grok-acp-session-abc",
       onOpenProjectFolder: () => undefined,
     }),
     "zh-CN",
@@ -96,7 +96,7 @@ test("project info panel shows Grok ACP session id next to the eco thread id", (
   expect(markup).toContain("对话 ID");
   expect(markup).toContain("thr_1234567890");
   expect(markup).toContain("Grok 会话 ID");
-  expect(markup).toContain("cursor-acp-session-abc");
+  expect(markup).toContain("grok-acp-session-abc");
 });
 
 test("project info panel labels Antigravity ACP session id as Antigravity instead of Grok", () => {

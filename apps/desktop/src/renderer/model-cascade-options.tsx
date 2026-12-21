@@ -29,7 +29,7 @@ function resolveAcpVendorNames(t: TFunction): Record<AcpModelVendor, string> {
 }
 
 /**
- * Map Cursor ACP model options into cascade options grouped by model vendor
+ * Map Grok ACP model options into cascade options grouped by model vendor
  * (anthropic / gpt / grok / google / other) so the unified selector keeps
  * the provider → model hierarchy instead of a flat list.
  */
@@ -55,8 +55,8 @@ export function mapAcpModelOptions(
 }
 
 /**
- * `renderExtra` for Cursor ACP options: marks the model that is currently
- * active in Cursor with a localized badge.
+ * `renderExtra` for Grok ACP options: marks the model that is currently
+ * active in Grok with a localized badge.
  */
 export function createAcpCurrentExtra(
   models: readonly AcpModelOption[],

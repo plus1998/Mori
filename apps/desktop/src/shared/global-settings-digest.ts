@@ -24,10 +24,10 @@ export function computeGlobalSettingsDigest(input: GlobalSettingsDigestInput): G
 }
 
 export function redactWorkflowSettingsForDigest(workflow: WorkflowSettingsSnapshot): Record<string, unknown> {
-  const { acpCursorApiKey, ...rest } = workflow;
+  const { acpGrokApiKey, ...rest } = workflow;
   return {
     ...rest,
-    hasAcpCursorApiKey: Boolean(acpCursorApiKey?.trim()),
+    hasAcpGrokApiKey: Boolean(acpGrokApiKey?.trim()),
   };
 }
 

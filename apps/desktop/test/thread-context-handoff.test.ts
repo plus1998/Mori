@@ -533,14 +533,14 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         claude: { available: true },
         codex: { available: true },
         pi: { available: true },
-        cursor: { available: true },
+        grok: { available: true },
         antigravity: { available: true },
       },
     });
     expect(policy.canSwitchHarness).toBe(true);
     expect(policy.blockedByTab.antigravity).toBeUndefined();
     expect(policy.blockedByTab.codex).toBeUndefined();
-    expect(policy.blockedByTab.cursor).toBeUndefined();
+    expect(policy.blockedByTab.grok).toBeUndefined();
   });
 
   test("prepareForTurn excludes current turn V2 message via excludeMessageIds and cleans up on failure", async () => {
@@ -913,55 +913,55 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
     ).toEqual(["msg-old", "msg-failed", "handoff-done", "msg-new", "turn"]);
   });
 
-  test("isolates Grok (acp:cursor) binding keys per accountId so account switches trigger context handoff", () => {
+  test("isolates Grok (acp:grok) binding keys per accountId so account switches trigger context handoff", () => {
     const endpointA = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+      acpAgentId: "grok",
+      runtimeConfig: { grokAccountId: "grok:key:acctA" },
       accountLabel: "Account A",
     });
     const endpointB = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      runtimeConfig: { cursorAccountId: "cursor-oauth-acctB" },
+      acpAgentId: "grok",
+      runtimeConfig: { grokAccountId: "grok-oauth-acctB" },
       accountLabel: "Account B",
     });
-    expect(endpointA.bindingKey).toBe("acp:cursor:cursor:key:acctA");
-    expect(endpointA.accountId).toBe("cursor:key:acctA");
-    expect(endpointB.bindingKey).toBe("acp:cursor:cursor-oauth-acctB");
-    expect(endpointB.accountId).toBe("cursor-oauth-acctB");
+    expect(endpointA.bindingKey).toBe("acp:grok:grok:key:acctA");
+    expect(endpointA.accountId).toBe("grok:key:acctA");
+    expect(endpointB.bindingKey).toBe("acp:grok:grok-oauth-acctB");
+    expect(endpointB.accountId).toBe("grok-oauth-acctB");
     expect(endpointA.bindingKey).not.toBe(endpointB.bindingKey);
     expect(
       resolveHarnessBindingKey({
         coreKind: "acp",
-        acpAgentId: "cursor",
-        runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+        acpAgentId: "grok",
+        runtimeConfig: { grokAccountId: "grok:key:acctA" },
       }),
-    ).toBe("acp:cursor:cursor:key:acctA");
+    ).toBe("acp:grok:grok:key:acctA");
   });
 
   test("renders Harness names without account labels for cross-Harness handoffs and keeps account labels for same-Harness switches", () => {
     const grokA = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctA",
+      acpAgentId: "grok",
+      accountId: "grok:acctA",
       accountLabel: "CarlyBlack1394@outlook.com",
     });
     const grokB = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctB",
+      acpAgentId: "grok",
+      accountId: "grok:acctB",
       accountLabel: "SecondGrok@outlook.com",
     });
     const grokNoLabelA = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctA",
+      acpAgentId: "grok",
+      accountId: "grok:acctA",
     });
     const grokNoLabelB = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctB",
+      acpAgentId: "grok",
+      accountId: "grok:acctB",
     });
     const codexLogin = buildContextHandoffEndpoint({
       coreKind: "codex",
@@ -997,7 +997,7 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         createdAt: now,
         updatedAt: now,
         coreKind: "acp",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         message: "",
       });
       const v2 = store.conversationV2();

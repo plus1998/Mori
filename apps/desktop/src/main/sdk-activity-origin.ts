@@ -13,7 +13,7 @@ export function classifySdkStreamMessageOrigin(message: string): ThreadActivityO
   if (trimmed.startsWith("API Error:")) {
     return "sdk.upstream_error";
   }
-  // Cursor ACP RetriableError and Antigravity error envelopes share emit-time upstream classification.
+  // Grok ACP RetriableError and Antigravity error envelopes share emit-time upstream classification.
   if (isAcpProviderExhaustionMessage(trimmed) || isAntigravityErrorMessage(trimmed)) {
     return "sdk.upstream_error";
   }

@@ -1,5 +1,5 @@
 /**
- * Cursor ACP often ends a turn with only a RetriableError / resource_exhausted
+ * Grok ACP often ends a turn with only a RetriableError / resource_exhausted
  * envelope as the assistant text while still returning stopReason `end_turn`.
  * That must become `run.terminal` failed — not a completed narrative reply.
  */
@@ -30,7 +30,7 @@ export function isAcpProviderExhaustionMessage(message: string): boolean {
 }
 
 /**
- * Split a Cursor ACP assistant payload into optional real body + trailing
+ * Split a Grok ACP assistant payload into optional real body + trailing
  * exhaustion envelope. HAPI: narrative, blank line, then `Error: T: [resource_exhausted]`.
  * Returns null when the message is not an exhaustion envelope (whole or trailing).
  */
@@ -62,7 +62,7 @@ export function splitAcpProviderExhaustion(message: string): { body: string; env
 /**
  * Antigravity CLI surfaces upstream/transport termination errors as an
  * `agent_message_chunk` prefixed with `⚠ ` and still ends `session/prompt`
- * with `stopReason: "end_turn"`. Keep this distinct from Cursor's retriable
+ * with `stopReason: "end_turn"`. Keep this distinct from Grok's retriable
  * exhaustion predicate so non-retriable errors (e.g. 400 INVALID_ARGUMENT)
  * are never blindly auto-retried or rewritten as generic overload copy.
  */

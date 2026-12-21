@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { resolveCursorAcpSessionsDir } from "@eco/runtime";
+import { resolveGrokAcpSessionsDir } from "@eco/runtime";
 import { resolveCodexHomeDir } from "@eco/runtime/codex-config-sync";
 import type {
   StorageCleanupAction,
@@ -46,7 +46,7 @@ const INTER_DELETE_YIELD_MS = 2;
 export interface ThreadDeleteOptions {
   /** True when batch cleanup already pre-deleted this thread's external session. */
   skipAntigravitySessionDelete?: boolean;
-  skipCursorSessionDelete?: boolean;
+  skipGrokSessionDelete?: boolean;
   /** True during bulk cleanup so prompt-image GC runs once at the end of the batch. */
   deferPostDeleteHousekeeping?: boolean;
   /** Allow deleting Mori records whose Antigravity login generation is already retired. */
@@ -55,7 +55,7 @@ export interface ThreadDeleteOptions {
 
 export interface BatchExternalPreDeleteResult {
   predeletedAntigravityThreadIds: Set<string>;
-  predeletedCursorThreadIds: Set<string>;
+  predeletedGrokThreadIds: Set<string>;
   failedThreadErrors: Map<string, string>;
 }
 
@@ -64,7 +64,7 @@ export interface StorageCleanupDeps {
   databasePath: string;
   conversationStore: ConversationStore;
   deleteThreadWithExternalState: (threadId: string, options?: ThreadDeleteOptions) => Promise<void>;
-  /** Optional batch accelerator for Antigravity/Cursor external session deletion. */
+  /** Optional batch accelerator for Antigravity/Grok external session deletion. */
   prepareBatchDeleteThreads?: (
     threads: readonly CleanupThread[],
   ) => Promise<BatchExternalPreDeleteResult>;
@@ -77,7 +77,7 @@ export interface StorageCleanupDeps {
   claudeProjectsDir?: string;
   claudeFileHistoryDir?: string;
   piAgentDir?: string;
-  cursorSessionsDir?: string;
+  grokSessionsDir?: string;
   antigravityAccountsDir?: string;
   worktreesDir?: string;
   isAntigravityAccountBusy?: (accountId: string) => boolean;
@@ -121,8 +121,8 @@ export async function runStorageCleanup(
       return clearClaudeSessions(deps, request.options?.orphansOnly === true);
     case "clearPiAgent":
       return clearPiAgent(deps, request.options?.orphansOnly === true);
-    case "clearCursorSessions":
-      return clearCursorSessions(deps, request.options?.orphansOnly === true);
+    case "clearGrokSessions":
+      return clearGrokSessions(deps, request.options?.orphansOnly === true);
     case "clearAntigravityCaches":
       return clearAntigravityCaches(deps);
     case "clearAntigravityOrphanSessions":
@@ -671,21 +671,21 @@ export async function clearPiAgent(
   };
 }
 
-function isCursorAcpThread(thread: Pick<CleanupThread, "coreKind" | "acpAgentId">): boolean {
-  return thread.coreKind === "acp" && resolveAcpThreadAgentId(thread) === "cursor";
+function isGrokAcpThread(thread: Pick<CleanupThread, "coreKind" | "acpAgentId">): boolean {
+  return thread.coreKind === "acp" && resolveAcpThreadAgentId(thread) === "grok";
 }
 
 function isAntigravityAcpThread(thread: Pick<CleanupThread, "coreKind" | "acpAgentId">): boolean {
   return thread.coreKind === "acp" && resolveAcpThreadAgentId(thread) === "antigravity";
 }
 
-function collectLinkedCursorSessionIds(
+function collectLinkedGrokSessionIds(
   deps: StorageCleanupDeps,
   threads: ReadonlyArray<Pick<CleanupThread, "id" | "coreKind" | "acpAgentId">>,
 ): Set<string> {
   const keepSessionIds = new Set<string>();
   for (const thread of threads) {
-    if (!isCursorAcpThread(thread)) {
+    if (!isGrokAcpThread(thread)) {
       continue;
     }
     const session = deps.conversationStore.getThreadCoreSession(thread.id);
@@ -698,24 +698,24 @@ function collectLinkedCursorSessionIds(
 }
 
 /**
- * Cursor ACP session directories under `~/.cursor/acp-sessions/<sessionId>/`.
- * orphansOnly: remove session dirs not linked to any existing Eco Cursor ACP thread.
- * Full clear: delete every Eco Cursor ACP thread, then remove remaining unlinked session dirs.
+ * Grok ACP session directories under `~/.grok/acp-sessions/<sessionId>/`.
+ * orphansOnly: remove session dirs not linked to any existing Eco Grok ACP thread.
+ * Full clear: delete every Eco Grok ACP thread, then remove remaining unlinked session dirs.
  */
-export async function clearCursorSessions(
+export async function clearGrokSessions(
   deps: StorageCleanupDeps,
   orphansOnly: boolean,
 ): Promise<StorageCleanupResult> {
-  const cursorSessionsDir = deps.cursorSessionsDir ?? resolveCursorAcpSessionsDir();
-  const before = (await measurePathBytes(cursorSessionsDir)).bytes;
+  const grokSessionsDir = deps.grokSessionsDir ?? resolveGrokAcpSessionsDir();
+  const before = (await measurePathBytes(grokSessionsDir)).bytes;
 
   if (orphansOnly) {
-    const keepSessionIds = collectLinkedCursorSessionIds(deps, deps.conversationStore.listThreads());
+    const keepSessionIds = collectLinkedGrokSessionIds(deps, deps.conversationStore.listThreads());
     let deletedCount = 0;
     const errors: string[] = [];
     let names: string[] = [];
     try {
-      names = await fs.readdir(cursorSessionsDir);
+      names = await fs.readdir(grokSessionsDir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw error;
@@ -726,7 +726,7 @@ export async function clearCursorSessions(
       if (keepSessionIds.has(name)) {
         continue;
       }
-      const dirPath = path.join(cursorSessionsDir, name);
+      const dirPath = path.join(grokSessionsDir, name);
       try {
         const stat = await fs.lstat(dirPath);
         if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -739,7 +739,7 @@ export async function clearCursorSessions(
       }
     }
 
-    const after = (await measurePathBytes(cursorSessionsDir)).bytes;
+    const after = (await measurePathBytes(grokSessionsDir)).bytes;
     return {
       ok: errors.length === 0,
       freedBytes: Math.max(0, before - after),
@@ -748,12 +748,12 @@ export async function clearCursorSessions(
     };
   }
 
-  const threadResult = await clearConversationBatch(deps, isCursorAcpThread);
+  const threadResult = await clearConversationBatch(deps, isGrokAcpThread);
   const skippedThreadIds = threadResult.skippedThreadIds ?? [];
   const errors = threadResult.errors ?? [];
   const deletedThreadCount = threadResult.deletedCount ?? 0;
-  // Preserve failed/skipped deletions and Cursor chats created while cleanup ran.
-  const keepSessionIds = collectLinkedCursorSessionIds(deps, deps.conversationStore.listCleanupThreads());
+  // Preserve failed/skipped deletions and Grok chats created while cleanup ran.
+  const keepSessionIds = collectLinkedGrokSessionIds(deps, deps.conversationStore.listCleanupThreads());
   deps.onProgress?.({
     phase: "files",
     processedCount: 0,
@@ -766,7 +766,7 @@ export async function clearCursorSessions(
   let deletedDirCount = 0;
   let names: string[] = [];
   try {
-    names = await fs.readdir(cursorSessionsDir);
+    names = await fs.readdir(grokSessionsDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       errors.push(errorMessage(error));
@@ -777,7 +777,7 @@ export async function clearCursorSessions(
     if (keepSessionIds.has(name)) {
       continue;
     }
-    const dirPath = path.join(cursorSessionsDir, name);
+    const dirPath = path.join(grokSessionsDir, name);
     try {
       const stat = await fs.lstat(dirPath);
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -792,7 +792,7 @@ export async function clearCursorSessions(
     }
   }
 
-  const after = (await measurePathBytes(cursorSessionsDir)).bytes;
+  const after = (await measurePathBytes(grokSessionsDir)).bytes;
   return {
     ok: errors.length === 0 && skippedThreadIds.length === 0,
     freedBytes: Math.max(0, before - after) + (threadResult.freedBytes ?? 0),
@@ -801,7 +801,7 @@ export async function clearCursorSessions(
     ...(errors.length > 0 ? { errors } : {}),
     ...(skippedThreadIds.length > 0
       ? {
-          message: "Some Cursor conversations were skipped because their state changed or they are still active.",
+          message: "Some Grok conversations were skipped because their state changed or they are still active.",
         }
       : {}),
   };
@@ -1329,10 +1329,10 @@ async function clearConversationBatch(
 
   const dbBefore = (await measureDatabaseBytes(deps.databasePath)).bytes;
 
-  // Pre-delete external ACP sessions (Antigravity / Cursor) in batches for
+  // Pre-delete external ACP sessions (Antigravity / Grok) in batches for
   // currently idle candidates before walking the local thread deletions.
   let predeletedAntigravity = new Set<string>();
-  let predeletedCursor = new Set<string>();
+  let predeletedGrok = new Set<string>();
   let batchFailedErrors = new Map<string, string>();
   if (threads.length > 0 && deps.prepareBatchDeleteThreads) {
     const idleCandidates = threads.filter((candidate) => {
@@ -1348,7 +1348,7 @@ async function clearConversationBatch(
     if (idleCandidates.length > 0) {
       const pre = await deps.prepareBatchDeleteThreads(idleCandidates);
       predeletedAntigravity = pre.predeletedAntigravityThreadIds;
-      predeletedCursor = pre.predeletedCursorThreadIds;
+      predeletedGrok = pre.predeletedGrokThreadIds;
       batchFailedErrors = pre.failedThreadErrors;
     }
   }
@@ -1377,7 +1377,7 @@ async function clearConversationBatch(
       } else {
         await deps.deleteThreadWithExternalState(thread.id, {
           skipAntigravitySessionDelete: predeletedAntigravity.has(thread.id),
-          skipCursorSessionDelete: predeletedCursor.has(thread.id),
+          skipGrokSessionDelete: predeletedGrok.has(thread.id),
           deferPostDeleteHousekeeping: true,
           allowRetiredAntigravityGeneration: true,
         });
@@ -1463,7 +1463,7 @@ export function isStorageCleanupAction(value: unknown): value is StorageCleanupA
     value === "clearCodexSessions" ||
     value === "clearClaudeSessions" ||
     value === "clearPiAgent" ||
-    value === "clearCursorSessions" ||
+    value === "clearGrokSessions" ||
     value === "clearAntigravityCaches" ||
     value === "clearAntigravityOrphanSessions" ||
     value === "clearAntigravitySessions" ||

@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { spawnColleagueAcp } from "./colleague-acp-sandbox";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import {
   AcpAgentDriver,
   acpPermissionCancelled,
@@ -12,6 +15,7 @@ import {
   type AssistantSession,
   type AssistantSessionHost,
   AssistantSteerError,
+  UnsupportedIsolationError,
   FEISHU_TURN_INSTRUCTIONS,
   assistantInstructions,
   assistantImageInstructions,
@@ -24,12 +28,12 @@ export interface AssistantAgyBinding {
   loginGeneration: string;
   model: string;
 }
-export interface AssistantCursorAccess {
+export interface AssistantGrokAccess {
   env(accountId: string, version: string): Promise<NodeJS.ProcessEnv>;
 }
 export interface AssistantAgyAccess {
   validate(binding: AssistantAgyBinding): Promise<void>;
-  launch(binding: AssistantAgyBinding): Promise<AcpProcessLaunch>;
+  launch(binding: AssistantAgyBinding, colleagueHome?: string): Promise<AcpProcessLaunch>;
 }
 
 async function images(paths: string[]) {
@@ -77,7 +81,8 @@ export const ANTIGRAVITY_ASSISTANT_ALWAYS_LOAD_TOOLS: ReadonlySet<string> = new 
 /** Native IDs arrive via session.captured, never substitute the Mori thread ID when resuming. */
 export class AssistantAcpSession implements AssistantSession {
   private readonly gateway: MoriAssistantToolGateway;
-  private readonly driver = new AcpAgentDriver();
+  private readonly driver: AcpAgentDriver;
+  private isolatedHome?: string;
   private readonly key = randomUUID();
   private readonly abort = new AbortController();
   private servers: AcpMcpServer[] = [];
@@ -87,10 +92,17 @@ export class AssistantAcpSession implements AssistantSession {
   constructor(
     private host: AssistantSessionHost,
     private binding: AssistantAgyBinding,
-    private access: AssistantAgyAccess | AssistantCursorAccess,
+    private access: AssistantAgyAccess | AssistantGrokAccess,
     private captured: (id: string) => void,
   ) {
     const isAntigravity = !("env" in access);
+    this.driver = new AcpAgentDriver(host.restricted ? {
+      restrictedSpawn: (command, args, options) => {
+        if (!this.isolatedHome) throw new Error("缺少独立会话目录");
+        host.restricted!.verify();
+        return spawnColleagueAcp(this.isolatedHome, !isAntigravity, command, args, options);
+      },
+    } : {});
     this.gateway = new MoriAssistantToolGateway(
       host.tools,
       host.callTool,
@@ -100,7 +112,22 @@ export class AssistantAcpSession implements AssistantSession {
   }
 
   async openThread(settings: MoriAssistantSettings, existing?: string, sessionKey?: string) {
-    await mkdir(this.host.cwd, { recursive: true });
+    if (this.host.restricted) {
+      if (process.platform !== "darwin")
+        throw new UnsupportedIsolationError("当前系统尚未接入同事会话所需的 ACP 进程沙箱。");
+      this.host.restricted.verify();
+      if (existing || this.isolatedHome) throw new Error("受限 ACP 不能复用旧进程目录");
+      this.isolatedHome = await mkdtemp(path.join(await realpath(os.tmpdir()), "mori-colleague-"));
+      await mkdir(path.join(this.isolatedHome, "workspace"), { mode: 0o700 });
+      if ("env" in this.access) {
+        const grok = path.join(this.isolatedHome, ".grok");
+        await mkdir(grok, { mode: 0o700 });
+        const deny = ["bash", "read", "edit", "grep", "webfetch", "websearch"]
+          .map(tool => `  { action = "deny", tool = "${tool}" },`);
+        await writeFile(path.join(grok, "config.toml"), ["[permission]", "rules = [", ...deny, "]"].join("\n"),
+          { mode: 0o600, flag: "wx" });
+      }
+    } else await mkdir(this.host.cwd, { recursive: true });
     if ("validate" in this.access) await this.access.validate(this.binding);
     const config = await this.gateway.start();
     this.servers = [
@@ -115,7 +142,11 @@ export class AssistantAcpSession implements AssistantSession {
       },
     ];
     this.resumeId = existing;
-    this.instructions = assistantInstructions(this.host, settings, sessionKey ?? this.key);
+    this.instructions = this.host.restricted
+      ? [settings.name, settings.roleTitle, this.host.restricted.instructions,
+          "仅使用 mori_mcp 提供的工具。禁止访问本机文件、终端、网络或其他工具。能力介绍以本次授权工具为准。",
+          ...this.host.tools.map(tool => tool.name + " " + tool.description)].join("\n")
+      : assistantInstructions(this.host, settings, sessionKey ?? this.key);
     return existing;
   }
 
@@ -152,28 +183,26 @@ export class AssistantAcpSession implements AssistantSession {
       text,
     ].join("\n");
     const access = this.access;
-    const cursor = "env" in access;
+    const grok = "env" in access;
     for await (const event of this.driver.run({
       threadId: this.key,
-      workspacePath: this.host.cwd,
-      acpAgentId: cursor ? "cursor" : "antigravity",
+      workspacePath: this.isolatedHome ? path.join(this.isolatedHome, "workspace") : this.host.cwd,
+      acpAgentId: grok ? "grok" : "antigravity",
       accountId: this.binding.accountId,
       model: this.binding.model,
       ...("env" in access
         ? { env: await access.env(this.binding.accountId, this.binding.loginGeneration) }
-        : { prepareAntigravity: () => access.launch(this.binding) }),
+        : { prepareAntigravity: () => access.launch(this.binding, this.isolatedHome) }),
       ...(this.resumeId ? { resumeSessionId: this.resumeId } : {}),
       prompt,
       signal,
       attachments: await images(paths),
       mcpServers: this.servers,
-      ...(cursor ? {} : { eagerMcpServers: [] }),
+      ...(grok ? {} : { eagerMcpServers: this.host.restricted ? ["mori_mcp"] : [] }),
       onSessionOpening: () => this.gateway.resetToolListing(),
       onMidTurnReady: () => this.host.onTurnReady?.(id),
-      // Same host-side allow_all selection as project ACP sessions. The tool
-      // gateway and the individual Mori actions still enforce their own policy.
       onRequestPermission: (request) => {
-        if (signal.aborted || (request.sessionId && request.sessionId !== this.resumeId))
+        if (this.host.restricted || signal.aborted || (request.sessionId && request.sessionId !== this.resumeId))
           return acpPermissionCancelled();
         return resolveAcpPermissionSelection(request.options, "allow") ?? acpPermissionCancelled();
       },
@@ -182,10 +211,15 @@ export class AssistantAcpSession implements AssistantSession {
       const p = event.payload as Record<string, unknown>;
       if (event.type === "session.captured" && typeof p.sessionId === "string") {
         if (this.resumeId && this.resumeId !== p.sessionId) throw new Error("ACP 恢复的会话 ID 不匹配。");
+        this.host.restricted?.verify();
+        if (this.isolatedHome && !grok) {
+          // Authentication is complete. Never leave the bootstrap token available during a prompt.
+          await rm(path.join(this.isolatedHome, "antigravity-cli", "antigravity-oauth-token"), { force: true });
+        }
         // The driver yields session.captured before sending session/prompt.
-        await waitForAssistantTools(cursor ? "Cursor" : "Antigravity", required, signal, () => this.gateway.toolsListed);
+        await waitForAssistantTools(grok ? "Grok" : "Antigravity", required, signal, () => this.gateway.toolsListed);
         signal.throwIfAborted();
-        if (cursor) this.host.onTurnReady?.(id);
+        if (grok) this.host.onTurnReady?.(id);
         this.resumeId = p.sessionId;
         this.captured(p.sessionId);
       } else if (
@@ -212,6 +246,10 @@ export class AssistantAcpSession implements AssistantSession {
   async close() {
     this.abort.abort();
     this.driver.dispose(this.key);
-    await this.gateway.close();
+    try {
+      await this.gateway.close();
+    } finally {
+      if (this.isolatedHome) await rm(this.isolatedHome, { recursive: true, force: true });
+    }
   }
 }

@@ -42,7 +42,7 @@ const environmentReads = new Set([
   "getGitStatus",
   "listPackageScripts",
   "listSkills",
-  "listCursorAgents",
+  "listGrokAgents",
   "getRoutePricing",
   "getRouteCapabilities",
   "listCandidateModels",
@@ -91,7 +91,7 @@ export function createReplayApi(
       claude: { available: true },
       codex: { available: session.thread.coreKind === "codex" },
       pi: { available: session.thread.coreKind === "pi" },
-      cursor: { available: session.thread.coreKind === "acp" },
+      grok: { available: session.thread.coreKind === "acp" },
     }),
     conversationV2Capabilities: () => ({
       protocolVersion: 2,

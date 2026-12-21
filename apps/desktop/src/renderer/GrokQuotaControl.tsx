@@ -1,15 +1,15 @@
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { CursorAccountQuota, CursorAccountQuotaResult } from "../shared/ipc";
+import type { GrokAccountQuota, GrokAccountQuotaResult } from "../shared/ipc";
 import { AccountQuotaCard, AccountQuotaWindowBar, CodexQuotaMiniBars } from "./CodexQuotaReminder";
 import { ThreadInfoFloatControl } from "./ThreadInfoPanel";
 import {
-  cursorQuotaResetIsDue,
-  fetchCachedCursorQuota,
-  getCachedCursorQuota,
-  resolveEffectiveCursorQuotaResult,
-  subscribeCachedCursorQuota,
+  grokQuotaResetIsDue,
+  fetchCachedGrokQuota,
+  getCachedGrokQuota,
+  resolveEffectiveGrokQuotaResult,
+  subscribeCachedGrokQuota,
 } from "./quota-pool";
 
 function clampPercent(value: number): number {
@@ -17,7 +17,7 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-export function summarizeGrokQuota(quota: CursorAccountQuota | undefined): {
+export function summarizeGrokQuota(quota: GrokAccountQuota | undefined): {
   remaining: number | undefined;
   percent: number | undefined;
   miniWindows: Array<{ usedPercent: number }>;
@@ -45,7 +45,7 @@ export function GrokQuotaPopoverBody({
   onDismiss,
 }: {
   accountName?: string | undefined;
-  quota?: CursorAccountQuota | undefined;
+  quota?: GrokAccountQuota | undefined;
   loading: boolean;
   error?: string | undefined;
   onRefresh: () => void;
@@ -71,7 +71,7 @@ export function GrokQuotaPopoverBody({
         {quota?.buckets.map((bucket) => (
           <AccountQuotaWindowBar
             key={bucket.kind}
-            label={t(`settings.cursorApiKeys.quotaBucket.${bucket.kind}`)}
+            label={t(`settings.grokApiKeys.quotaBucket.${bucket.kind}`)}
             remaining={Math.round(clampPercent(100 - bucket.usedPercent))}
             resetAt={quota.resetAt}
           />
@@ -100,12 +100,12 @@ export function GrokQuotaControl({
 }: {
   accountId: string;
   accountName?: string | undefined;
-  initialQuota?: CursorAccountQuota | undefined;
+  initialQuota?: GrokAccountQuota | undefined;
   canAutoQuery?: boolean;
 }) {
   const { t } = useTranslation();
-  const [result, setResult] = useState<CursorAccountQuotaResult | undefined>(() =>
-    resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota),
+  const [result, setResult] = useState<GrokAccountQuotaResult | undefined>(() =>
+    resolveEffectiveGrokQuotaResult(getCachedGrokQuota(accountId), initialQuota),
   );
   const [throwError, setThrowError] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -119,25 +119,25 @@ export function GrokQuotaControl({
   }, []);
 
   useEffect(() => {
-    setResult(resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota));
+    setResult(resolveEffectiveGrokQuotaResult(getCachedGrokQuota(accountId), initialQuota));
     setThrowError(undefined);
-    return subscribeCachedCursorQuota(() => {
-      setResult(resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota));
+    return subscribeCachedGrokQuota(() => {
+      setResult(resolveEffectiveGrokQuotaResult(getCachedGrokQuota(accountId), initialQuota));
       setThrowError(undefined);
     });
   }, [accountId, initialQuota]);
 
   const refresh = useCallback(async () => {
-    const query = window.eco?.queryCursorAccountQuota;
+    const query = window.eco?.queryGrokAccountQuota;
     if (!query) return;
     setLoading(true);
     setThrowError(undefined);
     try {
-      const next = await fetchCachedCursorQuota(accountId, (id) => query(id));
+      const next = await fetchCachedGrokQuota(accountId, (id) => query(id));
       if (mountedRef.current) setResult(next);
     } catch (failure) {
       if (mountedRef.current) {
-        setThrowError(failure instanceof Error && failure.message ? failure.message : t("settings.cursorApiKeys.quotaRequestFailed"));
+        setThrowError(failure instanceof Error && failure.message ? failure.message : t("settings.grokApiKeys.quotaRequestFailed"));
       }
     } finally {
       if (mountedRef.current) setLoading(false);
@@ -146,8 +146,8 @@ export function GrokQuotaControl({
 
   useEffect(() => {
     if (!canAutoQuery) return;
-    const effective = resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota);
-    if (!effective || (effective.ok && cursorQuotaResetIsDue(effective.quota, Date.now()))) {
+    const effective = resolveEffectiveGrokQuotaResult(getCachedGrokQuota(accountId), initialQuota);
+    if (!effective || (effective.ok && grokQuotaResetIsDue(effective.quota, Date.now()))) {
       void refresh();
     }
   }, [accountId, canAutoQuery, initialQuota, refresh]);
@@ -156,8 +156,8 @@ export function GrokQuotaControl({
   const error = throwError ?? (
     result?.ok === false
       ? result.code === "quotaHttpError"
-        ? t("settings.cursorApiKeys.quotaHttpError", { status: result.status })
-        : t(`settings.cursorApiKeys.${result.code}`)
+        ? t("settings.grokApiKeys.quotaHttpError", { status: result.status })
+        : t(`settings.grokApiKeys.${result.code}`)
       : undefined
   );
 

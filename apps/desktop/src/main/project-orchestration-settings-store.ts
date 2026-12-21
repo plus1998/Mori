@@ -54,9 +54,9 @@ export class ProjectOrchestrationSettingsStore {
       if (core_kind === "acp") {
         const model: unknown = JSON.parse(selection_json);
         if (model !== null && (typeof model !== "string" || !model.trim())) {
-          throw new Error(`项目 Cursor 模型配置无效：${normalizedPath}`);
+          throw new Error(`项目 Grok 模型配置无效：${normalizedPath}`);
         }
-        snapshot.cursorModelId = model;
+        snapshot.grokModelId = model;
       } else if (isOrchestrationHarness(core_kind)) {
         (snapshot.harnessSelections ??= {})[core_kind] = this.parseSelection(selection_json, normalizedPath);
       }
@@ -72,7 +72,7 @@ export class ProjectOrchestrationSettingsStore {
   private write(snapshot: ProjectOrchestrationSettingsUpdate): void {
     const workspacePath = path.resolve(snapshot.workspacePath);
     const selection = snapshot.coreKind === "acp"
-      ? snapshot.cursorModelId
+      ? snapshot.grokModelId
       : normalizeProjectOrchestrationSelection(snapshot.orchestrationSelection);
     if (selection === undefined) {
       throw new Error("项目编排配置必须是完整有效的编排组合。");

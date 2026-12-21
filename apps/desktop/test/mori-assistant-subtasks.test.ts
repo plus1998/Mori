@@ -200,10 +200,10 @@ test("重启仅拉起未开始的任务，进行中标记中断，未知通知�
   }
 });
 
-test("Cursor 助理使用独立 ACP 绑定与 MCP，恢复原会话，不伪装原生插话", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "mori-cursor-"));
+test("Grok 助理使用独立 ACP 绑定与 MCP，恢复原会话，不伪装原生插话", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-grok-"));
   try {
-    const cli = path.join(dir, "fake-cursor");
+    const cli = path.join(dir, "fake-grok");
     await writeFile(
       cli,
       `#!/usr/bin/env node
@@ -215,7 +215,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
  if(method==="initialize")result={protocolVersion:1,agentCapabilities:{loadSession:true,mcpCapabilities:{http:true}},authMethods:[]};
  if(method==="session/new"||method==="session/load"){
    if(params.mcpServers?.[0]?.type!=="http"||!params.mcpServers[0].headers.length) process.exit(1);
-   result={sessionId:"cursor-session",models:{currentModelId:"model",availableModels:[{modelId:"model",name:"Model"}]}};
+   result={sessionId:"grok-session",models:{currentModelId:"model",availableModels:[{modelId:"model",name:"Model"}]}};
  }
  if(method==="session/prompt"){
    send({method:"session/update",params:{sessionId:params.sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ok"}}}});
@@ -242,7 +242,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
         { accountId: "account", loginGeneration: "version", model: "model" },
         {
           env: async () => ({
-            CURSOR_AGENT_EXECUTABLE: cli,
+            GROK_EXECUTABLE: cli,
             HOME: dir,
             AGENT_CLI_CREDENTIAL_STORE: "memory",
           }),
@@ -254,7 +254,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
       try {
         await session.openThread(settings, native);
         await session.send("hello", settings);
-        expect(native).toBe("cursor-session");
+        expect(native).toBe("grok-session");
         expect(session.canSteer).toBe(false);
         expect(answers).toEqual(["ok"]);
       } finally {

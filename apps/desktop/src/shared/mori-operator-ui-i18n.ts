@@ -25,7 +25,7 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["3天后", "3 days later"],
   ["4. 独立工作隔离能力确认", "4. Confirm independent work isolation"],
   ["ACP 模型 ID（可选，留空用账号默认）", "ACP model ID (optional; leave blank to use the account default)"],
-  ["ACP 账号（Antigravity / Cursor）", "ACP account (Antigravity / Cursor)"],
+  ["ACP 账号（Antigravity / Grok）", "ACP account (Antigravity / Grok)"],
   ["AI 自动审批 (auto)", "AI auto-approval (auto)"],
   [
     "App Secret 使用系统安全钥匙串加密存储。",
@@ -74,7 +74,7 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["不限定项目（全局）", "All projects (global)"],
   ["与", "and"],
   ["专属 ACP 模型 ID（可选）", "Dedicated ACP model ID (optional)"],
-  ["专属 ACP 账号（Antigravity / Cursor）", "Dedicated ACP account (Antigravity / Cursor)"],
+  ["专属 ACP 账号（Antigravity / Grok）", "Dedicated ACP account (Antigravity / Grok)"],
   ["专属 Codex ChatGPT 账号", "Dedicated Codex ChatGPT account"],
   ["专属 Harness", "Dedicated Harness"],
   ["专属执行权限", "Dedicated execution permissions"],

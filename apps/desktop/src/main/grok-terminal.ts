@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { CursorTerminalCommandResult, ExternalTerminalId } from "../shared/ipc";
-import { buildEphemeralGrokAuthJson } from "./cursor-account-quota";
-import type { CursorOAuthTokens } from "./cursor-oauth-credentials";
+import type { GrokTerminalCommandResult, ExternalTerminalId } from "../shared/ipc";
+import { buildEphemeralGrokAuthJson } from "./grok-account-quota";
+import type { GrokOAuthTokens } from "./grok-oauth-credentials";
 import {
   assertSafeShellValue,
   assertValidWorkspaceDirectory,
@@ -113,7 +113,7 @@ function powerShellSingleQuote(value: string): string {
  */
 export async function writeGrokTerminalOAuthHome(
   grokHome: string,
-  tokens: CursorOAuthTokens,
+  tokens: GrokOAuthTokens,
   expiresAt?: number,
 ): Promise<void> {
   await fs.mkdir(grokHome, { recursive: true, mode: 0o700 });
@@ -239,7 +239,7 @@ export async function prepareGrokTerminalCommand(input: {
   workspacePath: string;
   proxyEnv: NodeJS.ProcessEnv;
   usesMoriProxyBridge: boolean;
-}): Promise<CursorTerminalCommandResult> {
+}): Promise<GrokTerminalCommandResult> {
   const workspacePath = await assertValidWorkspaceDirectory(input.workspacePath);
   const command = buildGrokTerminalCopyCommand({
     executable: input.executable,

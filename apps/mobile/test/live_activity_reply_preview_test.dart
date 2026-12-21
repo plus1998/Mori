@@ -62,9 +62,9 @@ void main() {
     expect(liveActivityHarnessKey('claude', null), 'claude');
     expect(liveActivityHarnessKey('codex', null), 'codex');
     expect(liveActivityHarnessKey('pi', null), 'pi');
-    expect(liveActivityHarnessKey('cursor', null), 'cursor');
-    expect(liveActivityHarnessKey('acp', 'cursor'), 'cursor');
-    expect(liveActivityHarnessKey('acp', null), 'cursor');
+    expect(liveActivityHarnessKey('cursor', null), 'grok');
+    expect(liveActivityHarnessKey('acp', 'grok'), 'grok');
+    expect(liveActivityHarnessKey('acp', null), 'grok');
     expect(liveActivityHarnessKey('acp', 'antigravity'), 'antigravity');
     expect(liveActivityHarnessKey(null, null), isNull);
     expect(liveActivityHarnessKey('unknown', null), isNull);

@@ -1,29 +1,27 @@
 /**
- * Cursor ACP custom subagents live as Markdown files under `.cursor/agents/`
- * (plus Claude/Codex compatibility dirs). See https://cursor.com/docs/subagents
+ * Grok ACP custom subagents live as Markdown files under `.grok/agents/`
+ * (plus Claude/Codex compatibility dirs).
  *
- * Eco only discovers these for a read-only session roster. Cursor loads and runs them;
+ * Eco only discovers these for a read-only session roster. Grok loads and runs them;
  * there is no ACP API to enable/disable or inject them per thread.
  */
 
-export type CursorAgentSource = "user" | "project";
-export type CursorAgentLayout = "grok" | "cursor" | "claude" | "codex";
+export type GrokAgentSource = "user" | "project";
+export type GrokAgentLayout = "grok" | "claude" | "codex";
 
 export const GROK_AGENTS_REL = ".grok/agents" as const;
-export const CURSOR_AGENTS_REL = ".cursor/agents" as const;
 export const CLAUDE_AGENTS_REL = ".claude/agents" as const;
 export const CODEX_AGENTS_REL = ".codex/agents" as const;
 
-/** Lowest → highest precedence when names collide (Grok Build / Cursor docs). */
-export const CURSOR_AGENT_ROOTS = [
+/** Lowest → highest precedence when names collide (Grok Build). */
+export const GROK_AGENT_ROOTS = [
   { rel: CODEX_AGENTS_REL, layout: "codex" as const },
   { rel: CLAUDE_AGENTS_REL, layout: "claude" as const },
-  { rel: CURSOR_AGENTS_REL, layout: "cursor" as const },
   { rel: GROK_AGENTS_REL, layout: "grok" as const },
 ] as const;
 
-/** Built-in Cursor ACP `cursor/task` subagentType strings (excluding unspecified). */
-export const CURSOR_BUILTIN_SUBAGENT_TYPES = [
+/** Built-in Grok ACP `cursor/task` subagentType strings (excluding unspecified). */
+export const GROK_BUILTIN_SUBAGENT_TYPES = [
   "explore",
   "shell",
   "browser_use",
@@ -32,30 +30,30 @@ export const CURSOR_BUILTIN_SUBAGENT_TYPES = [
   "vm_setup_helper",
 ] as const;
 
-export type CursorBuiltinSubagentType = (typeof CURSOR_BUILTIN_SUBAGENT_TYPES)[number];
+export type GrokBuiltinSubagentType = (typeof GROK_BUILTIN_SUBAGENT_TYPES)[number];
 
-export interface CursorAgentInfo {
+export interface GrokAgentInfo {
   /** Identifier used in Task / `{ custom: name }` (frontmatter name or filename stem). */
   name: string;
   description: string;
   model?: string;
   readonly: boolean;
   isBackground: boolean;
-  source: CursorAgentSource;
-  layout: CursorAgentLayout;
+  source: GrokAgentSource;
+  layout: GrokAgentLayout;
   filePath: string;
 }
 
-export interface CursorAgentsListResult {
+export interface GrokAgentsListResult {
   workspacePath?: string;
-  /** Deduped custom agents (project wins over user; .cursor over .claude/.codex). */
-  agents: CursorAgentInfo[];
-  /** Always-available Cursor built-ins for ACP `cursor/task`. */
-  builtins: readonly CursorBuiltinSubagentType[];
+  /** Deduped custom agents (project wins over user; .grok over .claude/.codex). */
+  agents: GrokAgentInfo[];
+  /** Always-available Grok built-ins for ACP `cursor/task`. */
+  builtins: readonly GrokBuiltinSubagentType[];
   scannedAt: string;
 }
 
-export type CursorAgentFrontmatter = {
+export type GrokAgentFrontmatter = {
   name: string;
   description: string;
   model?: string;
@@ -63,7 +61,7 @@ export type CursorAgentFrontmatter = {
   isBackground: boolean;
 };
 
-export function parseCursorAgentFrontmatter(content: string): CursorAgentFrontmatter {
+export function parseGrokAgentFrontmatter(content: string): GrokAgentFrontmatter {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) {
     return { name: "", description: "", readonly: false, isBackground: false };
@@ -81,8 +79,8 @@ export function parseCursorAgentFrontmatter(content: string): CursorAgentFrontma
   };
 }
 
-/** Prefer frontmatter name; fall back to file stem (Cursor default). */
-export function resolveCursorAgentName(frontmatterName: string, filePath: string): string {
+/** Prefer frontmatter name; fall back to file stem (Grok default). */
+export function resolveGrokAgentName(frontmatterName: string, filePath: string): string {
   const fromFrontmatter = frontmatterName.trim();
   if (fromFrontmatter) {
     return fromFrontmatter;
@@ -95,8 +93,8 @@ export function resolveCursorAgentName(frontmatterName: string, filePath: string
  * Merge agents so higher-precedence entries win on `name` (case-insensitive).
  * Call with lowest-priority first.
  */
-export function mergeCursorAgentsByPrecedence(entries: readonly CursorAgentInfo[]): CursorAgentInfo[] {
-  const byName = new Map<string, CursorAgentInfo>();
+export function mergeGrokAgentsByPrecedence(entries: readonly GrokAgentInfo[]): GrokAgentInfo[] {
+  const byName = new Map<string, GrokAgentInfo>();
   for (const entry of entries) {
     const key = entry.name.trim().toLowerCase();
     if (!key) continue;

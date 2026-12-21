@@ -37,9 +37,9 @@ export interface MoriAssistantSettings {
   subtaskLimit: number;
   subtaskProfiles: import("./assistant-subtask").WorkerProfile[];
   defaultSubtaskProfile: string;
-  cursorAccountId: string;
-  cursorVersion: string;
-  cursorModel: string;
+  grokAccountId: string;
+  grokVersion: string;
+  grokModel: string;
   agyAccountId: string;
   agyGeneration: string;
   agyModel: string;
@@ -263,9 +263,9 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   subtaskLimit: 3,
   subtaskProfiles: [],
   defaultSubtaskProfile: "",
-  cursorAccountId: "",
-  cursorVersion: "",
-  cursorModel: "",
+  grokAccountId: "",
+  grokVersion: "",
+  grokModel: "",
   agyAccountId: "",
   agyGeneration: "",
   agyModel: "",

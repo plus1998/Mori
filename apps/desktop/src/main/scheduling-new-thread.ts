@@ -17,7 +17,7 @@ export function saveNewScheduledMessageThread(
     workspacePath: input.workspacePath, coreKind: input.executionProfile.coreKind,
     runtimeConfig: input.executionProfile.runtimeConfig,
     createdAt: definition.createdAt, updatedAt: definition.createdAt, coreLockedAt: definition.createdAt,
-    ...(input.executionProfile.coreKind === "acp" ? { acpAgentId: "cursor" as const } : {}),
+    ...(input.executionProfile.coreKind === "acp" ? { acpAgentId: "grok" as const } : {}),
   };
   conversations.saveThread(thread, db => {
     schedules.insertInTransaction(db, definition, creationKey);

@@ -6,18 +6,18 @@ import { type AgentEvent, createAgentEvent } from "../../shared/src";
 import { AcpConnectionChildObservation, type AcpChildObservationTarget } from "./acp-child-observation.js";
 import { AcpClient, agentSupportsAntigravityAcpUsage } from "./acp-client.js";
 import {
-  captureCursorAcpDiagnostics,
-  cursorAcpSpawnError,
-  getCursorAcpDiagnostics,
+  captureGrokAcpDiagnostics,
+  grokAcpSpawnError,
+  getGrokAcpDiagnostics,
   killChildProcessTree,
-  resolveCursorAgentExecutable,
-  spawnCursorAcpProcess,
+  resolveGrokAgentExecutable,
+  spawnGrokAcpProcess,
   wrapForWindowsShellScript,
-} from "./acp-cursor-agent.js";
+} from "./acp-grok-agent.js";
 import {
   type AcpEventMapContext,
-  mapAcpCursorTask,
-  mapAcpCursorUpdateTodos,
+  mapAcpGrokTask,
+  mapAcpGrokUpdateTodos,
   mapAcpSessionUpdate,
   mapAcpObservedSubagentEvent,
 } from "./acp-event-map.js";
@@ -61,8 +61,8 @@ import { spawnManagedProcess } from "./managed-process.js";
 import { ECO_MCP_HUB_MCP_SERVER } from "./mori-mcp-hub-tool.js";
 
 /**
- * After cursor/create_plan is accepted, Cursor often ends the planning turn without
- * executing (HAPI #1097 / Cursor ACP dogfood). Eco must continue in the same session.
+ * After cursor/create_plan is accepted, Grok often ends the planning turn without
+ * executing (HAPI #1097 / Grok ACP dogfood). Eco must continue in the same session.
  */
 export const ACP_PLAN_CONTINUE_PROMPT =
   "The user approved the plan. Implement it now with full Agent tools. Follow the approved plan toward the original request.";
@@ -80,7 +80,7 @@ export type AcpAgentRunInput = {
   workspacePath: string;
   signal?: AbortSignal;
   acpAgentId: AcpAgentId;
-  /** Bound account ID for Antigravity or Cursor, used for process display and invalidation. */
+  /** Bound account ID for Antigravity or Grok, used for process display and invalidation. */
   accountId?: string;
   /** Bound Antigravity login generation, used to guard fast ACP probes against stale sign-ins. */
   loginGeneration?: string;
@@ -113,7 +113,7 @@ export type AcpAgentRunInput = {
   /** Plan mode: park cursor/create_plan until Eco plan approval resolves. */
   onCreatePlan?: AcpCreatePlanHandler;
   onAskQuestion?: AcpAskQuestionHandler;
-  /** Runtime-only AGY form elicitation bridge; Cursor and account probes do not advertise it. */
+  /** Runtime-only AGY form elicitation bridge; Grok and account probes do not advertise it. */
   onElicitation?: AcpElicitationHandler;
   /** Eco host takes over session/request_permission (Zed/ACP: client decides). */
   onRequestPermission?: AcpPermissionHandler;
@@ -150,6 +150,8 @@ export interface AcpDriverProcessSnapshot {
 export type AcpStopProcessResult = "stopped" | "busy" | "not_found";
 
 export type AcpAgentDriverOptions = {
+  /** The process sandbox must also cover host-side ACP file access and idle permission requests. */
+  restrictedSpawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   /** Explicit experimental opt-in: observational activity during the parent turn only. */
   observeStandardSubagents?: boolean;
 
@@ -263,10 +265,10 @@ function acpStageError(
     | "session/set_mode"
     | "session/prompt",
   error: unknown,
-  agent: AcpAgentId = "cursor",
+  agent: AcpAgentId = "grok",
 ): Error {
   const message = error instanceof Error ? error.message : String(error);
-  return new Error(`${agent === "antigravity" ? "Antigravity" : "Cursor"} ACP ${stage} failed: ${message}`, {
+  return new Error(`${agent === "antigravity" ? "Antigravity" : "Grok"} ACP ${stage} failed: ${message}`, {
     cause: error,
   });
 }
@@ -292,9 +294,9 @@ function describeAcpConfigOptions(value: unknown): string {
   return `[${ids.join(", ")}]`;
 }
 
-function withCursorProcessDiagnostics(error: unknown, child: ChildProcess): string {
+function withGrokProcessDiagnostics(error: unknown, child: ChildProcess): string {
   const message = error instanceof Error ? error.message : String(error);
-  const diagnostics = getCursorAcpDiagnostics(child);
+  const diagnostics = getGrokAcpDiagnostics(child);
   const exit =
     diagnostics.exitCode !== undefined
       ? `exit code ${diagnostics.exitCode}`
@@ -503,7 +505,7 @@ function readAcpStopReason(value: unknown): string | undefined {
 }
 
 /**
- * Spawns Cursor `agent acp` or Antigravity `agy acp`, drives AcpClient over stdio, maps to AgentEvent.
+ * Spawns Grok `grok acp` or Antigravity `agy acp`, drives AcpClient over stdio, maps to AgentEvent.
  * Keeps one long-lived process per thread (Zed-style); cancel is soft (session/cancel only).
  */
 export class AcpAgentDriver {
@@ -513,7 +515,7 @@ export class AcpAgentDriver {
   constructor(private readonly options: AcpAgentDriverOptions = {}) {}
 
   async *run(input: AcpAgentRunInput): AsyncGenerator<AgentEvent> {
-    if (input.acpAgentId !== "cursor" && input.acpAgentId !== "antigravity") {
+    if (input.acpAgentId !== "grok" && input.acpAgentId !== "antigravity") {
       yield createAgentEvent({
         id: `${input.threadId}:acp:unsupported`,
         threadId: input.threadId,
@@ -586,7 +588,7 @@ export class AcpAgentDriver {
       const executable =
         input.acpAgentId === "antigravity"
           ? "agy"
-          : resolveCursorAgentExecutable(input.executable?.trim() || this.options.executable?.trim(), {
+          : resolveGrokAgentExecutable(input.executable?.trim() || this.options.executable?.trim(), {
               env: { ...process.env, ...(this.options.env ?? {}), ...(input.env ?? {}) },
             });
 
@@ -695,7 +697,7 @@ export class AcpAgentDriver {
         }
       }
 
-      if (requestedModel && input.acpAgentId === "cursor") {
+      if (requestedModel && input.acpAgentId === "grok") {
         try {
           const wireModelId = resolveAcpWireModelId(requestedModel, availableModels);
           await connection.client.setModel({ sessionId, modelId: wireModelId });
@@ -765,7 +767,7 @@ export class AcpAgentDriver {
           throw acpStageError("session/set_config_option", error, input.acpAgentId);
         }
       }
-      if (input.acpAgentId === "cursor") {
+      if (input.acpAgentId === "grok") {
         try {
           await connection.client.setMode({ sessionId, modeId: sessionMode });
         } catch (error) {
@@ -871,7 +873,7 @@ export class AcpAgentDriver {
 
           enqueue(mapAcpSessionUpdate(finalResult, turn.mapCtx));
 
-          // Cursor ACP: accept alone often ends the planning turn with no execution (HAPI #1097).
+          // Grok ACP: accept alone often ends the planning turn with no execution (HAPI #1097).
           // Same-session continue is the standard client handoff — not a Pi/Codex-style new run.
           if (turn.planAcceptedThisRun && !isCancelled()) {
             turn.planAcceptedThisRun = false;
@@ -957,7 +959,7 @@ export class AcpAgentDriver {
                 role: "main",
                 type: "run.terminal",
                 payload: acpFailedTerminalPayload(
-                  withCursorProcessDiagnostics(promptError, active.child),
+                  withGrokProcessDiagnostics(promptError, active.child),
                   turn.mapCtx,
                 ),
               }),
@@ -995,7 +997,7 @@ export class AcpAgentDriver {
           ? { status: "cancelled", reason: "cancelled by user" }
           : acpFailedTerminalPayload(
               connection
-                ? withCursorProcessDiagnostics(error, connection.child)
+                ? withGrokProcessDiagnostics(error, connection.child)
                 : error instanceof Error
                   ? error.message
                   : String(error),
@@ -1609,6 +1611,11 @@ export class AcpAgentDriver {
     const launch = await input.prepareAntigravity?.();
     if (input.acpAgentId === "antigravity" && !launch) throw new Error("Antigravity account is required.");
     input.signal?.throwIfAborted();
+    const restrictedSpawn = this.options.restrictedSpawn;
+    // Grok merges the parent environment before spawning. Only forward the bound account's overrides.
+    const spawnFn: AcpAgentDriverOptions["spawnFn"] = restrictedSpawn
+      ? (command, args, options) => restrictedSpawn(command, args, { ...options, env: launch?.env ?? env })
+      : this.options.spawnFn;
     const launchTarget = launch ? wrapForWindowsShellScript(launch.executable, launch.args) : undefined;
     const child = launch && launchTarget
       ? spawnManagedProcess({
@@ -1619,16 +1626,16 @@ export class AcpAgentDriver {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           ...(launchTarget.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+          ...(spawnFn ? { spawnFn } : {}),
         }).child
-      : spawnCursorAcpProcess({
+      : spawnGrokAcpProcess({
           executable,
           cwd: input.workspacePath,
           ...(Object.keys(env).length > 0 ? { env } : {}),
-          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+          ...(spawnFn ? { spawnFn } : {}),
         });
-    if (launch) captureCursorAcpDiagnostics(child);
-    const spawnFailure = cursorAcpSpawnError(child);
+    if (launch) captureGrokAcpDiagnostics(child);
+    const spawnFailure = grokAcpSpawnError(child);
     if (!child.stdin || !child.stdout) {
       killChildProcessTree(child);
       throw new Error("ACP process requires piped stdin/stdout");
@@ -1686,7 +1693,7 @@ export class AcpAgentDriver {
         ]);
         if (Array.isArray(request.todos) && request.todos.length > 0) {
           turn.enqueue(
-            mapAcpCursorUpdateTodos(
+            mapAcpGrokUpdateTodos(
               { toolCallId: request.toolCallId, todos: request.todos, merge: false },
               turn.mapCtx,
             ),
@@ -1769,12 +1776,12 @@ export class AcpAgentDriver {
         if (turn?.input.onRequestPermission) {
           return turn.input.onRequestPermission(request);
         }
-        if (input.acpAgentId === "antigravity") return { outcome: { outcome: "cancelled" } };
+        if (this.options.restrictedSpawn || input.acpAgentId === "antigravity") return { outcome: { outcome: "cancelled" } };
         const selected = resolveAcpPermissionSelection(request.options, "allow");
         if (selected) return selected;
         throw new Error("ACP session/request_permission had no selectable option");
       },
-      fsHandler: new AcpFsHandler(input.workspacePath),
+      ...(!this.options.restrictedSpawn ? { fsHandler: new AcpFsHandler(input.workspacePath) } : {}),
       onTask: (request) => {
         const turn = connectionHolder.current?.turn;
         if (!turn) {
@@ -1784,7 +1791,7 @@ export class AcpAgentDriver {
             ...(request.durationMs !== undefined ? { durationMs: request.durationMs } : {}),
           };
         }
-        const events = mapAcpCursorTask(request, turn.mapCtx);
+        const events = mapAcpGrokTask(request, turn.mapCtx);
         turn.enqueue(events);
         const agentStarted = events.find((event) => event.type === "agent.started");
         const agentId = typeof agentStarted?.agentId === "string" ? agentStarted.agentId : undefined;
@@ -1797,7 +1804,7 @@ export class AcpAgentDriver {
       onUpdateTodos: (request) => {
         const turn = connectionHolder.current?.turn;
         if (turn) {
-          turn.enqueue(mapAcpCursorUpdateTodos(request, turn.mapCtx));
+          turn.enqueue(mapAcpGrokUpdateTodos(request, turn.mapCtx));
         }
         return { outcome: "accepted" as const, todos: request.todos };
       },
@@ -1914,10 +1921,8 @@ export class AcpAgentDriver {
       }
       const turn = connection?.turn;
       if (!turn || turn.suppressSessionUpdates) return;
-      const mapped = hydrateAntigravityPlanReadyEvents(
-        mapAcpSessionUpdate(params, turn.mapCtx),
-        input.acpAgentId,
-      );
+      const updates = mapAcpSessionUpdate(params, turn.mapCtx);
+      const mapped = this.options.restrictedSpawn ? updates : hydrateAntigravityPlanReadyEvents(updates, input.acpAgentId);
       if (turn.promptTiming) {
         for (const event of mapped) {
           if (event.type === "message.delta" && turn.promptTiming.firstTokenAt === undefined) {

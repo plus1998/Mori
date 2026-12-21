@@ -368,7 +368,7 @@ interface ProjectEditorDraft {
   defaultModelId: string;
   defaultAccountId: string;
   defaultAntigravityAccountId: string;
-  defaultCursorAccountId: string;
+  defaultGrokAccountId: string;
   defaultBashReviewMode: BashReviewMode | "";
   boundChatIdsText: string;
   useWorktreeForIm: boolean;
@@ -387,7 +387,7 @@ function toProjectDraft(project: OperatorProjectView): ProjectEditorDraft {
     defaultModelId: project.defaultModelId ?? "",
     defaultAccountId: project.defaultAccountId ?? "",
     defaultAntigravityAccountId: project.defaultAntigravityAccountId ?? "",
-    defaultCursorAccountId: project.defaultCursorAccountId ?? "",
+    defaultGrokAccountId: project.defaultGrokAccountId ?? "",
     defaultBashReviewMode: project.defaultBashReviewMode ?? "",
     boundChatIdsText: project.boundChatIds.join(", "),
     useWorktreeForIm: project.useWorktreeForIm,
@@ -724,7 +724,7 @@ export function MoriOperatorInspector({
         defaultModelId: projectDraft.defaultModelId.trim() || null,
         defaultAccountId: projectDraft.defaultAccountId.trim() || null,
         defaultAntigravityAccountId: projectDraft.defaultAntigravityAccountId.trim() || null,
-        defaultCursorAccountId: projectDraft.defaultCursorAccountId.trim() || null,
+        defaultGrokAccountId: projectDraft.defaultGrokAccountId.trim() || null,
         defaultBashReviewMode: projectDraft.defaultBashReviewMode || null,
         boundChatIds: splitCommaList(projectDraft.boundChatIdsText),
         useWorktreeForIm: projectDraft.useWorktreeForIm,

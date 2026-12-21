@@ -12,12 +12,12 @@ import {
   ACP_SESSION_PATH_NOT_DIR,
   acpSessionIdToDelete,
   agentSupportsSessionDelete,
-  deleteCursorAcpSession,
-  deleteCursorAcpSessionsBatch,
+  deleteGrokAcpSession,
+  deleteGrokAcpSessionsBatch,
   isAcpSessionDeleteMethodNotFound,
-  removeCursorAcpSessionDir,
-  resolveCursorAcpSessionDir,
-  resolveCursorAcpSessionsDir,
+  removeGrokAcpSessionDir,
+  resolveGrokAcpSessionDir,
+  resolveGrokAcpSessionsDir,
 } from "../src/acp-session-delete.js";
 
 test("agentSupportsSessionDelete is true only for delete object", () => {
@@ -43,58 +43,58 @@ test("acpSessionIdToDelete only returns trimmed ids for acp sessions", () => {
   expect(acpSessionIdToDelete(undefined)).toBeUndefined();
 });
 
-test("resolveCursorAcpSessionsDir uses HOME on POSIX and USERPROFILE on Windows", () => {
-  expect(resolveCursorAcpSessionsDir({ HOME: "/tmp/home" })).toBe(
-    path.join("/tmp/home", ".cursor", "acp-sessions"),
+test("resolveGrokAcpSessionsDir uses HOME on POSIX and USERPROFILE on Windows", () => {
+  expect(resolveGrokAcpSessionsDir({ HOME: "/tmp/home" })).toBe(
+    path.join("/tmp/home", ".grok", "acp-sessions"),
   );
-  expect(resolveCursorAcpSessionsDir({ USERPROFILE: "C:\\Users\\a", HOME: "" })).toBe(
-    path.join("C:\\Users\\a", ".cursor", "acp-sessions"),
+  expect(resolveGrokAcpSessionsDir({ USERPROFILE: "C:\\Users\\a", HOME: "" })).toBe(
+    path.join("C:\\Users\\a", ".grok", "acp-sessions"),
   );
-  expect(() => resolveCursorAcpSessionsDir({})).toThrow(ACP_SESSION_HOME_MISSING);
+  expect(() => resolveGrokAcpSessionsDir({})).toThrow(ACP_SESSION_HOME_MISSING);
 });
 
-test("resolveCursorAcpSessionDir rejects path traversal and illegal characters", () => {
+test("resolveGrokAcpSessionDir rejects path traversal and illegal characters", () => {
   const env = { HOME: "/tmp/home" };
-  expect(resolveCursorAcpSessionDir("  abc-123  ", env)).toBe(
-    path.join("/tmp/home", ".cursor", "acp-sessions", "abc-123"),
+  expect(resolveGrokAcpSessionDir("  abc-123  ", env)).toBe(
+    path.join("/tmp/home", ".grok", "acp-sessions", "abc-123"),
   );
-  expect(() => resolveCursorAcpSessionDir("../x", env)).toThrow(ACP_SESSION_ID_INVALID);
-  expect(() => resolveCursorAcpSessionDir("a/b", env)).toThrow(ACP_SESSION_ID_INVALID);
-  expect(() => resolveCursorAcpSessionDir("a\\b", env)).toThrow(ACP_SESSION_ID_INVALID);
-  expect(() => resolveCursorAcpSessionDir(".", env)).toThrow(ACP_SESSION_ID_INVALID);
-  expect(() => resolveCursorAcpSessionDir("..", env)).toThrow(ACP_SESSION_ID_INVALID);
+  expect(() => resolveGrokAcpSessionDir("../x", env)).toThrow(ACP_SESSION_ID_INVALID);
+  expect(() => resolveGrokAcpSessionDir("a/b", env)).toThrow(ACP_SESSION_ID_INVALID);
+  expect(() => resolveGrokAcpSessionDir("a\\b", env)).toThrow(ACP_SESSION_ID_INVALID);
+  expect(() => resolveGrokAcpSessionDir(".", env)).toThrow(ACP_SESSION_ID_INVALID);
+  expect(() => resolveGrokAcpSessionDir("..", env)).toThrow(ACP_SESSION_ID_INVALID);
 });
 
-test("removeCursorAcpSessionDir deletes a real directory and treats missing as success", async () => {
+test("removeGrokAcpSessionDir deletes a real directory and treats missing as success", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "eco-acp-sess-"));
   const env = { HOME: root };
   const sessionId = "11111111-1111-1111-1111-111111111111";
-  const dir = resolveCursorAcpSessionDir(sessionId, env);
+  const dir = resolveGrokAcpSessionDir(sessionId, env);
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, "meta.json"), "{}");
-  await removeCursorAcpSessionDir(sessionId, env);
+  await removeGrokAcpSessionDir(sessionId, env);
   expect(await Bun.file(path.join(dir, "meta.json")).exists()).toBe(false);
-  await removeCursorAcpSessionDir(sessionId, env);
+  await removeGrokAcpSessionDir(sessionId, env);
 });
 
-test.skipIf(process.platform === "win32")("removeCursorAcpSessionDir refuses symlinks", async () => {
+test.skipIf(process.platform === "win32")("removeGrokAcpSessionDir refuses symlinks", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "eco-acp-sess-"));
   const env = { HOME: root };
-  const sessions = resolveCursorAcpSessionsDir(env);
+  const sessions = resolveGrokAcpSessionsDir(env);
   await mkdir(sessions, { recursive: true });
   const linkId = "link-session-id";
   await symlink(sessions, path.join(sessions, linkId));
-  await expect(removeCursorAcpSessionDir(linkId, env)).rejects.toThrow(ACP_SESSION_DIR_SYMLINK);
+  await expect(removeGrokAcpSessionDir(linkId, env)).rejects.toThrow(ACP_SESSION_DIR_SYMLINK);
 });
 
-test("removeCursorAcpSessionDir refuses non-directories", async () => {
+test("removeGrokAcpSessionDir refuses non-directories", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "eco-acp-sess-"));
   const env = { HOME: root };
-  const sessions = resolveCursorAcpSessionsDir(env);
+  const sessions = resolveGrokAcpSessionsDir(env);
   await mkdir(sessions, { recursive: true });
   const fileId = "file-session-id";
   await writeFile(path.join(sessions, fileId), "nope");
-  await expect(removeCursorAcpSessionDir(fileId, env)).rejects.toThrow(ACP_SESSION_PATH_NOT_DIR);
+  await expect(removeGrokAcpSessionDir(fileId, env)).rejects.toThrow(ACP_SESSION_PATH_NOT_DIR);
 });
 
 test("isAcpSessionDeleteMethodNotFound detects JSON-RPC method missing", () => {
@@ -103,10 +103,10 @@ test("isAcpSessionDeleteMethodNotFound detects JSON-RPC method missing", () => {
   expect(isAcpSessionDeleteMethodNotFound(new Error("not authenticated"))).toBe(false);
 });
 
-test("deleteCursorAcpSession skips disk after protocol success", async () => {
+test("deleteGrokAcpSession skips disk after protocol success", async () => {
   const removed: string[] = [];
   const logs: string[] = [];
-  await deleteCursorAcpSession({
+  await deleteGrokAcpSession({
     sessionId: "sess-ok",
     tryProtocolDelete: async () => "deleted",
     removeLocalSessionDir: async (id) => {
@@ -118,10 +118,10 @@ test("deleteCursorAcpSession skips disk after protocol success", async () => {
   expect(logs).toEqual([]);
 });
 
-test("deleteCursorAcpSession falls back to disk when protocol is unsupported", async () => {
+test("deleteGrokAcpSession falls back to disk when protocol is unsupported", async () => {
   const removed: string[] = [];
   const logs: string[] = [];
-  await deleteCursorAcpSession({
+  await deleteGrokAcpSession({
     sessionId: "sess-fb",
     tryProtocolDelete: async () => "unsupported",
     removeLocalSessionDir: async (id) => {
@@ -133,9 +133,9 @@ test("deleteCursorAcpSession falls back to disk when protocol is unsupported", a
   expect(logs).toEqual([ACP_SESSION_DELETE_FALLBACK_LOG]);
 });
 
-test("deleteCursorAcpSession falls back when protocol throws method not found", async () => {
+test("deleteGrokAcpSession falls back when protocol throws method not found", async () => {
   const removed: string[] = [];
-  await deleteCursorAcpSession({
+  await deleteGrokAcpSession({
     sessionId: "sess-32601",
     tryProtocolDelete: async () => {
       throw new Error('"Method not found": session/delete');
@@ -148,10 +148,10 @@ test("deleteCursorAcpSession falls back when protocol throws method not found", 
   expect(removed).toEqual(["sess-32601"]);
 });
 
-test("deleteCursorAcpSession does not touch disk on other protocol errors", async () => {
+test("deleteGrokAcpSession does not touch disk on other protocol errors", async () => {
   const removed: string[] = [];
   await expect(
-    deleteCursorAcpSession({
+    deleteGrokAcpSession({
       sessionId: "sess-auth",
       tryProtocolDelete: async () => {
         throw new Error("not authenticated");
@@ -164,10 +164,10 @@ test("deleteCursorAcpSession does not touch disk on other protocol errors", asyn
   expect(removed).toEqual([]);
 });
 
-test("deleteCursorAcpSession rejects illegal ids before protocol", async () => {
+test("deleteGrokAcpSession rejects illegal ids before protocol", async () => {
   let protocolCalled = false;
   await expect(
-    deleteCursorAcpSession({
+    deleteGrokAcpSession({
       sessionId: "../x",
       tryProtocolDelete: async () => {
         protocolCalled = true;
@@ -179,16 +179,16 @@ test("deleteCursorAcpSession rejects illegal ids before protocol", async () => {
   expect(protocolCalled).toBe(false);
 });
 
-test("deleteCursorAcpSession default spawn ENOENT falls back to disk without throw", async () => {
+test("deleteGrokAcpSession default spawn ENOENT falls back to disk without throw", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "eco-acp-sess-"));
   const sessionId = "22222222-2222-2222-2222-222222222222";
   const env = {
     ...process.env,
     HOME: root,
     USERPROFILE: "",
-    CURSOR_AGENT_EXECUTABLE: path.join(root, "no-such-agent"),
+    GROK_AGENT_EXECUTABLE: path.join(root, "no-such-agent"),
   };
-  const dir = resolveCursorAcpSessionDir(sessionId, env);
+  const dir = resolveGrokAcpSessionDir(sessionId, env);
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, "meta.json"), "{}");
   const logs: string[] = [];
@@ -198,7 +198,7 @@ test("deleteCursorAcpSession default spawn ENOENT falls back to disk without thr
   };
   process.on("unhandledRejection", onUnhandled);
   try {
-    await deleteCursorAcpSession({
+    await deleteGrokAcpSession({
       sessionId,
       env,
       log: (line) => logs.push(line),
@@ -212,22 +212,22 @@ test("deleteCursorAcpSession default spawn ENOENT falls back to disk without thr
   }
 });
 
-test("deleteCursorAcpSessionsBatch probes once on fallback and deletes valid dirs while reporting invalid ids", async () => {
+test("deleteGrokAcpSessionsBatch probes once on fallback and deletes valid dirs while reporting invalid ids", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "eco-acp-batch-"));
   const env = {
     ...process.env,
     HOME: root,
     USERPROFILE: "",
-    CURSOR_AGENT_EXECUTABLE: path.join(root, "no-such-agent"),
+    GROK_AGENT_EXECUTABLE: path.join(root, "no-such-agent"),
   };
   const validIds = ["sess-a", "sess-b", "sess-c"];
   for (const id of validIds) {
-    const dir = resolveCursorAcpSessionDir(id, env);
+    const dir = resolveGrokAcpSessionDir(id, env);
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, "meta.json"), id);
   }
   const logs: string[] = [];
-  const res = await deleteCursorAcpSessionsBatch({
+  const res = await deleteGrokAcpSessionsBatch({
     sessionIds: [...validIds, "../escape"],
     env,
     log: (line) => logs.push(line),
@@ -236,6 +236,6 @@ test("deleteCursorAcpSessionsBatch probes once on fallback and deletes valid dir
   expect(res.errors["../escape"]).toBe(ACP_SESSION_ID_INVALID);
   expect(logs).toEqual([ACP_SESSION_DELETE_FALLBACK_LOG]);
   for (const id of validIds) {
-    expect(existsSync(resolveCursorAcpSessionDir(id, env))).toBe(false);
+    expect(existsSync(resolveGrokAcpSessionDir(id, env))).toBe(false);
   }
 });

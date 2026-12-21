@@ -16,7 +16,7 @@ const executionFields = {
   coreKind: z.enum(["claude", "codex", "pi", "acp"]).optional(),
   providerId: id.optional(),
   modelId: id.optional(),
-  cursorModelId: id.optional(),
+  grokModelId: id.optional(),
 };
 const schemas = {
   mori_list_schedules: z.strictObject({
@@ -264,7 +264,7 @@ export class MoriAssistantScheduling {
       coreKind,
       providerId,
       modelId,
-      cursorModelId,
+      grokModelId,
       ...changes
     } = input;
     if (Object.keys(changes).length === 2 && !hasExecutionFields(input))
@@ -274,7 +274,7 @@ export class MoriAssistantScheduling {
       coreKind,
       providerId,
       modelId,
-      cursorModelId,
+      grokModelId,
     ].some((value) => value !== undefined);
     if (current.kind !== "scheduled_task" && hasExecutionFields(input))
       throw new Error("定时消息不能修改项目或运行配置。");
@@ -335,10 +335,10 @@ export class MoriAssistantScheduling {
       throw new Error("指定模型时必须同时提供 providerId 和 modelId。");
     if (profile.coreKind === "acp") {
       if (input.modelId)
-        throw new Error("Cursor 任务使用 cursorModelId，不能指定 Provider 模型。");
-      if (input.cursorModelId) config.cursorModelId = input.cursorModelId;
+        throw new Error("Grok 任务使用 grokModelId，不能指定 Provider 模型。");
+      if (input.grokModelId) config.grokModelId = input.grokModelId;
     } else {
-      if (input.cursorModelId) throw new Error("cursorModelId 仅用于 Cursor (acp) 任务。");
+      if (input.grokModelId) throw new Error("grokModelId 仅用于 Grok (acp) 任务。");
       if (input.providerId && input.modelId)
         config.mainAgentModelOverride = { providerId: input.providerId, modelId: input.modelId };
     }

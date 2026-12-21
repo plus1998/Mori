@@ -9,10 +9,10 @@ import {
 } from "../../shared/src";
 import {
   type AcpTaskRequest,
-  formatAcpCursorSubagentType,
+  formatAcpGrokSubagentType,
   parseAcpTaskRequest,
   parseAcpUpdateTodosRequest,
-} from "./acp-cursor-extensions.js";
+} from "./acp-grok-extensions.js";
 import {
   isAcpUnstartedProviderFailure,
   splitAcpProviderExhaustion,
@@ -44,7 +44,7 @@ export type AcpOpenSubagent = {
   task: string;
 };
 
-/** Prefix for synthetic Eco agent ids minted for Cursor ACP nested Agent/Task calls. */
+/** Prefix for synthetic Eco agent ids minted for Grok ACP nested Agent/Task calls. */
 export const ACP_SUBAGENT_AGENT_ID_PREFIX = "acp-sub:";
 
 const ACP_SUBAGENT_FORWARDED_TOOL_CALL_RE =
@@ -81,7 +81,7 @@ export function acpSubagentAgentId(toolCallId: string): string {
   return `${ACP_SUBAGENT_AGENT_ID_PREFIX}${toolCallId}`;
 }
 
-/** True when this agent id was minted for a Cursor ACP nested subagent. */
+/** True when this agent id was minted for a Grok ACP nested subagent. */
 export function isAcpSubagentAgentId(agentId: string | undefined | null): boolean {
   const id = typeof agentId === "string" ? agentId.trim() : "";
   return id.startsWith(ACP_SUBAGENT_AGENT_ID_PREFIX);
@@ -91,7 +91,7 @@ export type AcpEventMapContext = {
   threadId: string;
   agentId: string;
   sessionRunId: string;
-  /** Identifies which ACP CLI produced the stream (e.g. cursor vs antigravity). */
+  /** Identifies which ACP CLI produced the stream (e.g. grok vs antigravity). */
   acpAgentId?: AcpAgentId;
   /** User prompt context for Antigravity plan artifact `plan.ready` payloads. */
   userPromptForPlan?: string;
@@ -144,7 +144,7 @@ function readSubagentOutputText(content: unknown): string | undefined {
 /**
  * Map ACP `session/update` params (or prompt `stopReason` result) → Eco AgentEvent[].
  *
- * Cursor `agent acp` (2026.08.11-e8db854) notifies:
+ * Grok `grok acp` (2026.08.11-e8db854) notifies:
  * `{ sessionId, update: { sessionUpdate, ... } }`.
  * Turn end is on `session/prompt` result `{ stopReason }`, not on session/update.
  */
@@ -197,7 +197,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
     return [rawOutput(id, base, params)];
   }
 
-  // Prompt RPC result — Cursor does not emit end via session/update.
+  // Prompt RPC result — Grok does not emit end via session/update.
   if (typeof params.stopReason === "string" && !isRecord(params.update)) {
     return [mapStopReason(id, base, params.stopReason, params, ctx)];
   }
@@ -470,7 +470,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
       ...(childOrigin && { subagent_conversation_id: childOrigin }),
     };
     // Prefer update fields (incl. late-arriving ACP diff content) over the
-    // snapshot from tool_call start — Cursor often streams diffs on complete.
+    // snapshot from tool_call start — Grok often streams diffs on complete.
     const input = {
       ...(started?.input ?? {}),
       ...resolveAcpToolInput(update),
@@ -635,7 +635,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
 }
 
 /** Map `cursor/update_todos` (request or notification params) → `todo.updated`. */
-export function mapAcpCursorUpdateTodos(params: unknown, ctx: AcpEventMapContext): AgentEvent[] {
+export function mapAcpGrokUpdateTodos(params: unknown, ctx: AcpEventMapContext): AgentEvent[] {
   const parsed = parseAcpUpdateTodosRequest(params);
   if (!parsed) {
     return [];
@@ -661,15 +661,15 @@ export function mapAcpCursorUpdateTodos(params: unknown, ctx: AcpEventMapContext
 
 /**
  * Map `cursor/task` → Eco subagent Cards (`tool.started` + `agent.started`).
- * This is the source of truth for Cursor ACP nested agents — not tool_call titles.
+ * This is the source of truth for Grok ACP nested agents — not tool_call titles.
  */
-export function mapAcpCursorTask(params: unknown, ctx: AcpEventMapContext): AgentEvent[] {
+export function mapAcpGrokTask(params: unknown, ctx: AcpEventMapContext): AgentEvent[] {
   const request = parseAcpTaskRequest(params) ?? (isAcpTaskRequestShape(params) ? params : undefined);
   if (!request) {
     return [];
   }
   const toolCallId = request.toolCallId;
-  const subagentType = formatAcpCursorSubagentType(request.subagentType);
+  const subagentType = formatAcpGrokSubagentType(request.subagentType);
   const task =
     (typeof request.prompt === "string" && request.prompt.trim()) ||
     (typeof request.description === "string" && request.description.trim()) ||
@@ -731,12 +731,12 @@ export function mapAcpCursorTask(params: unknown, ctx: AcpEventMapContext): Agen
       type: "agent.started",
       payload: {
         source: "acp",
-        liveType: "acp.cursor_task",
+        liveType: "acp.grok_task",
         parentToolUseId: toolCallId,
         subagent_type: subagentType,
         ...(task ? { prompt: task } : {}),
         ...(request.model ? { model: request.model } : {}),
-        ...(request.agentId ? { cursorAgentId: request.agentId } : {}),
+        ...(request.agentId ? { grokAgentId: request.agentId } : {}),
         raw: params,
       },
     }),
@@ -769,7 +769,7 @@ export function mapAcpCursorTask(params: unknown, ctx: AcpEventMapContext): Agen
         type: "agent.completed",
         payload: {
           source: "acp",
-          liveType: "acp.cursor_task",
+          liveType: "acp.grok_task",
           parentToolUseId: toolCallId,
           durationMs: request.durationMs,
           raw: params,
@@ -919,7 +919,7 @@ function mapAcpToolStart(update: JsonRecord | undefined): AcpMappedTool {
 }
 
 /**
- * Cursor ACP kinds observed at runtime: execute / search / read.
+ * Grok ACP kinds observed at runtime: execute / search / read.
  * Titles: command preview, "grep", "Find", "Read File".
  * Antigravity `agy acp` also sends `update.name` (e.g. `run_command`, `read_file`, `invoke_subagent`).
  */

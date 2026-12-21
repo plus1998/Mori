@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createCursorApiKeyStore } from "../src/main/cursor-api-key-store";
+import { createGrokApiKeyStore } from "../src/main/grok-api-key-store";
 import { removeTempDirectory } from "./helpers/temp-directory";
 
 const sqliteAvailable = await (async () => {
@@ -14,10 +14,10 @@ const sqliteAvailable = await (async () => {
   }
 })();
 
-test.skipIf(!sqliteAvailable)("stores, imports, and rotates Cursor API keys", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-keys-"));
+test.skipIf(!sqliteAvailable)("stores, imports, and rotates Grok API keys", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-keys-"));
   try {
-    const store = await createCursorApiKeyStore(path.join(dir, "eco.sqlite"));
+    const store = await createGrokApiKeyStore(path.join(dir, "eco.sqlite"));
     expect(store.migrateLegacy("legacy-key")).toBe(true);
     const imported = store.importText("Work|work-key\nPersonal,personal-key\nwork-key");
     expect(imported.added).toBe(2);
@@ -37,10 +37,10 @@ test.skipIf(!sqliteAvailable)("stores, imports, and rotates Cursor API keys", as
 });
 
 test.skipIf(!sqliteAvailable)("keeps each conversation's key across turns and restarts; disabled keys are excluded", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-keys-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-keys-"));
   try {
     const dbPath = path.join(dir, "eco.sqlite");
-    const store = await createCursorApiKeyStore(dbPath);
+    const store = await createGrokApiKeyStore(dbPath);
     const work = store.save({ name: "Work", apiKey: "work-secret-1234" });
     const personal = store.save({ name: "Personal", apiKey: "personal-secret-5678" });
     expect(store.firstApiKey()).toBe("work-secret-1234");
@@ -52,7 +52,7 @@ test.skipIf(!sqliteAvailable)("keeps each conversation's key across turns and re
       .toEqual(["work-secret-1234"]);
     expect(store.apiKeyForThread("t2")).toBe("personal-secret-5678");
     expect(store.apiKeyForThread("t1")).toBe("work-secret-1234");
-    const reopened = await createCursorApiKeyStore(dbPath);
+    const reopened = await createGrokApiKeyStore(dbPath);
     expect(reopened.apiKeyForThread("t2")).toBe("personal-secret-5678");
     store.setEnabled(work.id, false);
     expect(store.credentialsForModelCatalog("t1").map(credential => credential.value))
@@ -69,9 +69,9 @@ test.skipIf(!sqliteAvailable)("keeps each conversation's key across turns and re
 });
 
 test.skipIf(!sqliteAvailable)("edits preserve secrets and enabled state; malformed imports do not partially write", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-keys-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-keys-"));
   try {
-    const store = await createCursorApiKeyStore(path.join(dir, "eco.sqlite"));
+    const store = await createGrokApiKeyStore(path.join(dir, "eco.sqlite"));
     const key = store.save({ name: "Disabled", apiKey: "existing-key", enabled: false });
     store.save({ id: key.id, name: "Renamed", apiKey: "" });
     expect(store.listWithSecrets()[0]).toMatchObject({ name: "Renamed", apiKey: "existing-key", enabled: false });
@@ -90,7 +90,7 @@ test.skipIf(!sqliteAvailable)("edits preserve secrets and enabled state; malform
 });
 
 test.skipIf(!sqliteAvailable)("migrates mistaken provider key rows once without restoring deleted keys", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-migration-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-migration-"));
   try {
     const dbPath = path.join(dir, "eco.sqlite");
     const { DatabaseSync } = await import("node:sqlite");
@@ -99,12 +99,12 @@ test.skipIf(!sqliteAvailable)("migrates mistaken provider key rows once without 
       id TEXT PRIMARY KEY, provider_id TEXT, name TEXT, api_key TEXT, enabled INTEGER,
       sort_order INTEGER, created_at TEXT, updated_at TEXT
     );
-    INSERT INTO provider_api_keys VALUES ('old-cursor', 'cursor', 'Imported', 'cursor-secret', 0, 0, '2026-01-01', '2026-01-01');
+    INSERT INTO provider_api_keys VALUES ('old-grok', 'cursor', 'Imported', 'grok-secret', 0, 0, '2026-01-01', '2026-01-01');
     INSERT INTO provider_api_keys VALUES ('other-key', 'other', 'Other', 'other-secret', 1, 0, '2026-01-01', '2026-01-01');`);
-    const store = await createCursorApiKeyStore(dbPath);
-    expect(store.listWithSecrets()[0]).toMatchObject({ id: "old-cursor", apiKey: "cursor-secret", enabled: false });
-    store.remove("old-cursor");
-    const reopened = await createCursorApiKeyStore(dbPath);
+    const store = await createGrokApiKeyStore(dbPath);
+    expect(store.listWithSecrets()[0]).toMatchObject({ id: "old-grok", apiKey: "grok-secret", enabled: false });
+    store.remove("old-grok");
+    const reopened = await createGrokApiKeyStore(dbPath);
     expect(reopened.list()).toEqual([]);
     expect(db.prepare("SELECT id FROM provider_api_keys").all()).toEqual([{ id: "other-key" }]);
     db.close();
@@ -114,9 +114,9 @@ test.skipIf(!sqliteAvailable)("migrates mistaken provider key rows once without 
 });
 
 test.skipIf(!sqliteAvailable)("sync replaces all key metadata and secrets atomically, including empty lists", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-sync-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-sync-"));
   try {
-    const store = await createCursorApiKeyStore(path.join(dir, "eco.sqlite"));
+    const store = await createGrokApiKeyStore(path.join(dir, "eco.sqlite"));
     const key = store.save({ name: "Local", apiKey: "local-secret" });
     store.apiKeyForThread("t1");
     const snapshot = [{ id: key.id, name: "Synced", apiKey: "synced-secret", enabled: false }];
@@ -133,9 +133,9 @@ test.skipIf(!sqliteAvailable)("sync replaces all key metadata and secrets atomic
 });
 
 test.skipIf(!sqliteAvailable)("rotates OAuth accounts with API keys and preserves OAuth assignments across key sync and reauthorization", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-oauth-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-oauth-"));
   try {
-    const store = await createCursorApiKeyStore(path.join(dir, "eco.sqlite"));
+    const store = await createGrokApiKeyStore(path.join(dir, "eco.sqlite"));
     const expiry = Date.now() + 60_000;
     store.saveOAuth("oauth", "Browser login", "encrypted-token", expiry);
     const key = store.save({ name: "API key", apiKey: "api-secret" });
@@ -170,13 +170,13 @@ test.skipIf(!sqliteAvailable)("rotates OAuth accounts with API keys and preserve
   }
 });
 
-test.skipIf(!sqliteAvailable)("keeps a Cursor browser account before CLI authorization and activates its existing ID after authorization", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-browser-account-"));
+test.skipIf(!sqliteAvailable)("keeps a Grok browser account before CLI authorization and activates its existing ID after authorization", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-browser-account-"));
   try {
     const dbPath = path.join(dir, "eco.sqlite");
-    const store = await createCursorApiKeyStore(dbPath);
+    const store = await createGrokApiKeyStore(dbPath);
     const profile = store.save({ name: "Browser account", authKind: "oauth" });
-    const reopened = await createCursorApiKeyStore(dbPath);
+    const reopened = await createGrokApiKeyStore(dbPath);
     expect(reopened.list()).toEqual([profile]);
     expect(profile.oauthExpiresAt).toBe(0);
     expect(reopened.firstCredential()).toBeUndefined();
@@ -195,10 +195,10 @@ test.skipIf(!sqliteAvailable)("keeps a Cursor browser account before CLI authori
 
 test.skipIf(!sqliteAvailable)("preserves each account's local proxy through updates, authorization and key sync", async () => {
   const sqlite = await import("node:sqlite");
-  const { CursorApiKeyStore } = await import("../src/main/cursor-api-key-store");
+  const { GrokApiKeyStore } = await import("../src/main/grok-api-key-store");
   const db = new sqlite.DatabaseSync(":memory:");
   try {
-    const store = new CursorApiKeyStore(db);
+    const store = new GrokApiKeyStore(db);
     store.initialize();
     const proxyUrl = "socks5://user:password@127.0.0.1:1080";
     expect(() => store.save({ name: "Bad proxy", authKind: "oauth", proxyMode: "manual" })).toThrow();
@@ -222,10 +222,10 @@ test.skipIf(!sqliteAvailable)("preserves each account's local proxy through upda
 });
 
 test.skipIf(!sqliteAvailable)("persists account quota across restarts and resets it on OAuth reauthorization", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-quota-persist-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-grok-quota-persist-"));
   try {
     const dbPath = path.join(dir, "eco.sqlite");
-    const store = await createCursorApiKeyStore(dbPath);
+    const store = await createGrokApiKeyStore(dbPath);
     const expiresAt = Date.now() + 60_000;
     const account = store.saveOAuth("oauth-quota", "OAuth Account", "encrypted-token", expiresAt);
     expect(account.quota).toBeUndefined();
@@ -245,7 +245,7 @@ test.skipIf(!sqliteAvailable)("persists account quota across restarts and resets
     expect(store.quotaSnapshot("thread", account.id)).toEqual(snapshot);
     expect(store.quotaSnapshot("thread", "deleted")).toBeNull();
 
-    const reopened = await createCursorApiKeyStore(dbPath);
+    const reopened = await createGrokApiKeyStore(dbPath);
     expect(reopened.list().find((item) => item.id === account.id)?.quota).toEqual(quota);
 
     const reauthed = reopened.saveOAuth(account.id, "OAuth Account", "new-encrypted-token", expiresAt + 60_000);

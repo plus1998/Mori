@@ -1,4 +1,4 @@
-/* Login cards are list surfaces. Keep these overrides scoped: Cursor cards share
+/* Login cards are list surfaces. Keep these overrides scoped: Grok cards share
    some older class names, and status menus must remain visible outside a card. */
 .codex-accounts-panel {
   container-name: login-accounts;

@@ -986,7 +986,7 @@ test("defaultAgent is secrets-only and omitted from sync status domains", async 
 });
 
 test("defaultAgent domain push keeps remote workflow payload and only pushes secrets", async () => {
-  const { syncAccountConfigDomain, emptyEcoSyncedSettingsPayload, ECO_WORKFLOW_CURSOR_API_KEY_SECRET } =
+  const { syncAccountConfigDomain, emptyEcoSyncedSettingsPayload, ECO_WORKFLOW_GROK_API_KEY_SECRET } =
     await import("../src/main/supabase-settings-sync");
 
   const remote = {
@@ -1061,7 +1061,7 @@ test("defaultAgent domain push keeps remote workflow payload and only pushes sec
       }),
       applySettingsPayload: async () => {},
       collectPlainSecrets: () => [
-        { kind: "workflow", key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET, value: "ck-local" },
+        { kind: "workflow", key: ECO_WORKFLOW_GROK_API_KEY_SECRET, value: "ck-local" },
       ],
       applyPlainSecrets: async () => {},
       applyDomainPlainSecrets: async () => {},
@@ -1075,7 +1075,7 @@ test("defaultAgent domain push keeps remote workflow payload and only pushes sec
 });
 
 test("defaultAgent domain pull applies secrets without replacing workflow settings", async () => {
-  const { syncAccountConfigDomain, emptyEcoSyncedSettingsPayload, ECO_WORKFLOW_CURSOR_API_KEY_SECRET } =
+  const { syncAccountConfigDomain, emptyEcoSyncedSettingsPayload, ECO_WORKFLOW_GROK_API_KEY_SECRET } =
     await import("../src/main/supabase-settings-sync");
 
   const remote = emptyEcoSyncedSettingsPayload();
@@ -1098,7 +1098,7 @@ test("defaultAgent domain pull applies secrets without replacing workflow settin
                   id: "sec_1",
                   user_id: "u1",
                   secret_kind: "workflow",
-                  secret_key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
+                  secret_key: ECO_WORKFLOW_GROK_API_KEY_SECRET,
                   ciphertext: sealed.ciphertext,
                   nonce: sealed.nonce,
                   key_version: 1,
@@ -1153,7 +1153,7 @@ test("defaultAgent domain pull applies secrets without replacing workflow settin
   expect(result.secretsPulled).toBe(1);
   expect(appliedPayload).toBe(false);
   expect(appliedDomainSecrets).toEqual([
-    { kind: "workflow", key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET, value: "ck-cloud" },
+    { kind: "workflow", key: ECO_WORKFLOW_GROK_API_KEY_SECRET, value: "ck-cloud" },
   ]);
 });
 

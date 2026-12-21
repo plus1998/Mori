@@ -27,7 +27,7 @@ export interface DispatchStartThreadRequest {
   modelId?: string;
   accountId?: string;
   antigravityAccountId?: string;
-  cursorAccountId?: string;
+  grokAccountId?: string;
   bashReviewMode: BashReviewMode;
 }
 
@@ -379,7 +379,7 @@ export class OperatorDispatchService {
           ...(resolved.modelId ? { modelId: resolved.modelId } : {}),
           ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
           ...(resolved.antigravityAccountId ? { antigravityAccountId: resolved.antigravityAccountId } : {}),
-          ...(resolved.cursorAccountId ? { cursorAccountId: resolved.cursorAccountId } : {}),
+          ...(resolved.grokAccountId ? { grokAccountId: resolved.grokAccountId } : {}),
           bashReviewMode: resolved.bashReviewMode,
         });
 

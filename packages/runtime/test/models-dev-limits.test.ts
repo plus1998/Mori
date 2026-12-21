@@ -113,7 +113,7 @@ Conversation: 42.8K
   expect(segments.find((s) => s.key === "conversation")?.tokens).toBe(42800);
 });
 
-test("parseContextCommandResult maps Claude and Cursor style categories", () => {
+test("parseContextCommandResult maps Claude and Grok style categories", () => {
   const segments = parseContextCommandResult(`
 Messages: 10K
 MCP tools: 2K

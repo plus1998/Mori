@@ -15,10 +15,10 @@ import {
   spawnManagedProcess,
 } from "./managed-process.js";
 
-/** Cursor ACP entry — never `--print` / stream-json. */
-export const CURSOR_ACP_ARGS = ["acp"] as const;
+/** Grok ACP entry — never `--print` / stream-json. */
+export const GROK_ACP_ARGS = ["acp"] as const;
 
-export type ResolveCursorAgentExecutableOptions = {
+export type ResolveGrokAgentExecutableOptions = {
   /** Test seam for HOME candidate probing. */
   existsSync?: (path: string) => boolean;
   env?: NodeJS.ProcessEnv;
@@ -26,7 +26,7 @@ export type ResolveCursorAgentExecutableOptions = {
   which?: (name: string, env: NodeJS.ProcessEnv) => string | undefined;
 };
 
-export type SpawnCursorAcpOptions = {
+export type SpawnGrokAcpOptions = {
   executable?: string;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
@@ -39,7 +39,7 @@ export type SpawnCursorAcpOptions = {
   >;
 };
 
-const CURSOR_ACP_STDERR_LIMIT = 32 * 1024;
+const GROK_ACP_STDERR_LIMIT = 32 * 1024;
 const SENSITIVE_STDERR_VALUE =
   /(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|device[_-]?secret|client[_-]?secret|password)["']?\s*[:=]\s*["']?(?:bearer\s+)?([^\s,"';}]+)["']?/gi;
 const SENSITIVE_URL_VALUE =
@@ -48,20 +48,20 @@ const BEARER_STDERR_VALUE = /\bbearer\s+[^\s,;]+/gi;
 const JWT_STDERR_VALUE = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
 const COMMON_API_KEY_VALUE = /\b(?:sk|ck|key)-[A-Za-z0-9_-]{12,}\b/g;
 
-export interface CursorAcpDiagnostics {
+export interface GrokAcpDiagnostics {
   readonly stderr: string;
   readonly exitCode?: number;
   readonly exitSignal?: NodeJS.Signals;
 }
 
-const cursorAcpDiagnostics = new WeakMap<ChildProcess, CursorAcpDiagnostics>();
+const grokAcpDiagnostics = new WeakMap<ChildProcess, GrokAcpDiagnostics>();
 
-/** Bounded, redacted diagnostics captured from Cursor ACP stderr and exit. */
-export function getCursorAcpDiagnostics(child: ChildProcess): CursorAcpDiagnostics {
-  return cursorAcpDiagnostics.get(child) ?? { stderr: "" };
+/** Bounded, redacted diagnostics captured from Grok ACP stderr and exit. */
+export function getGrokAcpDiagnostics(child: ChildProcess): GrokAcpDiagnostics {
+  return grokAcpDiagnostics.get(child) ?? { stderr: "" };
 }
 
-export function redactCursorAcpStderr(value: string): string {
+export function redactGrokAcpStderr(value: string): string {
   return value
     .replace(SENSITIVE_STDERR_VALUE, (_match, name: string) => `${name}=[REDACTED]`)
     .replace(SENSITIVE_URL_VALUE, "$1[REDACTED]")
@@ -70,18 +70,18 @@ export function redactCursorAcpStderr(value: string): string {
     .replace(COMMON_API_KEY_VALUE, "[REDACTED_API_KEY]");
 }
 
-export function captureCursorAcpDiagnostics(child: ChildProcess): void {
+export function captureGrokAcpDiagnostics(child: ChildProcess): void {
   let stderr = "";
   const decoder = new StringDecoder("utf8");
-  const update = (next: Partial<CursorAcpDiagnostics>) => {
-    cursorAcpDiagnostics.set(child, {
-      ...getCursorAcpDiagnostics(child),
+  const update = (next: Partial<GrokAcpDiagnostics>) => {
+    grokAcpDiagnostics.set(child, {
+      ...getGrokAcpDiagnostics(child),
       ...next,
     });
   };
   const append = (value: string) => {
-    stderr = `${stderr}${value}`.slice(-CURSOR_ACP_STDERR_LIMIT);
-    update({ stderr: redactCursorAcpStderr(stderr).trim() });
+    stderr = `${stderr}${value}`.slice(-GROK_ACP_STDERR_LIMIT);
+    update({ stderr: redactGrokAcpStderr(stderr).trim() });
   };
   child.stderr?.on("data", (chunk: Buffer | string) => {
     append(typeof chunk === "string" ? chunk : decoder.write(chunk));
@@ -167,51 +167,30 @@ export function wrapForWindowsShellScript(
   };
 }
 
-export function resolveCursorAgentExecutable(
+export function resolveGrokAgentExecutable(
   explicit?: string,
-  options: ResolveCursorAgentExecutableOptions = {},
+  options: ResolveGrokAgentExecutableOptions = {},
 ): string {
   const env = options.env ?? process.env;
   const exists = options.existsSync ?? defaultExistsSync;
   const configured =
-    explicit?.trim() || env.GROK_EXECUTABLE?.trim() || env.CURSOR_AGENT_EXECUTABLE?.trim();
+    explicit?.trim() || env.GROK_EXECUTABLE?.trim();
   if (configured) return configured;
   const home = env.HOME?.trim();
   const userProfile = env.USERPROFILE?.trim();
   const grokHome = env.GROK_HOME?.trim();
   const isWin = process.platform === "win32" || Boolean(env.LOCALAPPDATA && !home);
-  // Grok Build 官方统一安装位置：
-  // POSIX: $GROK_HOME/bin/grok、~/.grok/bin/grok、~/.local/bin/grok（以及兼容路径 agent）
-  // Windows: %GROK_HOME%\bin\grok.exe、%USERPROFILE%\.grok\bin\grok.exe、%USERPROFILE%\.grok\bin\agent.exe
-  // 兼容旧 Cursor CLI 路径: %LOCALAPPDATA%\cursor-agent\agent.cmd、~/.local/bin/agent、~/.cursor/bin/agent
+  const binary = isWin ? "grok.exe" : "grok";
   const candidates = [
-    ...(grokHome
-      ? isWin
-        ? [path.join(grokHome, "bin", "grok.exe"), path.join(grokHome, "bin", "agent.exe")]
-        : [path.join(grokHome, "bin", "grok"), path.join(grokHome, "bin", "agent")]
-      : []),
-    ...(userProfile
-      ? [
-          path.join(userProfile, ".grok", "bin", "grok.exe"),
-          path.join(userProfile, ".grok", "bin", "agent.exe"),
-        ]
-      : []),
-    ...(home
-      ? [
-          path.join(home, ".grok", "bin", "grok"),
-          path.join(home, ".local", "bin", "grok"),
-          path.join(home, ".grok", "bin", "agent"),
-          path.join(home, ".local", "bin", "agent"),
-          path.join(home, ".cursor", "bin", "agent"),
-        ]
-      : []),
-    ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, "cursor-agent", "agent.cmd")] : []),
+    ...(grokHome ? [path.join(grokHome, "bin", binary)] : []),
+    ...(userProfile ? [path.join(userProfile, ".grok", "bin", binary)] : []),
+    ...(home ? [path.join(home, ".grok", "bin", binary), path.join(home, ".local", "bin", binary)] : []),
   ];
   for (const candidate of candidates) {
     if (candidate && exists(candidate)) return candidate;
   }
   const which = options.which ?? defaultWhich;
-  const fromPath = which("grok", env) ?? which("agent", env);
+  const fromPath = which("grok", env);
   if (fromPath) return fromPath;
   return "grok";
 }
@@ -283,25 +262,25 @@ export function killChildProcessTree(
 }
 
 /**
- * Dispose every Cursor ACP tree this process still tracks (app quit).
+ * Dispose every Grok ACP tree this process still tracks (app quit).
  * Does not scan the machine for other programs' agents.
  */
-export function killTrackedCursorAcpProcesses(_options: KillProcessTreeOptions = {}): number {
+export function killTrackedGrokAcpProcesses(_options: KillProcessTreeOptions = {}): number {
   return disposeAllManagedProcesses();
 }
 
 /** Test seam — reset tracked managed ACP processes between cases. */
-export function resetTrackedCursorAcpPidsForTests(): void {
+export function resetTrackedGrokAcpPidsForTests(): void {
   resetManagedProcessesForTests();
 }
 
-export function spawnCursorAcpProcess(options: SpawnCursorAcpOptions = {}): ChildProcess {
+export function spawnGrokAcpProcess(options: SpawnGrokAcpOptions = {}): ChildProcess {
   // options.env is a partial override (e.g. { CURSOR_API_KEY }); merge over
   // process.env so discovery keeps HOME/LOCALAPPDATA/PATH.
-  const executable = resolveCursorAgentExecutable(options.executable, {
+  const executable = resolveGrokAgentExecutable(options.executable, {
     env: { ...process.env, ...(options.env ?? {}) },
   });
-  const target = wrapForWindowsShellScript(executable, CURSOR_ACP_ARGS);
+  const target = wrapForWindowsShellScript(executable, GROK_ACP_ARGS);
   const managed = spawnManagedProcess({
     command: target.command,
     args: target.args,
@@ -324,17 +303,17 @@ export function spawnCursorAcpProcess(options: SpawnCursorAcpOptions = {}): Chil
       : {}),
   });
   const child = managed.child;
-  captureCursorAcpDiagnostics(child);
-  // Spawn failures (e.g. ENOENT when Cursor is not installed) surface as an
+  captureGrokAcpDiagnostics(child);
+  // Spawn failures (e.g. ENOENT when Grok is not installed) surface as an
   // async `error` event; without at least one listener the Electron main
   // process dies with an uncaught exception. This listener makes the event
-  // safe to consume later via cursorAcpSpawnError().
+  // safe to consume later via grokAcpSpawnError().
   child.on("error", () => {});
   return child;
 }
 
 /** Return the ManagedProcess for an ACP child when spawn registered one. */
-export function getCursorAcpManagedProcess(child: ChildProcess): ManagedProcess | undefined {
+export function getGrokAcpManagedProcess(child: ChildProcess): ManagedProcess | undefined {
   return getManagedProcess(child);
 }
 
@@ -343,7 +322,7 @@ export function getCursorAcpManagedProcess(child: ChildProcess): ManagedProcess 
  * Stays pending if the child exits without an error.
  * Never produces an unhandled rejection, even if the caller stops awaiting.
  */
-export function cursorAcpSpawnError(child: ChildProcess): Promise<never> {
+export function grokAcpSpawnError(child: ChildProcess): Promise<never> {
   const failed = new Promise<never>((_resolve, reject) => {
     const onError = (error: Error) => {
       cleanup();

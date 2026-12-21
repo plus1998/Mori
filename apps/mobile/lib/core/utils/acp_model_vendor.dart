@@ -1,7 +1,7 @@
 import '../models/acp_models.dart';
 import '../../l10n/generated/app_localizations.dart';
 
-/// Vendors used to group Cursor ACP models instead of a flat list.
+/// Vendors used to group Grok ACP models instead of a flat list.
 enum AcpModelVendor { anthropic, gpt, grok, google, other }
 
 const kAcpModelVendors = [
@@ -12,12 +12,12 @@ const kAcpModelVendors = [
   AcpModelVendor.other,
 ];
 
-String _haystack(CursorModelOption model) =>
+String _haystack(GrokModelOption model) =>
     '${model.id} ${model.displayName}'.toLowerCase();
 
-/// Classify a Cursor ACP model into a vendor bucket (mirrors the desktop
+/// Classify a Grok ACP model into a vendor bucket (mirrors the desktop
 /// classifier so the mobile picker keeps the provider → model hierarchy).
-AcpModelVendor classifyAcpModelVendor(CursorModelOption model) {
+AcpModelVendor classifyAcpModelVendor(GrokModelOption model) {
   final text = _haystack(model);
   if (RegExp(r'\bgrok\b').hasMatch(text) || text.contains('xai')) {
     return AcpModelVendor.grok;
@@ -43,11 +43,11 @@ AcpModelVendor classifyAcpModelVendor(CursorModelOption model) {
   return AcpModelVendor.other;
 }
 
-Map<AcpModelVendor, List<CursorModelOption>> groupCursorModelsByVendor(
-  List<CursorModelOption> models,
+Map<AcpModelVendor, List<GrokModelOption>> groupGrokModelsByVendor(
+  List<GrokModelOption> models,
 ) {
   final grouped = {
-    for (final vendor in kAcpModelVendors) vendor: <CursorModelOption>[],
+    for (final vendor in kAcpModelVendors) vendor: <GrokModelOption>[],
   };
   for (final model in models) {
     grouped[classifyAcpModelVendor(model)]?.add(model);

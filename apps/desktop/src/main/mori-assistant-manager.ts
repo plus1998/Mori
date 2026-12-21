@@ -335,7 +335,7 @@ export class MoriAssistantManager {
       imOnlyApprovals: true,
       colleagueHome: path.join(paths.rootDir, "colleague-sessions"),
       prepareColleagueSession: () => service.prepareColleagueSession(),
-      configuredAssistantModel: () => service.settings.agent === "cursor" ? service.settings.cursorModel
+      configuredAssistantModel: () => service.settings.agent === "grok" ? service.settings.grokModel
         : service.settings.agent === "antigravity" ? service.settings.agyModel : service.settings.model,
       knowledgeDir: paths.knowledgeDir,
       projectScopeMode: () => service.settings.projectScopeMode,
@@ -394,7 +394,7 @@ export class MoriAssistantManager {
         };
         const canAttachHistory = message.platform === "feishu" && !batch.attachments.length &&
           !message.rawMeta.parentId && !message.rawMeta.quotedMessageId &&
-          ["antigravity", "cursor", "codex"].includes(service.settings.agent);
+          ["antigravity", "grok", "codex"].includes(service.settings.agent);
         const { lines: recentChatLines, images: historyImages, mentionCandidateIds } = singleApprovalId ? { lines: [], images: [], mentionCandidateIds: [] } : operator.buildRecentChatContext({
           channelId: message.channelId,
           chatId: message.address.chatId,
@@ -825,7 +825,7 @@ export class MoriAssistantManager {
     return managed;
   }
 
-  invalidateAgentAccount(agent: "cursor" | "antigravity", accountId: string) {
+  invalidateAgentAccount(agent: "grok" | "antigravity", accountId: string) {
     for (const { service } of this.instances.values())
       void service.invalidateAgentAccount(agent, accountId).catch(error => this.deps.reportError?.(error));
   }

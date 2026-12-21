@@ -1,3 +1,4 @@
+import { migrateGrokConfig } from "./grok-migration";
 import { assistantAgents } from "../shared/assistant-subtask";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -43,7 +44,7 @@ export function parseAssistantSettings(
   ] as const) {
     if (typeof result[key] !== "boolean") throw new Error(`助手配置 ${key} 必须为布尔值。`);
   }
-  for (const key of ["cursorVersion", "cursorAccountId", "cursorModel", "agyAccountId", "agyGeneration", "agyModel", "name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote", "roleTitle", "roleDescription"] as const) {
+  for (const key of ["grokVersion", "grokAccountId", "grokModel", "agyAccountId", "agyGeneration", "agyModel", "name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote", "roleTitle", "roleDescription"] as const) {
     if (typeof result[key] !== "string") throw new Error(`助手配置 ${key} 必须为文本。`);
     result[key] = result[key].trim();
   }
@@ -65,7 +66,7 @@ export function parseAssistantSettings(
     const base={name:profile.name.trim(),agent:profile.agent,model:profile.model.trim()};
     names.add(base.name);
     const nonempty=(s:unknown):s is string=>typeof s==="string" && !!s.trim() && s.length<=256;
-    if(profile.agent==="cursor" || profile.agent==="antigravity"){
+    if(profile.agent==="grok" || profile.agent==="antigravity"){
       if(profile.modelSource!=="acp" || !nonempty(profile.accountId) || !nonempty(profile.generation))
         throw new Error("请选择分身的 ACP 账号。");
       return {...base,modelSource:"acp" as const,accountId:profile.accountId,generation:profile.generation};
@@ -83,9 +84,9 @@ export function parseAssistantSettings(
   if ((result.agent === "antigravity" || result.subtaskAgent === "antigravity") &&
       (!result.agyAccountId || !result.agyGeneration || !result.agyModel))
     throw new Error("请选择 Antigravity 账号与模型。");
-  if ((result.agent === "cursor" || result.subtaskAgent === "cursor") &&
-      (!result.cursorAccountId || !result.cursorVersion || !result.cursorModel))
-    throw new Error("请选择 Cursor 账号与模型。");
+  if ((result.agent === "grok" || result.subtaskAgent === "grok") &&
+      (!result.grokAccountId || !result.grokVersion || !result.grokModel))
+    throw new Error("请选择 Grok 账号与模型。");
   result.groupPeerCollaboration = normalizeGroupPeerCollaborationSettings(result.groupPeerCollaboration);
   if (result.workspaceGitRemote && !isGitRemoteAddress(result.workspaceGitRemote))
     throw new Error("请输入 HTTPS 或 SSH Git 仓库地址，登录凭据请使用本机 Git 配置。");
@@ -235,6 +236,7 @@ export class MoriAssistantStore {
       throw error;
     }
     const value = JSON.parse(raw) as MoriAssistantState;
+    const migrated = migrateGrokConfig(value);
     if (
       value.version !== 1 ||
       !Array.isArray(value.sessions) ||
@@ -253,7 +255,7 @@ export class MoriAssistantStore {
       throw new Error("IM 独立会话映射无效，原文件已保留。");
     this.state = { ...value, settings: parseAssistantSettings(value.settings, this.defaultSettings) };
     // Older versions exposed a task project preference. Mori's own workspace is managed locally.
-    if (!Object.hasOwn(value.settings, "agent") || Object.hasOwn(value.settings, "defaultProject")) await this.save();
+    if (migrated || !Object.hasOwn(value.settings, "agent") || Object.hasOwn(value.settings, "defaultProject")) await this.save();
   }
 
   save(): Promise<void> {

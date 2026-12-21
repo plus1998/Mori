@@ -66,8 +66,8 @@ String? liveActivityHarnessKey(String? coreKind, String? acpAgentId) {
     'claude' => 'claude',
     'codex' => 'codex',
     'pi' => 'pi',
-    'cursor' => 'cursor',
-    'acp' => acpAgentId == 'antigravity' ? 'antigravity' : 'cursor',
+    'cursor' || 'grok' => 'grok',
+    'acp' => acpAgentId == 'antigravity' ? 'antigravity' : 'grok',
     _ => null,
   };
 }

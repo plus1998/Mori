@@ -1,11 +1,11 @@
-import type { CursorOAuthCredential } from "./cursor-api-key-store";
+import type { GrokOAuthCredential } from "./grok-api-key-store";
 
-export interface CursorOAuthTokens {
+export interface GrokOAuthTokens {
   accessToken: string;
   refreshToken?: string;
 }
 
-export function cursorTokenExpiry(token: string): number {
+export function grokTokenExpiry(token: string): number {
   const payload = token.split(".")[1];
   let exp: unknown;
   try {
@@ -19,7 +19,7 @@ export function cursorTokenExpiry(token: string): number {
   return exp * 1000;
 }
 
-export function readCursorOAuthTokens(raw: string): CursorOAuthTokens {
+export function readGrokOAuthTokens(raw: string): GrokOAuthTokens {
   // Older Mori versions persisted the access token alone.
   if (!raw.startsWith("{")) return { accessToken: raw };
   try {
@@ -27,7 +27,7 @@ export function readCursorOAuthTokens(raw: string): CursorOAuthTokens {
     if (value && typeof value === "object" && "accessToken" in value
       && typeof value.accessToken === "string" && value.accessToken
       && (!("refreshToken" in value) || typeof value.refreshToken === "string")) {
-      return value as CursorOAuthTokens;
+      return value as GrokOAuthTokens;
     }
   } catch {
     // JSON parser errors may quote credential material.
@@ -35,8 +35,8 @@ export function readCursorOAuthTokens(raw: string): CursorOAuthTokens {
   throw new Error("Grok 登录凭证格式无效，请重新授权。");
 }
 
-export async function renewCursorOAuthToken(fetcher: typeof fetch, refreshToken: string): Promise<CursorOAuthTokens> {
-  // The Agent CLI only re-exchanges API keys. This is Cursor IDE's session OAuth client.
+export async function renewGrokOAuthToken(fetcher: typeof fetch, refreshToken: string): Promise<GrokOAuthTokens> {
+  // The Agent CLI only re-exchanges API keys. This is Grok IDE's session OAuth client.
   const response = await fetcher("https://api2.cursor.sh/oauth/token", {
     method: "POST",
     redirect: "error",
@@ -71,15 +71,15 @@ export async function renewCursorOAuthToken(fetcher: typeof fetch, refreshToken:
 
 const RENEW_BEFORE_MS = 5 * 60_000;
 
-export class CursorOAuthCredentials {
+export class GrokOAuthCredentials {
   private readonly pending = new Map<string, Promise<string>>();
 
   constructor(private readonly deps: {
-    read: (accountId: string) => CursorOAuthCredential;
+    read: (accountId: string) => GrokOAuthCredential;
     decode: (encrypted: string) => string;
     encode: (raw: string) => string;
-    renew: (current: CursorOAuthCredential, refreshToken: string) => Promise<CursorOAuthTokens>;
-    replace: (current: CursorOAuthCredential, encrypted: string, expiresAt: number) => boolean;
+    renew: (current: GrokOAuthCredential, refreshToken: string) => Promise<GrokOAuthTokens>;
+    replace: (current: GrokOAuthCredential, encrypted: string, expiresAt: number) => boolean;
   }) {}
 
   accessToken(accountId: string): Promise<string> {
@@ -91,10 +91,10 @@ export class CursorOAuthCredentials {
     return pending;
   }
 
-  async tokens(accountId: string): Promise<{ tokens: CursorOAuthTokens; expiresAt: number }> {
+  async tokens(accountId: string): Promise<{ tokens: GrokOAuthTokens; expiresAt: number }> {
     const freshAccessToken = await this.accessToken(accountId);
     const latest = this.deps.read(accountId);
-    const parsed = readCursorOAuthTokens(this.deps.decode(latest.value));
+    const parsed = readGrokOAuthTokens(this.deps.decode(latest.value));
     return {
       tokens: {
         accessToken: freshAccessToken,
@@ -106,20 +106,20 @@ export class CursorOAuthCredentials {
 
   private async getOrRenew(accountId: string): Promise<string> {
     const current = this.deps.read(accountId);
-    const tokens = readCursorOAuthTokens(this.deps.decode(current.value));
+    const tokens = readGrokOAuthTokens(this.deps.decode(current.value));
     if (current.expiresAt > Date.now() + RENEW_BEFORE_MS) return tokens.accessToken;
     if (!tokens.refreshToken) {
       if (current.expiresAt > Date.now()) return tokens.accessToken;
       throw new Error("Grok CLI 授权已过期，请重新授权。");
     }
     const renewed = await this.deps.renew(current, tokens.refreshToken);
-    const expiry = cursorTokenExpiry(renewed.accessToken);
+    const expiry = grokTokenExpiry(renewed.accessToken);
     if (expiry <= Date.now()) throw new Error("Grok 续期返回了已过期的访问令牌。");
     const encrypted = this.deps.encode(JSON.stringify(renewed));
     if (this.deps.replace(current, encrypted, expiry)) return renewed.accessToken;
     // A concurrent browser login can overwrite the credentials during the request.
     const latest = this.deps.read(accountId);
     if (latest.expiresAt <= Date.now()) throw new Error("Grok CLI 授权已过期，请重新授权。");
-    return readCursorOAuthTokens(this.deps.decode(latest.value)).accessToken;
+    return readGrokOAuthTokens(this.deps.decode(latest.value)).accessToken;
   }
 }

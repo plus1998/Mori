@@ -119,7 +119,9 @@ export function accountWebBrowserPreferenceKey(
   provider: AccountBrowserProvider,
   accountId: string,
 ): string {
-  return `${provider}:${accountId}`;
+  // Existing account IDs must retain the same profile hash and browser preferences.
+  const namespace = provider === "grok" && accountId.startsWith("cursor") ? "cursor" : provider;
+  return `${namespace}:${accountId}`;
 }
 
 export function maskLicenseKey(raw: string): string {

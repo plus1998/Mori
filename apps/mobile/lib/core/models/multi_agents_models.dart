@@ -43,7 +43,7 @@ class MultiAgentsMember {
     required this.responsibility,
     required this.coreKind,
     this.mainModel,
-    this.cursorModelId,
+    this.grokModelId,
   });
 
   factory MultiAgentsMember.fromJson(Map<String, dynamic> json) {
@@ -54,19 +54,21 @@ class MultiAgentsMember {
         ? Map<String, dynamic>.from(runtime['orchestrationSelection'] as Map)
         : const <String, dynamic>{};
     final rawMainModel = orchestration['mainModel'];
-    final cursorModel = runtime['cursorModelId'];
+    final grokModel = runtime['grokModelId'] ?? runtime['cursorModelId'];
     return MultiAgentsMember(
       id: (json['id'] as String? ?? '').trim(),
       name: (json['name'] as String? ?? '').trim(),
       responsibility: (json['responsibility'] as String? ?? '').trim(),
-      coreKind: (json['coreKind'] as String? ?? 'claude').trim(),
+      coreKind: json['coreKind'] == 'cursor'
+          ? 'acp'
+          : (json['coreKind'] as String? ?? 'claude').trim(),
       mainModel: rawMainModel is Map
           ? MultiAgentsModelRef.fromJson(
               Map<String, dynamic>.from(rawMainModel),
             )
           : null,
-      cursorModelId: cursorModel is String && cursorModel.trim().isNotEmpty
-          ? cursorModel.trim()
+      grokModelId: grokModel is String && grokModel.trim().isNotEmpty
+          ? grokModel.trim()
           : null,
     );
   }
@@ -76,7 +78,7 @@ class MultiAgentsMember {
   final String responsibility;
   final String coreKind;
   final MultiAgentsModelRef? mainModel;
-  final String? cursorModelId;
+  final String? grokModelId;
 
   String get harnessLabel => switch (coreKind) {
     'codex' => 'Codex',
@@ -108,9 +110,8 @@ class MultiAgentsConfig {
       members: rawMembers
           .whereType<Map>()
           .map(
-            (entry) => MultiAgentsMember.fromJson(
-              Map<String, dynamic>.from(entry),
-            ),
+            (entry) =>
+                MultiAgentsMember.fromJson(Map<String, dynamic>.from(entry)),
           )
           .toList(growable: false),
       agentKeys: rawKeys
@@ -410,8 +411,7 @@ class MultiAgentsThreadGroup {
       children: rawChildren
           .whereType<Map>()
           .map(
-            (entry) =>
-                ThreadSummary.fromJson(Map<String, dynamic>.from(entry)),
+            (entry) => ThreadSummary.fromJson(Map<String, dynamic>.from(entry)),
           )
           .toList(growable: false),
     );

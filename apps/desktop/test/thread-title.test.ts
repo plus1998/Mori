@@ -227,7 +227,7 @@ test("canRegenerateThreadTitle only allows an idle original title", () => {
   expect(canRegenerateThreadTitle("已命名会话", false)).toBe(false);
   expect(canRegenerateThreadTitle("新任务", true)).toBe(false);
   expect(canRegenerateThreadTitle("新任务", false, "acp", "antigravity")).toBe(false);
-  expect(canRegenerateThreadTitle("新任务", false, "acp", "cursor")).toBe(true);
+  expect(canRegenerateThreadTitle("新任务", false, "acp", "grok")).toBe(true);
   expect(canRegenerateThreadTitle("新任务", false, "claude")).toBe(true);
 });
 

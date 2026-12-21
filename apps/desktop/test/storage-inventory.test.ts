@@ -71,9 +71,9 @@ test("buildStorageUsageSnapshot meters Claude projects + file-history JSONL", as
   await fs.mkdir(path.join(piAgentDir, "thr_pi", "sessions"), { recursive: true });
   await fs.writeFile(path.join(piAgentDir, "thr_pi", "sessions", "s.jsonl"), "P".repeat(18));
 
-  const cursorSessionsDir = path.join(tempDir, "cursor-acp-sessions");
-  await fs.mkdir(path.join(cursorSessionsDir, "cursor-sess-1"), { recursive: true });
-  await fs.writeFile(path.join(cursorSessionsDir, "cursor-sess-1", "meta.json"), "K".repeat(22));
+  const grokSessionsDir = path.join(tempDir, "grok-acp-sessions");
+  await fs.mkdir(path.join(grokSessionsDir, "grok-sess-1"), { recursive: true });
+  await fs.writeFile(path.join(grokSessionsDir, "grok-sess-1", "meta.json"), "K".repeat(22));
 
   const antigravityAccountsDir = path.join(userDataDir, "antigravity-accounts");
   const agyAccountId = "agy_11111111-1111-1111-1111-111111111111";
@@ -117,7 +117,7 @@ test("buildStorageUsageSnapshot meters Claude projects + file-history JSONL", as
       claudeProjectsDir,
       claudeFileHistoryDir,
       piAgentDir,
-      cursorSessionsDir,
+      grokSessionsDir,
       antigravityAccountsDir,
       worktreesDir,
       imageLibraryDir,
@@ -142,8 +142,8 @@ test("buildStorageUsageSnapshot meters Claude projects + file-history JSONL", as
   expect(byId.codexHome?.bytes).toBe(15 + 14);
   expect(byId.piAgent?.bytes).toBe(18);
   expect(byId.piAgent?.path).toBe(piAgentDir);
-  expect(byId.cursorSessions?.bytes).toBe(22);
-  expect(byId.cursorSessions?.path).toBe(cursorSessionsDir);
+  expect(byId.grokSessions?.bytes).toBe(22);
+  expect(byId.grokSessions?.path).toBe(grokSessionsDir);
   expect(byId.antigravityData?.bytes).toBe(33);
   expect(byId.antigravityData?.path).toBe(antigravityAccountsDir);
   expect(byId.mediaAttachments?.bytes).toBe(27);

@@ -88,7 +88,7 @@ AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 ## 与其他官方运行时的对齐
 
 - **Codex**：`packages/runtime/src/codex-app-server-driver.ts` 走官方 OAuth 登录与 `codex app-server`，同样不做 API 反代；切换自定义供应商时可自动交接上下文并隔离原生会话。
-- **Grok ACP**：`packages/runtime/src/acp-cursor-agent.ts` 直接拉起官方 Grok Build（`grok`），支持账号隔离、终端启动与额度查询。
+- **Grok ACP**：`packages/runtime/src/acp-grok-agent.ts` 直接拉起官方 Grok Build（`grok`），支持账号隔离、终端启动与额度查询。
 
 ## 相关源码入口
 
@@ -97,4 +97,4 @@ AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 - `packages/runtime/src/acp-client.ts`：ACP 协议方法与 `agy` 版本门控
 - `packages/runtime/src/acp-agent-driver.ts`：连接复用指纹、`--process-per-session`、MCP 与交互桥接
 - `packages/runtime/src/codex-app-server-driver.ts`：Codex `app-server` 驱动
-- `packages/runtime/src/acp-cursor-agent.ts`：Grok ACP 可执行文件解析与启动
+- `packages/runtime/src/acp-grok-agent.ts`：Grok ACP 可执行文件解析与启动

@@ -39,8 +39,9 @@ export const ECO_SYNCED_SETTINGS_VERSION = 1 as const;
 
 export type EcoSecretKind = "provider" | "provider-proxy" | "asr" | "image" | "workflow" | "proxy" | "ssh";
 
-export const ECO_WORKFLOW_CURSOR_API_KEY_SECRET = "acp_cursor_api_key";
-export const ECO_CURSOR_API_KEYS_SECRET = "cursor_api_keys";
+// Stable vault identifiers are part of the encrypted sync format.
+export const ECO_WORKFLOW_GROK_API_KEY_SECRET = "acp_cursor_api_key";
+export const ECO_GROK_API_KEYS_SECRET = "cursor_api_keys";
 /** Retired global gateway proxy. The server still understands this kind/key for old clients. */
 export const ECO_PROXY_URL_SECRET = "upstream_proxy_url";
 export const ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET = "integrated_web_search_api_key";
@@ -100,8 +101,8 @@ export interface EcoSyncedImageProfile {
   supportsImageToImage?: boolean;
 }
 
-/** Workflow / default-agent settings without Cursor API key (secret synced separately). */
-export type EcoSyncedWorkflowSettings = Omit<WorkflowSettingsSnapshot, "acpCursorApiKey">;
+/** Workflow / default-agent settings without Grok API key (secret synced separately). */
+export type EcoSyncedWorkflowSettings = Omit<WorkflowSettingsSnapshot, "acpGrokApiKey">;
 
 export interface EcoSyncedSettingsPayload {
   /** Separate from the v1 account envelope: a legacy writer cannot authoritatively delete v2 bindings. */
@@ -1198,7 +1199,7 @@ export const ECO_SETTINGS_SYNC_DOMAINS: readonly EcoSettingsSyncDomain[] = [
   "personalization",
 ];
 
-/** Cursor API key only; workflow JSON is local-only. */
+/** Grok API key only; workflow JSON is local-only. */
 export function isSecretsOnlySyncDomain(domain: EcoSettingsSyncDomain): boolean {
   return domain === "defaultAgent";
 }
@@ -1256,9 +1257,9 @@ function isSecretForDomain(kind: string, key: string, domain: EcoSettingsSyncDom
   switch (domain) {
     case "providers":
       return kind === "provider" || kind === "provider-proxy" ||
-        (kind === "workflow" && key === ECO_CURSOR_API_KEYS_SECRET);
+        (kind === "workflow" && key === ECO_GROK_API_KEYS_SECRET);
     case "defaultAgent":
-      return kind === "workflow" && key === ECO_WORKFLOW_CURSOR_API_KEY_SECRET;
+      return kind === "workflow" && key === ECO_WORKFLOW_GROK_API_KEY_SECRET;
     case "proxyBridge":
       return kind === "proxy" && key === ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET;
     case "sshBookmarks":
@@ -1396,7 +1397,7 @@ export async function diagnoseVaultCredentialsForDomain(input: {
         let label = "";
         let kind: VaultCredentialCheckKind;
         if (row.secret_kind === "workflow") {
-          kind = "cursorKeys";
+          kind = "grokKeys";
         } else if (domain === "providers") {
           label = payload.providers.find(provider => provider.id === row.secret_key)?.name ?? "";
           kind = row.secret_kind === "provider-proxy" ? "providerProxy" : "providerKey";
@@ -1627,6 +1628,7 @@ export function canonicalizeDomainPayloadSlice(domain: EcoSettingsSyncDomain, sl
       return undefined;
     case "defaultAgent": {
       const record = { ...(slice as Record<string, unknown>) };
+      delete record.acpGrokApiKey;
       delete record.acpCursorApiKey;
       return record;
     }

@@ -4,12 +4,12 @@ import path from "node:path";
 import { spawnManagedProcess } from "@eco/runtime";
 import {
   killChildProcessTree,
-  resolveCursorAgentExecutable,
+  resolveGrokAgentExecutable,
   wrapForWindowsShellScript,
-} from "@eco/runtime/acp-cursor-agent";
+} from "@eco/runtime/acp-grok-agent";
 import { z } from "zod";
-import type { CursorAccountQuotaResult } from "../shared/ipc";
-import { cursorTokenExpiry, type CursorOAuthTokens } from "./cursor-oauth-credentials";
+import type { GrokAccountQuotaResult } from "../shared/ipc";
+import { grokTokenExpiry, type GrokOAuthTokens } from "./grok-oauth-credentials";
 
 const grokCliUsageSchema = z.object({
   status: z.string().min(1),
@@ -36,7 +36,7 @@ const GROK_CLI_UNAVAILABLE_STATUSES = new Set([
 const GROK_CLI_QUOTA_TIMEOUT_MS = 30_000;
 const GROK_CLI_MAX_OUTPUT_BYTES = 256 * 1024;
 
-export function parseGrokCliUsageJson(raw: string, fetchedAt = Date.now()): CursorAccountQuotaResult {
+export function parseGrokCliUsageJson(raw: string, fetchedAt = Date.now()): GrokAccountQuotaResult {
   try {
     const parsed = grokCliUsageSchema.parse(JSON.parse(raw.trim()));
     if (GROK_CLI_UNAVAILABLE_STATUSES.has(parsed.status)) {
@@ -82,7 +82,7 @@ function extractJwtSubject(token: string): string {
  * inside an ephemeral, isolated `GROK_HOME`.
  */
 export function buildEphemeralGrokAuthJson(
-  tokens: CursorOAuthTokens,
+  tokens: GrokOAuthTokens,
   expiresAt?: number,
   now = Date.now(),
 ): Record<string, unknown> {
@@ -92,7 +92,7 @@ export function buildEphemeralGrokAuthJson(
       : undefined;
   if (resolvedExpiresAt === undefined) {
     try {
-      resolvedExpiresAt = cursorTokenExpiry(tokens.accessToken);
+      resolvedExpiresAt = grokTokenExpiry(tokens.accessToken);
     } catch {
       resolvedExpiresAt = now + 60 * 60_000;
     }
@@ -114,7 +114,7 @@ export function buildEphemeralGrokAuthJson(
 }
 
 export interface QueryGrokCliAccountQuotaOptions {
-  tokens: CursorOAuthTokens;
+  tokens: GrokOAuthTokens;
   expiresAt?: number;
   proxyEnv?: NodeJS.ProcessEnv;
   executable?: string;
@@ -123,13 +123,13 @@ export interface QueryGrokCliAccountQuotaOptions {
 }
 
 /**
- * Query Grok/Cursor account quota via `grok usage --json` in a fully isolated
+ * Query Grok account quota via `grok usage --json` in a fully isolated
  * ephemeral `GROK_HOME` that is removed immediately after the command completes.
  */
 export async function queryGrokCliAccountQuota(
   options: QueryGrokCliAccountQuotaOptions,
-): Promise<CursorAccountQuotaResult> {
-  const executable = options.executable ?? resolveCursorAgentExecutable();
+): Promise<GrokAccountQuotaResult> {
+  const executable = options.executable ?? resolveGrokAgentExecutable();
   const target = wrapForWindowsShellScript(executable, ["usage", "--json"]);
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-grok-usage-"));
   const grokHome = path.join(tempDir, ".grok");

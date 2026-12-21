@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { CursorAccountProxy } from "../src/main/cursor-account-proxy";
+import { GrokAccountProxy } from "../src/main/grok-account-proxy";
 
-test("uses only the selected Cursor account route and reuses its SOCKS bridge", async () => {
-  const proxy = new CursorAccountProxy();
+test("uses only the selected Grok account route and reuses its SOCKS bridge", async () => {
+  const proxy = new GrokAccountProxy();
   const rejectSystemResolution = () => { throw new Error("System route should not be consulted"); };
   try {
     expect(await proxy.env({ mode: "direct" }, rejectSystemResolution)).toMatchObject({

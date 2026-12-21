@@ -2,7 +2,7 @@ import { ChevronDown, Eraser, Globe2, KeyRound, Link2, Loader2, MoreHorizontal, 
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import type { AccountWebBrowserEngine, CursorAccountQuotaResult, CursorApiKeyInput, CursorApiKeyView } from "../shared/ipc";
+import type { AccountWebBrowserEngine, GrokAccountQuotaResult, GrokApiKeyInput, GrokApiKeyView } from "../shared/ipc";
 import type { OpenAIAccountProxyMode } from "../shared/openai-account";
 import { isCloakBrowserReadyForAccount, useCloakBrowserState } from "./cloakbrowser-store";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
@@ -19,20 +19,20 @@ import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItem
 import { CustomSelect } from "./components/CustomSelect";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { CloakBrowserSetupDialog } from "./components/CloakBrowserSetupDialog";
-import { CursorExternalLoginDialog } from "./components/CursorExternalLoginDialog";
+import { GrokExternalLoginDialog } from "./components/GrokExternalLoginDialog";
 import { LoginAccountProxyFields } from "./components/LoginAccountEditor";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
 import {
-  deleteCachedCursorQuota,
-  fetchCachedCursorQuota,
-  getCachedCursorQuota,
-  resolveEffectiveCursorQuotaResult,
-  subscribeCachedCursorQuota,
+  deleteCachedGrokQuota,
+  fetchCachedGrokQuota,
+  getCachedGrokQuota,
+  resolveEffectiveGrokQuotaResult,
+  subscribeCachedGrokQuota,
 } from "./quota-pool";
 import "./components/openai-account-cards.css";
-import "./cursor-api-keys.css";
+import "./grok-api-keys.css";
 
-interface CursorApiKeysPanelProps {
+interface GrokApiKeysPanelProps {
   busy?: boolean | undefined;
   revision?: number;
   projects?: readonly SchedulingProjectOption[] | undefined;
@@ -41,22 +41,22 @@ interface CursorApiKeysPanelProps {
 
 type DialogState =
   | { type: "add" }
-  | { type: "edit"; account: CursorApiKeyView }
-  | { type: "delete"; account: CursorApiKeyView }
+  | { type: "edit"; account: GrokApiKeyView }
+  | { type: "delete"; account: GrokApiKeyView }
   | { type: "import" };
 
-type QuotaState = { loading: true } | { loading: false; result: CursorAccountQuotaResult };
+type QuotaState = { loading: true } | { loading: false; result: GrokAccountQuotaResult };
 
 type AccountMenu = { id: string; kind: "web" | "cli" | "more" };
 
-export function CursorApiKeysPanel({
+export function GrokApiKeysPanel({
   busy = false,
   revision = 0,
   projects = [],
   currentProjectPath,
-}: CursorApiKeysPanelProps) {
+}: GrokApiKeysPanelProps) {
   const { t, i18n } = useTranslation();
-  const [accounts, setAccounts] = useState<CursorApiKeyView[]>([]);
+  const [accounts, setAccounts] = useState<GrokApiKeyView[]>([]);
   const [dialog, setDialog] = useState<DialogState>();
   const [authKind, setAuthKind] = useState<"apiKey" | "oauth">("apiKey");
   const [proxyMode, setProxyMode] = useState<OpenAIAccountProxyMode>("system");
@@ -68,16 +68,16 @@ export function CursorApiKeysPanel({
   const [message, setMessage] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [mutating, setMutating] = useState(false);
-  const [externalAccount, setExternalAccount] = useState<CursorApiKeyView>();
+  const [externalAccount, setExternalAccount] = useState<GrokApiKeyView>();
   const [authorizingId, setAuthorizingId] = useState<string>();
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<GrokAccountFilter>("all");
   const [quotas, setQuotas] = useState<Record<string, QuotaState>>({});
   const [, setQuotaCacheVersion] = useState(0);
   const [accountMenu, setAccountMenu] = useState<AccountMenu>();
-  const [clearBrowserAccount, setClearBrowserAccount] = useState<CursorApiKeyView>();
-  const [terminalAccount, setTerminalAccount] = useState<CursorApiKeyView>();
-  const [cloakSetup, setCloakSetup] = useState<{ account: CursorApiKeyView; openAfter: false | "web" | "cli" }>();
+  const [clearBrowserAccount, setClearBrowserAccount] = useState<GrokApiKeyView>();
+  const [terminalAccount, setTerminalAccount] = useState<GrokApiKeyView>();
+  const [cloakSetup, setCloakSetup] = useState<{ account: GrokApiKeyView; openAfter: false | "web" | "cli" }>();
   const { status: cloakStatus, preferences: cloakPreferences } = useCloakBrowserState();
   const disabled = busy || loading || mutating;
   const refreshingQuota = Object.values(quotas).some((quota) => quota.loading);
@@ -92,8 +92,8 @@ export function CursorApiKeysPanel({
     { value: "cliIn", label: t("settings.openaiAccounts.filterCliReady"), count: loginCounts.cliIn },
     { value: "cliOut", label: t("settings.openaiAccounts.filterCliMissing"), count: loginCounts.cliOut },
     { value: "apiKey", label: "API Key", count: loginCounts.all - loginCounts.cliIn - loginCounts.cliOut },
-    { value: "enabled", label: t("settings.cursorApiKeys.stateEnabled"), count: enabledCount },
-    { value: "disabled", label: t("settings.cursorApiKeys.stateDisabled"), count: loginCounts.all - enabledCount },
+    { value: "enabled", label: t("settings.grokApiKeys.stateEnabled"), count: enabledCount },
+    { value: "disabled", label: t("settings.grokApiKeys.stateDisabled"), count: loginCounts.all - enabledCount },
   ];
   const query = searchQuery.trim().toLocaleLowerCase();
   const filteredAccounts = accounts.filter((account) =>
@@ -105,8 +105,8 @@ export function CursorApiKeysPanel({
     let cancelled = false;
     const load = async () => {
       try {
-        if (!window.eco?.listCursorApiKeys) throw new Error(t("settings.cursorApiKeys.unavailable"));
-        const keys = await window.eco.listCursorApiKeys();
+        if (!window.eco?.listGrokApiKeys) throw new Error(t("settings.grokApiKeys.unavailable"));
+        const keys = await window.eco.listGrokApiKeys();
         if (!cancelled) setAccounts(keys);
       } catch (caught) {
         if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught));
@@ -119,7 +119,7 @@ export function CursorApiKeysPanel({
   }, [t, revision]);
 
   useEffect(() => {
-    return subscribeCachedCursorQuota(() => {
+    return subscribeCachedGrokQuota(() => {
       setQuotaCacheVersion((version) => version + 1);
     });
   }, []);
@@ -128,7 +128,7 @@ export function CursorApiKeysPanel({
   useEffect(() => {
     if (!menuOpen) return;
     function dismissMenu(event: PointerEvent) {
-      if (!(event.target instanceof Element) || !event.target.closest(".cursor-api-key-actions")) {
+      if (!(event.target instanceof Element) || !event.target.closest(".grok-api-key-actions")) {
         setAccountMenu(undefined);
       }
     }
@@ -147,7 +147,7 @@ export function CursorApiKeysPanel({
     setError(undefined);
     setMessage(undefined);
     try {
-      if (!window.eco?.listCursorApiKeys) throw new Error(t("settings.cursorApiKeys.unavailable"));
+      if (!window.eco?.listGrokApiKeys) throw new Error(t("settings.grokApiKeys.unavailable"));
       await operation(window.eco);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -184,7 +184,7 @@ export function CursorApiKeysPanel({
   const openAdd = () => {
     setError(undefined);
     setMessage(undefined);
-    setName(`Cursor ${accounts.length + 1}`);
+    setName(`Grok ${accounts.length + 1}`);
     setAuthKind("apiKey");
     setProxyMode("system");
     setProxyUrl("");
@@ -192,7 +192,7 @@ export function CursorApiKeysPanel({
     setDialog({ type: "add" });
   };
 
-  const openEdit = (account: CursorApiKeyView) => {
+  const openEdit = (account: GrokApiKeyView) => {
     setAccountMenu(undefined);
     setError(undefined);
     setMessage(undefined);
@@ -207,7 +207,7 @@ export function CursorApiKeysPanel({
   const save = async () => {
     if (!dialog || (dialog.type !== "add" && dialog.type !== "edit")) return;
     await mutate(async (api) => {
-      const input: CursorApiKeyInput = {
+      const input: GrokApiKeyInput = {
         ...(dialog.type === "edit" ? { id: dialog.account.id } : {}),
         name,
         proxyMode,
@@ -215,7 +215,7 @@ export function CursorApiKeysPanel({
         ...(authKind === "apiKey" && apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         enabled: dialog.type === "edit" ? dialog.account.enabled : true,
       };
-      const updated = await api.saveCursorApiKey({
+      const updated = await api.saveGrokApiKey({
         ...input,
         ...(authKind === "oauth" ? { authKind } : {}),
       });
@@ -228,22 +228,22 @@ export function CursorApiKeysPanel({
   };
 
   const clearQuota = useCallback((id: string) => {
-    deleteCachedCursorQuota(id);
+    deleteCachedGrokQuota(id);
     setQuotas(({ [id]: _removed, ...current }) => current);
   }, []);
 
-  const onExternalConnected = useCallback((account: CursorApiKeyView) => {
+  const onExternalConnected = useCallback((account: GrokApiKeyView) => {
     setAccounts(current => current.map(item => item.id === account.id ? account : item));
     clearQuota(account.id);
   }, [clearQuota]);
 
   const refreshQuota = async (id: string) => {
     setQuotas((current) => ({ ...current, [id]: { loading: true } }));
-    let result: CursorAccountQuotaResult;
+    let result: GrokAccountQuotaResult;
     try {
       const api = window.eco;
-      if (!api) throw new Error(t("settings.cursorApiKeys.unavailable"));
-      result = await fetchCachedCursorQuota(id, (accountId) => api.queryCursorAccountQuota(accountId));
+      if (!api) throw new Error(t("settings.grokApiKeys.unavailable"));
+      result = await fetchCachedGrokQuota(id, (accountId) => api.queryGrokAccountQuota(accountId));
     } catch (failure) {
       if (failure instanceof Error && failure.message) {
         setError(failure.message);
@@ -260,14 +260,14 @@ export function CursorApiKeysPanel({
   };
 
   const openWeb = async (id: string, engine?: AccountWebBrowserEngine) => {
-    await mutate((api) => api.openCursorAccountWeb(id, engine));
+    await mutate((api) => api.openGrokAccountWeb(id, engine));
   };
 
   const authorizeCli = async (id: string) => {
     await mutate(async (api) => {
       setAuthorizingId(id);
       try {
-        const updated = await api.loginCursorOAuth(id);
+        const updated = await api.loginGrokOAuth(id);
         setAccounts((current) => current.map((item) => item.id === id ? updated : item));
         clearQuota(id);
       } finally {
@@ -278,11 +278,11 @@ export function CursorApiKeysPanel({
 
   const importKeys = async () => {
     await mutate(async (api) => {
-      const result = await api.importCursorApiKeys(importText);
+      const result = await api.importGrokApiKeys(importText);
       setDialog(undefined);
       setImportText("");
       setMessage(
-        t("settings.cursorApiKeys.importDone", {
+        t("settings.grokApiKeys.importDone", {
           added: result.added,
           updated: result.updated,
           skipped: result.skipped,
@@ -292,16 +292,16 @@ export function CursorApiKeysPanel({
     });
   };
 
-  const toggle = async (account: CursorApiKeyView) => {
+  const toggle = async (account: GrokApiKeyView) => {
     await mutate(async (api) => {
-      const updated = await api.setCursorApiKeyEnabled(account.id, !account.enabled);
+      const updated = await api.setGrokApiKeyEnabled(account.id, !account.enabled);
       setAccounts((current) => current.map((item) => (item.id === updated.id ? updated : item)));
     });
   };
 
-  const remove = async (account: CursorApiKeyView) => {
+  const remove = async (account: GrokApiKeyView) => {
     await mutate(async (api) => {
-      await api.deleteCursorApiKey(account.id);
+      await api.deleteGrokApiKey(account.id);
       setAccounts((current) => current.filter((item) => item.id !== account.id));
       clearQuota(account.id);
       setDialog(undefined);
@@ -309,10 +309,10 @@ export function CursorApiKeysPanel({
   };
 
   return (
-    <section className="codex-accounts-panel providers-list-section cursor-api-keys-panel">
+    <section className="codex-accounts-panel providers-list-section grok-api-keys-panel">
       <div className="codex-accounts-hero">
         <div className="codex-accounts-heading">
-          <h2>{t("settings.cursorApiKeys.title")}</h2>
+          <h2>{t("settings.grokApiKeys.title")}</h2>
         </div>
         <div className="codex-account-header-actions">
           <button type="button" className="codex-action-secondary"
@@ -323,14 +323,14 @@ export function CursorApiKeysPanel({
           </button>
           <button type="button" className="codex-action-secondary" disabled={disabled} onClick={() => { setError(undefined); setMessage(undefined); setDialog({ type: "import" }); }}>
             <Upload size={14} />
-            {t("settings.cursorApiKeys.import")}
+            {t("settings.grokApiKeys.import")}
           </button>
           <button type="button" className="settings-primary-button" disabled={disabled} onClick={openAdd}>
             <Plus size={15} />
-            {t("settings.cursorApiKeys.add")}
+            {t("settings.grokApiKeys.add")}
           </button>
         </div>
-        <p className="codex-accounts-description">{t("settings.cursorApiKeys.description")}</p>
+        <p className="codex-accounts-description">{t("settings.grokApiKeys.description")}</p>
       </div>
 
       {error && !dialog ? <div className="codex-account-sync-error" role="alert">{error}</div> : null}
@@ -339,8 +339,8 @@ export function CursorApiKeysPanel({
       <div className="codex-accounts-toolbar account-login-summary">
         <span>{t("settings.openaiAccounts.accountCount", { count: loginCounts.all })}</span>
         <span>{t("settings.openaiAccounts.cliSignedInCount", { total: loginCounts.cliIn })}</span>
-        <span>{t("settings.cursorApiKeys.enabledCount", { count: enabledCount })}</span>
-        <span>{t("settings.cursorApiKeys.webStatusUnavailable")}</span>
+        <span>{t("settings.grokApiKeys.enabledCount", { count: enabledCount })}</span>
+        <span>{t("settings.grokApiKeys.webStatusUnavailable")}</span>
       </div>
       <AccountListFilterControls
         value={statusFilter}
@@ -351,13 +351,13 @@ export function CursorApiKeysPanel({
       />
 
       {loading ? (
-        <div className="codex-empty-state" role="status"><Loader2 size={20} className="mcp-spin" /><p>{t("settings.cursorApiKeys.loading")}</p></div>
+        <div className="codex-empty-state" role="status"><Loader2 size={20} className="mcp-spin" /><p>{t("settings.grokApiKeys.loading")}</p></div>
       ) : accounts.length === 0 ? (
         <div className="codex-empty-state">
           <KeyRound size={22} />
-          <strong>{t("settings.cursorApiKeys.empty")}</strong>
-          <p>{t("settings.cursorApiKeys.emptyHint")}</p>
-          <button type="button" className="settings-primary-button" disabled={disabled} onClick={openAdd}><Plus size={14} />{t("settings.cursorApiKeys.add")}</button>
+          <strong>{t("settings.grokApiKeys.empty")}</strong>
+          <p>{t("settings.grokApiKeys.emptyHint")}</p>
+          <button type="button" className="settings-primary-button" disabled={disabled} onClick={openAdd}><Plus size={14} />{t("settings.grokApiKeys.add")}</button>
         </div>
       ) : filteredAccounts.length === 0 ? (
         <div className="codex-empty-state">
@@ -369,15 +369,15 @@ export function CursorApiKeysPanel({
           {filteredAccounts.map((account) => {
             const quotaState = quotas[account.id];
             const quotaLoading = quotaState?.loading === true;
-            const quotaResult = resolveEffectiveCursorQuotaResult(
-              quotaState?.loading === false ? quotaState.result : getCachedCursorQuota(account.id),
+            const quotaResult = resolveEffectiveGrokQuotaResult(
+              quotaState?.loading === false ? quotaState.result : getCachedGrokQuota(account.id),
               account.quota,
             );
             const quota = quotaResult?.ok ? quotaResult.quota : undefined;
             const quotaError = !quotaLoading && quotaResult?.ok === false
               ? quotaResult.code === "quotaHttpError"
-                ? t("settings.cursorApiKeys.quotaHttpError", { status: quotaResult.status })
-                : t(`settings.cursorApiKeys.${quotaResult.code}`)
+                ? t("settings.grokApiKeys.quotaHttpError", { status: quotaResult.status })
+                : t(`settings.grokApiKeys.${quotaResult.code}`)
               : undefined;
             const usesOAuth = account.oauthExpiresAt !== undefined;
             const canRefreshQuota = usesOAuth && account.enabled && account.oauthExpiresAt !== 0;
@@ -385,14 +385,14 @@ export function CursorApiKeysPanel({
             const statusTone = !account.enabled ? "danger" : expired ? "warning" : "ready";
             const cliLabel = usesOAuth ? "CLI" : "API Key";
             const cliStatus = !usesOAuth
-              ? t(account.enabled ? "settings.cursorApiKeys.stateEnabled" : "settings.cursorApiKeys.stateDisabled")
+              ? t(account.enabled ? "settings.grokApiKeys.stateEnabled" : "settings.grokApiKeys.stateDisabled")
               : t(account.oauthExpiresAt === 0
-                ? "settings.cursorApiKeys.oauthNotAuthorized"
-                : expired ? "settings.cursorApiKeys.oauthExpired" : "settings.cursorApiKeys.oauthAuthorized");
+                ? "settings.grokApiKeys.oauthNotAuthorized"
+                : expired ? "settings.grokApiKeys.oauthExpired" : "settings.grokApiKeys.oauthAuthorized");
             const moreLabel = t("settings.openaiAccounts.moreActionsAria", { name: account.name });
             const menu = accountMenu?.id === account.id ? accountMenu.kind : undefined;
             return (
-              <article className={`codex-account-card cursor-api-key-card${account.enabled ? "" : " is-disabled"}${menu ? " has-open-popover" : ""}`} key={account.id}>
+              <article className={`codex-account-card grok-api-key-card${account.enabled ? "" : " is-disabled"}${menu ? " has-open-popover" : ""}`} key={account.id}>
                 <div className="codex-account-card-main">
                   <div className="codex-account-avatar" aria-hidden="true"><KeyRound size={16} /></div>
                   <div className="codex-account-identity">
@@ -400,18 +400,18 @@ export function CursorApiKeysPanel({
                       <strong title={account.name}>{account.name}</strong>
                       {quota ? <span className="codex-account-plan">{quota.planType}</span> : null}
                     </div>
-                    <span className="cursor-api-key-preview">
+                    <span className="grok-api-key-preview">
                       {account.oauthExpiresAt === undefined
                         ? account.apiKeyPreview
                         : account.oauthExpiresAt === 0
-                          ? t("settings.cursorApiKeys.oauthNotAuthorized")
+                          ? t("settings.grokApiKeys.oauthNotAuthorized")
                           : account.oauthExpiresAt <= now
-                            ? t("settings.cursorApiKeys.oauthExpired")
-                            : t("settings.cursorApiKeys.oauthExpires", { date: new Date(account.oauthExpiresAt).toLocaleDateString() })}
+                            ? t("settings.grokApiKeys.oauthExpired")
+                            : t("settings.grokApiKeys.oauthExpires", { date: new Date(account.oauthExpiresAt).toLocaleDateString() })}
                     </span>
                   </div>
                   <div
-                    className="codex-account-header-actions cursor-api-key-actions"
+                    className="codex-account-header-actions grok-api-key-actions"
                     onBlur={(event) => {
                       if (menu && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
                         setAccountMenu(undefined);
@@ -442,13 +442,13 @@ export function CursorApiKeysPanel({
                           <AccountStatusPopover aria-label="Web">
                             <div className="codex-account-status-popover-header">
                               <span>Web</span>
-                              <strong>{t("settings.cursorApiKeys.webStatusUnavailable")}</strong>
+                              <strong>{t("settings.grokApiKeys.webStatusUnavailable")}</strong>
                             </div>
                             <AccountWebEngineMenuItems
-                              provider="cursor"
+                              provider="grok"
                               accountId={account.id}
                               allowBuiltin={false}
-                              openLabel={t("settings.cursorApiKeys.openWeb")}
+                              openLabel={t("settings.grokApiKeys.openWeb")}
                               disabled={disabled}
                               onOpen={(engine) => void openWeb(account.id, engine)}
                               onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter: openAfter ? "web" : false })}
@@ -469,7 +469,7 @@ export function CursorApiKeysPanel({
                             <div className="codex-account-status-popover-header">
                               <span>{cliLabel}</span>
                               <strong className={`is-${statusTone}`}><i />{cliStatus}
-                                {usesOAuth && !account.enabled ? " · " + t("settings.cursorApiKeys.stateDisabled") : ""}
+                                {usesOAuth && !account.enabled ? " · " + t("settings.grokApiKeys.stateDisabled") : ""}
                               </strong>
                             </div>
                             {account.enabled && account.oauthExpiresAt !== 0 && !expired ? (
@@ -494,7 +494,7 @@ export function CursorApiKeysPanel({
                                 className={`codex-account-status-item${!account.enabled || account.oauthExpiresAt === 0 || expired ? " is-primary" : ""}`}
                                 disabled={disabled}
                                 onClick={() => {
-                                  if (!isCloakBrowserReadyForAccount(cloakStatus, cloakPreferences, "cursor", account.id)) {
+                                  if (!isCloakBrowserReadyForAccount(cloakStatus, cloakPreferences, "grok", account.id)) {
                                     setCloakSetup({ account, openAfter: "cli" });
                                     return;
                                   }
@@ -502,7 +502,7 @@ export function CursorApiKeysPanel({
                                 }}
                               >
                                 <Shield size={14} />
-                                <span>{t(account.oauthExpiresAt === 0 ? "settings.cursorApiKeys.oauthLogin" : "settings.cursorApiKeys.oauthRelogin")}</span>
+                                <span>{t(account.oauthExpiresAt === 0 ? "settings.grokApiKeys.oauthLogin" : "settings.grokApiKeys.oauthRelogin")}</span>
                               </button>
                             ) : (
                               <button
@@ -513,7 +513,7 @@ export function CursorApiKeysPanel({
                                 onClick={() => openEdit(account)}
                               >
                                 <KeyRound size={14} />
-                                <span>{t("settings.cursorApiKeys.edit")}</span>
+                                <span>{t("settings.grokApiKeys.edit")}</span>
                               </button>
                             )}
                             {usesOAuth && (
@@ -526,7 +526,7 @@ export function CursorApiKeysPanel({
                             <button type="button" role="menuitem" className="codex-account-status-item"
                               disabled={disabled} onClick={() => void toggle(account)}>
                               <Power size={14} />
-                              <span>{t(account.enabled ? "settings.cursorApiKeys.disable" : "settings.cursorApiKeys.enabled")}</span>
+                              <span>{t(account.enabled ? "settings.grokApiKeys.disable" : "settings.grokApiKeys.enabled")}</span>
                             </button>
                           </AccountStatusPopover>
                         ) : null}
@@ -568,7 +568,7 @@ export function CursorApiKeysPanel({
                               onClick={() => openEdit(account)}
                             >
                               <Pencil size={14} />
-                              {t("settings.cursorApiKeys.edit")}
+                              {t("settings.grokApiKeys.edit")}
                             </button>
                             <button type="button" role="menuitem" className="codex-account-actions-menu-item"
                               disabled={disabled} onClick={() => setClearBrowserAccount(account)}>
@@ -585,7 +585,7 @@ export function CursorApiKeysPanel({
                               }}
                             >
                               <Trash2 size={14} />
-                              {t("settings.cursorApiKeys.delete")}
+                              {t("settings.grokApiKeys.delete")}
                             </button>
                           </div>
                         ) : null}
@@ -597,7 +597,7 @@ export function CursorApiKeysPanel({
                   <div className="codex-account-quotas">
                     <AccountQuotaSummary windows={quota?.buckets.map(({ kind, usedPercent }) => ({
                       id: kind,
-                      label: t(`settings.cursorApiKeys.quotaBucket.${kind}`),
+                      label: t(`settings.grokApiKeys.quotaBucket.${kind}`),
                       usedPercent,
                       resetAt: quota.resetAt,
                     }))} fetchedAt={quota?.fetchedAt} loading={quotaLoading} error={quotaError} showIdle={false} />
@@ -628,54 +628,54 @@ export function CursorApiKeysPanel({
       )}
 
       {externalAccount && createPortal(
-        <CursorExternalLoginDialog account={externalAccount} onClose={() => setExternalAccount(undefined)} onConnected={onExternalConnected} />,
+        <GrokExternalLoginDialog account={externalAccount} onClose={() => setExternalAccount(undefined)} onConnected={onExternalConnected} />,
         document.body,
       )}
 
       {dialog ? createPortal(
         <div className="settings-modal-backdrop">
           <button type="button" className="settings-modal-backdrop-close" aria-label={t("common.close")} disabled={mutating} onClick={closeDialog} tabIndex={-1} />
-          <div className="settings-modal settings-modal-provider-editor cursor-api-key-modal" role="dialog" aria-modal="true" aria-labelledby="cursor-api-key-dialog-title">
+          <div className="settings-modal settings-modal-provider-editor grok-api-key-modal" role="dialog" aria-modal="true" aria-labelledby="grok-api-key-dialog-title">
             <header className="settings-modal-header">
-              <h2 className="settings-modal-title" id="cursor-api-key-dialog-title">
+              <h2 className="settings-modal-title" id="grok-api-key-dialog-title">
                 {dialog.type === "import"
-                  ? t("settings.cursorApiKeys.importTitle")
+                  ? t("settings.grokApiKeys.importTitle")
                   : dialog.type === "delete"
-                    ? t("settings.cursorApiKeys.delete")
+                    ? t("settings.grokApiKeys.delete")
                   : dialog.type === "edit"
-                    ? t("settings.cursorApiKeys.editTitle")
-                    : t("settings.cursorApiKeys.addTitle")}
+                    ? t("settings.grokApiKeys.editTitle")
+                    : t("settings.grokApiKeys.addTitle")}
               </h2>
               <button type="button" className="mcp-icon-button" aria-label={t("common.close")} disabled={mutating} onClick={closeDialog}>
                 <X size={17} />
               </button>
             </header>
             {dialog.type === "delete" ? (
-              <div className="settings-modal-body"><p>{t("settings.cursorApiKeys.deleteConfirm", { name: dialog.account.name })}</p></div>
+              <div className="settings-modal-body"><p>{t("settings.grokApiKeys.deleteConfirm", { name: dialog.account.name })}</p></div>
             ) : dialog.type === "import" ? (
               <div className="settings-modal-body">
-                <p className="cursor-api-key-import-hint">{t("settings.cursorApiKeys.importHint")}</p>
+                <p className="grok-api-key-import-hint">{t("settings.grokApiKeys.importHint")}</p>
                 <textarea
-                  className="mcp-field-input mcp-field-textarea cursor-api-key-import-textarea"
+                  className="mcp-field-input mcp-field-textarea grok-api-key-import-textarea"
                   rows={8}
                   value={importText}
-                  placeholder={t("settings.cursorApiKeys.importPlaceholder")}
+                  placeholder={t("settings.grokApiKeys.importPlaceholder")}
                   disabled={disabled}
-                  aria-label={t("settings.cursorApiKeys.importTitle")}
+                  aria-label={t("settings.grokApiKeys.importTitle")}
                   spellCheck={false}
                   onChange={(event) => setImportText(event.target.value)}
                   autoFocus
                 />
               </div>
             ) : (
-              <div className="settings-modal-body cursor-api-key-fields">
+              <div className="settings-modal-body grok-api-key-fields">
                 <label className="mcp-field">
-                  <span className="mcp-field-label">{t("settings.cursorApiKeys.name")}</span>
-                  <input className="mcp-field-input" value={name} placeholder={t("settings.cursorApiKeys.namePlaceholder")} disabled={disabled} onChange={(event) => setName(event.target.value)} autoFocus />
+                  <span className="mcp-field-label">{t("settings.grokApiKeys.name")}</span>
+                  <input className="mcp-field-input" value={name} placeholder={t("settings.grokApiKeys.namePlaceholder")} disabled={disabled} onChange={(event) => setName(event.target.value)} autoFocus />
                 </label>
                 {dialog.type === "add" ? (
                   <label className="mcp-field">
-                    <span className="mcp-field-label">{t("settings.cursorApiKeys.authMethod")}</span>
+                    <span className="mcp-field-label">{t("settings.grokApiKeys.authMethod")}</span>
                     <CustomSelect className="mcp-field-input" value={authKind} disabled={disabled} onChange={(event) => setAuthKind(event.target.value === "oauth" ? "oauth" : "apiKey")}>
                       <option value="apiKey">API Key</option>
                       <option value="oauth">OAuth</option>
@@ -685,21 +685,21 @@ export function CursorApiKeysPanel({
                 <LoginAccountProxyFields mode={proxyMode} proxyUrl={proxyUrl} onModeChange={setProxyMode}
                   onProxyUrlChange={setProxyUrl} disabled={disabled} />
                 {authKind === "oauth" ? (
-                  <p className="mcp-field-hint">{t("settings.cursorApiKeys.oauthHint")}</p>
+                  <p className="mcp-field-hint">{t("settings.grokApiKeys.oauthHint")}</p>
                 ) : <label className="mcp-field">
-                  <span className="mcp-field-label">{t("settings.cursorApiKeys.value")}</span>
-                  <input className="mcp-field-input" type="password" autoComplete="off" value={apiKey} placeholder={dialog.type === "edit" ? dialog.account.apiKeyPreview : t("settings.cursorApiKeys.valuePlaceholder")} disabled={disabled} onChange={(event) => setApiKey(event.target.value)} />
-                  {dialog.type === "edit" ? <span className="mcp-field-hint">{t("settings.cursorApiKeys.keepExisting")}</span> : null}
+                  <span className="mcp-field-label">{t("settings.grokApiKeys.value")}</span>
+                  <input className="mcp-field-input" type="password" autoComplete="off" value={apiKey} placeholder={dialog.type === "edit" ? dialog.account.apiKeyPreview : t("settings.grokApiKeys.valuePlaceholder")} disabled={disabled} onChange={(event) => setApiKey(event.target.value)} />
+                  {dialog.type === "edit" ? <span className="mcp-field-hint">{t("settings.grokApiKeys.keepExisting")}</span> : null}
                 </label>}
               </div>
             )}
-            {error ? <p className="settings-form-error cursor-api-key-dialog-error" role="alert">{error}</p> : null}
+            {error ? <p className="settings-form-error grok-api-key-dialog-error" role="alert">{error}</p> : null}
             <footer className="settings-modal-footer">
               <button type="button" className="settings-modal-cancel" disabled={mutating} onClick={closeDialog}>{t("common.cancel")}</button>
               {dialog.type === "delete" ? (
-                <button type="button" className="plan-button cursor-api-key-delete-button" disabled={disabled} onClick={() => void remove(dialog.account)}>{t("settings.cursorApiKeys.delete")}</button>
+                <button type="button" className="plan-button grok-api-key-delete-button" disabled={disabled} onClick={() => void remove(dialog.account)}>{t("settings.grokApiKeys.delete")}</button>
               ) : dialog.type === "import" ? (
-                <button type="button" className="plan-button primary" disabled={disabled || !importText.trim()} onClick={() => void importKeys()}>{mutating ? <Loader2 size={14} className="mcp-spin" /> : null}{t("settings.cursorApiKeys.import")}</button>
+                <button type="button" className="plan-button primary" disabled={disabled || !importText.trim()} onClick={() => void importKeys()}>{mutating ? <Loader2 size={14} className="mcp-spin" /> : null}{t("settings.grokApiKeys.import")}</button>
               ) : (
                 <button type="button" className="plan-button primary" disabled={disabled || !name.trim() || (proxyMode === "manual" && !proxyUrl.trim()) || (authKind === "apiKey" && !apiKey.trim() && dialog.type === "add")} onClick={() => void save()}>{mutating ? <Loader2 size={14} className="mcp-spin" /> : null}{t("common.save")}</button>
               )}
@@ -707,11 +707,11 @@ export function CursorApiKeysPanel({
           </div>
         </div>, document.body,
       ) : null}
-      {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="cursor" account={clearBrowserAccount}
+      {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="grok" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} />}
       {terminalAccount && (
         <AccountTerminalDialog
-          provider="cursor"
+          provider="grok"
           account={terminalAccount}
           projects={projects}
           currentProjectPath={currentProjectPath}
@@ -720,7 +720,7 @@ export function CursorApiKeysPanel({
       )}
       {cloakSetup && (
         <CloakBrowserSetupDialog
-          provider="cursor"
+          provider="grok"
           account={cloakSetup.account}
           onClose={() => setCloakSetup(undefined)}
           onReadyToOpen={

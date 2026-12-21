@@ -1,4 +1,4 @@
-import type { AntigravityAccountView, CursorApiKeyView } from "../shared/ipc";
+import type { AntigravityAccountView, GrokApiKeyView } from "../shared/ipc";
 
 export const ACCOUNT_LOGIN_FILTERS = [
   { value: "all", labelKey: "settings.openaiAccounts.filterAll" },
@@ -50,7 +50,7 @@ export function antigravityAccountLoginState(
 }
 
 export function grokAccountLoginState(
-  account: Pick<CursorApiKeyView, "oauthExpiresAt">,
+  account: Pick<GrokApiKeyView, "oauthExpiresAt">,
   now: number,
 ): AccountLoginState {
   // The dashboard opens in an isolated browser, but does not report a sign-in state.
@@ -62,7 +62,7 @@ export function grokAccountLoginState(
 }
 
 export function matchesGrokAccountFilter(
-  account: Pick<CursorApiKeyView, "oauthExpiresAt" | "enabled">,
+  account: Pick<GrokApiKeyView, "oauthExpiresAt" | "enabled">,
   filter: GrokAccountFilter,
   now: number,
 ): boolean {

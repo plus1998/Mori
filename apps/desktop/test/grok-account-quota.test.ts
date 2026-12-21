@@ -6,7 +6,7 @@ import {
   buildEphemeralGrokAuthJson,
   parseGrokCliUsageJson,
   queryGrokCliAccountQuota,
-} from "../src/main/cursor-account-quota";
+} from "../src/main/grok-account-quota";
 
 describe("Grok CLI usage --json quota", () => {
   const resetsAt = "2026-12-16T15:49:23Z";

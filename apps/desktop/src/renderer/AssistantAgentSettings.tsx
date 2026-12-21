@@ -47,35 +47,35 @@ function useAgentOptions(settings?: MoriAssistantSettings) {
   const [agyModels, setAgyModels] = useState<import("../shared/acp-model-vendor").AcpModelOption[]>([]);
   const [agyError, setAgyError] = useState("");
 
-  const [cursorAccounts, setCursorAccounts] = useState<import("../shared/ipc").CursorApiKeyView[]>([]);
-  const [cursorModels, setCursorModels] = useState<import("../shared/ipc").CursorModelOption[]>([]);
-  const [cursorError, setCursorError] = useState("");
-  const needsCursor = settings?.agent === "cursor" || settings?.subtaskAgent === "cursor";
+  const [grokAccounts, setGrokAccounts] = useState<import("../shared/ipc").GrokApiKeyView[]>([]);
+  const [grokModels, setGrokModels] = useState<import("../shared/ipc").GrokModelOption[]>([]);
+  const [grokError, setGrokError] = useState("");
+  const needsGrok = settings?.agent === "grok" || settings?.subtaskAgent === "grok";
   useEffect(() => {
-    if (!needsCursor) return;
+    if (!needsGrok) return;
     let live = true;
-    setCursorError("");
-    setCursorModels([]);
+    setGrokError("");
+    setGrokModels([]);
     void (async () => {
-      const accounts = await desktopApi().listCursorApiKeys();
+      const accounts = await desktopApi().listGrokApiKeys();
       if (!live) return;
-      setCursorAccounts(accounts.filter((a) => a.enabled));
-      if (!settings?.cursorAccountId) return;
+      setGrokAccounts(accounts.filter((a) => a.enabled));
+      if (!settings?.grokAccountId) return;
       if (
         !accounts.some(
-          (a) => a.id === settings.cursorAccountId && a.enabled && a.updatedAt === settings.cursorVersion,
+          (a) => a.id === settings.grokAccountId && a.enabled && a.updatedAt === settings.grokVersion,
         )
       )
         throw new Error("Grok 账号已变更，请重新选择。");
-      const models = await desktopApi().listCursorModels(settings.cursorAccountId);
-      if (live) setCursorModels(models);
+      const models = await desktopApi().listGrokModels(settings.grokAccountId);
+      if (live) setGrokModels(models);
     })().catch((error) => {
-      if (live) setCursorError(String(error));
+      if (live) setGrokError(String(error));
     });
     return () => {
       live = false;
     };
-  }, [needsCursor, settings?.cursorAccountId, settings?.cursorVersion]);
+  }, [needsGrok, settings?.grokAccountId, settings?.grokVersion]);
   const needsAgy = settings?.agent === "antigravity" || settings?.subtaskAgent === "antigravity";
   const needsSdk = [settings?.agent, settings?.subtaskAgent].some((a) => a === "pi" || a === "claude");
   const needsModelSettings = needsSdk || settings?.agent === "codex" || settings?.subtaskAgent === "codex";
@@ -114,15 +114,15 @@ function useAgentOptions(settings?: MoriAssistantSettings) {
     agyAccounts,
     agyModels,
     agyError,
-    needsCursor,
-    cursorAccounts,
-    cursorModels,
-    cursorError,
+    needsGrok,
+    grokAccounts,
+    grokModels,
+    grokError,
     needsSdk,
     needsModelSettings,
     invalid:
-      (needsCursor &&
-        (!settings?.cursorAccountId || !cursorModels.some((m) => m.id === settings.cursorModel))) ||
+      (needsGrok &&
+        (!settings?.grokAccountId || !grokModels.some((m) => m.id === settings.grokModel))) ||
       (needsSdk && settings?.modelSource !== "custom") ||
       (needsAgy && (!settings?.agyAccountId || !agyModels.some((m) => m.id === settings.agyModel))),
   };
@@ -145,10 +145,10 @@ export function AssistantAgentSettings({
     agyAccounts,
     agyModels,
     agyError,
-    needsCursor,
-    cursorAccounts,
-    cursorModels,
-    cursorError,
+    needsGrok,
+    grokAccounts,
+    grokModels,
+    grokError,
     needsSdk,
   } = options;
   const { editor, setEditor } = options;
@@ -170,28 +170,28 @@ export function AssistantAgentSettings({
             {agentChoices()}
           </SettingsSelect>
         </div>
-        {(needsAgy || needsCursor) && (
+        {(needsAgy || needsGrok) && (
           <div className="ma-fields">
             <div className="ma-hint">{t("moriUi.assistant.acpHint")}</div>
-            {needsCursor && (
+            {needsGrok && (
               <>
                 <label>
                   {t("moriUi.assistant.grokAccount")}
                   <SettingsSelect
                     value={
-                      cursorAccounts.find(
-                        (a) => a.id === settings.cursorAccountId && a.updatedAt === settings.cursorVersion,
+                      grokAccounts.find(
+                        (a) => a.id === settings.grokAccountId && a.updatedAt === settings.grokVersion,
                       )?.id ?? ""
                     }
                     onChange={(event) => {
-                      const account = cursorAccounts.find((a) => a.id === event.target.value);
-                      patch("cursorAccountId", account?.id ?? "");
-                      patch("cursorVersion", account?.updatedAt ?? "");
-                      patch("cursorModel", "");
+                      const account = grokAccounts.find((a) => a.id === event.target.value);
+                      patch("grokAccountId", account?.id ?? "");
+                      patch("grokVersion", account?.updatedAt ?? "");
+                      patch("grokModel", "");
                     }}
                   >
                     <option value="">{t("moriUi.assistant.availableAccount")}</option>
-                    {cursorAccounts.map((a) => (
+                    {grokAccounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
                       </option>
@@ -201,18 +201,18 @@ export function AssistantAgentSettings({
                 <label>
                   {t("moriUi.assistant.grokModel")}
                   <SettingsSelect
-                    value={settings.cursorModel}
-                    onChange={(event) => patch("cursorModel", event.target.value)}
+                    value={settings.grokModel}
+                    onChange={(event) => patch("grokModel", event.target.value)}
                   >
                     <option value="">{t("moriUi.assistant.selectModel")}</option>
-                    {cursorModels.map((m) => (
+                    {grokModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.displayName}
                       </option>
                     ))}
                   </SettingsSelect>
                 </label>
-                {cursorError && <p role="alert">{cursorError}</p>}
+                {grokError && <p role="alert">{grokError}</p>}
               </>
             )}
             {needsAgy && (
@@ -370,14 +370,14 @@ const agentNames = {
   codex: "Codex",
   pi: "Pi",
   claude: "Claude Code",
-  cursor: "Grok",
+  grok: "Grok",
   antigravity: "Antigravity",
 };
 const steeringHint = {
   codex: "运行中可追加要求，可确认分身是否已读取。",
   pi: "运行中可追加要求，仅确认送达。",
   claude: "运行中无法插话，结束后可新建关联任务。",
-  cursor: "运行中无法插话，结束后可新建关联任务。",
+  grok: "运行中无法插话，结束后可新建关联任务。",
   antigravity: "支持实验性插话，暂时无法确认是否已读取。",
 };
 function agentChoices() {
@@ -416,7 +416,7 @@ function WorkerProfiles({
     setEditor(undefined);
   }
   const agy = draft.agent === "antigravity";
-  const cursor = draft.agent === "cursor";
+  const grok = draft.agent === "grok";
   const acp = useAgentOptions({
     ...settings,
     agent: draft.agent,
@@ -424,15 +424,15 @@ function WorkerProfiles({
     agyAccountId: agy ? (draft.accountId ?? "") : "",
     agyGeneration: draft.generation ?? "",
     agyModel: draft.model,
-    cursorAccountId: cursor ? (draft.accountId ?? "") : "",
-    cursorVersion: draft.generation ?? "",
-    cursorModel: draft.model,
+    grokAccountId: grok ? (draft.accountId ?? "") : "",
+    grokVersion: draft.generation ?? "",
+    grokModel: draft.model,
   });
-  const accounts = agy ? acp.agyAccounts : cursor ? acp.cursorAccounts : snapshot.accounts;
+  const accounts = agy ? acp.agyAccounts : grok ? acp.grokAccounts : snapshot.accounts;
   const models = agy
     ? acp.agyModels.map((m) => ({ id: m.id, label: m.displayName }))
-    : cursor
-      ? acp.cursorModels.map((m) => ({ id: m.id, label: m.displayName }))
+    : grok
+      ? acp.grokModels.map((m) => ({ id: m.id, label: m.displayName }))
       : (snapshot.customProviders.find((p) => p.id === draft.providerId)?.models ?? []);
   const name = draft.name.trim();
   const nameError = !name
@@ -529,8 +529,8 @@ function WorkerProfiles({
                       ? (acp.agyAccounts.find(
                           (a) => a.id === draft.accountId && a.loginGeneration === draft.generation,
                         )?.id ?? "")
-                      : cursor
-                        ? (acp.cursorAccounts.find(
+                      : grok
+                        ? (acp.grokAccounts.find(
                             (a) => a.id === draft.accountId && a.updatedAt === draft.generation,
                           )?.id ?? "")
                         : (draft.accountId ?? "")
@@ -539,8 +539,8 @@ function WorkerProfiles({
                     const id = e.target.value;
                     const generation = agy
                       ? acp.agyAccounts.find((a) => a.id === id)?.loginGeneration
-                      : cursor
-                        ? acp.cursorAccounts.find((a) => a.id === id)?.updatedAt
+                      : grok
+                        ? acp.grokAccounts.find((a) => a.id === id)?.updatedAt
                         : undefined;
                     set({ ...draft, accountId: id, model: "", ...(generation ? { generation } : {}) });
                   }}
@@ -590,8 +590,8 @@ function WorkerProfiles({
           {draft.modelSource === "chatgpt" && accounts.length === 0 && (
             <div className="ma-hint">{t("moriUi.assistant.loginHint")}</div>
           )}
-          {((agy && acp.agyError) || (cursor && acp.cursorError)) && (
-            <p role="alert">{agy ? acp.agyError : acp.cursorError}</p>
+          {((agy && acp.agyError) || (grok && acp.grokError)) && (
+            <p role="alert">{agy ? acp.agyError : acp.grokError}</p>
           )}
           <div className="ma-actions">
             <SettingsButton variant="ghost" onClick={closeEditor}>

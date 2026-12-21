@@ -1,3 +1,4 @@
+import { migrateGrokOperator } from "./grok-migration";
 import { KnowledgeIndex, knowledgeScope } from "./knowledge-index";
 import { prepareKnowledge } from "./knowledge-chunks";
 import type { ResolveEmbeddingProvider } from "./embedding-client";
@@ -128,7 +129,7 @@ export interface SaveProjectProfileInput {
   defaultModelId?: string | null;
   defaultAccountId?: string | null;
   defaultAntigravityAccountId?: string | null;
-  defaultCursorAccountId?: string | null;
+  defaultGrokAccountId?: string | null;
   defaultBashReviewMode?: BashReviewMode | null;
   boundChatIds?: string[];
   useWorktreeForIm?: boolean;
@@ -190,7 +191,7 @@ interface ProjectProfileRow {
   default_model_id: string | null;
   default_account_id: string | null;
   default_antigravity_account_id: string | null;
-  default_cursor_account_id: string | null;
+  default_grok_account_id: string | null;
   default_bash_review_mode: string | null;
   bound_chat_ids_json: string;
   use_worktree_for_im: number;
@@ -955,8 +956,11 @@ export class OperatorStore {
     if (!projectCols.has("default_antigravity_account_id")) {
       this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_antigravity_account_id TEXT");
     }
-    if (!projectCols.has("default_cursor_account_id")) {
-      this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_cursor_account_id TEXT");
+    migrateGrokOperator(this.db);
+    if (!projectCols.has("default_grok_account_id")) {
+      this.db.exec(projectCols.has("default_cursor_account_id")
+        ? "ALTER TABLE project_profiles RENAME COLUMN default_cursor_account_id TO default_grok_account_id"
+        : "ALTER TABLE project_profiles ADD COLUMN default_grok_account_id TEXT");
     }
     if (!projectCols.has("default_bash_review_mode")) {
       this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_bash_review_mode TEXT");
@@ -1626,10 +1630,10 @@ export class OperatorStore {
       input.defaultAntigravityAccountId === undefined
         ? (existing?.defaultAntigravityAccountId ?? null)
         : input.defaultAntigravityAccountId;
-    const defaultCursorAccountId =
-      input.defaultCursorAccountId === undefined
-        ? (existing?.defaultCursorAccountId ?? null)
-        : input.defaultCursorAccountId;
+    const defaultGrokAccountId =
+      input.defaultGrokAccountId === undefined
+        ? (existing?.defaultGrokAccountId ?? null)
+        : input.defaultGrokAccountId;
     const defaultBashReviewMode =
       input.defaultBashReviewMode === undefined
         ? (existing?.defaultBashReviewMode ?? null)
@@ -1650,7 +1654,7 @@ export class OperatorStore {
           `INSERT INTO project_profiles(
             project_path, display_name, aliases_json, description, tech_stack, default_branch,
             default_core_kind, default_provider_id, default_model_id,
-            default_account_id, default_antigravity_account_id, default_cursor_account_id, default_bash_review_mode,
+            default_account_id, default_antigravity_account_id, default_grok_account_id, default_bash_review_mode,
             bound_chat_ids_json, use_worktree_for_im, enabled_for_operator, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(project_path) DO UPDATE SET
@@ -1664,7 +1668,7 @@ export class OperatorStore {
             default_model_id = excluded.default_model_id,
             default_account_id = excluded.default_account_id,
             default_antigravity_account_id = excluded.default_antigravity_account_id,
-            default_cursor_account_id = excluded.default_cursor_account_id,
+            default_grok_account_id = excluded.default_grok_account_id,
             default_bash_review_mode = excluded.default_bash_review_mode,
             bound_chat_ids_json = excluded.bound_chat_ids_json,
             use_worktree_for_im = excluded.use_worktree_for_im,
@@ -1683,7 +1687,7 @@ export class OperatorStore {
           defaultModelId,
           defaultAccountId,
           defaultAntigravityAccountId,
-          defaultCursorAccountId,
+          defaultGrokAccountId,
           defaultBashReviewMode,
           JSON.stringify(boundChatIds),
           Number(useWorktreeForIm),
@@ -1743,8 +1747,8 @@ export class OperatorStore {
       ...(row.default_antigravity_account_id
         ? { defaultAntigravityAccountId: row.default_antigravity_account_id }
         : {}),
-      ...(row.default_cursor_account_id
-        ? { defaultCursorAccountId: row.default_cursor_account_id }
+      ...(row.default_grok_account_id
+        ? { defaultGrokAccountId: row.default_grok_account_id }
         : {}),
       ...(row.default_bash_review_mode && isBashReviewMode(row.default_bash_review_mode)
         ? { defaultBashReviewMode: row.default_bash_review_mode }

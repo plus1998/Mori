@@ -60,7 +60,7 @@ const VENDOR_LABEL_KEYS: Record<AcpModelVendor, I18nKey> = {
 const PANEL_FIXED_HEIGHT = 420;
 
 /**
- * Cursor Harness (ACP) model selection in the composer.
+ * Grok Harness (ACP) model selection in the composer.
  * Mirrors ComposerMainModelPicker: AbovePanel, search, vendor column,
  * account list, and model grid — same interaction as Codex Login.
  */
@@ -137,14 +137,14 @@ export function ComposerAcpModelTrigger({
 
   const grouped = useMemo(() => groupAcpModelsByVendor(models), [models]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const accountTitle = antigravity ? "Antigravity" : t("settings.cursorApiKeys.title");
+  const accountTitle = antigravity ? "Antigravity" : t("settings.grokApiKeys.title");
   const showAccounts = Boolean(onAccountChange && (accounts?.length || selectedAccountId));
   const accountEntries = useMemo(() => {
     const list = [...(accounts ?? [])];
     if (selectedAccountId && !list.some((account) => account.id === selectedAccountId)) {
       list.push({
         id: selectedAccountId,
-        name: t("settings.cursorApiKeys.unavailableAccount"),
+        name: t("settings.grokApiKeys.unavailableAccount"),
         enabled: false,
       });
     }
@@ -199,8 +199,8 @@ export function ComposerAcpModelTrigger({
     ? accountEntries.find((account) => account.id === selectedAccountId)
     : undefined;
   const selectedAccountName = selectedAccountId
-    ? selectedAccount?.name ?? t("settings.cursorApiKeys.unavailableAccount")
-    : t("settings.cursorApiKeys.unavailableAccount");
+    ? selectedAccount?.name ?? t("settings.grokApiKeys.unavailableAccount")
+    : t("settings.grokApiKeys.unavailableAccount");
   const hoverDetails = [
     ...(loading ? [t("settings.acpModel.loading")] : []),
     ...selectedTags,
@@ -355,7 +355,7 @@ export function ComposerAcpModelTrigger({
                             </span>
                             {unavailable ? (
                               <span className="composer-main-model-picker-account-status">
-                                {t("settings.cursorApiKeys.unavailableAccount")}
+                                {t("settings.grokApiKeys.unavailableAccount")}
                               </span>
                             ) : null}
                           </span>
@@ -365,7 +365,7 @@ export function ComposerAcpModelTrigger({
                     })}
                     {!accountEntries.length ? (
                       <p className="composer-main-model-picker-hint">
-                        {t(antigravity ? "settings.antigravityAccounts.empty" : "settings.cursorApiKeys.empty")}
+                        {t(antigravity ? "settings.antigravityAccounts.empty" : "settings.grokApiKeys.empty")}
                       </p>
                     ) : null}
                   </div>

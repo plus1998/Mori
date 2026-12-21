@@ -60,23 +60,23 @@ test("digest changes when workflow or model settings change", () => {
   expect(modelChanged.digest).not.toBe(base.digest);
 });
 
-test("digest ignores acpCursorApiKey plaintext and only tracks presence", () => {
+test("digest ignores acpGrokApiKey plaintext and only tracks presence", () => {
   const withoutKey = computeGlobalSettingsDigest({
     modelSettings: emptyModelSettings,
     workflowSettings: baseWorkflow,
   });
   const withKeyA = computeGlobalSettingsDigest({
     modelSettings: emptyModelSettings,
-    workflowSettings: { ...baseWorkflow, acpCursorApiKey: "sk-aaa" },
+    workflowSettings: { ...baseWorkflow, acpGrokApiKey: "sk-aaa" },
   });
   const withKeyB = computeGlobalSettingsDigest({
     modelSettings: emptyModelSettings,
-    workflowSettings: { ...baseWorkflow, acpCursorApiKey: "sk-bbb" },
+    workflowSettings: { ...baseWorkflow, acpGrokApiKey: "sk-bbb" },
   });
   expect(withKeyA.digest).toBe(withKeyB.digest);
   expect(withKeyA.digest).not.toBe(withoutKey.digest);
-  expect(redactWorkflowSettingsForDigest({ ...baseWorkflow, acpCursorApiKey: "secret" })).toEqual({
+  expect(redactWorkflowSettingsForDigest({ ...baseWorkflow, acpGrokApiKey: "secret" })).toEqual({
     ...baseWorkflow,
-    hasAcpCursorApiKey: true,
+    hasAcpGrokApiKey: true,
   });
 });

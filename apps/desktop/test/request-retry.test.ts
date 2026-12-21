@@ -8,7 +8,7 @@ test("detects quota and rate limit failures", () => {
   expect(isQuotaOrRateLimitFailure("fetch failed")).toBe(false);
 });
 
-test("detects Cursor RetriableError / resource_exhausted envelopes", () => {
+test("detects Grok RetriableError / resource_exhausted envelopes", () => {
   expect(isRetriableProviderExhaustionMessage("Error: RetriableError: [resource_exhausted] Error")).toBe(
     true,
   );
@@ -16,7 +16,7 @@ test("detects Cursor RetriableError / resource_exhausted envelopes", () => {
   expect(isRetriableProviderExhaustionMessage("Working on your request.")).toBe(false);
 });
 
-test("formatUserFacingRequestError maps Cursor RetriableError envelopes", () => {
+test("formatUserFacingRequestError maps Grok RetriableError envelopes", () => {
   expect(formatUserFacingRequestError("Error: RetriableError: [resource_exhausted] Error")).toBe(
     "上游模型暂时过载或连接中断，请稍后重试。",
   );

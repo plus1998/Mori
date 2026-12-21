@@ -1204,12 +1204,12 @@ final candidateModelsProvider =
       return rpc.listCandidateModels(providerId);
     });
 
-final cursorModelsProvider = FutureProvider<List<CursorModelOption>>((
+final grokModelsProvider = FutureProvider<List<GrokModelOption>>((
   ref,
 ) async {
   final rpc = ref.watch(desktopRpcProvider);
   if (rpc == null) return const [];
-  return rpc.listCursorModels();
+  return rpc.listGrokModels();
 });
 
 final antigravityAccountsProvider =

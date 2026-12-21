@@ -64,7 +64,9 @@ export async function runColleagueAgent(input: ColleagueInput): Promise<Receptio
   const key = createHash("sha256").update(JSON.stringify([colleagueScope(message, principal),
     permissions(principal), session.binding])).digest("hex");
   const home = path.join(input.home, key);
-  const prior = store.externalSession(key);
+  // A sandbox lives for one batch. Rebuild context from currently visible history on the next batch.
+  const ephemeral = session.settings.agent === "antigravity" || session.settings.agent === "grok";
+  const prior = ephemeral ? undefined : store.externalSession(key);
   const refs = new Set(prior?.references);
   const versions = new Map(Object.entries(prior?.memories ?? {}));
   const verify = () => {
@@ -224,7 +226,7 @@ export async function runColleagueAgent(input: ColleagueInput): Promise<Receptio
     stop = undefined;
     if (!text && !request) throw new Error("同事 Agent 未返回正文");
     if (!file) throw new Error("助理未返回可恢复的原生会话 ID");
-    store.saveExternalSession(key, { file, through: batch.updatedAt, references: [...refs], memories: Object.fromEntries(versions) });
+    if (!ephemeral) store.saveExternalSession(key, { file, through: batch.updatedAt, references: [...refs], memories: Object.fromEntries(versions) });
     if (request) return { projectRequest: request };
     const confirmation = /^OWNER_CONFIRM[:：]\s*([\s\S]+)$/i.exec(text);
     if (confirmation && principal.role === "guest") return { reply: "访客无权申请此操作。" };

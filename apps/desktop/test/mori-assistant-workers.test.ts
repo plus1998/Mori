@@ -363,7 +363,7 @@ test("分身独立配置仅保存账号引用，拒绝重复名称、未知默�
   expect(() => parseAssistantSettings({ subtaskProfiles: [p, p] })).toThrow("唯一名称");
   expect(() => parseAssistantSettings({ defaultSubtaskProfile: "missing" })).toThrow("不存在");
   expect(() =>
-    parseAssistantSettings({ subtaskProfiles: [{ ...p, modelSource: "acp", agent: "cursor" }] }),
+    parseAssistantSettings({ subtaskProfiles: [{ ...p, modelSource: "acp", agent: "grok" }] }),
   ).toThrow("ACP");
 });
 

@@ -218,9 +218,9 @@ describe("CloakBrowserManager", () => {
 
     expect(manager.resolveGlobalLicenseKey()).toBe("cb_global_secret_12345");
     expect(manager.resolveAccountLicenseKey("codex", "acc-1")).toBe("cb_account_secret_99999");
-    expect(manager.resolveAccountLicenseKey("cursor", "acc-2")).toBe("cb_global_secret_12345");
+    expect(manager.resolveAccountLicenseKey("grok", "acc-2")).toBe("cb_global_secret_12345");
     expect(manager.getAccountEngine("codex", "acc-1")).toBe("cloakbrowser");
-    expect(manager.getAccountEngine("cursor", "acc-2")).toBe("builtin");
+    expect(manager.getAccountEngine("grok", "acc-2")).toBe("builtin");
 
     const runtime = new CloakBrowserRuntime({ userDataDir, manager });
     const events: string[] = [];
@@ -455,8 +455,8 @@ describe("CloakBrowserRuntime", () => {
       connectCdp: fakeConnectCdp,
     });
 
-    const ctx1 = { provider: "cursor" as const, accountId: "c1", accountName: "Cursor 1", proxyMode: "direct" };
-    const ctx2 = { provider: "cursor" as const, accountId: "c2", accountName: "Cursor 2", proxyMode: "direct" };
+    const ctx1 = { provider: "grok" as const, accountId: "c1", accountName: "Grok 1", proxyMode: "direct" };
+    const ctx2 = { provider: "grok" as const, accountId: "c2", accountName: "Grok 2", proxyMode: "direct" };
 
     // Fire 3 headless CDP jobs concurrently under the same free key
     await Promise.all([
@@ -475,14 +475,14 @@ describe("CloakBrowserRuntime", () => {
     expect(gracefulBrowserCloseCalls).toBe(3);
 
     // Account c1 ran twice and must have reused the exact same fingerprint seed
-    const c1ProfileDir = runtime.profileDirFor("cursor", "c1");
+    const c1ProfileDir = runtime.profileDirFor("grok", "c1");
     const c1Seeds = seenFingerprints.get(`--user-data-dir=${c1ProfileDir}`);
     expect(c1Seeds?.length).toBe(2);
     expect(c1Seeds?.[0]).toBe(c1Seeds?.[1]);
     expect(fs.existsSync(path.join(c1ProfileDir, ".cloakbrowser-seed"))).toBe(true);
 
     // Clearing profile removes isolated directory
-    await runtime.clearProfile("cursor", "c1");
+    await runtime.clearProfile("grok", "c1");
     expect(fs.existsSync(c1ProfileDir)).toBe(false);
   });
 

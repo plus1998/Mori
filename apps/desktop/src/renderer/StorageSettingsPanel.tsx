@@ -48,7 +48,7 @@ type BusyKey =
   | `clearClaudeSessions:${"orphans" | "all"}`
   | `clearCodexSessions:${"orphans" | "all"}`
   | `clearPiAgent:${"orphans" | "all"}`
-  | `clearCursorSessions:${"orphans" | "all"}`
+  | `clearGrokSessions:${"orphans" | "all"}`
   | `clearMediaAttachments:${"orphans" | "all"}`
   | null;
 
@@ -73,7 +73,7 @@ const CATEGORY_META: Record<StorageCategoryId, { icon: LucideIcon; tone: string 
   claudeSessions: { icon: MessageSquare, tone: "storage-tone-claude" },
   codexHome: { icon: Archive, tone: "storage-tone-codex" },
   piAgent: { icon: Sparkles, tone: "storage-tone-pi" },
-  cursorSessions: { icon: Terminal, tone: "storage-tone-cursor" },
+  grokSessions: { icon: Terminal, tone: "storage-tone-grok" },
   antigravityData: { icon: Orbit, tone: "storage-tone-antigravity" },
   mediaAttachments: { icon: Paperclip, tone: "storage-tone-media" },
   imageLibrary: { icon: Image, tone: "storage-tone-image-library" },
@@ -157,10 +157,10 @@ const MANAGE_ACTIONS: CleanupActionDef[] = [
     buttonKey: "settings.storage.clear",
   },
   {
-    busyKey: "clearCursorSessions:orphans",
-    request: { action: "clearCursorSessions", options: { orphansOnly: true } },
-    titleKey: "settings.storage.clearOrphanCursor",
-    hintKey: "settings.storage.clearOrphanCursorHint",
+    busyKey: "clearGrokSessions:orphans",
+    request: { action: "clearGrokSessions", options: { orphansOnly: true } },
+    titleKey: "settings.storage.clearOrphanGrok",
+    hintKey: "settings.storage.clearOrphanGrokHint",
     buttonKey: "settings.storage.clear",
   },
   {
@@ -224,12 +224,12 @@ const DANGER_ACTIONS: CleanupActionDef[] = [
     destructive: true,
   },
   {
-    busyKey: "clearCursorSessions:all",
-    request: { action: "clearCursorSessions" },
-    titleKey: "settings.storage.clearAllCursor",
-    hintKey: "settings.storage.clearAllCursorHint",
+    busyKey: "clearGrokSessions:all",
+    request: { action: "clearGrokSessions" },
+    titleKey: "settings.storage.clearAllGrok",
+    hintKey: "settings.storage.clearAllGrokHint",
     buttonKey: "settings.storage.clear",
-    confirmKey: "settings.storage.confirmClearAllCursor",
+    confirmKey: "settings.storage.confirmClearAllGrok",
     destructive: true,
   },
   {

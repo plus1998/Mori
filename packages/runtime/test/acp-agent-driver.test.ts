@@ -161,7 +161,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_1",
         prompt: "hello",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -284,7 +284,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_mcp",
         prompt: "hello",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         mcpServers,
       })) {
         out.push(event);
@@ -320,7 +320,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_img",
         prompt: "look",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         attachments: [{ mediaType: "image/png", data: "abc" }],
       })) {
         out.push(event);
@@ -363,7 +363,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_noimg",
         prompt: "look",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         attachments: [{ mediaType: "image/png", data: "abc" }],
       })) {
         out.push(event);
@@ -409,7 +409,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_resume",
         prompt: "follow up",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         resumeSessionId: "sess-1",
       })) {
         out.push(event);
@@ -492,7 +492,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_resume_model",
         prompt: "follow up",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         resumeSessionId: "sess-1",
         model: "auto",
         sessionMode: "plan",
@@ -549,7 +549,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_resume_no_models",
         prompt: "follow up",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         resumeSessionId: "sess-1",
         model: "auto",
       })) {
@@ -592,7 +592,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_load_mcp",
         prompt: "follow up",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         resumeSessionId: "sess-1",
         mcpServers,
       })) {
@@ -633,7 +633,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_cancel",
         prompt: "x",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -666,7 +666,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_abort",
         prompt: "x",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         signal: ac.signal,
       })) {
         out.push(event);
@@ -695,7 +695,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_model",
         prompt: "hi",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         model: "gpt-5",
       })) {
         out.push(event);
@@ -709,7 +709,7 @@ describe("AcpAgentDriver", () => {
     const started = events.find((e) => e.type === "agent.started");
     expect(started?.payload).toMatchObject({
       source: "acp",
-      acpAgentId: "cursor",
+      acpAgentId: "grok",
       requestedModel: "gpt-5",
       sessionMode: "agent",
     });
@@ -727,7 +727,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_plan_mode",
         prompt: "plan it",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         sessionMode: "plan",
       })) {
         out.push(event);
@@ -777,7 +777,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_new_failed",
         prompt: "hi",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -800,7 +800,7 @@ describe("AcpAgentDriver", () => {
     const terminal = events.find((event) => event.type === "run.terminal");
     const error = String((terminal?.payload as { error?: string } | undefined)?.error);
     expect(terminal?.payload).toMatchObject({ status: "failed", unstarted: true });
-    expect(error).toContain("Cursor ACP session/new failed");
+    expect(error).toContain("Grok ACP session/new failed");
     expect(error).toContain("provider unavailable");
     expect(error).toContain("api_key=[REDACTED]");
     expect(error).not.toContain("sk-abcdefghijklmnop");
@@ -818,7 +818,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_load_failed",
         prompt: "continue",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         resumeSessionId: "sess-missing",
       })) {
         out.push(event);
@@ -840,12 +840,12 @@ describe("AcpAgentDriver", () => {
     const events = await eventsPromise;
     const terminal = events.find((event) => event.type === "run.terminal");
     expect(String((terminal?.payload as { error?: string } | undefined)?.error)).toContain(
-      "Cursor ACP session/load failed",
+      "Grok ACP session/load failed",
     );
     expect(events.some((event) => event.type === "session.captured")).toBe(false);
   });
 
-  test("run: spawn ENOENT (Cursor not installed) yields run.terminal failed, no crash", async () => {
+  test("run: spawn ENOENT (Grok not installed) yields run.terminal failed, no crash", async () => {
     const fake = createFakeAcpChild();
     const spawnFn = mock(() => {
       // Real child_process delivers ENOENT asynchronously on the `error` event.
@@ -864,7 +864,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_enoent",
         prompt: "hi",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -896,7 +896,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_env",
         prompt: "hi",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         env: { CURSOR_API_KEY: "ck-test-123" },
       })) {
         out.push(event);
@@ -923,7 +923,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_plan_continue",
         prompt: "plan a tiny change",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         sessionMode: "plan",
         onCreatePlan: () =>
           new Promise((resolve) => {
@@ -1025,7 +1025,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_todos",
         prompt: "track tasks",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -1100,7 +1100,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_task",
         prompt: "explore auth",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -1147,7 +1147,7 @@ describe("AcpAgentDriver", () => {
     const events = await eventsPromise;
     const started = events.find((e) => e.type === "agent.started" && e.agentId === "acp-sub:call_explore");
     expect(started?.payload).toMatchObject({
-      liveType: "acp.cursor_task",
+      liveType: "acp.grok_task",
       parentToolUseId: "call_explore",
       subagent_type: "explore",
       prompt: "Find auth handlers",
@@ -1168,7 +1168,7 @@ describe("AcpAgentDriver", () => {
           threadId: "thr_reuse",
           prompt,
           workspacePath: "/tmp/ws",
-          acpAgentId: "cursor",
+          acpAgentId: "grok",
           ...(resumeSessionId ? { resumeSessionId } : {}),
         })) {
           out.push(event);
@@ -1229,7 +1229,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_cancel_reuse",
         prompt: "busy",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -1262,7 +1262,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_cancel_reuse",
         prompt: "after-cancel",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         resumeSessionId: "sess-cr",
       })) {
         out.push(event);
@@ -1301,7 +1301,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_dispose",
         prompt: "a",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
       })) {
         out.push(event);
       }
@@ -1334,7 +1334,7 @@ describe("AcpAgentDriver", () => {
         threadId: "thr_dispose",
         prompt: "b",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         resumeSessionId: "sess-d1",
       })) {
         out.push(event);
@@ -2486,17 +2486,17 @@ describe("AcpAgentDriver", () => {
     }
   });
 
-  test("Cursor does not advertise AGY elicitation even if a caller supplies a handler", async () => {
+  test("Grok does not advertise AGY elicitation even if a caller supplies a handler", async () => {
     const fake = createFakeAcpChild();
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
     const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
     let callbackCalls = 0;
     try {
       const eventsPromise = Array.fromAsync(driver.run({
-        threadId: "thr_cursor_no_elicitation",
+        threadId: "thr_grok_no_elicitation",
         prompt: "hello",
         workspacePath: "/tmp/ws",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         onElicitation: () => {
           callbackCalls += 1;
           return { action: "accept", content: {} };
@@ -2508,8 +2508,8 @@ describe("AcpAgentDriver", () => {
       fake.emitLine({ jsonrpc: "2.0", id: initReq.id, result: INIT_RESULT });
       await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
       const newReq = fake.parseWritten().find((m) => m.method === "session/new")!;
-      fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "cursor-elicitation" } });
-      await answerSetMode(fake, "cursor-elicitation");
+      fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "grok-elicitation" } });
+      await answerSetMode(fake, "grok-elicitation");
       await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
       const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
       fake.emitLine({
@@ -2517,7 +2517,7 @@ describe("AcpAgentDriver", () => {
         id: 813,
         method: "elicitation/create",
         params: {
-          sessionId: "cursor-elicitation",
+          sessionId: "grok-elicitation",
           mode: "form",
           message: "Unsupported",
           requestedSchema: { type: "object", properties: {} },
@@ -2532,17 +2532,17 @@ describe("AcpAgentDriver", () => {
       fake.emitLine({ jsonrpc: "2.0", id: promptReq.id, result: { stopReason: "end_turn" } });
       await eventsPromise;
     } finally {
-      driver.dispose("thr_cursor_no_elicitation");
+      driver.dispose("thr_grok_no_elicitation");
     }
   });
 
-  test("Antigravity steer reports deliveryUnknown: true when transport dies in flight, and Cursor ACP refuses steer", async () => {
+  test("Antigravity steer reports deliveryUnknown: true when transport dies in flight, and Grok ACP refuses steer", async () => {
     const agyFake = createFakeAcpChild();
-    const cursorFake = createFakeAcpChild();
+    const grokFake = createFakeAcpChild();
     let spawnCount = 0;
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
     const driver = new AcpAgentDriver({
-      spawnFn: () => (spawnCount++ === 0 ? agyFake.child : cursorFake.child),
+      spawnFn: () => (spawnCount++ === 0 ? agyFake.child : grokFake.child),
     });
 
     try {
@@ -2588,45 +2588,45 @@ describe("AcpAgentDriver", () => {
       }
       await agyRun;
 
-      // 2. Cursor ACP never accepts native mid-turn steer
-      const cursorRun = Array.fromAsync(
+      // 2. Grok ACP never accepts native mid-turn steer
+      const grokRun = Array.fromAsync(
         driver.run({
-          threadId: "thr_cursor_no_steer",
+          threadId: "thr_grok_no_steer",
           prompt: "p1",
           workspacePath: "/tmp/ws",
-          acpAgentId: "cursor",
+          acpAgentId: "grok",
         }),
       );
-      await waitFor(() => cursorFake.parseWritten().some((m) => m.method === "initialize"));
-      cursorFake.emitLine({
+      await waitFor(() => grokFake.parseWritten().some((m) => m.method === "initialize"));
+      grokFake.emitLine({
         jsonrpc: "2.0",
-        id: cursorFake.parseWritten().find((m) => m.method === "initialize")!.id,
+        id: grokFake.parseWritten().find((m) => m.method === "initialize")!.id,
         result: INIT_RESULT,
       });
-      await waitFor(() => cursorFake.parseWritten().some((m) => m.method === "session/new"));
-      cursorFake.emitLine({
+      await waitFor(() => grokFake.parseWritten().some((m) => m.method === "session/new"));
+      grokFake.emitLine({
         jsonrpc: "2.0",
-        id: cursorFake.parseWritten().find((m) => m.method === "session/new")!.id,
-        result: { sessionId: "cursor-sess" },
+        id: grokFake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "grok-sess" },
       });
-      await answerSetMode(cursorFake, "cursor-sess");
-      await waitFor(() => cursorFake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+      await answerSetMode(grokFake, "grok-sess");
+      await waitFor(() => grokFake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
 
-      expect(driver.isMidTurnAccepting("thr_cursor_no_steer")).toBe(false);
-      const cursorSteer = await driver.steer("thr_cursor_no_steer", "nope");
-      expect(cursorSteer).toEqual({
+      expect(driver.isMidTurnAccepting("thr_grok_no_steer")).toBe(false);
+      const grokSteer = await driver.steer("thr_grok_no_steer", "nope");
+      expect(grokSteer).toEqual({
         ok: false,
-        reason: 'ACP agent "cursor" does not support native mid-turn steering.',
+        reason: 'ACP agent "grok" does not support native mid-turn steering.',
         retriable: false,
         deliveryUnknown: false,
       });
 
-      cursorFake.emitLine({
+      grokFake.emitLine({
         jsonrpc: "2.0",
-        id: cursorFake.parseWritten().filter((m) => m.method === "session/prompt")[0]!.id,
+        id: grokFake.parseWritten().filter((m) => m.method === "session/prompt")[0]!.id,
         result: { stopReason: "end_turn" },
       });
-      await cursorRun;
+      await grokRun;
     } finally {
       driver.disposeAll();
     }

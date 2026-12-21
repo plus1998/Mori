@@ -54,7 +54,7 @@ test("remote thread list keeps hostUiFeatures", () => {
   const summarized = summarizeThreadForRemoteList({
     ...thread,
     coreKind: "acp",
-    acpAgentId: "cursor",
+    acpAgentId: "grok",
     hostUiFeatures: { contextUsage: "hide", billing: "hide" },
   });
   expect(summarized.hostUiFeatures).toEqual({ contextUsage: "hide", billing: "hide" });

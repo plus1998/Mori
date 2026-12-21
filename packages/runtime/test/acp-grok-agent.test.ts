@@ -6,21 +6,21 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  cursorAcpSpawnError,
-  getCursorAcpDiagnostics,
+  grokAcpSpawnError,
+  getGrokAcpDiagnostics,
   isWindowsShellScript,
   killProcessTree,
-  killTrackedCursorAcpProcesses,
-  redactCursorAcpStderr,
-  resetTrackedCursorAcpPidsForTests,
-  resolveCursorAgentExecutable,
-  spawnCursorAcpProcess,
+  killTrackedGrokAcpProcesses,
+  redactGrokAcpStderr,
+  resetTrackedGrokAcpPidsForTests,
+  resolveGrokAgentExecutable,
+  spawnGrokAcpProcess,
   wrapForWindowsShellScript,
-} from "../src/acp-cursor-agent.js";
+} from "../src/acp-grok-agent.js";
 
 const TEST_TMP = path.join(path.dirname(fileURLToPath(import.meta.url)), ".tmp-acp-agent");
 
-describe("resolveCursorAgentExecutable", () => {
+describe("resolveGrokAgentExecutable", () => {
   let tempRoot: string | undefined;
 
   afterEach(() => {
@@ -33,36 +33,28 @@ describe("resolveCursorAgentExecutable", () => {
 
   test("prefers explicit path over env and HOME candidates", () => {
     expect(
-      resolveCursorAgentExecutable("/explicit/agent", {
-        env: { CURSOR_AGENT_EXECUTABLE: "/from/env/agent", HOME: "/home/x" },
+      resolveGrokAgentExecutable("/explicit/agent", {
+        env: { GROK_AGENT_EXECUTABLE: "/from/env/agent", HOME: "/home/x" },
       }),
     ).toBe("/explicit/agent");
   });
 
-  test("uses GROK_EXECUTABLE over CURSOR_AGENT_EXECUTABLE when set", () => {
+  test("uses GROK_EXECUTABLE over GROK_AGENT_EXECUTABLE when set", () => {
     expect(
-      resolveCursorAgentExecutable(undefined, {
-        env: { GROK_EXECUTABLE: "/from/env/grok", CURSOR_AGENT_EXECUTABLE: "/from/env/agent" },
+      resolveGrokAgentExecutable(undefined, {
+        env: { GROK_EXECUTABLE: "/from/env/grok", GROK_AGENT_EXECUTABLE: "/from/env/agent" },
       }),
     ).toBe("/from/env/grok");
   });
 
-  test("uses CURSOR_AGENT_EXECUTABLE when set", () => {
-    expect(
-      resolveCursorAgentExecutable(undefined, {
-        env: { CURSOR_AGENT_EXECUTABLE: "/from/env/agent" },
-      }),
-    ).toBe("/from/env/agent");
-  });
-
-  test("resolves ~/.grok/bin/grok then ~/.local/bin/grok then legacy agent before bare grok", () => {
+  test("resolves ~/.grok/bin/grok then ~/.local/bin/grok before bare grok", () => {
     mkdirSync(TEST_TMP, { recursive: true });
     tempRoot = mkdtempSync(path.join(TEST_TMP, "home-"));
     const env = { HOME: tempRoot } as NodeJS.ProcessEnv;
 
     const grokBin = path.join(tempRoot, ".grok", "bin", "grok");
     expect(
-      resolveCursorAgentExecutable(undefined, {
+      resolveGrokAgentExecutable(undefined, {
         env,
         existsSync: (p) => p === grokBin,
       }),
@@ -70,7 +62,7 @@ describe("resolveCursorAgentExecutable", () => {
 
     const localGrok = path.join(tempRoot, ".local", "bin", "grok");
     expect(
-      resolveCursorAgentExecutable(undefined, {
+      resolveGrokAgentExecutable(undefined, {
         env,
         existsSync: (p) => p === localGrok,
       }),
@@ -79,50 +71,20 @@ describe("resolveCursorAgentExecutable", () => {
     const localAgent = path.join(tempRoot, ".local", "bin", "agent");
     mkdirSync(path.dirname(localAgent), { recursive: true });
     writeFileSync(localAgent, "#!/bin/sh\n");
-    expect(resolveCursorAgentExecutable(undefined, { env })).toBe(localAgent);
-
-    const cursorAgent = path.join(tempRoot, ".cursor", "bin", "agent");
-    // Avoid mkdir(".cursor") — sandbox EPERM; inject existsSync instead.
-    expect(
-      resolveCursorAgentExecutable(undefined, {
-        env,
-        existsSync: (p) => p === cursorAgent,
-      }),
-    ).toBe(cursorAgent);
-
-    expect(
-      resolveCursorAgentExecutable(undefined, {
-        env,
-        existsSync: () => false,
-        which: () => undefined,
-      }),
-    ).toBe("grok");
+    expect(resolveGrokAgentExecutable(undefined, {
+      env,
+      which: (name) => name === "agent" ? localAgent : undefined,
+    })).toBe("grok");
   });
 
-  test("falls back to PATH lookup (where/which) before bare agent", () => {
-    expect(
-      resolveCursorAgentExecutable(undefined, {
-        env: { HOME: "/home/x" } as NodeJS.ProcessEnv,
-        existsSync: () => false,
-        which: () => "C:\\Users\\x\\AppData\\Local\\cursor-agent\\agent.cmd",
-      }),
-    ).toBe("C:\\Users\\x\\AppData\\Local\\cursor-agent\\agent.cmd");
-  });
-
-  test("uses %LOCALAPPDATA%\\cursor-agent\\agent.cmd when installed by the official installer", () => {
-    const localAppData = "C:\\Users\\x\\AppData\\Local";
-    const agentCmd = path.join(localAppData, "cursor-agent", "agent.cmd");
-    expect(
-      resolveCursorAgentExecutable(undefined, {
-        env: { LOCALAPPDATA: localAppData } as NodeJS.ProcessEnv,
-        existsSync: (p) => p === agentCmd,
-        which: () => undefined,
-      }),
-    ).toBe(agentCmd);
+  test("resolves only the grok binary on PATH", () => {
+    expect(resolveGrokAgentExecutable(undefined, {
+      env: {}, which: name => "/bin/" + name,
+    })).toBe("/bin/grok");
   });
 });
 
-describe("isWindowsShellScript", () => {
+describe("Windows launch", () => {
   test("flags .cmd/.bat/.com as shell scripts, plain executables not", () => {
     expect(isWindowsShellScript("C:\\x\\agent.cmd")).toBe(process.platform === "win32");
     expect(isWindowsShellScript("C:\\x\\agent.bat")).toBe(process.platform === "win32");
@@ -160,9 +122,9 @@ describe("wrapForWindowsShellScript", () => {
   });
 });
 
-describe("spawnCursorAcpProcess", () => {
+describe("spawnGrokAcpProcess", () => {
   afterEach(() => {
-    resetTrackedCursorAcpPidsForTests();
+    resetTrackedGrokAcpPidsForTests();
     mock.restore();
   });
 
@@ -179,7 +141,7 @@ describe("spawnCursorAcpProcess", () => {
       return fakeChild;
     }) as typeof import("node:child_process").spawn;
 
-    const child = spawnCursorAcpProcess({
+    const child = spawnGrokAcpProcess({
       executable: "/bin/eco-fake-agent",
       cwd: "/tmp/ws",
       spawnFn,
@@ -204,7 +166,7 @@ describe("spawnCursorAcpProcess", () => {
     fakeChild.stderr = stderr as unknown as ChildProcess["stderr"];
     const spawnFn = (() => fakeChild) as typeof import("node:child_process").spawn;
 
-    const child = spawnCursorAcpProcess({
+    const child = spawnGrokAcpProcess({
       executable: "/bin/eco-fake-agent",
       spawnFn,
       managed: { platform: "linux", createJob: () => null, posixGraceMs: 0 },
@@ -214,16 +176,16 @@ describe("spawnCursorAcpProcess", () => {
     );
     fakeChild.emit("exit", 17, null);
 
-    expect(getCursorAcpDiagnostics(child)).toEqual({
+    expect(getGrokAcpDiagnostics(child)).toEqual({
       stderr:
         "provider failed authorization=[REDACTED] api_key=[REDACTED] url=https://example.test/?token=[REDACTED]",
       exitCode: 17,
     });
-    expect(JSON.stringify(getCursorAcpDiagnostics(child))).not.toContain("secret");
+    expect(JSON.stringify(getGrokAcpDiagnostics(child))).not.toContain("secret");
   });
 
   test("redacts JWT, bearer, common key, and named secret values", () => {
-    const redacted = redactCursorAcpStderr(
+    const redacted = redactGrokAcpStderr(
       "Authorization=Bearer opaque-token password: hunter2 jwt=eyJabc.def.ghi ck-abcdefghijklmnop",
     );
     expect(redacted).not.toContain("opaque-token");
@@ -245,8 +207,8 @@ describe("spawnCursorAcpProcess", () => {
       return fakeChild;
     }) as typeof import("node:child_process").spawn;
 
-    const shim = path.win32.join("C:", "Users", "x", "AppData", "Local", "cursor-agent", "agent.cmd");
-    spawnCursorAcpProcess({
+    const shim = path.win32.join("C:", "Users", "x", "AppData", "Local", "grok-agent", "agent.cmd");
+    spawnGrokAcpProcess({
       executable: shim,
       spawnFn,
       managed: { platform: process.platform, createJob: () => null, posixGraceMs: 0 },
@@ -269,7 +231,7 @@ describe("spawnCursorAcpProcess", () => {
     const fakeChild = new EventEmitter() as ChildProcess;
     const spawnFn = (() => fakeChild) as typeof import("node:child_process").spawn;
 
-    const child = spawnCursorAcpProcess({
+    const child = spawnGrokAcpProcess({
       executable: "agent",
       spawnFn,
       managed: { platform: "linux", createJob: () => null, posixGraceMs: 0 },
@@ -284,7 +246,7 @@ describe("spawnCursorAcpProcess", () => {
       fakeChild.emit("error", enoent);
     });
 
-    const failed = await cursorAcpSpawnError(child).then(
+    const failed = await grokAcpSpawnError(child).then(
       () => "settled" as const,
       (error: Error) => error,
     );
@@ -292,10 +254,10 @@ describe("spawnCursorAcpProcess", () => {
   });
 });
 
-describe("cursorAcpSpawnError", () => {
+describe("grokAcpSpawnError", () => {
   test("does not settle when the child exits without error", async () => {
     const fakeChild = new EventEmitter() as ChildProcess;
-    const pending = cursorAcpSpawnError(fakeChild);
+    const pending = grokAcpSpawnError(fakeChild);
     fakeChild.emit("exit", 0, null);
 
     // Must remain pending (Promise<never>) and never produce an unhandled rejection.
@@ -314,7 +276,7 @@ describe("cursorAcpSpawnError", () => {
 
 describe("killProcessTree / tracked ACP cleanup", () => {
   afterEach(() => {
-    resetTrackedCursorAcpPidsForTests();
+    resetTrackedGrokAcpPidsForTests();
     mock.restore();
   });
 
@@ -342,7 +304,7 @@ describe("killProcessTree / tracked ACP cleanup", () => {
     expect(killed).toEqual([{ pid: -99, signal: "SIGKILL" }]);
   });
 
-  test("killTrackedCursorAcpProcesses disposes spawn-tracked managed processes", () => {
+  test("killTrackedGrokAcpProcesses disposes spawn-tracked managed processes", () => {
     const killed: Array<{ pid: number; signal?: NodeJS.Signals | number }> = [];
     const child = {
       pid: 777,
@@ -362,7 +324,7 @@ describe("killProcessTree / tracked ACP cleanup", () => {
       stderr: new PassThrough(),
     } as unknown as ChildProcess;
     const spawnFn = mock(() => child);
-    spawnCursorAcpProcess({
+    spawnGrokAcpProcess({
       spawnFn,
       executable: "/fake/agent",
       managed: {
@@ -375,9 +337,9 @@ describe("killProcessTree / tracked ACP cleanup", () => {
         },
       },
     });
-    const count = killTrackedCursorAcpProcesses();
+    const count = killTrackedGrokAcpProcesses();
     expect(count).toBe(1);
     expect(killed).toEqual([{ pid: -777, signal: "SIGKILL" }]);
-    expect(killTrackedCursorAcpProcesses()).toBe(0);
+    expect(killTrackedGrokAcpProcesses()).toBe(0);
   });
 });

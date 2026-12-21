@@ -83,7 +83,7 @@ export class AccountBrowserStorage {
             const activePath = state.active && path.join(this.root, key, state.active);
             const inProfileRoot = parent === path.join(this.root, key) && isGeneration(path.basename(directory));
             const inLegacyPartitions = parent === path.join(this.sessionData, "Partitions")
-              && /^(?:mori-(?:claude-|gemini-web-)|cursor-(?:oauth-|web))/u.test(path.basename(directory));
+              && /^(?:mori-(?:claude-|gemini-web-)|(?:cursor|grok)-(?:oauth-|web))/u.test(path.basename(directory));
             const inLegacyCodex = path.basename(directory) === "browser"
               && path.dirname(parent) === path.join(this.userData, "codex-accounts");
             if (path.resolve(directory) !== directory || directory === activePath

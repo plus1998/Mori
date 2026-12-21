@@ -11,7 +11,7 @@ import type { AntigravityAccountQuota } from "../shared/ipc";
 import {
   agyDispatchQuota,
   codexDispatchQuota,
-  cursorDispatchQuota,
+  grokDispatchQuota,
   type DispatchQuota,
   nextDispatchQuotaResetAt,
   type DispatchQuotaSnapshot,
@@ -27,7 +27,7 @@ type Props = { snapshot: OperatorSnapshot; value: Candidate; onChange(value: Can
 
 function accountKey(c: Candidate) {
   if (c.antigravityAccountId) return "antigravity:" + c.antigravityAccountId;
-  if (c.cursorAccountId) return "cursor:" + c.cursorAccountId;
+  if (c.grokAccountId) return "grok:" + c.grokAccountId;
   return c.accountId ? "codex_chatgpt:" + c.accountId : "";
 }
 
@@ -94,7 +94,7 @@ function AccountModels({ value, onChange, account }: Omit<Props, "snapshot"> & {
         };
       }
       if (kind === "antigravity") return api.listAntigravityModels(id, undefined, !!refresh);
-      const models = await api.listCursorModels(id);
+      const models = await api.listGrokModels(id);
       return { models, modelId: (models.find((m) => m.current) ?? models.find((m) => m.default))?.id };
     };
     const catalog = loadModels();
@@ -150,10 +150,10 @@ function AccountModels({ value, onChange, account }: Omit<Props, "snapshot"> & {
           setAgyQuota(quota);
           scheduleReset(quota);
         } else if (!quotaUnsupported) {
-          const result = await api.queryCursorAccountQuota(id, manual ? "manual" : "dispatch");
+          const result = await api.queryGrokAccountQuota(id, manual ? "manual" : "dispatch");
           if (!live) return;
           if (!result.ok) throw new Error(t("额度查询失败") + " · " + result.code);
-          setSummary(cursorDispatchQuota(result.quota));
+          setSummary(grokDispatchQuota(result.quota));
           scheduleReset(result.quota);
         }
       } catch (error) {
@@ -263,7 +263,7 @@ export function DispatchFields({ snapshot, value, onChange }: Props) {
           <option value="codex">Codex</option>
           <option value="claude">Claude Code</option>
           <option value="pi">Pi</option>
-          <option value="acp">ACP (Antigravity / Cursor)</option>
+          <option value="acp">ACP (Antigravity / Grok)</option>
         </SettingsSelect>
       </label>
       {(value.coreKind === "codex" || value.coreKind === "acp") && (
@@ -277,8 +277,8 @@ export function DispatchFields({ snapshot, value, onChange }: Props) {
                 coreKind: value.coreKind,
                 ...(a?.kind === "antigravity"
                   ? { antigravityAccountId: a.id }
-                  : a?.kind === "cursor"
-                    ? { cursorAccountId: a.id }
+                  : a?.kind === "grok"
+                    ? { grokAccountId: a.id }
                     : a
                       ? { accountId: a.id }
                       : {}),

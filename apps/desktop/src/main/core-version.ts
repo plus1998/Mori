@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { resolveCursorAgentExecutable } from "@eco/runtime";
+import { resolveGrokAgentExecutable } from "@eco/runtime";
 import { resolveCodexExecutable } from "./codex-runtime-run";
 import { readCliVersionOutput, readCliVersionOutputAsync } from "./packaged-runtime-executables";
 
@@ -56,7 +56,7 @@ function whichAsync(name: string, env: NodeJS.ProcessEnv): Promise<string | unde
  * `grok 2.0.21 (87734434fd21, public 1.0.112) [unified]` to `grok 2.0.21`
  * while preserving other version strings (e.g. legacy `agent` CLI versions).
  */
-export function formatCursorCliVersion(raw: string | undefined): string | undefined {
+export function formatGrokCliVersion(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
   const grokMatch = /^(grok\s+v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(.*)?$/iu.exec(trimmed);
@@ -66,23 +66,23 @@ export function formatCursorCliVersion(raw: string | undefined): string | undefi
   return trimmed;
 }
 
-export function getCursorVersion(): string | undefined {
+export function getGrokVersion(): string | undefined {
   try {
-    const executable = resolveCursorAgentExecutable();
-    return formatCursorCliVersion(readCliVersionOutput(executable));
+    const executable = resolveGrokAgentExecutable();
+    return formatGrokCliVersion(readCliVersionOutput(executable));
   } catch {
     return undefined;
   }
 }
 
-export async function getCursorVersionAsync(): Promise<string | undefined> {
+export async function getGrokVersionAsync(): Promise<string | undefined> {
   try {
-    let executable = resolveCursorAgentExecutable(undefined, { which: () => undefined });
-    if (executable === "grok" || executable === "agent") {
-      executable = (await whichAsync("grok", process.env)) ?? (await whichAsync("agent", process.env)) ?? executable;
+    let executable = resolveGrokAgentExecutable(undefined, { which: () => undefined });
+    if (executable === "grok") {
+      executable = (await whichAsync("grok", process.env)) ?? executable;
     }
     const result = await readCliVersionOutputAsync(executable);
-    return result.ok ? formatCursorCliVersion(result.version) : undefined;
+    return result.ok ? formatGrokCliVersion(result.version) : undefined;
   } catch {
     return undefined;
   }

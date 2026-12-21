@@ -31,7 +31,7 @@ interface ProjectEditorDraft {
   defaultModelId: string;
   defaultAccountId: string;
   defaultAntigravityAccountId: string;
-  defaultCursorAccountId: string;
+  defaultGrokAccountId: string;
   defaultBashReviewMode: BashReviewMode | "";
   boundChatIdsText: string;
   useWorktreeForIm: boolean;
@@ -50,7 +50,7 @@ function toProjectDraft(project: OperatorProjectView): ProjectEditorDraft {
     defaultModelId: project.defaultModelId ?? "",
     defaultAccountId: project.defaultAccountId ?? "",
     defaultAntigravityAccountId: project.defaultAntigravityAccountId ?? "",
-    defaultCursorAccountId: project.defaultCursorAccountId ?? "",
+    defaultGrokAccountId: project.defaultGrokAccountId ?? "",
     defaultBashReviewMode: project.defaultBashReviewMode ?? "",
     boundChatIdsText: project.boundChatIds.join(", "),
     useWorktreeForIm: project.useWorktreeForIm,
@@ -166,7 +166,7 @@ export function MoriOperatorProjectsTab({
           defaultModelId: projectDraft.defaultModelId.trim() || null,
           defaultAccountId: projectDraft.defaultAccountId.trim() || null,
           defaultAntigravityAccountId: projectDraft.defaultAntigravityAccountId.trim() || null,
-          defaultCursorAccountId: projectDraft.defaultCursorAccountId.trim() || null,
+          defaultGrokAccountId: projectDraft.defaultGrokAccountId.trim() || null,
           defaultBashReviewMode: projectDraft.defaultBashReviewMode || null,
           boundChatIds: splitCommaList(projectDraft.boundChatIdsText),
           useWorktreeForIm: projectDraft.useWorktreeForIm,
@@ -327,13 +327,13 @@ export function MoriOperatorProjectsTab({
           ) : (
             (() => {
               const { defaultCoreKind, defaultProviderId, defaultModelId, defaultAccountId,
-                defaultAntigravityAccountId, defaultCursorAccountId } = projectDraft;
-              const fixed = !!(defaultCoreKind || defaultProviderId || defaultModelId || defaultAccountId || defaultAntigravityAccountId || defaultCursorAccountId);
+                defaultAntigravityAccountId, defaultGrokAccountId } = projectDraft;
+              const fixed = !!(defaultCoreKind || defaultProviderId || defaultModelId || defaultAccountId || defaultAntigravityAccountId || defaultGrokAccountId);
               const setFixed = (row?: import("../shared/im-operator").OperatorDispatchCandidate) =>
                 setProjectDraft(d => d ? { ...d, defaultCoreKind: row?.coreKind ?? "",
                   defaultProviderId: row?.providerId ?? "", defaultModelId: row?.modelId ?? "",
                   defaultAccountId: row?.accountId ?? "", defaultAntigravityAccountId: row?.antigravityAccountId ?? "",
-                  defaultCursorAccountId: row?.cursorAccountId ?? "" } : d);
+                  defaultGrokAccountId: row?.grokAccountId ?? "" } : d);
               return (
                 <>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -464,13 +464,13 @@ export function MoriOperatorProjectsTab({
 
                     </div>
                     {fixed && <DispatchFields snapshot={snapshot} onChange={setFixed} value={{
-                      coreKind: defaultCoreKind || (defaultAntigravityAccountId || defaultCursorAccountId ? "acp" :
+                      coreKind: defaultCoreKind || (defaultAntigravityAccountId || defaultGrokAccountId ? "acp" :
                         defaultAccountId ? "codex" : snapshot.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"),
                       ...(defaultProviderId ? { providerId: defaultProviderId } : {}),
                       ...(defaultModelId ? { modelId: defaultModelId } : {}),
                       ...(defaultAccountId ? { accountId: defaultAccountId } : {}),
                       ...(defaultAntigravityAccountId ? { antigravityAccountId: defaultAntigravityAccountId } : {}),
-                      ...(defaultCursorAccountId ? { cursorAccountId: defaultCursorAccountId } : {}),
+                      ...(defaultGrokAccountId ? { grokAccountId: defaultGrokAccountId } : {}),
                     }}/>}
                   </div>
 

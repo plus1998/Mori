@@ -71,13 +71,13 @@ export interface OperatorDispatchCandidate {
   accountId?: string;
   /** Optional Antigravity accountId when coreKind === "acp". */
   antigravityAccountId?: string;
-  /** Optional Cursor ACP accountId when coreKind === "acp". */
-  cursorAccountId?: string;
+  /** Optional Grok ACP accountId when coreKind === "acp". */
+  grokAccountId?: string;
 }
 
 export function hasCompatibleDispatchAccount(c: OperatorDispatchCandidate): boolean {
-  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.cursorAccountId);
-  return !c.antigravityAccountId && !c.cursorAccountId &&
+  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.grokAccountId);
+  return !c.antigravityAccountId && !c.grokAccountId &&
     (!c.accountId || (c.coreKind === "codex" && (!c.providerId || c.providerId === "openai")));
 }
 
@@ -109,7 +109,7 @@ export interface ProjectProfileRecord {
   defaultModelId?: string;
   defaultAccountId?: string;
   defaultAntigravityAccountId?: string;
-  defaultCursorAccountId?: string;
+  defaultGrokAccountId?: string;
   defaultBashReviewMode?: BashReviewMode;
   boundChatIds: string[];
   useWorktreeForIm: boolean;
@@ -1265,7 +1265,7 @@ export interface OperatorSaveProjectProfileInput {
   defaultModelId?: string | null;
   defaultAccountId?: string | null;
   defaultAntigravityAccountId?: string | null;
-  defaultCursorAccountId?: string | null;
+  defaultGrokAccountId?: string | null;
   defaultBashReviewMode?: BashReviewMode | null;
   boundChatIds?: string[];
   useWorktreeForIm?: boolean;
@@ -1304,7 +1304,7 @@ export interface OperatorDispatchModelOption {
 }
 
 export interface OperatorDispatchAccountOption {
-  kind: "codex_chatgpt" | "antigravity" | "cursor";
+  kind: "codex_chatgpt" | "antigravity" | "grok";
   unavailable?: boolean;
   loginGeneration?: string;
   version?: string;

@@ -17,7 +17,7 @@ import {
   spawnManagedProcess,
   wrapForWindowsShellScript,
 } from "@eco/runtime";
-import type { AccountProxyRoute } from "./cursor-account-proxy";
+import type { AccountProxyRoute } from "./grok-account-proxy";
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import type {
   AntigravityAccount,
@@ -644,16 +644,25 @@ export class AntigravityAccounts {
     return account;
   }
 
-  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false } = {}) {
+  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false, colleagueHome = "" } = {}) {
     const executable = await findAntigravityExecutableAsync();
     if (!executable) throw new Error(INSTALL_AGY_ERROR);
-    const dir = this.accountDir(id);
+    const dir = colleagueHome || this.accountDir(id);
     await this.profile(id);
     const cliDir = path.join(dir, "antigravity-cli");
     await fs.mkdir(cliDir, { mode: 0o700 })
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
     const normalizedRoot = this.root.replace(/\\/g, "/");
-    const settings = {
+    if (colleagueHome) {
+      await fs.copyFile(path.join(this.accountDir(id), TOKEN_PATH), path.join(dir, TOKEN_PATH), constants.COPYFILE_EXCL);
+    }
+    const settings = colleagueHome ? {
+      toolPermission: "request-review",
+      permissions: {
+        deny: ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"],
+        allow: ["mcp(mori_mcp/*)"],
+      },
+    } : {
       toolPermission: "request-review",
       permissions: { deny: [`read_file(${normalizedRoot}/**)`, `write_file(${normalizedRoot}/**)`] },
     };
@@ -669,6 +678,7 @@ export class AntigravityAccounts {
     void this.pruneOldLogs(logs, logName);
     const args = ["acp", "--gemini-dir", dir, "--app-data-dir", "antigravity-cli",
       "--sandbox", "--disable-telemetry", "--log-file", logFile];
+    if (colleagueHome) args.push("--include-default-customizations=false");
     if (processPerSession) args.push("--process-per-session");
     const env = this.processEnv(dir, proxyEnv);
     const verifyStorage = async (peer?: AcpJsonRpcPeer) => {
@@ -760,7 +770,7 @@ export class AntigravityAccounts {
     }
   }
 
-  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, options?: { processPerSession?: boolean }) {
+  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, options?: { processPerSession?: boolean; colleagueHome?: string }) {
     await this.assertThreadReady(id, generation);
     const launch = await this.launch(id, proxyEnv, options);
     await this.assertThreadReady(id, generation);

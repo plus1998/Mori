@@ -1358,7 +1358,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               .read(projectOrchestrationSettingsProvider(workspacePath))
               .valueOrNull;
     final normalizedAcpAgentId = coreKind == 'acp'
-        ? (acpAgentId == 'antigravity' ? 'antigravity' : 'cursor')
+        ? (acpAgentId == 'antigravity' ? 'antigravity' : 'grok')
         : null;
     String? antigravityAccountId;
     if (coreKind == 'acp' && normalizedAcpAgentId == 'antigravity') {
@@ -1379,7 +1379,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         ? buildAcpRuntimeConfig(
             workflow: workflow,
             acpAgentId: normalizedAcpAgentId,
-            cursorModelId: current?.cursorModelId,
+            grokModelId: current?.grokModelId,
             antigravityAccountId: antigravityAccountId,
             antigravityModelId: keepAntigravitySelection
                 ? current?.antigravityModelId
@@ -1459,7 +1459,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           defaultAcpAgentId: acpAgentId ?? workflow.defaultAcpAgentId,
           defaultAntigravityAccountId:
               antigravityAccountId ?? workflow.defaultAntigravityAccountId,
-          acpCursorModelId: workflow.acpCursorModelId,
+          acpGrokModelId: workflow.acpGrokModelId,
           showBilling: workflow.showBilling,
           defaultBashReviewMode: workflow.defaultBashReviewMode,
           contextWindowLimitTokens: workflow.contextWindowLimitTokens,

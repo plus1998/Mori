@@ -43,7 +43,7 @@ test("normalizeProxyBridgeSettingsSnapshot keeps trimmed per-core User-Agents", 
 test("normalizeProxyBridgeSettingsSnapshot drops unknown cores and empty maps", () => {
   expect(
     normalizeProxyBridgeSettingsSnapshot({
-      upstreamUserAgents: { cursor: "cursor-ua/1", claude: "" },
+      upstreamUserAgents: { unknown: "other-ua/1", claude: "" },
     }),
   ).toEqual({});
   expect(normalizeProxyBridgeSettingsSnapshot({ upstreamUserAgents: "nope" })).toEqual({});

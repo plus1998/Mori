@@ -85,7 +85,7 @@ Future<void> persistComposerMcpWorkflowDefaults(
       defaultCoreKind: workflow.defaultCoreKind,
       defaultAcpAgentId: workflow.defaultAcpAgentId,
       defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
-      acpCursorModelId: workflow.acpCursorModelId,
+      acpGrokModelId: workflow.acpGrokModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
       contextWindowLimitTokens: workflow.contextWindowLimitTokens,
@@ -115,7 +115,7 @@ Future<void> persistAuxiliaryModelWorkflowDefault(
       defaultCoreKind: workflow.defaultCoreKind,
       defaultAcpAgentId: workflow.defaultAcpAgentId,
       defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
-      acpCursorModelId: workflow.acpCursorModelId,
+      acpGrokModelId: workflow.acpGrokModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
       contextWindowLimitTokens: workflow.contextWindowLimitTokens,
@@ -145,7 +145,7 @@ Future<void> persistApprovalModelWorkflowDefault(
       defaultCoreKind: workflow.defaultCoreKind,
       defaultAcpAgentId: workflow.defaultAcpAgentId,
       defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
-      acpCursorModelId: workflow.acpCursorModelId,
+      acpGrokModelId: workflow.acpGrokModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
       contextWindowLimitTokens: workflow.contextWindowLimitTokens,
@@ -175,7 +175,7 @@ Future<void> persistVisionModelWorkflowDefault(
       defaultCoreKind: workflow.defaultCoreKind,
       defaultAcpAgentId: workflow.defaultAcpAgentId,
       defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
-      acpCursorModelId: workflow.acpCursorModelId,
+      acpGrokModelId: workflow.acpGrokModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
       contextWindowLimitTokens: workflow.contextWindowLimitTokens,
@@ -2096,7 +2096,7 @@ class ComposerRouteSummary extends ConsumerWidget {
     final currentMainModelId = isAcp
         ? (acpAgentId == 'antigravity'
               ? resolvedAntigravityModel.id
-              : runtimeConfig.cursorModelId)
+              : runtimeConfig.grokModelId)
         : runtimeConfig.mainAgentModelOverride?.modelId ??
               runtimeConfig.orchestrationSelection?.mainModel?.modelId ??
               snapshot?.mainAgent.modelRef.modelId;
@@ -2116,7 +2116,7 @@ class ComposerRouteSummary extends ConsumerWidget {
       resolvedSnapshot: snapshot,
     );
     final showGrokQuota =
-        isAcp && (acpAgentId == 'cursor' || acpAgentId == null);
+        isAcp && (acpAgentId == 'grok' || acpAgentId == null);
     final showAntigravityQuota =
         antigravityAccountId != null && antigravityAccountId.isNotEmpty;
     final showRing =
@@ -2248,10 +2248,10 @@ void _showComposerHarnessModelPicker(
         ? null
         : acpAgentId == 'antigravity'
         ? 'antigravity'
-        : 'cursor',
+        : 'grok',
   );
   var harness = initialHarness;
-  if (harness.acpAgentId == 'cursor') ref.invalidate(cursorModelsProvider);
+  if (harness.acpAgentId == 'grok') ref.invalidate(grokModelsProvider);
   var config = runtimeConfig;
   var switching = false;
   var saving = false;
@@ -2283,8 +2283,8 @@ void _showComposerHarnessModelPicker(
                 next.acpAgentId,
               );
               if (!context.mounted || restored == null) return;
-              if (next.acpAgentId == 'cursor') {
-                ref.invalidate(cursorModelsProvider);
+              if (next.acpAgentId == 'grok') {
+                ref.invalidate(grokModelsProvider);
               }
               config = restored;
               harness = next;
@@ -2385,9 +2385,9 @@ class _HarnessSelector extends StatelessWidget {
     ),
     (harness: (coreKind: 'pi', acpAgentId: null), label: 'π', asset: 'pi'),
     (
-      harness: (coreKind: 'acp', acpAgentId: 'cursor'),
+      harness: (coreKind: 'acp', acpAgentId: 'grok'),
       label: 'Grok',
-      asset: 'cursor',
+      asset: 'grok',
     ),
     (
       harness: (coreKind: 'acp', acpAgentId: 'antigravity'),
@@ -2542,11 +2542,11 @@ class _ComposerAcpModelControlState
                         ?.models
                   : const <AcpModelOption>[]) ??
               const <AcpModelOption>[]
-        : ref.watch(cursorModelsProvider).valueOrNull ??
+        : ref.watch(grokModelsProvider).valueOrNull ??
               const <AcpModelOption>[];
     final selectedModelId = isAntigravity
         ? widget.runtimeConfig.antigravityModelId
-        : widget.runtimeConfig.cursorModelId;
+        : widget.runtimeConfig.grokModelId;
     final modelName =
         isAntigravity && widget.threadId.isEmpty && accountId.isEmpty
         ? context.l10n.composerMainModelPickerSelectAccount
@@ -2611,7 +2611,7 @@ class _ComposerAcpModelControlState
                   if (ref.read(catalog).hasError) ref.invalidate(catalog);
                 }
               } else {
-                ref.invalidate(cursorModelsProvider);
+                ref.invalidate(grokModelsProvider);
               }
               unawaited(
                 showComposerAcpModelPickerSheet(
@@ -2711,7 +2711,7 @@ class _ComposerAcpModelPickerState
     final hasAccount = selectedAccountId.isNotEmpty;
     final selectedModelId = isAntigravity
         ? currentConfig.antigravityModelId
-        : currentConfig.cursorModelId;
+        : currentConfig.grokModelId;
     final accountsAsync = isAntigravity
         ? ref.watch(antigravityAccountsProvider)
         : const AsyncValue<List<AntigravityAccountSummary>>.data([]);
@@ -2738,7 +2738,7 @@ class _ComposerAcpModelPickerState
                     )
                     .whenData((catalog) => catalog.models)
               : const AsyncValue<List<AcpModelOption>>.data([]))
-        : ref.watch(cursorModelsProvider);
+        : ref.watch(grokModelsProvider);
     final resolvedModel = isAntigravity
         ? resolveAcpSelectedModel(
             models.valueOrNull ?? const <AcpModelOption>[],
@@ -2981,14 +2981,14 @@ class _ComposerAcpModelPickerState
                             selected: selectedModelId == null,
                             enabled: enabled,
                             onTap: () => save(
-                              currentConfig.copyWith(clearCursorModelId: true),
+                              currentConfig.copyWith(clearGrokModelId: true),
                             ),
                           ),
                         ],
                   onSelected: (id) => save(
                     isAntigravity
                         ? currentConfig.copyWith(antigravityModelId: id)
-                        : currentConfig.copyWith(cursorModelId: id),
+                        : currentConfig.copyWith(grokModelId: id),
                   ),
                 ),
         ),

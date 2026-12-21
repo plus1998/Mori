@@ -1,18 +1,18 @@
 import { Check, Copy, Globe2, Link2, Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { CursorApiKeyView, CursorExternalLoginStatus } from "../../shared/ipc";
+import type { GrokApiKeyView, GrokExternalLoginStatus } from "../../shared/ipc";
 import "./CodexExternalLoginDialog.css";
 
-export function CursorExternalLoginDialog({ account, onClose, onConnected }: {
-  account: CursorApiKeyView;
+export function GrokExternalLoginDialog({ account, onClose, onConnected }: {
+  account: GrokApiKeyView;
   onClose: () => void;
-  onConnected: (account: CursorApiKeyView) => void;
+  onConnected: (account: GrokApiKeyView) => void;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language === "zh-CN";
   const [attempt, setAttempt] = useState<number>();
-  const [status, setStatus] = useState<CursorExternalLoginStatus>();
+  const [status, setStatus] = useState<GrokExternalLoginStatus>();
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
 
@@ -27,7 +27,7 @@ export function CursorExternalLoginDialog({ account, onClose, onConnected }: {
     }
     async function poll(id: string) {
       try {
-        const result = await api.getCursorExternalLoginStatus(account.id, id);
+        const result = await api.getGrokExternalLoginStatus(account.id, id);
         if (stopped) return;
         setStatus(result);
         if (result.state === "connected") onConnected(result.account);
@@ -36,15 +36,15 @@ export function CursorExternalLoginDialog({ account, onClose, onConnected }: {
         report(failure);
       }
     }
-    void api.startCursorExternalLogin(account.id).then(id => {
-      if (stopped) return api.cancelCursorExternalLogin(account.id, id);
+    void api.startGrokExternalLogin(account.id).then(id => {
+      if (stopped) return api.cancelGrokExternalLogin(account.id, id);
       attemptId = id;
       return poll(id);
     }).catch(report);
     return () => {
       stopped = true;
       if (timer) clearTimeout(timer);
-      if (attemptId) void api.cancelCursorExternalLogin(account.id, attemptId).catch(() => {});
+      if (attemptId) void api.cancelGrokExternalLogin(account.id, attemptId).catch(() => {});
     };
   }, [account.id, attempt, onConnected]);
 
@@ -65,7 +65,7 @@ export function CursorExternalLoginDialog({ account, onClose, onConnected }: {
   return (
     <div className="settings-modal-backdrop">
       <button type="button" className="settings-modal-backdrop-close" aria-label={t("common.close")} onClick={onClose} tabIndex={-1} />
-      <div className="settings-modal codex-external-login" role="dialog" aria-modal="true" aria-labelledby="cursor-external-login-title"
+      <div className="settings-modal codex-external-login" role="dialog" aria-modal="true" aria-labelledby="grok-external-login-title"
         onKeyDown={event => {
           if (event.key === "Escape") { event.stopPropagation(); onClose(); }
           if (event.key !== "Tab") return;
@@ -77,7 +77,7 @@ export function CursorExternalLoginDialog({ account, onClose, onConnected }: {
         <header className="codex-external-header">
           <div className="codex-external-mark" aria-hidden="true"><Globe2 size={20} /></div>
           <div className="codex-external-heading">
-            <h2 id="cursor-external-login-title">{zh ? "Grok 外部授权" : "Grok external authorization"} · {account.name}</h2>
+            <h2 id="grok-external-login-title">{zh ? "Grok 外部授权" : "Grok external authorization"} · {account.name}</h2>
             <p>{zh ? "复制链接，在你选择的浏览器中完成授权。Mori 会等待 Grok CLI 确认登录。" : "Copy the link and authorize in your browser of choice. Mori waits for Grok CLI to confirm sign-in."}</p>
           </div>
           <button type="button" className="codex-external-icon-button codex-external-close" aria-label={t("common.close")} onClick={onClose}><X size={17} /></button>

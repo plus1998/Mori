@@ -6,29 +6,29 @@ test("keeps acp while probe pending", () => {
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "acp",
       coreAvailabilityResolved: false,
-      showAcpCursor: false,
+      showAcpGrok: false,
       defaultCoreKind: "acp",
     }),
   ).toBeUndefined();
 });
 
-test("demotes acp once probe resolved and cursor unavailable", () => {
+test("demotes acp once probe resolved and Grok unavailable", () => {
   expect(
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "acp",
       coreAvailabilityResolved: true,
-      showAcpCursor: false,
+      showAcpGrok: false,
       defaultCoreKind: "acp",
     }),
   ).toBe("claude");
 });
 
-test("keeps acp while a Cursor selection probe is in flight", () => {
+test("keeps acp while a Grok selection probe is in flight", () => {
   expect(
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "acp",
       coreAvailabilityResolved: true,
-      showAcpCursor: false,
+      showAcpGrok: false,
       selectionInFlight: true,
       defaultCoreKind: "claude",
     }),
@@ -40,18 +40,18 @@ test("demotes to non-acp default when probe says unavailable", () => {
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "acp",
       coreAvailabilityResolved: true,
-      showAcpCursor: false,
+      showAcpGrok: false,
       defaultCoreKind: "codex",
     }),
   ).toBe("codex");
 });
 
-test("keeps draft when showAcpCursor is true", () => {
+test("keeps draft when showAcpGrok is true", () => {
   expect(
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "acp",
       coreAvailabilityResolved: true,
-      showAcpCursor: true,
+      showAcpGrok: true,
       defaultCoreKind: "claude",
     }),
   ).toBeUndefined();
@@ -62,7 +62,7 @@ test("ignores non-acp drafts", () => {
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "claude",
       coreAvailabilityResolved: false,
-      showAcpCursor: false,
+      showAcpGrok: false,
       defaultCoreKind: "codex",
     }),
   ).toBeUndefined();
@@ -73,7 +73,7 @@ test("falls back to claude when default is acp or missing", () => {
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "acp",
       coreAvailabilityResolved: true,
-      showAcpCursor: false,
+      showAcpGrok: false,
       defaultCoreKind: "acp",
     }),
   ).toBe("claude");
@@ -81,7 +81,7 @@ test("falls back to claude when default is acp or missing", () => {
     resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: "acp",
       coreAvailabilityResolved: true,
-      showAcpCursor: false,
+      showAcpGrok: false,
     }),
   ).toBe("claude");
 });

@@ -128,7 +128,7 @@ function summarizeStep(
 }
 
 function assistantModelReadiness({ settings, accounts, customProviders }: MoriAssistantSnapshot) {
-  const cursor = settings.agent === "cursor";
+  const cursor = settings.agent === "grok";
   const agy = settings.agent === "antigravity";
   const custom = settings.modelSource === "custom";
   const chatgpt = !cursor && !agy && !custom;
@@ -140,12 +140,12 @@ function assistantModelReadiness({ settings, accounts, customProviders }: MoriAs
       : [],
     missingProvider: !cursor && !agy && custom && !provider,
     missingModel: cursor
-      ? !settings.cursorAccountId || !settings.cursorVersion || !settings.cursorModel
+      ? !settings.grokAccountId || !settings.grokVersion || !settings.grokModel
       : agy
         ? !settings.agyAccountId || !settings.agyGeneration || !settings.agyModel
         : !settings.model.trim(),
     sourceLabel: cursor
-      ? `Cursor / ${settings.cursorModel}`
+      ? `Grok / ${settings.grokModel}`
       : agy
         ? `Antigravity / ${settings.agyModel}`
         : `${custom ? provider?.name : "ChatGPT 账号"} / ${settings.model}`,

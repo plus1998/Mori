@@ -34,7 +34,7 @@ export function buildComposerHarnessChoices(input: {
   const { availability, loading, t } = input;
   const targets: ComposerHarnessTarget[] = [
     ...runtimeCoreOptions().map(({ kind }) => ({ id: kind, coreKind: kind })),
-    { id: "acp", coreKind: "acp", acpAgentId: "cursor" },
+    { id: "acp", coreKind: "acp", acpAgentId: "grok" },
     { id: "antigravity", coreKind: "acp", acpAgentId: "antigravity" },
   ];
   return targets.map((target) => {
@@ -42,7 +42,7 @@ export function buildComposerHarnessChoices(input: {
       target.id === "antigravity"
         ? availability?.antigravity
         : target.id === "acp"
-          ? availability?.cursor
+          ? availability?.grok
           : availability?.[target.id];
     const unavailableReason =
       !availability && loading

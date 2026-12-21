@@ -290,8 +290,8 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("openai-accounts:reset-quota", "Use a Codex quota reset credit", "execute", RPC_INVOKE, [objectArg(["accountId", "idempotencyKey"])]),
   command("settings:digest", "Get global settings content digest", "read", RPC_INVOKE, []),
   command("grok:quota-snapshot", "Read cached Grok usage for a conversation or draft", "read", RPC_INVOKE, [optionalStringArg()]),
-  command("cursor-account:query-quota", "Refresh Grok account usage", "read", RPC_INVOKE, [stringArg()]),
-  command("cursor:models-list", "List Grok CLI models", "read", RPC_INVOKE, []),
+  command("grok-account:query-quota", "Refresh Grok account usage", "read", RPC_INVOKE, [stringArg()]),
+  command("grok:models-list", "List Grok CLI models", "read", RPC_INVOKE, []),
   command("antigravity:accounts-list", "List Antigravity accounts and saved quotas", "read", RPC_INVOKE, []),
   command("antigravity:quota-query", "Refresh Antigravity account quota", "read", RPC_INVOKE, [
     stringArg(),
@@ -314,7 +314,7 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("tts-artifact:read", "Read a speech artifact", "read", RPC_INVOKE, [objectArg(["artifactId", "audioIndex"])]),
   command("integration-availability:get", "Get integration availability", "read", RPC_INVOKE, []),
   command("skills:list", "List Skills", "read", RPC_INVOKE, [optionalStringArg()]),
-  command("cursor-agents:list", "List Cursor ACP subagent definitions (read-only)", "read", RPC_INVOKE, [
+  command("grok-agents:list", "List Grok ACP subagent definitions (read-only)", "read", RPC_INVOKE, [
     optionalStringArg(),
   ]),
   command("project-skills-settings:get", "Get project Skills settings", "read", RPC_INVOKE, [stringArg()]),

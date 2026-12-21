@@ -210,9 +210,9 @@ import {
   type ClaudeBackgroundTask,
   type CodexBackgroundTerminal,
   type CoreAvailabilitySnapshot,
-  type CursorAgentsListResult,
-  type CursorApiKeyView,
-  type CursorModelOption,
+  type GrokAgentsListResult,
+  type GrokApiKeyView,
+  type GrokModelOption,
   deriveMcpServersEnabled,
   deriveSubagentEnabledFromSnapshot,
   type EcoConnectDeepLink,
@@ -315,7 +315,7 @@ import { usesRewindOnRequestRetry } from "../shared/thread-request-retry";
 import {
   buildAcpThreadRuntimeConfig,
   materializeThreadOrchestrationSnapshot,
-  resolveAcpCursorModelIdForSend,
+  resolveAcpGrokModelIdForSend,
   threadRuntimeConfigsEquivalent,
 } from "../shared/thread-runtime-config";
 import { pruneThreadRuntimeConfigReferences } from "../shared/thread-runtime-config-references";
@@ -874,7 +874,7 @@ function sidebarCenterPresenceDotKind(state: CenterServerConnectionState): "onli
 }
 
 const emptyMcpSettings: McpSettingsSnapshot = { servers: [] };
-const emptyCursorModels: CursorModelOption[] = [];
+const emptyGrokModels: GrokModelOption[] = [];
 const CORE_AVAILABILITY_MAX_AGE_MS = 5 * 60_000;
 
 const emptyImageGenerationSettings: ImageGenerationSettingsSnapshot = {
@@ -1669,7 +1669,7 @@ function App() {
               "清理",
               "retention",
               "old chats",
-              "cursor",
+              "grok",
               "antigravity",
               "agy",
               "acp",
@@ -1915,7 +1915,7 @@ function App() {
     });
   }, []);
   const [skillsSnapshot, setSkillsSnapshot] = useState<SkillsListResult>();
-  const [cursorAgentsSnapshot, setCursorAgentsSnapshot] = useState<CursorAgentsListResult>();
+  const [grokAgentsSnapshot, setGrokAgentsSnapshot] = useState<GrokAgentsListResult>();
   const antigravityAgentsRequestEpoch = useRef(0);
   const [antigravityAgentsRevision, setAntigravityAgentsRevision] = useState(0);
   const [antigravityAgentsSnapshot, setAntigravityAgentsSnapshot] = useState<{ scope: string; view: AntigravityAgentsManagedView }>();
@@ -2570,21 +2570,21 @@ function App() {
     cached?: { snapshot: CoreAvailabilitySnapshot; checkedAt: number };
     pending?: Promise<CoreAvailabilitySnapshot>;
   }>({});
-  const [cursorProbeLoading, setCursorProbeLoading] = useState(false);
+  const [grokProbeLoading, setGrokProbeLoading] = useState(false);
   const [acpEnableInFlight, setAcpEnableInFlight] = useState(false);
-  const cursorModelsRef = useRef(new Map<string, {
-    models: CursorModelOption[];
+  const grokModelsRef = useRef(new Map<string, {
+    models: GrokModelOption[];
     loading: boolean;
     error?: string;
   }>());
-  const [cursorModelCatalogs, setCursorModelCatalogs] = useState(cursorModelsRef.current);
-  const [cursorApiKeys, setCursorApiKeys] = useState<CursorApiKeyView[]>([]);
-  const cursorAccountRevision = useMemo(() => JSON.stringify(cursorApiKeys.map(account => [
+  const [grokModelCatalogs, setGrokModelCatalogs] = useState(grokModelsRef.current);
+  const [grokApiKeys, setGrokApiKeys] = useState<GrokApiKeyView[]>([]);
+  const grokAccountRevision = useMemo(() => JSON.stringify(grokApiKeys.map(account => [
     account.id, account.enabled, account.updatedAt, account.oauthExpiresAt,
-  ])), [cursorApiKeys]);
-  const cursorCatalogKey = useCallback((accountId?: string, threadId?: string) =>
-    JSON.stringify([accountId, accountId ? null : threadId, cursorAccountRevision]),
-  [cursorAccountRevision]);
+  ])), [grokApiKeys]);
+  const grokCatalogKey = useCallback((accountId?: string, threadId?: string) =>
+    JSON.stringify([accountId, accountId ? null : threadId, grokAccountRevision]),
+  [grokAccountRevision]);
   const [gitStatusByWorkspace, setGitStatusByWorkspace] = useState<WorkspaceGitStatusCache>({});
   const gitStatusByWorkspaceRef = useRef<WorkspaceGitStatusCache>({});
   const [gitStatusBusy, setGitStatusBusy] = useState(false);
@@ -2790,7 +2790,7 @@ function App() {
     if (options?.useCache && probe.cached && Date.now() - probe.cached.checkedAt < CORE_AVAILABILITY_MAX_AGE_MS) {
       return probe.cached.snapshot;
     }
-    if (!options?.useCache || !probe.cached) setCursorProbeLoading(true);
+    if (!options?.useCache || !probe.cached) setGrokProbeLoading(true);
     probe.pending ??= (async () => {
       const availability = await api.getCoreAvailability();
       probe.cached = { snapshot: availability, checkedAt: Date.now() };
@@ -2798,7 +2798,7 @@ function App() {
       return availability;
     })().finally(() => {
       delete probe.pending;
-      setCursorProbeLoading(false);
+      setGrokProbeLoading(false);
     });
     try {
       return await probe.pending;
@@ -2816,33 +2816,33 @@ function App() {
   }, [refreshCoreAvailability]);
 
   useEffect(() => {
-    if (!window.eco?.listCursorApiKeys) return;
+    if (!window.eco?.listGrokApiKeys) return;
     let cancelled = false;
-    void window.eco.listCursorApiKeys().then((keys) => {
-      if (!cancelled) setCursorApiKeys(keys);
+    void window.eco.listGrokApiKeys().then((keys) => {
+      if (!cancelled) setGrokApiKeys(keys);
     }).catch((caught) => {
       if (!cancelled) setError(errorMessage(caught));
     });
     return () => { cancelled = true; };
   }, [settingsOpen, settingsSection]);
 
-  const refreshCursorModels = useCallback((accountId?: string, threadId?: string, force = false) => {
-    if (!window.eco?.listCursorModels) return;
-    const key = cursorCatalogKey(accountId, threadId);
-    const cached = cursorModelsRef.current.get(key);
+  const refreshGrokModels = useCallback((accountId?: string, threadId?: string, force = false) => {
+    if (!window.eco?.listGrokModels) return;
+    const key = grokCatalogKey(accountId, threadId);
+    const cached = grokModelsRef.current.get(key);
     if (cached && (cached.loading || !force)) return;
 
     const publish = (catalog: NonNullable<typeof cached>) => {
-      const next = new Map(cursorModelsRef.current).set(key, catalog);
-      cursorModelsRef.current = next;
-      setCursorModelCatalogs(next);
+      const next = new Map(grokModelsRef.current).set(key, catalog);
+      grokModelsRef.current = next;
+      setGrokModelCatalogs(next);
     };
-    publish({ models: emptyCursorModels, loading: true });
+    publish({ models: emptyGrokModels, loading: true });
     void window.eco
-      .listCursorModels(accountId, threadId)
+      .listGrokModels(accountId, threadId)
       .then(models => publish({ models, loading: false }))
-      .catch(error => publish({ models: emptyCursorModels, loading: false, error: errorMessage(error) }));
-  }, [cursorCatalogKey]);
+      .catch(error => publish({ models: emptyGrokModels, loading: false, error: errorMessage(error) }));
+  }, [grokCatalogKey]);
 
   const refreshAntigravityModels = useCallback((accountId: string, loginGeneration?: string, modelId?: string, force = false) => {
     if (!window.eco?.listAntigravityModels) return;
@@ -5804,7 +5804,7 @@ function App() {
       return;
     }
     void refreshSkillsList(currentProjectPath);
-    void refreshCursorAgentsList(currentProjectPath);
+    void refreshGrokAgentsList(currentProjectPath);
   }, [currentProjectPath]);
 
   useEffect(() => {
@@ -5864,15 +5864,15 @@ function App() {
     setComposerPlusReturnToSubagents(false);
   }, [activeThread?.id, currentProjectPath]);
 
-  // Cursor ACP is available when CLI probe succeeds (legacy acpAgentsEnabled switch has no UI).
-  const showAcpCursor = coreAvailability?.cursor.available === true;
+  // Grok ACP is available when CLI probe succeeds (legacy acpAgentsEnabled switch has no UI).
+  const showAcpGrok = coreAvailability?.grok.available === true;
 
   useEffect(() => {
     const next = resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: newThreadCoreKind,
       coreAvailabilityResolved: coreAvailability !== undefined,
-      showAcpCursor: showAcpCursor || Boolean(draftAntigravityAccountId),
-      selectionInFlight: acpEnableInFlight || cursorProbeLoading,
+      showAcpGrok: showAcpGrok || Boolean(draftAntigravityAccountId),
+      selectionInFlight: acpEnableInFlight || grokProbeLoading,
       ...(workflowSettings.defaultCoreKind !== undefined
         ? { defaultCoreKind: workflowSettings.defaultCoreKind }
         : {}),
@@ -5882,11 +5882,11 @@ function App() {
     }
   }, [
     newThreadCoreKind,
-    showAcpCursor,
+    showAcpGrok,
     draftAntigravityAccountId,
     coreAvailability,
     acpEnableInFlight,
-    cursorProbeLoading,
+    grokProbeLoading,
     workflowSettings.defaultCoreKind,
   ]);
 
@@ -6006,58 +6006,58 @@ function App() {
       return changed ? next : current;
     });
   }), []);
-  const composerUsesCursor = composerCoreKind === "acp" && !composerAntigravity;
-  const defaultUsableCursorAccountId = useMemo(() => {
+  const composerUsesGrok = composerCoreKind === "acp" && !composerAntigravity;
+  const defaultUsableGrokAccountId = useMemo(() => {
     const now = Date.now();
-    const usable = cursorApiKeys.filter((account) => account.enabled && account.oauthExpiresAt !== 0);
+    const usable = grokApiKeys.filter((account) => account.enabled && account.oauthExpiresAt !== 0);
     return (
       usable.find((account) => account.oauthExpiresAt == null || account.oauthExpiresAt > now)?.id ??
       usable[0]?.id
     );
-  }, [cursorApiKeys]);
-  const cursorAccountId = activeThread
-    ? activeThread.runtimeConfig?.cursorAccountId
-    : (composerRuntimeConfig?.cursorAccountId ?? defaultUsableCursorAccountId);
-  const cursorThreadId = activeThread?.id;
-  const cursorCatalog = cursorModelCatalogs.get(cursorCatalogKey(cursorAccountId, cursorThreadId));
-  const cursorModels = cursorCatalog?.models ?? emptyCursorModels;
-  const cursorModelsLoading = cursorCatalog?.loading ?? false;
-  const cursorModelsError = cursorCatalog?.error;
-  const knownCursorModels = useMemo(() => {
-    const byId = new Map<string, CursorModelOption>();
-    for (const catalog of cursorModelCatalogs.values()) {
+  }, [grokApiKeys]);
+  const grokAccountId = activeThread
+    ? activeThread.runtimeConfig?.grokAccountId
+    : (composerRuntimeConfig?.grokAccountId ?? defaultUsableGrokAccountId);
+  const grokThreadId = activeThread?.id;
+  const grokCatalog = grokModelCatalogs.get(grokCatalogKey(grokAccountId, grokThreadId));
+  const grokModels = grokCatalog?.models ?? emptyGrokModels;
+  const grokModelsLoading = grokCatalog?.loading ?? false;
+  const grokModelsError = grokCatalog?.error;
+  const knownGrokModels = useMemo(() => {
+    const byId = new Map<string, GrokModelOption>();
+    for (const catalog of grokModelCatalogs.values()) {
       for (const model of catalog.models) {
         if (!byId.has(model.id)) byId.set(model.id, model);
       }
     }
     return [...byId.values()];
-  }, [cursorModelCatalogs]);
-  const configuredCursorModelId = resolveAcpCursorModelIdForSend({
+  }, [grokModelCatalogs]);
+  const configuredGrokModelId = resolveAcpGrokModelIdForSend({
     runtimeConfig: composerRuntimeConfig,
-    ...(workflowSettings.acpCursorModelId !== undefined
-      ? { workflowDefault: workflowSettings.acpCursorModelId }
+    ...(workflowSettings.acpGrokModelId !== undefined
+      ? { workflowDefault: workflowSettings.acpGrokModelId }
       : {}),
   });
-  const composerAcpSelectedModelId = useMemo(() => configuredCursorModelId
-    ? findAcpWireModelId(configuredCursorModelId, cursorModels.map(model => ({
+  const composerAcpSelectedModelId = useMemo(() => configuredGrokModelId
+    ? findAcpWireModelId(configuredGrokModelId, grokModels.map(model => ({
         modelId: model.id, name: model.displayName,
       })))
-    : undefined, [configuredCursorModelId, cursorModels]);
-  const cursorModelHintIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId && !cursorModelsLoading
-    ? cursorModelsError
-      ? t("settings.acpModel.loadError", { error: cursorModelsError })
+    : undefined, [configuredGrokModelId, grokModels]);
+  const grokModelHintIssue = composerUsesGrok && grokCatalog && configuredGrokModelId && !composerAcpSelectedModelId && !grokModelsLoading
+    ? grokModelsError
+      ? t("settings.acpModel.loadError", { error: grokModelsError })
       : t("settings.acpModel.unavailableSelection", {
           model: formatAcpModelLabel(
-            configuredCursorModelId,
+            configuredGrokModelId,
             t,
-            knownCursorModels.find(model => model.id === configuredCursorModelId),
+            knownGrokModels.find(model => model.id === configuredGrokModelId),
           ),
         })
     : undefined;
-  const cursorModelSendIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId
-    ? cursorModelsLoading
+  const grokModelSendIssue = composerUsesGrok && grokCatalog && configuredGrokModelId && !composerAcpSelectedModelId
+    ? grokModelsLoading
       ? t("settings.acpModel.loading")
-      : cursorModelHintIssue
+      : grokModelHintIssue
     : undefined;
   const defaultModelHarness = globalModelHarness ?? (isOrchestrationHarness(workflowSettings.defaultCoreKind)
     ? workflowSettings.defaultCoreKind
@@ -6082,9 +6082,9 @@ function App() {
     ? resolveHarnessOrchestrationSelection(composerCoreKind, settings, projectModelSettings)
     : undefined;
   const composerProjectSelectionReady = Boolean(activeThread || !currentProjectPath || projectModelSettings);
-  const draftCursorModelId = projectModelSettings?.cursorModelId === undefined
-    ? workflowSettings.acpCursorModelId
-    : projectModelSettings.cursorModelId ?? undefined;
+  const draftGrokModelId = projectModelSettings?.grokModelId === undefined
+    ? workflowSettings.acpGrokModelId
+    : projectModelSettings.grokModelId ?? undefined;
   const composerAvailableSkills = useMemo(() => {
     const projectSkills = skillsSnapshot?.projectSkills ?? [];
     const userSkills = skillsSnapshot?.userSkills ?? [];
@@ -6184,7 +6184,7 @@ function App() {
         if (currentProjectPath && !projectModelSettings) return undefined;
         if (composerCoreKind === "acp") {
           return buildAcpThreadRuntimeConfig({
-            ...(draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+            ...(draftGrokModelId ? { grokModelId: draftGrokModelId } : {}),
             sessionMode: options?.planModeOverride ? "plan" : "agent",
             bashReviewMode: normalizeBashReviewMode(defaults.defaultBashReviewMode),
             ...(defaults.defaultAuxiliaryModel ? { auxiliaryModel: defaults.defaultAuxiliaryModel } : {}),
@@ -6237,7 +6237,7 @@ function App() {
       projectOrchestrationSelection,
       projectModelSettings,
       composerCoreKind,
-      draftCursorModelId,
+      draftGrokModelId,
       globalSelectionForHarness,
     ],
   );
@@ -6315,7 +6315,7 @@ function App() {
     composerCoreKind,
     settings.mainAgentConfigs,
     settings.mainAgentPrompts,
-    workflowSettings.acpCursorModelId,
+    workflowSettings.acpGrokModelId,
   ]);
 
   const selectedOrchestrationSnapshot = useMemo(
@@ -6398,7 +6398,7 @@ function App() {
     if (!composerProjectSelectionReady) return null;
     const base = effectiveComposerRuntimeConfig ?? composerRuntimeConfig;
     if (composerCoreKind === "acp") {
-      if (cursorModelSendIssue) return null;
+      if (grokModelSendIssue) return null;
       if (composerAntigravity && !composerAntigravityAccountId) return null;
       const sendAntigravityModelId = composerAntigravityModelId ?? antigravityDefaultModelId;
       return buildAcpThreadRuntimeConfig({
@@ -6409,8 +6409,8 @@ function App() {
               ...(sendAntigravityModelId && composerAntigravityThinkingLevel ? { antigravityThinkingLevel: composerAntigravityThinkingLevel } : {}),
             }
           : {
-              ...(composerAcpSelectedModelId ? { cursorModelId: composerAcpSelectedModelId } : {}),
-              ...(cursorAccountId ? { cursorAccountId } : {}),
+              ...(composerAcpSelectedModelId ? { grokModelId: composerAcpSelectedModelId } : {}),
+              ...(grokAccountId ? { grokAccountId } : {}),
             }),
         sessionMode: composerAntigravity
           ? base?.sessionMode === "plan"
@@ -6491,7 +6491,7 @@ function App() {
     } catch {
       return null;
     }
-  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, antigravityDefaultModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, cursorAccountId, cursorModelSendIssue,
+  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, antigravityDefaultModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, grokAccountId, grokModelSendIssue,
     composerRuntimeConfig,
     composerCoreKind,
     composerGlobalOrchestrationSelection,
@@ -6807,7 +6807,7 @@ function App() {
     currentProjectPath &&
       composerHasContent &&
       composerRoutesReady &&
-      !cursorModelSendIssue &&
+      !grokModelSendIssue &&
       !isStarting &&
       !planActionBusy &&
       !clarificationBusy &&
@@ -10600,8 +10600,8 @@ function App() {
       setError(draftWorktreeError || "正在恢复草稿工作位置，请稍后重试。");
       return false;
     }
-    if (!composerFollowUpMode && cursorModelSendIssue) {
-      setError(cursorModelSendIssue);
+    if (!composerFollowUpMode && grokModelSendIssue) {
+      setError(grokModelSendIssue);
       return false;
     }
     if (!canSendWithPrompt) return false;
@@ -11355,13 +11355,13 @@ function App() {
     }
   }
 
-  async function refreshCursorAgentsList(workspacePath?: string) {
-    if (!window.eco?.listCursorAgents) return;
+  async function refreshGrokAgentsList(workspacePath?: string) {
+    if (!window.eco?.listGrokAgents) return;
     try {
-      const snapshot = await window.eco.listCursorAgents(workspacePath);
-      setCursorAgentsSnapshot(snapshot);
+      const snapshot = await window.eco.listGrokAgents(workspacePath);
+      setGrokAgentsSnapshot(snapshot);
     } catch (caught) {
-      console.warn("[eco] listCursorAgents failed", caught);
+      console.warn("[eco] listGrokAgents failed", caught);
     }
   }
 
@@ -12141,7 +12141,7 @@ function App() {
     const preservedBashReviewMode =
       existing?.bashReviewMode ?? normalizeBashReviewMode(workflowSettings.defaultBashReviewMode);
     if (targetCoreKind === "acp") {
-      const defaultCursorAccount = composerRuntimeConfig?.cursorAccountId ?? defaultUsableCursorAccountId;
+      const defaultGrokAccount = composerRuntimeConfig?.grokAccountId ?? defaultUsableGrokAccountId;
       const baseAcp = buildAcpThreadRuntimeConfig({
         sessionMode: preservedSessionMode,
         bashReviewMode: preservedBashReviewMode,
@@ -12150,8 +12150,8 @@ function App() {
         ...(existing?.auxiliaryModel ? { auxiliaryModel: existing.auxiliaryModel } : {}),
         ...(existing?.approvalModel ? { approvalModel: existing.approvalModel } : {}),
         ...(existing?.visionModel ? { visionModel: existing.visionModel } : {}),
-        ...(targetAcpAgentId === "cursor" && draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
-        ...(targetAcpAgentId === "cursor" && defaultCursorAccount ? { cursorAccountId: defaultCursorAccount } : {}),
+        ...(targetAcpAgentId === "grok" && draftGrokModelId ? { grokModelId: draftGrokModelId } : {}),
+        ...(targetAcpAgentId === "grok" && defaultGrokAccount ? { grokAccountId: defaultGrokAccount } : {}),
       });
       return { ...baseAcp, ...overrides };
     }
@@ -12353,8 +12353,8 @@ function App() {
       (composerCoreKind === "acp"
         ? buildAcpThreadRuntimeConfig({
             sessionMode: "agent",
-            ...(workflowSettings.acpCursorModelId
-              ? { cursorModelId: workflowSettings.acpCursorModelId }
+            ...(workflowSettings.acpGrokModelId
+              ? { grokModelId: workflowSettings.acpGrokModelId }
               : {}),
             ...(workflowSettings.defaultVisionModel
               ? { visionModel: workflowSettings.defaultVisionModel }
@@ -12389,8 +12389,8 @@ function App() {
       (composerCoreKind === "acp"
         ? buildAcpThreadRuntimeConfig({
             sessionMode: "agent",
-            ...(workflowSettings.acpCursorModelId
-              ? { cursorModelId: workflowSettings.acpCursorModelId }
+            ...(workflowSettings.acpGrokModelId
+              ? { grokModelId: workflowSettings.acpGrokModelId }
               : {}),
             ...(workflowSettings.defaultVisionModel
               ? { visionModel: workflowSettings.defaultVisionModel }
@@ -12421,8 +12421,8 @@ function App() {
       (composerCoreKind === "acp"
         ? buildAcpThreadRuntimeConfig({
             sessionMode: "agent",
-            ...(workflowSettings.acpCursorModelId
-              ? { cursorModelId: workflowSettings.acpCursorModelId }
+            ...(workflowSettings.acpGrokModelId
+              ? { grokModelId: workflowSettings.acpGrokModelId }
               : {}),
             ...(workflowSettings.defaultAuxiliaryModel
               ? { auxiliaryModel: workflowSettings.defaultAuxiliaryModel }
@@ -12451,22 +12451,22 @@ function App() {
     }
   }
 
-  async function selectComposerCursorAccount(accountId: string | undefined) {
+  async function selectComposerGrokAccount(accountId: string | undefined) {
     if (!canEditComposerConfig || !accountId) return;
-    const { cursorAccountId: _previous, ...base } = composerRuntimeConfig ?? buildAcpThreadRuntimeConfig();
-    await persistComposerRuntimeConfig({ ...base, cursorAccountId: accountId });
-    refreshCursorModels(accountId, activeThread?.id);
+    const { grokAccountId: _previous, ...base } = composerRuntimeConfig ?? buildAcpThreadRuntimeConfig();
+    await persistComposerRuntimeConfig({ ...base, grokAccountId: accountId });
+    refreshGrokModels(accountId, activeThread?.id);
   }
 
   async function selectComposerAcpModel(modelId: string | undefined) {
-    if (!canEditComposerConfig || (modelId !== undefined && !cursorModels.some(model => model.id === modelId))) {
+    if (!canEditComposerConfig || (modelId !== undefined && !grokModels.some(model => model.id === modelId))) {
       return;
     }
     const base =
       composerRuntimeConfig ??
       buildAcpThreadRuntimeConfig({
         sessionMode: "agent",
-        ...(workflowSettings.acpCursorModelId ? { cursorModelId: workflowSettings.acpCursorModelId } : {}),
+        ...(workflowSettings.acpGrokModelId ? { grokModelId: workflowSettings.acpGrokModelId } : {}),
         ...(workflowSettings.defaultAuxiliaryModel
           ? { auxiliaryModel: workflowSettings.defaultAuxiliaryModel }
           : {}),
@@ -12474,15 +12474,15 @@ function App() {
           ? { approvalModel: workflowSettings.defaultApprovalModel }
           : {}),
         ...(workflowSettings.defaultVisionModel ? { visionModel: workflowSettings.defaultVisionModel } : {}),
-        ...(modelId ? { cursorModelId: modelId } : {}),
+        ...(modelId ? { grokModelId: modelId } : {}),
       });
-    const { cursorModelId: _current, ...rest } = base;
+    const { grokModelId: _current, ...rest } = base;
     const persisted = await persistComposerRuntimeConfig({
       ...rest,
-      ...(modelId ? { cursorModelId: modelId } : {}),
+      ...(modelId ? { grokModelId: modelId } : {}),
     });
     if (persisted && !activeThread) {
-      await saveProjectOrchestrationSettings({ coreKind: "acp", cursorModelId: modelId ?? null });
+      await saveProjectOrchestrationSettings({ coreKind: "acp", grokModelId: modelId ?? null });
     }
   }
 
@@ -14074,7 +14074,7 @@ function App() {
       return;
     }
     // Follow-up mode: ⌘↩ does the opposite of the default delivery (queue ↔ steer).
-    // Cursor ACP has no native mid-turn steer; ⌘↩ queues the same as Enter.
+    // Grok ACP has no native mid-turn steer; ⌘↩ queues the same as Enter.
     if (composerFollowUpMode && shortcutMatches(event, "composer-opposite")) {
       event.preventDefault();
       if (!canSend) {
@@ -15044,8 +15044,8 @@ function App() {
     : undefined;
   const composerHarnessChoices = buildComposerHarnessChoices({
     availability: coreAvailability,
-    loading: cursorProbeLoading,
-    hasGrokAccount: Boolean(defaultUsableCursorAccountId),
+    loading: grokProbeLoading,
+    hasGrokAccount: Boolean(defaultUsableGrokAccountId),
     hasAntigravityAccount: Boolean(preparedComposerAntigravityAccount),
     hasAntigravityModel: Boolean(preparedComposerAntigravityModel),
     checkingAntigravity: preparedComposerAntigravityKey !== undefined &&
@@ -15090,8 +15090,8 @@ function App() {
           ...(preparedComposerAntigravityCatalog?.catalog?.currentThinkingLevel
             ? { antigravityThinkingLevel: preparedComposerAntigravityCatalog.catalog.currentThinkingLevel } : {}),
         }
-      : target.acpAgentId === "cursor" && defaultUsableCursorAccountId
-        ? { cursorAccountId: defaultUsableCursorAccountId }
+      : target.acpAgentId === "grok" && defaultUsableGrokAccountId
+        ? { grokAccountId: defaultUsableGrokAccountId }
         : undefined;
     const saved = await switchActiveThreadHarness({
       coreKind: target.coreKind,
@@ -15146,7 +15146,7 @@ function App() {
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
         harness={composerHarnessControl}
-        models={antigravityCatalog?.catalog?.models ?? emptyCursorModels}
+        models={antigravityCatalog?.catalog?.models ?? emptyGrokModels}
         selectedModelId={composerAntigravitySelectedModelId}
         thinking={{
           options: antigravityThinkingCatalog?.catalog?.thinkingLevels ?? [],
@@ -15197,39 +15197,39 @@ function App() {
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
         harness={composerHarnessControl}
-        models={cursorModels}
-        knownModels={knownCursorModels}
-        selectedModelId={composerAcpSelectedModelId ?? configuredCursorModelId}
+        models={grokModels}
+        knownModels={knownGrokModels}
+        selectedModelId={composerAcpSelectedModelId ?? configuredGrokModelId}
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={isSavingSettings || !canEditComposerModel}
-        loading={cursorModelsLoading}
-        {...(cursorModelsError ? { error: cursorModelsError } : {})}
+        loading={grokModelsLoading}
+        {...(grokModelsError ? { error: grokModelsError } : {})}
         openRequest={modelPickerOpenRequest}
-        accounts={cursorApiKeys}
+        accounts={grokApiKeys}
         accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
-        selectedAccountId={cursorAccountId}
+        selectedAccountId={grokAccountId}
         onAccountChange={(nextAccountId) => {
-          if (!nextAccountId || nextAccountId === cursorAccountId) return;
+          if (!nextAccountId || nextAccountId === grokAccountId) return;
           if (activeThread) {
             void switchActiveThreadHarness({
               coreKind: "acp",
-              acpAgentId: "cursor",
-              runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
-                cursorAccountId: nextAccountId,
+              acpAgentId: "grok",
+              runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "grok", {
+                grokAccountId: nextAccountId,
               }),
             }).then((saved) => {
               if (saved && typeof saved !== "boolean") {
-                refreshCursorModels(nextAccountId, activeThread.id);
+                refreshGrokModels(nextAccountId, activeThread.id);
               }
             });
             return;
           }
-          void selectComposerCursorAccount(nextAccountId);
+          void selectComposerGrokAccount(nextAccountId);
         }}
-        onRefreshModels={() => refreshCursorModels(cursorAccountId, cursorThreadId, true)}
+        onRefreshModels={() => refreshGrokModels(grokAccountId, grokThreadId, true)}
         onOpen={() => {
-          refreshCursorModels(cursorAccountId, cursorThreadId);
-          void window.eco?.listCursorApiKeys().then(setCursorApiKeys).catch((error) => setError(errorMessage(error)));
+          refreshGrokModels(grokAccountId, grokThreadId);
+          void window.eco?.listGrokApiKeys().then(setGrokApiKeys).catch((error) => setError(errorMessage(error)));
         }}
         onChange={(modelId) => void selectComposerAcpModel(modelId)}
       />
@@ -15622,15 +15622,15 @@ function App() {
                                 return account.quota;
                               })()}
                             />
-                          ) : composerUsesCursor && cursorAccountId ? (() => {
-                            const account = cursorApiKeys.find(item => item.id === cursorAccountId);
+                          ) : composerUsesGrok && grokAccountId ? (() => {
+                            const account = grokApiKeys.find(item => item.id === grokAccountId);
                             const canAutoQuery = Boolean(
                               account?.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt > 0,
                             );
                             return (
                               <GrokQuotaControl
-                                key={cursorAccountId}
-                                accountId={cursorAccountId}
+                                key={grokAccountId}
+                                accountId={grokAccountId}
                                 accountName={account?.name}
                                 initialQuota={account?.quota}
                                 canAutoQuery={canAutoQuery}
@@ -15722,8 +15722,8 @@ function App() {
                   {!answerRequest && !composerFollowUpMode && isRetiredSubagentPreset(activeThread?.runtimeConfig) && (
                     <p className="composer-hint" role="status">{t("composer.route.subagentPresetRetired")}</p>
                   )}
-                  {!answerRequest && !composerFollowUpMode && cursorModelHintIssue && (
-                    <p className="composer-hint" role="status">{cursorModelHintIssue}</p>
+                  {!answerRequest && !composerFollowUpMode && grokModelHintIssue && (
+                    <p className="composer-hint" role="status">{grokModelHintIssue}</p>
                   )}
                   {!answerRequest &&
                   !composerRoutesReady &&
@@ -15887,7 +15887,7 @@ function App() {
       composerCoreKind,
       composerAntigravity,
       composerAntigravityAccountId,
-      composerCursorAccountId: cursorAccountId,
+      composerGrokAccountId: grokAccountId,
       composerCodexModel: composerPickerModel,
       canEditComposerConfig,
       canEditComposerModel,
@@ -15937,7 +15937,7 @@ function App() {
     const switchBlockedByTab: Record<QuotaPoolProvider, string | undefined> = {
       codex: formatBlockReason(policy.blockedByTab.codex),
       antigravity: formatBlockReason(policy.blockedByTab.antigravity),
-      cursor: formatBlockReason(policy.blockedByTab.cursor),
+      grok: formatBlockReason(policy.blockedByTab.grok),
     };
 
     const resolveDraftCodexBaseModel = async (): Promise<ModelRef> => {
@@ -16165,24 +16165,24 @@ function App() {
         return;
       }
 
-      // provider === "cursor"
-      if (window.eco?.listCursorApiKeys && !cursorApiKeys.some((item) => item.id === accountId)) {
-        const keys = await window.eco.listCursorApiKeys();
-        setCursorApiKeys(keys);
+      // provider === "grok"
+      if (window.eco?.listGrokApiKeys && !grokApiKeys.some((item) => item.id === accountId)) {
+        const keys = await window.eco.listGrokApiKeys();
+        setGrokApiKeys(keys);
       }
       if (thread) {
         const saved = await switchActiveThreadHarness({
           coreKind: "acp",
-          acpAgentId: "cursor",
-          runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
-            cursorAccountId: accountId,
+          acpAgentId: "grok",
+          runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "grok", {
+            grokAccountId: accountId,
           }),
           throwOnError: true,
         });
         if (typeof saved === "boolean" || saved.coreKind !== "acp" || saved.acpAgentId === "antigravity") {
           throw new Error(t("codexSwitch.failed"));
         }
-        refreshCursorModels(accountId, thread.id);
+        refreshGrokModels(accountId, thread.id);
         return;
       }
 
@@ -16190,7 +16190,7 @@ function App() {
         composerCoreKind === "acp" && composerRuntimeConfig
           ? composerRuntimeConfig
           : buildAcpThreadRuntimeConfig({
-              ...(draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+              ...(draftGrokModelId ? { grokModelId: draftGrokModelId } : {}),
               sessionMode: "agent",
               bashReviewMode: normalizeBashReviewMode(workflowSettings.defaultBashReviewMode),
               ...(workflowSettings.defaultAuxiliaryModel
@@ -16201,8 +16201,8 @@ function App() {
                 : {}),
               ...(workflowSettings.defaultVisionModel ? { visionModel: workflowSettings.defaultVisionModel } : {}),
             });
-      const { cursorAccountId: _previous, ...restAcpConfig } = baseAcpConfig;
-      const nextAcpConfig: ThreadRuntimeConfig = { ...restAcpConfig, cursorAccountId: accountId };
+      const { grokAccountId: _previous, ...restAcpConfig } = baseAcpConfig;
+      const nextAcpConfig: ThreadRuntimeConfig = { ...restAcpConfig, grokAccountId: accountId };
       if (composerCoreKind !== "acp") {
         pendingDraftRuntimeConfigRef.current = {
           scope: JSON.stringify([currentProjectPath, "acp"]),
@@ -16213,14 +16213,14 @@ function App() {
       }
       setDraftAntigravityAccountId(undefined);
       setNewThreadCoreKind("acp");
-      refreshCursorModels(accountId, undefined);
+      refreshGrokModels(accountId, undefined);
     };
 
     if (suggestion && provider) {
       return (
         <Suspense fallback={null}>
           <LazyComposerQuotaSuggestion
-            key={provider === "cursor" ? cursorAccountRevision : provider === "antigravity"
+            key={provider === "grok" ? grokAccountRevision : provider === "antigravity"
               ? JSON.stringify(antigravityAccounts.map(a => [a.id, a.connected, a.loginGeneration]))
               : provider}
             pools={quotaPools}
@@ -16291,17 +16291,17 @@ function App() {
               piUnavailableReason: coreAvailability.pi.reason,
             })}
             {...(coreAvailability?.pi.version ? { piVersion: coreAvailability.pi.version } : {})}
-            cursorAvailable={coreAvailability?.cursor.available === true}
+            grokAvailable={coreAvailability?.grok.available === true}
             antigravitySelected={composerAntigravity}
             {...(coreAvailability?.antigravity?.version
               ? { antigravityVersion: coreAvailability.antigravity.version }
               : {})}
             onSelectAntigravity={() => void selectAntigravityHarness()}
-            cursorProbeLoading={cursorProbeLoading || acpEnableInFlight}
-            {...(coreAvailability?.cursor.reason && {
-              cursorUnavailableReason: coreAvailability.cursor.reason,
+            grokProbeLoading={grokProbeLoading || acpEnableInFlight}
+            {...(coreAvailability?.grok.reason && {
+              grokUnavailableReason: coreAvailability.grok.reason,
             })}
-            {...(coreAvailability?.cursor.version ? { cursorVersion: coreAvailability.cursor.version } : {})}
+            {...(coreAvailability?.grok.version ? { grokVersion: coreAvailability.grok.version } : {})}
             {...(coreAvailability?.claude.version ? { claudeVersion: coreAvailability.claude.version } : {})}
             attentionItems={attentionItems}
             onDismissAttentionItems={sidebarAttentionDismissals.dismiss}
@@ -16309,10 +16309,10 @@ function App() {
             onChange={(coreKind) => {
               antigravitySwitchRequestRef.current += 1;
               if (activeThread) {
-                const targetAcpAgentId = coreKind === "acp" ? "cursor" : undefined;
+                const targetAcpAgentId = coreKind === "acp" ? "grok" : undefined;
                 if (
                   activeThread.coreKind === coreKind &&
-                  (coreKind !== "acp" || activeThread.acpAgentId === "cursor")
+                  (coreKind !== "acp" || activeThread.acpAgentId === "grok")
                 ) {
                   return;
                 }
@@ -16325,7 +16325,7 @@ function App() {
               setDraftAntigravityAccountId(undefined);
               if (coreKind === "acp") {
                 setNewThreadCoreKind("acp");
-                if (coreAvailability?.cursor.available !== true) {
+                if (coreAvailability?.grok.available !== true) {
                   void refreshCoreAvailability({ reportError: true });
                 }
                 return;
@@ -16960,11 +16960,11 @@ function App() {
                   showAntigravityBuiltinReference={activeThread?.coreKind === "acp" && activeThread.acpAgentId === "antigravity"}
                   {...(activeThread?.coreKind === "acp" &&
                   activeThread.acpAgentId !== "antigravity" &&
-                  cursorAgentsSnapshot
+                  grokAgentsSnapshot
                     ? {
-                        cursorAgentsRoster: {
-                          agents: cursorAgentsSnapshot.agents,
-                          builtins: cursorAgentsSnapshot.builtins,
+                        grokAgentsRoster: {
+                          agents: grokAgentsSnapshot.agents,
+                          builtins: grokAgentsSnapshot.builtins,
                         },
                       }
                     : {})}
@@ -17445,7 +17445,7 @@ function App() {
                       claude: coreAvailability?.claude.version,
                       codex: coreAvailability?.codex.version,
                       pi: coreAvailability?.pi.version,
-                      cursor: coreAvailability?.cursor.version,
+                      grok: coreAvailability?.grok.version,
                       antigravity: coreAvailability?.antigravity?.version,
                     }}
                     codexAvailable={coreAvailability?.codex.available !== false}
@@ -17456,11 +17456,11 @@ function App() {
                     {...(coreAvailability?.pi.reason && {
                       piUnavailableReason: coreAvailability.pi.reason,
                     })}
-                    cursorAvailable={coreAvailability?.cursor.available === true}
-                    {...(coreAvailability?.cursor.reason && {
-                      cursorUnavailableReason: coreAvailability.cursor.reason,
+                    grokAvailable={coreAvailability?.grok.available === true}
+                    {...(coreAvailability?.grok.reason && {
+                      grokUnavailableReason: coreAvailability.grok.reason,
                     })}
-                    cursorProbeLoading={cursorProbeLoading || acpEnableInFlight}
+                    grokProbeLoading={grokProbeLoading || acpEnableInFlight}
                     busy={isSavingSettings || acpEnableInFlight}
                     onChange={(coreKind, agentId) => {
                       if (agentId === "antigravity") {
@@ -17472,10 +17472,10 @@ function App() {
                           setAcpEnableInFlight(true);
                           try {
                             const availability = await refreshCoreAvailability({ reportError: true });
-                            if (availability?.cursor.available !== true) {
+                            if (availability?.grok.available !== true) {
                               return;
                             }
-                            await saveDefaultCoreKind("acp", "cursor");
+                            await saveDefaultCoreKind("acp", "grok");
                           } finally {
                             setAcpEnableInFlight(false);
                           }
@@ -17484,8 +17484,8 @@ function App() {
                       }
                       void saveDefaultCoreKind(coreKind);
                     }}
-                    acpCursorApiKeyConfigured={cursorApiKeys.some((key) => key.enabled && (key.oauthExpiresAt === undefined || key.oauthExpiresAt > Date.now()))}
-                    onManageCursorApiKeys={() => openProviderSettings("cursorApiKeys")}
+                    acpGrokApiKeyConfigured={grokApiKeys.some((key) => key.enabled && (key.oauthExpiresAt === undefined || key.oauthExpiresAt > Date.now()))}
+                    onManageGrokApiKeys={() => openProviderSettings("grokApiKeys")}
                     onManageAntigravityAccounts={() => openProviderSettings("antigravityAccounts")}
                   />
                 )}

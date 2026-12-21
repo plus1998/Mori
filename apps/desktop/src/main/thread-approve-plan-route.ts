@@ -1,6 +1,7 @@
+import { isLegacyGrokCore } from "../shared/upgrade-legacy-grok-core";
 /**
- * Claude ExitPlanMode and Cursor ACP cursor/create_plan both park on the
- * Eco plan-approval bridge while the ACP child is alive (Cursor blocking contract).
+ * Claude ExitPlanMode and Grok ACP cursor/create_plan both park on the
+ * Eco plan-approval bridge while the ACP child is alive (Grok blocking contract).
  *
  * Codex/Pi use async pending-plan + continuation as their primary path.
  * ACP uses continuation only as an explicit disconnect fallback when the
@@ -25,14 +26,14 @@ export function resolveThreadApprovePlanRoute(input: {
     return { kind: "pi" };
   }
   if (input.hasPendingBridge) {
-    if (core === "claude" || core === "acp" || core === "cursor") {
+    if (core === "claude" || core === "acp" || isLegacyGrokCore(core)) {
       return { kind: "bridge" };
     }
     throw new Error(
       `CORE_ROUTE_MISMATCH: plan approval bridge is not supported for Harness "${core || "unknown"}".`,
     );
   }
-  if (core === "acp" || core === "cursor") {
+  if (core === "acp" || isLegacyGrokCore(core)) {
     return { kind: "acp_continuation" };
   }
   return { kind: "claude_execution" };

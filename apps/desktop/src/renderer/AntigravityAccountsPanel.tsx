@@ -612,7 +612,7 @@ export function AntigravityAccountsPanel({
             </div>
             <footer className="settings-modal-footer settings-modal-footer-split">
               <button type="button" className="settings-modal-cancel" disabled={busy} onClick={() => setSignOut(undefined)} autoFocus>{t("common.cancel")}</button>
-              <button type="button" className={signOut.kind === "delete" ? "plan-button cursor-api-key-delete-button" : "plan-button primary"} disabled={busy} onClick={() => void mutate(async () => {
+              <button type="button" className={signOut.kind === "delete" ? "plan-button grok-api-key-delete-button" : "plan-button primary"} disabled={busy} onClick={() => void mutate(async () => {
                 if (signOut.kind === "delete") await window.eco!.deleteAntigravityAccount(signOut.account.id);
                 else if (signOut.kind === "web") await window.eco!.clearAntigravityWeb(signOut.account.id);
                 else await window.eco!.logoutAntigravity(signOut.account.id);

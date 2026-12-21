@@ -24,7 +24,7 @@ export function buildComposerGlobalRuntimeConfig(input: {
 
   if (input.coreKind === "acp") {
     return buildAcpThreadRuntimeConfig({
-      ...(workflowDefaults.acpCursorModelId ? { cursorModelId: workflowDefaults.acpCursorModelId } : {}),
+      ...(workflowDefaults.acpGrokModelId ? { grokModelId: workflowDefaults.acpGrokModelId } : {}),
       sessionMode: "agent",
       ...(workflowDefaults.defaultAuxiliaryModel
         ? { auxiliaryModel: workflowDefaults.defaultAuxiliaryModel }

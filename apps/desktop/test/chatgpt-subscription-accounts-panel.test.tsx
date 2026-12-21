@@ -89,7 +89,7 @@ test("account row labels and timestamp follow the app locale, not the OS locale"
 
 test("ChatGPT OAuth is not an app-managed browser account domain", () => {
   expect(isAccountBrowserProvider("chatgpt-subscription")).toBe(false);
-  for (const provider of ["codex", "claude", "cursor", "antigravity"]) {
+  for (const provider of ["codex", "claude", "grok", "antigravity"]) {
     expect(isAccountBrowserProvider(provider)).toBe(true);
   }
 });

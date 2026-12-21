@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { rankPoolAccounts } from "../src/renderer/quota-recommendation";
-import { antigravityPoolQuota, cursorDispatchQuota, type DispatchQuota } from "../src/shared/operator-dispatch-quota";
+import { antigravityPoolQuota, grokDispatchQuota, type DispatchQuota } from "../src/shared/operator-dispatch-quota";
 
 const now = 100;
 function rank(quotas: Record<string, DispatchQuota | undefined>) {
@@ -36,7 +36,7 @@ test("AGY uses the selected model group and skips missing groups", () => {
 });
 
 test("Grok uses the next plan reset and excludes exhausted plans", () => {
-  const plan = (resetAt: number, usedPercent: number) => cursorDispatchQuota({
+  const plan = (resetAt: number, usedPercent: number) => grokDispatchQuota({
     fetchedAt: now, planType: "pro", resetAt, buckets: [{ kind: "total", usedPercent }],
   });
   expect(rank({ exhausted: plan(101, 100), late: plan(300, 10), early: plan(200, 90) }).recommended?.id).toBe("early");

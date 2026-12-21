@@ -3,33 +3,33 @@ import os from "node:os";
 import path from "node:path";
 import {
   killChildProcessTree,
-  resolveCursorAgentExecutable,
+  resolveGrokAgentExecutable,
   wrapForWindowsShellScript,
-} from "@eco/runtime/acp-cursor-agent";
-import { cursorTokenExpiry, type CursorOAuthTokens } from "./cursor-oauth-credentials";
+} from "@eco/runtime/acp-grok-agent";
+import { grokTokenExpiry, type GrokOAuthTokens } from "./grok-oauth-credentials";
 import { spawnManagedProcess } from "@eco/runtime";
 import type { AccountBrowserPage } from "./account-browser-page";
 
-export async function loginCursorInBrowser(page: AccountBrowserPage, proxyEnv: NodeJS.ProcessEnv): Promise<{ tokens: CursorOAuthTokens; expiresAt: number }> {
+export async function loginGrokInBrowser(page: AccountBrowserPage, proxyEnv: NodeJS.ProcessEnv): Promise<{ tokens: GrokOAuthTokens; expiresAt: number }> {
   const controller = new AbortController();
   const unsubscribe = page.onClosed(() => controller.abort());
   try {
     if (page.isDestroyed()) controller.abort();
-    return await runCursorBrowserLogin(proxyEnv, controller.signal, url => page.webContents.loadURL(url));
+    return await runGrokBrowserLogin(proxyEnv, controller.signal, url => page.webContents.loadURL(url));
   } finally {
     unsubscribe();
   }
 }
 
-export async function runCursorBrowserLogin(
+export async function runGrokBrowserLogin(
   proxyEnv: NodeJS.ProcessEnv,
   signal: AbortSignal,
   onUrl: (url: string) => void | Promise<void>,
-): Promise<{ tokens: CursorOAuthTokens; expiresAt: number }> {
+): Promise<{ tokens: GrokOAuthTokens; expiresAt: number }> {
   signal.throwIfAborted();
-  const executable = resolveCursorAgentExecutable();
+  const executable = resolveGrokAgentExecutable();
   const target = wrapForWindowsShellScript(executable, ["login"]);
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-cursor-login-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-grok-login-"));
   const grokHome = path.join(dir, ".grok");
   try {
     await fs.mkdir(grokHome, { recursive: true, mode: 0o700 });
@@ -110,11 +110,7 @@ export async function runCursorBrowserLogin(
     });
 
     signal.throwIfAborted();
-    const legacyConfigDir = process.platform === "darwin" ? ".cursor" : process.platform === "win32" ? "Cursor" : "cursor";
-    const raw = await readFirstExistingFile([
-      path.join(dir, ".grok", "auth.json"),
-      path.join(dir, legacyConfigDir, "auth.json"),
-    ]);
+    const raw = await fs.readFile(path.join(grokHome, "auth.json"), "utf8");
     return parseGrokAuthFileCredentials(raw);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -133,9 +129,9 @@ function extractGrokAuthEntry(root: Record<string, unknown>): Record<string, unk
   if (readNonEmptyString(root, ["accessToken", "access_token", "key"])) {
     return root;
   }
-  const cursorSession = root["cursor::session"];
-  if (cursorSession && typeof cursorSession === "object" && !Array.isArray(cursorSession)) {
-    return cursorSession as Record<string, unknown>;
+  const grokSession = root["cursor::session"];
+  if (grokSession && typeof grokSession === "object" && !Array.isArray(grokSession)) {
+    return grokSession as Record<string, unknown>;
   }
   for (const [entryKey, entryValue] of Object.entries(root)) {
     if (!entryValue || typeof entryValue !== "object" || Array.isArray(entryValue)) continue;
@@ -151,7 +147,7 @@ function extractGrokAuthEntry(root: Record<string, unknown>): Record<string, unk
  * Parses `auth.json` written by Grok 2.0.21 (`{ "cursor::session": { key, refresh_token, expires_at } }`)
  * as well as legacy flat `{ accessToken, refreshToken }` files.
  */
-export function parseGrokAuthFileCredentials(raw: string): { tokens: CursorOAuthTokens; expiresAt: number } {
+export function parseGrokAuthFileCredentials(raw: string): { tokens: GrokOAuthTokens; expiresAt: number } {
   const root = readJsonObject(raw, "Grok CLI 保存的登录凭证格式无效。");
   const credentials = extractGrokAuthEntry(root);
   const token = readNonEmptyString(credentials, ["key", "accessToken", "access_token"]);
@@ -165,21 +161,9 @@ export function parseGrokAuthFileCredentials(raw: string): { tokens: CursorOAuth
   };
 }
 
-async function readFirstExistingFile(paths: readonly string[]): Promise<string> {
-  let lastError: unknown;
-  for (const filePath of paths) {
-    try {
-      return await fs.readFile(filePath, "utf8");
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error("Grok CLI 未写入登录凭证文件。");
-}
-
 function resolveLoginTokenExpiry(token: string, credentials: Record<string, unknown>): number {
   try {
-    return cursorTokenExpiry(token);
+    return grokTokenExpiry(token);
   } catch (jwtError) {
     const rawExpiresAt = credentials.expiresAt ?? credentials.expires_at;
     if (typeof rawExpiresAt === "number" && Number.isFinite(rawExpiresAt) && rawExpiresAt > 0) {

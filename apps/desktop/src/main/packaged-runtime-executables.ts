@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import path from "node:path";
-import { wrapForWindowsShellScript } from "@eco/runtime/acp-cursor-agent";
+import { wrapForWindowsShellScript } from "@eco/runtime/acp-grok-agent";
 
 const DEFAULT_CLI_PROBE_TIMEOUT_MS = 5_000;
 

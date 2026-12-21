@@ -172,7 +172,7 @@ function MemberEditor({
                 value={member.coreKind}
                 onChange={(event) => {
                   const runtimeConfig = memberConfig(member.runtimeConfig);
-                  if (event.target.value === "acp") runtimeConfig.cursorModelId = "auto";
+                  if (event.target.value === "acp") runtimeConfig.grokModelId = "auto";
                   onChange({
                     ...member,
                     coreKind: event.target.value as MultiAgentsMember["coreKind"],
@@ -201,12 +201,12 @@ function MemberEditor({
             <div ref={anchor} className="multi-agents-model-field" {...controlProps}>
               {member.coreKind === "acp" ? (
                 <SettingsInput
-                  aria-label={t("multiAgents.cursorModel")}
-                  value={member.runtimeConfig.cursorModelId ?? "auto"}
+                  aria-label={t("multiAgents.grokModel")}
+                  value={member.runtimeConfig.grokModelId ?? "auto"}
                   onChange={(event) =>
                     onChange({
                       ...member,
-                      runtimeConfig: { ...member.runtimeConfig, cursorModelId: event.target.value },
+                      runtimeConfig: { ...member.runtimeConfig, grokModelId: event.target.value },
                     })
                   }
                 />

@@ -6,7 +6,7 @@ import {
   createWorkflowSettingsStore,
   isWorkflowSettingsSnapshot,
   normalizeWorkflowSettingsSnapshot,
-  resolveAcpCursorApiKeyForSave,
+  resolveAcpGrokApiKeyForSave,
   WorkflowSettingsStore,
 } from "../src/main/workflow-settings-store";
 
@@ -71,8 +71,8 @@ test.skipIf(!sqliteAvailable)("the Antigravity default and its account survive r
     const reopened = new WorkflowSettingsStore(db);
     reopened.initialize();
     expect(reopened.get()).toMatchObject(selection);
-    reopened.save({ ...reopened.get(), defaultAcpAgentId: "cursor" });
-    expect(reopened.get().defaultAcpAgentId).toBe("cursor");
+    reopened.save({ ...reopened.get(), defaultAcpAgentId: "grok" });
+    expect(reopened.get().defaultAcpAgentId).toBe("grok");
     expect(reopened.get().defaultAntigravityAccountId).toBeUndefined();
   } finally {
     db.close();
@@ -156,34 +156,34 @@ test("workflow settings preserve a valid default auxiliary model", () => {
   expect(isWorkflowSettingsSnapshot(snapshot)).toBe(true);
 });
 
-test("workflow settings preserve ACP Cursor model id without treating it as an Eco provider", () => {
+test("workflow settings preserve ACP Grok model id without treating it as an Eco provider", () => {
   const snapshot = normalizeWorkflowSettingsSnapshot({
     sessionMode: "agent",
     defaultCoreKind: "acp",
-    defaultAcpAgentId: "cursor",
-    acpCursorModelId: "  gpt-5.3-codex  ",
+    defaultAcpAgentId: "grok",
+    acpGrokModelId: "  gpt-5.3-codex  ",
   });
 
-  expect(snapshot.acpCursorModelId).toBe("gpt-5.3-codex");
+  expect(snapshot.acpGrokModelId).toBe("gpt-5.3-codex");
   expect(isWorkflowSettingsSnapshot(snapshot)).toBe(true);
   expect(
-    normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", acpCursorModelId: "   " }).acpCursorModelId,
+    normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", acpGrokModelId: "   " }).acpGrokModelId,
   ).toBeUndefined();
 });
 
-test("normalize migrates legacy cursorCoreEnabled / cursorModelId to ACP fields", () => {
+test("normalize migrates legacy grokCoreEnabled / grokModelId to ACP fields", () => {
   const snapshot = normalizeWorkflowSettingsSnapshot({
     sessionMode: "agent",
-    defaultCoreKind: "cursor",
-    cursorCoreEnabled: true,
-    cursorModelId: "  gpt-5.3-codex  ",
+    defaultCoreKind: "grok",
+    grokCoreEnabled: true,
+    grokModelId: "  gpt-5.3-codex  ",
   });
-  expect(snapshot.acpAgentsEnabled).toEqual({ cursor: true });
-  expect(snapshot.acpCursorModelId).toBe("gpt-5.3-codex");
+  expect(snapshot.acpAgentsEnabled).toEqual({ grok: true });
+  expect(snapshot.acpGrokModelId).toBe("gpt-5.3-codex");
   expect(snapshot.defaultCoreKind).toBe("acp");
-  expect(snapshot.defaultAcpAgentId).toBe("cursor");
-  expect("cursorCoreEnabled" in snapshot).toBe(false);
-  expect("cursorModelId" in snapshot).toBe(false);
+  expect(snapshot.defaultAcpAgentId).toBe("grok");
+  expect("grokCoreEnabled" in snapshot).toBe(false);
+  expect("grokModelId" in snapshot).toBe(false);
 });
 
 test("workflow settings preserve a valid default vision model", () => {
@@ -278,93 +278,93 @@ test.skipIf(!sqliteAvailable)(
   },
 );
 
-test("workflow settings default acpAgentsEnabled.cursor is off", () => {
+test("workflow settings default acpAgentsEnabled.grok is off", () => {
   const snapshot = normalizeWorkflowSettingsSnapshot({ sessionMode: "agent" });
   expect(snapshot.acpAgentsEnabled).toBeUndefined();
-  expect(snapshot.acpAgentsEnabled?.cursor === true).toBe(false);
+  expect(snapshot.acpAgentsEnabled?.grok === true).toBe(false);
 });
 
-test("workflow settings preserve acpAgentsEnabled.cursor true", () => {
+test("workflow settings preserve acpAgentsEnabled.grok true", () => {
   const snapshot = normalizeWorkflowSettingsSnapshot({
     sessionMode: "agent",
-    acpAgentsEnabled: { cursor: true },
+    acpAgentsEnabled: { grok: true },
   });
-  expect(snapshot.acpAgentsEnabled).toEqual({ cursor: true });
+  expect(snapshot.acpAgentsEnabled).toEqual({ grok: true });
   expect(isWorkflowSettingsSnapshot(snapshot)).toBe(true);
 });
 
-test("workflow settings preserve ACP Cursor API key (trimmed, bounded) and clear on blank", () => {
+test("workflow settings preserve ACP Grok API key (trimmed, bounded) and clear on blank", () => {
   const snapshot = normalizeWorkflowSettingsSnapshot({
     sessionMode: "agent",
     defaultCoreKind: "acp",
-    acpCursorApiKey: "  ck-test-123  ",
+    acpGrokApiKey: "  ck-test-123  ",
   });
-  expect(snapshot.acpCursorApiKey).toBe("ck-test-123");
+  expect(snapshot.acpGrokApiKey).toBe("ck-test-123");
   expect(isWorkflowSettingsSnapshot(snapshot)).toBe(true);
   expect(
-    normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", acpCursorApiKey: "   " }).acpCursorApiKey,
+    normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", acpGrokApiKey: "   " }).acpGrokApiKey,
   ).toBeUndefined();
   expect(
-    normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", acpCursorApiKey: "x".repeat(513) })
-      .acpCursorApiKey,
+    normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", acpGrokApiKey: "x".repeat(513) })
+      .acpGrokApiKey,
   ).toBeUndefined();
 });
 
-test("workflow-settings:save partial payload preserves stored Cursor API key; explicit blank clears", () => {
+test("workflow-settings:save partial payload preserves stored Grok API key; explicit blank clears", () => {
   const previousKey = "ck-abc";
   // Omitted (the mobile `workflow-settings:save` payload shape) → keep existing.
-  expect(resolveAcpCursorApiKeyForSave({ sessionMode: "agent" }, previousKey)).toBe("ck-abc");
+  expect(resolveAcpGrokApiKeyForSave({ sessionMode: "agent" }, previousKey)).toBe("ck-abc");
   // null / undefined field → keep existing.
-  expect(resolveAcpCursorApiKeyForSave({ acpCursorApiKey: null }, previousKey)).toBe("ck-abc");
+  expect(resolveAcpGrokApiKeyForSave({ acpGrokApiKey: null }, previousKey)).toBe("ck-abc");
   // Explicit value → set (trimmed).
-  expect(resolveAcpCursorApiKeyForSave({ acpCursorApiKey: "  ck-new " }, undefined)).toBe("ck-new");
+  expect(resolveAcpGrokApiKeyForSave({ acpGrokApiKey: "  ck-new " }, undefined)).toBe("ck-new");
   // Explicit blank string → clear (the desktop "clear key" control sends "").
-  expect(resolveAcpCursorApiKeyForSave({ acpCursorApiKey: "" }, previousKey)).toBeUndefined();
+  expect(resolveAcpGrokApiKeyForSave({ acpGrokApiKey: "" }, previousKey)).toBeUndefined();
   // Nothing stored and omitted → stays undefined.
-  expect(resolveAcpCursorApiKeyForSave({ sessionMode: "agent" }, undefined)).toBeUndefined();
+  expect(resolveAcpGrokApiKeyForSave({ sessionMode: "agent" }, undefined)).toBeUndefined();
 });
 
-test.skipIf(!sqliteAvailable)("persists ACP Cursor API key round-trip and clears on blank", async () => {
+test.skipIf(!sqliteAvailable)("persists ACP Grok API key round-trip and clears on blank", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-workflow-acp-apikey-"));
   const store = await createWorkflowSettingsStore(path.join(dir, "settings.db"));
   const withKey = store.save({
     sessionMode: "agent",
     defaultCoreKind: "acp",
-    acpCursorApiKey: "ck-abc",
+    acpGrokApiKey: "ck-abc",
   });
-  expect(withKey.acpCursorApiKey).toBe("ck-abc");
-  const cleared = store.save({ ...withKey, acpCursorApiKey: "" });
-  expect(cleared.acpCursorApiKey).toBeUndefined();
+  expect(withKey.acpGrokApiKey).toBe("ck-abc");
+  const cleared = store.save({ ...withKey, acpGrokApiKey: "" });
+  expect(cleared.acpGrokApiKey).toBeUndefined();
 });
 
 test.skipIf(!sqliteAvailable)(
-  "mobile-style partial workflow save preserves stored Cursor API key (regression)",
+  "mobile-style partial workflow save preserves stored Grok API key (regression)",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-workflow-mobile-partial-"));
     const store = await createWorkflowSettingsStore(path.join(dir, "settings.db"));
-    store.save({ sessionMode: "agent", defaultCoreKind: "acp", acpCursorApiKey: "ck-pc" });
+    store.save({ sessionMode: "agent", defaultCoreKind: "acp", acpGrokApiKey: "ck-pc" });
 
-    // Mobile partial payload: has NO acpCursorApiKey field (the phone never carries it),
+    // Mobile partial payload: has NO acpGrokApiKey field (the phone never carries it),
     // e.g. persistAuxiliaryModelWorkflowDefault / _saveDefaultCoreKind.
     const mobilePayload = { sessionMode: "agent", defaultCoreKind: "claude", showBilling: true };
     const normalized = normalizeWorkflowSettingsSnapshot(mobilePayload);
 
     // Without the fix, saving the key-less snapshot wipes the stored key.
     store.save({ ...normalized });
-    expect(store.get().acpCursorApiKey).toBeUndefined();
+    expect(store.get().acpGrokApiKey).toBeUndefined();
 
     // Re-seed the key, then apply the handler's resolution (preserve on omission).
-    store.save({ sessionMode: "agent", defaultCoreKind: "acp", acpCursorApiKey: "ck-pc" });
+    store.save({ sessionMode: "agent", defaultCoreKind: "acp", acpGrokApiKey: "ck-pc" });
     const previous = store.get();
     const gated: typeof normalized = { ...normalized };
-    const resolvedKey = resolveAcpCursorApiKeyForSave(mobilePayload, previous.acpCursorApiKey);
+    const resolvedKey = resolveAcpGrokApiKeyForSave(mobilePayload, previous.acpGrokApiKey);
     if (resolvedKey === undefined) {
-      delete gated.acpCursorApiKey;
+      delete gated.acpGrokApiKey;
     } else {
-      gated.acpCursorApiKey = resolvedKey;
+      gated.acpGrokApiKey = resolvedKey;
     }
     store.save(gated);
-    expect(store.get().acpCursorApiKey).toBe("ck-pc");
+    expect(store.get().acpGrokApiKey).toBe("ck-pc");
   },
 );
 
@@ -383,16 +383,16 @@ test.skipIf(!sqliteAvailable)("persists acpAgentsEnabled round-trip and drops le
   store.save({
     sessionMode: "agent",
     defaultCoreKind: "claude",
-    acpAgentsEnabled: { cursor: true },
-    acpCursorModelId: "gpt-5.3-codex",
-    defaultAcpAgentId: "cursor",
+    acpAgentsEnabled: { grok: true },
+    acpGrokModelId: "gpt-5.3-codex",
+    defaultAcpAgentId: "grok",
   });
-  expect(store.get().acpAgentsEnabled).toEqual({ cursor: true });
-  expect(store.get().acpCursorModelId).toBe("gpt-5.3-codex");
-  expect(store.get().defaultAcpAgentId).toBe("cursor");
+  expect(store.get().acpAgentsEnabled).toEqual({ grok: true });
+  expect(store.get().acpGrokModelId).toBe("gpt-5.3-codex");
+  expect(store.get().defaultAcpAgentId).toBe("grok");
   store.save({ sessionMode: "agent", defaultCoreKind: "claude" });
-  expect(store.get().acpAgentsEnabled?.cursor === true).toBe(false);
-  expect(store.get().acpCursorModelId).toBeUndefined();
+  expect(store.get().acpAgentsEnabled?.grok === true).toBe(false);
+  expect(store.get().acpGrokModelId).toBeUndefined();
 });
 
 test.skipIf(!sqliteAvailable)("get migrates legacy cursor_core_enabled / cursor_model_id once", async () => {
@@ -419,10 +419,10 @@ test.skipIf(!sqliteAvailable)("get migrates legacy cursor_core_enabled / cursor_
 
   const migrated = await createWorkflowSettingsStore(dbPath);
   const snapshot = migrated.get();
-  expect(snapshot.acpAgentsEnabled).toEqual({ cursor: true });
-  expect(snapshot.acpCursorModelId).toBe("legacy-model");
+  expect(snapshot.acpAgentsEnabled).toEqual({ grok: true });
+  expect(snapshot.acpGrokModelId).toBe("legacy-model");
   expect(snapshot.defaultCoreKind).toBe("acp");
-  expect(snapshot.defaultAcpAgentId).toBe("cursor");
+  expect(snapshot.defaultAcpAgentId).toBe("grok");
 
   // One-shot persist: new keys written, legacy keys deleted.
   const verifyDb = new sqlite.DatabaseSync(dbPath);
@@ -431,23 +431,23 @@ test.skipIf(!sqliteAvailable)("get migrates legacy cursor_core_enabled / cursor_
     .get("acp_agents_enabled") as { value_json: string } | undefined;
   const acpModel = verifyDb
     .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
-    .get("acp_cursor_model_id") as { value_json: string } | undefined;
-  expect(acpEnabled && JSON.parse(acpEnabled.value_json)).toEqual({ cursor: true });
+    .get("acp_grok_model_id") as { value_json: string } | undefined;
+  expect(acpEnabled && JSON.parse(acpEnabled.value_json)).toEqual({ grok: true });
   expect(acpModel && JSON.parse(acpModel.value_json)).toBe("legacy-model");
   expect(
-    verifyDb.prepare(`SELECT 1 AS ok FROM workflow_settings WHERE key = ?`).get("cursor_core_enabled"),
+    verifyDb.prepare(`SELECT 1 AS ok FROM workflow_settings WHERE key = ?`).get("grok_core_enabled"),
   ).toBeUndefined();
   expect(
-    verifyDb.prepare(`SELECT 1 AS ok FROM workflow_settings WHERE key = ?`).get("cursor_model_id"),
+    verifyDb.prepare(`SELECT 1 AS ok FROM workflow_settings WHERE key = ?`).get("grok_model_id"),
   ).toBeUndefined();
   verifyDb.close();
 
   // Second get stays stable without legacy keys.
   expect(migrated.get()).toMatchObject({
-    acpAgentsEnabled: { cursor: true },
-    acpCursorModelId: "legacy-model",
+    acpAgentsEnabled: { grok: true },
+    acpGrokModelId: "legacy-model",
     defaultCoreKind: "acp",
-    defaultAcpAgentId: "cursor",
+    defaultAcpAgentId: "grok",
   });
 });
 
