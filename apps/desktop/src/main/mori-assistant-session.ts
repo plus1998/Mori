@@ -39,7 +39,17 @@ export interface AssistantSession {
   close(): Promise<void>;
 }
 
+export interface PreparedAssistantSession {
+  settings: MoriAssistantSettings;
+  binding: string;
+  current(): boolean;
+  create(host: AssistantSessionHost, home: string, captured: (id: string) => void): Promise<AssistantSession>;
+}
+
+export class UnsupportedIsolationError extends Error {}
+
 export interface AssistantSessionHost {
+  restricted?: { instructions: string; verify(): void };
   worker?: boolean;
   reviewer?: boolean;
   assistantKind?: AssistantKind;
@@ -110,6 +120,9 @@ export function assistantInstructions(
   _sessionKey: string,
 ) {
   const role = host.assistantKind === "personal" ? "个人助理" : "工作助理";
+  if (host.restricted)
+    return [settings.name, settings.roleTitle, settings.roleDescription, settings.instructions,
+      host.restricted.instructions].filter(Boolean).join("\n");
   if (host.reviewer)
     return [
       settings.name,

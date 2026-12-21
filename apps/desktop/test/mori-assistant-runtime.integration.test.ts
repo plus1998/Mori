@@ -731,3 +731,58 @@ realCodexTest(
   },
   30000,
 );
+
+for (const agent of ["codex", "claude", "pi"] as const) {
+  realCodexTest("同事会话使用配置的 " + agent + " 引擎并恢复原生上下文", async () => {
+    const { AssistantSdkSession } = await import("../src/main/mori-assistant-sdk");
+    const root = await fs.mkdtemp("/tmp/mori-im-runtime-");
+    const bodies: Array<{ model: string; tools?: { type: string; name?: string }[] }> = [];
+    const protocol = agent === "codex" ? "openai_responses" : "anthropic";
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: async request => {
+        const url = new URL(request.url);
+        if (!["/v1/responses", "/v1/messages"].includes(url.pathname)) return new Response("no", { status: 404 });
+        bodies.push(await request.json() as typeof bodies[number]);
+        return new Response(completedStream(protocol), { headers: { "Content-Type": "text/event-stream" } });
+      },
+    });
+    const route = { providerId: "custom", apiCompat: protocol, gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1" } as const;
+    const settings = { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent, name: "TestMori",
+      model: "custom-model", modelSource: "custom" as const, providerId: "custom" };
+    let native: string | undefined;
+    const png = path.join(root, "photo.png");
+    await fs.writeFile(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64"));
+    try {
+      for (const text of ["first restricted turn", "continue"]) {
+        const answers: string[] = [];
+        const host = {
+          cwd: path.join(root, "workspace"),
+          restricted: { instructions: "restricted-test", verify() {} },
+          tools: [{ name: "search_chat", description: "查询本群", inputSchema: { type: "object", properties: {} } }],
+          callTool: async () => { throw new Error("unexpected"); },
+          onText(_id: string, output: string, final: boolean) { if (final) answers.push(output); },
+          onActivity() {},
+        };
+        const home = path.join(root, agent);
+        const runtime = agent === "codex" ? new MoriAssistantRuntime({
+          ...host, executable: process.env.CODEX_EXECUTABLE || path.resolve("apps/desktop/node_modules/.bin/codex"),
+          home, connection: { type: "custom", ...route }, resolveSystemProxy: async () => "DIRECT",
+        }) : new AssistantSdkSession(host, agent, home, route, id => { native = id; });
+        try {
+          native = await runtime.openThread(settings, native, "im");
+          await runtime.send(text, settings, "desktop", bodies.length ? [] : [png]);
+          expect(answers).toEqual(["ok"]);
+          expect(native).toBeTruthy();
+        } finally { await runtime.close(); }
+      }
+      const names = bodies.flatMap(b => b.tools?.map(t => t.name ?? t.type) ?? []);
+      expect(JSON.stringify(bodies[0])).toContain("image/png");
+      expect(names.some(name => name.includes("search_chat"))).toBe(true);
+      expect(names.some(name => /^(goals|bash|shell|exec_command|view_image|read|write|edit|web_search)$/i.test(name))).toBe(false);
+      expect(JSON.stringify(bodies.at(-1))).toContain("first restricted turn");
+      expect(JSON.stringify(bodies)).toContain("restricted-test");
+      expect(JSON.stringify(bodies)).toContain("TestMori");
+    } finally { upstream.stop(true); await fs.rm(root, { recursive: true, force: true }); }
+  }, 30000);
+}

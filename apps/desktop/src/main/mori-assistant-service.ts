@@ -86,8 +86,8 @@ import {
   MoriAssistantScheduling,
 } from "./mori-assistant-scheduling";
 import { AssistantSdkSession } from "./mori-assistant-sdk";
-import type { AssistantSession, AssistantSessionHost } from "./mori-assistant-session";
-import { steerDeliveryUnknown } from "./mori-assistant-session";
+import type { AssistantSession, AssistantSessionHost, PreparedAssistantSession } from "./mori-assistant-session";
+import { steerDeliveryUnknown, UnsupportedIsolationError } from "./mori-assistant-session";
 import {
   MORI_SKILL_TOOL_NAMES,
   MORI_SKILL_TOOLS,
@@ -2747,6 +2747,52 @@ export class MoriAssistantService {
     };
   }
 
+  async prepareColleagueSession(): Promise<PreparedAssistantSession> {
+    const settings = this.settings;
+    if (!settings.enabled || this.closed) throw new Error("工作助理未启用");
+    const connection = settings.agent === "codex" ? (await this.resolveConnection(new Set())).connection : undefined;
+    const endpoint = this.resolveAssistantHandoffEndpoint(settings);
+    return {
+      settings,
+      binding: JSON.stringify([endpoint.bindingKey, settings.agent, settings.model, settings.providerId,
+        connection?.type === "chatgpt" ? connection.accountId : undefined, settings.agyModel, settings.cursorModel,
+        settings.name, settings.roleTitle, settings.roleDescription, settings.instructions]),
+      current: () => !this.closed && settings === this.settings && settings.enabled,
+      create: (host, home, captured) => {
+        if (!host.restricted) throw new Error("缺少同事权限上下文");
+        return this.createAssistantSession(host, settings, connection, home, captured);
+      },
+    };
+  }
+
+  private async createAssistantSession(
+    host: AssistantSessionHost, settings: MoriAssistantSettings, connection: AssistantRuntimeDeps["connection"] | undefined,
+    home: string, captured: (id: string) => void,
+  ): Promise<AssistantSession> {
+    const agent = settings.agent;
+    if (agent === "codex") {
+      const executable = this.deps.executable();
+      if (!executable || !connection) throw new Error("未找到 Codex CLI 或账号连接。");
+      return new MoriAssistantRuntime({ ...host, executable, connection, home, resolveSystemProxy: this.deps.resolveSystemProxy });
+    }
+    if (agent === "antigravity" || agent === "cursor") {
+      // ACP permission callbacks do not cover native reads that the CLI auto-approves.
+      if (host.restricted) throw new UnsupportedIsolationError(
+        (agent === "cursor" ? "Cursor" : "Antigravity") + " 当前无法隔离原生文件读取，未启动同事会话。");
+      if (agent === "antigravity" && this.deps.assistantAgy)
+        return new AssistantAcpSession(host, this.agyBinding(settings), this.deps.assistantAgy, captured);
+      if (agent === "cursor" && this.deps.assistantCursor)
+        return new AssistantAcpSession(host, {
+          accountId: settings.cursorAccountId, loginGeneration: settings.cursorVersion, model: settings.cursorModel,
+        }, this.deps.assistantCursor, captured);
+    }
+    if ((agent === "claude" || agent === "pi") && settings.modelSource === "custom") {
+      return new AssistantSdkSession(host, agent, home, await this.deps.prepareCustomProvider(settings.providerId),
+        captured, agent === "claude" ? this.deps.claudeExecutable?.() : undefined);
+    }
+    throw new Error("所选 Agent 未接入或模型配置无效。");
+  }
+
   private async ensureRuntime(
     threadId: string,
     connection: AssistantRuntimeDeps["connection"] | undefined,
@@ -2788,8 +2834,6 @@ export class MoriAssistantService {
     )
       return {};
     await this.releaseRuntime();
-    const executable = this.deps.executable();
-    if (connection && !executable) throw new Error("未找到 Codex CLI，请检查工作区依赖。");
     const host: AssistantSessionHost = {
       assistantKind: this.assistantKind,
       cwd: this.workspacePath,
@@ -2848,43 +2892,15 @@ export class MoriAssistantService {
           },
         });
       };
-      let runtime: AssistantSession;
-      if (agent === "antigravity" && this.deps.assistantAgy) {
-        runtime = new AssistantAcpSession(host, this.agyBinding(), this.deps.assistantAgy, captured);
-      } else if (agent === "cursor" && this.deps.assistantCursor) {
-        runtime = new AssistantAcpSession(
-          host,
-          {
-            accountId: this.settings.cursorAccountId,
-            loginGeneration: this.settings.cursorVersion,
-            model: this.settings.cursorModel,
-          },
-          this.deps.assistantCursor,
-          captured,
-        );
-      } else if ((agent === "claude" || agent === "pi") && this.settings.modelSource === "custom") {
-        runtime = new AssistantSdkSession(
-          host,
-          agent,
-          this.store.filePath + "." + agent,
-          await this.deps.prepareCustomProvider(this.settings.providerId),
-          captured,
-          agent === "claude" ? this.deps.claudeExecutable?.() : undefined,
-        );
-      } else throw new Error("所选 Agent 未接入或模型配置无效。");
+      const runtime = await this.createAssistantSession(host, this.settings, undefined, this.store.filePath + "." + agent, captured);
       this.runtime = runtime;
       this.runtimeThread = threadId;
       this.runtimeConfiguration = configuration;
       await runtime.openThread(this.settings, resume, threadId);
       return handoff ? { effectivePrompt: handoff.inlinePrompt(handoffTurn.modelPrompt), handoff } : {};
     }
-    const runtime = new MoriAssistantRuntime({
-      ...host,
-      executable: executable!,
-      connection,
-      home: this.codexHomeDir,
-      resolveSystemProxy: this.deps.resolveSystemProxy,
-    });
+    const runtime = await this.createAssistantSession(host, this.settings, connection, this.codexHomeDir, () => {});
+    if (!(runtime instanceof MoriAssistantRuntime)) throw new Error("Codex 运行时绑定不一致");
     this.runtime = runtime;
     this.runtimeAccount = accountId;
     this.runtimeThread = threadId;
