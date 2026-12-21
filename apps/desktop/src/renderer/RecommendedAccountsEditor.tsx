@@ -7,6 +7,7 @@ import {
   type RecommendedProviderRule,
   recommendedProviderLabel,
 } from "../shared/recommended-accounts";
+import { QUOTA_POOL_PROVIDER_ICONS } from "./quota-pool";
 import type { AntigravityAccountView, GrokApiKeyView } from "../shared/ipc";
 import type { OpenAIAccount } from "../shared/openai-account";
 import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
@@ -258,12 +259,12 @@ export function RecommendedAccountsEditor({
   };
 
   return (
-    <div style={{ display: "grid", gap: 8 }}>
+    <div className="mori-rec-editor">
       <div className="ma-hint" style={{ margin: 0 }}>
         {t("严格按优先级分层挑选：先在优先级 1 的可用账号里按周额度优先、最早重置时间选择；全部不可用或限额时，再切换到下一优先级。Claude Code、Pi 与自定义服务商仅支持手动指定。")}
       </div>
 
-      <div style={{ display: "grid", gap: 6 }}>
+      <div className="mori-rec-list">
         {value.providers.map((rule, index) => {
           const accounts = accountsFor(rule.provider);
           const models = modelsFor(rule.provider);
@@ -271,17 +272,8 @@ export function RecommendedAccountsEditor({
           const availableCount = accounts.filter((a) => a.available).length;
           const subsetCount = rule.accountIds?.length ?? 0;
           return (
-            <div
-              key={rule.provider}
-              style={{
-                border: "1px solid var(--border-subtle, rgba(128,128,128,0.24))",
-                borderRadius: 8,
-                padding: "8px 10px",
-                display: "grid",
-                gap: 8,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div key={rule.provider} className="mori-rec-card">
+              <div className="mori-rec-card-head">
                 <input
                   type="checkbox"
                   checked
@@ -289,26 +281,26 @@ export function RecommendedAccountsEditor({
                   title={value.providers.length <= 1 ? t("至少保留一个推荐提供商") : undefined}
                   onChange={(e) => toggleProvider(rule.provider, e.target.checked)}
                 />
-                <span
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 600,
-                    padding: "1px 6px",
-                    borderRadius: 999,
-                    background: "rgba(128,128,128,0.14)",
-                  }}
-                >
+                <span className="mori-rec-priority">
                   {t("优先级")} {index + 1}
                 </span>
-                <strong style={{ fontSize: 13 }}>{recommendedProviderLabel(rule.provider)}</strong>
-                <span className="mori-muted" style={{ fontSize: 12, flex: 1 }}>
-                  {rule.modelId ? `${rule.modelId}` : t("默认模型")}
+                <img
+                  src={QUOTA_POOL_PROVIDER_ICONS[rule.provider]}
+                  alt=""
+                  width={15}
+                  height={15}
+                  aria-hidden
+                  className="mori-rec-icon"
+                />
+                <strong className="mori-rec-name">{recommendedProviderLabel(rule.provider)}</strong>
+                <span className="mori-rec-summary">
+                  {rule.modelId ? rule.modelId : t("默认模型")}
                   {" · "}
                   {subsetCount
                     ? `${t("已限定")} ${subsetCount} ${t("个账号")}`
                     : `${t("全部可用账号")} (${availableCount})`}
                 </span>
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                <div className="mori-dispatch-card-actions">
                   <SettingsButton
                     type="button"
                     variant="ghost"
@@ -342,10 +334,10 @@ export function RecommendedAccountsEditor({
               </div>
 
               {isOpen ? (
-                <div style={{ display: "grid", gap: 8, paddingTop: 4, borderTop: "1px solid var(--border-subtle, rgba(128,128,128,0.16))" }}>
-                  <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                <div className="mori-rec-options">
+                  <label className="mori-rec-field">
                     <span>{t("指定模型（留空则自动使用该账号可用默认模型）")}</span>
-                    <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <div className="mori-rec-model-row">
                       {models.length > 0 ? (
                         <SettingsSelect
                           disabled={disabled}
@@ -386,44 +378,55 @@ export function RecommendedAccountsEditor({
                     </div>
                   </label>
 
-                  <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
-                    <span>{t("账号范围（全不选表示使用该提供商的全部可用账号）")}</span>
+                  <div className="mori-rec-accounts-block">
+                    <div className="mori-rec-accounts-head">
+                      <span>{t("账号范围（全不选表示使用该提供商的全部可用账号）")}</span>
+                      {subsetCount > 0 ? (
+                        <SettingsButton
+                          type="button"
+                          variant="ghost"
+                          disabled={disabled}
+                          onClick={() => updateRule(rule.provider, { accountIds: [] })}
+                        >
+                          {t("清空限定")}
+                        </SettingsButton>
+                      ) : null}
+                    </div>
                     {accounts.length === 0 ? (
-                      <span className="mori-muted">{t("当前未检测到该提供商的已登录/可用账号。")}</span>
+                      <span className="mori-muted" style={{ fontSize: 12 }}>
+                        {t("当前未检测到该提供商的已登录/可用账号。")}
+                      </span>
                     ) : (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                        {accounts.map((acc) => {
-                          const checked = Boolean(rule.accountIds?.includes(acc.id));
-                          return (
-                            <label
-                              key={acc.id}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 5,
-                                fontSize: 12,
-                                opacity: acc.available || checked ? 1 : 0.6,
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={disabled}
-                                checked={checked}
-                                onChange={(e) => {
-                                  const current = rule.accountIds ?? [];
-                                  const next = e.target.checked
-                                    ? [...new Set([...current, acc.id])]
-                                    : current.filter((id) => id !== acc.id);
-                                  updateRule(rule.provider, { accountIds: next });
-                                }}
-                              />
-                              <span>
-                                {acc.label}
-                                {!acc.available ? ` (${t("不可用")})` : ""}
-                              </span>
-                            </label>
-                          );
-                        })}
+                      <div className="mori-rec-account-grid">
+                        {[...accounts]
+                          .sort((a, b) => Number(b.available) - Number(a.available))
+                          .map((acc) => {
+                            const checked = Boolean(rule.accountIds?.includes(acc.id));
+                            return (
+                              <label
+                                key={acc.id}
+                                title={acc.label}
+                                className={`mori-check mori-rec-account-item${checked ? " is-checked" : ""}${!acc.available ? " is-unavailable" : ""}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={disabled}
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const current = rule.accountIds ?? [];
+                                    const next = e.target.checked
+                                      ? [...new Set([...current, acc.id])]
+                                      : current.filter((id) => id !== acc.id);
+                                    updateRule(rule.provider, { accountIds: next });
+                                  }}
+                                />
+                                <span className="mori-rec-account-label">{acc.label}</span>
+                                {!acc.available ? (
+                                  <span className="mori-rec-account-badge">{t("不可用")}</span>
+                                ) : null}
+                              </label>
+                            );
+                          })}
                       </div>
                     )}
                   </div>
@@ -434,16 +437,17 @@ export function RecommendedAccountsEditor({
         })}
 
         {unselected.length > 0 ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12 }}>
+          <div className="mori-rec-add-row">
             <span className="mori-muted">{t("可加入混选：")}</span>
             {unselected.map((provider) => (
-              <label key={provider} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <label key={provider} className="mori-check mori-rec-add-chip">
                 <input
                   type="checkbox"
                   checked={false}
                   disabled={disabled}
                   onChange={(e) => toggleProvider(provider, e.target.checked)}
                 />
+                <img src={QUOTA_POOL_PROVIDER_ICONS[provider]} alt="" width={13} height={13} aria-hidden />
                 <span>{recommendedProviderLabel(provider)}</span>
               </label>
             ))}

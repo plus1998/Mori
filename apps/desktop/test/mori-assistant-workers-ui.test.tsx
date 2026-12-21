@@ -7,6 +7,10 @@ import {
 } from "../src/renderer/AssistantAgentSettings";
 import { AssistantSubtasks, canDirect, latestDelivery } from "../src/renderer/AssistantSubtasks";
 import type { SubtaskView } from "../src/shared/assistant-subtask";
+import { OperatorDispatchEditor } from "../src/renderer/OperatorDispatchEditor";
+import { RecommendedAccountsEditor } from "../src/renderer/RecommendedAccountsEditor";
+import type { OperatorSnapshot } from "../src/shared/im-operator";
+import { DEFAULT_RECOMMENDED_ACCOUNT_POLICY } from "../src/shared/recommended-accounts";
 import { createDefaultWorkAssistantSettings, type MoriAssistantSnapshot } from "../src/shared/mori-assistant";
 
 function task(id: string, properties: Partial<SubtaskView> = {}): SubtaskView {
@@ -172,4 +176,60 @@ test("单独配置 Codex 不展开本体共享模型设置，旧版共用配置�
   const legacy = renderLocalized(<WorkerSettings />, "zh-CN");
   expect(legacy).toContain("共用设置");
   expect(legacy).toContain("共享模型设置");
+});
+
+test("派发预设界面无未翻译乱码，拆分 Antigravity 与 Grok，并支持一键切回推荐账号", () => {
+  const snapshot = {
+    dispatchAccountOptions: [],
+    dispatchModelOptions: [],
+  } as unknown as OperatorSnapshot;
+  const legacyHtml = renderLocalized(
+    <OperatorDispatchEditor
+      snapshot={snapshot}
+      value={{ coreKind: "acp", bashReviewMode: "allow_all" }}
+      onChange={() => {}}
+    />,
+    "zh-CN",
+  );
+  expect(legacyHtml).not.toContain("moriOperatorUiCopy");
+  expect(legacyHtml).not.toContain("ACP (Antigravity / Grok)");
+  expect(legacyHtml).toContain("推荐账号（默认）");
+  expect(legacyHtml).toContain("手动指定候选");
+  expect(legacyHtml).toContain("切换为推荐账号");
+  expect(legacyHtml).toContain("Antigravity");
+  expect(legacyHtml).toContain("Grok");
+
+  const recHtml = renderLocalized(
+    <OperatorDispatchEditor
+      snapshot={snapshot}
+      value={{
+        coreKind: "codex",
+        dispatchMode: "recommended",
+        recommendedAccounts: DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+        bashReviewMode: "allow_all",
+      }}
+      onChange={() => {}}
+    />,
+    "zh-CN",
+  );
+  expect(recHtml).not.toContain("moriOperatorUiCopy");
+  expect(recHtml).toContain("优先级 1");
+  expect(recHtml).toContain("Codex (ChatGPT)");
+  expect(recHtml).toContain("Antigravity");
+  expect(recHtml).toContain("Grok");
+});
+
+test("推荐账号编辑器复选框使用 mori-check 避免被全局 label 规则竖向堆叠", () => {
+  const html = renderLocalized(
+    <RecommendedAccountsEditor
+      value={{ providers: [{ provider: "codex" }] }}
+      codexAccounts={[]}
+      agyAccounts={[]}
+      grokAccounts={[]}
+      onChange={() => {}}
+    />,
+    "zh-CN",
+  );
+  expect(html).toContain("mori-check mori-rec-add-chip");
+  expect(html).not.toContain("moriOperatorUiCopy");
 });
