@@ -1,4 +1,5 @@
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
+import { selectRecommendedAccount } from "./recommended-account-resolver";
 import { createDispatchProbe } from "./operator-dispatch-probe";
 import { AcpChildObservationRecorder } from "./acp-child-observation";
 import { appendAgyChildObservation } from "./agy-child-observation";
@@ -11215,7 +11216,64 @@ async function registerIpcHandlers(): Promise<void> {
       moriAssistantManager?.notifyAllOperatorsChanged();
     }
   });
+  const resolveRecommendedAccount = async (
+    policy: import("../shared/recommended-accounts").RecommendedAccountPolicy,
+    excluded?: ReadonlySet<string>,
+  ) => {
+    let codexCatalog: Promise<string[]> | undefined;
+    const readCodexCatalog = () =>
+      (codexCatalog ??= getCodexModelCatalogService()
+        .listModels()
+        .then((models) => models.filter((m) => !m.hidden).map((m) => m.modelId)));
+    const defaultCodexRef = buildTaskRuntimeDefaults("codex", app.getPath("userData")).orchestrationSelection?.mainModel;
+    const defaultCodexModelId = defaultCodexRef?.providerId === "openai" ? defaultCodexRef.modelId : undefined;
+    return selectRecommendedAccount(
+      policy,
+      {
+        listCodexAccountIds: async () => {
+          const service = await getOpenAIAccountService();
+          return service.listAccountChoicesReadonly().filter((a) => a.selectable).map((a) => a.accountId);
+        },
+        codex: async (id) => {
+          const service = await getOpenAIAccountService();
+          const [quota, models] = await Promise.all([service.queryQuota(id, "dispatch"), readCodexCatalog()]);
+          return { quota, models, ...(defaultCodexModelId ? { defaultModelId: defaultCodexModelId } : {}) };
+        },
+        listAntigravityAccounts: async () =>
+          (await antigravityAccounts.list())
+            .filter((a) => a.connected && Boolean(a.loginGeneration))
+            .map((a) => ({ id: a.id, generation: a.loginGeneration! })),
+        agy: async (id, generation) => {
+          await antigravityAccounts.assertReady(id);
+          const [quota, catalog] = await Promise.all([
+            antigravityAccounts.queryQuota(id, "dispatch", generation),
+            listAntigravityCatalog(id),
+          ]);
+          await antigravityAccounts.assertThreadReady(id, generation);
+          return { quota, catalog };
+        },
+        listGrokAccounts: () =>
+          grokApiKeyStore
+            .list()
+            .filter((a) => a.enabled && a.oauthExpiresAt !== 0)
+            .map((a) => ({ id: a.id, generation: a.updatedAt })),
+        grok: async (id) => {
+          const credential = grokApiKeyStore.credentialForAccount(id);
+          if (credential.kind === "apiKey") return undefined;
+          const result = await queryGrokQuota(id, "dispatch");
+          if (!result.ok) throw new Error("Grok 额度查询失败 · " + result.code);
+          return result.quota;
+        },
+        grokModels: async (id) => {
+          const credential = grokApiKeyStore.credentialForAccount(id);
+          return listGrokAcpModels({ env: await grokCredentialEnv(credential) });
+        },
+      },
+      excluded,
+    );
+  };
   const sharedAssistantBaseDepsFactory = () => ({
+    resolveRecommendedAccount,
     claudeExecutable: () => {
       if (!app.isPackaged) return undefined;
       const cli = resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() });
@@ -11482,6 +11540,7 @@ async function registerIpcHandlers(): Promise<void> {
         }
         return options;
       },
+      resolveRecommendedAccount,
       createDispatchProbe: () => {
         let selectableCodexIds: Set<string> | undefined;
         let codexCatalog: Promise<string[]> | undefined;

@@ -1,3 +1,8 @@
+import {
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+} from "../shared/recommended-accounts";
+import { RecommendedAccountsEditor } from "./RecommendedAccountsEditor";
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -361,12 +366,15 @@ export function OperatorDispatchEditor({
   value: OperatorDispatchDefaults;
   onChange(value: OperatorDispatchDefaults): void;
 }) {
+  const mode = value.dispatchMode === "recommended" ? "recommended" : "manual";
   const rows = dispatchCandidates(value);
   function commit(next: Candidate[]) {
     const [first, ...additionalCandidates] = next;
     if (first)
       onChange({
         ...first,
+        dispatchMode: "manual",
+        ...(value.recommendedAccounts ? { recommendedAccounts: value.recommendedAccounts } : {}),
         bashReviewMode: value.bashReviewMode,
         ...(additionalCandidates.length ? { additionalCandidates } : {}),
       });
@@ -388,78 +396,124 @@ export function OperatorDispatchEditor({
     >
       <div style={bar}>
         <strong style={{ flex: 1, fontSize: 13 }}>{t("任务 Agent 全局默认派发预设")}</strong>
-        <SettingsButton onClick={() => commit([...rows, { coreKind: "codex" }])}>
-          <Plus size={14} />
-          {t("添加候选")}
-        </SettingsButton>
+        {mode === "manual" && (
+          <SettingsButton onClick={() => commit([...rows, { coreKind: "codex" }])}>
+            <Plus size={14} />
+            {t("添加候选")}
+          </SettingsButton>
+        )}
       </div>
-      <label style={{ ...field, maxWidth: 280 }}>
-        {t("默认执行权限")}
-        <SettingsSelect
-          value={value.bashReviewMode}
-          onChange={(e) =>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 8 }}>
+        <label style={field}>
+          {t("账号选择方式")}
+          <SettingsSelect
+            value={mode}
+            onChange={(e) => {
+              const nextMode = e.target.value as "recommended" | "manual";
+              if (nextMode === "recommended") {
+                onChange({
+                  ...value,
+                  dispatchMode: "recommended",
+                  recommendedAccounts:
+                    value.recommendedAccounts?.providers.length
+                      ? value.recommendedAccounts
+                      : cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
+                });
+              } else {
+                onChange({
+                  ...value,
+                  dispatchMode: "manual",
+                });
+              }
+            }}
+          >
+            <option value="recommended">{t("推荐账号（默认）")}</option>
+            <option value="manual">{t("手动指定候选列表")}</option>
+          </SettingsSelect>
+        </label>
+        <label style={field}>
+          {t("默认执行权限")}
+          <SettingsSelect
+            value={value.bashReviewMode}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                bashReviewMode: e.target.value as OperatorDispatchDefaults["bashReviewMode"],
+              })
+            }
+          >
+            <option value="allow_all">{t("完全访问 (allow_all)")}</option>
+            <option value="auto">{t("AI 自动审批 (auto)")}</option>
+            <option value="always">{t("每次确认 (always)")}</option>
+          </SettingsSelect>
+        </label>
+      </div>
+      {mode === "recommended" ? (
+        <RecommendedAccountsEditor
+          value={value.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
+          onChange={(next) =>
             onChange({
               ...value,
-              bashReviewMode: e.target.value as OperatorDispatchDefaults["bashReviewMode"],
+              dispatchMode: "recommended",
+              recommendedAccounts: next,
             })
           }
-        >
-          <option value="allow_all">{t("完全访问 (allow_all)")}</option>
-          <option value="auto">{t("AI 自动审批 (auto)")}</option>
-          <option value="always">{t("每次确认 (always)")}</option>
-        </SettingsSelect>
-      </label>
-      <span className="mori-muted" style={{ fontSize: 12 }}>
-        {t("优先使用周额度最早重置的候选。周剩余低于 5% 或 5 小时额度耗尽时跳过。无周额度的候选排在后面。")}
-      </span>
-      {rows.map((row, index) => (
-        <div
-          key={index}
-          style={{
-            display: "grid",
-            minWidth: 0,
-            gap: 6,
-            padding: 10,
-            border: "1px solid var(--border-subtle)",
-            borderRadius: 10,
-          }}
-        >
-          <div style={bar}>
-            <strong style={{ flex: 1, fontSize: 12 }}>
-              {t("候选")} {index + 1}
-            </strong>
-            <SettingsButton
-              variant="ghost"
-              aria-label={t("上移")}
-              disabled={!index}
-              onClick={() => move(index, -1)}
+        />
+      ) : (
+        <>
+          <span className="mori-muted" style={{ fontSize: 12 }}>
+            {t("优先使用周额度最早重置的候选。周剩余低于 5% 或 5 小时额度耗尽时跳过。无周额度的候选排在后面。")}
+          </span>
+          {rows.map((row, index) => (
+            <div
+              key={index}
+              style={{
+                display: "grid",
+                minWidth: 0,
+                gap: 6,
+                padding: 10,
+                border: "1px solid var(--border-subtle)",
+                borderRadius: 10,
+              }}
             >
-              <ArrowUp size={14} />
-            </SettingsButton>
-            <SettingsButton
-              variant="ghost"
-              aria-label={t("下移")}
-              disabled={index === rows.length - 1}
-              onClick={() => move(index, 1)}
-            >
-              <ArrowDown size={14} />
-            </SettingsButton>
-            <SettingsButton
-              variant="ghost"
-              aria-label={t("删除")}
-              disabled={rows.length === 1}
-              onClick={() => commit(rows.filter((_, i) => i !== index))}
-            >
-              <Trash2 size={14} />
-            </SettingsButton>
-          </div>
-          <DispatchFields
-            snapshot={snapshot}
-            value={row}
-            onChange={(next) => commit(rows.map((r, i) => (i === index ? next : r)))}
-          />
-        </div>
-      ))}
+              <div style={bar}>
+                <strong style={{ flex: 1, fontSize: 12 }}>
+                  {t("候选")} {index + 1}
+                </strong>
+                <SettingsButton
+                  variant="ghost"
+                  aria-label={t("上移")}
+                  disabled={!index}
+                  onClick={() => move(index, -1)}
+                >
+                  <ArrowUp size={14} />
+                </SettingsButton>
+                <SettingsButton
+                  variant="ghost"
+                  aria-label={t("下移")}
+                  disabled={index === rows.length - 1}
+                  onClick={() => move(index, 1)}
+                >
+                  <ArrowDown size={14} />
+                </SettingsButton>
+                <SettingsButton
+                  variant="ghost"
+                  aria-label={t("删除")}
+                  disabled={rows.length === 1}
+                  onClick={() => commit(rows.filter((_, i) => i !== index))}
+                >
+                  <Trash2 size={14} />
+                </SettingsButton>
+              </div>
+              <DispatchFields
+                snapshot={snapshot}
+                value={row}
+                onChange={(next) => commit(rows.map((r, i) => (i === index ? next : r)))}
+              />
+            </div>
+          ))}
+        </>
+      )}
     </div>
   );
 }

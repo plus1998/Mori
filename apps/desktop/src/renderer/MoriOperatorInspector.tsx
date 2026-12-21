@@ -369,6 +369,8 @@ interface ProjectEditorDraft {
   defaultAccountId: string;
   defaultAntigravityAccountId: string;
   defaultGrokAccountId: string;
+  defaultDispatchMode: "recommended" | "manual" | "";
+  defaultRecommendedAccounts: import("../shared/recommended-accounts").RecommendedAccountPolicy | null;
   defaultBashReviewMode: BashReviewMode | "";
   boundChatIdsText: string;
   useWorktreeForIm: boolean;
@@ -388,6 +390,8 @@ function toProjectDraft(project: OperatorProjectView): ProjectEditorDraft {
     defaultAccountId: project.defaultAccountId ?? "",
     defaultAntigravityAccountId: project.defaultAntigravityAccountId ?? "",
     defaultGrokAccountId: project.defaultGrokAccountId ?? "",
+    defaultDispatchMode: project.defaultDispatchMode ?? "",
+    defaultRecommendedAccounts: project.defaultRecommendedAccounts ?? null,
     defaultBashReviewMode: project.defaultBashReviewMode ?? "",
     boundChatIdsText: project.boundChatIds.join(", "),
     useWorktreeForIm: project.useWorktreeForIm,
@@ -725,6 +729,8 @@ export function MoriOperatorInspector({
         defaultAccountId: projectDraft.defaultAccountId.trim() || null,
         defaultAntigravityAccountId: projectDraft.defaultAntigravityAccountId.trim() || null,
         defaultGrokAccountId: projectDraft.defaultGrokAccountId.trim() || null,
+        defaultDispatchMode: projectDraft.defaultDispatchMode || null,
+        defaultRecommendedAccounts: projectDraft.defaultRecommendedAccounts,
         defaultBashReviewMode: projectDraft.defaultBashReviewMode || null,
         boundChatIds: splitCommaList(projectDraft.boundChatIdsText),
         useWorktreeForIm: projectDraft.useWorktreeForIm,

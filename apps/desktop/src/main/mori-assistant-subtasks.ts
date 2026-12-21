@@ -28,6 +28,7 @@ export type WorkerBinding = Pick<
   accountId?: string;
   generation?: string;
   profile?: string;
+  recommended?: boolean;
   // Persist the dispatch-time ceiling. Old tasks and automatic rework keep their limited tools.
   assistantTools?: string[];
   resources?: WorkerResource[];

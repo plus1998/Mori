@@ -99,10 +99,10 @@ test("custom assistant settings do not require ChatGPT; old settings keep their 
   const { modelSource: _source, providerId: _provider, ...legacy } = DEFAULT_MORI_ASSISTANT_SETTINGS;
   expect(parseAssistantSettings(legacy).modelSource).toBe("chatgpt");
   expect(
-    parseAssistantSettings({ ...legacy, enabled: true, modelSource: "custom", providerId: "custom" })
+    parseAssistantSettings({ ...legacy, accountMode: "manual", enabled: true, modelSource: "custom", providerId: "custom" })
       .accountIds,
   ).toEqual([]);
-  expect(() => parseAssistantSettings({ ...legacy, enabled: true, modelSource: "custom" })).toThrow("服务商");
+  expect(() => parseAssistantSettings({ ...legacy, accountMode: "manual", enabled: true, modelSource: "custom" })).toThrow("服务商");
   expect(() => parseAssistantSettings({ ...legacy, modelSource: "other" })).toThrow("来源");
 });
 
@@ -595,6 +595,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   await service.initialize();
   await service.saveSettings({
     ...service.settings,
+    accountMode: "manual",
     enabled: true,
     ...(options.custom
       ? { modelSource: "custom", providerId: "custom", model: "custom-model" }

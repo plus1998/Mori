@@ -127,7 +127,21 @@ function summarizeStep(
   };
 }
 
+import { recommendedPolicySummary } from "./recommended-accounts";
+
 function assistantModelReadiness({ settings, accounts, customProviders }: MoriAssistantSnapshot) {
+  if (settings.accountMode === "recommended") {
+    const hasProviders = settings.recommendedAccounts.providers.length > 0;
+    return {
+      missingAccount: !hasProviders,
+      unavailableAccounts: [],
+      missingProvider: false,
+      missingModel: !hasProviders,
+      sourceLabel: hasProviders
+        ? `推荐账号 / ${recommendedPolicySummary(settings.recommendedAccounts)}`
+        : "推荐账号 / 未选择提供商",
+    };
+  }
   const cursor = settings.agent === "grok";
   const agy = settings.agent === "antigravity";
   const custom = settings.modelSource === "custom";

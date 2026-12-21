@@ -1,3 +1,9 @@
+import {
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  type RecommendedAccountPolicy,
+} from "../shared/recommended-accounts";
+import { RecommendedAccountsEditor } from "./RecommendedAccountsEditor";
 import { DispatchFields } from "./OperatorDispatchEditor";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import type { CoreKind } from "@eco/runtime/core-runtime";
@@ -32,6 +38,8 @@ interface ProjectEditorDraft {
   defaultAccountId: string;
   defaultAntigravityAccountId: string;
   defaultGrokAccountId: string;
+  defaultDispatchMode: "recommended" | "manual" | "";
+  defaultRecommendedAccounts: RecommendedAccountPolicy | null;
   defaultBashReviewMode: BashReviewMode | "";
   boundChatIdsText: string;
   useWorktreeForIm: boolean;
@@ -51,6 +59,10 @@ function toProjectDraft(project: OperatorProjectView): ProjectEditorDraft {
     defaultAccountId: project.defaultAccountId ?? "",
     defaultAntigravityAccountId: project.defaultAntigravityAccountId ?? "",
     defaultGrokAccountId: project.defaultGrokAccountId ?? "",
+    defaultDispatchMode: project.defaultDispatchMode ?? "",
+    defaultRecommendedAccounts: project.defaultRecommendedAccounts
+      ? cloneRecommendedAccountPolicy(project.defaultRecommendedAccounts)
+      : null,
     defaultBashReviewMode: project.defaultBashReviewMode ?? "",
     boundChatIdsText: project.boundChatIds.join(", "),
     useWorktreeForIm: project.useWorktreeForIm,
@@ -167,6 +179,12 @@ export function MoriOperatorProjectsTab({
           defaultAccountId: projectDraft.defaultAccountId.trim() || null,
           defaultAntigravityAccountId: projectDraft.defaultAntigravityAccountId.trim() || null,
           defaultGrokAccountId: projectDraft.defaultGrokAccountId.trim() || null,
+          defaultDispatchMode: projectDraft.defaultDispatchMode || null,
+          defaultRecommendedAccounts:
+            projectDraft.defaultDispatchMode === "recommended"
+              ? (projectDraft.defaultRecommendedAccounts ??
+                cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY))
+              : null,
           defaultBashReviewMode: projectDraft.defaultBashReviewMode || null,
           boundChatIds: splitCommaList(projectDraft.boundChatIdsText),
           useWorktreeForIm: projectDraft.useWorktreeForIm,
@@ -327,8 +345,14 @@ export function MoriOperatorProjectsTab({
           ) : (
             (() => {
               const { defaultCoreKind, defaultProviderId, defaultModelId, defaultAccountId,
-                defaultAntigravityAccountId, defaultGrokAccountId } = projectDraft;
+                defaultAntigravityAccountId, defaultGrokAccountId, defaultDispatchMode } = projectDraft;
               const fixed = !!(defaultCoreKind || defaultProviderId || defaultModelId || defaultAccountId || defaultAntigravityAccountId || defaultGrokAccountId);
+              const projectMode =
+                defaultDispatchMode === "recommended"
+                  ? "recommended"
+                  : defaultDispatchMode === "manual" || fixed
+                    ? "fixed"
+                    : "inherit";
               const setFixed = (row?: import("../shared/im-operator").OperatorDispatchCandidate) =>
                 setProjectDraft(d => d ? { ...d, defaultCoreKind: row?.coreKind ?? "",
                   defaultProviderId: row?.providerId ?? "", defaultModelId: row?.modelId ?? "",
@@ -434,9 +458,61 @@ export function MoriOperatorProjectsTab({
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                       <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
                         <span>{moriOperatorUiText("派发方式")}</span>
-                        <SettingsSelect value={fixed ? "fixed" : "inherit"} onChange={e => setFixed(e.target.value === "fixed" ? { coreKind: "codex" } : undefined)}>
-                          <option value="inherit">{moriOperatorUiText("继承全局候选")}</option>
-                          <option value="fixed">{moriOperatorUiText("固定一个候选")}</option>
+                        <SettingsSelect
+                          value={projectMode}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            if (next === "recommended") {
+                              setProjectDraft((d) =>
+                                d
+                                  ? {
+                                      ...d,
+                                      defaultDispatchMode: "recommended",
+                                      defaultRecommendedAccounts:
+                                        d.defaultRecommendedAccounts?.providers.length
+                                          ? d.defaultRecommendedAccounts
+                                          : cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
+                                      defaultCoreKind: "",
+                                      defaultProviderId: "",
+                                      defaultModelId: "",
+                                      defaultAccountId: "",
+                                      defaultAntigravityAccountId: "",
+                                      defaultGrokAccountId: "",
+                                    }
+                                  : d,
+                              );
+                            } else if (next === "fixed") {
+                              setProjectDraft((d) =>
+                                d
+                                  ? {
+                                      ...d,
+                                      defaultDispatchMode: "manual",
+                                      defaultCoreKind: d.defaultCoreKind || "codex",
+                                    }
+                                  : d,
+                              );
+                            } else {
+                              setProjectDraft((d) =>
+                                d
+                                  ? {
+                                      ...d,
+                                      defaultDispatchMode: "",
+                                      defaultRecommendedAccounts: null,
+                                      defaultCoreKind: "",
+                                      defaultProviderId: "",
+                                      defaultModelId: "",
+                                      defaultAccountId: "",
+                                      defaultAntigravityAccountId: "",
+                                      defaultGrokAccountId: "",
+                                    }
+                                  : d,
+                              );
+                            }
+                          }}
+                        >
+                          <option value="inherit">{moriOperatorUiText("继承全局配置")}</option>
+                          <option value="recommended">{moriOperatorUiText("推荐账号（分层自动选号）")}</option>
+                          <option value="fixed">{moriOperatorUiText("手动固定候选")}</option>
                         </SettingsSelect>
                       </label>
 
@@ -463,7 +539,17 @@ export function MoriOperatorProjectsTab({
                       </label>
 
                     </div>
-                    {fixed && <DispatchFields snapshot={snapshot} onChange={setFixed} value={{
+                    {projectMode === "recommended" && (
+                      <RecommendedAccountsEditor
+                        value={projectDraft.defaultRecommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
+                        onChange={(next) =>
+                          setProjectDraft((d) =>
+                            d ? { ...d, defaultDispatchMode: "recommended", defaultRecommendedAccounts: next } : d,
+                          )
+                        }
+                      />
+                    )}
+                    {projectMode === "fixed" && <DispatchFields snapshot={snapshot} onChange={setFixed} value={{
                       coreKind: defaultCoreKind || (defaultAntigravityAccountId || defaultGrokAccountId ? "acp" :
                         defaultAccountId ? "codex" : snapshot.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"),
                       ...(defaultProviderId ? { providerId: defaultProviderId } : {}),

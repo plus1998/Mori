@@ -1,3 +1,7 @@
+import {
+  validateRecommendedAccountPolicy,
+  type RecommendedAccountPolicy,
+} from "../shared/recommended-accounts";
 import { migrateGrokOperator } from "./grok-migration";
 import { KnowledgeIndex, knowledgeScope } from "./knowledge-index";
 import { prepareKnowledge } from "./knowledge-chunks";
@@ -130,6 +134,8 @@ export interface SaveProjectProfileInput {
   defaultAccountId?: string | null;
   defaultAntigravityAccountId?: string | null;
   defaultGrokAccountId?: string | null;
+  defaultDispatchMode?: "recommended" | "manual" | null;
+  defaultRecommendedAccounts?: RecommendedAccountPolicy | null;
   defaultBashReviewMode?: BashReviewMode | null;
   boundChatIds?: string[];
   useWorktreeForIm?: boolean;
@@ -192,6 +198,8 @@ interface ProjectProfileRow {
   default_account_id: string | null;
   default_antigravity_account_id: string | null;
   default_grok_account_id: string | null;
+  default_dispatch_mode: string | null;
+  default_recommended_accounts_json: string | null;
   default_bash_review_mode: string | null;
   bound_chat_ids_json: string;
   use_worktree_for_im: number;
@@ -965,6 +973,12 @@ export class OperatorStore {
     if (!projectCols.has("default_bash_review_mode")) {
       this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_bash_review_mode TEXT");
     }
+    if (!projectCols.has("default_dispatch_mode")) {
+      this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_dispatch_mode TEXT");
+    }
+    if (!projectCols.has("default_recommended_accounts_json")) {
+      this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_recommended_accounts_json TEXT");
+    }
 
     const knowledgeCols = new Set(
       (this.db.prepare("PRAGMA table_info(operator_knowledge_docs)").all() as Array<{ name: string }>).map(
@@ -1634,6 +1648,25 @@ export class OperatorStore {
       input.defaultGrokAccountId === undefined
         ? (existing?.defaultGrokAccountId ?? null)
         : input.defaultGrokAccountId;
+    const defaultDispatchMode =
+      input.defaultDispatchMode === undefined
+        ? (existing?.defaultDispatchMode ?? null)
+        : input.defaultDispatchMode;
+    let defaultRecommendedAccountsJson: string | null;
+    if (input.defaultRecommendedAccounts === undefined) {
+      defaultRecommendedAccountsJson = existing?.defaultRecommendedAccounts
+        ? JSON.stringify(existing.defaultRecommendedAccounts)
+        : null;
+    } else if (input.defaultRecommendedAccounts === null) {
+      defaultRecommendedAccountsJson = null;
+    } else {
+      const checked = validateRecommendedAccountPolicy(
+        input.defaultRecommendedAccounts,
+        "defaultRecommendedAccounts",
+      );
+      if (!checked.ok) throw new Error(checked.error);
+      defaultRecommendedAccountsJson = JSON.stringify(checked.value);
+    }
     const defaultBashReviewMode =
       input.defaultBashReviewMode === undefined
         ? (existing?.defaultBashReviewMode ?? null)
@@ -1654,9 +1687,9 @@ export class OperatorStore {
           `INSERT INTO project_profiles(
             project_path, display_name, aliases_json, description, tech_stack, default_branch,
             default_core_kind, default_provider_id, default_model_id,
-            default_account_id, default_antigravity_account_id, default_grok_account_id, default_bash_review_mode,
+            default_account_id, default_antigravity_account_id, default_grok_account_id, default_dispatch_mode, default_recommended_accounts_json, default_bash_review_mode,
             bound_chat_ids_json, use_worktree_for_im, enabled_for_operator, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(project_path) DO UPDATE SET
             display_name = excluded.display_name,
             aliases_json = excluded.aliases_json,
@@ -1669,6 +1702,8 @@ export class OperatorStore {
             default_account_id = excluded.default_account_id,
             default_antigravity_account_id = excluded.default_antigravity_account_id,
             default_grok_account_id = excluded.default_grok_account_id,
+            default_dispatch_mode = excluded.default_dispatch_mode,
+            default_recommended_accounts_json = excluded.default_recommended_accounts_json,
             default_bash_review_mode = excluded.default_bash_review_mode,
             bound_chat_ids_json = excluded.bound_chat_ids_json,
             use_worktree_for_im = excluded.use_worktree_for_im,
@@ -1688,6 +1723,8 @@ export class OperatorStore {
           defaultAccountId,
           defaultAntigravityAccountId,
           defaultGrokAccountId,
+          defaultDispatchMode,
+          defaultRecommendedAccountsJson,
           defaultBashReviewMode,
           JSON.stringify(boundChatIds),
           Number(useWorktreeForIm),
@@ -1750,6 +1787,18 @@ export class OperatorStore {
       ...(row.default_grok_account_id
         ? { defaultGrokAccountId: row.default_grok_account_id }
         : {}),
+      ...(row.default_dispatch_mode === "recommended" || row.default_dispatch_mode === "manual"
+        ? { defaultDispatchMode: row.default_dispatch_mode }
+        : {}),
+      ...(() => {
+        if (!row.default_recommended_accounts_json) return {};
+        try {
+          const parsed = validateRecommendedAccountPolicy(JSON.parse(row.default_recommended_accounts_json));
+          return parsed.ok ? { defaultRecommendedAccounts: parsed.value } : {};
+        } catch {
+          return {};
+        }
+      })(),
       ...(row.default_bash_review_mode && isBashReviewMode(row.default_bash_review_mode)
         ? { defaultBashReviewMode: row.default_bash_review_mode }
         : {}),

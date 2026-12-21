@@ -87,6 +87,11 @@ import {
 } from "./mori-assistant-scheduling";
 import { AssistantSdkSession } from "./mori-assistant-sdk";
 import type { AssistantSession, AssistantSessionHost, PreparedAssistantSession } from "./mori-assistant-session";
+import {
+  recommendedAccountExclusionKey,
+  type ResolvedRecommendedAccount,
+} from "./recommended-account-resolver";
+import type { RecommendedAccountPolicy } from "../shared/recommended-accounts";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
 import {
   MORI_SKILL_TOOL_NAMES,
@@ -393,6 +398,10 @@ export interface MoriAssistantDeps {
   accounts(): Promise<OpenAIAccountService>;
   assistantAgy?: AssistantAgyAccess;
   assistantGrok?: AssistantGrokAccess;
+  resolveRecommendedAccount?: (
+    policy: RecommendedAccountPolicy,
+    excluded?: ReadonlySet<string>,
+  ) => Promise<ResolvedRecommendedAccount>;
   claudeExecutable?(): string | undefined;
   executable(): string | undefined;
   resolveSystemProxy: SystemProxyResolver;
@@ -509,6 +518,7 @@ export class MoriAssistantService {
   private runtimeAccount: string | undefined;
   private runtimeThread: string | undefined;
   private runtimeConfiguration: string | undefined;
+  private activeEffectiveSettings: MoriAssistantSettings | undefined;
   private status: MoriAssistantSnapshot["status"] = "idle";
   private error: string | undefined;
   private activity: string | undefined;
@@ -676,8 +686,8 @@ export class MoriAssistantService {
       review: async (tasks, signal) => {
         const settings = this.settings;
 
-        const binding = this.backgroundBinding(settings.agent);
-        if (settings.agent === "codex" && settings.modelSource === "chatgpt") {
+        const binding = await this.backgroundBinding(settings.agent);
+        if (binding.agent === "codex" && binding.modelSource === "chatgpt" && !binding.accountId) {
           const { connection } = await this.resolveConnection(new Set());
           if (connection.type !== "chatgpt") throw new Error("验收账号已变更。");
           binding.accountId = connection.accountId;
@@ -948,9 +958,10 @@ export class MoriAssistantService {
 
   async invalidateAgentAccount(agent: "antigravity" | "grok", accountId: string) {
     const workers = this.subtasks.invalidate(agent, accountId);
+    const active = this.activeEffectiveSettings ?? this.settings;
     if (
-      this.settings.agent === agent &&
-      (agent === "antigravity" ? this.settings.agyAccountId : this.settings.grokAccountId) === accountId
+      active.agent === agent &&
+      (agent === "antigravity" ? active.agyAccountId : active.grokAccountId) === accountId
     ) {
       this.subtasks.invalidateReview();
       if (this.runtime) await this.cancel();
@@ -1156,34 +1167,51 @@ export class MoriAssistantService {
       throw new Error("只有工作助理可以上传头像。");
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");
-    if (settings.agent === "grok" || settings.subtaskAgent === "grok") {
-      if (!this.deps.assistantGrok) throw new Error("当前助理不支持 Grok。");
-      await this.deps.assistantGrok.env(settings.grokAccountId, settings.grokVersion);
-      if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
-    }
-    if (settings.agent === "antigravity" || settings.subtaskAgent === "antigravity") {
-      if (!this.deps.assistantAgy) throw new Error("当前助理不支持 Antigravity。");
-      await this.deps.assistantAgy.validate(this.agyBinding(settings));
-      if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
-    }
-    if ([settings.agent, settings.subtaskAgent].some((a) => a === "pi" || a === "claude")) {
-      if (settings.modelSource !== "custom")
-        throw new Error("Pi 和 Claude Code 助理需要自定义模型服务商。");
-      if (settings.enabled) {
-        this.validateCustomProvider(settings);
-        await this.deps.prepareCustomProvider(settings.providerId);
+    const recommended = settings.accountMode === "recommended";
+    if (recommended) {
+      if (!this.deps.resolveRecommendedAccount) {
+        throw new Error("当前助理尚未接入推荐账号服务。");
+      }
+      if (!settings.recommendedAccounts.providers.length) {
+        throw new Error("推荐账号模式至少需要选择一个提供商。");
+      }
+    } else {
+      if (settings.agent === "grok" || settings.subtaskAgent === "grok") {
+        if (!this.deps.assistantGrok) throw new Error("当前助理不支持 Grok。");
+        await this.deps.assistantGrok.env(settings.grokAccountId, settings.grokVersion);
         if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
       }
-    }
-    const needsCodex = settings.agent === "codex" || settings.subtaskAgent === "codex";
-    if (needsCodex) this.validateCustomProvider(settings);
-    if (settings.enabled && needsCodex && settings.modelSource === "chatgpt") {
-      if (!settings.accountIds.length) throw new Error("启用助手前请选择 ChatGPT 账号。");
-      const accounts = await (await this.deps.accounts()).listAccounts();
-      if (settings.accountIds.some((id) => !accounts.some((account) => account.id === id)))
-        throw new Error("选择的助手 ChatGPT 账号已不存在，请重新选择。");
+      if (settings.agent === "antigravity" || settings.subtaskAgent === "antigravity") {
+        if (!this.deps.assistantAgy) throw new Error("当前助理不支持 Antigravity。");
+        await this.deps.assistantAgy.validate(this.agyBinding(settings));
+        if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
+      }
+      if ([settings.agent, settings.subtaskAgent].some((a) => a === "pi" || a === "claude")) {
+        if (settings.modelSource !== "custom")
+          throw new Error("Pi 和 Claude Code 助理需要自定义模型服务商。");
+        if (settings.enabled) {
+          this.validateCustomProvider(settings);
+          await this.deps.prepareCustomProvider(settings.providerId);
+          if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
+        }
+      }
+      const needsCodex = settings.agent === "codex" || settings.subtaskAgent === "codex";
+      if (needsCodex) this.validateCustomProvider(settings);
+      if (settings.enabled && needsCodex && settings.modelSource === "chatgpt") {
+        if (!settings.accountIds.length) throw new Error("启用助手前请选择 ChatGPT 账号。");
+        const accounts = await (await this.deps.accounts()).listAccounts();
+        if (settings.accountIds.some((id) => !accounts.some((account) => account.id === id)))
+          throw new Error("选择的助手 ChatGPT 账号已不存在，请重新选择。");
+      }
     }
     for (const profile of settings.subtaskProfiles) {
+      if (profile.accountMode === "recommended" || profile.modelSource === "recommended") {
+        if (!this.deps.resolveRecommendedAccount)
+          throw new Error("分身配置 " + profile.name + " 需要推荐账号服务。");
+        if (!profile.recommendedAccounts?.providers.length)
+          throw new Error("分身配置 " + profile.name + " 至少需要选择一个推荐提供商。");
+        continue;
+      }
       if (profile.modelSource === "custom") {
         const provider = this.deps.customProviders().find((p) => p.id === profile.providerId);
         if (!provider?.models.some((m) => m.id === profile.model))
@@ -1617,7 +1645,7 @@ export class MoriAssistantService {
     }
     if ((this.activeSource === "feishu") !== (source === "feishu"))
       return { status: "not_steerable", reason: "不能跨渠道向活跃轮次插话。" };
-    if (assistantSteering[this.settings.agent] === "unsupported")
+    if (assistantSteering[(this.activeEffectiveSettings ?? this.settings).agent] === "unsupported")
       return { status: "not_steerable", reason: "当前 Agent 未接入中途插话" };
     if (!this.runtime?.canSteer && this.activeTurnReady) {
       await this.activeTurnReady;
@@ -1702,7 +1730,7 @@ export class MoriAssistantService {
       this.steerKnowledge.delete(messageId);
       if (this.runId !== activeRunId)
         return { status: "steered", runId: activeRunId, completion: activeCompletion, beforeAnswerIds };
-      if (assistantSteering[this.settings.agent] !== "confirmed") {
+      if (assistantSteering[(this.activeEffectiveSettings ?? this.settings).agent] !== "confirmed") {
         this.append("message.finalized", acceptedThreadId, activeRunId, { status: "final" }, messageId);
         this.activeSteeredMessages.delete(messageId);
       }
@@ -2184,16 +2212,33 @@ export class MoriAssistantService {
         dispatched || this.activeImMeta || scheduled || !this.isLocalOwnerSource(source) || prompt === "[微信图片]"
           ? prompt
           : await this.withRecalledContext(prompt, userId);
+      let lastEffectiveSettings = this.settings;
       while (!dispatched) {
-        let accountId: string | undefined;
+        let exclusionKey: string | undefined;
         let hasAlternative = false;
+        let canRetryQuota = false;
         try {
-          const selected =
-            this.settings.agent !== "codex"
-              ? { connection: undefined, hasAlternative: false }
-              : await this.resolveConnection(excluded);
-          if (selected.connection?.type === "chatgpt") accountId = selected.connection.accountId;
-          hasAlternative = selected.hasAlternative;
+          const isRecommended = this.settings.accountMode === "recommended";
+          const selected = isRecommended
+            ? await this.resolveRecommendedMainExecution(excluded)
+            : this.settings.agent !== "codex"
+              ? { effectiveSettings: this.settings, connection: undefined, hasAlternative: false, exclusionKey: undefined }
+              : (() => undefined)();
+          const resolvedExecution = selected ?? await (async () => {
+            const conn = await this.resolveConnection(excluded);
+            return {
+              effectiveSettings: this.settings,
+              connection: conn.connection,
+              hasAlternative: conn.hasAlternative,
+              exclusionKey: conn.connection.type === "chatgpt" ? conn.connection.accountId : undefined,
+            };
+          })();
+          const { effectiveSettings, connection } = resolvedExecution;
+          lastEffectiveSettings = effectiveSettings;
+          this.activeEffectiveSettings = effectiveSettings;
+          exclusionKey = resolvedExecution.exclusionKey;
+          hasAlternative = resolvedExecution.hasAlternative;
+          canRetryQuota = isRecommended || this.settings.autoSwitchAccounts;
           let modelPrompt = enriched;
           if (
             !scheduled &&
@@ -2207,12 +2252,12 @@ export class MoriAssistantService {
                 JSON.stringify(recent);
           }
           this.feishuReply = FeishuReplyDelivery.forMessage(this.activeImMeta);
-          const ensured = await this.ensureRuntime(threadId, selected.connection, {
+          const ensured = await this.ensureRuntime(threadId, connection, {
             rawPrompt: prompt,
             modelPrompt,
             userId,
             imageCount: images.length,
-          });
+          }, effectiveSettings);
           if (this.stopped || this.closed) throw new Error("助手请求已停止。");
           this.activity = "正在思考";
           this.emit();
@@ -2220,7 +2265,7 @@ export class MoriAssistantService {
           if (!runtime) throw new Error("助手运行实例已断开。");
           await runtime.send(
             ensured.effectivePrompt ?? modelPrompt,
-            this.settings,
+            effectiveSettings,
             source,
             images.map((image) => image.path),
             userId,
@@ -2231,16 +2276,16 @@ export class MoriAssistantService {
             this.activeRunSteerable = false;
             this.activity = "正在回复原飞书消息";
             this.emit();
-            await runtime.send(replyPrompt, this.settings, "feishu");
+            await runtime.send(replyPrompt, effectiveSettings, "feishu");
             if (this.stopped || this.closed) throw new Error("助手已停止。");
           });
           break;
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           if (
-            !accountId ||
+            !exclusionKey ||
             !hasAlternative ||
-            !this.settings.autoSwitchAccounts ||
+            !canRetryQuota ||
             this.stopped ||
             this.closed ||
             this.runAbort?.signal.aborted ||
@@ -2250,7 +2295,7 @@ export class MoriAssistantService {
             this.activeSteeredCount > 0
           )
             throw error;
-          excluded.add(accountId);
+          excluded.add(exclusionKey);
           await this.releaseRuntime();
           this.activity = "当前助手账号额度已用完，正在切换账号";
           this.emit();
@@ -2286,7 +2331,7 @@ export class MoriAssistantService {
         const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
         this.deps.conversations.recordThreadLastExecutedBinding(
           threadId,
-          this.resolveAssistantHandoffEndpoint(this.settings),
+          this.resolveAssistantHandoffEndpoint(lastEffectiveSettings),
           latestSeq,
         );
       }
@@ -2340,6 +2385,7 @@ export class MoriAssistantService {
       this.activeThreadId = undefined;
       this.activeSchedule = undefined;
       this.activeImMeta = undefined;
+      this.activeEffectiveSettings = undefined;
       this.feishuReply = undefined;
       this.activePrompt = "";
       this.activity = undefined;
@@ -2475,11 +2521,82 @@ export class MoriAssistantService {
     return { connection: { type: "chatgpt", accountId, accounts }, hasAlternative: eligible.length > 1 };
   }
 
-  private backgroundBinding(agent: MoriAssistantSettings["agent"], profileName?: string): WorkerBinding {
+  private applyResolvedRecommendation(
+    base: MoriAssistantSettings,
+    resolved: ResolvedRecommendedAccount,
+  ): MoriAssistantSettings {
+    if (resolved.provider === "codex") {
+      return {
+        ...base,
+        agent: "codex",
+        modelSource: "chatgpt",
+        providerId: "",
+        model: resolved.modelId,
+      };
+    }
+    if (resolved.provider === "antigravity") {
+      return {
+        ...base,
+        agent: "antigravity",
+        agyAccountId: resolved.accountId,
+        agyGeneration: resolved.generation ?? "",
+        agyModel: resolved.modelId,
+      };
+    }
+    return {
+      ...base,
+      agent: "grok",
+      grokAccountId: resolved.accountId,
+      grokVersion: resolved.generation ?? "",
+      grokModel: resolved.modelId,
+    };
+  }
+
+  private async resolveRecommendedMainExecution(excluded: ReadonlySet<string>): Promise<{
+    effectiveSettings: MoriAssistantSettings;
+    connection: AssistantRuntimeDeps["connection"] | undefined;
+    hasAlternative: boolean;
+    exclusionKey: string;
+  }> {
+    if (!this.deps.resolveRecommendedAccount) {
+      throw new Error("当前助理尚未接入推荐账号服务。");
+    }
+    const resolved = await this.deps.resolveRecommendedAccount(this.settings.recommendedAccounts, excluded);
+    const effectiveSettings = this.applyResolvedRecommendation(this.settings, resolved);
+    const connection: AssistantRuntimeDeps["connection"] | undefined =
+      resolved.provider === "codex"
+        ? { type: "chatgpt", accountId: resolved.accountId, accounts: await this.deps.accounts() }
+        : undefined;
+    return {
+      effectiveSettings,
+      connection,
+      hasAlternative: true,
+      exclusionKey: recommendedAccountExclusionKey(resolved.provider, resolved.accountId),
+    };
+  }
+
+  private async backgroundBinding(agent: MoriAssistantSettings["agent"], profileName?: string): Promise<WorkerBinding> {
     const { model, modelSource, providerId, reasoningEffort } = this.settings;
     if (profileName) {
       const profile = this.settings.subtaskProfiles.find((p) => p.name === profileName);
       if (!profile) throw new Error("分身配置不存在，请重新选择。");
+      if (profile.accountMode === "recommended" || profile.modelSource === "recommended") {
+        if (!this.deps.resolveRecommendedAccount || !profile.recommendedAccounts) {
+          throw new Error("分身配置 " + profileName + " 需要推荐账号服务。");
+        }
+        const resolved = await this.deps.resolveRecommendedAccount(profile.recommendedAccounts);
+        return {
+          profile: profileName,
+          recommended: true,
+          agent: resolved.provider,
+          model: resolved.modelId,
+          reasoningEffort,
+          providerId: "",
+          modelSource: "chatgpt",
+          accountId: resolved.accountId,
+          ...(resolved.generation ? { generation: resolved.generation } : {}),
+        };
+      }
       return {
         profile: profileName,
         agent: profile.agent,
@@ -2489,6 +2606,22 @@ export class MoriAssistantService {
         modelSource: profile.modelSource === "acp" ? "chatgpt" : profile.modelSource,
         ...(profile.accountId ? { accountId: profile.accountId } : {}),
         ...(profile.generation ? { generation: profile.generation } : {}),
+      };
+    }
+    if (this.settings.accountMode === "recommended") {
+      if (!this.deps.resolveRecommendedAccount) {
+        throw new Error("当前助理尚未接入推荐账号服务。");
+      }
+      const resolved = await this.deps.resolveRecommendedAccount(this.settings.recommendedAccounts);
+      return {
+        recommended: true,
+        agent: resolved.provider,
+        model: resolved.modelId,
+        reasoningEffort,
+        providerId: "",
+        modelSource: "chatgpt",
+        accountId: resolved.accountId,
+        ...(resolved.generation ? { generation: resolved.generation } : {}),
       };
     }
     const accountId = this.runtimeAccount ?? this.settings.accountIds[0];
@@ -2519,20 +2652,31 @@ export class MoriAssistantService {
     home: string,
     captured: (id: string) => void,
   ): Promise<AssistantSession> {
-    const profile = binding.profile ? this.backgroundBinding(binding.agent, binding.profile) : undefined;
-    if (
-      profile &&
-      (["agent", "model", "providerId", "modelSource", "accountId", "generation"] as const).some(
-        (k) => profile[k] !== binding[k],
+    const pinnedRecommended = binding.recommended === true;
+    const profileDef = binding.profile
+      ? this.settings.subtaskProfiles.find((p) => p.name === binding.profile)
+      : undefined;
+    if (binding.profile && !profileDef) throw new Error("分身配置不存在，请重新选择。");
+    const profileIsRecommended =
+      pinnedRecommended ||
+      profileDef?.accountMode === "recommended" ||
+      profileDef?.modelSource === "recommended";
+    if (profileDef && !profileIsRecommended) {
+      const profile = await this.backgroundBinding(binding.agent, binding.profile);
+      if (
+        (["agent", "model", "providerId", "modelSource", "accountId", "generation"] as const).some(
+          (k) => profile[k] !== binding[k],
+        )
       )
-    )
-      throw new Error("分身配置已变更，不能换用其他身份恢复。");
+        throw new Error("分身配置已变更，不能换用其他身份恢复。");
+    }
+    const skipStaticMatch = Boolean(profileDef) || pinnedRecommended;
     if (binding.agent === "grok") {
       if (
         !this.deps.assistantGrok ||
         !binding.accountId ||
         !binding.generation ||
-        (!profile &&
+        (!skipStaticMatch &&
           (binding.accountId !== this.settings.grokAccountId ||
             binding.generation !== this.settings.grokVersion))
       )
@@ -2549,7 +2693,7 @@ export class MoriAssistantService {
         !this.deps.assistantAgy ||
         !binding.accountId ||
         !binding.generation ||
-        (!profile &&
+        (!skipStaticMatch &&
           (binding.accountId !== this.settings.agyAccountId ||
             binding.generation !== this.settings.agyGeneration))
       )
@@ -2567,7 +2711,7 @@ export class MoriAssistantService {
     }
     if (binding.agent === "pi" || binding.agent === "claude") {
       if (
-        !profile &&
+        !profileDef &&
         (this.settings.modelSource !== "custom" || this.settings.providerId !== binding.providerId)
       )
         throw new Error("分身绑定的供应商已变更。");
@@ -2588,7 +2732,7 @@ export class MoriAssistantService {
       const accountId = binding.accountId;
       if (
         !accountId ||
-        (!profile && !this.settings.accountIds.includes(accountId)) ||
+        (!skipStaticMatch && !this.settings.accountIds.includes(accountId)) ||
         !(await accounts.listAccounts()).some(
           (a) =>
             a.id === accountId && a.authState !== "missing" && a.authState !== "reauthorization_required",
@@ -2598,7 +2742,7 @@ export class MoriAssistantService {
       connection = { type: "chatgpt", accountId, accounts };
     } else {
       if (
-        !profile &&
+        !profileDef &&
         (this.settings.providerId !== binding.providerId || this.settings.modelSource !== "custom")
       )
         throw new Error("分身绑定的供应商已变更。");
@@ -2614,7 +2758,10 @@ export class MoriAssistantService {
   }
 
   private newSessionCore() {
-    const agent = this.settings.agent;
+    const agent =
+      this.settings.accountMode === "recommended"
+        ? (this.settings.recommendedAccounts.providers[0]?.provider ?? "codex")
+        : this.settings.agent;
     return agent === "antigravity" || agent === "grok"
       ? { coreKind: "acp" as const, acpAgentId: agent }
       : { coreKind: agent };
@@ -2697,6 +2844,8 @@ export class MoriAssistantService {
     previous: MoriAssistantSettings,
     next: MoriAssistantSettings,
   ): void {
+    // Recommended mode resolves concrete provider/account bindings dynamically per turn.
+    if (previous.accountMode === "recommended" || next.accountMode === "recommended") return;
     const prevEndpoint = this.resolveAssistantHandoffEndpoint(previous);
     const nextEndpoint = this.resolveAssistantHandoffEndpoint(next);
     if (prevEndpoint.bindingKey === nextEndpoint.bindingKey) return;
@@ -2750,17 +2899,24 @@ export class MoriAssistantService {
   async prepareColleagueSession(): Promise<PreparedAssistantSession> {
     const settings = this.settings;
     if (!settings.enabled || this.closed) throw new Error("工作助理未启用");
-    const connection = settings.agent === "codex" ? (await this.resolveConnection(new Set())).connection : undefined;
-    const endpoint = this.resolveAssistantHandoffEndpoint(settings);
+    const execution = settings.accountMode === "recommended"
+      ? await this.resolveRecommendedMainExecution(new Set())
+      : {
+          effectiveSettings: settings,
+          connection: settings.agent === "codex" ? (await this.resolveConnection(new Set())).connection : undefined,
+        };
+    const effective = execution.effectiveSettings;
+    const connection = execution.connection;
+    const endpoint = this.resolveAssistantHandoffEndpoint(effective);
     return {
-      settings,
-      binding: JSON.stringify([endpoint.bindingKey, settings.agent, settings.model, settings.providerId,
-        connection?.type === "chatgpt" ? connection.accountId : undefined, settings.agyModel, settings.grokModel,
-        settings.name, settings.roleTitle, settings.roleDescription, settings.instructions]),
+      settings: effective,
+      binding: JSON.stringify([endpoint.bindingKey, effective.agent, effective.model, effective.providerId,
+        connection?.type === "chatgpt" ? connection.accountId : undefined, effective.agyModel, effective.grokModel,
+        effective.name, effective.roleTitle, effective.roleDescription, effective.instructions]),
       current: () => !this.closed && settings === this.settings && settings.enabled,
       create: (host, home, captured) => {
         if (!host.restricted) throw new Error("缺少同事权限上下文");
-        return this.createAssistantSession(host, settings, connection, home, captured);
+        return this.createAssistantSession(host, effective, connection, home, captured);
       },
     };
   }
@@ -2799,26 +2955,27 @@ export class MoriAssistantService {
       userId: string;
       imageCount: number;
     },
+    effectiveSettings: MoriAssistantSettings = this.settings,
   ): Promise<{ effectivePrompt?: string; handoff?: PreparedContextHandoff }> {
     const custom = connection?.type === "custom";
     const accountId = connection?.type === "chatgpt" ? connection.accountId : undefined;
-    const targetEndpoint = this.resolveAssistantHandoffEndpoint(this.settings);
+    const targetEndpoint = this.resolveAssistantHandoffEndpoint(effectiveSettings);
     const targetModelProvider = connection ? this.targetCodexModelProvider(connection) : undefined;
     const { tools, capabilities } = this.assistantTools();
     const configuration = JSON.stringify([
       targetEndpoint.bindingKey,
-      this.settings.agyModel,
-      this.settings.grokModel,
-      this.settings.name,
-      this.settings.roleTitle,
-      this.settings.roleDescription,
-      this.settings.instructions,
-      this.settings.model,
-      this.settings.modelSource,
-      this.settings.providerId,
+      effectiveSettings.agyModel,
+      effectiveSettings.grokModel,
+      effectiveSettings.name,
+      effectiveSettings.roleTitle,
+      effectiveSettings.roleDescription,
+      effectiveSettings.instructions,
+      effectiveSettings.model,
+      effectiveSettings.modelSource,
+      effectiveSettings.providerId,
       custom ? connection : undefined,
       ...capabilities,
-      this.settings.subtasksEnabled,
+      effectiveSettings.subtasksEnabled,
     ]);
     this.clearIdleReleaseTimer();
     const pendingBeforeReuse = this.deps.conversations.getThread(threadId)?.pendingContextHandoff;
@@ -2849,7 +3006,7 @@ export class MoriAssistantService {
       },
     };
     if (!connection) {
-      const agent = this.settings.agent;
+      const agent = effectiveSettings.agent;
       const thread = this.deps.conversations.getThread(threadId);
       if (!thread || !handoffTurn) throw new Error("助理会话缺失。");
       const native = this.deps.conversations.getThreadCoreSession(threadId);
@@ -2882,21 +3039,21 @@ export class MoriAssistantService {
             bindingKey: targetEndpoint.bindingKey,
             ...(agent === "antigravity"
               ? {
-                  antigravityAccountId: this.settings.agyAccountId,
-                  antigravityLoginGeneration: this.settings.agyGeneration,
+                  antigravityAccountId: effectiveSettings.agyAccountId,
+                  antigravityLoginGeneration: effectiveSettings.agyGeneration,
                 }
               : {}),
           },
         });
       };
-      const runtime = await this.createAssistantSession(host, this.settings, undefined, this.store.filePath + "." + agent, captured);
+      const runtime = await this.createAssistantSession(host, effectiveSettings, undefined, this.store.filePath + "." + agent, captured);
       this.runtime = runtime;
       this.runtimeThread = threadId;
       this.runtimeConfiguration = configuration;
-      await runtime.openThread(this.settings, resume, threadId);
+      await runtime.openThread(effectiveSettings, resume, threadId);
       return handoff ? { effectivePrompt: handoff.inlinePrompt(handoffTurn.modelPrompt), handoff } : {};
     }
-    const runtime = await this.createAssistantSession(host, this.settings, connection, this.codexHomeDir, () => {});
+    const runtime = await this.createAssistantSession(host, effectiveSettings, connection, this.codexHomeDir, () => {});
     if (!(runtime instanceof MoriAssistantRuntime)) throw new Error("Codex 运行时绑定不一致");
     this.runtime = runtime;
     this.runtimeAccount = accountId;
@@ -3336,7 +3493,7 @@ export class MoriAssistantService {
     return this.subtasks.controlFromDesktop(input, this.store.state.currentThreadId);
   }
 
-  private handleSubtask(name: string, args: Record<string, unknown>, callId: string) {
+  private async handleSubtask(name: string, args: Record<string, unknown>, callId: string) {
     const threadId = this.activeThreadId;
     if (
       !threadId ||
@@ -3372,7 +3529,7 @@ export class MoriAssistantService {
         throw new Error("该 Agent 尚未在当前助理中配置，请先在会话设置中选择。");
       if (override && str("profile")) throw new Error("agent 和 profile 只能选择一项。");
       const profileName = str("profile") || (override ? "" : this.settings.defaultSubtaskProfile);
-      const binding = this.backgroundBinding(override === agent ? agent : selected, profileName);
+      const binding = await this.backgroundBinding(override === agent ? agent : selected, profileName);
       const steering = assistantSteering[binding.agent];
       if (args.requireSteer === true && (steering === "unsupported" || steering === "experimental"))
         throw new Error("当前分身尚未验证原生插话，请指定已配置的 Codex 或 Pi。");

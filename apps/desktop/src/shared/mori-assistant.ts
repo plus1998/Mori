@@ -17,6 +17,12 @@ import {
   DEFAULT_GROUP_PEER_COLLABORATION,
   PERSONAL_ASSISTANT_ID,
 } from "./mori-assistants";
+import {
+  type AccountSelectionMode,
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  type RecommendedAccountPolicy,
+} from "./recommended-accounts";
 import { MORI_BROWSER_SCOPE_ID } from "./browser";
 
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
@@ -37,6 +43,8 @@ export interface MoriAssistantSettings {
   subtaskLimit: number;
   subtaskProfiles: import("./assistant-subtask").WorkerProfile[];
   defaultSubtaskProfile: string;
+  accountMode: AccountSelectionMode;
+  recommendedAccounts: RecommendedAccountPolicy;
   grokAccountId: string;
   grokVersion: string;
   grokModel: string;
@@ -263,6 +271,8 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   subtaskLimit: 3,
   subtaskProfiles: [],
   defaultSubtaskProfile: "",
+  accountMode: "recommended",
+  recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
   grokAccountId: "",
   grokVersion: "",
   grokModel: "",
@@ -333,6 +343,7 @@ export function createDefaultWorkAssistantSettings(overrides?: {
     ...(overrides?.providerId !== undefined ? { providerId: overrides.providerId } : {}),
     ...(overrides?.model ? { model: overrides.model } : {}),
     ...(overrides?.reasoningEffort ? { reasoningEffort: overrides.reasoningEffort } : {}),
+    recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
     accountIds: [],
     mcpServerIds: [],
     mcpApprovalModes: {},

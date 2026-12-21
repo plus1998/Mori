@@ -1,3 +1,9 @@
+import {
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  recommendedPolicySummary,
+} from "../shared/recommended-accounts";
+import { RecommendedAccountsEditor } from "./RecommendedAccountsEditor";
 import { useTranslation } from "react-i18next";
 import { Bot, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -18,11 +24,23 @@ type ProfileEditor = {
 };
 
 function newProfile(agent: WorkerProfile["agent"], name = ""): WorkerProfile {
+  const canRecommend = agent === "codex" || agent === "antigravity" || agent === "grok";
+  if (canRecommend) {
+    return {
+      name,
+      agent,
+      model: "",
+      modelSource: "recommended",
+      accountMode: "recommended",
+      recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
+    };
+  }
   return {
     name,
     agent,
     model: "",
-    modelSource: agent === "codex" ? "chatgpt" : agent === "pi" || agent === "claude" ? "custom" : "acp",
+    modelSource: "custom",
+    accountMode: "manual",
   };
 }
 
@@ -50,7 +68,8 @@ function useAgentOptions(settings?: MoriAssistantSettings) {
   const [grokAccounts, setGrokAccounts] = useState<import("../shared/ipc").GrokApiKeyView[]>([]);
   const [grokModels, setGrokModels] = useState<import("../shared/ipc").GrokModelOption[]>([]);
   const [grokError, setGrokError] = useState("");
-  const needsGrok = settings?.agent === "grok" || settings?.subtaskAgent === "grok";
+  const isRecommended = settings?.accountMode === "recommended";
+  const needsGrok = !isRecommended && (settings?.agent === "grok" || settings?.subtaskAgent === "grok");
   useEffect(() => {
     if (!needsGrok) return;
     let live = true;
@@ -76,9 +95,9 @@ function useAgentOptions(settings?: MoriAssistantSettings) {
       live = false;
     };
   }, [needsGrok, settings?.grokAccountId, settings?.grokVersion]);
-  const needsAgy = settings?.agent === "antigravity" || settings?.subtaskAgent === "antigravity";
-  const needsSdk = [settings?.agent, settings?.subtaskAgent].some((a) => a === "pi" || a === "claude");
-  const needsModelSettings = needsSdk || settings?.agent === "codex" || settings?.subtaskAgent === "codex";
+  const needsAgy = !isRecommended && (settings?.agent === "antigravity" || settings?.subtaskAgent === "antigravity");
+  const needsSdk = !isRecommended && [settings?.agent, settings?.subtaskAgent].some((a) => a === "pi" || a === "claude");
+  const needsModelSettings = !isRecommended && (needsSdk || settings?.agent === "codex" || settings?.subtaskAgent === "codex");
   useEffect(() => {
     if (!needsAgy) return;
     let live = true;
@@ -110,6 +129,7 @@ function useAgentOptions(settings?: MoriAssistantSettings) {
   }, [needsAgy, settings?.agyAccountId, settings?.agyGeneration]);
 
   return {
+    isRecommended,
     needsAgy,
     agyAccounts,
     agyModels,
@@ -121,6 +141,7 @@ function useAgentOptions(settings?: MoriAssistantSettings) {
     needsSdk,
     needsModelSettings,
     invalid:
+      (isRecommended && !settings?.recommendedAccounts?.providers.length) ||
       (needsGrok &&
         (!settings?.grokAccountId || !grokModels.some((m) => m.id === settings.grokModel))) ||
       (needsSdk && settings?.modelSource !== "custom") ||
@@ -163,14 +184,37 @@ export function AssistantAgentSettings({
           <Bot size={17} aria-hidden />
           <h3>{t("moriUi.assistant.main")}</h3>
           <SettingsSelect
-            aria-label={t("moriUi.assistant.mainAgent")}
-            value={settings.agent}
-            onChange={(event) => patch("agent", event.target.value as MoriAssistantSettings["agent"])}
+            aria-label="主助理账号选择方式"
+            value={settings.accountMode}
+            onChange={(event) => {
+              const mode = event.target.value as MoriAssistantSettings["accountMode"];
+              patch("accountMode", mode);
+              if (mode === "recommended" && !settings.recommendedAccounts?.providers.length) {
+                patch("recommendedAccounts", cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY));
+              }
+            }}
           >
-            {agentChoices()}
+            <option value="recommended">推荐账号（默认）</option>
+            <option value="manual">手动指定</option>
           </SettingsSelect>
+          {settings.accountMode === "manual" && (
+            <SettingsSelect
+              aria-label={t("moriUi.assistant.mainAgent")}
+              value={settings.agent}
+              onChange={(event) => patch("agent", event.target.value as MoriAssistantSettings["agent"])}
+            >
+              {agentChoices()}
+            </SettingsSelect>
+          )}
         </div>
-        {(needsAgy || needsGrok) && (
+        {settings.accountMode === "recommended" && (
+          <RecommendedAccountsEditor
+            value={settings.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
+            codexAccounts={snapshot.accounts}
+            onChange={(next) => patch("recommendedAccounts", next)}
+          />
+        )}
+        {settings.accountMode === "manual" && (needsAgy || needsGrok) && (
           <div className="ma-fields">
             <div className="ma-hint">{t("moriUi.assistant.acpHint")}</div>
             {needsGrok && (
@@ -310,10 +354,15 @@ export function AssistantAgentSettings({
                 );
               }}
             >
-              <option value="inherit">{t("moriUi.assistant.inherit")} {agentNames[settings.agent]}</option>
+              <option value="inherit">
+                {t("moriUi.assistant.inherit")}{" "}
+                {settings.accountMode === "recommended" ? "主助理（推荐账号）" : agentNames[settings.agent]}
+              </option>
               {settings.subtaskProfiles.map((item) => (
                 <option key={item.name} value={"profile:" + item.name}>
-                  {item.name} · {agentNames[item.agent]} · {item.model}
+                  {item.accountMode === "recommended" || item.modelSource === "recommended"
+                    ? `${item.name} · 推荐 · ${recommendedPolicySummary(item.recommendedAccounts)}`
+                    : `${item.name} · ${agentNames[item.agent]} · ${item.model}`}
                 </option>
               ))}
               {settings.subtaskAgent !== "inherit" && (
@@ -415,10 +464,13 @@ function WorkerProfiles({
   function closeEditor() {
     setEditor(undefined);
   }
-  const agy = draft.agent === "antigravity";
-  const grok = draft.agent === "grok";
+  const draftRecommended =
+    draft.accountMode === "recommended" || draft.modelSource === "recommended";
+  const agy = !draftRecommended && draft.agent === "antigravity";
+  const grok = !draftRecommended && draft.agent === "grok";
   const acp = useAgentOptions({
     ...settings,
+    accountMode: draftRecommended ? "recommended" : "manual",
     agent: draft.agent,
     subtaskAgent: "inherit",
     agyAccountId: agy ? (draft.accountId ?? "") : "",
@@ -445,11 +497,13 @@ function WorkerProfiles({
   const invalid =
     !name ||
     Boolean(nameError) ||
-    !draft.model.trim() ||
-    draft.model.trim().length > 160 ||
-    (draft.modelSource === "acp" && acp.invalid) ||
-    (draft.modelSource !== "custom" && !accounts.some((a) => a.id === draft.accountId)) ||
-    (draft.modelSource !== "chatgpt" && !models.some((m) => m.id === draft.model));
+    (draftRecommended
+      ? !draft.recommendedAccounts?.providers.length
+      : !draft.model.trim() ||
+        draft.model.trim().length > 160 ||
+        (draft.modelSource === "acp" && acp.invalid) ||
+        (draft.modelSource !== "custom" && !accounts.some((a) => a.id === draft.accountId)) ||
+        (draft.modelSource !== "chatgpt" && !models.some((m) => m.id === draft.model)));
   return (
     <div className="ma-profiles">
       {open && (
@@ -469,6 +523,58 @@ function WorkerProfiles({
                 onChange={(e) => set({ ...draft, name: e.target.value })}
               />
             </label>
+            <label>
+              账号选择方式
+              <SettingsSelect
+                value={draftRecommended ? "recommended" : "manual"}
+                onChange={(e) => {
+                  const mode = e.target.value as "recommended" | "manual";
+                  if (mode === "recommended") {
+                    set({
+                      name: draft.name,
+                      agent: draft.recommendedAccounts?.providers[0]?.provider ?? "codex",
+                      model: "",
+                      modelSource: "recommended",
+                      accountMode: "recommended",
+                      recommendedAccounts:
+                        draft.recommendedAccounts?.providers.length
+                          ? draft.recommendedAccounts
+                          : cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
+                    });
+                  } else {
+                    const fallbackAgent = draft.agent === "claude" || draft.agent === "pi" ? draft.agent : "codex";
+                    set({
+                      name: draft.name,
+                      agent: fallbackAgent,
+                      model: "",
+                      modelSource: fallbackAgent === "codex" ? "chatgpt" : "custom",
+                      accountMode: "manual",
+                    });
+                  }
+                }}
+              >
+                <option value="recommended">推荐账号（默认）</option>
+                <option value="manual">手动指定</option>
+              </SettingsSelect>
+            </label>
+            {draftRecommended ? (
+              <div className="ma-wide">
+                <RecommendedAccountsEditor
+                  value={draft.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
+                  codexAccounts={snapshot.accounts}
+                  onChange={(next) =>
+                    set({
+                      ...draft,
+                      agent: next.providers[0]?.provider ?? "codex",
+                      modelSource: "recommended",
+                      accountMode: "recommended",
+                      recommendedAccounts: next,
+                    })
+                  }
+                />
+              </div>
+            ) : (
+            <>
             {!isDefault && (
               <label>
                 {t("moriUi.assistant.executionAgent")}
@@ -476,7 +582,13 @@ function WorkerProfiles({
                   value={draft.agent}
                   onChange={(e) => {
                     const agent = e.target.value as WorkerProfile["agent"];
-                    set(newProfile(agent, draft.name));
+                    set({
+                      name: draft.name,
+                      agent,
+                      model: "",
+                      modelSource: agent === "codex" ? "chatgpt" : agent === "pi" || agent === "claude" ? "custom" : "acp",
+                      accountMode: "manual",
+                    });
                   }}
                 >
                   {assistantAgents.map((agent) => (
@@ -494,9 +606,11 @@ function WorkerProfiles({
                   value={draft.modelSource}
                   onChange={(e) =>
                     set({
-                      ...newProfile("codex"),
                       name: draft.name,
+                      agent: "codex",
+                      model: "",
                       modelSource: e.target.value as WorkerProfile["modelSource"],
+                      accountMode: "manual",
                     })
                   }
                 >
@@ -505,7 +619,7 @@ function WorkerProfiles({
                 </SettingsSelect>
               </label>
             )}
-            {draft.modelSource === "custom" ? (
+            {draftRecommended ? null : draft.modelSource === "custom" ? (
               <label>
                 {t("moriUi.assistant.provider")}
                 <SettingsSelect
@@ -554,7 +668,7 @@ function WorkerProfiles({
                 </SettingsSelect>
               </label>
             )}
-            {draft.modelSource === "chatgpt" ? (
+            {draftRecommended ? null : draft.modelSource === "chatgpt" ? (
               <label>
                 {t("moriUi.assistant.modelId")}
                 <SettingsInput
@@ -581,13 +695,20 @@ function WorkerProfiles({
                 </SettingsSelect>
               </label>
             )}
+            </>
+            )}
           </div>
-          <div className="ma-hint">{steeringHint[draft.agent]} {t("moriUi.assistant.saveHint")}</div>
+          <div className="ma-hint">
+            {draftRecommended
+              ? "按优先级分层挑选可用账号；需要中途插话时请确认首选提供商支持。"
+              : steeringHint[draft.agent]}{" "}
+            {t("moriUi.assistant.saveHint")}
+          </div>
           {nameError && <div role="alert">{nameError}</div>}
-          {draft.modelSource === "custom" && snapshot.customProviders.length === 0 && (
+          {!draftRecommended && draft.modelSource === "custom" && snapshot.customProviders.length === 0 && (
             <div className="ma-hint">{t("moriUi.assistant.providerHint")}</div>
           )}
-          {draft.modelSource === "chatgpt" && accounts.length === 0 && (
+          {!draftRecommended && draft.modelSource === "chatgpt" && accounts.length === 0 && (
             <div className="ma-hint">{t("moriUi.assistant.loginHint")}</div>
           )}
           {((agy && acp.agyError) || (grok && acp.grokError)) && (
@@ -646,17 +767,19 @@ function WorkerProfiles({
                 {current && <small>{t("moriUi.assistant.default")}</small>}
               </strong>
               <span>
-                {[
-                  agentNames[item.agent],
-                  item.modelSource === "custom"
-                    ? snapshot.customProviders.find((p) => p.id === item.providerId)?.name
-                    : item.modelSource === "chatgpt"
-                      ? snapshot.accounts.find((a) => a.id === item.accountId)?.name
-                      : undefined,
-                  item.model,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                {item.accountMode === "recommended" || item.modelSource === "recommended"
+                  ? `推荐账号 · ${recommendedPolicySummary(item.recommendedAccounts)}`
+                  : [
+                      agentNames[item.agent],
+                      item.modelSource === "custom"
+                        ? snapshot.customProviders.find((p) => p.id === item.providerId)?.name
+                        : item.modelSource === "chatgpt"
+                          ? snapshot.accounts.find((a) => a.id === item.accountId)?.name
+                          : undefined,
+                      item.model,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
               </span>
             </div>
             {confirm ? (

@@ -1,3 +1,5 @@
+import type { AccountSelectionMode, RecommendedAccountPolicy } from "./recommended-accounts";
+
 export const assistantAgents = ["codex", "antigravity", "claude", "pi", "grok"] as const;
 export type AssistantAgent = (typeof assistantAgents)[number];
 
@@ -17,7 +19,9 @@ export interface WorkerProfile {
   name: string;
   agent: AssistantAgent;
   model: string;
-  modelSource: "chatgpt" | "custom" | "acp";
+  modelSource: "chatgpt" | "custom" | "acp" | "recommended";
+  accountMode?: AccountSelectionMode;
+  recommendedAccounts?: RecommendedAccountPolicy;
   accountId?: string;
   generation?: string;
   providerId?: string;

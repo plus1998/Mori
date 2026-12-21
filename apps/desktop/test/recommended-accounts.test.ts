@@ -1,0 +1,343 @@
+import { expect, test } from "bun:test";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  validateRecommendedAccountPolicy,
+} from "../src/shared/recommended-accounts";
+import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
+import {
+  DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
+  DEFAULT_OPERATOR_POLICY_BUNDLE,
+  type OperatorDispatchDefaults,
+  type ProjectProfileRecord,
+} from "../src/shared/im-operator";
+import { validateOperatorPolicyBundle } from "../src/shared/im-operator-policy-validator";
+import { selectRecommendedAccount, type RecommendedAccountSources } from "../src/main/recommended-account-resolver";
+import { MoriAssistantStore, parseAssistantSettings } from "../src/main/mori-assistant-store";
+import { selectDispatch, type DispatchProbe } from "../src/main/operator-dispatch-selection";
+import { OperatorStore } from "../src/main/operator-store";
+
+const now = Date.now();
+const early = now + 3_600_000;
+const late = now + 7_200_000;
+
+function codexQuota(weeklyRemaining: number, resetAfterSeconds: number, allowed = true) {
+  return {
+    planType: "plus",
+    email: "",
+    fetchedAt: now,
+    rateLimit: {
+      allowed,
+      limitReached: !allowed,
+      primaryWindow: {
+        limitWindowSeconds: 604_800,
+        usedPercent: 100 - weeklyRemaining,
+        resetAt: 0,
+        resetAfterSeconds,
+      },
+      secondaryWindow: {
+        limitWindowSeconds: 18_000,
+        usedPercent: 10,
+        resetAt: Math.floor(early / 1000),
+        resetAfterSeconds: 0,
+      },
+    },
+  };
+}
+
+function agyQuota(remainingFraction: number, resetAt = early) {
+  return {
+    fetchedAt: now,
+    windows: [
+      {
+        id: "w1",
+        name: "Weekly",
+        group: "Gemini Models",
+        window: "weekly" as const,
+        remainingFraction,
+        resetAt,
+      },
+    ],
+  };
+}
+
+function baseSources(overrides: Partial<RecommendedAccountSources> = {}): RecommendedAccountSources {
+  return {
+    now: () => now,
+    listCodexAccountIds: () => ["c1", "c2"],
+    codex: async (id) => ({
+      quota: id === "c1" ? codexQuota(80, 7200) : codexQuota(50, 3600),
+      models: ["gpt-6-luna", "gpt-5"],
+      defaultModelId: "gpt-6-luna",
+    }),
+    listAntigravityAccounts: () => [{ id: "a1", generation: "g1" }],
+    agy: async () => ({
+      quota: agyQuota(0.9, early - 1000),
+      catalog: {
+        modelId: "gemini-pro",
+        models: [{ id: "gemini-pro", displayName: "Gemini Pro" }],
+        thinkingLevels: [],
+      },
+    }),
+    listGrokAccounts: () => [{ id: "gr1", generation: "v1" }],
+    grok: async () => ({
+      fetchedAt: now,
+      resetAt: late,
+      buckets: [{ kind: "total", usedPercent: 20 }],
+    }),
+    grokModels: async () => [{ id: "grok-4", displayName: "Grok 4", current: true, default: true }],
+    ...overrides,
+  };
+}
+
+test("validates recommendable providers only and rejects empty or unsupported providers", () => {
+  expect(validateRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY).ok).toBe(true);
+  expect(validateRecommendedAccountPolicy({ providers: [] }).ok).toBe(false);
+  expect(validateRecommendedAccountPolicy({ providers: [{ provider: "claude" }] }).ok).toBe(false);
+  expect(validateRecommendedAccountPolicy({ providers: [{ provider: "pi" }] }).ok).toBe(false);
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "codex" }, { provider: "codex" }],
+    }).ok,
+  ).toBe(false);
+  const deduped = validateRecommendedAccountPolicy({
+    providers: [{ provider: "codex", modelId: " gpt-6-luna ", accountIds: ["a", "a", " b "] }],
+  });
+  expect(deduped.ok).toBe(true);
+  if (deduped.ok) {
+    expect(deduped.value.providers[0]).toEqual({
+      provider: "codex",
+      modelId: "gpt-6-luna",
+      accountIds: ["a", "b"],
+    });
+  }
+});
+
+test("strict tiered priority probes higher tier only and picks earliest weekly reset within tier", async () => {
+  let agyCalled = false;
+  let grokCalled = false;
+  const picked = await selectRecommendedAccount(
+    { providers: [{ provider: "codex" }, { provider: "antigravity" }, { provider: "grok" }] },
+    baseSources({
+      agy: async () => {
+        agyCalled = true;
+        throw new Error("should not probe agy");
+      },
+      grok: async () => {
+        grokCalled = true;
+        throw new Error("should not probe grok");
+      },
+    }),
+  );
+  // c2 resets sooner than c1 (3600s vs 7200s)
+  expect(picked).toMatchObject({ provider: "codex", accountId: "c2", modelId: "gpt-6-luna" });
+  expect(agyCalled).toBe(false);
+  expect(grokCalled).toBe(false);
+});
+
+test("reordering priority to antigravity -> codex strictly prefers antigravity even if codex is available", async () => {
+  let codexCalled = false;
+  const picked = await selectRecommendedAccount(
+    { providers: [{ provider: "antigravity" }, { provider: "codex" }] },
+    baseSources({
+      codex: async () => {
+        codexCalled = true;
+        throw new Error("should not probe codex");
+      },
+    }),
+  );
+  expect(picked).toMatchObject({
+    provider: "antigravity",
+    accountId: "a1",
+    generation: "g1",
+    modelId: "gemini-pro",
+  });
+  expect(codexCalled).toBe(false);
+});
+
+test("falls through to next tier honestly when all accounts in preferred tier are blocked or excluded", async () => {
+  const picked = await selectRecommendedAccount(
+    { providers: [{ provider: "codex" }, { provider: "antigravity" }] },
+    baseSources({
+      codex: async (id) => ({
+        quota: id === "c1" ? codexQuota(3, 3600) : codexQuota(80, 3600, false),
+        models: ["gpt-6-luna"],
+      }),
+    }),
+  );
+  expect(picked.provider).toBe("antigravity");
+  expect(picked.accountId).toBe("a1");
+  expect(picked.skipped.join(" ")).toContain("5%");
+  expect(picked.skipped.join(" ")).toContain("限额");
+
+  const withExclusion = await selectRecommendedAccount(
+    { providers: [{ provider: "codex" }, { provider: "grok" }] },
+    baseSources(),
+    new Set(["codex:c1", "codex:c2"]),
+  );
+  expect(withExclusion.provider).toBe("grok");
+  expect(withExclusion.accountId).toBe("gr1");
+  expect(withExclusion.modelId).toBe("grok-4");
+});
+
+test("respects per-provider account whitelist, optional modelId, and fails honestly when all tiers fail", async () => {
+  const picked = await selectRecommendedAccount(
+    { providers: [{ provider: "codex", accountIds: ["c1"], modelId: "gpt-5" }] },
+    baseSources(),
+  );
+  expect(picked).toMatchObject({ provider: "codex", accountId: "c1", modelId: "gpt-5" });
+
+  await expect(
+    selectRecommendedAccount(
+      { providers: [{ provider: "codex", modelId: "missing-model" }, { provider: "antigravity" }] },
+      baseSources({
+        listAntigravityAccounts: () => [],
+      }),
+    ),
+  ).rejects.toThrow("无可用推荐账号");
+});
+
+test("MoriAssistantStore defaults new configs to recommended while preserving legacy manual configs", async () => {
+  expect(DEFAULT_MORI_ASSISTANT_SETTINGS.accountMode).toBe("recommended");
+  expect(DEFAULT_MORI_ASSISTANT_SETTINGS.recommendedAccounts.providers.map((p) => p.provider)).toEqual([
+    "codex",
+    "antigravity",
+    "grok",
+  ]);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-rec-store-"));
+  try {
+    const file = path.join(dir, "assistant.json");
+    const legacyState = {
+      version: 1,
+      settings: {
+        name: "Mori",
+        agent: "codex",
+        modelSource: "chatgpt",
+        model: "gpt-6-luna",
+        accountIds: ["legacy-acc"],
+        providerId: "",
+        reasoningEffort: "high",
+        instructions: "hi",
+        enabled: true,
+      },
+      sessions: [],
+      draft: "",
+      taskIds: [],
+      sourceByMessage: {},
+    };
+    await fs.writeFile(file, JSON.stringify(legacyState), "utf8");
+    const store = new MoriAssistantStore(file);
+    await store.load();
+    expect(store.state.settings.accountMode).toBe("manual");
+    expect(store.state.settings.accountIds).toEqual(["legacy-acc"]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseAssistantSettings validates recommended main and worker profiles", () => {
+  const parsed = parseAssistantSettings({
+    ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+    accountMode: "recommended",
+    recommendedAccounts: { providers: [{ provider: "antigravity" }, { provider: "codex" }] },
+    model: "",
+    subtaskProfiles: [
+      {
+        name: "混选分身",
+        agent: "codex",
+        model: "",
+        modelSource: "recommended",
+        accountMode: "recommended",
+        recommendedAccounts: { providers: [{ provider: "codex" }, { provider: "grok" }] },
+      },
+    ],
+  });
+  expect(parsed.accountMode).toBe("recommended");
+  expect(parsed.subtaskProfiles[0]?.accountMode).toBe("recommended");
+  expect(parsed.subtaskProfiles[0]?.modelSource).toBe("recommended");
+  expect(parsed.subtaskProfiles[0]?.recommendedAccounts?.providers.map((p) => p.provider)).toEqual([
+    "codex",
+    "grok",
+  ]);
+  expect(() =>
+    parseAssistantSettings({
+      ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+      accountMode: "recommended",
+      recommendedAccounts: { providers: [{ provider: "claude" }] },
+    }),
+  ).toThrow();
+});
+
+test("operator dispatch defaults, policy validator, and OperatorStore persist recommended policy", async () => {
+  expect(DEFAULT_OPERATOR_DISPATCH_DEFAULTS.dispatchMode).toBe("recommended");
+  const validated = validateOperatorPolicyBundle({
+    ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+    dispatchDefaults: {
+      coreKind: "codex",
+      dispatchMode: "recommended",
+      recommendedAccounts: { providers: [{ provider: "codex" }, { provider: "antigravity" }] },
+      bashReviewMode: "allow_all",
+    },
+  });
+  expect(validated.ok).toBe(true);
+  expect(validated.normalized?.dispatchDefaults?.dispatchMode).toBe("recommended");
+
+  const probe: DispatchProbe = async (candidate) => ({ candidate, quota: {} });
+  const globalRec: OperatorDispatchDefaults = {
+    coreKind: "codex",
+    dispatchMode: "recommended",
+    recommendedAccounts: { providers: [{ provider: "codex" }, { provider: "antigravity" }] },
+    bashReviewMode: "allow_all",
+  };
+  const selectedGlobal = await selectDispatch(globalRec, "/repo", undefined, probe, {}, async (policy) => {
+    expect(policy.providers.map((p) => p.provider)).toEqual(["codex", "antigravity"]);
+    return { provider: "codex", accountId: "c1", modelId: "gpt-6-luna", skipped: [] };
+  });
+  expect(selectedGlobal).toEqual({
+    coreKind: "codex",
+    providerId: "openai",
+    accountId: "c1",
+    modelId: "gpt-6-luna",
+    bashReviewMode: "allow_all",
+    skipped: [],
+  });
+
+  // Project override with its own recommended policy
+  const projectProfile = {
+    defaultDispatchMode: "recommended",
+    defaultRecommendedAccounts: { providers: [{ provider: "antigravity" }] },
+    defaultBashReviewMode: "always",
+  } as ProjectProfileRecord;
+  const selectedProj = await selectDispatch(globalRec, "/repo", projectProfile, probe, {}, async (policy) => {
+    expect(policy.providers.map((p) => p.provider)).toEqual(["antigravity"]);
+    return { provider: "antigravity", accountId: "a1", generation: "g1", modelId: "gemini-pro", skipped: [] };
+  });
+  expect(selectedProj).toEqual({
+    coreKind: "acp",
+    antigravityAccountId: "a1",
+    modelId: "gemini-pro",
+    bashReviewMode: "always",
+    skipped: [],
+  });
+
+  // SQLite round-trip
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-rec-op-"));
+  try {
+    const store = new OperatorStore(path.join(dir, "op.sqlite"));
+    const saved = store.saveProjectProfile({
+      projectPath: "/work/rec-proj",
+      displayName: "RecProj",
+      defaultDispatchMode: "recommended",
+      defaultRecommendedAccounts: { providers: [{ provider: "grok" }, { provider: "codex" }] },
+      enabledForOperator: true,
+    });
+    expect(saved.defaultDispatchMode).toBe("recommended");
+    expect(saved.defaultRecommendedAccounts?.providers.map((p) => p.provider)).toEqual(["grok", "codex"]);
+    store.close();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

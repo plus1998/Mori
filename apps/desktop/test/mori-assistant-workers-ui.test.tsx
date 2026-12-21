@@ -75,7 +75,7 @@ test("已完成任务按最近顺序显示，长历史按需展开", () => {
   expect(html).not.toContain("任务-0-");
 });
 function Settings() {
-  const settings = createDefaultWorkAssistantSettings();
+  const settings = { ...createDefaultWorkAssistantSettings(), accountMode: "manual" as const };
   return (
     <AssistantAgentSettings
       settings={settings}
@@ -94,12 +94,52 @@ test("初次配置直接展示本体、自动派发和并发选项，独立配�
   expect(html).not.toContain("配置名称");
 });
 
+test("默认启用推荐账号模式并支持混选排序，可切换回手动指定", () => {
+  function RecommendedSettings() {
+    const settings = createDefaultWorkAssistantSettings();
+    return (
+      <AssistantAgentSettings
+        settings={settings}
+        patch={() => {}}
+        snapshot={{ accounts: [], customProviders: [] } as unknown as MoriAssistantSnapshot}
+        options={useAssistantAgentSettings(settings)}
+      />
+    );
+  }
+  const html = renderLocalized(<RecommendedSettings />, "zh-CN");
+  expect(html).toContain("推荐账号（默认）");
+  expect(html).toContain("手动指定");
+  expect(html).toContain("Codex (ChatGPT)");
+  expect(html).toContain("Antigravity");
+  expect(html).toContain("Grok");
+  expect(html).toContain("优先级 1");
+  expect(html).toContain("优先级 2");
+  expect(html).toContain("优先级 3");
+  const draft = defaultWorkerDraft("codex", []);
+  expect(draft.accountMode).toBe("recommended");
+  expect(draft.modelSource).toBe("recommended");
+  expect(draft.recommendedAccounts?.providers.map((p) => p.provider)).toEqual([
+    "codex",
+    "antigravity",
+    "grok",
+  ]);
+});
+
 function WorkerSettings({ agent }: { agent?: "codex" | "antigravity" }) {
-  const settings = createDefaultWorkAssistantSettings();
+  const settings = { ...createDefaultWorkAssistantSettings(), accountMode: "manual" as const };
   settings.agent = "antigravity";
   if (!agent) settings.subtaskAgent = "codex";
   const options = useAssistantAgentSettings(settings);
-  if (agent) options.editor = { mode: "default", draft: defaultWorkerDraft(agent, []) };
+  if (agent) {
+    options.editor = {
+      mode: "default",
+      draft: {
+        ...defaultWorkerDraft(agent, []),
+        accountMode: "manual",
+        modelSource: agent === "codex" ? "chatgpt" : "acp",
+      },
+    };
+  }
   return (
     <>
       <AssistantAgentSettings
@@ -120,7 +160,7 @@ test("同为 Antigravity 的分身可以独立选账号和模型", () => {
   expect(html).toContain("分身模型");
   expect(html).toContain("添加并设为默认");
   const first = defaultWorkerDraft("antigravity", []);
-  expect(first.modelSource).toBe("acp");
+  expect(first.modelSource).toBe("recommended");
   expect(defaultWorkerDraft("antigravity", [first]).name).toBe("Antigravity 2");
 });
 

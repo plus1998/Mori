@@ -1,5 +1,10 @@
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { ApprovalModelSelection } from "./approval-model";
+import {
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  type RecommendedAccountPolicy,
+} from "./recommended-accounts";
 import type { BashReviewMode } from "./bash-review-ui";
 import type { MoriScheduledFeishuTarget } from "./mori-scheduled-action";
 import type {
@@ -82,18 +87,30 @@ export function hasCompatibleDispatchAccount(c: OperatorDispatchCandidate): bool
 }
 
 export interface OperatorDispatchDefaults extends OperatorDispatchCandidate {
+  /** When "recommended", selectDispatch resolves strictly via recommendedAccounts tiers. */
+  dispatchMode?: "recommended" | "manual";
+  /** Ordered provider priority tiers used when dispatchMode === "recommended". */
+  recommendedAccounts?: RecommendedAccountPolicy;
   /** The original fields remain the first candidate for existing policies and reception. */
   additionalCandidates?: OperatorDispatchCandidate[];
   /** Permission mode for dispatched work Agents. Default "allow_all" (完全访问). */
   bashReviewMode: BashReviewMode;
 }
 
-export function dispatchCandidates({ bashReviewMode, additionalCandidates = [], ...first }: OperatorDispatchDefaults) {
+export function dispatchCandidates({
+  bashReviewMode,
+  additionalCandidates = [],
+  dispatchMode: _mode,
+  recommendedAccounts: _rec,
+  ...first
+}: OperatorDispatchDefaults) {
   return [first, ...additionalCandidates];
 }
 
 export const DEFAULT_OPERATOR_DISPATCH_DEFAULTS: OperatorDispatchDefaults = {
   coreKind: "codex",
+  dispatchMode: "recommended",
+  recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
   bashReviewMode: "allow_all",
 };
 
@@ -110,6 +127,8 @@ export interface ProjectProfileRecord {
   defaultAccountId?: string;
   defaultAntigravityAccountId?: string;
   defaultGrokAccountId?: string;
+  defaultDispatchMode?: "recommended" | "manual";
+  defaultRecommendedAccounts?: RecommendedAccountPolicy;
   defaultBashReviewMode?: BashReviewMode;
   boundChatIds: string[];
   useWorktreeForIm: boolean;
@@ -1266,6 +1285,8 @@ export interface OperatorSaveProjectProfileInput {
   defaultAccountId?: string | null;
   defaultAntigravityAccountId?: string | null;
   defaultGrokAccountId?: string | null;
+  defaultDispatchMode?: "recommended" | "manual" | null;
+  defaultRecommendedAccounts?: RecommendedAccountPolicy | null;
   defaultBashReviewMode?: BashReviewMode | null;
   boundChatIds?: string[];
   useWorktreeForIm?: boolean;

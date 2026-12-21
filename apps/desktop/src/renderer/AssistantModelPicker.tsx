@@ -8,7 +8,21 @@ import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { SettingsInput, SettingsSelect } from "./components/SettingsControls";
 import { assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
 
+import { recommendedPolicySummary } from "../shared/recommended-accounts";
+
 export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSettings }) {
+  if (settings.accountMode === "recommended") {
+    const first = settings.recommendedAccounts.providers[0]?.provider ?? "codex";
+    const core = first === "grok" || first === "antigravity" ? "acp" : first;
+    const acp = first === "antigravity" ? first : undefined;
+    const summary = recommendedPolicySummary(settings.recommendedAccounts);
+    return (
+      <span className="mori-harness-model" title={`推荐账号 · ${summary}`}>
+        <img src={coreIconSrc(core, acp)} alt="推荐账号" width={16} height={16} />
+        <span>推荐 · {summary}</span>
+      </span>
+    );
+  }
   const { agent } = settings;
   const core = agent === "grok" || agent === "antigravity" ? "acp" : agent;
   const acp = agent === "antigravity" ? agent : undefined;

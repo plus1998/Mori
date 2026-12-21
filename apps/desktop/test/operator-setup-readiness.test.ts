@@ -397,6 +397,7 @@ describe("evaluatePersonalSetupReadiness", () => {
     const asst = makeAssistantSnapshot({
       settings: {
         enabled: true,
+        accountMode: "manual",
         agent: "grok",
         grokAccountId: "grok-account",
         grokVersion: "v1",

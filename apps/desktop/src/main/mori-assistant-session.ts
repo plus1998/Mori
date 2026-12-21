@@ -101,7 +101,13 @@ export function assistantSubtaskInstructions(host: AssistantSessionHost, setting
     canStart &&
       settings.subtaskProfiles.length > 0 &&
       "可传 profile 选择独立分身配置，不能同时传 agent。可用配置 " +
-        JSON.stringify(settings.subtaskProfiles.map(({ name, agent, model }) => ({ name, agent, model }))),
+        JSON.stringify(
+          settings.subtaskProfiles.map(({ name, agent, model, accountMode, recommendedAccounts }) =>
+            accountMode === "recommended"
+              ? { name, mode: "recommended", providers: recommendedAccounts?.providers.map((p) => p.provider) ?? [] }
+              : { name, agent, model },
+          ),
+        ),
     canStart &&
       "分身继承当前助理已授权的工具和发起人身份，可独立查询项目、用 Git 汇总工作、使用技能、知识库、记忆、浏览器、电脑和 MCP 等，以实际工具为准。无需单独申请 resources。只有 Codex 分身能尝试内置网页搜索。需要合并验收的多项任务在同一轮传相同 group。分身交付由本体独立验收。",
     canStart &&

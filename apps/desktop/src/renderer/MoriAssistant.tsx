@@ -748,19 +748,22 @@ export function MoriAssistantSettingsPanel({
       </section>
     );
   if (!settings || !snapshot) return <p role="status">{error || "正在读取助手设置…"}</p>;
-  const custom = settings.modelSource === "custom";
+  const recommendedAccountMode = settings.accountMode === "recommended";
+  const custom = !recommendedAccountMode && settings.modelSource === "custom";
   const selectedProvider = snapshot.customProviders.find((provider) => provider.id === settings.providerId);
   const missingAccount = needsModelSettings && settings.enabled && !custom && !settings.accountIds.length;
-  const unavailableAccountIds = settings.accountIds.filter(
-    (id) => !snapshot.accounts.some((account) => account.id === id),
-  );
+  const unavailableAccountIds = recommendedAccountMode
+    ? []
+    : settings.accountIds.filter(
+        (id) => !snapshot.accounts.some((account) => account.id === id),
+      );
   const missingProvider = custom && !selectedProvider;
   const invalid =
     missingAccount ||
     agentOptions.invalid ||
     (needsModelSettings && settings.enabled && !custom && unavailableAccountIds.length > 0) ||
     (needsModelSettings && settings.enabled && missingProvider) ||
-    !settings.model.trim() ||
+    (!recommendedAccountMode && !settings.model.trim()) ||
     !settings.name.trim();
   const locked = busy || running || avatarBusy;
   const isFeishuTab = tab === "feishu";

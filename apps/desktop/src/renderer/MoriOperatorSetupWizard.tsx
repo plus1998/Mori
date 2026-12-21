@@ -1257,7 +1257,12 @@ export function MoriOperatorSetupWizard({
 
                 {/* Collapsible Dispatch Defaults */}
                 <details className="mori-op-wizard-details" open={dispatchOpen} onToggle={e => setDispatchOpen(e.currentTarget.open)}>
-                  <summary>{moriOperatorUiText("任务 Agent 全局默认派发预设")} · {1 + (dispatchForm.additionalCandidates?.length ?? 0)}</summary>
+                  <summary>
+                    {moriOperatorUiText("任务 Agent 全局默认派发预设")} ·{" "}
+                    {dispatchForm.dispatchMode === "recommended"
+                      ? moriOperatorUiText("推荐账号")
+                      : 1 + (dispatchForm.additionalCandidates?.length ?? 0)}
+                  </summary>
                   {dispatchOpen && <OperatorDispatchEditor snapshot={operatorSnapshot} value={dispatchForm} onChange={next => {
                     dispatchDirtyRef.current = true;
                     setDispatchForm(next);

@@ -262,6 +262,9 @@ export interface OperatorHostDeps {
   listDispatchModelOptions?: () => OperatorDispatchModelOption[];
   /** List logged-in Codex ChatGPT / Antigravity / Grok accounts selectable for dispatching work Agents. */
   createDispatchProbe?: () => DispatchProbe;
+  resolveRecommendedAccount?: (
+    policy: import("../shared/recommended-accounts").RecommendedAccountPolicy,
+  ) => Promise<import("./recommended-account-resolver").ResolvedRecommendedAccount>;
   listDispatchAccountOptions?: () => Promise<OperatorDispatchAccountOption[]> | OperatorDispatchAccountOption[];
   /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */
   resolveTriageModelRoute?: (selection: ApprovalModelSelection) => TriageModelRoute;
@@ -904,11 +907,26 @@ export class OperatorHost {
     const profile = projectPath ? this.store.getProjectProfile(projectPath) : undefined;
     const defaults = policy.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS;
     const probe = this.deps.createDispatchProbe?.();
+    const resolveRecommended = this.deps.resolveRecommendedAccount;
     if (!probe) {
+      const needsRecommended =
+        !Object.keys(explicit ?? {}).length &&
+        (profile?.defaultDispatchMode === "recommended" ||
+          (!profile?.defaultDispatchMode && defaults.dispatchMode === "recommended"));
+      if (needsRecommended && resolveRecommended) {
+        const recPolicy = profile?.defaultDispatchMode === "recommended"
+          ? profile.defaultRecommendedAccounts
+          : defaults.recommendedAccounts;
+        if (recPolicy?.providers.length) {
+          const bashReviewMode = profile?.defaultBashReviewMode ?? defaults.bashReviewMode;
+          const { recommendedToDispatchSelection } = await import("./operator-dispatch-selection");
+          return recommendedToDispatchSelection(await resolveRecommended(recPolicy), bashReviewMode);
+        }
+      }
       if (defaults.additionalCandidates?.length) throw new Error("派发额度服务未就绪");
       return { ...resolveProjectDispatchDefaults(policy, profile), skipped: [] as string[] };
     }
-    return selectDispatch(defaults, projectPath, profile, probe, explicit);
+    return selectDispatch(defaults, projectPath, profile, probe, explicit, resolveRecommended);
   }
 
   async onSystemResume(): Promise<void> {
