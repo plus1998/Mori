@@ -22323,6 +22323,62 @@ a.run-log-web-search-detail-result-url:focus-visible {
   pointer-events: none;
 }
 
+.composer-prediction-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  pointer-events: none;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+.codex-composer:not(.is-compact) .composer-prediction-overlay {
+  padding-left: 8px;
+}
+
+.codex-composer.is-compact .composer-prediction-overlay {
+  padding-left: 8px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.composer-prediction-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.composer-prediction-tab {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle, color-mix(in srgb, var(--text-muted) 28%, transparent));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  vertical-align: baseline;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.composer-prediction-tab:hover {
+  color: var(--text-heading);
+  border-color: color-mix(in srgb, var(--text-muted) 45%, transparent);
+}
+
 .composer-skill-input-control[contenteditable="false"] {
   cursor: not-allowed;
   opacity: 0.55;
@@ -33269,6 +33325,10 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
 }
 
 .codex-main:not(.codex-main-landing) .composer-skill-input-control:empty::before {
+  color: var(--codex-log-faint);
+}
+
+.codex-main:not(.codex-main-landing) .composer-prediction-text {
   color: var(--codex-log-faint);
 }
 

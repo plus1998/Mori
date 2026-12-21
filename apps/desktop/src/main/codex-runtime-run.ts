@@ -273,6 +273,7 @@ export interface CodexRuntimeRunDeps {
   /** Runs only after the root Eco -> Codex thread mapping has been persisted successfully. */
   onCodexThreadMapped?: (codexThreadId: string) => void;
   onCodexNativeTurnEnded?: (rootNativeThreadId: string) => void;
+  onCodexNativeTurnStarted?: (ecoThreadId: string) => void;
   /** Only the mapped root can supply the user-facing session title. */
   onCodexThreadName?: (ecoThreadId: string, name: string) => void;
   onCodexContextUpdated?: (resolution: CodexContextSnapshotResolution) => void;
@@ -2251,9 +2252,27 @@ async function startSharedCodexRuntimeLifecycle(
         if (typeof threadId === "string" && typeof turnId === "string") {
           // Compact also binds a host route from a notification handler.
           // Observe the evidence after all handlers for this message ran.
-          queueMicrotask(() => codexProjectGatewayRoutes.noteNativeTurn(
-            notificationClient, threadId, turnId, method === "turn/completed",
-          ));
+          queueMicrotask(() => {
+            codexProjectGatewayRoutes.noteNativeTurn(
+              notificationClient, threadId, turnId, method === "turn/completed",
+            );
+            if (method !== "turn/started") return;
+            try {
+              const attribution = runtimeDeps.threadMap.getThreadAttribution(threadId);
+              const isRootThread = !attribution?.parentThreadId;
+              const ecoThreadId = isRootThread
+                ? runtimeDeps.threadMap.getEcoThreadId(threadId)
+                : undefined;
+              if (!isRootThread || !ecoThreadId) return;
+              runtimeDeps.onCodexNativeTurnStarted?.(ecoThreadId);
+            } catch (error) {
+              runtimeDeps.onStderr?.(
+                `[codex-prediction] turn/started observer failed: ${
+                  error instanceof Error ? error.message : String(error)
+                }\n`,
+              );
+            }
+          });
         }
       }
       if (method === "turn/completed" && params && typeof params === "object") {

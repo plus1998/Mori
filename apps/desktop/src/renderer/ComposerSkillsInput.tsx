@@ -41,6 +41,7 @@ export interface ComposerSkillsInputHandle {
   setSelection: (start: number, end: number) => void;
   insertNewline: () => void;
   insertTextAtPoint: (text: string, x: number, y: number) => void;
+  replaceAllText: (text: string) => void;
   fitHeight: () => void;
 }
 
@@ -51,6 +52,8 @@ interface ComposerSkillsInputProps {
   skillsByName: ReadonlyMap<string, SkillInfo>;
   disabled?: boolean | undefined;
   placeholder?: string | undefined;
+  prediction?: string | undefined;
+  onAcceptPrediction?: (() => void) | undefined;
   runningStartedAt?: string | undefined;
   maxHeight?: number | undefined;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
@@ -69,6 +72,8 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
       skillsByName,
       disabled,
       placeholder,
+      prediction,
+      onAcceptPrediction,
       runningStartedAt,
       maxHeight = 200,
       onKeyDown,
@@ -79,12 +84,17 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
     ref,
   ) {
     const { t } = useTranslation();
-    const runningDurationMs = useTurnDurationMs(runningStartedAt, undefined, Boolean(runningStartedAt) && !value);
-    const displayPlaceholder = runningStartedAt
-      ? t("thread.composer.runningElapsed", { duration: formatDuration(runningDurationMs) || "0s" })
-      : placeholder;
     const editorRef = useRef<HTMLDivElement>(null);
     const isComposingRef = useRef(false);
+    const [isComposing, setIsComposing] = useState(false);
+    const runningDurationMs = useTurnDurationMs(runningStartedAt, undefined, Boolean(runningStartedAt) && !value);
+    const showPredictionOverlay =
+      Boolean(prediction) && !value && !isComposing && !runningStartedAt && !disabled && !referencePopup;
+    const displayPlaceholder = runningStartedAt
+      ? t("thread.composer.runningElapsed", { duration: formatDuration(runningDurationMs) || "0s" })
+      : showPredictionOverlay
+        ? ""
+        : placeholder;
     const lastEmittedValueRef = useRef(value);
     const historyRef = useRef(new ComposerEditHistory());
     const pendingEditRef = useRef<{ before: ComposerEditSnapshot; inputType: string } | null>(null);
@@ -251,6 +261,14 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
           }
           replaceSelectedText(text, "insertFromDrop");
         },
+        replaceAllText: (text) => {
+          const editor = editorRef.current;
+          if (!editor || disabled || isComposingRef.current) return;
+          editor.focus();
+          const end = serializeEditable(editor).length;
+          setSelectionOffsets(editor, 0, end);
+          replaceSelectedText(text, "insertText");
+        },
         fitHeight: () => {
           if (editorRef.current) {
             fitHeight(editorRef.current);
@@ -331,10 +349,12 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
     const handleCompositionStart = () => {
       captureEdit("insertCompositionText");
       isComposingRef.current = true;
+      setIsComposing(true);
     };
 
     const handleCompositionEnd = () => {
       isComposingRef.current = false;
+      setIsComposing(false);
       commitEditorValue();
     };
 
@@ -552,6 +572,27 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
           onContextMenu={handleContextMenu}
           onKeyDown={handleKeyDown}
         />
+        {showPredictionOverlay ? (
+          <div className="composer-prediction-overlay">
+            <span className="composer-prediction-text" aria-hidden="true">
+              {prediction}
+            </span>
+            <button
+              type="button"
+              className="composer-prediction-tab"
+              tabIndex={-1}
+              aria-label={t("composer.prediction.acceptAria")}
+              onMouseDown={(event) => {
+                event.preventDefault();
+              }}
+              onClick={() => {
+                onAcceptPrediction?.();
+              }}
+            >
+              Tab
+            </button>
+          </div>
+        ) : null}
         {contextMenu ? (
           <ComposerContextMenu
             anchor={contextMenu}

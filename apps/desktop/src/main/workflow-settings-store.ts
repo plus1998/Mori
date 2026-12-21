@@ -78,6 +78,8 @@ export interface WorkflowSettingsSnapshot {
   defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
+  /** Whether Composer suggests the next message on Codex Login threads. Defaults to true. */
+  composerPredictionsEnabled?: boolean;
   /**
    * Default execution approval mode for new sessions.
    * Absent / invalid → `"always"` (request approval).
@@ -102,6 +104,7 @@ export function defaultWorkflowSettings(): WorkflowSettingsSnapshot {
     sessionMode: "agent",
     defaultCoreKind: DEFAULT_CORE_KIND,
     showBilling: true,
+    composerPredictionsEnabled: true,
     defaultBashReviewMode: "always",
     contextWindowLimitTokens: DEFAULT_GLOBAL_CONTEXT_WINDOW_LIMIT,
     maxOutputLimitTokens: DEFAULT_GLOBAL_MAX_OUTPUT_LIMIT,
@@ -139,6 +142,7 @@ export class WorkflowSettingsStore {
     const defaultAcpAgentId = this.readDefaultAcpAgentId();
     const defaultAntigravityAccountId = this.readDefaultAntigravityAccountId();
     const showBilling = this.readShowBilling();
+    const composerPredictionsEnabled = this.readComposerPredictionsEnabled();
     const defaultBashReviewMode = this.readDefaultBashReviewMode();
     const contextWindowLimitTokens = this.readContextWindowLimitTokens();
     const maxOutputLimitTokens = this.readMaxOutputLimitTokens();
@@ -172,6 +176,7 @@ export class WorkflowSettingsStore {
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
       ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
+      composerPredictionsEnabled,
       defaultBashReviewMode,
       ...(legacyCursorEnabled ? { cursorCoreEnabled: true } : {}),
       ...(legacyCursorModelId ? { cursorModelId: legacyCursorModelId } : {}),
@@ -285,6 +290,17 @@ export class WorkflowSettingsStore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
       .run("show_billing", JSON.stringify(normalized.showBilling !== false), now);
+    this.db
+      .prepare(
+        `INSERT INTO workflow_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(
+        "composer_predictions_enabled",
+        JSON.stringify(normalized.composerPredictionsEnabled !== false),
+        now,
+      );
     this.db
       .prepare(
         `INSERT INTO workflow_settings (key, value_json, updated_at)
@@ -604,6 +620,20 @@ export class WorkflowSettingsStore {
     }
   }
 
+  private readComposerPredictionsEnabled(): boolean {
+    const row = this.db
+      .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
+      .get("composer_predictions_enabled") as { value_json: string } | undefined;
+    if (!row?.value_json?.trim()) {
+      return true;
+    }
+    try {
+      return JSON.parse(row.value_json) !== false;
+    } catch {
+      return true;
+    }
+  }
+
   private readDefaultBashReviewMode(): BashReviewMode {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
@@ -785,6 +815,7 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
   const defaultAntigravityAccountId = defaultAcpAgentId === "antigravity" &&
     typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim();
   const showBilling = record.showBilling !== false;
+  const composerPredictionsEnabled = record.composerPredictionsEnabled !== false;
   const defaultBashReviewMode = normalizeBashReviewMode(record.defaultBashReviewMode);
   const contextWindowLimitTokens = normalizeGlobalContextWindowLimit(record.contextWindowLimitTokens);
   const maxOutputLimitTokens = normalizeGlobalMaxOutputTokens(record.maxOutputLimitTokens);
@@ -816,6 +847,7 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
       ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
+      composerPredictionsEnabled,
       defaultBashReviewMode,
       contextWindowLimitTokens,
       maxOutputLimitTokens,
@@ -940,6 +972,7 @@ export function isWorkflowSettingsSnapshot(value: unknown): value is WorkflowSet
     (record.defaultAntigravityAccountId === undefined ||
       (typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim().length > 0)) &&
     (record.showBilling === undefined || typeof record.showBilling === "boolean") &&
+    (record.composerPredictionsEnabled === undefined || typeof record.composerPredictionsEnabled === "boolean") &&
     (record.defaultBashReviewMode === undefined || isBashReviewMode(record.defaultBashReviewMode)) &&
     // Legacy fields accepted so older renderer payloads migrate via normalize.
     (record.cursorModelId === undefined || normalizeAcpCursorModelId(record.cursorModelId) !== undefined) &&

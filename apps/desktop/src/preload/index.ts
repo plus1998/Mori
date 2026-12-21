@@ -355,6 +355,7 @@ import {
   type ThreadUpdateRuntimeConfigRequest,
   type ThreadUserMessageEditGetRequest,
   type ThreadUserMessageEditGetResult,
+  type ComposerPredictionUpdateEvent,
   type WorkflowSettingsSnapshot,
   type WorkspaceDeletePathRequest,
   type WorkspaceDiffResult,
@@ -1458,6 +1459,18 @@ const api = {
   },
   saveWorkflowSettings(settings: WorkflowSettingsSnapshot): Promise<WorkflowSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.workflowSettingsSave, settings);
+  },
+  cancelComposerPrediction(threadId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.composerPredictionCancel, threadId);
+  },
+  onComposerPredictionUpdated(
+    callback: (event: ComposerPredictionUpdateEvent) => void,
+  ): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, payload: ComposerPredictionUpdateEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.composerPredictionUpdated, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.composerPredictionUpdated, listener);
   },
   getGitSettings(): Promise<GitSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitSettingsGet);

@@ -557,6 +557,19 @@ import { PROMPT_IMAGE_PREVIEWS_METADATA_KEY, type PromptImagePreview } from "../
 import { buildPromptWithImageReferences, resolveCodexAsyncAnswerPrompt } from "../shared/prompt-image-reference";
 import { CODEX_TITLE_LAST_STEP, usesChatGptLogin, usesCodexNativeTitle } from "../shared/codex-native-capabilities";
 import { generateCodexSessionTitle, runCodexTitleAttempts } from "./codex-title-generation";
+import { CodexComposerPredictionController } from "./codex-composer-prediction";
+
+const codexComposerPredictions = new CodexComposerPredictionController({
+  onUpdated: (event) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.composerPredictionUpdated, event);
+    }
+  },
+  onLog: (message) => {
+    process.stderr.write(`${message}\n`);
+  },
+});
 import { BUILTIN_VISION_AGENT_ROLE } from "../shared/prompt-image-vision";
 import { computeRouteFingerprint, routesMatchFingerprint } from "../shared/route-fingerprint";
 import { resolveImplicitSkillReadRoots } from "../shared/skill-paths";
@@ -1443,6 +1456,7 @@ const desktopUpdateInstallMonitor = new DesktopUpdateInstallMonitor({
   locale: currentAppLocale,
 });
 app.on("will-quit", () => {
+  codexComposerPredictions.cancelAll();
   try {
     desktopUpdateInstallMonitor.installing();
   } catch (error) {
@@ -4208,6 +4222,9 @@ app
       },
       onCodexNativeTurnEnded: (nativeId) => {
         if (codexLoginLifecycleStore.hasPendingCleanupForNative(nativeId)) queueCodexRosterCleanup();
+      },
+      onCodexNativeTurnStarted: (ecoThreadId) => {
+        codexComposerPredictions.invalidate(ecoThreadId);
       },
       onCodexThreadName: (threadId, name) => {
         const thread = conversationStore.getThread(threadId);
@@ -13908,6 +13925,11 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => projectLiveWorkflowDefaults(workflowSettingsStore.get()));
 
+  registerDesktopCommand(IPC_CHANNELS.composerPredictionCancel, async (threadId: unknown) => {
+    if (typeof threadId !== "string" || !threadId.trim()) return;
+    codexComposerPredictions.cancel(threadId.trim());
+  });
+
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsSave, async (payload: unknown) => {
     if (!isWorkflowSettingsSnapshot(payload)) {
       throw new Error("Invalid workflow settings.");
@@ -13968,6 +13990,9 @@ async function registerIpcHandlers(): Promise<void> {
     }
 
     const saved = workflowSettingsStore.save(gated);
+    if (saved.composerPredictionsEnabled === false) {
+      codexComposerPredictions.cancelAll();
+    }
     if (saved.contextWindowLimitTokens !== previous.contextWindowLimitTokens) {
       scheduleCodexGlobalRuntimeRefresh("workflow_context_window_changed");
     }
@@ -18625,6 +18650,12 @@ async function startCodexThreadRun(
   const hadCodexBinding = Boolean(codexThreadMap.getCodexThreadId(input.thread.id));
   let shouldDropUnstartedCodexBinding = !hadCodexBinding;
   let codexTurnStarted = false;
+  let boundPredictionTurn: {
+    client: import("@eco/runtime").CodexAppServerClient;
+    codexThreadId: string;
+    turnId: string;
+  } | undefined;
+  let predictionEligible = false;
   const rosterKey = { workspacePath: input.thread.workspacePath, coreKind: "codex" as const, threadId: input.thread.id };
   const desiredRoster = projectSubagentSettingsStore.get(rosterKey);
   const dispatchId = input.codexLoginDispatchRequestId;
@@ -19034,6 +19065,7 @@ async function startCodexThreadRun(
                   : {}),
                 onTurnBound: ({ ecoThreadId, codexThreadId, turnId, client }) => {
                   codexTurnStarted = true;
+                  boundPredictionTurn = { client, codexThreadId, turnId };
                   if (dispatchReceipt) {
                     // Native accepted the request. Persist the exact native turn
                     // before installing the ability to actually invoke this child.
@@ -19256,6 +19288,7 @@ async function startCodexThreadRun(
     } else if (conversationStore.getThread(input.thread.id)?.status !== "awaiting_plan") {
       updateThread(input.thread.id, { status: "idle", message: "" });
     }
+    predictionEligible = true;
   } catch (error) {
     if (!controller.signal.aborted) markRosterFailed();
     if (forcedPlanDelegationStore.get(input.thread.id)) {
@@ -19284,7 +19317,59 @@ async function startCodexThreadRun(
       worktreePath: cwd,
       idleFallbackMessage: "",
     });
+    if (predictionEligible && boundPredictionTurn) {
+      try {
+        maybeScheduleCodexComposerPrediction({
+          client: boundPredictionTurn.client,
+          ecoThreadId: input.thread.id,
+          codexThreadId: boundPredictionTurn.codexThreadId,
+          sourceTurnId: boundPredictionTurn.turnId,
+        });
+      } catch (error) {
+        process.stderr.write(
+          `[codex-prediction] failed to schedule thread=${input.thread.id}: ${errorMessage(error)}\n`,
+        );
+      }
+    }
   }
+}
+
+function maybeScheduleCodexComposerPrediction(input: {
+  client: import("@eco/runtime").CodexAppServerClient;
+  ecoThreadId: string;
+  codexThreadId: string;
+  sourceTurnId: string;
+}): void {
+  if (workflowSettingsStore.get().composerPredictionsEnabled === false) return;
+  const thread = conversationStore.getThread(input.ecoThreadId);
+  if (!thread || !usesChatGptLogin(ensureThreadRuntimeConfig(thread))) return;
+  if (thread.status !== "completed" && thread.status !== "idle") return;
+  if (
+    activeRunRuntimeState.hasRun(input.ecoThreadId) ||
+    contextMonitor?.isCompactInFlight(input.ecoThreadId) ||
+    Boolean(conversationStore.getPendingPlan(input.ecoThreadId)) ||
+    Boolean(getPendingPlanApprovalForThread(input.ecoThreadId)) ||
+    Boolean(getPendingClarificationForThread(input.ecoThreadId))
+  ) {
+    return;
+  }
+  if (schedulingService?.store.isScheduledTaskThread(input.ecoThreadId)) return;
+  if (
+    multiAgentsService
+      ?.forThread(input.ecoThreadId)
+      .some((run) => run.tasks.some((task) => task.threadId === input.ecoThreadId))
+  ) {
+    return;
+  }
+  if (codexThreadMap.getCodexThreadId(input.ecoThreadId) !== input.codexThreadId) return;
+  if (
+    providerStore
+      .listProvidersWithSecrets()
+      .some((provider) => provider.id === "openai" && provider.hasApiKey)
+  ) {
+    return;
+  }
+  codexComposerPredictions.schedule(input);
 }
 
 function resolveCodexThreadMcpServerKeys(threadId: string): string[] {
@@ -23818,6 +23903,7 @@ function isSdkSessionAlreadyMissing(error: unknown): boolean {
 }
 
 function clearThreadRuntimeMemory(threadId: string): void {
+  codexComposerPredictions.clearThread(threadId);
   threadFollowUpQueueControl.clear(threadId);
   editingThreadFollowUpByThread.delete(threadId);
   pendingEscalatedFollowUpDrain.delete(threadId);
@@ -23837,6 +23923,7 @@ function clearThreadRuntimeMemory(threadId: string): void {
 }
 
 function resetThreadRuntimeAfterHistoryRewrite(threadId: string): void {
+  codexComposerPredictions.invalidate(threadId);
   threadUsageAccumulator.clear(threadId);
   contextScheduler.clearThread(threadId);
   threadPromptCacheMonitor.clearThread(threadId);

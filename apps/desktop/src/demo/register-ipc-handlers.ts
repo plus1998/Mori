@@ -310,6 +310,7 @@ const handlers: Partial<Record<string, DemoHandler>> = {
   [IPC_CHANNELS.mcpSettingsGet]: () => demoMcpSettings,
   [IPC_CHANNELS.workflowSettingsGet]: () => demoWorkflowSettings,
   [IPC_CHANNELS.workflowSettingsSave]: (payload) => payload,
+  [IPC_CHANNELS.composerPredictionCancel]: () => undefined,
   [IPC_CHANNELS.integratedWebSearchSettingsGet]: () => demoIntegratedWebSearchSettings,
   [IPC_CHANNELS.integratedWebSearchSettingsSave]: () => demoIntegratedWebSearchSettings,
   [IPC_CHANNELS.centerServerSettingsGet]: () => demoCenterServerSettings,

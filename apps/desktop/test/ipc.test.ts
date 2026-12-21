@@ -76,6 +76,8 @@ test("declares the core desktop IPC channels", () => {
   expect(Object.values(IPC_CHANNELS)).not.toContain("proxy-bridge-settings:get");
   expect(Object.values(IPC_CHANNELS)).not.toContain("proxy-bridge-settings:save");
   expect(IPC_CHANNELS.workflowSettingsSave).toBe("workflow-settings:save");
+  expect(IPC_CHANNELS.composerPredictionUpdated).toBe("composer-prediction:updated");
+  expect(IPC_CHANNELS.composerPredictionCancel).toBe("composer-prediction:cancel");
   expect(IPC_CHANNELS.mcpSettingsGet).toBe("mcp-settings:get");
   expect(IPC_CHANNELS.skillsList).toBe("skills:list");
   expect(IPC_CHANNELS.skillsLinkAgents).toBe("skills:link-agents");

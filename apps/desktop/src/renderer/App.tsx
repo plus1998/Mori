@@ -1608,6 +1608,7 @@ function App() {
               t("settings.language"),
               t("settings.cacheBreakTips"),
               t("settings.showBilling"),
+              t("settings.composerPredictions"),
               t("settings.followUpDelivery"),
               t("settings.followUpDelivery.queue"),
               t("settings.followUpDelivery.steer"),
@@ -1816,11 +1817,52 @@ function App() {
     sessionMode: "agent",
     defaultCoreKind: DEFAULT_CORE_KIND,
     showBilling: true,
+    composerPredictionsEnabled: true,
     defaultBashReviewMode: "always",
     contextWindowLimitTokens: 262_144,
     maxOutputLimitTokens: "dynamic",
     followUpDeliveryMode: "steer",
   });
+  const [composerPredictionsByThread, setComposerPredictionsByThread] = useState<
+    Record<string, { sourceTurnId: string; suggestion: string }>
+  >({});
+  useEffect(() => {
+    const subscribe = window.eco?.onComposerPredictionUpdated;
+    if (!subscribe) return;
+    return subscribe((event) => {
+      setComposerPredictionsByThread((current) => {
+        if (!event.suggestion) {
+          if (!(event.threadId in current)) return current;
+          const next = { ...current };
+          delete next[event.threadId];
+          return next;
+        }
+        return {
+          ...current,
+          [event.threadId]: {
+            sourceTurnId: event.sourceTurnId,
+            suggestion: event.suggestion,
+          },
+        };
+      });
+    });
+  }, []);
+  const acceptingComposerPredictionRef = useRef(false);
+  const dismissComposerPrediction = useCallback(
+    (threadId?: string, options?: { cancelInFlight?: boolean }) => {
+      if (!threadId) return;
+      setComposerPredictionsByThread((current) => {
+        if (!(threadId in current)) return current;
+        const next = { ...current };
+        delete next[threadId];
+        return next;
+      });
+      if (options?.cancelInFlight !== false) {
+        void window.eco?.cancelComposerPrediction?.(threadId)?.catch(() => undefined);
+      }
+    },
+    [],
+  );
   const [centerServerSettings, setCenterServerSettings] =
     useState<CenterServerSettingsSnapshot>(emptyCenterServerSettings);
   const centerServerSyncVisible = useMemo(() => {
@@ -11548,6 +11590,24 @@ function App() {
     }
   }
 
+  async function saveComposerPredictionsEnabled(composerPredictionsEnabled: boolean) {
+    if (!window.eco?.saveWorkflowSettings) {
+      return;
+    }
+    try {
+      const saved = await window.eco.saveWorkflowSettings({
+        ...workflowSettings,
+        composerPredictionsEnabled,
+      });
+      setWorkflowSettings(saved);
+      if (!composerPredictionsEnabled) {
+        setComposerPredictionsByThread({});
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    }
+  }
+
   async function saveDefaultBashReviewMode(defaultBashReviewMode: BashReviewMode) {
     if (!window.eco?.saveWorkflowSettings) {
       return;
@@ -13986,6 +14046,26 @@ function App() {
       insertComposerNewline();
       return;
     }
+    if (
+      activeComposerPrediction &&
+      !answerRequest &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.ctrlKey
+    ) {
+      if (event.key === "Tab") {
+        event.preventDefault();
+        acceptComposerPrediction();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissComposerPrediction(activeThread?.id);
+        return;
+      }
+    }
     if (answerRequest) {
       if (shortcutMatches(event, "composer-send")) {
         event.preventDefault();
@@ -14548,6 +14628,51 @@ function App() {
   const composerDisabled = answerRequest
     ? clarificationBusy
     : Boolean(activeThread && !threadAcceptsInput && !composerFollowUpMode);
+  const activeComposerPrediction =
+    workflowSettings.composerPredictionsEnabled !== false &&
+    activeThread &&
+    usesChatGptLogin(activeThread) &&
+    activeThread.status !== "running" &&
+    activeThread.status !== "awaiting_plan" &&
+    !answerRequest &&
+    !showBashApproval &&
+    !showPlanApproval &&
+    !contextCompactionInFlight &&
+    !composerEditorText &&
+    composerEditorImages.length === 0 &&
+    !composerSkillPopoverOpen &&
+    !composerReferencesMenu.open &&
+    !composerDisabled
+      ? composerPredictionsByThread[activeThread.id]?.suggestion
+      : undefined;
+  useEffect(() => {
+    if (activeThread?.status !== "running") return;
+    const threadId = activeThread.id;
+    setComposerPredictionsByThread((current) => {
+      if (!(threadId in current)) return current;
+      const next = { ...current };
+      delete next[threadId];
+      return next;
+    });
+  }, [activeThread?.id, activeThread?.status]);
+  function acceptComposerPrediction() {
+    if (!activeComposerPrediction || !activeThread) return;
+    const text = activeComposerPrediction;
+    dismissComposerPrediction(activeThread.id, { cancelInFlight: false });
+    acceptingComposerPredictionRef.current = true;
+    try {
+      if (composerRef.current) {
+        composerRef.current.replaceAllText(text);
+      } else {
+        setComposerEditorText(text);
+      }
+    } finally {
+      acceptingComposerPredictionRef.current = false;
+    }
+    if (composerRoutePopoverOpen) {
+      setComposerRoutePopoverOpen(false);
+    }
+  }
 
   useEffect(() => {
     const insert = (event: Event) => {
@@ -15352,6 +15477,9 @@ function App() {
                     value={composerEditorText}
                     onChange={(next) => {
                       setComposerEditorText(next);
+                      if (next && activeThread?.id && !acceptingComposerPredictionRef.current) {
+                        dismissComposerPrediction(activeThread.id);
+                      }
                       if (composerRoutePopoverOpen) {
                         setComposerRoutePopoverOpen(false);
                       }
@@ -15363,6 +15491,8 @@ function App() {
                     onPaste={handleComposerPaste}
                     onPasteImageFiles={(files) => void addComposerImageFiles(files)}
                     placeholder={composerPlaceholder}
+                    prediction={activeComposerPrediction}
+                    onAcceptPrediction={acceptComposerPrediction}
                     runningStartedAt={taskPanelFullscreenOpen && activeThread?.status === "running" && !showComposerDockApproval
                       ? displayProjection?.attempts.find((attempt) => attempt.status === "running")?.startedAt
                       : undefined}
@@ -17155,6 +17285,8 @@ function App() {
                     onDefaultBashReviewModeChange={saveDefaultBashReviewMode}
                     showBilling={workflowSettings.showBilling !== false}
                     onShowBillingChange={saveShowBilling}
+                    composerPredictionsEnabled={workflowSettings.composerPredictionsEnabled !== false}
+                    onComposerPredictionsEnabledChange={saveComposerPredictionsEnabled}
                     tokenSpeedMode={tokenSpeedPreferences.mode}
                     onTokenSpeedModeChange={(mode) => setTokenSpeedPreferences({ mode })}
                     thinkingDisplayMode={thinkingDisplayPreferences.mode}

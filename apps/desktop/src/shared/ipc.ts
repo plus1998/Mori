@@ -379,6 +379,8 @@ export const IPC_CHANNELS = {
   threadSubagentDraft: "thread:subagent-draft",
   workflowSettingsGet: "workflow-settings:get",
   workflowSettingsSave: "workflow-settings:save",
+  composerPredictionUpdated: "composer-prediction:updated",
+  composerPredictionCancel: "composer-prediction:cancel",
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
   integratedWebSearchSettingsSave: "integrated-web-search-settings:save",
   integratedWebSearchTest: "integrated-web-search:test",
@@ -1548,6 +1550,8 @@ export interface WorkflowSettingsSnapshot {
   defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
+  /** Whether Composer suggests the next message on Codex Login threads. Defaults to true. */
+  composerPredictionsEnabled?: boolean;
   /** Default execution approval mode for new sessions. Absent → `"always"`. */
   defaultBashReviewMode?: import("../../../../packages/bash-policy/src").BashReviewMode;
   contextWindowLimitTokens: number;
@@ -1566,6 +1570,12 @@ export interface WorkflowSettingsSnapshot {
   codexAuthModel?: import("./thread-runtime-config").MainAgentModelOverride;
   mcpServersEnabled?: Record<string, boolean>;
   integrationsEnabled?: IntegrationsEnabledSettings;
+}
+
+export interface ComposerPredictionUpdateEvent {
+  threadId: string;
+  sourceTurnId: string;
+  suggestion: string | null;
 }
 
 export type {

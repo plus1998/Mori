@@ -28,6 +28,8 @@ interface NotificationPreferencesPanelProps {
   onDefaultBashReviewModeChange?: (mode: BashReviewMode) => void | Promise<void>;
   showBilling?: boolean;
   onShowBillingChange?: (enabled: boolean) => void | Promise<void>;
+  composerPredictionsEnabled?: boolean;
+  onComposerPredictionsEnabledChange?: (enabled: boolean) => void | Promise<void>;
   tokenSpeedMode?: TokenSpeedDisplayMode;
   onTokenSpeedModeChange?: (mode: TokenSpeedDisplayMode) => void | Promise<void>;
   thinkingDisplayMode?: ThinkingDisplayMode;
@@ -50,6 +52,8 @@ export function NotificationPreferencesPanel({
   onDefaultBashReviewModeChange = () => undefined,
   showBilling = true,
   onShowBillingChange = () => undefined,
+  composerPredictionsEnabled = true,
+  onComposerPredictionsEnabledChange = () => undefined,
   tokenSpeedMode = "hidden",
   onTokenSpeedModeChange = () => undefined,
   thinkingDisplayMode = "ephemeral",
@@ -292,6 +296,22 @@ export function NotificationPreferencesPanel({
                 })}
                 checked={showBilling}
                 onCheckedChange={(checked) => void onShowBillingChange(checked)}
+              />
+            )}
+          />
+
+          <SettingsRow
+            label={t("settings.composerPredictions")}
+            description={t("settings.composerPredictionsHint")}
+            control={(controlProps) => (
+              <Switch
+                {...controlProps}
+                title={t(
+                  composerPredictionsEnabled ? "composer.enabledNamed" : "composer.disabledNamed",
+                  { name: t("settings.composerPredictions") },
+                )}
+                checked={composerPredictionsEnabled}
+                onCheckedChange={(checked) => void onComposerPredictionsEnabledChange(checked)}
               />
             )}
           />

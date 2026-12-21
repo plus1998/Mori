@@ -942,6 +942,10 @@ export const i18nCatalogs = {
       "settings.language.en": "English",
       "settings.showBilling": "显示用量",
       "settings.showBillingHint": "在 Composer 中显示对话累计用量和费用。",
+      "settings.composerPredictions": "显示输入框预测",
+      "settings.composerPredictionsHint":
+        "仅在 Codex Login（openai）线程回复完成后建议下一条消息，按 Tab 采纳为草稿，不会自动发送。依赖本机 Codex CLI 支持实验性预测接口。",
+      "composer.prediction.acceptAria": "按 Tab 采纳建议",
       "settings.cacheBreakTips": "缓存失效提醒",
       "settings.cacheBreakTipsHint": "配置漂移、缓存失效、命中率骤降与长闲置时显示提示词缓存提示。",
       "settings.followUpDelivery": "追加消息处理",
@@ -5821,6 +5825,10 @@ export const i18nCatalogs = {
       "settings.language.en": "English",
       "settings.showBilling": "Show billing",
       "settings.showBillingHint": "Show cumulative usage and cost in Composer.",
+      "settings.composerPredictions": "Show composer predictions",
+      "settings.composerPredictionsHint":
+        "Suggest a complete next message after replies on Codex Login (openai) threads. Press Tab to insert as a draft without sending. Requires experimental prediction support in Codex CLI.",
+      "composer.prediction.acceptAria": "Press Tab to accept suggestion",
       "settings.cacheBreakTips": "Cache break tips",
       "settings.cacheBreakTipsHint":
         "Show prompt-cache tips for config drift, cache invalidation, hit-rate drops, and long idle sessions.",
