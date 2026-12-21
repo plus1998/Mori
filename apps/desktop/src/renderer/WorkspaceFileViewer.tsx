@@ -1,7 +1,9 @@
-import { ChevronDown, ChevronRight, FolderOpen, RotateCcw, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, ExternalLink, FolderOpen, RotateCcw, X } from "lucide-react";
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { WorkspacePathInfo } from "../shared/ipc";
+import { type ContextMenuBox, contextMenuBoxForPoint } from "./context-menu-layout";
 import { MaterialFileIcon } from "./MaterialFileIcon";
 import { WorkspaceFileOpenActions } from "./WorkspaceFileOpenActions";
 import {
@@ -24,6 +26,7 @@ interface WorkspaceApi {
   inspectWorkspacePath(input: { path: string }): Promise<WorkspacePathInfo>;
   listWorkspaceEntries(input: { workspacePath: string; directoryPath: string }): Promise<WorkspaceEntry[]>;
   readWorkspaceFile(input: { workspacePath: string; filePath: string }): Promise<WorkspaceFile>;
+  openContainingFolder(filePath: string): Promise<void>;
   writeWorkspaceFile(input: {
     workspacePath: string;
     filePath: string;
@@ -43,6 +46,25 @@ export interface WorkspaceFileViewerProps {
   onViewedFileChange?: (target: FileViewerTarget) => void;
 }
 
+export function WorkspaceFileViewerContextMenu({
+  onOpenContainingFolder,
+}: {
+  onOpenContainingFolder: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className="workspace-diff-context-menu-item"
+      onClick={onOpenContainingFolder}
+    >
+      <ExternalLink size={14} aria-hidden />
+      {t("workspace.diff.openContainingFolder")}
+    </button>
+  );
+}
+
 interface FileNavigatorBranchProps {
   directoryPath: string;
   depth: number;
@@ -52,6 +74,7 @@ interface FileNavigatorBranchProps {
   loadingDirectories: ReadonlySet<string>;
   onSelectFile: (path: string) => void;
   onToggleDirectory: (path: string) => void;
+  onContextMenu?: (event: MouseEvent<HTMLButtonElement>, entry: WorkspaceEntry) => void;
 }
 
 function FileNavigatorBranch({
@@ -63,6 +86,7 @@ function FileNavigatorBranch({
   loadingDirectories,
   onSelectFile,
   onToggleDirectory,
+  onContextMenu,
 }: FileNavigatorBranchProps) {
   const entries = entriesByDirectory[directoryPath] ?? [];
   return (
@@ -87,6 +111,7 @@ function FileNavigatorBranch({
                 .join(" ")}
               style={{ paddingLeft: 10 + depth * 22 }}
               onClick={() => (isDirectory ? onToggleDirectory(entry.path) : onSelectFile(entry.path))}
+              onContextMenu={onContextMenu ? (event) => onContextMenu(event, entry) : undefined}
             >
               <span className="workspace-file-viewer__tree-chevron">
                 {isDirectory ? isExpanded ? <ChevronDown /> : <ChevronRight /> : null}
@@ -109,6 +134,7 @@ function FileNavigatorBranch({
                 loadingDirectories={loadingDirectories}
                 onSelectFile={onSelectFile}
                 onToggleDirectory={onToggleDirectory}
+                {...(onContextMenu ? { onContextMenu } : {})}
               />
             ) : null}
           </div>
@@ -138,6 +164,9 @@ export function WorkspaceFileViewer({
   const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set());
   const [loadingDirectories, setLoadingDirectories] = useState<Set<string>>(() => new Set());
   const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ path: string; x: number; y: number; trigger: HTMLElement }>();
+  const [menuBox, setMenuBox] = useState<ContextMenuBox>();
+  const [contextMenuError, setContextMenuError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
@@ -151,6 +180,65 @@ export function WorkspaceFileViewer({
   const appliedTargetRequestRef = useRef<number | undefined>(undefined);
   const navigatorRef = useRef<HTMLDivElement | null>(null);
   const breadcrumbRef = useRef<HTMLElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !menuRef.current) return;
+    setMenuBox(
+      contextMenuBoxForPoint(
+        contextMenu,
+        { height: menuRef.current.getBoundingClientRect().height },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+    menuRef.current.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, [contextMenu]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(undefined);
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !menuRef.current?.contains(event.target)) close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" || event.key === "Tab") {
+        event.preventDefault();
+        event.stopPropagation();
+        contextMenu.trigger.focus();
+        close();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [contextMenu]);
+
+  const openContextMenu = useCallback((event: MouseEvent<HTMLElement>, path: string) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenuError(null);
+    setMenuBox(undefined);
+    setContextMenu({ path, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
+  }, []);
+
+  const openContainingFolder = useCallback((path: string) => {
+    setContextMenu(undefined);
+    setContextMenuError(null);
+    if (!api?.openContainingFolder) {
+      setContextMenuError(t("fileBrowser.apiUnavailable"));
+      return;
+    }
+    void api.openContainingFolder(path).catch((error: unknown) => {
+      setContextMenuError(error instanceof Error ? error.message : String(error));
+    });
+  }, [api, t]);
 
   const confirmDiscardIfDirty = useCallback(() => {
     if (!dirtyRef.current) return true;
@@ -256,6 +344,8 @@ export function WorkspaceFileViewer({
     setPathKind(undefined);
     setDirectoryPath(undefined);
     setNavigatorRoot(null);
+    setContextMenu(undefined);
+    setContextMenuError(null);
     navigatorRequestRef.current += 1;
     setLoadingDirectories(new Set());
     setDirectoryError(null);
@@ -272,12 +362,22 @@ export function WorkspaceFileViewer({
     if (!navigatorRoot) return;
     const closeOnPointerDown = (event: PointerEvent) => {
       const node = event.target as Node;
-      if (!navigatorRef.current?.contains(node) && !breadcrumbRef.current?.contains(node)) {
+      if (
+        !navigatorRef.current?.contains(node) &&
+        !breadcrumbRef.current?.contains(node) &&
+        !menuRef.current?.contains(node)
+      ) {
         setNavigatorRoot(null);
+        setContextMenu(undefined);
+        setContextMenuError(null);
       }
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setNavigatorRoot(null);
+      if (event.key === "Escape") {
+        setNavigatorRoot(null);
+        setContextMenu(undefined);
+        setContextMenuError(null);
+      }
     };
     document.addEventListener("pointerdown", closeOnPointerDown);
     document.addEventListener("keydown", closeOnEscape);
@@ -294,6 +394,8 @@ export function WorkspaceFileViewer({
       const requestId = ++navigatorRequestRef.current;
       const branch = [...new Set([rootPath, ...ancestorDirectories(rootPath, activeTarget.path)])];
       setNavigatorRoot(segment);
+      setContextMenu(undefined);
+      setContextMenuError(null);
       setDirectoryError(null);
       setExpandedDirectories(new Set(branch));
       void (async () => {
@@ -383,6 +485,7 @@ export function WorkspaceFileViewer({
                   aria-expanded={navigatorRoot?.path === segment.path}
                   title={t("fileViewer.openDirectory", { name: segment.name })}
                   onClick={() => openNavigator(segment)}
+                  onContextMenu={(event) => openContextMenu(event, segment.path)}
                 >
                   {segment.name}
                 </button>
@@ -413,7 +516,7 @@ export function WorkspaceFileViewer({
           aria-label={t("fileViewer.fileList", { name: navigatorRoot.name })}
         >
           <div className="workspace-file-viewer__navigator-head">
-            <span>
+            <span onContextMenu={(event) => openContextMenu(event, navigatorRootPath)}>
               <FolderOpen aria-hidden="true" />
               {basename(navigatorRootPath)}
             </span>
@@ -421,11 +524,27 @@ export function WorkspaceFileViewer({
               type="button"
               aria-label={t("fileViewer.closeFileList")}
               title={t("fileViewer.closeFileList")}
-              onClick={() => setNavigatorRoot(null)}
+              onClick={() => {
+                setNavigatorRoot(null);
+                setContextMenu(undefined);
+                setContextMenuError(null);
+              }}
             >
               <X aria-hidden="true" />
             </button>
           </div>
+          {contextMenuError ? (
+            <div className="workspace-file-viewer__context-error" role="alert">
+              <span>{contextMenuError}</span>
+              <button
+                type="button"
+                aria-label={t("common.close")}
+                onClick={() => setContextMenuError(null)}
+              >
+                <X aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
           <div className="workspace-file-viewer__navigator-body">
             {directoryError ? (
               <div className="workspace-file-viewer__navigator-error" role="status">
@@ -456,10 +575,38 @@ export function WorkspaceFileViewer({
                 loadingDirectories={loadingDirectories}
                 onSelectFile={selectFile}
                 onToggleDirectory={toggleDirectory}
+                onContextMenu={(event, entry) => openContextMenu(event, entry.path)}
               />
             )}
           </div>
         </div>
+      ) : null}
+      {!navigatorRoot && contextMenuError ? (
+        <div className="workspace-file-viewer__context-error" role="alert">
+          <span>{contextMenuError}</span>
+          <button
+            type="button"
+            aria-label={t("common.close")}
+            onClick={() => setContextMenuError(null)}
+          >
+            <X aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+      {contextMenu ? createPortal(
+        <div
+          ref={menuRef}
+          className="workspace-diff-context-menu"
+          role="menu"
+          aria-label={t("workspace.diff.fileMenuLabel")}
+          style={menuBox ?? { position: "fixed", visibility: "hidden" }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <WorkspaceFileViewerContextMenu
+            onOpenContainingFolder={() => openContainingFolder(contextMenu.path)}
+          />
+        </div>,
+        document.body,
       ) : null}
       <div className="workspace-file-viewer__preview">
         {status === "loading" ? (
@@ -490,6 +637,7 @@ export function WorkspaceFileViewer({
                 loadingDirectories={loadingDirectories}
                 onSelectFile={selectFile}
                 onToggleDirectory={toggleDirectory}
+                onContextMenu={(event, entry) => openContextMenu(event, entry.path)}
               />
             )}
           </div>
