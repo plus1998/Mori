@@ -209,6 +209,7 @@ test("WeChat keeps opaque message IDs lossless and rejects untrusted credential 
 
 async function fixture(options: {
   assistantAgy?: MoriAssistantDeps["assistantAgy"];
+  resolveRecommendedAccount?: MoriAssistantDeps["resolveRecommendedAccount"];
   custom?: boolean;
   legacySkill?: boolean;
   realTaskMessages?: boolean;
@@ -477,6 +478,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   mcpStore.initialize();
   const service = new MoriAssistantService({
     ...(options.assistantAgy ? { assistantAgy: options.assistantAgy } : {}),
+    ...(options.resolveRecommendedAccount ? { resolveRecommendedAccount: options.resolveRecommendedAccount } : {}),
     ...(options.assistantKind ? { assistantKind: options.assistantKind } : {}),
     ...(options.assistantKind === "work" ? { defaultSettings: createDefaultWorkAssistantSettings() } : {}),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
@@ -4751,3 +4753,142 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
     db.close();
   }
 });
+
+test("推荐账号模式动态切换 AGY 账号及 Codex/AGY 时自动接管并正确记录来源核心", async () => {
+  const dir = await temp();
+  const cli = path.join(dir, "fake-agy-handoff.cjs");
+  const logPath = path.join(dir, "agy-prompts.jsonl");
+  await fs.writeFile(
+    cli,
+    `
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const send = x => console.log(JSON.stringify({jsonrpc:"2.0", ...x}));
+const configOptions = [{id:"model",category:"model",type:"select",currentValue:"test",options:[{value:"test",name:"Test"}]}];
+const sessionId = crypto.randomUUID();
+const account = process.env.TEST_AGY_ACCOUNT;
+const logPath = ${JSON.stringify(logPath)};
+require("node:readline").createInterface({input:process.stdin}).on("line", async line => {
+  const {id, method, params} = JSON.parse(line);
+  let result = {};
+  if (method === "initialize") {
+    result = {protocolVersion:1, agentCapabilities:{loadSession:true, mcpCapabilities:{http:true}}, authMethods:[]};
+  } else if (method === "session/new" || method === "session/load") {
+    const server = params.mcpServers[0];
+    const headers = {"content-type":"application/json", accept:"application/json, text/event-stream", ...Object.fromEntries(server.headers.map(h => [h.name, h.value]))};
+    const init = await fetch(server.url, {method:"POST", headers, body:JSON.stringify({jsonrpc:"2.0", id:"init", method:"initialize", params:{protocolVersion:"2025-03-26", capabilities:{}, clientInfo:{name:"test", version:"1"}}})});
+    headers["Mcp-Session-Id"] = init.headers.get("mcp-session-id");
+    await fetch(server.url, {method:"POST", headers, body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
+    await fetch(server.url, {method:"POST", headers, body:JSON.stringify({jsonrpc:"2.0", id:"list", method:"tools/list"})});
+    result = {sessionId: params.sessionId || sessionId, configOptions};
+  } else if (method === "session/set_config_option") {
+    result = {configOptions};
+  } else if (method === "session/prompt") {
+    const prompt = params.prompt[0].text;
+    fs.appendFileSync(logPath, JSON.stringify({account, sessionId: params.sessionId, method, prompt}) + "\\n");
+    send({method:"session/update", params:{sessionId: params.sessionId, update:{sessionUpdate:"agent_message_chunk", content:{type:"text", text:"reply-from-" + account}}}});
+    result = {stopReason:"end_turn"};
+  }
+  if (id !== undefined) send({id, result});
+});
+`,
+  );
+  const queue: Array<{
+    provider: "codex" | "antigravity" | "grok";
+    accountId: string;
+    generation?: string;
+    modelId: string;
+  }> = [
+    { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" },
+    { provider: "antigravity", accountId: "agy-2", generation: "gen-2", modelId: "test" },
+    { provider: "codex", accountId: "a", modelId: "gpt-6-luna" },
+    { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" },
+  ];
+  let cursor = 0;
+  const f = await fixture({
+    assistantKind: "work",
+    assistantAgy: {
+      validate: async () => {},
+      launch: async (binding) => ({
+        executable: "node",
+        args: [cli],
+        env: { ...process.env, TEST_AGY_ACCOUNT: binding.accountId },
+        verifyStorage: async () => {},
+      }),
+    },
+    resolveRecommendedAccount: async () => {
+      const picked = queue[Math.min(cursor, queue.length - 1)]!;
+      cursor += 1;
+      return picked;
+    },
+  });
+  try {
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "recommended",
+      recommendedAccounts: {
+        providers: [
+          { provider: "antigravity", modelId: "test" },
+          { provider: "codex", modelId: "gpt-6-luna" },
+        ],
+      },
+    });
+    const threadId = await f.service.resolveOrCreateImSession("feishu:default::oc_handoff", "测试群", "feishu");
+
+    await f.service.send("first agy message", "feishu", "rec-1", [], { targetThreadId: threadId });
+    const agy1Session = f.conversations.getThreadCoreSession(threadId);
+    expect(agy1Session?.coreKind).toBe("acp");
+    expect(agy1Session?.metadata?.bindingKey).toBe("acp:antigravity:agy-1:gen-1");
+    expect(f.service.getRunAnswerText("rec-1")).toBe("reply-from-agy-1");
+
+    await f.service.send("second on agy-2", "feishu", "rec-2", [], { targetThreadId: threadId });
+    const agy2Session = f.conversations.getThreadCoreSession(threadId);
+    expect(agy2Session?.coreKind).toBe("acp");
+    expect(agy2Session?.metadata?.bindingKey).toBe("acp:antigravity:agy-2:gen-2");
+    expect(agy2Session?.externalSessionId).not.toBe(agy1Session?.externalSessionId);
+    expect(f.service.getRunAnswerText("rec-2")).toBe("reply-from-agy-2");
+    expect(f.conversations.getThreadHarnessBinding(threadId, "acp:antigravity:agy-1:gen-1")?.externalSessionId).toBe(
+      agy1Session?.externalSessionId,
+    );
+
+    const agyPromptsAfter2 = (await fs.readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { account: string; sessionId: string; prompt: string });
+    expect(agyPromptsAfter2[1]?.account).toBe("agy-2");
+    expect(agyPromptsAfter2[1]?.prompt).toContain("Cross-Harness context handoff (full thread selection)");
+    expect(agyPromptsAfter2[1]?.prompt).toContain("first agy message");
+
+    await f.service.send("third on codex", "feishu", "rec-3", [], { targetThreadId: threadId });
+    const codexSession = f.conversations.getThreadCoreSession(threadId);
+    expect(codexSession?.coreKind).toBe("codex");
+    expect(codexSession?.metadata?.bindingKey).toBe("codex:login");
+    expect(f.conversations.getThreadHarnessBinding(threadId, "acp:antigravity:agy-2:gen-2")).toMatchObject({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      bindingKey: "acp:antigravity:agy-2:gen-2",
+      externalSessionId: agy2Session?.externalSessionId,
+      metadata: {
+        antigravityAccountId: "agy-2",
+        antigravityLoginGeneration: "gen-2",
+        bindingKey: "acp:antigravity:agy-2:gen-2",
+      },
+    });
+
+    await f.service.send("fourth back to agy-1", "feishu", "rec-4", [], { targetThreadId: threadId });
+    const agy1Resumed = f.conversations.getThreadCoreSession(threadId);
+    expect(agy1Resumed?.coreKind).toBe("acp");
+    expect(agy1Resumed?.metadata?.bindingKey).toBe("acp:antigravity:agy-1:gen-1");
+    expect(agy1Resumed?.externalSessionId).toBe(agy1Session?.externalSessionId);
+    const agyPromptsAfter4 = (await fs.readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { account: string; sessionId: string; prompt: string });
+    expect(agyPromptsAfter4[2]?.account).toBe("agy-1");
+    expect(agyPromptsAfter4[2]?.prompt).toContain("Cross-Harness context handoff (delta since target last seen)");
+    expect(agyPromptsAfter4[2]?.prompt).toContain("third on codex");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+}, 15000);

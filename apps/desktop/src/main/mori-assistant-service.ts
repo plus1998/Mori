@@ -2946,6 +2946,48 @@ export class MoriAssistantService {
     throw new Error("所选 Agent 未接入或模型配置无效。");
   }
 
+  private outgoingEndpointFromNative(
+    native: NonNullable<ReturnType<MoriAssistantDeps["conversations"]["getThreadCoreSession"]>>,
+  ): ContextHandoffEndpoint | undefined {
+    const recordedBindingKey =
+      typeof native.metadata?.bindingKey === "string" && native.metadata.bindingKey.trim()
+        ? native.metadata.bindingKey.trim()
+        : undefined;
+    if (recordedBindingKey) {
+      const acpAgentId =
+        native.coreKind === "acp"
+          ? recordedBindingKey.startsWith("acp:antigravity:")
+            ? "antigravity"
+            : recordedBindingKey.startsWith("acp:grok:")
+              ? "grok"
+              : undefined
+          : undefined;
+      const accountId =
+        typeof native.metadata?.antigravityAccountId === "string" && native.metadata.antigravityAccountId.trim()
+          ? native.metadata.antigravityAccountId.trim()
+          : undefined;
+      const loginGeneration =
+        typeof native.metadata?.antigravityLoginGeneration === "string" && native.metadata.antigravityLoginGeneration.trim()
+          ? native.metadata.antigravityLoginGeneration.trim()
+          : undefined;
+      return parseContextHandoffEndpoint({
+        coreKind: native.coreKind,
+        bindingKey: recordedBindingKey,
+        ...(acpAgentId ? { acpAgentId } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(loginGeneration ? { loginGeneration } : {}),
+      });
+    }
+    if (native.coreKind === "codex") {
+      const recordedProvider =
+        typeof native.metadata?.modelProvider === "string" && native.metadata.modelProvider.trim()
+          ? native.metadata.modelProvider.trim()
+          : undefined;
+      return this.endpointFromCodexModelProvider(recordedProvider ?? "openai");
+    }
+    return undefined;
+  }
+
   private async ensureRuntime(
     threadId: string,
     connection: AssistantRuntimeDeps["connection"] | undefined,
@@ -3007,8 +3049,40 @@ export class MoriAssistantService {
     };
     if (!connection) {
       const agent = effectiveSettings.agent;
+      const initialThread = this.deps.conversations.getThread(threadId);
+      if (!initialThread || !handoffTurn) throw new Error("助理会话缺失。");
+      const existingNative = this.deps.conversations.getThreadCoreSession(threadId);
+      const nativeMatchesTarget = Boolean(
+        existingNative &&
+          existingNative.coreKind === targetEndpoint.coreKind &&
+          existingNative.metadata?.bindingKey === targetEndpoint.bindingKey,
+      );
+      const pendingTargetsOtherEndpoint = Boolean(
+        initialThread.pendingContextHandoff &&
+          initialThread.pendingContextHandoff.to.bindingKey !== targetEndpoint.bindingKey,
+      );
+      if ((existingNative && !nativeMatchesTarget) || pendingTargetsOtherEndpoint) {
+        const outgoingEndpoint =
+          existingNative && !nativeMatchesTarget ? this.outgoingEndpointFromNative(existingNative) : undefined;
+        if (
+          (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) ||
+          ((!existingNative || nativeMatchesTarget) && pendingTargetsOtherEndpoint)
+        ) {
+          const v2 = this.deps.conversations.conversationV2();
+          const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
+          const anchorSeq = Math.max(0, latestSeq - 2);
+          this.handoffService.clearArmedHandoff(threadId);
+          this.deps.conversations.switchThreadHarness({
+            threadId,
+            target: targetEndpoint,
+            ...(outgoingEndpoint ? { outgoingEndpoint } : {}),
+            currentCwd: this.workspacePath,
+            currentStreamSeq: anchorSeq,
+          });
+        }
+      }
       const thread = this.deps.conversations.getThread(threadId);
-      if (!thread || !handoffTurn) throw new Error("助理会话缺失。");
+      if (!thread) throw new Error("助理会话缺失。");
       const native = this.deps.conversations.getThreadCoreSession(threadId);
       const prepared = await this.handoffService.prepareForTurn({
         thread,
@@ -3063,27 +3137,28 @@ export class MoriAssistantService {
     try {
       const currentThread = this.deps.conversations.getThread(threadId);
       const existingNative = this.deps.conversations.getThreadCoreSession(threadId);
-      if (currentThread && !currentThread.pendingContextHandoff && existingNative?.externalSessionId) {
+      const pendingTargetsOtherEndpoint = Boolean(
+        currentThread?.pendingContextHandoff &&
+          currentThread.pendingContextHandoff.to.bindingKey !== targetEndpoint.bindingKey,
+      );
+      if (currentThread && existingNative?.externalSessionId) {
         const recordedBindingKey =
           typeof existingNative.metadata?.bindingKey === "string" && existingNative.metadata.bindingKey.trim()
             ? existingNative.metadata.bindingKey.trim()
             : undefined;
-        const recordedProvider =
-          typeof existingNative.metadata?.modelProvider === "string" && existingNative.metadata.modelProvider.trim()
-            ? existingNative.metadata.modelProvider.trim()
-            : undefined;
         let outgoingEndpoint: ContextHandoffEndpoint | undefined;
         if (recordedBindingKey && recordedBindingKey !== targetEndpoint.bindingKey) {
-          outgoingEndpoint =
-            parseContextHandoffEndpoint({ coreKind: "codex", bindingKey: recordedBindingKey }) ??
-            this.endpointFromCodexModelProvider(recordedProvider ?? "openai");
-        } else if (!recordedBindingKey) {
+          outgoingEndpoint = this.outgoingEndpointFromNative(existingNative);
+        } else if (!recordedBindingKey && existingNative.coreKind === "codex") {
           const actualProvider = await runtime.readThreadModelProvider(existingNative.externalSessionId);
           if (actualProvider && actualProvider !== targetModelProvider) {
             outgoingEndpoint = this.endpointFromCodexModelProvider(actualProvider);
           }
         }
-        if (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) {
+        if (
+          (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) ||
+          pendingTargetsOtherEndpoint
+        ) {
           const v2 = this.deps.conversations.conversationV2();
           const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
           const anchorSeq = handoffTurn ? Math.max(0, latestSeq - 2) : latestSeq;
@@ -3091,11 +3166,22 @@ export class MoriAssistantService {
           this.deps.conversations.switchThreadHarness({
             threadId,
             target: targetEndpoint,
-            outgoingEndpoint,
+            ...(outgoingEndpoint ? { outgoingEndpoint } : {}),
             currentCwd: this.workspacePath,
             currentStreamSeq: anchorSeq,
           });
         }
+      } else if (currentThread && pendingTargetsOtherEndpoint) {
+        const v2 = this.deps.conversations.conversationV2();
+        const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
+        const anchorSeq = handoffTurn ? Math.max(0, latestSeq - 2) : latestSeq;
+        this.handoffService.clearArmedHandoff(threadId);
+        this.deps.conversations.switchThreadHarness({
+          threadId,
+          target: targetEndpoint,
+          currentCwd: this.workspacePath,
+          currentStreamSeq: anchorSeq,
+        });
       }
 
       const freshThread = this.deps.conversations.getThread(threadId);
