@@ -24,7 +24,7 @@ import { codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-
 import { PUBLIC_MEMORY_PREVIEW, type MemoryCaller } from "./operator-memory-service";
 import { OWNER_PRINCIPAL_ID, type AssistantWorkItemRecord, type OperatorDispatchCandidate } from "../shared/im-operator";
 import type { DispatchSelection } from "./operator-dispatch-selection";
-import type { FollowUpDeliveryMode, PromptImageAttachment, ThreadFollowUpPriority, ThreadFollowUpStatus, ThreadPendingFollowUp, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
+import type { FollowUpDeliveryMode, PromptImageAttachment, ThinkingEffort, ThreadFollowUpPriority, ThreadFollowUpStatus, ThreadPendingFollowUp, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
 import type {
   MoriAssistantImMessageMeta,
   MoriAssistantMessageSource,
@@ -2257,7 +2257,7 @@ export class MoriAssistantService {
             modelPrompt,
             userId,
             imageCount: images.length,
-          }, effectiveSettings);
+          }, effectiveSettings, "agyThinkingLevel" in resolvedExecution ? resolvedExecution.agyThinkingLevel : undefined);
           if (this.stopped || this.closed) throw new Error("助手请求已停止。");
           this.activity = "正在思考";
           this.emit();
@@ -2532,6 +2532,7 @@ export class MoriAssistantService {
         modelSource: "chatgpt",
         providerId: "",
         model: resolved.modelId,
+        ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
       };
     }
     if (resolved.provider === "antigravity") {
@@ -2555,6 +2556,7 @@ export class MoriAssistantService {
   private async resolveRecommendedMainExecution(excluded: ReadonlySet<string>): Promise<{
     effectiveSettings: MoriAssistantSettings;
     connection: AssistantRuntimeDeps["connection"] | undefined;
+    agyThinkingLevel?: string;
     hasAlternative: boolean;
     exclusionKey: string;
   }> {
@@ -2570,6 +2572,9 @@ export class MoriAssistantService {
     return {
       effectiveSettings,
       connection,
+      ...(resolved.provider === "antigravity" && resolved.thinkingLevel
+        ? { agyThinkingLevel: resolved.thinkingLevel }
+        : {}),
       hasAlternative: true,
       exclusionKey: recommendedAccountExclusionKey(resolved.provider, resolved.accountId),
     };
@@ -2590,11 +2595,16 @@ export class MoriAssistantService {
           recommended: true,
           agent: resolved.provider,
           model: resolved.modelId,
-          reasoningEffort,
+          reasoningEffort: resolved.provider === "codex" && resolved.reasoningEffort
+            ? resolved.reasoningEffort
+            : reasoningEffort,
           providerId: "",
           modelSource: "chatgpt",
           accountId: resolved.accountId,
           ...(resolved.generation ? { generation: resolved.generation } : {}),
+          ...(resolved.provider === "antigravity" && resolved.thinkingLevel
+            ? { agyThinkingLevel: resolved.thinkingLevel }
+            : {}),
         };
       }
       return {
@@ -2617,11 +2627,16 @@ export class MoriAssistantService {
         recommended: true,
         agent: resolved.provider,
         model: resolved.modelId,
-        reasoningEffort,
+        reasoningEffort: resolved.provider === "codex" && resolved.reasoningEffort
+          ? resolved.reasoningEffort
+          : reasoningEffort,
         providerId: "",
         modelSource: "chatgpt",
         accountId: resolved.accountId,
         ...(resolved.generation ? { generation: resolved.generation } : {}),
+        ...(resolved.provider === "antigravity" && resolved.thinkingLevel
+          ? { agyThinkingLevel: resolved.thinkingLevel }
+          : {}),
       };
     }
     const accountId = this.runtimeAccount ?? this.settings.accountIds[0];
@@ -2704,6 +2719,7 @@ export class MoriAssistantService {
           accountId: binding.accountId,
           loginGeneration: binding.generation,
           model: binding.model,
+          ...(binding.agyThinkingLevel ? { thinkingLevel: binding.agyThinkingLevel } : {}),
         },
         this.deps.assistantAgy,
         captured,
@@ -2907,23 +2923,24 @@ export class MoriAssistantService {
         };
     const effective = execution.effectiveSettings;
     const connection = execution.connection;
+    const agyThinkingLevel = "agyThinkingLevel" in execution ? execution.agyThinkingLevel : undefined;
     const endpoint = this.resolveAssistantHandoffEndpoint(effective);
     return {
       settings: effective,
       binding: JSON.stringify([endpoint.bindingKey, effective.agent, effective.model, effective.providerId,
-        connection?.type === "chatgpt" ? connection.accountId : undefined, effective.agyModel, effective.grokModel,
+        connection?.type === "chatgpt" ? connection.accountId : undefined, effective.agyModel, agyThinkingLevel, effective.grokModel,
         effective.name, effective.roleTitle, effective.roleDescription, effective.instructions]),
       current: () => !this.closed && settings === this.settings && settings.enabled,
       create: (host, home, captured) => {
         if (!host.restricted) throw new Error("缺少同事权限上下文");
-        return this.createAssistantSession(host, effective, connection, home, captured);
+        return this.createAssistantSession(host, effective, connection, home, captured, agyThinkingLevel);
       },
     };
   }
 
   private async createAssistantSession(
     host: AssistantSessionHost, settings: MoriAssistantSettings, connection: AssistantRuntimeDeps["connection"] | undefined,
-    home: string, captured: (id: string) => void,
+    home: string, captured: (id: string) => void, agyThinkingLevel?: string,
   ): Promise<AssistantSession> {
     const agent = settings.agent;
     if (agent === "codex") {
@@ -2933,7 +2950,12 @@ export class MoriAssistantService {
     }
     if (agent === "antigravity" || agent === "grok") {
       if (agent === "antigravity" && this.deps.assistantAgy)
-        return new AssistantAcpSession(host, this.agyBinding(settings), this.deps.assistantAgy, captured);
+        return new AssistantAcpSession(
+          host,
+          { ...this.agyBinding(settings), ...(agyThinkingLevel ? { thinkingLevel: agyThinkingLevel } : {}) },
+          this.deps.assistantAgy,
+          captured,
+        );
       if (agent === "grok" && this.deps.assistantGrok)
         return new AssistantAcpSession(host, {
           accountId: settings.grokAccountId, loginGeneration: settings.grokVersion, model: settings.grokModel,
@@ -2998,6 +3020,7 @@ export class MoriAssistantService {
       imageCount: number;
     },
     effectiveSettings: MoriAssistantSettings = this.settings,
+    agyThinkingLevel?: string,
   ): Promise<{ effectivePrompt?: string; handoff?: PreparedContextHandoff }> {
     const custom = connection?.type === "custom";
     const accountId = connection?.type === "chatgpt" ? connection.accountId : undefined;
@@ -3007,6 +3030,7 @@ export class MoriAssistantService {
     const configuration = JSON.stringify([
       targetEndpoint.bindingKey,
       effectiveSettings.agyModel,
+      agyThinkingLevel,
       effectiveSettings.grokModel,
       effectiveSettings.name,
       effectiveSettings.roleTitle,
@@ -3120,7 +3144,7 @@ export class MoriAssistantService {
           },
         });
       };
-      const runtime = await this.createAssistantSession(host, effectiveSettings, undefined, this.store.filePath + "." + agent, captured);
+      const runtime = await this.createAssistantSession(host, effectiveSettings, undefined, this.store.filePath + "." + agent, captured, agyThinkingLevel);
       this.runtime = runtime;
       this.runtimeThread = threadId;
       this.runtimeConfiguration = configuration;
@@ -4205,6 +4229,12 @@ export class MoriAssistantService {
       const dispatchDefaults = await this.resolveTaskDispatchDefaults?.(projectPath, explicit);
       const { coreKind = "codex", providerId = "", modelId = "", accountId = "",
         antigravityAccountId = "", grokAccountId = "" } = { ...dispatchDefaults, ...explicit };
+      const dispatchReasoningEffort = !explicit.providerId && !explicit.modelId && !explicit.accountId
+        ? dispatchDefaults?.reasoningEffort
+        : undefined;
+      const dispatchAgyThinkingLevel = !explicit.modelId && !explicit.antigravityAccountId
+        ? dispatchDefaults?.antigravityThinkingLevel
+        : undefined;
 
       let config = this.deps.defaultRuntimeConfig(coreKind, projectPath);
       if (coreKind === "acp") {
@@ -4213,7 +4243,9 @@ export class MoriAssistantService {
             ...config,
             antigravityAccountId,
             ...(modelId ? { antigravityModelId: modelId } : {}),
+            ...(modelId && dispatchAgyThinkingLevel ? { antigravityThinkingLevel: dispatchAgyThinkingLevel } : {}),
           };
+          if (!modelId || !dispatchAgyThinkingLevel) delete config.antigravityThinkingLevel;
           delete config.grokAccountId;
           delete config.grokModelId;
         } else if (grokAccountId) {
@@ -4224,13 +4256,14 @@ export class MoriAssistantService {
           };
           delete config.antigravityAccountId;
           delete config.antigravityModelId;
+          delete config.antigravityThinkingLevel;
         } else if (modelId) {
           config = config.antigravityAccountId
             ? { ...config, antigravityModelId: modelId }
             : { ...config, grokModelId: modelId };
         }
       } else if (accountId) {
-        config = await this.bindWorkAccount(coreKind, config, accountId, providerId, modelId);
+        config = await this.bindWorkAccount(coreKind, config, accountId, providerId, modelId, dispatchReasoningEffort);
       } else if (modelId) {
         if (!providerId) throw new Error("指定模型时必须同时指定 providerId，请先读取模型配置。");
         config.mainAgentModelOverride = this.deps.resolveDispatchModel?.(providerId, modelId) ?? { providerId, modelId };
@@ -4476,6 +4509,7 @@ export class MoriAssistantService {
 
   private async bindWorkAccount(
     coreKind: CoreKind | undefined, config: ThreadRuntimeConfig, accountId: string, providerId = "", modelId = "",
+    reasoningEffort?: ThinkingEffort,
   ): Promise<ThreadRuntimeConfig> {
     if (coreKind !== "codex" || (providerId && providerId !== "openai"))
       throw new Error("指定 ChatGPT Login 账号需要使用 Codex 和 openai 供应商。");
@@ -4490,9 +4524,13 @@ export class MoriAssistantService {
     if (!service.listAccountChoicesReadonly().some(account => account.accountId === accountId && account.selectable))
       throw new Error("指定的 Codex 账号当前不可选，请查询账号列表。");
     const override = modelId ? undefined : resolveMainAgentModelOverrideForProvider(model.providerId, config.mainAgentModelOverride);
+    const nextMainModel = {
+      ...withCodexLoginAccount(model, accountId),
+      ...(reasoningEffort ? { thinkingEffort: reasoningEffort } : {}),
+    };
     const next = {
       ...config,
-      orchestrationSelection: { ...selection, mainModel: withCodexLoginAccount(model, accountId) },
+      orchestrationSelection: { ...selection, mainModel: nextMainModel },
     };
     if (override) next.mainAgentModelOverride = override.serviceTier === "ultrafast" ? { ...override, serviceTier: "default" } : override;
     else if (modelId) delete next.mainAgentModelOverride;

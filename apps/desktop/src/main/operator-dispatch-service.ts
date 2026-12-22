@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { BashReviewMode } from "../shared/bash-review-ui";
+import type { ThinkingEffort } from "../shared/ipc";
 import type { ChannelAddress, OutboundCardSpec } from "../shared/im-channel";
 import {
   DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
@@ -25,6 +26,8 @@ export interface DispatchStartThreadRequest {
   developmentMode?: "direct" | "isolated";
   providerId?: string;
   modelId?: string;
+  reasoningEffort?: ThinkingEffort;
+  antigravityThinkingLevel?: string;
   accountId?: string;
   antigravityAccountId?: string;
   grokAccountId?: string;
@@ -377,6 +380,8 @@ export class OperatorDispatchService {
           developmentMode: useWorktree ? "isolated" : "direct",
           ...(resolved.providerId ? { providerId: resolved.providerId } : {}),
           ...(resolved.modelId ? { modelId: resolved.modelId } : {}),
+          ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
+          ...(resolved.antigravityThinkingLevel ? { antigravityThinkingLevel: resolved.antigravityThinkingLevel } : {}),
           ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
           ...(resolved.antigravityAccountId ? { antigravityAccountId: resolved.antigravityAccountId } : {}),
           ...(resolved.grokAccountId ? { grokAccountId: resolved.grokAccountId } : {}),

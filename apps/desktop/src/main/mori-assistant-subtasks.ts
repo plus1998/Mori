@@ -27,6 +27,7 @@ export type WorkerBinding = Pick<
 > & {
   accountId?: string;
   generation?: string;
+  agyThinkingLevel?: string;
   profile?: string;
   recommended?: boolean;
   // Persist the dispatch-time ceiling. Old tasks and automatic rework keep their limited tools.

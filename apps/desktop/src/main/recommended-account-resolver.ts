@@ -3,6 +3,7 @@ import type {
   AntigravityModelCatalog,
   GrokAccountQuota,
   GrokModelOption,
+  ThinkingEffort,
 } from "../shared/ipc";
 import type { OpenAIAccountQuota } from "../shared/openai-account";
 import {
@@ -21,6 +22,10 @@ export interface ResolvedRecommendedAccount {
   provider: RecommendableProvider;
   accountId: string;
   modelId: string;
+  /** Optional Codex reasoning effort selected by the winning rule. */
+  reasoningEffort?: ThinkingEffort;
+  /** Optional Antigravity thinking level selected by the winning rule. */
+  thinkingLevel?: string;
   /** Login generation (Antigravity) or updatedAt version (Grok) for ACP binding validation. */
   generation?: string;
   /** Populated when higher-priority tiers or accounts were skipped. */
@@ -31,11 +36,21 @@ export interface RecommendedAccountSources {
   /** Selectable Codex ChatGPT Login account IDs. */
   listCodexAccountIds(): Promise<string[]> | string[];
   /** Query Codex quota + available non-hidden model IDs for an account. */
-  codex(id: string): Promise<{ quota: OpenAIAccountQuota; models: string[]; defaultModelId?: string }>;
+  codex(id: string): Promise<{
+    quota: OpenAIAccountQuota;
+    models: string[];
+    defaultModelId?: string;
+    /** Optional per-model supported reasoning efforts map for strict validation. */
+    modelReasoningEfforts?: Record<string, readonly string[]>;
+  }>;
   /** Connected Antigravity accounts with their current loginGeneration. */
   listAntigravityAccounts(): Promise<Array<{ id: string; generation: string }>> | Array<{ id: string; generation: string }>;
-  /** Query Antigravity quota + model catalog for an account. */
-  agy(id: string, generation: string): Promise<{ quota: AntigravityAccountQuota; catalog: AntigravityModelCatalog }>;
+  /** Query Antigravity quota + model catalog for an account (optionally scoped to modelId for thinkingLevels). */
+  agy(
+    id: string,
+    generation: string,
+    modelId?: string,
+  ): Promise<{ quota: AntigravityAccountQuota; catalog: AntigravityModelCatalog }>;
   /** Enabled Grok accounts with their current updatedAt version. */
   listGrokAccounts(): Promise<Array<{ id: string; generation: string }>> | Array<{ id: string; generation: string }>;
   /** Query Grok quota (returns undefined for API key accounts without quota). */
@@ -82,7 +97,7 @@ export async function selectRecommendedAccount(
       const probed = await Promise.all(
         availableIds.map(async (accountId, index) => {
           try {
-            const { quota, models, defaultModelId } = await sources.codex(accountId);
+            const { quota, models, defaultModelId, modelReasoningEfforts } = await sources.codex(accountId);
             const summary = codexDispatchQuota(quota);
             if (summary.blocked) throw new Error(summary.blocked);
             const modelId = rule.modelId
@@ -93,20 +108,43 @@ export async function selectRecommendedAccount(
             if (!modelId) {
               throw new Error(rule.modelId ? `模型 ${rule.modelId} 不可用` : "没有可用的 Codex 登录模型");
             }
-            return { accountId, modelId, quota: summary, index };
+            if (rule.reasoningEffort) {
+              const supported = modelReasoningEfforts?.[modelId];
+              if (!supported || !supported.includes(rule.reasoningEffort)) {
+                throw new Error(`模型 ${modelId} 不支持思考强度 ${rule.reasoningEffort}`);
+              }
+            }
+            return {
+              accountId,
+              modelId,
+              ...(rule.reasoningEffort ? { reasoningEffort: rule.reasoningEffort } : {}),
+              quota: summary,
+              index,
+            };
           } catch (error) {
             return { reason: `codex:${accountId} · ${errorText(error)}` };
           }
         }),
       );
       for (const item of probed) if ("reason" in item && item.reason) skipped.push(item.reason);
-      const ready = probed.filter((item): item is { accountId: string; modelId: string; quota: DispatchQuota; index: number } => "accountId" in item);
+      const ready = probed.filter(
+        (
+          item,
+        ): item is {
+          accountId: string;
+          modelId: string;
+          reasoningEffort?: ThinkingEffort;
+          quota: DispatchQuota;
+          index: number;
+        } => "accountId" in item,
+      );
       ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
       if (ready[0]) {
         return {
           provider: "codex",
           accountId: ready[0].accountId,
           modelId: ready[0].modelId,
+          ...(ready[0].reasoningEffort ? { reasoningEffort: ready[0].reasoningEffort } : {}),
           skipped,
         };
       }
@@ -124,7 +162,7 @@ export async function selectRecommendedAccount(
       const probed = await Promise.all(
         available.map(async (account, index) => {
           try {
-            const { quota, catalog } = await sources.agy(account.id, account.generation);
+            const { quota, catalog } = await sources.agy(account.id, account.generation, rule.modelId);
             const targetId = rule.modelId ?? catalog.modelId;
             const model = targetId
               ? catalog.models.find((m) => m.id === targetId)
@@ -132,9 +170,21 @@ export async function selectRecommendedAccount(
             if (!model) {
               throw new Error(rule.modelId ? `模型 ${rule.modelId} 不可用` : "没有可用的 Antigravity 模型");
             }
+            if (rule.thinkingLevel) {
+              if (!catalog.thinkingLevels.some((level) => level.value === rule.thinkingLevel)) {
+                throw new Error(`模型 ${model.id} 不支持思考强度 ${rule.thinkingLevel}`);
+              }
+            }
             const summary = agyDispatchQuota(quota, model);
             if (summary.blocked) throw new Error(summary.blocked);
-            return { accountId: account.id, generation: account.generation, modelId: model.id, quota: summary, index };
+            return {
+              accountId: account.id,
+              generation: account.generation,
+              modelId: model.id,
+              ...(rule.thinkingLevel ? { thinkingLevel: rule.thinkingLevel } : {}),
+              quota: summary,
+              index,
+            };
           } catch (error) {
             return { reason: `antigravity:${account.id} · ${errorText(error)}` };
           }
@@ -142,8 +192,16 @@ export async function selectRecommendedAccount(
       );
       for (const item of probed) if ("reason" in item && item.reason) skipped.push(item.reason);
       const ready = probed.filter(
-        (item): item is { accountId: string; generation: string; modelId: string; quota: DispatchQuota; index: number } =>
-          "accountId" in item,
+        (
+          item,
+        ): item is {
+          accountId: string;
+          generation: string;
+          modelId: string;
+          thinkingLevel?: string;
+          quota: DispatchQuota;
+          index: number;
+        } => "accountId" in item,
       );
       ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
       if (ready[0]) {
@@ -152,6 +210,7 @@ export async function selectRecommendedAccount(
           accountId: ready[0].accountId,
           generation: ready[0].generation,
           modelId: ready[0].modelId,
+          ...(ready[0].thinkingLevel ? { thinkingLevel: ready[0].thinkingLevel } : {}),
           skipped,
         };
       }

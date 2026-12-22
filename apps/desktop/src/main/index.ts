@@ -11227,11 +11227,21 @@ async function registerIpcHandlers(): Promise<void> {
     policy: import("../shared/recommended-accounts").RecommendedAccountPolicy,
     excluded?: ReadonlySet<string>,
   ) => {
-    let codexCatalog: Promise<string[]> | undefined;
+    let codexCatalog: Promise<{ models: string[]; modelReasoningEfforts: Record<string, readonly string[]> }> | undefined;
     const readCodexCatalog = () =>
       (codexCatalog ??= getCodexModelCatalogService()
         .listModels()
-        .then((models) => models.filter((m) => !m.hidden).map((m) => m.modelId)));
+        .then((models) => {
+          const visible = models.filter((m) => !m.hidden);
+          const modelReasoningEfforts: Record<string, readonly string[]> = {};
+          for (const model of visible) {
+            modelReasoningEfforts[model.modelId] = model.reasoningEfforts;
+          }
+          return {
+            models: visible.map((m) => m.modelId),
+            modelReasoningEfforts,
+          };
+        }));
     const defaultCodexRef = buildTaskRuntimeDefaults("codex", app.getPath("userData")).orchestrationSelection?.mainModel;
     const defaultCodexModelId = defaultCodexRef?.providerId === "openai" ? defaultCodexRef.modelId : undefined;
     return selectRecommendedAccount(
@@ -11243,18 +11253,23 @@ async function registerIpcHandlers(): Promise<void> {
         },
         codex: async (id) => {
           const service = await getOpenAIAccountService();
-          const [quota, models] = await Promise.all([service.queryQuota(id, "dispatch"), readCodexCatalog()]);
-          return { quota, models, ...(defaultCodexModelId ? { defaultModelId: defaultCodexModelId } : {}) };
+          const [quota, catalog] = await Promise.all([service.queryQuota(id, "dispatch"), readCodexCatalog()]);
+          return {
+            quota,
+            models: catalog.models,
+            modelReasoningEfforts: catalog.modelReasoningEfforts,
+            ...(defaultCodexModelId ? { defaultModelId: defaultCodexModelId } : {}),
+          };
         },
         listAntigravityAccounts: async () =>
           (await antigravityAccounts.list())
             .filter((a) => a.connected && Boolean(a.loginGeneration))
             .map((a) => ({ id: a.id, generation: a.loginGeneration! })),
-        agy: async (id, generation) => {
+        agy: async (id, generation, modelId) => {
           await antigravityAccounts.assertReady(id);
           const [quota, catalog] = await Promise.all([
             antigravityAccounts.queryQuota(id, "dispatch", generation),
-            listAntigravityCatalog(id),
+            listAntigravityCatalog(id, modelId),
           ]);
           await antigravityAccounts.assertThreadReady(id, generation);
           return { quota, catalog };
@@ -11297,10 +11312,13 @@ async function registerIpcHandlers(): Promise<void> {
       },
     } satisfies import("./mori-assistant-acp").AssistantGrokAccess,
     assistantAgy: {
-      validate: async ({ accountId, loginGeneration, model }) => {
+      validate: async ({ accountId, loginGeneration, model, thinkingLevel }) => {
         await antigravityAccounts.assertThreadReady(accountId, loginGeneration);
-        const catalog = await antigravityAccounts.listModels(accountId);
+        const catalog = await antigravityAccounts.listModels(accountId, thinkingLevel ? model : undefined);
         if (!catalog.models.some(item => item.id === model)) throw new Error("当前 Antigravity 账号不可使用所选模型。");
+        if (thinkingLevel && !catalog.thinkingLevels.some(level => level.value === thinkingLevel)) {
+          throw new Error(`当前 Antigravity 模型不支持思考强度 ${thinkingLevel}。`);
+        }
       },
       launch: async ({ accountId, loginGeneration }, colleagueHome) => {
         const route = await antigravityAccounts.proxyRoute(accountId);
@@ -11676,7 +11694,13 @@ async function registerIpcHandlers(): Promise<void> {
                 ...runtimeConfig,
                 antigravityAccountId: request.antigravityAccountId,
                 ...(request.modelId ? { antigravityModelId: request.modelId } : {}),
+                ...(request.modelId && request.antigravityThinkingLevel
+                  ? { antigravityThinkingLevel: request.antigravityThinkingLevel }
+                  : {}),
               };
+              if (!request.modelId || !request.antigravityThinkingLevel) {
+                delete runtimeConfig.antigravityThinkingLevel;
+              }
               delete runtimeConfig.grokAccountId;
               delete runtimeConfig.grokModelId;
             } else if (request.grokAccountId) {
@@ -11687,6 +11711,7 @@ async function registerIpcHandlers(): Promise<void> {
               };
               delete runtimeConfig.antigravityAccountId;
               delete runtimeConfig.antigravityModelId;
+              delete runtimeConfig.antigravityThinkingLevel;
             } else if (request.modelId) {
               runtimeConfig = runtimeConfig.antigravityAccountId
                 ? { ...runtimeConfig, antigravityModelId: request.modelId }
@@ -11702,8 +11727,13 @@ async function registerIpcHandlers(): Promise<void> {
                   ? { providerId: request.providerId, modelId: request.modelId }
                   : selection?.mainModel ?? runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
               if (!selection || targetModel?.providerId !== "openai") throw new Error("请为 Codex 登录账号选择可用模型。");
+              const nextMainModel = {
+                ...withCodexLoginAccount(targetModel, request.accountId),
+                ...(request.reasoningEffort ? { thinkingEffort: request.reasoningEffort } : {}),
+              };
               runtimeConfig.orchestrationSelection = {
-                ...selection, mainModel: withCodexLoginAccount(targetModel, request.accountId),
+                ...selection,
+                mainModel: nextMainModel,
               };
               delete runtimeConfig.mainAgentModelOverride;
             } else if (request.providerId && request.modelId) {

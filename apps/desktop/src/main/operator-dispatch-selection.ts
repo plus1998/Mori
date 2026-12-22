@@ -5,6 +5,7 @@ import {
   type OperatorDispatchDefaults,
   type ProjectProfileRecord,
 } from "../shared/im-operator";
+import type { ThinkingEffort } from "../shared/ipc";
 import { compareDispatchQuota, type DispatchQuota } from "../shared/operator-dispatch-quota";
 import type { RecommendedAccountPolicy } from "../shared/recommended-accounts";
 import type { ResolvedRecommendedAccount } from "./recommended-account-resolver";
@@ -14,7 +15,11 @@ export type DispatchProbe = (
   candidate: Candidate,
   projectPath: string,
 ) => Promise<{ candidate: Candidate; quota: DispatchQuota; resolveModel?: () => Promise<string> }>;
-export type DispatchSelection = OperatorDispatchDefaults & { skipped: string[] };
+export type DispatchSelection = OperatorDispatchDefaults & {
+  reasoningEffort?: ThinkingEffort;
+  antigravityThinkingLevel?: string;
+  skipped: string[];
+};
 
 export function recommendedToDispatchSelection(
   resolved: ResolvedRecommendedAccount,
@@ -26,6 +31,7 @@ export function recommendedToDispatchSelection(
       providerId: "openai",
       accountId: resolved.accountId,
       modelId: resolved.modelId,
+      ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
       bashReviewMode,
       skipped: resolved.skipped,
     };
@@ -35,6 +41,7 @@ export function recommendedToDispatchSelection(
       coreKind: "acp",
       antigravityAccountId: resolved.accountId,
       modelId: resolved.modelId,
+      ...(resolved.thinkingLevel ? { antigravityThinkingLevel: resolved.thinkingLevel } : {}),
       bashReviewMode,
       skipped: resolved.skipped,
     };

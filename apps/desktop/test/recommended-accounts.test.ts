@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  recommendedPolicySummary,
   validateRecommendedAccountPolicy,
 } from "../src/shared/recommended-accounts";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
@@ -340,4 +341,154 @@ test("operator dispatch defaults, policy validator, and OperatorStore persist re
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test("validates, resolves, and forwards per-provider reasoning effort / thinking level strictly", async () => {
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "codex", modelId: "gpt-6-luna", reasoningEffort: "high" }],
+    }).ok,
+  ).toBe(true);
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "antigravity", modelId: "gemini-pro", thinkingLevel: "high" }],
+    }).ok,
+  ).toBe(true);
+  // Reject missing modelId, wrong provider field, and Grok
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "codex", reasoningEffort: "high" }],
+    }).ok,
+  ).toBe(false);
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "antigravity", thinkingLevel: "high" }],
+    }).ok,
+  ).toBe(false);
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "codex", modelId: "gpt-6-luna", thinkingLevel: "high" }],
+    }).ok,
+  ).toBe(false);
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "antigravity", modelId: "gemini-pro", reasoningEffort: "high" }],
+    }).ok,
+  ).toBe(false);
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "grok", modelId: "grok-4", reasoningEffort: "high" }],
+    }).ok,
+  ).toBe(false);
+  expect(
+    validateRecommendedAccountPolicy({
+      providers: [{ provider: "grok", modelId: "grok-4", thinkingLevel: "high" }],
+    }).ok,
+  ).toBe(false);
+
+  expect(
+    recommendedPolicySummary({
+      providers: [
+        { provider: "codex", modelId: "gpt-6-luna", reasoningEffort: "high" },
+        { provider: "antigravity", modelId: "gemini-pro", thinkingLevel: "medium" },
+      ],
+    }),
+  ).toBe("Codex (ChatGPT) (gpt-6-luna · high) → Antigravity (gemini-pro · medium)");
+
+  // Codex passes reasoningEffort and skips unsupported effort cleanly to next tier
+  const pickedCodex = await selectRecommendedAccount(
+    { providers: [{ provider: "codex", modelId: "gpt-6-luna", reasoningEffort: "xhigh" }] },
+    baseSources({
+      codex: async () => ({
+        quota: codexQuota(80, 3600),
+        models: ["gpt-6-luna"],
+        modelReasoningEfforts: { "gpt-6-luna": ["low", "high", "xhigh"] },
+      }),
+    }),
+  );
+  expect(pickedCodex).toMatchObject({
+    provider: "codex",
+    modelId: "gpt-6-luna",
+    reasoningEffort: "xhigh",
+  });
+
+  const fellThroughToAgy = await selectRecommendedAccount(
+    {
+      providers: [
+        { provider: "codex", modelId: "gpt-6-luna", reasoningEffort: "max" },
+        { provider: "antigravity", modelId: "gemini-pro", thinkingLevel: "medium" },
+      ],
+    },
+    baseSources({
+      codex: async () => ({
+        quota: codexQuota(80, 3600),
+        models: ["gpt-6-luna"],
+        modelReasoningEfforts: { "gpt-6-luna": ["low", "high"] },
+      }),
+      agy: async (_id, _gen, modelId) => {
+        expect(modelId).toBe("gemini-pro");
+        return {
+          quota: agyQuota(0.8),
+          catalog: {
+            modelId: "gemini-pro",
+            models: [{ id: "gemini-pro", displayName: "Gemini Pro" }],
+            thinkingLevels: [
+              { value: "low", label: "Low" },
+              { value: "medium", label: "Medium" },
+            ],
+          },
+        };
+      },
+    }),
+  );
+  expect(fellThroughToAgy).toMatchObject({
+    provider: "antigravity",
+    modelId: "gemini-pro",
+    thinkingLevel: "medium",
+  });
+  expect(fellThroughToAgy.skipped.join(" ")).toContain("不支持思考强度 max");
+
+  const probe: DispatchProbe = async (candidate) => ({ candidate, quota: {} });
+  const dispatchSelCodex = await selectDispatch(
+    {
+      coreKind: "codex",
+      dispatchMode: "recommended",
+      recommendedAccounts: { providers: [{ provider: "codex", modelId: "gpt-6-luna", reasoningEffort: "high" }] },
+      bashReviewMode: "allow_all",
+    },
+    "/repo",
+    undefined,
+    probe,
+    {},
+    async () => ({
+      provider: "codex",
+      accountId: "c1",
+      modelId: "gpt-6-luna",
+      reasoningEffort: "high",
+      skipped: [],
+    }),
+  );
+  expect(dispatchSelCodex.reasoningEffort).toBe("high");
+
+  const dispatchSelAgy = await selectDispatch(
+    {
+      coreKind: "acp",
+      dispatchMode: "recommended",
+      recommendedAccounts: { providers: [{ provider: "antigravity", modelId: "gemini-pro", thinkingLevel: "medium" }] },
+      bashReviewMode: "allow_all",
+    },
+    "/repo",
+    undefined,
+    probe,
+    {},
+    async () => ({
+      provider: "antigravity",
+      accountId: "a1",
+      generation: "g1",
+      modelId: "gemini-pro",
+      thinkingLevel: "medium",
+      skipped: [],
+    }),
+  );
+  expect(dispatchSelAgy.antigravityThinkingLevel).toBe("medium");
 });

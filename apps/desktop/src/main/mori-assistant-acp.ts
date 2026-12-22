@@ -27,6 +27,7 @@ export interface AssistantAgyBinding {
   accountId: string;
   loginGeneration: string;
   model: string;
+  thinkingLevel?: string;
 }
 export interface AssistantGrokAccess {
   env(accountId: string, version: string): Promise<NodeJS.ProcessEnv>;
@@ -191,6 +192,7 @@ export class AssistantAcpSession implements AssistantSession {
       acpAgentId: grok ? "grok" : "antigravity",
       accountId: this.binding.accountId,
       model: this.binding.model,
+      ...(!grok && this.binding.thinkingLevel ? { thinkingLevel: this.binding.thinkingLevel } : {}),
       ...("env" in access
         ? { env: await access.env(this.binding.accountId, this.binding.loginGeneration) }
         : { prepareAntigravity: () => access.launch(this.binding, this.isolatedHome) }),

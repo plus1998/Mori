@@ -8,7 +8,7 @@ import {
   recommendedProviderLabel,
 } from "../shared/recommended-accounts";
 import { QUOTA_POOL_PROVIDER_ICONS } from "./quota-pool";
-import type { AntigravityAccountView, GrokApiKeyView } from "../shared/ipc";
+import type { AntigravityAccountView, GrokApiKeyView, ThinkingEffort } from "../shared/ipc";
 import type { OpenAIAccount } from "../shared/openai-account";
 import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
 
@@ -42,12 +42,20 @@ export function RecommendedAccountsEditor({
   const [codexAccounts, setCodexAccounts] = useState<SimpleAccount[]>([]);
   const [agyAccounts, setAgyAccounts] = useState<SimpleAccount[]>([]);
   const [grokAccounts, setGrokAccounts] = useState<SimpleAccount[]>([]);
-  const [codexModels, setCodexModels] = useState<Array<{ id: string; label: string }>>([]);
+  const [codexModels, setCodexModels] = useState<
+    Array<{ id: string; label: string; reasoningEfforts: string[]; defaultReasoningEffort?: string }>
+  >([]);
   const [agyModels, setAgyModels] = useState<Array<{ id: string; label: string }>>([]);
+  const [agyThinkingByModel, setAgyThinkingByModel] = useState<
+    Record<string, Array<{ value: string; label: string }>>
+  >({});
+  const [agyThinkingLoading, setAgyThinkingLoading] = useState(false);
+  const [agyThinkingError, setAgyThinkingError] = useState<string | null>(null);
   const [grokModels, setGrokModels] = useState<Array<{ id: string; label: string }>>([]);
   const [grokModelsLoading, setGrokModelsLoading] = useState(false);
 
   const selectedMap = new Map(value.providers.map((rule) => [rule.provider, rule]));
+  const agySelectedModelId = selectedMap.get("antigravity")?.modelId;
   const unselected = RECOMMENDABLE_PROVIDERS.filter((provider) => !selectedMap.has(provider));
 
   useEffect(() => {
@@ -164,7 +172,12 @@ export function RecommendedAccountsEditor({
         setCodexModels(
           catalog.models
             .filter((m) => !m.hidden)
-            .map((m) => ({ id: m.modelId, label: m.displayName || m.modelId })),
+            .map((m) => ({
+              id: m.modelId,
+              label: m.displayName || m.modelId,
+              reasoningEfforts: m.reasoningEfforts ?? [],
+              ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}),
+            })),
         );
       })
       .catch(() => {});
@@ -189,6 +202,42 @@ export function RecommendedAccountsEditor({
       live = false;
     };
   }, [expanded.antigravity, agyAccounts, agyModels.length]);
+
+  useEffect(() => {
+    const api = desktopApi();
+    const firstAgy = agyAccounts.find((a) => a.available);
+    if (
+      !expanded.antigravity ||
+      !api?.listAntigravityModels ||
+      !firstAgy ||
+      !agySelectedModelId ||
+      Object.hasOwn(agyThinkingByModel, agySelectedModelId)
+    ) {
+      return;
+    }
+    let live = true;
+    setAgyThinkingLoading(true);
+    setAgyThinkingError(null);
+    void api
+      .listAntigravityModels(firstAgy.id, agySelectedModelId)
+      .then((catalog) => {
+        if (!live) return;
+        setAgyThinkingByModel((prev) => ({
+          ...prev,
+          [agySelectedModelId]: catalog.thinkingLevels ?? [],
+        }));
+      })
+      .catch((error) => {
+        if (!live) return;
+        setAgyThinkingError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        if (live) setAgyThinkingLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [expanded.antigravity, agyAccounts, agySelectedModelId, agyThinkingByModel]);
 
   const accountsFor = (provider: RecommendableProvider): SimpleAccount[] =>
     provider === "codex" ? codexAccounts : provider === "antigravity" ? agyAccounts : grokAccounts;
@@ -219,19 +268,44 @@ export function RecommendedAccountsEditor({
     commit(next);
   };
 
-  const updateRule = (provider: RecommendableProvider, patch: Partial<RecommendedProviderRule>) => {
+  const updateRule = (
+    provider: RecommendableProvider,
+    patch: {
+      modelId?: string;
+      reasoningEffort?: ThinkingEffort | "";
+      thinkingLevel?: string;
+      accountIds?: string[];
+    },
+  ) => {
     commit(
       value.providers.map((rule) => {
         if (rule.provider !== provider) return rule;
+        const nextModelId = patch.modelId !== undefined ? patch.modelId : rule.modelId;
+        let nextReasoningEffort: ThinkingEffort | undefined =
+          patch.reasoningEffort !== undefined
+            ? patch.reasoningEffort || undefined
+            : rule.reasoningEffort;
+        let nextThinkingLevel: string | undefined =
+          patch.thinkingLevel !== undefined
+            ? patch.thinkingLevel || undefined
+            : rule.thinkingLevel;
+
+        if (patch.modelId !== undefined && patch.modelId !== (rule.modelId ?? "")) {
+          if (provider === "codex") {
+            const targetModel = codexModels.find((m) => m.id === nextModelId);
+            if (!nextModelId || !targetModel?.reasoningEfforts.includes(nextReasoningEffort ?? "")) {
+              nextReasoningEffort = undefined;
+            }
+          } else if (provider === "antigravity") {
+            nextThinkingLevel = undefined;
+          }
+        }
+
         const merged: RecommendedProviderRule = {
           provider: rule.provider,
-          ...(patch.modelId !== undefined
-            ? patch.modelId
-              ? { modelId: patch.modelId }
-              : {}
-            : rule.modelId
-              ? { modelId: rule.modelId }
-              : {}),
+          ...(nextModelId ? { modelId: nextModelId } : {}),
+          ...(provider === "codex" && nextReasoningEffort ? { reasoningEffort: nextReasoningEffort } : {}),
+          ...(provider === "antigravity" && nextThinkingLevel ? { thinkingLevel: nextThinkingLevel } : {}),
           ...(patch.accountIds !== undefined
             ? patch.accountIds.length
               ? { accountIds: patch.accountIds }
@@ -295,6 +369,8 @@ export function RecommendedAccountsEditor({
                 <strong className="mori-rec-name">{recommendedProviderLabel(rule.provider)}</strong>
                 <span className="mori-rec-summary">
                   {rule.modelId ? rule.modelId : t("默认模型")}
+                  {rule.provider === "codex" && rule.reasoningEffort ? ` · ${rule.reasoningEffort}` : ""}
+                  {rule.provider === "antigravity" && rule.thinkingLevel ? ` · ${rule.thinkingLevel}` : ""}
                   {" · "}
                   {subsetCount
                     ? `${t("已限定")} ${subsetCount} ${t("个账号")}`
@@ -377,6 +453,98 @@ export function RecommendedAccountsEditor({
                       ) : null}
                     </div>
                   </label>
+
+                  {rule.provider === "codex" ? (() => {
+                    const selectedModel = rule.modelId
+                      ? codexModels.find((m) => m.id === rule.modelId)
+                      : undefined;
+                    const efforts = selectedModel?.reasoningEfforts ?? [];
+                    const hasStaleEffort = Boolean(rule.reasoningEffort && !efforts.includes(rule.reasoningEffort));
+                    const effortDisabled = disabled || (!rule.modelId && !rule.reasoningEffort) || (Boolean(rule.modelId) && efforts.length === 0 && !hasStaleEffort);
+                    return (
+                      <label className="mori-rec-field">
+                        <span>{t("思考强度（留空则使用模型/工作流默认强度）")}</span>
+                        <SettingsSelect
+                          disabled={effortDisabled}
+                          value={rule.reasoningEffort ?? ""}
+                          onChange={(e) =>
+                            updateRule(rule.provider, {
+                              reasoningEffort: e.target.value as ThinkingEffort | "",
+                            })
+                          }
+                        >
+                          <option value="">
+                            {!rule.modelId && !rule.reasoningEffort
+                              ? t("请先指定模型后再设置思考强度")
+                              : rule.modelId && efforts.length === 0 && !hasStaleEffort
+                                ? t("当前模型未提供思考强度选项")
+                                : selectedModel?.defaultReasoningEffort
+                                  ? `${t("默认")} (${selectedModel.defaultReasoningEffort})`
+                                  : t("默认（使用模型/工作流默认强度）")}
+                          </option>
+                          {hasStaleEffort && rule.reasoningEffort ? (
+                            <option value={rule.reasoningEffort}>
+                              {rule.reasoningEffort} ({t("当前模型不支持或未加载")})
+                            </option>
+                          ) : null}
+                          {efforts.map((effort) => (
+                            <option key={effort} value={effort}>
+                              {effort}
+                            </option>
+                          ))}
+                        </SettingsSelect>
+                      </label>
+                    );
+                  })() : null}
+
+                  {rule.provider === "antigravity" ? (() => {
+                    const loaded = rule.modelId ? Object.hasOwn(agyThinkingByModel, rule.modelId) : false;
+                    const levels = rule.modelId ? (agyThinkingByModel[rule.modelId] ?? []) : [];
+                    const hasStaleLevel = Boolean(rule.thinkingLevel && !levels.some((l) => l.value === rule.thinkingLevel));
+                    const levelDisabled =
+                      disabled ||
+                      (!rule.modelId && !rule.thinkingLevel) ||
+                      (Boolean(rule.modelId) && agyThinkingLoading) ||
+                      (Boolean(rule.modelId) && loaded && levels.length === 0 && !hasStaleLevel);
+                    return (
+                      <label className="mori-rec-field">
+                        <span>{t("思考强度（留空则使用模型默认强度）")}</span>
+                        <SettingsSelect
+                          disabled={levelDisabled}
+                          value={rule.thinkingLevel ?? ""}
+                          onChange={(e) =>
+                            updateRule(rule.provider, { thinkingLevel: e.target.value })
+                          }
+                        >
+                          <option value="">
+                            {!rule.modelId && !rule.thinkingLevel
+                              ? t("请先指定模型后再设置思考强度")
+                              : agyThinkingLoading
+                                ? t("加载思考强度中…")
+                                : loaded && levels.length === 0 && !hasStaleLevel
+                                  ? t("当前模型未提供思考强度选项")
+                                  : t("默认（使用模型默认强度）")}
+                          </option>
+                          {hasStaleLevel && rule.thinkingLevel ? (
+                            <option value={rule.thinkingLevel}>
+                              {rule.thinkingLevel} ({t("当前模型不支持或未加载")})
+                            </option>
+                          ) : null}
+                          {levels.map((level) => (
+                            <option key={level.value} value={level.value}>
+                              {level.label}
+                            </option>
+                          ))}
+                        </SettingsSelect>
+                        {agyThinkingError ? (
+                          <span className="mori-muted" style={{ fontSize: 12 }}>
+                            {t("获取思考强度失败：")}
+                            {agyThinkingError}
+                          </span>
+                        ) : null}
+                      </label>
+                    );
+                  })() : null}
 
                   <div className="mori-rec-accounts-block">
                     <div className="mori-rec-accounts-head">
