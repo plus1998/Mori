@@ -73,7 +73,7 @@ export interface AssistantSessionHost {
 
 export const FEISHU_TURN_INSTRUCTIONS =
   "[Mori 本轮通道上下文] 跟进清单巡检按各事项的通知条件决定是否发回飞书，未触发的事项只记日志。" +
-  "直接收到飞书用户消息时，除非用户明确说明无需回复，否则必须主动调用 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 回复原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。桌面文字不会自动转发，只有工具返回成功后才能确认已发送。";
+  "直接收到飞书用户消息时，除非用户明确说明无需回复，否则必须主动调用 mori_im_send_message、mori_im_send_card、mori_im_send_image 或 mori_im_send_file 回复原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。桌面文字不会自动转发，只有工具返回成功后才能确认已发送。";
 
 export function assistantImageInstructions(messageId?: string) {
   if (!messageId) return "[Mori 图片] 本条消息的图片已附上。";

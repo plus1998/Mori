@@ -98,7 +98,12 @@ export class FeishuReplyDelivery {
 
   async call(name: string, args: Record<string, unknown>, invoke: (args: Record<string, unknown>) => Promise<unknown>) {
     this.checkTool(name);
-    if (name !== "mori_im_send_message" && name !== "mori_im_send_card" && name !== "mori_im_send_image") return invoke(args);
+    if (
+      name !== "mori_im_send_message" &&
+      name !== "mori_im_send_card" &&
+      name !== "mori_im_send_image" &&
+      name !== "mori_im_send_file"
+    ) return invoke(args);
     const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
     if (this.completing) {
       if (!this.matches(args) || (args.chatId && args.chatId !== this.destination.chatId) || args.platformUserId)

@@ -140,6 +140,7 @@ test("AGY 助理跳过全量 eagerMcpServers，仅为核心回复与派发工具
     "mori_im_send_message",
     "mori_im_send_card",
     "mori_im_send_image",
+    "mori_im_send_file",
     "mori_start_task",
     "mori_memory_search",
     "agent_browser_open",
@@ -216,6 +217,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
       expect(byName.get("mori_im_send_message")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_im_send_card")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_im_send_image")?._meta).toEqual({ "antigravity/alwaysLoad": true });
+      expect(byName.get("mori_im_send_file")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_start_task")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_memory_search")?._meta).toBeUndefined();
       expect(byName.get("agent_browser_open")?._meta).toBeUndefined();

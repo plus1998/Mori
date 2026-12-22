@@ -4317,7 +4317,10 @@ export class MoriAssistantService {
       const invoke = (toolName: string, input: Record<string, unknown>) => {
         if (
           knowledgeRefs.size &&
-          (toolName === "mori_im_send_message" || toolName === "mori_im_send_card" || toolName === "mori_im_send_image")
+          (toolName === "mori_im_send_message" ||
+            toolName === "mori_im_send_card" ||
+            toolName === "mori_im_send_image" ||
+            toolName === "mori_im_send_file")
         ) {
           const meta = imMeta;
           const samePrivateChat =
@@ -4333,7 +4336,7 @@ export class MoriAssistantService {
           if (
             toolName !== "mori_im_send_image" &&
             /【知识[:：]|kdoc_[0-9a-f-]+|[a-zA-Z]:\\Users\\|\/Users\//u.test(
-              String(input.text ?? input.markdownBody ?? ""),
+              String(toolName === "mori_im_send_file" ? input.fileName ?? "" : input.text ?? input.markdownBody ?? ""),
             )
           )
             throw new Error("对外回复请移除知识库内部编号和本机路径。");

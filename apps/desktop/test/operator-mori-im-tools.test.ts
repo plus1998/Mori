@@ -11,6 +11,7 @@ import type {
   IMChannelHandlers,
   NormalizedInboundMessage,
   OutboundCardSpec,
+  OutboundFileSource,
   OutboundImageSource,
   OutboundSendOptions,
   ReactionEmoji,
@@ -54,7 +55,8 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
   readonly sentTexts: Array<{ address: ChannelAddress; text: string; opts?: OutboundSendOptions }> = [];
   readonly sentCards: Array<{ address: ChannelAddress; card: OutboundCardSpec; opts?: OutboundSendOptions }> = [];
   readonly sentImages: Array<{ address: ChannelAddress; image: OutboundImageSource; opts?: OutboundSendOptions }> = [];
-  readonly sentDirects: Array<{ platformUserId: string; payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource } }> = [];
+  readonly sentFiles: Array<{ address: ChannelAddress; file: OutboundFileSource; opts?: OutboundSendOptions }> = [];
+  readonly sentDirects: Array<{ platformUserId: string; payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource } }> = [];
   readonly patchedCards: Array<{ cardMessageId: string; card: OutboundCardSpec }> = [];
   readonly recalledMessageIds: string[] = [];
   private handlers?: IMChannelHandlers;
@@ -104,15 +106,34 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
     this.sentImages.push({ address, image, ...(opts ? { opts } : {}) });
     return { messageId: `om_bot_img_${this.seq}`, imageKey: `img_v3_${this.seq}` };
   }
+  async sendFile(
+    address: ChannelAddress,
+    file: OutboundFileSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; fileKey: string; fileName: string }> {
+    this.seq += 1;
+    this.sentFiles.push({ address, file, ...(opts ? { opts } : {}) });
+    return {
+      messageId: `om_bot_file_${this.seq}`,
+      fileKey: `file_v3_${this.seq}`,
+      fileName: file.fileName ?? path.basename(file.path),
+    };
+  }
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
-  ): Promise<{ messageId: string; imageKey?: string }> {
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+  ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
     this.seq += 1;
     this.sentDirects.push({ platformUserId, payload });
     return {
       messageId: `om_bot_dm_${this.seq}`,
       ...(payload.image ? { imageKey: `img_v3_dm_${this.seq}` } : {}),
+      ...(payload.file
+        ? {
+            fileKey: `file_v3_dm_${this.seq}`,
+            fileName: payload.file.fileName ?? path.basename(payload.file.path),
+          }
+        : {}),
     };
   }
   async patchCard(cardMessageId: string, card: OutboundCardSpec): Promise<void> {
@@ -428,6 +449,45 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
         }),
       ).rejects.toThrow(/只能提供其中之一/);
 
+      // Send file (.xlsx) to group reply (inherits topic flag) and direct DM
+      const fileRes = (await host.executeMoriImTool("mori_im_send_file", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        chatId: "oc_dev_group",
+        chatType: "group",
+        replyToMessageId: "om_topic_msg_1",
+        filePath: "/tmp/q4-summary.xlsx",
+        fileName: "Q4汇总表.xlsx",
+      })) as { sent: boolean; messageId: string; fileKey?: string; fileName?: string };
+      expect(fileRes.sent).toBe(true);
+      expect(fileRes.messageId).toBe("om_bot_file_6");
+      expect(fileRes.fileKey).toBe("file_v3_6");
+      expect(fileRes.fileName).toBe("Q4汇总表.xlsx");
+      expect(mockAdapter.sentFiles[0]).toMatchObject({
+        address: { chatId: "oc_dev_group", replyToMessageId: "om_topic_msg_1" },
+        file: { path: "/tmp/q4-summary.xlsx", fileName: "Q4汇总表.xlsx" },
+        opts: { replyInThread: true },
+      });
+
+      const dmFileRes = (await host.executeMoriImTool("mori_im_send_file", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_alice",
+        filePath: "/tmp/report.csv",
+      })) as { sent: boolean; messageId: string; fileKey?: string; fileName?: string };
+      expect(dmFileRes.sent).toBe(true);
+      expect(dmFileRes.fileKey).toBe("file_v3_dm_7");
+      expect(dmFileRes.fileName).toBe("report.csv");
+      expect(mockAdapter.sentDirects[1]).toEqual({
+        platformUserId: "ou_alice",
+        payload: { file: { path: "/tmp/report.csv" } },
+      });
+
+      await expect(
+        host.executeMoriImTool("mori_im_send_file", {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          chatId: "oc_dev_group",
+        }),
+      ).rejects.toThrow(/filePath/);
+
       // Recall the first text message
       const recallRes = (await host.executeMoriImTool("mori_im_recall_message", {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
@@ -450,6 +510,9 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       const sentImageItem = recent.outbound.find((m) => m.platformMessageId === "om_bot_img_4");
       expect(sentImageItem?.msgType).toBe("image");
       expect(sentImageItem?.contentPreview).toBe("[图片] release-chart.png");
+      const sentFileItem = recent.outbound.find((m) => m.platformMessageId === "om_bot_file_6");
+      expect(sentFileItem?.msgType).toBe("file");
+      expect(sentFileItem?.contentPreview).toBe("[文件] Q4汇总表.xlsx");
     } finally {
       await host.close();
     }

@@ -1457,7 +1457,7 @@ export class OperatorHost {
       entries.push({
         ts,
         tsLabel: label,
-        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : out.msgType === "image" ? "图片" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : out.msgType === "image" ? "图片" : out.msgType === "file" ? "文件" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
       });
     }
 
@@ -2642,6 +2642,58 @@ export class OperatorHost {
         channelId,
         messageId: res.messageId,
         ...(res.imageKey ? { imageKey: res.imageKey } : {}),
+        chatId,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+      };
+    }
+
+    if (name === "mori_im_send_file") {
+      const filePath = str("filePath");
+      const fileName = str("fileName");
+      if (!filePath) {
+        throw markFeishuReplyNotDispatched(new Error("发送文件失败：请提供 filePath（本地文件绝对路径）。"));
+      }
+      const file = {
+        path: filePath,
+        ...(fileName ? { fileName } : {}),
+      };
+      const replyToMessageId = str("replyToMessageId");
+      const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
+      const platformUserId = str("platformUserId");
+      const chatId = str("chatId");
+
+      if (platformUserId && !chatId && !replyToMessageId) {
+        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { file });
+        return {
+          sent: true,
+          channelId,
+          messageId: res.messageId,
+          ...(res.fileKey ? { fileKey: res.fileKey } : {}),
+          ...(res.fileName ? { fileName: res.fileName } : {}),
+          target: { platformUserId },
+        };
+      }
+
+      if (!chatId && !replyToMessageId) {
+        throw markFeishuReplyNotDispatched(new Error("发送文件失败：请提供 chatId、replyToMessageId 或 platformUserId。"));
+      }
+
+      const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
+      const address: ChannelAddress = {
+        channelId,
+        platform: channel.platform,
+        chatType,
+        chatId,
+        threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+      };
+      const res = await this.registry.sendFile(address, file, { replyInThread });
+      return {
+        sent: true,
+        channelId,
+        messageId: res.messageId,
+        ...(res.fileKey ? { fileKey: res.fileKey } : {}),
+        ...(res.fileName ? { fileName: res.fileName } : {}),
         chatId,
         ...(replyToMessageId ? { replyToMessageId } : {}),
       };

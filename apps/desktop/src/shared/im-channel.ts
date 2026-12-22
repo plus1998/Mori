@@ -111,6 +111,13 @@ export interface OutboundImageSource {
   url?: string;
 }
 
+export interface OutboundFileSource {
+  /** Absolute local file path. */
+  path: string;
+  /** Optional display file name shown in IM (defaults to basename of path). */
+  fileName?: string;
+}
+
 export interface CardActionResponse {
   toast?: {
     type: "info" | "success" | "warning" | "error";
@@ -211,12 +218,17 @@ export interface IMChannelAdapter {
     image: OutboundImageSource,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; imageKey?: string }>;
+  sendFile?(
+    address: ChannelAddress,
+    file: OutboundFileSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; fileKey?: string; fileName?: string }>;
   patchCard?(cardMessageId: string, card: OutboundCardSpec): Promise<void>;
   recallMessage?(messageId: string): Promise<void>;
   sendDirectToUser?(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
-  ): Promise<{ messageId: string; imageKey?: string }>;
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+  ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }>;
   syncMembers?(): Promise<MemberSyncResult>;
   listChats?(): Promise<ChannelChatSummary[]>;
   getChat?(chatId: string): Promise<ChannelChatSummary | undefined>;

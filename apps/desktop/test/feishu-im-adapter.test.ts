@@ -6,6 +6,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import {
   buildFeishuCardJson,
+  checkSensitiveCredentialFilePath,
   createRedactedFeishuLogger,
   detectFeishuBotMention,
   FeishuIMAdapter,
@@ -13,6 +14,7 @@ import {
   parseFeishuCardText,
   parseFeishuMessageContent,
   redactFeishuLogValue,
+  resolveFeishuFileType,
 } from "../src/main/feishu-im-adapter";
 
 describe("feishu-im-adapter utilities", () => {
@@ -718,6 +720,257 @@ describe("Feishu outbound message formatting", () => {
       let sendErr: unknown;
       try {
         await adapter.sendImage(address, { path: pngPath });
+      } catch (err) {
+        sendErr = err;
+      }
+      expect(sendErr).toBeInstanceOf(Error);
+      expect(isFeishuReplyNotDispatchedError(sendErr)).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("maps file extensions to Feishu file_type and blocks sensitive credential paths", () => {
+    expect(resolveFeishuFileType("report.xlsx")).toBe("xls");
+    expect(resolveFeishuFileType("legacy.XLS")).toBe("xls");
+    expect(resolveFeishuFileType("brief.docx")).toBe("doc");
+    expect(resolveFeishuFileType("brief.doc")).toBe("doc");
+    expect(resolveFeishuFileType("deck.pptx")).toBe("ppt");
+    expect(resolveFeishuFileType("deck.ppt")).toBe("ppt");
+    expect(resolveFeishuFileType("invoice.pdf")).toBe("pdf");
+    expect(resolveFeishuFileType("data.csv")).toBe("stream");
+    expect(resolveFeishuFileType("archive.zip")).toBe("stream");
+    expect(resolveFeishuFileType("clip.mp4")).toBe("stream");
+    expect(resolveFeishuFileType("voice.opus")).toBe("stream");
+    expect(resolveFeishuFileType("README")).toBe("stream");
+
+    for (const blocked of [
+      "/Users/demo/.ssh/id_rsa",
+      "/Users/demo/.ssh/config",
+      "/Users/demo/.aws/credentials",
+      "/Users/demo/.gnupg/secring.gpg",
+      "/Users/demo/.docker/config.json",
+      "/Users/demo/project/.env",
+      "/Users/demo/project/.env.production",
+      "/Users/demo/project/certs/server.key",
+      "/Users/demo/project/certs/priv.pem",
+      "/Users/demo/project/certs/cert.p12",
+      "/Users/demo/project/certs/cert.pfx",
+      "/Users/demo/project/credentials.json",
+      "/Users/demo/project/service-account-prod.json",
+      "/Users/demo/project/client_secret_123.json",
+      "/Users/demo/project/secrets.yaml",
+      "/Users/demo/project/terraform.tfstate",
+      "/Users/demo/project/prod.tfvars",
+      "/Users/demo/project/id_ed25519",
+      "/Users/demo/project/.npmrc",
+      "/Users/demo/project/.git-credentials",
+    ]) {
+      expect(checkSensitiveCredentialFilePath(blocked)).toBeTruthy();
+    }
+
+    for (const allowed of [
+      "/Users/demo/project/report.xlsx",
+      "/Users/demo/project/.env.example",
+      "/Users/demo/project/.env.template",
+      "/Users/demo/project/public/id_rsa.pub",
+      "/Users/demo/project/data/export.csv",
+      "/Users/demo/project/docs/design.pdf",
+      "/Users/demo/project/bundle.zip",
+      "/Users/plus/Desktop/notes.txt",
+    ]) {
+      expect(checkSensitiveCredentialFilePath(allowed)).toBeUndefined();
+    }
+  });
+
+  test("uploads arbitrary non-secret files via im.v1.file.create, blocks secrets/symlinks/key content, and sends msg_type=file", async () => {
+    const adapter = new FeishuIMAdapter({
+      channelId: "feishu:test",
+      appId: "cli_test",
+      appSecret: "sec_test",
+      domain: "feishu",
+    });
+
+    const sent: Array<Record<string, unknown>> = [];
+    (adapter as unknown as {
+      client: {
+        im: {
+          v1: {
+            message: {
+              create: (req: { data: Record<string, unknown> }) => Promise<{ data: { message_id: string } }>;
+              reply: (req: { data: Record<string, unknown> }) => Promise<{ data: { message_id: string } }>;
+            };
+          };
+        };
+      };
+    }).client.im.v1.message = {
+      create: async ({ data }) => {
+        sent.push(data);
+        return { data: { message_id: `om_file_${sent.length}` } };
+      },
+      reply: async ({ data }) => {
+        sent.push(data);
+        return { data: { message_id: `om_file_reply_${sent.length}` } };
+      },
+    };
+
+    const address = {
+      channelId: "feishu:test",
+      platform: "feishu" as const,
+      chatType: "group" as const,
+      chatId: "oc_test",
+      threadKey: "om_1",
+    };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-send-file-"));
+    const xlsxPath = path.join(tmpDir, "sales.xlsx");
+    const csvPath = path.join(tmpDir, "metrics.csv");
+    const emptyPath = path.join(tmpDir, "empty.xlsx");
+    const envPath = path.join(tmpDir, ".env");
+    const symlinkToEnvPath = path.join(tmpDir, "innocent.txt");
+    const disguisedKeyPath = path.join(tmpDir, "notes.txt");
+    const xlsxBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00]);
+    fs.writeFileSync(xlsxPath, xlsxBytes);
+    fs.writeFileSync(csvPath, "a,b\n1,2\n");
+    fs.writeFileSync(emptyPath, Buffer.alloc(0));
+    fs.writeFileSync(envPath, "API_KEY=demo-value\n");
+    fs.symlinkSync(envPath, symlinkToEnvPath);
+    fs.writeFileSync(
+      disguisedKeyPath,
+      ["-----BEGIN " + "OPENSSH PRIVATE KEY-----", "dummy-body", "-----END " + "OPENSSH PRIVATE KEY-----"].join("\n"),
+    );
+
+    try {
+      const uploaded: Array<{ file_type: string; file_name: string; bytes: Buffer }> = [];
+      const fakeFileApi = (adapter as unknown as {
+        client: {
+          im: {
+            v1: {
+              file: {
+                create: (req: { data: { file_type: string; file_name: string; file: Readable } }) => Promise<unknown>;
+              };
+            };
+          };
+        };
+      }).client.im.v1.file;
+
+      fakeFileApi.create = async ({ data }) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of data.file) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+        }
+        uploaded.push({
+          file_type: data.file_type,
+          file_name: data.file_name,
+          bytes: Buffer.concat(chunks),
+        });
+        return { file_key: `file_v3_uploaded_${uploaded.length}` };
+      };
+
+      // 1. Send .xlsx to group chat
+      const chatRes = await adapter.sendFile(address, { path: xlsxPath });
+      expect(chatRes).toEqual({
+        messageId: "om_file_1",
+        fileKey: "file_v3_uploaded_1",
+        fileName: "sales.xlsx",
+      });
+      expect(uploaded[0]?.file_type).toBe("xls");
+      expect(uploaded[0]?.file_name).toBe("sales.xlsx");
+      expect(uploaded[0]?.bytes.equals(xlsxBytes)).toBe(true);
+      expect(sent[0]).toEqual({
+        receive_id: "oc_test",
+        msg_type: "file",
+        content: JSON.stringify({ file_key: "file_v3_uploaded_1" }),
+      });
+
+      // 2. Reply with .csv in thread -> retries reply_in_thread=false on 230072
+      const fakeMsgApi = (adapter as unknown as {
+        client: { im: { v1: { message: { reply: (req: { data: Record<string, unknown> }) => Promise<unknown> } } } };
+      }).client.im.v1.message;
+      const origReply = fakeMsgApi.reply;
+      let replyCall = 0;
+      fakeMsgApi.reply = async (req) => {
+        replyCall += 1;
+        sent.push(req.data);
+        if (replyCall === 1) {
+          throw { response: { status: 400, data: { code: 230072, msg: "not support reply in thread" } } };
+        }
+        return { data: { message_id: "om_file_reply_fallback" } };
+      };
+      const replyRes = await adapter.sendFile(
+        { ...address, replyToMessageId: "om_parent", inThread: true },
+        { path: csvPath, fileName: "daily-metrics.csv" },
+      );
+      fakeMsgApi.reply = origReply;
+      expect(replyRes).toEqual({
+        messageId: "om_file_reply_fallback",
+        fileKey: "file_v3_uploaded_2",
+        fileName: "daily-metrics.csv",
+      });
+      expect(uploaded[1]?.file_type).toBe("stream");
+      expect(uploaded[1]?.file_name).toBe("daily-metrics.csv");
+      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true, false]);
+
+      // 3. Direct message file to user
+      const dmRes = await adapter.sendDirectToUser("ou_target", { file: { path: xlsxPath } });
+      expect(dmRes).toEqual({
+        messageId: "om_file_4",
+        fileKey: "file_v3_uploaded_3",
+        fileName: "sales.xlsx",
+      });
+      expect(sent[3]).toEqual({
+        receive_id: "ou_target",
+        msg_type: "file",
+        content: JSON.stringify({ file_key: "file_v3_uploaded_3" }),
+      });
+
+      // 4. Local validation & secret blocks are marked pre-dispatch and never upload
+      const beforeBlockedCount = uploaded.length;
+      for (const bad of [
+        { path: "relative/sales.xlsx" },
+        { path: emptyPath },
+        { path: xlsxPath, fileName: "../evil.xlsx" },
+        { path: envPath },
+        { path: symlinkToEnvPath },
+        { path: disguisedKeyPath },
+        { path: xlsxPath, fileName: "id_rsa" },
+      ]) {
+        let caught: unknown;
+        try {
+          await adapter.sendFile(address, bad);
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect(isFeishuReplyNotDispatchedError(caught)).toBe(true);
+      }
+      expect(uploaded.length).toBe(beforeBlockedCount);
+
+      // 5. Missing im:resource permission error is surfaced honestly and marked as pre-dispatch
+      fakeFileApi.create = async () => {
+        throw { response: { status: 400, data: { code: 99991672, msg: "Access denied: im:resource required" } } };
+      };
+      let permErr: unknown;
+      try {
+        await adapter.sendFile(address, { path: xlsxPath });
+      } catch (err) {
+        permErr = err;
+      }
+      expect(permErr).toBeInstanceOf(Error);
+      expect((permErr as Error).message).toMatch(/im:resource/);
+      expect(isFeishuReplyNotDispatchedError(permErr)).toBe(true);
+
+      // 6. Failure during message.create after upload succeeds is NOT pre-dispatch (delivery uncertain)
+      fakeFileApi.create = async () => ({ file_key: "file_v3_after_upload" });
+      const msgApi = (adapter as unknown as {
+        client: { im: { v1: { message: { create: () => Promise<unknown> } } } };
+      }).client.im.v1.message;
+      msgApi.create = async () => {
+        throw new Error("socket hang up");
+      };
+      let sendErr: unknown;
+      try {
+        await adapter.sendFile(address, { path: xlsxPath });
       } catch (err) {
         sendErr = err;
       }

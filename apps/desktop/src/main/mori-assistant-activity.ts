@@ -36,6 +36,7 @@ export const MORI_TOOL_ACTIVITIES: Record<string, string> = {
   mori_im_send_message: "正在通过 IM 机器人发送消息",
   mori_im_send_card: "正在通过 IM 机器人发送卡片",
   mori_im_send_image: "正在通过 IM 机器人发送图片",
+  mori_im_send_file: "正在通过 IM 机器人发送文件",
   mori_im_update_card: "正在更新 IM 交互卡片",
   mori_im_recall_message: "正在撤回 IM 消息",
   mori_im_list_pending_approvals: "正在查询待审批请求与请示",

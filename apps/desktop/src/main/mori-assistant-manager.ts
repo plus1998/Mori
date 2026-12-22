@@ -530,7 +530,7 @@ export class MoriAssistantManager {
           "[来自 IM 机器人的主人消息]",
           `通道上下文：${JSON.stringify(imContext)}`,
           "重要提醒（必读）：这条消息来自飞书，主人正在飞书里等待你的回复。收到表情（Get）不能代替回复，绝不会把你输出的桌面端文字自动转发回飞书！",
-          `回复要求：除非主人明确说无需在飞书回复，否则请务必主动调用 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 将回复发回飞书（推荐传 channelId="${message.channelId}"、chatId="${message.address.chatId}"、chatType="${message.address.chatType}"、replyToMessageId="${message.platformMessageId}"，${message.address.inThread ? "原消息在话题内，请传 replyInThread=true 回复在原话题里" : "原消息在群/私聊主消息流内，请勿主动创建话题，留空或传 replyInThread=false 直接回复"}；如需更新/撤回卡片可用 mori_im_update_card / mori_im_recall_message），发送成功后再在桌面端做简短记录。`,
+          `回复要求：除非主人明确说无需在飞书回复，否则请务必主动调用 mori_im_send_message、mori_im_send_card、mori_im_send_image 或 mori_im_send_file 将回复发回飞书（推荐传 channelId="${message.channelId}"、chatId="${message.address.chatId}"、chatType="${message.address.chatType}"、replyToMessageId="${message.platformMessageId}"，${message.address.inThread ? "原消息在话题内，请传 replyInThread=true 回复在原话题里" : "原消息在群/私聊主消息流内，请勿主动创建话题，留空或传 replyInThread=false 直接回复"}；如需更新/撤回卡片可用 mori_im_update_card / mori_im_recall_message），发送成功后再在桌面端做简短记录。`,
           ...(message.platform === "feishu" && !requestsNoFeishuReply(batch.combinedText) ? [
             "遇到「卡了吗」「不回答了😂」等催问，结合本会话未答问题和实际执行记录，先用 mori_im_send_message 简短说明当前在做什么、卡在哪里或还没开始。状态未知就说尚未确认，不要猜测或重复派发。只问进度时这句就是答复。",
             "需要你亲自多步排查或长时间等待时，在耗时操作前用 mori_im_send_message 发一句具体要查什么，传 progressOnly=true。已有接单通知时不要重复。继续处理，最后另发结论或阻塞原因，最终答复不要传 progressOnly=true。能直接回答就一次说清。",

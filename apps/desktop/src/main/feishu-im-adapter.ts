@@ -31,6 +31,7 @@ import type {
   NormalizedInboundAttachment,
   NormalizedInboundMessage,
   OutboundCardSpec,
+  OutboundFileSource,
   OutboundImageSource,
   OutboundMention,
   OutboundSendOptions,
@@ -804,6 +805,273 @@ export async function formatFeishuMergeForwardMessages(input: {
 }
 
 export const FEISHU_IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+export const FEISHU_FILE_UPLOAD_MAX_BYTES = 30 * 1024 * 1024;
+
+export type FeishuUploadFileType = "opus" | "mp4" | "pdf" | "doc" | "xls" | "ppt" | "stream";
+
+export function resolveFeishuFileType(fileName: string): FeishuUploadFileType {
+  const ext = path.extname(fileName).toLowerCase();
+  switch (ext) {
+    case ".pdf":
+      return "pdf";
+    case ".doc":
+    case ".docx":
+      return "doc";
+    case ".xls":
+    case ".xlsx":
+      return "xls";
+    case ".ppt":
+    case ".pptx":
+      return "ppt";
+    default:
+      // Upload all other formats (including csv/txt/md/json/zip/mp4/opus/code) as binary stream
+      // so Feishu delivers them as downloadable `file` attachments without media duration requirements.
+      return "stream";
+  }
+}
+
+const SENSITIVE_DIR_SEGMENTS = new Set([
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".azure",
+  ".kube",
+  ".password-store",
+]);
+
+const SENSITIVE_NESTED_DIRS = [
+  "/.config/gcloud/",
+  "/.config/gh/",
+];
+
+const SENSITIVE_EXACT_FILENAMES = new Set([
+  ".npmrc",
+  ".pypirc",
+  ".netrc",
+  "_netrc",
+  ".git-credentials",
+  ".pgpass",
+  ".my.cnf",
+  ".htpasswd",
+  "authorized_keys",
+  "known_hosts",
+  "credentials",
+  "credentials.json",
+  "credentials.yaml",
+  "credentials.yml",
+  "credentials.toml",
+  "credentials.ini",
+  "secrets.json",
+  "secrets.yaml",
+  "secrets.yml",
+  "secrets.toml",
+  "secret.json",
+  "secret.yaml",
+  "secret.yml",
+  "secret.toml",
+  "service-account.json",
+  "service_account.json",
+  "client_secret.json",
+  "client_secrets.json",
+  "kubeconfig",
+  "terraform.tfstate",
+  "terraform.tfvars",
+  "master.key",
+  "private.key",
+  "server.key",
+  "ca.key",
+  "jwt.key",
+]);
+
+const SENSITIVE_FILE_EXTENSIONS = new Set([
+  ".pem",
+  ".key",
+  ".p12",
+  ".pfx",
+  ".jks",
+  ".keystore",
+  ".ppk",
+  ".kdbx",
+  ".kdb",
+  ".ovpn",
+  ".tfstate",
+  ".tfvars",
+  ".gpg",
+  ".pgp",
+]);
+
+const ALLOWED_ENV_TEMPLATE_FILENAMES = new Set([
+  ".env.example",
+  ".env.sample",
+  ".env.template",
+  ".env.dist",
+]);
+
+function checkSensitiveFileName(baseName: string): string | undefined {
+  const lower = baseName.toLowerCase();
+  if (!lower) return undefined;
+
+  if (lower === ".env" || (lower.startsWith(".env.") && !ALLOWED_ENV_TEMPLATE_FILENAMES.has(lower))) {
+    return "环境变量凭据文件（.env）";
+  }
+  if (SENSITIVE_EXACT_FILENAMES.has(lower)) {
+    return `凭据或密钥文件（${baseName}）`;
+  }
+  if (/^(?:id_rsa|id_dsa|id_ecdsa|id_ed25519|id_xmss|id_ecdsa_sk|id_ed25519_sk)(?:$|[._-])/.test(lower) && !lower.endsWith(".pub")) {
+    return `SSH 私钥文件（${baseName}）`;
+  }
+  if (/^(?:service[-_]account|client[-_]secrets?).*\.json$/.test(lower)) {
+    return `服务账号或 OAuth 凭据文件（${baseName}）`;
+  }
+  if (/\.tfstate(?:\.|$)/.test(lower) || /\.tfvars(?:\.json)?$/.test(lower)) {
+    return `Terraform 状态或凭据变量文件（${baseName}）`;
+  }
+  const ext = path.extname(lower);
+  if (SENSITIVE_FILE_EXTENSIONS.has(ext)) {
+    return `密钥或证书私钥文件（${ext}）`;
+  }
+  return undefined;
+}
+
+export function checkSensitiveCredentialFilePath(filePath: string): string | undefined {
+  const normalized = filePath.replace(/\\/g, "/");
+  const lowerPath = normalized.toLowerCase();
+  const segments = lowerPath.split("/").filter(Boolean);
+  for (const segment of segments.slice(0, -1)) {
+    if (SENSITIVE_DIR_SEGMENTS.has(segment)) {
+      return `位于敏感凭据目录（${segment}）`;
+    }
+  }
+  for (const nested of SENSITIVE_NESTED_DIRS) {
+    if (lowerPath.includes(nested)) {
+      return `位于敏感凭据目录（${nested.slice(1, -1)}）`;
+    }
+  }
+  if (lowerPath.includes("/.docker/config.json")) {
+    return "Docker 登录凭据文件（.docker/config.json）";
+  }
+  return checkSensitiveFileName(path.basename(normalized));
+}
+
+const PRIVATE_KEY_CONTENT_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
+const PUTTY_PRIVATE_KEY_RE = /^PuTTY-User-Key-File-\d+:/m;
+const AWS_CREDENTIALS_RE = /\[(?:default|aws_[a-z0-9_]+)\][\s\S]{0,256}aws_secret_access_key\s*=/i;
+
+function detectSensitiveCredentialContent(bytes: Buffer): string | undefined {
+  if (bytes.length === 0) return undefined;
+  const text = bytes.toString("latin1");
+  if (PRIVATE_KEY_CONTENT_RE.test(text)) {
+    return "文件内容包含私钥块（PRIVATE KEY）";
+  }
+  if (PUTTY_PRIVATE_KEY_RE.test(text)) {
+    return "文件内容包含 PuTTY 私钥";
+  }
+  if (AWS_CREDENTIALS_RE.test(text)) {
+    return "文件内容包含 AWS 密钥凭据";
+  }
+  return undefined;
+}
+
+function validateFeishuDisplayFileName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) {
+    throw new Error("发送飞书文件失败：文件名不能为空。");
+  }
+  if (trimmed === "." || trimmed === "..") {
+    throw new Error("发送飞书文件失败：文件名不合法。");
+  }
+  if (/[/\\\0\r\n]/.test(trimmed)) {
+    throw new Error("发送飞书文件失败：fileName 不能包含路径分隔符或控制字符。");
+  }
+  return trimmed;
+}
+
+async function prepareFeishuOutboundFileStream(
+  source: OutboundFileSource,
+): Promise<{ stream: Readable; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void }> {
+  const localPath = source.path?.trim() || "";
+  if (!localPath) {
+    throw new Error("发送飞书文件失败：请提供本地文件绝对路径（filePath）。");
+  }
+  if (!path.isAbsolute(localPath)) {
+    throw new Error("发送飞书文件失败：filePath 必须是绝对路径。");
+  }
+
+  const resolvedInputPath = path.resolve(localPath);
+  const inputPathBlock = checkSensitiveCredentialFilePath(resolvedInputPath);
+  if (inputPathBlock) {
+    throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${inputPathBlock}）。`);
+  }
+
+  const fileName = source.fileName !== undefined
+    ? validateFeishuDisplayFileName(source.fileName)
+    : validateFeishuDisplayFileName(path.basename(resolvedInputPath));
+  const displayNameBlock = checkSensitiveFileName(fileName);
+  if (displayNameBlock) {
+    throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${displayNameBlock}）。`);
+  }
+
+  let canonicalPath: string;
+  try {
+    canonicalPath = await fsp.realpath(resolvedInputPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      throw new Error(`发送飞书文件失败：找不到文件（${fileName}）。`);
+    }
+    throw new Error(`发送飞书文件失败：无法访问文件（${error instanceof Error ? error.message : String(error)}）。`);
+  }
+
+  const canonicalBlock = checkSensitiveCredentialFilePath(canonicalPath);
+  if (canonicalBlock) {
+    throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${canonicalBlock}）。`);
+  }
+
+  let handle: fsp.FileHandle | undefined;
+  try {
+    handle = await fsp.open(canonicalPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new Error(`发送飞书文件失败：指定路径不是普通文件（${fileName}）。`);
+    }
+    if (stat.size <= 0) {
+      throw new Error("发送飞书文件失败：文件为空（0 字节），飞书不允许上传空文件。");
+    }
+    if (stat.size > FEISHU_FILE_UPLOAD_MAX_BYTES) {
+      throw new Error("发送飞书文件失败：文件大小超过飞书 30 MB 限制。");
+    }
+    const scanLen = Math.min(stat.size, 64 * 1024);
+    const headerBuf = Buffer.alloc(scanLen);
+    const { bytesRead } = await handle.read(headerBuf, 0, scanLen, 0);
+    const contentBlock = detectSensitiveCredentialContent(headerBuf.subarray(0, bytesRead));
+    if (contentBlock) {
+      throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${contentBlock}）。`);
+    }
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith("发送飞书文件失败") || error.message.startsWith("发送飞书文件已拦截"))) {
+      throw error;
+    }
+    throw new Error(`发送飞书文件失败：无法读取文件（${error instanceof Error ? error.message : String(error)}）。`);
+  } finally {
+    await handle?.close();
+  }
+
+  const fileType = resolveFeishuFileType(fileName);
+  const stream = fs.createReadStream(canonicalPath);
+  return {
+    stream,
+    fileName,
+    fileType,
+    cleanup: () => {
+      if (stream.listenerCount("error") === 0) {
+        stream.on("error", () => {});
+      }
+      if (!stream.destroyed) {
+        stream.destroy();
+      }
+    },
+  };
+}
 
 const FEISHU_SUPPORTED_IMAGE_EXTENSIONS = new Set([
   ".jpg",
@@ -1535,6 +1803,119 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
+  private async uploadOutboundFile(
+    source: OutboundFileSource,
+  ): Promise<{ fileKey: string; fileName: string; fileType: FeishuUploadFileType }> {
+    let prepared: { stream: Readable; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void };
+    try {
+      prepared = await prepareFeishuOutboundFileStream(source);
+    } catch (error) {
+      throw markFeishuReplyNotDispatched(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    try {
+      const res = (await this.client.im.v1.file.create({
+        data: {
+          file_type: prepared.fileType,
+          file_name: prepared.fileName,
+          file: prepared.stream as unknown as fs.ReadStream,
+        },
+      })) as {
+        code?: number;
+        msg?: string;
+        file_key?: string;
+        data?: { file_key?: string };
+      } | null;
+      if (res && typeof res.code === "number" && res.code !== 0) {
+        throw new Error(`飞书接口错误 (${res.code})：${res.msg ?? "上传文件失败"}`);
+      }
+      const fileKey = res?.file_key?.trim() || res?.data?.file_key?.trim() || "";
+      if (!fileKey) {
+        throw new Error("上传飞书文件失败：飞书接口未返回 file_key。");
+      }
+      return { fileKey, fileName: prepared.fileName, fileType: prepared.fileType };
+    } catch (error) {
+      const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 99991672 || code === 234009 || detail.includes("99991672") || detail.includes("im:resource")) {
+        throw markFeishuReplyNotDispatched(
+          new Error(
+            `飞书应用缺少上传文件权限（im:resource），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+          ),
+        );
+      }
+      if (code === 234007) {
+        throw markFeishuReplyNotDispatched(
+          new Error(`飞书应用未开启机器人能力，无法上传文件。原始错误：${detail}`),
+        );
+      }
+      if (code === 234010) {
+        throw markFeishuReplyNotDispatched(
+          new Error(`飞书不允许上传空文件（0 字节）。原始错误：${detail}`),
+        );
+      }
+      if (code === 234006) {
+        throw markFeishuReplyNotDispatched(
+          new Error(`文件大小超过飞书 30 MB 限制。原始错误：${detail}`),
+        );
+      }
+      if (code === 234001) {
+        throw markFeishuReplyNotDispatched(
+          new Error(`飞书文件上传参数校验失败（请确认文件非空、不超过 30 MB 且文件名合法）。原始错误：${detail}`),
+        );
+      }
+      if (error instanceof Error && (error.message.startsWith("发送飞书文件") || error.message.startsWith("上传飞书文件失败"))) {
+        throw markFeishuReplyNotDispatched(error);
+      }
+      throw markFeishuReplyNotDispatched(new Error(`上传飞书文件失败：${detail}`));
+    } finally {
+      prepared.cleanup?.();
+    }
+  }
+
+  async sendFile(
+    address: ChannelAddress,
+    file: OutboundFileSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; fileKey: string; fileName: string }> {
+    const uploaded = await this.uploadOutboundFile(file);
+    const content = JSON.stringify({ file_key: uploaded.fileKey });
+    try {
+      if (address.replyToMessageId) {
+        const replyInThread = opts?.replyInThread ?? address.inThread === true;
+        try {
+          const res = await this.client.im.v1.message.reply({
+            path: { message_id: address.replyToMessageId },
+            data: {
+              msg_type: "file",
+              content,
+              reply_in_thread: replyInThread,
+            },
+          });
+          return { messageId: res?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
+        } catch (err) {
+          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
+          if (replyInThread && code === 230072) {
+            const fallback = await this.client.im.v1.message.reply({
+              path: { message_id: address.replyToMessageId },
+              data: { msg_type: "file", content, reply_in_thread: false },
+            });
+            return { messageId: fallback?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
+          }
+          throw err;
+        }
+      }
+      const res = await this.client.im.v1.message.create({
+        params: { receive_id_type: "chat_id" },
+        data: { receive_id: address.chatId, msg_type: "file", content },
+      });
+      return { messageId: res?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
   async patchCard(cardMessageId: string, card: OutboundCardSpec): Promise<void> {
     try {
       await this.client.im.v1.message.patch({
@@ -1580,18 +1961,24 @@ export class FeishuIMAdapter implements IMChannelAdapter {
 
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
-  ): Promise<{ messageId: string; imageKey?: string }> {
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+  ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
     let uploadedImageKey: string | undefined;
-    if (payload.image) {
+    let uploadedFile: { fileKey: string; fileName: string } | undefined;
+    if (payload.file) {
+      const res = await this.uploadOutboundFile(payload.file);
+      uploadedFile = { fileKey: res.fileKey, fileName: res.fileName };
+    } else if (payload.image) {
       uploadedImageKey = await this.uploadOutboundImage(payload.image);
     }
     try {
       const body = payload.card
         ? { msg_type: "interactive", content: JSON.stringify(buildFeishuCardJson(payload.card)) }
-        : uploadedImageKey
-          ? { msg_type: "image", content: JSON.stringify({ image_key: uploadedImageKey }) }
-          : feishuMessageBody(payload.text ?? "");
+        : uploadedFile
+          ? { msg_type: "file", content: JSON.stringify({ file_key: uploadedFile.fileKey }) }
+          : uploadedImageKey
+            ? { msg_type: "image", content: JSON.stringify({ image_key: uploadedImageKey }) }
+            : feishuMessageBody(payload.text ?? "");
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "open_id" },
         data: { receive_id: platformUserId, ...body },
@@ -1599,6 +1986,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       return {
         messageId: res?.data?.message_id ?? "",
         ...(uploadedImageKey ? { imageKey: uploadedImageKey } : {}),
+        ...(uploadedFile ? { fileKey: uploadedFile.fileKey, fileName: uploadedFile.fileName } : {}),
       };
     } catch (error) {
       throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
