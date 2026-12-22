@@ -1101,6 +1101,19 @@ export class MoriAssistantManager {
     return undefined;
   }
 
+  async openPersonalSessionInFloatingPanel(threadId: string): Promise<boolean> {
+    const owner = this.findBySessionThreadId(threadId);
+    const personalHost = this.personalHost;
+    if (owner?.id !== PERSONAL_ASSISTANT_ID || !personalHost || !owner.service.settings.enabled) {
+      return false;
+    }
+    if (owner.service.store.state.currentThreadId !== threadId) {
+      await owner.service.selectSession(threadId);
+    }
+    await personalHost.windows.showPanel({ revealChat: true });
+    return true;
+  }
+
   hasActiveRun(threadId: string): boolean {
     for (const inst of this.instances.values()) {
       if (inst.service.isRunning && inst.service.store.state.currentThreadId === threadId) {
@@ -1413,7 +1426,11 @@ export class MoriAssistantManager {
     this.handle(M.noticeOpen, async (id: unknown, dismiss: unknown) => {
       if (typeof id !== "number") return;
       const notice = this.personalHost?.windows.takeNotice(id);
-      if (notice && dismiss !== true) await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
+      if (notice && dismiss !== true) {
+        if (!(await this.openPersonalSessionInFloatingPanel(notice.threadId))) {
+          await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
+        }
+      }
     });
     this.handle(M.petList, () => this.personalHost?.pets.list() ?? []);
     this.handle(M.petAsset, (key: unknown) => this.personalHost?.pets.asset(String(key)));

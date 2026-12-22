@@ -268,6 +268,14 @@
 .mori-kb-compact {
   display: none;
 }
+.mori-kb-empty > .mori-kb-actions {
+  justify-content: center;
+}
+.mori-kb-import-help {
+  display: grid;
+  gap: 6px;
+  user-select: text;
+}
 .mori-kb-more {
   align-self: center;
 }

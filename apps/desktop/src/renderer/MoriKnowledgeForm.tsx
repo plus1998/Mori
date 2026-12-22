@@ -9,6 +9,12 @@ import {
   type OperatorSnapshot,
 } from "../shared/im-operator";
 import {
+  DEFAULT_WORK_ASSISTANT_ID,
+  defaultFeishuChannelIdForAssistant,
+  PERSONAL_ASSISTANT_ID,
+} from "../shared/mori-assistants";
+import { readFeishuChannelConfig } from "../shared/operator-setup-readiness";
+import {
   SettingsButton,
   SettingsInput,
   SettingsSelect,
@@ -31,7 +37,12 @@ const writePolicyNames: Record<KnowledgeWritePolicy, string> = {
 
 const methods = { local: "新建文档", files: "本地文件", feishu: "飞书链接" };
 
+export type KnowledgeMethod = keyof typeof methods;
+
 interface FormProps {
+  initialMethod: KnowledgeMethod;
+  channels: OperatorSnapshot["channels"];
+  onOpenFeishuSettings?: (() => void) | undefined;
   doc?: KnowledgeDocDetail | undefined;
   projects: OperatorSnapshot["projects"];
   personal: boolean;
@@ -43,6 +54,9 @@ interface FormProps {
 }
 
 export function MoriKnowledgeForm({
+  initialMethod,
+  channels,
+  onOpenFeishuSettings,
   doc,
   projects,
   personal,
@@ -54,7 +68,7 @@ export function MoriKnowledgeForm({
 }: FormProps) {
   const id = useId();
   const [optionsOpen, setOptionsOpen] = useState(Boolean(doc));
-  const [method, setMethod] = useState<keyof typeof methods>("local");
+  const [method, setMethod] = useState<KnowledgeMethod>(initialMethod);
   const [title, setTitle] = useState(doc?.title ?? "");
   const [body, setBody] = useState("");
   const [url, setUrl] = useState("");
@@ -66,6 +80,11 @@ export function MoriKnowledgeForm({
   const [policy, setPolicy] = useState<KnowledgeWritePolicy>(doc?.writePolicy ?? "owner_confirm");
   const [localOnly, setLocalOnly] = useState(Boolean(doc?.localOnly));
 
+  const channelId = defaultFeishuChannelIdForAssistant(
+    assistantId ?? (personal ? PERSONAL_ASSISTANT_ID : DEFAULT_WORK_ASSISTANT_ID),
+  );
+  const channel = channels.find((item) => item.id === channelId);
+  const configured = channel?.hasSecret && readFeishuChannelConfig(channel).appId;
   const selectedProject = projects.find((p) => p.projectPath === project)?.displayName;
   const needsProject = !personal && visibility === "project_shared";
   const summary = [
@@ -151,7 +170,7 @@ export function MoriKnowledgeForm({
               type="button"
               disabled={busy}
               aria-pressed={method === id}
-              onClick={() => setMethod(id as keyof typeof methods)}
+              onClick={() => setMethod(id as KnowledgeMethod)}
             >
               {t(label)}
             </button>
@@ -210,16 +229,39 @@ export function MoriKnowledgeForm({
         </>
       )}
       {!doc && method === "feishu" && (
-        <label htmlFor={`${id}-url`}>
-          {t("飞书文档或知识库链接")}
-          <SettingsInput
-            id={`${id}-url`}
-            value={url}
-            disabled={busy}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://…feishu.cn/docx/…"
-          />
-        </label>
+        <>
+          {!configured && (
+            <div className="mori-kb-bar">
+              <span>{t("请先为当前助理配置飞书 App ID 和 App Secret。")}</span>
+              {onOpenFeishuSettings && (
+                <SettingsButton type="button" disabled={busy} onClick={onOpenFeishuSettings}>
+                  {t("配置飞书")}
+                </SettingsButton>
+              )}
+            </div>
+          )}
+          <label htmlFor={`${id}-url`}>
+            {t("飞书文档或知识库链接")}
+            <SettingsInput
+              id={`${id}-url`}
+              value={url}
+              disabled={busy}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://…feishu.cn/docx/…"
+            />
+            <span className="mori-kb-muted">
+              {t("每次导入一篇新版云文档（docx）或指向它的 Wiki 页面。仅保存本地副本，不修改飞书原文。")}
+            </span>
+          </label>
+          <div className="mori-kb-muted mori-kb-import-help">
+            {t(
+              "飞书应用需开通 docx:document:readonly，Wiki 页面还需 wiki:wiki:readonly。发布应用后，将机器人添加为文档协作者或知识库成员，授予阅读权限。",
+            )}
+            {!personal && (
+              <div>{t("想一次导入多篇？在助理对话中粘贴多个链接并说「收录到知识库并整理要点」。")}</div>
+            )}
+          </div>
+        </>
       )}
       {!doc && (
         <button

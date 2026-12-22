@@ -260,7 +260,19 @@ export class MoriAssistantHost {
     handle(C.noticeOpen, async (id: unknown, dismiss: unknown) => {
       if (typeof id !== "number") return;
       const notice = this.windows.takeNotice(id);
-      if (notice && dismiss !== true) await deps.openThread(notice.threadId);
+      if (notice && dismiss !== true) {
+        if (
+          this.service.settings.enabled &&
+          this.service.store.state.sessions.some((item) => item.threadId === notice.threadId)
+        ) {
+          if (this.service.store.state.currentThreadId !== notice.threadId) {
+            await this.service.selectSession(notice.threadId);
+          }
+          await this.windows.showPanel({ revealChat: true });
+          return;
+        }
+        await deps.openThread(notice.threadId);
+      }
     });
     handle(C.petList, () => this.pets.list());
     handle(C.petAsset, (key: string) => this.pets.asset(key));

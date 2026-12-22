@@ -1858,6 +1858,7 @@ export class OperatorHost {
         title: result.doc.title,
         alreadyExisted: result.alreadyExisted,
         fetchedRemote: result.fetchedRemote,
+        unsupportedBlockCount: result.doc.unsupportedBlockCount,
         visibilityScope: result.doc.visibilityScope,
       };
     }
@@ -1869,6 +1870,7 @@ export class OperatorHost {
         id: result.doc.id,
         title: result.doc.title,
         fetchedRemote: result.fetchedRemote,
+        unsupportedBlockCount: result.doc.unsupportedBlockCount,
         updatedAt: result.doc.updatedAt,
       };
     }

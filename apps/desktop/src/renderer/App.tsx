@@ -1937,6 +1937,7 @@ function App() {
   const composerSubagentsButtonRef = useRef<HTMLButtonElement>(null);
   const [modelsSettingsTab, setModelsSettingsTab] = useState<ModelsSettingsTab>("subagents");
   const [modelsSettingsChatGptAccountId, setModelsSettingsChatGptAccountId] = useState<string>();
+  const [modelsSettingsProviderId, setModelsSettingsProviderId] = useState<string>();
   const composerPlusButtonRef = useRef<HTMLButtonElement>(null);
   const composerImageInputRef = useRef<HTMLInputElement>(null);
   const composerAnchorRef = useRef<HTMLDivElement>(null);
@@ -11455,7 +11456,8 @@ function App() {
     setSettingsOpen(true);
   }
 
-  function openProviderSettings(tab: ModelsSettingsTab = "providers") {
+  function openProviderSettings(tab: ModelsSettingsTab = "providers", providerId?: string) {
+    setModelsSettingsProviderId(tab === "providers" ? providerId?.trim() || undefined : undefined);
     setModelsSettingsTab(tab);
     setSettingsSection("providers");
     setSettingsOpen(true);
@@ -14908,6 +14910,7 @@ function App() {
       runtimeConfig={composerRuntimeConfig ?? undefined}
       onClose={() => setComposerRoutePopoverOpen(false)}
       onAddProvider={openProviderSettings}
+      onEditProvider={(providerId) => { setComposerRoutePopoverOpen(false); openProviderSettings("providers", providerId); }}
       onSelectMainModel={selectComposerMainModel}
       onSelectMainPrompt={selectComposerMainPrompt}
       onSelectAuxiliaryModel={selectComposerAuxiliaryModel}
@@ -15272,6 +15275,7 @@ function App() {
         readOnly={isSavingSettings || !canEditComposerModel}
         onSelect={selectComposerMainModel}
         onAddProvider={openProviderSettings}
+        onEditProvider={(providerId) => openProviderSettings("providers", providerId)}
       />
     );
 
@@ -17590,6 +17594,8 @@ function App() {
                       initialTab={modelsSettingsTab}
                       {...(modelsSettingsChatGptAccountId && {initialChatGptAccountId: modelsSettingsChatGptAccountId})}
                       onInitialChatGptAccountHandled={() => setModelsSettingsChatGptAccountId(undefined)}
+                      {...(modelsSettingsProviderId && {initialProviderId: modelsSettingsProviderId})}
+                      onInitialProviderHandled={() => setModelsSettingsProviderId(undefined)}
                       busy={isSavingSettings}
                       onSettingsChange={setSettings}
                       onSavingChange={setIsSavingSettings}

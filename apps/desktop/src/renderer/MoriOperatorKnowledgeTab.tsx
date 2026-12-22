@@ -33,7 +33,7 @@ import type {
   OperatorSnapshot,
 } from "../shared/im-operator";
 import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
-import { MoriKnowledgeForm, visibilityNames } from "./MoriKnowledgeForm";
+import { type KnowledgeMethod, MoriKnowledgeForm, visibilityNames } from "./MoriKnowledgeForm";
 import { moriOperatorUiText as t } from "./mori-ui-copy";
 import "./mori-knowledge.css";
 
@@ -42,10 +42,11 @@ interface Props {
   assistantKind?: "personal" | "work" | undefined;
   snapshot: Pick<
     OperatorSnapshot,
-    "knowledgeDocs" | "knowledgeIndex" | "pendingDocWriteRequests" | "members" | "projects"
+    "channels" | "knowledgeDocs" | "knowledgeIndex" | "pendingDocWriteRequests" | "members" | "projects"
   >;
   onReload: () => Promise<void>;
   onOpenMemory: () => void;
+  onOpenFeishuSettings?: (() => void) | undefined;
 }
 
 function desktopApi() {
@@ -135,7 +136,8 @@ function useDocumentSearch({ snapshot, assistantId }: Props) {
 }
 
 type Screen =
-  | { kind: "list" | "settings" | "requests" | "add" }
+  | { kind: "list" | "settings" | "requests" }
+  | { kind: "add"; method: KnowledgeMethod }
   | { kind: "read"; doc: KnowledgeDocRecord; detail?: KnowledgeDocDetail; loading?: boolean }
   | { kind: "edit"; doc: KnowledgeDocDetail };
 
@@ -238,7 +240,7 @@ function KnowledgeLibrary(props: Props) {
   const empty = (index?.total ?? snapshot.knowledgeDocs.length) === 0;
   const preview = library.filters.principalId !== "owner";
   const addButton = (
-    <SettingsButton variant="primary" onClick={() => navigate({ kind: "add" })}>
+    <SettingsButton variant="primary" onClick={() => navigate({ kind: "add", method: "local" })}>
       <Plus size={15} />
       {t("添加文档")}
     </SettingsButton>
@@ -321,8 +323,38 @@ function KnowledgeLibrary(props: Props) {
             <div className="mori-kb-empty">
               <BookOpen size={30} strokeWidth={1.4} />
               <h2>{t("还没有文档")}</h2>
-              <span>{t("可以新建文档，或从本地和飞书导入。")}</span>
-              {addButton}
+              {personal ? (
+                <>
+                  <span>{t("可以新建文档，或从本地和飞书导入。")}</span>
+                  {addButton}
+                </>
+              ) : (
+                <>
+                  <span>
+                    {t(
+                      "在对话里粘贴机器人可读的飞书链接，告诉助理「收录到知识库并整理要点」。也可以直接导入本地文件。",
+                    )}
+                  </span>
+                  <div className="mori-kb-actions">
+                    <SettingsButton
+                      variant="primary"
+                      onClick={() => navigate({ kind: "add", method: "feishu" })}
+                    >
+                      <Cloud size={15} />
+                      {t("从飞书导入")}
+                    </SettingsButton>
+                    <SettingsButton onClick={() => navigate({ kind: "add", method: "files" })}>
+                      {t("导入本地文件")}
+                    </SettingsButton>
+                    <SettingsButton
+                      variant="ghost"
+                      onClick={() => navigate({ kind: "add", method: "local" })}
+                    >
+                      {t("新建文档")}
+                    </SettingsButton>
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <DocumentList library={library} personal={personal} snapshot={snapshot} openDoc={openDoc} />
@@ -344,6 +376,9 @@ function KnowledgeLibrary(props: Props) {
         <>
           <h2>{screen.kind === "add" ? t("添加文档") : t("编辑信息")}</h2>
           <MoriKnowledgeForm
+            initialMethod={screen.kind === "add" ? screen.method : "local"}
+            channels={snapshot.channels}
+            onOpenFeishuSettings={props.onOpenFeishuSettings}
             doc={screen.kind === "edit" ? screen.doc : undefined}
             assistantId={assistantId}
             projects={snapshot.projects}

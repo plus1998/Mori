@@ -704,6 +704,40 @@ test("只允许本轮实际命中的知识引用，用户伪造的提示标记�
   }
 });
 
+test("桌面工作助理以主人身份调用飞书收录工具，随后可读取本地副本", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const calls: unknown[] = [];
+  const url = "https://acme.feishu.cn/docx/doxcnExample001";
+  f.service.onKnowledgeToolCall = async (caller, name, args) => {
+    calls.push({ caller, name, args });
+    return name === "mori_knowledge_ingest_url"
+      ? { id: "kdoc_example", fetchedRemote: true, unsupportedBlockCount: 1 }
+      : { markdownContent: "发布前检查", hasMore: false };
+  };
+  try {
+    const imported = await assistantTool(f, "mori_knowledge_ingest_url", { url });
+    expect(imported.status).toBe("completed");
+    const read = await assistantTool(f, "mori_knowledge_read", { docId: "kdoc_example" });
+    expect(read.status).toBe("completed");
+    const results = (await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
+    expect(results[0]).toContain("unsupportedBlockCount");
+    expect(results[1]).toContain("发布前检查");
+    expect(calls).toEqual([
+      { caller: "owner", name: "mori_knowledge_ingest_url", args: { url } },
+      { caller: "owner", name: "mori_knowledge_read", args: { docId: "kdoc_example" } },
+    ]);
+    const log = await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8");
+    const request = JSON.parse(log.trim().split("\n")[0]!);
+    expect(request.taskTools).toContain("mori_knowledge_ingest_url");
+    expect(request.taskTools).toContain("mori_knowledge_read");
+    expect(request.developerInstructions).toContain("unsupportedBlockCount");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
 test("飞书助理对周期条件检查优先使用跟进清单，区分一次性提醒和工作会话定时任务", async () => {
   const f = await fixture({ assistantKind: "work" });
   f.service.isOperatorActivated = () => true;

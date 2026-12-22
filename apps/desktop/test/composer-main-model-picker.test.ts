@@ -1,6 +1,6 @@
 import { codexQuotaPeriod, codexQuotaResetAt } from "../src/renderer/codex-quota-reminder";
 import { expect, test } from "bun:test";
-import { associateOAuthModelEfforts, buildMainModelProviderOptions, modelPickerAccountMode, resolvePickerThinkingEffort,
+import { associateOAuthModelEfforts, buildMainModelProviderOptions, canEditProviderInPicker, modelPickerAccountMode, resolvePickerThinkingEffort,
   shouldAutoFetchCodexCatalog, thinkingEffortsForModel } from "../src/renderer/ComposerMainModelPicker";
 import { assistantModelPatch, assistantModelRef } from "../src/renderer/mori-assistant-model";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
@@ -220,4 +220,11 @@ test("resolves custom provider logos from official host and apiCompat consistent
   expect(byId["custom-ds"]).toBe("./provider-icons/deepseek.ico");
   expect(byId["bailian-coding"]).toBe("./provider-icons/bailian.png");
   expect(byId["openrouter-custom"]).toBe("./provider-icons/openrouter.ico");
+});
+
+test("allows quick provider editing only for unmanaged custom providers", () => {
+  expect(canEditProviderInPicker("tailscale-strata", false)).toBe(true);
+  expect(canEditProviderInPicker("login", false)).toBe(false);
+  expect(canEditProviderInPicker("oauth", false)).toBe(false);
+  expect(canEditProviderInPicker("tailscale-strata", true)).toBe(false);
 });

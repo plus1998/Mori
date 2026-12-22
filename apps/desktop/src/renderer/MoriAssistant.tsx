@@ -987,6 +987,10 @@ export function MoriAssistantSettingsPanel({
               operatorSnapshot={operatorSnapshot}
               assistantSnapshot={snapshot}
               readiness={workReadiness}
+              onOpenKnowledge={() => {
+                setWizardOpen(false);
+                setTab("knowledge");
+              }}
               onReloadAll={reloadBoth}
               onClose={() => setWizardOpen(false)}
               onOpenModelProviders={onOpenModelProviders}
@@ -1747,6 +1751,7 @@ export function MoriAssistantSettingsPanel({
                 />
               ) : tab === "knowledge" ? (
                 <MoriOperatorKnowledgeTab
+                  onOpenFeishuSettings={() => setTab("feishu")}
                   onOpenMemory={() => setTab("memory")}
                   assistantId={effectiveAssistantId}
                   assistantKind={isPersonal ? "personal" : "work"}
@@ -2021,6 +2026,14 @@ export function MoriAssistantPanel({
     onSettings?.();
   }, [floating, onOpenWizard, onSettings]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  useEffect(() => {
+    if (!floating) return;
+    return window.eco?.onMoriAssistantOpenRequested?.(() => {
+      setEmbeddedSettingsOpen(false);
+      setFloatingFile(undefined);
+      setHistoryOpen(false);
+    });
+  }, [floating]);
   const historyRef = useRef<HTMLDivElement>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
   const editor = useRef<ComposerSkillsInputHandle>(null);
@@ -2634,6 +2647,15 @@ export function MoriAssistantPanel({
     changeDraft(text);
     editor.current?.focus();
   };
+  const prepareFeishuImport = () => {
+    const prompt = moriOperatorUiText("请把以下飞书文档收录到知识库，逐篇整理要点并告诉我导入结果。");
+    const current = latestDraft.current;
+    if (!current.startsWith(prompt)) changeDraft(`${prompt}\n${current}`);
+    requestAnimationFrame(() => {
+      editor.current?.focus();
+      editor.current?.setCursor(latestDraft.current.length);
+    });
+  };
   const goToEnd = () => {
     setFeedDetached(false);
     end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
@@ -2789,6 +2811,20 @@ export function MoriAssistantPanel({
                 <h2>{t("moriUi.moriAssistant.todayPrompt")}</h2>
                 <p>{t("moriUi.moriAssistant.todayHint")}</p>
                 <div className="mori-starters">
+                  {!isPersonalAssistant && !directed && !editingFollowUpId && (
+                    <SettingsButton
+                      variant="ghost"
+                      type="button"
+                      onClick={prepareFeishuImport}
+                    >
+                      <BookOpen strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.md} />
+                      <span>
+                        <strong>{moriOperatorUiText("从飞书导入")}</strong>
+                        <small>{moriOperatorUiText("粘贴机器人可读的文档链接，让助理收录并整理要点")}</small>
+                      </span>
+                      <ChevronRight strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
+                    </SettingsButton>
+                  )}
                   <SettingsButton
                     variant="ghost"
                     type="button"
@@ -3650,16 +3686,15 @@ export function MoriAssistantPanel({
               <ListChecks size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
               <span>{moriOperatorUiText("跟进清单")}</span>
             </button>
-            {isPersonalAssistant ? (
-              <button
-                type="button"
-                className="workspace-resource-row workspace-mori-card-action"
-                onClick={() => (onOpenSettingsTab ? onOpenSettingsTab("knowledge") : openSettings())}
-              >
-                <BookOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-                <span>{moriOperatorUiText("知识库与记忆")}</span>
-              </button>
-            ) : (
+            <button
+              type="button"
+              className="workspace-resource-row workspace-mori-card-action"
+              onClick={() => (onOpenSettingsTab ? onOpenSettingsTab("knowledge") : openSettings())}
+            >
+              <BookOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+              <span>{isPersonalAssistant ? moriOperatorUiText("知识库与记忆") : moriOperatorUiText("知识库")}</span>
+            </button>
+            {!isPersonalAssistant && (
               <button
                 type="button"
                 className="workspace-resource-row workspace-mori-card-action"

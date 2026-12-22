@@ -122,6 +122,8 @@ export interface ModelsSettingsPanelProps {
   initialTab?: ModelsSettingsTab | undefined;
   initialChatGptAccountId?: string | undefined;
   onInitialChatGptAccountHandled?: (() => void) | undefined;
+  initialProviderId?: string | undefined;
+  onInitialProviderHandled?: (() => void) | undefined;
   mode?: "agentBuilder" | "providerSettings" | undefined;
   antigravityAvailable?: boolean | undefined;
   hideCategoryTabs?: boolean | undefined;
@@ -318,6 +320,8 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   initialTab = "subagents",
   initialChatGptAccountId,
   onInitialChatGptAccountHandled,
+  initialProviderId,
+  onInitialProviderHandled,
   mode = "agentBuilder",
   antigravityAvailable: antigravityAvailableProp,
   hideCategoryTabs = false,
@@ -747,6 +751,35 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     () => settings.providers.filter((p) => p.id !== "openai" && p.id !== "eco-coding-chatgpt"),
     [settings.providers],
   );
+  const handledInitialProviderIdRef = useRef<string | undefined>(undefined);
+  const providerCardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  useEffect(() => {
+    const targetProviderId = initialProviderId?.trim();
+    if (!targetProviderId) {
+      handledInitialProviderIdRef.current = undefined;
+      return;
+    }
+    if (
+      activeTab !== "providers" ||
+      handledInitialProviderIdRef.current === targetProviderId ||
+      providerOptions.length === 0
+    ) {
+      return;
+    }
+    handledInitialProviderIdRef.current = targetProviderId;
+    const provider = providerOptions.find((item) => item.id === targetProviderId);
+    if (!provider) {
+      setPanelError(t("settings.models.providerNotFound", { id: targetProviderId }));
+      onInitialProviderHandled?.();
+      return;
+    }
+    setProviderSearchQuery("");
+    openEditProvider(provider);
+    requestAnimationFrame(() => {
+      providerCardRefs.current.get(targetProviderId)?.scrollIntoView({ block: "center" });
+    });
+    onInitialProviderHandled?.();
+  }, [activeTab, initialProviderId, onInitialProviderHandled, providerOptions, t]);
   const filteredProviderOptions = useMemo(() => {
     const query = providerSearchQuery.trim().toLowerCase();
     if (!query) return providerOptions;
@@ -865,7 +898,14 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
                           ? t("candidateModels.keyPending")
                           : "API Key";
                 return (
-                  <article key={provider.id} className={`provider-card ${provider.enabled ? "is-enabled" : "is-disabled"}`}>
+                  <article
+                    key={provider.id}
+                    ref={(node) => {
+                      if (node) providerCardRefs.current.set(provider.id, node);
+                      else providerCardRefs.current.delete(provider.id);
+                    }}
+                    className={`provider-card ${provider.enabled ? "is-enabled" : "is-disabled"}`}
+                  >
                     <div className="provider-card-main">
                       <div className="provider-card-avatar">
                         {brand.iconSrc ? (

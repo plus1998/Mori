@@ -1003,6 +1003,10 @@ export function MoriOperatorInspector({
           assistantSnapshot={effectiveAssistantSnapshot}
           readiness={readiness}
           initialStep={wizardInitialStep}
+          onOpenKnowledge={() => {
+            setTab("knowledge");
+            closeWizard();
+          }}
           onReloadAll={reloadAll}
           onClose={closeWizard}
           onOpenModelProviders={onOpenModelProviders}
@@ -1521,6 +1525,7 @@ export function MoriOperatorInspector({
 
         {tab === "knowledge" && snapshot ? (
           <MoriOperatorKnowledgeTab
+            onOpenFeishuSettings={onOpenFeishuSettings}
             onOpenMemory={() => setTab("memory")}
             assistantId={assistantId}
             assistantKind={isPersonal ? "personal" : "work"}

@@ -13,6 +13,8 @@ import type {
 import { PERSONAL_ASSISTANT_ID } from "../src/shared/mori-assistants";
 import { FEISHU_CAPABILITIES } from "../src/main/feishu-im-adapter";
 import { MoriAssistantManager } from "../src/main/mori-assistant-manager";
+import { MoriAssistantService } from "../src/main/mori-assistant-service";
+import { MORI_ASSISTANT_CHANNELS } from "../src/shared/mori-assistant";
 import { McpStore } from "../src/main/mcp-store";
 import { ConversationStore } from "../src/main/conversation-store";
 import { SchedulingStore } from "../src/main/scheduling-store";
@@ -980,6 +982,195 @@ test("同事会话随工作助理切换引擎和模型，不能沿用旧会话�
         await session.close();
       }
     }
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作助理和普通任务回退主窗口", async () => {
+  const dataDir = makeTempDir("mori-notice-routing-");
+  const convDb = new DatabaseSync(path.join(dataDir, "conversations.sqlite"));
+  const conversations = new ConversationStore(convDb);
+  conversations.initialize();
+  const schedules = new SchedulingStore(path.join(dataDir, "schedules.sqlite"));
+  const mcpStore = new McpStore(new DatabaseSync(path.join(dataDir, "mcp.sqlite")));
+  mcpStore.initialize();
+
+  const openedInMain: string[] = [];
+  const showPanelCalls: Array<{ revealChat?: boolean } | undefined> = [];
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const notices = new Map<number, { id: number; threadId: string; title: string; body: string; persistent: boolean }>();
+
+  const manager = new MoriAssistantManager({
+    dataDir,
+    personalWorkspaceDir: path.join(dataDir, "personal-workspace"),
+    mcpStore,
+    ipcMain: {
+      handle(channel, listener) {
+        handlers.set(channel, (...args: unknown[]) => listener({} as never, ...args));
+      },
+      removeHandler(channel) {
+        handlers.delete(channel);
+      },
+    },
+    idleReleaseMs: 0,
+    createBaseAssistantDeps: () => ({
+      schedules,
+      notifyScheduled: async () => {},
+      dataDir,
+      conversations,
+      vaultSecretCodec: noopSecretCodec,
+      runGit: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      accounts: async () =>
+        ({
+          listAccounts: async () => [],
+          getAccountProxyConfig: async () => ({ mode: "direct" }),
+          getExternalChatGptTokens: async () => {
+            throw new Error("not used");
+          },
+        }) as never,
+      assistantGrok: { env: async () => ({}) },
+      assistantAgy: { validate: async () => {}, launch: async () => { throw new Error("unexpected launch"); } },
+      executable: () => undefined,
+      resolveSystemProxy: async () => ({ mode: "direct" }),
+      invoke: async () => ({}),
+      defaultRuntimeConfig: () => ({}) as never,
+      modelSettings: () => ({}),
+      manageModels: async () => ({}),
+      defaultScheduleProfile: () => ({ coreKind: "codex", runtimeConfig: {} as never }),
+      customProviders: () => [],
+      prepareCustomProvider: async () => {
+        throw new Error("not used");
+      },
+      currentProject: () => undefined,
+      desktopProjects: () => [],
+      computerUse: {
+        status: () => ({ enabled: false, available: false, actionApprovalMode: "always_ask" }),
+        listTools: async () => ({ tools: [] }),
+        callTool: async () => ({}),
+        close: () => {},
+      } as never,
+      skills: {
+        discover: async () => ({ projectSkills: [], userSkills: [], warnings: [] }),
+      },
+      openThread: async (id) => {
+        openedInMain.push(id);
+      },
+    }),
+    createPersonalHost: (personalDeps) => {
+      const service = new MoriAssistantService({
+        ...personalDeps,
+        changed: personalDeps.onChanged,
+        settingsChanged: async () => {},
+      });
+      return {
+        service,
+        windows: {
+          async showPanel(options?: { revealChat?: boolean }) {
+            showPanelCalls.push(options);
+          },
+          hidePanel() {},
+          takeNotice(id: number) {
+            const found = notices.get(id);
+            notices.delete(id);
+            return found;
+          },
+          close() {},
+        },
+        wechat: { status: { status: "disconnected" } },
+        pets: { list: () => [] },
+        initialize: async () => {
+          await service.initialize();
+        },
+        close: async () => {
+          await service.close();
+        },
+      } as never;
+    },
+    createOperatorBaseDeps: () => ({
+      secretCodec: noopSecretCodec,
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => createMockFeishuAdapter(cfg.channelId, "ou_test", "Test").adapter,
+      listThreads: () => [],
+      listEmbeddingModels: () => [],
+      resolveEmbeddingProvider: () => {
+        throw new Error("not used");
+      },
+      listTriageModelOptions: () => [],
+      runTriageModel: async () => ({ text: "{}" }),
+      dispatchTask: async () => {
+        throw new Error("not used");
+      },
+      replyDirectToThread: async () => {},
+      readThreadDigest: () => "",
+    }),
+  });
+
+  try {
+    await manager.initialize();
+    const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID);
+    const work = await manager.createWorkAssistant({ name: "Kai", templateId: "developer" });
+    const workInst = manager.requireInstance(work.id);
+
+    personal.service.store.state.settings = { ...personal.service.settings, enabled: true };
+    personal.service.store.state.sessions = [
+      { threadId: "thr_personal_a", title: "日常提醒", updatedAt: "2026-12-22T09:00:00.000Z" },
+      { threadId: "thr_personal_b", title: "当前对话", updatedAt: "2026-12-22T09:01:00.000Z" },
+    ];
+    personal.service.store.state.currentThreadId = "thr_personal_b";
+
+    workInst.service.store.state.settings = { ...workInst.service.settings, enabled: true };
+    workInst.service.store.state.sessions = [
+      { threadId: "thr_work_1", title: "工作提醒", updatedAt: "2026-12-22T09:02:00.000Z" },
+    ];
+    workInst.service.store.state.currentThreadId = "thr_work_1";
+
+    let selectCount = 0;
+    const origSelect = personal.service.selectSession.bind(personal.service);
+    personal.service.selectSession = async (id: string) => {
+      selectCount += 1;
+      await origSelect(id);
+    };
+
+    const noticeOpen = handlers.get(MORI_ASSISTANT_CHANNELS.noticeOpen)!;
+
+    // 1. Personal assistant different session: switches session and opens floating panel.
+    notices.set(1, { id: 1, threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "充电", persistent: true });
+    await noticeOpen(1, false);
+    expect(personal.service.store.state.currentThreadId).toBe("thr_personal_a");
+    expect(selectCount).toBe(1);
+    expect(showPanelCalls).toEqual([{ revealChat: true }]);
+    expect(openedInMain).toEqual([]);
+
+    // 2. Personal assistant same session: opens floating panel without re-selecting.
+    notices.set(2, { id: 2, threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "再提醒", persistent: true });
+    await noticeOpen(2, false);
+    expect(selectCount).toBe(1);
+    expect(showPanelCalls).toEqual([{ revealChat: true }, { revealChat: true }]);
+    expect(openedInMain).toEqual([]);
+
+    // 3. Dismissed notice does nothing.
+    notices.set(3, { id: 3, threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "关闭", persistent: true });
+    await noticeOpen(3, true);
+    expect(showPanelCalls).toHaveLength(2);
+    expect(openedInMain).toEqual([]);
+
+    // 4. Work assistant session falls back to main window.
+    notices.set(4, { id: 4, threadId: "thr_work_1", title: "Mori 定时提醒", body: "工作", persistent: true });
+    await noticeOpen(4, false);
+    expect(showPanelCalls).toHaveLength(2);
+    expect(openedInMain).toEqual(["thr_work_1"]);
+
+    // 5. Regular task thread falls back to main window.
+    notices.set(5, { id: 5, threadId: "thr_task_99", title: "任务完成", body: "完成", persistent: false });
+    await noticeOpen(5, false);
+    expect(showPanelCalls).toHaveLength(2);
+    expect(openedInMain).toEqual(["thr_work_1", "thr_task_99"]);
+
+    // 6. Disabled personal assistant falls back to main window.
+    personal.service.store.state.settings = { ...personal.service.settings, enabled: false };
+    expect(await manager.openPersonalSessionInFloatingPanel("thr_personal_a")).toBe(false);
   } finally {
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

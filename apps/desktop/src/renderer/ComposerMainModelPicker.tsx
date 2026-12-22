@@ -2,7 +2,7 @@ import { formatModelDisplayName } from "../shared/model-id";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
 import { withCodexLoginAccount } from "../shared/codex-auth-thread";
-import { Check, ChevronDown, CircleHelp, Search } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, Search, Settings2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { CandidateModelView, CommitModelOptionView, ModelRef, ThinkingEffort } from "../shared/ipc";
@@ -22,6 +22,9 @@ export function modelPickerAccountMode(source: Source, purpose: PickerPurpose): 
   if (source === "oauth") return "select";
   if (source === "login") return purpose === "subagent" ? "inherit" : (purpose === "main" || purpose === "assistant") ? "select" : "none";
   return "none";
+}
+export function canEditProviderInPicker(providerId: string, managedCatalog: boolean): boolean {
+  return !managedCatalog && providerId !== "login" && providerId !== "oauth";
 }
 type PickerDataKey = "custom" | "loginAccounts" | "oauthAccounts" | "loginModels";
 type Account = { id: string; name: string; available?: boolean; statusLabel?: string; quota?: OpenAIAccountQuota | undefined; quotaError?: string | undefined };
@@ -130,6 +133,7 @@ export function ComposerMainModelPicker({
   invalidLabel,
   onSelect,
   onAddProvider,
+  onEditProvider,
   openRequest = 0,
   panelZIndex,
   purpose = "main",
@@ -178,6 +182,7 @@ export function ComposerMainModelPicker({
   invalidLabel?: string | undefined;
   onSelect: (model: ModelRef) => void | Promise<void>;
   onAddProvider?: (() => void) | undefined;
+  onEditProvider?: ((providerId: string) => void) | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -690,17 +695,43 @@ export function ComposerMainModelPicker({
           <div className="composer-main-model-picker-section-label">{t("composer.mainPicker.providers")}</div>
           <div ref={providerListRef} className="composer-main-model-picker-providers"
             aria-label={t("composer.mainPicker.providers")}>
-            {visibleProviders.map((provider) => <button key={provider.id} type="button"
-              className={provider.id === source ? "is-selected" : ""}
-              aria-pressed={provider.id === source}
-              onClick={() => { setSource(provider.id); setAccountId(""); if (!readOnly) setActiveChoice(undefined); }}>
-              {provider.icon ? <img className="composer-main-model-picker-provider-icon"
-                src={provider.icon} alt="" aria-hidden />
-                : <span className="composer-main-model-picker-provider-dot"
-                  style={{ backgroundColor: provider.color }} aria-hidden />}
-              <span>{provider.name}</span>
-              {provider.id === source ? <Check size={14} aria-hidden /> : null}
-            </button>)}
+            {visibleProviders.map((provider) => {
+              const selected = provider.id === source;
+              const editable = Boolean(onEditProvider && canEditProviderInPicker(provider.id, managedCatalog));
+              const content = <>
+                {provider.icon ? <img className="composer-main-model-picker-provider-icon"
+                  src={provider.icon} alt="" aria-hidden />
+                  : <span className="composer-main-model-picker-provider-dot"
+                    style={{ backgroundColor: provider.color }} aria-hidden />}
+                <span>{provider.name}</span>
+                {selected ? <Check size={14} {...(editable ? { className: "composer-main-model-picker-provider-check" } : {})} aria-hidden /> : null}
+              </>;
+              const onPick = () => { setSource(provider.id); setAccountId(""); if (!readOnly) setActiveChoice(undefined); };
+              if (!editable) {
+                return <button key={provider.id} type="button"
+                  className={selected ? "is-selected" : ""}
+                  aria-pressed={selected}
+                  onClick={onPick}>
+                  {content}
+                </button>;
+              }
+              const editLabel = t("settings.models.configureProvider", { name: provider.name });
+              return <div key={provider.id} className={`composer-main-model-picker-provider-row${selected ? " is-selected" : ""}`}>
+                <button type="button"
+                  className={`composer-main-model-picker-provider-option${selected ? " is-selected" : ""}`}
+                  aria-pressed={selected}
+                  onClick={onPick}>
+                  {content}
+                </button>
+                <button type="button"
+                  className="composer-main-model-picker-provider-edit"
+                  title={editLabel}
+                  aria-label={editLabel}
+                  onClick={() => { setOpen(false); onEditProvider?.(provider.id); }}>
+                  <Settings2 size={13} aria-hidden />
+                </button>
+              </div>;
+            })}
           </div>
         </div>
         <div className="composer-main-model-picker-content">

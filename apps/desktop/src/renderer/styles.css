@@ -39488,6 +39488,68 @@ body,
   outline-offset: -2px;
 }
 
+.composer-main-model-picker-provider-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+
+.composer-main-model-picker-provider-row:hover,
+.composer-main-model-picker-provider-row:focus-within,
+.composer-main-model-picker-provider-row.is-selected {
+  background: var(--popover-hover);
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-option {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-option:hover,
+.composer-main-model-picker-providers .composer-main-model-picker-provider-option.is-selected {
+  background: transparent;
+}
+
+.composer-main-model-picker-provider-row:hover .composer-main-model-picker-provider-option,
+.composer-main-model-picker-provider-row:focus-within .composer-main-model-picker-provider-option {
+  padding-right: 30px;
+}
+
+.composer-main-model-picker-provider-row:hover .composer-main-model-picker-provider-check,
+.composer-main-model-picker-provider-row:focus-within .composer-main-model-picker-provider-check {
+  opacity: 0;
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-edit {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  flex: 0 0 22px;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  min-height: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--popover-muted, var(--composer-toolbar-icon));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.composer-main-model-picker-provider-row:hover .composer-main-model-picker-provider-edit,
+.composer-main-model-picker-provider-row:focus-within .composer-main-model-picker-provider-edit {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-edit:hover {
+  background: color-mix(in srgb, var(--popover-text) 10%, transparent);
+  color: var(--popover-text);
+}
+
 .composer-main-model-picker-section-label {
   flex: none;
   padding: 7px 9px 6px;

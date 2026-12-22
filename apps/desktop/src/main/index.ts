@@ -7044,6 +7044,13 @@ function localizeExpectedIpcError(error: unknown): unknown {
 }
 
 async function openThreadFromDesktopNotification(threadId: string): Promise<void> {
+  if (await moriAssistantManager?.openPersonalSessionInFloatingPanel(threadId)) {
+    return;
+  }
+  await openThreadInMainWindow(threadId);
+}
+
+async function openThreadInMainWindow(threadId: string): Promise<void> {
   const ownerAssistant = moriAssistantManager?.findBySessionThreadId(threadId);
   const isMori = Boolean(ownerAssistant);
   pendingThreadOpenId = isMori ? undefined : threadId;
@@ -11428,7 +11435,7 @@ async function registerIpcHandlers(): Promise<void> {
       }
       return result;
     },
-    openThread: openThreadFromDesktopNotification,
+    openThread: openThreadInMainWindow,
     hasPendingTaskInput: (threadId: string) =>
       Boolean(
         getPendingBashApprovalForThread(threadId) ||

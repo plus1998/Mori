@@ -42,7 +42,7 @@ function mainPromptSelectionValue(selection: MainAgentPromptSelection | undefine
   return selection.mode === "builtin" ? BUILTIN_PROMPT_VALUE : selection.promptId;
 }
 
-export function MainModelControl({ model, coreKind, disabled, invalid, invalidLabel, onSelect, onAddProvider }: {
+export function MainModelControl({ model, coreKind, disabled, invalid, invalidLabel, onSelect, onAddProvider, onEditProvider }: {
   model?: ModelRef | undefined;
   coreKind?: string | undefined;
   disabled?: boolean | undefined;
@@ -50,6 +50,7 @@ export function MainModelControl({ model, coreKind, disabled, invalid, invalidLa
   invalidLabel: string;
   onSelect: (model: ModelRef) => void | Promise<void>;
   onAddProvider: () => void;
+  onEditProvider?: ((providerId: string) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -64,6 +65,7 @@ export function MainModelControl({ model, coreKind, disabled, invalid, invalidLa
       invalidLabel={invalidLabel}
       onSelect={onSelect}
       onAddProvider={onAddProvider}
+      onEditProvider={onEditProvider}
     />
   </div>;
 }
@@ -88,6 +90,7 @@ interface ComposerRoutePopoverProps extends CompositionControlHandlers {
   onBack: () => void;
   onClose: () => void;
   onAddProvider: () => void;
+  onEditProvider?: ((providerId: string) => void) | undefined;
   onResetToGlobalSettings: () => void | Promise<void>;
   onOpenFullSettings: () => void;
   onManageAccounts: () => void;
@@ -125,6 +128,7 @@ export function ComposerRoutePopover({
   onResetToGlobalSettings,
   onSelectMainModel,
   onAddProvider,
+  onEditProvider,
   onSelectMainPrompt,
   onSelectAuxiliaryModel,
   onSelectApprovalModel,
@@ -180,6 +184,10 @@ export function ComposerRoutePopover({
           onClose();
           onAddProvider();
         }}
+        onEditProvider={onEditProvider ? (providerId) => {
+          onClose();
+          onEditProvider(providerId);
+        } : undefined}
         onManageAccounts={onManageAccounts}
         onSelectMainModel={onSelectMainModel}
         onSelectMainPrompt={onSelectMainPrompt}
@@ -255,6 +263,7 @@ function ComposerRouteCompositionControls({
   invalidFields,
   orchestrationIssues,
   onAddProvider,
+  onEditProvider,
   onManageAccounts,
   onSelectMainModel,
   onSelectMainPrompt,
@@ -272,6 +281,7 @@ function ComposerRouteCompositionControls({
   orchestrationIssues?: readonly OrchestrationFieldIssue[] | undefined;
   coreKind?: string | undefined;
   onAddProvider: () => void;
+  onEditProvider?: ((providerId: string) => void) | undefined;
   onManageAccounts: () => void;
 } & CompositionControlHandlers) {
   const { t } = useTranslation();
@@ -310,6 +320,7 @@ function ComposerRouteCompositionControls({
         invalid={mainAgentInvalid}
         invalidLabel={mainAgentInvalidLabel}
         onAddProvider={onAddProvider}
+        onEditProvider={onEditProvider}
         onSelect={onSelectMainModel}
       /> : null}
       <div className="composer-route-prompt-control">
@@ -320,6 +331,7 @@ function ComposerRouteCompositionControls({
           disabled={statelessModelsDisabled ?? disabled}
           onManageAccounts={onManageAccounts}
           onAddProvider={onAddProvider}
+          onEditProvider={onEditProvider}
           onChange={onSelectAuxiliaryModel}
         />
       </div>
@@ -331,6 +343,7 @@ function ComposerRouteCompositionControls({
           disabled={statelessModelsDisabled ?? disabled}
           onManageAccounts={onManageAccounts}
           onAddProvider={onAddProvider}
+          onEditProvider={onEditProvider}
           onChange={(next) => { if (next) return onSelectApprovalModel(next); }}
         />
       </div>
@@ -342,6 +355,7 @@ function ComposerRouteCompositionControls({
           disabled={statelessModelsDisabled ?? disabled}
           onManageAccounts={onManageAccounts}
           onAddProvider={onAddProvider}
+          onEditProvider={onEditProvider}
           onChange={onSelectVisionModel}
         />
       </div>}

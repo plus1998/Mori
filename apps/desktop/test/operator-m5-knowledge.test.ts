@@ -622,6 +622,19 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
       expect(docs[0]?.remoteRevision).toBe(7);
       expect(docs[0]?.unsupportedBlockCount).toBe(1);
 
+      expect(ingested).toMatchObject({ visibilityScope: "owner_only", unsupportedBlockCount: 1 });
+      const read = await host.executeMoriKnowledgeTool("owner", "mori_knowledge_read", { docId: ingested.id });
+      expect(read).toMatchObject({ markdownContent: expect.stringContaining("发布前检查") });
+      const cached = await host.executeMoriKnowledgeTool("owner", "mori_knowledge_ingest_url", {
+        url: "https://acme.feishu.cn/docx/doxcnImFeed00001",
+      });
+      expect(cached).toMatchObject({ id: ingested.id, fetchedRemote: false, unsupportedBlockCount: 1 });
+      const refreshed = await host.executeMoriKnowledgeTool("owner", "mori_knowledge_refresh", {
+        docId: ingested.id,
+      });
+      expect(refreshed).toMatchObject({ id: ingested.id, fetchedRemote: true, unsupportedBlockCount: 1 });
+      expect(host.listKnowledgeDocs()).toHaveLength(1);
+
       // 3. Unsupported Feishu sheet link via Agent tool -> honest rejection error
       await expect(
         host.executeMoriKnowledgeTool("owner", "mori_knowledge_ingest_url", {

@@ -125,6 +125,7 @@ export interface MoriOperatorSetupWizardProps {
   initialStep?: OperatorSetupStepId | undefined;
   onReloadAll: () => Promise<void>;
   onClose: () => void;
+  onOpenKnowledge: () => void;
   onOpenModelProviders?: (() => void) | undefined;
 }
 
@@ -136,6 +137,7 @@ export function MoriOperatorSetupWizard({
   initialStep,
   onReloadAll,
   onClose,
+  onOpenKnowledge,
   onOpenModelProviders,
 }: MoriOperatorSetupWizardProps) {
   const assistantSnapshot =
@@ -2092,13 +2094,19 @@ export function MoriOperatorSetupWizard({
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <BookOpen size={14} />
                         <span>
-                          {moriOperatorUiText("独立知识库")} {operatorSnapshot.knowledgeDocs.length} {moriOperatorUiText("篇 · 记忆")}{" "}
+                          {moriOperatorUiText("独立知识库")} {operatorSnapshot.knowledgeIndex?.total ?? operatorSnapshot.knowledgeDocs.length} {moriOperatorUiText("篇 · 记忆")}{" "}
                           {operatorSnapshot.memories.length} {moriOperatorUiText("条")}
                         </span>
                       </span>
-                      <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("物理隔离")}</span>
+                      <SettingsButton type="button" disabled={busy} onClick={onOpenKnowledge}>
+                        {moriOperatorUiText("打开知识库")}
+                        <ChevronRight size={14} />
+                      </SettingsButton>
                     </div>
                   </div>
+                  <p className="mori-muted mori-op-wizard-card-desc">
+                    {moriOperatorUiText("在对话里粘贴机器人可读的飞书链接，告诉助理「收录到知识库并整理要点」。也可以直接导入本地文件。")}
+                  </p>
                 </section>
               ) : null}
             </div>
