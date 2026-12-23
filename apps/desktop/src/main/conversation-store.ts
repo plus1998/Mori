@@ -4009,6 +4009,7 @@ export class ConversationStore {
     currentCwd: string;
     currentStreamSeq: number;
     outgoingAccountLabel?: string;
+    lastExecutedAccountLabel?: string;
   }): ThreadSummary {
     const id = input.threadId.trim();
     const now = new Date().toISOString();
@@ -4078,12 +4079,13 @@ export class ConversationStore {
       }
       if (!lastExecuted) {
         lastExecuted = outgoingEndpoint;
-      } else if (
-        !lastExecuted.accountLabel &&
-        input.outgoingAccountLabel &&
-        lastExecuted.bindingKey === outgoingEndpoint.bindingKey
-      ) {
-        lastExecuted = { ...lastExecuted, accountLabel: input.outgoingAccountLabel };
+      } else if (!lastExecuted.accountLabel) {
+        const resolvedLastLabel =
+          input.lastExecutedAccountLabel?.trim() ||
+          (lastExecuted.bindingKey === outgoingEndpoint.bindingKey ? input.outgoingAccountLabel?.trim() : undefined);
+        if (resolvedLastLabel) {
+          lastExecuted = { ...lastExecuted, accountLabel: resolvedLastLabel };
+        }
       }
 
       // Preserve the outgoing session in thread_harness_bindings if one exists and hasn't been stored yet.

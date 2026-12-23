@@ -519,3 +519,12 @@ describe("account usability, reset detection and cache helpers", () => {
     });
   });
 });
+
+test("Antigravity pool refreshes count and unavailable windows at their next reset", () => {
+  const bucket = { id: "d", group: "Gemini Models", name: "", window: "daily", resetAt: 200 };
+  const quota = { fetchedAt: 100, windows: [], countedBuckets: [{ ...bucket, remainingAmount: 0 }] };
+  expect(antigravityQuotaResetIsDue(quota, 199)).toBe(false);
+  expect(antigravityQuotaResetIsDue(quota, 200)).toBe(true);
+  expect(antigravityQuotaResetIsDue({ ...quota, fetchedAt: 201 }, 201)).toBe(false);
+  expect(antigravityQuotaResetIsDue({ fetchedAt: 100, windows: [], unavailableBuckets: [bucket] }, 200)).toBe(true);
+});

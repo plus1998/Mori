@@ -79,6 +79,7 @@ function quotaText(q: DispatchQuota) {
     q.fiveHour !== undefined && t("5 小时剩余") + " " + percent(q.fiveHour),
     q.fiveHourResetAt && q.fiveHourResetAt !== q.resetAt && t("重置") + " " + date(q.fiveHourResetAt),
     q.other !== undefined && t("其他额度剩余") + " " + percent(q.other),
+    q.remainingCount !== undefined && t("剩余次数") + " " + q.remainingCount,
     q.blocked && t(q.blocked),
   ]
     .filter(Boolean)
@@ -522,7 +523,7 @@ export function OperatorDispatchEditor({
         <div className="mori-dispatch-manual">
           <div className="mori-dispatch-manual-head">
             <span className="mori-muted" style={{ fontSize: 12, flex: 1 }}>
-              {t("优先使用周额度最早重置的候选。周剩余低于 5% 或 5 小时额度耗尽时跳过。无周额度的候选排在后面。")}
+              {t("按各时段中最低的剩余百分比从高到低选择。相同时优先有周额度、重置更早的账号。周剩余低于 5% 或任一额度用尽时跳过。")}
             </span>
             <SettingsButton type="button" onClick={() => commit([...rows, { coreKind: "codex" }])}>
               <Plus size={14} />

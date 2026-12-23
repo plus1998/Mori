@@ -1051,4 +1051,122 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       db.close();
     }
   });
+
+  test("hydrates missing account labels during handoff preparation, turn completion, and multi-hop switches", async () => {
+    const { db, store } = makeStore();
+    try {
+      const now = "2026-12-23T02:35:00.000Z";
+      const labels: Record<string, string> = {
+        agy_a: "11-30-pro",
+        agy_b: "tanglingshan290@gmail.com",
+      };
+      store.saveThread({
+        id: "thr_hydrate_labels",
+        title: "Hydrate labels",
+        prompt: "hi",
+        workspacePath: "/tmp/ws",
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        runtimeConfig: {
+          antigravityAccountId: "agy_a",
+          antigravityLoginGeneration: "gen-a",
+        },
+        message: "",
+      });
+      const v2 = store.conversationV2();
+      v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_hydrate_labels",
+        clientCommandId: "cmd_h1",
+        text: "first turn",
+      });
+
+      const service = new ThreadContextHandoffService({
+        conversationStore: store,
+        resolveCurrentRunAttemptId: () => undefined,
+        scheduleProjectionUpdated: () => {},
+        resolveEndpointAccountLabel: async (endpoint) =>
+          endpoint.accountId ? labels[endpoint.accountId] : undefined,
+        resolveEndpointAccountLabelSync: (endpoint) =>
+          endpoint.accountId ? labels[endpoint.accountId] : undefined,
+      });
+
+      // 1. Completing a turn automatically records the resolved account label.
+      service.recordCompletedTurnBinding(store.getThread("thr_hydrate_labels")!);
+      expect(store.getThreadLastExecutedBinding("thr_hydrate_labels")).toMatchObject({
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy_a",
+        accountLabel: "11-30-pro",
+      });
+
+      // 2. Legacy pending handoff missing labels on both endpoints is hydrated on display and on prepareForTurn.
+      const legacyFrom = buildContextHandoffEndpoint({
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy_a",
+        loginGeneration: "gen-a",
+      });
+      const legacyTo = buildContextHandoffEndpoint({
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy_b",
+        loginGeneration: "gen-b",
+      });
+      store.recordThreadLastExecutedBinding("thr_hydrate_labels", legacyFrom, 1);
+      store.switchThreadHarness({
+        threadId: "thr_hydrate_labels",
+        target: legacyTo,
+        currentCwd: "/tmp/ws",
+        currentStreamSeq: 1,
+      });
+      const rawPending = store.getThread("thr_hydrate_labels")!.pendingContextHandoff!;
+      expect(rawPending.from.accountLabel).toBeUndefined();
+      expect(rawPending.to.accountLabel).toBeUndefined();
+
+      const hydratedPending = await service.hydratePendingHandoff(rawPending);
+      expect(hydratedPending.from.accountLabel).toBe("11-30-pro");
+      expect(hydratedPending.to.accountLabel).toBe("tanglingshan290@gmail.com");
+
+      const prep = await service.prepareForTurn({
+        thread: store.getThread("thr_hydrate_labels")!,
+        cwd: "/tmp/ws",
+        prompt: "next turn",
+      });
+      expect(prep.kind).toBe("ready");
+      if (prep.kind !== "ready") throw new Error("expected ready");
+      expect(prep.prepared.pending.from.accountLabel).toBe("11-30-pro");
+      expect(prep.prepared.pending.to.accountLabel).toBe("tanglingshan290@gmail.com");
+      expect(prep.prepared.built.inlineText).toContain(
+        "From: Antigravity (11-30-pro) -> To: Antigravity (tanglingshan290@gmail.com)",
+      );
+      prep.prepared.markDelivered({ mode: "inline_prompt" });
+      expect(store.getThreadLastExecutedBinding("thr_hydrate_labels")?.accountLabel).toBe(
+        "tanglingshan290@gmail.com",
+      );
+
+      // 3. Multi-hop switch with explicit lastExecutedAccountLabel backfills lastExecuted without cross-binding mismatch.
+      store.recordThreadLastExecutedBinding("thr_hydrate_labels", legacyFrom, 2);
+      store.switchThreadHarness({
+        threadId: "thr_hydrate_labels",
+        target: buildContextHandoffEndpoint({ coreKind: "codex", codexAuthMode: "login" }),
+        currentCwd: "/tmp/ws",
+        currentStreamSeq: 2,
+      });
+      const afterSecondHop = store.switchThreadHarness({
+        threadId: "thr_hydrate_labels",
+        target: { ...legacyTo, accountLabel: "tanglingshan290@gmail.com" },
+        currentCwd: "/tmp/ws",
+        currentStreamSeq: 2,
+        lastExecutedAccountLabel: "11-30-pro",
+      });
+      expect(afterSecondHop.pendingContextHandoff?.from.accountLabel).toBe("11-30-pro");
+      expect(afterSecondHop.pendingContextHandoff?.to.accountLabel).toBe("tanglingshan290@gmail.com");
+    } finally {
+      db.close();
+    }
+  });
 });

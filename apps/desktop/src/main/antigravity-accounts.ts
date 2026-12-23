@@ -370,6 +370,7 @@ export class AntigravityAccounts {
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogRefreshes = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogCache = new Map<string, AntigravityModelCatalog>();
+  private readonly profileNameCache = new Map<string, string>();
 
   constructor(
     private readonly root: string,
@@ -421,12 +422,36 @@ export class AntigravityAccounts {
 
   private async readStoredProfile(id: unknown): Promise<StoredAntigravityProfile> {
     const dir = this.accountDir(id);
+    const accountId = id as string;
     const raw = await fs.readFile(path.join(dir, "profile.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
-    if (raw !== undefined) return this.parseStoredProfile(JSON.parse(raw));
-    return { name: await fs.readFile(path.join(dir, "name"), "utf8"), proxyMode: "system" };
+    const stored =
+      raw !== undefined
+        ? this.parseStoredProfile(JSON.parse(raw))
+        : { name: await fs.readFile(path.join(dir, "name"), "utf8"), proxyMode: "system" as const };
+    const trimmedName = stored.name.trim();
+    if (trimmedName) this.profileNameCache.set(accountId, trimmedName);
+    return stored;
+  }
+
+  cachedAccountLabel(id: unknown): string | undefined {
+    return isAntigravityAccountId(id) ? this.profileNameCache.get(id) : undefined;
+  }
+
+  async accountLabel(id: unknown): Promise<string | undefined> {
+    if (!isAntigravityAccountId(id)) return undefined;
+    try {
+      const stored = await this.readStoredProfile(id);
+      return stored.name.trim() || undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.profileNameCache.delete(id);
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   private profileFieldsFor(stored: StoredAntigravityProfile): AntigravityAccountProfileFields {
@@ -604,6 +629,7 @@ export class AntigravityAccounts {
         const stored = this.buildStoredProfileForSave(input, existing);
         await fs.writeFile(temp, JSON.stringify(stored), { flag: "wx", mode: 0o600 });
         await fs.rename(temp, path.join(dir, "profile.json"));
+        this.profileNameCache.set(id, stored.name);
         const profileFields = this.profileFieldsFor(stored);
         return {
           id,
@@ -638,6 +664,7 @@ export class AntigravityAccounts {
     try {
       await fs.writeFile(path.join(pending, "profile.json"), JSON.stringify(stored), { mode: 0o600 });
       await fs.rename(pending, dir);
+      this.profileNameCache.set(account.id, stored.name);
     } finally {
       await fs.rm(pending, { recursive: true, force: true });
     }
@@ -1785,6 +1812,7 @@ export class AntigravityAccounts {
       // Remove the account from the list atomically before cleaning up its files.
       const removed = path.join(this.root, `.deleted-${randomUUID()}`);
       await fs.rename(dir, removed);
+      this.profileNameCache.delete(id);
       this.clearQuotaState(id);
       await fs.rm(removed, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       if (this.login?.id === id) this.login = undefined;

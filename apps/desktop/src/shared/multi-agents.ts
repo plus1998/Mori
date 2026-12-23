@@ -8,6 +8,8 @@ export interface MultiAgentsMember {
   name: string;
   responsibility: string;
   coreKind: CoreKind;
+  /** Resolve a concrete account and login generation for each new Antigravity session. */
+  autoSelectAntigravityAccount?: boolean;
   runtimeConfig: ThreadRuntimeConfig;
 }
 

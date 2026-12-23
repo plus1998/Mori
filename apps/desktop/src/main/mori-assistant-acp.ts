@@ -31,10 +31,12 @@ export interface AssistantAgyBinding {
 }
 export interface AssistantGrokAccess {
   env(accountId: string, version: string): Promise<NodeJS.ProcessEnv>;
+  accountLabel?(accountId: string): string | undefined;
 }
 export interface AssistantAgyAccess {
   validate(binding: AssistantAgyBinding): Promise<void>;
   launch(binding: AssistantAgyBinding, colleagueHome?: string): Promise<AcpProcessLaunch>;
+  accountLabel?(accountId: string): Promise<string | undefined>;
 }
 
 async function images(paths: string[]) {

@@ -15,7 +15,7 @@ import {
   type ProjectProfileRecord,
 } from "../src/shared/im-operator";
 import { validateOperatorPolicyBundle } from "../src/shared/im-operator-policy-validator";
-import { selectRecommendedAccount, type RecommendedAccountSources } from "../src/main/recommended-account-resolver";
+import { recommendAntigravityAccount, selectRecommendedAccount, type RecommendedAccountSources } from "../src/main/recommended-account-resolver";
 import { MoriAssistantStore, parseAssistantSettings } from "../src/main/mori-assistant-store";
 import { selectDispatch, type DispatchProbe } from "../src/main/operator-dispatch-selection";
 import { OperatorStore } from "../src/main/operator-store";
@@ -116,7 +116,7 @@ test("validates recommendable providers only and rejects empty or unsupported pr
   }
 });
 
-test("strict tiered priority probes higher tier only and picks earliest weekly reset within tier", async () => {
+test("strict tiered priority only probes the highest usable tier, preferring quota over reset time", async () => {
   let agyCalled = false;
   let grokCalled = false;
   const picked = await selectRecommendedAccount(
@@ -132,8 +132,8 @@ test("strict tiered priority probes higher tier only and picks earliest weekly r
       },
     }),
   );
-  // c2 resets sooner than c1 (3600s vs 7200s)
-  expect(picked).toMatchObject({ provider: "codex", accountId: "c2", modelId: "gpt-6-luna" });
+  // c1 has 80% left versus 50% on c2, despite resetting later.
+  expect(picked).toMatchObject({ provider: "codex", accountId: "c1", modelId: "gpt-6-luna" });
   expect(agyCalled).toBe(false);
   expect(grokCalled).toBe(false);
 });
@@ -491,4 +491,63 @@ test("validates, resolves, and forwards per-provider reasoning effort / thinking
     }),
   );
   expect(dispatchSelAgy.antigravityThinkingLevel).toBe("medium");
+});
+
+test("Antigravity recommendation ranks only compatible accounts with usable quota for the requested model", async () => {
+  const ids = ["missing", "blocked", "later", "winner", "tie", "offline"];
+  const picked = await selectRecommendedAccount(
+    { providers: [{ provider: "antigravity", modelId: "gemini-pro" }] },
+    baseSources({
+      listAntigravityAccounts: () => ids.map(id => ({ id, generation: `login-${id}` })),
+      agy: async (id, generation, modelId) => {
+        if (id === "offline") throw new Error("offline");
+        expect(generation).toBe(`login-${id}`);
+        expect(modelId).toBe("gemini-pro");
+        return {
+          quota: agyQuota(id === "blocked" ? 0.04 : 0.5, id === "later" ? late : early),
+          catalog: {
+            models: id === "missing" ? [] : [{ id: "gemini-pro", displayName: "Gemini Pro" }],
+            thinkingLevels: [],
+          },
+        };
+      },
+    }),
+  );
+  expect(picked).toMatchObject({ accountId: "winner", generation: "login-winner", modelId: "gemini-pro" });
+  expect(picked.skipped).toHaveLength(3);
+});
+
+test("Antigravity honors the provider whitelist and excludes earlier attempts before probing", async () => {
+  const probes: string[] = [];
+  const sources = baseSources();
+  const picked = await selectRecommendedAccount(
+    { providers: [{ provider: "antigravity", accountIds: ["tried", "ready"] }] },
+    {
+      ...sources,
+      listAntigravityAccounts: () => ["outside", "tried", "ready"].map(id => ({ id, generation: id })),
+      agy: async (id, generation) => {
+        probes.push(id);
+        return sources.agy(id, generation);
+      },
+    },
+    new Set(["antigravity:tried"]),
+  );
+  expect(probes).toEqual(["ready"]);
+  expect(picked.accountId).toBe("ready");
+});
+
+test("load balancing never picks an idle account with insufficient quota or an incompatible model", async () => {
+  const result = await recommendAntigravityAccount({ modelId: "gemini-pro" }, {
+    listAntigravityAccounts: () => ["limited", "incompatible", "busy"].map(id => ({ id, generation: id })),
+    agy: async id => ({
+      quota: agyQuota(id === "limited" ? 0.04 : 0.9),
+      catalog: {
+        models: id === "incompatible" ? [] : [{ id: "gemini-pro", displayName: "Gemini Pro" }],
+        thinkingLevels: [],
+      },
+    }),
+  }, { now, accountLoads: new Map([["busy", 2]]) });
+  expect(result.selected?.accountId).toBe("busy");
+  expect(result.skipped.join()).toContain("5%");
+  expect(result.skipped.join()).toContain("模型 gemini-pro 不可用");
 });

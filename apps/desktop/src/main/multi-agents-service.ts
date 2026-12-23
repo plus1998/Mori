@@ -15,6 +15,7 @@ import { COMPOSER_REFERENCE_PATTERN, parseComposerReference, type ComposerRefere
 import { MultiAgentsWorkspace } from "./multi-agents-workspace";
 
 interface Host {
+  recommendAntigravity(modelId: string, accountLoads: ReadonlyMap<string, number>): Promise<{ accountId: string; generation: string }>;
   thread(id: string): ThreadSummary | undefined;
   busy(id: string): boolean;
   latestAttempt(id: string): { attemptId: string; status: string } | undefined;
@@ -29,6 +30,12 @@ interface Host {
 const activeStatuses = new Set(["planning", "running", "awaiting_review", "paused", "interrupted", "stopping"]);
 const memberTrackingStatuses = new Set(["running", "awaiting_review", "paused"]);
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function canDispatch(run: MultiAgentsRun, task: MultiAgentsTask) {
+  return task.status === "queued" &&
+    task.dependsOn.every(id => run.tasks.find(other => other.id === id)?.status === "succeeded") &&
+    !run.tasks.some(other => other.memberId === task.memberId && other.status === "running");
+}
 
 export class MultiAgentsService {
   private timer?: ReturnType<typeof setInterval>;
@@ -178,10 +185,15 @@ export class MultiAgentsService {
   }
   private validateMembers(config: MultiAgentsConfig) {
     for (const member of config.members) {
+      const auto = member.autoSelectAntigravityAccount;
+      if (auto !== undefined && (typeof auto !== "boolean" || (auto && member.coreKind !== "acp")))
+        throw new Error(`${member.name}: 无效的 Antigravity 账号选择方式。`);
       if (member.coreKind !== "acp") continue;
       const { antigravityAccountId, antigravityModelId, grokModelId, grokAccountId } = member.runtimeConfig;
-      if (antigravityAccountId !== undefined || antigravityModelId !== undefined) {
-        if (!isAntigravityAccountId(antigravityAccountId)) throw new Error(`${member.name}: 请选择 Antigravity 账号。`);
+      if (auto || antigravityAccountId !== undefined || antigravityModelId !== undefined) {
+        if (auto && (antigravityAccountId !== undefined || member.runtimeConfig.antigravityLoginGeneration !== undefined))
+          throw new Error(`${member.name}: 自动选择时不能绑定 Antigravity 账号。`);
+        if (!auto && !isAntigravityAccountId(antigravityAccountId)) throw new Error(`${member.name}: 请选择 Antigravity 账号。`);
         if (!antigravityModelId?.trim()) throw new Error(`${member.name}: 请选择 Antigravity 模型。`);
         if (grokModelId || grokAccountId) throw new Error(`${member.name}: 不能同时配置 Grok 和 Antigravity。`);
       } else if (!grokModelId?.trim()) {
@@ -773,6 +785,44 @@ export class MultiAgentsService {
     const member = run.config.members.find((value) => value.id === task.memberId)!;
     return `你是 Multi-Agents 成员 ${member.name}，职责：${member.responsibility}。仅执行主代理派发的任务，不向其他成员派发任务，不调用主代理的管理工具。\n${this.requestContext(run)}\n用户补充要求：${run.additionalMessage}\n任务 ${task.id}：${task.title}\n${task.instructions}\n范围：${JSON.stringify(task.scope)}\n验收标准：${task.acceptance}\n依赖结果：${JSON.stringify(run.tasks.filter((value) => task.dependsOn.includes(value.id)).map((value) => ({ taskId: value.id, result: value.result })))}\n在当前隔离工作树执行。不要切换或重置分支，不要操作其他成员或主会话的目录。完成后调用 mori_context.multi_agents_report，result 包含变更、测试证据和未解决事项，然后结束本轮。宿主会回收实际运行状态，主代理统一验收。`;
   }
+  private antigravityAccountLoads(run: MultiAgentsRun, runs: readonly MultiAgentsRun[]): ReadonlyMap<string, number> {
+    const loads = new Map<string, number>();
+    const count = (id: string | undefined) => {
+      if (id) loads.set(id, (loads.get(id) ?? 0) + 1);
+    };
+    // tick serializes launches across runs. Read the actual session bindings so
+    // completed attempts release their slots and retries keep their accounts.
+    for (const active of runs) {
+      if (active.config.mode !== "sessions" || !activeStatuses.has(active.status)) continue;
+      for (const task of active.tasks) {
+        if (task.status !== "running" || !task.threadId) continue;
+        const thread = this.host.thread(task.threadId);
+        // Another run can still list a finished task as running until its next tick.
+        if (thread?.coreKind === "acp" &&
+            (thread.status === "running" || thread.status === "queued" || this.host.busy(task.threadId))) {
+          count(thread.runtimeConfig?.antigravityAccountId);
+        }
+      }
+    }
+
+    // A fixed account or a retry may be later in the same launch batch.
+    // Reserve only tasks that fit the remaining concurrency and dependency limits.
+    let slots = run.config.maxConcurrency - run.tasks.filter(task => task.status === "running").length;
+    const reserved = new Set<string>();
+    for (const task of run.tasks) {
+      if (!slots) break;
+      if (reserved.has(task.memberId) || !canDispatch(run, task)) continue;
+      reserved.add(task.memberId);
+      slots--;
+      const member = run.config.members.find(value => value.id === task.memberId)!;
+      if (member.coreKind === "acp") {
+        const config = task.threadId ? this.host.thread(task.threadId)?.runtimeConfig : member.runtimeConfig;
+        count(config?.antigravityAccountId);
+      }
+    }
+    return loads;
+  }
+
   async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
@@ -791,7 +841,8 @@ export class MultiAgentsService {
         )
           continue;
         await this.exclusive(initial.id, async () => {
-          let run = this.runs().find((value) => value.id === initial.id)!;
+          let runs = this.runs();
+          let run = runs.find((value) => value.id === initial.id)!;
           if (!memberTrackingStatuses.has(run.status) || this.stopRequests.has(run.id)) return;
           if (!this.host.thread(run.sourceThreadId)) {
             run.status = "interrupted";
@@ -871,17 +922,8 @@ export class MultiAgentsService {
           for (const taskId of run.tasks.map((task) => task.id)) {
             if (this.stopRequests.has(run.id)) return;
             const task = run.tasks.find((value) => value.id === taskId)!;
-            if (
-              task.status !== "queued" ||
-              run.tasks.filter((value) => value.status === "running").length >= run.config.maxConcurrency
-            )
-              continue;
-            if (
-              task.dependsOn.some(
-                (id) => run.tasks.find((value) => value.id === id)?.status !== "succeeded",
-              ) ||
-              run.tasks.some((value) => value.memberId === task.memberId && value.status === "running")
-            )
+            if (!canDispatch(run, task) ||
+                run.tasks.filter(value => value.status === "running").length >= run.config.maxConcurrency)
               continue;
             try {
               const member = run.config.members.find((value) => value.id === task.memberId)!;
@@ -926,11 +968,21 @@ export class MultiAgentsService {
                 );
               else {
                 try {
+                  let runtimeConfig = member.runtimeConfig;
+                  if (member.autoSelectAntigravityAccount) {
+                    const { accountId, generation } = await this.host.recommendAntigravity(
+                      runtimeConfig.antigravityModelId!, this.antigravityAccountLoads(run, runs),
+                    );
+                    if (this.stopRequests.has(run.id)) return;
+                    if (!isAntigravityAccountId(accountId) || !generation)
+                      throw new Error("推荐的 Antigravity 账号缺少有效登录信息。");
+                    runtimeConfig = { ...runtimeConfig, antigravityAccountId: accountId, antigravityLoginGeneration: generation };
+                  }
                   await this.host.start(
                     {
                       workspacePath: this.host.thread(run.sourceThreadId)!.workspacePath,
                       coreKind: member.coreKind,
-                      runtimeConfig: member.runtimeConfig,
+                      runtimeConfig,
                       prompt: this.taskPrompt(run, task),
                       developmentMode: "isolated",
                     },
@@ -951,7 +1003,8 @@ export class MultiAgentsService {
               this.update(run);
             }
             // report_result may have updated durable data while a host call awaited.
-            run = this.runs().find((value) => value.id === run.id)!;
+            runs = this.runs();
+            run = runs.find((value) => value.id === run.id)!;
           }
           if (this.stopRequests.has(run.id)) return;
           if (

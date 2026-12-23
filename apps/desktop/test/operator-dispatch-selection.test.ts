@@ -58,7 +58,7 @@ test("policy keeps ordering and shared permission through normalization, legacy 
   expect(validate({ ...legacy, additionalCandidates: [{ coreKind: "acp", accountId: "A" }] }).ok).toBe(false);
 });
 
-test("weekly window determines priority independently of short reset and exact 5% is usable", () => {
+test("weekly window supplies the reset independently of short reset and exact 5% is usable", () => {
   for (const weekly of [4.99, 5, 5.01]) {
     const result = codexDispatchQuota(codex(weekly, 0.1));
     expect(result.resetAt).toBe(late);
@@ -119,7 +119,8 @@ test("mixed dispatch uses per-model quota groups, one query per account and skip
     undefined,
     probe,
   );
-  expect(result).toMatchObject({ antigravityAccountId: "B", modelId: "claude", bashReviewMode: "auto" });
+  // Codex has 25% left in its tightest window. Claude has just 5%, with an earlier reset.
+  expect(result).toMatchObject({ accountId: "A", modelId: "gpt", bashReviewMode: "auto" });
   expect(calls).toBe(1);
   expect(result.skipped.join()).toContain("5%");
   expect(result.skipped.join()).toContain("断开连接");

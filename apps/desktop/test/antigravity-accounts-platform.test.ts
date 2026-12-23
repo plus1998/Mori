@@ -365,3 +365,37 @@ test("a Harness picker reads only the default model cache for the current login 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("accountLabel and cachedAccountLabel track profile creation, rename, deletion, and missing IDs", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-label-cache-"));
+  const accounts = new AntigravityAccounts(root, async () => ({ env: {} }));
+  try {
+    const created = await accounts.save({ name: "11-30-pro", proxyMode: "direct" });
+    expect(accounts.cachedAccountLabel(created.id)).toBe("11-30-pro");
+    expect(await accounts.accountLabel(created.id)).toBe("11-30-pro");
+
+    // Cold instance reads from disk and populates the sync cache.
+    const cold = new AntigravityAccounts(root, async () => ({ env: {} }));
+    expect(cold.cachedAccountLabel(created.id)).toBeUndefined();
+    expect(await cold.accountLabel(created.id)).toBe("11-30-pro");
+    expect(cold.cachedAccountLabel(created.id)).toBe("11-30-pro");
+
+    // Rename refreshes cached label immediately.
+    await accounts.save({ id: created.id, name: "大号", proxyMode: "direct" });
+    expect(accounts.cachedAccountLabel(created.id)).toBe("大号");
+    expect(await cold.accountLabel(created.id)).toBe("大号");
+
+    // Delete clears cached label and returns undefined instead of throwing.
+    await accounts.deleteAccount(created.id, async () => {});
+    expect(accounts.cachedAccountLabel(created.id)).toBeUndefined();
+    expect(await accounts.accountLabel(created.id)).toBeUndefined();
+    expect(await cold.accountLabel(created.id)).toBeUndefined();
+    expect(cold.cachedAccountLabel(created.id)).toBeUndefined();
+
+    // Invalid IDs return undefined.
+    expect(accounts.cachedAccountLabel("invalid-id")).toBeUndefined();
+    expect(await accounts.accountLabel("invalid-id")).toBeUndefined();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

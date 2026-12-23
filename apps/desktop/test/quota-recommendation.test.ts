@@ -8,18 +8,18 @@ function rank(quotas: Record<string, DispatchQuota | undefined>) {
   return rankPoolAccounts(ids, new Map(ids.map(id => [id, { id }])), row => quotas[row.id], now);
 }
 
-test("pool orders weekly resets first, preserves ties and never recommends blocked or missing data", () => {
+test("pool prefers higher remaining quota, then earlier resets, and excludes unusable accounts", () => {
   const result = rank({
     empty: undefined,
     blocked: { weekly: 1, resetAt: 101, blocked: "limited" },
     short: { fiveHour: 80, resetAt: 102 },
     unknown: { weekly: 90 },
     late: { weekly: 50, resetAt: 400 },
-    first: { weekly: 5, resetAt: 200 },
+    first: { weekly: 5, resetAt: 101 },
     second: { weekly: 90, resetAt: 200 },
   });
-  expect(result.accounts.map(a => a.id)).toEqual(["first", "second", "late", "unknown", "short", "empty", "blocked"]);
-  expect(result.recommended?.id).toBe("first");
+  expect(result.accounts.map(a => a.id)).toEqual(["second", "unknown", "short", "late", "first", "empty", "blocked"]);
+  expect(result.recommended?.id).toBe("second");
   expect(rank({ empty: undefined, blocked: { blocked: "limited" } }).recommended).toBeUndefined();
 });
 
@@ -35,9 +35,52 @@ test("AGY uses the selected model group and skips missing groups", () => {
   expect(rankPoolAccounts(["a"], new Map([["a", { id: "a" }]]), () => group("unknown"), now).recommended).toBeUndefined();
 });
 
-test("Grok uses the next plan reset and excludes exhausted plans", () => {
+test("Grok compares plan balances before reset time and excludes exhausted plans", () => {
   const plan = (resetAt: number, usedPercent: number) => grokDispatchQuota({
     fetchedAt: now, planType: "pro", resetAt, buckets: [{ kind: "total", usedPercent }],
   });
-  expect(rank({ exhausted: plan(101, 100), late: plan(300, 10), early: plan(200, 90) }).recommended?.id).toBe("early");
+  expect(rank({ exhausted: plan(101, 100), late: plan(300, 10), early: plan(200, 90) }).recommended?.id).toBe("late");
+});
+
+test("an exhausted count blocks the same AGY model group even with weekly quota left", () => {
+  const quota = {
+    fetchedAt: now,
+    windows: [{ id: "w", group: "Gemini Models", name: "", window: "weekly", remainingFraction: 0.8, resetAt: 300 }],
+    countedBuckets: [{ id: "d", group: "Gemini Models", name: "", window: "daily", remainingAmount: 0, resetAt: 200 }],
+  };
+  const model = { id: "gemini", displayName: "Gemini" };
+  expect(antigravityPoolQuota(quota, model, now)?.blocked).toBeTruthy();
+  expect(antigravityPoolQuota(quota, undefined, now)).toBeUndefined();
+  quota.countedBuckets[0]!.remainingAmount = 1;
+  expect(antigravityPoolQuota(quota, model, now)).toMatchObject({ weekly: 80, resetAt: 300 });
+  quota.windows[0]!.window = "5h";
+  expect(antigravityPoolQuota(quota, model, now)).toMatchObject({ fiveHour: 80, resetAt: 200 });
+  quota.countedBuckets[0]!.remainingAmount = 0;
+  quota.countedBuckets[0]!.group = "Claude and GPT models";
+  expect(antigravityPoolQuota(quota, model, now)?.blocked).toBeUndefined();
+});
+
+test("lowest remaining percentage limits capacity, reset breaks ties and equal accounts stay in order", () => {
+  const result = rank({
+    shortLimited: { weekly: 90, fiveHour: 2, resetAt: 150 },
+    weekLimited: { weekly: 5, fiveHour: 95, resetAt: 125 },
+    later: { weekly: 60, fiveHour: 30, resetAt: 500 },
+    earlier: { weekly: 30, fiveHour: 80, resetAt: 250 },
+    tied: { weekly: 30, fiveHour: 80, resetAt: 250 },
+    past: { weekly: 30, resetAt: now - 1 },
+  });
+  expect(result.accounts.map(a => a.id)).toEqual(["earlier", "tied", "later", "past", "weekLimited", "shortLimited"]);
+});
+
+test("count-only AGY quotas rank by messages left without treating counts as percentages", () => {
+  const counted = (remainingAmount: number, resetAt: number) => antigravityPoolQuota({
+    fetchedAt: now,
+    windows: [],
+    countedBuckets: [{ id: "d", group: "Gemini Models", name: "", window: "daily", remainingAmount, resetAt }],
+  }, { id: "gemini", displayName: "Gemini" }, now);
+  const many = counted(120, 400);
+  expect(many?.remainingCount).toBe(120);
+  expect(many?.other).toBeUndefined();
+  const result = rank({ few: counted(1, 200), many, percent: { weekly: 80 }, unknown: {}, empty: counted(0, 150) });
+  expect(result.accounts.map(a => a.id)).toEqual(["percent", "many", "few", "unknown", "empty"]);
 });

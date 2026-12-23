@@ -16,6 +16,7 @@ import {
 import type {
   RecommendableProvider,
   RecommendedAccountPolicy,
+  RecommendedProviderRule,
 } from "../shared/recommended-accounts";
 
 export interface ResolvedRecommendedAccount {
@@ -64,11 +65,77 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export type AntigravityRecommendationSources = Pick<RecommendedAccountSources, "listAntigravityAccounts" | "agy">;
+
+export async function recommendAntigravityAccount(
+  rule: Pick<RecommendedProviderRule, "modelId" | "thinkingLevel">,
+  sources: AntigravityRecommendationSources,
+  options: {
+    now?: number;
+    eligible?: (id: string) => boolean;
+    accountLoads?: ReadonlyMap<string, number>;
+  } = {},
+) {
+  const { now = Date.now(), eligible = () => true, accountLoads } = options;
+  const skipped: string[] = [];
+  const available = (await sources.listAntigravityAccounts()).filter(({ id }) => eligible(id));
+  if (!available.length) skipped.push("antigravity · 无已登录账号");
+  const probed = await Promise.all(
+    available.map(async (account, index) => {
+      try {
+        const { quota, catalog } = await sources.agy(account.id, account.generation, rule.modelId);
+        const targetId = rule.modelId ?? catalog.modelId;
+        const model = targetId
+          ? catalog.models.find((m) => m.id === targetId)
+          : catalog.models[0];
+        if (!model) {
+          throw new Error(rule.modelId ? `模型 ${rule.modelId} 不可用` : "没有可用的 Antigravity 模型");
+        }
+        if (rule.thinkingLevel) {
+          if (!catalog.thinkingLevels.some((level) => level.value === rule.thinkingLevel)) {
+            throw new Error(`模型 ${model.id} 不支持思考强度 ${rule.thinkingLevel}`);
+          }
+        }
+        const summary = agyDispatchQuota(quota, model);
+        if (summary.blocked) throw new Error(summary.blocked);
+        return {
+          accountId: account.id,
+          generation: account.generation,
+          modelId: model.id,
+          ...(rule.thinkingLevel ? { thinkingLevel: rule.thinkingLevel } : {}),
+          quota: summary,
+          index,
+        };
+      } catch (error) {
+        return { reason: `antigravity:${account.id} · ${errorText(error)}` };
+      }
+    }),
+  );
+  const ready = probed.flatMap(item => {
+    if ("accountId" in item) return [item];
+    skipped.push(item.reason);
+    return [];
+  });
+  // Only compare loads among compatible, quota-eligible accounts. A busy
+  // account stays usable when no idle account supports the selected model.
+  ready.sort((a, b) =>
+    (accountLoads?.get(a.accountId) ?? 0) - (accountLoads?.get(b.accountId) ?? 0) ||
+    compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index,
+  );
+  const winner = ready[0];
+  const selected = winner && {
+    accountId: winner.accountId,
+    generation: winner.generation,
+    modelId: winner.modelId,
+    ...(winner.thinkingLevel ? { thinkingLevel: winner.thinkingLevel } : {}),
+  };
+  return { selected, skipped };
+}
+
 /**
  * Resolves a recommended account using strict tiered provider priority.
  * Tier N is only probed when all accounts in tiers 0..N-1 are unavailable, blocked, or incompatible.
- * Within each tier, accounts are ranked by the existing compareDispatchQuota rule
- * (weekly window preferred, then earliest upcoming reset).
+ * Within each tier the most remaining quota wins, with reset time breaking ties.
  */
 export async function selectRecommendedAccount(
   policy: RecommendedAccountPolicy,
@@ -83,13 +150,11 @@ export async function selectRecommendedAccount(
 
   for (const rule of policy.providers) {
     const whitelist = rule.accountIds?.length ? new Set(rule.accountIds) : undefined;
-    const isExcluded = (accountId: string) =>
-      excluded.has(accountId) || excluded.has(`${rule.provider}:${accountId}`);
+    const eligible = (id: string) =>
+      (!whitelist || whitelist.has(id)) && !excluded.has(id) && !excluded.has(`${rule.provider}:${id}`);
 
     if (rule.provider === "codex") {
-      const availableIds = (await sources.listCodexAccountIds()).filter(
-        (id) => (!whitelist || whitelist.has(id)) && !isExcluded(id),
-      );
+      const availableIds = (await sources.listCodexAccountIds()).filter(eligible);
       if (!availableIds.length) {
         skipped.push("codex · 无可用登录账号");
         continue;
@@ -152,75 +217,14 @@ export async function selectRecommendedAccount(
     }
 
     if (rule.provider === "antigravity") {
-      const available = (await sources.listAntigravityAccounts()).filter(
-        (item) => (!whitelist || whitelist.has(item.id)) && !isExcluded(item.id),
-      );
-      if (!available.length) {
-        skipped.push("antigravity · 无已登录账号");
-        continue;
-      }
-      const probed = await Promise.all(
-        available.map(async (account, index) => {
-          try {
-            const { quota, catalog } = await sources.agy(account.id, account.generation, rule.modelId);
-            const targetId = rule.modelId ?? catalog.modelId;
-            const model = targetId
-              ? catalog.models.find((m) => m.id === targetId)
-              : catalog.models[0];
-            if (!model) {
-              throw new Error(rule.modelId ? `模型 ${rule.modelId} 不可用` : "没有可用的 Antigravity 模型");
-            }
-            if (rule.thinkingLevel) {
-              if (!catalog.thinkingLevels.some((level) => level.value === rule.thinkingLevel)) {
-                throw new Error(`模型 ${model.id} 不支持思考强度 ${rule.thinkingLevel}`);
-              }
-            }
-            const summary = agyDispatchQuota(quota, model);
-            if (summary.blocked) throw new Error(summary.blocked);
-            return {
-              accountId: account.id,
-              generation: account.generation,
-              modelId: model.id,
-              ...(rule.thinkingLevel ? { thinkingLevel: rule.thinkingLevel } : {}),
-              quota: summary,
-              index,
-            };
-          } catch (error) {
-            return { reason: `antigravity:${account.id} · ${errorText(error)}` };
-          }
-        }),
-      );
-      for (const item of probed) if ("reason" in item && item.reason) skipped.push(item.reason);
-      const ready = probed.filter(
-        (
-          item,
-        ): item is {
-          accountId: string;
-          generation: string;
-          modelId: string;
-          thinkingLevel?: string;
-          quota: DispatchQuota;
-          index: number;
-        } => "accountId" in item,
-      );
-      ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
-      if (ready[0]) {
-        return {
-          provider: "antigravity",
-          accountId: ready[0].accountId,
-          generation: ready[0].generation,
-          modelId: ready[0].modelId,
-          ...(ready[0].thinkingLevel ? { thinkingLevel: ready[0].thinkingLevel } : {}),
-          skipped,
-        };
-      }
+      const result = await recommendAntigravityAccount(rule, sources, { now, eligible });
+      skipped.push(...result.skipped);
+      if (result.selected) return { provider: "antigravity", ...result.selected, skipped };
       continue;
     }
 
     // Grok
-    const available = (await sources.listGrokAccounts()).filter(
-      (item) => (!whitelist || whitelist.has(item.id)) && !isExcluded(item.id),
-    );
+    const available = (await sources.listGrokAccounts()).filter(({ id }) => eligible(id));
     if (!available.length) {
       skipped.push("grok · 无可用账号");
       continue;

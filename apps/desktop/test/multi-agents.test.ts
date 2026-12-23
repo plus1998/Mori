@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MultiAgentsService } from "../src/main/multi-agents-service";
+import { recommendAntigravityAccount } from "../src/main/recommended-account-resolver";
 import { MultiAgentsWorkspace } from "../src/main/multi-agents-workspace";
 import { groupSidebarThreads } from "../src/renderer/multi-agents-sidebar";
 import type { ThreadSummary } from "../src/shared/ipc";
@@ -141,6 +142,9 @@ async function setup(initialConfig = config()) {
   const cancelledNotifications: { threadId: string; runId: string }[] = [];
   const workspace = new MultiAgentsWorkspace();
   const host = {
+    recommendAntigravity: async (_modelId: string, _loads: ReadonlyMap<string, number>): Promise<{ accountId: string; generation: string }> => {
+      throw new Error("无可用推荐账号");
+    },
     nativeAgentKeys: () => ["coder"],
     latestAttempt: (id: string) => ({
       attemptId: `${id}:attempt`,
@@ -320,6 +324,143 @@ test("Antigravity and Grok dispatch distinct ACP configurations into isolated se
   agy!.runtimeConfig.antigravityModelId = "gemini-test";
   delete agy!.runtimeConfig.antigravityAccountId;
   expect(() => service.saveConfig(team)).toThrow("请选择 Antigravity 账号");
+});
+
+function autoAntigravityTeam() {
+  const team = config();
+  const member = team.members[0]!;
+  member.coreKind = "acp";
+  member.autoSelectAntigravityAccount = true;
+  delete member.runtimeConfig.orchestrationSelection!.mainModel;
+  member.runtimeConfig.antigravityModelId = "gemini-test";
+  return team;
+}
+
+const highQuota = "agy_00000000-0000-0000-0000-000000000001";
+const lowQuota = "agy_00000000-0000-0000-0000-000000000002";
+
+async function chooseAccount(modelId: string, accountLoads: ReadonlyMap<string, number>) {
+  const result = await recommendAntigravityAccount({ modelId }, {
+    listAntigravityAccounts: () => [lowQuota, highQuota].map(id => ({ id, generation: "login-" + id })),
+    agy: async id => ({
+      catalog: { models: [{ id: "gemini-test", displayName: "Gemini" }], thinkingLevels: [] },
+      quota: {
+        fetchedAt: 100,
+        windows: [{
+          id: "w", group: "Gemini Models", name: "Weekly", window: "weekly",
+          remainingFraction: id === highQuota ? 0.9 : 0.05, resetAt: id === highQuota ? 300 : 200,
+        }],
+      },
+    }),
+  }, { now: 100, accountLoads });
+  if (!result.selected) throw new Error(result.skipped.join(", "));
+  return result.selected;
+}
+
+test("concurrent auto members spread across accounts, balance reuse, and release finished tasks", async () => {
+  const team = autoAntigravityTeam();
+  team.members = ["a", "b", "c", "d"].map(id => ({ ...team.members[0]!, id, name: id }));
+  team.maxConcurrency = 4;
+  const { service, host, started, finish } = await setup(team);
+  host.recommendAntigravity = chooseAccount;
+  await service.tool("main", "multi_agents_submit_tasks", {
+    tasks: [task("x"), task("y", "b"), task("z", "c"), task("u", "d"), task("v", "b", ["y"])],
+  });
+  await service.tick();
+  expect(started.map(item => item.accountId)).toEqual([highQuota, lowQuota, highQuota, lowQuota]);
+  await finish("y");
+  await service.tick();
+  expect(started[4]?.accountId).toBe(lowQuota);
+});
+
+test("automatic selection respects upcoming fixed members only inside the same dispatch batch", async () => {
+  const team = autoAntigravityTeam();
+  const fixed = team.members[1]!;
+  fixed.coreKind = "acp";
+  fixed.runtimeConfig = { ...team.members[0]!.runtimeConfig, antigravityAccountId: highQuota };
+  const { service, host, started, finish } = await setup(team);
+  host.recommendAntigravity = chooseAccount;
+  await service.tool("main", "multi_agents_submit_tasks", {
+    tasks: [task("x"), task("y", "b"), task("z", "a", ["x", "y"]), task("v", "b", ["z"])],
+  });
+  await service.tick();
+  expect(started.map(item => item.accountId)).toEqual([lowQuota, highQuota]);
+  await finish("x");
+  await finish("y");
+  await service.tick();
+  expect(started[2]?.accountId).toBe(highQuota);
+});
+
+test("automatic selection sees active members from other concurrent Multi-Agents runs", async () => {
+  const { service, host, started, threads, dir, plan } = await setup(autoAntigravityTeam());
+  host.recommendAntigravity = chooseAccount;
+  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
+  await service.tick();
+  threads.set("main-2", thread("main-2", dir));
+  await service.prepare("run-2", "main-2", "pair", { ...plan, threadId: "main-2" }, dir);
+  await service.tool("main-2", "multi_agents_submit_tasks", { tasks: [task("y")] });
+  await service.tick();
+  expect(started.map(item => item.accountId)).toEqual([highQuota, lowQuota]);
+});
+
+test("a finished session in a run awaiting reconciliation no longer occupies its account", async () => {
+  const { service, host, started, threads, dir, plan, finish } = await setup(autoAntigravityTeam());
+  host.recommendAntigravity = chooseAccount;
+  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
+  await service.tick();
+  await finish("x");
+  // The newest run is dispatched before the next tick reconciles the first run.
+  threads.set("main-2", thread("main-2", dir));
+  await service.prepare("run-2", "main-2", "pair", { ...plan, threadId: "main-2" }, dir);
+  await service.tool("main-2", "multi_agents_submit_tasks", { tasks: [task("y")] });
+  await service.tick();
+  expect(started.map(item => item.accountId)).toEqual([highQuota, highQuota]);
+});
+
+test("automatic Antigravity selection resolves per new task and keeps the original session on rework", async () => {
+  const { service, host, started, threads, resumed, finish } = await setup(autoAntigravityTeam());
+  const models: string[] = [];
+  host.recommendAntigravity = async modelId => {
+    models.push(modelId);
+    return { accountId: `agy_00000000-0000-0000-0000-00000000000${models.length}`, generation: `g${models.length}` };
+  };
+  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x"), task("y", "a", ["x"])] });
+  await service.tick();
+  const first = threads.get(started[0]!.id)!;
+  expect(first.runtimeConfig).toMatchObject({
+    antigravityAccountId: "agy_00000000-0000-0000-0000-000000000001",
+    antigravityLoginGeneration: "g1",
+    antigravityModelId: "gemini-test",
+  });
+  first.status = "failed";
+  await service.tick();
+  await service.tool("main", "multi_agents_retry", { taskId: "x", instructions: "fix" });
+  await service.tick();
+  expect(resumed.some(row => row.id === first.id)).toBe(true);
+  expect(models).toEqual(["gemini-test"]);
+  await finish("x");
+  await service.tick();
+  expect(models).toEqual(["gemini-test", "gemini-test"]);
+  expect(started[1]?.accountId).toBe("agy_00000000-0000-0000-0000-000000000002");
+  expect(service.runs()[0]!.config.members[0]!.runtimeConfig.antigravityAccountId).toBeUndefined();
+  expect(service.configs()[0]!.members[0]!.runtimeConfig.antigravityAccountId).toBeUndefined();
+});
+
+test("automatic Antigravity selection rejects conflicting settings and never launches with missing credentials", async () => {
+  const team = autoAntigravityTeam();
+  const { service, started } = await setup(team);
+  const runtime = team.members[0]!.runtimeConfig;
+  runtime.antigravityAccountId = "agy_00000000-0000-0000-0000-000000000001";
+  expect(() => service.saveConfig(team)).toThrow("不能绑定");
+  delete runtime.antigravityAccountId;
+  delete runtime.antigravityModelId;
+  expect(() => service.saveConfig(team)).toThrow("请选择 Antigravity 模型");
+  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
+  await service.tick();
+  expect(started).toHaveLength(0);
+  const failed = service.runs()[0]!.tasks[0]!;
+  expect(failed).toMatchObject({ status: "failed", error: "无可用推荐账号" });
+  expect(failed.threadId).toBeUndefined();
 });
 
 test("independent accounts, bounded concurrency, dependency snapshots, result wake-up and explicit acceptance", async () => {

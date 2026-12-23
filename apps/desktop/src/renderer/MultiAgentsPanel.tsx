@@ -109,57 +109,77 @@ const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "G
 const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "grok.ico", antigravity: "gemini.png" };
 
 function memberHarness(member: MultiAgentsMember) {
-  return member.coreKind === "acp" && member.runtimeConfig.antigravityAccountId !== undefined
+  return member.coreKind === "acp" && (member.autoSelectAntigravityAccount || member.runtimeConfig.antigravityAccountId !== undefined)
     ? "antigravity"
     : member.coreKind;
 }
 
-function AntigravityMemberPicker({ config, onChange }: {
-  config: ThreadRuntimeConfig;
-  onChange: (config: ThreadRuntimeConfig) => void;
+function AntigravityMemberPicker({ member, onChange }: {
+  member: MultiAgentsMember;
+  onChange: (member: MultiAgentsMember) => void;
 }) {
   const { t } = useTranslation();
   const [accounts, setAccounts] = useState<AntigravityAccountView[]>();
   const [models, setModels] = useState<AntigravityModelCatalog["models"]>();
   const [error, setError] = useState("");
+  const config = member.runtimeConfig;
+  const auto = member.autoSelectAntigravityAccount;
   const accountId = config.antigravityAccountId ?? "";
-  const connected = accounts?.some(account => account.id === accountId && account.connected);
+  const connected = accounts?.some(account => account.id === accountId);
   useEffect(() => {
     let disposed = false;
     void window.eco!.listAntigravityAccounts().then(
-      result => { if (!disposed) setAccounts(result); },
+      result => { if (!disposed) setAccounts(result.filter(account => account.connected)); },
       reason => { if (!disposed) setError(String(reason)); },
     );
     return () => { disposed = true; };
   }, []);
   useEffect(() => {
-    if (!connected || !accountId) return;
+    if (!accounts || (!auto && !accountId)) return;
+    const candidates = accounts.filter(account => auto ? account.loginGeneration : account.id === accountId);
+    if (!candidates.length) return;
     let disposed = false;
-    void window.eco!.listAntigravityModels(accountId).then(
-      catalog => { if (!disposed) setModels(catalog.models); },
-      reason => { if (!disposed) setError(String(reason)); },
-    );
+    // Catalogs can differ by subscription. Keep each selectable model once, in account order.
+    void Promise.allSettled(candidates.map(account => window.eco!.listAntigravityModels(account.id))).then(results => {
+      if (disposed) return;
+      const choices = new Map<string, AntigravityModelCatalog["models"][number]>();
+      const errors: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          errors.push(`${candidates[index]!.name} · ${String(result.reason)}`);
+          return;
+        }
+        for (const model of result.value.models) if (!choices.has(model.id)) choices.set(model.id, model);
+      });
+      setModels([...choices.values()]);
+      setError(errors.join(" · "));
+    });
     return () => { disposed = true; };
-  }, [accountId, connected]);
+  }, [accounts, accountId, auto]);
   return (
     <div className="multi-agents-antigravity">
-      <SettingsSelect aria-label={t("moriUi.assistant.selectAccount")} value={accountId}
+      <SettingsSelect aria-label={t("moriUi.assistant.selectAccount")} value={auto ? "auto" : accountId}
         onChange={event => {
           setError("");
           setModels(undefined);
-          onChange({ ...memberConfig(config), antigravityAccountId: event.target.value });
+          const autoSelectAntigravityAccount = event.target.value === "auto";
+          const runtimeConfig = memberConfig(config);
+          if (!autoSelectAntigravityAccount) runtimeConfig.antigravityAccountId = event.target.value;
+          else if (config.antigravityModelId) runtimeConfig.antigravityModelId = config.antigravityModelId;
+          onChange({ ...member, autoSelectAntigravityAccount, runtimeConfig });
         }}>
         <option value="" disabled>{t("moriUi.assistant.selectAccount")}</option>
+        <option value="auto">{t("multiAgents.autoSelectAccount")}</option>
         {accountId && accounts && !connected && <option disabled value={accountId}>{accountId} · {t("multiAgents.unavailable")}</option>}
-        {accounts?.filter(account => account.connected).map(account => (
+        {accounts?.map(account => (
           <option key={account.id} value={account.id}>{account.name || account.id}</option>
         ))}
       </SettingsSelect>
-      {accounts && !accounts.some(account => account.connected) && <span>{t("multiAgents.signInAntigravity")}</span>}
+      {accounts && !accounts.some(account => !auto || account.loginGeneration) && <span>{t("multiAgents.signInAntigravity")}</span>}
       <SettingsSelect aria-label={t("moriUi.assistant.selectModel")} value={config.antigravityModelId ?? ""}
         disabled={!models?.length}
         onChange={event => onChange({
-          ...memberConfig(config), antigravityAccountId: accountId, antigravityModelId: event.target.value,
+          ...member, runtimeConfig: { ...config, antigravityModelId: event.target.value },
         })}>
         <option value="" disabled>{t("moriUi.assistant.selectModel")}</option>
         {config.antigravityModelId && !models?.some(model => model.id === config.antigravityModelId) && (
@@ -167,7 +187,7 @@ function AntigravityMemberPicker({ config, onChange }: {
         )}
         {models?.map(model => <option key={model.id} value={model.id}>{model.displayName}</option>)}
       </SettingsSelect>
-      {models?.length === 0 && <span>{t("multiAgents.noModels")}</span>}
+      {models?.length === 0 && !error && <span>{t("multiAgents.noModels")}</span>}
       {error && <span role="alert">{error}</span>}
     </div>
   );
@@ -249,6 +269,7 @@ function MemberEditor({
                   onChange({
                     ...member,
                     coreKind: kind === "antigravity" ? "acp" : kind,
+                    autoSelectAntigravityAccount: false,
                     runtimeConfig,
                   });
                 }}
@@ -265,7 +286,7 @@ function MemberEditor({
         <SettingsRow
           label={t("multiAgents.modelAndAccount")}
           description={
-            model
+            member.autoSelectAntigravityAccount ? t("multiAgents.autoSelectAccountHint") : model
               ? `${providerLabel(model.providerId, settings)}${model.accountId ? ` · ${accountNames[model.accountId] ?? model.accountId}` : ""}`
               : t("multiAgents.modelAccountHint")
           }
@@ -273,8 +294,7 @@ function MemberEditor({
           control={(controlProps) => (
             <div ref={anchor} className="multi-agents-model-field" {...controlProps}>
               {memberHarness(member) === "antigravity" ? (
-                <AntigravityMemberPicker config={member.runtimeConfig}
-                  onChange={runtimeConfig => onChange({ ...member, runtimeConfig })} />
+                <AntigravityMemberPicker member={member} onChange={onChange} />
               ) : member.coreKind === "acp" ? (
                 <SettingsInput
                   aria-label={t("multiAgents.grokModel")}
@@ -379,7 +399,7 @@ export function MultiAgentsSettingsPanel({
   const missingKeys = draft?.mode === "subagents" ? draft.agentKeys.filter(key => !agentOptions.has(key)) : [];
   const canSave = draft?.mode === "sessions"
     ? draft.members.every(member => memberHarness(member) !== "antigravity" ||
-        Boolean(member.runtimeConfig.antigravityAccountId && member.runtimeConfig.antigravityModelId))
+        Boolean((member.autoSelectAntigravityAccount || member.runtimeConfig.antigravityAccountId) && member.runtimeConfig.antigravityModelId))
     : Boolean(draft && !nativeRosterLoading && nativeRoster && draft.agentKeys.length > 0 && !missingKeys.length);
   const addMember = () => {
     if (!draft || !baseConfig) return;

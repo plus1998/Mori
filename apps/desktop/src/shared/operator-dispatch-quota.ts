@@ -29,13 +29,31 @@ export interface DispatchQuota {
   weekly?: number;
   fiveHour?: number;
   other?: number;
+  /** Absolute message count, never a percentage. */
+  remainingCount?: number;
   resetAt?: number;
   fiveHourResetAt?: number;
   blocked?: string;
 }
 
-/** Prefer a weekly window, then the earliest upcoming reset. Keep ties stable. */
+// A task can hit any window. Rank by the tightest known percentage, then prefer
+// a weekly window and the earliest upcoming reset. Count-only accounts form a
+// separate tier ahead of accounts without telemetry.
+function remainingPercent(quota: DispatchQuota): number | undefined {
+  const value = Math.min(quota.weekly ?? Infinity, quota.fiveHour ?? Infinity, quota.other ?? Infinity);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 export function compareDispatchQuota(a: DispatchQuota, b: DispatchQuota, now: number): number {
+  const left = remainingPercent(a);
+  const right = remainingPercent(b);
+  if (left !== right) {
+    if (left === undefined) return 1;
+    if (right === undefined) return -1;
+    return right - left;
+  }
+  if (left === undefined && a.remainingCount !== b.remainingCount)
+    return (b.remainingCount ?? -1) - (a.remainingCount ?? -1);
   const reset = (q: DispatchQuota) => (q.resetAt && q.resetAt > now ? q.resetAt : Infinity);
   return Number(a.weekly === undefined) - Number(b.weekly === undefined) || reset(a) - reset(b) || 0;
 }
@@ -101,29 +119,24 @@ export function antigravityPoolQuota(quota: AntigravityAccountQuota, model: AcpM
 
 function agyGroupDispatchQuota(quota: AntigravityAccountQuota, group: string | undefined): DispatchQuota {
   const matchingWindows = quota.windows.filter((w) => w.group.trim().toLowerCase() === group);
-  if (matchingWindows.length > 0) {
-    return summarize(
-      matchingWindows.map((w) => ({
+  const matchingCounted = (quota.countedBuckets ?? []).filter((b) => b.group.trim().toLowerCase() === group);
+  if (!matchingWindows.length && !matchingCounted.length)
+    throw new DispatchQuotaDataError("未获取到对应模型的额度");
+  // Never interpret an absolute message count as a percentage.
+  const summary: DispatchQuota = matchingWindows.length
+    ? summarize(matchingWindows.map((w) => ({
         period: w.window,
         remaining: w.remainingFraction * 100,
         resetAt: w.resetAt,
-      })),
-    );
+      })))
+    : {};
+  for (const bucket of matchingCounted) {
+    summary.remainingCount = Math.min(summary.remainingCount ?? Infinity, bucket.remainingAmount);
+    if (bucket.remainingAmount <= 0) summary.blocked ??= "额度已耗尽";
+    if (summary.weekly === undefined && bucket.resetAt !== undefined && Number.isFinite(bucket.resetAt))
+      summary.resetAt = Math.min(summary.resetAt ?? Infinity, bucket.resetAt);
   }
-  const matchingCounted = (quota.countedBuckets ?? []).filter((b) => b.group.trim().toLowerCase() === group);
-  if (matchingCounted.length > 0) {
-    const minRemaining = Math.min(...matchingCounted.map((b) => b.remainingAmount));
-    const resetTimes = matchingCounted
-      .map((b) => b.resetAt)
-      .filter((at): at is number => at !== undefined && Number.isFinite(at));
-    const resetAt = resetTimes.length ? Math.min(...resetTimes) : undefined;
-    return {
-      other: minRemaining,
-      ...(resetAt !== undefined ? { resetAt } : {}),
-      ...(minRemaining <= 0 ? { blocked: "额度已耗尽" } : {}),
-    };
-  }
-  return summarize([]);
+  return summary;
 }
 
 export function grokDispatchQuota(quota: GrokAccountQuota): DispatchQuota {

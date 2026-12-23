@@ -841,6 +841,7 @@ export class MoriAssistantService {
       resolveCurrentRunAttemptId: () => this.runId,
       scheduleProjectionUpdated: () => this.emit(),
       emitThreadUpdated: () => this.emit(),
+      resolveEndpointAccountLabel: (endpoint) => this.resolveEndpointAccountLabel(endpoint),
     });
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
     this.skills = new MoriAssistantSkills(deps.skills, this.workspacePath, () => this.settings.skillKeys);
@@ -1072,6 +1073,9 @@ export class MoriAssistantService {
       return imPlatform ? { ...item, imPlatform } : { ...item };
     });
     const currentThread = id ? this.deps.conversations.getThread(id) : undefined;
+    const pendingContextHandoff = currentThread?.pendingContextHandoff
+      ? await this.handoffService.hydratePendingHandoff(currentThread.pendingContextHandoff)
+      : undefined;
     return {
       assistantId: this.assistantId,
       assistantKind: this.assistantKind,
@@ -1085,9 +1089,7 @@ export class MoriAssistantService {
       ...(id ? { currentThreadId: id } : {}),
       draft: state.draft,
       ...(feed ? { feed } : {}),
-      ...(currentThread?.pendingContextHandoff
-        ? { pendingContextHandoff: currentThread.pendingContextHandoff }
-        : {}),
+      ...(pendingContextHandoff ? { pendingContextHandoff } : {}),
       // Task wakeups carry model instructions and raw transcripts, not user input.
       // Keep them in V2/native context, but exclude them from every UI history page.
       // Cursors still refer to the unfiltered page so older messages stay reachable.
@@ -1262,7 +1264,7 @@ export class MoriAssistantService {
       throw error;
     }
     await this.releaseRuntime();
-    this.syncSessionsForModelProviderSwitch(previous, settings);
+    await this.syncSessionsForModelProviderSwitch(previous, settings);
     this.subtasks.pump();
     this.error = undefined;
     this.status = "idle";
@@ -2329,9 +2331,10 @@ export class MoriAssistantService {
       const settledThread = this.deps.conversations.getThread(threadId);
       if (!dispatched && settledThread && !settledThread.pendingContextHandoff) {
         const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
+        const executedEndpoint = await this.resolveAssistantHandoffEndpointWithLabel(lastEffectiveSettings);
         this.deps.conversations.recordThreadLastExecutedBinding(
           threadId,
-          this.resolveAssistantHandoffEndpoint(lastEffectiveSettings),
+          executedEndpoint,
           latestSeq,
         );
       }
@@ -2791,12 +2794,39 @@ export class MoriAssistantService {
     };
   }
 
+  private async resolveEndpointAccountLabel(endpoint: ContextHandoffEndpoint): Promise<string | undefined> {
+    if (endpoint.accountLabel?.trim()) return endpoint.accountLabel.trim();
+    if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "antigravity" && endpoint.accountId) {
+      return (await this.deps.assistantAgy?.accountLabel?.(endpoint.accountId))?.trim() || undefined;
+    }
+    if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "grok" && endpoint.accountId) {
+      return this.deps.assistantGrok?.accountLabel?.(endpoint.accountId)?.trim() || undefined;
+    }
+    if (endpoint.coreKind === "codex" && endpoint.codexAuthMode === "api" && endpoint.codexProviderId) {
+      return (
+        this.deps.customProviders().find((provider) => provider.id === endpoint.codexProviderId)?.name?.trim() ||
+        endpoint.codexProviderId
+      );
+    }
+    return undefined;
+  }
+
+  private async hydrateHandoffEndpoint(endpoint: ContextHandoffEndpoint): Promise<ContextHandoffEndpoint> {
+    if (endpoint.accountLabel?.trim()) return endpoint;
+    const accountLabel = await this.resolveEndpointAccountLabel(endpoint);
+    return accountLabel ? { ...endpoint, accountLabel } : endpoint;
+  }
+
   private resolveAssistantHandoffEndpoint(settings: MoriAssistantSettings = this.settings): ContextHandoffEndpoint {
     if (settings.agent === "grok") {
+      const accountLabel = settings.grokAccountId
+        ? this.deps.assistantGrok?.accountLabel?.(settings.grokAccountId)?.trim() || undefined
+        : undefined;
       const endpoint = buildContextHandoffEndpoint({
         coreKind: "acp",
         acpAgentId: "grok",
         accountId: settings.grokAccountId,
+        ...(accountLabel ? { accountLabel } : {}),
       });
       return {
         ...endpoint,
@@ -2832,6 +2862,18 @@ export class MoriAssistantService {
     });
   }
 
+  private async resolveAssistantHandoffEndpointWithLabel(
+    settings: MoriAssistantSettings = this.settings,
+  ): Promise<ContextHandoffEndpoint> {
+    return this.hydrateHandoffEndpoint(this.resolveAssistantHandoffEndpoint(settings));
+  }
+
+  private async resolveLastExecutedAccountLabel(threadId: string): Promise<string | undefined> {
+    const prevExecuted = this.deps.conversations.getThreadLastExecutedBinding(threadId);
+    if (!prevExecuted || prevExecuted.accountLabel?.trim()) return undefined;
+    return this.resolveEndpointAccountLabel(prevExecuted);
+  }
+
   private targetCodexModelProvider(connection: AssistantRuntimeDeps["connection"]): string {
     return connection.type === "custom" ? buildCodexModelProviderSlug(connection.providerId) : "openai";
   }
@@ -2856,15 +2898,19 @@ export class MoriAssistantService {
     });
   }
 
-  private syncSessionsForModelProviderSwitch(
+  private async syncSessionsForModelProviderSwitch(
     previous: MoriAssistantSettings,
     next: MoriAssistantSettings,
-  ): void {
+  ): Promise<void> {
     // Recommended mode resolves concrete provider/account bindings dynamically per turn.
     if (previous.accountMode === "recommended" || next.accountMode === "recommended") return;
-    const prevEndpoint = this.resolveAssistantHandoffEndpoint(previous);
-    const nextEndpoint = this.resolveAssistantHandoffEndpoint(next);
-    if (prevEndpoint.bindingKey === nextEndpoint.bindingKey) return;
+    const prevBase = this.resolveAssistantHandoffEndpoint(previous);
+    const nextBase = this.resolveAssistantHandoffEndpoint(next);
+    if (prevBase.bindingKey === nextBase.bindingKey) return;
+    const [prevEndpoint, nextEndpoint] = await Promise.all([
+      this.hydrateHandoffEndpoint(prevBase),
+      this.hydrateHandoffEndpoint(nextBase),
+    ]);
     const v2 = this.deps.conversations.conversationV2();
     for (const session of this.store.state.sessions) {
       const thread = this.deps.conversations.getThread(session.threadId);
@@ -2872,11 +2918,14 @@ export class MoriAssistantService {
       const hasNative = Boolean(this.deps.conversations.getThreadCoreSession(session.threadId));
       const latestSeq = v2.hasConversation(session.threadId) ? v2.latestStreamSeq(session.threadId) : 0;
       if (!hasNative && latestSeq === 0 && !thread.pendingContextHandoff) continue;
+      const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(session.threadId);
       this.handoffService.clearArmedHandoff(session.threadId);
       this.deps.conversations.switchThreadHarness({
         threadId: session.threadId,
         target: nextEndpoint,
         outgoingEndpoint: prevEndpoint,
+        ...(prevEndpoint.accountLabel ? { outgoingAccountLabel: prevEndpoint.accountLabel } : {}),
+        ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
         currentCwd: this.workspacePath,
         currentStreamSeq: latestSeq,
       });
@@ -2987,7 +3036,13 @@ export class MoriAssistantService {
       const accountId =
         typeof native.metadata?.antigravityAccountId === "string" && native.metadata.antigravityAccountId.trim()
           ? native.metadata.antigravityAccountId.trim()
-          : undefined;
+          : typeof native.metadata?.grokAccountId === "string" && native.metadata.grokAccountId.trim()
+            ? native.metadata.grokAccountId.trim()
+            : acpAgentId === "grok"
+              ? recordedBindingKey.split(":")[2]?.trim() || undefined
+              : acpAgentId === "antigravity"
+                ? recordedBindingKey.split(":")[2]?.trim() || undefined
+                : undefined;
       const loginGeneration =
         typeof native.metadata?.antigravityLoginGeneration === "string" && native.metadata.antigravityLoginGeneration.trim()
           ? native.metadata.antigravityLoginGeneration.trim()
@@ -3024,7 +3079,7 @@ export class MoriAssistantService {
   ): Promise<{ effectivePrompt?: string; handoff?: PreparedContextHandoff }> {
     const custom = connection?.type === "custom";
     const accountId = connection?.type === "chatgpt" ? connection.accountId : undefined;
-    const targetEndpoint = this.resolveAssistantHandoffEndpoint(effectiveSettings);
+    const targetEndpoint = await this.resolveAssistantHandoffEndpointWithLabel(effectiveSettings);
     const targetModelProvider = connection ? this.targetCodexModelProvider(connection) : undefined;
     const { tools, capabilities } = this.assistantTools();
     const configuration = JSON.stringify([
@@ -3086,8 +3141,11 @@ export class MoriAssistantService {
           initialThread.pendingContextHandoff.to.bindingKey !== targetEndpoint.bindingKey,
       );
       if ((existingNative && !nativeMatchesTarget) || pendingTargetsOtherEndpoint) {
-        const outgoingEndpoint =
+        const rawOutgoingEndpoint =
           existingNative && !nativeMatchesTarget ? this.outgoingEndpointFromNative(existingNative) : undefined;
+        const outgoingEndpoint = rawOutgoingEndpoint
+          ? await this.hydrateHandoffEndpoint(rawOutgoingEndpoint)
+          : undefined;
         if (
           (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) ||
           ((!existingNative || nativeMatchesTarget) && pendingTargetsOtherEndpoint)
@@ -3095,11 +3153,14 @@ export class MoriAssistantService {
           const v2 = this.deps.conversations.conversationV2();
           const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
           const anchorSeq = Math.max(0, latestSeq - 2);
+          const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(threadId);
           this.handoffService.clearArmedHandoff(threadId);
           this.deps.conversations.switchThreadHarness({
             threadId,
             target: targetEndpoint,
             ...(outgoingEndpoint ? { outgoingEndpoint } : {}),
+            ...(outgoingEndpoint?.accountLabel ? { outgoingAccountLabel: outgoingEndpoint.accountLabel } : {}),
+            ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
             currentCwd: this.workspacePath,
             currentStreamSeq: anchorSeq,
           });
@@ -3140,7 +3201,9 @@ export class MoriAssistantService {
                   antigravityAccountId: effectiveSettings.agyAccountId,
                   antigravityLoginGeneration: effectiveSettings.agyGeneration,
                 }
-              : {}),
+              : agent === "grok"
+                ? { grokAccountId: effectiveSettings.grokAccountId }
+                : {}),
           },
         });
       };
@@ -3172,7 +3235,8 @@ export class MoriAssistantService {
             : undefined;
         let outgoingEndpoint: ContextHandoffEndpoint | undefined;
         if (recordedBindingKey && recordedBindingKey !== targetEndpoint.bindingKey) {
-          outgoingEndpoint = this.outgoingEndpointFromNative(existingNative);
+          const rawOutgoing = this.outgoingEndpointFromNative(existingNative);
+          outgoingEndpoint = rawOutgoing ? await this.hydrateHandoffEndpoint(rawOutgoing) : undefined;
         } else if (!recordedBindingKey && existingNative.coreKind === "codex") {
           const actualProvider = await runtime.readThreadModelProvider(existingNative.externalSessionId);
           if (actualProvider && actualProvider !== targetModelProvider) {
@@ -3186,11 +3250,14 @@ export class MoriAssistantService {
           const v2 = this.deps.conversations.conversationV2();
           const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
           const anchorSeq = handoffTurn ? Math.max(0, latestSeq - 2) : latestSeq;
+          const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(threadId);
           this.handoffService.clearArmedHandoff(threadId);
           this.deps.conversations.switchThreadHarness({
             threadId,
             target: targetEndpoint,
             ...(outgoingEndpoint ? { outgoingEndpoint } : {}),
+            ...(outgoingEndpoint?.accountLabel ? { outgoingAccountLabel: outgoingEndpoint.accountLabel } : {}),
+            ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
             currentCwd: this.workspacePath,
             currentStreamSeq: anchorSeq,
           });
@@ -3199,10 +3266,12 @@ export class MoriAssistantService {
         const v2 = this.deps.conversations.conversationV2();
         const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
         const anchorSeq = handoffTurn ? Math.max(0, latestSeq - 2) : latestSeq;
+        const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(threadId);
         this.handoffService.clearArmedHandoff(threadId);
         this.deps.conversations.switchThreadHarness({
           threadId,
           target: targetEndpoint,
+          ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
           currentCwd: this.workspacePath,
           currentStreamSeq: anchorSeq,
         });

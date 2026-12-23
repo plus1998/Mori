@@ -1,3 +1,4 @@
+import { nextDispatchQuotaResetAt } from "../shared/operator-dispatch-quota";
 import type {
   AntigravityAccountQuota,
   AntigravityAccountView,
@@ -325,9 +326,8 @@ export function canSwitchGrokAccount(account: GrokApiKeyView): boolean {
 
 export function antigravityQuotaResetIsDue(quota: AntigravityAccountQuota | undefined, now: number): boolean {
   if (!quota) return false;
-  return quota.windows.some(
-    (window) => window.resetAt !== undefined && window.resetAt <= now && quota.fetchedAt < window.resetAt,
-  );
+  const reset = nextDispatchQuotaResetAt(quota);
+  return reset !== undefined && reset <= now;
 }
 
 export function grokQuotaResetIsDue(quota: GrokAccountQuota | undefined, now: number): boolean {

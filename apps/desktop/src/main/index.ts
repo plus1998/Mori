@@ -1,5 +1,5 @@
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
-import { selectRecommendedAccount } from "./recommended-account-resolver";
+import { recommendAntigravityAccount, selectRecommendedAccount, type AntigravityRecommendationSources } from "./recommended-account-resolver";
 import { createDispatchProbe } from "./operator-dispatch-probe";
 import { AcpChildObservationRecorder } from "./acp-child-observation";
 import { appendAgyChildObservation } from "./agy-child-observation";
@@ -104,6 +104,7 @@ import { ComposerReferenceService } from "./composer-reference-service";
 import { ThreadContextHandoffService } from "./thread-context-handoff-service";
 import {
   buildContextHandoffEndpoint,
+  type ContextHandoffEndpoint,
   resolveCodexProviderId,
   resolveHarnessBindingKey,
   type ThreadHarnessSwitchRequest,
@@ -1969,6 +1970,22 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   (accountId, loginGeneration) => queryAntigravityUsageViaActiveAcp(accountId, loginGeneration),
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
+
+const antigravityRecommendationSources: AntigravityRecommendationSources = {
+  listAntigravityAccounts: async () =>
+    (await antigravityAccounts.list())
+      .filter((a) => a.connected && Boolean(a.loginGeneration))
+      .map((a) => ({ id: a.id, generation: a.loginGeneration! })),
+  agy: async (id, generation, modelId) => {
+    await antigravityAccounts.assertReady(id);
+    const [quota, catalog] = await Promise.all([
+      antigravityAccounts.queryQuota(id, "dispatch", generation),
+      antigravityAccounts.listModels(id, modelId),
+    ]);
+    await antigravityAccounts.assertThreadReady(id, generation);
+    return { quota, catalog };
+  },
+};
 
 let grokApiKeyStore: GrokApiKeyStore;
 let projectMcpSettingsStore: ProjectMcpSettingsStore;
@@ -4605,6 +4622,13 @@ app
         requireBrowserHost().invokeReferencedBrowserTool(id, action, args, signal, nativeImages),
     });
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
+      recommendAntigravity: async (modelId, accountLoads) => {
+        const { selected, skipped } = await recommendAntigravityAccount(
+          { modelId }, antigravityRecommendationSources, { accountLoads },
+        );
+        if (!selected) throw new Error(`无可用推荐账号 · ${skipped.join("，")}`);
+        return selected;
+      },
       nativeAgentKeys: threadId => {
         const thread = conversationStore.getThread(threadId);
         return thread ? managedThreadDelegationAgents(thread).map(agent => agent.agentKey) : [];
@@ -4680,11 +4704,40 @@ app
     multiAgentsService.start();
     app.once("will-quit", () => multiAgentsService.close());
     contextReferenceGateway = new ContextReferenceMcpGateway(composerReferenceService, multiAgentsService);
+    const resolveHandoffEndpointAccountLabelSync = (endpoint: ContextHandoffEndpoint): string | undefined => {
+      if (endpoint.accountLabel?.trim()) return endpoint.accountLabel.trim();
+      if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "antigravity" && endpoint.accountId) {
+        return antigravityAccounts.cachedAccountLabel(endpoint.accountId);
+      }
+      if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "grok" && endpoint.accountId) {
+        return grokApiKeyStore?.list().find((item) => item.id === endpoint.accountId)?.name?.trim() || undefined;
+      }
+      if (endpoint.coreKind === "codex" && endpoint.codexAuthMode === "api" && endpoint.codexProviderId) {
+        return (
+          getModelSettingsSnapshot()
+            .providers.find((provider) => provider.id === endpoint.codexProviderId)
+            ?.name?.trim() || endpoint.codexProviderId
+        );
+      }
+      return undefined;
+    };
+    const resolveHandoffEndpointAccountLabel = async (
+      endpoint: ContextHandoffEndpoint,
+    ): Promise<string | undefined> => {
+      const syncLabel = resolveHandoffEndpointAccountLabelSync(endpoint);
+      if (syncLabel) return syncLabel;
+      if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "antigravity" && endpoint.accountId) {
+        return antigravityAccounts.accountLabel(endpoint.accountId);
+      }
+      return undefined;
+    };
     threadContextHandoffService = new ThreadContextHandoffService({
       imageStore: promptImageFileStore,
       conversationStore,
       resolveCurrentRunAttemptId,
       scheduleProjectionUpdated: scheduleThreadRunProjectionUpdated,
+      resolveEndpointAccountLabel: resolveHandoffEndpointAccountLabel,
+      resolveEndpointAccountLabelSync: resolveHandoffEndpointAccountLabelSync,
       emitThreadUpdated: (updated) => {
         emitThreadEvent(updated.id, "thread.runtime_config_updated", "", "system", false, {
           ...(updated.runtimeConfig ? { runtimeConfig: updated.runtimeConfig } : {}),
@@ -5397,6 +5450,12 @@ function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSumma
   return { ...thread, runtimeConfig: repaired };
 }
 
+async function hydrateThreadPendingHandoffForDisplay(thread: ThreadSummary): Promise<ThreadSummary> {
+  if (!thread.pendingContextHandoff || !threadContextHandoffService) return thread;
+  const hydrated = await threadContextHandoffService.hydratePendingHandoff(thread.pendingContextHandoff);
+  return hydrated === thread.pendingContextHandoff ? thread : { ...thread, pendingContextHandoff: hydrated };
+}
+
 async function repairThreadRuntimeConfigReferencesForDisplay(thread: ThreadSummary): Promise<ThreadSummary> {
   if (thread.runtimeConfig && !chatgptSubscriptionService && JSON.stringify(thread.runtimeConfig).includes('"providerId":"eco-coding-chatgpt"')) {
     try {
@@ -5407,8 +5466,9 @@ async function repairThreadRuntimeConfigReferencesForDisplay(thread: ThreadSumma
   }
   // Opening a Codex conversation (including via the pet) is a read, not a
   // migration or a configuration edit. Invalid bindings are guarded at send.
-  return thread.coreKind === "codex" || isRetiredSubagentPreset(thread.runtimeConfig)
+  const repaired = thread.coreKind === "codex" || isRetiredSubagentPreset(thread.runtimeConfig)
     ? thread : repairThreadRuntimeConfigReferences(thread);
+  return hydrateThreadPendingHandoffForDisplay(repaired);
 }
 
 function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
@@ -9982,13 +10042,20 @@ async function registerIpcHandlers(): Promise<void> {
       listPendingBashApprovals: (targetId) => listPendingBashApprovalsForThread(targetId),
       getPendingClarification: (targetId) => getPendingClarificationForThread(targetId),
     });
-    if (id && result.thread && titleGeneratingThreadIds.has(id)) {
+    let hydratedResult = result;
+    if (result.thread?.pendingContextHandoff) {
+      const hydratedThread = await hydrateThreadPendingHandoffForDisplay(result.thread);
+      if (hydratedThread !== result.thread) {
+        hydratedResult = { ...result, thread: hydratedThread };
+      }
+    }
+    if (id && hydratedResult.thread && titleGeneratingThreadIds.has(id)) {
       return {
-        ...result,
-        thread: { ...result.thread, titleGenerating: true },
+        ...hydratedResult,
+        thread: { ...hydratedResult.thread, titleGenerating: true },
       } satisfies ThreadSessionBootstrapResult;
     }
-    return result;
+    return hydratedResult;
   });
 
   // Conversation storage/sync V2. These handlers expose the durable event
@@ -10670,6 +10737,20 @@ async function registerIpcHandlers(): Promise<void> {
           let targetAcpAgentId: AcpAgentId | undefined;
           let targetAccountLabel: string | undefined;
           let outgoingAccountLabel: string | undefined;
+          let lastExecutedAccountLabel: string | undefined;
+          const prevExecuted = conversationStore.getThreadLastExecutedBinding(thread.id);
+          if (prevExecuted && !prevExecuted.accountLabel?.trim()) {
+            if (prevExecuted.coreKind === "acp" && prevExecuted.acpAgentId === "antigravity" && prevExecuted.accountId) {
+              lastExecutedAccountLabel = await antigravityAccounts.accountLabel(prevExecuted.accountId);
+            } else if (prevExecuted.coreKind === "acp" && prevExecuted.acpAgentId === "grok" && prevExecuted.accountId) {
+              lastExecutedAccountLabel =
+                grokApiKeyStore.list().find((acc) => acc.id === prevExecuted.accountId)?.name?.trim() || undefined;
+            } else if (prevExecuted.coreKind === "codex" && prevExecuted.codexAuthMode === "api" && prevExecuted.codexProviderId) {
+              lastExecutedAccountLabel =
+                settings.providers.find((provider) => provider.id === prevExecuted.codexProviderId)?.name?.trim() ||
+                prevExecuted.codexProviderId;
+            }
+          }
 
           if (request.coreKind === "acp") {
             const requestedAgyAccountId = incoming.antigravityAccountId?.trim();
@@ -10702,14 +10783,11 @@ async function registerIpcHandlers(): Promise<void> {
                 incoming,
                 listModels: (accountId) => antigravityAccounts.listModels(accountId),
               });
-              const accounts = await antigravityAccounts.list();
-              targetAccountLabel = accounts.find((acc) => acc.id === requestedAgyAccountId)?.name;
-              const prevExecuted = conversationStore.getThreadLastExecutedBinding(thread.id);
-              const outgoingAgyAccountId =
-                (prevExecuted?.acpAgentId === "antigravity" ? prevExecuted.accountId : undefined) ??
-                (thread.acpAgentId === "antigravity" ? thread.runtimeConfig?.antigravityAccountId : undefined);
-              if (outgoingAgyAccountId) {
-                outgoingAccountLabel = accounts.find((acc) => acc.id === outgoingAgyAccountId)?.name;
+              targetAccountLabel = await antigravityAccounts.accountLabel(requestedAgyAccountId);
+              if (thread.acpAgentId === "antigravity" && thread.runtimeConfig?.antigravityAccountId) {
+                outgoingAccountLabel = await antigravityAccounts.accountLabel(
+                  thread.runtimeConfig.antigravityAccountId,
+                );
               }
             } else {
               delete incoming.antigravityAccountId;
@@ -10729,22 +10807,21 @@ async function registerIpcHandlers(): Promise<void> {
               } else if (grokAccounts.length > 0) {
                 throw new Error("切换至 Grok 需要选择可用账号。");
               }
-              const prevExecuted = conversationStore.getThreadLastExecutedBinding(thread.id);
-              const outgoingGrokAccountId =
-                (prevExecuted?.acpAgentId === "grok" ? prevExecuted.accountId : undefined) ??
-                (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity"
-                  ? thread.runtimeConfig?.grokAccountId
-                  : undefined);
-              if (outgoingGrokAccountId) {
-                outgoingAccountLabel = grokAccounts.find((acc) => acc.id === outgoingGrokAccountId)?.name;
+              if (
+                thread.coreKind === "acp" &&
+                thread.acpAgentId !== "antigravity" &&
+                thread.runtimeConfig?.grokAccountId
+              ) {
+                outgoingAccountLabel = grokAccounts.find(
+                  (acc) => acc.id === thread.runtimeConfig?.grokAccountId,
+                )?.name;
               }
             }
           } else {
             if (thread.acpAgentId === "antigravity" && thread.runtimeConfig?.antigravityAccountId) {
-              const accounts = await antigravityAccounts.list();
-              outgoingAccountLabel = accounts.find(
-                (acc) => acc.id === thread.runtimeConfig?.antigravityAccountId,
-              )?.name;
+              outgoingAccountLabel = await antigravityAccounts.accountLabel(
+                thread.runtimeConfig.antigravityAccountId,
+              );
             } else if (
               thread.coreKind === "acp" &&
               thread.acpAgentId !== "antigravity" &&
@@ -10829,6 +10906,7 @@ async function registerIpcHandlers(): Promise<void> {
             currentCwd: selectedLocation.cwd,
             currentStreamSeq,
             ...(outgoingAccountLabel ? { outgoingAccountLabel } : {}),
+            ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
           });
           emitThreadEvent(thread.id, "thread.runtime_config_updated", "", "system", false, {
             runtimeConfig: nextRuntimeConfig,
@@ -11261,19 +11339,7 @@ async function registerIpcHandlers(): Promise<void> {
             ...(defaultCodexModelId ? { defaultModelId: defaultCodexModelId } : {}),
           };
         },
-        listAntigravityAccounts: async () =>
-          (await antigravityAccounts.list())
-            .filter((a) => a.connected && Boolean(a.loginGeneration))
-            .map((a) => ({ id: a.id, generation: a.loginGeneration! })),
-        agy: async (id, generation, modelId) => {
-          await antigravityAccounts.assertReady(id);
-          const [quota, catalog] = await Promise.all([
-            antigravityAccounts.queryQuota(id, "dispatch", generation),
-            listAntigravityCatalog(id, modelId),
-          ]);
-          await antigravityAccounts.assertThreadReady(id, generation);
-          return { quota, catalog };
-        },
+        ...antigravityRecommendationSources,
         listGrokAccounts: () =>
           grokApiKeyStore
             .list()
@@ -11310,6 +11376,7 @@ async function registerIpcHandlers(): Promise<void> {
         if (!route) throw new Error("无法建立 Grok 账号连接。");
         return route.env;
       },
+      accountLabel: (id) => grokApiKeyStore.list().find(item => item.id === id)?.name?.trim() || undefined,
     } satisfies import("./mori-assistant-acp").AssistantGrokAccess,
     assistantAgy: {
       validate: async ({ accountId, loginGeneration, model, thinkingLevel }) => {
@@ -11324,6 +11391,7 @@ async function registerIpcHandlers(): Promise<void> {
         const route = await antigravityAccounts.proxyRoute(accountId);
         return antigravityAccounts.runtime(accountId, route.env, loginGeneration, colleagueHome ? { colleagueHome } : { processPerSession: true });
       },
+      accountLabel: (id) => antigravityAccounts.accountLabel(id),
     } satisfies import("./mori-assistant-acp").AssistantAgyAccess,
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
@@ -20947,6 +21015,10 @@ async function startNewThread(
   if (antigravityAccountId) {
     if (parsedRuntimeConfig.sessionMode === "ask") throw new Error("Antigravity 不支持 Ask 模式。");
     const generation = await antigravityAccounts.assertReady(antigravityAccountId);
+    if (options.multiAgentsBaseline && parsedRuntimeConfig.antigravityLoginGeneration &&
+        parsedRuntimeConfig.antigravityLoginGeneration !== generation) {
+      throw new Error("推荐的 Antigravity 账号登录状态已变更，请重新派发。");
+    }
     if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
     else delete parsedRuntimeConfig.antigravityLoginGeneration;
     parsedRuntimeConfig = await resolvePersistedAntigravityRuntimeConfig({

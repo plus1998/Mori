@@ -4838,6 +4838,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     { provider: "codex", accountId: "a", modelId: "gpt-6-luna" },
     { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" },
   ];
+  const agyNames: Record<string, string> = {
+    "agy-1": "11-30-pro",
+    "agy-2": "tanglingshan290@gmail.com",
+  };
   let cursor = 0;
   const f = await fixture({
     assistantKind: "work",
@@ -4849,6 +4853,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
         env: { ...process.env, TEST_AGY_ACCOUNT: binding.accountId },
         verifyStorage: async () => {},
       }),
+      accountLabel: async (accountId) => agyNames[accountId],
     },
     resolveRecommendedAccount: async () => {
       const picked = queue[Math.min(cursor, queue.length - 1)]!;
@@ -4891,7 +4896,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
       .map((line) => JSON.parse(line) as { account: string; sessionId: string; prompt: string });
     expect(agyPromptsAfter2[1]?.account).toBe("agy-2");
     expect(agyPromptsAfter2[1]?.prompt).toContain("Cross-Harness context handoff (full thread selection)");
+    expect(agyPromptsAfter2[1]?.prompt).toContain("From: Antigravity (11-30-pro) -> To: Antigravity (tanglingshan290@gmail.com)");
     expect(agyPromptsAfter2[1]?.prompt).toContain("first agy message");
+    expect(f.conversations.getThreadLastExecutedBinding(threadId)?.accountLabel).toBe("tanglingshan290@gmail.com");
 
     await f.service.send("third on codex", "feishu", "rec-3", [], { targetThreadId: threadId });
     const codexSession = f.conversations.getThreadCoreSession(threadId);
@@ -4926,3 +4933,82 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     f.db.close();
   }
 }, 15000);
+
+test("assistant snapshot hydrates legacy pending handoff labels and manual AGY switch persists account names", async () => {
+  const agyNames: Record<string, string> = {
+    "agy-old": "11-30-pro",
+    "agy-new": "tanglingshan290@gmail.com",
+  };
+  const f = await fixture({
+    assistantAgy: {
+      validate: async () => {},
+      launch: async () => {
+        throw new Error("unexpected launch");
+      },
+      accountLabel: async (accountId) => agyNames[accountId],
+    },
+  });
+  try {
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "manual",
+      agent: "antigravity",
+      agyAccountId: "agy-old",
+      agyGeneration: "gen-old",
+      agyModel: "gemini-helium",
+    });
+    const threadId = await f.service.resolveOrCreateImSession("feishu:default::oc_legacy_label", "开服务器", "feishu");
+    await f.service.selectSession(threadId);
+    f.conversations.conversationV2().sendMessage({
+      principalId: "desktop",
+      conversationId: threadId,
+      clientCommandId: "cmd-legacy-1",
+      text: "hello",
+    });
+
+    // Legacy pending handoff persisted without accountLabel should be hydrated by snapshot().
+    f.conversations.recordThreadLastExecutedBinding(
+      threadId,
+      {
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy-old",
+        loginGeneration: "gen-old",
+        bindingKey: "acp:antigravity:agy-old:gen-old",
+      },
+      1,
+    );
+    f.conversations.switchThreadHarness({
+      threadId,
+      target: {
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy-new",
+        loginGeneration: "gen-new",
+        bindingKey: "acp:antigravity:agy-new:gen-new",
+      },
+      currentCwd: path.join(f.root, "Mori Workspace"),
+      currentStreamSeq: 1,
+    });
+    const hydratedSnap = await f.service.snapshot();
+    expect(hydratedSnap.pendingContextHandoff?.from.accountLabel).toBe("11-30-pro");
+    expect(hydratedSnap.pendingContextHandoff?.to.accountLabel).toBe("tanglingshan290@gmail.com");
+
+    // Manual settings switch persists accountLabel on both endpoints in SQLite.
+    f.conversations.clearPendingContextHandoff(threadId);
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "manual",
+      agent: "antigravity",
+      agyAccountId: "agy-new",
+      agyGeneration: "gen-new",
+      agyModel: "gemini-helium",
+    });
+    const persistedPending = f.conversations.getThread(threadId)?.pendingContextHandoff;
+    expect(persistedPending?.from.accountLabel).toBe("11-30-pro");
+    expect(persistedPending?.to.accountLabel).toBe("tanglingshan290@gmail.com");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
