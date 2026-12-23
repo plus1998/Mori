@@ -1,7 +1,8 @@
 import { antigravityQuotaGroups, classifyAcpModelVendor, type AcpModelOption } from "./acp-model-vendor";
 import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-window";
 import type { AntigravityAccountQuota, GrokAccountQuota } from "./ipc";
-import type { OpenAIAccountQuota } from "./openai-account";
+import { codexSubscriptionEndAt } from "./codex-quota-refresh";
+import type { OpenAIAccountQuota, OpenAIAccountSubscription } from "./openai-account";
 
 export type DispatchQuotaSnapshot = OpenAIAccountQuota | AntigravityAccountQuota | GrokAccountQuota;
 
@@ -33,6 +34,7 @@ export interface DispatchQuota {
   remainingCount?: number;
   resetAt?: number;
   fiveHourResetAt?: number;
+  subscriptionEndsAt?: number;
   blocked?: string;
 }
 
@@ -44,7 +46,17 @@ function remainingPercent(quota: DispatchQuota): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
+// Give a confirmed non-renewing subscription priority in its final weekly quota cycle.
+const CODEX_EXPIRY_PRIORITY_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function prioritySubscriptionEnd(endsAt: number | undefined, now: number): number | undefined {
+  return endsAt !== undefined && endsAt > now && endsAt - now <= CODEX_EXPIRY_PRIORITY_MS ? endsAt : undefined;
+}
+
 export function compareDispatchQuota(a: DispatchQuota, b: DispatchQuota, now: number): number {
+  const leftEnd = prioritySubscriptionEnd(a.subscriptionEndsAt, now) ?? Infinity;
+  const rightEnd = prioritySubscriptionEnd(b.subscriptionEndsAt, now) ?? Infinity;
+  if (leftEnd !== rightEnd) return leftEnd - rightEnd;
   const left = remainingPercent(a);
   const right = remainingPercent(b);
   if (left !== right) {
@@ -80,7 +92,7 @@ function summarize(windows: Window[]): DispatchQuota {
   return result;
 }
 
-export function codexDispatchQuota(quota: OpenAIAccountQuota): DispatchQuota {
+export function codexDispatchQuota(quota: OpenAIAccountQuota, subscription?: OpenAIAccountSubscription): DispatchQuota {
   const limit = quota.rateLimit;
   const result = summarize(
     [limit.primaryWindow, limit.secondaryWindow].flatMap((w) =>
@@ -100,6 +112,8 @@ export function codexDispatchQuota(quota: OpenAIAccountQuota): DispatchQuota {
         : [],
     ),
   );
+  const end = codexSubscriptionEndAt(subscription);
+  if (end !== undefined && end > quota.fetchedAt) result.subscriptionEndsAt = end;
   if (!limit.allowed || limit.limitReached) result.blocked = result.blocked ?? "账号已限额";
   return result;
 }

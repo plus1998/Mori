@@ -2215,7 +2215,18 @@ const getOpenAIAccountService = async () => {
           if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.openAIAccountsChanged, {});
         }
       }, resolveSystemProxyUrl,recordAccountUsage);
-      await service.initialize({ startBackground: false });
+      await service.initialize({
+        startBackground: false,
+        readSubscription: async (account, accessToken, chatgptAccountId) => {
+          const connection = await connectCodexImageAccount(account);
+          try {
+            const { readCodexAccountSubscription } = await import("./codex-account-subscription");
+            return await readCodexAccountSubscription(connection.fetch, accessToken, chatgptAccountId);
+          } finally {
+            connection.close();
+          }
+        },
+      });
       openaiAccountService = service;
       return service;
     })().finally(() => {
@@ -11331,9 +11342,9 @@ async function registerIpcHandlers(): Promise<void> {
         },
         codex: async (id) => {
           const service = await getOpenAIAccountService();
-          const [quota, catalog] = await Promise.all([service.queryQuota(id, "dispatch"), readCodexCatalog()]);
+          const [balance, catalog] = await Promise.all([service.queryDispatchQuota(id), readCodexCatalog()]);
           return {
-            quota,
+            ...balance,
             models: catalog.models,
             modelReasoningEfforts: catalog.modelReasoningEfforts,
             ...(defaultCodexModelId ? { defaultModelId: defaultCodexModelId } : {}),
@@ -11654,8 +11665,8 @@ async function registerIpcHandlers(): Promise<void> {
             if (!selectableCodexIds.has(id)) throw new Error("Codex 账号不可用");
             codexCatalog ??= getCodexModelCatalogService().listModels()
               .then(models => models.filter(m => !m.hidden).map(m => m.modelId));
-            const [quota, models] = await Promise.all([service.queryQuota(id, "dispatch"), codexCatalog]);
-            return { quota, models };
+            const [balance, models] = await Promise.all([service.queryDispatchQuota(id), codexCatalog]);
+            return { ...balance, models };
           },
           agy: async (id) => {
             const generation = await antigravityAccounts.assertReady(id);
@@ -12902,7 +12913,7 @@ async function registerIpcHandlers(): Promise<void> {
   setCodexAccountProxyConfigGetter(async (accountId) => (await getOpenAIAccountService()).getAccountProxyConfig(accountId));
   // Credentials were migrated before settings loaded; start scheduled work only
   // after the remaining application services are ready.
-  openaiAccountService!.wakeBatches.start();
+  openaiAccountService!.startBackgroundWork();
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsSharingGet, async () => {
     if (!codexAccountSharing) throw new Error("账号共享服务尚未初始化。");
@@ -13347,15 +13358,13 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("账号查询参数无效。");
     }
     const { accountId, kind } = payload;
-    return (await getOpenAIAccountService()).refreshAccountMetadata(accountId, async (account, accessToken, chatgptAccountId) => {
+    const service = await getOpenAIAccountService();
+    if (kind === "subscription") return service.refreshAccountSubscription(accountId);
+    return service.refreshAccountMetadata(accountId, async (account, accessToken, chatgptAccountId) => {
       const connection = await connectCodexImageAccount(account);
       try {
-        if (kind === "resetCredits") {
-          const { readCodexAccountResetCredits } = await import("./codex-account-reset-credits");
-          return { resetCredits: await readCodexAccountResetCredits(connection.fetch, accessToken, chatgptAccountId) };
-        }
-        const { readCodexAccountSubscription } = await import("./codex-account-subscription");
-        return { subscription: await readCodexAccountSubscription(connection.fetch, accessToken, chatgptAccountId) };
+        const { readCodexAccountResetCredits } = await import("./codex-account-reset-credits");
+        return { resetCredits: await readCodexAccountResetCredits(connection.fetch, accessToken, chatgptAccountId) };
       } finally {
         connection.close();
       }

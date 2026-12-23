@@ -210,3 +210,25 @@ test("many Grok candidates do not launch model discovery until eligible for sele
   expect(selected.skipped.join()).toContain("模型不可用");
   expect(catalogs).toEqual(["0", "1"]);
 });
+
+test("manual dispatch candidates respect non-renewing Codex subscriptions without overriding an explicit account", async () => {
+  const candidates: OperatorDispatchDefaults = {
+    coreKind: "codex", providerId: "openai", modelId: "gpt", accountId: "ample", bashReviewMode: "auto",
+    additionalCandidates: [{ coreKind: "codex", providerId: "openai", modelId: "gpt", accountId: "ending" }],
+  };
+  const probe = createDispatchProbe({
+    defaults: () => ({}) as never,
+    defaultGrok: () => undefined,
+    checkRoute: () => {},
+    codex: async id => ({
+      quota: codex(id === "ample" ? 90 : 15, 95),
+      subscription: { status: "available", activeUntil: new Date(early).toISOString(), willRenew: id !== "ending" },
+      models: ["gpt"],
+    }),
+    agy: async () => { throw new Error("unexpected"); },
+    grok: async () => undefined,
+    grokModels: async () => [],
+  });
+  expect((await selectDispatch(candidates, "/", undefined, probe)).accountId).toBe("ending");
+  expect((await selectDispatch(candidates, "/", undefined, probe, { accountId: "ample" })).accountId).toBe("ample");
+});

@@ -84,3 +84,15 @@ test("count-only AGY quotas rank by messages left without treating counts as per
   const result = rank({ few: counted(1, 200), many, percent: { weekly: 80 }, unknown: {}, empty: counted(0, 150) });
   expect(result.accounts.map(a => a.id)).toEqual(["percent", "many", "few", "unknown", "empty"]);
 });
+
+test("pool gives expiring subscriptions priority only while eligible and in the final week", () => {
+  const soon = { weekly: 20, subscriptionEndsAt: now + 5_000 };
+  expect(rank({
+    ample: { weekly: 90 },
+    later: { weekly: 80, subscriptionEndsAt: now + 20_000 },
+    expired: { weekly: 60, subscriptionEndsAt: now },
+    blocked: { ...soon, subscriptionEndsAt: now + 1, blocked: "limited" },
+    soon,
+    distant: { weekly: 40, subscriptionEndsAt: now + 8 * 86_400_000 },
+  }).accounts.map(account => account.id)).toEqual(["soon", "later", "ample", "expired", "distant", "blocked"]);
+});

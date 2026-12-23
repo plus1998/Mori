@@ -7,14 +7,14 @@ import type {
   GrokModelOption,
   ThreadRuntimeConfig,
 } from "../shared/ipc";
-import type { OpenAIAccountQuota } from "../shared/openai-account";
+import type { OpenAIAccountQuota, OpenAIAccountSubscription } from "../shared/openai-account";
 import { codexAccountIdForThread } from "../shared/codex-auth-thread";
 import { agyDispatchQuota, codexDispatchQuota, grokDispatchQuota } from "../shared/operator-dispatch-quota";
 
 interface Sources {
   defaults: (kind: "codex" | "acp", path: string) => ThreadRuntimeConfig;
   checkRoute(candidate: OperatorDispatchCandidate, path: string): void;
-  codex(id: string): Promise<{ quota: OpenAIAccountQuota; models: string[] }>;
+  codex(id: string): Promise<{ quota: OpenAIAccountQuota; subscription?: OpenAIAccountSubscription; models: string[] }>;
   agy(id: string): Promise<{ quota: AntigravityAccountQuota; catalog: AntigravityModelCatalog }>;
   grok(id: string): Promise<GrokAccountQuota | undefined>;
   grokModels(id: string): Promise<GrokModelOption[]>;
@@ -78,11 +78,11 @@ export function createDispatchProbe(sources: Sources): DispatchProbe {
       const id = accountId ?? codexAccountIdForThread({ coreKind, runtimeConfig: base });
       if (id) {
         const selected = modelId ?? (ref?.providerId === "openai" ? ref.modelId : undefined);
-        const { quota, models } = await codex(id);
+        const { quota, subscription, models } = await codex(id);
         if (!selected || !models.includes(selected)) throw new Error("请选择可用的 Codex 登录模型");
         return {
           candidate: { coreKind, accountId: id, providerId: "openai", modelId: selected },
-          quota: codexDispatchQuota(quota),
+          quota: codexDispatchQuota(quota, subscription),
         };
       }
     }

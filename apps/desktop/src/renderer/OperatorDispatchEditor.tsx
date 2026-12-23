@@ -523,7 +523,7 @@ export function OperatorDispatchEditor({
         <div className="mori-dispatch-manual">
           <div className="mori-dispatch-manual-head">
             <span className="mori-muted" style={{ fontSize: 12, flex: 1 }}>
-              {t("按各时段中最低的剩余百分比从高到低选择。相同时优先有周额度、重置更早的账号。周剩余低于 5% 或任一额度用尽时跳过。")}
+              {t("优先使用 7 天内到期且不续费的 Codex 账号，越早到期越优先。其余按各时段中最低的剩余百分比从高到低选择。周剩余低于 5% 或任一额度用尽时跳过。")}
             </span>
             <SettingsButton type="button" onClick={() => commit([...rows, { coreKind: "codex" }])}>
               <Plus size={14} />

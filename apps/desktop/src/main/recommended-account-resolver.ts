@@ -5,7 +5,7 @@ import type {
   GrokModelOption,
   ThinkingEffort,
 } from "../shared/ipc";
-import type { OpenAIAccountQuota } from "../shared/openai-account";
+import type { OpenAIAccountQuota, OpenAIAccountSubscription } from "../shared/openai-account";
 import {
   agyDispatchQuota,
   codexDispatchQuota,
@@ -39,6 +39,7 @@ export interface RecommendedAccountSources {
   /** Query Codex quota + available non-hidden model IDs for an account. */
   codex(id: string): Promise<{
     quota: OpenAIAccountQuota;
+    subscription?: OpenAIAccountSubscription;
     models: string[];
     defaultModelId?: string;
     /** Optional per-model supported reasoning efforts map for strict validation. */
@@ -135,7 +136,7 @@ export async function recommendAntigravityAccount(
 /**
  * Resolves a recommended account using strict tiered provider priority.
  * Tier N is only probed when all accounts in tiers 0..N-1 are unavailable, blocked, or incompatible.
- * Within each tier the most remaining quota wins, with reset time breaking ties.
+ * Within each tier, eligible accounts use the shared expiry, balance and reset ordering.
  */
 export async function selectRecommendedAccount(
   policy: RecommendedAccountPolicy,
@@ -145,7 +146,7 @@ export async function selectRecommendedAccount(
   if (!policy.providers.length) {
     throw new Error("推荐账号模式至少需要选择一个提供商。");
   }
-  const now = sources.now ? sources.now() : Date.now();
+  const clock = sources.now ?? Date.now;
   const skipped: string[] = [];
 
   for (const rule of policy.providers) {
@@ -162,8 +163,8 @@ export async function selectRecommendedAccount(
       const probed = await Promise.all(
         availableIds.map(async (accountId, index) => {
           try {
-            const { quota, models, defaultModelId, modelReasoningEfforts } = await sources.codex(accountId);
-            const summary = codexDispatchQuota(quota);
+            const { quota, subscription, models, defaultModelId, modelReasoningEfforts } = await sources.codex(accountId);
+            const summary = codexDispatchQuota(quota, subscription);
             if (summary.blocked) throw new Error(summary.blocked);
             const modelId = rule.modelId
               ? models.includes(rule.modelId)
@@ -203,6 +204,7 @@ export async function selectRecommendedAccount(
           index: number;
         } => "accountId" in item,
       );
+      const now = clock();
       ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
       if (ready[0]) {
         return {
@@ -217,7 +219,7 @@ export async function selectRecommendedAccount(
     }
 
     if (rule.provider === "antigravity") {
-      const result = await recommendAntigravityAccount(rule, sources, { now, eligible });
+      const result = await recommendAntigravityAccount(rule, sources, { now: clock(), eligible });
       skipped.push(...result.skipped);
       if (result.selected) return { provider: "antigravity", ...result.selected, skipped };
       continue;
@@ -246,6 +248,7 @@ export async function selectRecommendedAccount(
       (item): item is { accountId: string; generation: string; quota: DispatchQuota; index: number } =>
         "accountId" in item,
     );
+    const now = clock();
     ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
     for (const candidate of ready) {
       try {

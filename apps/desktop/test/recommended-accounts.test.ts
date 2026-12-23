@@ -551,3 +551,51 @@ test("load balancing never picks an idle account with insufficient quota or an i
   expect(result.skipped.join()).toContain("5%");
   expect(result.skipped.join()).toContain("模型 gemini-pro 不可用");
 });
+
+test("Codex prioritizes the earliest confirmed non-renewal in the final week, within eligibility and provider order", async () => {
+  const day = 86_400_000;
+  const ends = (delay: number) => ({ status: "available" as const, activeUntil: new Date(now + delay).toISOString(), willRenew: false });
+  const balances = {
+    ample: { quota: codexQuota(95, 60) },
+    later: { quota: codexQuota(75, 60), subscription: ends(7 * day) },
+    soon: { quota: codexQuota(12, 120), subscription: ends(day) },
+    tie: { quota: codexQuota(30, 240), subscription: ends(day) },
+    blocked: { quota: codexQuota(4, 60), subscription: ends(1000) },
+    incompatible: { quota: codexQuota(90, 60), subscription: ends(2000) },
+  };
+  const sources = baseSources({
+    listCodexAccountIds: () => Object.keys(balances),
+    codex: async id => ({ ...balances[id as keyof typeof balances], models: id === "incompatible" ? [] : ["gpt"] }),
+  });
+  const policy = { providers: [{ provider: "codex" as const, modelId: "gpt" }] };
+  const first = await selectRecommendedAccount(policy, sources);
+  expect(first.accountId).toBe("tie");
+  expect(first.skipped.join()).toContain("5%");
+  expect(first.skipped.join()).toContain("模型 gpt 不可用");
+  expect((await selectRecommendedAccount(policy, sources, new Set(["tie"]))).accountId).toBe("soon");
+  expect((await selectRecommendedAccount(policy, sources, new Set(["tie", "soon"]))).accountId).toBe("later");
+  expect((await selectRecommendedAccount({ providers: [{ provider: "antigravity" }, ...policy.providers] }, sources)).provider).toBe("antigravity");
+});
+
+test("renewing, unknown, expired and distant Codex subscriptions have no expiry priority", async () => {
+  const activeUntil = new Date(now + 60_000).toISOString();
+  const available = { status: "available" as const, activeUntil, willRenew: false };
+  for (const subscription of [
+    { ...available, willRenew: true },
+    { status: "available" as const, activeUntil },
+    { ...available, activeUntil: "invalid" },
+    { ...available, activeUntil: new Date(now).toISOString() },
+    { ...available, activeUntil: new Date(now + 7 * 86_400_000 + 1).toISOString() },
+    { status: "unavailable" as const },
+    { status: "error" as const },
+  ]) {
+    const result = await selectRecommendedAccount({ providers: [{ provider: "codex" }] }, baseSources({
+      codex: async id => ({
+        quota: codexQuota(id === "c1" ? 90 : 40, 60),
+        ...(id === "c2" ? { subscription } : {}),
+        models: ["gpt"],
+      }),
+    }));
+    expect(result.accountId).toBe("c1");
+  }
+});

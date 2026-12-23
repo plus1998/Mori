@@ -170,3 +170,20 @@ test("dispatch keeps the latest quota even below 5%, bypasses cooldown at reset,
   week.resetAt = (start + 5000) / 1000;
   expect(check()).toBe("query");
 });
+
+test("a non-renewing subscription end invalidates pre-end snapshots once, even during the view cooldown", () => {
+  const end = start + 1_000;
+  let now = end - 1;
+  const policy = new CodexQuotaRefreshPolicy(() => now);
+  const subscription = { status: "available" as const, activeUntil: new Date(end).toISOString(), willRenew: false };
+  policy.succeed("a", "auth");
+  expect(policy.check("a", "auth", quota(), "dispatch", subscription)).toBe("cached");
+  now = end;
+  for (const reason of ["dispatch", "reset", "view", "switch"] as const)
+    expect(policy.check("a", "auth", quota(), reason, subscription)).toBe("query");
+  expect(policy.check("a", "auth", quota(end), "dispatch", subscription)).toBe("cached");
+  expect(policy.check("a", "auth", quota(end), "reset", subscription)).toBe("skip");
+  expect(policy.check("a", "auth", quota(), "dispatch", { ...subscription, willRenew: true })).toBe("cached");
+  policy.fail("a", "auth", new Error("quota offline"));
+  expect(() => policy.check("a", "auth", quota(), "dispatch", subscription)).toThrow("quota offline");
+});

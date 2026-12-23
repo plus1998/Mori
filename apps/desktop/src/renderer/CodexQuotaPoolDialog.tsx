@@ -1,6 +1,7 @@
 import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
-import { antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota } from "../shared/operator-dispatch-quota";
+import { codexQuotaPredatesSubscriptionEnd, codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
+import { antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota, prioritySubscriptionEnd } from "../shared/operator-dispatch-quota";
 import { rankPoolAccounts } from "./quota-recommendation";
 import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -167,12 +168,15 @@ function nextCodexQuotaResetAt(account: OpenAIAccount, now: number): number | un
     .filter((window): window is NonNullable<typeof window> => window !== null)
     .map((window) => codexQuotaResetAt(window, quota.fetchedAt))
     .filter((resetAt): resetAt is number => resetAt !== undefined && resetAt > now);
+  const end = codexSubscriptionEndAt(account.subscription);
+  if (end !== undefined && end > now && end > quota.fetchedAt) resetTimes.push(end);
   return resetTimes.length ? Math.min(...resetTimes) : undefined;
 }
 
 function codexQuotaResetIsDue(account: OpenAIAccount, now: number): boolean {
   const quota = account.quota;
   if (!quota) return false;
+  if (codexQuotaPredatesSubscriptionEnd(quota, account.subscription, now)) return true;
   return [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].some((window) => {
     if (!window) return false;
     const resetAt = codexQuotaResetAt(window, quota.fetchedAt);
@@ -520,7 +524,7 @@ function useQuotaPoolData(
   const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(pools.codex.ids, codexById, account => {
     if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account) || !account.quota ||
         account.quotaRefresh?.error || codexQuotaResetIsDue(account, now)) return;
-    return codexDispatchQuota(account.quota);
+    return codexDispatchQuota(account.quota, account.subscription);
   }, now);
   const { accounts: watchedAntigravity, recommended: antigravity } = rankPoolAccounts(
     pools.antigravity.ids, antigravityById, account => {
@@ -597,7 +601,8 @@ export function CodexQuotaPoolDialog({
   onSwitch,
   onClose,
 }: CodexQuotaPoolDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   const titleId = useId();
   const radioName = useId();
   const tabIdPrefix = useId();
@@ -1049,10 +1054,19 @@ export function CodexQuotaPoolDialog({
                     )
                   : undefined;
             const windows = quota ? buildCodexMeterWindows(quota, t) : [];
+            const end = prioritySubscriptionEnd(codexSubscriptionEndAt(account.subscription), now);
+            const subtitle = [
+              end !== undefined && t("settings.openaiAccounts.subscriptionEnds", {
+                date: formatAppDateTime(locale, new Date(end), {
+                  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+                }),
+              }),
+              account.email !== account.name && account.email,
+            ].filter(Boolean).join(" · ");
             return renderWatchedRow({
               id: account.id,
               name: account.name,
-              subtitle: account.email && account.email !== account.name ? account.email : undefined,
+              subtitle: subtitle || undefined,
               planBadge: quota?.planType,
               isCurrent: account.id === activeCurrentAccountId,
               selectable: canSwitchCodexAccount(account),

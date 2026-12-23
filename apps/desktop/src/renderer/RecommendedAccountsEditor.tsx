@@ -336,7 +336,7 @@ export function RecommendedAccountsEditor({
   return (
     <div className="mori-rec-editor">
       <div className="ma-hint" style={{ margin: 0 }}>
-        {moriOperatorUiText("按服务商优先级选择，当前层没有可用账号时再看下一层。同层优先选剩余额度多的账号，按各时段中最低的剩余百分比比较。相同时优先有周额度、重置更早的账号。Claude Code、Pi 和自定义服务商仅支持手动指定。")}
+        {moriOperatorUiText("按服务商优先级选择。同层优先使用 7 天内到期且不续费的 Codex 账号，越早到期越优先。其余按各时段中最低的剩余百分比从高到低选择。Claude Code、Pi 和自定义服务商仅支持手动指定。")}
       </div>
 
       <div className="mori-rec-list">

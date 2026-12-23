@@ -15,6 +15,7 @@ import type {
   OpenAIAccountProxyMode,
   OpenAIAccountQuota,
   OpenAIAccountImageQuota,
+  OpenAIAccountSubscription,
   OpenAIAccountUpdateInput,
   OpenAIAccountWakeResult,
 } from "../shared/openai-account";
@@ -50,6 +51,7 @@ export type { OpenAIAccount, OpenAIAccountQuota } from "../shared/openai-account
  */
 
 type OpenAIAccount = OpenAIAccountShared;
+type MetadataReader<T> = (account: OpenAIAccountDetails, accessToken: string, chatgptAccountId: string) => Promise<T>;
 
 export interface OpenAIAccountLoginResult {
   success: boolean;
@@ -160,6 +162,8 @@ export class OpenAIAccountService {
   private store: OpenAIAccountStore | undefined;
   private readonly accountWork = new Map<string, Promise<void>>();
   private initialized = false;
+  private backgroundStarted = false;
+  private readSubscription: MetadataReader<OpenAIAccountSubscription> | undefined;
   private readonly codexExecutableProvider: () => string | undefined;
   private readonly activeLogins = new Map<string, CodexBrowserLogin>();
   private readonly updatesDuringRead = new Map<string, { params: unknown; at: number }[]>();
@@ -185,7 +189,10 @@ export class OpenAIAccountService {
     this.codexExecutableProvider = typeof codexExecutable === "string" ? () => codexExecutable : codexExecutable;
   }
 
-  async initialize(options: { startBackground?: boolean } = {}): Promise<void> {
+  async initialize(options: {
+    startBackground?: boolean;
+    readSubscription?: MetadataReader<OpenAIAccountSubscription>;
+  } = {}): Promise<void> {
     if (this.initialized) return;
     this.disposing = false;
     await fs.mkdir(this.accountsDir, { recursive: true });
@@ -208,13 +215,33 @@ export class OpenAIAccountService {
         changed: () => this.onAccountsChanged?.(),
       });
       this.initialized = true;
-      if (options.startBackground !== false) this.wakeBatches.start();
+      this.readSubscription = options.readSubscription;
+      if (options.startBackground !== false) this.startBackgroundWork();
     } catch (error) {
       this.initialized = false;
       this.store.close();
       this.store = undefined;
       throw error;
     }
+  }
+
+  startBackgroundWork(): void {
+    if (this.backgroundStarted) return;
+    this.backgroundStarted = true;
+    this.wakeBatches.start();
+    if (!this.readSubscription) return;
+    // Keep the startup sweep off the critical path and limit simultaneous credential refreshes.
+    const pending = this.getStore().list()
+      .filter(account => account.authJson && (!account.subscription || account.subscription.status === "error"))
+      .map(({ id, subscription }) => ({ id, retryError: subscription?.status === "error" }));
+    const worker = async () => {
+      while (!this.disposing) {
+        const next = pending.pop();
+        if (!next) return;
+        await this.ensureSubscription(next.id, next.retryError);
+      }
+    };
+    for (let i = 0; i < 3; i++) void worker();
   }
 
   private getStore(): OpenAIAccountStore {
@@ -267,6 +294,7 @@ export class OpenAIAccountService {
 
   async dispose(): Promise<void> {
     this.disposing = true;
+    this.backgroundStarted = false;
     await this.wakeBatches?.stop();
     const logins = [...this.activeLogins.values()];
     for (const login of logins) login.cancel();
@@ -586,7 +614,7 @@ export class OpenAIAccountService {
               const content = await fs.readFile(path.join(codexHomeDir, "auth.json"), "utf8");
               signal.throwIfAborted();
               parseAuthJson(content);
-              await this.saveCredentialsAfterLogin(accountId, content);
+              this.saveCredentialsAfterLogin(accountId, content);
               return;
             } catch (error) {
               saveError = error;
@@ -631,10 +659,10 @@ export class OpenAIAccountService {
     if (login?.loginId === loginId) login.cancel();
   }
 
-  private async saveCredentialsAfterLogin(accountId: string, content: string): Promise<void> {
-    parseAuthJson(content);
+  private saveCredentialsAfterLogin(accountId: string, content: string): void {
     this.getStore().saveAuthJson(accountId, content);
     this.onAccountsChanged?.();
+    if (this.backgroundStarted) void this.ensureSubscription(accountId);
   }
 
   /** Manually set auth.json content for an account. */
@@ -645,8 +673,7 @@ export class OpenAIAccountService {
     } catch (error) {
       return { success: false, message: error instanceof Error ? error.message : "auth.json 格式无效" };
     }
-    this.getStore().saveAuthJson(accountId, content);
-    this.onAccountsChanged?.();
+    this.saveCredentialsAfterLogin(accountId, content);
     return { success: true, message: "auth.json 已保存" };
   }
 
@@ -757,7 +784,7 @@ export class OpenAIAccountService {
       const account = await this.requireAccount(accountId);
       if (!account.authJson) throw new Error("该账号没有登录凭据，请先登录。");
       const credentials = contentFingerprint(account.authJson);
-      const decision = this.quotaRefreshPolicy.check(accountId, credentials, account.quota, reason);
+      const decision = this.quotaRefreshPolicy.check(accountId, credentials, account.quota, reason, account.subscription);
       if (decision !== "query") {
         if (account.quota) return account.quota;
         throw new Error("尚无额度数据，请手动刷新。");
@@ -773,25 +800,66 @@ export class OpenAIAccountService {
     return work;
   }
 
-  async refreshAccountMetadata(
-    accountId: string,
-    read: (account: OpenAIAccountDetails, accessToken: string, chatgptAccountId: string) => Promise<OpenAIAccountMetadata>,
-  ): Promise<void> {
+  async queryDispatchQuota(accountId: string): Promise<{ quota: OpenAIAccountQuota } & Pick<OpenAIAccount, "subscription">> {
+    // The newly discovered end date can invalidate an otherwise fresh quota.
+    await this.ensureSubscription(accountId);
+    const quota = await this.queryQuota(accountId, "dispatch");
+    if (isSharedCodexAccountId(accountId)) return { quota };
+    // Read both from the same identity-checked record after any credential refresh.
+    const account = await this.requireAccount(accountId);
+    if (!account.quota) throw new Error("查询期间账号额度已失效，请重试。");
+    return { quota: account.quota, ...(account.subscription ? { subscription: account.subscription } : {}) };
+  }
+
+  private async ensureSubscription(accountId: string, retryError = false): Promise<void> {
+    const read = this.readSubscription;
+    if (!read || isSharedCodexAccountId(accountId) || this.disposing) return;
+    try {
+      await this.runAccountWork(accountId, async () => {
+        // Check inside the account queue so concurrent dispatch and login share the result.
+        const account = this.getStore().get(accountId);
+        if (!account?.authJson) return;
+        if (account.subscription && (!retryError || account.subscription.status !== "error")) return;
+        const state = this.accountAuthState(accountId, account.authJson);
+        if (state !== "configured" && state !== "refreshable") return;
+        await this.refreshAccountMetadataUnlocked(accountId, async (...args) => {
+          try {
+            return { subscription: await read(...args) };
+          } catch {
+            // Report transport failures in account settings. Retry on next launch or manually.
+            return { subscription: { status: "error" } };
+          }
+        });
+      });
+    } catch (error) {
+      console.warn(`[codex-subscription] 自动查询失败 ${accountId}:`, error);
+    }
+  }
+
+  async refreshAccountSubscription(accountId: string): Promise<void> {
+    const read = this.readSubscription;
+    if (!read) throw new Error("订阅查询服务尚未初始化。");
+    await this.refreshAccountMetadata(accountId, async (...args) => ({ subscription: await read(...args) }));
+  }
+
+  async refreshAccountMetadata(accountId: string, read: MetadataReader<OpenAIAccountMetadata>): Promise<void> {
     if (isSharedCodexAccountId(accountId)) throw new Error("请在主设备查询共享账号的订阅或重置卡。");
-    await this.runAccountWork(accountId, async () => {
-      await this.ensureAccountCredentialsUnlocked(accountId);
-      const account = await this.requireAccount(accountId);
-      const chatgptAccountId = account.authJson && readAuthAccountId(account.authJson);
-      if (!account.authJson || !chatgptAccountId) throw new Error("账号缺少 ChatGPT 登录凭据。");
-      const auth = parseAuthJson(account.authJson);
-      const tokens = auth.tokens as Record<string, unknown> | undefined;
-      const accessToken = (tokens?.access_token ?? auth.access_token) as string;
-      const metadata = await read(account, accessToken, chatgptAccountId);
-      if (!this.getStore().saveAccountMetadata(accountId, account.authJson, metadata)) {
-        throw new Error("查询期间账号凭据已变更，请重试。");
-      }
-      this.onAccountsChanged?.();
-    });
+    await this.runAccountWork(accountId, () => this.refreshAccountMetadataUnlocked(accountId, read));
+  }
+
+  private async refreshAccountMetadataUnlocked(accountId: string, read: MetadataReader<OpenAIAccountMetadata>): Promise<void> {
+    await this.ensureAccountCredentialsUnlocked(accountId);
+    const account = await this.requireAccount(accountId);
+    const chatgptAccountId = account.authJson && readAuthAccountId(account.authJson);
+    if (!account.authJson || !chatgptAccountId) throw new Error("账号缺少 ChatGPT 登录凭据。");
+    const auth = parseAuthJson(account.authJson);
+    const tokens = auth.tokens as Record<string, unknown> | undefined;
+    const accessToken = (tokens?.access_token ?? auth.access_token) as string;
+    const metadata = await read(account, accessToken, chatgptAccountId);
+    if (!this.getStore().saveAccountMetadata(accountId, account.authJson, metadata)) {
+      throw new Error("查询期间账号凭据已变更，请重试。");
+    }
+    this.onAccountsChanged?.();
   }
 
   /** Assistant-only read capability. Never joins refresh, reconciliation, switching or writeback paths. */

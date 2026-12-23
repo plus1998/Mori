@@ -1,4 +1,18 @@
-import type { OpenAIAccountImageQuota, OpenAIAccountQuota } from "./openai-account";
+import type { OpenAIAccountImageQuota, OpenAIAccountQuota, OpenAIAccountSubscription } from "./openai-account";
+
+/** A billing period boundary is not an end date unless renewal is explicitly off. */
+export function codexSubscriptionEndAt(subscription?: OpenAIAccountSubscription): number | undefined {
+  if (subscription?.status !== "available" || subscription.willRenew !== false) return undefined;
+  const end = Date.parse(subscription.activeUntil);
+  return Number.isFinite(end) ? end : undefined;
+}
+
+export function codexQuotaPredatesSubscriptionEnd(
+  quota: OpenAIAccountQuota, subscription: OpenAIAccountSubscription | undefined, now: number,
+): boolean {
+  const end = codexSubscriptionEndAt(subscription);
+  return end !== undefined && quota.fetchedAt < end && end <= now;
+}
 
 /** Freshness/cooldown for quota reads triggered by opening an account view. */
 export const CODEX_QUOTA_REFRESH_MS = 60_000;
