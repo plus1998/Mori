@@ -2646,6 +2646,7 @@ function App() {
   const [imageArtifactsByThread, setImageArtifactsByThread] = useState<
     Record<string, ImageGenerationArtifact[]>
   >({});
+  const [imageArtifactFocusNonce, setImageArtifactFocusNonce] = useState(0);
   const [imageDisplayArtifactsByThread, setImageDisplayArtifactsByThread] = useState<
     Record<string, ImageDisplayArtifact[]>
   >({});
@@ -8350,6 +8351,20 @@ function App() {
       setTaskPanelActiveTab(tabId);
       setSelectedSubagentAgentId(undefined);
       setTaskPanelFullscreen(false);
+      setImageArtifactFocusNonce((current) => current + 1);
+      revealTaskPanel();
+    },
+    [revealTaskPanel],
+  );
+
+  const navigateImageGenerationArtifact = useCallback(
+    (fromArtifactId: string, toArtifactId: string) => {
+      if (fromArtifactId === toArtifactId) return;
+      const fromTabId = imageGenerationTaskTabId(fromArtifactId);
+      const toTabId = imageGenerationTaskTabId(toArtifactId);
+      setOpenTaskPanelTabIds((current) => replaceOpenTaskPanelTab(current, fromTabId, toTabId));
+      setTaskPanelActiveTab(toTabId);
+      setSelectedSubagentAgentId(undefined);
       revealTaskPanel();
     },
     [revealTaskPanel],
@@ -14427,6 +14442,8 @@ function App() {
             onSelectTtsArtifact={openTtsArtifact}
             imageArtifacts={activeThread ? (imageArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectImageArtifact={openImageGenerationArtifact}
+            onNavigateImageArtifact={navigateImageGenerationArtifact}
+            imageArtifactFocusNonce={imageArtifactFocusNonce}
             imageDisplayArtifacts={activeThread ? (imageDisplayArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectImageDisplayArtifact={openImageDisplayArtifact}
             onNavigateImageDisplayArtifact={navigateImageDisplayArtifact}

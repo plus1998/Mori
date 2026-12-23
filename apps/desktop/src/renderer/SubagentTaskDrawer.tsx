@@ -971,6 +971,8 @@ export function SubagentTaskDrawer({
   onOpenTerminalTask,
   onStopTerminalTask,
   onSelectImageArtifact,
+  onNavigateImageArtifact,
+  imageArtifactFocusNonce,
   onSelectImageDisplayArtifact,
   onNavigateImageDisplayArtifact,
   sshBookmarks = [],
@@ -1053,6 +1055,8 @@ export function SubagentTaskDrawer({
   onOpenTerminalTask: (task: BackgroundTerminalTask) => void;
   onStopTerminalTask: (task: BackgroundTerminalTask) => void;
   onSelectImageArtifact: (artifactId: string) => void;
+  onNavigateImageArtifact?: (fromArtifactId: string, toArtifactId: string) => void;
+  imageArtifactFocusNonce?: number;
   onSelectImageDisplayArtifact: (artifactId: string) => void;
   onNavigateImageDisplayArtifact?: (fromArtifactId: string, toArtifactId: string) => void;
   sshBookmarks?: readonly SshBookmarkView[];
@@ -1819,7 +1823,18 @@ export function SubagentTaskDrawer({
             className="subagent-task-panel-tab-pane subagent-task-panel-tab-pane--image-artifact"
             role="tabpanel"
           >
-            <ImageGenerationArtifactDetail artifact={activeImageArtifact} />
+            <ImageGenerationArtifactDetail
+              artifact={activeImageArtifact}
+              artifacts={imageArtifacts}
+              surfaceActive={surfaceActive}
+              {...(imageArtifactFocusNonce !== undefined ? { focusRequestId: imageArtifactFocusNonce } : {})}
+              {...(onNavigateImageArtifact
+                ? {
+                    onNavigate: (toArtifactId: string) =>
+                      onNavigateImageArtifact(activeImageArtifact.id, toArtifactId),
+                  }
+                : {})}
+            />
           </div>
         ) : null}
         {imageDisplaySelected && activeImageDisplayArtifact ? (
