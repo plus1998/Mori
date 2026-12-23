@@ -90,6 +90,7 @@ import type { AssistantSession, AssistantSessionHost, PreparedAssistantSession }
 import {
   recommendedAccountExclusionKey,
   type ResolvedRecommendedAccount,
+  type CurrentAccount,
 } from "./recommended-account-resolver";
 import type { RecommendedAccountPolicy } from "../shared/recommended-accounts";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
@@ -401,6 +402,7 @@ export interface MoriAssistantDeps {
   resolveRecommendedAccount?: (
     policy: RecommendedAccountPolicy,
     excluded?: ReadonlySet<string>,
+    current?: CurrentAccount,
   ) => Promise<ResolvedRecommendedAccount>;
   claudeExecutable?(): string | undefined;
   executable(): string | undefined;
@@ -2222,7 +2224,7 @@ export class MoriAssistantService {
         try {
           const isRecommended = this.settings.accountMode === "recommended";
           const selected = isRecommended
-            ? await this.resolveRecommendedMainExecution(excluded)
+            ? await this.resolveRecommendedMainExecution(excluded, threadId)
             : this.settings.agent !== "codex"
               ? { effectiveSettings: this.settings, connection: undefined, hasAlternative: false, exclusionKey: undefined }
               : (() => undefined)();
@@ -2556,7 +2558,21 @@ export class MoriAssistantService {
     };
   }
 
-  private async resolveRecommendedMainExecution(excluded: ReadonlySet<string>): Promise<{
+  private currentRecommendedAccount(threadId: string): CurrentAccount | undefined {
+    const native = this.deps.conversations.getThreadCoreSession(threadId);
+    const metadata = native?.metadata;
+    if (native?.coreKind === "codex" && typeof metadata?.codexAccountId === "string")
+      return { provider: "codex", accountId: metadata.codexAccountId };
+    if (native?.coreKind === "acp") {
+      if (typeof metadata?.antigravityAccountId === "string")
+        return { provider: "antigravity", accountId: metadata.antigravityAccountId };
+      if (typeof metadata?.grokAccountId === "string")
+        return { provider: "grok", accountId: metadata.grokAccountId };
+    }
+    return undefined;
+  }
+
+  private async resolveRecommendedMainExecution(excluded: ReadonlySet<string>, threadId?: string): Promise<{
     effectiveSettings: MoriAssistantSettings;
     connection: AssistantRuntimeDeps["connection"] | undefined;
     agyThinkingLevel?: string;
@@ -2566,7 +2582,8 @@ export class MoriAssistantService {
     if (!this.deps.resolveRecommendedAccount) {
       throw new Error("当前助理尚未接入推荐账号服务。");
     }
-    const resolved = await this.deps.resolveRecommendedAccount(this.settings.recommendedAccounts, excluded);
+    const current = threadId ? this.currentRecommendedAccount(threadId) : undefined;
+    const resolved = await this.deps.resolveRecommendedAccount(this.settings.recommendedAccounts, excluded, current);
     const effectiveSettings = this.applyResolvedRecommendation(this.settings, resolved);
     const connection: AssistantRuntimeDeps["connection"] | undefined =
       resolved.provider === "codex"
@@ -3304,6 +3321,7 @@ export class MoriAssistantService {
         metadata: {
           bindingKey: targetEndpoint.bindingKey,
           modelProvider: targetModelProvider,
+          ...(accountId ? { codexAccountId: accountId } : {}),
         },
       });
       if (!custom) {

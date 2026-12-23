@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { rankPoolAccounts } from "../src/renderer/quota-recommendation";
-import { antigravityPoolQuota, grokDispatchQuota, type DispatchQuota } from "../src/shared/operator-dispatch-quota";
+import { agyDispatchQuota, antigravityPoolQuota, grokDispatchQuota, type DispatchQuota } from "../src/shared/operator-dispatch-quota";
 
 const now = 100;
 function rank(quotas: Record<string, DispatchQuota | undefined>) {
@@ -8,7 +8,7 @@ function rank(quotas: Record<string, DispatchQuota | undefined>) {
   return rankPoolAccounts(ids, new Map(ids.map(id => [id, { id }])), row => quotas[row.id], now);
 }
 
-test("pool prefers higher remaining quota, then earlier resets, and excludes unusable accounts", () => {
+test("pool uses the earliest known weekly reset even at 5%, ahead of short windows and unknown resets", () => {
   const result = rank({
     empty: undefined,
     blocked: { weekly: 1, resetAt: 101, blocked: "limited" },
@@ -18,8 +18,8 @@ test("pool prefers higher remaining quota, then earlier resets, and excludes unu
     first: { weekly: 5, resetAt: 101 },
     second: { weekly: 90, resetAt: 200 },
   });
-  expect(result.accounts.map(a => a.id)).toEqual(["second", "unknown", "short", "late", "first", "empty", "blocked"]);
-  expect(result.recommended?.id).toBe("second");
+  expect(result.accounts.map(a => a.id)).toEqual(["first", "second", "late", "unknown", "short", "empty", "blocked"]);
+  expect(result.recommended?.id).toBe("first");
   expect(rank({ empty: undefined, blocked: { blocked: "limited" } }).recommended).toBeUndefined();
 });
 
@@ -60,7 +60,7 @@ test("an exhausted count blocks the same AGY model group even with weekly quota 
   expect(antigravityPoolQuota(quota, model, now)?.blocked).toBeUndefined();
 });
 
-test("lowest remaining percentage limits capacity, reset breaks ties and equal accounts stay in order", () => {
+test("weekly resets precede minimum remaining percentage and equal accounts stay in order", () => {
   const result = rank({
     shortLimited: { weekly: 90, fiveHour: 2, resetAt: 150 },
     weekLimited: { weekly: 5, fiveHour: 95, resetAt: 125 },
@@ -69,7 +69,7 @@ test("lowest remaining percentage limits capacity, reset breaks ties and equal a
     tied: { weekly: 30, fiveHour: 80, resetAt: 250 },
     past: { weekly: 30, resetAt: now - 1 },
   });
-  expect(result.accounts.map(a => a.id)).toEqual(["earlier", "tied", "later", "past", "weekLimited", "shortLimited"]);
+  expect(result.accounts.map(a => a.id)).toEqual(["weekLimited", "shortLimited", "earlier", "tied", "later", "past"]);
 });
 
 test("count-only AGY quotas rank by messages left without treating counts as percentages", () => {
@@ -95,4 +95,24 @@ test("pool gives expiring subscriptions priority only while eligible and in the 
     soon,
     distant: { weekly: 40, subscriptionEndsAt: now + 8 * 86_400_000 },
   }).accounts.map(account => account.id)).toEqual(["soon", "later", "ample", "expired", "distant", "blocked"]);
+});
+
+
+test("an existing thread suggests replacing an unwatched account only below 2% weekly", () => {
+  const accounts = new Map(["new", "current"].map(id => [id, { id }]));
+  const suggest = (remaining: number | undefined, current?: string) =>
+    rankPoolAccounts(["new"], accounts, (account, purpose) => {
+      if (account.id === "new") return { weekly: 99, resetAt: now + 1 };
+      if (remaining === undefined) return;
+      return agyDispatchQuota({
+        fetchedAt: now,
+        windows: [{ id: "a", group: "Gemini Models", name: "", window: "weekly", remainingFraction: remaining }],
+      }, { id: "gemini", displayName: "Gemini" }, purpose);
+    }, now, current).recommended?.id;
+  expect(suggest(0.9)).toBe("new");
+  expect(suggest(0.9, "current")).toBeUndefined();
+  expect(suggest(0.02, "current")).toBeUndefined();
+  expect(suggest(0.0199, "current")).toBe("new");
+  expect(suggest(undefined, "current")).toBeUndefined();
+  expect(suggest(0, "current")).toBe("new");
 });

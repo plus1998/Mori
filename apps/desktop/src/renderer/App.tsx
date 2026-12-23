@@ -16269,6 +16269,7 @@ function App() {
             pools={quotaPools}
             provider={provider}
             currentId={policy.currentAccountByTab[provider]}
+            existingThread={Boolean(thread)}
             antigravityModel={antigravityModel}
             onSwitch={switchQuotaPoolAccount}
             onError={setError}

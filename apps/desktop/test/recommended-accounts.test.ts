@@ -15,7 +15,7 @@ import {
   type ProjectProfileRecord,
 } from "../src/shared/im-operator";
 import { validateOperatorPolicyBundle } from "../src/shared/im-operator-policy-validator";
-import { recommendAntigravityAccount, selectRecommendedAccount, type RecommendedAccountSources } from "../src/main/recommended-account-resolver";
+import { createRecommendedAccountSelector, recommendAntigravityAccount, selectRecommendedAccount, type RecommendedAccountSources } from "../src/main/recommended-account-resolver";
 import { MoriAssistantStore, parseAssistantSettings } from "../src/main/mori-assistant-store";
 import { selectDispatch, type DispatchProbe } from "../src/main/operator-dispatch-selection";
 import { OperatorStore } from "../src/main/operator-store";
@@ -116,7 +116,7 @@ test("validates recommendable providers only and rejects empty or unsupported pr
   }
 });
 
-test("strict tiered priority only probes the highest usable tier, preferring quota over reset time", async () => {
+test("strict tiered priority only probes the highest usable tier, preferring the earliest weekly reset", async () => {
   let agyCalled = false;
   let grokCalled = false;
   const picked = await selectRecommendedAccount(
@@ -132,8 +132,8 @@ test("strict tiered priority only probes the highest usable tier, preferring quo
       },
     }),
   );
-  // c1 has 80% left versus 50% on c2, despite resetting later.
-  expect(picked).toMatchObject({ provider: "codex", accountId: "c1", modelId: "gpt-6-luna" });
+  // c2 resets an hour earlier despite having less quota.
+  expect(picked).toMatchObject({ provider: "codex", accountId: "c2", modelId: "gpt-6-luna" });
   expect(agyCalled).toBe(false);
   expect(grokCalled).toBe(false);
 });
@@ -552,14 +552,15 @@ test("load balancing never picks an idle account with insufficient quota or an i
   expect(result.skipped.join()).toContain("模型 gemini-pro 不可用");
 });
 
-test("Codex prioritizes the earliest confirmed non-renewal in the final week, within eligibility and provider order", async () => {
+test("Codex uses confirmed non-renewal to break weekly reset ties within an eligible provider", async () => {
   const day = 86_400_000;
   const ends = (delay: number) => ({ status: "available" as const, activeUntil: new Date(now + delay).toISOString(), willRenew: false });
   const balances = {
+    firstReset: { quota: codexQuota(5, 30) },
     ample: { quota: codexQuota(95, 60) },
     later: { quota: codexQuota(75, 60), subscription: ends(7 * day) },
-    soon: { quota: codexQuota(12, 120), subscription: ends(day) },
-    tie: { quota: codexQuota(30, 240), subscription: ends(day) },
+    soon: { quota: codexQuota(12, 60), subscription: ends(day) },
+    tie: { quota: codexQuota(30, 60), subscription: ends(day) },
     blocked: { quota: codexQuota(4, 60), subscription: ends(1000) },
     incompatible: { quota: codexQuota(90, 60), subscription: ends(2000) },
   };
@@ -569,11 +570,12 @@ test("Codex prioritizes the earliest confirmed non-renewal in the final week, wi
   });
   const policy = { providers: [{ provider: "codex" as const, modelId: "gpt" }] };
   const first = await selectRecommendedAccount(policy, sources);
-  expect(first.accountId).toBe("tie");
+  expect(first.accountId).toBe("firstReset");
+  expect((await selectRecommendedAccount(policy, sources, new Set(["firstReset"]))).accountId).toBe("tie");
   expect(first.skipped.join()).toContain("5%");
   expect(first.skipped.join()).toContain("模型 gpt 不可用");
-  expect((await selectRecommendedAccount(policy, sources, new Set(["tie"]))).accountId).toBe("soon");
-  expect((await selectRecommendedAccount(policy, sources, new Set(["tie", "soon"]))).accountId).toBe("later");
+  expect((await selectRecommendedAccount(policy, sources, new Set(["firstReset", "tie"]))).accountId).toBe("soon");
+  expect((await selectRecommendedAccount(policy, sources, new Set(["firstReset", "tie", "soon"]))).accountId).toBe("later");
   expect((await selectRecommendedAccount({ providers: [{ provider: "antigravity" }, ...policy.providers] }, sources)).provider).toBe("antigravity");
 });
 
@@ -598,4 +600,60 @@ test("renewing, unknown, expired and distant Codex subscriptions have no expiry 
     }));
     expect(result.accountId).toBe("c1");
   }
+});
+
+test("continuation keeps 2% weekly but below 2% seeks a replacement with at least 5%", async () => {
+  const policy = { providers: [{ provider: "codex" as const }] };
+  const current = { provider: "codex" as const, accountId: "c1" };
+  const probes: string[] = [];
+  let remaining = 2;
+  let replacement = 5;
+  const sources = baseSources({
+    codex: async id => {
+      probes.push(id);
+      return { quota: id === "c1" ? codexQuota(remaining, 7200) : codexQuota(replacement, 60), models: ["gpt"] };
+    },
+  });
+  expect((await selectRecommendedAccount(policy, sources, new Set(), current)).accountId).toBe("c1");
+  expect(probes.splice(0)).toEqual(["c1"]);
+  expect((await selectRecommendedAccount(policy, sources, new Set(["codex:c1"]), current)).accountId).toBe("c2");
+  expect(probes.splice(0)).toEqual(["c2"]);
+  remaining = 1.99;
+  const next = await selectRecommendedAccount(policy, sources, new Set(), current);
+  expect(next.accountId).toBe("c2");
+  expect(next.skipped.join()).toContain("低于 2%");
+  expect(probes).toEqual(["c1", "c2"]);
+  replacement = 4.99;
+  await expect(selectRecommendedAccount(policy, sources, new Set(), current)).rejects.toThrow("低于 5%");
+});
+
+test("an existing Antigravity conversation keeps its quota even if a higher tier becomes usable", async () => {
+  const current = { provider: "antigravity" as const, accountId: "a1" };
+  const sources = baseSources();
+  const policy = { providers: [{ provider: "codex" as const }, { provider: "antigravity" as const }] };
+  const result = await selectRecommendedAccount(policy, {
+    ...sources,
+    agy: async (...args) => ({ ...await sources.agy(...args), quota: agyQuota(0.02) }),
+  }, new Set(), current);
+  expect(result.accountId).toBe("a1");
+  const restricted = { providers: [policy.providers[0]!, { ...policy.providers[1]!, accountIds: ["other"] }] };
+  expect((await selectRecommendedAccount(restricted, sources, new Set(), current)).accountId).toBe("c2");
+});
+
+test("only overlapping rapid allocations spread across usable accounts, never a continuing thread", async () => {
+  const select = createRecommendedAccountSelector();
+  const policy = { providers: [{ provider: "codex" as const }] };
+  const sources = baseSources();
+  const burst = await Promise.all([select(policy, sources), select(policy, sources), select(policy, sources)]);
+  expect(burst.map(row => row.accountId)).toEqual(["c2", "c1", "c2"]);
+  expect((await select(policy, sources)).accountId).toBe("c2");
+  const current = { provider: "codex" as const, accountId: "c2" };
+  const same = await Promise.all([select(policy, sources), select(policy, sources, new Set(), current)]);
+  expect(same.map(row => row.accountId)).toEqual(["c2", "c2"]);
+  const within = { ...sources, now: () => now + 29_999 };
+  const concurrent = await Promise.all([select(policy, sources), select(policy, within)]);
+  expect(concurrent.map(row => row.accountId)).toEqual(["c2", "c1"]);
+  const later = { ...sources, now: () => now + 30_000 };
+  const spaced = await Promise.all([select(policy, sources), select(policy, later)]);
+  expect(spaced.map(row => row.accountId)).toEqual(["c2", "c2"]);
 });

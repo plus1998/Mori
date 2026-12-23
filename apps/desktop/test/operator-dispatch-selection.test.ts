@@ -120,7 +120,7 @@ test("mixed dispatch uses per-model quota groups, one query per account and skip
     probe,
   );
   // Codex has 25% left in its tightest window. Claude has just 5%, with an earlier reset.
-  expect(result).toMatchObject({ accountId: "A", modelId: "gpt", bashReviewMode: "auto" });
+  expect(result).toMatchObject({ antigravityAccountId: "B", modelId: "claude", bashReviewMode: "auto" });
   expect(calls).toBe(1);
   expect(result.skipped.join()).toContain("5%");
   expect(result.skipped.join()).toContain("断开连接");

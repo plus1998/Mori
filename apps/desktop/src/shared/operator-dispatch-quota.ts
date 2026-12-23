@@ -38,9 +38,7 @@ export interface DispatchQuota {
   blocked?: string;
 }
 
-// A task can hit any window. Rank by the tightest known percentage, then prefer
-// a weekly window and the earliest upcoming reset. Count-only accounts form a
-// separate tier ahead of accounts without telemetry.
+// Only compare balances after weekly deadlines and confirmed subscription ends.
 function remainingPercent(quota: DispatchQuota): number | undefined {
   const value = Math.min(quota.weekly ?? Infinity, quota.fiveHour ?? Infinity, quota.other ?? Infinity);
   return Number.isFinite(value) ? value : undefined;
@@ -54,6 +52,10 @@ export function prioritySubscriptionEnd(endsAt: number | undefined, now: number)
 }
 
 export function compareDispatchQuota(a: DispatchQuota, b: DispatchQuota, now: number): number {
+  const reset = (q: DispatchQuota) => (q.resetAt && q.resetAt > now ? q.resetAt : Infinity);
+  const leftWeek = a.weekly === undefined ? Infinity : reset(a);
+  const rightWeek = b.weekly === undefined ? Infinity : reset(b);
+  if (leftWeek !== rightWeek) return leftWeek - rightWeek;
   const leftEnd = prioritySubscriptionEnd(a.subscriptionEndsAt, now) ?? Infinity;
   const rightEnd = prioritySubscriptionEnd(b.subscriptionEndsAt, now) ?? Infinity;
   if (leftEnd !== rightEnd) return leftEnd - rightEnd;
@@ -66,7 +68,6 @@ export function compareDispatchQuota(a: DispatchQuota, b: DispatchQuota, now: nu
   }
   if (left === undefined && a.remainingCount !== b.remainingCount)
     return (b.remainingCount ?? -1) - (a.remainingCount ?? -1);
-  const reset = (q: DispatchQuota) => (q.resetAt && q.resetAt > now ? q.resetAt : Infinity);
   return Number(a.weekly === undefined) - Number(b.weekly === undefined) || reset(a) - reset(b) || 0;
 }
 
@@ -74,7 +75,9 @@ type Window = { period: string; remaining: number; resetAt: number | undefined }
 
 export class DispatchQuotaDataError extends Error {}
 
-function summarize(windows: Window[]): DispatchQuota {
+export type QuotaPurpose = "recommend" | "continue";
+
+function summarize(windows: Window[], purpose: QuotaPurpose = "recommend"): DispatchQuota {
   if (!windows.length) throw new DispatchQuotaDataError("未获取到对应模型的额度");
   const result: DispatchQuota = {};
   const hasWeek = windows.some((w) => w.period === "weekly");
@@ -86,13 +89,16 @@ function summarize(windows: Window[]): DispatchQuota {
       result.resetAt = Math.min(result.resetAt ?? Infinity, w.resetAt);
     if (key === "fiveHour" && w.resetAt) result.fiveHourResetAt = w.resetAt;
   }
-  if (result.weekly !== undefined && result.weekly < 5) result.blocked = "周剩余额度低于 5%";
-  else if (result.fiveHour === 0) result.blocked = "5 小时额度已耗尽";
+  const weeklyFloor = purpose === "continue" ? 2 : 5;
+  if (result.weekly !== undefined && result.weekly < weeklyFloor) result.blocked = `周剩余额度低于 ${weeklyFloor}%`;
+  else if ((result.fiveHour ?? 100) <= 0) result.blocked = "5 小时额度已耗尽";
   else if ((result.other ?? 100) <= 0) result.blocked = "额度已耗尽";
   return result;
 }
 
-export function codexDispatchQuota(quota: OpenAIAccountQuota, subscription?: OpenAIAccountSubscription): DispatchQuota {
+export function codexDispatchQuota(
+  quota: OpenAIAccountQuota, subscription?: OpenAIAccountSubscription, purpose: QuotaPurpose = "recommend",
+): DispatchQuota {
   const limit = quota.rateLimit;
   const result = summarize(
     [limit.primaryWindow, limit.secondaryWindow].flatMap((w) =>
@@ -111,6 +117,7 @@ export function codexDispatchQuota(quota: OpenAIAccountQuota, subscription?: Ope
           ]
         : [],
     ),
+    purpose,
   );
   const end = codexSubscriptionEndAt(subscription);
   if (end !== undefined && end > quota.fetchedAt) result.subscriptionEndsAt = end;
@@ -118,9 +125,11 @@ export function codexDispatchQuota(quota: OpenAIAccountQuota, subscription?: Ope
   return result;
 }
 
-export function agyDispatchQuota(quota: AntigravityAccountQuota, model: AcpModelOption): DispatchQuota {
+export function agyDispatchQuota(
+  quota: AntigravityAccountQuota, model: AcpModelOption, purpose: QuotaPurpose = "recommend",
+): DispatchQuota {
   const group = antigravityQuotaGroups[classifyAcpModelVendor(model)];
-  return agyGroupDispatchQuota(quota, group);
+  return agyGroupDispatchQuota(quota, group, purpose);
 }
 
 // Outside an AGY conversation the pool shows every group. Rank by the best usable one.
@@ -131,7 +140,9 @@ export function antigravityPoolQuota(quota: AntigravityAccountQuota, model: AcpM
     .filter(q => !q.blocked).sort((a, b) => compareDispatchQuota(a, b, now))[0];
 }
 
-function agyGroupDispatchQuota(quota: AntigravityAccountQuota, group: string | undefined): DispatchQuota {
+function agyGroupDispatchQuota(
+  quota: AntigravityAccountQuota, group: string | undefined, purpose: QuotaPurpose = "recommend",
+): DispatchQuota {
   const matchingWindows = quota.windows.filter((w) => w.group.trim().toLowerCase() === group);
   const matchingCounted = (quota.countedBuckets ?? []).filter((b) => b.group.trim().toLowerCase() === group);
   if (!matchingWindows.length && !matchingCounted.length)
@@ -142,7 +153,7 @@ function agyGroupDispatchQuota(quota: AntigravityAccountQuota, group: string | u
         period: w.window,
         remaining: w.remainingFraction * 100,
         resetAt: w.resetAt,
-      })))
+      })), purpose)
     : {};
   for (const bucket of matchingCounted) {
     summary.remainingCount = Math.min(summary.remainingCount ?? Infinity, bucket.remainingAmount);

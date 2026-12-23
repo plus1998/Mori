@@ -1,5 +1,5 @@
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
-import { recommendAntigravityAccount, selectRecommendedAccount, type AntigravityRecommendationSources } from "./recommended-account-resolver";
+import { recommendAntigravityAccount, createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
 import { createDispatchProbe } from "./operator-dispatch-probe";
 import { AcpChildObservationRecorder } from "./acp-child-observation";
 import { appendAgyChildObservation } from "./agy-child-observation";
@@ -11312,9 +11312,11 @@ async function registerIpcHandlers(): Promise<void> {
       moriAssistantManager?.notifyAllOperatorsChanged();
     }
   });
+  const selectRecommendedAccount = createRecommendedAccountSelector();
   const resolveRecommendedAccount = async (
     policy: import("../shared/recommended-accounts").RecommendedAccountPolicy,
     excluded?: ReadonlySet<string>,
+    current?: CurrentAccount,
   ) => {
     let codexCatalog: Promise<{ models: string[]; modelReasoningEfforts: Record<string, readonly string[]> }> | undefined;
     const readCodexCatalog = () =>
@@ -11369,6 +11371,7 @@ async function registerIpcHandlers(): Promise<void> {
         },
       },
       excluded,
+      current,
     );
   };
   const sharedAssistantBaseDepsFactory = () => ({

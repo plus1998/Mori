@@ -192,7 +192,7 @@ test("派发预设界面无未翻译乱码，拆分 Antigravity 与 Grok，并�
     "zh-CN",
   );
   expect(legacyHtml).not.toContain("moriOperatorUiCopy");
-  expect(legacyHtml).toContain("最低的剩余百分比");
+  expect(legacyHtml).toContain("周额度最早刷新");
   expect(legacyHtml).toContain("7 天内到期且不续费");
   expect(legacyHtml).not.toContain("ACP (Antigravity / Grok)");
   expect(legacyHtml).toContain("推荐账号（默认）");
@@ -215,7 +215,8 @@ test("派发预设界面无未翻译乱码，拆分 Antigravity 与 Grok，并�
     "zh-CN",
   );
   expect(recHtml).not.toContain("moriOperatorUiCopy");
-  expect(recHtml).toContain("最低的剩余百分比");
+  expect(recHtml).toContain("周额度最早刷新");
+  expect(recHtml).toContain("已有会话低于 2% 时重新推荐");
   expect(recHtml).toContain("7 天内到期且不续费");
   expect(recHtml).toContain("优先级 1");
   expect(recHtml).toContain("Codex (ChatGPT)");

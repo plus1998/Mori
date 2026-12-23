@@ -33,6 +33,10 @@ export interface ResolvedRecommendedAccount {
   skipped: string[];
 }
 
+export const ACCOUNT_BURST_MS = 30_000;
+
+export type CurrentAccount = Pick<ResolvedRecommendedAccount, "provider" | "accountId">;
+
 export interface RecommendedAccountSources {
   /** Selectable Codex ChatGPT Login account IDs. */
   listCodexAccountIds(): Promise<string[]> | string[];
@@ -66,6 +70,45 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+type BatchLoads = Record<RecommendableProvider, Map<string, number>>;
+
+// Share reservations only while selections overlap. Back-to-back calls after
+// the previous selection has completed always start with weekly reset order.
+export function createRecommendedAccountSelector() {
+  let batch: { until: number; pending: number; loads: BatchLoads } | undefined;
+  return async (
+    policy: RecommendedAccountPolicy, sources: RecommendedAccountSources,
+    excluded?: ReadonlySet<string>, current?: CurrentAccount,
+  ) => {
+    const now = (sources.now ?? Date.now)();
+    if (!batch || !batch.pending || now >= batch.until) {
+      batch = {
+        until: now + ACCOUNT_BURST_MS, pending: 0,
+        loads: { codex: new Map(), antigravity: new Map(), grok: new Map() },
+      };
+    }
+    const group = batch;
+    group.pending++;
+    try {
+      return await selectRecommendedAccount(policy, sources, excluded, current, group.loads);
+    } finally {
+      group.pending--;
+    }
+  };
+}
+
+function takeAccount<T extends { accountId: string; quota: DispatchQuota; index: number }>(
+  ready: T[], now: number, reservations?: Map<string, number>, active?: ReadonlyMap<string, number>,
+): T | undefined {
+  const load = (id: string) => (reservations?.get(id) ?? 0) + (active?.get(id) ?? 0);
+  ready.sort((a, b) => load(a.accountId) - load(b.accountId) ||
+    compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
+  const winner = ready.shift();
+  // Reserve synchronously before another resolved quota probe can select the same account.
+  if (winner && reservations) reservations.set(winner.accountId, (reservations.get(winner.accountId) ?? 0) + 1);
+  return winner;
+}
+
 export type AntigravityRecommendationSources = Pick<RecommendedAccountSources, "listAntigravityAccounts" | "agy">;
 
 export async function recommendAntigravityAccount(
@@ -75,6 +118,8 @@ export async function recommendAntigravityAccount(
     now?: number;
     eligible?: (id: string) => boolean;
     accountLoads?: ReadonlyMap<string, number>;
+    continuing?: boolean;
+    reservations?: Map<string, number>;
   } = {},
 ) {
   const { now = Date.now(), eligible = () => true, accountLoads } = options;
@@ -97,7 +142,7 @@ export async function recommendAntigravityAccount(
             throw new Error(`模型 ${model.id} 不支持思考强度 ${rule.thinkingLevel}`);
           }
         }
-        const summary = agyDispatchQuota(quota, model);
+        const summary = agyDispatchQuota(quota, model, options.continuing ? "continue" : "recommend");
         if (summary.blocked) throw new Error(summary.blocked);
         return {
           accountId: account.id,
@@ -117,13 +162,7 @@ export async function recommendAntigravityAccount(
     skipped.push(item.reason);
     return [];
   });
-  // Only compare loads among compatible, quota-eligible accounts. A busy
-  // account stays usable when no idle account supports the selected model.
-  ready.sort((a, b) =>
-    (accountLoads?.get(a.accountId) ?? 0) - (accountLoads?.get(b.accountId) ?? 0) ||
-    compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index,
-  );
-  const winner = ready[0];
+  const winner = takeAccount(ready, now, options.reservations, accountLoads);
   const selected = winner && {
     accountId: winner.accountId,
     generation: winner.generation,
@@ -136,12 +175,14 @@ export async function recommendAntigravityAccount(
 /**
  * Resolves a recommended account using strict tiered provider priority.
  * Tier N is only probed when all accounts in tiers 0..N-1 are unavailable, blocked, or incompatible.
- * Within each tier, eligible accounts use the shared expiry, balance and reset ordering.
+ * An existing thread checks its own binding first. New selections use weekly reset order.
  */
 export async function selectRecommendedAccount(
   policy: RecommendedAccountPolicy,
   sources: RecommendedAccountSources,
   excluded: ReadonlySet<string> = new Set(),
+  current?: CurrentAccount,
+  batch?: BatchLoads,
 ): Promise<ResolvedRecommendedAccount> {
   if (!policy.providers.length) {
     throw new Error("推荐账号模式至少需要选择一个提供商。");
@@ -149,9 +190,18 @@ export async function selectRecommendedAccount(
   const clock = sources.now ?? Date.now;
   const skipped: string[] = [];
 
-  for (const rule of policy.providers) {
+  // Probe only the bound account on continuation. If unusable, run the normal
+  // provider order without querying that same account twice.
+  const boundRule = current && policy.providers.find(rule =>
+    rule.provider === current.provider && (!rule.accountIds?.length || rule.accountIds.includes(current.accountId)) &&
+    !excluded.has(current.accountId) && !excluded.has(recommendedAccountExclusionKey(current.provider, current.accountId)));
+  const passes = policy.providers.map(rule => ({ rule, continuing: false }));
+  if (boundRule) passes.unshift({ rule: boundRule, continuing: true });
+  for (const { rule, continuing } of passes) {
+    const reservations = continuing ? undefined : batch?.[rule.provider];
     const whitelist = rule.accountIds?.length ? new Set(rule.accountIds) : undefined;
     const eligible = (id: string) =>
+      (rule !== boundRule || (id === current?.accountId) === continuing) &&
       (!whitelist || whitelist.has(id)) && !excluded.has(id) && !excluded.has(`${rule.provider}:${id}`);
 
     if (rule.provider === "codex") {
@@ -164,7 +214,7 @@ export async function selectRecommendedAccount(
         availableIds.map(async (accountId, index) => {
           try {
             const { quota, subscription, models, defaultModelId, modelReasoningEfforts } = await sources.codex(accountId);
-            const summary = codexDispatchQuota(quota, subscription);
+            const summary = codexDispatchQuota(quota, subscription, continuing ? "continue" : "recommend");
             if (summary.blocked) throw new Error(summary.blocked);
             const modelId = rule.modelId
               ? models.includes(rule.modelId)
@@ -204,14 +254,13 @@ export async function selectRecommendedAccount(
           index: number;
         } => "accountId" in item,
       );
-      const now = clock();
-      ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
-      if (ready[0]) {
+      const winner = takeAccount(ready, clock(), reservations);
+      if (winner) {
         return {
           provider: "codex",
-          accountId: ready[0].accountId,
-          modelId: ready[0].modelId,
-          ...(ready[0].reasoningEffort ? { reasoningEffort: ready[0].reasoningEffort } : {}),
+          accountId: winner.accountId,
+          modelId: winner.modelId,
+          ...(winner.reasoningEffort ? { reasoningEffort: winner.reasoningEffort } : {}),
           skipped,
         };
       }
@@ -219,7 +268,9 @@ export async function selectRecommendedAccount(
     }
 
     if (rule.provider === "antigravity") {
-      const result = await recommendAntigravityAccount(rule, sources, { now: clock(), eligible });
+      const result = await recommendAntigravityAccount(rule, sources, {
+        now: clock(), eligible, continuing, ...(reservations ? { reservations } : {}),
+      });
       skipped.push(...result.skipped);
       if (result.selected) return { provider: "antigravity", ...result.selected, skipped };
       continue;
@@ -248,9 +299,8 @@ export async function selectRecommendedAccount(
       (item): item is { accountId: string; generation: string; quota: DispatchQuota; index: number } =>
         "accountId" in item,
     );
-    const now = clock();
-    ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
-    for (const candidate of ready) {
+    while (ready.length) {
+      const candidate = takeAccount(ready, clock(), reservations)!;
       try {
         const models = await sources.grokModels(candidate.accountId);
         const model = rule.modelId
@@ -267,6 +317,7 @@ export async function selectRecommendedAccount(
           skipped,
         };
       } catch (error) {
+        if (reservations) reservations.set(candidate.accountId, reservations.get(candidate.accountId)! - 1);
         skipped.push(`grok:${candidate.accountId} · ${errorText(error)}`);
       }
     }

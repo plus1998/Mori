@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -367,41 +367,49 @@ test("concurrent auto members spread across accounts, balance reuse, and release
     tasks: [task("x"), task("y", "b"), task("z", "c"), task("u", "d"), task("v", "b", ["y"])],
   });
   await service.tick();
-  expect(started.map(item => item.accountId)).toEqual([highQuota, lowQuota, highQuota, lowQuota]);
+  expect(started.map(item => item.accountId)).toEqual([lowQuota, highQuota, lowQuota, highQuota]);
   await finish("y");
   await service.tick();
-  expect(started[4]?.accountId).toBe(lowQuota);
+  expect(started[4]?.accountId).toBe(highQuota);
 });
 
 test("automatic selection respects upcoming fixed members only inside the same dispatch batch", async () => {
   const team = autoAntigravityTeam();
   const fixed = team.members[1]!;
   fixed.coreKind = "acp";
-  fixed.runtimeConfig = { ...team.members[0]!.runtimeConfig, antigravityAccountId: highQuota };
+  fixed.runtimeConfig = { ...team.members[0]!.runtimeConfig, antigravityAccountId: lowQuota };
   const { service, host, started, finish } = await setup(team);
   host.recommendAntigravity = chooseAccount;
   await service.tool("main", "multi_agents_submit_tasks", {
     tasks: [task("x"), task("y", "b"), task("z", "a", ["x", "y"]), task("v", "b", ["z"])],
   });
   await service.tick();
-  expect(started.map(item => item.accountId)).toEqual([lowQuota, highQuota]);
+  expect(started.map(item => item.accountId)).toEqual([highQuota, lowQuota]);
   await finish("x");
   await finish("y");
   await service.tick();
-  expect(started[2]?.accountId).toBe(highQuota);
+  expect(started[2]?.accountId).toBe(lowQuota);
 });
 
-test("automatic selection sees active members from other concurrent Multi-Agents runs", async () => {
-  const { service, host, started, threads, dir, plan } = await setup(autoAntigravityTeam());
-  host.recommendAntigravity = chooseAccount;
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
-  await service.tick();
-  threads.set("main-2", thread("main-2", dir));
-  await service.prepare("run-2", "main-2", "pair", { ...plan, threadId: "main-2" }, dir);
-  await service.tool("main-2", "multi_agents_submit_tasks", { tasks: [task("y")] });
-  await service.tick();
-  expect(started.map(item => item.accountId)).toEqual([highQuota, lowQuota]);
-});
+for (const elapsed of [29_999, 30_000]) {
+  test(`Multi-Agents balances across running sessions only within 30s (elapsed ${elapsed}ms)`, async () => {
+    const { service, host, started, threads, dir, plan } = await setup(autoAntigravityTeam());
+    host.recommendAntigravity = chooseAccount;
+    await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
+    await service.tick();
+    const firstDispatch = service.runs()[0]!.tasks[0]!.dispatchedAt!;
+    threads.set("main-2", thread("main-2", dir));
+    await service.prepare("run-2", "main-2", "pair", { ...plan, threadId: "main-2" }, dir);
+    await service.tool("main-2", "multi_agents_submit_tasks", { tasks: [task("y")] });
+    const clock = spyOn(Date, "now").mockReturnValue(firstDispatch + elapsed);
+    try {
+      await service.tick();
+      expect(started.map(item => item.accountId)).toEqual([lowQuota, elapsed < 30_000 ? highQuota : lowQuota]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
 
 test("a finished session in a run awaiting reconciliation no longer occupies its account", async () => {
   const { service, host, started, threads, dir, plan, finish } = await setup(autoAntigravityTeam());
@@ -414,7 +422,7 @@ test("a finished session in a run awaiting reconciliation no longer occupies its
   await service.prepare("run-2", "main-2", "pair", { ...plan, threadId: "main-2" }, dir);
   await service.tool("main-2", "multi_agents_submit_tasks", { tasks: [task("y")] });
   await service.tick();
-  expect(started.map(item => item.accountId)).toEqual([highQuota, highQuota]);
+  expect(started.map(item => item.accountId)).toEqual([lowQuota, lowQuota]);
 });
 
 test("automatic Antigravity selection resolves per new task and keeps the original session on rework", async () => {

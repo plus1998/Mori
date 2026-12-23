@@ -12,6 +12,7 @@ import {
 } from "../shared/multi-agents";
 import { isThreadRuntimeConfig } from "../shared/thread-runtime-config";
 import { COMPOSER_REFERENCE_PATTERN, parseComposerReference, type ComposerReference } from "../shared/composer-references";
+import { ACCOUNT_BURST_MS } from "./recommended-account-resolver";
 import { MultiAgentsWorkspace } from "./multi-agents-workspace";
 
 interface Host {
@@ -790,12 +791,12 @@ export class MultiAgentsService {
     const count = (id: string | undefined) => {
       if (id) loads.set(id, (loads.get(id) ?? 0) + 1);
     };
-    // tick serializes launches across runs. Read the actual session bindings so
-    // completed attempts release their slots and retries keep their accounts.
+    // Long-running sessions must not keep overriding weekly reset order.
+    const cutoff = Date.now() - ACCOUNT_BURST_MS;
     for (const active of runs) {
       if (active.config.mode !== "sessions" || !activeStatuses.has(active.status)) continue;
       for (const task of active.tasks) {
-        if (task.status !== "running" || !task.threadId) continue;
+        if (task.status !== "running" || !task.threadId || !task.dispatchedAt || task.dispatchedAt <= cutoff) continue;
         const thread = this.host.thread(task.threadId);
         // Another run can still list a finished task as running until its next tick.
         if (thread?.coreKind === "acp" &&
@@ -957,6 +958,7 @@ export class MultiAgentsService {
               const existingThreadId = task.threadId;
               task.threadId ??= `thr_${randomUUID()}`;
               task.status = "running";
+              task.dispatchedAt = Date.now();
               task.attempt++;
               task.reported = false;
               this.update(run); // Persist identity BEFORE starting, so restart cannot duplicate it.

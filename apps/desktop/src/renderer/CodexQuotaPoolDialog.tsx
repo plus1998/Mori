@@ -1,7 +1,7 @@
 import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import { codexQuotaPredatesSubscriptionEnd, codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
-import { antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota, prioritySubscriptionEnd } from "../shared/operator-dispatch-quota";
+import { agyDispatchQuota, antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota, prioritySubscriptionEnd } from "../shared/operator-dispatch-quota";
 import { rankPoolAccounts } from "./quota-recommendation";
 import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -250,6 +250,7 @@ function useQuotaPoolData(
   editing: boolean,
   antigravityModel: AcpModelOption | undefined,
   suggestion: boolean,
+  continuingId?: string,
 ) {
   const [now, setNow] = useState(Date.now);
 
@@ -521,23 +522,25 @@ function useQuotaPoolData(
   const codexById = new Map(codexAccounts?.map(account => [account.id, account]));
   const antigravityById = new Map(antigravityAccounts?.map(account => [account.id, account]));
   const grokById = new Map(grokAccounts?.map(account => [account.id, account]));
-  const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(pools.codex.ids, codexById, account => {
-    if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account) || !account.quota ||
-        account.quotaRefresh?.error || codexQuotaResetIsDue(account, now)) return;
-    return codexDispatchQuota(account.quota, account.subscription);
-  }, now);
+  const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(pools.codex.ids, codexById, (account, purpose) => {
+    if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account)) return { blocked: "账号不可用" };
+    if (!account.quota || account.quotaRefresh?.error || codexQuotaResetIsDue(account, now)) return;
+    return codexDispatchQuota(account.quota, account.subscription, purpose);
+  }, now, activeTab === "codex" ? continuingId : undefined);
   const { accounts: watchedAntigravity, recommended: antigravity } = rankPoolAccounts(
-    pools.antigravity.ids, antigravityById, account => {
+    pools.antigravity.ids, antigravityById, (account, purpose) => {
+      if (!canSwitchAntigravityAccount(account)) return { blocked: "账号不可用" };
       const state = antigravityQuotas[antigravityQuotaKey(account)];
       const quota = state?.quota ?? account.quota;
-      if (!canSwitchAntigravityAccount(account) || state?.error || !quota || antigravityQuotaResetIsDue(quota, now)) return;
-      return antigravityPoolQuota(quota, antigravityModel, now);
-    }, now);
+      if (state?.error || !quota || antigravityQuotaResetIsDue(quota, now)) return;
+      return antigravityModel ? agyDispatchQuota(quota, antigravityModel, purpose) : antigravityPoolQuota(quota, undefined, now);
+    }, now, activeTab === "antigravity" ? continuingId : undefined);
   const { accounts: watchedGrok, recommended: grok } = rankPoolAccounts(pools.grok.ids, grokById, account => {
+    if (!canSwitchGrokAccount(account)) return { blocked: "账号不可用" };
     const result = resolveEffectiveGrokQuotaResult(grokQuotas[account.id]?.result ?? getCachedGrokQuota(account.id), account.quota);
-    if (!canSwitchGrokAccount(account) || !result?.ok || grokQuotaResetIsDue(result.quota, now)) return;
+    if (!result?.ok || grokQuotaResetIsDue(result.quota, now)) return;
     return grokDispatchQuota(result.quota);
-  }, now);
+  }, now, activeTab === "grok" ? continuingId : undefined);
   return {
     now, codexAccounts, codexError, reloadCodexAccounts, codexRequests, refreshCodexQuota, codexById, watchedCodex,
     antigravityAccounts, antigravityError, reloadAntigravityAccounts, antigravityQuotas, refreshAntigravityQuota,
@@ -547,17 +550,18 @@ function useQuotaPoolData(
   };
 }
 
-export function ComposerQuotaSuggestion({ pools, provider, currentId, antigravityModel, onSwitch, onError }: {
+export function ComposerQuotaSuggestion({ pools, provider, currentId, existingThread, antigravityModel, onSwitch, onError }: {
   pools: ReturnType<typeof readAllQuotaPools>;
   provider: QuotaPoolProvider;
   currentId: string | undefined;
+  existingThread: boolean;
   antigravityModel: AcpModelOption | undefined;
   onSwitch: CodexQuotaPoolDialogProps["onSwitch"];
   onError: (message: string) => void;
 }) {
   const { t } = useTranslation();
   const [switching, setSwitching] = useState(false);
-  const { recommended } = useQuotaPoolData(pools, provider, false, antigravityModel, true);
+  const { recommended } = useQuotaPoolData(pools, provider, false, antigravityModel, true, existingThread ? currentId : undefined);
   const [dismissed, setDismissed] = useState<string>();
   if (!recommended || recommended.id === currentId || recommended.id === dismissed) return null;
   const name = recommended.name;

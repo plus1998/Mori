@@ -4855,7 +4855,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
       }),
       accountLabel: async (accountId) => agyNames[accountId],
     },
-    resolveRecommendedAccount: async () => {
+    resolveRecommendedAccount: async (_policy, _excluded, current) => {
+      const previous = queue[cursor - 1];
+      expect(current).toEqual(previous ? { provider: previous.provider, accountId: previous.accountId } : undefined);
       const picked = queue[Math.min(cursor, queue.length - 1)]!;
       cursor += 1;
       return picked;

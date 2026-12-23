@@ -36,6 +36,7 @@ export type MultiAgentsTaskStatus = "queued" | "running" | "succeeded" | "failed
 export interface MultiAgentsTask extends MultiAgentsTaskInput {
   status: MultiAgentsTaskStatus;
   attempt: number;
+  dispatchedAt?: number;
   threadId?: string;
   runtimeAttemptId?: string;
   model?: Pick<ModelRef, "providerId" | "modelId" | "accountId">;
