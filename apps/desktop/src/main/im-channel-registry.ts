@@ -4,8 +4,10 @@ import type {
   ChannelAddress,
   ChannelChatSummary,
   ChannelRuntimeStatus,
+  DownloadedInboundFile,
   IMChannelAdapter,
   IMChannelHandlers,
+  InboundFileDownloadOptions,
   MemberSyncResult,
   NormalizedCardAction,
   NormalizedInboundMessage,
@@ -355,6 +357,19 @@ export class IMChannelRegistry {
       throw new Error(`通道 ${channelId}（${adapter.platform}）暂不支持下载入站图片。`);
     }
     return adapter.downloadInboundImage(messageId, fileKey);
+  }
+
+  async downloadInboundFile(
+    channelId: string,
+    messageId: string,
+    fileKey: string,
+    options: InboundFileDownloadOptions,
+  ): Promise<DownloadedInboundFile> {
+    const adapter = this.require(channelId);
+    if (!adapter.downloadInboundFile) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）暂不支持下载入站文件。`);
+    }
+    return adapter.downloadInboundFile(messageId, fileKey, options);
   }
 
   async testConnection(channelId: string): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }> {

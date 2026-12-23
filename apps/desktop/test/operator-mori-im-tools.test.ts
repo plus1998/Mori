@@ -59,6 +59,7 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
   readonly sentDirects: Array<{ platformUserId: string; payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource } }> = [];
   readonly patchedCards: Array<{ cardMessageId: string; card: OutboundCardSpec }> = [];
   readonly recalledMessageIds: string[] = [];
+  readonly downloadedFiles: Array<{ messageId: string; fileKey: string; resourceType?: string; fileName?: string; saveToDir: string }> = [];
   private handlers?: IMChannelHandlers;
   private seq = 0;
 
@@ -141,6 +142,24 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
   }
   async recallMessage(messageId: string): Promise<void> {
     this.recalledMessageIds.push(messageId);
+  }
+  async downloadInboundFile(
+    messageId: string,
+    fileKey: string,
+    options: { resourceType?: "file" | "image"; fileName?: string; saveToDir: string },
+  ) {
+    this.downloadedFiles.push({
+      messageId,
+      fileKey,
+      ...(options.resourceType ? { resourceType: options.resourceType } : {}),
+      ...(options.fileName ? { fileName: options.fileName } : {}),
+      saveToDir: options.saveToDir,
+    });
+    fs.mkdirSync(options.saveToDir, { recursive: true });
+    const fileName = options.fileName || `${fileKey}.pdf`;
+    const localPath = path.join(options.saveToDir, fileName);
+    fs.writeFileSync(localPath, "pdf-bytes");
+    return { localPath, fileName, mimeType: "application/pdf", byteLength: 9 };
   }
   async listChats(): Promise<ChannelChatSummary[]> {
     return [
@@ -496,15 +515,63 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       expect(recallRes.recalled).toBe(true);
       expect(mockAdapter.recalledMessageIds).toEqual(["om_bot_txt_1"]);
 
-      // Recent messages tool reports both inbound and outbound (with recalledAt marked)
+      // On-demand download tool works for inbound files and recent messages expose attachment metadata
+      host.store.recordInboundEvent({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platform: "feishu",
+        platformEventId: "ev_file_hist",
+        platformMessageId: "om_file_hist",
+        address: {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          platform: "feishu",
+          chatType: "group",
+          chatId: "oc_dev_group",
+          threadKey: "om_file_hist",
+        },
+        senderPlatformId: "ou_owner_001",
+        mentionedBot: true,
+        text: "",
+        attachments: [{ kind: "file", platformFileKey: "file_hist_key", fileName: "设计稿.pdf" }],
+        occurredAt: new Date().toISOString(),
+        rawMeta: { messageType: "file" },
+      }, "accepted");
+
+      const downloadRes = (await host.executeMoriImTool("mori_im_download_file", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        messageId: "om_file_hist",
+        fileKey: "file_hist_key",
+        fileName: "设计稿.pdf",
+      })) as { downloaded: boolean; fileName: string; localPath: string; byteLength: number; mimeType?: string };
+      expect(downloadRes.downloaded).toBe(true);
+      expect(downloadRes.fileName).toBe("设计稿.pdf");
+      expect(downloadRes.byteLength).toBe(9);
+      expect(downloadRes.mimeType).toBe("application/pdf");
+      expect(fs.readFileSync(downloadRes.localPath, "utf8")).toBe("pdf-bytes");
+      expect(mockAdapter.downloadedFiles[0]).toMatchObject({
+        messageId: "om_file_hist",
+        fileKey: "file_hist_key",
+        resourceType: "file",
+        fileName: "设计稿.pdf",
+      });
+
+      // Recent messages tool reports both inbound (with attachment metadata) and outbound (with recalledAt marked)
       const recent = (await host.executeMoriImTool("mori_im_list_recent_messages", {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         chatId: "oc_dev_group",
       })) as {
-        inbound: Array<{ platformMessageId: string }>;
+        inbound: Array<{ platformMessageId: string; attachments?: Array<{ kind: string; platformMessageId?: string; platformFileKey?: string; fileName?: string }> }>;
         outbound: Array<{ platformMessageId: string; msgType?: string; contentPreview?: string; recalledAt?: string }>;
       };
       expect(recent.inbound.some((m) => m.platformMessageId === "om_owner_1")).toBe(true);
+      const histFileMsg = recent.inbound.find((m) => m.platformMessageId === "om_file_hist");
+      expect(histFileMsg?.attachments).toEqual([
+        {
+          kind: "file",
+          platformMessageId: "om_file_hist",
+          platformFileKey: "file_hist_key",
+          fileName: "设计稿.pdf",
+        },
+      ]);
       const recalledItem = recent.outbound.find((m) => m.platformMessageId === "om_bot_txt_1");
       expect(recalledItem?.recalledAt).toBeTruthy();
       const sentImageItem = recent.outbound.find((m) => m.platformMessageId === "om_bot_img_4");

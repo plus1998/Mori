@@ -1,3 +1,4 @@
+import { sanitizeInboundFileName } from "./feishu-im-adapter";
 import { selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import { randomUUID } from "node:crypto";
@@ -9,7 +10,9 @@ import type {
   ChannelAddress,
   ChannelChatSummary,
   ChannelRuntimeStatus,
+  DownloadedInboundFile,
   IMChannelAdapter,
+  InboundFileDownloadOptions,
   NormalizedCardAction,
   NormalizedInboundMessage,
   OutboundCardButton,
@@ -235,6 +238,8 @@ export interface OperatorHostDeps {
   dbPath?: string;
   /** Optional explicit directory for local organized Markdown knowledge documents. */
   knowledgeDir?: string;
+  /** Optional explicit directory where IM attachments downloaded on demand are saved. */
+  inboundFilesDir?: string;
   secretCodec: OperatorSecretCodec;
   desktopProjects(): OperatorDesktopProjectSummary[];
   listThreads?: () => OperatorThreadSummary[];
@@ -1317,6 +1322,15 @@ export class OperatorHost {
     return this.registry.downloadInboundImage(channelId, messageId, fileKey);
   }
 
+  async downloadInboundFile(
+    channelId: string,
+    messageId: string,
+    fileKey: string,
+    options: InboundFileDownloadOptions,
+  ): Promise<DownloadedInboundFile> {
+    return this.registry.downloadInboundFile(channelId, messageId, fileKey, options);
+  }
+
   async resolveChatName(channelId: string, chatId: string): Promise<string | undefined> {
     const trimmedChatId = chatId.trim();
     if (!trimmedChatId) return undefined;
@@ -1410,9 +1424,13 @@ export class OperatorHost {
         .map((att) =>
           att.kind === "unsupported" && att.unsupportedReason
             ? `[${att.unsupportedReason}]`
-            : att.fileName
-              ? `[${att.kind}: ${att.fileName}]`
-              : `[${att.kind}]`,
+            : att.kind === "audio"
+              ? att.fileName ? `[语音: ${att.fileName}]` : "[语音]"
+              : att.kind === "video"
+                ? att.fileName ? `[视频: ${att.fileName}]` : "[视频]"
+                : att.fileName
+                  ? `[文件: ${att.fileName}]`
+                  : "[文件]",
         );
       const attPart = [
         ...(imageCount > 0 ? [imageCount > 1 ? `[图片×${imageCount}]` : "[图片]"] : []),
@@ -2374,6 +2392,18 @@ export class OperatorHost {
           mentionedBot: ev.mentionedBot,
           ingestStatus: ev.ingestStatus,
           text: ev.textContent,
+          ...(ev.attachments.length > 0
+            ? {
+                attachments: ev.attachments.map((att) => ({
+                  kind: att.kind,
+                  platformMessageId: att.platformMessageId || ev.platformMessageId,
+                  ...(att.platformFileKey ? { platformFileKey: att.platformFileKey } : {}),
+                  ...(att.fileName ? { fileName: att.fileName } : {}),
+                  ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+                  ...(att.unsupportedReason ? { unsupportedReason: att.unsupportedReason } : {}),
+                })),
+              }
+            : {}),
           receivedAt: ev.receivedAt,
         };
       });
@@ -2459,6 +2489,36 @@ export class OperatorHost {
         ...(updated.dispatchJobId ? { dispatchJobId: updated.dispatchJobId } : {}),
         ...(updated.projectPath ? { projectPath: updated.projectPath } : {}),
         ...(updated.resolutionNote ? { resolutionNote: updated.resolutionNote } : {}),
+      };
+    }
+
+    if (name === "mori_im_download_file") {
+      const channelId = resolveChannelId();
+      const messageId = str("messageId");
+      const fileKey = str("fileKey");
+      const fileName = str("fileName");
+      const resourceType = args.resourceType === "image" ? "image" : "file";
+      if (!messageId || !fileKey) {
+        throw new Error("下载 IM 附件失败：messageId 和 fileKey 均不能为空。");
+      }
+      const sanitizeSeg = (val: string) =>
+        sanitizeInboundFileName(val.replace(/[^a-zA-Z0-9._-]/g, "_")) ?? "unknown";
+      const baseDir = this.deps.inboundFilesDir ?? path.join(this.deps.dataDir, "inbound-files");
+      const saveToDir = path.join(baseDir, sanitizeSeg(channelId), sanitizeSeg(messageId));
+      const downloaded = await this.downloadInboundFile(channelId, messageId, fileKey, {
+        resourceType,
+        ...(fileName ? { fileName } : {}),
+        saveToDir,
+      });
+      return {
+        downloaded: true,
+        channelId,
+        messageId,
+        fileKey,
+        localPath: downloaded.localPath,
+        fileName: downloaded.fileName,
+        byteLength: downloaded.byteLength,
+        ...(downloaded.mimeType ? { mimeType: downloaded.mimeType } : {}),
       };
     }
 
@@ -4146,18 +4206,22 @@ export class OperatorHost {
           const quoted = await adapter.readInboundMessage(quotedParentId, {
             resolveSenderName: (uid) => this.resolveFeishuSenderName(message.channelId, uid),
           });
+          const isDownloadable = (kind: string) =>
+            kind === "image" || kind === "file" || kind === "audio" || kind === "video";
           const existingKeys = new Set(
             message.attachments
-              .filter((att) => att.kind === "image" && att.platformFileKey)
-              .map((att) => `${att.platformMessageId ?? message.platformMessageId}:${att.platformFileKey}`),
+              .filter((att) => isDownloadable(att.kind) && att.platformFileKey)
+              .map((att) => `${att.kind}:${att.platformMessageId ?? message.platformMessageId}:${att.platformFileKey}`),
           );
-          const quotedImages = quoted.attachments
-            .filter((att) => att.kind === "image" && att.platformFileKey)
+          const quotedDownloadables = quoted.attachments
+            .filter((att) => isDownloadable(att.kind) && att.platformFileKey)
             .map((att) => ({
               ...att,
               platformMessageId: att.platformMessageId || quoted.messageId || quotedParentId,
             }))
-            .filter((att) => !existingKeys.has(`${att.platformMessageId}:${att.platformFileKey}`));
+            .filter((att) => !existingKeys.has(`${att.kind}:${att.platformMessageId}:${att.platformFileKey}`));
+          const quotedImages = quotedDownloadables.filter((att) => att.kind === "image");
+          const quotedFiles = quotedDownloadables.filter((att) => att.kind !== "image");
           const existingUnsupportedReasons = new Set(
             message.attachments
               .filter((att) => att.kind === "unsupported" && att.unsupportedReason)
@@ -4182,7 +4246,7 @@ export class OperatorHost {
                 ? `${quotedText.slice(0, maxQuotedChars)}\n…（被引用合并转发内容已截断，共 ${quotedText.length} 字符）`
                 : quotedText.slice(0, maxQuotedChars)
               : quotedText;
-          const inheritedAttachments = [...quotedImages, ...quotedUnsupported];
+          const inheritedAttachments = [...quotedDownloadables, ...quotedUnsupported];
           message = {
             ...message,
             ...(inheritedAttachments.length > 0
@@ -4194,6 +4258,7 @@ export class OperatorHost {
               quotedMessageType: quoted.messageType,
               ...(clippedQuotedText ? { quotedText: clippedQuotedText } : {}),
               ...(quotedImages.length > 0 ? { quotedImageCount: quotedImages.length } : {}),
+              ...(quotedFiles.length > 0 ? { quotedFileCount: quotedFiles.length } : {}),
             },
           };
         } catch (error) {
@@ -5577,6 +5642,7 @@ export class OperatorHost {
         },
         enabled: () => this.colleagueChannelEnabled(input.message),
         download: (id, key) => this.downloadInboundImage(input.batch.channelId, id, key),
+        downloadFile: (id, key, opts) => this.downloadInboundFile(input.batch.channelId, id, key, opts),
         signal: AbortSignal.any([this.colleagueStop.signal, AbortSignal.timeout(120_000)]),
       });
     }

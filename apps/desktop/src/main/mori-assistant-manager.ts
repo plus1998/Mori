@@ -338,6 +338,7 @@ export class MoriAssistantManager {
       configuredAssistantModel: () => service.settings.agent === "grok" ? service.settings.grokModel
         : service.settings.agent === "antigravity" ? service.settings.agyModel : service.settings.model,
       knowledgeDir: paths.knowledgeDir,
+      inboundFilesDir: path.join(paths.workspaceDir, "inbound-files"),
       projectScopeMode: () => service.settings.projectScopeMode,
       getRoutingMode: () => service.settings.routingMode,
       getGroupPeerCollaboration: () => service.settings.groupPeerCollaboration,
@@ -420,6 +421,8 @@ export class MoriAssistantManager {
         const recalledKnowledgeLines = knowledgeLines(triageRun.state.recalledKnowledge);
         const persistedImages: PersistedPromptImage[] = [];
         const imageErrors: string[] = [];
+        const inboundKindLabel = (kind: "image" | "file" | "audio" | "video") =>
+          kind === "image" ? "图片" : kind === "audio" ? "语音" : kind === "video" ? "视频" : "文件";
         const imageAttachments = historyImages.length
           ? historyImages
           : batch.attachments.filter((att) => att.kind === "image");
@@ -437,9 +440,16 @@ export class MoriAssistantManager {
               sourceMessageId,
               fileKey,
             );
-            const mediaType = detectInboundImageMediaType(downloaded.bytes);
-            const saved = await this.promptImageStore.persistImageBytes(downloaded.bytes, mediaType);
-            persistedImages.push(saved);
+            try {
+              const mediaType = detectInboundImageMediaType(downloaded.bytes);
+              const saved = await this.promptImageStore.persistImageBytes(downloaded.bytes, mediaType);
+              persistedImages.push(saved);
+            } catch (visionErr) {
+              const reason = visionErr instanceof Error ? visionErr.message : String(visionErr);
+              imageErrors.push(
+                `${reason}（如需读取或转换原始图片，请调用 mori_im_download_file：channelId="${message.channelId}"、messageId="${sourceMessageId}"、fileKey="${fileKey}"、resourceType="image"${att.fileName ? `、fileName="${att.fileName}"` : ""}${downloaded.mimeType ? `，mimeType=${downloaded.mimeType}` : ""}）`,
+              );
+            }
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
             imageErrors.push(reason);
@@ -451,13 +461,30 @@ export class MoriAssistantManager {
             `本批消息共包含 ${imageAttachments.length} 张图片，已下载前 ${maxImImages} 张，其余 ${imageAttachments.length - maxImImages} 张超出单轮图片上限未加载。`,
           );
         }
-        const otherAttachmentNotes = batch.attachments
-          .filter((att) => att.kind !== "image")
-          .map((att) =>
-            att.kind === "unsupported"
-              ? `- 未支持的附件：${att.unsupportedReason || "未知类型"}`
-              : `- ${att.kind} 附件${att.fileName ? `（${att.fileName}）` : ""}（当前仅自动加载图片，非图片文件暂未自动下载）`,
+        const downloadableFileAttachments = batch.attachments.filter(
+          (att): att is typeof att & { kind: "file" | "audio" | "video" } =>
+            att.kind === "file" || att.kind === "audio" || att.kind === "video",
+        );
+        const fileAttachmentNotes: string[] = [];
+        for (const att of downloadableFileAttachments) {
+          const label = inboundKindLabel(att.kind);
+          const fileKey = att.platformFileKey?.trim();
+          const sourceMessageId = att.platformMessageId?.trim() || message.platformMessageId;
+          if (!fileKey) {
+            fileAttachmentNotes.push(
+              `- 未支持的附件：${label}${att.fileName ? `「${att.fileName}」` : ""}缺少 platformFileKey，无法下载。`,
+            );
+            continue;
+          }
+          const namePart = att.fileName ? `「${att.fileName}」` : "";
+          const fileNameArg = att.fileName ? `、fileName="${att.fileName}"` : "";
+          fileAttachmentNotes.push(
+            `- 待按需下载的飞书${label}${namePart}（如需查看内容，请调用 mori_im_download_file：channelId="${message.channelId}"、messageId="${sourceMessageId}"、fileKey="${fileKey}"、resourceType="file"${fileNameArg}；历史消息附件可先通过 mori_im_list_recent_messages 获取元数据）`,
           );
+        }
+        const otherAttachmentNotes = batch.attachments
+          .filter((att) => att.kind === "unsupported")
+          .map((att) => `- 未支持的附件：${att.unsupportedReason || "未知类型"}`);
         const attachmentStatusLines: string[] = [];
         if (historyImages.length) {
           const ids = [...new Set(historyImages.map((att) => att.platformMessageId))];
@@ -481,19 +508,28 @@ export class MoriAssistantManager {
           typeof message.rawMeta?.quotedImageCount === "number"
             ? message.rawMeta.quotedImageCount
             : 0;
+        const quotedFileCount =
+          typeof message.rawMeta?.quotedFileCount === "number"
+            ? message.rawMeta.quotedFileCount
+            : 0;
         const quotedReadError =
           typeof message.rawMeta?.quotedReadError === "string"
             ? message.rawMeta.quotedReadError.trim()
             : "";
-        if (quotedMessageId && (quotedText || quotedImageCount > 0)) {
+        if (quotedMessageId && (quotedText || quotedImageCount > 0 || quotedFileCount > 0)) {
           if (quotedMessageType === "merge_forward" && quotedText) {
-            const imgSuffix = quotedImageCount > 0 ? `（另附带 ${quotedImageCount} 张转发图片）` : "";
+            const extraParts = [
+              quotedImageCount > 0 ? `${quotedImageCount} 张转发图片` : "",
+              quotedFileCount > 0 ? `${quotedFileCount} 个转发文件/音视频` : "",
+            ].filter(Boolean);
+            const suffix = extraParts.length > 0 ? `（另附带 ${extraParts.join("、")}）` : "";
             attachmentStatusLines.push(
-              `- 本条消息引用了一条飞书合并转发消息（msg=${quotedMessageId}）${imgSuffix}，展开内容如下：\n${quotedText}`,
+              `- 本条消息引用了一条飞书合并转发消息（msg=${quotedMessageId}）${suffix}，展开内容如下：\n${quotedText}`,
             );
           } else {
             const parts = [
               quotedImageCount > 0 ? `包含 ${quotedImageCount} 张图片` : "",
+              quotedFileCount > 0 ? `包含 ${quotedFileCount} 个文件/音视频` : "",
               quotedText ? `正文：「${quotedText}」` : "",
             ].filter(Boolean);
             attachmentStatusLines.push(
@@ -511,6 +547,7 @@ export class MoriAssistantManager {
             `- 已成功下载并附带 ${persistedImages.length} 张飞书图片作为本轮视觉输入，请直接查看图片内容并结合上下文回复。`,
           );
         }
+        attachmentStatusLines.push(...fileAttachmentNotes);
         for (const err of imageErrors) {
           attachmentStatusLines.push(`- 飞书图片下载/读取失败（请如实告知主人，切勿假装看到了图片）：${err}`);
         }
@@ -521,11 +558,13 @@ export class MoriAssistantManager {
           batch.combinedText.trim() ||
           (persistedImages.length > 0
             ? `[主人发送了 ${persistedImages.length} 张图片，未附带文字]`
-            : imageErrors.length > 0
-              ? "[主人发送了图片，但图片下载失败，请按上方错误原因如实说明]"
-              : isPureMergeForward
-                ? "[主人发送了飞书合并转发消息，但读取失败，请按上方错误原因如实说明]"
-                : "[无文字内容]");
+            : downloadableFileAttachments.length > 0
+              ? `[主人发送了 ${downloadableFileAttachments.length} 个文件/音视频（${downloadableFileAttachments.map((f) => f.fileName || inboundKindLabel(f.kind)).join("、")}），未附带文字]`
+              : imageErrors.length > 0
+                ? "[主人发送了图片，但图片下载失败，请按上方错误原因如实说明]"
+                : isPureMergeForward
+                  ? "[主人发送了飞书合并转发消息，但读取失败，请按上方错误原因如实说明]"
+                  : "[无文字内容]");
         const prompt = [
           "[来自 IM 机器人的主人消息]",
           `通道上下文：${JSON.stringify(imContext)}`,
@@ -607,11 +646,13 @@ export class MoriAssistantManager {
           batch.combinedText.trim() ||
           (persistedImages.length > 0
             ? "[飞书图片]"
-            : imageErrors.length > 0
-              ? "[飞书图片（读取失败）]"
-              : isPureMergeForward
-                ? "[飞书合并转发消息（读取失败）]"
-                : "[飞书消息]");
+            : downloadableFileAttachments.length > 0
+              ? `[飞书${inboundKindLabel(downloadableFileAttachments[0]!.kind)}：${downloadableFileAttachments.map((f) => f.fileName || inboundKindLabel(f.kind)).join("、")}]`
+              : imageErrors.length > 0
+                ? "[飞书图片（读取失败）]"
+                : isPureMergeForward
+                  ? "[飞书合并转发消息（读取失败）]"
+                  : "[飞书消息]");
         if (!singleApprovalId && message.platform === "feishu" && !batch.attachments.length) {
           const handled = await service.directFeishuSubtask(targetThreadId, imMeta, displayBody, commandId, quotedMessageId ? quotedText : undefined);
           if (handled) return handled;

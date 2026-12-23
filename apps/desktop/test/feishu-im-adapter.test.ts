@@ -11,10 +11,13 @@ import {
   detectFeishuBotMention,
   FeishuIMAdapter,
   formatFeishuMergeForwardMessages,
+  parseContentDispositionFileName,
   parseFeishuCardText,
   parseFeishuMessageContent,
   redactFeishuLogValue,
+  resolveDownloadedInboundFileName,
   resolveFeishuFileType,
+  sanitizeInboundFileName,
 } from "../src/main/feishu-im-adapter";
 
 describe("feishu-im-adapter utilities", () => {
@@ -113,9 +116,44 @@ describe("feishu-im-adapter utilities", () => {
       { kind: "file", platformFileKey: "file_v3_1", fileName: "error.log" },
     ]);
 
-    const unsupported = parseFeishuMessageContent("sticker", JSON.stringify({ file_key: "stk_1" }));
+    const audio = parseFeishuMessageContent(
+      "audio",
+      JSON.stringify({ file_key: " audio_v3_1 ", duration: 3200 }),
+    );
+    expect(audio.attachments).toEqual([
+      { kind: "audio", platformFileKey: "audio_v3_1" },
+    ]);
+
+    const video = parseFeishuMessageContent(
+      "media",
+      JSON.stringify({ file_key: "media_v3_1", file_name: "demo.mp4", image_key: "img_cover" }),
+    );
+    expect(video.attachments).toEqual([
+      { kind: "video", platformFileKey: "media_v3_1", fileName: "demo.mp4" },
+    ]);
+
+    const postWithMedia = parseFeishuMessageContent(
+      "post",
+      JSON.stringify({
+        content: [[
+          { tag: "media", file_key: "media_post_1", file_name: "clip.mov" },
+          { tag: "media" },
+        ]],
+      }),
+    );
+    expect(postWithMedia.text).toBe("[视频]");
+    expect(postWithMedia.attachments).toEqual([
+      { kind: "video", platformFileKey: "media_post_1", fileName: "clip.mov" },
+    ]);
+
+    const sticker = parseFeishuMessageContent("sticker", JSON.stringify({ file_key: "stk_1" }));
+    expect(sticker.attachments).toEqual([
+      { kind: "unsupported", unsupportedReason: "飞书开放平台暂不支持下载表情包资源" },
+    ]);
+
+    const unsupported = parseFeishuMessageContent("share_chat", JSON.stringify({ chat_id: "oc_1" }));
     expect(unsupported.attachments).toEqual([
-      { kind: "unsupported", unsupportedReason: "暂不支持的飞书消息类型：sticker" },
+      { kind: "unsupported", unsupportedReason: "暂不支持的飞书消息类型：share_chat" },
     ]);
 
     const mergeForward = parseFeishuMessageContent("merge_forward", "Merged and Forwarded Message");
@@ -483,8 +521,8 @@ describe("feishu-im-adapter utilities", () => {
     expect(detail.text).toContain("运维：[语音]");
     expect(detail.text).toContain("运维：[图片]");
 
-    // All forwarded images (post img, standalone image, and nested merge_forward image)
-    // must attach to the outermost merge_forward container ID so messageResource.get succeeds.
+    // All forwarded downloadable resources (post img, file, image, nested audio and image)
+    // must attach to the outermost merge_forward container ID so messageResource.get can locate them.
     expect(detail.attachments).toEqual([
       {
         kind: "image",
@@ -497,11 +535,144 @@ describe("feishu-im-adapter utilities", () => {
         platformFileKey: "img_v3_direct",
       },
       {
+        kind: "file",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "file_1",
+        fileName: "trace.log",
+      },
+      {
+        kind: "audio",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "audio_1",
+      },
+      {
         kind: "image",
         platformMessageId: "om_merge_root",
         platformFileKey: "img_v3_nested_deep",
       },
     ]);
+  });
+
+  test("sanitizes inbound file names, parses Content-Disposition, and streams all Feishu resource types to disk", async () => {
+    expect(parseContentDispositionFileName(`attachment; filename*=UTF-8''%E6%9C%88%E5%BA%A6%E6%8A%A5%E8%A1%A8.xlsx`)).toBe("月度报表.xlsx");
+    expect(parseContentDispositionFileName(`attachment; filename="report.pdf"`)).toBe("report.pdf");
+    expect(sanitizeInboundFileName("../../etc/passwd")).toBe("passwd");
+    expect(sanitizeInboundFileName("..")).toBeUndefined();
+    expect(resolveDownloadedInboundFileName({
+      hintFileName: "dir/合同.pdf",
+      fileKey: "file_1",
+      mimeType: "application/pdf",
+    })).toBe("合同.pdf");
+    expect(resolveDownloadedInboundFileName({
+      fileKey: "audio_v3_1",
+      mimeType: "audio/ogg",
+    })).toBe("audio_v3_1.ogg");
+    expect(resolveDownloadedInboundFileName({
+      fileKey: "unknown_key",
+      mimeType: "application/octet-stream",
+    })).toBe("unknown_key");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-inbound-file-"));
+    try {
+      const adapter = new FeishuIMAdapter({
+        channelId: "feishu:default",
+        appId: "cli_test",
+        appSecret: "sec_test_123456",
+        domain: "feishu",
+      });
+      const fakeClient = (adapter as unknown as {
+        client: {
+          im: {
+            v1: {
+              messageResource: { get: (req: unknown) => Promise<unknown> };
+            };
+          };
+        };
+      }).client;
+
+      const calls: unknown[] = [];
+      fakeClient.im.v1.messageResource.get = async (req: unknown) => {
+        calls.push(req);
+        return {
+          headers: {
+            "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "content-disposition": `attachment; filename*=UTF-8''%E6%9C%88%E5%BA%A6%E6%8A%A5%E8%A1%A8.xlsx`,
+          },
+          getReadableStream: () => Readable.from([Buffer.from("xlsx-bytes")]),
+        };
+      };
+
+      const first = await adapter.downloadInboundFile("om_file_1", "file_v3_xlsx", {
+        resourceType: "file",
+        saveToDir: tmpDir,
+      });
+      expect(first.fileName).toBe("月度报表.xlsx");
+      expect(first.byteLength).toBe(10);
+      expect(fs.readFileSync(first.localPath, "utf8")).toBe("xlsx-bytes");
+
+      // Duplicate file name in the same directory gets deduplicated instead of overwriting
+      const second = await adapter.downloadInboundFile("om_file_2", "file_v3_xlsx_2", {
+        resourceType: "file",
+        fileName: "月度报表.xlsx",
+        saveToDir: tmpDir,
+      });
+      expect(second.fileName).toBe("月度报表-1.xlsx");
+      expect(fs.readFileSync(second.localPath, "utf8")).toBe("xlsx-bytes");
+
+      // Audio and video both query Feishu with type="file"
+      fakeClient.im.v1.messageResource.get = async (req: unknown) => {
+        calls.push(req);
+        return {
+          headers: { "content-type": "video/mp4" },
+          getReadableStream: () => Readable.from([Buffer.from("mp4-data")]),
+        };
+      };
+      const video = await adapter.downloadInboundFile("om_vid_1", "media_v3_1", {
+        resourceType: "file",
+        fileName: "../evil/demo.mp4",
+        saveToDir: tmpDir,
+      });
+      expect(video.fileName).toBe("demo.mp4");
+      expect(video.mimeType).toBe("video/mp4");
+      expect(calls).toEqual([
+        { path: { message_id: "om_file_1", file_key: "file_v3_xlsx" }, params: { type: "file" } },
+        { path: { message_id: "om_file_2", file_key: "file_v3_xlsx_2" }, params: { type: "file" } },
+        { path: { message_id: "om_vid_1", file_key: "media_v3_1" }, params: { type: "file" } },
+      ]);
+
+      // HTTP 200 JSON error body (234037 size limit) cleans up temp file and surfaces explicit error
+      fakeClient.im.v1.messageResource.get = async () => ({
+        headers: { "content-type": "application/json" },
+        getReadableStream: () =>
+          Readable.from([Buffer.from(JSON.stringify({ code: 234037, msg: "Downloaded file size exceeds limit" }))]),
+      });
+      await expect(
+        adapter.downloadInboundFile("om_big", "file_big", { saveToDir: tmpDir }),
+      ).rejects.toThrow(/100 MB|234037/);
+
+      // 234043 merge_forward child / card limitation surfaced honestly
+      fakeClient.im.v1.messageResource.get = async () => ({
+        headers: { "content-type": "application/json" },
+        getReadableStream: () =>
+          Readable.from([Buffer.from(JSON.stringify({ code: 234043, msg: "Unsupported message resource" }))]),
+      });
+      await expect(
+        adapter.downloadInboundFile("om_merge", "file_in_merge", { saveToDir: tmpDir }),
+      ).rejects.toThrow(/234043|合并转发/);
+
+      // Empty stream rejected and no .part files left behind
+      fakeClient.im.v1.messageResource.get = async () => ({
+        headers: { "content-type": "application/octet-stream" },
+        getReadableStream: () => Readable.from([]),
+      });
+      await expect(
+        adapter.downloadInboundFile("om_empty", "file_empty", { saveToDir: tmpDir }),
+      ).rejects.toThrow(/空/);
+
+      expect(fs.readdirSync(tmpDir).filter((name) => name.endsWith(".part"))).toEqual([]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   test("handles empty merge_forward, nested fetch failure, and max nesting depth honestly", async () => {

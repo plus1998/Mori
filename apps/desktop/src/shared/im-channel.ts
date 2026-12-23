@@ -47,7 +47,23 @@ export interface ChannelAddress {
   platformThreadId?: string;
 }
 
-export type InboundAttachmentKind = "image" | "file" | "audio" | "unsupported";
+export type InboundAttachmentKind = "image" | "file" | "audio" | "video" | "unsupported";
+
+export interface InboundFileDownloadOptions {
+  /** Platform resource category (Feishu maps file/audio/video to "file", image to "image"). */
+  resourceType?: "file" | "image";
+  /** Optional file name hint from message metadata (sanitized before saving). */
+  fileName?: string;
+  /** Local directory to stream the downloaded file into. */
+  saveToDir: string;
+}
+
+export interface DownloadedInboundFile {
+  localPath: string;
+  fileName: string;
+  mimeType?: string;
+  byteLength: number;
+}
 
 export interface NormalizedInboundAttachment {
   kind: InboundAttachmentKind;
@@ -241,5 +257,10 @@ export interface IMChannelAdapter {
     messageId: string,
     fileKey: string,
   ): Promise<{ bytes: Buffer; mimeType?: string }>;
+  downloadInboundFile?(
+    messageId: string,
+    fileKey: string,
+    options: InboundFileDownloadOptions,
+  ): Promise<DownloadedInboundFile>;
   testConnection?(): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }>;
 }

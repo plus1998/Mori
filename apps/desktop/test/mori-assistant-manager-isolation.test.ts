@@ -798,6 +798,41 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
     expect(sent[2]?.attachments).toHaveLength(1);
     expect(fs.readFileSync(sent[2]!.attachments[0]!)).toEqual(png);
     expect(sent[2]?.context).toEqual([]);
+
+    // Non-image attachments (file / audio / video) are NOT auto-downloaded; metadata is exposed so the AI downloads on demand via mori_im_download_file
+    const downloadedFiles: string[] = [];
+    operator.downloadInboundFile = async (_ch, msgId, key) => {
+      downloadedFiles.push(`${msgId}:${key}`);
+      throw new Error("should not auto-download");
+    };
+    message.text = "";
+    input.batch.combinedText = "";
+    input.batch.attachments = [
+      { kind: "file", platformMessageId: "om_file_1", platformFileKey: "file_pdf", fileName: "需求.pdf" },
+      { kind: "audio", platformMessageId: "om_audio_1", platformFileKey: "audio_1" },
+      { kind: "video", platformMessageId: "om_video_1", platformFileKey: "video_1", fileName: "录屏.mp4" },
+    ];
+    await run(input);
+    expect(downloadedFiles).toEqual([]);
+    expect(sent[3]?.prompt).toContain("待按需下载的飞书文件「需求.pdf」");
+    expect(sent[3]?.prompt).toContain('messageId="om_file_1"');
+    expect(sent[3]?.prompt).toContain('fileKey="file_pdf"');
+    expect(sent[3]?.prompt).toContain("待按需下载的飞书语音");
+    expect(sent[3]?.prompt).toContain('fileKey="audio_1"');
+    expect(sent[3]?.prompt).toContain("待按需下载的飞书视频「录屏.mp4」");
+    expect(sent[3]?.prompt).toContain("mori_im_download_file");
+    expect(sent[3]?.prompt).not.toContain("非图片文件暂未自动下载");
+
+    // Non-vision image formats (e.g. BMP) are also surfaced with mori_im_download_file params instead of auto-writing to disk
+    const bmpBytes = Buffer.from([0x42, 0x4d, 0x00, 0x00, 0x00, 0x00]);
+    operator.downloadInboundImage = async () => ({ bytes: bmpBytes, mimeType: "image/bmp" });
+    input.batch.attachments = [{ kind: "image", platformMessageId: "om_bmp", platformFileKey: "img_bmp" }];
+    await run(input);
+    expect(sent[4]?.attachments).toEqual([]);
+    expect(sent[4]?.prompt).toContain("mori_im_download_file");
+    expect(sent[4]?.prompt).toContain('messageId="om_bmp"');
+    expect(sent[4]?.prompt).toContain('fileKey="img_bmp"');
+    expect(sent[4]?.prompt).toContain('resourceType="image"');
   } finally {
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

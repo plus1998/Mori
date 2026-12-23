@@ -1404,6 +1404,19 @@ describe("OperatorHost", () => {
           },
         ],
       });
+      fakeAdapter!.inboundMessagesToReturn.set("om_parent_file", {
+        messageId: "om_parent_file",
+        messageType: "file",
+        text: "",
+        attachments: [
+          {
+            kind: "file",
+            platformMessageId: "om_parent_file",
+            platformFileKey: "file_v3_quoted_1",
+            fileName: "预算表.xlsx",
+          },
+        ],
+      });
       fakeAdapter!.inboundMessagesToReturn.set(
         "om_parent_denied",
         new Error("飞书应用缺少消息权限（im:message）"),
@@ -1426,7 +1439,18 @@ describe("OperatorHost", () => {
         }),
       );
 
-      // 2. Quote lookup failure is recorded honestly in rawMeta instead of silently dropped
+      // 2. Quoted reply to a file message inherits the parent's file attachment and counts quotedFileCount
+      await fakeAdapter!.handlers!.onMessage(
+        makeInbound({
+          platformEventId: "ev_quote_file",
+          platformMessageId: "om_reply_file",
+          text: "总结下这个表",
+          mentionedBot: true,
+          rawMeta: { messageType: "text", parentId: "om_parent_file" },
+        }),
+      );
+
+      // 3. Quote lookup failure is recorded honestly in rawMeta instead of silently dropped
       await fakeAdapter!.handlers!.onMessage(
         makeInbound({
           platformEventId: "ev_quote_fail",
@@ -1438,10 +1462,10 @@ describe("OperatorHost", () => {
       );
 
       expect(fakeAdapter!.reactions.map(r => r.messageId)).toEqual([
-        "om_reply_with_mention", "om_reply_quote_fail",
+        "om_reply_with_mention", "om_reply_file", "om_reply_quote_fail",
       ]);
-      expect(fakeAdapter!.messageReads).toEqual(["om_parent_photo", "om_parent_denied"]);
-      expect(dispatched.length).toBe(2);
+      expect(fakeAdapter!.messageReads).toEqual(["om_parent_photo", "om_parent_file", "om_parent_denied"]);
+      expect(dispatched.length).toBe(3);
       expect(dispatched[0]?.attachments).toEqual([
         {
           kind: "image",
@@ -1451,8 +1475,17 @@ describe("OperatorHost", () => {
       ]);
       expect(dispatched[0]?.rawMeta.quotedMessageId).toBe("om_parent_photo");
       expect(dispatched[0]?.rawMeta.quotedImageCount).toBe(1);
-      expect(dispatched[1]?.attachments).toEqual([]);
-      expect(String(dispatched[1]?.rawMeta.quotedReadError)).toContain("im:message");
+      expect(dispatched[1]?.attachments).toEqual([
+        {
+          kind: "file",
+          platformMessageId: "om_parent_file",
+          platformFileKey: "file_v3_quoted_1",
+          fileName: "预算表.xlsx",
+        },
+      ]);
+      expect(dispatched[1]?.rawMeta.quotedFileCount).toBe(1);
+      expect(dispatched[2]?.attachments).toEqual([]);
+      expect(String(dispatched[2]?.rawMeta.quotedReadError)).toContain("im:message");
     } finally {
       await host.close();
     }
@@ -2045,7 +2078,7 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
     await ask("first", "ou_li", "帮我查一下");
     expect(receivedPath).toBe("/v1/chat/completions");
     expect(requests[0]!.tools.map((t) => t.function.name).sort()).toEqual(
-      ["read_image", "request_change", "request_investigation", "search_chat", "search_knowledge", "search_memory"]);
+      ["download_file", "read_image", "request_change", "request_investigation", "search_chat", "search_knowledge", "search_memory"]);
     await host.close();
     host = await start();
     await ask("next", "ou_li", "继续");
@@ -2162,3 +2195,165 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
+
+test("同事会话支持通过 download_file 按需下载可见附件并拦截越权跨会话下载", async () => {
+  const { runColleagueAgent } = await import("../src/main/operator-colleague-agent");
+  const { OperatorStore } = await import("../src/main/operator-store");
+  const { OperatorKnowledgeService } = await import("../src/main/operator-knowledge-service");
+  const { OperatorMemoryService } = await import("../src/main/operator-memory-service");
+  const { mkdtempSync, rmSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const root = mkdtempSync(path.join(tmpdir(), "colleague-download-"));
+  const store = new OperatorStore(":memory:");
+  try {
+    const channelId = DEFAULT_FEISHU_CHANNEL_ID;
+    const knowledge = new OperatorKnowledgeService({
+      dataDir: root,
+      knowledgeDir: path.join(root, "knowledge"),
+      store,
+      fetchFeishuDocument: async () => { throw new Error("unused"); },
+    });
+    const memory = new OperatorMemoryService({ store });
+    const created = store.resolveOrCreatePrincipalForInbound(channelId, "feishu", "ou_colleague");
+    store.updatePrincipal({ id: created.id, role: "colleague" });
+    const principal = store.getPrincipal(created.id)!;
+
+    // Historical file in the same group (visible)
+    const now = new Date().toISOString();
+    store.recordInboundEvent(makeInbound({
+      platformEventId: "ev_hist_file",
+      platformMessageId: "om_hist_file",
+      senderPlatformId: "ou_other_member",
+      text: "历史附件",
+      attachments: [{ kind: "file", platformFileKey: "file_hist_ok", fileName: "方案.docx" }],
+      occurredAt: new Date(Date.now() - 60_000).toISOString(),
+    }), "accepted");
+    // File in another group (MUST NOT be downloadable)
+    store.recordInboundEvent(makeInbound({
+      platformEventId: "ev_other_group",
+      platformMessageId: "om_other_group",
+      senderPlatformId: "ou_secret",
+      address: {
+        channelId, platform: "feishu", chatType: "group", chatId: "oc_secret_group", threadKey: "om_other_group",
+      },
+      text: "机密附件",
+      attachments: [{ kind: "file", platformFileKey: "file_secret", fileName: "机密.pdf" }],
+      occurredAt: new Date(Date.now() - 60_000).toISOString(),
+    }), "accepted");
+
+    const message = makeInbound({
+      platformEventId: "ev_curr",
+      platformMessageId: "om_curr",
+      senderPlatformId: "ou_colleague",
+      text: "帮我下载这个和刚才群里的方案",
+      attachments: [
+        { kind: "file", platformMessageId: "om_curr", platformFileKey: "file_curr", fileName: "报表.xlsx" },
+        { kind: "image", platformMessageId: "om_curr", platformFileKey: "img_bmp" },
+      ],
+      occurredAt: now,
+    });
+    const batch = {
+      id: "batch_colleague_dl",
+      channelId,
+      chatId: message.address.chatId,
+      chatType: message.address.chatType,
+      threadKey: message.address.threadKey,
+      principalId: principal.id,
+      priority: 1 as const,
+      combinedText: message.text,
+      attachments: message.attachments,
+      eventIds: [],
+      status: "operating" as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const downloads: Array<{ id: string; key: string; resourceType?: string; fileName?: string }> = [];
+    let capturedPrompt = "";
+    let downloadResults: unknown[] = [];
+    let crossGroupError = "";
+    const bmpBytes = Buffer.from([0x42, 0x4d, 0x00, 0x00, 0x00, 0x00]);
+
+    const result = await runColleagueAgent({
+      home: path.join(root, "colleague"),
+      store,
+      knowledge,
+      memory,
+      batch,
+      message,
+      principal,
+      policy: DEFAULT_OPERATOR_POLICY_BUNDLE,
+      enabled: () => true,
+      signal: new AbortController().signal,
+      download: async () => ({ bytes: bmpBytes, mimeType: "image/bmp" }),
+      downloadFile: async (id, key, opts) => {
+        downloads.push({
+          id,
+          key,
+          ...(opts.resourceType ? { resourceType: opts.resourceType } : {}),
+          ...(opts.fileName ? { fileName: opts.fileName } : {}),
+        });
+        mkdirSync(opts.saveToDir, { recursive: true });
+        const target = path.join(opts.saveToDir, opts.fileName || `${key}.bin`);
+        writeFileSync(target, "colleague-file-bytes");
+        return { localPath: target, fileName: path.basename(target), mimeType: "application/octet-stream", byteLength: 20 };
+      },
+      session: {
+        settings: { agent: "codex" } as never,
+        binding: "test-binding",
+        current: () => true,
+        create: async (deps) => ({
+          openThread: async () => "thread_1",
+          cancel: async () => {},
+          close: async () => {},
+          send: async (prompt) => {
+            capturedPrompt = String(prompt);
+            // Current message file
+            downloadResults.push(await deps.callTool("download_file", {
+              messageId: "om_curr",
+              fileKey: "file_curr",
+              fileName: "报表.xlsx",
+            }));
+            // Visible historical file in the same group
+            downloadResults.push(await deps.callTool("download_file", {
+              messageId: "om_hist_file",
+              fileKey: "file_hist_ok",
+            }));
+            // Unauthorized cross-group file MUST fail
+            try {
+              await deps.callTool("download_file", {
+                messageId: "om_other_group",
+                fileKey: "file_secret",
+              });
+            } catch (err) {
+              crossGroupError = err instanceof Error ? err.message : String(err);
+            }
+            deps.onText("msg_1", "已按需下载报表和方案，机密文件超出范围未下载。", true);
+          },
+        }),
+      },
+    });
+
+    expect(result.reply).toContain("已按需下载");
+    const parsedPrompt = JSON.parse(capturedPrompt) as {
+      current: { attachments: Array<{ platformMessageId: string; platformFileKey?: string; fileName?: string }>; nonVisionImages?: Array<{ platformFileKey: string }> };
+    };
+    expect(parsedPrompt.current.attachments).toContainEqual({
+      kind: "file",
+      platformMessageId: "om_curr",
+      platformFileKey: "file_curr",
+      fileName: "报表.xlsx",
+    });
+    expect(parsedPrompt.current.nonVisionImages?.[0]?.platformFileKey).toBe("img_bmp");
+    expect(downloads).toEqual([
+      { id: "om_curr", key: "file_curr", resourceType: "file", fileName: "报表.xlsx" },
+      { id: "om_hist_file", key: "file_hist_ok", resourceType: "file", fileName: "方案.docx" },
+    ]);
+    expect(downloadResults).toHaveLength(2);
+    expect(crossGroupError).toContain("超出本会话可见范围");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

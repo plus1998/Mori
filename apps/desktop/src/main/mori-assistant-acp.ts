@@ -70,6 +70,7 @@ export const ANTIGRAVITY_ASSISTANT_ALWAYS_LOAD_TOOLS: ReadonlySet<string> = new 
   "mori_im_send_card",
   "mori_im_send_image",
   "mori_im_send_file",
+  "mori_im_download_file",
   "mori_im_acknowledge_messages",
   "mori_send_wechat",
   "mori_start_task",

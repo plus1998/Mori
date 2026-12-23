@@ -2173,10 +2173,23 @@ export class OperatorStore {
           AND o.created_at <= ? AND instr(lower(o.content_preview),lower(?)) > 0
       ORDER BY time DESC LIMIT ?
     `).all(scope.channelId, scope.chatId, scope.chatType, scope.before, Number(scope.mentioned), scope.topic, scope.sender, query, scope.before, query, limit);
-    return rows.map(row => ({
-      id: String(row.id), sender: String(row.sender), name: row.name, parent: row.parent, time: String(row.time), body: String(row.body),
-      image: (JSON.parse(String(row.attachments)) as InboundEventRecord["attachments"]).some(a => a.kind === "image"),
-    }));
+    return rows.map(row => {
+      const attachments = JSON.parse(String(row.attachments)) as InboundEventRecord["attachments"];
+      const normalizedAttachments = attachments
+        .filter((att) => att.platformFileKey || att.unsupportedReason)
+        .map((att) => ({
+          kind: att.kind,
+          platformMessageId: att.platformMessageId || String(row.id),
+          ...(att.platformFileKey ? { platformFileKey: att.platformFileKey } : {}),
+          ...(att.fileName ? { fileName: att.fileName } : {}),
+          ...(att.unsupportedReason ? { unsupportedReason: att.unsupportedReason } : {}),
+        }));
+      return {
+        id: String(row.id), sender: String(row.sender), name: row.name, parent: row.parent, time: String(row.time), body: String(row.body),
+        image: attachments.some(a => a.kind === "image"),
+        ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
+      };
+    });
   }
 
   listRecentInboundEventsForChat(

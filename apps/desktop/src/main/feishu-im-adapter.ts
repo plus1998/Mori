@@ -3,6 +3,7 @@ import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
 import { markFeishuReplyNotDispatched } from "./mori-feishu-reply";
@@ -22,9 +23,11 @@ import type {
   ChannelAddress,
   ChannelChatSummary,
   ChannelRuntimeStatus,
+  DownloadedInboundFile,
   IMChannelAdapter,
   IMChannelCapabilities,
   IMChannelHandlers,
+  InboundFileDownloadOptions,
   InboundMessageDetail,
   MemberSyncResult,
   NormalizedCardAction,
@@ -348,9 +351,22 @@ export function parseFeishuMessageContent(
         } else if (item.tag === "at" && typeof item.user_name === "string") {
           parts.push(`@${item.user_name}`);
         } else if (item.tag === "img" && typeof item.image_key === "string") {
-          attachments.push({ kind: "image", platformFileKey: item.image_key });
+          const imageKey = item.image_key.trim();
+          if (imageKey) {
+            attachments.push({ kind: "image", platformFileKey: imageKey });
+          }
         } else if (item.tag === "media") {
-          parts.push("[视频]");
+          const fileKey = typeof item.file_key === "string" ? item.file_key.trim() : "";
+          const fileName = typeof item.file_name === "string" ? item.file_name.trim() : "";
+          if (fileKey) {
+            attachments.push({
+              kind: "video",
+              platformFileKey: fileKey,
+              ...(fileName ? { fileName } : {}),
+            });
+          } else {
+            parts.push("[视频]");
+          }
         }
       }
       const line = parts.join("").trim();
@@ -360,7 +376,7 @@ export function parseFeishuMessageContent(
   }
 
   if (messageType === "image") {
-    const imageKey = typeof parsed.image_key === "string" ? parsed.image_key : undefined;
+    const imageKey = typeof parsed.image_key === "string" ? parsed.image_key.trim() : "";
     return {
       text: "",
       attachments: [
@@ -372,8 +388,8 @@ export function parseFeishuMessageContent(
   }
 
   if (messageType === "file") {
-    const fileKey = typeof parsed.file_key === "string" ? parsed.file_key : undefined;
-    const fileName = typeof parsed.file_name === "string" ? parsed.file_name : undefined;
+    const fileKey = typeof parsed.file_key === "string" ? parsed.file_key.trim() : "";
+    const fileName = typeof parsed.file_name === "string" ? parsed.file_name.trim() : "";
     return {
       text: "",
       attachments: [
@@ -385,7 +401,7 @@ export function parseFeishuMessageContent(
   }
 
   if (messageType === "audio") {
-    const fileKey = typeof parsed.file_key === "string" ? parsed.file_key : undefined;
+    const fileKey = typeof parsed.file_key === "string" ? parsed.file_key.trim() : "";
     return {
       text: "",
       attachments: [
@@ -393,6 +409,26 @@ export function parseFeishuMessageContent(
           ? { kind: "audio", platformFileKey: fileKey }
           : { kind: "unsupported", unsupportedReason: "语音消息缺少 file_key" },
       ],
+    };
+  }
+
+  if (messageType === "media") {
+    const fileKey = typeof parsed.file_key === "string" ? parsed.file_key.trim() : "";
+    const fileName = typeof parsed.file_name === "string" ? parsed.file_name.trim() : "";
+    return {
+      text: "",
+      attachments: [
+        fileKey
+          ? { kind: "video", platformFileKey: fileKey, ...(fileName ? { fileName } : {}) }
+          : { kind: "unsupported", unsupportedReason: "视频消息缺少 file_key" },
+      ],
+    };
+  }
+
+  if (messageType === "sticker") {
+    return {
+      text: "",
+      attachments: [{ kind: "unsupported", unsupportedReason: "飞书开放平台暂不支持下载表情包资源" }],
     };
   }
 
@@ -619,17 +655,22 @@ export async function formatFeishuMergeForwardMessages(input: {
 
   const visitedIds = new Set<string>([input.rootMessageId]);
   const attachments: NormalizedInboundAttachment[] = [];
-  const seenImageKeys = new Set<string>();
-  const pushForwardedImage = (imageKey: string) => {
-    const trimmedKey = imageKey.trim();
-    if (!trimmedKey || seenImageKeys.has(trimmedKey)) return;
-    seenImageKeys.add(trimmedKey);
+  const seenAttachmentKeys = new Set<string>();
+  const pushForwardedAttachment = (
+    att: Pick<NormalizedInboundAttachment, "kind" | "platformFileKey" | "fileName">,
+  ) => {
+    const trimmedKey = att.platformFileKey?.trim() ?? "";
+    if (!trimmedKey) return;
+    const dedupeKey = `${att.kind}:${trimmedKey}`;
+    if (seenAttachmentKeys.has(dedupeKey)) return;
+    seenAttachmentKeys.add(dedupeKey);
     // Feishu requires the outermost merge_forward container message_id for
     // messageResource.get downloads (passing a child message_id fails with 234003).
     attachments.push({
-      kind: "image",
+      kind: att.kind,
       platformMessageId: input.rootMessageId,
       platformFileKey: trimmedKey,
+      ...(att.fileName ? { fileName: att.fileName } : {}),
     });
   };
   let nestedFetchCount = 0;
@@ -712,19 +753,27 @@ export async function formatFeishuMergeForwardMessages(input: {
         const parsed = parseFeishuMessageContent("post", rawContent);
         const textWithMentions = applyFeishuApiMentions(parsed.text, child.mentions);
         const postImages = parsed.attachments.filter((att) => att.kind === "image");
+        const postVideos = parsed.attachments.filter((att) => att.kind === "video");
         for (const img of postImages) {
-          if (img.platformFileKey) pushForwardedImage(img.platformFileKey);
+          pushForwardedAttachment(img);
+        }
+        for (const vid of postVideos) {
+          pushForwardedAttachment(vid);
         }
         const imageCount = postImages.length;
-        const imageMarker = imageCount > 1 ? `[图片×${imageCount}]` : imageCount === 1 ? "[图片]" : "";
-        bodyText = [textWithMentions, imageMarker]
+        const videoCount = postVideos.length;
+        const mediaMarkers = [
+          imageCount > 1 ? `[图片×${imageCount}]` : imageCount === 1 ? "[图片]" : "",
+          videoCount > 1 ? `[视频×${videoCount}]` : videoCount === 1 ? "[视频]" : "",
+        ].filter(Boolean);
+        bodyText = [textWithMentions, ...mediaMarkers]
           .filter(Boolean)
           .join(textWithMentions.includes("\n") ? "\n" : " ");
       } else if (subType === "image") {
         const obj = parseFeishuJsonObject(rawContent);
         const imageKey = typeof obj?.image_key === "string" ? obj.image_key.trim() : "";
         if (imageKey) {
-          pushForwardedImage(imageKey);
+          pushForwardedAttachment({ kind: "image", platformFileKey: imageKey });
         } else {
           attachments.push({
             kind: "unsupported",
@@ -735,13 +784,52 @@ export async function formatFeishuMergeForwardMessages(input: {
         bodyText = "[图片]";
       } else if (subType === "file") {
         const obj = parseFeishuJsonObject(rawContent);
+        const fileKey = typeof obj?.file_key === "string" ? obj.file_key.trim() : "";
         const fileName = typeof obj?.file_name === "string" ? obj.file_name.trim() : "";
+        if (fileKey) {
+          pushForwardedAttachment({
+            kind: "file",
+            platformFileKey: fileKey,
+            ...(fileName ? { fileName } : {}),
+          });
+        } else {
+          attachments.push({
+            kind: "unsupported",
+            platformMessageId: child.message_id?.trim() || input.rootMessageId,
+            unsupportedReason: "合并转发中的文件子消息缺少 file_key",
+          });
+        }
         bodyText = fileName ? `[文件: ${fileName}]` : "[文件]";
       } else if (subType === "audio") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const fileKey = typeof obj?.file_key === "string" ? obj.file_key.trim() : "";
+        if (fileKey) {
+          pushForwardedAttachment({ kind: "audio", platformFileKey: fileKey });
+        } else {
+          attachments.push({
+            kind: "unsupported",
+            platformMessageId: child.message_id?.trim() || input.rootMessageId,
+            unsupportedReason: "合并转发中的语音子消息缺少 file_key",
+          });
+        }
         bodyText = "[语音]";
       } else if (subType === "media") {
         const obj = parseFeishuJsonObject(rawContent);
+        const fileKey = typeof obj?.file_key === "string" ? obj.file_key.trim() : "";
         const fileName = typeof obj?.file_name === "string" ? obj.file_name.trim() : "";
+        if (fileKey) {
+          pushForwardedAttachment({
+            kind: "video",
+            platformFileKey: fileKey,
+            ...(fileName ? { fileName } : {}),
+          });
+        } else {
+          attachments.push({
+            kind: "unsupported",
+            platformMessageId: child.message_id?.trim() || input.rootMessageId,
+            unsupportedReason: "合并转发中的视频子消息缺少 file_key",
+          });
+        }
         bodyText = fileName ? `[视频: ${fileName}]` : "[视频]";
       } else if (subType === "interactive") {
         if (!rawContent) {
@@ -806,6 +894,7 @@ export async function formatFeishuMergeForwardMessages(input: {
 
 export const FEISHU_IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 export const FEISHU_FILE_UPLOAD_MAX_BYTES = 30 * 1024 * 1024;
+export const FEISHU_RESOURCE_DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024;
 
 export type FeishuUploadFileType = "opus" | "mp4" | "pdf" | "doc" | "xls" | "ppt" | "stream";
 
@@ -2117,6 +2206,45 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
+  private async fetchMessageResourceStream(
+    messageId: string,
+    fileKey: string,
+    resourceType: "image" | "file",
+    label: "图片" | "文件",
+  ): Promise<{ stream: Readable; contentType?: string; contentDisposition?: string }> {
+    const res = await this.client.im.v1.messageResource.get({
+      path: {
+        message_id: messageId,
+        file_key: fileKey,
+      },
+      params: {
+        type: resourceType,
+      },
+    });
+    const stream = res?.getReadableStream?.();
+    if (!stream) {
+      throw new Error(`飞书接口未返回${label}数据流。`);
+    }
+    const rawHeaders =
+      res.headers && typeof res.headers === "object"
+        ? (res.headers as Record<string, unknown>)
+        : undefined;
+    const contentTypeHeader = rawHeaders?.["content-type"] ?? rawHeaders?.["Content-Type"];
+    const contentType =
+      typeof contentTypeHeader === "string"
+        ? contentTypeHeader.split(";")[0]?.trim().toLowerCase()
+        : undefined;
+    const dispositionHeader =
+      rawHeaders?.["content-disposition"] ?? rawHeaders?.["Content-Disposition"];
+    const contentDisposition =
+      typeof dispositionHeader === "string" ? dispositionHeader.trim() : undefined;
+    return {
+      stream,
+      ...(contentType ? { contentType } : {}),
+      ...(contentDisposition ? { contentDisposition } : {}),
+    };
+  }
+
   async downloadInboundImage(
     messageId: string,
     fileKey: string,
@@ -2127,29 +2255,13 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       throw new Error("下载飞书图片失败：缺少 message_id 或 image_key。");
     }
     try {
-      const res = await this.client.im.v1.messageResource.get({
-        path: {
-          message_id: trimmedMessageId,
-          file_key: trimmedFileKey,
-        },
-        params: {
-          type: "image",
-        },
-      });
-      const stream = res?.getReadableStream?.();
-      if (!stream) {
-        throw new Error("飞书接口未返回图片数据流。");
-      }
-      const bytes = await readFeishuResourceStream(stream, PROMPT_IMAGE_UPLOAD_MAX_BYTES);
-      const rawHeaders =
-        res.headers && typeof res.headers === "object"
-          ? (res.headers as Record<string, unknown>)
-          : undefined;
-      const contentTypeHeader = rawHeaders?.["content-type"] ?? rawHeaders?.["Content-Type"];
-      const contentType =
-        typeof contentTypeHeader === "string"
-          ? contentTypeHeader.split(";")[0]?.trim().toLowerCase()
-          : undefined;
+      const { stream, contentType } = await this.fetchMessageResourceStream(
+        trimmedMessageId,
+        trimmedFileKey,
+        "image",
+        "图片",
+      );
+      const bytes = await readFeishuResourceStream(stream, PROMPT_IMAGE_UPLOAD_MAX_BYTES, "图片");
 
       // Feishu gateways may return a JSON error body with HTTP 200 on stream endpoints.
       if (
@@ -2158,7 +2270,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       ) {
         const parsedErr = parseFeishuStreamErrorJson(bytes);
         if (parsedErr) {
-          throw new Error(formatFeishuImageResourceError(parsedErr.code, parsedErr.msg));
+          throw new Error(formatFeishuResourceError(parsedErr.code, parsedErr.msg, "图片"));
         }
       }
       if (bytes.length === 0) {
@@ -2171,7 +2283,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     } catch (error) {
       const streamDetail = await extractFeishuStreamAxiosError(error);
       if (streamDetail) {
-        throw new Error(formatFeishuImageResourceError(streamDetail.code, streamDetail.msg));
+        throw new Error(formatFeishuResourceError(streamDetail.code, streamDetail.msg, "图片"));
       }
       const detail = formatFeishuApiError(error, [this.config.appSecret]);
       if (detail.includes("99991672") || detail.includes("234009") || detail.includes("im:resource")) {
@@ -2180,6 +2292,61 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         );
       }
       throw new Error(`下载飞书图片失败：${detail}`);
+    }
+  }
+
+  async downloadInboundFile(
+    messageId: string,
+    fileKey: string,
+    options: InboundFileDownloadOptions,
+  ): Promise<DownloadedInboundFile> {
+    const trimmedMessageId = messageId.trim();
+    const trimmedFileKey = fileKey.trim();
+    if (!trimmedMessageId || !trimmedFileKey) {
+      throw new Error("下载飞书文件失败：缺少 message_id 或 file_key。");
+    }
+    const saveToDir = options.saveToDir?.trim() || "";
+    if (!saveToDir) {
+      throw new Error("下载飞书文件失败：缺少目标保存目录 saveToDir。");
+    }
+    const resourceType = options.resourceType === "image" ? "image" : "file";
+    const label = resourceType === "image" ? "图片" : "文件";
+    try {
+      const { stream, contentType, contentDisposition } = await this.fetchMessageResourceStream(
+        trimmedMessageId,
+        trimmedFileKey,
+        resourceType,
+        label,
+      );
+      const headerFileName = contentDisposition
+        ? parseContentDispositionFileName(contentDisposition)
+        : undefined;
+      const resolvedFileName = resolveDownloadedInboundFileName({
+        ...(options.fileName ? { hintFileName: options.fileName } : {}),
+        ...(headerFileName ? { headerFileName } : {}),
+        fileKey: trimmedFileKey,
+        ...(contentType ? { mimeType: contentType } : {}),
+      });
+      return await streamFeishuResourceToFile({
+        stream,
+        maxBytes: FEISHU_RESOURCE_DOWNLOAD_MAX_BYTES,
+        saveToDir,
+        fileName: resolvedFileName,
+        ...(contentType ? { contentType } : {}),
+        label,
+      });
+    } catch (error) {
+      const streamDetail = await extractFeishuStreamAxiosError(error);
+      if (streamDetail) {
+        throw new Error(formatFeishuResourceError(streamDetail.code, streamDetail.msg, label));
+      }
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (detail.includes("99991672") || detail.includes("234009") || detail.includes("im:resource")) {
+        throw new Error(
+          `飞书应用缺少读取消息${label}权限（im:resource / im:message），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+        );
+      }
+      throw new Error(`下载飞书${label}失败：${detail}`);
     }
   }
 
@@ -2752,7 +2919,189 @@ function resolveFeishuPostBody(parsed: Record<string, unknown>): Record<string, 
   return parsed;
 }
 
-async function readFeishuResourceStream(stream: Readable, maxBytes: number): Promise<Buffer> {
+const MIME_TYPE_EXTENSIONS: Record<string, string> = {
+  "application/pdf": ".pdf",
+  "application/zip": ".zip",
+  "application/gzip": ".gz",
+  "application/json": ".json",
+  "application/xml": ".xml",
+  "application/msword": ".doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+  "application/vnd.ms-excel": ".xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+  "application/vnd.ms-powerpoint": ".ppt",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+  "text/plain": ".txt",
+  "text/csv": ".csv",
+  "text/markdown": ".md",
+  "text/html": ".html",
+  "audio/ogg": ".ogg",
+  "audio/opus": ".opus",
+  "audio/mpeg": ".mp3",
+  "audio/mp4": ".m4a",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+  "audio/webm": ".webm",
+  "audio/amr": ".amr",
+  "video/mp4": ".mp4",
+  "video/quicktime": ".mov",
+  "video/webm": ".webm",
+  "video/x-msvideo": ".avi",
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/bmp": ".bmp",
+  "image/x-icon": ".ico",
+  "image/vnd.microsoft.icon": ".ico",
+  "image/tiff": ".tiff",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+};
+
+export function parseContentDispositionFileName(headerValue: string): string | undefined {
+  const starMatch = headerValue.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\s]+)/);
+  if (starMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(starMatch[1].replace(/^["']|["']$/g, ""));
+      if (decoded.trim()) return decoded.trim();
+    } catch {
+      // fall through to filename=
+    }
+  }
+  const plainMatch = headerValue.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i);
+  const raw = (plainMatch?.[1] ?? plainMatch?.[2] ?? "").trim();
+  return raw || undefined;
+}
+
+export function sanitizeInboundFileName(rawName: string): string | undefined {
+  const normalized = rawName.replace(/\\/g, "/").trim();
+  const base = path.posix.basename(normalized).trim();
+  if (!base || base === "." || base === "..") return undefined;
+  const cleaned = base
+    .replace(/[\0-\x1f\x7f<>:"|?*]/g, "_")
+    .replace(/^\.+$/, "")
+    .trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= 180) return cleaned;
+  const ext = path.extname(cleaned);
+  const stem = cleaned.slice(0, Math.max(1, 180 - ext.length));
+  return `${stem}${ext}`;
+}
+
+export function resolveDownloadedInboundFileName(input: {
+  hintFileName?: string;
+  headerFileName?: string;
+  fileKey: string;
+  mimeType?: string;
+}): string {
+  const preferred =
+    (input.hintFileName ? sanitizeInboundFileName(input.hintFileName) : undefined) ??
+    (input.headerFileName ? sanitizeInboundFileName(input.headerFileName) : undefined);
+  const mimeExt = input.mimeType ? MIME_TYPE_EXTENSIONS[input.mimeType.toLowerCase()] : undefined;
+  if (preferred) {
+    if (!path.extname(preferred) && mimeExt) {
+      return `${preferred}${mimeExt}`;
+    }
+    return preferred;
+  }
+  const safeKey = sanitizeInboundFileName(input.fileKey.replace(/[^a-zA-Z0-9._-]/g, "_")) ?? "resource";
+  return mimeExt && !path.extname(safeKey) ? `${safeKey}${mimeExt}` : safeKey;
+}
+
+async function resolveUniqueFilePath(dir: string, fileName: string): Promise<{ path: string; fileName: string }> {
+  const ext = path.extname(fileName);
+  const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+  let candidateName = fileName;
+  let index = 1;
+  while (true) {
+    const candidatePath = path.join(dir, candidateName);
+    try {
+      await fsp.access(candidatePath);
+      candidateName = `${stem}-${index}${ext}`;
+      index += 1;
+    } catch {
+      return { path: candidatePath, fileName: candidateName };
+    }
+  }
+}
+
+async function streamFeishuResourceToFile(input: {
+  stream: Readable;
+  maxBytes: number;
+  saveToDir: string;
+  fileName: string;
+  contentType?: string;
+  label: "图片" | "文件";
+}): Promise<DownloadedInboundFile> {
+  await fsp.mkdir(input.saveToDir, { recursive: true });
+  const tempPath = path.join(input.saveToDir, `.feishu-download-${randomUUID()}.part`);
+  const handle = await fsp.open(tempPath, "wx", 0o600);
+  const probeChunks: Buffer[] = [];
+  let probeBytes = 0;
+  let totalBytes = 0;
+  let closed = false;
+  const closeTemp = async () => {
+    if (!closed) {
+      closed = true;
+      await handle.close();
+    }
+  };
+  try {
+    for await (const rawChunk of input.stream) {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
+      if (chunk.byteLength === 0) continue;
+      totalBytes += chunk.byteLength;
+      if (totalBytes > input.maxBytes) {
+        input.stream.destroy();
+        throw new Error(`${input.label}体积超过上限（最大 ${Math.floor(input.maxBytes / (1024 * 1024))} MB）。`);
+      }
+      if (probeBytes < 8192) {
+        const take = chunk.subarray(0, 8192 - probeBytes);
+        probeChunks.push(take);
+        probeBytes += take.byteLength;
+      }
+      await handle.write(chunk);
+    }
+    await closeTemp();
+
+    // Feishu gateways may return a JSON error body with HTTP 200 on stream endpoints.
+    if (
+      totalBytes > 0 &&
+      totalBytes < 8192 &&
+      ((input.contentType && input.contentType.includes("json")) || probeChunks[0]?.[0] === 0x7b)
+    ) {
+      const parsedErr = parseFeishuStreamErrorJson(Buffer.concat(probeChunks, probeBytes));
+      if (parsedErr) {
+        throw new Error(formatFeishuResourceError(parsedErr.code, parsedErr.msg, input.label));
+      }
+    }
+    if (totalBytes === 0) {
+      throw new Error(`飞书返回了空的${input.label}内容。`);
+    }
+
+    const target = await resolveUniqueFilePath(input.saveToDir, input.fileName);
+    await fsp.rename(tempPath, target.path);
+    return {
+      localPath: target.path,
+      fileName: target.fileName,
+      ...(input.contentType && input.contentType !== "application/octet-stream"
+        ? { mimeType: input.contentType }
+        : {}),
+      byteLength: totalBytes,
+    };
+  } catch (error) {
+    await closeTemp().catch(() => {});
+    await fsp.rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function readFeishuResourceStream(
+  stream: Readable,
+  maxBytes: number,
+  label: "图片" | "文件" = "图片",
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const rawChunk of stream) {
@@ -2760,7 +3109,7 @@ async function readFeishuResourceStream(stream: Readable, maxBytes: number): Pro
     totalBytes += chunk.byteLength;
     if (totalBytes > maxBytes) {
       stream.destroy();
-      throw new Error(`图片体积超过上限（最大 ${Math.floor(maxBytes / (1024 * 1024))} MB）。`);
+      throw new Error(`${label}体积超过上限（最大 ${Math.floor(maxBytes / (1024 * 1024))} MB）。`);
     }
     chunks.push(chunk);
   }
@@ -2786,20 +3135,23 @@ function parseFeishuStreamErrorJson(bytes: Buffer): { code: number; msg: string 
   return undefined;
 }
 
-function formatFeishuImageResourceError(code: number, msg: string): string {
+function formatFeishuResourceError(code: number, msg: string, label: "图片" | "文件"): string {
   if (code === 99991672 || code === 234009 || msg.includes("im:resource")) {
-    return `飞书应用缺少读取消息图片权限（im:resource / im:message），请在飞书开放平台开通并重新发布版本。原始错误：飞书接口错误 (${code})：${msg}`;
+    return `飞书应用缺少读取消息${label}权限（im:resource / im:message），请在飞书开放平台开通并重新发布版本。原始错误：飞书接口错误 (${code})：${msg}`;
   }
   if (code === 234003) {
-    return `飞书图片资源不属于对应消息（message_id 与 file_key 不匹配，${code}：${msg}）。`;
+    return `飞书${label}资源不属于对应消息（message_id 与 file_key 不匹配，${code}：${msg}）。`;
   }
   if (code === 234004) {
-    return `机器人不在该图片消息所在的会话中，无法读取图片（${code}：${msg}）。`;
+    return `机器人不在该${label}消息所在的会话中，无法读取${label}（${code}：${msg}）。`;
+  }
+  if (code === 234037) {
+    return `飞书${label}体积超过接口下载上限（100 MB，${code}：${msg}）。`;
   }
   if (code === 234043) {
-    return `飞书暂不支持通过消息资源接口读取合并转发子消息或卡片内的图片（${code}：${msg}）。`;
+    return `飞书暂不支持通过消息资源接口读取合并转发子消息或卡片内的${label}（${code}：${msg}）。`;
   }
-  return `下载飞书图片失败：飞书接口错误 (${code})：${msg}`;
+  return `下载飞书${label}失败：飞书接口错误 (${code})：${msg}`;
 }
 
 async function extractFeishuStreamAxiosError(
