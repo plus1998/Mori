@@ -67,3 +67,10 @@ test("composer and edit attachments are clickable zoom targets", () => {
   expect(composer).toContain("cursor: zoom-in");
   expect(edit).toContain("cursor: zoom-in");
 });
+
+test("composer attachment thumbnails cannot be dragged back into the composer", () => {
+  const image = cssRule(".composer-attachment img");
+  expect(attachmentStripSource).toContain("draggable={false}");
+  expect(image).toContain("-webkit-user-drag: none");
+  expect(image).toContain("user-select: none");
+});

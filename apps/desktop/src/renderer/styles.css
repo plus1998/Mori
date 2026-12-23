@@ -22069,6 +22069,8 @@ a.run-log-web-search-detail-result-url:focus-visible {
   object-fit: cover;
   display: block;
   border-radius: 12px;
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 .composer-attachment-preview {
