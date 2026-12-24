@@ -1,15 +1,10 @@
 import {
   lookupModelCostInCatalog,
+  lookupModelInCatalog,
   type ModelsDevCatalog,
   type ModelsDevModelEntry,
   type ModelsDevProviderEntry,
 } from "./models-dev-pricing";
-
-const MODEL_ALIASES: Record<string, string[]> = {
-  sonnet: ["claude-sonnet"],
-  opus: ["claude-opus"],
-  haiku: ["claude-haiku"],
-};
 
 export interface ModelCapabilities {
   supportsImageInput: boolean;
@@ -52,98 +47,8 @@ export function lookupModelCapabilitiesInCatalog(
     }
   }
 
-  return lookupCapabilitiesOnly(catalog, providerHint, modelId);
-}
-
-function lookupCapabilitiesOnly(
-  catalog: ModelsDevCatalog,
-  providerHint: string | null,
-  modelId: string,
-): ModelCapabilitiesLookup | null {
-  const trimmed = modelId.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  if (providerHint && catalog[providerHint]) {
-    const match = lookupCapabilitiesInProvider(catalog[providerHint]!, trimmed);
-    if (match) {
-      return { providerKey: providerHint, ...match };
-    }
-  }
-
-  for (const [providerKey, provider] of Object.entries(catalog)) {
-    if (providerHint && providerKey !== providerHint) {
-      continue;
-    }
-    const match = lookupCapabilitiesInProvider(provider, trimmed);
-    if (match) {
-      return { providerKey, ...match };
-    }
-  }
-
-  if (!providerHint) {
-    for (const [providerKey, provider] of Object.entries(catalog)) {
-      const match = lookupCapabilitiesInProvider(provider, trimmed);
-      if (match) {
-        return { providerKey, ...match };
-      }
-    }
-  }
-
-  return null;
-}
-
-function lookupCapabilitiesInProvider(
-  provider: ModelsDevProviderEntry,
-  modelId: string,
-): Omit<ModelCapabilitiesLookup, "providerKey"> | null {
-  return matchCapabilitiesFromProvider(provider, modelId);
-}
-
-function matchCapabilitiesFromProvider(
-  provider: ModelsDevProviderEntry,
-  modelId: string,
-): Omit<ModelCapabilitiesLookup, "providerKey"> | null {
-  const exact = provider.models[modelId];
-  if (exact) {
-    return capabilitiesFromEntry(exact);
-  }
-
-  const lower = modelId.toLowerCase();
-  for (const entry of Object.values(provider.models)) {
-    if (entry.id.toLowerCase() === lower) {
-      const matched = capabilitiesFromEntry(entry);
-      if (matched) {
-        return matched;
-      }
-    }
-  }
-
-  const aliasPrefixes = MODEL_ALIASES[lower];
-  if (aliasPrefixes) {
-    const candidates = Object.values(provider.models)
-      .filter((entry) => aliasPrefixes.some((prefix) => entry.id.toLowerCase().includes(prefix)))
-      .sort((a, b) => b.id.localeCompare(a.id));
-    for (const entry of candidates) {
-      const matched = capabilitiesFromEntry(entry);
-      if (matched) {
-        return matched;
-      }
-    }
-  }
-
-  const fuzzy = Object.values(provider.models)
-    .filter((entry) => entry.id.toLowerCase().includes(lower) || lower.includes(entry.id.toLowerCase()))
-    .sort((a, b) => a.id.length - b.id.length);
-  for (const entry of fuzzy) {
-    const matched = capabilitiesFromEntry(entry);
-    if (matched) {
-      return matched;
-    }
-  }
-
-  return null;
+  const fallback = lookupModelInCatalog(catalog, providerHint, modelId, capabilitiesFromEntry);
+  return fallback ? { providerKey: fallback.providerKey, ...fallback.value } : null;
 }
 
 function capabilitiesFromEntry(entry: ModelsDevModelEntry): Omit<ModelCapabilitiesLookup, "providerKey"> {

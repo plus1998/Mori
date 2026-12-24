@@ -5,7 +5,6 @@ import {
   extractCapabilitiesFromModelEntry,
   extractLimitsFromModelEntry,
   fetchModelsDevCatalog,
-  filterOfficialModelsDevProviders,
   findModelEntryByKey,
   listModelsDevCatalogOptions,
   lookupModelCapabilitiesInCatalog,
@@ -240,7 +239,7 @@ export class ModelsDevPricingCache {
       const parsed = JSON.parse(raw) as { fetchedAt?: number; catalog?: ModelsDevCatalog };
       if (parsed.catalog && typeof parsed.fetchedAt === "number") {
         return {
-          catalog: filterOfficialModelsDevProviders(parsed.catalog),
+          catalog: parsed.catalog,
           fetchedAt: parsed.fetchedAt,
         };
       }

@@ -1,17 +1,11 @@
 import {
-  expandModelLookupCandidates,
   lookupModelCostInCatalog,
+  lookupModelInCatalog,
   type ModelsDevCatalog,
   type ModelsDevModelEntry,
   type ModelsDevProviderEntry,
 } from "./models-dev-pricing";
 import { normalizeOverlappingCacheContextUsage, type ParsedUsage } from "./usage";
-
-const MODEL_ALIASES: Record<string, string[]> = {
-  sonnet: ["claude-sonnet"],
-  opus: ["claude-opus"],
-  haiku: ["claude-haiku"],
-};
 
 export const DEFAULT_CONTEXT_LIMIT = 200_000;
 export const DEFAULT_GLOBAL_CONTEXT_WINDOW_LIMIT = 262_144;
@@ -179,139 +173,22 @@ export function lookupModelLimitsInCatalog(
   modelId: string,
 ): ModelLimitsLookup | null {
   const pricing = lookupModelCostInCatalog(catalog, providerHint, modelId);
-  if (!pricing) {
-    return lookupLimitsOnly(catalog, providerHint, modelId);
-  }
-
-  const provider = catalog[pricing.providerKey];
-  const entry = provider ? findModelEntry(provider, pricing.modelId) : undefined;
-  const limits = entry ? extractLimitsFromModelEntry(entry) : null;
-  if (!limits) {
-    return lookupLimitsOnly(catalog, providerHint, modelId);
-  }
-
-  return {
-    providerKey: pricing.providerKey,
-    modelId: pricing.modelId,
-    limits,
-    ...(pricing.displayName && { displayName: pricing.displayName }),
-  };
-}
-
-function lookupLimitsOnly(
-  catalog: ModelsDevCatalog,
-  providerHint: string | null,
-  modelId: string,
-): ModelLimitsLookup | null {
-  const candidates = expandModelLookupCandidates(modelId, providerHint);
-  if (candidates.length === 0) {
-    return null;
-  }
-
-  for (const candidate of candidates) {
-    const match = lookupLimitsForCandidate(catalog, providerHint, candidate);
-    if (match) {
-      return match;
+  if (pricing) {
+    const provider = catalog[pricing.providerKey];
+    const entry = provider ? findModelEntry(provider, pricing.modelId) : undefined;
+    const limits = entry ? extractLimitsFromModelEntry(entry) : null;
+    if (limits) {
+      return {
+        providerKey: pricing.providerKey,
+        modelId: pricing.modelId,
+        limits,
+        ...(pricing.displayName && { displayName: pricing.displayName }),
+      };
     }
   }
 
-  if (providerHint) {
-    for (const candidate of expandModelLookupCandidates(modelId, null)) {
-      const match = lookupLimitsForCandidate(catalog, null, candidate);
-      if (match) {
-        return match;
-      }
-    }
-  }
-
-  return null;
-}
-
-function lookupLimitsForCandidate(
-  catalog: ModelsDevCatalog,
-  providerHint: string | null,
-  trimmed: string,
-): ModelLimitsLookup | null {
-  if (providerHint && catalog[providerHint]) {
-    const match = lookupLimitsInProvider(catalog[providerHint]!, trimmed);
-    if (match) {
-      return { providerKey: providerHint, ...match };
-    }
-  }
-
-  for (const [providerKey, provider] of Object.entries(catalog)) {
-    if (providerHint && providerKey !== providerHint) {
-      continue;
-    }
-    const match = lookupLimitsInProvider(provider, trimmed);
-    if (match) {
-      return { providerKey, ...match };
-    }
-  }
-
-  if (!providerHint) {
-    for (const [providerKey, provider] of Object.entries(catalog)) {
-      const match = lookupLimitsInProvider(provider, trimmed);
-      if (match) {
-        return { providerKey, ...match };
-      }
-    }
-  }
-
-  return null;
-}
-
-function lookupLimitsInProvider(
-  provider: ModelsDevProviderEntry,
-  modelId: string,
-): Omit<ModelLimitsLookup, "providerKey"> | null {
-  const match = matchLimitsFromProvider(provider, modelId);
-  return match;
-}
-
-function matchLimitsFromProvider(
-  provider: ModelsDevProviderEntry,
-  modelId: string,
-): Omit<ModelLimitsLookup, "providerKey"> | null {
-  const exact = provider.models[modelId];
-  if (exact) {
-    return limitsFromEntry(exact);
-  }
-
-  const lower = modelId.toLowerCase();
-  for (const entry of Object.values(provider.models)) {
-    if (entry.id.toLowerCase() === lower) {
-      const matched = limitsFromEntry(entry);
-      if (matched) {
-        return matched;
-      }
-    }
-  }
-
-  const aliasPrefixes = MODEL_ALIASES[lower];
-  if (aliasPrefixes) {
-    const candidates = Object.values(provider.models)
-      .filter((entry) => aliasPrefixes.some((prefix) => entry.id.toLowerCase().includes(prefix)))
-      .sort((a, b) => b.id.localeCompare(a.id));
-    for (const entry of candidates) {
-      const matched = limitsFromEntry(entry);
-      if (matched) {
-        return matched;
-      }
-    }
-  }
-
-  const fuzzy = Object.values(provider.models)
-    .filter((entry) => entry.id.toLowerCase().includes(lower) || lower.includes(entry.id.toLowerCase()))
-    .sort((a, b) => b.id.length - a.id.length);
-  for (const entry of fuzzy) {
-    const matched = limitsFromEntry(entry);
-    if (matched) {
-      return matched;
-    }
-  }
-
-  return null;
+  const fallback = lookupModelInCatalog(catalog, providerHint, modelId, limitsFromEntry);
+  return fallback ? { providerKey: fallback.providerKey, ...fallback.value } : null;
 }
 
 function limitsFromEntry(entry: ModelsDevModelEntry): Omit<ModelLimitsLookup, "providerKey"> | null {

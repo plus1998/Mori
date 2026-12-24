@@ -44,6 +44,50 @@ test("lookupModelLimitsInCatalog exact match", () => {
   expect(result?.limits.maxOutputTokens).toBe(64000);
 });
 
+test("lookupModelLimitsInCatalog follows official, openrouter, other priority without cost", () => {
+  const catalog = parseModelsDevCatalog({
+    packyapi: {
+      id: "packyapi",
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "model-a": { id: "model-a", limit: { context: 64_000 } },
+        "model-b": { id: "model-b", limit: { context: 64_000 } },
+        "model-c": { id: "model-c", limit: { context: 128_000 } },
+      },
+    },
+    openrouter: {
+      id: "openrouter",
+      npm: "@openrouter/ai-sdk-provider",
+      models: {
+        "lab/model-a": { id: "lab/model-a", limit: { context: 128_000 } },
+        "lab/model-b": { id: "lab/model-b", limit: { context: 256_000 } },
+      },
+    },
+    openai: {
+      id: "openai",
+      npm: "@ai-sdk/openai",
+      models: {
+        "model-a": { id: "model-a", limit: { context: 400_000 } },
+      },
+    },
+  });
+
+  expect(lookupModelLimitsInCatalog(catalog, null, "model-a")).toMatchObject({
+    providerKey: "openai",
+    limits: { contextTokens: 400_000 },
+  });
+  expect(lookupModelLimitsInCatalog(catalog, null, "model-b")).toMatchObject({
+    providerKey: "openrouter",
+    modelId: "lab/model-b",
+    limits: { contextTokens: 256_000 },
+  });
+  expect(lookupModelLimitsInCatalog(catalog, null, "model-c")).toMatchObject({
+    providerKey: "packyapi",
+    modelId: "model-c",
+    limits: { contextTokens: 128_000 },
+  });
+});
+
 test("formatContextLimit compacts token counts", () => {
   expect(formatContextLimit(200_000)).toBe("200K");
   expect(formatContextLimit(1_000_000)).toBe("1.0M");
