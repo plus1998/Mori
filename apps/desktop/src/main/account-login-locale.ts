@@ -1,3 +1,4 @@
+import { isBrowserUaBrandHookInstalled } from "./browser-agent-focus";
 import type { Session } from "electron";
 import type { AccountBrowserPage } from "./account-browser-page";
 import { buildAcceptLanguageHeader, resolveGeoProfileWithFetcher } from "./cloakbrowser-geoip";
@@ -61,24 +62,22 @@ function ensureConsistentBrowserHeaders(ses: Session): void {
   if (state.patched) return;
   state.patched = true;
 
-  const chromeVersion = resolveChromeVersion();
-  const chromeMajor = chromeVersion.split(".")[0] || "136";
-  const secChUa = `"Chromium";v="${chromeMajor}", "Google Chrome";v="${chromeMajor}", "Not.A/Brand";v="99"`;
   const secChPlatform = resolveSecChPlatform();
 
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = { ...details.requestHeaders };
     let sawAcceptLanguage = false;
+    // When the native UA brand hook is active, Chromium natively generates consistent
+    // Sec-CH-UA / Sec-CH-UA-Full-Version-List (including the exact GREASE brand and
+    // "Google Chrome") across main frames, iframes, workers and HTTP requests.
+    // Do not overwrite Sec-CH-UA with a hardcoded GREASE brand that mismatches JS.
+    const keepNativeSecCh = isBrowserUaBrandHookInstalled();
     for (const key of Object.keys(headers)) {
       const lower = key.toLowerCase();
       if (lower === "user-agent") {
         headers[key] = ACCOUNT_BROWSER_USER_AGENT;
-      } else if (lower === "sec-ch-ua") {
-        headers[key] = secChUa;
-      } else if (lower === "sec-ch-ua-platform") {
+      } else if (!keepNativeSecCh && lower === "sec-ch-ua-platform") {
         headers[key] = secChPlatform;
-      } else if (lower === "sec-ch-ua-full-version-list") {
-        headers[key] = `"Chromium";v="${chromeVersion}", "Google Chrome";v="${chromeVersion}", "Not.A/Brand";v="99.0.0.0"`;
       } else if (lower === "accept-language" && state.acceptLanguage) {
         headers[key] = state.acceptLanguage;
         sawAcceptLanguage = true;

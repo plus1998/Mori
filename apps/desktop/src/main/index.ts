@@ -143,7 +143,8 @@ import { canDispatchScheduledMessage } from "./scheduling-dispatch-policy";
 import { SchedulingStore } from "./scheduling-store";
 import { TtsMcpGateway } from "./tts-mcp-gateway";
 import { createTtsStore, type TtsStore } from "./tts-store";
-import { prepareAccountLoginBrowser } from "./account-login-locale";
+import { ACCOUNT_BROWSER_USER_AGENT, prepareAccountLoginBrowser } from "./account-login-locale";
+import { installBrowserNotifPermHook, installBrowserPreferredLangsHook, installBrowserUaBrandHook } from "./browser-agent-focus";
 import { ClaudeLoginService } from "./claude-login";
 import { openClaudeSessionKeyNetwork } from "./claude-session-key-transport";
 import { isClaudeLoginAccountId, type ClaudeLoginAction, type ClaudeLoginResult } from "../shared/claude-login";
@@ -3079,6 +3080,19 @@ app
   .whenReady()
   .then(async () => {
     applyDesktopDisplayName();
+    app.userAgentFallback = ACCOUNT_BROWSER_USER_AGENT;
+    const uaBrandHook = installBrowserUaBrandHook();
+    if (!uaBrandHook.ok) {
+      console.error(`[browser-ua-hook] ${uaBrandHook.reason}`);
+    }
+    const preferredLangsHook = installBrowserPreferredLangsHook();
+    if (!preferredLangsHook.ok) {
+      console.error(`[browser-lang-hook] ${preferredLangsHook.reason}`);
+    }
+    const notifPermHook = installBrowserNotifPermHook();
+    if (!notifPermHook.ok) {
+      console.error(`[browser-notif-perm-hook] ${notifPermHook.reason}`);
+    }
     const startupStartedAt = Date.now();
     let startupWindow: BrowserWindow | undefined;
     const logStartupStage = (stage: string): void => {
