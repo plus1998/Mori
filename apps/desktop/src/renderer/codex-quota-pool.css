@@ -500,8 +500,10 @@
   border-radius: 3px;
 }
 
-[data-theme="dark"] .codex-pool-group-icon[data-vendor="gpt"] {
-  filter: brightness(0) invert(1);
+/* codex.ico is a white spiral with dark gaps; invert only on light themes
+   so the gaps stay visible instead of collapsing into a solid block. */
+[data-theme="light"] .codex-pool-group-icon[data-vendor="gpt"] {
+  filter: invert(1);
   opacity: 0.88;
 }
 
