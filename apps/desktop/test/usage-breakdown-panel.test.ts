@@ -134,13 +134,23 @@ test("LedgerEventRow omits meaningless agent id suffixes and no-agent labels", (
     }),
   );
   expect(mainHtml).toContain("Muse Glimmer 15 Tp2 Text");
-  expect(mainHtml).toContain(
-    `<span class="usage-breakdown-event-role">${i18n.t("settings.models.mainAgent")}</span>`,
-  );
+  expect(mainHtml).not.toContain(i18n.t("settings.models.mainAgent"));
+  expect(mainHtml).not.toContain("usage-breakdown-event-meta");
+  expect(mainHtml).not.toContain("usage-breakdown-event-role");
   expect(mainHtml).not.toContain("67287_53");
   expect(mainHtml).not.toContain("usage-breakdown-event-agent");
   expect(mainHtml).not.toContain("usage-breakdown-event-no-agent");
-  expect(mainHtml).not.toContain(`<span class="usage-breakdown-event-role">muse-glimmer-15-tp2-text</span>`);
+  expect(mainHtml).not.toContain("muse-glimmer-15-tp2-text</span>");
+
+  const mainWithProviderHtml = renderToStaticMarkup(
+    createElement(LedgerEventRow, {
+      event: { ...mainEvent, providerId: "openrouter" },
+      agentDisplayNames: { main: i18n.t("settings.models.mainAgent") },
+    }),
+  );
+  expect(mainWithProviderHtml).toContain(`<span class="usage-breakdown-event-provider">openrouter</span>`);
+  expect(mainWithProviderHtml).not.toContain("usage-breakdown-event-role");
+  expect(mainWithProviderHtml).not.toContain(i18n.t("settings.models.mainAgent"));
 
   const { agentId: _omittedAgentId, ...mainWithoutAgentId } = mainEvent;
   const unattributedEvent: ThreadUsageLedgerEventView = {

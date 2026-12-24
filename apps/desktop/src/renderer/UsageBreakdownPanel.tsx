@@ -322,11 +322,14 @@ export function LedgerEventRow({
 }) {
   const attributionLabel = attributionStatusLabel(event.attributionStatus);
   const billingRole = resolveLedgerEventBillingRole(event);
+  const showRole = billingRole !== "main";
   const roleLabel =
     resolveRuntimeAgentName(billingRole, agentDisplayNames) ?? formatRoleModelLabel(billingRole);
   const routeRoleLabel =
     resolveRuntimeAgentName(event.routeRole, agentDisplayNames) ?? formatRoleModelLabel(event.routeRole);
+  const routeRoleDiffers = ledgerEventRouteRoleDiffers(event);
   const providerModel = formatLedgerEventProviderModel(event);
+  const showMeta = Boolean(providerModel?.providerLabel || showRole || routeRoleDiffers || showSource);
   const tokenBadge = formatUsageBadge({
     inputTokens: event.inputTokens,
     outputTokens: event.outputTokens,
@@ -353,9 +356,9 @@ export function LedgerEventRow({
   const reportedCostUsd =
     computedCostAvailable && event.reportedCostUsd !== undefined ? event.reportedCostUsd : undefined;
   const detailParts = [
-    roleLabel,
+    showRole ? roleLabel : undefined,
     providerModel?.title,
-    ledgerEventRouteRoleDiffers(event) ? i18n.t("usage.route", { role: routeRoleLabel }) : undefined,
+    routeRoleDiffers ? i18n.t("usage.route", { role: routeRoleLabel }) : undefined,
     attributionLabel || undefined,
     event.attributionReason,
     showSource ? event.source : undefined,
@@ -411,21 +414,23 @@ export function LedgerEventRow({
           ) : null}
         </span>
       </span>
-      <span className="usage-breakdown-event-meta">
-        {providerModel?.providerLabel ? (
-          <span className="usage-breakdown-event-provider">{providerModel.providerLabel}</span>
-        ) : null}
-        <span className="usage-breakdown-event-role">{roleLabel}</span>
-        {ledgerEventRouteRoleDiffers(event) ? (
-          <span
-            className="usage-breakdown-event-route"
-            title={i18n.t("usage.proxyRoute", { role: routeRoleLabel })}
-          >
-            {i18n.t("usage.route", { role: routeRoleLabel })}
-          </span>
-        ) : null}
-        {showSource ? <span className="usage-breakdown-event-source">{event.source}</span> : null}
-      </span>
+      {showMeta ? (
+        <span className="usage-breakdown-event-meta">
+          {providerModel?.providerLabel ? (
+            <span className="usage-breakdown-event-provider">{providerModel.providerLabel}</span>
+          ) : null}
+          {showRole ? <span className="usage-breakdown-event-role">{roleLabel}</span> : null}
+          {routeRoleDiffers ? (
+            <span
+              className="usage-breakdown-event-route"
+              title={i18n.t("usage.proxyRoute", { role: routeRoleLabel })}
+            >
+              {i18n.t("usage.route", { role: routeRoleLabel })}
+            </span>
+          ) : null}
+          {showSource ? <span className="usage-breakdown-event-source">{event.source}</span> : null}
+        </span>
+      ) : null}
       <span className="usage-breakdown-event-footer">
         <span className="usage-breakdown-event-token-detail" title={i18n.t("billing.tokenTitle")}>
           {tokenBadge}
