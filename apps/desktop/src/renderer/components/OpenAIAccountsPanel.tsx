@@ -1535,17 +1535,6 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
               <Monitor size={14} aria-hidden="true" />
               <span>{t("settings.openaiAccounts.codexDesktopTitle")}</span>
             </div>
-            <p className="codex-desktop-sync-hint">
-              {t("settings.openaiAccounts.codexDesktopHint")}
-            </p>
-            {desktopSyncState?.backup ? (
-              <p className="codex-desktop-sync-hint">
-                {t("settings.openaiAccounts.codexDesktopBackupNote", {
-                  label: desktopSyncState.backup.email
-                    ?? (desktopSyncState.backup.authMode === "apikey" ? "API Key" : t("settings.openaiAccounts.codexDesktopBackupFallbackLabel")),
-                })}
-              </p>
-            ) : null}
             {desktopSyncState?.externalChange ? (
               <div className="codex-desktop-external-alert" role="alert">
                 <p className="codex-desktop-sync-warning">
