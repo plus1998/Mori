@@ -5,6 +5,7 @@ import path from "node:path";
 import type { CodexAppServerClient } from "@eco/runtime";
 import {
   getCodexRuntimeClients,
+  getGlobalCodexRuntimeLifecycle,
   setCodexExternalAuthProvider,
   stopGlobalCodexRuntimeLifecycle,
 } from "../src/main/codex-runtime-lifecycle";
@@ -12,9 +13,11 @@ import {
   configureCodexRuntimeRun,
   createCodexRuntimeDriver,
   prepareCodexRuntime,
+  scheduleCodexGlobalRuntimeRefresh,
   type EcoProviderForCodexCatalog,
   shutdownCodexGlobalRuntimeRefresh,
 } from "../src/main/codex-runtime-run";
+import type { CodexMcpServerForConfigSync } from "@eco/runtime";
 import type { CodexThreadMap } from "../src/main/codex-thread-map";
 
 // Reproduce the upstream provider admission rule without credentials or inference.
@@ -39,13 +42,15 @@ const provider = arg ? JSON.parse(arg.slice('model_provider='.length)) : undefin
 const threads = new Map();
 let counter = 0;
 let account;
+let mcpReloads = 0;
 for await (const line of createInterface({input:process.stdin})) {
   const req = JSON.parse(line);
   if (!('id' in req)) continue;
   const p = req.params ?? {};
   let result = {};
   if (req.method === 'account/login/start') account = p.chatgptAccountId;
-  if (req.method === 'fixture/selection') result = { provider, account, pid:process.pid };
+  if (req.method === 'config/mcpServer/reload') mcpReloads += 1;
+  if (req.method === 'fixture/selection') result = { provider, account, pid:process.pid, mcpReloads };
   if (req.method === 'thread/start') {
     const thread = { id:process.pid+'-'+(++counter), modelProvider:p.modelProvider, status:{type:'idle'} };
     threads.set(thread.id, thread);
@@ -73,9 +78,11 @@ for await (const line of createInterface({input:process.stdin})) {
       const providers: EcoProviderForCodexCatalog[] = ["sixoner", "A001", "A002"].map(id => ({
         id, name: id, enabled: true, apiCompat: "openai_responses", models: [{ modelId: "probe" }],
       }));
+      let mcpServers: CodexMcpServerForConfigSync[] = [];
       configureCodexRuntimeRun({
         ecoDataDir: root,
         listProviders: () => providers,
+        listGlobalMcpServers: () => mcpServers,
         listAccountModels: async () => [{ modelId: "gpt-6.1-sol", contextWindow: 180_000 }],
         threadMap: { getCodexThreadId: () => undefined } as unknown as CodexThreadMap,
         appendConversationRuntimeEvent: () => {},
@@ -96,6 +103,8 @@ for await (const line of createInterface({input:process.stdin})) {
       const second = await prepare("A002");
       const otherLogin = await prepare("openai", "account-b");
       expect(new Set([login.runtimeClient, first.runtimeClient, second.runtimeClient, otherLogin.runtimeClient]).size).toBe(4);
+      expect(getGlobalCodexRuntimeLifecycle()).toBeUndefined();
+      expect(getCodexRuntimeClients()).toHaveLength(4);
       const turns: Array<{ client: CodexAppServerClient; id: string; provider: string; model: string }> = [];
       for (const [prepared, expectedProvider, expectedAccount] of [
         [login, "openai", "chatgpt-account-a"],
@@ -124,6 +133,19 @@ for await (const line of createInterface({input:process.stdin})) {
       }));
       expect((await prepare("A001")).runtimeClient).toBe(first.runtimeClient);
       expect((await prepare("openai", "account-a")).runtimeClient).toBe(login.runtimeClient);
+      expect(getGlobalCodexRuntimeLifecycle()).toBeUndefined();
+      expect(await first.runtimeClient!.request<{ mcpReloads: number }>("fixture/selection")).toMatchObject({ mcpReloads: 0 });
+      expect(await second.runtimeClient!.request<{ mcpReloads: number }>("fixture/selection")).toMatchObject({ mcpReloads: 0 });
+      mcpServers = [{ name: "reload_probe", transport: "stdio", command: "offline-fixture-not-launched" }];
+      scheduleCodexGlobalRuntimeRefresh("mcp_updated");
+      const refreshedFirst = await prepare("A001");
+      expect(getGlobalCodexRuntimeLifecycle()).toBeUndefined();
+      expect(refreshedFirst.runtimeClient).not.toBe(first.runtimeClient);
+      expect(await fs.readFile(path.join(root, "codex/config.toml"), "utf8")).toContain("[mcp_servers.reload_probe]");
+      expect(await refreshedFirst.runtimeClient!.request<{ mcpReloads: number }>("fixture/selection")).toMatchObject({ mcpReloads: 0 });
+      expect(await second.runtimeClient!.request<{ mcpReloads: number }>("fixture/selection")).toMatchObject({ mcpReloads: 0 });
+      expect((await prepare("A001")).runtimeClient).toBe(refreshedFirst.runtimeClient);
+      expect(await refreshedFirst.runtimeClient!.request<{ mcpReloads: number }>("fixture/selection")).toMatchObject({ mcpReloads: 0 });
       const processCount = getCodexRuntimeClients().length;
       expect(() => createCodexRuntimeDriver("thr-no-provider", "agent")).toThrow("尚未准备所选供应商");
       await expect(prepareCodexRuntime({ ecoThreadId: "thr-no-provider" })).rejects.toThrow("没有选择供应商");

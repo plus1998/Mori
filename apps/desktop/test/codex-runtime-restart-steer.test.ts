@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { CodexMidTurnPortRegistry } from "../src/main/codex-mid-turn-port";
 import {
-  getGlobalCodexRuntimeLifecycle,
   getOwnedCodexRuntimeClientForThread,
   recordCodexRuntimeThreadOwner,
   setCodexExternalAuthProvider,
@@ -16,6 +15,7 @@ import {
   clearPreparedCodexRuntimeForThread,
   configureCodexRuntimeRun,
   createCodexRuntimeDriver,
+  ensureCodexControlPlaneClient,
   getCodexRuntimeClientForEcoThread,
   prepareCodexRuntime,
   resolveCodexExecutable,
@@ -129,6 +129,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       await restarted.request("fixture/notify", { threadId: native });
       expect(getCodexRuntimeClientForEcoThread(eco)).toBe(restarted);
 
+      const rogueClient = await ensureCodexControlPlaneClient();
+      expect(rogueClient).not.toBe(restarted);
       bindPreparedCodexRuntimeToThread(eco, prepared);
       const controller = new AbortController();
       let onBound!: () => void;
@@ -138,7 +140,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         onTurnBound: ({ ecoThreadId, codexThreadId, turnId, client }) => {
           expect(client).toBe(restarted);
           // Even a corrupted registry cannot redirect the live driver's port.
-          recordCodexRuntimeThreadOwner(native, getGlobalCodexRuntimeLifecycle()!.getClient()!);
+          recordCodexRuntimeThreadOwner(native, rogueClient);
           ports.open(ecoThreadId, { codexThreadId, turnId, client });
           onBound();
         },
