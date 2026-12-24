@@ -6,12 +6,14 @@ import { LoaderCircle, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { ThreadSummary } from "../shared/ipc";
+import type { AppLocale } from "../shared/locale";
 import type { OpenAIAccountQuotaWindow } from "../shared/openai-account";
 import {
   CodexQuotaMonitor,
   type CodexQuotaReminderSnapshot,
   codexQuotaDisplayWindow,
   codexQuotaReminderKey,
+  formatCodexSubscriptionText,
   isCodexAuthConversation,
   lowCodexQuotaWindows,
 } from "./codex-quota-reminder";
@@ -87,10 +89,11 @@ export function AccountQuotaWindowBar({ label, remaining, resetAt }: {
   );
 }
 
-export function AccountQuotaCard({ title, ariaLabel = title, accountName, fetchedAt, onDismiss, billing, loading, children }: {
+export function AccountQuotaCard({ title, ariaLabel = title, accountName, accountMeta, fetchedAt, onDismiss, billing, loading, children }: {
   title: string;
   ariaLabel?: string;
   accountName?: string;
+  accountMeta?: string | undefined;
   fetchedAt?: number | undefined;
   onDismiss?: (() => void) | undefined;
   billing?: boolean;
@@ -104,8 +107,11 @@ export function AccountQuotaCard({ title, ariaLabel = title, accountName, fetche
         <strong>{title}</strong>
         {onDismiss && <button type="button" aria-label={t("common.close")} onClick={onDismiss}><X size={14} /></button>}
       </div>
-      {accountName && <div className="codex-quota-reminder-account" title={accountName}>
+      {accountName && <div className={`codex-quota-reminder-account${accountMeta ? " has-meta" : ""}`} title={accountName}>
         {t("codexQuota.currentAccount", { name: accountName })}
+      </div>}
+      {accountMeta && <div className="codex-quota-reminder-subscription" title={accountMeta}>
+        {accountMeta}
       </div>}
       {children}
       {fetchedAt !== undefined && <footer className="codex-quota-reminder-footer"><QuotaRefreshedAt fetchedAt={fetchedAt} /></footer>}
@@ -141,20 +147,22 @@ export function CodexQuotaReminderCard({
   | { variant?: "reminder"; onChangeModel: () => void }
   | { variant: "billing"; onChangeModel?: never }
 )) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   const windows = variant === "reminder" ? lowCodexQuotaWindows(snapshot.quota) : quotaWindows(snapshot);
   // The reminder variant is driven by `lowCodexQuotaWindows`; when nothing is low it renders
   // nothing at all, which is what keeps the sidebar card hidden above 10% headroom.
   if (windows.length === 0 && variant === "reminder") return null;
   const percent = windows[0] ? Math.round((100 - windows[0].usedPercent) * 10) / 10 : 0;
   const showsAccountQuota = variant === "billing";
+  const subscriptionText = showsAccountQuota ? formatCodexSubscriptionText(snapshot.subscription, t, locale) : undefined;
   const shared = isSharedCodexAccountId(snapshot.accountId);
   const resetCredits = snapshot.resetCredits;
   const availableCount = resetCredits?.availableCount;
   return (
     <AccountQuotaCard title={t(showsAccountQuota ? "codexQuota.accountQuota" : "codexQuota.remaining", { percent })}
       ariaLabel={t(showsAccountQuota ? "codexQuota.accountQuota" : "codexQuota.label")}
-      accountName={snapshot.accountName} fetchedAt={snapshot.quota.fetchedAt} onDismiss={onDismiss} billing={showsAccountQuota}>
+      accountName={snapshot.accountName} accountMeta={subscriptionText} fetchedAt={snapshot.quota.fetchedAt} onDismiss={onDismiss} billing={showsAccountQuota}>
       {windows.length === 0 ? <p>{t("settings.openaiAccounts.quotaIdle")}</p> : null}
       {windows.map((window, index) => {
         const remaining = Math.round((100 - window.usedPercent) * 10) / 10;

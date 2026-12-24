@@ -152,6 +152,18 @@
   color: var(--sidebar-item-text);
   font-size: 11px;
 }
+.codex-quota-reminder-account.has-meta {
+  margin-bottom: 2px;
+}
+.codex-quota-reminder-subscription {
+  margin: 0 0 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sidebar-item-text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .antigravity-quota-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

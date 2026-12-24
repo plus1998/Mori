@@ -1,7 +1,7 @@
 import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import { codexQuotaPredatesSubscriptionEnd, codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
-import { agyDispatchQuota, antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota, prioritySubscriptionEnd } from "../shared/operator-dispatch-quota";
+import { agyDispatchQuota, antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota } from "../shared/operator-dispatch-quota";
 import { rankPoolAccounts } from "./quota-recommendation";
 import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -20,7 +20,7 @@ import {
   type OpenAIAccount,
   type OpenAIAccountQuota,
 } from "../shared/openai-account";
-import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
+import { codexQuotaPeriod, codexQuotaResetAt, formatCodexSubscriptionText } from "./codex-quota-reminder";
 import {
   QUOTA_POOL_PROVIDERS,
   QUOTA_POOL_PROVIDER_ICONS,
@@ -792,6 +792,7 @@ export function CodexQuotaPoolDialog({
     id,
     name,
     subtitle,
+    subscriptionText,
     planBadge,
     isCurrent,
     selectable,
@@ -803,6 +804,7 @@ export function CodexQuotaPoolDialog({
     id: string;
     name: string;
     subtitle?: string | undefined;
+    subscriptionText?: string | undefined;
     planBadge?: string | undefined;
     isCurrent: boolean;
     selectable: boolean;
@@ -875,6 +877,11 @@ export function CodexQuotaPoolDialog({
                 ) : null}
               </span>
               {subtitle ? <span title={subtitle}>{subtitle}</span> : null}
+              {subscriptionText ? (
+                <span className="codex-pool-subscription" title={subscriptionText}>
+                  {subscriptionText}
+                </span>
+              ) : null}
             </span>
             <span className="codex-pool-badges">
               {loading ? <LoaderCircle size={13} className="mcp-spin codex-pool-row-spinner" aria-hidden /> : null}
@@ -1058,19 +1065,12 @@ export function CodexQuotaPoolDialog({
                     )
                   : undefined;
             const windows = quota ? buildCodexMeterWindows(quota, t) : [];
-            const end = prioritySubscriptionEnd(codexSubscriptionEndAt(account.subscription), now);
-            const subtitle = [
-              end !== undefined && t("settings.openaiAccounts.subscriptionEnds", {
-                date: formatAppDateTime(locale, new Date(end), {
-                  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-                }),
-              }),
-              account.email !== account.name && account.email,
-            ].filter(Boolean).join(" · ");
+            const subscriptionText = formatCodexSubscriptionText(account.subscription, t, locale, now);
             return renderWatchedRow({
               id: account.id,
               name: account.name,
-              subtitle: subtitle || undefined,
+              subtitle: account.email && account.email !== account.name ? account.email : undefined,
+              subscriptionText,
               planBadge: quota?.planType,
               isCurrent: account.id === activeCurrentAccountId,
               selectable: canSwitchCodexAccount(account),

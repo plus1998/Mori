@@ -1,8 +1,18 @@
+import type { TFunction } from "i18next";
 import { codexQuotaResetAt, codexQuotaPeriod } from "../shared/codex-quota-window";
+import { codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
+import { prioritySubscriptionEnd } from "../shared/operator-dispatch-quota";
+import { type AppLocale, formatAppDateTime } from "../shared/locale";
 import { canUseOpenAIAccountCredentials } from "../shared/openai-account";
 import { isCodexAuthThread } from "../shared/codex-auth-thread";
 import type { ThreadSummary } from "../shared/ipc";
-import type { OpenAIAccountQuota, OpenAIAccountQuotaWindow, OpenAIAccountQuotaRefreshState, OpenAIAccountResetCredits } from "../shared/openai-account";
+import type {
+  OpenAIAccountQuota,
+  OpenAIAccountQuotaWindow,
+  OpenAIAccountQuotaRefreshState,
+  OpenAIAccountResetCredits,
+  OpenAIAccountSubscription,
+} from "../shared/openai-account";
 
 export { CODEX_QUOTA_REFRESH_MS } from "../shared/codex-quota-refresh";
 
@@ -47,10 +57,47 @@ export function codexQuotaDisplayWindow(
   return shortest;
 }
 
+export function formatCodexSubscriptionText(
+  subscription: OpenAIAccountSubscription | undefined,
+  t: TFunction,
+  locale: AppLocale,
+  now?: number,
+): string | undefined {
+  if (!subscription) return undefined;
+  if (subscription.status === "unavailable") {
+    return t("settings.openaiAccounts.subscriptionUnavailable");
+  }
+  if (subscription.status === "error") {
+    return subscription.httpStatus
+      ? t("settings.openaiAccounts.subscriptionHttpError", { status: subscription.httpStatus })
+      : t("settings.openaiAccounts.subscriptionError");
+  }
+  const timestamp = Date.parse(subscription.activeUntil);
+  if (!Number.isFinite(timestamp)) {
+    return t("settings.openaiAccounts.subscriptionError");
+  }
+  const includeTime =
+    now !== undefined && prioritySubscriptionEnd(codexSubscriptionEndAt(subscription), now) !== undefined;
+  const date = formatAppDateTime(
+    locale,
+    new Date(timestamp),
+    includeTime
+      ? { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }
+      : { year: "numeric", month: "2-digit", day: "2-digit" },
+  );
+  return t(
+    subscription.willRenew === false
+      ? "settings.openaiAccounts.subscriptionEnds"
+      : "settings.openaiAccounts.subscriptionActiveUntil",
+    { date },
+  );
+}
+
 export interface CodexQuotaReminderSnapshot {
   accountId: string;
   accountName: string;
   quota: OpenAIAccountQuota;
+  subscription?: OpenAIAccountSubscription;
   resetCredits?: OpenAIAccountResetCredits;
   refreshState?: OpenAIAccountQuotaRefreshState;
 }
@@ -160,6 +207,7 @@ export class CodexQuotaMonitor {
         if (quota) {
           const snapshot: CodexQuotaReminderSnapshot = {
             accountId, accountName: account.name, quota,
+            ...(account.subscription ? { subscription: account.subscription } : {}),
             ...(account.resetCredits ? { resetCredits: account.resetCredits } : {}),
             ...(account.quotaRefresh ? { refreshState: account.quotaRefresh } : {}),
           };

@@ -395,6 +395,10 @@
   line-height: 1.35;
 }
 
+.codex-pool-subscription {
+  font-variant-numeric: tabular-nums;
+}
+
 .codex-pool-badges {
   display: inline-flex;
   align-items: center;
