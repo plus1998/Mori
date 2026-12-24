@@ -201,6 +201,7 @@ export class ComposerReferenceService {
           title: thread.title,
           workspacePath: thread.workspacePath,
           tool: "mori_context.read_conversation",
+          messageTool: "mori_context.send_conversation_message",
         });
       } else if (ref.kind === "multi_agents") {
         if (!this.deps.multiAgents) throw new Error("Multi-Agents 引用服务尚未连接。");

@@ -1741,6 +1741,46 @@ const api = {
   fileShare<T extends import("../shared/file-share").FileShareRequest>(request:T): Promise<import("../shared/file-share").FileShareResponse<T>> {
     return ipcRenderer.invoke(IPC_CHANNELS.fileShare,request);
   },
+  sessionMessaging: {
+    getControl(threadId: string): Promise<import("../shared/session-messaging").SessionMessageControlState> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingGetControl, { threadId });
+    },
+    setMuted(
+      threadId: string,
+      muted: boolean,
+    ): Promise<import("../shared/session-messaging").SessionMessageControlState> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingSetMuted, { threadId, muted });
+    },
+    resetCircuit(threadId: string): Promise<import("../shared/session-messaging").SessionMessageControlState> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingResetCircuit, { threadId });
+    },
+    listForThread(input: {
+      threadId: string;
+      direction?: "inbox" | "outbox" | "all";
+      peerConversationId?: string;
+      messageId?: string;
+      beforeCursor?: string;
+      limit?: number;
+    }): Promise<{
+      items: import("../shared/session-messaging").SessionMessageRecord[];
+      hasMore: boolean;
+      nextCursor?: string;
+    }> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingListForThread, input);
+    },
+  },
+  onSessionMessagingChanged(
+    callback: (event: import("../shared/session-messaging").SessionMessagingChangedEvent) => void,
+  ): () => void {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: import("../shared/session-messaging").SessionMessagingChangedEvent,
+    ) => {
+      if (payload && typeof payload === "object") callback(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.sessionMessagingChanged, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.sessionMessagingChanged, listener);
+  },
   shareConversation(threadId: string): Promise<import("../shared/conversation-share").ConversationShareResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.conversationShare, { threadId });
   },

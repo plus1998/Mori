@@ -152,7 +152,6 @@ import {
 import {
   OperatorDispatchService,
   resolveProjectDispatchDefaults,
-  type DispatchSendToThreadResult,
   type DispatchStartThreadRequest,
   type DispatchStartThreadResult,
   type DispatchThreadSnapshot,
@@ -179,8 +178,32 @@ import {
   replayTriageRunsWithPolicy,
   runTriageOnce,
 } from "./operator-triage-engine";
+import type { SessionMessageBus } from "./session-message-bus";
 
 export const DEFAULT_FEISHU_CHANNEL_ID = "feishu:default";
+export const OPERATOR_SESSION_ID_PREFIX = "operator:";
+
+export function operatorSessionIdForAssistant(assistantId: string): string {
+  return `${OPERATOR_SESSION_ID_PREFIX}${assistantId}`;
+}
+
+export type OperatorSessionMessageKind =
+  | "operator.dispatch"
+  | "operator.progress"
+  | "operator.ask_owner"
+  | "operator.deliver"
+  | "operator.dispatch_followup";
+
+export interface OperatorSessionMessageMeta {
+  kind: OperatorSessionMessageKind;
+  jobId?: string;
+  channelId: string;
+  assistantId: string;
+  [key: string]: unknown;
+}
+
+export type OperatorSessionMessageBus = Pick<SessionMessageBus, "sendMessage"> &
+  Partial<Pick<SessionMessageBus, "onMessage" | "listConversations">>;
 
 export interface OperatorDesktopProjectSummary {
   path: string;
@@ -277,6 +300,10 @@ export interface OperatorHostDeps {
   resolveAuxiliaryChatRoute?: (policy: OperatorPolicyBundle) => AnthropicProxyRoute | undefined;
   /** Optional custom fetch for unit tests. */
   triageFetcher?: typeof fetch;
+  /** Optional unified SessionMessageBus for bidirectional Operator <-> work thread messaging and audit logging. */
+  sessionMessageBus?: OperatorSessionMessageBus;
+  /** Optional bound Operator conversation ID on SessionMessageBus; defaults to `operator:${assistantId}`. */
+  operatorThreadId?: string;
   /** Optional low-level override hook (bypassing default Gate 1 triage, mainly for tests). */
   onAcceptedBatch?: (
     batch: MessageBatchRecord,
@@ -286,11 +313,6 @@ export interface OperatorHostDeps {
   /** Project Agent execution hooks powering OperatorDispatchService (Worktree + allow_all). */
   projectDispatch?: {
     startProjectThread(request: DispatchStartThreadRequest): Promise<DispatchStartThreadResult>;
-    sendToProjectThread(input: {
-      threadId: string;
-      text: string;
-      clientCommandId: string;
-    }): Promise<DispatchSendToThreadResult>;
     cancelProjectThread?(threadId: string): Promise<void>;
     getThreadSnapshot(threadId: string): DispatchThreadSnapshot | undefined;
   };
@@ -434,6 +456,7 @@ export class OperatorHost {
   readonly dispatcher?: OperatorDispatchService;
   private readonly deps: OperatorHostDeps;
   private readonly ipcChannels: string[] = [];
+  private unsubscribeSessionMessageBus: (() => void) | null = null;
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
   private readonly readingInboundCards = new Set<string>();
   private readonly readingInboundMergeForwards = new Set<string>();
@@ -615,8 +638,43 @@ export class OperatorHost {
         getPolicy: () => this.store.getPublishedPolicy().bundle,
         getProjectProfile: (projectPath) => this.store.getProjectProfile(projectPath),
         selectDispatch: (projectPath) => this.resolveDispatchDefaultsForProject(projectPath),
-        startProjectThread: deps.projectDispatch.startProjectThread,
-        sendToProjectThread: deps.projectDispatch.sendToProjectThread,
+        startProjectThread: async (request) => {
+          const started = await deps.projectDispatch!.startProjectThread(request);
+          if (
+            this.deps.sessionMessageBus &&
+            started.threadId &&
+            started.status !== "blocked" &&
+            started.status !== "failed"
+          ) {
+            await this.recordOperatorBusMessage({
+              fromThreadId: this.operatorBusConversationId,
+              toThreadId: started.threadId,
+              content: request.prompt,
+              clientCommandId: `op-start-${started.threadId}`,
+              meta: {
+                kind: "operator.dispatch",
+                channelId: this.defaultFeishuChannelId,
+                assistantId: this.assistantId,
+                workspacePath: request.workspacePath,
+                coreKind: request.coreKind,
+              },
+            });
+          }
+          return started;
+        },
+        sendToProjectThread: async (input) => {
+          const jobId = input.clientCommandId.startsWith("op-dispatch-")
+            ? input.clientCommandId.slice("op-dispatch-".length)
+            : undefined;
+          const job = jobId ? this.store.getDispatchJob(jobId) : undefined;
+          return this.sendFollowUpViaBus({
+            threadId: input.threadId,
+            text: input.text,
+            clientCommandId: input.clientCommandId,
+            ...(jobId ? { jobId } : {}),
+            channelId: job?.originChannelId ?? this.defaultFeishuChannelId,
+          });
+        },
         ...(deps.projectDispatch.cancelProjectThread
           ? { cancelProjectThread: deps.projectDispatch.cancelProjectThread }
           : {}),
@@ -634,6 +692,21 @@ export class OperatorHost {
         onOutboxEnqueued: () => this.outboxWorker.triggerSoon(5_000),
         onChanged: () => this.notifyChanged(),
         ...(deps.reportError ? { reportError: deps.reportError } : {}),
+      });
+    }
+
+    if (deps.sessionMessageBus?.onMessage) {
+      this.unsubscribeSessionMessageBus = deps.sessionMessageBus.onMessage((message) => {
+        if (this.closed) return;
+        if (
+          message.fromConversationId !== this.operatorBusConversationId &&
+          message.toConversationId !== this.operatorBusConversationId
+        ) {
+          return;
+        }
+        if (message.metaKind?.startsWith("operator.")) {
+          this.notifyChanged();
+        }
       });
     }
 
@@ -967,6 +1040,8 @@ export class OperatorHost {
       clearTimeout(pending.timer);
     }
     this.progressCardPendingPatch.clear();
+    this.unsubscribeSessionMessageBus?.();
+    this.unsubscribeSessionMessageBus = null;
     this.outboxWorker.stop();
     this.coordinator.close();
     this.colleagueStop.abort();
@@ -1705,6 +1780,106 @@ export class OperatorHost {
 
   get defaultFeishuChannelId(): string {
     return this.deps.defaultFeishuChannelId ?? DEFAULT_FEISHU_CHANNEL_ID;
+  }
+
+  private get operatorBusConversationId(): string {
+    const bound = this.deps.operatorThreadId?.trim();
+    return bound || operatorSessionIdForAssistant(this.assistantId);
+  }
+
+  private async recordOperatorBusMessage(input: {
+    fromThreadId: string;
+    toThreadId?: string;
+    content: string;
+    clientCommandId?: string;
+    meta: OperatorSessionMessageMeta;
+  }): Promise<void> {
+    const bus = this.deps.sessionMessageBus;
+    if (!bus) return;
+    const trimmed = input.content.trim();
+    if (!trimmed) {
+      throw new Error(`Operator 总线记录内容不能为空（${input.meta.kind}）。`);
+    }
+    const maxLen = 64_000;
+    let content = trimmed;
+    if (content.length > maxLen) {
+      const marker = `\n...[truncated from ${content.length} chars]`;
+      content = `${content.slice(0, maxLen - marker.length)}${marker}`;
+    }
+    await bus.sendMessage(input.fromThreadId, {
+      toConversationId: input.toThreadId ?? this.operatorBusConversationId,
+      content,
+      delivery: "log_only",
+      ...(input.clientCommandId ? { clientCommandId: input.clientCommandId } : {}),
+      meta: input.meta,
+    });
+  }
+
+  private async resolveOperatorFollowUpDelivery(
+    threadId: string,
+    explicit?: "steer" | "queue",
+  ): Promise<"steer" | "queue"> {
+    if (explicit) return explicit;
+    const snapshot = this.deps.projectDispatch?.getThreadSnapshot(threadId);
+    if (snapshot?.status === "awaiting_plan") {
+      return "queue";
+    }
+    const bus = this.deps.sessionMessageBus;
+    if (bus?.listConversations) {
+      const listed = await bus.listConversations(this.operatorBusConversationId, {
+        query: threadId,
+        includeMuted: true,
+        limit: 20,
+      });
+      const entry = listed.find((item) => item.conversationId === threadId);
+      if (entry?.busyState === "awaiting_user") {
+        return "queue";
+      }
+    }
+    return "steer";
+  }
+
+  private async sendFollowUpViaBus(input: {
+    threadId: string;
+    text: string;
+    clientCommandId?: string;
+    delivery?: "steer" | "queue";
+    jobId?: string;
+    channelId: string;
+    extraMeta?: Record<string, unknown>;
+  }): Promise<{ messageId?: string }> {
+    const bus = this.deps.sessionMessageBus;
+    if (!bus) {
+      throw new Error("SessionMessageBus 未配置。");
+    }
+    const delivery = await this.resolveOperatorFollowUpDelivery(input.threadId, input.delivery);
+    const result = await bus.sendMessage(this.operatorBusConversationId, {
+      toConversationId: input.threadId,
+      content: input.text,
+      delivery,
+      ...(input.clientCommandId ? { clientCommandId: input.clientCommandId } : {}),
+      meta: {
+        kind: "operator.dispatch_followup",
+        ...(input.jobId ? { jobId: input.jobId } : {}),
+        channelId: input.channelId,
+        assistantId: this.assistantId,
+        ...(input.extraMeta ?? {}),
+      },
+    });
+    if (
+      result.status !== "steered" &&
+      result.status !== "started_turn" &&
+      result.status !== "queued"
+    ) {
+      throw new Error(
+        result.statusReason ||
+          result.error ||
+          `通过消息总线向工作会话投递指令失败（状态：${result.status}）。`,
+      );
+    }
+    return {
+      ...(result.v2MessageId ? { messageId: result.v2MessageId } : {}),
+    };
   }
 
   private getProjectScopeMode(): AssistantProjectScopeMode {
@@ -2867,6 +3042,19 @@ export class OperatorHost {
         .filter(Boolean)
         .join(" ");
 
+      await this.recordOperatorBusMessage({
+        fromThreadId: threadId,
+        content: progressLine,
+        meta: {
+          kind: "operator.progress",
+          jobId: activeJob.id,
+          channelId: activeJob.originChannelId,
+          assistantId: this.assistantId,
+          ...(stage ? { stage } : {}),
+          ...(percent !== undefined ? { percent } : {}),
+        },
+      });
+
       const updatedJob = this.store.saveDispatchJob({
         ...activeJob,
         progressText: progressLine,
@@ -3068,6 +3256,24 @@ export class OperatorHost {
         this.notifyChanged();
       }
 
+      await this.recordOperatorBusMessage({
+        fromThreadId: threadId,
+        content: [
+          `[请示 ${questionId}${urgency === "high" ? " · 高优" : ""}] ${question}`,
+          options.length > 0 ? `可选方案：${options.join(" / ")}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        meta: {
+          kind: "operator.ask_owner",
+          ...(activeJob ? { jobId: activeJob.id } : {}),
+          channelId: sent.channelId,
+          assistantId: this.assistantId,
+          questionId,
+          urgency,
+        },
+      });
+
       return {
         sent: true,
         questionId,
@@ -3230,6 +3436,32 @@ export class OperatorHost {
           });
         }
       }
+
+      const deliverySummary =
+        currentJob?.principalId === OWNER_PRINCIPAL_ID
+          ? technicalSummary
+          : externalReplySuggestion || technicalSummary;
+      const deliveryContent =
+        artifactPaths.length > 0
+          ? `${deliverySummary}\n\n产物路径：\n${artifactPaths.map((p) => `- ${p}`).join("\n")}`
+          : deliverySummary;
+      const busJobId = currentJob?.id ?? proposalJob?.id;
+      const busChannelId =
+        currentJob?.originChannelId ?? proposalJob?.originChannelId ?? this.defaultFeishuChannelId;
+      await this.recordOperatorBusMessage({
+        fromThreadId: threadId,
+        content: deliveryContent,
+        meta: {
+          kind: "operator.deliver",
+          ...(busJobId ? { jobId: busJobId } : {}),
+          channelId: busChannelId,
+          assistantId: this.assistantId,
+          autoArchivedCount: autoArchivedMemories.length,
+          pendingProposalCount: pendingOwnerProposals.length,
+          rejectedProposalCount: rejectedProposals.length,
+          docWriteProposalsCount: docWriteProposals.length,
+        },
+      });
 
       this.notifyChanged();
       return {
@@ -5903,14 +6135,14 @@ export class OperatorHost {
     if (!pending) {
       throw new Error(`该请示（${questionId}）不存在或已回复完成。`);
     }
-    if (!this.deps.projectDispatch?.sendToProjectThread) {
-      throw new Error("项目调度桥接未配置，无法将回复转交工作会话。");
-    }
-
-    await this.deps.projectDispatch.sendToProjectThread({
+    const text = `[主人回复请示 ${pending.id}]\n原问题：${pending.question}\n主人指示：${answer}`;
+    await this.sendFollowUpViaBus({
       threadId: pending.threadId,
-      text: `[主人回复请示 ${pending.id}]\n原问题：${pending.question}\n主人指示：${answer}`,
-      clientCommandId: `op-owner-reply-${pending.id}-${Date.now()}`,
+      text,
+      clientCommandId: `op-owner-reply-${pending.id}`,
+      ...(pending.jobId ? { jobId: pending.jobId } : {}),
+      channelId: pending.channelId,
+      extraMeta: { questionId: pending.id },
     });
 
     this.pendingOwnerQuestions.delete(questionId);

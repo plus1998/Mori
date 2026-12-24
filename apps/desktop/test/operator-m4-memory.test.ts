@@ -864,7 +864,6 @@ describe("Mem0 OSS assistant memory", () => {
           title: "修复回调幂等",
           status: "running",
         }),
-        sendToProjectThread: async () => ({ messageId: "m_sent" }),
         getThreadSnapshot: () => ({
           id: "thr_work_1",
           workspacePath: "/work/pay",

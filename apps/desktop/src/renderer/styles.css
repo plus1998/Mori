@@ -14524,6 +14524,299 @@ button.default-agent-option:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.run-log-user-prompt-origin--session {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  color: var(--text-secondary);
+}
+
+.run-log-user-prompt-origin-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.run-log-user-prompt-origin-link:hover,
+.run-log-user-prompt-origin-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.run-log-user-prompt-origin-title {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.run-log-user-prompt-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  color: var(--text-secondary);
+}
+
+.run-log-user-prompt-origin-badge.is-steer {
+  background: color-mix(in srgb, #3b82f6 18%, transparent);
+  color: #60a5fa;
+}
+
+.run-log-user-prompt-origin-badge.is-queue {
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  color: #fbbf24;
+}
+
+.activity-header-session-mute {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.activity-header-session-mute:hover:not(:disabled),
+.activity-header-session-mute:focus-visible {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+
+.activity-header-session-mute.is-muted {
+  border-color: color-mix(in srgb, #f59e0b 40%, transparent);
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #f59e0b;
+}
+
+.activity-header-session-mute:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.session-message-circuit-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin: 0 16px 8px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, #ef4444 38%, var(--border-subtle));
+  border-radius: 12px;
+  background: color-mix(in srgb, #ef4444 10%, var(--bg-elevated));
+  color: var(--text-primary);
+}
+
+.session-message-circuit-banner-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.session-message-circuit-banner-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  color: #f87171;
+}
+
+.session-message-circuit-banner-copy {
+  min-width: 0;
+}
+
+.session-message-circuit-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.session-message-circuit-banner-desc {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.session-message-circuit-banner-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-message-circuit-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.session-message-circuit-action.is-primary {
+  border-color: color-mix(in srgb, #ef4444 45%, transparent);
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.session-message-circuit-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.session-message-circuit-banner-peers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.session-message-circuit-peer-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #ef4444 14%, var(--bg-elevated));
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.session-message-tool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+}
+
+.session-message-tool-card-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-message-tool-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.session-message-tool-status-badge.is-success {
+  background: color-mix(in srgb, #10b981 18%, transparent);
+  color: #34d399;
+}
+
+.session-message-tool-status-badge.is-warning {
+  background: color-mix(in srgb, #f59e0b 18%, transparent);
+  color: #fbbf24;
+}
+
+.session-message-tool-status-badge.is-danger {
+  background: color-mix(in srgb, #ef4444 18%, transparent);
+  color: #f87171;
+}
+
+.session-message-tool-status-badge.is-neutral {
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  color: var(--text-secondary);
+}
+
+.session-message-tool-open-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.session-message-tool-open-link:hover,
+.session-message-tool-open-link:focus-visible {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.session-message-tool-card-reason {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.session-message-batch-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.session-message-batch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
+}
+
+.session-message-batch-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.session-message-batch-section-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .run-log-user-prompt-bubble {
   overflow: hidden;
   border-radius: 16px;

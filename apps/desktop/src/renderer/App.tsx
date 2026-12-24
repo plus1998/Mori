@@ -297,6 +297,7 @@ import {
   type SkillInfo,
   type SkillLayout,
 } from "../shared/skills";
+import type { SessionMessageControlState } from "../shared/session-messaging";
 import type { SshBookmarkView } from "../shared/ssh-bookmarks";
 import { appendSupabaseSelfHostDraft } from "./supabase-self-host-draft";
 import { isContinuableThreadStatus } from "../shared/thread-continuation";
@@ -328,7 +329,12 @@ import { parseTtsTaskTabId, type TtsArtifact, type TtsSettingsSnapshot, ttsTaskT
 import type { WebChatItem, WebChatListView } from "../shared/web-chat-list";
 import { defaultWebChatListSnapshot, mergeWebChatList } from "../shared/web-chat-list";
 import { ActivityHeaderProjectInfo } from "./ActivityHeaderProjectInfo";
-import { buildConversationV2OnlyProjection } from "./ActivityLogView";
+import {
+  buildConversationV2OnlyProjection,
+  isSessionMessageCircuitActive,
+  SessionMessageCircuitBanner,
+  SessionMessageMuteToggle,
+} from "./ActivityLogView";
 import { AppMessage, useAppMessage } from "./AppMessage";
 import { AsrMicButton, AsrVoiceComposer, isAsrComposerConfigured, useAsrRecorder } from "./AsrRecorder";
 import { resolveActivityUserMessageActiveAnchorId } from "./activity-user-message-nav";
@@ -2661,6 +2667,9 @@ function App() {
   /** 已入队过的画廊项（按 key 去重，保证每次工具调用只触发一次悬浮窗）。 */
   const imageGalleryEnqueuedRef = useRef<Set<string>>(new Set());
   const activeThreadIdRef = useRef<string | undefined>(undefined);
+  const [sessionMessageControl, setSessionMessageControl] = useState<SessionMessageControlState | null>(null);
+  const [sessionMessageControlBusy, setSessionMessageControlBusy] = useState(false);
+  const [dismissedSessionCircuitKey, setDismissedSessionCircuitKey] = useState<string | null>(null);
 
   const enqueueImageGalleryItems = useCallback((items: ImageGalleryQueueItem[]) => {
     const fresh = items.filter((item) =>
@@ -4557,6 +4566,124 @@ function App() {
       }
     });
   }, [enqueueImageGalleryItems]);
+
+  useEffect(() => {
+    const threadId = activeThread?.id;
+    const api = window.eco;
+    if (!threadId || !api?.sessionMessaging) {
+      setSessionMessageControl(null);
+      return;
+    }
+    let cancelled = false;
+    setSessionMessageControl((current) =>
+      current?.conversationId === threadId ? current : null,
+    );
+    void api.sessionMessaging
+      .getControl(threadId)
+      .then((control) => {
+        if (!cancelled && activeThreadIdRef.current === threadId) {
+          setSessionMessageControl(control);
+        }
+      })
+      .catch((caught) => {
+        if (!cancelled && activeThreadIdRef.current === threadId) {
+          showAppMessageError(errorMessage(caught));
+        }
+      });
+    const unsubscribe =
+      typeof api.onSessionMessagingChanged === "function"
+        ? api.onSessionMessagingChanged((event) => {
+            if (event.conversationId !== threadId) return;
+            if (event.kind === "control" && event.control) {
+              setSessionMessageControl(event.control);
+            }
+          })
+        : undefined;
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [activeThread?.id, showAppMessageError]);
+
+  const activeSessionMessageControl =
+    activeThread && sessionMessageControl?.conversationId === activeThread.id
+      ? sessionMessageControl
+      : null;
+
+  useEffect(() => {
+    const threadId = activeSessionMessageControl?.conversationId;
+    const until = activeSessionMessageControl?.circuitOpenUntil;
+    const api = window.eco?.sessionMessaging;
+    if (!threadId || !until || !api || !activeSessionMessageControl.circuitOpen) return;
+    const untilMs = Date.parse(until);
+    if (!Number.isFinite(untilMs)) return;
+    const delayMs = Math.max(50, untilMs - Date.now() + 100);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void api
+        .getControl(threadId)
+        .then((next) => {
+          if (!cancelled && activeThreadIdRef.current === threadId) {
+            setSessionMessageControl(next);
+          }
+        })
+        .catch(() => undefined);
+    }, delayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeSessionMessageControl?.conversationId,
+    activeSessionMessageControl?.circuitOpen,
+    activeSessionMessageControl?.circuitOpenUntil,
+  ]);
+
+  const activeSessionCircuitKey =
+    activeSessionMessageControl && activeSessionMessageControl.circuitOpen
+      ? `${activeSessionMessageControl.conversationId}:${activeSessionMessageControl.circuitOpenUntil ?? "open"}`
+      : null;
+
+  const setActiveSessionMessageMuted = useCallback(
+    async (muted: boolean, dismissCircuitBanner = false) => {
+      const threadId = activeThread?.id;
+      const api = window.eco?.sessionMessaging;
+      if (!threadId || !api || sessionMessageControlBusy) return;
+      setSessionMessageControlBusy(true);
+      try {
+        const next = await api.setMuted(threadId, muted);
+        if (activeThreadIdRef.current === threadId) {
+          setSessionMessageControl(next);
+          if (dismissCircuitBanner && muted && next.circuitOpen) {
+            setDismissedSessionCircuitKey(`${threadId}:${next.circuitOpenUntil ?? "open"}`);
+          }
+        }
+      } catch (caught) {
+        showAppMessageError(errorMessage(caught));
+      } finally {
+        setSessionMessageControlBusy(false);
+      }
+    },
+    [activeThread?.id, sessionMessageControlBusy, showAppMessageError],
+  );
+
+  const resetActiveSessionMessageCircuit = useCallback(async () => {
+    const threadId = activeThread?.id;
+    const api = window.eco?.sessionMessaging;
+    if (!threadId || !api || sessionMessageControlBusy) return;
+    setSessionMessageControlBusy(true);
+    try {
+      const next = await api.resetCircuit(threadId);
+      if (activeThreadIdRef.current === threadId) {
+        setSessionMessageControl(next);
+        setDismissedSessionCircuitKey(null);
+      }
+    } catch (caught) {
+      showAppMessageError(errorMessage(caught));
+    } finally {
+      setSessionMessageControlBusy(false);
+    }
+  }, [activeThread?.id, sessionMessageControlBusy, showAppMessageError]);
 
   useEffect(() => {
     if (!window.eco?.onImageDisplayArtifactChanged) return;
@@ -16678,6 +16805,15 @@ function App() {
                         onWechatFollowChange={updateThreadWechatFollow}
                         onOpenSettings={() => openVoiceSettings("readAloud")}
                       />
+                      {activeSessionMessageControl ? (
+                        <SessionMessageMuteToggle
+                          muted={activeSessionMessageControl.muted}
+                          busy={sessionMessageControlBusy}
+                          onToggle={() =>
+                            void setActiveSessionMessageMuted(!activeSessionMessageControl.muted)
+                          }
+                        />
+                      ) : null}
                       {(usesChatGptLogin(activeThread)
                         ? (activeThread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP
                         : activeThread.runtimeConfig?.auxiliaryModel) && canRegenerateThreadTitle(
@@ -16801,6 +16937,17 @@ function App() {
                   </div>
                 ) : (
                   <div className="codex-feed-stack">
+                    {activeThread &&
+                    activeSessionMessageControl &&
+                    activeSessionCircuitKey !== dismissedSessionCircuitKey &&
+                    isSessionMessageCircuitActive(activeSessionMessageControl) ? (
+                      <SessionMessageCircuitBanner
+                        control={activeSessionMessageControl}
+                        busy={sessionMessageControlBusy}
+                        onResume={() => void resetActiveSessionMessageCircuit()}
+                        onKeepMuted={() => void setActiveSessionMessageMuted(true, true)}
+                      />
+                    ) : null}
                     {activeThread && <ThreadShares key={activeThread.id} threadId={activeThread.id}/>}
                     {activeThread ? <PlanExecutionLinks threadId={activeThread.id} excludePlanId={showPlanApproval ? pendingPlan?.referenceId : undefined} onNavigate={threadId => void navigatePlanConversation(threadId)} /> : null}
                     <div
@@ -16876,6 +17023,7 @@ function App() {
                                   onOpenImageGenerationTool={openImageGenerationTool}
                                   onOpenImageDisplayTool={openImageDisplayTool}
                                   onOpenImageDisplayArtifact={openImageDisplayArtifact}
+                                  onOpenConversation={(threadId) => void navigatePlanConversation(threadId)}
                                   onLoadProjectionDetail={loadConversationV2ProjectionDetail}
                                   thinkingDisplayMode={thinkingDisplayPreferences.mode}
                                   {...(activeSubagentTimings && {

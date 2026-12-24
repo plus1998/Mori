@@ -104,16 +104,42 @@ describe("M2/M3 Resilience, Bidirectional Ask-Owner & Desktop Takeover Loops", (
         adapter = new MockAdapter(cfg.channelId);
         return adapter;
       },
+      sessionMessageBus: {
+        sendMessage: async (from, args) => {
+          if (args.delivery !== "log_only") {
+            injectedMessages.push({ threadId: args.toConversationId, text: args.content });
+          }
+          const now = new Date().toISOString();
+          const status = args.delivery === "log_only" ? "logged_only" : "started_turn";
+          const busMessageId = `smsg_test_${injectedMessages.length}`;
+          return {
+            busMessageId,
+            fromConversationId: from,
+            toConversationId: args.toConversationId,
+            delivery: args.delivery,
+            status,
+            v2MessageId: `msg_${injectedMessages.length}`,
+            record: {
+              busMessageId,
+              fromConversationId: from,
+              fromTitle: from,
+              toConversationId: args.toConversationId,
+              toTitle: args.toConversationId,
+              delivery: args.delivery,
+              body: args.content,
+              status,
+              createdAt: now,
+              updatedAt: now,
+            },
+          };
+        },
+      },
       projectDispatch: {
         startProjectThread: async ({ workspacePath }) => ({
           threadId: `thr_${path.basename(workspacePath)}`,
           title: `Task ${path.basename(workspacePath)}`,
           status: "running",
         }),
-        sendToProjectThread: async ({ threadId, text }) => {
-          injectedMessages.push({ threadId, text });
-          return { messageId: `msg_${injectedMessages.length}` };
-        },
         cancelProjectThread: async (threadId) => {
           cancelledThreads.push(threadId);
         },
@@ -249,7 +275,6 @@ describe("M2/M3 Resilience, Bidirectional Ask-Owner & Desktop Takeover Loops", (
           title: "Run",
           status: "running",
         }),
-        sendToProjectThread: async () => ({ messageId: "m1" }),
         getThreadSnapshot: () => undefined,
       },
     });

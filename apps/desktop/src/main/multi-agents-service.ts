@@ -15,13 +15,35 @@ import { COMPOSER_REFERENCE_PATTERN, parseComposerReference, type ComposerRefere
 import { ACCOUNT_BURST_MS } from "./recommended-account-resolver";
 import { MultiAgentsWorkspace } from "./multi-agents-workspace";
 
+export type MultiAgentsMessageKind =
+  | "multi_agents.report"
+  | "multi_agents.retry"
+  | "multi_agents.summary";
+
+export interface MultiAgentsMessageMeta {
+  kind: MultiAgentsMessageKind;
+  runId: string;
+  taskId?: string;
+  memberId?: string;
+}
+
+export interface MultiAgentsSessionMessageRequest {
+  fromConversationId: string;
+  toConversationId: string;
+  clientCommandId: string;
+  text: string;
+  delivery: "queue" | "log_only";
+  meta: MultiAgentsMessageMeta;
+}
+
 interface Host {
   recommendAntigravity(modelId: string, accountLoads: ReadonlyMap<string, number>): Promise<{ accountId: string; generation: string }>;
   thread(id: string): ThreadSummary | undefined;
   busy(id: string): boolean;
   latestAttempt(id: string): { attemptId: string; status: string } | undefined;
   start(request: ThreadStartRequest, id: string, title: string, baseline: string): Promise<unknown>;
-  resume(threadId: string, prompt: string, requestId: string): Promise<unknown>;
+  resume(threadId: string, prompt: string, requestId: string, meta?: MultiAgentsMessageMeta): Promise<unknown>;
+  recordReport?(request: MultiAgentsSessionMessageRequest): void | Promise<void>;
   cancel(threadId: string): Promise<void>;
   cancelNotifications(threadId: string, runId: string): void;
   changed(threadId: string): void;
@@ -500,6 +522,19 @@ export class MultiAgentsService {
         throw new Error("结果需包含修改内容、测试结果和未解决事项。");
       const attempt = this.host.latestAttempt(threadId);
       if (!attempt || attempt.status !== "running") throw new Error("宿主尚未确认当前成员的运行尝试。");
+      await this.host.recordReport?.({
+        fromConversationId: threadId,
+        toConversationId: run.sourceThreadId,
+        clientCommandId: `${run.id}:${task.id}:report:${attempt.attemptId}`,
+        text: args.result,
+        delivery: "log_only",
+        meta: {
+          kind: "multi_agents.report",
+          runId: run.id,
+          taskId: task.id,
+          memberId: task.memberId,
+        },
+      });
       task.result = args.result;
       task.reported = true;
       task.reportAttemptId = attempt.attemptId;
@@ -777,6 +812,7 @@ export class MultiAgentsService {
       run.sourceThreadId,
       `Multi-Agents ${run.id} 已由用户恢复。请调用 multi_agents_status 检查状态并继续调度或验收。`,
       `${run.id}:resume:${run.revision}`,
+      { kind: "multi_agents.summary", runId: run.id },
     );
     delete run.pendingNotification;
     this.save(run);
@@ -967,6 +1003,12 @@ export class MultiAgentsService {
                   existingThreadId,
                   this.taskPrompt(run, task),
                   `${run.id}:${task.id}:${task.attempt}`,
+                  {
+                    kind: "multi_agents.retry",
+                    runId: run.id,
+                    taskId: task.id,
+                    memberId: task.memberId,
+                  },
                 );
               else {
                 try {
@@ -1028,6 +1070,7 @@ export class MultiAgentsService {
                 run.sourceThreadId,
                 run.pendingNotification.text,
                 run.pendingNotification.id,
+                { kind: "multi_agents.summary", runId: run.id },
               );
               delete run.pendingNotification;
               delete run.message;

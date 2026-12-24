@@ -116,6 +116,17 @@ import { BrowserSelectionService } from "./browser-selection-service";
 import { captureBrowserScreenshotArtifact } from "./browser-screenshot";
 import { authorizeBrowserDownloadAccess } from "./browser-download-approval";
 import { ContextReferenceMcpGateway } from "./context-reference-mcp-gateway";
+import {
+  SessionMessageBus,
+  type SessionThreadInfo,
+} from "./session-message-bus";
+import {
+  GLOBAL_SESSION_MESSAGE_CONTROL_ID,
+  SessionMessageStore,
+  type SessionMessageDirection,
+  toPublicSessionMessageRecord,
+} from "./session-message-store";
+import type { SessionMessagingChangedEvent } from "../shared/session-messaging";
 import { ModelManagementService } from "./model-management-service";
 import { ConversationRecoveryGate } from "./conversation-recovery-gate";
 import { prepareAcceptedConversationV2MessageFinalization } from "./conversation-v2-accepted-finalization";
@@ -672,7 +683,7 @@ import { ActiveRunBillingStateStore } from "./active-run-billing-state";
 import { type ActiveRunRuntimeStateInput, ActiveRunRuntimeStateStore } from "./active-run-runtime-state";
 import { AgentLifecycleService } from "./agent-lifecycle-service";
 import { type AgentOrchestrationStore, createAgentOrchestrationStore } from "./agent-orchestration-store";
-import { MultiAgentsService } from "./multi-agents-service";
+import { type MultiAgentsMessageMeta, MultiAgentsService } from "./multi-agents-service";
 import { MultiAgentsWorkspace } from "./multi-agents-workspace";
 import { MULTI_AGENTS_CHANGED } from "../shared/multi-agents";
 import { mergeAgentRegistrySettings } from "./agent-registry-settings";
@@ -700,6 +711,10 @@ import {
 } from "./application-shutdown-work";
 import { resolveApprovalModelRoute } from "./approval-model-route";
 import { resolveTriageModelRoute } from "./operator-triage-model-route";
+import {
+  OPERATOR_SESSION_ID_PREFIX,
+  operatorSessionIdForAssistant,
+} from "./operator-host";
 import { transcribeAsr } from "./asr-client";
 import { type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
@@ -2036,6 +2051,8 @@ let composerReferenceService: ComposerReferenceService;
 let threadContextHandoffService: ThreadContextHandoffService;
 let browserSelectionService: BrowserSelectionService;
 let contextReferenceGateway: ContextReferenceMcpGateway;
+let sessionMessageStore: SessionMessageStore;
+let sessionMessageBus: SessionMessageBus;
 let modelManagementService: ModelManagementService;
 let integratedWebSearchGateway: IntegratedWebSearchMcpGateway;
 let promptImageFileStore: PromptImageFileStore;
@@ -4632,6 +4649,520 @@ app
       browserTool: (id, action, args, signal, nativeImages) =>
         requireBrowserHost().invokeReferencedBrowserTool(id, action, args, signal, nativeImages),
     });
+    const sessionMessageDb = new todoSqlite.DatabaseSync(dbPath);
+    sessionMessageStore = new SessionMessageStore(sessionMessageDb);
+    const emitSessionMessagingChanged = (event: SessionMessagingChangedEvent): void => {
+      const win = getMainWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.sessionMessagingChanged, event);
+      }
+    };
+    const toSessionThreadInfo = (thread: ThreadSummary): SessionThreadInfo => ({
+      conversationId: thread.id,
+      title: thread.title,
+      workspacePath: thread.workspacePath,
+      projectName: path.basename(thread.workspacePath) || thread.workspacePath,
+      ...(thread.coreKind !== undefined ? { coreKind: thread.coreKind } : {}),
+      updatedAt: thread.updatedAt,
+      ...(thread.runtimeConfig
+        ? {
+            permissionProfile: {
+              sessionMode: thread.runtimeConfig.sessionMode,
+              bashReviewMode: thread.runtimeConfig.bashReviewMode,
+            },
+          }
+        : {}),
+    });
+    const resolveVirtualThreadInfo = (
+      conversationId: string,
+    ): SessionThreadInfo | undefined => {
+      if (conversationId === "eco-multi-agents") {
+        return {
+          conversationId: "eco-multi-agents",
+          title: "Multi-Agents",
+          workspacePath: app.getPath("userData"),
+          projectName: "Multi-Agents",
+          updatedAt: new Date().toISOString(),
+          deliverable: false,
+        };
+      }
+      if (!conversationId.startsWith(OPERATOR_SESSION_ID_PREFIX)) return undefined;
+      const assistantId = conversationId.slice(OPERATOR_SESSION_ID_PREFIX.length).trim();
+      if (!assistantId) return undefined;
+      const profile = moriAssistantManager?.registry
+        .list()
+        .find((item) => item.id === assistantId);
+      if (!profile) return undefined;
+      return {
+        conversationId: operatorSessionIdForAssistant(profile.id),
+        title: profile.name || `Operator (${profile.id})`,
+        workspacePath: profile.kind === "personal" ? assistantWorkspacePath : app.getPath("userData"),
+        projectName: "IM Operator",
+        updatedAt: profile.updatedAt,
+        deliverable: false,
+      };
+    };
+    const getSessionThreadLiveState = (conversationId: string) => {
+      const thread = conversationStore.getThread(conversationId);
+      const busy =
+        activeRunRuntimeState.hasRun(conversationId) ||
+        threadRunPreparations.has(conversationId);
+      if (
+        thread?.status === "awaiting_plan" ||
+        Boolean(conversationStore.getPendingPlan(conversationId))
+      ) {
+        return { busy, awaitingUser: true, awaitingReason: "awaiting_plan" };
+      }
+      if (Boolean(getPendingPlanApprovalForThread(conversationId))) {
+        return { busy, awaitingUser: true, awaitingReason: "pending_plan_approval" };
+      }
+      if (Boolean(getPendingBashApprovalForThread(conversationId))) {
+        return { busy, awaitingUser: true, awaitingReason: "pending_bash_approval" };
+      }
+      const pendingClarification = getPendingClarificationForThread(conversationId);
+      if (pendingClarification) {
+        return {
+          busy,
+          awaitingUser: true,
+          awaitingReason:
+            pendingClarification.delivery === "async"
+              ? "pending_async_question"
+              : "pending_clarification",
+        };
+      }
+      return { busy, awaitingUser: false };
+    };
+    const applyRequestedPermissionProfile = (
+      base: ThreadRuntimeConfig,
+      requested: Record<string, unknown> | undefined,
+    ): ThreadRuntimeConfig => {
+      if (!requested) return base;
+      const next: ThreadRuntimeConfig = { ...base };
+      if (
+        typeof requested.sessionMode === "string" &&
+        (requested.sessionMode === "plan" ||
+          requested.sessionMode === "ask" ||
+          requested.sessionMode === "agent")
+      ) {
+        next.sessionMode = requested.sessionMode;
+      }
+      if (
+        typeof requested.bashReviewMode === "string" &&
+        (requested.bashReviewMode === "always" ||
+          requested.bashReviewMode === "auto" ||
+          requested.bashReviewMode === "allow_all")
+      ) {
+        next.bashReviewMode = requested.bashReviewMode;
+      }
+      return normalizeThreadRuntimeConfig(next);
+    };
+    sessionMessageBus = new SessionMessageBus(sessionMessageStore, {
+      listThreads: () => conversationStore.listProjectThreads().map(toSessionThreadInfo),
+      getThread: (conversationId) => {
+        const thread = conversationStore.getThread(conversationId);
+        if (thread) return toSessionThreadInfo(thread);
+        return resolveVirtualThreadInfo(conversationId);
+      },
+      getThreadLiveState: getSessionThreadLiveState,
+      spawnThread: async (request) => {
+        const callerThread = conversationStore.getThread(request.callerConversationId);
+        if (!callerThread) {
+          throw new Error(`调用方会话不存在：${request.callerConversationId}`);
+        }
+        const resolvedWorkspacePath = path.resolve(request.workspacePath);
+        let workspaceStat: Awaited<ReturnType<typeof fs.stat>>;
+        try {
+          workspaceStat = await fs.stat(resolvedWorkspacePath);
+        } catch {
+          throw new Error(`目标工作区路径不存在：${resolvedWorkspacePath}`);
+        }
+        if (!workspaceStat.isDirectory()) {
+          throw new Error(`目标工作区路径不是目录：${resolvedWorkspacePath}`);
+        }
+        const targetCoreKind = request.coreKind ?? callerThread.coreKind;
+        if (targetCoreKind !== undefined && !isCoreKind(targetCoreKind)) {
+          throw new Error(`不支持的 Harness：${String(request.coreKind)}`);
+        }
+        const callerBaseConfig = callerThread.runtimeConfig
+          ? structuredClone(callerThread.runtimeConfig)
+          : normalizeThreadRuntimeConfig({
+              sessionMode: "plan",
+              bashReviewMode: "always",
+              subagentEnabled: {
+                explore: false,
+                architect: false,
+                coder: false,
+                reviewer: false,
+                tester: false,
+              },
+            });
+        const effectiveCoreKind = targetCoreKind ?? "claude";
+        let inheritedRuntimeConfig: ThreadRuntimeConfig;
+        if (targetCoreKind !== undefined && targetCoreKind !== callerThread.coreKind) {
+          const defaults = buildTaskRuntimeDefaults(effectiveCoreKind, resolvedWorkspacePath);
+          const inheritedSessionMode =
+            effectiveCoreKind === "acp" &&
+            defaults.antigravityAccountId &&
+            callerBaseConfig.sessionMode === "ask"
+              ? "plan"
+              : callerBaseConfig.sessionMode;
+          inheritedRuntimeConfig = normalizeThreadRuntimeConfig({
+            ...defaults,
+            sessionMode: inheritedSessionMode,
+            bashReviewMode: callerBaseConfig.bashReviewMode,
+            subagentEnabled: { ...callerBaseConfig.subagentEnabled },
+          });
+        } else {
+          inheritedRuntimeConfig = callerBaseConfig;
+        }
+        inheritedRuntimeConfig = applyRequestedPermissionProfile(
+          inheritedRuntimeConfig,
+          request.permissionProfile,
+        );
+        const created = await startNewThread(
+          {
+            workspacePath: resolvedWorkspacePath,
+            prompt: request.prompt,
+            ...(targetCoreKind !== undefined ? { coreKind: targetCoreKind } : {}),
+            ...(request.useWorktree ? { developmentMode: "isolated" } : {}),
+            runtimeConfig: inheritedRuntimeConfig,
+          },
+          {
+            ...(request.title !== undefined ? { title: request.title } : {}),
+          },
+        );
+        const startedMessageId = conversationStore
+          .conversationV2()
+          .listUserMessages(created.thread.id)[0]?.messageId;
+        return {
+          conversationId: created.thread.id,
+          title: created.thread.title,
+          workspacePath: created.thread.workspacePath,
+          projectName: path.basename(created.thread.workspacePath) || created.thread.workspacePath,
+          ...(created.thread.coreKind !== undefined ? { coreKind: created.thread.coreKind } : {}),
+          status: created.thread.status,
+          ...(startedMessageId ? { startedMessageId } : {}),
+          updatedAt: created.thread.updatedAt,
+        };
+      },
+      deliverToThread: async (request) => {
+        const thread = conversationStore.getThread(request.conversationId);
+        if (!thread) {
+          return { status: "failed", reason: `目标会话不存在：${request.conversationId}` };
+        }
+
+        if (request.origin.metaKind === "multi_agents.retry") {
+          const metaRunId =
+            typeof request.meta?.runId === "string" ? request.meta.runId : undefined;
+          const metaTaskId =
+            typeof request.meta?.taskId === "string" ? request.meta.taskId : undefined;
+          const memberRun = metaRunId
+            ? multiAgentsService.runs().find((run) => run.id === metaRunId)
+            : multiAgentsService
+                .forThread(thread.id)
+                .find((run) => run.tasks.some((task) => task.threadId === thread.id));
+          if (!memberRun) {
+            return { status: "failed", reason: "未找到对应的 Multi-Agents 运行记录，无法返工。" };
+          }
+          if (activeRunRuntimeState.hasRun(thread.id) || threadRunPreparations.has(thread.id)) {
+            return { status: "failed", reason: "成员仍在运行，请等待本次执行结束再返工。" };
+          }
+          if (thread.status === "awaiting_plan") {
+            return { status: "failed", reason: "成员有待批准计划，请先打开成员会话处理。" };
+          }
+          const hasBinding =
+            thread.coreKind === "claude"
+              ? Boolean(conversationStore.getSdkSession(thread.id)?.sessionId)
+              : Boolean(conversationStore.getThreadCoreSession(thread.id)?.externalSessionId);
+          if (!hasBinding) {
+            return {
+              status: "failed",
+              reason: "成员的 Harness 会话绑定缺失，无法确认在原会话返工。请打开成员会话检查。",
+            };
+          }
+          const memberTask = metaTaskId
+            ? memberRun.tasks.find((task) => task.id === metaTaskId && task.threadId === thread.id)
+            : memberRun.tasks.find((task) => task.threadId === thread.id);
+          if (!memberTask) {
+            return { status: "failed", reason: "未找到对应的成员任务，无法在原会话返工。" };
+          }
+          const member = memberRun.config.members.find((m) => m.id === memberTask.memberId);
+          if (!member) {
+            return { status: "failed", reason: "未找到对应的成员配置，无法在原会话返工。" };
+          }
+          const accepted = conversationStore.conversationV2().sendMessage({
+            principalId: "eco-session-bus",
+            conversationId: thread.id,
+            clientCommandId: request.clientCommandId,
+            text: request.text,
+            origin: request.origin,
+          });
+          try {
+            await startThreadContinuation({
+              threadId: thread.id,
+              prompt: request.text,
+              runtimeConfigInput: member.runtimeConfig,
+              v2AcceptedMessageIds: [accepted.messageId],
+              allowWhileQueuePaused: true,
+              requireResumeForInterrupted: true,
+            });
+            return {
+              status: "started_turn",
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+            };
+          } catch (error) {
+            const reason = errorMessage(error);
+            failAcceptedV2Messages(thread.id, [accepted.messageId], reason);
+            return {
+              status: "failed",
+              reason,
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+            };
+          }
+        }
+
+        const liveState = getSessionThreadLiveState(thread.id);
+        const isActiveOrWaiting =
+          liveState.busy ||
+          liveState.awaitingUser ||
+          contextMonitor.isCompactInFlight(thread.id) ||
+          thread.status === "running" ||
+          thread.status === "queued" ||
+          thread.status === "awaiting_plan";
+
+        if (!isActiveOrWaiting) {
+          const accepted = conversationStore.conversationV2().sendMessage({
+            principalId: "eco-session-bus",
+            conversationId: thread.id,
+            clientCommandId: request.clientCommandId,
+            text: request.text,
+            origin: request.origin,
+          });
+          try {
+            const scheduled = await scheduleAcceptedConversationMessage({
+              ...accepted,
+              text: request.text,
+            });
+            if (scheduled.state === "unknown") {
+              return {
+                status: "failed",
+                reason: scheduled.message ?? "跨会话消息投递未确认。",
+                v2MessageId: accepted.messageId,
+                turnId: accepted.turnId,
+                ...(scheduled.followUpId ? { followUpId: scheduled.followUpId } : {}),
+              };
+            }
+            if (scheduled.followUpId) {
+              return {
+                status: "queued",
+                ...(request.delivery === "steer"
+                  ? { reason: scheduled.message ?? "目标会话在投递瞬间进入排队窗口，消息已入队等待执行。" }
+                  : {}),
+                v2MessageId: accepted.messageId,
+                turnId: accepted.turnId,
+                followUpId: scheduled.followUpId,
+              };
+            }
+            return {
+              status: "started_turn",
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+            };
+          } catch (error) {
+            return {
+              status: "failed",
+              reason: errorMessage(error),
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+            };
+          }
+        }
+
+        if (!threadAcceptsLiveFollowUp(thread.id, thread.status)) {
+          return {
+            status: "failed",
+            reason: "目标会话当前不接受排队或注入消息。",
+          };
+        }
+
+        const accepted = conversationStore.conversationV2().sendMessage({
+          principalId: "eco-session-bus",
+          conversationId: thread.id,
+          clientCommandId: request.clientCommandId,
+          text: request.text,
+          origin: request.origin,
+        });
+
+        const existingFollowUp = conversationStore
+          .listThreadFollowUps(thread.id)
+          .find((candidate) => candidate.conversationMessageId === accepted.messageId);
+        if (existingFollowUp) {
+          if (existingFollowUp.status === "delivered" || existingFollowUp.status === "applied") {
+            return {
+              status: "steered",
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+              followUpId: existingFollowUp.id,
+            };
+          }
+          if (
+            existingFollowUp.status === "failed" ||
+            existingFollowUp.status === "cancelled" ||
+            existingFollowUp.status === "superseded"
+          ) {
+            return {
+              status: "failed",
+              reason:
+                existingFollowUp.error ?? `跨会话消息未投递（${existingFollowUp.status}）。`,
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+              followUpId: existingFollowUp.id,
+            };
+          }
+          return {
+            status: "queued",
+            ...(request.delivery === "steer"
+              ? { reason: "目标会话已有同请求排队记录，等待本轮结束后执行。" }
+              : {}),
+            v2MessageId: accepted.messageId,
+            turnId: accepted.turnId,
+            followUpId: existingFollowUp.id,
+          };
+        }
+
+        const compactInFlight = contextMonitor.isCompactInFlight(thread.id);
+        const queuePaused = Boolean(thread.followUpQueuePaused);
+        const useInterruptSteer =
+          request.delivery === "steer" &&
+          !compactInFlight &&
+          !queuePaused &&
+          coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId);
+
+        const followUp = conversationStore.enqueueThreadFollowUp({
+          threadId: thread.id,
+          prompt: request.text,
+          conversationMessageId: accepted.messageId,
+          ...(useInterruptSteer ? { priority: "escalated" as const } : {}),
+          deliveryMode: useInterruptSteer ? "interrupt_resume" : "queued",
+          ...resolveThreadFollowUpEnqueueMetadata(thread.id),
+        });
+        if (request.delivery === "queue" || compactInFlight || queuePaused) {
+          emitThreadFollowUpEvent(
+            followUp,
+            "thread.follow_up.queued",
+            formatFollowUpQueuedMessage(followUp),
+          );
+          const steerQueueReason =
+            request.delivery === "steer"
+              ? compactInFlight
+                ? "目标会话正在压缩上下文，无法实时 steer，消息已排队等待压缩完成后执行。"
+                : "目标会话的跟进队列已暂停，无法实时 steer，消息已排队。"
+              : undefined;
+          return {
+            status: "queued",
+            ...(steerQueueReason ? { reason: steerQueueReason } : {}),
+            v2MessageId: accepted.messageId,
+            turnId: accepted.turnId,
+            followUpId: followUp.id,
+          };
+        }
+
+        if (useInterruptSteer) {
+          const settled = await deliverEscalatedThreadFollowUp(thread, followUp);
+          if (settled.status === "delivered" || settled.status === "applied") {
+            return {
+              status: "steered",
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+              followUpId: settled.id,
+            };
+          }
+          if (settled.status === "queued") {
+            emitThreadFollowUpEvent(
+              settled,
+              "thread.follow_up.queued",
+              formatFollowUpQueuedMessage(settled),
+            );
+            return {
+              status: "queued",
+              reason: settled.error
+                ? `目标会话当前未能中断并 steer（${settled.error}），消息已排队等待本轮结束后执行。`
+                : "目标会话当前处于不可中断 steer 窗口，消息已排队等待本轮结束后执行。",
+              v2MessageId: accepted.messageId,
+              turnId: accepted.turnId,
+              followUpId: settled.id,
+            };
+          }
+          const reason = settled.error ?? `跨会话消息未投递（${settled.status}）。`;
+          failAcceptedV2Messages(thread.id, [accepted.messageId], reason);
+          return {
+            status: "failed",
+            reason,
+            v2MessageId: accepted.messageId,
+            turnId: accepted.turnId,
+            followUpId: settled.id,
+          };
+        }
+
+        const midTurnResult = await tryDeliverFollowUpViaMidTurn(thread, followUp);
+        const settled =
+          midTurnResult ?? conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
+        if (settled.status === "delivered" || settled.status === "applied") {
+          return {
+            status: "steered",
+            v2MessageId: accepted.messageId,
+            turnId: accepted.turnId,
+            followUpId: settled.id,
+          };
+        }
+        if (settled.status === "queued") {
+          emitThreadFollowUpEvent(
+            settled,
+            "thread.follow_up.queued",
+            formatFollowUpQueuedMessage(settled),
+          );
+          if (!activeRunRuntimeState.hasRun(thread.id) && !threadRunPreparations.has(thread.id)) {
+            void drainQueuedThreadFollowUpsAfterRun(thread.id);
+          }
+          return {
+            status: "queued",
+            reason: settled.error
+              ? `目标会话当前未能实时 mid-turn steer（${settled.error}），消息已排队等待本轮结束后执行。`
+              : "目标会话当前处于不可 mid-turn 注入窗口，消息已排队等待本轮结束后执行。",
+            v2MessageId: accepted.messageId,
+            turnId: accepted.turnId,
+            followUpId: settled.id,
+          };
+        }
+        const reason = settled.error ?? `跨会话消息未投递（${settled.status}）。`;
+        failAcceptedV2Messages(thread.id, [accepted.messageId], reason);
+        return {
+          status: "failed",
+          reason,
+          v2MessageId: accepted.messageId,
+          turnId: accepted.turnId,
+          followUpId: settled.id,
+        };
+      },
+      notifyChanged: emitSessionMessagingChanged,
+    });
+    const unsubscribeMultiAgentsBus = sessionMessageBus.onMessage((message) => {
+      if (
+        message.metaKind === "multi_agents.report" ||
+        message.metaKind === "multi_agents.retry" ||
+        message.metaKind === "multi_agents.summary"
+      ) {
+        desktopEventCenter.publishThreadLiveEvent({
+          threadId: message.toConversationId,
+          type: MULTI_AGENTS_CHANGED,
+          message: "",
+          role: "system",
+          stream: false,
+        });
+      }
+    });
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
       recommendAntigravity: async (modelId, accountLoads) => {
         const { selected, skipped } = await recommendAntigravityAccount(
@@ -4648,23 +5179,75 @@ app
       busy: id => activeRunRuntimeState.hasRun(id) || threadRunPreparations.has(id),
       latestAttempt: id => conversationStore.listRunAttempts(id).at(-1),
       start: (request, threadId, title, baseline) => startNewThread(request, { threadId, title, multiAgentsBaseline: baseline }),
-      resume: async (conversationId, text, clientCommandId) => {
-        const memberRun = multiAgentsService.forThread(conversationId).find(run => run.tasks.some(task => task.threadId === conversationId));
+      recordReport: async (request) => {
+        await sessionMessageBus.sendMessage(request.fromConversationId, {
+          toConversationId: request.toConversationId,
+          content: request.text,
+          delivery: "log_only",
+          clientCommandId: request.clientCommandId,
+          meta: { ...request.meta },
+        });
+      },
+      resume: async (conversationId, text, clientCommandId, meta) => {
+        const memberRun = meta?.kind === "multi_agents.summary"
+          ? undefined
+          : meta?.kind === "multi_agents.retry"
+            ? multiAgentsService.runs().find(run => run.id === meta.runId)
+            : multiAgentsService.forThread(conversationId).find(run => run.tasks.some(task => task.threadId === conversationId));
         if (memberRun) {
-          if (activeRunRuntimeState.hasRun(conversationId) || threadRunPreparations.has(conversationId)) throw new Error("成员仍在运行，请等待本次执行结束再返工。");
-          const thread = conversationStore.getThread(conversationId);
-          if (thread?.status === "awaiting_plan") throw new Error("成员有待批准计划，请先打开成员会话处理。");
-          const hasBinding = thread?.coreKind === "claude" ? Boolean(conversationStore.getSdkSession(conversationId)?.sessionId) : Boolean(conversationStore.getThreadCoreSession(conversationId)?.externalSessionId);
-          if (!hasBinding) throw new Error("成员的 Harness 会话绑定缺失，无法确认在原会话返工。请打开成员会话检查。");
-          const memberTask = memberRun.tasks.find(task => task.threadId === conversationId)!;
-          const member = memberRun.config.members.find(member => member.id === memberTask.memberId)!;
-          const accepted = conversationStore.conversationV2().sendMessage({ principalId: "eco-multi-agents", conversationId, clientCommandId, text });
-          return startThreadContinuation({ threadId: conversationId, prompt: text, runtimeConfigInput: member.runtimeConfig, v2AcceptedMessageIds: [accepted.messageId], allowWhileQueuePaused: true, requireResumeForInterrupted: true });
+          const memberTask = meta?.taskId
+            ? memberRun.tasks.find(task => task.id === meta.taskId && task.threadId === conversationId)
+            : memberRun.tasks.find(task => task.threadId === conversationId);
+          if (!memberTask) throw new Error("未找到对应的成员任务，无法在原会话返工。");
+          const messageMeta: MultiAgentsMessageMeta = meta ?? {
+            kind: "multi_agents.retry",
+            runId: memberRun.id,
+            taskId: memberTask.id,
+            memberId: memberTask.memberId,
+          };
+          const result = await sessionMessageBus.sendMessage(memberRun.sourceThreadId, {
+            toConversationId: conversationId,
+            content: text,
+            delivery: "queue",
+            clientCommandId,
+            meta: { ...messageMeta },
+          });
+          if (
+            result.status !== "started_turn" &&
+            result.status !== "queued" &&
+            result.status !== "steered"
+          ) {
+            throw new Error(
+              result.statusReason ||
+                result.error ||
+                `成员返工消息未投递（状态：${result.status}）。`,
+            );
+          }
+          return result;
         }
-        const accepted = conversationStore.conversationV2().sendMessage({ principalId: "eco-multi-agents", conversationId, clientCommandId, text });
-        const delivery = await scheduleAcceptedConversationMessage({ ...accepted, text });
-        if (delivery.state === "unknown") throw new Error(delivery.message || "主代理消息投递未确认，请检查会话后手动恢复。");
-        return accepted;
+        const messageMeta: MultiAgentsMessageMeta = meta ?? {
+          kind: "multi_agents.summary",
+          runId: clientCommandId.split(":")[0] || "unknown",
+        };
+        const result = await sessionMessageBus.sendMessage("eco-multi-agents", {
+          toConversationId: conversationId,
+          content: text,
+          delivery: "queue",
+          clientCommandId,
+          meta: { ...messageMeta },
+        });
+        if (
+          result.status !== "started_turn" &&
+          result.status !== "queued" &&
+          result.status !== "steered"
+        ) {
+          throw new Error(
+            result.statusReason ||
+              result.error ||
+              "主代理消息投递未确认，请检查会话后手动恢复。",
+          );
+        }
+        return result;
       },
       cancel: async id => {
         const thread = conversationStore.getThread(id);
@@ -4681,6 +5264,8 @@ app
         if (!queued.length) return;
         const v2 = conversationStore.conversationV2();
         const messageIds = new Set([
+          ...v2.listMessageIdsByCommandPrefix(threadId, "eco-session-bus", `${runId}:results:`),
+          ...v2.listMessageIdsByCommandPrefix(threadId, "eco-session-bus", `${runId}:resume:`),
           ...v2.listMessageIdsByCommandPrefix(threadId, "eco-multi-agents", `${runId}:results:`),
           ...v2.listMessageIdsByCommandPrefix(threadId, "eco-multi-agents", `${runId}:resume:`),
         ]);
@@ -4713,8 +5298,95 @@ app
       },
     });
     multiAgentsService.start();
-    app.once("will-quit", () => multiAgentsService.close());
-    contextReferenceGateway = new ContextReferenceMcpGateway(composerReferenceService, multiAgentsService);
+    app.once("will-quit", () => {
+      unsubscribeMultiAgentsBus();
+      multiAgentsService.close();
+      sessionMessageBus.dispose();
+      sessionMessageDb.close();
+    });
+    contextReferenceGateway = new ContextReferenceMcpGateway(
+      composerReferenceService,
+      multiAgentsService,
+      sessionMessageBus,
+    );
+    const assertSessionMessagingSender = (event: Electron.IpcMainInvokeEvent): void => {
+      const fromMain = event.sender === getMainWindow()?.webContents;
+      const fromPanel = getPersonalAssistantHost()?.windows.isPanelSender(event.sender.id);
+      if ((!fromMain && !fromPanel) || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error("仅限桌面主窗口和悬浮助手面板使用跨会话通讯控制。");
+      }
+    };
+    const readSessionMessagingThreadId = (payload: unknown): string => {
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("跨会话通讯请求参数无效。");
+      }
+      const threadId = (payload as Record<string, unknown>).threadId;
+      if (typeof threadId !== "string" || !threadId.trim()) {
+        throw new Error("threadId 必须是非空字符串。");
+      }
+      return threadId.trim();
+    };
+    ipcMain.handle(IPC_CHANNELS.sessionMessagingGetControl, (event, payload) => {
+      assertSessionMessagingSender(event);
+      return sessionMessageBus.getControl(readSessionMessagingThreadId(payload));
+    });
+    ipcMain.handle(IPC_CHANNELS.sessionMessagingSetMuted, (event, payload) => {
+      assertSessionMessagingSender(event);
+      const threadId = readSessionMessagingThreadId(payload);
+      const muted = (payload as Record<string, unknown>).muted;
+      if (typeof muted !== "boolean") {
+        throw new Error("muted 必须是布尔值。");
+      }
+      return threadId === GLOBAL_SESSION_MESSAGE_CONTROL_ID
+        ? sessionMessageBus.setGlobalPaused(muted)
+        : sessionMessageBus.setMuted(threadId, muted);
+    });
+    ipcMain.handle(IPC_CHANNELS.sessionMessagingResetCircuit, (event, payload) => {
+      assertSessionMessagingSender(event);
+      return sessionMessageBus.resetCircuit(readSessionMessagingThreadId(payload));
+    });
+    ipcMain.handle(IPC_CHANNELS.sessionMessagingListForThread, (event, payload) => {
+      assertSessionMessagingSender(event);
+      const threadId = readSessionMessagingThreadId(payload);
+      const record = payload as Record<string, unknown>;
+      const direction = record.direction;
+      if (
+        direction !== undefined &&
+        direction !== "inbox" &&
+        direction !== "outbox" &&
+        direction !== "all"
+      ) {
+        throw new Error("direction 必须是 inbox、outbox 或 all。");
+      }
+      const peerConversationId = record.peerConversationId;
+      if (peerConversationId !== undefined && typeof peerConversationId !== "string") {
+        throw new Error("peerConversationId 必须是字符串。");
+      }
+      const messageId = record.messageId;
+      if (messageId !== undefined && typeof messageId !== "string") {
+        throw new Error("messageId 必须是字符串。");
+      }
+      const beforeCursor = record.beforeCursor;
+      if (beforeCursor !== undefined && typeof beforeCursor !== "string") {
+        throw new Error("beforeCursor 必须是字符串。");
+      }
+      const limit = record.limit;
+      if (limit !== undefined && (typeof limit !== "number" || !Number.isFinite(limit))) {
+        throw new Error("limit 必须是数字。");
+      }
+      const page = sessionMessageBus.listMessages(threadId, {
+        ...(direction !== undefined ? { direction: direction as SessionMessageDirection } : {}),
+        ...(peerConversationId !== undefined ? { peerConversationId } : {}),
+        ...(messageId !== undefined ? { messageId } : {}),
+        ...(beforeCursor !== undefined ? { beforeCursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      return {
+        items: page.items.map(toPublicSessionMessageRecord),
+        hasMore: page.hasMore,
+        ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
+      };
+    });
     const resolveHandoffEndpointAccountLabelSync = (endpoint: ContextHandoffEndpoint): string | undefined => {
       if (endpoint.accountLabel?.trim()) return endpoint.accountLabel.trim();
       if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "antigravity" && endpoint.accountId) {
@@ -10400,7 +11072,7 @@ async function registerIpcHandlers(): Promise<void> {
         `[eco] failed to schedule accepted V2 message (${accepted.conversationId}): ${errorMessage(error)}\n`,
       );
     });
-    if (request.principalId !== "mori-operator" && request.principalId !== "mori-assistant") {
+    if (request.principalId !== "mori-assistant") {
       void moriAssistantManager
         ?.onDesktopTakeover(request.conversationId, "message", request.text)
         .catch((error) => logEcoDiag("mori-operator.desktop-takeover.failed", { error: errorMessage(error) }));
@@ -11592,6 +12264,7 @@ async function registerIpcHandlers(): Promise<void> {
       },
     },
     createOperatorBaseDeps: ({ assistantId }) => ({
+      sessionMessageBus,
       secretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
       desktopProjects: () => desktopProjects ?? [],
       listThreads: () =>
@@ -11838,30 +12511,6 @@ async function registerIpcHandlers(): Promise<void> {
             status: result.thread.status,
             ...(result.thread.message ? { message: result.thread.message } : {}),
             ...(worktreePath ? { worktreePath } : {}),
-          };
-        },
-        sendToProjectThread: async ({ threadId, text, clientCommandId }) => {
-          const response = await desktopEventCenter.handleJsonRpcMessage({
-            jsonrpc: "2.0",
-            id: randomUUID(),
-            method: "eco.invoke",
-            params: {
-              channel: "conversation:send-message",
-              args: [
-                {
-                  principalId: "mori-operator",
-                  clientCommandId,
-                  conversationId: threadId,
-                  text,
-                },
-              ],
-            },
-          });
-          if (!response) throw new Error("向项目会话发送消息未收到回执。");
-          if ("error" in response) throw new Error(response.error.message);
-          const result = (response.result as { result?: { messageId?: string } }).result;
-          return {
-            ...(result?.messageId ? { messageId: result.messageId } : {}),
           };
         },
         cancelProjectThread: async (threadId) => {

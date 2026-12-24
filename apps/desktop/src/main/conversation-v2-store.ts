@@ -8833,9 +8833,21 @@ function optionalPayloadText(value: unknown, field: string): string | undefined 
 function parseMessageOrigin(value: unknown, field: string, stored = false): ConversationMessageOrigin | undefined {
   if (value === undefined) return undefined;
   if (!isConversationMessageOrigin(value)) {
-    throw stored ? integrity(`Stored ${field} is invalid.`) : v2Invalid(`${field} must be a valid scheduled-message origin`);
+    throw stored ? integrity(`Stored ${field} is invalid.`) : v2Invalid(`${field} must be a valid message origin`);
   }
-  return { kind: value.kind, scheduleId: value.scheduleId, name: value.name };
+  if (value.kind === "scheduled_message") {
+    return { kind: value.kind, scheduleId: value.scheduleId, name: value.name };
+  }
+  return {
+    kind: value.kind,
+    busMessageId: value.busMessageId,
+    fromConversationId: value.fromConversationId,
+    fromTitle: value.fromTitle,
+    ...(value.fromProject !== undefined ? { fromProject: value.fromProject } : {}),
+    delivery: value.delivery,
+    ...(value.replyTo !== undefined ? { replyTo: value.replyTo } : {}),
+    ...(value.metaKind !== undefined ? { metaKind: value.metaKind } : {}),
+  };
 }
 
 function optionalPayloadHistoryTarget(

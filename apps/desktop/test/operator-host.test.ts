@@ -2042,7 +2042,6 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
           dispatched++;
           return { threadId: "thr_approved", title: "检查", status: "running" };
         },
-        sendToProjectThread: async () => ({}),
         getThreadSnapshot: () => undefined,
       },
       createFeishuAdapter: cfg => (adapter = new FakeFeishuAdapter(cfg)),
