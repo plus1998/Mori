@@ -265,6 +265,7 @@ export function WorkspaceFileViewer({
         const info = await api.inspectWorkspacePath({ path: fileTarget.path });
         if (requestId !== requestRef.current) return;
         setPathKind(info.kind);
+        if (info.kind === "missing") throw new Error(t("fileViewer.openFailed"));
         if (info.kind === "unsupported") throw new Error(t("fileViewer.unsupportedPath"));
         if (info.kind === "directory") {
           const entries = await api.listWorkspaceEntries({ workspacePath, directoryPath: fileTarget.path });

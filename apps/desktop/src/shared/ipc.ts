@@ -1146,7 +1146,7 @@ export interface WorkspaceFileEntry {
 
 export interface WorkspacePathInfo {
   path: string;
-  kind: "file" | "directory" | "unsupported";
+  kind: "file" | "directory" | "unsupported" | "missing";
 }
 
 export interface WorkspaceFileReadRequest {

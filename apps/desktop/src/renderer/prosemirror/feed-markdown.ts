@@ -1,7 +1,7 @@
 import MarkdownIt from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { defaultMarkdownParser, MarkdownParser, schema as markdownSchema } from "prosemirror-markdown";
-import { DOMSerializer, Fragment, type Mark, type NodeSpec, type Node as PMNode, Schema } from "prosemirror-model";
+import { Fragment, type Mark, type NodeSpec, type Node as PMNode, Schema } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { NodeViewConstructor } from "prosemirror-view";
 import { createWorkspacePathNodeView } from "./workspace-path-node-view";
@@ -82,13 +82,35 @@ export function fileRefHref(reference: WorkspaceFileReference, href?: string): s
     : `eco-file:${encodeWorkspaceFileReference(reference)}`;
 }
 
-function fileRefToDOM(node: PMNode) {
-  const reference: WorkspaceFileReference = {
+function fileRefFromNode(node: PMNode): WorkspaceFileReference {
+  return {
     path: String(node.attrs.path),
     ...(node.attrs.line != null ? { line: Number(node.attrs.line) } : {}),
     ...(node.attrs.column != null ? { column: Number(node.attrs.column) } : {}),
     ...(node.attrs.endLine != null ? { endLine: Number(node.attrs.endLine) } : {}),
   };
+}
+
+function fileRefRawText(node: PMNode): string | null {
+  return typeof node.attrs.rawText === "string" && node.attrs.rawText.length > 0
+    ? node.attrs.rawText
+    : null;
+}
+
+function fileRefToDOM(node: PMNode) {
+  const rawText = fileRefRawText(node);
+  if (rawText !== null) {
+    return [
+      "span",
+      {
+        class: "markdown-file-ref-raw",
+        "data-eco-file-candidate": "1",
+        "data-eco-path-kind": "unresolved",
+      },
+      rawText,
+    ] as const;
+  }
+  const reference = fileRefFromNode(node);
   const href = String(node.attrs.href || fileRefHref(reference));
   const iconName = resolveMaterialIconName(reference.path);
   const iconUrl = getMaterialIconUrl(iconName);
@@ -276,6 +298,10 @@ export const feedMarkdownSchema: Schema = new Schema({
         column: { default: null },
         endLine: { default: null },
         href: { default: "" },
+        rawText: { default: null },
+      },
+      leafText(node: PMNode) {
+        return fileRefRawText(node) ?? formatWorkspaceFileReferenceLabel(fileRefFromNode(node));
       },
       toDOM: fileRefToDOM,
       parseDOM: [
@@ -292,6 +318,7 @@ export const feedMarkdownSchema: Schema = new Schema({
               column: reference.column ?? null,
               endLine: reference.endLine ?? null,
               href: fileRefHref(reference, href),
+              rawText: null,
             };
           },
         },
@@ -528,26 +555,37 @@ const userMarkdownParser = new MarkdownParser(
   markdownTokens,
 );
 
-function createFileRefNode(reference: WorkspaceFileReference, href?: string): PMNode {
+function createFileRefNode(
+  reference: WorkspaceFileReference,
+  href?: string,
+  rawText: string | null = null,
+  marks?: readonly Mark[],
+): PMNode {
   const fileRefType = feedMarkdownSchema.nodes.file_ref;
   if (!fileRefType) {
     throw new Error("feedMarkdownSchema missing file_ref node");
   }
-  return fileRefType.create({
-    path: reference.path,
-    line: reference.line ?? null,
-    column: reference.column ?? null,
-    endLine: reference.endLine ?? null,
-    href: fileRefHref(reference, href),
-  });
+  return fileRefType.create(
+    {
+      path: reference.path,
+      line: reference.line ?? null,
+      column: reference.column ?? null,
+      endLine: reference.endLine ?? null,
+      href: fileRefHref(reference, href),
+      rawText,
+    },
+    null,
+    marks,
+  );
 }
 
-function linkMarkToFileRef(mark: Mark): PMNode | null {
+function linkMarkToFileRef(mark: Mark, marks: readonly Mark[]): PMNode | null {
   if (mark.type.name !== "link") return null;
   const href = String(mark.attrs.href ?? "");
   const reference = parseWorkspaceFileReferenceHref(href);
   if (!reference) return null;
-  return createFileRefNode(reference, href);
+  const nonLinkMarks = marks.filter((m) => m.type.name !== "link");
+  return createFileRefNode(reference, href, null, nonLinkMarks);
 }
 
 /** Convert file-path link marks and bare path text into `file_ref` atoms (skip code marks). */
@@ -568,7 +606,7 @@ function rewriteFileReferences(node: PMNode): PMNode {
       }
       const link = child.marks.find((mark) => mark.type.name === "link");
       if (link) {
-        const fileRef = linkMarkToFileRef(link);
+        const fileRef = linkMarkToFileRef(link, child.marks);
         if (fileRef) {
           pieces.push(fileRef);
           return;
@@ -587,7 +625,8 @@ function rewriteFileReferences(node: PMNode): PMNode {
             pieces.push(feedMarkdownSchema.text(part.value, child.marks));
           }
         } else {
-          pieces.push(createFileRefNode(part.reference));
+          const rawText = part.value.startsWith("@file{") ? null : part.value;
+          pieces.push(createFileRefNode(part.reference, undefined, rawText, child.marks));
         }
       }
     });
@@ -706,23 +745,36 @@ function serializeInline(node: PMNode): string {
     return `<${tag} class="markdown-file-ref run-log-user-prompt-file-ref composer-reference-display" data-reference-kind="${escapeHtml(String(reference.kind))}" title="${escapeHtml(composerReferenceTitle(reference))}"${extraAttrs}>${iconSvg}<span>@${escapeHtml(String(reference.label))}</span></${tag}>`;
   }
   if (node.type.name === "file_ref") {
-    const reference: WorkspaceFileReference = {
-      path: String(node.attrs.path),
-      ...(node.attrs.line != null ? { line: Number(node.attrs.line) } : {}),
-      ...(node.attrs.column != null ? { column: Number(node.attrs.column) } : {}),
-      ...(node.attrs.endLine != null ? { endLine: Number(node.attrs.endLine) } : {}),
-    };
-    const href = escapeHtml(String(node.attrs.href || fileRefHref(reference)));
-    const title = escapeHtml(fileRefTitle(reference));
-    const iconName = resolveMaterialIconName(reference.path);
-    const iconUrl = escapeHtml(getMaterialIconUrl(iconName));
-    const label = escapeHtml(formatWorkspaceFileReferenceLabel(reference));
-    return (
-      `<a href="${href}" class="markdown-file-ref" title="${title}" data-eco-file="1" data-eco-path-kind="unresolved">` +
-      `<img class="markdown-file-ref__icon" src="${iconUrl}" alt="" width="14" height="14" draggable="false" aria-hidden="true" hidden/>` +
-      `<span class="markdown-file-ref__label">${label}</span>` +
-      `</a>`
-    );
+    const rawText = fileRefRawText(node);
+    let html: string;
+    if (rawText !== null) {
+      html =
+        `<span class="markdown-file-ref-raw" data-eco-file-candidate="1" data-eco-path-kind="unresolved">` +
+        `${escapeHtml(rawText)}` +
+        `</span>`;
+    } else {
+      const reference = fileRefFromNode(node);
+      const href = escapeHtml(String(node.attrs.href || fileRefHref(reference)));
+      const title = escapeHtml(fileRefTitle(reference));
+      const iconName = resolveMaterialIconName(reference.path);
+      const iconUrl = escapeHtml(getMaterialIconUrl(iconName));
+      const label = escapeHtml(formatWorkspaceFileReferenceLabel(reference));
+      html =
+        `<a href="${href}" class="markdown-file-ref" title="${title}" data-eco-file="1" data-eco-path-kind="unresolved">` +
+        `<img class="markdown-file-ref__icon" src="${iconUrl}" alt="" width="14" height="14" draggable="false" aria-hidden="true" hidden/>` +
+        `<span class="markdown-file-ref__label">${label}</span>` +
+        `</a>`;
+    }
+    for (const mark of node.marks) {
+      if (mark.type.name === "strong") {
+        html = `<strong>${html}</strong>`;
+      } else if (mark.type.name === "em") {
+        html = `<em>${html}</em>`;
+      } else if (mark.type.name === "strikethrough") {
+        html = `<del>${html}</del>`;
+      }
+    }
+    return html;
   }
   if (node.type.name === "hard_break") {
     return "<br/>";
@@ -1890,8 +1942,14 @@ export function createFeedMarkdownPlugins(): Plugin[] {
       props: {
         nodeViews: {
           file_ref: (node) => {
-            const { dom } = DOMSerializer.renderSpec(document, fileRefToDOM(node));
-            return createWorkspacePathNodeView(dom as HTMLAnchorElement, String(node.attrs.path));
+            const reference = fileRefFromNode(node);
+            return createWorkspacePathNodeView({
+              node,
+              reference,
+              href: String(node.attrs.href || fileRefHref(reference)),
+              title: fileRefTitle(reference),
+              rawText: fileRefRawText(node),
+            });
           },
           code_block: createCodeBlockNodeView(),
           table: () => createTableNodeView(),

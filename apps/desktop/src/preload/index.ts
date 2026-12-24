@@ -849,7 +849,7 @@ const api = {
   listWorkspaceEntries(request: WorkspaceFileBrowserRequest): Promise<WorkspaceFileEntry[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.workspaceListEntries, request);
   },
-  inspectWorkspacePath(request: { path: string }): Promise<WorkspacePathInfo> {
+  inspectWorkspacePath(request: { path: string; allowMissing?: boolean }): Promise<WorkspacePathInfo> {
     return ipcRenderer.invoke(IPC_CHANNELS.workspaceInspectPath, request);
   },
   readWorkspaceFile(request: WorkspaceFileReadRequest): Promise<WorkspaceFileReadResult> {

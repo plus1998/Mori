@@ -9534,7 +9534,11 @@ async function registerIpcHandlers(): Promise<void> {
     if (!payload || typeof payload !== "object" || !("path" in payload) || typeof payload.path !== "string") {
       throw new Error("Path is required.");
     }
-    return inspectWorkspacePath({ path: payload.path });
+    const allowMissing = "allowMissing" in payload && payload.allowMissing === true;
+    return inspectWorkspacePath({
+      path: payload.path,
+      ...(allowMissing ? { allowMissing: true } : {}),
+    });
   });
 
   registerDesktopCommand(IPC_CHANNELS.workspaceListEntries, async (payload: unknown) => {

@@ -126,14 +126,32 @@ async function resolvePreviewTarget(targetPath: string) {
   return { requestedPath, realPath: await fs.realpath(requestedPath) };
 }
 
+const MISSING_PATH_ERROR_CODES = new Set(["ENOENT", "ENOTDIR", "EINVAL", "ENAMETOOLONG", "ELOOP"]);
+
+function isMissingPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return typeof code === "string" && MISSING_PATH_ERROR_CODES.has(code);
+}
+
 /** Follow symlinks and inspect the actual target, including paths outside the project. */
-export async function inspectWorkspacePath(request: { path: string }): Promise<WorkspacePathInfo> {
-  const { requestedPath, realPath } = await resolvePreviewTarget(request.path);
-  const stat = await fs.stat(realPath);
-  return {
-    path: requestedPath,
-    kind: stat.isDirectory() ? "directory" : stat.isFile() ? "file" : "unsupported",
-  };
+export async function inspectWorkspacePath(
+  request: { path: string; allowMissing?: boolean },
+): Promise<WorkspacePathInfo> {
+  const requestedPath = requireString(request.path, "Path");
+  if (!path.isAbsolute(requestedPath)) throw new Error("Preview path must be absolute.");
+  try {
+    const realPath = await fs.realpath(requestedPath);
+    const stat = await fs.stat(realPath);
+    return {
+      path: requestedPath,
+      kind: stat.isDirectory() ? "directory" : stat.isFile() ? "file" : "unsupported",
+    };
+  } catch (error) {
+    if (request.allowMissing && isMissingPathError(error)) {
+      return { path: requestedPath, kind: "missing" };
+    }
+    throw error;
+  }
 }
 
 export async function listWorkspaceEntries(

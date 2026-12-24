@@ -18,17 +18,18 @@ test("renders absolute markdown file links with material icon and line label", (
   expect(html).not.toContain('target="_blank"');
 });
 
-test("linkifies bare absolute paths with material icon and line label", () => {
+test("keeps bare absolute paths as literal candidates until pre-resolved", () => {
   const html = renderToStaticMarkup(
     createElement(MarkdownContent, {
-      text: "See /tmp/example.ts:1767 for details.",
+      text: "See /tmp/example.ts:1767 and /media/activity/templates/* for details.",
     }),
   );
 
-  expect(html).toContain('class="markdown-file-ref__icon"');
-  expect(html).toContain("typescript");
-  expect(html).toContain("example.ts (line 1767)");
-  expect(html).toContain('title="/tmp/example.ts:1767"');
+  expect(html).toContain('class="markdown-file-ref-raw"');
+  expect(html).toContain("/tmp/example.ts:1767");
+  expect(html).toContain("/media/activity/templates/*");
+  expect(html).not.toContain('class="markdown-file-ref"');
+  expect(html).not.toContain("<a ");
 });
 
 test("renders fenced code blocks with language header", () => {
@@ -70,7 +71,7 @@ test("keeps web markdown links external", () => {
 test("turns soft newlines into a single break between file refs", () => {
   const html = renderToStaticMarkup(
     createElement(MarkdownContent, {
-      text: ["相关文件：", "/tmp/platform.ts", "/tmp/douyinSession.ts"].join("\n"),
+      text: ["相关文件：", "@file{/tmp/platform.ts}", "@file{/tmp/douyinSession.ts}"].join("\n"),
     }),
   );
 
