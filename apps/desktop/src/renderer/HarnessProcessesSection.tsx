@@ -1,4 +1,4 @@
-import { ChevronRight, Cpu, Globe2, Link2, Loader2, MessageSquare, Power, UserRound } from "lucide-react";
+import { ChevronRight, Cpu, Globe2, Loader2, MessageSquare, Power } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AcpProcessView, CodexAppServerProcessView } from "../shared/ipc";
@@ -65,17 +65,12 @@ export function HarnessProcessRow({
       : proxyEndpoint
     : "";
 
-  const bridgeEndpoint = item.kind === "codex" ? (item.process.proxy.bridgeEndpoint ?? "") : "";
-  const bridgeTooltip = bridgeEndpoint ? t("app.running.codexProxyBridge", { endpoint: bridgeEndpoint }) : "";
-
   const statusTooltip = t(busy ? "app.running.codexAppServerBusy" : "app.running.codexAppServerRunning");
   const itemTooltip = [harnessName, statusTooltip, owner].filter(Boolean).join("\n");
   const stopAriaLabel =
     item.kind === "codex"
       ? t("app.running.stopCodexProcess", { pid })
       : t("app.running.stopAcpProcess", { name: harnessName, pid });
-
-  const hasTags = Boolean(accountLabel || proxyEndpoint || bridgeEndpoint);
 
   return (
     <li
@@ -94,33 +89,17 @@ export function HarnessProcessRow({
             <span className="running-resources-item-title">{owner}</span>
           </span>
         ) : null}
-        {hasTags ? (
+        {accountLabel ? (
+          <span className="running-resources-process-account" title={accountTooltip}>
+            {accountLabel}
+          </span>
+        ) : null}
+        {proxyEndpoint ? (
           <div className="running-resources-process-tags">
-            {accountLabel ? (
-              <span
-                className={
-                  accountBinding
-                    ? "running-resources-process-tag is-account is-binding"
-                    : "running-resources-process-tag is-account"
-                }
-                title={accountTooltip}
-              >
-                <UserRound size={11} aria-hidden />
-                <span className="running-resources-process-tag-text">{accountLabel}</span>
-              </span>
-            ) : null}
-            {proxyEndpoint ? (
-              <span className="running-resources-process-tag is-proxy" title={proxyTooltip}>
-                <Globe2 size={11} aria-hidden />
-                <span className="running-resources-process-tag-text">{proxyEndpoint}</span>
-              </span>
-            ) : null}
-            {bridgeEndpoint ? (
-              <span className="running-resources-process-tag is-bridge" title={bridgeTooltip}>
-                <Link2 size={11} aria-hidden />
-                <span className="running-resources-process-tag-text">{bridgeEndpoint}</span>
-              </span>
-            ) : null}
+            <span className="running-resources-process-tag is-proxy" title={proxyTooltip}>
+              <Globe2 size={11} aria-hidden />
+              <span className="running-resources-process-tag-text">{proxyEndpoint}</span>
+            </span>
           </div>
         ) : null}
       </div>

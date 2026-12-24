@@ -51,7 +51,8 @@ test("ACP process rows render Harness logo, subtle busy color, and icon tags wit
   expect(agyMarkup).toContain('src="./agent-icons/gemini.png"');
   expect(agyMarkup).toContain('class="running-resources-row is-busy"');
   expect(agyMarkup).toContain('data-busy="true"');
-  expect(agyMarkup).toContain('class="running-resources-process-tag is-account"');
+  expect(agyMarkup).toContain('class="running-resources-process-account"');
+  expect(agyMarkup).not.toContain('class="running-resources-process-tag is-account"');
   expect(agyMarkup).toContain('class="running-resources-process-tag is-proxy"');
   expect(agyText).toContain("审查并执行代码计划");
   expect(agyText).toContain("12-14-pro");
@@ -97,7 +98,7 @@ test("ACP process rows render Harness logo, subtle busy color, and icon tags wit
   expect(grokText).not.toContain("63487");
 });
 
-test("Codex process rows render in the unified list with Codex logo and colored account/proxy tags", () => {
+test("Codex process rows render in the unified list with Codex logo, plain account text, and proxy tag", () => {
   const rowMarkup = renderLocalized(
     createElement(HarnessProcessRow, {
       item: {
@@ -123,12 +124,13 @@ test("Codex process rows render in the unified list with Codex logo and colored 
   expect(rowMarkup).toContain('class="running-resources-harness-logo"');
   expect(rowMarkup).toContain('src="./agent-icons/codex.ico"');
   expect(rowMarkup).toContain('data-busy="false"');
-  expect(rowMarkup).toContain('class="running-resources-process-tag is-account"');
+  expect(rowMarkup).toContain('class="running-resources-process-account"');
+  expect(rowMarkup).not.toContain('class="running-resources-process-tag is-account"');
   expect(rowMarkup).toContain('class="running-resources-process-tag is-proxy"');
-  expect(rowMarkup).toContain('class="running-resources-process-tag is-bridge"');
+  expect(rowMarkup).not.toContain('class="running-resources-process-tag is-bridge"');
   expect(rowText).toContain("Plus · user@example.com");
   expect(rowText).toContain("http://127.0.0.1:7890");
-  expect(rowText).toContain("http://127.0.0.1:49999");
+  expect(rowText).not.toContain("http://127.0.0.1:49999");
   expect(rowText).not.toContain("codex app-server");
   expect(rowText).not.toContain("Codex");
   expect(rowText).not.toContain("PID");

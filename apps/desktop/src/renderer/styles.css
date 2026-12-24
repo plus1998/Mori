@@ -43627,20 +43627,6 @@ body.is-resizing-browser-split::before {
   grid-template-columns: 32px minmax(0, 1fr) auto;
 }
 
-.running-resources-harness-section .running-resources-row.is-busy {
-  background: color-mix(in srgb, var(--success) 8%, transparent);
-}
-
-.running-resources-harness-section .running-resources-row.is-busy:hover,
-.running-resources-harness-section .running-resources-row.is-busy:focus-within {
-  background: color-mix(in srgb, var(--success) 13%, transparent);
-}
-
-.running-resources-harness-section .running-resources-row.is-busy .running-resources-kind.is-harness {
-  border-color: color-mix(in srgb, var(--success) 32%, transparent);
-  background: color-mix(in srgb, var(--success) 10%, var(--bg-elevated));
-}
-
 .running-resources-harness-section .running-resources-row.is-busy .running-resources-live-dot {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 24%, transparent);
 }
@@ -43712,6 +43698,18 @@ body.is-resizing-browser-split::before {
   color: var(--text-tertiary);
 }
 
+.running-resources-process-account {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 16px;
+}
+
 .running-resources-process-tags {
   display: flex;
   flex-wrap: wrap;
@@ -43744,16 +43742,6 @@ body.is-resizing-browser-split::before {
   white-space: nowrap;
 }
 
-.running-resources-process-tag.is-account {
-  color: var(--accent-text);
-  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-
-.running-resources-process-tag.is-account.is-binding {
-  border-style: dashed;
-}
-
 .running-resources-process-tag.is-proxy {
   color: #6d28d9;
   border-color: color-mix(in srgb, #7c3aed 22%, transparent);
@@ -43765,19 +43753,6 @@ body.is-resizing-browser-split::before {
   color: #c4b5fd;
   border-color: color-mix(in srgb, #a78bfa 26%, transparent);
   background: color-mix(in srgb, #a78bfa 13%, transparent);
-}
-
-.running-resources-process-tag.is-bridge {
-  color: #b45309;
-  border-color: color-mix(in srgb, #d97706 24%, transparent);
-  background: color-mix(in srgb, #d97706 10%, transparent);
-  font-family: var(--font-mono);
-}
-
-[data-theme="dark"] .running-resources-process-tag.is-bridge {
-  color: #fcd34d;
-  border-color: color-mix(in srgb, #fbbf24 26%, transparent);
-  background: color-mix(in srgb, #fbbf24 13%, transparent);
 }
 
 .running-resources-location,
