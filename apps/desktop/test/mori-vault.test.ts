@@ -717,6 +717,7 @@ test("mori_vault_request_save writes directly when vaultWriteApprovalMode is alw
   const { service, conversations, threadId, priv } = await createServiceHarness();
   await service.saveSettings({
     ...service.settings,
+    accountMode: "manual",
     vaultWriteApprovalMode: "always_allow",
   });
 

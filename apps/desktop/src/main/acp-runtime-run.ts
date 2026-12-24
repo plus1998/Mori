@@ -17,7 +17,7 @@ import {
   killTrackedGrokAcpProcesses,
 } from "@eco/runtime";
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
-import { definedProps } from "@eco/shared";
+import { definedProps, isCompactCommand } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
 import { buildEcoAgentBrowserPromptAppend } from "../shared/browser";
 import { mergeEcoMcpHubPromptParts } from "../shared/mcp-hub-tool-usage";
@@ -163,6 +163,11 @@ export interface AcpRuntimeOrchestrationDeps {
     loginGeneration?: string;
     reason: string;
   }) => Promise<void> | void;
+  /** Emits context.compaction.started/completed/failed for manual Antigravity `/compact` runs. */
+  onContextCompactionStatus?: (
+    threadId: string,
+    input: { stage: "started" | "completed" | "failed"; trigger: "manual"; detail?: string },
+  ) => void;
 }
 
 function createDefaultAcpDriver(): AcpAgentDriver {
@@ -365,6 +370,8 @@ export async function startAcpThreadRunWithDriver(
   let consumeSettled = false;
   let observedTurnProgress = false;
   let antigravityRetrySessionId: string | undefined;
+  const manualCompact = acpAgentId === "antigravity" && isCompactCommand(input.prompt);
+  let manualCompactStarted = false;
   try {
     deps.startActiveRun(input.thread.id, {
       controller,
@@ -373,6 +380,10 @@ export async function startAcpThreadRunWithDriver(
     if (resume.kind === "cannot_resume") {
       deps.markInterrupted(input.thread.id, deps.cannotResumeWithoutSessionMessage());
       return;
+    }
+    if (manualCompact) {
+      manualCompactStarted = true;
+      deps.onContextCompactionStatus?.(input.thread.id, { stage: "started", trigger: "manual" });
     }
     if (coldStartContinuation) {
       process.stderr.write(
@@ -621,11 +632,29 @@ export async function startAcpThreadRunWithDriver(
           reason: result.reason,
         });
       }
+      if (manualCompactStarted) {
+        deps.onContextCompactionStatus?.(input.thread.id, {
+          stage: "failed",
+          trigger: "manual",
+          detail: result.reason,
+        });
+      }
       deps.updateThread(input.thread.id, { status: "failed", message: result.reason });
       return;
     }
     const hasPendingPlan = deps.hasStoredPendingPlan(input.thread.id);
     const decision = resolveAcpThreadRunDecision({ mode, result, hasPendingPlan });
+    if (manualCompactStarted) {
+      if (result.ok) {
+        deps.onContextCompactionStatus?.(input.thread.id, { stage: "completed", trigger: "manual" });
+      } else {
+        deps.onContextCompactionStatus?.(input.thread.id, {
+          stage: "failed",
+          trigger: "manual",
+          detail: result.reason,
+        });
+      }
+    }
     if (decision.kind === "awaiting_plan") {
       // Disconnect fallback only: run already ended while create_plan was still pending.
       // Happy path keeps the RPC parked inside driver.run until the user decides.
@@ -681,6 +710,13 @@ export async function startAcpThreadRunWithDriver(
     }
     const message = deps.errorMessage(error);
     const reason = isAcpLoadSessionFailure(message) ? deps.loadSessionFailedMessage(message) : message;
+    if (manualCompactStarted) {
+      deps.onContextCompactionStatus?.(input.thread.id, {
+        stage: "failed",
+        trigger: "manual",
+        detail: reason,
+      });
+    }
     if (consumeSettled || observedTurnProgress || input.runtimeDispatch || antigravityRetrySessionId) {
       deps.markInterrupted(input.thread.id, reason);
       return;

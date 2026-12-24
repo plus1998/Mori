@@ -550,7 +550,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
       if (failures.length === 0) {
         setNotice(t("worktrees.bulkCleanDone", { count: done }));
       } else {
-        setError(`${t("worktrees.bulkCleanPartial", { done, failed: failures.length })} ${failures.join("；")}`);
+        setError(`${t("worktrees.bulkCleanPartial", { count: done, done, failed: failures.length })} ${failures.join("；")}`);
       }
     } finally {
       actionInFlight.current = false;

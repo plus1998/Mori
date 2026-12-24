@@ -392,6 +392,7 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       // Set maxHops=2, cooldownSeconds=0 on pm so we can deterministically test the hop circuit-breaker
       await pm.service.saveSettings({
         ...pm.service.settings,
+        accountMode: "manual",
         groupPeerCollaboration: { enabled: true, maxHops: 2, cooldownSeconds: 0 },
       });
 
@@ -660,7 +661,7 @@ test("work portrait uploads stay with the selected assistant across edits, resta
     await expect(personal.saveSettings({ ...personal.settings, avatar: first })).rejects.toThrow(/头像/);
     const change = async (id: string, avatar: string | null) => {
       const { service } = manager.requireInstance(id);
-      return service.saveSettings({ ...service.settings, avatar });
+      return service.saveSettings({ ...service.settings, accountMode: "manual", avatar });
     };
     for (const invalid of ["https://invalid.test/avatar.png", "data:image/png;base64,incomplete", first.slice(0, -8),
       "data:image/png;base64," + "0".repeat(100_000)]) {
@@ -1007,7 +1008,13 @@ test("同事会话随工作助理切换引擎和模型，不能沿用旧会话�
     let previous: Awaited<ReturnType<typeof service.prepareColleagueSession>> | undefined;
     for (const agent of ["codex", "claude", "pi", "grok", "antigravity"] as const) {
       service.store.state.settings = {
-        ...service.settings, enabled: true, agent, modelSource: "custom", providerId: "test", model: agent + "-model",
+        ...service.settings,
+        enabled: true,
+        accountMode: "manual",
+        agent,
+        modelSource: "custom",
+        providerId: "test",
+        model: agent + "-model",
       };
       const prepared = await service.prepareColleagueSession();
       expect(prepared.settings.model).toBe(agent + "-model");

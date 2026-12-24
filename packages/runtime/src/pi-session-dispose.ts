@@ -13,7 +13,14 @@ export function disposePiSdkSession(session: AgentSession): Promise<void> {
       try {
         await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
       } finally {
-        session.dispose();
+        try {
+          session.dispose();
+        } finally {
+          const runtime = (session as { modelRuntime?: { dispose?: () => Promise<void> } }).modelRuntime;
+          if (typeof runtime?.dispose === "function") {
+            await runtime.dispose();
+          }
+        }
       }
     }
   })();

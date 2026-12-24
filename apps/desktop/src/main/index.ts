@@ -225,6 +225,7 @@ import {
 import {
   ClaudeAgentSdkDriver,
   deleteClaudeAgentSdkSession,
+  isClaudeSdkSessionNotFoundError,
   type EcoHookContext,
   extractCompactPostTokens,
   findClaudeSessionByRecoveryTitle,
@@ -6331,7 +6332,7 @@ function codexSubagentSessionIsIdle(thread: ThreadSummary) {
 
 async function assertPinnedCodexSubagentCapabilities(): Promise<void> {
   const probe = await probeCodexCliAsync();
-  if (!probe.version?.match(/(?:^|\s)0\.179\.0(?:$|\s)/u))
+  if (!probe.version?.match(/(?:^|\s)0\.180\.0(?:$|\s)/u))
     throw new Error("当前 Codex 版本尚未验证会话名单重载或独立关闭 Shell；配置未改变。");
 }
 
@@ -18943,6 +18944,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     },
     onAntigravityQuotaExhausted: ({ accountId, loginGeneration }) =>
       antigravityAccounts.invalidateQuotaAfterExhaustion(accountId, loginGeneration),
+    onContextCompactionStatus: (threadId, input) => emitContextCompactionStatus(threadId, input),
     resolveAcpGrokProxy: (threadId, accountId) =>
       grokCredentialRoute(accountId ? grokApiKeyStore.credentialForAccount(accountId) : grokApiKeyStore.credentialForThread(threadId)),
     resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {
@@ -22245,7 +22247,9 @@ async function startPreparedThreadContinuation(
     throw new Error(`Thread ${thread.id} has unknown Harness ownership.`);
   }
   if (isCompactCommand(input.prompt)) {
-    if (thread.coreKind === "acp") throw new Error("当前 ACP Harness 不支持手动压缩上下文。");
+    if (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity") {
+      throw new Error("当前 ACP Harness 不支持手动压缩上下文。");
+    }
     if (input.attachments?.length) throw new Error("/compact 不能附带图片，请单独发送命令。");
     if (!conversationStore.getThreadCoreSession(thread.id)?.externalSessionId) {
       throw new Error("/compact 需要已有的 SDK 会话。");
@@ -24926,6 +24930,9 @@ async function cleanupThreadExternalState(
 }
 
 function isSdkSessionAlreadyMissing(error: unknown): boolean {
+  if (isClaudeSdkSessionNotFoundError(error)) {
+    return true;
+  }
   const detail = errorMessage(error);
   return /\b(not found|no session|missing session|ENOENT)\b/i.test(detail);
 }

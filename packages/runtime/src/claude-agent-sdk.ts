@@ -66,6 +66,7 @@ import {
   slimStreamEventMessage,
 } from "./sdk-stream-events.js";
 import { formatSkillActivityLabel, resolveSkillDisplayName } from "./skill-display";
+import { formatSdkApiRetryMessage } from "./runtime-activity-display.js";
 import { mergeStreamText } from "./stream-text";
 import { normalizeSdkSubagentType } from "./subagent-resume.js";
 import { SubagentRuntimeLimitController } from "./subagent-runtime-limit.js";
@@ -856,6 +857,11 @@ export interface SdkToolPermissionRequest {
 export type SdkToolPermissionDecision =
   | { behavior: "allow"; updatedInput?: Record<string, unknown> }
   | { behavior: "deny"; message: string; interrupt?: boolean };
+
+/** True when Claude Agent SDK 0.3.357+ threw a structured `SESSION_NOT_FOUND` error. */
+export function isClaudeSdkSessionNotFoundError(error: unknown): boolean {
+  return isRecord(error) && error.code === "SESSION_NOT_FOUND";
+}
 
 export async function deleteClaudeAgentSdkSession(input: {
   sessionId: string;
@@ -3844,6 +3850,7 @@ function mapUserToolResultEvents(
   const readNotText = parseSdkReadNotText(agentOutput);
   const notebookPart = parseSdkNotebookPart(agentOutput);
   const openBlockers = parseSdkOpenBlockers(agentOutput);
+  const stoppedByMessage = agentOutput?.stoppedByMessage === true;
   const resourceLinks = parseSdkResourceLinks(
     (agentOutput && (agentOutput.resourceLinks ?? agentOutput.resource_links)) ??
       message.resourceLinks ??
@@ -3884,6 +3891,7 @@ function mapUserToolResultEvents(
                 ...(readNotText && { notText: readNotText }),
                 ...(notebookPart && { notebookPart }),
                 ...(openBlockers && { openBlockers }),
+                ...(stoppedByMessage && { stoppedByMessage: true }),
                 ...(resourceLinks && { resource_links: resourceLinks }),
               }
             : {
@@ -3900,6 +3908,7 @@ function mapUserToolResultEvents(
                 ...(readNotText && { notText: readNotText }),
                 ...(notebookPart && { notebookPart }),
                 ...(openBlockers && { openBlockers }),
+                ...(stoppedByMessage && { stoppedByMessage: true }),
                 tool_name: descriptor?.name ?? "Tool",
                 ...(toolUseId && { tool_use_id: toolUseId }),
                 ...(descriptor?.input && { input: descriptor.input }),
@@ -4025,6 +4034,9 @@ function formatSdkToolResultAnnotations(payload: Record<string, unknown>): strin
     if (blockers.length > 0) {
       notes.push(`blocked by ${blockers.join(", ")}`);
     }
+  }
+  if (payload.stoppedByMessage === true) {
+    notes.push("stopped by new message");
   }
   return notes.length > 0 ? notes.join(" · ") : null;
 }
@@ -4970,9 +4982,7 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return null;
     }
     if (payload.subtype === "api_retry") {
-      const attempt = typeof payload.attempt === "number" ? payload.attempt : "?";
-      const maxRetries = typeof payload.max_retries === "number" ? payload.max_retries : "?";
-      return `API retry ${attempt}/${maxRetries}…`;
+      return formatSdkApiRetryMessage(payload);
     }
     if (payload.subtype === "permission_denied" && typeof payload.tool_name === "string") {
       const reason = typeof payload.message === "string" ? `: ${payload.message}` : "";

@@ -287,6 +287,8 @@ type AdapterContext = CodexEventAdapterOptions & {
   emittedImageViewPaths: Set<string>;
   /** display_image artifact ids emitted once per tool item. */
   emittedImageDisplayArtifacts: Set<string>;
+  /** Active MCP tool display names for `item/mcpToolCall/progress` updates. */
+  mcpToolNameByItemId: Map<string, string>;
 };
 
 type NotificationHandler = (ctx: AdapterContext, params: Record<string, unknown>) => void;
@@ -323,8 +325,12 @@ const POC_HANDLERS: Record<string, NotificationHandler> = {
   "item/reasoning/summaryTextDelta": handleReasoningSummaryTextDelta,
   "item/reasoning/textDelta": handleReasoningTextDelta,
   "item/commandExecution/outputDelta": handleCommandExecutionOutputDelta,
+  "item/mcpToolCall/progress": handleMcpToolCallProgress,
+  "item/autoApprovalReview/started": handleAutoApprovalReviewStarted,
+  "item/autoApprovalReview/completed": handleAutoApprovalReviewCompleted,
   "item/completed": handleItemCompleted,
   deprecationNotice: handleDeprecationNotice,
+  guardianWarning: handleGuardianWarning,
   "model/safetyBuffering/updated": handleModelSafetyBufferingUpdated,
   "modelProvider/authRecoveryStarted": handleModelProviderAuthRecoveryStarted,
   "modelProvider/authRecoveryCompleted": handleModelProviderAuthRecoveryCompleted,
@@ -364,6 +370,7 @@ export class CodexEventAdapter {
   private readonly nativeChildRoutes = new Map<string, CodexTurnRouteIdentity>();
   private readonly emittedImageViewPaths = new Set<string>();
   private readonly emittedImageDisplayArtifacts = new Set<string>();
+  private readonly mcpToolNameByItemId = new Map<string, string>();
   private readonly firstRetrySources = new Map<string, "stderr" | "notification">();
 
   constructor(private readonly options: CodexEventAdapterOptions) {}
@@ -387,6 +394,7 @@ export class CodexEventAdapter {
       nativeChildRoutes: this.nativeChildRoutes,
       emittedImageViewPaths: this.emittedImageViewPaths,
       emittedImageDisplayArtifacts: this.emittedImageDisplayArtifacts,
+      mcpToolNameByItemId: this.mcpToolNameByItemId,
     };
   }
 
@@ -1502,6 +1510,140 @@ function handleDeprecationNotice(ctx: AdapterContext, params: Record<string, unk
   });
 }
 
+function handleGuardianWarning(ctx: AdapterContext, params: Record<string, unknown>): void {
+  const message =
+    readString(params, "message") ??
+    readString(params, "warning") ??
+    readString(params, "details");
+  if (!message) {
+    return;
+  }
+  const codexThreadId = readCodexThreadId(params);
+  if (!codexThreadId) {
+    process.stderr.write(`[eco-codex] guardianWarning ${message.replace(/\s+/g, " ").trim()}\n`);
+    return;
+  }
+  emit(ctx, {
+    eventType: "thread.status",
+    codexThreadId,
+    turnId: readCodexTurnId(params),
+    message,
+    streamState: "finalized",
+    metadata: {
+      codexMethod: "guardianWarning",
+      liveType: "codex.guardian_warning",
+    },
+  });
+}
+
+function handleAutoApprovalReviewStarted(ctx: AdapterContext, params: Record<string, unknown>): void {
+  const codexThreadId = readCodexThreadId(params);
+  if (!codexThreadId) {
+    return;
+  }
+  const turnId = readCodexTurnId(params);
+  const reviewId = readString(params, "reviewId");
+  const targetItemId = readString(params, "targetItemId");
+  const review = isRecord(params.review) ? params.review : undefined;
+  const reviewStatus = (review ? readString(review, "status") : undefined) ?? "inProgress";
+  emit(ctx, {
+    eventType: "thread.status",
+    codexThreadId,
+    turnId,
+    ...(targetItemId ? { itemId: targetItemId } : {}),
+    message: "Codex 正在进行自动安全审查…",
+    streamState: "streaming",
+    ...(reviewId ? { stableEventId: `tre:codex:auto-review:${reviewId}` } : {}),
+    metadata: {
+      codexMethod: "item/autoApprovalReview/started",
+      liveType: "codex.auto_approval_review",
+      ...(reviewId ? { reviewId } : {}),
+      ...(targetItemId ? { targetItemId } : {}),
+      reviewStatus,
+    },
+  });
+}
+
+function handleAutoApprovalReviewCompleted(ctx: AdapterContext, params: Record<string, unknown>): void {
+  const codexThreadId = readCodexThreadId(params);
+  if (!codexThreadId) {
+    return;
+  }
+  const turnId = readCodexTurnId(params);
+  const reviewId = readString(params, "reviewId");
+  const targetItemId = readString(params, "targetItemId");
+  const decisionSource = readString(params, "decisionSource");
+  const review = isRecord(params.review) ? params.review : undefined;
+  const reviewStatus = (review ? readString(review, "status") : undefined) ?? "completed";
+  const riskLevel = review ? readString(review, "riskLevel") : undefined;
+  const rationale = review ? readString(review, "rationale") : undefined;
+  const statusLabel =
+    reviewStatus === "approved"
+      ? "Codex 自动安全审查已通过"
+      : reviewStatus === "denied"
+        ? "Codex 自动安全审查未通过"
+        : reviewStatus === "timedOut"
+          ? "Codex 自动安全审查超时"
+          : reviewStatus === "aborted"
+            ? "Codex 自动安全审查已中止"
+            : `Codex 自动安全审查完成（${reviewStatus}）`;
+  const message = rationale ? `${statusLabel}：${rationale}` : statusLabel;
+  emit(ctx, {
+    eventType: "thread.status",
+    codexThreadId,
+    turnId,
+    ...(targetItemId ? { itemId: targetItemId } : {}),
+    message,
+    streamState: "finalized",
+    ...(reviewId ? { stableEventId: `tre:codex:auto-review:${reviewId}` } : {}),
+    metadata: {
+      codexMethod: "item/autoApprovalReview/completed",
+      liveType: "codex.auto_approval_review",
+      ...(reviewId ? { reviewId } : {}),
+      ...(targetItemId ? { targetItemId } : {}),
+      ...(decisionSource ? { decisionSource } : {}),
+      reviewStatus,
+      ...(riskLevel ? { riskLevel } : {}),
+      ...(rationale ? { rationale } : {}),
+    },
+  });
+}
+
+function handleMcpToolCallProgress(ctx: AdapterContext, params: Record<string, unknown>): void {
+  const codexThreadId = readCodexThreadId(params);
+  const itemId = readCodexItemId(params);
+  const progressMessage = readString(params, "message");
+  if (!codexThreadId || !itemId || !progressMessage) {
+    return;
+  }
+  const turnId = readCodexTurnId(params);
+  const displayToolName = ctx.mcpToolNameByItemId.get(itemId) ?? "mcp";
+  emit(ctx, {
+    eventType: "tool.started",
+    codexThreadId,
+    turnId,
+    itemId,
+    role: "tool",
+    message: `Tool: ${displayToolName} · ${progressMessage}`,
+    streamState: "streaming",
+    stableEventId: `tre:codex:tool:${itemId}:started`,
+    metadata: {
+      codexMethod: "item/mcpToolCall/progress",
+      liveType: "tool.started",
+      logicalEntityId: itemId,
+      itemId,
+      itemType: "mcpToolCall",
+      tool: {
+        name: displayToolName,
+        detail: progressMessage,
+        toolUseId: itemId,
+        status: "started",
+        outputPreview: progressMessage,
+      },
+    },
+  });
+}
+
 function handleModelSafetyBufferingUpdated(ctx: AdapterContext, params: Record<string, unknown>): void {
   const codexThreadId = readCodexThreadId(params);
   if (!codexThreadId) {
@@ -1888,6 +2030,11 @@ function emitMcpToolEvent(
   const hubCall = resolveEcoMcpHubToolCall(toolName, mcpInput);
   const hubSearch = resolveEcoMcpHubSearchCall(toolName, mcpInput);
   const displayToolName = hubCall?.name ?? toolName;
+  if (eventType === "tool.started") {
+    ctx.mcpToolNameByItemId.set(itemId, displayToolName);
+  } else {
+    ctx.mcpToolNameByItemId.delete(itemId);
+  }
   const displayInput = hubCall?.args ?? mcpInput;
   const imageViewCall = resolveEcoImageViewToolCall(displayToolName, displayInput);
   let imageViewPath = imageViewCall?.path;

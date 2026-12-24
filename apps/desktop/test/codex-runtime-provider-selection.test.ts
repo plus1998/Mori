@@ -32,7 +32,7 @@ test.skipIf(process.platform === "win32")(
       await fs.writeFile(executable, `#!${process.execPath}
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
-if (process.argv.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0); }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0); }
 if (process.argv.includes('--bundled')) {
   console.log(JSON.stringify({models:[{slug:'gpt-6.1-sol',apply_patch_tool_type:'freeform',context_window:180000}]}));
   process.exit(0);

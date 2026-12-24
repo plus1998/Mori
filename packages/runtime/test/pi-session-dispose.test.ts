@@ -26,6 +26,31 @@ test("SDK shutdown is awaited before dispose and runs only once", async () => {
   expect(order).toEqual(["abort", "shutdown", "dispose"]);
 });
 
+test("SDK shutdown awaits Pi 1.11.0 modelRuntime.dispose() after session.dispose()", async () => {
+  const order: string[] = [];
+  const session = {
+    abort: async () => {
+      order.push("abort");
+    },
+    extensionRunner: {
+      emit: async () => {
+        order.push("shutdown");
+      },
+    },
+    dispose: () => {
+      order.push("dispose");
+    },
+    modelRuntime: {
+      dispose: async () => {
+        await Promise.resolve();
+        order.push("modelRuntime.dispose");
+      },
+    },
+  } as unknown as AgentSession;
+  await disposePiSdkSession(session);
+  expect(order).toEqual(["abort", "shutdown", "dispose", "modelRuntime.dispose"]);
+});
+
 test("abort failure still closes extensions and preserves its error", async () => {
   const order: string[] = [];
   const session = {

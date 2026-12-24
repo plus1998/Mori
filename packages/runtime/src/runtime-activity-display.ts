@@ -18,6 +18,24 @@ import {
   resolveReadTargetFromToolInput,
 } from "./tool-target.js";
 
+export function formatSdkApiRetryMessage(payload: Record<string, unknown>): string {
+  const attempt = typeof payload.attempt === "number" ? payload.attempt : "?";
+  const maxRetries = typeof payload.max_retries === "number" ? payload.max_retries : "?";
+  const usageLimit = isRecord(payload.usage_limit) ? payload.usage_limit : undefined;
+  const resetsAt =
+    typeof usageLimit?.resets_at === "number" && Number.isFinite(usageLimit.resets_at)
+      ? usageLimit.resets_at
+      : undefined;
+  if (resetsAt === undefined) {
+    return `API retry ${attempt}/${maxRetries}…`;
+  }
+  const rateLimitType =
+    typeof usageLimit?.rate_limit_type === "string" && usageLimit.rate_limit_type.trim()
+      ? usageLimit.rate_limit_type.trim()
+      : "usage_limit";
+  return `API retry ${attempt}/${maxRetries} (${rateLimitType}, resets ${new Date(resetsAt * 1000).toISOString()})…`;
+}
+
 export function extractSdkRunFailure(payload: unknown): string | null {
   if (!isRecord(payload)) {
     return null;
@@ -569,6 +587,9 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
         annotations.push(`blocked by ${blockers.join(", ")}`);
       }
     }
+    if (payload.stoppedByMessage === true) {
+      annotations.push("stopped by new message");
+    }
     const combined = [detail, ...annotations].filter(Boolean).join(" · ");
     return combined ? `Tool: ${payload.tool_name} · ${combined}` : `Tool: ${payload.tool_name}`;
   }
@@ -626,9 +647,7 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return null;
     }
     if (payload.subtype === "api_retry") {
-      const attempt = typeof payload.attempt === "number" ? payload.attempt : "?";
-      const maxRetries = typeof payload.max_retries === "number" ? payload.max_retries : "?";
-      return `API retry ${attempt}/${maxRetries}…`;
+      return formatSdkApiRetryMessage(payload);
     }
     if (payload.subtype === "permission_denied" && typeof payload.tool_name === "string") {
       const reason = typeof payload.message === "string" ? `: ${payload.message}` : "";

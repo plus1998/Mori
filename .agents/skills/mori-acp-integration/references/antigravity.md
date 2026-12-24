@@ -17,18 +17,19 @@ AGY 指 Antigravity CLI，Mori 以 `coreKind: "acp"`、`acpAgentId: "antigravity
 
 当前范围包括 `session/list` 存储验证探针和模型探测 session 按能力 `session/close`。删除 Mori 会话会释放 ACP 进程，并在会话绑定的账号目录内用 `agy conversations clean --yes <完整 ID>` 删除原生历史。旧登录代次无法定位其归档历史时会明确报错。AGY 原生斜杠命令能透传，`available_commands_update` 未投影为 UI 命令列表。共享 client 有 workspace 范围的文件读写 handler，当前握手未声明 FS 或 terminal 能力。设置里的外部终端入口是独立 CLI 启动能力。Grok 的 `grok/*` 扩展、计划审批 RPC 和本地会话目录删除只适用于 Grok。
 
-## 会话历史操作与 1.6.0 / 1.6.1 适配基线
+## 会话历史操作与 1.6.0 / 1.6.4 适配基线
 
-AGY `1.5.23+` 开放整会话尾部 `session/fork`；AGY `1.5.28+`（已在 `1.5.29` / `1.6.0` 验证）新增**按轮次原生分叉**，`1.5.30`–`1.6.1` 补齐了 ACP 权限规则生效、热连接 `/usage`、`readOnlyHint` 自动放行与 `read_file` 去行号省 token：
+AGY `1.5.23+` 开放整会话尾部 `session/fork`；AGY `1.5.28+`（已在 `1.5.29` / `1.6.0` / `1.6.4` 验证）新增**按轮次原生分叉**，`1.5.30`–`1.6.4` 补齐了 ACP 权限规则生效、热连接 `/usage`、`readOnlyHint` 自动放行、`read_file` 去行号省 token 与 ACP 原生 `/compact`：
 - **已接入**：
   1. `agent_message_chunk` / `agent_thought_chunk` 携带 step-keyed `messageId`（如 `step-1`、`step-3`），Mori 通过 `metadata.sdkMessageId` 持久化并在 `snapshotForkHistory` 映射为 `acpMessageIds`。
   2. 从任意已完成主 Agent 回复分叉：最后一条主回复可走整会话尾部 `session/fork`（兼容 `1.5.23+`）；早期已完成主回复通过 `_meta.jetbrains.air.fork.messageId` 精确截断分叉（已实测保留目标轮次前文并丢弃后续轮次，非法 ID 返回 `-32602`）。若本地 CLI 低于 `1.5.28` 或历史消息缺少 `acpMessageIds`，显式报错拒绝，不静默退化为全量尾部分叉。
   3. 多模态能力层（`acp-prompt.ts`）已同步支持 `1.5.27+` 的 `promptCapabilities.audio` 与 `embeddedContext`（`audio/*`、`video/*`、`application/pdf`）校验与块构建。
   4. 额度解析层（`antigravity-quota.ts`）兼容 `1.5.28+` JSON 省略 `remaining_fraction` 与 `1.5.29+`/`1.5.31+` `/usage` Markdown 的 `"Quota info unavailable"` / `"<N> remaining"`，跳过无百分比指标的桶而不伪造 `0%`；当全部桶都无百分比指标时仍显式报错。
   5. `1.6.1` `read_file` 默认移除 `<line>:` 行号前缀，Mori 的 ACP 事件映射与权限解析不依赖行号前缀，保持兼容。
+  6. **原生 `/compact` 已接入并实测（`1.6.4`）**：`available_commands_update` 声明 `compact`，Mori 仅对 `acpAgentId === "antigravity"` 放行手动 `/compact`（保持裸 `/compact` 不拼接 `promptAppend`），并在 `acp-runtime-run.ts` 发出 `context.compaction.started` / `completed` / `failed` 状态，实测压缩后 `usage_update` 正常回传且后续轮次可继续正常回复。
 - **未支持（上游缺口）**：
   1. 用户消息边界不具备 AGY step-keyed `messageId`，UI 仅在已完成主回复展示分叉按钮，后端显式拒绝用户消息边界分叉。
-  2. `session/rewind` 在 `1.6.0`/`1.6.1` 上仍未实现（上游 issue 跟踪中），因此 AGY 的历史消息编辑/改写入口继续保持关闭，不做 PTY 屏幕模拟绕道。[ACP rewind](https://github.com/google-antigravity/antigravity-cli/issues/1834)
+  2. `session/rewind`、`session/options`、`session/set_title` 在 `1.6.4` 实测仍返回 `-32601 Method not found`（[ACP rewind #1834](https://github.com/google-antigravity/antigravity-cli/issues/1834)），因此 AGY 的历史消息编辑/改写入口继续保持关闭，不做 PTY 屏幕模拟绕道。
 
 ## 多账号
 

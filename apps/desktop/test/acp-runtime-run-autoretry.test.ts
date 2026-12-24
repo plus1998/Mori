@@ -923,3 +923,62 @@ test("pre-progress exception still discards unstarted turn unless runtimeDispatc
   });
   expect(calls.markInterrupted).toEqual([]);
 });
+
+test("Antigravity /compact sends bare command and emits manual compaction started/completed status", async () => {
+  const seenPrompts: string[] = [];
+  const compactionEvents: Array<{ stage: string; trigger: string; detail?: string }> = [];
+  const driver = {
+    async *run(runInput: { prompt: string }) {
+      seenPrompts.push(runInput.prompt);
+      yield {
+        id: "ev-compact-done",
+        threadId: "thr_acp",
+        agentId: "agy-1",
+        role: "main",
+        type: "run.terminal",
+        timestamp: new Date().toISOString(),
+        payload: { status: "completed" },
+      };
+    },
+    cancel() {},
+    hasInFlightTurn: () => false,
+    isMidTurnAccepting: () => false,
+    listCancellableObservedSubagents: () => [],
+    claimsObservedAgyAlias: () => false,
+    listLiveObservedChildren: () => [],
+    cancelObservedSubagent: async () => false,
+  } as unknown as AcpAgentDriver;
+
+  const calls: Calls = {
+    runOnce: 0,
+    retryIndices: [],
+    notify: [],
+    markInterrupted: [],
+    discard: undefined,
+    decision: undefined,
+  };
+  const deps = makeDeps(calls, driver);
+  deps.resolveAcpMcpResources = async () => ({
+    mcpServers: [],
+    promptAppend: "SYSTEM HINT SHOULD NOT PREFIX /compact",
+  });
+  deps.onContextCompactionStatus = (_threadId, status) => {
+    compactionEvents.push(status);
+  };
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      continuation: true,
+      prompt: "/compact",
+      thread: { ...makeInput().thread, acpAgentId: "antigravity" },
+    }),
+    deps,
+    driver,
+  );
+
+  expect(seenPrompts).toEqual(["/compact"]);
+  expect(compactionEvents).toEqual([
+    { stage: "started", trigger: "manual" },
+    { stage: "completed", trigger: "manual" },
+  ]);
+});

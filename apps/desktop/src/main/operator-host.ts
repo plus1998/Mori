@@ -1469,8 +1469,17 @@ export class OperatorHost {
       principalNameById.set(principal.id, principal.displayName || principal.id);
     }
 
-    type Entry = { ts: number; tsLabel: string; line: string; inbound?: InboundEventRecord };
+    type Entry = {
+      ts: number;
+      subOrder: number;
+      seq: number;
+      tsLabel: string;
+      line: string;
+      inbound?: InboundEventRecord;
+    };
     const entries: Entry[] = [];
+    const inboundIndexByMsgId = new Map<string, number>();
+    let inboundCount = 0;
 
     const formatClock = (iso: string): { ts: number; label: string } => {
       const parsed = Date.parse(iso);
@@ -1527,8 +1536,14 @@ export class OperatorHost {
             ? `${body.slice(0, maxBodyChars)}\n…（合并转发历史内容已截断，原长 ${body.length} 字符）`
             : body.slice(0, maxBodyChars)
           : body;
+      const inboundIndex = inboundCount++;
+      if (ev.platformMessageId) {
+        inboundIndexByMsgId.set(ev.platformMessageId, inboundIndex);
+      }
       entries.push({
         ts,
+        subOrder: inboundIndex * 2,
+        seq: entries.length,
         tsLabel: label,
         inbound: ev,
         line: `- [${label}] ${sender}（用户，msg=${ev.platformMessageId}${replyTag}）：${clippedBody}`,
@@ -1547,14 +1562,23 @@ export class OperatorHost {
       if (!body) continue;
       const { ts, label } = formatClock(out.createdAt);
       const replyTag = out.replyToMessageId ? `，回复 msg=${out.replyToMessageId}` : "";
+      const replyIdx = out.replyToMessageId ? inboundIndexByMsgId.get(out.replyToMessageId) : undefined;
+      const subOrder =
+        replyIdx !== undefined
+          ? replyIdx * 2 + 1
+          : out.replyToMessageId
+            ? -1
+            : Number.MAX_SAFE_INTEGER;
       entries.push({
         ts,
+        subOrder,
+        seq: entries.length,
         tsLabel: label,
         line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : out.msgType === "image" ? "图片" : out.msgType === "file" ? "文件" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
       });
     }
 
-    entries.sort((a, b) => a.ts - b.ts || a.tsLabel.localeCompare(b.tsLabel));
+    entries.sort((a, b) => a.ts - b.ts || a.subOrder - b.subOrder || a.seq - b.seq);
     const recent = entries.slice(-limit);
     const lines = recent.map((item) => item.line);
     const visibleIds = recent.flatMap(({ inbound }) => {

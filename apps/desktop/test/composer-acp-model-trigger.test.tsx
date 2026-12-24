@@ -147,7 +147,12 @@ test("describeAcpModelId and formatAcpModelLabel normalize wire model IDs", () =
 
 test("assistant uses the Antigravity icon and a human-readable Gemini model name", () => {
   const markup = renderLocalized(createElement(AssistantHarnessModel, {
-    settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent: "antigravity", agyModel: "gemini-4-hydrogen" },
+    settings: {
+      ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+      accountMode: "manual",
+      agent: "antigravity",
+      agyModel: "gemini-4-hydrogen",
+    },
   }), "zh-CN");
   expect(markup).toContain('src="./agent-icons/gemini.png"');
   expect(markup).toContain('alt="Antigravity"');

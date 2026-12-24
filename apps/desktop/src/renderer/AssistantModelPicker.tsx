@@ -11,15 +11,17 @@ import { assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
 import { recommendedPolicySummary } from "../shared/recommended-accounts";
 
 export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSettings }) {
+  const { t } = useTranslation();
   if (settings.accountMode === "recommended") {
     const first = settings.recommendedAccounts.providers[0]?.provider ?? "codex";
     const core = first === "grok" || first === "antigravity" ? "acp" : first;
     const acp = first === "antigravity" ? first : undefined;
     const summary = recommendedPolicySummary(settings.recommendedAccounts);
+    const recommendedLabel = t("moriUi.assistant.recommendedLabel");
     return (
-      <span className="mori-harness-model" title={`推荐账号 · ${summary}`}>
-        <img src={coreIconSrc(core, acp)} alt="推荐账号" width={16} height={16} />
-        <span>推荐 · {summary}</span>
+      <span className="mori-harness-model" title={`${recommendedLabel} · ${summary}`}>
+        <img src={coreIconSrc(core, acp)} alt={recommendedLabel} width={16} height={16} />
+        <span>{`${t("moriUi.assistant.recommendedPrefix")} · ${summary}`}</span>
       </span>
     );
   }

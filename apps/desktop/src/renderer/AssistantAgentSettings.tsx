@@ -184,7 +184,7 @@ export function AssistantAgentSettings({
           <Bot size={17} aria-hidden />
           <h3>{t("moriUi.assistant.main")}</h3>
           <SettingsSelect
-            aria-label="主助理账号选择方式"
+            aria-label={t("moriUi.assistant.mainAccountMode")}
             value={settings.accountMode}
             onChange={(event) => {
               const mode = event.target.value as MoriAssistantSettings["accountMode"];
@@ -194,8 +194,8 @@ export function AssistantAgentSettings({
               }
             }}
           >
-            <option value="recommended">推荐账号（默认）</option>
-            <option value="manual">手动指定</option>
+            <option value="recommended">{t("moriUi.assistant.accountModeRecommended")}</option>
+            <option value="manual">{t("moriUi.assistant.accountModeManual")}</option>
           </SettingsSelect>
           {settings.accountMode === "manual" && (
             <SettingsSelect
@@ -524,7 +524,7 @@ function WorkerProfiles({
               />
             </label>
             <label>
-              账号选择方式
+              {t("moriUi.assistant.accountMode")}
               <SettingsSelect
                 value={draftRecommended ? "recommended" : "manual"}
                 onChange={(e) => {
@@ -553,8 +553,8 @@ function WorkerProfiles({
                   }
                 }}
               >
-                <option value="recommended">推荐账号（默认）</option>
-                <option value="manual">手动指定</option>
+                <option value="recommended">{t("moriUi.assistant.accountModeRecommended")}</option>
+                <option value="manual">{t("moriUi.assistant.accountModeManual")}</option>
               </SettingsSelect>
             </label>
             {draftRecommended ? (

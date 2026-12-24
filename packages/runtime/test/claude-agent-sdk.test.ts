@@ -5374,3 +5374,46 @@ test("maps Claude SDK 0.3.353 Read file.notText, notebook part, and TaskUpdate o
   expect(formatSdkPayloadMessage(blockerEvents[0]?.payload)).toContain("blocked by task-1, task-0");
   expect(formatDisplayMessage(blockerEvents[0]?.payload)).toContain("blocked by task-1, task-0");
 });
+
+test("maps Claude SDK 0.3.354-0.3.358 stoppedByMessage, api_retry usage_limit, and SESSION_NOT_FOUND", async () => {
+  const {
+    createSdkStreamContext,
+    isClaudeSdkSessionNotFoundError,
+    mapSdkMessageToEvents,
+  } = await import("../src/claude-agent-sdk");
+  const { formatSdkPayloadMessage: formatDisplayMessage } = await import("../src/runtime-activity-display");
+  const streamCtx = createSdkStreamContext();
+  streamCtx.toolUseById.set("grep-1", { name: "Grep", input: { pattern: "foo" } });
+
+  const stoppedEvents = mapSdkMessageToEvents(
+    {
+      type: "user",
+      uuid: "u-grep-stopped",
+      session_id: "sess-1",
+      tool_use_result: { mode: "files_with_matches", filenames: [], numFiles: 0, timedOut: true, stoppedByMessage: true },
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "grep-1", content: "" }],
+      },
+    },
+    "thr-1",
+    streamCtx,
+  );
+  expect(stoppedEvents).toHaveLength(1);
+  expect(stoppedEvents[0]?.payload).toMatchObject({ tool_name: "Grep", stoppedByMessage: true });
+  expect(formatSdkPayloadMessage(stoppedEvents[0]?.payload)).toContain("stopped by new message");
+  expect(formatDisplayMessage(stoppedEvents[0]?.payload)).toContain("stopped by new message");
+
+  const retryPayload = {
+    type: "system",
+    subtype: "api_retry",
+    attempt: 2,
+    max_retries: 5,
+    usage_limit: { rate_limit_type: "five_hour", resets_at: 1_800_000_000 },
+  };
+  expect(formatSdkPayloadMessage(retryPayload)).toContain("API retry 2/5 (five_hour, resets 2027-01-15T08:00:00.000Z)");
+  expect(formatDisplayMessage(retryPayload)).toContain("API retry 2/5 (five_hour, resets 2027-01-15T08:00:00.000Z)");
+
+  expect(isClaudeSdkSessionNotFoundError(Object.assign(new Error("gone"), { code: "SESSION_NOT_FOUND" }))).toBe(true);
+  expect(isClaudeSdkSessionNotFoundError(new Error("generic"))).toBe(false);
+});

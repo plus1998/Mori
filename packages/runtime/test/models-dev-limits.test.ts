@@ -285,6 +285,29 @@ test("parseSdkGetContextUsageBreakdown skips deferred sizes and uses messageBrea
   expect(parsed?.segments.some((segment) => segment.label.startsWith("工具 ·"))).toBe(true);
 });
 
+test("parseSdkGetContextUsageBreakdown matches SDK 0.3.357+ category id and kind before display names", () => {
+  const parsed = parseSdkGetContextUsageBreakdown({
+    totalTokens: 50_000,
+    maxTokens: 200_000,
+    percentage: 25,
+    categories: [
+      { id: "system_prompt", name: "Renamed Prompt Label", tokens: 8_000, kind: "used" },
+      { id: "mcp_instructions", name: "Server Instructions", tokens: 4_000, kind: "used" },
+      { id: "custom_agents", name: "Agents Label Changed", tokens: 3_000, kind: "used" },
+      { id: "messages", name: "Dialog", tokens: 35_000, kind: "used" },
+      { id: "autocompact_buffer", name: "Autocompact reserve", tokens: 33_000, kind: "buffer" },
+      { id: "free_space", name: "Remaining", tokens: 117_000, kind: "free" },
+      { id: "mcp_tools_deferred", name: "MCP deferred", tokens: 9_000, kind: "deferred" },
+    ],
+  });
+  expect(parsed?.occupied).toBe(50_000);
+  expect(parsed?.segments.find((segment) => segment.key === "systemPrompt")?.tokens).toBe(8_000);
+  expect(parsed?.segments.find((segment) => segment.key === "mcp")?.tokens).toBe(4_000);
+  expect(parsed?.segments.find((segment) => segment.key === "subagentDefinitions")?.tokens).toBe(3_000);
+  expect(parsed?.segments.find((segment) => segment.key === "conversation")?.tokens).toBe(35_000);
+  expect(parsed?.segments.find((segment) => segment.key === "unattributed")).toBeUndefined();
+});
+
 test("effectiveContextLimit deducts autocompact buffer and output reserve", () => {
   expect(effectiveContextLimit(200_000)).toBe(200_000 - DEFAULT_AUTOCOMPACT_BUFFER - 20_000);
   expect(effectiveContextLimit(200_000, 8_000)).toBe(200_000 - DEFAULT_AUTOCOMPACT_BUFFER - 8_000);

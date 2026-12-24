@@ -540,7 +540,7 @@ test("restartOfficialCodexDesktopApp handles macOS running, macOS cold start, mi
 test("real bundled codex binary accepts generated access-only auth.json", async () => {
   const candidate = path.resolve(
     import.meta.dir,
-    "../../../node_modules/.bun/@openai+codex@0.179.0-darwin-arm64/node_modules/@openai/codex/vendor/aarch64-apple-darwin/bin/codex",
+    "../../../node_modules/.bun/@openai+codex@0.180.0-darwin-arm64/node_modules/@openai/codex/vendor/aarch64-apple-darwin/bin/codex",
   );
   const exists = await fs.access(candidate).then(() => true, () => false);
   if (!exists) return;
