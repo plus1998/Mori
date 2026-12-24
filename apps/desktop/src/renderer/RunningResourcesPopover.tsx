@@ -1,5 +1,13 @@
 import { Activity, Folder, Globe, Loader2, MessageSquare, Server, Square, Terminal, X } from "lucide-react";
-import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { type BrowserInstanceView, isPersonalBrowserScopeId } from "../shared/browser";
@@ -11,16 +19,19 @@ import type {
   PiBashTask,
   TerminalSessionView,
 } from "../shared/ipc";
-import { AcpProcessesSection } from "./AcpProcessesSection";
 import { AgentBrowserProcessesSection } from "./AgentBrowserProcessesSection";
-import { CodexAppServerProcessesSection } from "./CodexAppServerProcessesSection";
-import { DisplayControlsSection } from "./DisplayControlsSection";
 import { browserStateStore, useBrowserStateSelector } from "./browser-state-store";
-import { collectRunningTerminals, isOpenableRunningTerminal, type RunningTerminal } from "./running-resources";
+import { DisplayControlsSection } from "./DisplayControlsSection";
+import { HarnessProcessesSection } from "./HarnessProcessesSection";
+import { startResourcePanelPolling } from "./resource-panel-polling";
+import {
+  collectRunningTerminals,
+  isOpenableRunningTerminal,
+  type RunningTerminal,
+} from "./running-resources";
 import type { TerminalWorkspaceState } from "./terminal-panel-storage";
 import { listTerminalSessionEntriesForProject } from "./terminal-session-cache";
 import { webChatListPopoverBoxForRect } from "./web-chat-list-popover-layout";
-import { startResourcePanelPolling } from "./resource-panel-polling";
 
 interface RunningResourcesPopoverProps {
   anchorRef: RefObject<HTMLButtonElement | null>;
@@ -88,13 +99,15 @@ export function RunningResourcesPopover({
   const closingRef = useRef(new Set<string>());
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [agentProcessCount, setAgentProcessCount] = useState(0);
-  const [codexAppServerCount, setCodexAppServerCount] = useState(0);
-  const [acpProcessCount, setAcpProcessCount] = useState(0);
+  const [harnessProcessCount, setHarnessProcessCount] = useState(0);
   const terminals = useMemo(
-    () => collectRunningTerminals(ptySnapshot.sessions, ptySnapshot.tasks, codexTerminals, claudeTasks, piTasks),
+    () =>
+      collectRunningTerminals(ptySnapshot.sessions, ptySnapshot.tasks, codexTerminals, claudeTasks, piTasks),
     [ptySnapshot, codexTerminals, claudeTasks, piTasks],
   );
-  const terminalError = [ptyError, codexTerminalError, claudeTaskError, piTaskError].filter(Boolean).join("\n");
+  const terminalError = [ptyError, codexTerminalError, claudeTaskError, piTaskError]
+    .filter(Boolean)
+    .join("\n");
 
   useLayoutEffect(() => {
     const update = () => {
@@ -275,7 +288,7 @@ export function RunningResourcesPopover({
         <span>{t("app.running.allSessions")}</span>
         <span>
           {t("app.running.resourceCount", {
-            count: pages.length + terminals.length + agentProcessCount + codexAppServerCount + acpProcessCount,
+            count: pages.length + terminals.length + agentProcessCount + harnessProcessCount,
           })}
         </span>
       </div>
@@ -300,7 +313,11 @@ export function RunningResourcesPopover({
           ) : null}
           <ul className="running-resources-list" aria-label={t("app.running.pages")}>
             {pages.map((page) => (
-              <li key={page.id} className="running-resources-row is-openable" aria-busy={closing.has(page.id)}>
+              <li
+                key={page.id}
+                className="running-resources-row is-openable"
+                aria-busy={closing.has(page.id)}
+              >
                 <button
                   type="button"
                   className="running-resources-row-open"
@@ -313,7 +330,9 @@ export function RunningResourcesPopover({
                     <Globe size={17} aria-hidden />
                   </span>
                   <span className="running-resources-item">
-                    <span className="running-resources-item-title">{page.title || pageLocation(page.url)}</span>
+                    <span className="running-resources-item-title">
+                      {page.title || pageLocation(page.url)}
+                    </span>
                     <span className="running-resources-meta">
                       <span className="running-resources-location">{pageLocation(page.url)}</span>
                       <span className="running-resources-meta-divider" aria-hidden />
@@ -496,8 +515,7 @@ export function RunningResourcesPopover({
             })}
           </ul>
         </section>
-        <CodexAppServerProcessesSection onCountChange={setCodexAppServerCount} />
-        <AcpProcessesSection threads={threads} onCountChange={setAcpProcessCount} />
+        <HarnessProcessesSection threads={threads} onCountChange={setHarnessProcessCount} />
       </div>
       {actionError ? (
         <p className="running-resources-error is-action-error" role="alert">
