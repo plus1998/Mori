@@ -14013,6 +14013,23 @@ async function registerIpcHandlers(): Promise<void> {
     (await getOpenAIAccountService()).setWakeModel(payload.modelId as string | null);
   });
 
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsGetCodexDesktopSync, async () =>
+    (await getOpenAIAccountService()).getCodexDesktopSyncState(),
+  );
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsSetCodexDesktopAccount, async (payload: unknown) => {
+    if (!isRecord(payload) || (payload.accountId !== null &&
+      (typeof payload.accountId !== "string" || !payload.accountId.trim()))) {
+      throw new Error("Codex 桌面端账号参数无效。");
+    }
+    return (await getOpenAIAccountService()).setCodexDesktopAccount(payload.accountId as string | null);
+  });
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsRestoreCodexDesktopBackup, async () =>
+    (await getOpenAIAccountService()).restoreCodexDesktopAuthBackup(),
+  );
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsRestartCodexDesktop, async () =>
+    (await getOpenAIAccountService()).restartCodexDesktopApp(),
+  );
+
   registerDesktopCommand(IPC_CHANNELS.antigravityAccountsWake, async (payload: unknown) => {
     if (!isRecord(payload) || !isAntigravityAccountId(payload.accountId)) {
       throw new Error("唤醒账号参数无效。");

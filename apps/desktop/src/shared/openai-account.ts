@@ -222,3 +222,43 @@ export interface OpenAIAccountImportResult {
   added: number;
   updated: number;
 }
+
+export interface CodexDesktopAuthBackupInfo {
+  backedUpAt: string;
+  authMode?: string;
+  email?: string;
+  accountId?: string;
+}
+
+export interface CodexDesktopExternalChange {
+  kind: "modified" | "deleted";
+  authMode?: string;
+  email?: string;
+  accountId?: string;
+}
+
+export interface CodexDesktopAccountSyncState {
+  accountId: string | null;
+  authPath: string;
+  backup?: CodexDesktopAuthBackupInfo;
+  externalChange?: CodexDesktopExternalChange;
+  credentialsStoreWarning?: string;
+  lastSyncedAt?: string;
+  lastSyncError?: string;
+}
+
+export interface CodexDesktopAccountSyncResult {
+  accountId: string | null;
+  accountName?: string;
+  authPath: string;
+  backedUpOriginal?: boolean;
+  restoredBackup?: boolean;
+  warning?: string;
+  syncedAt?: string;
+}
+
+export interface CodexDesktopRestartResult {
+  restarted: boolean;
+  wasRunning: boolean;
+  appPath?: string;
+}

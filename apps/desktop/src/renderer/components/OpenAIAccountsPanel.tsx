@@ -54,11 +54,14 @@ import {
   ChevronDown,
   Zap,
   Monitor,
+  RotateCcw,
+  RotateCw,
   Share2,
   Terminal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
+  CodexDesktopAccountSyncState,
   OpenAIAccount,
   OpenAIAccountAssistantTarget,
   OpenAIAccountDetails,
@@ -526,6 +529,18 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
   const [wakeModels, setWakeModels] = useState<CodexModelCatalogSnapshot["models"]>([]);
   const wakeModelsAutoFetchedRef = useRef(false);
   const [wakeModelsNeedsInitialFetch, setWakeModelsNeedsInitialFetch] = useState(false);
+  const [desktopSyncState, setDesktopSyncState] = useState<CodexDesktopAccountSyncState | null>(null);
+  const [desktopSyncLoading, setDesktopSyncLoading] = useState(false);
+  const [desktopRestarting, setDesktopRestarting] = useState(false);
+  const [desktopToast, setDesktopToast] = useState<{
+    id: number;
+    tone: "info" | "success" | "error";
+    message: string;
+    detail?: string;
+    showRestart?: boolean;
+  } | null>(null);
+  const [desktopToastPaused, setDesktopToastPaused] = useState(false);
+  const desktopToastSeqRef = useRef(0);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [terminalAccount, setTerminalAccount] = useState<OpenAIAccount>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<OpenAIAccount>();
@@ -566,6 +581,156 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
   // Manual auth state for existing accounts
   const [manualAuthId, setManualAuthId] = useState<string | null>(null);
   const [manualAuthContent, setManualAuthContent] = useState("");
+
+  useEffect(() => {
+    if (!eco?.openAIAccountsGetCodexDesktopSync) return;
+    let cancelled = false;
+    void eco.openAIAccountsGetCodexDesktopSync().then((state) => {
+      if (!cancelled) setDesktopSyncState(state);
+    }).catch((error) => {
+      if (!cancelled) {
+        setOperationError(error instanceof Error ? error.message : String(error));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [eco, snapshot]);
+
+  useEffect(() => {
+    if (!desktopToast || desktopToastPaused || desktopRestarting || desktopToast.tone === "error") return;
+    const durationMs = desktopToast.showRestart ? 12_000 : 3_500;
+    const timer = window.setTimeout(() => {
+      setDesktopToast((current) => current?.id === desktopToast.id ? null : current);
+    }, durationMs);
+    return () => window.clearTimeout(timer);
+  }, [desktopToast, desktopToastPaused, desktopRestarting]);
+
+  const handleRestoreCodexDesktopBackup = useCallback(async () => {
+    if (!eco?.openAIAccountsRestoreCodexDesktopBackup || desktopSyncLoading) return;
+    setDesktopSyncLoading(true);
+    setOperationError("");
+    try {
+      const result = await eco.openAIAccountsRestoreCodexDesktopBackup();
+      const latestState = await eco.openAIAccountsGetCodexDesktopSync().catch(() => ({
+        accountId: null,
+        authPath: result.authPath,
+        ...(result.warning ? { credentialsStoreWarning: result.warning } : {}),
+        ...(result.syncedAt ? { lastSyncedAt: result.syncedAt } : {}),
+      }));
+      setDesktopSyncState(latestState);
+      const id = ++desktopToastSeqRef.current;
+      setDesktopToast({
+        id,
+        tone: "info",
+        message: t("settings.openaiAccounts.codexDesktopRestoredToast"),
+        ...(result.warning ? { detail: result.warning } : {}),
+        showRestart: true,
+      });
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDesktopSyncLoading(false);
+    }
+  }, [desktopSyncLoading, eco, t]);
+
+  const handleKeepExternalCodexDesktop = useCallback(async () => {
+    if (!eco?.openAIAccountsSetCodexDesktopAccount || desktopSyncLoading) return;
+    setDesktopSyncLoading(true);
+    setOperationError("");
+    try {
+      const result = await eco.openAIAccountsSetCodexDesktopAccount(null);
+      const latestState = await eco.openAIAccountsGetCodexDesktopSync().catch(() => ({
+        accountId: null,
+        authPath: result.authPath,
+      }));
+      setDesktopSyncState(latestState);
+      const id = ++desktopToastSeqRef.current;
+      setDesktopToast({
+        id,
+        tone: "success",
+        message: t("settings.openaiAccounts.codexDesktopKeptExternalToast"),
+      });
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDesktopSyncLoading(false);
+    }
+  }, [desktopSyncLoading, eco, t]);
+
+  const handleDesktopAccountChange = useCallback(async (nextValue: string, force = false) => {
+    if (!eco?.openAIAccountsSetCodexDesktopAccount || desktopSyncLoading) return;
+    const targetAccountId = nextValue.trim() ? nextValue : null;
+    if (!force && targetAccountId === null && desktopSyncState?.accountId && desktopSyncState.backup) {
+      await handleRestoreCodexDesktopBackup();
+      return;
+    }
+    if (!force && targetAccountId === (desktopSyncState?.accountId ?? null)) return;
+    setDesktopSyncLoading(true);
+    setOperationError("");
+    try {
+      const result = await eco.openAIAccountsSetCodexDesktopAccount(targetAccountId);
+      const latestState = await eco.openAIAccountsGetCodexDesktopSync().catch(() => ({
+        accountId: result.accountId,
+        authPath: result.authPath,
+        ...(result.warning ? { credentialsStoreWarning: result.warning } : {}),
+        ...(result.syncedAt ? { lastSyncedAt: result.syncedAt } : {}),
+      }));
+      setDesktopSyncState(latestState);
+      const id = ++desktopToastSeqRef.current;
+      if (result.accountId) {
+        const accountName = result.accountName
+          ?? accounts.find((candidate) => candidate.id === result.accountId)?.name
+          ?? result.accountId;
+        setDesktopToast({
+          id,
+          tone: "info",
+          message: t(
+            result.backedUpOriginal
+              ? "settings.openaiAccounts.codexDesktopSwitchedWithBackupToast"
+              : "settings.openaiAccounts.codexDesktopSwitchedToast",
+            { name: accountName },
+          ),
+          ...(result.warning ? { detail: result.warning } : {}),
+          showRestart: true,
+        });
+      } else {
+        setDesktopToast({
+          id,
+          tone: "success",
+          message: t("settings.openaiAccounts.codexDesktopClearedToast"),
+        });
+      }
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDesktopSyncLoading(false);
+    }
+  }, [accounts, desktopSyncLoading, desktopSyncState?.accountId, desktopSyncState?.backup, eco, handleRestoreCodexDesktopBackup, t]);
+
+  const handleRestartCodexDesktop = useCallback(async () => {
+    if (!eco?.openAIAccountsRestartCodexDesktop || desktopRestarting) return;
+    setDesktopRestarting(true);
+    try {
+      const result = await eco.openAIAccountsRestartCodexDesktop();
+      const id = ++desktopToastSeqRef.current;
+      setDesktopToast({
+        id,
+        tone: "success",
+        message: t(result.wasRunning
+          ? "settings.openaiAccounts.codexDesktopRestartedToast"
+          : "settings.openaiAccounts.codexDesktopLaunchedToast"),
+      });
+    } catch (error) {
+      const id = ++desktopToastSeqRef.current;
+      setDesktopToast({
+        id,
+        tone: "error",
+        message: error instanceof Error ? error.message : String(error),
+        showRestart: true,
+      });
+    } finally {
+      setDesktopRestarting(false);
+    }
+  }, [desktopRestarting, eco, t]);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -1363,6 +1528,131 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
         <button type="button" className="chatgpt-inline-link" onClick={() => void refresh()}>{t("common.retry")}</button>
       </div> : null}
       {operationError ? <div className="codex-account-sync-error">{operationError}</div> : null}
+      {snapshot !== undefined && eco?.openAIAccountsSetCodexDesktopAccount ? (
+        <div className="codex-desktop-sync-bar">
+          <div className="codex-desktop-sync-meta">
+            <div className="codex-desktop-sync-title">
+              <Monitor size={14} aria-hidden="true" />
+              <span>{t("settings.openaiAccounts.codexDesktopTitle")}</span>
+            </div>
+            <p className="codex-desktop-sync-hint">
+              {t("settings.openaiAccounts.codexDesktopHint")}
+            </p>
+            {desktopSyncState?.backup ? (
+              <p className="codex-desktop-sync-hint">
+                {t("settings.openaiAccounts.codexDesktopBackupNote", {
+                  label: desktopSyncState.backup.email
+                    ?? (desktopSyncState.backup.authMode === "apikey" ? "API Key" : t("settings.openaiAccounts.codexDesktopBackupFallbackLabel")),
+                })}
+              </p>
+            ) : null}
+            {desktopSyncState?.externalChange ? (
+              <div className="codex-desktop-external-alert" role="alert">
+                <p className="codex-desktop-sync-warning">
+                  {desktopSyncState.externalChange.kind === "deleted"
+                    ? t("settings.openaiAccounts.codexDesktopExternalDeleted")
+                    : (desktopSyncState.externalChange.email || desktopSyncState.externalChange.authMode === "apikey")
+                      ? t("settings.openaiAccounts.codexDesktopExternalModifiedNamed", {
+                          label: desktopSyncState.externalChange.email ?? "API Key",
+                        })
+                      : t("settings.openaiAccounts.codexDesktopExternalModified")}
+                </p>
+                <div className="codex-desktop-external-actions">
+                  <button
+                    type="button"
+                    className="codex-action-secondary codex-desktop-inline-action"
+                    disabled={desktopSyncLoading || desktopRestarting}
+                    onClick={() => void handleKeepExternalCodexDesktop()}
+                  >
+                    {t(desktopSyncState.externalChange.kind === "deleted"
+                      ? "settings.openaiAccounts.codexDesktopStopManaging"
+                      : "settings.openaiAccounts.codexDesktopKeepExternal")}
+                  </button>
+                  {desktopSyncState.accountId ? (
+                    <button
+                      type="button"
+                      className="codex-action-secondary codex-desktop-inline-action"
+                      disabled={desktopSyncLoading || desktopRestarting}
+                      onClick={() => void handleDesktopAccountChange(desktopSyncState.accountId!, true)}
+                    >
+                      {t("settings.openaiAccounts.codexDesktopResyncAccount")}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+            {desktopSyncState?.credentialsStoreWarning ? (
+              <p className="codex-desktop-sync-warning" role="status">
+                {desktopSyncState.credentialsStoreWarning}
+              </p>
+            ) : null}
+            {desktopSyncState?.lastSyncError && !desktopSyncState.externalChange ? (
+              <p className="codex-desktop-sync-error" role="alert">
+                {t("settings.openaiAccounts.codexDesktopSyncFailed", { message: desktopSyncState.lastSyncError })}
+              </p>
+            ) : null}
+          </div>
+          <div className="codex-desktop-sync-controls">
+            <CustomSelect
+              className="codex-desktop-sync-select"
+              aria-label={t("settings.openaiAccounts.codexDesktopSelectAria")}
+              value={desktopSyncState?.accountId ?? ""}
+              disabled={busy || desktopSyncLoading || desktopRestarting}
+              onValueChange={(value) => void handleDesktopAccountChange(value)}
+              menuMinWidth={240}
+            >
+              <option value="">
+                {desktopSyncState?.accountId && desktopSyncState.backup
+                  ? t("settings.openaiAccounts.codexDesktopRestoreOption", {
+                      label: desktopSyncState.backup.email
+                        ?? (desktopSyncState.backup.authMode === "apikey" ? "API Key" : t("settings.openaiAccounts.codexDesktopBackupFallbackLabel")),
+                    })
+                  : t("settings.openaiAccounts.codexDesktopUnbound")}
+              </option>
+              {localAccounts.map((account) => {
+                const eligible = canUseOpenAIAccountCredentials(account);
+                const baseLabel = account.email ? `${account.name} (${account.email})` : account.name;
+                const statusLabel = account.authState === "reauthorization_required"
+                  ? t("settings.openaiAccounts.codexDesktopStatusReauth")
+                  : account.authState === "expired"
+                    ? t("settings.openaiAccounts.codexDesktopStatusExpired")
+                    : t("settings.openaiAccounts.codexDesktopStatusMissing");
+                return (
+                  <option key={account.id} value={account.id} disabled={!eligible}>
+                    {eligible
+                      ? baseLabel
+                      : t("settings.openaiAccounts.codexDesktopOptionUnavailable", { label: baseLabel, status: statusLabel })}
+                  </option>
+                );
+              })}
+            </CustomSelect>
+            {!desktopSyncState?.accountId && desktopSyncState?.backup ? (
+              <button
+                type="button"
+                className="codex-action-secondary codex-desktop-restart-inline"
+                disabled={desktopSyncLoading || desktopRestarting}
+                onClick={() => void handleRestoreCodexDesktopBackup()}
+              >
+                {desktopSyncLoading ? <Loader2 size={13} className="mcp-spin" /> : <RotateCcw size={13} />}
+                {t("settings.openaiAccounts.codexDesktopRestoreButton")}
+              </button>
+            ) : null}
+            {desktopSyncState?.accountId ? (
+              <button
+                type="button"
+                className="codex-action-secondary codex-desktop-restart-inline"
+                disabled={desktopSyncLoading || desktopRestarting}
+                onClick={() => void handleRestartCodexDesktop()}
+              >
+                {desktopRestarting ? <Loader2 size={13} className="mcp-spin" /> : <RotateCw size={13} />}
+                {t(desktopRestarting
+                  ? "settings.openaiAccounts.codexDesktopRestarting"
+                  : "settings.openaiAccounts.codexDesktopRestartButton")}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {snapshot !== undefined ? (
         <>
           <div className="codex-accounts-toolbar account-login-summary">
@@ -1586,6 +1876,46 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
 
       {sharingAccountId !== undefined ? <CodexAccountSharingDialog accounts={accounts} initialAccountId={sharingAccountId}
         onClose={() => setSharingAccountId(undefined)} onOpenConnection={onOpenConnection} /> : null}
+      {desktopToast ? createPortal(
+        <div
+          className={`codex-desktop-toast is-${desktopToast.tone}`}
+          role={desktopToast.tone === "error" ? "alert" : "status"}
+          aria-live={desktopToast.tone === "error" ? "assertive" : "polite"}
+          onMouseEnter={() => setDesktopToastPaused(true)}
+          onMouseLeave={() => setDesktopToastPaused(false)}
+        >
+          <div className="codex-desktop-toast-body">
+            <span className="codex-desktop-toast-message">{desktopToast.message}</span>
+            {desktopToast.detail ? (
+              <span className="codex-desktop-toast-detail">{desktopToast.detail}</span>
+            ) : null}
+          </div>
+          <div className="codex-desktop-toast-actions">
+            {desktopToast.showRestart ? (
+              <button
+                type="button"
+                className="codex-desktop-toast-restart"
+                disabled={desktopRestarting}
+                onClick={() => void handleRestartCodexDesktop()}
+              >
+                {desktopRestarting ? <Loader2 size={13} className="mcp-spin" /> : <RotateCw size={13} />}
+                {t(desktopRestarting
+                  ? "settings.openaiAccounts.codexDesktopRestarting"
+                  : "settings.openaiAccounts.codexDesktopRestartButton")}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="codex-desktop-toast-close"
+              aria-label={t("common.close")}
+              onClick={() => setDesktopToast(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>,
+        document.body,
+      ) : null}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="codex" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} />}
       {cloakSetup && (

@@ -1263,6 +1263,22 @@ const api = {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsSetWakeModel, { modelId });
   },
 
+  openAIAccountsGetCodexDesktopSync(): Promise<import("../shared/openai-account").CodexDesktopAccountSyncState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsGetCodexDesktopSync);
+  },
+
+  openAIAccountsSetCodexDesktopAccount(accountId: string | null): Promise<import("../shared/openai-account").CodexDesktopAccountSyncResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsSetCodexDesktopAccount, { accountId });
+  },
+
+  openAIAccountsRestoreCodexDesktopBackup(): Promise<import("../shared/openai-account").CodexDesktopAccountSyncResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsRestoreCodexDesktopBackup);
+  },
+
+  openAIAccountsRestartCodexDesktop(): Promise<import("../shared/openai-account").CodexDesktopRestartResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsRestartCodexDesktop);
+  },
+
   openAIAccountsResetQuota(accountId: string, idempotencyKey: string): Promise<{
     outcome: import("../shared/openai-account").CodexQuotaResetOutcome;
   }> {

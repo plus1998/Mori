@@ -820,6 +820,29 @@ export function createStoryboardDemoScene() {
     },
     [IPC_CHANNELS.openAIAccountsGetWakeModel]: () => null,
     [IPC_CHANNELS.openAIAccountsSetWakeModel]: () => null,
+    [IPC_CHANNELS.openAIAccountsGetCodexDesktopSync]: () => ({
+      accountId: null,
+      authPath: "~/.codex/auth.json",
+    }),
+    [IPC_CHANNELS.openAIAccountsSetCodexDesktopAccount]: (payload) => {
+      const record = (payload ?? {}) as Record<string, unknown>;
+      const accountId = typeof record.accountId === "string" ? record.accountId : null;
+      const account = accountId ? accounts.find((row) => row.id === accountId) : undefined;
+      return {
+        accountId,
+        ...(account ? { accountName: account.name } : {}),
+        authPath: "~/.codex/auth.json",
+      };
+    },
+    [IPC_CHANNELS.openAIAccountsRestoreCodexDesktopBackup]: () => ({
+      accountId: null,
+      restoredBackup: true,
+      authPath: "~/.codex/auth.json",
+    }),
+    [IPC_CHANNELS.openAIAccountsRestartCodexDesktop]: () => ({
+      restarted: true,
+      wasRunning: true,
+    }),
     [IPC_CHANNELS.openAIAccountsWakeBatchesList]: () => wakeBatches,
     [IPC_CHANNELS.openAIAccountsWakeBatchesSave]: (payload) => {
       const record = (payload ?? {}) as Record<string, unknown>;
