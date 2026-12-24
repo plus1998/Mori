@@ -11,8 +11,11 @@ import {
   selectCheapestLatestWakeModel,
   type WakeModelPricing,
 } from "../shared/account-wake-model";
-import { resolveAntigravityModelUnitPricing } from "../shared/antigravity-api-pricing";
 import type { AccountUsageRecord } from "./account-usage-store";
+
+export type AntigravityWakeModelPricingResolver = (
+  modelId: string,
+) => Promise<WakeModelPricing | null> | WakeModelPricing | null;
 
 export interface WakeAntigravityAccountInput {
   client: Pick<AcpClient, "newSession" | "setConfigOption" | "onSessionUpdate" | "prompt" | "cancel">;
@@ -22,7 +25,7 @@ export interface WakeAntigravityAccountInput {
   selectedModelId?: string | null;
   timeoutMs?: number;
   now?: () => number;
-  resolveModelPricing?: (modelId: string) => WakeModelPricing | null;
+  resolveModelPricing?: AntigravityWakeModelPricingResolver;
   accounting?: {
     accountId: string;
     onUsage: (record: AccountUsageRecord, aggregate: boolean) => void;
@@ -88,15 +91,17 @@ export async function wakeAntigravityAccount(
         }
       }
     } else {
-      const pricingAt = now();
-      const pricingResolver =
-        resolveModelPricing ?? ((id: string) => resolveAntigravityModelUnitPricing(id, pricingAt));
+      if (!resolveModelPricing) {
+        throw new Error("Antigravity 可用模型中暂无已知价格模型，请在账号页设置唤醒模型。");
+      }
       const uniqueModelIds = [
         ...new Set(modelConfig.models.map((entry) => entry.modelId.trim()).filter(Boolean)),
       ];
-      const chosen = selectCheapestLatestWakeModel(
-        uniqueModelIds.map((id) => ({ modelId: id, pricing: pricingResolver(id) })),
-      );
+      const candidates = [];
+      for (const id of uniqueModelIds) {
+        candidates.push({ modelId: id, pricing: await resolveModelPricing(id) });
+      }
+      const chosen = selectCheapestLatestWakeModel(candidates);
       if (!chosen) {
         throw new Error("Antigravity 可用模型中暂无已知价格模型，请在账号页设置唤醒模型。");
       }

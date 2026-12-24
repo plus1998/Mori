@@ -58,7 +58,6 @@ import { codexAccountIdForThread } from "../shared/codex-auth-thread";
 import { isOrchestrationHarness, resolveHarnessOrchestrationSelection } from "../shared/project-orchestration-settings";
 import { assertCodexLoginSubagentPolicy, isCodexLoginProvider } from "../shared/codex-login-subagent-policy";
 import { createAccountUsagePricingLookup } from "./account-usage-pricing";
-import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import { ChatGptModelCatalogService, resolveChatGptModelCatalogCachePath } from "./chatgpt-model-catalog";
 import { ChatGptSubscriptionAuthorization } from "./chatgpt-subscription-authorization";
 import { ProjectTodoStore } from "./project-todo-store";
@@ -1983,6 +1982,12 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   antigravitySecretCodec,
   (accountId, loginGeneration) => queryAntigravityUsageViaActiveAcp(accountId, loginGeneration),
   (record, aggregate) => recordAccountUsage(record, aggregate),
+  undefined,
+  {
+    // Chromium net stack honors OS system proxy (Clash / PAC / etc.); Node fetch does not.
+    fetchImpl: ((input: RequestInfo | URL, init?: RequestInit) =>
+      net.fetch(input as string, init as never)) as typeof fetch,
+  },
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
 
@@ -26150,7 +26155,7 @@ function recordAccountUsage(record: AccountUsageRecord, aggregate = false): void
   const usage: ParsedUsage = { ...record, modelId: record.modelId };
   void Promise.resolve().then(async () => {
     const rates = record.kind === "antigravity_login"
-      ? resolveAntigravityApiRates(record.modelId, usage, record.observedAt)
+      ? await antigravityAccounts.resolveApiRates(record.modelId, usage, record.observedAt, aggregate)
       : await (record.kind === "chatgpt_login" ? getCodexModelCatalogService() : getChatGptModelCatalogService())
         .resolveApiRates(record.modelId, usage, aggregate);
     if (rates) accountUsageStore.setEstimatedCost(record, estimateCostFromTokens(usage, rates));
@@ -26312,6 +26317,8 @@ async function processUsageBilling(
     lookupPricing: billingRuntime.lookupPricing,
     lookupCodexApiRates: (modelId, usage) =>
       getCodexModelCatalogService().resolveApiRates(modelId, usage, input.codexUsageIsAggregate),
+    lookupAntigravityApiRates: (modelId, usage, observedAt) =>
+      antigravityAccounts.resolveApiRates(modelId, usage, observedAt),
     ...(accountPlanner && { codexPlannerModelId: accountPlanner.modelId }),
   });
   if (!resolved) {

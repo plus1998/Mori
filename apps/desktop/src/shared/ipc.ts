@@ -741,8 +741,12 @@ export interface GrokModelOption {
   default: boolean;
 }
 
+export type AntigravityModelOption = import("./acp-model-vendor").AcpModelOption & {
+  apiPricing?: import("./antigravity-api-pricing").AntigravityApiPricing;
+};
+
 export interface AntigravityModelCatalog {
-  models: import("./acp-model-vendor").AcpModelOption[];
+  models: AntigravityModelOption[];
   modelId?: string;
   thinkingLevels: { value: string; label: string }[];
   currentThinkingLevel?: string;

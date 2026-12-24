@@ -27,6 +27,8 @@ import {
   resolveAcpPermissionReject,
   spawnManagedProcess,
   wrapForWindowsShellScript,
+  type ModelCostRates,
+  type ParsedUsage,
 } from "@eco/runtime";
 import type { AccountProxyRoute } from "./grok-account-proxy";
 import { webChatProxyConfig } from "../shared/web-chat-list";
@@ -50,6 +52,8 @@ import type { AccountWakeBatchState, AccountWakeResult } from "../shared/account
 import { AccountWakeBatches } from "./account-wake-batches";
 import type { AccountUsageRecord } from "./account-usage-store";
 import { wakeAntigravityAccount } from "./antigravity-account-wake";
+import { AntigravityPricingCache, type AntigravityPricingCacheOptions } from "./antigravity-pricing-cache";
+import { lookupAntigravityApiPricing, type AntigravityApiPricing } from "../shared/antigravity-api-pricing";
 import { readCliVersionOutputAsync } from "./packaged-runtime-executables";
 
 export interface AntigravitySecretCodec {
@@ -388,6 +392,7 @@ export class AntigravityAccounts {
   private readonly profileNameCache = new Map<string, string>();
   private readonly wakeRequests = new Map<string, Promise<AccountWakeResult>>();
   private wakeBatchesInstance: AccountWakeBatches | undefined;
+  private readonly pricingCache: AntigravityPricingCache;
 
   constructor(
     private readonly root: string,
@@ -405,7 +410,29 @@ export class AntigravityAccounts {
     private readonly queryWarmAcpUsage?: (accountId: string, loginGeneration: string) => Promise<string | undefined>,
     private readonly onUsage?: (record: AccountUsageRecord, aggregate: boolean) => void,
     private readonly onWakeBatchesChanged?: () => void,
-  ) {}
+    pricingOptions?: Partial<AntigravityPricingCacheOptions> & { pricingCache?: AntigravityPricingCache },
+  ) {
+    this.pricingCache =
+      pricingOptions?.pricingCache ??
+      new AntigravityPricingCache({
+        cachePath: pricingOptions?.cachePath ?? path.join(this.root, "pricing-cache-v1.json"),
+        ...(pricingOptions?.pricingUrl && { pricingUrl: pricingOptions.pricingUrl }),
+        ...(pricingOptions?.partnerPricingUrl && { partnerPricingUrl: pricingOptions.partnerPricingUrl }),
+        ...(pricingOptions?.fetchImpl && { fetchImpl: pricingOptions.fetchImpl }),
+        ...(pricingOptions?.now && { now: pricingOptions.now }),
+        ...(pricingOptions?.fetchTimeoutMs !== undefined && { fetchTimeoutMs: pricingOptions.fetchTimeoutMs }),
+      });
+  }
+
+  /** Resolve official API rates from the local Antigravity pricing cache without network calls. */
+  resolveApiRates(
+    modelId: string | undefined,
+    usage: ParsedUsage,
+    observedAt: number,
+    isAggregate = false,
+  ): Promise<ModelCostRates | null> {
+    return this.pricingCache.resolveApiRates(modelId, usage, observedAt, isAggregate);
+  }
 
   private writeJsonAtomicSync(fileName: string, value: unknown): void {
     mkdirSync(this.root, { recursive: true, mode: 0o700 });
@@ -543,6 +570,8 @@ export class AntigravityAccounts {
             init,
             workspace: launch.workspace,
             selectedModelId,
+            resolveModelPricing: (modelId) =>
+              this.pricingCache.resolveModelUnitPricingEnsuringLoaded(modelId),
             ...(this.onUsage ? { accounting: { accountId: id, onUsage: this.onUsage } } : {}),
           }),
         undefined,
@@ -570,8 +599,11 @@ export class AntigravityAccounts {
   }
 
   /** Collect deduplicated models from connected accounts' local disk caches without launching CLI. */
-  async listCachedWakeModels(): Promise<{ id: string; displayName: string }[]> {
-    const accounts = await this.list();
+  async listCachedWakeModels(): Promise<{ id: string; displayName: string; apiPricing?: AntigravityApiPricing }[]> {
+    const [accounts, cachedPricing] = await Promise.all([
+      this.list(),
+      this.pricingCache.getAllCachedPricing(),
+    ]);
     const seen = new Map<string, string>();
     for (const account of accounts) {
       if (!account.connected || !account.loginGeneration) continue;
@@ -591,7 +623,14 @@ export class AntigravityAccounts {
     }
     return [...seen.entries()]
       .sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))
-      .map(([id, displayName]) => ({ id, displayName }));
+      .map(([id, displayName]) => {
+        const apiPricing = lookupAntigravityApiPricing(cachedPricing, id);
+        return {
+          id,
+          displayName,
+          ...(apiPricing && { apiPricing: structuredClone(apiPricing) }),
+        };
+      });
   }
 
   private accountDir(id: unknown): string {
@@ -1420,7 +1459,7 @@ export class AntigravityAccounts {
     if (!cached?.modelId || !cached.models.some((model) => model.id === cached.modelId)) return null;
     await this.assertThreadReady(id, generation);
     this.catalogCache.set(cacheFile, cached);
-    return cached;
+    return this.attachCachedPricing(cached);
   }
 
   async listModels(id: unknown, modelId?: unknown, force = false): Promise<AntigravityModelCatalog> {
@@ -1461,7 +1500,7 @@ export class AntigravityAccounts {
     if (!cached) return this.fetchModelCatalog(id, generation, cacheFile, modelId);
     await this.assertThreadReady(id, generation);
     this.catalogCache.set(cacheFile, cached);
-    return cached;
+    return this.attachCachedPricing(cached);
   }
 
   private async refreshModelCatalog(
@@ -1476,7 +1515,7 @@ export class AntigravityAccounts {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     await this.assertThreadReady(id, generation);
     this.clearModelCatalogCache(id);
-    this.catalogCache.set(cacheFile, catalog);
+    this.catalogCache.set(cacheFile, this.stripCatalogPricing(catalog));
     await Promise.all(entries
       .filter(entry => entry.isFile() && /^mori-models-v1-[a-f0-9]{64}\.json$/u.test(entry.name))
       .map(entry => path.join(dir, entry.name))
@@ -1550,7 +1589,39 @@ export class AntigravityAccounts {
       await fs.rm(pending, { force: true });
     }
     this.catalogCache.set(cacheFile, catalog);
-    return catalog;
+    await this.syncPricingForCatalog(catalog);
+    return this.attachCachedPricing(catalog);
+  }
+
+  private async syncPricingForCatalog(catalog: AntigravityModelCatalog): Promise<void> {
+    try {
+      await this.pricingCache.syncForModels(catalog.models.map((model) => model.id));
+    } catch (error) {
+      console.error("[antigravity-pricing] Failed to refresh official pricing:", error);
+    }
+  }
+
+  private async attachCachedPricing(catalog: AntigravityModelCatalog): Promise<AntigravityModelCatalog> {
+    const cachedPricing = await this.pricingCache.getAllCachedPricing();
+    return {
+      ...catalog,
+      models: catalog.models.map((model) => {
+        const apiPricing = lookupAntigravityApiPricing(cachedPricing, model.id);
+        return {
+          ...model,
+          ...(apiPricing && { apiPricing: structuredClone(apiPricing) }),
+        };
+      }),
+      thinkingLevels: catalog.thinkingLevels.map((level) => ({ ...level })),
+    };
+  }
+
+  private stripCatalogPricing(catalog: AntigravityModelCatalog): AntigravityModelCatalog {
+    return {
+      ...catalog,
+      models: catalog.models.map(({ apiPricing: _apiPricing, ...model }) => model),
+      thinkingLevels: catalog.thinkingLevels.map((level) => ({ ...level })),
+    };
   }
 
   private async withConnection<T>(

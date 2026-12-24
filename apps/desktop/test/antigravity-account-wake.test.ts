@@ -12,7 +12,22 @@ import {
   AntigravityAccounts,
   clearAntigravityExecutableCacheForTests,
 } from "../src/main/antigravity-accounts";
+import {
+  lookupAntigravityApiPricing,
+  parseGoogleModelGardenPricing,
+  resolveAntigravityModelUnitPricing,
+} from "../src/main/antigravity-api-pricing";
+import { SAMPLE_MODEL_GARDEN_HTML, SAMPLE_PARTNER_PRICING_HTML } from "./antigravity-api-pricing-fixture";
 import type { AccountUsageRecord } from "../src/main/account-usage-store";
+
+const mockPricingFetch: typeof fetch = Object.assign(
+  (async (input: RequestInfo | URL) =>
+    new Response(
+      String(input).includes("partner-models") ? SAMPLE_PARTNER_PRICING_HTML : SAMPLE_MODEL_GARDEN_HTML,
+      { status: 200 },
+    )) as typeof fetch,
+  { preconnect: () => {} },
+);
 
 const SESSION_UUID = "11111111-2222-3333-4444-555555555555";
 const OTHER_SESSION_UUID = "99999999-8888-7777-6666-555555555555";
@@ -140,13 +155,17 @@ function createMockAcp(options: {
 }
 
 test("auto selection chooses gemini-3.8-flash in 2026-12 and gemini-4-hydrogen in 2027-01", async () => {
+  const pricingMap = parseGoogleModelGardenPricing(SAMPLE_MODEL_GARDEN_HTML);
   const dec = createMockAcp();
+  const decAt = Date.UTC(2026, 11, 15);
   const decResult = await wakeAntigravityAccount({
     client: dec.client,
     peer: dec.peer,
     init: dec.init,
     workspace: "/tmp/ws",
-    now: () => Date.UTC(2026, 11, 15),
+    now: () => decAt,
+    resolveModelPricing: (id) =>
+      resolveAntigravityModelUnitPricing(lookupAntigravityApiPricing(pricingMap, id), decAt),
   });
   expect(decResult).toEqual({
     reply: "Hello from AGY!",
@@ -173,12 +192,15 @@ test("auto selection chooses gemini-3.8-flash in 2026-12 and gemini-4-hydrogen i
   expect(dec.unsubscribed()).toBe(true);
 
   const jan = createMockAcp();
+  const janAt = Date.UTC(2027, 0, 5);
   const janResult = await wakeAntigravityAccount({
     client: jan.client,
     peer: jan.peer,
     init: jan.init,
     workspace: "/tmp/ws",
-    now: () => Date.UTC(2027, 0, 5),
+    now: () => janAt,
+    resolveModelPricing: (id) =>
+      resolveAntigravityModelUnitPricing(lookupAntigravityApiPricing(pricingMap, id), janAt),
   });
   expect(janResult.modelId).toBe("gemini-4-hydrogen");
 });
@@ -637,6 +659,7 @@ test("AntigravityAccounts.wakeAccount rejects permissions, cleans session, dedup
       () => {
         changedCount += 1;
       },
+      { fetchImpl: mockPricingFetch },
     );
     const { account } = await seedConnectedAccount(root, accounts, "Primary");
 
@@ -676,6 +699,13 @@ test("AntigravityAccounts.wakeAccount rejects permissions, cleans session, dedup
       const accounts2 = new AntigravityAccounts(
         root2,
         async () => ({ env: {}, route: { mode: "direct" } }) as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { fetchImpl: mockPricingFetch },
       );
       const { account: acc2 } = await seedConnectedAccount(root2, accounts2, "NoReject");
       const res2 = await accounts2.wakeAccount(acc2.id);
@@ -718,6 +748,7 @@ test("wake model persistence, wake batches recovery/execution, and cached wake m
       () => {
         changed += 1;
       },
+      { fetchImpl: mockPricingFetch },
     );
 
     expect(accounts.getWakeModel()).toBeNull();
@@ -806,6 +837,133 @@ test("wake model persistence, wake batches recovery/execution, and cached wake m
     reloaded.setWakeModel(null);
     expect(reloaded.getWakeModel()).toBeNull();
     await reloaded.stopWakeBatches();
+  } finally {
+    process.env.PATH = originalPath;
+    clearAntigravityExecutableCacheForTests();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("AntigravityAccounts.listModels refreshes and caches official pricing only when unseen models appear", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-models-pricing-"));
+  const modelsFile = path.join(root, "fake-models.json");
+  const originalPath = process.env.PATH;
+
+  try {
+    const binDir = path.join(root, "fake-bin");
+    await fs.mkdir(binDir, { recursive: true });
+    const scriptPath = path.join(binDir, "fake-agy-models.mjs");
+    const wrapperPath = path.join(binDir, process.platform === "win32" ? "agy.cmd" : "agy");
+    await fs.writeFile(
+      modelsFile,
+      JSON.stringify([
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
+      ]),
+      "utf8",
+    );
+    await fs.writeFile(
+      scriptPath,
+      `
+import fs from "node:fs";
+import readline from "node:readline";
+const args = process.argv.slice(2);
+const modelsFile = ${JSON.stringify(modelsFile)};
+if (args.includes("--version")) { process.stdout.write("1.5.30\\n"); process.exit(0); }
+if (args[0] === "acp") {
+  const logIdx = args.indexOf("--log-file");
+  if (logIdx >= 0 && args[logIdx + 1]) {
+    fs.writeFileSync(args[logIdx + 1], "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set\\n");
+  }
+  const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on("line", (line) => {
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } });
+    } else if (msg.method === "session/list") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessions: [] } });
+    } else if (msg.method === "session/new") {
+      const options = JSON.parse(fs.readFileSync(modelsFile, "utf8"));
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          sessionId: ${JSON.stringify(SESSION_UUID)},
+          configOptions: [{ id: "model", category: "model", type: "select", currentValue: options[0].value, options }],
+        },
+      });
+    } else if (msg.method === "session/close") {
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    }
+  });
+}
+`,
+      "utf8",
+    );
+    await fs.writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ""}`;
+    clearAntigravityExecutableCacheForTests();
+
+    let pricingHtml = SAMPLE_MODEL_GARDEN_HTML;
+    let pricingFetches = 0;
+    const fetchImpl: typeof fetch = Object.assign(
+      (async (input: RequestInfo | URL) => {
+        pricingFetches += 1;
+        return new Response(
+          String(input).includes("partner-models") ? SAMPLE_PARTNER_PRICING_HTML : pricingHtml,
+          { status: 200 },
+        );
+      }) as typeof fetch,
+      { preconnect: () => {} },
+    );
+
+    const accounts = new AntigravityAccounts(
+      root,
+      async () => ({ env: {}, route: { mode: "direct" } }) as never,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { fetchImpl },
+    );
+    const { account } = await seedConnectedAccount(root, accounts, "Models");
+
+    // 1. First listModels fetches and caches official pricing.
+    const first = await accounts.listModels(account.id);
+    expect(pricingFetches).toBe(2);
+    expect(first.models.find((m) => m.id === "gemini-4-neon")?.apiPricing?.windows[0]?.shortContext.input).toBe(3);
+
+    // 2. Refreshing with the exact same models reuses disk pricing cache (no extra fetch).
+    const second = await accounts.listModels(account.id, undefined, true);
+    expect(pricingFetches).toBe(2);
+    expect(second.models.find((m) => m.id === "gemini-3.8-flash")?.apiPricing?.windows).toHaveLength(2);
+
+    // 3. When AGY introduces a new model on refresh, pricing refetches and attaches to the new model.
+    pricingHtml = SAMPLE_MODEL_GARDEN_HTML.replace("Gemini Helium", "Gemini 5 Oxygen");
+    await fs.writeFile(
+      modelsFile,
+      JSON.stringify([
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "gemini-5-oxygen", name: "Gemini 5 Oxygen" },
+      ]),
+      "utf8",
+    );
+    const third = await accounts.listModels(account.id, undefined, true);
+    expect(pricingFetches).toBe(4);
+    expect(third.models.find((m) => m.id === "gemini-5-oxygen")?.apiPricing?.windows[0]?.shortContext).toEqual({
+      input: 1.5,
+      output: 7.5,
+      cacheRead: 0.075,
+      cacheWrite: 1.875,
+      cacheWriteStartsAt: Date.UTC(2027, 0, 12),
+    });
+
+    // 4. Cached wake models carry the persisted pricing without network calls.
+    const wakeModels = await accounts.listCachedWakeModels();
+    expect(wakeModels.find((m) => m.id === "gemini-5-oxygen")?.apiPricing?.windows[0]?.shortContext.input).toBe(1.5);
   } finally {
     process.env.PATH = originalPath;
     clearAntigravityExecutableCacheForTests();

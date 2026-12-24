@@ -5,6 +5,7 @@ import { shouldUpdateContextFromUsageSource } from "./billing-orchestration";
 import type { RuntimeRoute } from "./billing-resolver";
 import type { UpstreamProxyCallBilling } from "./upstream-proxy-log";
 import {
+  type AntigravityApiRatesLookup,
   type CodexApiRatesLookup,
   resolveSingleUsageBillingArtifacts,
   type UsageBillingPricingLookup,
@@ -59,6 +60,7 @@ export interface ResolveSingleUsageBillingOrchestrationInput {
   runtimeRoutes: readonly RuntimeRoute[];
   lookupPricing: UsageBillingPricingLookup;
   lookupCodexApiRates?: CodexApiRatesLookup;
+  lookupAntigravityApiRates?: AntigravityApiRatesLookup;
   codexPlannerModelId?: string;
 }
 
@@ -98,6 +100,7 @@ export async function resolveSingleUsageBillingOrchestration(
     runtimeRoutes: input.runtimeRoutes,
     lookupPricing: input.lookupPricing,
     ...(input.lookupCodexApiRates && { lookupCodexApiRates: input.lookupCodexApiRates }),
+    ...(input.lookupAntigravityApiRates && { lookupAntigravityApiRates: input.lookupAntigravityApiRates }),
     ...(input.codexPlannerModelId && { codexPlannerModelId: input.codexPlannerModelId }),
     ...(request.source && { source: request.source }),
     ...(request.observedAt !== undefined && { observedAt: request.observedAt }),

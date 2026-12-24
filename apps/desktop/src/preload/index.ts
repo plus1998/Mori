@@ -707,7 +707,11 @@ const api = {
   antigravityAccountsSetWakeModel(modelId: string | null): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsSetWakeModel, { modelId });
   },
-  listCachedAntigravityWakeModels(): Promise<{ id: string; displayName: string }[]> {
+  listCachedAntigravityWakeModels(): Promise<{
+    id: string;
+    displayName: string;
+    apiPricing?: import("../shared/antigravity-api-pricing").AntigravityApiPricing;
+  }[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityCachedWakeModelsList);
   },
   saveAntigravityAccount(input: import("../shared/ipc").AntigravityAccountInput): Promise<import("../shared/ipc").AntigravityAccount> {

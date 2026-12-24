@@ -1,55 +1,180 @@
 import type { ModelCostRates, ParsedUsage } from "@eco/runtime";
 import type { WakeModelPricing } from "./account-wake-model";
 
-const DECEMBER = Date.UTC(2026, 11, 1);
-const JANUARY = Date.UTC(2027, 0, 1);
-const CACHE_WRITE_START = Date.UTC(2027, 0, 12);
+/** Official API Standard token rates in USD per 1M tokens. Missing cache rates stay unknown. */
+export interface AntigravityApiTokenRates {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  /** Optional UTC ms timestamp when cacheWrite billing takes effect. */
+  cacheWriteStartsAt?: number;
+}
 
-/** Global Standard API equivalents in USD / 1M tokens, verified 2026-11-29.
- * https://cloud.google.com/model-garden/pricing
- * https://docs.cloud.google.com/gemini/enterprise/docs/quotas-and-pay-as-you-go-usage#claude-pricing
+/** One effective date window for a model's Standard API rates. */
+export interface AntigravityApiPricingWindow {
+  /** Inclusive UTC ms start timestamp when this pricing window starts. */
+  startsAt?: number;
+  /** Exclusive UTC ms end timestamp when this pricing window ends. */
+  endsAtExclusive?: number;
+  shortContext: AntigravityApiTokenRates;
+  longContext?: AntigravityApiTokenRates;
+  shortContextMaxInputTokens?: number;
+}
+
+/** Cached official pricing for an Antigravity model (zero hardcoded fallback rates). */
+export interface AntigravityApiPricing {
+  windows: AntigravityApiPricingWindow[];
+}
+
+/**
+ * Unambiguous key normalization for looking up exact models in the cached pricing map.
+ * Never strips variant suffixes such as `-preview`, `-lite`, `-cyber`, or `-orchestrator`,
+ * and never infers prices across model families or versions.
+ */
+export function normalizeAntigravityPricingModelKey(modelId: string): string {
+  let key = modelId.trim().toLowerCase();
+  if (!key) return "";
+  key = key.replace(/^(?:google|anthropic|openai|meta|mistral|xai|deepseek)\//, "");
+  key = key.replace(/@default$/, "");
+  key = key.replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  if (key.startsWith("claude-")) {
+    // Normalize Anthropic version separators (`claude-opus-5.5` / `claude-opus-5_5` -> `claude-opus-5-5`).
+    key = key.replace(/(?<=\d)[._](?=\d)/g, "-");
+  }
+  return key;
+}
+
+export function lookupAntigravityApiPricing(
+  pricingMap: Readonly<Record<string, AntigravityApiPricing>> | undefined,
+  modelId: string | undefined,
+): AntigravityApiPricing | undefined {
+  if (!pricingMap || !modelId) return undefined;
+  const trimmed = modelId.trim();
+  if (!trimmed) return undefined;
+  if (Object.prototype.hasOwnProperty.call(pricingMap, trimmed)) {
+    return pricingMap[trimmed];
+  }
+  const normalized = normalizeAntigravityPricingModelKey(trimmed);
+  if (!normalized) return undefined;
+  if (Object.prototype.hasOwnProperty.call(pricingMap, normalized)) {
+    return pricingMap[normalized];
+  }
+  return undefined;
+}
+
+function selectPricingWindow(
+  pricing: AntigravityApiPricing,
+  observedAt: number,
+): AntigravityApiPricingWindow | null {
+  if (!Number.isFinite(observedAt)) return null;
+  const matching = pricing.windows.filter(
+    (window) =>
+      (window.startsAt === undefined || observedAt >= window.startsAt) &&
+      (window.endsAtExclusive === undefined || observedAt < window.endsAtExclusive),
+  );
+  // Require a single unambiguous matching window; never guess between overlapping ranges.
+  if (matching.length !== 1) return null;
+  return matching[0] ?? null;
+}
+
+/**
+ * Resolve exact official API rates from cached Model Garden pricing.
+ * Returns null whenever the model, date window, long-context tier, or cache rate is unknown.
  */
 export function resolveAntigravityApiRates(
-  modelId: string | undefined,
+  pricing: AntigravityApiPricing | undefined,
   usage: ParsedUsage,
   observedAt: number,
+  isAggregate = false,
 ): ModelCostRates | null {
-  const hasCacheWrite = usage.cacheCreationTokens > 0;
-  switch (modelId) {
-    case "gemini-4-neon":
-      if (hasCacheWrite && observedAt < CACHE_WRITE_START) return null;
-      return { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3.75 };
-    case "gemini-4-hydrogen":
-      if (hasCacheWrite && observedAt < CACHE_WRITE_START) return null;
-      return { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.875 };
-    case "gemini-4-carbon":
-    case "gemini-4-argon":
-      if (hasCacheWrite) return null;
-      return observedAt < DECEMBER
-        ? { input: 2, output: 10, cacheRead: 0.1 }
-        : { input: 4, output: 20, cacheRead: 0.2 };
-    case "gemini-3.8-flash":
-      if (hasCacheWrite) return null;
-      return observedAt < JANUARY
-        ? { input: 0.75, output: 3.75, cacheRead: 0.075 }
-        : { input: 1.5, output: 7.5, cacheRead: 0.15 };
-    case "claude-opus-5-5":
-      return hasCacheWrite ? null : { input: 4, output: 20, cacheRead: 0.2 };
-    case "claude-sonnet-5-5":
-      return hasCacheWrite ? null : { input: 2, output: 10, cacheRead: 0.2 };
-    default:
-      return null;
+  if (!pricing) return null;
+  const window = selectPricingWindow(pricing, observedAt);
+  if (!window) return null;
+
+  const totalInput = usage.inputTokens + usage.cacheReadTokens + usage.cacheCreationTokens;
+  if (
+    isAggregate &&
+    window.shortContextMaxInputTokens !== undefined &&
+    totalInput > window.shortContextMaxInputTokens
+  ) {
+    return null;
   }
+
+  const rates =
+    window.shortContextMaxInputTokens !== undefined && totalInput > window.shortContextMaxInputTokens
+      ? window.longContext
+      : window.shortContext;
+  if (!rates) return null;
+
+  if (usage.cacheReadTokens > 0 && rates.cacheRead === undefined) return null;
+  if (usage.cacheCreationTokens > 0) {
+    if (rates.cacheWrite === undefined) return null;
+    if (rates.cacheWriteStartsAt !== undefined && observedAt < rates.cacheWriteStartsAt) return null;
+  }
+
+  return {
+    input: rates.input,
+    output: rates.output,
+    ...(rates.cacheRead !== undefined && { cacheRead: rates.cacheRead }),
+    ...(rates.cacheWrite !== undefined && { cacheWrite: rates.cacheWrite }),
+  };
 }
 
 export function resolveAntigravityModelUnitPricing(
-  modelId: string | undefined,
+  pricing: AntigravityApiPricing | undefined,
   observedAt = Date.now(),
 ): WakeModelPricing | null {
-  const rates = resolveAntigravityApiRates(
-    modelId,
-    { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
-    observedAt,
-  );
-  return rates ? { input: rates.input, output: rates.output } : null;
+  if (!pricing) return null;
+  const window = selectPricingWindow(pricing, observedAt);
+  if (!window) return null;
+  return {
+    input: window.shortContext.input,
+    output: window.shortContext.output,
+  };
+}
+
+/** Reject corrupted or unknown cache entries rather than accepting guessed defaults. */
+export function isAntigravityApiPricing(value: unknown): value is AntigravityApiPricing {
+  const validNumber = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  const validTimestamp = (n: unknown) => typeof n === "number" && Number.isFinite(n);
+  const validRates = (rates: unknown): rates is AntigravityApiTokenRates => {
+    if (!rates || typeof rates !== "object" || Array.isArray(rates)) return false;
+    const record = rates as Record<string, unknown>;
+    return (
+      validNumber(record.input) &&
+      validNumber(record.output) &&
+      (record.cacheRead === undefined || validNumber(record.cacheRead)) &&
+      (record.cacheWrite === undefined || validNumber(record.cacheWrite)) &&
+      (record.cacheWriteStartsAt === undefined || validTimestamp(record.cacheWriteStartsAt))
+    );
+  };
+  const validWindow = (window: unknown): window is AntigravityApiPricingWindow => {
+    if (!window || typeof window !== "object" || Array.isArray(window)) return false;
+    const record = window as Record<string, unknown>;
+    if (!validRates(record.shortContext)) return false;
+    if (record.longContext !== undefined && !validRates(record.longContext)) return false;
+    if (
+      record.shortContextMaxInputTokens !== undefined &&
+      (typeof record.shortContextMaxInputTokens !== "number" ||
+        !Number.isFinite(record.shortContextMaxInputTokens) ||
+        record.shortContextMaxInputTokens <= 0)
+    ) {
+      return false;
+    }
+    if (record.startsAt !== undefined && !validTimestamp(record.startsAt)) return false;
+    if (record.endsAtExclusive !== undefined && !validTimestamp(record.endsAtExclusive)) return false;
+    if (
+      typeof record.startsAt === "number" &&
+      typeof record.endsAtExclusive === "number" &&
+      record.startsAt >= record.endsAtExclusive
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return Array.isArray(record.windows) && record.windows.length > 0 && record.windows.every(validWindow);
 }

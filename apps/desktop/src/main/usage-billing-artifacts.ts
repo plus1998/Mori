@@ -7,7 +7,6 @@ import {
   type RequestBillingDelta,
 } from "@eco/runtime";
 import type { BillingUsageSource, ModelsDevMapping, RouteManualSpec, RuntimeAgentRole } from "../shared/ipc";
-import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import {
   buildPlannerModelLabel,
   type ResolvedUsageRoute,
@@ -62,6 +61,12 @@ function resolveUsageRates(
 
 export type CodexApiRatesLookup = (modelId: string, usage: ParsedUsage) => Promise<ModelCostRates | null>;
 
+export type AntigravityApiRatesLookup = (
+  modelId: string,
+  usage: ParsedUsage,
+  observedAt: number,
+) => Promise<ModelCostRates | null>;
+
 export interface UsageBillingContextUpdate {
   role: RuntimeAgentRole;
   modelId: string;
@@ -93,6 +98,7 @@ export interface ResolveSingleUsageBillingArtifactsInput {
   runtimeRoutes: readonly RuntimeRoute[];
   lookupPricing: UsageBillingPricingLookup;
   lookupCodexApiRates?: CodexApiRatesLookup;
+  lookupAntigravityApiRates?: AntigravityApiRatesLookup;
   codexPlannerModelId?: string;
   source?: BillingUsageSource;
   observedAt?: number;
@@ -179,7 +185,14 @@ export async function resolveSingleUsageBillingArtifacts(
   }
   if (source === "antigravity") {
     resolvedModelId = input.modelId;
-    actualRates = resolveAntigravityApiRates(resolvedModelId, input.usage, input.observedAt ?? Date.now());
+    actualRates =
+      resolvedModelId && input.lookupAntigravityApiRates
+        ? await input.lookupAntigravityApiRates(
+            resolvedModelId,
+            input.usage,
+            input.observedAt ?? Date.now(),
+          )
+        : null;
     plannerRates = actualRates;
   }
   const requestKey =

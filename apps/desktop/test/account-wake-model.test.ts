@@ -3,7 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { selectCheapestLatestWakeModel } from "../src/shared/account-wake-model";
-import { resolveAntigravityModelUnitPricing } from "../src/shared/antigravity-api-pricing";
+import { lookupAntigravityApiPricing, resolveAntigravityModelUnitPricing } from "../src/shared/antigravity-api-pricing";
+import { parseGoogleModelGardenPricing } from "../src/main/antigravity-api-pricing";
+import { SAMPLE_MODEL_GARDEN_HTML } from "./antigravity-api-pricing-fixture";
 import { AccountModelCatalogService } from "../src/main/account-model-catalog";
 
 describe("selectCheapestLatestWakeModel", () => {
@@ -82,17 +84,26 @@ describe("selectCheapestLatestWakeModel", () => {
   });
 
   test("selects Antigravity gemini-3.8-flash in 2026-12 and switches to gemini-4-hydrogen in 2027-01", () => {
+    const pricingMap = parseGoogleModelGardenPricing(SAMPLE_MODEL_GARDEN_HTML);
     const models = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-neon", "gemini-pro-orchestrator"];
     const dec2026 = Date.UTC(2026, 11, 15);
     const jan2027 = Date.UTC(2027, 0, 15);
 
-    expect(resolveAntigravityModelUnitPricing("gemini-pro-orchestrator", dec2026)).toBeNull();
+    expect(
+      resolveAntigravityModelUnitPricing(
+        lookupAntigravityApiPricing(pricingMap, "gemini-pro-orchestrator"),
+        dec2026,
+      ),
+    ).toBeNull();
 
     expect(
       selectCheapestLatestWakeModel(
         models.map((modelId) => ({
           modelId,
-          pricing: resolveAntigravityModelUnitPricing(modelId, dec2026),
+          pricing: resolveAntigravityModelUnitPricing(
+            lookupAntigravityApiPricing(pricingMap, modelId),
+            dec2026,
+          ),
         })),
       ),
     ).toBe("gemini-3.8-flash");
@@ -101,7 +112,10 @@ describe("selectCheapestLatestWakeModel", () => {
       selectCheapestLatestWakeModel(
         models.map((modelId) => ({
           modelId,
-          pricing: resolveAntigravityModelUnitPricing(modelId, jan2027),
+          pricing: resolveAntigravityModelUnitPricing(
+            lookupAntigravityApiPricing(pricingMap, modelId),
+            jan2027,
+          ),
         })),
       ),
     ).toBe("gemini-4-hydrogen");

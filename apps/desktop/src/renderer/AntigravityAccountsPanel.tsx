@@ -15,7 +15,7 @@ import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
 import { selectCheapestLatestWakeModel } from "../shared/account-wake-model";
-import { resolveAntigravityModelUnitPricing } from "../shared/antigravity-api-pricing";
+import { resolveAntigravityModelUnitPricing, type AntigravityApiPricing } from "../shared/antigravity-api-pricing";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import type { AntigravityAccountInput, AntigravityAccountQuota, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
@@ -30,6 +30,7 @@ import { AccountListFilterControls } from "./components/AccountListFilterControl
 
 type AccountMenu = { id: string; kind: "web" | "cli" | "more" };
 type QuotaState = { loading: boolean; quota?: AntigravityAccountQuota; error?: string };
+type PricedWakeModelOption = WakeBatchModelOption & { apiPricing?: AntigravityApiPricing };
 
 function quotaKey(account: Pick<AntigravityAccountView, "id" | "loginGeneration">) {
   return JSON.stringify([account.id, account.loginGeneration]);
@@ -79,8 +80,8 @@ export function AntigravityAccountsPanel({
   const [wakeModelError, setWakeModelError] = useState("");
   const [wakePanelOpen, setWakePanelOpen] = useState(false);
   const [wakeDialogAccountId, setWakeDialogAccountId] = useState<string | null>(null);
-  const [wakeBatchModels, setWakeBatchModels] = useState<WakeBatchModelOption[]>([]);
-  const [wakeDialogModels, setWakeDialogModels] = useState<Record<string, WakeBatchModelOption[]>>({});
+  const [wakeBatchModels, setWakeBatchModels] = useState<PricedWakeModelOption[]>([]);
+  const [wakeDialogModels, setWakeDialogModels] = useState<Record<string, PricedWakeModelOption[]>>({});
 
   const refresh = useCallback(async () => {
     if (!window.eco?.listAntigravityAccounts) return;
@@ -131,6 +132,7 @@ export function AntigravityAccountsPanel({
       const mapped = catalog.models.map((model) => ({
         modelId: model.id,
         displayName: model.displayName,
+        ...(model.apiPricing && { apiPricing: model.apiPricing }),
       }));
       setWakeDialogModels((previous) => ({ ...previous, [wakeAccountModelKey]: mapped }));
     }).catch((failure) => {
@@ -150,6 +152,7 @@ export function AntigravityAccountsPanel({
         setWakeBatchModels(cached.map((model) => ({
           modelId: model.id,
           displayName: model.displayName,
+          ...(model.apiPricing && { apiPricing: model.apiPricing }),
         })));
         return;
       }
@@ -160,6 +163,7 @@ export function AntigravityAccountsPanel({
       setWakeBatchModels(catalog.models.map((model) => ({
         modelId: model.id,
         displayName: model.displayName,
+        ...(model.apiPricing && { apiPricing: model.apiPricing }),
       })));
     })().catch((failure) => {
       if (!cancelled) setWakeModelError(failure instanceof Error ? failure.message : String(failure));
@@ -251,7 +255,7 @@ export function AntigravityAccountsPanel({
       selectCheapestLatestWakeModel(
         wakeBatchModels.map((model) => ({
           modelId: model.modelId,
-          pricing: resolveAntigravityModelUnitPricing(model.modelId),
+          pricing: resolveAntigravityModelUnitPricing(model.apiPricing),
         })),
       ),
     [wakeBatchModels],
@@ -265,7 +269,7 @@ export function AntigravityAccountsPanel({
       selectCheapestLatestWakeModel(
         activeDialogModels.map((model) => ({
           modelId: model.modelId,
-          pricing: resolveAntigravityModelUnitPricing(model.modelId),
+          pricing: resolveAntigravityModelUnitPricing(model.apiPricing),
         })),
       ),
     [activeDialogModels],
