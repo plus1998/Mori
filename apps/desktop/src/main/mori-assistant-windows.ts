@@ -7,6 +7,7 @@ import {
   MORI_PET_SIZE_MAX,
   MORI_PET_SIZE_MIN,
   type MoriAssistantNotice,
+  type MoriAssistantNoticeKind,
   type MoriAssistantSettings,
   moriPetSize,
 } from "../shared/mori-assistant";
@@ -19,8 +20,8 @@ import {
 import type { MoriAssistantStore } from "./mori-assistant-store";
 import { GlobalShortcutBinding } from "./global-shortcut-binding";
 
-type NoticeContent = Pick<MoriAssistantNotice, "title" | "body" | "threadId">;
-type MoriNotice = NoticeContent & { id: number; persistent: boolean };
+type NoticeContent = Pick<MoriAssistantNotice, "title" | "body" | "threadId" | "attentionId" | "revision">;
+type MoriNotice = NoticeContent & { id: number; kind: MoriAssistantNoticeKind; persistent: boolean };
 
 const assistantWindows = new WeakSet<BrowserWindow>();
 export function isMoriAssistantWindow(window: BrowserWindow): boolean {
@@ -59,6 +60,7 @@ export class MoriAssistantWindows {
       icon?: NativeImage;
       store: MoriAssistantStore;
       showMain(): Promise<void>;
+      onPanelFocus?(): void;
       reportError(error: unknown): void;
     },
   ) {}
@@ -177,6 +179,10 @@ export class MoriAssistantWindows {
       return { action: "deny" };
     });
     window.webContents.on("will-navigate", (event) => event.preventDefault());
+    if (mode === "panel") {
+      window.on("focus", () => this.options.onPanelFocus?.());
+      window.on("show", () => this.options.onPanelFocus?.());
+    }
     window.on("close", (event) => {
       if (mode === "panel") {
         event.preventDefault();
@@ -353,6 +359,16 @@ export class MoriAssistantWindows {
     return !!this.panel && !this.panel.isDestroyed() && this.panel.webContents.id === webContentsId;
   }
 
+  isPanelFocused(): boolean {
+    return (
+      !!this.panel &&
+      !this.panel.isDestroyed() &&
+      this.panel.isVisible() &&
+      !this.panel.isMinimized() &&
+      this.panel.isFocused()
+    );
+  }
+
   isPetSender(webContentsId: number): boolean {
     return !!this.ball && !this.ball.isDestroyed() && this.ball.webContents.id === webContentsId;
   }
@@ -464,7 +480,23 @@ export class MoriAssistantWindows {
     if (this.ball && !this.ball.isDestroyed())
       this.ball.webContents.send(MORI_ASSISTANT_CHANNELS.petReaction, kind);
   }
-  showNotice(content: NoticeContent, kind: "completion" | "approval" | "question" | "reminder"): void {
+  clearPetReaction(kind: "completion" | "failed" | "approval" | "question"): void {
+    if (this.ball && !this.ball.isDestroyed())
+      this.ball.webContents.send(MORI_ASSISTANT_CHANNELS.petReactionClear, kind);
+  }
+  private hasNoticeOfKind(kind: MoriAssistantNoticeKind): boolean {
+    return (
+      this.notice?.kind === kind ||
+      this.noticeQueue.some((item) => item.kind === kind) ||
+      this.reminders.some((item) => item.kind === kind)
+    );
+  }
+  private notifyNoticeWindow(): void {
+    if (this.noticeWindow && !this.noticeWindow.isDestroyed()) {
+      this.noticeWindow.webContents.send(MORI_ASSISTANT_CHANNELS.changed);
+    }
+  }
+  showNotice(content: NoticeContent, kind: MoriAssistantNoticeKind): void {
     if (!this.ball || this.ball.isDestroyed()) return;
     if (kind === "approval" || kind === "question") this.showPetReaction(kind);
     // A temporary notice can interrupt a reminder without acknowledging it.
@@ -472,7 +504,7 @@ export class MoriAssistantWindows {
       this.reminders.push(this.notice);
       this.notice = undefined;
     }
-    const notice = { ...content, id: ++this.noticeId, persistent: kind === "reminder" };
+    const notice: MoriNotice = { ...content, id: ++this.noticeId, kind, persistent: kind === "reminder" };
     if (notice.persistent) this.reminders.push(notice);
     else this.noticeQueue.push(notice);
     void this.showNextNotice().catch(this.options.reportError);
@@ -519,8 +551,56 @@ export class MoriAssistantWindows {
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = undefined;
     this.noticeWindow?.hide();
+    if (notice.kind !== "reminder" && !this.hasNoticeOfKind(notice.kind)) {
+      this.clearPetReaction(notice.kind);
+    }
     void this.showNextNotice().catch(this.options.reportError);
     return notice;
+  }
+  dismissNoticesByThread(
+    threadId: string,
+    kinds?: ReadonlySet<MoriAssistantNoticeKind>,
+    attentionIds?: ReadonlySet<string>,
+  ): number {
+    if (!threadId) return 0;
+    const matches = (item: MoriNotice) => {
+      if (item.threadId !== threadId) return false;
+      if (kinds && !kinds.has(item.kind)) return false;
+      if (attentionIds && (!item.attentionId || !attentionIds.has(item.attentionId))) return false;
+      return true;
+    };
+    const removedKinds = new Set<MoriAssistantNoticeKind>();
+    let removed = 0;
+    const filterQueue = (list: MoriNotice[]): MoriNotice[] =>
+      list.filter((item) => {
+        if (!matches(item)) return true;
+        removed += 1;
+        removedKinds.add(item.kind);
+        return false;
+      });
+    this.noticeQueue = filterQueue(this.noticeQueue);
+    this.reminders = filterQueue(this.reminders);
+    let currentRemoved = false;
+    if (this.notice && matches(this.notice)) {
+      currentRemoved = true;
+      removed += 1;
+      removedKinds.add(this.notice.kind);
+      this.notice = undefined;
+      if (this.noticeTimer) clearTimeout(this.noticeTimer);
+      this.noticeTimer = undefined;
+      this.noticeWindow?.hide();
+    }
+    if (currentRemoved) {
+      void this.showNextNotice().catch(this.options.reportError);
+    } else if (removed > 0) {
+      this.notifyNoticeWindow();
+    }
+    for (const kind of removedKinds) {
+      if (kind !== "reminder" && !this.hasNoticeOfKind(kind)) {
+        this.clearPetReaction(kind);
+      }
+    }
+    return removed;
   }
   private positionNotice(): void {
     if (!this.ball || this.ball.isDestroyed() || !this.noticeWindow || this.noticeWindow.isDestroyed())

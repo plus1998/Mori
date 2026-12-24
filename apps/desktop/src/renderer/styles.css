@@ -43699,15 +43699,26 @@ body.is-resizing-browser-split::before {
 }
 
 .running-resources-process-account {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 550;
   line-height: 16px;
+}
+
+.running-resources-process-account > svg {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.running-resources-process-account-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .running-resources-process-tags {

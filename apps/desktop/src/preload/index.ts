@@ -554,6 +554,11 @@ const api = {
     ipcRenderer.on(MORI.petReaction, listener);
     return () => ipcRenderer.off(MORI.petReaction, listener);
   },
+  onMoriPetReactionClear(callback: (kind: "completion" | "failed" | "approval" | "question") => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, kind: "completion" | "failed" | "approval" | "question") => callback(kind);
+    ipcRenderer.on(MORI.petReactionClear, listener);
+    return () => ipcRenderer.off(MORI.petReactionClear, listener);
+  },
   onMoriAssistantChanged(callback: () => void): () => void {
     const listener = () => callback();
     ipcRenderer.on(MORI.changed, listener);
@@ -646,6 +651,26 @@ const api = {
     };
     ipcRenderer.on(IPC_CHANNELS.appThreadOpenRequested, listener);
     return () => ipcRenderer.off(IPC_CHANNELS.appThreadOpenRequested, listener);
+  },
+  reportThreadViewChanged(
+    payload: import("../shared/ipc").ThreadViewChangedPayload,
+  ): Promise<{ ok: boolean }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.appThreadViewChanged, payload);
+  },
+  dismissThreadNotifications(
+    payload: import("../shared/ipc").ThreadNotificationsDismissPayload,
+  ): Promise<{ ok: boolean; dismissed?: number }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.appThreadNotificationsDismiss, payload);
+  },
+  onThreadNotificationDismissed(
+    callback: (event: import("../shared/ipc").ThreadNotificationDismissedEvent) => void,
+  ): () => void {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: import("../shared/ipc").ThreadNotificationDismissedEvent,
+    ) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.appThreadNotificationDismissed, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.appThreadNotificationDismissed, listener);
   },
   onAppMenuCommand(callback: (command: AppMenuCommand) => void): () => void {
     const listener = (_event: Electron.IpcRendererEvent, command: AppMenuCommand) => callback(command);

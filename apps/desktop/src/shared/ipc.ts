@@ -74,6 +74,9 @@ export const IPC_CHANNELS = {
   appShowThreadClarificationNotification: "app:show-thread-clarification-notification",
   appConsumePendingThreadOpen: "app:consume-pending-thread-open",
   appThreadOpenRequested: "app:thread-open-requested",
+  appThreadViewChanged: "app:thread-view-changed",
+  appThreadNotificationsDismiss: "app:thread-notifications-dismiss",
+  appThreadNotificationDismissed: "app:thread-notification-dismissed",
   coreAvailabilityGet: "core:availability-get",
   clipboardReadText: "clipboard:read-text",
   clipboardReadImage: "clipboard:read-image",
@@ -3146,6 +3149,29 @@ export interface PlanApprovalRequest {
 }
 
 export type PlanApprovalDecision = "approved" | "denied";
+
+export type ThreadNotificationNoticeKind = "completion" | "approval" | "question" | "reminder";
+
+export interface ThreadViewChangedPayload {
+  selectedThreadId?: string;
+  moriOpen: boolean;
+  activeMoriAssistantId?: string;
+  overlayOpen: boolean;
+}
+
+export interface ThreadNotificationsDismissPayload {
+  threadId: string;
+  kinds?: ThreadNotificationNoticeKind[];
+  attentionIds?: string[];
+  reason: "viewed" | "dismissed" | "deleted" | "resolved";
+}
+
+export interface ThreadNotificationDismissedEvent {
+  threadId: string;
+  kind: ThreadNotificationNoticeKind;
+  attentionId?: string;
+  revision?: string;
+}
 
 export type ContextSegmentKey =
   | "systemPrompt"

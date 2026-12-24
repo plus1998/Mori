@@ -2927,6 +2927,36 @@ function App() {
   );
 
   useEffect(() => {
+    void window.eco?.reportThreadViewChanged?.({
+      ...(selectedThreadId ? { selectedThreadId } : {}),
+      moriOpen,
+      ...(moriOpen ? { activeMoriAssistantId } : {}),
+      overlayOpen: settingsOpen || schedulingOpen,
+    });
+  }, [selectedThreadId, moriOpen, activeMoriAssistantId, settingsOpen, schedulingOpen]);
+
+  useEffect(() => {
+    const offDismissed = window.eco?.onThreadNotificationDismissed?.((event) => {
+      if (event.kind === "completion") {
+        setUnreadThreadIds((current) => {
+          if (!current.has(event.threadId)) return current;
+          const next = new Set(current);
+          next.delete(event.threadId);
+          window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
+          return next;
+        });
+        return;
+      }
+      if ((event.kind === "approval" || event.kind === "question") && event.attentionId) {
+        sidebarAttentionDismissals.dismissEntry(event.attentionId, event.revision ?? "");
+      }
+    });
+    return () => {
+      offDismissed?.();
+    };
+  }, [sidebarAttentionDismissals.dismissEntry]);
+
+  useEffect(() => {
     if (moriOpen || !document.hasFocus()) return;
     const id = selectedThreadIdRef.current;
     if (!id) return;
@@ -13572,6 +13602,7 @@ function App() {
       window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
       return next;
     });
+    void window.eco?.dismissThreadNotifications?.({ threadId, reason: "deleted" });
     if (selectedThreadIdRef.current === threadId) {
       commitSidebarThreadSelection(undefined);
       applyFeedThreadSelection(undefined, { immediate: true });
@@ -16475,7 +16506,32 @@ function App() {
             {...(coreAvailability?.grok.version ? { grokVersion: coreAvailability.grok.version } : {})}
             {...(coreAvailability?.claude.version ? { claudeVersion: coreAvailability.claude.version } : {})}
             attentionItems={attentionItems}
-            onDismissAttentionItems={sidebarAttentionDismissals.dismiss}
+            onDismissAttentionItems={(items) => {
+              sidebarAttentionDismissals.dismiss(items);
+              for (const item of items) {
+                if (item.kind === "completed") {
+                  void window.eco?.dismissThreadNotifications?.({
+                    threadId: item.threadId,
+                    kinds: ["completion"],
+                    reason: "dismissed",
+                  });
+                } else if (item.kind === "plan" || item.kind === "bash") {
+                  void window.eco?.dismissThreadNotifications?.({
+                    threadId: item.threadId,
+                    kinds: ["approval"],
+                    attentionIds: [item.id],
+                    reason: "dismissed",
+                  });
+                } else if (item.kind === "question") {
+                  void window.eco?.dismissThreadNotifications?.({
+                    threadId: item.threadId,
+                    kinds: ["question"],
+                    attentionIds: [item.id],
+                    reason: "dismissed",
+                  });
+                }
+              }
+            }}
             attentionDismissalError={sidebarAttentionDismissals.error}
             onChange={(coreKind) => {
               antigravitySwitchRequestRef.current += 1;

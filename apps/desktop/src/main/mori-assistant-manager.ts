@@ -24,6 +24,7 @@ import {
   createDefaultWorkAssistantSettings,
   MORI_ASSISTANT_CHANNELS,
   type MoriAssistantImMessageMeta,
+  type MoriAssistantNotice,
   type MoriAssistantSettings,
 } from "../shared/mori-assistant";
 import {
@@ -129,6 +130,8 @@ export interface MoriAssistantManagerDeps {
   personalHostExtras?: {
     showMain(): Promise<void>;
     pickPetDirectory?: () => Promise<string | undefined>;
+    onNoticeDismissed?: (notice: MoriAssistantNotice) => void;
+    onSessionSelected?: (assistantId: string, threadId: string) => void;
   };
   /** Factory for each assistant's OperatorHost dependencies (memory, knowledge, triage, Feishu, dispatch). */
   createOperatorBaseDeps: (input: {
@@ -1413,9 +1416,12 @@ export class MoriAssistantManager {
     this.handle(M.newSession, (assistantId?: unknown) =>
       this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.newSession(),
     );
-    this.handle(M.selectSession, (id: unknown, assistantId?: unknown) =>
-      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.selectSession(String(id)),
-    );
+    this.handle(M.selectSession, async (id: unknown, assistantId?: unknown) => {
+      const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
+      const threadId = String(id);
+      await inst.service.selectSession(threadId);
+      this.deps.personalHostExtras?.onSessionSelected?.(inst.id, threadId);
+    });
     this.handle(M.respond, (request: unknown) => {
       const req = request as { id: string; answer: string; assistantId?: string };
       return this.requireInstance(req.assistantId).service.respond(req.id, req.answer);
@@ -1467,7 +1473,12 @@ export class MoriAssistantManager {
     this.handle(M.noticeOpen, async (id: unknown, dismiss: unknown) => {
       if (typeof id !== "number") return;
       const notice = this.personalHost?.windows.takeNotice(id);
-      if (notice && dismiss !== true) {
+      if (notice && dismiss === true) {
+        this.deps.personalHostExtras?.onNoticeDismissed?.({
+          ...notice,
+          pending: this.personalHost?.windows.currentNotice?.pending ?? 0,
+        });
+      } else if (notice) {
         if (!(await this.openPersonalSessionInFloatingPanel(notice.threadId))) {
           await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
         }

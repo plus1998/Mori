@@ -28,12 +28,17 @@ import { MORI_BROWSER_SCOPE_ID } from "./browser";
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
 
+export type MoriAssistantNoticeKind = "completion" | "approval" | "question" | "reminder";
+
 export interface MoriAssistantNotice {
   id: number;
+  kind: MoriAssistantNoticeKind;
   title: string;
   body: string;
   threadId: string;
   pending: number;
+  attentionId?: string;
+  revision?: string;
 }
 
 export interface MoriAssistantSettings {
@@ -256,6 +261,7 @@ export const MORI_ASSISTANT_CHANNELS = {
   petLook: "mori-assistant:pet-look",
   petPaused: "mori-assistant:pet-paused",
   petReaction: "mori-assistant:pet-reaction",
+  petReactionClear: "mori-assistant:pet-reaction-clear",
   petHitMap: "mori-assistant:pet-hit-map",
   petDragging: "mori-assistant:pet-dragging",
   vaultList: "mori-assistant:vault-list",

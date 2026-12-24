@@ -96,6 +96,15 @@ function createTestManager(
     personalWorkspaceDir: path.join(dataDir, "personal-workspace"),
     mcpStore,
     idleReleaseMs: 0,
+    personalHostExtras: {
+      showMain: async () => {},
+      onNoticeDismissed: (notice) => {
+        dismissedNotices.push({ id: notice.id, threadId: notice.threadId, kind: notice.kind });
+      },
+      onSessionSelected: (assistantId, threadId) => {
+        selectedSessions.push({ assistantId, threadId });
+      },
+    },
     createBaseAssistantDeps: () => ({
       schedules,
       notifyScheduled: async () => {},
@@ -1034,8 +1043,21 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
 
   const openedInMain: string[] = [];
   const showPanelCalls: Array<{ revealChat?: boolean } | undefined> = [];
+  const dismissedNotices: Array<{ id: number; threadId: string; kind: string }> = [];
+  const selectedSessions: Array<{ assistantId: string; threadId: string }> = [];
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
-  const notices = new Map<number, { id: number; threadId: string; title: string; body: string; persistent: boolean }>();
+  const notices = new Map<
+    number,
+    {
+      id: number;
+      kind: "completion" | "approval" | "question" | "reminder";
+      threadId: string;
+      title: string;
+      body: string;
+      persistent: boolean;
+      attentionId?: string;
+    }
+  >();
 
   const manager = new MoriAssistantManager({
     dataDir,
@@ -1050,6 +1072,15 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
       },
     },
     idleReleaseMs: 0,
+    personalHostExtras: {
+      showMain: async () => {},
+      onNoticeDismissed: (notice) => {
+        dismissedNotices.push({ id: notice.id, threadId: notice.threadId, kind: notice.kind });
+      },
+      onSessionSelected: (assistantId, threadId) => {
+        selectedSessions.push({ assistantId, threadId });
+      },
+    },
     createBaseAssistantDeps: () => ({
       schedules,
       notifyScheduled: async () => {},
@@ -1171,7 +1202,7 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
     const noticeOpen = handlers.get(MORI_ASSISTANT_CHANNELS.noticeOpen)!;
 
     // 1. Personal assistant different session: switches session and opens floating panel.
-    notices.set(1, { id: 1, threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "充电", persistent: true });
+    notices.set(1, { id: 1, kind: "reminder", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "充电", persistent: true });
     await noticeOpen(1, false);
     expect(personal.service.store.state.currentThreadId).toBe("thr_personal_a");
     expect(selectCount).toBe(1);
@@ -1179,29 +1210,35 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
     expect(openedInMain).toEqual([]);
 
     // 2. Personal assistant same session: opens floating panel without re-selecting.
-    notices.set(2, { id: 2, threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "再提醒", persistent: true });
+    notices.set(2, { id: 2, kind: "reminder", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "再提醒", persistent: true });
     await noticeOpen(2, false);
     expect(selectCount).toBe(1);
     expect(showPanelCalls).toEqual([{ revealChat: true }, { revealChat: true }]);
     expect(openedInMain).toEqual([]);
 
-    // 3. Dismissed notice does nothing.
-    notices.set(3, { id: 3, threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "关闭", persistent: true });
+    // 3. Dismissed notice notifies desktop read sync without opening any window.
+    notices.set(3, { id: 3, kind: "completion", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "关闭", persistent: false, attentionId: "completed:thr_personal_a" });
     await noticeOpen(3, true);
     expect(showPanelCalls).toHaveLength(2);
     expect(openedInMain).toEqual([]);
+    expect(dismissedNotices).toEqual([{ id: 3, threadId: "thr_personal_a", kind: "completion" }]);
 
     // 4. Work assistant session falls back to main window.
-    notices.set(4, { id: 4, threadId: "thr_work_1", title: "Mori 定时提醒", body: "工作", persistent: true });
+    notices.set(4, { id: 4, kind: "reminder", threadId: "thr_work_1", title: "Mori 定时提醒", body: "工作", persistent: true });
     await noticeOpen(4, false);
     expect(showPanelCalls).toHaveLength(2);
     expect(openedInMain).toEqual(["thr_work_1"]);
 
     // 5. Regular task thread falls back to main window.
-    notices.set(5, { id: 5, threadId: "thr_task_99", title: "任务完成", body: "完成", persistent: false });
+    notices.set(5, { id: 5, kind: "completion", threadId: "thr_task_99", title: "任务完成", body: "完成", persistent: false });
     await noticeOpen(5, false);
     expect(showPanelCalls).toHaveLength(2);
     expect(openedInMain).toEqual(["thr_work_1", "thr_task_99"]);
+
+    // 5b. Selecting a session via IPC notifies viewed-thread dismissal hook.
+    const selectSessionHandler = handlers.get(MORI_ASSISTANT_CHANNELS.selectSession)!;
+    await selectSessionHandler("thr_personal_b", PERSONAL_ASSISTANT_ID);
+    expect(selectedSessions).toEqual([{ assistantId: PERSONAL_ASSISTANT_ID, threadId: "thr_personal_b" }]);
 
     // 6. Disabled personal assistant falls back to main window.
     personal.service.store.state.settings = { ...personal.service.settings, enabled: false };

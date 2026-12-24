@@ -40,6 +40,12 @@ export function useSidebarAttentionDismissals() {
     },
     [commit],
   );
+  const dismissEntry = useCallback(
+    (id: string, revision = "") => {
+      commit(dismissSidebarAttentionItems(currentRef.current, [{ id, revision }]));
+    },
+    [commit],
+  );
   const reveal = useCallback(
     (id: string) => {
       const next = revealSidebarAttentionItem(currentRef.current, id);
@@ -51,5 +57,5 @@ export function useSidebarAttentionDismissals() {
     },
     [commit],
   );
-  return { dismissed: state.dismissed, error: state.error, dismiss, reveal };
+  return { dismissed: state.dismissed, error: state.error, dismiss, dismissEntry, reveal };
 }

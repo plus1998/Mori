@@ -1,4 +1,4 @@
-import { ChevronRight, Cpu, Globe2, Loader2, MessageSquare, Power } from "lucide-react";
+import { ChevronRight, Cpu, Globe2, Loader2, MessageSquare, Power, UserRound } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AcpProcessView, CodexAppServerProcessView } from "../shared/ipc";
@@ -91,7 +91,8 @@ export function HarnessProcessRow({
         ) : null}
         {accountLabel ? (
           <span className="running-resources-process-account" title={accountTooltip}>
-            {accountLabel}
+            <UserRound size={11} aria-hidden />
+            <span className="running-resources-process-account-text">{accountLabel}</span>
           </span>
         ) : null}
         {proxyEndpoint ? (

@@ -7,7 +7,7 @@ export type SidebarAttentionDismissals = Readonly<Record<string, string>>;
 
 export function dismissSidebarAttentionItems(
   current: SidebarAttentionDismissals,
-  items: readonly SidebarAttentionItem[],
+  items: readonly Pick<SidebarAttentionItem, "id" | "revision">[],
 ): SidebarAttentionDismissals {
   const next = { ...current };
   for (const item of items) next[item.id] = item.revision ?? "";

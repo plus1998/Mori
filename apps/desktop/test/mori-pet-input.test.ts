@@ -380,3 +380,79 @@ test("pet reminders survive transient notices and stale clicks until individuall
     windows.close();
   }
 });
+
+test("dismissNoticesByThread removes only matching kinds and attentionIds and refreshes pending badge and pet reaction", async () => {
+  const { windows, ball } = await setup();
+  try {
+    // Queue reminder + completion on thr_1, approval (plan + bash) on thr_1, reminder on thr_2.
+    windows.showNotice({ title: "提醒1", body: "a", threadId: "thr_1" }, "reminder");
+    await Bun.sleep(10);
+    const noticeWin = (windows as unknown as { noticeWindow: PetWindow | undefined }).noticeWindow!;
+    windows.showNotice({ title: "提醒2", body: "b", threadId: "thr_2" }, "reminder");
+    windows.showNotice({ title: "完成", body: "c", threadId: "thr_1", attentionId: "completed:thr_1" }, "completion");
+    windows.showNotice({ title: "计划审批", body: "d", threadId: "thr_1", attentionId: "plan:thr_1" }, "approval");
+    windows.showNotice({ title: "Bash审批", body: "e", threadId: "thr_1", attentionId: "bash:thr_1:t1" }, "approval");
+    await Bun.sleep(0);
+
+    // Current notice is completion on thr_1; 2 reminders are pending (thr_1 + thr_2).
+    expect(windows.currentNotice?.kind).toBe("completion");
+    expect(windows.currentNotice?.threadId).toBe("thr_1");
+    expect(windows.currentNotice?.pending).toBe(2);
+
+    ball.messages = [];
+    noticeWin.messages = [];
+
+    // 1. Viewing thr_1 dismisses completion + reminder on thr_1, leaving approval notices on thr_1 and thr_2 reminder intact.
+    const removedViewed = windows.dismissNoticesByThread("thr_1", new Set(["completion", "reminder"]));
+    await Bun.sleep(0);
+    expect(removedViewed).toBe(2);
+    expect(windows.currentNotice?.kind).toBe("approval");
+    expect(windows.currentNotice?.attentionId).toBe("plan:thr_1");
+    expect(windows.currentNotice?.pending).toBe(1);
+    expect(ball.messages).toContainEqual({
+      channel: MORI_ASSISTANT_CHANNELS.petReactionClear,
+      value: "completion",
+    });
+
+    // 2. Dismissing only plan:thr_1 keeps bash:thr_1:t1 and does NOT clear the approval reaction yet.
+    ball.messages = [];
+    const removedPlan = windows.dismissNoticesByThread(
+      "thr_1",
+      new Set(["approval"]),
+      new Set(["plan:thr_1"]),
+    );
+    await Bun.sleep(0);
+    expect(removedPlan).toBe(1);
+    expect(windows.currentNotice?.attentionId).toBe("bash:thr_1:t1");
+    expect(ball.messages).not.toContainEqual({
+      channel: MORI_ASSISTANT_CHANNELS.petReactionClear,
+      value: "approval",
+    });
+
+    // 3. Removing a queued non-current notice refreshes the noticeWindow pending badge.
+    noticeWin.messages = [];
+    const removedOther = windows.dismissNoticesByThread("thr_2", new Set(["reminder"]));
+    expect(removedOther).toBe(1);
+    expect(windows.currentNotice?.pending).toBe(0);
+    expect(noticeWin.messages).toContainEqual({
+      channel: MORI_ASSISTANT_CHANNELS.changed,
+      value: undefined,
+    });
+
+    // 4. Removing the last approval notice clears the approval reaction on the ball.
+    ball.messages = [];
+    const removedBash = windows.dismissNoticesByThread(
+      "thr_1",
+      new Set(["approval"]),
+      new Set(["bash:thr_1:t1"]),
+    );
+    expect(removedBash).toBe(1);
+    expect(windows.currentNotice).toBeUndefined();
+    expect(ball.messages).toContainEqual({
+      channel: MORI_ASSISTANT_CHANNELS.petReactionClear,
+      value: "approval",
+    });
+  } finally {
+    windows.close();
+  }
+});

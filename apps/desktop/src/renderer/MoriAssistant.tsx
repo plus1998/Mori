@@ -3948,6 +3948,8 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
   const [petPaused, setPetPaused] = useState(false);
   const [dragAnimation, setDragAnimation] = useState<"drag-right" | "drag-left">();
   const [reaction, setReaction] = useState<MoriPetReaction>();
+  const reactionRef = useRef<MoriPetReaction | undefined>(undefined);
+  reactionRef.current = reaction;
   const [greeting, setGreeting] = useState(false);
   const reactionTimers = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const greetingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -4003,10 +4005,22 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
         reactionTimers.current.push(setTimeout(() => setReaction(undefined), 12000));
       }
     });
+    const offReactionClear = desktopApi().onMoriPetReactionClear((kind) => {
+      const current = reactionRef.current;
+      const shouldClear =
+        (kind === "completion" && (current === "completion" || current === "completion-review")) ||
+        (kind === "failed" && current === "task-failed") ||
+        current === kind;
+      if (!shouldClear) return;
+      for (const timer of reactionTimers.current) clearTimeout(timer);
+      reactionTimers.current = [];
+      setReaction(undefined);
+    });
     return () => {
       offLook();
       offPaused();
       offReaction();
+      offReactionClear();
       for (const timer of reactionTimers.current) clearTimeout(timer);
       reactionTimers.current = [];
       if (greetingTimer.current) clearTimeout(greetingTimer.current);

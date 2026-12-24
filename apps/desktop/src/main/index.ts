@@ -814,7 +814,7 @@ import { createAssistantWorkspaceMatcher } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow } from "./mori-assistant-windows";
-import { MORI_ASSISTANT_CHANNELS } from "../shared/mori-assistant";
+import { MORI_ASSISTANT_CHANNELS, type MoriAssistantNotice, type MoriAssistantNoticeKind } from "../shared/mori-assistant";
 import { MoriNotificationUncertainError } from "../shared/mori-scheduled-action";
 import { buildAcpThreadRuntimeConfig, buildThreadRuntimeConfigFromDefaults } from "../shared/thread-runtime-config";
 import { DEFAULT_CORE_KIND } from "../shared/default-core-kind";
@@ -5508,6 +5508,7 @@ app
     app.on("browser-window-focus", () => {
       gitAutoFetcher?.setWindowFocused(true);
       void centerServerClient?.recoverAfterIdle("focus");
+      dismissViewedThreadNotices(getActivelyViewedThreadId());
     });
     app.on("browser-window-blur", () => {
       gitAutoFetcher?.setWindowFocused(false);
@@ -7802,7 +7803,12 @@ async function notifyMoriSchedule(threadId: string, target: import("../shared/mo
     await personalHost.service.onWechatReply(text, target.messageId, id);
     return;
   }
-  getPersonalAssistantHost()?.windows.showNotice({ title: "Mori 定时提醒", body: text.slice(0, 240), threadId }, "reminder");
+  if (!isThreadActivelyViewedInAnyWindow(threadId)) {
+    getPersonalAssistantHost()?.windows.showNotice(
+      { title: "Mori 定时提醒", body: text.slice(0, 240), threadId },
+      "reminder",
+    );
+  }
   if (!Notification.isSupported()) throw new Error("当前系统不支持桌面通知。");
   const notification = new Notification({ title: "Mori 定时提醒", body: text, ...(appIcon ? { icon: appIcon } : {}) });
   notification.on("click", () => { void openThreadFromDesktopNotification(threadId).catch(error => logEcoDiag("mori.schedule.open.failed", { error: errorMessage(error) })); });
@@ -7811,6 +7817,89 @@ async function notifyMoriSchedule(threadId: string, target: import("../shared/mo
     notification.once("show", () => { clearTimeout(timer); resolve(); });
     notification.once("failed", (_event, error) => { clearTimeout(timer); reject(new Error(`桌面通知失败：${error}`)); });
     desktopNotificationRetainer.show(notification);
+  });
+}
+
+const VIEWED_DISMISS_NOTICE_KINDS: ReadonlySet<MoriAssistantNoticeKind> = new Set(["completion", "reminder"]);
+const VALID_NOTICE_KINDS: ReadonlySet<MoriAssistantNoticeKind> = new Set([
+  "completion",
+  "approval",
+  "question",
+  "reminder",
+]);
+let mainWindowViewState: {
+  selectedThreadId?: string;
+  moriOpen: boolean;
+  activeMoriAssistantId?: string;
+  overlayOpen: boolean;
+} = {
+  moriOpen: false,
+  overlayOpen: false,
+};
+
+function getActivelyViewedThreadId(): string | undefined {
+  const mainWindow = getMainWindow();
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized() &&
+    mainWindow.isFocused() &&
+    !mainWindowViewState.overlayOpen
+  ) {
+    if (mainWindowViewState.moriOpen) {
+      const assistantId = mainWindowViewState.activeMoriAssistantId || PERSONAL_ASSISTANT_ID;
+      return moriAssistantManager?.getInstance(assistantId)?.service.store.state.currentThreadId || undefined;
+    }
+    return mainWindowViewState.selectedThreadId || undefined;
+  }
+  const personalHost = getPersonalAssistantHost();
+  if (personalHost?.windows.isPanelFocused()) {
+    return personalHost.service.store.state.currentThreadId || undefined;
+  }
+  return undefined;
+}
+
+function isThreadActivelyViewedInAnyWindow(threadId: string): boolean {
+  if (!threadId) return false;
+  const personalHost = getPersonalAssistantHost();
+  if (
+    personalHost?.windows.isPanelFocused() &&
+    personalHost.service.store.state.currentThreadId === threadId
+  ) {
+    return true;
+  }
+  const mainWindow = getMainWindow();
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized() &&
+    mainWindow.isFocused() &&
+    !mainWindowViewState.overlayOpen
+  ) {
+    if (mainWindowViewState.moriOpen) {
+      const assistantId = mainWindowViewState.activeMoriAssistantId || PERSONAL_ASSISTANT_ID;
+      return moriAssistantManager?.getInstance(assistantId)?.service.store.state.currentThreadId === threadId;
+    }
+    return mainWindowViewState.selectedThreadId === threadId;
+  }
+  return false;
+}
+
+function dismissViewedThreadNotices(threadId?: string): void {
+  if (!threadId || !isThreadActivelyViewedInAnyWindow(threadId)) return;
+  getPersonalAssistantHost()?.windows.dismissNoticesByThread(threadId, VIEWED_DISMISS_NOTICE_KINDS);
+}
+
+function emitThreadNotificationDismissedToMain(notice: MoriAssistantNotice): void {
+  const window = getMainWindow();
+  if (!window || window.isDestroyed()) return;
+  window.webContents.send(IPC_CHANNELS.appThreadNotificationDismissed, {
+    threadId: notice.threadId,
+    kind: notice.kind,
+    ...(notice.attentionId ? { attentionId: notice.attentionId } : {}),
+    ...(notice.revision ? { revision: notice.revision } : {}),
   });
 }
 
@@ -7831,8 +7920,11 @@ function showDesktopNotification(
   content: { title: string; body: string },
   threadId: string,
   kind: "completion" | "approval" | "question",
+  meta?: { attentionId?: string; revision?: string },
 ): void {
-  getPersonalAssistantHost()?.windows.showNotice({ ...content, threadId }, kind);
+  if (kind !== "completion" || !isThreadActivelyViewedInAnyWindow(threadId)) {
+    getPersonalAssistantHost()?.windows.showNotice({ ...content, threadId, ...meta }, kind);
+  }
   showNativeNotification(content, threadId);
 }
 
@@ -9389,7 +9481,9 @@ async function registerIpcHandlers(): Promise<void> {
     if (!deliveryGate.ok) {
       return { shown: false, reason: deliveryGate.reason } as const;
     }
-    showDesktopNotification(content, thread.id, "completion");
+    showDesktopNotification(content, thread.id, "completion", {
+      attentionId: `completed:${thread.id}`,
+    });
     return { shown: true } as const;
   });
 
@@ -9428,7 +9522,18 @@ async function registerIpcHandlers(): Promise<void> {
       } as const;
     }
 
-    showDesktopNotification(content, thread.id, "approval");
+    const approvalMeta =
+      kind === "plan"
+        ? {
+            attentionId: `plan:${thread.id}`,
+            revision: stableHash([
+              (approval as PlanApprovalRequest).userPrompt,
+              (approval as PlanApprovalRequest).analysis,
+              (approval as PlanApprovalRequest).plan,
+            ]),
+          }
+        : { attentionId: `bash:${thread.id}:${approval.toolUseId}` };
+    showDesktopNotification(content, thread.id, "approval", approvalMeta);
     return { shown: true } as const;
   });
 
@@ -9463,8 +9568,65 @@ async function registerIpcHandlers(): Promise<void> {
       } as const;
     }
 
-    showDesktopNotification(content, thread.id, "question");
+    showDesktopNotification(content, thread.id, "question", {
+      attentionId: `question:${thread.id}:${clarification.toolUseId}`,
+    });
     return { shown: true } as const;
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.appThreadViewChanged, (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.moriOpen !== "boolean" || typeof payload.overlayOpen !== "boolean") {
+      return { ok: false, reason: "invalid_request" } as const;
+    }
+    const selectedThreadId =
+      typeof payload.selectedThreadId === "string" && payload.selectedThreadId.trim()
+        ? payload.selectedThreadId.trim()
+        : undefined;
+    const activeMoriAssistantId =
+      typeof payload.activeMoriAssistantId === "string" && payload.activeMoriAssistantId.trim()
+        ? payload.activeMoriAssistantId.trim()
+        : undefined;
+    mainWindowViewState = {
+      ...(selectedThreadId ? { selectedThreadId } : {}),
+      moriOpen: payload.moriOpen,
+      ...(activeMoriAssistantId ? { activeMoriAssistantId } : {}),
+      overlayOpen: payload.overlayOpen,
+    };
+    dismissViewedThreadNotices(getActivelyViewedThreadId());
+    return { ok: true } as const;
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.appThreadNotificationsDismiss, (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.threadId !== "string" || !payload.threadId.trim()) {
+      return { ok: false, reason: "invalid_request" } as const;
+    }
+    let kindSet: Set<MoriAssistantNoticeKind> | undefined;
+    if (Array.isArray(payload.kinds)) {
+      kindSet = new Set();
+      for (const value of payload.kinds) {
+        if (typeof value !== "string" || !VALID_NOTICE_KINDS.has(value as MoriAssistantNoticeKind)) {
+          return { ok: false, reason: "invalid_kind" } as const;
+        }
+        kindSet.add(value as MoriAssistantNoticeKind);
+      }
+    }
+    let attentionIdSet: Set<string> | undefined;
+    if (Array.isArray(payload.attentionIds)) {
+      attentionIdSet = new Set();
+      for (const value of payload.attentionIds) {
+        if (typeof value !== "string" || !value.trim()) {
+          return { ok: false, reason: "invalid_attention_id" } as const;
+        }
+        attentionIdSet.add(value.trim());
+      }
+    }
+    const dismissed =
+      getPersonalAssistantHost()?.windows.dismissNoticesByThread(
+        payload.threadId.trim(),
+        kindSet,
+        attentionIdSet,
+      ) ?? 0;
+    return { ok: true, dismissed } as const;
   });
 
   registerDesktopCommand(IPC_CHANNELS.workspaceOpen, async () => {
@@ -12048,7 +12210,9 @@ async function registerIpcHandlers(): Promise<void> {
       try {
         const personal = getPersonalAssistantHost();
         const content = { title: proactive ? "Mori 个人助理提醒" : "Mori 个人助理", body: text.slice(0, 240) };
-        if (proactive) personal?.windows.showNotice({ ...content, threadId }, "reminder");
+        if (proactive && !isThreadActivelyViewedInAnyWindow(threadId)) {
+          personal?.windows.showNotice({ ...content, threadId }, "reminder");
+        }
         const selected = personal?.service.store.state.currentThreadId === threadId;
         const focused = BrowserWindow.getFocusedWindow();
         const panelFocused = focused && personal?.windows.isPanelSender(focused.webContents.id);
@@ -12059,7 +12223,7 @@ async function registerIpcHandlers(): Promise<void> {
         );
         if (!gate.ok) return;
         if (proactive) showNativeNotification(content, threadId);
-        else showDesktopNotification(content, threadId, "completion");
+        else showDesktopNotification(content, threadId, "completion", { attentionId: `completed:${threadId}` });
       } catch (error) {
         logEcoDiag("mori.personal.notification.failed", { error: errorMessage(error) });
       }
@@ -12208,6 +12372,13 @@ async function registerIpcHandlers(): Promise<void> {
               if (envelope.threadId) callback(envelope.threadId);
             },
           }),
+        hasPendingApproval: (threadId) =>
+          Boolean(getPendingBashApprovalForThread(threadId) || getPendingPlanApprovalForThread(threadId)),
+        hasPendingQuestion: (threadId) => Boolean(getPendingClarificationForThread(threadId)),
+        onPanelFocus: () => {
+          dismissViewedThreadNotices(getPersonalAssistantHost()?.service.store.state.currentThreadId);
+        },
+        onNoticeDismissed: emitThreadNotificationDismissedToMain,
       }),
     personalHostExtras: {
       showMain: async () => {
@@ -12224,6 +12395,10 @@ async function registerIpcHandlers(): Promise<void> {
           properties: ["openDirectory"],
         });
         return result.canceled ? undefined : result.filePaths[0];
+      },
+      onNoticeDismissed: emitThreadNotificationDismissedToMain,
+      onSessionSelected: (_assistantId, threadId) => {
+        dismissViewedThreadNotices(threadId);
       },
     },
     createOperatorBaseDeps: ({ assistantId }) => ({
