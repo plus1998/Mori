@@ -30,12 +30,17 @@ afterEach(async () => {
 });
 const calls: string[][] = [];
 const runner: CommandRunner = {
-  async run(command, cwd) {
+  async run(command, cwd, options) {
     calls.push(command);
     try {
       const { stdout, stderr } = await exec(command[0]!, command.slice(1), {
         cwd,
-        env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" },
+        env: {
+          ...process.env,
+          ...options?.env,
+          GIT_CONFIG_GLOBAL: os.devNull,
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
       });
       return { exitCode: 0, stdout, stderr };
     } catch (error) {
@@ -160,12 +165,14 @@ test("normal merge is proven against pinned target branch and cleanup keeps conv
   expect((await f.service.resolve(f.thread.id)).cwd).toBe(f.repo);
 });
 
-test("squash merge requires explicit confirmation; new branch commits revoke it", async () => {
+test("unproven diverged squash requires explicit confirmation; new branch commits revoke it", async () => {
   const f = await fixture();
   const record = (await f.service.create(f.thread.id)).location!.worktree!;
   await commitEdit(record.worktreePath);
   await git(f.repo, "merge", "--squash", record.branchName);
-  await git(f.repo, "commit", "-m", "squash");
+  await fs.writeFile(path.join(f.repo, "change.txt"), "changed + follow-up edit on main\n");
+  await git(f.repo, "add", "change.txt");
+  await git(f.repo, "commit", "-m", "squash with follow-up edit");
   expect((await f.service.status(f.thread.id)).canClean).toBe(false);
   const request = { threadId: f.thread.id, worktreeId: record.id };
   const observed = await f.service.status(f.thread.id);
@@ -410,7 +417,9 @@ test("deleted chat worktrees retain unmerged commits, require exact confirmation
   const record = (await f.service.create(f.thread.id)).location!.worktree!;
   await commitEdit(record.worktreePath);
   await git(f.repo, "merge", "--squash", record.branchName);
-  await git(f.repo, "commit", "-m", "squash");
+  await fs.writeFile(path.join(f.repo, "change.txt"), "changed + follow-up edit on main\n");
+  await git(f.repo, "add", "change.txt");
+  await git(f.repo, "commit", "-m", "squash with follow-up edit");
   f.store.deleteThread(f.thread.id);
   const [before] = await f.service.listManaged();
   expect(before?.canClean).toBe(false);
@@ -881,4 +890,95 @@ test("restoring the last parked Agy project role releases a provably shared chec
   expect(await fs.readFile(path.join(workspacePath, rel), "utf8")).toBe(shared);
   expect(await fs.exists(path.join(record.gitDirectory!, ANTIGRAVITY_SESSION_AGENTS_MARKER))).toBe(false);
   expect((await f.service.attach("thread_b", record.id)).location?.worktree?.id).toBe(record.id);
+});
+
+async function listGitLooseObjects(repo: string): Promise<string[]> {
+  const objectsDir = path.join(repo, ".git", "objects");
+  const dirs = await fs.readdir(objectsDir);
+  const files: string[] = [];
+  for (const entry of dirs) {
+    if (!/^[0-9a-f]{2}$/.test(entry)) continue;
+    for (const file of await fs.readdir(path.join(objectsDir, entry))) {
+      files.push(`${entry}/${file}`);
+    }
+  }
+  return files.sort();
+}
+
+test("squash merge is recognized as content-merged without writing to .git/objects and enables clean removal", async () => {
+  const f = await fixture();
+  const created = await f.service.create(f.thread.id);
+  const record = created.location!.worktree!;
+
+  await fs.writeFile(path.join(record.worktreePath, "feature.txt"), "hello world\n");
+  await git(record.worktreePath, "add", "feature.txt");
+  await git(record.worktreePath, "commit", "-m", "feat: add feature");
+
+  // Squash-merge into main (breaks ancestor lineage)
+  await git(f.repo, "merge", "--squash", record.branchName);
+  await git(f.repo, "commit", "-m", "feat: add feature (squash)");
+
+  const objectsBefore = await listGitLooseObjects(f.repo);
+  const status = await f.service.status(f.thread.id);
+  const objectsAfter = await listGitLooseObjects(f.repo);
+
+  expect(objectsAfter).toEqual(objectsBefore);
+  expect(status.merged).toBe("content");
+  expect(status.canClean).toBe(true);
+  expect(status.blockingReasons).toEqual([]);
+
+  const cleaned = await f.service.cleanupManaged({
+    threadId: f.thread.id,
+    worktreeId: record.id,
+    expectedBranchCommit: status.branchCommit,
+    expectedTargetCommit: status.targetCommit,
+  });
+  expect(cleaned.location?.worktree?.state).toBe("removed");
+  expect(await fs.exists(record.worktreePath)).toBe(false);
+});
+
+test("content merge check is byte-exact and never misclassifies whitespace-only string differences (Orca #67115)", async () => {
+  const f = await fixture();
+  const created = await f.service.create(f.thread.id);
+  const record = created.location!.worktree!;
+
+  // Branch changes text to "A B" while main independently commits "AB"
+  await fs.writeFile(path.join(record.worktreePath, "label.txt"), 'const s = "A B";\n');
+  await git(record.worktreePath, "add", "label.txt");
+  await git(record.worktreePath, "commit", "-m", "feat: label with space");
+
+  await fs.writeFile(path.join(f.repo, "label.txt"), 'const s = "AB";\n');
+  await git(f.repo, "add", "label.txt");
+  await git(f.repo, "commit", "-m", "feat: label without space");
+
+  const status = await f.service.status(f.thread.id);
+  expect(status.merged).toBe("unmerged");
+  expect(status.canClean).toBe(false);
+});
+
+test("missing worktree with unmerged Mori branch exposes canDiscardMissing and cleans registration + branch safely", async () => {
+  const f = await fixture();
+  const created = await f.service.create(f.thread.id);
+  const record = created.location!.worktree!;
+  await commitEdit(record.worktreePath, "unmerged.txt");
+
+  // Simulate external deletion of the worktree directory (prunable state)
+  await fs.rm(record.worktreePath, { recursive: true, force: true });
+
+  const status = (await f.service.listManaged()).find((item) => item.record.id === record.id)!;
+  expect(status.exists).toBe(false);
+  expect(status.merged).toBe("unmerged");
+  expect(status.canClean).toBe(false);
+  expect(status.canForget).toBe(false);
+  expect(status.canDiscardMissing).toBe(true);
+
+  const discarded = await f.service.discardMissingManaged({
+    threadId: f.thread.id,
+    worktreeId: record.id,
+    expectedBranchCommit: status.branchCommit,
+  });
+  expect(discarded.location?.worktree?.state).toBe("removed");
+  expect(await runner.run(["git", "rev-parse", "--verify", `refs/heads/${record.branchName}`], f.repo)).toMatchObject({
+    exitCode: 128,
+  });
 });

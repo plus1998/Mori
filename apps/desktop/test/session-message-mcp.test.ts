@@ -701,3 +701,42 @@ test("@conversation reference expansion exposes messageTool alongside read_conve
     await harness.close();
   }
 });
+
+test("mori_context removes legacy Multi-Agents pipeline tools and forwards spawn_conversation memberId", async () => {
+  const harness = createHarness();
+  try {
+    const alpha = await harness.mcpClient("thr_alpha");
+    const list = await alpha.send("tools/list");
+    const toolNames = new Set((list.json.result.tools as Array<{ name: string }>).map((item) => item.name));
+
+    expect(toolNames.has("multi_agents_start")).toBe(true);
+    expect(toolNames.has("multi_agents_status")).toBe(true);
+    expect(toolNames.has("multi_agents_stop")).toBe(true);
+    expect(toolNames.has("spawn_conversation")).toBe(true);
+    for (const removed of [
+      "multi_agents_submit_tasks",
+      "multi_agents_report",
+      "multi_agents_retry",
+      "multi_agents_integrate",
+      "multi_agents_resolve_integration",
+      "multi_agents_accept",
+    ]) {
+      expect(toolNames.has(removed)).toBe(false);
+    }
+
+    const spawned = await alpha.send("tools/call", {
+      name: "spawn_conversation",
+      arguments: {
+        prompt: "并行子任务",
+        memberId: "coder-1",
+        useWorktree: true,
+      },
+    });
+    const parsed = JSON.parse(spawned.json.result.content[0].text);
+    expect(parsed.conversationId).toBeDefined();
+    expect(harness.spawned.at(-1)?.memberId).toBe("coder-1");
+    expect(harness.spawned.at(-1)?.useWorktree).toBe(true);
+  } finally {
+    await harness.close();
+  }
+});

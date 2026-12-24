@@ -352,6 +352,7 @@ export const IPC_CHANNELS = {
   worktreeManagedForceReview: "worktree:managed-force-review",
   worktreeManagedForceDelete: "worktree:managed-force-delete",
   worktreeManagedForget: "worktree:managed-forget",
+  worktreeManagedDiscardMissing: "worktree:managed-discard-missing",
   worktreeManagedConfirmMerged: "worktree:managed-confirm-merged",
   terminalList: "terminal:list",
   terminalSpawn: "terminal:spawn",

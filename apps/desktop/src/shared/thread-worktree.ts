@@ -45,13 +45,14 @@ export interface ThreadWorktreeStatus {
   canForceDelete?: boolean;
   location?: ThreadWorkLocation;
   branchExists?: boolean;
-  merged?: "git" | "confirmed" | "unmerged";
+  merged?: "git" | "content" | "confirmed" | "unmerged";
   branchCommit?: string;
   ownedBranchCommit?: string;
   targetCommit?: string;
   canClean?: boolean;
   canReattach?: boolean;
   canForget?: boolean;
+  canDiscardMissing?: boolean;
   blockingReasons?: string[];
   error?: string;
 }

@@ -53,6 +53,7 @@ export interface SessionSpawnThreadRequest {
   callerConversationId: string;
   prompt: string;
   title?: string;
+  memberId?: string;
   workspacePath: string;
   coreKind?: string;
   useWorktree?: boolean;
@@ -68,6 +69,10 @@ export interface SessionSpawnThreadResult {
   status?: string;
   startedMessageId?: string;
   updatedAt: string;
+  memberId?: string;
+  memberName?: string;
+  worktreePath?: string;
+  branchName?: string;
 }
 
 export interface SessionDeliverToThreadRequest {
@@ -112,6 +117,7 @@ export interface SessionConversationListPage {
 export interface SessionSpawnConversationArgs {
   prompt: string;
   title?: string;
+  memberId?: string;
   workspacePath?: string;
   coreKind?: string;
   useWorktree?: boolean;
@@ -674,6 +680,10 @@ export class SessionMessageBus {
       args.title !== undefined
         ? validateNonEmptyText(args.title, "会话标题", SESSION_MESSAGE_MAX_TITLE_LENGTH)
         : undefined;
+    const memberId =
+      args.memberId !== undefined
+        ? validateNonEmptyText(args.memberId, "memberId", SESSION_MESSAGE_MAX_ID_LENGTH)
+        : undefined;
     const workspacePath =
       args.workspacePath !== undefined
         ? validateNonEmptyText(args.workspacePath, "workspacePath", SESSION_MESSAGE_MAX_PATH_LENGTH)
@@ -695,6 +705,7 @@ export class SessionMessageBus {
       callerConversationId: callerThreadId,
       prompt,
       ...(title !== undefined ? { title } : {}),
+      ...(memberId !== undefined ? { memberId } : {}),
       workspacePath,
       ...(coreKind !== undefined ? { coreKind } : {}),
       ...(args.useWorktree !== undefined ? { useWorktree: args.useWorktree } : {}),

@@ -190,9 +190,11 @@ export function ThreadWorktreeControl({
   const mergedLabel =
     status?.merged === "git"
       ? t("worktreeControl.gitMerged")
-      : status?.merged === "confirmed"
-        ? t("worktreeControl.userMerged")
-        : t("worktreeControl.unmerged");
+      : status?.merged === "content"
+        ? t("worktreeControl.contentMerged")
+        : status?.merged === "confirmed"
+          ? t("worktreeControl.userMerged")
+          : t("worktreeControl.unmerged");
 
   if (!path && !record) return null;
 

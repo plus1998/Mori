@@ -46,20 +46,9 @@ export const contextReferenceTools = [
     action:{type:"string",enum:["create","list","stop"]}, path:string, channel:{type:"string",enum:["lan","tailscale","supabase"]},
     seconds:{type:"integer",enum:[600,3600,86400,604800]}, id:string, host:string,
   }, ["action"],false),
-  tool("multi_agents_start", "Start collaboration in Agent mode using the exact saved configuration explicitly @Multi-Agents-referenced by the user. Pass configId and requestId from the reference. No approved plan is required. Returns the fixed roster and dispatch/acceptance instructions. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
-  tool("multi_agents_status", "Read the current Multi-Agents run, or the specified runId, including its members, tasks, results and worktree integration status. Main conversation only.", { runId: string }, []),
-  tool("multi_agents_stop", "Main conversation only: stop the specified independent-session Multi-Agents run without interrupting this conversation. Use the runId from start or status. Discards queued tasks and requests cancellation of active members. Returns stopping until cancellation is confirmed; check status or retry the same stop if it reports a failure. Preserves worktrees and results. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
-  tool("multi_agents_submit_tasks", "Dispatch the current Multi-Agents request or approved plan as structured tasks to configured independent member conversations. Host enforces member identity, concurrency, dependency DAG and isolated worktrees. End your turn after submission; the host delivers results as a follow-up.", {
-    tasks: { type: "array", minItems: 1, maxItems: 64, items: { type: "object", additionalProperties: false, required: ["id", "memberId", "title", "instructions", "scope", "dependsOn", "acceptance"], properties: {
-      id: string, memberId: string, title: string, instructions: string, acceptance: string,
-      scope: { type: "array", items: string }, dependsOn: { type: "array", items: string },
-    } } },
-  }, ["tasks"], false),
-  tool("multi_agents_report", "Member conversation only: report actual changes, tests and unresolved issues for your own task, then end your turn. The host verifies turn completion before collecting worktree changes.", { result: string }, ["result"], false),
-  tool("multi_agents_retry", "Main conversation only: return one task to the same member conversation with concrete rework instructions.", { taskId: string, instructions: string }, ["taskId", "instructions"], false),
-  tool("multi_agents_integrate", "Main conversation only: apply a completed member's changes into the main working directory, in dependency order. Fails without applying changes when a patch conflicts. Review and test after integration.", { taskId: string }, ["taskId"], false),
-  tool("multi_agents_resolve_integration", "Main conversation only: after an integration conflict, manually inspect and resolve the member changes in your working directory, then record concrete review/test evidence here. Host snapshots the actual resolved workspace; it does not apply or silently skip the conflicting patch.", { taskId: string, review: string }, ["taskId", "review"], false),
-  tool("multi_agents_accept", "Main conversation only: mark Multi-Agents complete after actual code review and testing. Independent tasks must all have succeeded and been integrated. Supply concrete acceptance evidence.", { review: string }, ["review"], false),
+  tool("multi_agents_start", "Activate the exact saved team configuration explicitly @Multi-Agents-referenced by the user in Agent mode. Pass configId and requestId from the reference. No approved plan is required. Returns the member roster, maxConcurrency and free-collaboration instructions; then use spawn_conversation (with memberId) and send_conversation_message freely. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
+  tool("multi_agents_status", "Read the current Multi-Agents collaboration run (or specified runId), including configured members and spawned member sessions with live busyState, worktreePath and branchName. Main conversation only.", { runId: string }, []),
+  tool("multi_agents_stop", "Main conversation only: stop the specified independent-session Multi-Agents collaboration without interrupting this conversation. Use the runId from start or status. Requests cancellation of active member sessions and preserves worktrees and git commits. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
   tool(
     "list_todos",
     "List user-owned project todos in the authenticated conversation's project, separate from internal Agent plans. Returns todoId, revision, status, text preview and imageCount. Supports status/query filters and pagination.",
@@ -150,10 +139,11 @@ export const contextReferenceTools = [
   ),
   tool(
     "spawn_conversation",
-    "Spawn a new independent Mori conversation inheriting the caller's workspacePath, coreKind, and permission configuration by default. Cannot escalate permissions. Supports optional useWorktree for isolated git worktree execution. Returns conversationId, title, workspacePath, status, startedMessageId, and metadata.",
+    "Spawn a new independent Mori conversation. By default inherits the caller's workspacePath, coreKind, and permission configuration (cannot escalate permissions). When collaborating under an active Multi-Agents run, pass memberId from the roster to apply that member's configured Harness, model and account (the same memberId can be spawned multiple times concurrently up to maxConcurrency). Pass useWorktree=true for an isolated standard git worktree branch. Returns conversationId, title, workspacePath, status, startedMessageId, and optional member/worktree metadata.",
     {
       prompt: { type: "string", minLength: 1, maxLength: 64000 },
       title: { type: "string", minLength: 1, maxLength: 200 },
+      memberId: { type: "string", minLength: 1, maxLength: 200 },
       workspacePath: { type: "string", minLength: 1, maxLength: 4096 },
       coreKind: { type: "string", minLength: 1, maxLength: 64 },
       useWorktree: { type: "boolean" },
@@ -425,12 +415,14 @@ function parseListConversationsArgs(args: Record<string, unknown>): SessionListC
 function parseSpawnConversationArgs(args: Record<string, unknown>): SessionSpawnConversationArgs {
   const prompt = readRequiredNonEmptyString(args, "prompt", 64000);
   const title = readOptionalNonEmptyString(args, "title", 200);
+  const memberId = readOptionalNonEmptyString(args, "memberId", 200);
   const workspacePath = readOptionalNonEmptyString(args, "workspacePath", 4096);
   const coreKind = readOptionalNonEmptyString(args, "coreKind", 64);
   const useWorktree = readOptionalBoolean(args, "useWorktree");
   return {
     prompt,
     ...(title !== undefined ? { title } : {}),
+    ...(memberId !== undefined ? { memberId } : {}),
     ...(workspacePath !== undefined ? { workspacePath } : {}),
     ...(coreKind !== undefined ? { coreKind } : {}),
     ...(useWorktree !== undefined ? { useWorktree } : {}),

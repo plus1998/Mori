@@ -108,7 +108,7 @@ export interface CommandRunner {
   run(
     command: string[],
     cwd: string,
-    options?: { stdin?: string },
+    options?: { stdin?: string; env?: NodeJS.ProcessEnv },
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
 

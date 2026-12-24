@@ -40,6 +40,55 @@
   font-size: 15px;
   font-weight: 560;
 }
+.worktrees-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.worktrees-bulk-clean-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.worktrees-bulk-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--worktrees-line);
+  border-radius: 8px;
+}
+.worktrees-bulk-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.worktrees-bulk-list li + li {
+  border-top: 1px solid var(--worktrees-line);
+}
+.worktrees-bulk-list li strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worktrees-bulk-list li span {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.worktrees-bulk-list li code {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .worktrees-setting-row {
   min-height: 52px;
   padding-block: 11px;

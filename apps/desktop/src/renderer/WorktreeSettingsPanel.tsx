@@ -18,7 +18,7 @@ interface Props {
   onLocationChange: (threadId: string, location: ThreadWorkLocation) => void;
 }
 
-type Action = "cleanup" | "confirm" | "forget" | "force";
+type Action = "cleanup" | "confirm" | "forget" | "force" | "discard_missing";
 type Confirmation = {
   item: ManagedWorktree;
   action: Action;
@@ -27,10 +27,17 @@ type Confirmation = {
   error?: string;
 };
 
+type BulkCleanupState = {
+  items: ManagedWorktree[];
+  submitting: boolean;
+  error?: string | undefined;
+};
+
 const actionText = {
   cleanup: { title: "worktrees.cleanup", hint: "worktrees.cleanupHint", accept: "worktrees.cleanupAction", done: "worktrees.cleanupDone" },
   confirm: { title: "worktrees.confirmMerged", hint: "worktrees.confirmHint", accept: "worktrees.confirmAction", done: "worktrees.confirmDone" },
   forget: { title: "worktrees.forget", hint: "worktrees.forgetHint", accept: "worktrees.forgetDoneAction", done: "worktrees.forgetDone" },
+  discard_missing: { title: "worktrees.discardMissingTitle", hint: "worktrees.discardMissingHint", accept: "worktrees.discardMissingAction", done: "worktrees.discardMissingDone" },
   force: { title: "worktrees.forceDialogTitle", hint: "worktrees.forceHint", accept: "worktrees.forceAction", done: "worktrees.forceDone" },
 } as const;
 
@@ -90,12 +97,24 @@ function errorHelp(message: string): string {
   return "worktrees.helpRefresh";
 }
 
-function deleteAction(item: ManagedWorktree): "force" | "cleanup" | "forget" | undefined {
+function deleteAction(item: ManagedWorktree): "force" | "cleanup" | "forget" | "discard_missing" | undefined {
   if (item.busy) return undefined;
   if (item.canForget) return "forget";
   if (item.error) return undefined;
   if (item.canClean) return "cleanup";
+  if (item.canDiscardMissing) return "discard_missing";
   return item.canForceDelete ? "force" : undefined;
+}
+
+function isBulkCleanable(item: ManagedWorktree): boolean {
+  return !item.busy && !item.error && Boolean(item.canClean || item.canForget);
+}
+
+function bulkItemReasonKey(item: ManagedWorktree): string {
+  if (item.canForget) return "worktrees.rowMissing";
+  if (item.merged === "content") return "worktrees.contentMerged";
+  if (item.merged === "confirmed") return "worktrees.confirmed";
+  return "worktrees.merged";
 }
 
 function rowStatus(item: ManagedWorktree): { key: string; tone: "good" | "neutral" | "warn" } {
@@ -134,7 +153,7 @@ function WorktreeConfirmationDialog({ state, onCancel, onAccept, onRetry }: {
   }, [phase]);
 
   return createPortal(
-    <dialog ref={dialog} className="worktrees-dialog" role={action === "force" ? "alertdialog" : undefined}
+    <dialog ref={dialog} className="worktrees-dialog" role={action === "force" || action === "discard_missing" ? "alertdialog" : undefined}
       aria-labelledby={titleId} aria-describedby={descriptionId}
       onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
       onCancel={event => { event.preventDefault(); if (phase !== "submitting") onCancel(); }}>
@@ -184,9 +203,95 @@ function WorktreeConfirmationDialog({ state, onCancel, onAccept, onRetry }: {
         {phase === "unavailable" || (phase === "error" && action !== "force") ? null : phase === "error" && action === "force" ? (
           <button type="button" className="settings-secondary-button" onClick={onRetry}>{t("worktrees.reviewAgain")}</button>
         ) : (
-          <button type="button" className={action === "force" ? "worktrees-dialog-accept is-danger" : "worktrees-dialog-accept"}
+          <button type="button" className={action === "force" || action === "discard_missing" ? "worktrees-dialog-accept is-danger" : "worktrees-dialog-accept"}
             disabled={phase !== "ready"} onClick={onAccept}>{t(texts.accept)}</button>
         )}
+      </footer>
+    </dialog>,
+    document.body,
+  );
+}
+
+function WorktreeBulkCleanupDialog({
+  state,
+  onCancel,
+  onAccept,
+}: {
+  state: BulkCleanupState;
+  onCancel: () => void;
+  onAccept: () => void;
+}) {
+  const { t } = useTranslation();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    cancelButton.current?.focus({ preventScroll: true });
+    return () => element.close();
+  }, []);
+
+  return createPortal(
+    <dialog
+      ref={dialog}
+      className="worktrees-dialog"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") event.stopPropagation();
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!state.submitting) onCancel();
+      }}
+    >
+      <header className="worktrees-dialog-header">
+        <h2 id={titleId}>{t("worktrees.bulkCleanTitle")}</h2>
+      </header>
+      <div className="worktrees-dialog-body">
+        <p id={descriptionId}>{t("worktrees.bulkCleanHint")}</p>
+        {state.submitting ? (
+          <div className="worktrees-dialog-status" role="status">
+            <LoaderCircle size={16} className="thread-worktree-spinner" aria-hidden />
+            {t("worktrees.submitting")}
+          </div>
+        ) : null}
+        {state.error ? (
+          <div className="worktrees-dialog-error" role="alert">
+            <p>{state.error}</p>
+          </div>
+        ) : null}
+        <ul className="worktrees-bulk-list">
+          {state.items.map((item) => (
+            <li key={item.record.id}>
+              <strong>{item.threadTitle}</strong>
+              <span>{t(bulkItemReasonKey(item))}</span>
+              <code>{item.record.checkoutBranch || item.record.branchName}</code>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <footer className="worktrees-dialog-footer">
+        <button
+          type="button"
+          ref={cancelButton}
+          className="settings-secondary-button"
+          disabled={state.submitting}
+          onClick={onCancel}
+        >
+          {t("common.cancel")}
+        </button>
+        <button
+          type="button"
+          className="worktrees-dialog-accept"
+          disabled={state.submitting || state.items.length === 0}
+          onClick={onAccept}
+        >
+          {t("worktrees.bulkCleanAction", { count: state.items.length })}
+        </button>
       </footer>
     </dialog>,
     document.body,
@@ -203,6 +308,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
   const [notice, setNotice] = useState<string>();
   const [detailId, setDetailId] = useState<string>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [bulkCleanup, setBulkCleanup] = useState<BulkCleanupState>();
   const listGeneration = useRef(0);
   const dialogGeneration = useRef(0);
   const actionInFlight = useRef(false);
@@ -389,6 +495,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
       const result = action === "force" ? await api.forceDeleteManagedWorktree(request)
         : action === "cleanup" ? await api.cleanupManagedWorktree(request)
         : action === "forget" ? await api.forgetManagedWorktree(request)
+        : action === "discard_missing" ? await api.discardMissingManagedWorktree(request)
         : await api.confirmManagedWorktreeMerged(request);
       if (generation !== dialogGeneration.current) return;
       if (result.location && item.attached) onLocationChange(item.record.threadId, result.location);
@@ -406,6 +513,51 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
       actionInFlight.current = false;
     }
   }
+
+  async function executeBulkCleanup() {
+    if (!bulkCleanup || bulkCleanup.submitting || actionInFlight.current) return;
+    const api = window.eco;
+    if (!api) {
+      setBulkCleanup({ ...bulkCleanup, error: t("worktrees.unavailable") });
+      return;
+    }
+    actionInFlight.current = true;
+    setBulkCleanup({ ...bulkCleanup, submitting: true, error: undefined });
+    setNotice(undefined);
+    setError(undefined);
+    let done = 0;
+    const failures: string[] = [];
+    try {
+      for (const item of bulkCleanup.items) {
+        const request = {
+          threadId: item.record.threadId,
+          worktreeId: item.record.id,
+          ...(item.branchCommit ? { expectedBranchCommit: item.branchCommit } : {}),
+          ...(item.targetCommit ? { expectedTargetCommit: item.targetCommit } : {}),
+        };
+        try {
+          const result = item.canForget
+            ? await api.forgetManagedWorktree(request)
+            : await api.cleanupManagedWorktree(request);
+          if (result.location && item.attached) onLocationChange(item.record.threadId, result.location);
+          done += 1;
+        } catch (caught) {
+          failures.push(`${item.threadTitle}: ${displayError(caught)}`);
+        }
+      }
+      await refresh().catch((caught) => setError(displayError(caught)));
+      setBulkCleanup(undefined);
+      if (failures.length === 0) {
+        setNotice(t("worktrees.bulkCleanDone", { count: done }));
+      } else {
+        setError(`${t("worktrees.bulkCleanPartial", { done, failed: failures.length })} ${failures.join("；")}`);
+      }
+    } finally {
+      actionInFlight.current = false;
+    }
+  }
+
+  const bulkCleanableItems = items.filter(isBulkCleanable);
 
   const groups = new Map<string, [ManagedWorktree, ...ManagedWorktree[]]>();
   for (const item of items) {
@@ -461,10 +613,23 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
       <section className="settings-section worktrees-managed" aria-busy={busy}>
         <div className="settings-section-head">
           <h2 className="settings-section-label">{t("worktrees.managed")}</h2>
-          <button type="button" ref={refreshButton} className="worktrees-icon-button"
-            disabled={busy} aria-label={t("worktrees.refresh")} data-tooltip={t("worktrees.refresh")} onClick={() => void run(refresh)}>
-            {busy ? <LoaderCircle size={16} className="thread-worktree-spinner" /> : <RefreshCw size={16} />}
-          </button>
+          <div className="worktrees-section-actions">
+            {bulkCleanableItems.length > 0 ? (
+              <button
+                type="button"
+                className="settings-secondary-button worktrees-bulk-clean-button"
+                disabled={busy}
+                onClick={() => setBulkCleanup({ items: bulkCleanableItems, submitting: false })}
+              >
+                <Trash2 size={14} aria-hidden />
+                {t("worktrees.bulkCleanButton", { count: bulkCleanableItems.length })}
+              </button>
+            ) : null}
+            <button type="button" ref={refreshButton} className="worktrees-icon-button"
+              disabled={busy} aria-label={t("worktrees.refresh")} data-tooltip={t("worktrees.refresh")} onClick={() => void run(refresh)}>
+              {busy ? <LoaderCircle size={16} className="thread-worktree-spinner" /> : <RefreshCw size={16} />}
+            </button>
+          </div>
         </div>
         {busy && !settings ? <p role="status">{t("worktrees.loading")}</p> : null}
         {!busy && !error && items.length === 0 ? (
@@ -492,7 +657,9 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
                 const showDetails = detailId === record.id;
                 const rowAction = deleteAction(item);
                 const rowActionLabel = rowAction === "force" ? "worktrees.forceDelete"
-                  : rowAction === "forget" ? "worktrees.forget" : "worktrees.rowClean";
+                  : rowAction === "forget" ? "worktrees.forget"
+                  : rowAction === "discard_missing" ? "worktrees.discardMissing"
+                  : "worktrees.rowClean";
                 const detailsRegion = "mori-worktree-details-" + record.id;
                 return (
                   <article className="worktrees-entry" key={record.id}>
@@ -519,7 +686,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
                           <Ellipsis size={17} aria-hidden />
                         </RowIconButton>
                         {rowAction ? (
-                          <RowIconButton label={t(rowActionLabel)} danger={rowAction === "force"}
+                          <RowIconButton label={t(rowActionLabel)} danger={rowAction === "force" || rowAction === "discard_missing"}
                             disabled={busy || item.busy} onClick={event => requestConfirmation(item, rowAction, event.currentTarget)}>
                             <Trash2 size={16} aria-hidden />
                           </RowIconButton>
@@ -592,6 +759,13 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
           onCancel={() => { if (!actionInFlight.current) closeConfirmation(); }}
           onAccept={() => void executeConfirmation()}
           onRetry={() => void reviewForceDelete(confirmation.item)} />
+      ) : null}
+      {bulkCleanup ? (
+        <WorktreeBulkCleanupDialog
+          state={bulkCleanup}
+          onCancel={() => setBulkCleanup(undefined)}
+          onAccept={() => void executeBulkCleanup()}
+        />
       ) : null}
     </div>
   );
