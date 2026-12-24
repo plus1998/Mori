@@ -94,3 +94,18 @@ test("unproved identity times out, request-level and query-level abort wake wait
   controller.abort();
   await expect(second).rejects.toMatchObject({ code: "claude_route_session_closed" });
 });
+
+test("inherited main alias requires an enabled built-in with matching native task evidence", async () => {
+  const authority = new ManagedClaudeRouteAuthority(100);
+  const scope = authority.openSession("session", new AbortController().signal);
+  for (const role of ["Explore", "Plan", "eco_reader"]) {
+    const wire = headers("session", "subagent", role);
+    const pending = authority.admit(wire, undefined, undefined, ["Explore"]);
+    scope.authorizeSpawn("session", "call-" + role, role);
+    scope.noteSubagentStart("session", role, role);
+    scope.noteSdkMessage(started("session", role, "call-" + role, role));
+    if (role === "Explore") await expect(pending).resolves.toMatchObject({ inheritedRole: role, agentId: role });
+    else await expect(pending).rejects.toMatchObject({ code: "claude_route_identity_conflict" });
+  }
+  scope.close();
+});

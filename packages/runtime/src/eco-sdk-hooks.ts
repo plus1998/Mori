@@ -55,6 +55,7 @@ import {
   SDK_GENERAL_PURPOSE_AGENT_KEY,
   SDK_PLAN_AGENT_KEY,
   type SubagentAvailability,
+  claudeNativeRole,
 } from "./subagent-availability";
 import { SubagentLaunchRegistry } from "./subagent-launch-registry.js";
 import {
@@ -1001,6 +1002,8 @@ export function createNormalizeSubagentPreToolHook(): HookCallback {
 
 /** Canonical comparison key for an Eco/Codex/SDK agent role (tolerates `eco_` prefixes). */
 function canonicalForcedAgentKey(value: string): string {
+  const native = claudeNativeRole(value.trim());
+  if (native) return native.key;
   const trimmed = value.trim().toLowerCase();
   if (!trimmed) {
     return "";

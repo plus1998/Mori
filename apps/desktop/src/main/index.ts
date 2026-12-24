@@ -17,7 +17,7 @@ import {
   emittedProjectMainModel, inspectProjectSubagents, listCodexGatewaySubagentChoices, listEligibleProjectSubagentCandidates,
   sameCodexGatewaySubagentChoice, codexGatewaySubagentReasoningEfforts, withProjectSubagentCandidateSnapshot,
   materializeProjectSubagents,
-  mergeCodexNativeSubagentDefaults, projectSubagentCapability, rebindCodexLoginFollowingRoles,
+  mergeNativeSubagentDefaults, projectSubagentCapability, rebindCodexLoginFollowingRoles,
   scopedProjectSubagentDefinitions, projectSubagentEndpointFingerprint, projectSubagentIssueMessage,
   type ProjectSubagentCatalog,
 } from "./project-subagent-runtime";
@@ -6625,8 +6625,8 @@ function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest, incl
   const allDefinitions = mergedDefinitions.filter(def => !isRetiredMoriTemplateId(def.templateId) || chosen.has(def.roleId));
   const definitions = threadId && coreKind !== "codex" ? allDefinitions :
     threadId && !canEditExistingCodexSession ? allDefinitions.filter(role => role.source === "codex-native" || chosen.has(role.roleId)) :
-      allDefinitions.filter(role => role.source === "mori" || role.source === "codex-native" || chosen.has(role.roleId));
-  const roles = mergeCodexNativeSubagentDefaults(input, definitions, stored?.revision ?? 0,
+      allDefinitions.filter(role => role.source === "mori" || role.source === "claude-native" || role.source === "codex-native" || chosen.has(role.roleId));
+  const roles = mergeNativeSubagentDefaults(input, definitions, stored?.revision ?? 0,
     stored?.roles ?? []);
   const codexApplication = coreKind === "codex" && threadId
     ? projectSubagentSettingsStore.getCodexApplication(input, codexThreadMap.getCodexThreadId(threadId))
@@ -6651,7 +6651,7 @@ function readProjectSubagentSettings(input: ProjectSubagentSettingsRequest, incl
       codexLoginChoices, codexGatewayChoices,
     ]) }),
     // Legacy selections are intentionally not enforced by the added feature until saved.
-    issues: stored || (coreKind === "codex" && !threadId && mainModel) ? inspectProjectSubagents({
+    issues: stored || ((coreKind === "codex" || coreKind === "claude") && !threadId && mainModel) ? inspectProjectSubagents({
       coreKind, roles, definitions, catalog: viewCatalog, ...(mainModel ? { mainModel } : {}),
     }) : [],
   };
@@ -6678,6 +6678,8 @@ function normalizeProjectSubagentRoleEdits(
       throw new Error("当前会话不支持修改这项 SubAgents 能力。配置未改变。");
     }
     if (r.selection.mode !== "explicit") return r;
+    if (view.definitions.some(def => def.roleId === r.roleId && def.source === "claude-native"))
+      throw new Error("Claude 内置子代理仅支持跟随主模型。");
     const model = r.selection.model;
     if (request.coreKind === "codex") {
       const other = view.roles.find(old => old.roleId === r.roleId);
@@ -6904,7 +6906,7 @@ function configureProjectSubagentsForRun(
   // Apply precisely the landing defaults used by the picker before freezing
   // them for this conversation; seeding never mints a turn authorization.
   const roles = source === "explicit-draft" ? selected.roles
-    : mergeCodexNativeSubagentDefaults(key, definitions, selected.revision, selected.roles);
+    : mergeNativeSubagentDefaults(key, definitions, selected.revision, selected.roles);
   const issues = inspectProjectSubagents({
     coreKind: key.coreKind, roles, definitions, catalog, ...(mainModel ? { mainModel } : {}),
   });

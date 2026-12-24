@@ -66,3 +66,28 @@ test("native names can be inspected in a read-only conversation without a switch
   expect(output).not.toContain('role="switch"');
   expect(output).not.toContain("在本轮点名");
 });
+
+test("Claude workspace groups enabled native and custom roles separately", () => {
+  const view: ProjectSubagentSettingsView = { ...fixture, coreKind: "claude", definitions: [
+    { ...fixture.definitions[0]!, name: "Explore", source: "claude-native" }, fixture.definitions[2]!,
+  ] };
+  const output = renderLocalized(<WorkspaceFloatingCards hasActiveThread projectSubagents={{ view }} />, "zh-CN");
+  expect(output).toMatch(/Claude 内置.*Explore.*自定义子代理.*Project review/s);
+});
+
+test("Claude picker keeps separate switches for built-in and custom roles", () => {
+  const output = renderLocalized(<AgentModelRows subagentSettings={null} canEditSubagents
+    onMentionSubagent={() => {}} modelControls={{ coreKind: "claude", models: {},
+      enabled: { explore: true, plan: false, review: true },
+      onSelect: () => {}, onToggle: () => {}, canMention: true,
+    }} labels={[
+      { role: "review", displayName: "Review", main: false, title: "Review" },
+      { role: "explore", displayName: "Explore", main: false, title: "Explore", nativeClaude: true },
+      { role: "plan", displayName: "Plan", main: false, title: "Plan", nativeClaude: true },
+    ]} />, "zh-CN");
+  expect(output).toMatch(/Claude 内置.*Explore.*Plan.*自定义子代理.*Review/s);
+  expect(output.match(/role="switch"/g)).toHaveLength(3);
+  expect(output).toContain("Plan 已停用");
+  expect(output).toContain("在本轮点名「Explore」");
+  expect(output).toContain("在本轮点名「Review」");
+});

@@ -32,7 +32,8 @@ export function projectSubagentReferences(view: Snapshot | undefined, zh: boolea
     if (!selected || invalid.has(def.roleId) || !canMentionSubagentName(def.name)) return [];
     const model = selected.selection.mode === "explicit" ? formatModelDisplayName(selected.selection.model.modelId)
       : zh ? "跟随主模型" : "Follow main model";
-    const source = def.source === "codex-native" ? (zh ? "Codex 内置" : "Built into Codex") : hints.get(def.roleId);
+    const source = def.source === "codex-native" ? (zh ? "Codex 内置" : "Built into Codex")
+      : def.source === "claude-native" ? (zh ? "Claude 内置" : "Built into Claude") : hints.get(def.roleId);
     return [{ kind: "subagent", id: def.roleId, label: def.name, detail: source ? `${source} · ${model}` : model,
       searchTerms: `子代理 subagent SubAgents ${def.description ?? ""}` }];
   });
@@ -124,6 +125,7 @@ export function useProjectSubagentControls({
     nativeCodex || view?.capability.canEditExistingCodexSession || enabledByRole[roleId] === true;
   const labels: ComposerAgentModelLabel[] = (view?.definitions ?? []).filter(r => visible(r.roleId, r.source === "codex-native")).map((r) => ({
     role: r.roleId, displayName: r.name, title: r.description ?? r.name, main: false,
+    ...(r.source === "claude-native" ? { nativeClaude: true } : {}),
     ...(r.source === "codex-native" ? { nativeCodex: true } : {}),
   }));
   for (const row of view?.roles ?? []) {

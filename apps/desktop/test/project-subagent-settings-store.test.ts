@@ -162,20 +162,20 @@ test("an exact API candidate remains protected by Codex project defaults and fro
 });
 
 test("closing one implicit Codex role survives reading the persistent preference and freezing a first conversation", async () => {
-  const { mergeCodexNativeSubagentDefaults, freezeCodexSessionRoleDefinitions, projectSubagentDefinitions } =
+  const { mergeNativeSubagentDefaults, freezeCodexSessionRoleDefinitions, projectSubagentDefinitions } =
     await import("../src/main/project-subagent-runtime");
   const { db, store } = setup();
   const project = { workspacePath: "/test/default-codex", coreKind: "codex" as const };
   const thread = { ...project, threadId: "first-conversation" };
   try {
     const defs = projectSubagentDefinitions(undefined, [], undefined, "codex");
-    const roles = mergeCodexNativeSubagentDefaults(project, defs, 0, []);
+    const roles = mergeNativeSubagentDefaults(project, defs, 0, []);
     const closed = roles.map(role => ({ ...role, enabled: !role.roleId.endsWith("/worker") }));
     expect(store.get(project)).toBeUndefined();
     store.save(project, closed, 0);
     const reopening = new ProjectSubagentSettingsStore(db as unknown as DatabaseSync);
     const persisted = reopening.get(project)!;
-    expect(mergeCodexNativeSubagentDefaults(project, defs, persisted.revision, persisted.roles)).toEqual(closed);
+    expect(mergeNativeSubagentDefaults(project, defs, persisted.revision, persisted.roles)).toEqual(closed);
     const frozen = freezeCodexSessionRoleDefinitions(persisted.roles, defs);
     reopening.snapshot(thread, { ...persisted, codexRoleDefinitions: frozen });
     reopening.save(project, roles, persisted.revision);

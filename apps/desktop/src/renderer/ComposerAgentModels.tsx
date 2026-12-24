@@ -401,12 +401,13 @@ export function AgentModelRows({
   const hints = roleHints(labels.filter(item => !item.main).map(item =>
     ({ id: item.role, name: item.displayName, description: item.title })));
   const filter = query.trim().toLowerCase();
-  const nativeHeading = t("composer.subagentsCodexNative");
+  const claude = labels.some(item => item.nativeClaude);
+  const nativeHeading = t(claude ? "composer.subagentsClaudeNative" : "composer.subagentsCodexNative");
   const matching = filter ? labels.filter(item => !item.main &&
-    [item.displayName, item.title, hints.get(item.role), item.nativeCodex ? nativeHeading : undefined]
+    [item.displayName, item.title, hints.get(item.role), item.nativeCodex || item.nativeClaude ? nativeHeading : undefined]
       .some(value => value?.toLowerCase().includes(filter))) : labels;
-  const native = matching.filter(item => item.nativeCodex);
-  const visible = native.length ? [...native, ...matching.filter(item => !item.nativeCodex)] : matching;
+  const native = matching.filter(item => item.nativeCodex || item.nativeClaude);
+  const visible = native.length ? [...native, ...matching.filter(item => !item.nativeCodex && !item.nativeClaude)] : matching;
   if (filter && !visible.length) return <div className="composer-role-empty" role="status">{t("subagentSettings.noResults")}</div>;
   // Count all enabled names, not just the filtered results: searching cannot disambiguate a draft.
   const nameCounts = new Map<string, number>();
@@ -427,7 +428,7 @@ export function AgentModelRows({
           ? "composer.subagentsCodexRoutedTaskFormat" : "composer.subagentsCodexTaskFormat")}</p>
       )}
       {!rosterPanel && modelControls?.coreKind === "codex" && !filter && <CodexGatewayOAuthCatalog controls={modelControls} />}
-      {visible.map(({ role, displayName, modelId, title, main, subagentRole, nativeCodex }, index) => {
+      {visible.map(({ role, displayName, modelId, title, main, subagentRole, nativeCodex, nativeClaude }, index) => {
         const subagent = !main;
         const enabled = (subagent && modelControls?.enabled?.[role]) ?? (subagentRole && subagentSettings ? subagentSettings[subagentRole] : true);
         const toggleModel = subagent && modelControls?.onToggle &&
@@ -439,7 +440,7 @@ export function AgentModelRows({
         const codexChoice = !gatewayChoice && subagent && modelControls?.coreKind === "codex" &&
           (Boolean(modelControls.codexLoginChoices?.models.length) ||
             (modelControls.canResetCodexModel && Boolean(modelControls.models[role])));
-        const showPicker = subagent && modelControls && modelControls.coreKind !== "codex" &&
+        const showPicker = !nativeClaude && subagent && modelControls && modelControls.coreKind !== "codex" &&
           (provenModels > 0 || Boolean(modelControls.models[role]));
         const savedModel = modelControls?.models[role]?.modelId;
         const modelShort = subagent && modelControls
@@ -484,7 +485,7 @@ export function AgentModelRows({
         return (
           <Fragment key={role}>
             {native.length > 0 && (index === 0 || index === native.length) && (
-              <div className="composer-role-group-title">{index === 0 ? nativeHeading : t("composer.subagentsMoriRoles")}</div>
+              <div className="composer-role-group-title">{index === 0 ? nativeHeading : t(claude ? "composer.subagentsCustom" : "composer.subagentsMoriRoles")}</div>
             )}
             <div className={className} tabIndex={rosterPanel ? -1 : undefined} title={nativeCodex
               ? t("composer.subagentsCodexNative." + displayName, { defaultValue: title }) : title}>

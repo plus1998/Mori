@@ -95,6 +95,7 @@ import {
   reviewerAgentPrompt,
 } from "./prompts/index.js";
 import {
+  claudeNativeRole,
   defaultSubagentAvailability,
   ecoSubagentKeyForRole,
   effectiveSubagentAvailability,
@@ -1123,17 +1124,17 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       : undefined;
     const availableDynamicDefinitions =
       dynamicAgents && phase.availability
-        ? filterAgentDefinitions(dynamicAgents.definitions, phase.availability)
+        ? filterAgentDefinitions(dynamicAgents.definitions, phase.availability, managedClaude)
         : dynamicAgents?.definitions;
     const scopedDefinitions = managedClaude
       ? Object.fromEntries(Object.entries(availableDynamicDefinitions ?? {}).filter(([key]) =>
-          managedRoleKeys.has(key) && exactManagedRoutes(key).length === 1))
+          managedRoleKeys.has(key) && exactManagedRoutes(claudeNativeRole(key)?.key ?? key).length === 1))
       : input.agentRegistry ? availableDynamicDefinitions : undefined;
     const requiredRole = managedGate?.requestedClaudeRoleKey;
     const dynamicDefinitions = scopedDefinitions || requiredRole
       ? applyClaudeSubagentCompactionWindows(scopedDefinitions ?? {}, input.routes, {
           ...(requiredRole && { requiredKey: sdkAgentKeyForOrchestrationAgent(requiredRole) }),
-          ...(managedClaude && { findRoleRoute: (key) => exactManagedRoutes(key)[0] }),
+          ...(managedClaude && { findRoleRoute: (key) => exactManagedRoutes(claudeNativeRole(key)?.key ?? key)[0] }),
           onUnavailable: (key, reason) =>
             this.options.onContextProbe?.("subagent_compaction_unavailable", { key, reason }),
         })
@@ -1189,7 +1190,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           };
         }
       : undefined;
-    const allowedSdkBuiltinAgentKeys = managedClaude ? [] : phase.planningPhase ? [SDK_PLAN_AGENT_KEY] : undefined;
+
     const approvedExitPlanToolUseId = !phase.planningPhase
       ? phase.approvedExitPlanToolUseId?.trim()
       : undefined;
@@ -1276,6 +1277,9 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     const dynamicAgentKeys = effectiveDynamicDefinitions ? Object.keys(effectiveDynamicDefinitions) : undefined;
     if (requiredRole && !dynamicAgentKeys?.includes(sdkAgentKeyForOrchestrationAgent(requiredRole)))
       throw new Error(`指定的 Claude 子代理 ${requiredRole} 未能建立本轮权限配置；未发送请求。`);
+    const allowedSdkBuiltinAgentKeys = managedClaude
+      ? dynamicAgentKeys?.filter(key => claudeNativeRole(key)) ?? []
+      : phase.planningPhase ? [SDK_PLAN_AGENT_KEY] : undefined;
     const sdkDisallowedTools = mergeSdkDisallowedTools(
       toolPermissions?.main.disallowed,
       input.sdkSession?.disallowedTools,
@@ -1460,6 +1464,8 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
         if (/^(?:CLAUDE_CODE_(?:SUBAGENT_MODEL|USE_(?:BEDROCK|FOUNDRY|VERTEX))|ANTHROPIC_(?:MODEL|DEFAULT_.*_MODEL|CUSTOM_HEADERS|.*_BASE_URL)|CLAUDE_CODE_API_KEY_HELPER.*)$/u.test(key))
           delete env[key];
       }
+      // Explore normally selects Haiku. Keep it on the authenticated parent alias.
+      if (allowedSdkBuiltinAgentKeys?.includes("Explore")) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = mainModel;
       if (managedNativeSessionId) env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = "1";
     }
     applyThinkingToQueryOptions(queryOptions, plannerRoute.thinkingEffort);
@@ -1480,7 +1486,11 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       queryOptions.mcpServersDelivery = "initialize";
     }
     if (effectiveDynamicDefinitions) {
-      queryOptions.agents = effectiveDynamicDefinitions;
+      // Native entries only supply host permissions. Registering them as custom
+      // definitions would shadow the SDK's prompts and behavior.
+      queryOptions.agents = managedClaude
+        ? Object.fromEntries(Object.entries(effectiveDynamicDefinitions).filter(([key]) => !claudeNativeRole(key)))
+        : effectiveDynamicDefinitions;
     }
 
     this.options.onContextProbe?.("query_start", {

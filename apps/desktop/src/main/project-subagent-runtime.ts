@@ -3,7 +3,7 @@ import { createBuiltInAgentTemplates, isRetiredMoriTemplateId } from "../shared/
 import { isMoriSubagentRoleId } from "../shared/mori-subagent-roles";
 import { createHash } from "node:crypto";
 import type { CoreKind } from "@eco/runtime/core-runtime";
-import { CODEX_NATIVE_SUBAGENTS, materializeEcoToolPolicy, sanitizeCodexRoleId } from "@eco/runtime";
+import { CLAUDE_NATIVE_SUBAGENTS, CODEX_NATIVE_SUBAGENTS, materializeEcoToolPolicy, sanitizeCodexRoleId } from "@eco/runtime";
 import { isChatApiCompat, supportsModelCapability } from "../shared/api-compat";
 import type { AgentInstanceConfig, AgentTemplate, ModelRef, ResolvedOrchestrationSnapshot, ToolPolicy } from "../shared/agent-orchestration";
 import type { CandidateModelView, ProviderConfigView } from "../shared/ipc";
@@ -56,6 +56,23 @@ export function projectSubagentDefinitions(
 ): ProjectSubagentDefinition[] {
   const definitions = new Map<string, ProjectSubagentDefinition>();
   const existingTemplates = new Set<string>();
+  if (coreKind === "claude") for (const { key, name, description } of CLAUDE_NATIVE_SUBAGENTS) {
+    const templateId = "claude.native." + key;
+    const roleId = projectSubagentRoleId(templateId, key);
+    const writable = name === "general-purpose";
+    const template: AgentTemplate = {
+      id: templateId, name, description, prompt: "", whenToUse: description,
+      defaultTools: {
+        allowed: writable ? ["Read", "Glob", "Grep", "Write", "Edit", "NotebookEdit", "Bash", "WebFetch", "WebSearch"] : ["Read", "Glob", "Grep"],
+        disallowed: [], bash: { enabled: writable }, filesystem: { read: "workspace", write: writable ? "workspace" : "none" },
+        delegation: { enabled: false },
+      },
+      mcpServers: [], skills: [], allowDelegation: false, builtIn: true, source: "built_in",
+      updatedAt: "1970-01-01T00:00:00.000Z",
+    };
+    definitions.set(roleId, { roleId, agentKey: key, templateId, name, description, source: "claude-native", template });
+    existingTemplates.add(templateId);
+  }
   if (coreKind === "codex") for (const { key, templateId, description } of CODEX_NATIVE_SUBAGENTS) {
     const roleId = projectSubagentRoleId(templateId, key);
     const template: AgentTemplate = {
@@ -68,7 +85,7 @@ export function projectSubagentDefinitions(
     existingTemplates.add(templateId);
   }
   const add = (templateId: string, agentKey: string, displayName?: string) => {
-    if (agentKey === "main") return;
+    if (agentKey === "main" || (coreKind === "claude" && CLAUDE_NATIVE_SUBAGENTS.some(role => role.key === agentKey))) return;
     const template = templates.find((item) => item.id === templateId);
     const roleId = projectSubagentRoleId(templateId, agentKey);
     if (definitions.get(roleId)?.source === "codex-native") return;
@@ -116,13 +133,20 @@ export function scopedProjectSubagentDefinitions(
  * disabled row remains authoritative. An explicitly saved empty project
  * roster and all existing conversation snapshots are also authoritative.
  */
-export function mergeCodexNativeSubagentDefaults(
+export function mergeNativeSubagentDefaults(
   scope: { coreKind: CoreKind; threadId?: string | undefined },
   definitions: readonly ProjectSubagentDefinition[],
   revision: number,
   roles: ProjectSubagentRole[],
 ): ProjectSubagentRole[] {
-  if (scope.coreKind !== "codex" || scope.threadId || (revision > 0 && roles.length === 0)) return roles;
+  if (scope.threadId || (revision > 0 && roles.length === 0)) return roles;
+  if (scope.coreKind === "claude") {
+    const saved = new Set(roles.map(role => role.roleId));
+    return [...roles, ...definitions.flatMap(({ source, roleId }): ProjectSubagentRole[] =>
+      source === "claude-native" && !saved.has(roleId)
+        ? [{ roleId, enabled: true, selection: { mode: "follow-main" } }] : [])];
+  }
+  if (scope.coreKind !== "codex") return roles;
   const saved = new Set(roles.map(role => role.roleId));
   const enabled = new Set(roles.filter(role => role.enabled).map(role => role.roleId));
   const takenNativeKeys = new Set<string>();
@@ -425,6 +449,8 @@ export function inspectProjectSubagents(input: {
     if (!role.enabled) return [];
     const def = byRole.get(role.roleId);
     if (!def?.template) return [{ roleId: role.roleId, code: "role-missing" }];
+    if (def.source === "claude-native" && (coreKind !== "claude" || role.selection.mode !== "follow-main"))
+      return [{ roleId: role.roleId, code: "incompatible-route" }];
     const key = agentKeys.get(role.roleId);
     if (!key || keyCounts.get(key) !== 1) return [{ roleId: role.roleId, code: "incompatible-route" }];
     // Classify from the trusted provider before availability checks; a disconnected
@@ -638,7 +664,7 @@ export function materializeProjectSubagents(
         ...(isChatApiCompat(gatewayProtocol) ? { apiCompat: gatewayProtocol } : {}),
       }
       : { ...mainModel, ...(isChatApiCompat(gatewayProtocol) ? { apiCompat: gatewayProtocol } : {}) };
-    const isIsolatedRole = def.source === "codex-native" || isMoriSubagentRoleId(def.templateId) ||
+    const isIsolatedRole = def.source === "claude-native" || def.source === "codex-native" || isMoriSubagentRoleId(def.templateId) ||
       (def.source === "mori" && !def.usesLocalCompatibility);
     const next: AgentInstanceConfig = {
       ...(existing ?? {
