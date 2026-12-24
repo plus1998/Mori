@@ -10,6 +10,8 @@ export interface MultiAgentsMember {
   coreKind: CoreKind;
   /** Resolve a concrete account and login generation for each new Antigravity session. */
   autoSelectAntigravityAccount?: boolean;
+  /** Optional Antigravity account ID whitelist when autoSelectAntigravityAccount is true. */
+  antigravityAccountIds?: string[];
   runtimeConfig: ThreadRuntimeConfig;
 }
 
@@ -37,8 +39,12 @@ export interface MultiAgentsTask extends MultiAgentsTaskInput {
   status: MultiAgentsTaskStatus;
   attempt: number;
   dispatchedAt?: number;
+  attemptStartedAt?: number;
   threadId?: string;
   runtimeAttemptId?: string;
+  /** Attempt key for which the main agent explicitly set this task's status (host sync must not overwrite it). */
+  agentStatusAttempt?: string;
+  notifiedTerminalKey?: string;
   model?: Pick<ModelRef, "providerId" | "modelId" | "accountId">;
   baseCommit?: string;
   resultCommit?: string;
@@ -113,4 +119,28 @@ export function resolveMultiAgentsTaskDisplayStatus(
   taskStatus: MultiAgentsTaskStatus,
 ): MultiAgentsRun["status"] | MultiAgentsTaskStatus {
   return runStatus === "completed" && taskStatus === "succeeded" ? "completed" : taskStatus;
+}
+
+export function summarizeMultiAgentsTasks(run: Pick<MultiAgentsRun, "status" | "tasks">): {
+  completed: number;
+  total: number;
+  cancelled: number;
+  needsAttention: boolean;
+} {
+  const activeTasks = run.tasks.filter((task) => task.status !== "cancelled");
+  const effectiveTasks = activeTasks.length > 0 ? activeTasks : run.tasks;
+  const completed = effectiveTasks.filter((task) => task.status === "succeeded").length;
+  const cancelled = run.tasks.length - activeTasks.length;
+  const needsAttention =
+    run.status !== "completed" &&
+    run.status !== "cancelled" &&
+    activeTasks.some(
+      (task) => task.status === "failed" || task.status === "blocked" || Boolean(task.error),
+    );
+  return {
+    completed,
+    total: effectiveTasks.length,
+    cancelled,
+    needsAttention,
+  };
 }

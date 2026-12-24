@@ -384,6 +384,7 @@ export class AntigravityAccounts {
   private readonly saving = new Set<string>();
   private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
   private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
+  private readonly quotaEpoch = new Map<string, number>();
   private readonly warmQuotaRefreshInFlight = new Set<string>();
   private readonly lastWarmQuotaRefreshAttemptAt = new Map<string, number>();
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
@@ -1292,6 +1293,12 @@ export class AntigravityAccounts {
     }
   }
 
+  private bumpQuotaEpoch(key: string): number {
+    const next = (this.quotaEpoch.get(key) ?? 0) + 1;
+    this.quotaEpoch.set(key, next);
+    return next;
+  }
+
   async queryQuota(id: unknown, force: boolean | "dispatch" = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     const generation = await this.assertReady(id);
@@ -1301,24 +1308,65 @@ export class AntigravityAccounts {
     const key = JSON.stringify([id, generation]);
     const existing = this.quotaRequests.get(key);
     if (existing) return existing;
+    const epochBeforeRead = this.quotaEpoch.get(key) ?? 0;
     if (force !== true) {
       const cached = await this.readCachedQuota(id, generation);
       // Another dispatch or a manual refresh may have started while reading the disk cache.
       const pending = this.quotaRequests.get(key);
       if (pending) return pending;
-      if (cached && (force === false || canReuseDispatchQuota(cached))) return cached;
+      if (
+        cached &&
+        (this.quotaEpoch.get(key) ?? 0) === epochBeforeRead &&
+        (force === false || canReuseDispatchQuota(cached))
+      ) {
+        return cached;
+      }
     }
+    const requestEpoch = this.quotaEpoch.get(key) ?? 0;
     const request = this.readQuota(id, generation).then(async quota => {
-      this.quotaCache.set(key, quota);
-      await this.writeCachedQuota(id, generation, quota);
-      this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
+      if ((this.quotaEpoch.get(key) ?? 0) === requestEpoch) {
+        this.quotaCache.set(key, quota);
+        await this.writeCachedQuota(id, generation, quota);
+        this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
+      }
       return quota;
     }, error => {
-      this.onQuotaChange?.({ accountId: id, loginGeneration: generation, error: error instanceof Error ? error.message : String(error) });
+      if ((this.quotaEpoch.get(key) ?? 0) === requestEpoch) {
+        this.onQuotaChange?.({ accountId: id, loginGeneration: generation, error: error instanceof Error ? error.message : String(error) });
+      }
       throw error;
-    }).finally(() => this.quotaRequests.delete(key));
+    }).finally(() => {
+      if (this.quotaRequests.get(key) === request) this.quotaRequests.delete(key);
+    });
     this.quotaRequests.set(key, request);
     return request;
+  }
+
+  /**
+   * Immediately evict cached quota when a live turn hits Antigravity individual
+   * quota exhaustion, then start a forced refresh so dispatchers cannot pick the
+   * exhausted account again from a stale pre-exhaustion snapshot.
+   */
+  async invalidateQuotaAfterExhaustion(
+    id: unknown,
+    expectedGeneration?: string,
+  ): Promise<void> {
+    if (!isAntigravityAccountId(id)) return;
+    let generation: string;
+    try {
+      generation = await this.assertReady(id);
+    } catch {
+      return;
+    }
+    if (expectedGeneration !== undefined && generation !== expectedGeneration) return;
+
+    const key = JSON.stringify([id, generation]);
+    this.bumpQuotaEpoch(key);
+    this.quotaCache.delete(key);
+    this.quotaRequests.delete(key);
+    this.lastWarmQuotaRefreshAttemptAt.delete(key);
+    await fs.rm(this.quotaCacheFile(id, generation), { force: true }).catch(() => {});
+    void this.queryQuota(id, true, generation).catch(() => {});
   }
 
   /**
@@ -1350,6 +1398,7 @@ export class AntigravityAccounts {
     const lastActivityAt = Math.max(cached?.fetchedAt ?? 0, lastAttemptAt);
     if (lastActivityAt > 0 && now - lastActivityAt < cooldownMs) return undefined;
 
+    const epoch = this.quotaEpoch.get(key) ?? 0;
     this.warmQuotaRefreshInFlight.add(key);
     this.lastWarmQuotaRefreshAttemptAt.set(key, now);
     try {
@@ -1357,6 +1406,7 @@ export class AntigravityAccounts {
       if (typeof markdown !== "string" || !markdown.trim()) return undefined;
       const quota = parseAntigravityAcpUsageMarkdown(markdown, options?.now ?? Date.now());
       await this.assertThreadReady(id, generation);
+      if ((this.quotaEpoch.get(key) ?? 0) !== epoch) return undefined;
       this.quotaCache.set(key, quota);
       await this.writeCachedQuota(id, generation, quota);
       this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
@@ -1372,6 +1422,12 @@ export class AntigravityAccounts {
     const prefix = `${JSON.stringify([id]).slice(0, -1)},`;
     for (const key of this.quotaCache.keys()) {
       if (key.startsWith(prefix)) this.quotaCache.delete(key);
+    }
+    for (const key of this.quotaRequests.keys()) {
+      if (key.startsWith(prefix)) this.quotaRequests.delete(key);
+    }
+    for (const key of this.quotaEpoch.keys()) {
+      if (key.startsWith(prefix)) this.bumpQuotaEpoch(key);
     }
     for (const key of this.lastWarmQuotaRefreshAttemptAt.keys()) {
       if (key.startsWith(prefix)) this.lastWarmQuotaRefreshAttemptAt.delete(key);

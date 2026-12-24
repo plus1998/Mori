@@ -128,12 +128,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.multi-agents-settings .multi-agents-responsibility-row {
+.multi-agents-settings .multi-agents-responsibility-row,
+.multi-agents-settings .multi-agents-account-scope-row {
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
 }
-.multi-agents-settings .multi-agents-responsibility-row > .settings-ui-row-control {
+.multi-agents-settings .multi-agents-responsibility-row > .settings-ui-row-control,
+.multi-agents-settings .multi-agents-account-scope-row > .settings-ui-row-control {
   width: 100%;
   max-width: 100%;
 }

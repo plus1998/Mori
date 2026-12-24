@@ -657,3 +657,23 @@ test("only overlapping rapid allocations spread across usable accounts, never a 
   const spaced = await Promise.all([select(policy, sources), select(policy, later)]);
   expect(spaced.map(row => row.accountId)).toEqual(["c2", "c2"]);
 });
+
+test("shared selector spreads overlapping assistant and Multi-Agents Antigravity allocations across accounts", async () => {
+  const select = createRecommendedAccountSelector();
+  const sources = baseSources({
+    listAntigravityAccounts: () => [
+      { id: "a1", generation: "g1" },
+      { id: "a2", generation: "g2" },
+    ],
+    agy: async () => ({
+      quota: agyQuota(0.8),
+      catalog: { models: [{ id: "gemini-pro", displayName: "Gemini Pro" }], thinkingLevels: [] },
+    }),
+  });
+  const [assistantPick, multiAgentPick] = await Promise.all([
+    select({ providers: [{ provider: "antigravity", modelId: "gemini-pro" }] }, sources),
+    select.recommendAntigravity({ modelId: "gemini-pro" }, sources, { now }),
+  ]);
+  expect(assistantPick.accountId).toBe("a1");
+  expect(multiAgentPick.selected?.accountId).toBe("a2");
+});

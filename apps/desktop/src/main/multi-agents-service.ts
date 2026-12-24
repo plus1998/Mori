@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { isAntigravityIndividualQuotaError } from "@eco/runtime";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import { COMPOSER_REFERENCE_PATTERN, parseComposerReference, type ComposerReference } from "../shared/composer-references";
 import type { ThreadPendingPlan, ThreadSummary } from "../shared/ipc";
@@ -8,6 +9,7 @@ import type {
   MultiAgentsMember,
   MultiAgentsRun,
   MultiAgentsTask,
+  MultiAgentsTaskStatus,
 } from "../shared/multi-agents";
 import { isThreadRuntimeConfig, type ThreadRuntimeConfig } from "../shared/thread-runtime-config";
 import { isAntigravityAccountId } from "./antigravity-accounts";
@@ -18,6 +20,7 @@ interface Host {
   recommendAntigravity(
     modelId: string,
     accountLoads: ReadonlyMap<string, number>,
+    accountIds?: readonly string[],
   ): Promise<{ accountId: string; generation: string }>;
   thread(id: string): ThreadSummary | undefined;
   busy(id: string): boolean;
@@ -27,6 +30,15 @@ interface Host {
   changed(threadId: string): void;
   validateMember(config: MultiAgentsConfig): void;
   nativeAgentKeys(threadId: string): string[];
+  hasMemberReported?(memberThreadId: string, sourceThreadId: string, sinceMs: number): boolean;
+  notifySourceThread?(input: {
+    runId: string;
+    sourceThreadId: string;
+    memberThreadId: string;
+    clientCommandId: string;
+    content: string;
+    meta: Record<string, unknown>;
+  }): Promise<{ status: string; reason?: string }>;
 }
 
 export interface PreparedMemberSpawn {
@@ -43,7 +55,43 @@ export interface PreparedMemberSpawn {
 
 const activeStatuses = new Set(["planning", "running", "awaiting_review", "paused", "interrupted", "stopping"]);
 const trackingStatuses = new Set(["running", "awaiting_review", "paused"]);
+const agentWritableRunStatuses = new Set<MultiAgentsRun["status"]>([
+  "running",
+  "awaiting_review",
+  "completed",
+  "paused",
+  "cancelled",
+]);
+const agentWritableTaskStatuses = new Set<MultiAgentsTaskStatus>([
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "blocked",
+  "cancelled",
+]);
+const taskAttemptKey = (task: MultiAgentsTask) =>
+  task.runtimeAttemptId || `attempt:${task.attempt}`;
+const isAgentManagedTaskStatus = (task: MultiAgentsTask) =>
+  task.agentStatusAttempt !== undefined &&
+  (task.agentStatusAttempt === taskAttemptKey(task) ||
+    task.agentStatusAttempt === `attempt:${task.attempt}`);
+const notifiedTerminalStatuses = new Set([
+  "started_turn",
+  "queued",
+  "steered",
+  "logged_only",
+  "blocked_muted",
+  "blocked_circuit_open",
+]);
+const MAX_NOTIFICATION_ATTEMPTS = 3;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const isQuotaExhaustedMessage = (error: string) =>
+  isAntigravityIndividualQuotaError(error) ||
+  /\b(?:quota\s+(?:reached|exceeded)|resource_exhausted|insufficient_quota|usage\s+limit|rate\s+limit)\b/i.test(
+    error,
+  ) ||
+  /额度已耗尽|额度不足|限额/.test(error);
 
 export class MultiAgentsService {
   private timer?: ReturnType<typeof setInterval>;
@@ -54,6 +102,7 @@ export class MultiAgentsService {
     { scope: { includeSource: boolean }; result: Promise<MultiAgentsRun> }
   >();
   private readonly referenceGrants = new Map<string, Map<string, { configId: string; prompt: string }>>();
+  private readonly notifyFailures = new Map<string, number>();
 
   private async exclusive<T>(id: string, task: () => Promise<T>): Promise<T> {
     const previous = this.pending.get(id) ?? Promise.resolve();
@@ -88,6 +137,10 @@ export class MultiAgentsService {
         for (const task of run.tasks) {
           if (task.status === "running") {
             task.status = "succeeded";
+            task.notifiedTerminalKey ??= "recovered_on_restart";
+            changed = true;
+          } else if (!task.notifiedTerminalKey) {
+            task.notifiedTerminalKey = "preexisting";
             changed = true;
           }
         }
@@ -260,6 +313,19 @@ export class MultiAgentsService {
       const auto = member.autoSelectAntigravityAccount;
       if (auto !== undefined && (typeof auto !== "boolean" || (auto && member.coreKind !== "acp")))
         throw new Error(`${member.name}: 无效的 Antigravity 账号选择方式。`);
+      const scope = member.antigravityAccountIds;
+      if (scope !== undefined) {
+        if (!Array.isArray(scope) || scope.some((id) => !isAntigravityAccountId(id)))
+          throw new Error(`${member.name}: 无效的 Antigravity 账号范围配置。`);
+        const deduped = [...new Set(scope)];
+        if (deduped.length > 0) {
+          if (member.coreKind !== "acp" || !auto)
+            throw new Error(`${member.name}: 仅自动选择模式支持限定 Antigravity 账号范围。`);
+          member.antigravityAccountIds = deduped;
+        } else {
+          delete member.antigravityAccountIds;
+        }
+      }
       if (member.coreKind !== "acp") continue;
       const { antigravityAccountId, antigravityModelId, grokModelId, grokAccountId } =
         member.runtimeConfig;
@@ -386,6 +452,11 @@ export class MultiAgentsService {
       if (task.status !== "running") {
         task.status = "running";
         task.attempt++;
+        task.attemptStartedAt = Date.now();
+        delete task.agentStatusAttempt;
+        delete task.notifiedTerminalKey;
+      } else if (task.attemptStartedAt === undefined) {
+        task.attemptStartedAt = task.dispatchedAt ?? Date.now();
       }
       task.runtimeAttemptId = attemptId;
       delete task.error;
@@ -511,7 +582,7 @@ export class MultiAgentsService {
         : run.config.agentKeys;
     return `\n<Multi-Agents runId="${run.id}">\n用户选择了团队配置「${run.config.name}」。由你自主决定如何拆分任务、哪些并行、哪些串联、以及如何沟通和验收。可用成员：${JSON.stringify(members)}\n并发上限 ${run.config.maxConcurrency}（同一 memberId 可以同时派生多个独立会话，只要当前运行中的成员会话总数不超过 ${run.config.maxConcurrency}）。补充要求：${run.additionalMessage}\n${this.requestContext(run)}\n${
       run.config.mode === "sessions"
-        ? `使用 mori_context.spawn_conversation 派生成员会话（传入 memberId 指定上述成员名片，由宿主套用其 Harness、模型和账号；并发写代码时传 useWorktree: true 创建标准 Git 工作树，只读调研/评审可传 useWorktree: false 避免多余工作树）。成员之间以及你与成员之间均可通过 mori_context.send_conversation_message 自由沟通与实时纠偏（steer/queue/log_only）；需要成员互相配合时把对方的 conversationId 告知彼此。成员在独立工作树分支开发完成后应自行测试并 git commit，将分支名、commit 和摘要发给你，由你自行审查并用标准 Git（如 git merge / git cherry-pick）整合到当前分支。等待成员回复时直接结束本轮，不要轮询；可通过 multi_agents_status 查看协作会话与工作树分支状态，需要中止协作时调用 multi_agents_stop(runId)。`
+        ? `使用 mori_context.spawn_conversation 派生成员会话（传入 memberId 指定上述成员名片，由宿主套用其 Harness、模型和账号；并发写代码时传 useWorktree: true 创建标准 Git 工作树，只读调研/评审可传 useWorktree: false 避免多余工作树）。成员之间以及你与成员之间均可通过 mori_context.send_conversation_message 自由沟通与实时纠偏（steer/queue/log_only）；需要成员互相配合时把对方的 conversationId 告知彼此。成员在独立工作树分支开发完成后应自行测试并 git commit，将分支名、commit 和摘要发给你，由你自行审查并用标准 Git（如 git merge / git cherry-pick）整合到当前分支。等待成员回复时直接结束本轮，不要轮询；若成员因账号额度耗尽、失败、阻塞或未回报即结束，宿主会自动向你发通知（遇到额度耗尽时可重新调用 spawn_conversation 派生新会话，自动选择模式会避开已耗尽账号）。协作状态与各任务状态由你主动维护：通过 multi_agents_status 查看实时会话与工作树分支；通过 multi_agents_update 更新任务状态（例如某成员失败后你重新派发了新会话，将旧失败任务标为 cancelled；验收后记录 result / integratedCommit）以及更新整体状态（全部合并验收完成后调用 multi_agents_update({ runId, status: "completed", review: "..." }) 结单，切勿用 multi_agents_stop 结束已完成的协作；multi_agents_stop 仅用于中途强行中止协作）。`
         : `使用当前 Harness 原生子代理工具，将任务拆给选中的 ${run.config.agentKeys.join(", ")}，最多 ${run.config.maxConcurrency} 个并行。由你自主决定并发与串联节奏，等待真实结果后统一检查代码和测试再交付给用户。`
     }\n</Multi-Agents>`;
   }
@@ -540,11 +611,20 @@ export class MultiAgentsService {
       for (const task of active.tasks) {
         if (!task.threadId || !task.dispatchedAt || task.dispatchedAt <= cutoff) continue;
         const thread = this.host.thread(task.threadId);
-        if (
-          thread?.coreKind === "acp" &&
-          (task.status === "running" || this.isThreadActive(task.threadId))
-        ) {
-          count(thread.runtimeConfig?.antigravityAccountId);
+        // Parallel spawns may still be creating a Git worktree before the thread
+        // is registered in conversationStore; fall back to the reserved task model.
+        if (thread) {
+          if (
+            thread.coreKind === "acp" &&
+            (task.status === "running" || this.isThreadActive(task.threadId))
+          ) {
+            count(
+              thread.runtimeConfig?.antigravityAccountId ??
+                (task.model?.providerId === "antigravity" ? task.model.accountId : undefined),
+            );
+          }
+        } else if (task.status === "running" && task.model?.providerId === "antigravity") {
+          count(task.model.accountId);
         }
       }
     }
@@ -628,6 +708,7 @@ export class MultiAgentsService {
         const { accountId, generation } = await this.host.recommendAntigravity(
           runtimeConfig.antigravityModelId!,
           this.antigravityAccountLoads(runs),
+          member.antigravityAccountIds,
         );
         if (this.stopRequests.has(run.id)) {
           throw new Error("协作正在停止，已取消本次成员派生。");
@@ -652,6 +733,17 @@ export class MultiAgentsService {
       const useWorktree = input.useWorktree ?? false;
       const effectivePrompt = this.formatMemberPrompt(run, member, input.prompt, useWorktree);
 
+      const now = Date.now();
+      const reservedModel =
+        member.coreKind === "acp" &&
+        runtimeConfig.antigravityAccountId &&
+        runtimeConfig.antigravityModelId
+          ? {
+              providerId: "antigravity",
+              modelId: runtimeConfig.antigravityModelId,
+              accountId: runtimeConfig.antigravityAccountId,
+            }
+          : undefined;
       const task: MultiAgentsTask = {
         id: taskId,
         memberId: member.id,
@@ -662,8 +754,10 @@ export class MultiAgentsService {
         acceptance: "",
         status: "running",
         attempt: 1,
-        dispatchedAt: Date.now(),
+        dispatchedAt: now,
+        attemptStartedAt: now,
         threadId,
+        ...(reservedModel ? { model: reservedModel } : {}),
       };
       run.tasks.push(task);
       if (run.status !== "running") run.status = "running";
@@ -700,8 +794,223 @@ export class MultiAgentsService {
     });
   }
 
+  private formatRunStatus(run: MultiAgentsRun) {
+    return {
+      ...run,
+      tasks: run.tasks.map((task) => {
+        const thread = task.threadId ? this.host.thread(task.threadId) : undefined;
+        const worktree = thread?.workLocation?.worktree;
+        const active = task.threadId ? this.isThreadActive(task.threadId) : false;
+        return {
+          ...task,
+          ...(task.threadId ? { conversationId: task.threadId } : {}),
+          busyState: thread?.status === "awaiting_plan" ? "awaiting_user" : active ? "running" : "idle",
+          ...(worktree?.worktreePath ? { worktreePath: worktree.worktreePath } : {}),
+          ...(worktree?.checkoutBranch || worktree?.branchName
+            ? { branchName: worktree.checkoutBranch || worktree.branchName }
+            : {}),
+          ...(worktree?.targetBranch ? { targetBranch: worktree.targetBranch } : {}),
+        };
+      }),
+    };
+  }
+
+  private async updateByAgent(threadId: string, args: Record<string, unknown>) {
+    if (args.runId !== undefined && (typeof args.runId !== "string" || !args.runId.trim())) {
+      throw new Error("runId 无效。");
+    }
+    const requestedRunId = typeof args.runId === "string" ? args.runId.trim() : undefined;
+    const ownedRuns = this.runs().filter((value) => value.sourceThreadId === threadId);
+    const target =
+      requestedRunId !== undefined
+        ? ownedRuns.find((value) => value.id === requestedRunId)
+        : (ownedRuns.find((value) => activeStatuses.has(value.status)) ?? ownedRuns[0]);
+    if (!target) throw new Error("当前主会话没有对应的 Multi-Agents 执行。");
+
+    const hasStatus = args.status !== undefined;
+    const hasReview = args.review !== undefined;
+    const hasMessage = args.message !== undefined;
+    const hasTasks = args.tasks !== undefined;
+    if (!hasStatus && !hasReview && !hasMessage && !hasTasks) {
+      throw new Error("multi_agents_update 至少需要提供 status、review、message 或 tasks 之一。");
+    }
+
+    if (
+      hasStatus &&
+      (typeof args.status !== "string" ||
+        !agentWritableRunStatuses.has(args.status as MultiAgentsRun["status"]))
+    ) {
+      throw new Error(`无效的 Multi-Agents 运行状态：${String(args.status)}`);
+    }
+    if (hasReview && typeof args.review !== "string") throw new Error("review 必须为字符串。");
+    if (hasMessage && typeof args.message !== "string") throw new Error("message 必须为字符串。");
+    if (hasTasks && (!Array.isArray(args.tasks) || args.tasks.length === 0)) {
+      throw new Error("tasks 必须为非空数组。");
+    }
+
+    const allowedTaskPatchKeys = new Set([
+      "taskId",
+      "conversationId",
+      "status",
+      "title",
+      "result",
+      "error",
+      "resultCommit",
+      "integratedCommit",
+    ]);
+    const taskPatches: Array<Record<string, unknown>> = [];
+    if (Array.isArray(args.tasks)) {
+      for (const rawItem of args.tasks) {
+        if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
+          throw new Error("tasks 中的每一项必须为对象。");
+        }
+        const item = rawItem as Record<string, unknown>;
+        for (const key of Object.keys(item)) {
+          if (!allowedTaskPatchKeys.has(key)) {
+            throw new Error(`任务更新包含不允许的字段：${key}`);
+          }
+        }
+        if (
+          (item.taskId === undefined || typeof item.taskId !== "string" || !item.taskId.trim()) &&
+          (item.conversationId === undefined ||
+            typeof item.conversationId !== "string" ||
+            !item.conversationId.trim())
+        ) {
+          throw new Error("每条任务更新必须提供 taskId 或 conversationId。");
+        }
+        if (
+          item.status !== undefined &&
+          (typeof item.status !== "string" ||
+            !agentWritableTaskStatuses.has(item.status as MultiAgentsTaskStatus))
+        ) {
+          throw new Error(`无效的任务状态：${String(item.status)}`);
+        }
+        for (const key of ["title", "result", "error", "resultCommit", "integratedCommit"] as const) {
+          if (item[key] !== undefined && typeof item[key] !== "string") {
+            throw new Error(`任务字段 ${key} 必须为字符串。`);
+          }
+        }
+        if (typeof item.title === "string" && !item.title.trim()) {
+          throw new Error("任务 title 不能为空。");
+        }
+        taskPatches.push(item);
+      }
+    }
+
+    let shouldStopActiveSessions = false;
+    const updated = await this.exclusive(target.id, async () => {
+      const run = this.runs().find((value) => value.id === target.id);
+      if (!run) throw new Error("Multi-Agents 执行不存在。");
+      if (run.status === "stopping" || this.stopRequests.has(run.id)) {
+        throw new Error("协作正在停止，暂不可更新状态。");
+      }
+
+      for (const patch of taskPatches) {
+        const byTaskId =
+          typeof patch.taskId === "string" && patch.taskId.trim()
+            ? run.tasks.find((task) => task.id === (patch.taskId as string).trim())
+            : undefined;
+        const byConvId =
+          typeof patch.conversationId === "string" && patch.conversationId.trim()
+            ? run.tasks.find((task) => task.threadId === (patch.conversationId as string).trim())
+            : undefined;
+        if (patch.taskId !== undefined && patch.conversationId !== undefined && byTaskId !== byConvId) {
+          throw new Error("taskId 与 conversationId 指向了不同的任务。");
+        }
+        const task = byTaskId ?? byConvId;
+        if (!task) {
+          throw new Error(
+            `未找到目标任务：${String(patch.taskId ?? patch.conversationId ?? "")}`,
+          );
+        }
+
+        if (task.threadId) {
+          const latestAttempt = this.host.latestAttempt(task.threadId);
+          if (latestAttempt && task.runtimeAttemptId !== latestAttempt.attemptId) {
+            task.runtimeAttemptId = latestAttempt.attemptId;
+          }
+        }
+        if (patch.status !== undefined) {
+          const nextStatus = patch.status as MultiAgentsTaskStatus;
+          task.status = nextStatus;
+          task.agentStatusAttempt = taskAttemptKey(task);
+          if ((nextStatus === "cancelled" || nextStatus === "succeeded") && patch.error === undefined) {
+            delete task.error;
+          }
+        }
+        if (typeof patch.title === "string") task.title = patch.title.trim();
+        if (typeof patch.result === "string") {
+          if (patch.result.trim()) task.result = patch.result;
+          else delete task.result;
+        }
+        if (typeof patch.error === "string") {
+          if (patch.error.trim()) task.error = patch.error;
+          else delete task.error;
+        }
+        if (typeof patch.resultCommit === "string") {
+          if (patch.resultCommit.trim()) task.resultCommit = patch.resultCommit.trim();
+          else delete task.resultCommit;
+        }
+        if (typeof patch.integratedCommit === "string") {
+          if (patch.integratedCommit.trim()) task.integratedCommit = patch.integratedCommit.trim();
+          else delete task.integratedCommit;
+        }
+      }
+
+      if (typeof args.review === "string") {
+        if (args.review.trim()) run.review = args.review.trim();
+        else delete run.review;
+      }
+      if (typeof args.message === "string") {
+        if (args.message.trim()) run.message = args.message.trim();
+        else delete run.message;
+      }
+
+      if (hasStatus) {
+        const nextRunStatus = args.status as MultiAgentsRun["status"];
+        if (nextRunStatus === "completed") {
+          const activeMembers = run.tasks.filter(
+            (task) =>
+              task.status !== "cancelled" &&
+              task.threadId &&
+              this.isThreadActive(task.threadId),
+          );
+          if (activeMembers.length > 0) {
+            throw new Error(
+              `仍有运行中的成员会话（${activeMembers.map((task) => `${task.title}(${task.threadId})`).join("、")}），请等待结束或先停止后再标记为 completed。`,
+            );
+          }
+          run.status = "completed";
+          if (!hasMessage) delete run.message;
+        } else if (nextRunStatus === "cancelled") {
+          const hasActiveMember = run.tasks.some(
+            (task) => task.threadId && this.isThreadActive(task.threadId),
+          );
+          if (hasActiveMember && run.config.mode === "sessions") {
+            shouldStopActiveSessions = true;
+          } else {
+            run.status = "cancelled";
+          }
+        } else {
+          run.status = nextRunStatus;
+          if (!hasMessage && nextRunStatus === "running") delete run.message;
+        }
+      }
+
+      this.update(run);
+      return run;
+    });
+
+    if (shouldStopActiveSessions) {
+      const stopped = await this.stopSessions(updated.id, false);
+      return this.formatRunStatus(stopped);
+    }
+    return this.formatRunStatus(updated);
+  }
+
   async tool(threadId: string, name: string, args: Record<string, unknown>) {
     if (name === "multi_agents_start") return this.startReferenced(threadId, args);
+    if (name === "multi_agents_update") return this.updateByAgent(threadId, args);
     if (name === "multi_agents_stop") {
       if (typeof args.runId !== "string" || !args.runId.trim())
         throw new Error("需要本次协作的 runId。");
@@ -733,24 +1042,7 @@ export class MultiAgentsService {
           (args.runId === undefined || value.id === args.runId),
       );
       if (!run) throw new Error("当前主会话没有对应的 Multi-Agents 执行。");
-      return {
-        ...run,
-        tasks: run.tasks.map((task) => {
-          const thread = task.threadId ? this.host.thread(task.threadId) : undefined;
-          const worktree = thread?.workLocation?.worktree;
-          const active = task.threadId ? this.isThreadActive(task.threadId) : false;
-          return {
-            ...task,
-            ...(task.threadId ? { conversationId: task.threadId } : {}),
-            busyState: thread?.status === "awaiting_plan" ? "awaiting_user" : active ? "running" : "idle",
-            ...(worktree?.worktreePath ? { worktreePath: worktree.worktreePath } : {}),
-            ...(worktree?.checkoutBranch || worktree?.branchName
-              ? { branchName: worktree.checkoutBranch || worktree.branchName }
-              : {}),
-            ...(worktree?.targetBranch ? { targetBranch: worktree.targetBranch } : {}),
-          };
-        }),
-      };
+      return this.formatRunStatus(run);
     }
     throw new Error("未知 Multi-Agents 工具。");
   }
@@ -915,9 +1207,16 @@ export class MultiAgentsService {
   private syncLiveTasks(run: MultiAgentsRun): boolean {
     let changed = false;
     for (const task of run.tasks) {
+      if (this.stopRequests.has(run.id)) return changed;
       if (!task.threadId || task.status === "cancelled") continue;
       const thread = this.host.thread(task.threadId);
       if (!thread) continue;
+      const attempt = this.host.latestAttempt(task.threadId);
+      if (attempt && task.runtimeAttemptId !== attempt.attemptId) {
+        task.runtimeAttemptId = attempt.attemptId;
+        changed = true;
+      }
+      if (isAgentManagedTaskStatus(task)) continue;
       if (thread.status === "awaiting_plan") {
         const error = thread.message || "成员等待用户处理计划或审批，请打开成员会话。";
         if (task.error !== error || task.status !== "running") {
@@ -936,11 +1235,6 @@ export class MultiAgentsService {
         }
         continue;
       }
-      const attempt = this.host.latestAttempt(task.threadId);
-      if (attempt && task.runtimeAttemptId !== attempt.attemptId) {
-        task.runtimeAttemptId = attempt.attemptId;
-        changed = true;
-      }
       if (thread.status === "failed" || thread.status === "blocked") {
         const nextError = thread.message || "成员会话执行失败或已阻塞。";
         if (task.status !== "failed" || task.error !== nextError) {
@@ -952,6 +1246,130 @@ export class MultiAgentsService {
         task.status = "succeeded";
         delete task.error;
         changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private async notifyMemberLifecycleEvents(run: MultiAgentsRun): Promise<boolean> {
+    if (run.status !== "running" || !this.host.notifySourceThread) return false;
+    const sourceThread = this.host.thread(run.sourceThreadId);
+    if (!sourceThread || sourceThread.status === "awaiting_plan") return false;
+
+    let changed = false;
+    for (const task of run.tasks) {
+      if (this.stopRequests.has(run.id)) return changed;
+      if (!task.threadId || task.status === "cancelled") continue;
+      if (isAgentManagedTaskStatus(task) && task.status !== "running") continue;
+      const thread = this.host.thread(task.threadId);
+      if (!thread) continue;
+
+      let outcome: "failed" | "blocked" | "awaiting_plan" | "idle_unreported" | undefined;
+      if (thread.status === "awaiting_plan") {
+        outcome = "awaiting_plan";
+      } else if (!this.isThreadActive(task.threadId)) {
+        if (thread.status === "failed" || thread.status === "blocked") {
+          outcome = thread.status;
+        } else if (
+          task.status === "succeeded" &&
+          this.host.hasMemberReported &&
+          !this.host.hasMemberReported(
+            task.threadId,
+            run.sourceThreadId,
+            Math.max(0, (task.attemptStartedAt ?? task.dispatchedAt ?? 0) - 1000),
+          )
+        ) {
+          outcome = "idle_unreported";
+        }
+      }
+      if (!outcome) continue;
+
+      const attemptKey = task.runtimeAttemptId || `attempt:${task.attempt}`;
+      const terminalKey = `${attemptKey}:${outcome}`;
+      if (task.notifiedTerminalKey === terminalKey) continue;
+
+      const member = run.config.members.find((item) => item.id === task.memberId);
+      const memberName = member?.name ?? task.memberId;
+      const branchName =
+        thread.workLocation?.worktree?.checkoutBranch ||
+        thread.workLocation?.worktree?.branchName;
+      const branchSuffix = branchName ? `，分支 ${branchName}` : "";
+      const errorText = (task.error || thread.message || "").trim();
+      const quotaExhausted =
+        (outcome === "failed" || outcome === "blocked") && isQuotaExhaustedMessage(errorText);
+
+      let content: string;
+      if (outcome === "failed" || outcome === "blocked") {
+        const reason = errorText || "成员会话执行失败或已阻塞。";
+        content = quotaExhausted
+          ? [
+              `【Multi-Agents 成员异常通知】成员「${memberName}」任务「${task.title}」（会话 ${task.threadId}${branchSuffix}）因账号额度耗尽而失败，未能自行回报：`,
+              `错误详情：${reason}`,
+              `原会话绑定的账号当前已无可用额度，请勿向原会话继续发送消息；可先检查该会话/分支已有改动，再直接调用 mori_context.spawn_conversation（传入 memberId: "${task.memberId}"）派生新成员会话接管（自动选择模式会避开已耗尽账号），并用 multi_agents_update 将该失败任务（taskId: "${task.id}"）标为 cancelled 以保持进度准确。`,
+            ].join("\n")
+          : [
+              `【Multi-Agents 成员异常通知】成员「${memberName}」任务「${task.title}」（会话 ${task.threadId}${branchSuffix}）执行${outcome === "blocked" ? "阻塞" : "失败"}，未能自行回报：`,
+              `错误详情：${reason}`,
+              `请调用 mori_context.read_conversation 查看该成员会话现场，决定通过 send_conversation_message 纠偏重试，或重新调用 spawn_conversation 派生新会话接管（若改派新会话，可用 multi_agents_update 将旧任务标为 cancelled）。`,
+            ].join("\n");
+      } else if (outcome === "awaiting_plan") {
+        content = [
+          `【Multi-Agents 成员状态通知】成员「${memberName}」任务「${task.title}」（会话 ${task.threadId}${branchSuffix}）正在等待用户处理计划或审批。`,
+          ...(errorText ? [`说明：${errorText}`] : []),
+        ].join("\n");
+      } else {
+        content = [
+          `【Multi-Agents 成员结束提醒】成员「${memberName}」任务「${task.title}」（会话 ${task.threadId}${branchSuffix}）已结束本轮执行（当前空闲），但未向主会话发送回报消息。`,
+          `请调用 mori_context.read_conversation 查看其输出与改动，并按需通过 send_conversation_message 跟进或重新派发。`,
+        ].join("\n");
+      }
+
+      const failKey = `${run.id}:${task.id}:${terminalKey}`;
+      try {
+        const delivery = await this.host.notifySourceThread({
+          runId: run.id,
+          sourceThreadId: run.sourceThreadId,
+          memberThreadId: task.threadId,
+          clientCommandId: `${run.id}:results:${task.id}:${terminalKey}`,
+          content,
+          meta: {
+            kind: "multi_agents.member_lifecycle",
+            runId: run.id,
+            taskId: task.id,
+            memberId: task.memberId,
+            memberConversationId: task.threadId,
+            outcome,
+            ...(quotaExhausted ? { quotaExhausted: true } : {}),
+          },
+        });
+        if (notifiedTerminalStatuses.has(delivery.status)) {
+          this.notifyFailures.delete(failKey);
+          task.notifiedTerminalKey = terminalKey;
+          changed = true;
+        } else {
+          const attempts = (this.notifyFailures.get(failKey) ?? 0) + 1;
+          this.notifyFailures.set(failKey, attempts);
+          console.warn(
+            `[multi-agents] failed to notify source thread ${run.sourceThreadId} for ${task.threadId} (${delivery.status}): ${delivery.reason ?? "unknown"}`,
+          );
+          if (attempts >= MAX_NOTIFICATION_ATTEMPTS) {
+            this.notifyFailures.delete(failKey);
+            task.notifiedTerminalKey = terminalKey;
+            changed = true;
+          }
+        }
+      } catch (error) {
+        const attempts = (this.notifyFailures.get(failKey) ?? 0) + 1;
+        this.notifyFailures.set(failKey, attempts);
+        console.error(
+          `[multi-agents] error notifying source thread ${run.sourceThreadId} for ${task.threadId}:`,
+          error,
+        );
+        if (attempts >= MAX_NOTIFICATION_ATTEMPTS) {
+          this.notifyFailures.delete(failKey);
+          task.notifiedTerminalKey = terminalKey;
+          changed = true;
+        }
       }
     }
     return changed;
@@ -979,7 +1397,9 @@ export class MultiAgentsService {
             this.update(run);
             return;
           }
-          if (this.syncLiveTasks(run)) this.update(run);
+          const synced = this.syncLiveTasks(run);
+          const notified = await this.notifyMemberLifecycleEvents(run);
+          if (synced || notified) this.update(run);
         });
       }
     } finally {

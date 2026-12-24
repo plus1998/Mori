@@ -157,6 +157,12 @@ export interface AcpRuntimeOrchestrationDeps {
   onMidTurnReady?: (threadId: string) => void;
   /** Called once an Antigravity turn finishes after emitting billed `usage.recorded` and releasing its ACP connection. */
   onAntigravityUsageTurnFinished?: (input: { accountId: string; loginGeneration?: string }) => void;
+  /** Immediate quota cache eviction + refresh when a live Antigravity turn hits individual quota exhaustion. */
+  onAntigravityQuotaExhausted?: (input: {
+    accountId: string;
+    loginGeneration?: string;
+    reason: string;
+  }) => Promise<void> | void;
 }
 
 function createDefaultAcpDriver(): AcpAgentDriver {
@@ -606,6 +612,15 @@ export async function startAcpThreadRunWithDriver(
       !isRequestAttemptAborted(result) &&
       isAntigravityIndividualQuotaError(result.reason)
     ) {
+      if (accountId) {
+        await deps.onAntigravityQuotaExhausted?.({
+          accountId,
+          ...(input.thread.runtimeConfig?.antigravityLoginGeneration
+            ? { loginGeneration: input.thread.runtimeConfig.antigravityLoginGeneration }
+            : {}),
+          reason: result.reason,
+        });
+      }
       deps.updateThread(input.thread.id, { status: "failed", message: result.reason });
       return;
     }

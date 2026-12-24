@@ -857,3 +857,58 @@ test("quota pool renders vendor icons instead of long group names for Antigravit
   expect(html).toContain('<span class="codex-pool-window-label-text">Custom Pool · 5 小时额度</span>');
   expect(html).not.toContain('<span class="codex-pool-window-label-text">Claude and GPT models · 5 小时额度</span>');
 });
+
+test("invalidateQuotaAfterExhaustion evicts cached memory and disk quota and forces fresh dispatch telemetry", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-exhaust-"));
+  const accountId = "agy_11111111-1111-4111-8111-111111111111";
+  const generation = "gen-exhaust-1";
+  const previousPath = process.env.PATH;
+  let remainingPercent = 85;
+  let warmQueries = 0;
+  try {
+    await installQuotaTestCli(root);
+    const accountDir = path.join(root, accountId);
+    const cliDir = path.join(accountDir, "antigravity-cli");
+    await fs.mkdir(cliDir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(accountDir, "profile.json"), JSON.stringify({ name: "Exhausted AGY", proxyMode: "direct" }), { mode: 0o600 });
+    await fs.writeFile(path.join(accountDir, "verified"), generation, { mode: 0o600 });
+    await fs.writeFile(path.join(cliDir, "antigravity-oauth-token"), "{}", { mode: 0o600 });
+
+    const manager = new AntigravityAccounts(
+      root,
+      async () => ({ env: {} }),
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        warmQueries += 1;
+        return [
+          "### Quota",
+          "- **Gemini Models**",
+          `  - Weekly Limit Remaining: ${remainingPercent}% (resets 2099-12-31 00:00 UTC)`,
+        ].join("\n");
+      },
+    );
+
+    // Initial dispatch populates memory + disk cache with 85% and far-future reset.
+    const initial = await manager.queryQuota(accountId, "dispatch", generation);
+    expect(initial.windows[0]?.remainingFraction).toBe(0.85);
+    expect(warmQueries).toBe(1);
+
+    // Without invalidation, dispatch reuses the stale 85% cache even after upstream drops to 0.
+    remainingPercent = 0;
+    const cachedBeforeInvalidation = await manager.queryQuota(accountId, "dispatch", generation);
+    expect(cachedBeforeInvalidation.windows[0]?.remainingFraction).toBe(0.85);
+    expect(warmQueries).toBe(1);
+
+    // After runtime quota exhaustion, invalidation evicts cache and forces fresh 0% telemetry.
+    await manager.invalidateQuotaAfterExhaustion(accountId, generation);
+    const freshAfterInvalidation = await manager.queryQuota(accountId, "dispatch", generation);
+    expect(freshAfterInvalidation.windows[0]?.remainingFraction).toBe(0);
+    expect(warmQueries).toBe(2);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

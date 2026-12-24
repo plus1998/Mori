@@ -72,29 +72,69 @@ function errorText(error: unknown): string {
 
 type BatchLoads = Record<RecommendableProvider, Map<string, number>>;
 
-// Share reservations only while selections overlap. Back-to-back calls after
-// the previous selection has completed always start with weekly reset order.
-export function createRecommendedAccountSelector() {
+export interface RecommendedAccountSelector {
+  (
+    policy: RecommendedAccountPolicy,
+    sources: RecommendedAccountSources,
+    excluded?: ReadonlySet<string>,
+    current?: CurrentAccount,
+  ): Promise<ResolvedRecommendedAccount>;
+  recommendAntigravity(
+    rule: Pick<RecommendedProviderRule, "modelId" | "thinkingLevel">,
+    sources: AntigravityRecommendationSources,
+    options?: {
+      now?: number;
+      eligible?: (id: string) => boolean;
+      accountLoads?: ReadonlyMap<string, number>;
+      continuing?: boolean;
+    },
+  ): Promise<Awaited<ReturnType<typeof recommendAntigravityAccount>>>;
+}
+
+// Share reservations across overlapping allocations (assistant, operator, and
+// Multi-Agents). Back-to-back calls after an earlier batch completes start fresh
+// with weekly reset order unless the caller passes explicit active burst loads.
+export function createRecommendedAccountSelector(): RecommendedAccountSelector {
   let batch: { until: number; pending: number; loads: BatchLoads } | undefined;
-  return async (
-    policy: RecommendedAccountPolicy, sources: RecommendedAccountSources,
-    excluded?: ReadonlySet<string>, current?: CurrentAccount,
-  ) => {
-    const now = (sources.now ?? Date.now)();
+  const withBatch = async <T>(now: number, run: (loads: BatchLoads) => Promise<T>): Promise<T> => {
     if (!batch || !batch.pending || now >= batch.until) {
       batch = {
-        until: now + ACCOUNT_BURST_MS, pending: 0,
+        until: now + ACCOUNT_BURST_MS,
+        pending: 0,
         loads: { codex: new Map(), antigravity: new Map(), grok: new Map() },
       };
     }
     const group = batch;
     group.pending++;
     try {
-      return await selectRecommendedAccount(policy, sources, excluded, current, group.loads);
+      return await run(group.loads);
     } finally {
       group.pending--;
     }
   };
+
+  const select = ((
+    policy: RecommendedAccountPolicy,
+    sources: RecommendedAccountSources,
+    excluded?: ReadonlySet<string>,
+    current?: CurrentAccount,
+  ) =>
+    withBatch((sources.now ?? Date.now)(), (loads) =>
+      selectRecommendedAccount(policy, sources, excluded, current, loads),
+    )) as RecommendedAccountSelector;
+
+  select.recommendAntigravity = (rule, sources, options = {}) => {
+    const now = options.now ?? Date.now();
+    return withBatch(now, (loads) =>
+      recommendAntigravityAccount(rule, sources, {
+        ...options,
+        now,
+        ...(options.continuing ? {} : { reservations: loads.antigravity }),
+      }),
+    );
+  };
+
+  return select;
 }
 
 function takeAccount<T extends { accountId: string; quota: DispatchQuota; index: number }>(
@@ -124,8 +164,15 @@ export async function recommendAntigravityAccount(
 ) {
   const { now = Date.now(), eligible = () => true, accountLoads } = options;
   const skipped: string[] = [];
-  const available = (await sources.listAntigravityAccounts()).filter(({ id }) => eligible(id));
-  if (!available.length) skipped.push("antigravity · 无已登录账号");
+  const allAccounts = await sources.listAntigravityAccounts();
+  const available = allAccounts.filter(({ id }) => eligible(id));
+  if (!available.length) {
+    skipped.push(
+      allAccounts.length > 0
+        ? "antigravity · 所选账号范围内无可用已登录账号"
+        : "antigravity · 无已登录账号",
+    );
+  }
   const probed = await Promise.all(
     available.map(async (account, index) => {
       try {

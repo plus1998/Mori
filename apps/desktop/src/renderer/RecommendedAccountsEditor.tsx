@@ -12,6 +12,7 @@ import { QUOTA_POOL_PROVIDER_ICONS } from "./quota-pool";
 import type { AntigravityAccountView, GrokApiKeyView, ThinkingEffort } from "../shared/ipc";
 import type { OpenAIAccount } from "../shared/openai-account";
 import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
+import { AccountScopePicker } from "./components/AccountScopePicker";
 
 const t = (text: string) => text;
 
@@ -547,58 +548,16 @@ export function RecommendedAccountsEditor({
                     );
                   })() : null}
 
-                  <div className="mori-rec-accounts-block">
-                    <div className="mori-rec-accounts-head">
-                      <span>{t("账号范围（全不选表示使用该提供商的全部可用账号）")}</span>
-                      {subsetCount > 0 ? (
-                        <SettingsButton
-                          type="button"
-                          variant="ghost"
-                          disabled={disabled}
-                          onClick={() => updateRule(rule.provider, { accountIds: [] })}
-                        >
-                          {t("清空限定")}
-                        </SettingsButton>
-                      ) : null}
-                    </div>
-                    {accounts.length === 0 ? (
-                      <span className="mori-muted" style={{ fontSize: 12 }}>
-                        {t("当前未检测到该提供商的已登录/可用账号。")}
-                      </span>
-                    ) : (
-                      <div className="mori-rec-account-grid">
-                        {[...accounts]
-                          .sort((a, b) => Number(b.available) - Number(a.available))
-                          .map((acc) => {
-                            const checked = Boolean(rule.accountIds?.includes(acc.id));
-                            return (
-                              <label
-                                key={acc.id}
-                                title={acc.label}
-                                className={`mori-check mori-rec-account-item${checked ? " is-checked" : ""}${!acc.available ? " is-unavailable" : ""}`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  disabled={disabled}
-                                  checked={checked}
-                                  onChange={(e) => {
-                                    const current = rule.accountIds ?? [];
-                                    const next = e.target.checked
-                                      ? [...new Set([...current, acc.id])]
-                                      : current.filter((id) => id !== acc.id);
-                                    updateRule(rule.provider, { accountIds: next });
-                                  }}
-                                />
-                                <span className="mori-rec-account-label">{acc.label}</span>
-                                {!acc.available ? (
-                                  <span className="mori-rec-account-badge">{t("不可用")}</span>
-                                ) : null}
-                              </label>
-                            );
-                          })}
-                      </div>
-                    )}
-                  </div>
+                  <AccountScopePicker
+                    accounts={accounts}
+                    selectedIds={rule.accountIds ?? []}
+                    disabled={disabled}
+                    headerLabel={t("账号范围（全不选表示使用该提供商的全部可用账号）")}
+                    clearLabel={t("清空限定")}
+                    emptyText={t("当前未检测到该提供商的已登录/可用账号。")}
+                    unavailableLabel={t("不可用")}
+                    onChange={(next) => updateRule(rule.provider, { accountIds: next })}
+                  />
                 </div>
               ) : null}
             </div>

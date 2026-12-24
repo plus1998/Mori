@@ -48,7 +48,36 @@ export const contextReferenceTools = [
   }, ["action"],false),
   tool("multi_agents_start", "Activate the exact saved team configuration explicitly @Multi-Agents-referenced by the user in Agent mode. Pass configId and requestId from the reference. No approved plan is required. Returns the member roster, maxConcurrency and free-collaboration instructions; then use spawn_conversation (with memberId) and send_conversation_message freely. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
   tool("multi_agents_status", "Read the current Multi-Agents collaboration run (or specified runId), including configured members and spawned member sessions with live busyState, worktreePath and branchName. Main conversation only.", { runId: string }, []),
-  tool("multi_agents_stop", "Main conversation only: stop the specified independent-session Multi-Agents collaboration without interrupting this conversation. Use the runId from start or status. Requests cancellation of active member sessions and preserves worktrees and git commits. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
+  tool(
+    "multi_agents_update",
+    "Main conversation only: maintain the Multi-Agents collaboration state owned by the main agent. Update run status (running, awaiting_review, completed, paused, cancelled), review summary, status message, and/or individual task statuses/results/errors (matched by taskId or conversationId). Use this to mark superseded failed tasks cancelled after re-dispatching and to mark the run completed after verification — never call multi_agents_stop for a completed run.",
+    {
+      runId: string,
+      status: { type: "string", enum: ["running", "awaiting_review", "completed", "paused", "cancelled"] },
+      review: { type: "string" },
+      message: { type: "string" },
+      tasks: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            taskId: string,
+            conversationId: string,
+            status: { type: "string", enum: ["queued", "running", "succeeded", "failed", "blocked", "cancelled"] },
+            title: string,
+            result: { type: "string" },
+            error: { type: "string" },
+            resultCommit: string,
+            integratedCommit: string,
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    [],
+    false,
+  ),
+  tool("multi_agents_stop", "Main conversation only: abort/cancel an active independent-session Multi-Agents collaboration without interrupting this conversation. Only use when cancelling an unwanted or stuck collaboration (use multi_agents_update with status 'completed' when finishing normally). Requests cancellation of active member sessions and preserves worktrees and git commits. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
   tool(
     "list_todos",
     "List user-owned project todos in the authenticated conversation's project, separate from internal Agent plans. Returns todoId, revision, status, text preview and imageCount. Supports status/query filters and pagination.",

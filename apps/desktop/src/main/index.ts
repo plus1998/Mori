@@ -1,5 +1,5 @@
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
-import { recommendAntigravityAccount, createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
+import { createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
 import { createDispatchProbe } from "./operator-dispatch-probe";
 import { AcpChildObservationRecorder } from "./acp-child-observation";
 import { appendAgyChildObservation } from "./agy-child-observation";
@@ -1990,6 +1990,8 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   },
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
+
+const sharedAccountSelector = createRecommendedAccountSelector();
 
 const antigravityRecommendationSources: AntigravityRecommendationSources = {
   listAntigravityAccounts: async () =>
@@ -5155,9 +5157,15 @@ app
       }
     });
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
-      recommendAntigravity: async (modelId, accountLoads) => {
-        const { selected, skipped } = await recommendAntigravityAccount(
-          { modelId }, antigravityRecommendationSources, { accountLoads },
+      recommendAntigravity: async (modelId, accountLoads, accountIds) => {
+        const whitelist = accountIds?.length ? new Set(accountIds) : undefined;
+        const { selected, skipped } = await sharedAccountSelector.recommendAntigravity(
+          { modelId },
+          antigravityRecommendationSources,
+          {
+            accountLoads,
+            ...(whitelist ? { eligible: (id) => whitelist.has(id) } : {}),
+          },
         );
         if (!selected) throw new Error(`无可用推荐账号 · ${skipped.join("，")}`);
         return selected;
@@ -5199,6 +5207,34 @@ app
         releaseFollowUpQueuePauseWhenEmpty(threadId);
       },
       changed: threadId => desktopEventCenter.publishThreadLiveEvent({ threadId, type: MULTI_AGENTS_CHANGED, message: "", role: "system", stream: false }),
+      hasMemberReported: (memberThreadId, sourceThreadId, sinceMs) => {
+        const page = sessionMessageBus.listMessages(sourceThreadId, {
+          direction: "inbox",
+          peerConversationId: memberThreadId,
+          limit: 1,
+        });
+        const latest = page.items[0];
+        return Boolean(
+          latest &&
+            latest.createdAtMs >= sinceMs &&
+            latest.status !== "failed",
+        );
+      },
+      notifySourceThread: async ({ sourceThreadId, clientCommandId, content, meta }) => {
+        const result = await sessionMessageBus.sendMessage("eco-multi-agents", {
+          toConversationId: sourceThreadId,
+          content,
+          delivery: "queue",
+          clientCommandId,
+          meta,
+        });
+        return {
+          status: result.status,
+          ...(result.statusReason || result.error
+            ? { reason: result.statusReason || result.error }
+            : {}),
+        };
+      },
       validateMember: config => {
         if (config.mode !== "sessions") return;
         const settings = getModelSettingsSnapshot();
@@ -11905,7 +11941,7 @@ async function registerIpcHandlers(): Promise<void> {
       moriAssistantManager?.notifyAllOperatorsChanged();
     }
   });
-  const selectRecommendedAccount = createRecommendedAccountSelector();
+  const selectRecommendedAccount = sharedAccountSelector;
   const resolveRecommendedAccount = async (
     policy: import("../shared/recommended-accounts").RecommendedAccountPolicy,
     excluded?: ReadonlySet<string>,
@@ -17201,8 +17237,6 @@ function registerRemainingDesktopCommands(): void {
       v2: conversationStore.conversationV2(),
       errorMessage,
       cancel: async ({ threadId, worktreeDisposition }) => {
-        const multiRun = multiAgentsService.forThread(threadId).find(run => run.sourceThreadId === threadId && !["completed", "cancelled"].includes(run.status));
-        if (multiRun) await multiAgentsService.control(multiRun.id, "stop");
         schedulingGateway.disposeThread(threadId);
         contextReferenceGateway.revokeThread(threadId);
         schedulingService.pauseAutomaticMessages(threadId);
@@ -18695,6 +18729,8 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     onAntigravityUsageTurnFinished: ({ accountId, loginGeneration }) => {
       void antigravityAccounts.refreshQuotaAfterUsage(accountId, loginGeneration).catch(() => {});
     },
+    onAntigravityQuotaExhausted: ({ accountId, loginGeneration }) =>
+      antigravityAccounts.invalidateQuotaAfterExhaustion(accountId, loginGeneration),
     resolveAcpGrokProxy: (threadId, accountId) =>
       grokCredentialRoute(accountId ? grokApiKeyStore.credentialForAccount(accountId) : grokApiKeyStore.credentialForThread(threadId)),
     resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {

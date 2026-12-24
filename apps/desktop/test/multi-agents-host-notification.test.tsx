@@ -350,3 +350,20 @@ test("accepted runs display succeeded member tasks as accepted instead of awaiti
   );
   expect(awaitingHtml).toContain("执行完成，待验收");
 });
+
+test("MultiAgentsRunPanel excludes superseded cancelled tasks from completed progress denominator", () => {
+  const run = sampleRun("completed");
+  run.tasks[0]!.status = "succeeded";
+  run.tasks[1]!.status = "cancelled";
+  delete run.tasks[1]!.error;
+  const html = renderLocalized(
+    createElement(MultiAgentsRunPanel, {
+      runs: [run],
+      currentThreadId: "thr_main",
+      onNavigate: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(html).toContain("1 / 1 个任务执行完成");
+  expect(html).toContain('width:100%');
+});

@@ -379,3 +379,426 @@ test("native subagents mode validates enabled keys and rejects unsupported harne
   expect(started.instructions).toContain("原生子代理工具");
   expect(started.instructions).not.toContain("multi_agents_accept");
 });
+
+test("Antigravity auto-selected member validates and enforces configured antigravityAccountIds scope", async () => {
+  const agy1 = "agy_11111111-1111-4111-8111-111111111111";
+  const agy2 = "agy_22222222-2222-4222-8222-222222222222";
+  const agy3 = "agy_33333333-3333-4333-8333-333333333333";
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const busyThreads = new Set<string>();
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    recommendAntigravity: async (modelId, accountLoads, accountIds) => {
+      const whitelist = accountIds?.length ? new Set(accountIds) : undefined;
+      const { selected, skipped } = await recommendAntigravityAccount(
+        { modelId },
+        {
+          listAntigravityAccounts: () => [
+            { id: agy1, generation: "g1" },
+            { id: agy2, generation: "g2" },
+            { id: agy3, generation: "g3" },
+          ],
+          agy: async (id) => ({
+            quota: {
+              fetchedAt: Date.now(),
+              windows: [
+                {
+                  id: "w",
+                  group: "Gemini Models",
+                  name: "Weekly",
+                  window: "weekly",
+                  // agy1 has more quota than agy2, so agy2 is only chosen when scoped out.
+                  remainingFraction: id === agy1 ? 0.95 : id === agy2 ? 0.6 : 0.0,
+                  resetAt: Date.now() + 86_400_000,
+                },
+              ],
+            },
+            catalog: {
+              modelId,
+              models: [{ id: modelId, displayName: "Gemini Helium" }],
+              thinkingLevels: [],
+            },
+          }),
+        },
+        {
+          accountLoads,
+          ...(whitelist ? { eligible: (id) => whitelist.has(id) } : {}),
+        },
+      );
+      if (!selected) throw new Error(`无可用推荐账号 · ${skipped.join("，")}`);
+      return selected;
+    },
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: (id) => busyThreads.has(id),
+    latestAttempt: () => undefined,
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+  });
+  services.push(service);
+
+  const baseMember = {
+    id: "coder",
+    name: "AGY Coder",
+    responsibility: "写代码",
+    coreKind: "acp" as const,
+    autoSelectAntigravityAccount: true,
+    runtimeConfig: normalizeThreadRuntimeConfig({
+      antigravityModelId: "gemini-helium",
+      sessionMode: "agent",
+      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+    }),
+  };
+
+  // Invalid account IDs or non-auto mode with scope are rejected explicitly.
+  expect(() =>
+    service.saveConfig({
+      id: "invalid-id",
+      name: "Invalid",
+      mode: "sessions",
+      maxConcurrency: 2,
+      agentKeys: [],
+      members: [{ ...baseMember, antigravityAccountIds: ["not-an-agy-id"] }],
+    }),
+  ).toThrow("无效的 Antigravity 账号范围配置");
+
+  expect(() =>
+    service.saveConfig({
+      id: "non-auto-scope",
+      name: "Non Auto",
+      mode: "sessions",
+      maxConcurrency: 2,
+      agentKeys: [],
+      members: [
+        {
+          ...baseMember,
+          autoSelectAntigravityAccount: false,
+          antigravityAccountIds: [agy2],
+          runtimeConfig: normalizeThreadRuntimeConfig({
+            antigravityAccountId: agy1,
+            antigravityModelId: "gemini-helium",
+            sessionMode: "agent",
+            orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+          }),
+        },
+      ],
+    }),
+  ).toThrow("仅自动选择模式支持限定 Antigravity 账号范围");
+
+  // Deduplicates IDs and drops empty scope arrays.
+  const savedEmpty = service.saveConfig({
+    id: "empty-scope",
+    name: "Empty Scope",
+    mode: "sessions",
+    maxConcurrency: 2,
+    agentKeys: [],
+    members: [{ ...baseMember, antigravityAccountIds: [] }],
+  });
+  expect(savedEmpty.members[0]?.antigravityAccountIds).toBeUndefined();
+
+  const savedScoped = service.saveConfig({
+    id: "scoped",
+    name: "Scoped AGY",
+    mode: "sessions",
+    maxConcurrency: 2,
+    agentKeys: [],
+    members: [{ ...baseMember, antigravityAccountIds: [agy2, agy2] }],
+  });
+  expect(savedScoped.members[0]?.antigravityAccountIds).toEqual([agy2]);
+
+  const ref = service.resolveReference("main", "scoped", "限定账号范围执行");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+  const spawned = await service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 1" });
+  expect(spawned.runtimeConfig.antigravityAccountId).toBe(agy2);
+
+  // Scoped only to an exhausted account fails explicitly instead of falling back outside scope.
+  service.saveConfig({
+    id: "scoped-exhausted",
+    name: "Scoped Exhausted",
+    mode: "sessions",
+    maxConcurrency: 2,
+    agentKeys: [],
+    members: [{ ...baseMember, antigravityAccountIds: [agy3] }],
+  });
+  const ref2 = service.resolveReference("main", "scoped-exhausted", "只选耗尽账号");
+  await service.tool("main", "multi_agents_start", { configId: ref2.configId, requestId: ref2.requestId });
+  await expect(service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 2" })).rejects.toThrow(
+    "无可用推荐账号",
+  );
+});
+
+test("tick notifies source thread when a member hits quota exhaustion or exits without reporting, without duplicating", async () => {
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const busyThreads = new Set<string>();
+  const attempts = new Map<string, { attemptId: string; status: string }>();
+  const reported = new Set<string>();
+  const notifications: Array<{
+    sourceThreadId: string;
+    memberThreadId: string;
+    clientCommandId: string;
+    content: string;
+    meta: Record<string, unknown>;
+  }> = [];
+
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    recommendAntigravity: async () => ({ accountId: "agy_11111111-1111-4111-8111-111111111111", generation: "g1" }),
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: (id) => busyThreads.has(id),
+    latestAttempt: (id) => attempts.get(id),
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+    hasMemberReported: (memberThreadId) => reported.has(memberThreadId),
+    notifySourceThread: async (input) => {
+      notifications.push(input);
+      return { status: "started_turn" };
+    },
+  });
+  services.push(service);
+  service.saveConfig(config());
+
+  const ref = service.resolveReference("main", "pair", "并行执行");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+
+  const workerQuota = await service.prepareMemberSpawn("main", { memberId: "a", title: "Worker 3", prompt: "开发后台 UI" });
+  const workerReported = await service.prepareMemberSpawn("main", { memberId: "b", title: "Worker 2", prompt: "开发后端 API" });
+  const workerSilent = await service.prepareMemberSpawn("main", { memberId: "a", title: "Worker 4", prompt: "开发模板" });
+
+  threads.set(workerQuota.threadId, { ...thread(workerQuota.threadId), status: "running", title: workerQuota.title });
+  threads.set(workerReported.threadId, { ...thread(workerReported.threadId), status: "running", title: workerReported.title });
+  threads.set(workerSilent.threadId, { ...thread(workerSilent.threadId), status: "running", title: workerSilent.title });
+  busyThreads.add(workerQuota.threadId);
+  busyThreads.add(workerReported.threadId);
+  busyThreads.add(workerSilent.threadId);
+
+  // Worker 3 hits Antigravity individual quota reached
+  busyThreads.delete(workerQuota.threadId);
+  attempts.set(workerQuota.threadId, { attemptId: "att_quota_1", status: "failed" });
+  threads.get(workerQuota.threadId)!.status = "failed";
+  threads.get(workerQuota.threadId)!.message =
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h52m6s.";
+
+  // Worker 2 reports back and finishes cleanly
+  reported.add(workerReported.threadId);
+  busyThreads.delete(workerReported.threadId);
+  attempts.set(workerReported.threadId, { attemptId: "att_ok_1", status: "completed" });
+  threads.get(workerReported.threadId)!.status = "idle";
+
+  // Worker 4 finishes silently without calling send_conversation_message
+  busyThreads.delete(workerSilent.threadId);
+  attempts.set(workerSilent.threadId, { attemptId: "att_silent_1", status: "completed" });
+  threads.get(workerSilent.threadId)!.status = "idle";
+
+  await service.tick();
+  expect(notifications).toHaveLength(2);
+
+  const quotaNotice = notifications.find((n) => n.memberThreadId === workerQuota.threadId);
+  expect(quotaNotice).toBeDefined();
+  expect(quotaNotice?.content).toContain("账号额度耗尽");
+  expect(quotaNotice?.content).toContain("Individual quota reached");
+  expect(quotaNotice?.content).toContain('memberId: "a"');
+  expect(quotaNotice?.meta).toMatchObject({ outcome: "failed", quotaExhausted: true });
+
+  const silentNotice = notifications.find((n) => n.memberThreadId === workerSilent.threadId);
+  expect(silentNotice).toBeDefined();
+  expect(silentNotice?.content).toContain("未向主会话发送回报消息");
+  expect(silentNotice?.meta).toMatchObject({ outcome: "idle_unreported" });
+
+  // Worker 2 already reported via bus -> no duplicate host notification
+  expect(notifications.find((n) => n.memberThreadId === workerReported.threadId)).toBeUndefined();
+
+  // Subsequent ticks do not re-send already delivered notifications
+  await service.tick();
+  expect(notifications).toHaveLength(2);
+
+  // If a new attempt starts on the failed worker and fails again, tick notifies once more
+  await service.memberAttemptStarted(workerQuota.threadId, "att_quota_2");
+  attempts.set(workerQuota.threadId, { attemptId: "att_quota_2", status: "failed" });
+  threads.get(workerQuota.threadId)!.status = "failed";
+  threads.get(workerQuota.threadId)!.message = "HTTP 503 Service Unavailable";
+  await service.tick();
+  expect(notifications).toHaveLength(3);
+  expect(notifications[2]?.content).toContain("HTTP 503 Service Unavailable");
+});
+
+test("main agent owns Multi-Agents status via multi_agents_update and host tick never overwrites it", async () => {
+  const h = createHarness();
+  h.service.saveConfig(config());
+  const ref = h.service.resolveReference("main", "pair", "完成全部模块");
+  const started = (await h.service.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  })) as { run: { id: string } };
+
+  const worker1 = await h.service.prepareMemberSpawn("main", { memberId: "a", title: "Worker 1", prompt: "模块 1" });
+  const workerFailed = await h.service.prepareMemberSpawn("main", { memberId: "b", title: "Worker 2", prompt: "模块 2" });
+  h.threads.set(worker1.threadId, { ...thread(worker1.threadId), status: "idle", title: worker1.title });
+  h.threads.set(workerFailed.threadId, {
+    ...thread(workerFailed.threadId),
+    status: "failed",
+    message: "Individual quota reached.",
+    title: workerFailed.title,
+  });
+  h.attempts.set(workerFailed.threadId, { attemptId: "att_fail_1", status: "failed" });
+  await h.service.tick();
+
+  // Main agent spawns a retry worker and marks the old failed task cancelled via multi_agents_update
+  const workerRetry = await h.service.prepareMemberSpawn("main", { memberId: "b", title: "Worker 2 (重试)", prompt: "模块 2 重试" });
+  h.threads.set(workerRetry.threadId, { ...thread(workerRetry.threadId), status: "running", title: workerRetry.title });
+  h.busyThreads.add(workerRetry.threadId);
+
+  const afterRetire = (await h.service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    tasks: [
+      { conversationId: workerFailed.threadId, status: "cancelled", result: "已由重试会话接管" },
+      { taskId: worker1.taskId, status: "succeeded", result: "已合并", resultCommit: "abc123", integratedCommit: "abc123" },
+    ],
+  })) as { tasks: Array<{ id: string; status: string; error?: string; result?: string }> };
+
+  const retiredTask = afterRetire.tasks.find((t) => t.id === workerFailed.taskId);
+  expect(retiredTask?.status).toBe("cancelled");
+  expect(retiredTask?.error).toBeUndefined();
+  expect(retiredTask?.result).toBe("已由重试会话接管");
+
+  // Cannot mark completed while retry worker is still actively running
+  await expect(
+    h.service.tool("main", "multi_agents_update", { runId: started.run.id, status: "completed" }),
+  ).rejects.toThrow("仍有运行中的成员会话");
+
+  // Even if tick runs while workerFailed thread is still failed, host does NOT overwrite agent's status
+  h.busyThreads.delete(workerRetry.threadId);
+  h.threads.get(workerRetry.threadId)!.status = "idle";
+  await h.service.tick();
+
+  // Main agent marks the run completed with review summary (instead of calling multi_agents_stop)
+  const completed = (await h.service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    status: "completed",
+    review: "全部模块已合入 main 并通过全量单测。",
+    tasks: [
+      { conversationId: workerRetry.threadId, status: "succeeded", result: "重试完成并合入" },
+    ],
+  })) as { status: string; review?: string; tasks: Array<{ id: string; status: string }> };
+
+  expect(completed.status).toBe("completed");
+  expect(completed.review).toBe("全部模块已合入 main 并通过全量单测。");
+  expect(completed.tasks.find((t) => t.id === workerFailed.taskId)?.status).toBe("cancelled");
+  expect(completed.tasks.find((t) => t.id === workerRetry.taskId)?.status).toBe("succeeded");
+
+  // Unknown taskId fails explicitly rather than silently succeeding
+  await expect(
+    h.service.tool("main", "multi_agents_update", {
+      runId: started.run.id,
+      tasks: [{ taskId: "missing-task", status: "cancelled" }],
+    }),
+  ).rejects.toThrow("未找到目标任务");
+
+  // Reopening to running allows spawning additional follow-up workers without re-referencing
+  const reopened = (await h.service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    status: "running",
+  })) as { status: string };
+  expect(reopened.status).toBe("running");
+  const followUp = await h.service.prepareMemberSpawn("main", { memberId: "a", prompt: "补充回归测试" });
+  expect(followUp.threadId).toBeTruthy();
+});
+
+test("parallel prepareMemberSpawn spreads Antigravity accounts before startNewThread registers threads", async () => {
+  const agy1 = "agy_11111111-1111-4111-8111-111111111111";
+  const agy2 = "agy_22222222-2222-4222-8222-222222222222";
+  const agy3 = "agy_33333333-3333-4333-8333-333333333333";
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    recommendAntigravity: async (modelId, accountLoads) => {
+      const { selected } = await recommendAntigravityAccount(
+        { modelId },
+        {
+          listAntigravityAccounts: () => [
+            { id: agy1, generation: "g1" },
+            { id: agy2, generation: "g2" },
+            { id: agy3, generation: "g3" },
+          ],
+          agy: async () => ({
+            quota: {
+              fetchedAt: Date.now(),
+              windows: [
+                {
+                  id: "w",
+                  group: "Gemini Models",
+                  name: "Weekly",
+                  window: "weekly",
+                  remainingFraction: 0.9,
+                  resetAt: Date.now() + 86_400_000,
+                },
+              ],
+            },
+            catalog: {
+              modelId,
+              models: [{ id: modelId, displayName: "Gemini Helium" }],
+              thinkingLevels: [],
+            },
+          }),
+        },
+        { accountLoads },
+      );
+      return selected!;
+    },
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: () => false,
+    latestAttempt: () => undefined,
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+  });
+  services.push(service);
+
+  service.saveConfig({
+    id: "agy-parallel",
+    name: "AGY Parallel",
+    mode: "sessions",
+    maxConcurrency: 4,
+    agentKeys: [],
+    members: [
+      {
+        id: "coder",
+        name: "AGY Coder",
+        responsibility: "并行开发",
+        coreKind: "acp",
+        autoSelectAntigravityAccount: true,
+        runtimeConfig: normalizeThreadRuntimeConfig({
+          antigravityModelId: "gemini-helium",
+          sessionMode: "agent",
+          orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+        }),
+      },
+    ],
+  });
+  const ref = service.resolveReference("main", "agy-parallel", "同时派发三个任务");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+
+  // Simulate 3 concurrent spawn_conversation calls while startNewThread is still creating git worktrees
+  // (none of the child threads exist in `threads` yet).
+  const [s1, s2, s3] = await Promise.all([
+    service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 1", useWorktree: true }),
+    service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 2", useWorktree: true }),
+    service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 3", useWorktree: true }),
+  ]);
+
+  expect(
+    new Set([
+      s1.runtimeConfig.antigravityAccountId,
+      s2.runtimeConfig.antigravityAccountId,
+      s3.runtimeConfig.antigravityAccountId,
+    ]),
+  ).toEqual(new Set([agy1, agy2, agy3]));
+
+  // Rolling back s2 releases agy2's reserved load so the next spawn reuses it ahead of loaded accounts.
+  await service.rollbackMemberSpawn(s2.runId, s2.taskId, s2.threadId);
+  const s4 = await service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 4", useWorktree: true });
+  expect(s4.runtimeConfig.antigravityAccountId).toBe(s2.runtimeConfig.antigravityAccountId);
+});
