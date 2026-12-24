@@ -72,8 +72,10 @@ export function buildOrchestrationSummary(
   const mainModelRef = snapshot.mainAgent.modelRef;
   const main: OrchestrationMainSummary = {
     name:
-      localizeMainAgentConfigName(snapshot.selection.mainAgentConfigId ?? "", snapshot.mainAgent.name) ||
-      i18n.t("settings.models.mainAgent"),
+      snapshot.selection.mainModel && !snapshot.selection.mainAgentConfigId?.trim()
+        ? i18n.t("settings.models.mainAgent")
+        : localizeMainAgentConfigName(snapshot.selection.mainAgentConfigId ?? "", snapshot.mainAgent.name) ||
+          i18n.t("settings.models.mainAgent"),
     modelLabel: formatModelLabel(mainModelRef.providerId, mainModelRef.modelId, mainModelRef),
     modelId: mainModelRef.modelId,
     ...(mainModelRef.thinkingEffort ? { thinkingEffort: mainModelRef.thinkingEffort } : {}),

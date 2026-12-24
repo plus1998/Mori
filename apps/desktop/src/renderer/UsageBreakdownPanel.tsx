@@ -41,20 +41,6 @@ interface UsageBreakdownPanelProps {
   agentDisplayNames?: RuntimeAgentDisplayNames;
 }
 
-function formatLedgerEventAgentLabel(event: ThreadUsageLedgerEventView): string | undefined {
-  if (!event.agentId) {
-    return undefined;
-  }
-  const agentId = event.agentId.trim();
-  if (!agentId) {
-    return undefined;
-  }
-  if (agentId === event.billingRole || agentId === "main") {
-    return i18n.t("usage.mainSession");
-  }
-  return agentId.slice(-8);
-}
-
 function attributionStatusLabel(status: ThreadUsageLedgerEventView["attributionStatus"]): string {
   if (status === "pending") {
     return i18n.t("usage.pending");
@@ -325,7 +311,7 @@ function BreakdownRows({
   );
 }
 
-function LedgerEventRow({
+export function LedgerEventRow({
   event,
   agentDisplayNames,
   showSource,
@@ -341,8 +327,6 @@ function LedgerEventRow({
   const routeRoleLabel =
     resolveRuntimeAgentName(event.routeRole, agentDisplayNames) ?? formatRoleModelLabel(event.routeRole);
   const providerModel = formatLedgerEventProviderModel(event);
-  const formattedAgentLabel = formatLedgerEventAgentLabel(event);
-  const agentLabel = formattedAgentLabel ? `agent ${formattedAgentLabel}` : i18n.t("usage.noAgent");
   const tokenBadge = formatUsageBadge({
     inputTokens: event.inputTokens,
     outputTokens: event.outputTokens,
@@ -371,7 +355,6 @@ function LedgerEventRow({
   const detailParts = [
     roleLabel,
     providerModel?.title,
-    agentLabel,
     ledgerEventRouteRoleDiffers(event) ? i18n.t("usage.route", { role: routeRoleLabel }) : undefined,
     attributionLabel || undefined,
     event.attributionReason,
@@ -433,11 +416,6 @@ function LedgerEventRow({
           <span className="usage-breakdown-event-provider">{providerModel.providerLabel}</span>
         ) : null}
         <span className="usage-breakdown-event-role">{roleLabel}</span>
-        <span
-          className={formattedAgentLabel ? "usage-breakdown-event-agent" : "usage-breakdown-event-no-agent"}
-        >
-          {agentLabel}
-        </span>
         {ledgerEventRouteRoleDiffers(event) ? (
           <span
             className="usage-breakdown-event-route"
