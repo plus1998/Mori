@@ -1,5 +1,5 @@
 import { Check, ChevronLeft, Clock3, Loader2, Pencil, Plus, Search, Trash2, X, Zap } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { CustomSelect } from "./CustomSelect";
@@ -10,20 +10,43 @@ import type {
   AccountWakeBatchState,
   AccountWakeItem,
 } from "../../shared/account-wake-batch";
-import type { CodexModelCatalogSnapshot } from "../../shared/models";
-import { canUseOpenAIAccountCredentials, type OpenAIAccount } from "../../shared/openai-account";
 import "./account-wake-batches.css";
 
+export type WakeBatchAccountOption = {
+  id: string;
+  name: string;
+  subtitle?: string | undefined;
+  searchText?: string | undefined;
+  ready: boolean;
+};
+
+export type WakeBatchModelOption = {
+  modelId: string;
+  displayName?: string | undefined;
+};
+
+export type WakeBatchApi = {
+  list(): Promise<AccountWakeBatchState>;
+  save(input: AccountWakeBatchInput): Promise<AccountWakeBatchState>;
+  remove(id: string, expectedRevision: number): Promise<AccountWakeBatchState>;
+  run(id: string, retry?: boolean): Promise<AccountWakeBatchState>;
+};
+
 interface Props {
-  accounts: OpenAIAccount[];
+  eyebrow: string;
+  defaultSubtitle: string;
+  accounts: readonly WakeBatchAccountOption[];
   model: string | null;
-  models: CodexModelCatalogSnapshot["models"];
+  defaultModelId?: string | undefined;
+  models: readonly WakeBatchModelOption[];
   modelBusy: boolean;
   modelError: string;
   onModelChange(model: string | null): Promise<void>;
-  hideTrigger?: boolean;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  api: WakeBatchApi;
+  hideTrigger?: boolean | undefined;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
+  onRunSettled?: (() => void) | undefined;
 }
 const quickTimes = ["05:00", "06:00", "07:00", "13:00"];
 const itemLabel = {
@@ -37,7 +60,8 @@ const itemLabel = {
 
 export function AccountWakeBatchesPanel(props: Props) {
   const { t, i18n } = useTranslation();
-  const api = window.eco;
+  const titleId = useId();
+  const { api, onRunSettled } = props;
   const [internalOpen, setInternalOpen] = useState(false);
   const open = props.open ?? internalOpen;
   const setOpen = useCallback((next: boolean) => {
@@ -56,10 +80,15 @@ export function AccountWakeBatchesPanel(props: Props) {
   const [modelOpen, setModelOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const closingFromEffectRef = useRef(false);
+  const hadRunningBatchRef = useRef(false);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const active = state.batches.find((b) => b.id === selectedId);
   const running = active?.lastRun?.status === "running";
   const accountsById = new Map(props.accounts.map((a) => [a.id, a]));
+  const autoLabel = props.defaultModelId
+    ? `${t("wakeBatch.auto")} · ${props.defaultModelId}`
+    : t("wakeBatch.auto");
   const formatAt = (at: string, tz = timezone) =>
     new Date(at).toLocaleString(i18n.language, {
       timeZone: tz,
@@ -71,22 +100,31 @@ export function AccountWakeBatchesPanel(props: Props) {
     });
 
   const refresh = useCallback(async () => {
-    const api = window.eco;
-    if (!api) return;
-    const next = await api.openAIAccountsWakeBatchesList();
+    const next = await api.list();
+    const isAnyRunning = next.batches.some((batch) => batch.lastRun?.status === "running");
+    const runJustSettled = hadRunningBatchRef.current && !isAnyRunning;
+    hadRunningBatchRef.current = isAnyRunning;
     setState(next);
     setLoaded(true);
     setSelectedId((id) => (next.batches.some((batch) => batch.id === id) ? id : next.batches[0]?.id));
-  }, []);
+    if (runJustSettled) onRunSettled?.();
+  }, [api, onRunSettled]);
+
   useEffect(() => {
     if (!open) return;
     const element = dialog.current;
-    element?.showModal();
+    const previousFocus =
+      trigger.current ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    closingFromEffectRef.current = false;
+    if (element && !element.open) element.showModal();
     return () => {
-      element?.close();
-      trigger.current?.focus();
+      closingFromEffectRef.current = true;
+      if (element?.open) element.close();
+      if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [open]);
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -134,6 +172,7 @@ export function AccountWakeBatchesPanel(props: Props) {
     setError("");
     try {
       const next = await operation();
+      hadRunningBatchRef.current = next.batches.some((batch) => batch.lastRun?.status === "running");
       setState(next);
       return next;
     } catch (e) {
@@ -143,18 +182,24 @@ export function AccountWakeBatchesPanel(props: Props) {
     }
     return undefined;
   };
+  const runBatch = async (id: string, retry?: boolean) => {
+    try {
+      return await operate(() => api.run(id, retry));
+    } finally {
+      onRunSettled?.();
+    }
+  };
   const save = async () => {
-    if (!api || !draft) return;
-    const next = await operate(() => api.openAIAccountsWakeBatchesSave(draft));
+    if (!draft) return;
+    const next = await operate(() => api.save(draft));
     if (next) {
       setSelectedId(draft.id ?? next.batches.at(-1)?.id);
       setDraft(undefined);
     }
   };
   const toggle = async (batch: AccountWakeBatch) => {
-    if (!api) return;
     await operate(() =>
-      api.openAIAccountsWakeBatchesSave({
+      api.save({
         ...batch,
         expectedRevision: batch.revision,
         enabled: !batch.enabled,
@@ -162,12 +207,12 @@ export function AccountWakeBatchesPanel(props: Props) {
     );
   };
   const remove = async () => {
-    if (!api || !active) return;
+    if (!active) return;
     if (!removeArmed) {
       setRemoveArmed(true);
       return;
     }
-    const next = await operate(() => api.openAIAccountsWakeBatchesRemove(active.id, active.revision));
+    const next = await operate(() => api.remove(active.id, active.revision));
     if (next) {
       setSelectedId(next.batches[0]?.id);
       setRemoveArmed(false);
@@ -176,7 +221,8 @@ export function AccountWakeBatchesPanel(props: Props) {
   const assignments = (id: string) =>
     state.batches.filter((b) => b.id !== draft?.id && b.accountIds.includes(id)).map((b) => b.time);
   const visibleAccounts = props.accounts.filter((a) => {
-    const matches = `${a.name} ${a.email ?? ""}`.toLowerCase().includes(query.trim().toLowerCase());
+    const haystack = a.searchText ?? `${a.name} ${a.subtitle ?? ""}`;
+    const matches = haystack.toLowerCase().includes(query.trim().toLowerCase());
     return matches && (!unassigned || !assignments(a.id).length || draft?.accountIds.includes(a.id));
   });
   const toggleAccount = (id: string) => {
@@ -235,15 +281,26 @@ export function AccountWakeBatchesPanel(props: Props) {
             <dialog
               ref={dialog}
               className="account-wake-dialog"
-              aria-labelledby="account-wake-title"
-              onCancel={() => setOpen(false)}
+              aria-labelledby={titleId}
+              onCancel={(event) => {
+                event.preventDefault();
+                setOpen(false);
+              }}
+              onClose={() => {
+                if (!closingFromEffectRef.current) setOpen(false);
+              }}
               onKeyDown={(event) => {
-                if (event.key === "Escape") setOpen(false);
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  setOpen(false);
+                }
               }}
               onClick={(event) => {
                 if (event.target === event.currentTarget) {
                   const box = event.currentTarget.getBoundingClientRect();
                   if (
+                    box.width === 0 ||
+                    box.height === 0 ||
                     event.clientX < box.left ||
                     event.clientX > box.right ||
                     event.clientY < box.top ||
@@ -256,9 +313,9 @@ export function AccountWakeBatchesPanel(props: Props) {
               <header className="wake-header">
                 <div>
                   <div className="wake-eyebrow">
-                    <Zap size={13} /> CHATGPT ACCOUNTS
+                    <Zap size={13} /> {props.eyebrow}
                   </div>
-                  <h2 id="account-wake-title">{t("wakeBatch.title")}</h2>
+                  <h2 id={titleId}>{t("wakeBatch.title")}</h2>
                   <p>{t("wakeBatch.intro")}</p>
                 </div>
                 <button
@@ -276,7 +333,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                   {t("wakeBatch.timezone", { timezone })}
                 </span>
                 <button type="button" onClick={() => setModelOpen(!modelOpen)}>
-                  {t("wakeBatch.model")} · {props.model ?? t("wakeBatch.auto")}
+                  {t("wakeBatch.model")} · {props.model ?? autoLabel}
                 </button>
               </div>
               {modelOpen ? (
@@ -288,7 +345,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                     disabled={props.modelBusy}
                     onChange={(e) => void props.onModelChange(e.target.value || null)}
                   >
-                    <option value="">{t("wakeBatch.auto")}</option>
+                    <option value="">{autoLabel}</option>
                     {props.model && !props.models.some((m) => m.modelId === props.model) ? (
                       <option value={props.model}>{props.model}</option>
                     ) : null}
@@ -469,7 +526,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                               accountIds: [
                                 ...new Set([
                                   ...draft.accountIds,
-                                  ...visibleAccounts.filter(canUseOpenAIAccountCredentials).map((a) => a.id),
+                                  ...visibleAccounts.filter((a) => a.ready).map((a) => a.id),
                                 ]),
                               ],
                             })
@@ -484,25 +541,24 @@ export function AccountWakeBatchesPanel(props: Props) {
                       <div className="wake-account-list wake-picker-list">
                         {visibleAccounts.map((a) => {
                           const selected = draft.accountIds.includes(a.id);
-                          const ready = canUseOpenAIAccountCredentials(a);
                           const times = assignments(a.id);
                           return (
                             <label key={a.id} className={`wake-account-row ${selected ? "is-checked" : ""}`}>
                               <input
                                 type="checkbox"
                                 checked={selected}
-                                disabled={!ready && !selected}
+                                disabled={!a.ready && !selected}
                                 onChange={() => toggleAccount(a.id)}
                               />
                               <span className="wake-account-avatar">{a.name.slice(0, 1).toUpperCase()}</span>
                               <span className="wake-account-copy">
                                 <strong>{a.name}</strong>
                                 <small>
-                                  {!ready
+                                  {!a.ready
                                     ? t("wakeBatch.loginNeeded")
                                     : times.length
                                       ? t("wakeBatch.assigned", { times: times.join("、") })
-                                      : (a.email ?? a.quota?.planType ?? "ChatGPT")}
+                                      : (a.subtitle ?? props.defaultSubtitle)}
                                 </small>
                               </span>
                               {selected ? <Check size={14} className="wake-check-mark" /> : null}
@@ -600,7 +656,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                                   {item.error ?? t("wakeBatch.quotaWarning", { error: item.quotaError })}
                                 </small>
                               ) : (
-                                <small>{accountsById.get(item.accountId)?.email ?? "ChatGPT"}</small>
+                                <small>{accountsById.get(item.accountId)?.subtitle ?? props.defaultSubtitle}</small>
                               )}
                             </span>
                             <span className={`wake-item-status is-${item.status}`}>
@@ -626,9 +682,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                               type="button"
                               className="codex-action-secondary"
                               disabled={busy}
-                              onClick={() =>
-                                api && void operate(() => api.openAIAccountsWakeBatchesRun(active.id, true))
-                              }
+                              onClick={() => void runBatch(active.id, true)}
                             >
                               {t("wakeBatch.retry")}
                             </button>
@@ -637,9 +691,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                             type="button"
                             className="settings-primary-button"
                             disabled={busy || running}
-                            onClick={() =>
-                              api && void operate(() => api.openAIAccountsWakeBatchesRun(active.id))
-                            }
+                            onClick={() => void runBatch(active.id)}
                           >
                             {running ? <Loader2 size={14} className="mcp-spin" /> : <Zap size={14} />}
                             {t(running ? "wakeBatch.waking" : "wakeBatch.run")}

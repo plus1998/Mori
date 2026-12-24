@@ -7,6 +7,7 @@ import path from "node:path";
 import os from "node:os";
 import { startSocksToHttpBridge, type SocksHttpBridge } from "./socks-http-bridge";
 import type { AccountUsageRecord } from "./account-usage-store";
+import type { WakeModelPricing } from "../shared/account-wake-model";
 import type {
   OpenAIAccount as OpenAIAccountShared,
   OpenAIAccountCreateInput,
@@ -182,6 +183,7 @@ export class OpenAIAccountService {
     private readonly resolveSystemProxy?: SystemProxyResolver,
     private readonly onUsage?: (record:AccountUsageRecord,aggregate:boolean) => void,
     private readonly runAccountClient: typeof withIsolatedCodexAccountClient = withIsolatedCodexAccountClient,
+    private readonly resolveWakeModelPricing?: (modelId: string) => Promise<WakeModelPricing | null>,
   ) {
     this.accountsDir = path.join(userDataDir, "codex-accounts");
     this.mainCodexDir = path.join(userDataDir, "codex");
@@ -995,8 +997,13 @@ export class OpenAIAccountService {
           // Verify this account and renew expired credentials before spending any quota.
           await readCodexAccountQuota(client, refreshToken, expectedAccountId);
           try {
-            reply = await wakeCodexAccount(client, modelId,90_000,
-              this.onUsage ? {accountId,onUsage:this.onUsage} : undefined);
+            reply = await wakeCodexAccount(
+              client,
+              modelId,
+              90_000,
+              this.onUsage ? { accountId, onUsage: this.onUsage } : undefined,
+              this.resolveWakeModelPricing,
+            );
           } catch (error) {
             // Finish the independent quota read, then report the model failure
             // outside trackQuotaQuery so it cannot poison quota errors/backoff.

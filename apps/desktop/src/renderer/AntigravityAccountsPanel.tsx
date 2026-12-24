@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Copy, Eraser, Globe2, KeyRound, LifeBuoy, Link2, Loader2, LogOut, Mail, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Shield, ShieldCheck, Terminal, Trash2, X } from "lucide-react";
+import { ChevronDown, Copy, Eraser, Globe2, KeyRound, LifeBuoy, Link2, Loader2, LogOut, Mail, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Shield, ShieldCheck, Terminal, Trash2, X, Zap } from "lucide-react";
 import "./components/CodexExternalLoginDialog.css";
 import { AccountTerminalDialog } from "./components/AccountTerminalDialog";
+import { AccountWakeBatchesPanel, type WakeBatchAccountOption, type WakeBatchApi, type WakeBatchModelOption } from "./components/AccountWakeBatchesPanel";
+import { AccountWakeDialog, type AccountWakeDialogStatus } from "./components/AccountWakeDialog";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./components/LoginAccountEditor";
 import { AccountStatusPopover } from "./components/AccountStatusPopover";
 import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
@@ -12,6 +14,8 @@ import { isCloakBrowserReadyForAccount, useCloakBrowserState } from "./cloakbrow
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
+import { selectCheapestLatestWakeModel } from "../shared/account-wake-model";
+import { resolveAntigravityModelUnitPricing } from "../shared/antigravity-api-pricing";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import type { AntigravityAccountInput, AntigravityAccountQuota, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
@@ -41,6 +45,7 @@ export function AntigravityAccountsPanel({
   currentProjectPath?: string | undefined;
 }) {
   const { i18n, t } = useTranslation();
+  const eco = window.eco;
   const zh = i18n.language === "zh-CN";
   const [accounts, setAccounts] = useState<AntigravityAccountView[]>([]);
   const [quotas, setQuotas] = useState<Record<string, QuotaState>>({});
@@ -64,6 +69,18 @@ export function AntigravityAccountsPanel({
   const [succeeded, setSucceeded] = useState(false);
   const [authorizationUrl, setAuthorizationUrl] = useState<string>();
   const [linkCopied, setLinkCopied] = useState(false);
+  const wakingRef = useRef(false);
+  const wakeModelLoadedRef = useRef(false);
+  const wakeDialogModelsRequestedRef = useRef(new Set<string>());
+  const [wakeStatus, setWakeStatus] = useState<Record<string, AccountWakeDialogStatus>>({});
+  const [wakeModel, setWakeModel] = useState<string | null>(null);
+  const [wakeModelReady, setWakeModelReady] = useState(false);
+  const [wakeModelSaving, setWakeModelSaving] = useState(false);
+  const [wakeModelError, setWakeModelError] = useState("");
+  const [wakePanelOpen, setWakePanelOpen] = useState(false);
+  const [wakeDialogAccountId, setWakeDialogAccountId] = useState<string | null>(null);
+  const [wakeBatchModels, setWakeBatchModels] = useState<WakeBatchModelOption[]>([]);
+  const [wakeDialogModels, setWakeDialogModels] = useState<Record<string, WakeBatchModelOption[]>>({});
 
   const refresh = useCallback(async () => {
     if (!window.eco?.listAntigravityAccounts) return;
@@ -84,6 +101,176 @@ export function AntigravityAccountsPanel({
     });
   }, []);
   const report = useCallback((failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)), []);
+
+  useEffect(() => {
+    if (!eco || (!wakePanelOpen && !wakeDialogAccountId) || wakeModelLoadedRef.current) return;
+    wakeModelLoadedRef.current = true;
+    let cancelled = false;
+    void eco.antigravityAccountsGetWakeModel().then((modelId) => {
+      if (cancelled) return;
+      setWakeModel(modelId);
+      setWakeModelReady(true);
+    }).catch((failure) => {
+      wakeModelLoadedRef.current = false;
+      if (!cancelled) setWakeModelError(failure instanceof Error ? failure.message : String(failure));
+    });
+    return () => { cancelled = true; };
+  }, [eco, wakePanelOpen, wakeDialogAccountId]);
+
+  const wakeAccount = accounts.find((account) => account.id === wakeDialogAccountId);
+  const wakeAccountModelKey = wakeAccount ? quotaKey(wakeAccount) : undefined;
+
+  useEffect(() => {
+    if (!eco || !wakeDialogAccountId || !wakeAccountModelKey) return;
+    if (wakeDialogModelsRequestedRef.current.has(wakeAccountModelKey)) return;
+    wakeDialogModelsRequestedRef.current.add(wakeAccountModelKey);
+    let cancelled = false;
+    setWakeModelError("");
+    void eco.listAntigravityModels(wakeDialogAccountId).then((catalog) => {
+      if (cancelled) return;
+      const mapped = catalog.models.map((model) => ({
+        modelId: model.id,
+        displayName: model.displayName,
+      }));
+      setWakeDialogModels((previous) => ({ ...previous, [wakeAccountModelKey]: mapped }));
+    }).catch((failure) => {
+      wakeDialogModelsRequestedRef.current.delete(wakeAccountModelKey);
+      if (!cancelled) setWakeModelError(failure instanceof Error ? failure.message : String(failure));
+    });
+    return () => { cancelled = true; };
+  }, [eco, wakeDialogAccountId, wakeAccountModelKey]);
+
+  useEffect(() => {
+    if (!eco || !wakePanelOpen) return;
+    let cancelled = false;
+    void (async () => {
+      const cached = await eco.listCachedAntigravityWakeModels();
+      if (cancelled) return;
+      if (cached.length > 0) {
+        setWakeBatchModels(cached.map((model) => ({
+          modelId: model.id,
+          displayName: model.displayName,
+        })));
+        return;
+      }
+      const firstConnected = accounts.find((account) => account.connected);
+      if (!available || !firstConnected) return;
+      const catalog = await eco.listAntigravityModels(firstConnected.id);
+      if (cancelled) return;
+      setWakeBatchModels(catalog.models.map((model) => ({
+        modelId: model.id,
+        displayName: model.displayName,
+      })));
+    })().catch((failure) => {
+      if (!cancelled) setWakeModelError(failure instanceof Error ? failure.message : String(failure));
+    });
+    return () => { cancelled = true; };
+  }, [eco, wakePanelOpen, accounts, available]);
+
+  async function handleWakeModelChange(modelId: string | null) {
+    if (!eco || wakeModelSaving) return;
+    setWakeModelSaving(true);
+    setWakeModelError("");
+    try {
+      await eco.antigravityAccountsSetWakeModel(modelId);
+      setWakeModel(modelId);
+    } catch (failure) {
+      setWakeModelError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setWakeModelSaving(false);
+    }
+  }
+
+  async function handleWake(accountId: string) {
+    if (!eco || wakingRef.current) return;
+    wakingRef.current = true;
+    setBusy(true);
+    setMenu(undefined);
+    setWakeStatus((previous) => ({
+      ...previous,
+      [accountId]: { phase: "waking", message: t("settings.openaiAccounts.waking") },
+    }));
+    try {
+      const result = await eco.antigravityAccountsWake(accountId);
+      setWakeStatus((previous) => ({
+        ...previous,
+        [accountId]: {
+          phase: "done",
+          message: result.quotaError
+            ? t("settings.openaiAccounts.wokeQuotaFailed", { message: result.quotaError })
+            : t("settings.openaiAccounts.woke"),
+          reply: result.reply,
+        },
+      }));
+      await refresh();
+    } catch (failure) {
+      setWakeStatus((previous) => ({
+        ...previous,
+        [accountId]: {
+          phase: "error",
+          message: t("settings.openaiAccounts.wakeFailed", {
+            message: failure instanceof Error ? failure.message : String(failure),
+          }),
+        },
+      }));
+    } finally {
+      wakingRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  const wakeBatchAccounts = useMemo<WakeBatchAccountOption[]>(
+    () =>
+      accounts.map((account) => ({
+        id: account.id,
+        name: account.name,
+        subtitle: account.email,
+        searchText: `${account.name} ${account.email ?? ""}`,
+        ready: available && account.connected,
+      })),
+    [accounts, available],
+  );
+  const wakeBatchApi = useMemo<WakeBatchApi | null>(
+    () =>
+      eco
+        ? {
+            list: () => eco.antigravityAccountsWakeBatchesList(),
+            save: (input) => eco.antigravityAccountsWakeBatchesSave(input),
+            remove: (id, expectedRevision) =>
+              eco.antigravityAccountsWakeBatchesRemove(id, expectedRevision),
+            run: (id, retry) => eco.antigravityAccountsWakeBatchesRun(id, retry),
+          }
+        : null,
+    [eco],
+  );
+  const handleWakeBatchSettled = useCallback(() => {
+    void refresh().catch(report);
+  }, [refresh, report]);
+  const defaultBatchWakeModel = useMemo(
+    () =>
+      selectCheapestLatestWakeModel(
+        wakeBatchModels.map((model) => ({
+          modelId: model.modelId,
+          pricing: resolveAntigravityModelUnitPricing(model.modelId),
+        })),
+      ),
+    [wakeBatchModels],
+  );
+  const activeDialogModels = useMemo(
+    () => (wakeAccountModelKey ? (wakeDialogModels[wakeAccountModelKey] ?? []) : []),
+    [wakeAccountModelKey, wakeDialogModels],
+  );
+  const defaultDialogWakeModel = useMemo(
+    () =>
+      selectCheapestLatestWakeModel(
+        activeDialogModels.map((model) => ({
+          modelId: model.modelId,
+          pricing: resolveAntigravityModelUnitPricing(model.modelId),
+        })),
+      ),
+    [activeDialogModels],
+  );
+  const currentWakeStatus = wakeDialogAccountId ? wakeStatus[wakeDialogAccountId] : undefined;
 
   const refreshQuota = useCallback(async (account: AntigravityAccountView, force: boolean) => {
     if (!window.eco?.queryAntigravityAccountQuota) return;
@@ -270,12 +457,34 @@ export function AntigravityAccountsPanel({
       <div className="codex-accounts-hero">
         <div className="codex-accounts-heading"><h2>Antigravity</h2></div>
         <div className="codex-account-header-actions">
+          <button type="button" className="codex-action-secondary" disabled={locked} onClick={() => { setWakeModelError(""); setWakePanelOpen(true); }}>
+            <Zap size={14} />
+            {t("wakeBatch.title")}
+          </button>
           <button type="button" className="settings-primary-button" disabled={locked} onClick={() => openEditor()}>
             <Plus size={15} />
             {t("settings.openaiAccounts.addAccount")}
           </button>
         </div>
       </div>
+      {wakePanelOpen && wakeBatchApi ? (
+        <AccountWakeBatchesPanel
+          eyebrow="ANTIGRAVITY ACCOUNTS"
+          defaultSubtitle="Antigravity"
+          accounts={wakeBatchAccounts}
+          model={wakeModel}
+          defaultModelId={defaultBatchWakeModel}
+          models={wakeBatchModels}
+          modelBusy={wakeModelSaving || !wakeModelReady}
+          modelError={wakeModelError}
+          onModelChange={handleWakeModelChange}
+          api={wakeBatchApi}
+          hideTrigger
+          open={wakePanelOpen}
+          onOpenChange={setWakePanelOpen}
+          onRunSettled={handleWakeBatchSettled}
+        />
+      ) : null}
       {!available && <div className="codex-account-sync-error" role="status">{zh ? "使用 CLI 前请先安装 Antigravity CLI（agy），然后重新打开此页面。" : "To use the CLI, install Antigravity CLI (agy) and reopen this page."}</div>}
       {!editor && !externalAccount && !signOut && error && <div className="codex-account-sync-error" role="alert">{error}</div>}
       {!loading && (
@@ -493,6 +702,20 @@ export function AntigravityAccountsPanel({
                               <Pencil size={14} />{t("settings.openaiAccounts.editAccount")}
                             </button>
                             <button type="button" role="menuitem" className="codex-account-actions-menu-item"
+                              disabled={!available || locked || !account.connected}
+                              title={t("settings.openaiAccounts.wakeHint")}
+                              onClick={() => {
+                                setWakeModelError("");
+                                setWakeStatus((previous) => {
+                                  const next = { ...previous };
+                                  delete next[account.id];
+                                  return next;
+                                });
+                                setWakeDialogAccountId(account.id);
+                              }}>
+                              <Zap size={14} />{t("settings.openaiAccounts.wake")}
+                            </button>
+                            <button type="button" role="menuitem" className="codex-account-actions-menu-item"
                               onClick={() => setClearBrowserAccount(account)}>
                               <Eraser size={14} />{t("settings.openaiAccounts.clearBrowserCache")}
                             </button>
@@ -560,6 +783,24 @@ export function AntigravityAccountsPanel({
           })}
         </div>
       )}
+      <AccountWakeDialog
+        open={Boolean(wakeAccount)}
+        accountName={wakeAccount?.name ?? ""}
+        canWake={Boolean(wakeAccount && available && wakeAccount.connected)}
+        busy={busy}
+        wakeModel={wakeModel}
+        wakeModelReady={wakeModelReady}
+        wakeModelSaving={wakeModelSaving}
+        wakeModelError={wakeModelError}
+        wakeModels={activeDialogModels}
+        defaultWakeModel={defaultDialogWakeModel}
+        status={currentWakeStatus}
+        onModelChange={handleWakeModelChange}
+        onWake={() => {
+          if (wakeAccount) return handleWake(wakeAccount.id);
+        }}
+        onClose={() => setWakeDialogAccountId(null)}
+      />
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="antigravity" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(report)} />}
       {cloakSetup && (

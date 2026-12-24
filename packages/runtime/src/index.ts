@@ -607,6 +607,7 @@ export {
   type SdkModelUsageBilling,
   shortenModelId,
 } from "./usage";
+export { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 export * from "./windows-job-object.js";
 
 export { globalPiBashTaskRegistry, type PiBashTask } from "./pi-bash-tasks.js";

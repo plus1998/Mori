@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import type { CodexQuotaClient } from "../src/main/codex-account-quota";
-import { wakeCodexAccount } from "../src/main/codex-account-wake";
+import { wakeCodexAccount, type WakeModelPricingResolver } from "../src/main/codex-account-wake";
 import { latestLunaModelId } from "../src/shared/codex-wake-model";
+
+const defaultPricing = (table: Record<string, { input: number; output: number }> = {
+  "gpt-6.1-sol": { input: 2, output: 10 },
+  "gpt-5.6-luna": { input: 0.5, output: 2 },
+  "gpt-6-luna": { input: 0.5, output: 2 },
+}): WakeModelPricingResolver => (modelId) => table[modelId] ?? null;
 
 function fixture(
   options: {
@@ -59,7 +65,7 @@ function fixture(
 
 test("wake sends exactly hi on an ephemeral official-provider thread and waits for a reply", async () => {
   const { client, calls, removed } = fixture();
-  expect(await wakeCodexAccount(client)).toBe("Hello!");
+  expect(await wakeCodexAccount(client, null, 90_000, undefined, defaultPricing())).toBe("Hello!");
   expect(calls.find((entry) => entry.method === "thread/start")?.params).toMatchObject({
     ephemeral: true,
     modelProvider: "openai",
@@ -75,8 +81,28 @@ test("wake sends exactly hi on an ephemeral official-provider thread and waits f
   expect(removed()).toBe(true);
 });
 
+test("automatic selection chooses the cheapest priced model even outside the Luna family", async () => {
+  const { client, calls } = fixture();
+  expect(
+    await wakeCodexAccount(
+      client,
+      null,
+      90_000,
+      undefined,
+      defaultPricing({
+        "gpt-6.1-sol": { input: 0.25, output: 1 },
+        "gpt-5.6-luna": { input: 0.5, output: 2 },
+        "gpt-6-luna": { input: 0.5, output: 2 },
+      }),
+    ),
+  ).toBe("Hello!");
+  expect(calls.find((entry) => entry.method === "thread/start")?.params).toMatchObject({
+    model: "gpt-6.1-sol",
+  });
+});
+
 test("a completion before turn/start resolves is retained", async () => {
-  expect(await wakeCodexAccount(fixture({ early: true }).client)).toBe("Hello!");
+  expect(await wakeCodexAccount(fixture({ early: true }).client, null, 90_000, undefined, defaultPricing())).toBe("Hello!");
 });
 
 test("wake records usage against the explicitly selected account and deduplicates notifications", async () => {
@@ -101,7 +127,7 @@ test("latest Luna compares version numbers and excludes other model families and
   expect(latestLunaModelId(["gpt-6.1-sol"])).toBeUndefined();
 });
 
-test("automatic Luna discovery reads all catalog pages", async () => {
+test("automatic discovery reads all catalog pages and supports pricing resolver on options", async () => {
   const { client, calls } = fixture();
   const original = client.request.bind(client);
   client.request = async <T>(method: string, params?: unknown): Promise<T> => {
@@ -111,26 +137,36 @@ test("automatic Luna discovery reads all catalog pages", async () => {
       ? { data: [{ model: "gpt-6-luna" }], nextCursor: null }
       : { data: [{ model: "gpt-5.6-luna" }], nextCursor: "page-2" }) as T;
   };
-  expect(await wakeCodexAccount(client)).toBe("Hello!");
+  expect(
+    await wakeCodexAccount(client, null, 90_000, {
+      accountId: "acct",
+      onUsage: () => {},
+      resolveModelPricing: defaultPricing(),
+    }),
+  ).toBe("Hello!");
   expect(calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "gpt-6-luna" });
   expect(calls.filter((call) => call.method === "model/list")).toHaveLength(2);
 });
 
 test("failed or empty replies never report wake success", async () => {
-  await expect(wakeCodexAccount(fixture({ status: "failed" }).client)).rejects.toThrow("quota exhausted");
-  await expect(wakeCodexAccount(fixture({ reply: "" }).client)).rejects.toThrow("未返回文本回复");
+  await expect(wakeCodexAccount(fixture({ status: "failed" }).client, null, 90_000, undefined, defaultPricing())).rejects.toThrow("quota exhausted");
+  await expect(wakeCodexAccount(fixture({ reply: "" }).client, null, 90_000, undefined, defaultPricing())).rejects.toThrow("未返回文本回复");
 });
 
 test("timeout interrupts the turn, detaches listeners and never retries hi", async () => {
   const { client, calls, removed } = fixture({ silent: true });
-  await expect(wakeCodexAccount(client, null, 10)).rejects.toThrow("唤醒超时");
+  await expect(wakeCodexAccount(client, null, 10, undefined, defaultPricing())).rejects.toThrow("唤醒超时");
   expect(calls.filter((entry) => entry.method === "turn/start")).toHaveLength(1);
   expect(calls.some((entry) => entry.method === "turn/interrupt")).toBe(true);
   expect(removed()).toBe(true);
 });
 
-test("missing Luna fails before sending a model request", async () => {
-  const { client, calls } = fixture({ noLuna: true });
-  await expect(wakeCodexAccount(client)).rejects.toThrow("没有 Luna 模型");
-  expect(calls.map((entry) => entry.method)).toEqual(["model/list"]);
+test("missing pricing resolver or unpriced catalog fails explicitly before sending a model request", async () => {
+  const missingResolver = fixture();
+  await expect(wakeCodexAccount(missingResolver.client)).rejects.toThrow("暂无已知价格模型");
+  expect(missingResolver.calls.map((entry) => entry.method)).toEqual(["model/list"]);
+
+  const unpriced = fixture({ noLuna: true });
+  await expect(wakeCodexAccount(unpriced.client, null, 90_000, undefined, () => null)).rejects.toThrow("暂无已知价格模型");
+  expect(unpriced.calls.map((entry) => entry.method)).toEqual(["model/list"]);
 });

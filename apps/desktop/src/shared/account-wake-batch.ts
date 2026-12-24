@@ -1,4 +1,9 @@
 export type AccountWakeRepeat = "daily" | "once";
+export interface AccountWakeResult {
+  reply: string;
+  /** A greeting succeeded even if the subsequent quota refresh failed. */
+  quotaError?: string;
+}
 export interface AccountWakeBatchInput {
   id?: string;
   expectedRevision?: number;

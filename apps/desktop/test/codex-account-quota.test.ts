@@ -579,7 +579,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   } else if (req.method === 'thread/unsubscribe') send(req.id, {});
 });
 `, { mode: 0o755 });
-  const service = new OpenAIAccountService(root, executable);
+  const service = new OpenAIAccountService(
+    root,
+    executable,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (modelId) => (modelId === "gpt-6-luna" ? { input: 0.5, output: 2 } : null),
+  );
   await service.initialize();
   cleanups.push(() => service.dispose());
   const active = await service.createAccount("Running");

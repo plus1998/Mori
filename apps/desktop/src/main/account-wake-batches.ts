@@ -3,16 +3,16 @@ import type {
   AccountWakeBatch,
   AccountWakeBatchInput,
   AccountWakeBatchState,
+  AccountWakeResult,
   AccountWakeRun,
 } from "../shared/account-wake-batch";
-import type { OpenAIAccountWakeResult } from "../shared/openai-account";
 import { nextScheduleTime } from "./schedule-time";
 
 interface Dependencies {
   load(): AccountWakeBatchState;
   save(state: AccountWakeBatchState): void;
   accounts(): { id: string; name: string }[];
-  wake(id: string): Promise<OpenAIAccountWakeResult>;
+  wake(id: string): Promise<AccountWakeResult>;
   changed?(): void;
   clock?(): number;
 }

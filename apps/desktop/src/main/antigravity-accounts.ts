@@ -1,7 +1,17 @@
 import { canReuseDispatchQuota } from "./dispatch-quota-refresh";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +24,7 @@ import {
   killChildProcessTree,
   parseAcpModelConfig,
   parseAcpThoughtLevelConfig,
+  resolveAcpPermissionReject,
   spawnManagedProcess,
   wrapForWindowsShellScript,
 } from "@eco/runtime";
@@ -35,6 +46,10 @@ import {
   parseAntigravityQuota,
   parseCachedAntigravityQuota,
 } from "./antigravity-quota";
+import type { AccountWakeBatchState, AccountWakeResult } from "../shared/account-wake-batch";
+import { AccountWakeBatches } from "./account-wake-batches";
+import type { AccountUsageRecord } from "./account-usage-store";
+import { wakeAntigravityAccount } from "./antigravity-account-wake";
 import { readCliVersionOutputAsync } from "./packaged-runtime-executables";
 
 export interface AntigravitySecretCodec {
@@ -371,6 +386,8 @@ export class AntigravityAccounts {
   private readonly catalogRefreshes = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogCache = new Map<string, AntigravityModelCatalog>();
   private readonly profileNameCache = new Map<string, string>();
+  private readonly wakeRequests = new Map<string, Promise<AccountWakeResult>>();
+  private wakeBatchesInstance: AccountWakeBatches | undefined;
 
   constructor(
     private readonly root: string,
@@ -386,7 +403,196 @@ export class AntigravityAccounts {
     ) => Promise<{ close: () => Promise<void> }>,
     private readonly secretCodec?: AntigravitySecretCodec,
     private readonly queryWarmAcpUsage?: (accountId: string, loginGeneration: string) => Promise<string | undefined>,
+    private readonly onUsage?: (record: AccountUsageRecord, aggregate: boolean) => void,
+    private readonly onWakeBatchesChanged?: () => void,
   ) {}
+
+  private writeJsonAtomicSync(fileName: string, value: unknown): void {
+    mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    const target = path.join(this.root, fileName);
+    const temp = path.join(this.root, `.${fileName}.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temp, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+      renameSync(temp, target);
+    } catch (error) {
+      rmSync(temp, { force: true });
+      throw error;
+    }
+  }
+
+  getWakeModel(): string | null {
+    const file = path.join(this.root, "wake-model.json");
+    let raw: string;
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Antigravity 唤醒模型配置无效。");
+    }
+    const modelId = (parsed as { modelId?: unknown }).modelId;
+    if (modelId === null || modelId === undefined || modelId === "") return null;
+    if (typeof modelId !== "string") {
+      throw new Error("Antigravity 唤醒模型配置无效。");
+    }
+    const trimmed = modelId.trim();
+    return trimmed || null;
+  }
+
+  setWakeModel(modelId: string | null): void {
+    if (modelId !== null && (typeof modelId !== "string" || !modelId.trim())) {
+      throw new Error("唤醒模型不能为空。");
+    }
+    this.writeJsonAtomicSync("wake-model.json", {
+      modelId: modelId === null ? null : modelId.trim(),
+    });
+  }
+
+  private loadWakeBatches(): AccountWakeBatchState {
+    const file = path.join(this.root, "wake-batches.json");
+    let raw: string;
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { version: 1, batches: [] };
+      }
+      throw error;
+    }
+    return JSON.parse(raw) as AccountWakeBatchState;
+  }
+
+  private saveWakeBatches(state: AccountWakeBatchState): void {
+    this.writeJsonAtomicSync("wake-batches.json", state);
+  }
+
+  private listWakeBatchAccountsSync(): { id: string; name: string }[] {
+    let entries;
+    try {
+      entries = readdirSync(this.root, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return entries
+      .filter((entry) => entry.isDirectory() && ACCOUNT_ID.test(entry.name))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(({ name: id }) => {
+        const dir = path.join(this.root, id);
+        let rawProfile: string | undefined;
+        try {
+          rawProfile = readFileSync(path.join(dir, "profile.json"), "utf8");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        const stored =
+          rawProfile !== undefined
+            ? this.parseStoredProfile(JSON.parse(rawProfile))
+            : { name: readFileSync(path.join(dir, "name"), "utf8") };
+        return { id, name: stored.name.trim() || id };
+      });
+  }
+
+  get wakeBatches(): AccountWakeBatches {
+    if (!this.wakeBatchesInstance) {
+      this.wakeBatchesInstance = new AccountWakeBatches({
+        load: () => this.loadWakeBatches(),
+        save: (state) => this.saveWakeBatches(state),
+        accounts: () => this.listWakeBatchAccountsSync(),
+        wake: (id) => this.wakeAccount(id),
+        changed: () => this.onWakeBatchesChanged?.(),
+      });
+    }
+    return this.wakeBatchesInstance;
+  }
+
+  startWakeBatches(): void {
+    this.wakeBatches.start();
+  }
+
+  async stopWakeBatches(): Promise<void> {
+    await this.wakeBatchesInstance?.stop();
+    await Promise.allSettled([...this.wakeRequests.values()]);
+  }
+
+  wakeAccount(id: string): Promise<AccountWakeResult> {
+    if (!isAntigravityAccountId(id)) {
+      return Promise.reject(new Error("Antigravity account ID is invalid."));
+    }
+    const existing = this.wakeRequests.get(id);
+    if (existing) return existing;
+
+    const work = (async (): Promise<AccountWakeResult> => {
+      const generation = await this.assertReady(id);
+      const profile = await this.profile(id);
+      const proxyEnv = (await this.proxyRoute(id)).env;
+      if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
+        throw new Error("Could not configure this Antigravity account’s manual proxy.");
+      }
+      const launch = await this.runtime(id, proxyEnv, generation);
+      const selectedModelId = this.getWakeModel();
+      const woke = await this.withConnection(
+        launch,
+        (peer, client, init) =>
+          wakeAntigravityAccount({
+            client,
+            peer,
+            init,
+            workspace: launch.workspace,
+            selectedModelId,
+            ...(this.onUsage ? { accounting: { accountId: id, onUsage: this.onUsage } } : {}),
+          }),
+        undefined,
+        { rejectPermissions: true },
+      );
+
+      await this.deleteSession(id, generation, woke.sessionId).catch((error) => {
+        console.error("[antigravity-wake] Cleanup failed:", error);
+      });
+
+      try {
+        await this.queryQuota(id, true, generation);
+      } catch (error) {
+        return {
+          reply: woke.reply,
+          quotaError: error instanceof Error ? error.message : String(error),
+        };
+      }
+      return { reply: woke.reply };
+    })();
+
+    this.wakeRequests.set(id, work);
+    void work.finally(() => this.wakeRequests.delete(id)).catch(() => undefined);
+    return work;
+  }
+
+  /** Collect deduplicated models from connected accounts' local disk caches without launching CLI. */
+  async listCachedWakeModels(): Promise<{ id: string; displayName: string }[]> {
+    const accounts = await this.list();
+    const seen = new Map<string, string>();
+    for (const account of accounts) {
+      if (!account.connected || !account.loginGeneration) continue;
+      const cacheFile = this.modelCatalogCacheFile(account.id, account.loginGeneration);
+      let cached: AntigravityModelCatalog | undefined;
+      try {
+        cached = this.catalogCache.get(cacheFile) ?? await this.readModelCatalogCache(cacheFile);
+      } catch {
+        continue;
+      }
+      if (!cached) continue;
+      for (const model of cached.models) {
+        const modelId = model.id.trim();
+        if (!modelId || seen.has(modelId)) continue;
+        seen.set(modelId, model.displayName?.trim() || modelId);
+      }
+    }
+    return [...seen.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))
+      .map(([id, displayName]) => ({ id, displayName }));
+  }
 
   private accountDir(id: unknown): string {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
@@ -1351,6 +1557,7 @@ export class AntigravityAccounts {
     launch: Awaited<ReturnType<AntigravityAccounts["launch"]>>,
     cb: (peer: AcpJsonRpcPeer, client: AcpClient, init: Awaited<ReturnType<AcpClient["initialize"]>>) => Promise<T>,
     signal?: AbortSignal,
+    options?: { rejectPermissions?: boolean },
   ): Promise<T> {
     signal?.throwIfAborted();
     const target = wrapForWindowsShellScript(launch.executable, launch.args);
@@ -1374,7 +1581,16 @@ export class AntigravityAccounts {
     child.stdin!.on("error", cancel);
     child.once("error", cancel);
     child.once("exit", cancel);
-    const client = new AcpClient({ peer, clientInfo: { name: "Mori", version: "1" } });
+    const client = new AcpClient({
+      peer,
+      clientInfo: { name: "Mori", version: "1" },
+      ...(options?.rejectPermissions
+        ? {
+            onRequestPermission: async (req) =>
+              resolveAcpPermissionReject(req) ?? { outcome: { outcome: "cancelled" } },
+          }
+        : {}),
+    });
     try {
       const init = await client.initialize();
       await launch.verifyStorage(peer);

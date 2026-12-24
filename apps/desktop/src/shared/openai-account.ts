@@ -1,3 +1,5 @@
+import type { AccountWakeResult } from "./account-wake-batch";
+
 export interface OpenAIAccountProfile {
   email?: string;
   password?: string;
@@ -70,11 +72,7 @@ export interface OpenAIAccountQuotaRefreshState {
 
 export type CodexQuotaResetOutcome = "reset" | "alreadyRedeemed" | "nothingToReset" | "noCredit";
 
-export interface OpenAIAccountWakeResult {
-  reply: string;
-  /** A greeting succeeded even if the subsequent quota refresh failed. */
-  quotaError?: string;
-}
+export type OpenAIAccountWakeResult = AccountWakeResult;
 
 /** The image_gen balance queried by chatgpt2api, not a verified Codex-only balance. */
 export interface OpenAIAccountImageQuota {

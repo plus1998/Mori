@@ -686,6 +686,30 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.antigravityQuotaChanged, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.antigravityQuotaChanged, listener);
   },
+  antigravityAccountsWake(accountId: string): Promise<import("../shared/account-wake-batch").AccountWakeResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWake, { accountId });
+  },
+  antigravityAccountsWakeBatchesList(): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesList);
+  },
+  antigravityAccountsWakeBatchesSave(input: import("../shared/account-wake-batch").AccountWakeBatchInput): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesSave, input);
+  },
+  antigravityAccountsWakeBatchesRemove(id: string, expectedRevision: number): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesRemove, { id, expectedRevision });
+  },
+  antigravityAccountsWakeBatchesRun(id: string, retry = false): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesRun, { id, retry });
+  },
+  antigravityAccountsGetWakeModel(): Promise<string | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsGetWakeModel);
+  },
+  antigravityAccountsSetWakeModel(modelId: string | null): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsSetWakeModel, { modelId });
+  },
+  listCachedAntigravityWakeModels(): Promise<{ id: string; displayName: string }[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityCachedWakeModelsList);
+  },
   saveAntigravityAccount(input: import("../shared/ipc").AntigravityAccountInput): Promise<import("../shared/ipc").AntigravityAccount> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountSave, input);
   },

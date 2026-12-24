@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModelCostRates, ParsedUsage } from "@eco/runtime";
+import type { WakeModelPricing } from "../shared/account-wake-model";
 import type {
   CodexApiPricing,
   CodexCatalogModelOrigin,
@@ -53,6 +54,7 @@ export class AccountModelCatalogService {
   private readonly now: () => number;
   private document: AccountModelCatalogDocument | undefined;
   private loading: Promise<AccountModelCatalogDocument> | undefined;
+  private pricingLoading: Promise<Record<string, CodexApiPricing>> | undefined;
   private readonly fetchingByKey = new Map<string, Promise<void>>();
   private persistChain: Promise<void> = Promise.resolve();
 
@@ -103,6 +105,36 @@ export class AccountModelCatalogService {
   ): Promise<ModelCostRates | null> {
     const document = await this.ensureDocument();
     return resolveOpenAiApiRates(document.pricing[modelId.trim()], usage, isAggregate);
+  }
+
+  /**
+   * Ensure official API pricing has been fetched and cached at least once.
+   * Returns cached pricing immediately when non-empty; throws on fetch/parse failure.
+   */
+  async ensurePricingLoaded(): Promise<Record<string, CodexApiPricing>> {
+    const document = await this.ensureDocument();
+    if (Object.keys(document.pricing).length > 0) {
+      return structuredClone(document.pricing);
+    }
+    if (!this.pricingLoading) {
+      this.pricingLoading = this.fetchPricingOnly(document).finally(() => {
+        this.pricingLoading = undefined;
+      });
+    }
+    return this.pricingLoading;
+  }
+
+  /** Read short-context input/output pricing for wake model selection, loading once if uncached. */
+  async resolveShortContextPricing(modelId: string): Promise<WakeModelPricing | null> {
+    const trimmed = modelId.trim();
+    if (!trimmed) return null;
+    const pricing = await this.ensurePricingLoaded();
+    const entry = pricing[trimmed];
+    if (!entry) return null;
+    return {
+      input: entry.shortContext.input,
+      output: entry.shortContext.output,
+    };
   }
 
   /** Force a network refresh. Throws when the catalog cannot be fetched or parsed. */
@@ -273,6 +305,36 @@ export class AccountModelCatalogService {
       await request;
     } finally {
       if (this.fetchingByKey.get(key) === request) this.fetchingByKey.delete(key);
+    }
+  }
+
+  private async fetchPricingOnly(document: AccountModelCatalogDocument): Promise<Record<string, CodexApiPricing>> {
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs);
+    try {
+      const response = await fetchImpl(this.pricingSourceUrl, {
+        headers: { accept: "text/markdown" },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`官方 API 价格获取失败：HTTP ${response.status}`);
+      }
+      const pricingMarkdown = await response.text();
+      const pricing = parseOpenAiApiPricing(pricingMarkdown);
+      const fetchedAt = this.now();
+      await this.serializePersist(async () => {
+        const refreshed: AccountModelCatalogDocument = {
+          ...document,
+          pricing,
+          pricingFetchedAt: fetchedAt,
+        };
+        await this.persist(refreshed);
+        Object.assign(document, refreshed);
+      });
+      return structuredClone(document.pricing);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

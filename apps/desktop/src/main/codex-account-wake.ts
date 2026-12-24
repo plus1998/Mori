@@ -1,9 +1,16 @@
 import { startCodexThreadSerially } from "@eco/runtime/codex-app-server-driver";
 import type { CodexQuotaClient } from "./codex-account-quota";
-import { latestLunaModelId } from "../shared/codex-wake-model";
+import {
+  selectCheapestLatestWakeModel,
+  type WakeModelPricing,
+} from "../shared/account-wake-model";
 import { parseCodexThreadTokenUsage } from "@eco/runtime";
 import { CodexAccountUsageTracker } from "./codex-account-usage-tracker";
 import type { AccountUsageRecord } from "./account-usage-store";
+
+export type WakeModelPricingResolver = (
+  modelId: string,
+) => Promise<WakeModelPricing | null> | WakeModelPricing | null;
 
 interface WakeTurn {
   id: string;
@@ -17,7 +24,12 @@ export async function wakeCodexAccount(
   client: CodexQuotaClient,
   selectedModelId: string | null = null,
   timeoutMs = 90_000,
-  accounting?: { accountId: string; onUsage: (record: AccountUsageRecord, aggregate: boolean) => void },
+  accounting?: {
+    accountId: string;
+    onUsage: (record: AccountUsageRecord, aggregate: boolean) => void;
+    resolveModelPricing?: WakeModelPricingResolver;
+  },
+  resolveModelPricing?: WakeModelPricingResolver,
 ): Promise<string> {
   if (!client.addNotificationHandler) throw new Error("Codex 客户端不支持接收唤醒回复。");
   let model = selectedModelId?.trim();
@@ -32,8 +44,19 @@ export async function wakeCodexAccount(
       modelIds.push(...page.data.map((entry) => entry.model));
       cursor = page.nextCursor ?? null;
     } while (cursor);
-    model = latestLunaModelId(modelIds);
-    if (!model) throw new Error("Codex 模型目录中没有 Luna 模型，请在账号页设置唤醒模型。");
+    const pricingResolver = resolveModelPricing ?? accounting?.resolveModelPricing;
+    if (!pricingResolver) {
+      throw new Error("Codex 可用模型中暂无已知价格模型，请先刷新模型目录或手动设置唤醒模型。");
+    }
+    const uniqueModelIds = [...new Set(modelIds.map((id) => id.trim()).filter(Boolean))];
+    const candidates = [];
+    for (const id of uniqueModelIds) {
+      candidates.push({ modelId: id, pricing: await pricingResolver(id) });
+    }
+    model = selectCheapestLatestWakeModel(candidates);
+    if (!model) {
+      throw new Error("Codex 可用模型中暂无已知价格模型，请先刷新模型目录或手动设置唤醒模型。");
+    }
   }
   const started = await startCodexThreadSerially(client, () =>
     client.request<{ thread: { id: string } }>(

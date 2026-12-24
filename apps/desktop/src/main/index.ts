@@ -1983,6 +1983,7 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   },
   antigravitySecretCodec,
   (accountId, loginGeneration) => queryAntigravityUsageViaActiveAcp(accountId, loginGeneration),
+  (record, aggregate) => recordAccountUsage(record, aggregate),
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
 
@@ -2231,7 +2232,11 @@ const getOpenAIAccountService = async () => {
         for (const window of BrowserWindow.getAllWindows()) {
           if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.openAIAccountsChanged, {});
         }
-      }, resolveSystemProxyUrl,recordAccountUsage);
+      }, resolveSystemProxyUrl, recordAccountUsage, undefined, async (modelId) => {
+        const catalog = getCodexModelCatalogService();
+        await catalog.ensurePricingLoaded();
+        return catalog.resolveShortContextPricing(modelId);
+      });
       await service.initialize({
         startBackground: false,
         readSubscription: async (account, accessToken, chatgptAccountId) => {
@@ -5692,6 +5697,7 @@ installApplicationShutdownHook(
       await codexTerminalSessions.dispose();
       await openaiAccountService?.dispose();
       openaiAccountService = undefined;
+      await antigravityAccounts.stopWakeBatches();
     },
     stopAllAcpRuntimes,
     stopGlobalEcoGateway: () => stopGlobalEcoGateway(),
@@ -13566,6 +13572,7 @@ async function registerIpcHandlers(): Promise<void> {
   // Credentials were migrated before settings loaded; start scheduled work only
   // after the remaining application services are ready.
   openaiAccountService!.startBackgroundWork();
+  antigravityAccounts.startWakeBatches();
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsSharingGet, async () => {
     if (!codexAccountSharing) throw new Error("账号共享服务尚未初始化。");
@@ -14054,6 +14061,40 @@ async function registerIpcHandlers(): Promise<void> {
     }
     (await getOpenAIAccountService()).setWakeModel(payload.modelId as string | null);
   });
+
+  registerDesktopCommand(IPC_CHANNELS.antigravityAccountsWake, async (payload: unknown) => {
+    if (!isRecord(payload) || !isAntigravityAccountId(payload.accountId)) {
+      throw new Error("唤醒账号参数无效。");
+    }
+    return antigravityAccounts.wakeAccount(payload.accountId);
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityAccountsWakeBatchesList, async () =>
+    antigravityAccounts.wakeBatches.snapshot());
+  registerDesktopCommand(IPC_CHANNELS.antigravityAccountsWakeBatchesSave, async (payload: unknown) =>
+    antigravityAccounts.wakeBatches.save(payload as import("../shared/account-wake-batch").AccountWakeBatchInput));
+  registerDesktopCommand(IPC_CHANNELS.antigravityAccountsWakeBatchesRemove, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.id !== "string" || !Number.isSafeInteger(payload.expectedRevision)) {
+      throw new Error("唤醒批次参数无效。");
+    }
+    return antigravityAccounts.wakeBatches.remove(payload.id, payload.expectedRevision as number);
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityAccountsWakeBatchesRun, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.id !== "string" || typeof payload.retry !== "boolean") {
+      throw new Error("唤醒批次参数无效。");
+    }
+    return antigravityAccounts.wakeBatches.run(payload.id, payload.retry);
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityAccountsGetWakeModel, async () =>
+    antigravityAccounts.getWakeModel());
+  registerDesktopCommand(IPC_CHANNELS.antigravityAccountsSetWakeModel, async (payload: unknown) => {
+    if (!isRecord(payload) || (payload.modelId !== null &&
+      (typeof payload.modelId !== "string" || !payload.modelId.trim()))) {
+      throw new Error("唤醒模型参数无效。");
+    }
+    antigravityAccounts.setWakeModel(payload.modelId as string | null);
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityCachedWakeModelsList, async () =>
+    antigravityAccounts.listCachedWakeModels());
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsResetQuota, async (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.accountId !== "string" || !payload.accountId.trim() ||
