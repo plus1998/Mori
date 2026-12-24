@@ -1,6 +1,5 @@
 import { formatModelDisplayName } from "../shared/model-id";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
-import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
 import { withCodexLoginAccount } from "../shared/codex-auth-thread";
 import { Check, ChevronDown, CircleHelp, Search, Settings2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
@@ -15,6 +14,7 @@ import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
 import { FastModeIcon } from "./FastModeIcon";
 import { ComposerModelLabel, formatComposerModelName } from "./ComposerModelLabel";
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
+import { codexPickerQuotaEntries, ModelPickerAccountQuota } from "./ModelPickerAccountQuota";
 
 type Source = "login" | "oauth" | string;
 type PickerPurpose = "main" | "assistant" | "subagent" | "auxiliary" | "vision" | "approval";
@@ -763,42 +763,9 @@ export function ComposerMainModelPicker({
                 <span className="composer-main-model-picker-account-details">
                   <span className="composer-main-model-picker-account-name" title={account.name}>{account.name}</span>
                   {account.statusLabel ? <span className="composer-main-model-picker-account-status">{account.statusLabel}</span> : null}
-                  {source === "login" ? <span className="composer-main-model-picker-account-quota"
-                    title={account.quotaError || undefined}>
-                    {account.quotaError ? <span className="composer-main-model-picker-quota-error">{t("codexQuota.refreshFailed")}</span> : null}
-                    {account.quota && (account.quota.rateLimit.primaryWindow || account.quota.rateLimit.secondaryWindow)
-                      ? [account.quota.rateLimit.primaryWindow, account.quota.rateLimit.secondaryWindow]
-                        .filter((window) => window !== null)
-                        .map((window, index) => {
-                          const label = codexQuotaPeriod(window.limitWindowSeconds) === "month"
-                            ? t("settings.openaiAccounts.monthlyQuota")
-                            : codexQuotaPeriod(window.limitWindowSeconds) === "week"
-                              ? t("settings.openaiAccounts.weeklyQuota")
-                              : window.limitWindowSeconds > 0
-                              ? t("settings.openaiAccounts.windowHours", { count: window.limitWindowSeconds / 3_600 })
-                              : t("settings.openaiAccounts.quotaWindow");
-                          const remaining = Math.round(Math.max(0, Math.min(100, 100 - window.usedPercent)));
-                          const remainingText = t("codexSwitch.remaining", { percent: remaining });
-                          const resetAt = codexQuotaResetAt(window, account.quota!.fetchedAt);
-                          const resetText = resetAt === undefined
-                            ? t("settings.openaiAccounts.quotaResetUnknown")
-                            : resetAt <= Date.now()
-                              ? t("settings.openaiAccounts.quotaResetDueShort")
-                              : t("settings.openaiAccounts.quotaResetAtShort", { time: new Date(resetAt).toLocaleString(i18n.language, {
-                                month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-                              }) });
-                          return <span className="composer-main-model-picker-quota-window" key={index}>
-                            <span className="composer-main-model-picker-quota-heading"><span>{label}</span><span>{remaining}%</span></span>
-                            <span className={`composer-main-model-picker-quota-track${remaining <= 10 ? " is-limited" : remaining <= 20 ? " is-low" : ""}`}
-                              role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
-                              aria-valuenow={remaining} aria-valuetext={remainingText}>
-                              <span style={{ width: `${remaining}%` }} />
-                            </span>
-                            <span className="composer-main-model-picker-quota-reset" title={resetText}>{resetText}</span>
-                          </span>;
-                        })
-                      : t("settings.openaiAccounts.quotaIdle")}
-                  </span> : null}
+                  {source === "login" ? <ModelPickerAccountQuota
+                    entries={account.quota ? codexPickerQuotaEntries(account.quota, t) : []}
+                    error={account.quotaError} /> : null}
                 </span>{account.id === accountId ? <Check size={14} aria-hidden /> : null}
               </button>) : <p className="composer-main-model-picker-hint">{accountsLoading
                 ? t("composer.mainPicker.loading") : t("composer.mainPicker.noAccounts")}</p>}

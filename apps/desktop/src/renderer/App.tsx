@@ -15361,7 +15361,7 @@ function App() {
         loading={Boolean(composerAntigravityAccountId) && (antigravityCatalog?.loading ?? true)}
         {...(antigravityCatalogError ? { error: antigravityCatalogError } : {})}
         openRequest={modelPickerOpenRequest}
-        accounts={antigravityAccounts.map(account => ({ id: account.id, name: account.name, enabled: account.connected }))}
+        accounts={antigravityAccounts.map(account => ({ id: account.id, name: account.name, enabled: account.connected, antigravityQuota: account.quota, antigravityLoginGeneration: account.loginGeneration }))}
         selectedAccountId={composerAntigravityAccountId}
         accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
         onAccountChange={(nextAccountId) => {
