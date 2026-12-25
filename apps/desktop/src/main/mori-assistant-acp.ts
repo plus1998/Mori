@@ -10,6 +10,7 @@ import {
   type AcpMcpServer,
   type AcpProcessLaunch,
 } from "@eco/runtime";
+import type { AntigravityAccountQuota, GrokAccountQuota } from "../shared/ipc";
 import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../shared/mori-assistant";
 import {
   type AssistantSession,
@@ -29,14 +30,49 @@ export interface AssistantAgyBinding {
   model: string;
   thinkingLevel?: string;
 }
+export interface AssistantAgyAccountChoice {
+  accountId: string;
+  label: string;
+  connected: boolean;
+  loginGeneration?: string;
+  quota?: AntigravityAccountQuota;
+}
+
+export interface AssistantAgyQuotaResult {
+  status: "ok" | "unavailable" | "error";
+  source: "live" | "cache" | null;
+  quota?: AntigravityAccountQuota;
+  error?: string;
+}
+
+export interface AssistantGrokAccountChoice {
+  accountId: string;
+  label: string;
+  enabled: boolean;
+  authKind: "oauth" | "apiKey";
+  selectable: boolean;
+  quota?: GrokAccountQuota;
+}
+
+export interface AssistantGrokQuotaResult {
+  status: "ok" | "unavailable" | "error";
+  source: "live" | "cache" | null;
+  quota?: GrokAccountQuota;
+  error?: string;
+}
+
 export interface AssistantGrokAccess {
   env(accountId: string, version: string): Promise<NodeJS.ProcessEnv>;
   accountLabel?(accountId: string): string | undefined;
+  listAccounts?(): AssistantGrokAccountChoice[];
+  queryQuota?(accountId: string, source: "live" | "cache"): Promise<AssistantGrokQuotaResult>;
 }
 export interface AssistantAgyAccess {
   validate(binding: AssistantAgyBinding): Promise<void>;
   launch(binding: AssistantAgyBinding, colleagueHome?: string): Promise<AcpProcessLaunch>;
   accountLabel?(accountId: string): Promise<string | undefined>;
+  listAccounts?(): Promise<AssistantAgyAccountChoice[]>;
+  queryQuota?(accountId: string, source: "live" | "cache"): Promise<AssistantAgyQuotaResult>;
 }
 
 async function images(paths: string[]) {

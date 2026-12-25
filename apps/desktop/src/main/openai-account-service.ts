@@ -1203,10 +1203,17 @@ export class OpenAIAccountService {
     }), accounts);
   }
 
-  async queryAllAccountQuotasReadonly(source: "live" | "cache" = "live", signal?: AbortSignal) {
+  async queryAllAccountQuotasReadonly(
+    source: "live" | "cache" = "live",
+    signal?: AbortSignal,
+    accountIds?: ReadonlySet<string>,
+  ) {
     const store = this.getStore();
+    const accounts = accountIds
+      ? store.listReadonlyQuotaAccounts().filter((account) => accountIds.has(account.id))
+      : store.listReadonlyQuotaAccounts();
     return queryReadonlyAccountQuotas({
-      accounts: store.listReadonlyQuotaAccounts(), source,
+      accounts, source,
       ...(signal ? { signal } : {}),
       authUnchanged: (account) => store.readonlyQuotaAuthUnchanged(account.id, account.authJson),
       query: async (account) => {

@@ -823,6 +823,7 @@ export class MoriAssistantManager {
     service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
     service.resolveTaskDispatchDefaults = (projectPath, explicit) => operator.resolveDispatchDefaultsForProject(projectPath, explicit);
+    service.resolveTaskRecommendedPolicy = (projectPath) => operator.resolveRecommendedPolicyForProject(projectPath);
 
     if (profile.kind === "work") {
       service.workTracking = {

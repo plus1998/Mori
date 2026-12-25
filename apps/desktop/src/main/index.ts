@@ -12359,6 +12359,7 @@ async function registerIpcHandlers(): Promise<void> {
   });
   const sharedAssistantBaseDepsFactory = () => ({
     resolveRecommendedAccount,
+    quotaPools: () => quotaPoolStore.snapshot(),
     claudeExecutable: () => {
       if (!app.isPackaged) return undefined;
       const cli = resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() });
@@ -12374,6 +12375,42 @@ async function registerIpcHandlers(): Promise<void> {
         return route.env;
       },
       accountLabel: (id) => grokApiKeyStore.list().find(item => item.id === id)?.name?.trim() || undefined,
+      listAccounts: () =>
+        grokApiKeyStore.list().map((acc) => ({
+          accountId: acc.id,
+          label: acc.name || acc.id,
+          enabled: acc.enabled,
+          authKind: acc.oauthExpiresAt === undefined ? "apiKey" as const : "oauth" as const,
+          selectable: acc.enabled && acc.oauthExpiresAt !== 0,
+          ...(acc.quota ? { quota: acc.quota } : {}),
+        })),
+      queryQuota: async (id, source) => {
+        const acc = grokApiKeyStore.list().find((item) => item.id === id);
+        if (!acc) return { status: "error" as const, source: null, error: "未找到该 Grok 账号。" };
+        if (acc.oauthExpiresAt === undefined) {
+          return { status: "unavailable" as const, source: null, error: "API Key 账号不支持额度查询。" };
+        }
+        if (source === "cache") {
+          return acc.quota
+            ? { status: "ok" as const, source: "cache" as const, quota: acc.quota }
+            : { status: "unavailable" as const, source: null };
+        }
+        if (!acc.enabled) return { status: "error" as const, source: null, error: "该 Grok 账号未启用。" };
+        if (acc.oauthExpiresAt === 0) return { status: "error" as const, source: null, error: "该 Grok 账号需要重新登录。" };
+        try {
+          const result = await queryGrokQuota(id, "manual");
+          if (result.ok) return { status: "ok" as const, source: "live" as const, quota: result.quota };
+          return {
+            status: "error" as const,
+            source: null,
+            error: result.code === "quotaHttpError"
+              ? `Grok 额度请求失败 (HTTP ${result.status})`
+              : `Grok 额度查询失败 (${result.code})`,
+          };
+        } catch (error) {
+          return { status: "error" as const, source: null, error: errorMessage(error) };
+        }
+      },
     } satisfies import("./mori-assistant-acp").AssistantGrokAccess,
     assistantAgy: {
       validate: async ({ accountId, loginGeneration, model, thinkingLevel }) => {
@@ -12389,6 +12426,30 @@ async function registerIpcHandlers(): Promise<void> {
         return antigravityAccounts.runtime(accountId, route.env, loginGeneration, colleagueHome ? { colleagueHome } : { processPerSession: true });
       },
       accountLabel: (id) => antigravityAccounts.accountLabel(id),
+      listAccounts: async () =>
+        (await antigravityAccounts.list()).map((acc) => ({
+          accountId: acc.id,
+          label: acc.name || acc.id,
+          connected: acc.connected,
+          ...(acc.loginGeneration ? { loginGeneration: acc.loginGeneration } : {}),
+          ...(acc.quota ? { quota: acc.quota } : {}),
+        })),
+      queryQuota: async (id, source) => {
+        if (source === "cache") {
+          const acc = (await antigravityAccounts.list()).find((item) => item.id === id);
+          if (!acc) return { status: "error" as const, source: null, error: "未找到该 Antigravity 账号。" };
+          if (!acc.connected) return { status: "unavailable" as const, source: null, error: "账号未登录。" };
+          return acc.quota
+            ? { status: "ok" as const, source: "cache" as const, quota: acc.quota }
+            : { status: "unavailable" as const, source: null };
+        }
+        try {
+          const quota = await antigravityAccounts.queryQuota(id, true);
+          return { status: "ok" as const, source: "live" as const, quota };
+        } catch (error) {
+          return { status: "error" as const, source: null, error: errorMessage(error) };
+        }
+      },
     } satisfies import("./mori-assistant-acp").AssistantAgyAccess,
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,

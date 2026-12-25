@@ -980,6 +980,17 @@ export class OperatorHost {
     return this.cachedDispatchAccounts;
   }
 
+  resolveRecommendedPolicyForProject(projectPath: string): import("../shared/recommended-accounts").RecommendedAccountPolicy | undefined {
+    const policy = this.store.getPublishedPolicy().bundle;
+    const profile = projectPath ? this.store.getProjectProfile(projectPath) : undefined;
+    const defaults = policy.dispatchDefaults ?? DEFAULT_OPERATOR_DISPATCH_DEFAULTS;
+    try {
+      return dispatchRecommendation(defaults, profile);
+    } catch {
+      return undefined;
+    }
+  }
+
   async resolveDispatchDefaultsForProject(projectPath: string, explicit?: Partial<OperatorDispatchCandidate>) {
     const policy = this.store.getPublishedPolicy().bundle;
     const profile = projectPath ? this.store.getProjectProfile(projectPath) : undefined;

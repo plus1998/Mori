@@ -92,7 +92,17 @@ import {
   type ResolvedRecommendedAccount,
   type CurrentAccount,
 } from "./recommended-account-resolver";
-import type { RecommendedAccountPolicy } from "../shared/recommended-accounts";
+import type {
+  QuotaPoolProvider,
+  QuotaPoolsState,
+} from "../shared/quota-pool";
+import {
+  isRecommendableProvider,
+  RECOMMENDABLE_PROVIDERS,
+  type RecommendableProvider,
+  type RecommendedAccountPolicy,
+  recommendedProviderLabel,
+} from "../shared/recommended-accounts";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
 import {
   MORI_SKILL_TOOL_NAMES,
@@ -133,6 +143,7 @@ import {
   sanitizeVaultToolInput,
 } from "./mori-vault";
 import { type MoriVaultResolvedSecret, type MoriVaultSecretCodec, MoriVaultStore } from "./mori-vault-store";
+import type { OpenAIAccount } from "../shared/openai-account";
 import type { OpenAIAccountService } from "./openai-account-service";
 import { isPromptImageAttachmentRecord, isPromptImageContentRef, type PersistedPromptImage, type PromptImageFileStore } from "./prompt-image-file-store";
 import type { SchedulingStore } from "./scheduling-store";
@@ -345,9 +356,15 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   tool("mori_cancel_task", "停止用户指定的工作会话。不会删除历史。", { threadId: text }, ["threadId"]),
   tool(
     "mori_set_thread_account",
-    "为指定 Codex ChatGPT Login 工作会话保存 accountId，供下一轮使用。先查询账号列表，必要时查询额度。工具只保存选择，不会重跑任务。",
-    { threadId: text, accountId: text },
-    ["threadId", "accountId"],
+    "为指定工作会话切换下一轮使用的额度池账号（支持 Codex ChatGPT Login、Antigravity、Grok，跨提供商时原地切换 Harness 并保留上下文交接）。严格只允许额度池内账号。可直接传 provider + accountId（省略 provider 默认 codex）；当用户说「换一个」且未点名具体账号时，传 auto=true（可选 provider / modelId）由系统排除当前账号并按额度池自动挑选下一个可用账号。工具只保存切换，不会自动重跑任务。",
+    {
+      threadId: text,
+      provider: { type: "string", enum: ["codex", "antigravity", "grok"] },
+      accountId: text,
+      modelId: text,
+      auto: { type: "boolean" },
+    },
+    ["threadId"],
   ),
   tool(
     "mori_update_thread_model",
@@ -397,6 +414,7 @@ export interface MoriAssistantDeps {
   conversations: ConversationStore;
   imageStore?: PromptImageFileStore;
   accounts(): Promise<OpenAIAccountService>;
+  quotaPools?: () => QuotaPoolsState;
   assistantAgy?: AssistantAgyAccess;
   assistantGrok?: AssistantGrokAccess;
   resolveRecommendedAccount?: (
@@ -619,6 +637,7 @@ export class MoriAssistantService {
   };
   resolveTaskDispatchDefaults?: (projectPath: string, explicit: Partial<OperatorDispatchCandidate>) =>
     Promise<DispatchSelection>;
+  resolveTaskRecommendedPolicy?: (projectPath: string) => RecommendedAccountPolicy | undefined;
 
   get isWaitingForInput(): boolean {
     return Boolean(this.pendingInput);
@@ -3913,12 +3932,10 @@ export class MoriAssistantService {
       }
     }
     if (name === MORI_ACCOUNT_QUOTA_TOOL) {
-      if (Object.keys(args).some((key) => key !== "source") ||
-          (args.source !== undefined && args.source !== "live" && args.source !== "cache"))
-        throw new Error("额度工具只允许 source=live 或 source=cache。");
       try {
-        return await (await this.deps.accounts()).queryAllAccountQuotasReadonly(args.source === "cache" ? "cache" : "live", signal);
-      } catch {
+        return await this.queryAccountQuotas(args, signal);
+      } catch (error) {
+        if (error instanceof AccountSelectionError) throw error;
         // No database/proxy/runtime error text may cross the quota capability boundary.
         throw new Error("只读账号额度查询未完成；未通过此工具更新凭据或设置。");
       }
@@ -4313,8 +4330,18 @@ export class MoriAssistantService {
       for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "grokAccountId"] as const) {
         if (str(key)) explicit[key] = str(key);
       }
+      if (explicit.accountId) this.assertAccountInQuotaPool("codex", explicit.accountId);
+      if (explicit.antigravityAccountId) this.assertAccountInQuotaPool("antigravity", explicit.antigravityAccountId);
+      if (explicit.grokAccountId) this.assertAccountInQuotaPool("grok", explicit.grokAccountId);
       const dispatchDefaults = await this.resolveTaskDispatchDefaults?.(projectPath, explicit);
-      const { coreKind = "codex", providerId = "", modelId = "", accountId = "",
+      const inferredExplicitCoreKind =
+        explicit.coreKind ??
+        (explicit.antigravityAccountId || explicit.grokAccountId
+          ? "acp"
+          : explicit.accountId
+            ? "codex"
+            : undefined);
+      const { coreKind = inferredExplicitCoreKind ?? "codex", providerId = "", modelId = "", accountId = "",
         antigravityAccountId = "", grokAccountId = "" } = { ...dispatchDefaults, ...explicit };
       const dispatchReasoningEffort = !explicit.providerId && !explicit.modelId && !explicit.accountId
         ? dispatchDefaults?.reasoningEffort
@@ -4543,16 +4570,7 @@ export class MoriAssistantService {
     }
     if (name === "mori_cancel_task") return this.deps.invoke("thread:cancel", [envelope(thread().id)]);
     if (name === "mori_set_thread_account") {
-      const target = thread();
-      if (!target.runtimeConfig) throw new Error("工作会话没有运行配置。");
-      const accountId = str("accountId");
-      const runtimeConfig = await this.bindWorkAccount(target.coreKind, target.runtimeConfig, accountId);
-      signal.throwIfAborted();
-      await this.deps.invoke("thread:update-runtime-config", [{ ...envelope(target.id), runtimeConfig }]);
-      const saved = this.deps.conversations.getThread(target.id);
-      if (!saved || codexAccountIdForThread(saved) !== accountId)
-        throw new Error("工作会话未保存指定的 Codex 账号。");
-      return { threadId: target.id, accountId, appliesTo: "next_turn" };
+      return this.setThreadAccount(thread(), args, envelope, signal);
     }
     if (name === "mori_update_thread_model") {
       const target = thread();
@@ -4582,16 +4600,589 @@ export class MoriAssistantService {
     throw new Error("尚未实现的桌面工具。");
   }
 
+  private readQuotaPools(): QuotaPoolsState {
+    if (!this.deps.quotaPools) {
+      throw new AccountSelectionError("额度池服务未就绪。");
+    }
+    return this.deps.quotaPools();
+  }
+
+  private requireQuotaPoolIds(provider: QuotaPoolProvider): ReadonlySet<string> {
+    const pool = this.readQuotaPools()[provider];
+    if (pool.error) {
+      throw new AccountSelectionError(pool.error);
+    }
+    return new Set(pool.ids);
+  }
+
+  private assertAccountInQuotaPool(provider: QuotaPoolProvider, accountId: string): void {
+    const poolIds = this.requireQuotaPoolIds(provider);
+    if (!poolIds.has(accountId)) {
+      throw new Error(
+        `账号 ${accountId} 不在 ${recommendedProviderLabel(provider)} 额度池中，不能用于派发或切换。请先在 Mori 额度池中勾选该账号，或选择额度池内的其他账号。`,
+      );
+    }
+  }
+
+  private parseAccountQueryArgs(
+    args: Record<string, unknown>,
+    allowSource: boolean,
+  ): { provider: "all" | RecommendableProvider; includeOutsidePool: boolean; source: "live" | "cache" } {
+    const allowed = allowSource
+      ? new Set(["source", "provider", "includeOutsidePool"])
+      : new Set(["provider", "includeOutsidePool"]);
+    if (Object.keys(args).some((key) => !allowed.has(key))) {
+      throw new AccountSelectionError(
+        allowSource
+          ? "额度工具只允许 source、provider 和 includeOutsidePool 参数。"
+          : "账号列表工具只允许 provider 和 includeOutsidePool 参数。",
+      );
+    }
+    if (allowSource && args.source !== undefined && args.source !== "live" && args.source !== "cache") {
+      throw new AccountSelectionError("额度工具只允许 source=live 或 source=cache。");
+    }
+    const rawProvider = args.provider ?? "all";
+    if (
+      rawProvider !== "all" &&
+      !isRecommendableProvider(rawProvider)
+    ) {
+      throw new AccountSelectionError("provider 参数仅支持 all、codex、antigravity 或 grok。");
+    }
+    if (args.includeOutsidePool !== undefined && typeof args.includeOutsidePool !== "boolean") {
+      throw new AccountSelectionError("includeOutsidePool 必须是布尔值。");
+    }
+    return {
+      provider: rawProvider,
+      includeOutsidePool: args.includeOutsidePool === true,
+      source: args.source === "cache" ? "cache" : "live",
+    };
+  }
+
+  private currentThreadProviderAccount(target: ThreadSummary): {
+    provider?: RecommendableProvider;
+    accountId?: string;
+  } {
+    if (target.coreKind === "codex") {
+      const codexId = codexAccountIdForThread(target);
+      return { provider: "codex", ...(codexId ? { accountId: codexId } : {}) };
+    }
+    if (target.coreKind === "acp") {
+      const agyId = target.runtimeConfig?.antigravityAccountId?.trim();
+      if (target.acpAgentId === "antigravity" || agyId) {
+        return { provider: "antigravity", ...(agyId ? { accountId: agyId } : {}) };
+      }
+      const grokId = target.runtimeConfig?.grokAccountId?.trim();
+      if (grokId) {
+        return { provider: "grok", accountId: grokId };
+      }
+    }
+    return {};
+  }
+
   private async listAccountChoices(args: Record<string, unknown>, signal: AbortSignal, worker?: WorkerToolContext) {
-    if (Object.keys(args).length) throw new AccountSelectionError("账号列表工具不接受参数。");
-    const service = await this.deps.accounts();
-    const choices = service.listAccountChoicesReadonly();
-    signal.throwIfAborted();
+    const { provider, includeOutsidePool } = this.parseAccountQueryArgs(args, false);
+    const pools = this.readQuotaPools();
+    const includeCodex = provider === "all" || provider === "codex";
+    const includeAgy = provider === "all" || provider === "antigravity";
+    const includeGrok = provider === "all" || provider === "grok";
     const runningAccountId = worker ? worker.accountId ?? null : this.runId ? this.runtimeAccount ?? null : null;
-    return { runningAccountId,
+    const excludedOutsidePoolCounts: Record<RecommendableProvider, number> = {
+      codex: 0,
+      antigravity: 0,
+      grok: 0,
+    };
+
+    let codexAccounts: Array<{
+      accountId: string;
+      label: string;
+      authState: OpenAIAccount["authState"] | "invalid";
+      selectable: boolean;
+      inQuotaPool: boolean;
+      running: boolean;
+    }> | undefined;
+    let codexError: string | undefined;
+    if (includeCodex) {
+      if (pools.codex.error && !includeOutsidePool) {
+        if (provider === "codex") throw new AccountSelectionError(pools.codex.error);
+        codexError = pools.codex.error;
+        codexAccounts = [];
+      } else {
+        const service = await this.deps.accounts();
+        const choices = service.listAccountChoicesReadonly();
+        signal.throwIfAborted();
+        const poolSet = pools.codex.error ? new Set<string>() : new Set(pools.codex.ids);
+        excludedOutsidePoolCounts.codex = choices.filter((choice) => !poolSet.has(choice.accountId)).length;
+        codexAccounts = choices
+          .filter((choice) => includeOutsidePool || poolSet.has(choice.accountId))
+          .map((choice) => {
+            const inQuotaPool = poolSet.has(choice.accountId);
+            return {
+              ...choice,
+              inQuotaPool,
+              selectable: choice.selectable && inQuotaPool,
+              running: choice.accountId === runningAccountId,
+            };
+          });
+      }
+    }
+
+    let antigravityAccounts: Array<{
+      accountId: string;
+      label: string;
+      connected: boolean;
+      inQuotaPool: boolean;
+      selectable: boolean;
+    }> | undefined;
+    let antigravityError: string | undefined;
+    if (includeAgy) {
+      if (!this.deps.assistantAgy?.listAccounts) {
+        if (provider === "antigravity") throw new AccountSelectionError("当前环境未接入 Antigravity 账号列表查询。");
+      } else if (pools.antigravity.error && !includeOutsidePool) {
+        if (provider === "antigravity") throw new AccountSelectionError(pools.antigravity.error);
+        antigravityError = pools.antigravity.error;
+        antigravityAccounts = [];
+      } else {
+        const list = await this.deps.assistantAgy.listAccounts();
+        signal.throwIfAborted();
+        const poolSet = pools.antigravity.error ? new Set<string>() : new Set(pools.antigravity.ids);
+        excludedOutsidePoolCounts.antigravity = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        antigravityAccounts = list
+          .filter((acc) => includeOutsidePool || poolSet.has(acc.accountId))
+          .map((acc) => {
+            const inQuotaPool = poolSet.has(acc.accountId);
+            return {
+              accountId: acc.accountId,
+              label: acc.label,
+              connected: acc.connected,
+              inQuotaPool,
+              selectable: acc.connected && inQuotaPool,
+            };
+          });
+      }
+    }
+
+    let grokAccounts: Array<{
+      accountId: string;
+      label: string;
+      enabled: boolean;
+      authKind: "oauth" | "apiKey";
+      inQuotaPool: boolean;
+      selectable: boolean;
+    }> | undefined;
+    let grokError: string | undefined;
+    if (includeGrok) {
+      if (!this.deps.assistantGrok?.listAccounts) {
+        if (provider === "grok") throw new AccountSelectionError("当前环境未接入 Grok 账号列表查询。");
+      } else if (pools.grok.error && !includeOutsidePool) {
+        if (provider === "grok") throw new AccountSelectionError(pools.grok.error);
+        grokError = pools.grok.error;
+        grokAccounts = [];
+      } else {
+        const list = this.deps.assistantGrok.listAccounts();
+        const poolSet = pools.grok.error ? new Set<string>() : new Set(pools.grok.ids);
+        excludedOutsidePoolCounts.grok = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        grokAccounts = list
+          .filter((acc) => includeOutsidePool || poolSet.has(acc.accountId))
+          .map((acc) => {
+            const inQuotaPool = poolSet.has(acc.accountId);
+            return {
+              accountId: acc.accountId,
+              label: acc.label,
+              enabled: acc.enabled,
+              authKind: acc.authKind,
+              inQuotaPool,
+              selectable: acc.selectable && inQuotaPool,
+            };
+          });
+      }
+    }
+
+    return {
+      provider,
+      includeOutsidePool,
+      runningAccountId,
       assistantAccountIds: [...this.settings.accountIds],
       assistantAutoSwitchAccounts: this.settings.autoSwitchAccounts,
-      accounts: choices.map((choice) => ({ ...choice, running: choice.accountId === runningAccountId })) };
+      quotaPools: {
+        codex: pools.codex.error ? { error: pools.codex.error } : { ids: pools.codex.ids },
+        antigravity: pools.antigravity.error ? { error: pools.antigravity.error } : { ids: pools.antigravity.ids },
+        grok: pools.grok.error ? { error: pools.grok.error } : { ids: pools.grok.ids },
+      },
+      excludedOutsidePoolCounts,
+      ...(codexAccounts !== undefined ? { accounts: codexAccounts } : {}),
+      ...(codexError ? { codexError } : {}),
+      ...(antigravityAccounts !== undefined ? { antigravityAccounts } : {}),
+      ...(antigravityError ? { antigravityError } : {}),
+      ...(grokAccounts !== undefined ? { grokAccounts } : {}),
+      ...(grokError ? { grokError } : {}),
+    };
+  }
+
+  private async queryAccountQuotas(args: Record<string, unknown>, signal: AbortSignal) {
+    const { provider, includeOutsidePool, source } = this.parseAccountQueryArgs(args, true);
+    const pools = this.readQuotaPools();
+    const includeCodex = provider === "all" || provider === "codex";
+    const includeAgy = provider === "all" || provider === "antigravity";
+    const includeGrok = provider === "all" || provider === "grok";
+    const checkedAt = Date.now();
+    const excludedOutsidePoolCounts: Record<RecommendableProvider, number> = {
+      codex: 0,
+      antigravity: 0,
+      grok: 0,
+    };
+
+    let codexAccounts: Array<Record<string, unknown>> | undefined;
+    let codexError: string | undefined;
+    if (includeCodex) {
+      if (pools.codex.error && !includeOutsidePool) {
+        if (provider === "codex") throw new AccountSelectionError(pools.codex.error);
+        codexError = pools.codex.error;
+        codexAccounts = [];
+      } else {
+        const poolSet = pools.codex.error ? new Set<string>() : new Set(pools.codex.ids);
+        const service = await this.deps.accounts();
+        const raw = await service.queryAllAccountQuotasReadonly(
+          source,
+          signal,
+          includeOutsidePool ? undefined : poolSet,
+        );
+        signal.throwIfAborted();
+        const allChoices = typeof service.listAccountChoicesReadonly === "function"
+          ? service.listAccountChoicesReadonly()
+          : undefined;
+        excludedOutsidePoolCounts.codex = allChoices
+          ? allChoices.filter((choice) => !poolSet.has(choice.accountId)).length
+          : raw.accounts.filter((acc) => !poolSet.has(acc.accountId)).length;
+        codexAccounts = raw.accounts
+          .filter((acc) => includeOutsidePool || poolSet.has(acc.accountId))
+          .map((acc) => ({
+            ...acc,
+            inQuotaPool: poolSet.has(acc.accountId),
+          }));
+      }
+    }
+
+    let antigravityAccounts: Array<Record<string, unknown>> | undefined;
+    let antigravityError: string | undefined;
+    if (includeAgy) {
+      if (!this.deps.assistantAgy?.listAccounts || !this.deps.assistantAgy?.queryQuota) {
+        if (provider === "antigravity") throw new AccountSelectionError("当前环境未接入 Antigravity 额度查询。");
+      } else if (pools.antigravity.error && !includeOutsidePool) {
+        if (provider === "antigravity") throw new AccountSelectionError(pools.antigravity.error);
+        antigravityError = pools.antigravity.error;
+        antigravityAccounts = [];
+      } else {
+        const poolSet = pools.antigravity.error ? new Set<string>() : new Set(pools.antigravity.ids);
+        const list = await this.deps.assistantAgy.listAccounts();
+        signal.throwIfAborted();
+        excludedOutsidePoolCounts.antigravity = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        const targets = list.filter((acc) => includeOutsidePool || poolSet.has(acc.accountId));
+        antigravityAccounts = [];
+        for (const acc of targets) {
+          signal.throwIfAborted();
+          const inQuotaPool = poolSet.has(acc.accountId);
+          if (!acc.connected) {
+            antigravityAccounts.push({
+              accountId: acc.accountId,
+              label: acc.label,
+              connected: false,
+              inQuotaPool,
+              status: "unavailable",
+              source: null,
+              error: "账号未登录。",
+            });
+            continue;
+          }
+          const result = await this.deps.assistantAgy.queryQuota(acc.accountId, source);
+          antigravityAccounts.push({
+            accountId: acc.accountId,
+            label: acc.label,
+            connected: acc.connected,
+            inQuotaPool,
+            status: result.status,
+            source: result.source,
+            ...(result.quota
+              ? {
+                  fetchedAt: result.quota.fetchedAt,
+                  windows: result.quota.windows,
+                  ...(result.quota.countedBuckets ? { countedBuckets: result.quota.countedBuckets } : {}),
+                  ...(result.quota.unavailableBuckets ? { unavailableBuckets: result.quota.unavailableBuckets } : {}),
+                  ...(result.quota.informationalGroups ? { informationalGroups: result.quota.informationalGroups } : {}),
+                }
+              : {}),
+            ...(result.error ? { error: result.error } : {}),
+          });
+        }
+      }
+    }
+
+    let grokAccounts: Array<Record<string, unknown>> | undefined;
+    let grokError: string | undefined;
+    if (includeGrok) {
+      if (!this.deps.assistantGrok?.listAccounts || !this.deps.assistantGrok?.queryQuota) {
+        if (provider === "grok") throw new AccountSelectionError("当前环境未接入 Grok 额度查询。");
+      } else if (pools.grok.error && !includeOutsidePool) {
+        if (provider === "grok") throw new AccountSelectionError(pools.grok.error);
+        grokError = pools.grok.error;
+        grokAccounts = [];
+      } else {
+        const poolSet = pools.grok.error ? new Set<string>() : new Set(pools.grok.ids);
+        const list = this.deps.assistantGrok.listAccounts();
+        excludedOutsidePoolCounts.grok = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        const targets = list.filter((acc) => includeOutsidePool || poolSet.has(acc.accountId));
+        grokAccounts = [];
+        for (const acc of targets) {
+          signal.throwIfAborted();
+          const inQuotaPool = poolSet.has(acc.accountId);
+          const result = await this.deps.assistantGrok.queryQuota(acc.accountId, source);
+          grokAccounts.push({
+            accountId: acc.accountId,
+            label: acc.label,
+            enabled: acc.enabled,
+            authKind: acc.authKind,
+            inQuotaPool,
+            status: result.status,
+            source: result.source,
+            ...(result.quota
+              ? {
+                  planType: result.quota.planType,
+                  fetchedAt: result.quota.fetchedAt,
+                  ...(result.quota.resetAt !== undefined ? { resetAt: result.quota.resetAt } : {}),
+                  buckets: result.quota.buckets,
+                }
+              : {}),
+            ...(result.error ? { error: result.error } : {}),
+          });
+        }
+      }
+    }
+
+    return {
+      readOnly: true,
+      checkedAt,
+      requestedSource: source,
+      provider,
+      includeOutsidePool,
+      excludedOutsidePoolCounts,
+      ...(codexAccounts !== undefined ? { accounts: codexAccounts } : {}),
+      ...(codexError ? { codexError } : {}),
+      ...(antigravityAccounts !== undefined ? { antigravityAccounts } : {}),
+      ...(antigravityError ? { antigravityError } : {}),
+      ...(grokAccounts !== undefined ? { grokAccounts } : {}),
+      ...(grokError ? { grokError } : {}),
+    };
+  }
+
+  private async setThreadAccount(
+    target: ThreadSummary,
+    args: Record<string, unknown>,
+    envelope: (id: string) => { principalId: string; clientCommandId: string; threadId: string; expectedHistoryRevision: number },
+    signal: AbortSignal,
+  ) {
+    if (!target.runtimeConfig) throw new Error("工作会话没有运行配置。");
+    const auto = args.auto === true;
+    const rawProvider = typeof args.provider === "string" && args.provider.trim() ? args.provider.trim() : "";
+    if (rawProvider && !isRecommendableProvider(rawProvider)) {
+      throw new Error("provider 仅支持 codex、antigravity 或 grok。");
+    }
+    const requestedProvider = rawProvider ? (rawProvider as RecommendableProvider) : undefined;
+    const requestedAccountId = typeof args.accountId === "string" ? args.accountId.trim() : "";
+    const requestedModelId = typeof args.modelId === "string" ? args.modelId.trim() : "";
+
+    let targetProvider: RecommendableProvider;
+    let targetAccountId: string;
+    let targetModelId = requestedModelId;
+    let targetReasoningEffort: ThinkingEffort | undefined;
+    let targetThinkingLevel: string | undefined;
+    let targetGeneration: string | undefined;
+    let skipped: string[] = [];
+
+    if (auto) {
+      if (requestedAccountId) throw new Error("auto=true 时不要同时指定 accountId。");
+      if (!this.deps.resolveRecommendedAccount) {
+        throw new Error("推荐账号服务未就绪，无法自动从额度池换号。");
+      }
+      const current = this.currentThreadProviderAccount(target);
+      const excluded = new Set<string>();
+      if (current.provider && current.accountId) {
+        excluded.add(current.accountId);
+        excluded.add(recommendedAccountExclusionKey(current.provider, current.accountId));
+      }
+      let policy: RecommendedAccountPolicy;
+      if (requestedProvider) {
+        policy = {
+          providers: [{ provider: requestedProvider, ...(requestedModelId ? { modelId: requestedModelId } : {}) }],
+        };
+      } else {
+        const projectPolicy = this.resolveTaskRecommendedPolicy?.(target.workspacePath);
+        if (projectPolicy?.providers.length) {
+          policy = projectPolicy;
+        } else {
+          const ordered: RecommendableProvider[] = current.provider
+            ? [current.provider, ...RECOMMENDABLE_PROVIDERS.filter((item) => item !== current.provider)]
+            : [...RECOMMENDABLE_PROVIDERS];
+          policy = { providers: ordered.map((item) => ({ provider: item })) };
+        }
+      }
+      const resolved = await this.deps.resolveRecommendedAccount(policy, excluded);
+      signal.throwIfAborted();
+      targetProvider = resolved.provider;
+      targetAccountId = resolved.accountId;
+      targetModelId = resolved.modelId;
+      targetReasoningEffort = resolved.reasoningEffort;
+      targetThinkingLevel = resolved.thinkingLevel;
+      targetGeneration = resolved.generation;
+      skipped = resolved.skipped;
+    } else {
+      if (!requestedAccountId) {
+        throw new Error("请提供 accountId，或传 auto=true 按额度池自动切换。");
+      }
+      targetProvider = requestedProvider ?? "codex";
+      this.assertAccountInQuotaPool(targetProvider, requestedAccountId);
+      targetAccountId = requestedAccountId;
+    }
+
+    if (targetProvider === "codex") {
+      if (target.coreKind === "codex") {
+        const runtimeConfig = await this.bindWorkAccount(
+          "codex",
+          target.runtimeConfig,
+          targetAccountId,
+          "openai",
+          targetModelId,
+          targetReasoningEffort,
+        );
+        signal.throwIfAborted();
+        await this.deps.invoke("thread:update-runtime-config", [{ ...envelope(target.id), runtimeConfig }]);
+        const saved = this.deps.conversations.getThread(target.id);
+        if (!saved || codexAccountIdForThread(saved) !== targetAccountId) {
+          throw new Error("工作会话未保存指定的 Codex 账号。");
+        }
+        return {
+          threadId: target.id,
+          provider: "codex" as const,
+          accountId: targetAccountId,
+          ...(targetModelId ? { modelId: targetModelId } : {}),
+          ...(skipped.length ? { skipped } : {}),
+          appliesTo: "next_turn" as const,
+        };
+      }
+      const baseConfig: ThreadRuntimeConfig = {
+        ...this.deps.defaultRuntimeConfig("codex", target.workspacePath),
+        bashReviewMode: target.runtimeConfig.bashReviewMode,
+        sessionMode: target.runtimeConfig.sessionMode,
+      };
+      const runtimeConfig = await this.bindWorkAccount(
+        "codex",
+        baseConfig,
+        targetAccountId,
+        "openai",
+        targetModelId,
+        targetReasoningEffort,
+      );
+      signal.throwIfAborted();
+      await this.deps.invoke("thread:switch-harness", [
+        { ...envelope(target.id), coreKind: "codex", runtimeConfig },
+      ]);
+      const saved = this.deps.conversations.getThread(target.id);
+      if (!saved || saved.coreKind !== "codex" || codexAccountIdForThread(saved) !== targetAccountId) {
+        throw new Error("工作会话未保存指定的 Codex 账号。");
+      }
+      return {
+        threadId: target.id,
+        provider: "codex" as const,
+        accountId: targetAccountId,
+        ...(targetModelId ? { modelId: targetModelId } : {}),
+        coreKind: "codex" as const,
+        switchedHarness: true,
+        ...(skipped.length ? { skipped } : {}),
+        appliesTo: "next_turn" as const,
+      };
+    }
+
+    if (targetProvider === "antigravity") {
+      if (this.deps.assistantAgy?.listAccounts) {
+        const match = (await this.deps.assistantAgy.listAccounts()).find((acc) => acc.accountId === targetAccountId);
+        signal.throwIfAborted();
+        if (!match || !match.connected) {
+          throw new Error("指定的 Antigravity 账号当前未登录或不可选，请查询账号列表。");
+        }
+        if (!targetGeneration && match.loginGeneration) {
+          targetGeneration = match.loginGeneration;
+        }
+      }
+      const baseConfig = this.deps.defaultRuntimeConfig("acp", target.workspacePath);
+      const runtimeConfig: ThreadRuntimeConfig = {
+        ...baseConfig,
+        bashReviewMode: target.runtimeConfig.bashReviewMode,
+        sessionMode: target.runtimeConfig.sessionMode === "ask" ? "agent" : target.runtimeConfig.sessionMode,
+        antigravityAccountId: targetAccountId,
+        ...(targetGeneration ? { antigravityLoginGeneration: targetGeneration } : {}),
+        ...(targetModelId ? { antigravityModelId: targetModelId } : {}),
+        ...(targetModelId && targetThinkingLevel ? { antigravityThinkingLevel: targetThinkingLevel } : {}),
+      };
+      if (!targetModelId || !targetThinkingLevel) delete runtimeConfig.antigravityThinkingLevel;
+      delete runtimeConfig.grokAccountId;
+      delete runtimeConfig.grokModelId;
+      await this.deps.invoke("thread:switch-harness", [
+        { ...envelope(target.id), coreKind: "acp", acpAgentId: "antigravity", runtimeConfig },
+      ]);
+      const saved = this.deps.conversations.getThread(target.id);
+      if (!saved || saved.coreKind !== "acp" || saved.runtimeConfig?.antigravityAccountId !== targetAccountId) {
+        throw new Error("工作会话未保存指定的 Antigravity 账号。");
+      }
+      const savedModelId = saved.runtimeConfig?.antigravityModelId || targetModelId;
+      return {
+        threadId: target.id,
+        provider: "antigravity" as const,
+        accountId: targetAccountId,
+        ...(savedModelId ? { modelId: savedModelId } : {}),
+        coreKind: "acp" as const,
+        acpAgentId: "antigravity" as const,
+        switchedHarness: true,
+        ...(skipped.length ? { skipped } : {}),
+        appliesTo: "next_turn" as const,
+      };
+    }
+
+    // Grok
+    if (this.deps.assistantGrok?.listAccounts) {
+      const match = this.deps.assistantGrok.listAccounts().find((acc) => acc.accountId === targetAccountId);
+      if (!match || !match.selectable) {
+        throw new Error("指定的 Grok 账号当前不可选，请查询账号列表。");
+      }
+    }
+    const baseConfig = this.deps.defaultRuntimeConfig("acp", target.workspacePath);
+    const runtimeConfig: ThreadRuntimeConfig = {
+      ...baseConfig,
+      bashReviewMode: target.runtimeConfig.bashReviewMode,
+      sessionMode: target.runtimeConfig.sessionMode,
+      grokAccountId: targetAccountId,
+      ...(targetModelId ? { grokModelId: targetModelId } : {}),
+    };
+    delete runtimeConfig.antigravityAccountId;
+    delete runtimeConfig.antigravityLoginGeneration;
+    delete runtimeConfig.antigravityModelId;
+    delete runtimeConfig.antigravityThinkingLevel;
+    await this.deps.invoke("thread:switch-harness", [
+      { ...envelope(target.id), coreKind: "acp", acpAgentId: "grok", runtimeConfig },
+    ]);
+    const saved = this.deps.conversations.getThread(target.id);
+    if (!saved || saved.coreKind !== "acp" || saved.runtimeConfig?.grokAccountId !== targetAccountId) {
+      throw new Error("工作会话未保存指定的 Grok 账号。");
+    }
+    const savedModelId = saved.runtimeConfig?.grokModelId || targetModelId;
+    return {
+      threadId: target.id,
+      provider: "grok" as const,
+      accountId: targetAccountId,
+      ...(savedModelId ? { modelId: savedModelId } : {}),
+      coreKind: "acp" as const,
+      acpAgentId: "grok" as const,
+      switchedHarness: true,
+      ...(skipped.length ? { skipped } : {}),
+      appliesTo: "next_turn" as const,
+    };
   }
 
   private async bindWorkAccount(
