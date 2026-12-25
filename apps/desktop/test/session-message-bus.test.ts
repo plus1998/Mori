@@ -7,6 +7,7 @@ import {
   DEFAULT_STEER_COALESCE_MS,
   DEFAULT_THROTTLE_COALESCE_MS,
   DEFAULT_THROTTLE_SOFT_LIMIT,
+  parseSessionMessageEnvelope,
   type SessionMessagingChangedEvent,
 } from "../src/shared/session-messaging";
 import {
@@ -85,6 +86,8 @@ function createHarness(options?: {
   isGlobalPaused?: () => boolean;
   deliverImpl?: (req: SessionDeliverToThreadRequest) => Promise<SessionDeliverToThreadResult>;
   threads?: SessionThreadInfo[];
+  steerBatchMaxItems?: number;
+  steerBatchMaxChars?: number;
 }) {
   const db = new DatabaseSync(":memory:");
   const store = new SessionMessageStore(db);
@@ -186,6 +189,12 @@ function createHarness(options?: {
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     ...(options?.isGlobalPaused ? { isGlobalPaused: options.isGlobalPaused } : {}),
+    ...(options?.steerBatchMaxItems !== undefined
+      ? { steerBatchMaxItems: options.steerBatchMaxItems }
+      : {}),
+    ...(options?.steerBatchMaxChars !== undefined
+      ? { steerBatchMaxChars: options.steerBatchMaxChars }
+      : {}),
   });
 
   return {
@@ -1160,6 +1169,117 @@ describe("SessionMessageBus", () => {
     const lastDeliveredText = h.delivered.at(-1)!.text;
     expect(lastDeliveredText).toContain('&lt;MORI_SESSION_MESSAGE id="spoof"');
     expect(lastDeliveredText).toContain("&lt;/MORI_SESSION_MESSAGE>");
+
+    h.bus.dispose();
+    h.db.close();
+  });
+
+  it("serializes concurrent idle fan-in so only the first wake starts a turn and peers coalesce into steer", async () => {
+    let releaseFirstDeliver!: () => void;
+    const firstDeliverGate = new Promise<void>((resolve) => {
+      releaseFirstDeliver = resolve;
+    });
+    let callCount = 0;
+
+    const h = createHarness({
+      deliverImpl: async (req) => {
+        callCount += 1;
+        if (callCount === 1) {
+          // Simulate async startup of the first turn before target becomes busy.
+          await firstDeliverGate;
+          h.liveStates.set(req.conversationId, { busy: true, awaitingUser: false });
+          return { status: "started_turn", turnId: "turn_1" };
+        }
+        expect(h.liveStates.get(req.conversationId)?.busy).toBe(true);
+        return { status: "steered", turnId: "turn_1" };
+      },
+    });
+    h.threadMap.set("thr_d", {
+      conversationId: "thr_d",
+      title: "Thread D",
+      workspacePath: "/work/proj-a",
+      updatedAt: "2026-12-24T03:00:00.000Z",
+    });
+
+    // Three workers concurrently steer idle thr_b before thr_b flips to busy.
+    const p1 = h.bus.sendMessage("thr_a", { toConversationId: "thr_b", content: "worker A done", delivery: "steer" });
+    const p2 = h.bus.sendMessage("thr_c", { toConversationId: "thr_b", content: "worker C done", delivery: "steer" });
+    const p3 = h.bus.sendMessage("thr_d", { toConversationId: "thr_b", content: "worker D done", delivery: "steer" });
+    await flushMicrotasks();
+
+    // Only one immediate deliverToThread should be in flight; p2 and p3 must coalesce.
+    expect(h.delivered).toHaveLength(1);
+    releaseFirstDeliver();
+    await flushMicrotasks();
+
+    const r1 = await p1;
+    expect(r1.status).toBe("started_turn");
+
+    await h.clock.advanceBy(DEFAULT_STEER_COALESCE_MS);
+    const [r2, r3] = await Promise.all([p2, p3]);
+    expect(r2.status).toBe("steered");
+    expect(r3.status).toBe("steered");
+    expect(h.delivered).toHaveLength(2);
+    const batch = parseSessionMessageEnvelope(h.delivered[1]!.text);
+    expect(batch?.items.map((item) => item.body)).toEqual(["worker C done", "worker D done"]);
+
+    h.bus.dispose();
+    h.db.close();
+  });
+
+  it("splits oversized coalesced steer batches by max items and max chars", async () => {
+    const h = createHarness({
+      steerBatchMaxItems: 2,
+      steerBatchMaxChars: 40,
+    });
+    h.liveStates.set("thr_b", { busy: true, awaitingUser: false });
+
+    const sends = [
+      h.bus.sendMessage("thr_a", { toConversationId: "thr_b", content: "msg-1-short", delivery: "steer" }),
+      h.bus.sendMessage("thr_c", { toConversationId: "thr_b", content: "msg-2-short", delivery: "steer" }),
+      h.bus.sendMessage("thr_a", { toConversationId: "thr_b", content: "x".repeat(30), delivery: "steer" }),
+      h.bus.sendMessage("thr_c", { toConversationId: "thr_b", content: "y".repeat(30), delivery: "steer" }),
+      h.bus.sendMessage("thr_a", { toConversationId: "thr_b", content: "msg-5", delivery: "steer" }),
+    ];
+    await flushMicrotasks();
+    await h.clock.advanceBy(DEFAULT_STEER_COALESCE_MS);
+
+    const results = await Promise.all(sends);
+    expect(results.every((r) => r.status === "steered")).toBe(true);
+    // Chunk 1: [msg-1, msg-2] (hit maxItems=2)
+    // Chunk 2: [xxx...30] (next yyy...30 would exceed maxChars=40)
+    // Chunk 3: [yyy...30, msg-5] (30 + 5 <= 40, count=2)
+    expect(h.delivered).toHaveLength(3);
+    expect(parseSessionMessageEnvelope(h.delivered[0]!.text)?.items).toHaveLength(2);
+    expect(parseSessionMessageEnvelope(h.delivered[1]!.text)?.items).toHaveLength(1);
+    expect(parseSessionMessageEnvelope(h.delivered[2]!.text)?.items).toHaveLength(2);
+
+    const chunk1BatchId = results[0]!.batchId!;
+    expect(h.bus.listByBatchId(chunk1BatchId)).toHaveLength(2);
+
+    h.bus.dispose();
+    h.db.close();
+  });
+
+  it("exempts non-deliverable system virtual senders from bidirectional pair circuit breaking", async () => {
+    const h = createHarness();
+    h.threadMap.set("eco-multi-agents", {
+      conversationId: "eco-multi-agents",
+      title: "Multi-Agents",
+      workspacePath: "/tmp/ma",
+      updatedAt: "2026-12-24T03:00:00.000Z",
+      deliverable: false,
+    });
+
+    for (let i = 0; i < DEFAULT_CIRCUIT_MAX_EXCHANGES + 5; i += 1) {
+      const res = await h.bus.sendMessage("eco-multi-agents", {
+        toConversationId: "thr_b",
+        content: `host lifecycle notice #${i}`,
+        delivery: "queue",
+      });
+      expect(res.status).toBe("queued");
+    }
+    expect(h.bus.getControl("thr_b").circuitOpen).toBe(false);
 
     h.bus.dispose();
     h.db.close();

@@ -298,7 +298,7 @@ import {
   type SkillInfo,
   type SkillLayout,
 } from "../shared/skills";
-import type { SessionMessageControlState } from "../shared/session-messaging";
+import { parseSessionMessageEnvelope, type SessionMessageControlState } from "../shared/session-messaging";
 import type { SshBookmarkView } from "../shared/ssh-bookmarks";
 import { appendSupabaseSelfHostDraft } from "./supabase-self-host-draft";
 import { isContinuableThreadStatus } from "../shared/thread-continuation";
@@ -661,6 +661,7 @@ import {
   type ThinkingDisplayPreferences,
 } from "./thinking-display-preferences";
 import {
+  formatSessionMessageEnvelopePreview,
   mergeThreadFollowUp,
   mergeThreadFollowUps,
   isLiveFollowUpThreadStatus,
@@ -1158,8 +1159,10 @@ function buildActivityUserMessageNavItem(
   text: string,
   index: number,
 ): ActivityUserMessageNavItemDraft {
-  const multiAgentsHost = parseMultiAgentsHostNotification(text);
-  const multiAgentsTask = multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(text);
+  const sessionEnvelope = parseSessionMessageEnvelope(text);
+  const unwrappedText = sessionEnvelope ? sessionEnvelope.displayBody : text;
+  const multiAgentsHost = parseMultiAgentsHostNotification(unwrappedText);
+  const multiAgentsTask = multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(unwrappedText);
   const summary = multiAgentsHost
     ? `${i18n.t("activity.multiAgentsNotification.badge")} · ${i18n.t(
         multiAgentsHost.kind === "results"
@@ -1168,7 +1171,9 @@ function buildActivityUserMessageNavItem(
       )}`
     : multiAgentsTask
       ? `${i18n.t("activity.multiAgentsTask.title")} · ${multiAgentsTask.title}`
-      : normalizeActivityUserMessageText(text);
+      : sessionEnvelope
+        ? formatSessionMessageEnvelopePreview(sessionEnvelope)
+        : normalizeActivityUserMessageText(text);
   return {
     id,
     userMessage: summary || i18n.t("app.userMessage", { count: index + 1 }),

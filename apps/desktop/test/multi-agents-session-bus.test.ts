@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
-import { MultiAgentsService } from "../src/main/multi-agents-service";
+import {
+  MultiAgentsService,
+  resolveMultiAgentsSourceNotificationDelivery,
+} from "../src/main/multi-agents-service";
 import {
   SessionMessageBus,
   type SessionDeliverToThreadRequest,
@@ -343,4 +346,276 @@ test("Multi-Agents automatically wakes main thread through SessionMessageBus whe
   expect(delivered[0]?.text).toContain("账号额度耗尽");
   expect(delivered[0]?.text).toContain("Individual quota reached");
   expect(delivered[0]?.text).toContain("spawn_conversation");
+});
+
+test("resolveMultiAgentsSourceNotificationDelivery prefers mid-turn steer only when safe", () => {
+  expect(resolveMultiAgentsSourceNotificationDelivery({ coreKind: "codex", awaitingUser: false })).toBe("steer");
+  expect(resolveMultiAgentsSourceNotificationDelivery({ coreKind: "claude", awaitingUser: false })).toBe("steer");
+  expect(resolveMultiAgentsSourceNotificationDelivery({ coreKind: "pi", awaitingUser: false })).toBe("steer");
+  expect(
+    resolveMultiAgentsSourceNotificationDelivery({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      awaitingUser: false,
+    }),
+  ).toBe("steer");
+  // Interrupt-for-steer cores (e.g. Grok ACP) stay on queue so notifications do not cancel the active turn.
+  expect(
+    resolveMultiAgentsSourceNotificationDelivery({
+      coreKind: "acp",
+      acpAgentId: "grok",
+      awaitingUser: false,
+    }),
+  ).toBe("queue");
+  // Any thread awaiting user input uses queue because SessionMessageBus rejects steer while awaitingUser.
+  expect(resolveMultiAgentsSourceNotificationDelivery({ coreKind: "codex", awaitingUser: true })).toBe("queue");
+});
+
+test("peer-woken worker does not trigger false idle_unreported, while source-woken worker still notifies and completion cancels queued notifications", async () => {
+  const db = new DatabaseSync(":memory:");
+  dbs.push(db);
+  const store = new SessionMessageStore(db);
+  let nowMs = Date.now();
+  const threads = new Map<string, ThreadSummary>([
+    [
+      "main",
+      {
+        id: "main",
+        workspacePath: "/repo",
+        title: "主会话",
+        prompt: "协同联调",
+        coreKind: "codex",
+        status: "running",
+        message: "",
+        runtimeConfig: normalizeThreadRuntimeConfig({ sessionMode: "agent" }),
+        createdAt: "2026-12-25T06:40:00Z",
+        updatedAt: "2026-12-25T06:40:00Z",
+      },
+    ],
+  ]);
+  const busy = new Set<string>(["main"]);
+  const delivered: SessionDeliverToThreadRequest[] = [];
+  const cancelledRuns: Array<{ threadId: string; runId: string }> = [];
+
+  const toInfo = (t: ThreadSummary): SessionThreadInfo => ({
+    conversationId: t.id,
+    title: t.title,
+    workspacePath: t.workspacePath,
+    projectName: "repo",
+    coreKind: t.coreKind,
+    updatedAt: t.updatedAt,
+  });
+
+  let multiAgents!: MultiAgentsService;
+  const bus = new SessionMessageBus(
+    store,
+    {
+      listThreads: () => [...threads.values()].map(toInfo),
+      getThread: (id) => {
+        if (id === "eco-multi-agents") {
+          return {
+            conversationId: "eco-multi-agents",
+            title: "Multi-Agents",
+            workspacePath: "/repo",
+            projectName: "Multi-Agents",
+            updatedAt: "2026-12-25T06:40:00Z",
+            deliverable: false,
+          };
+        }
+        const t = threads.get(id);
+        return t ? toInfo(t) : undefined;
+      },
+      getThreadLiveState: (id) => ({ busy: busy.has(id), awaitingUser: false }),
+      spawnThread: async (request) => {
+        const prepared = await multiAgents.prepareMemberSpawn(request.callerConversationId, {
+          memberId: request.memberId!,
+          prompt: request.prompt,
+          ...(request.title ? { title: request.title } : {}),
+          ...(request.useWorktree !== undefined ? { useWorktree: request.useWorktree } : {}),
+        });
+        const created: ThreadSummary = {
+          id: prepared.threadId,
+          workspacePath: request.workspacePath,
+          title: prepared.title,
+          prompt: prepared.prompt,
+          coreKind: prepared.coreKind,
+          status: "running",
+          message: "",
+          runtimeConfig: prepared.runtimeConfig,
+          createdAt: "2026-12-25T06:40:00Z",
+          updatedAt: "2026-12-25T06:40:00Z",
+        };
+        threads.set(created.id, created);
+        busy.add(created.id);
+        return {
+          conversationId: created.id,
+          title: created.title,
+          workspacePath: created.workspacePath,
+          coreKind: created.coreKind,
+          status: created.status,
+          updatedAt: created.updatedAt,
+          memberId: prepared.member.id,
+          memberName: prepared.member.name,
+        };
+      },
+      deliverToThread: async (request) => {
+        delivered.push(request);
+        return {
+          status: request.delivery === "steer" && busy.has(request.conversationId) ? "steered" : "started_turn",
+          v2MessageId: `msg_${delivered.length}`,
+        };
+      },
+      notifyChanged: () => {},
+    },
+    { now: () => nowMs, steerCoalesceMs: 0 },
+  );
+  buses.push(bus);
+
+  multiAgents = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    resolveRecommended: async () => ({
+      provider: "antigravity",
+      modelId: "gemini-pro",
+      skipped: [],
+      accountId: "agy_11111111-1111-4111-8111-111111111111",
+      generation: "g1",
+    }),
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: (id) => busy.has(id),
+    latestAttempt: () => undefined,
+    cancel: async (id) => {
+      busy.delete(id);
+    },
+    cancelNotifications: (threadId, runId) => {
+      cancelledRuns.push({ threadId, runId });
+    },
+    changed: () => {},
+    validateMember: () => {},
+    hasMemberReported: (memberThreadId, sourceThreadId, sinceMs) => {
+      const page = bus.listMessages(sourceThreadId, {
+        direction: "inbox",
+        peerConversationId: memberThreadId,
+        limit: 20,
+      });
+      return page.items.some(
+        (item) =>
+          item.createdAtMs >= sinceMs &&
+          item.status !== "failed" &&
+          item.status !== "blocked_muted" &&
+          item.status !== "blocked_circuit_open",
+      );
+    },
+    latestSourceWakeupAt: (memberThreadId, sourceThreadId) => {
+      const page = bus.listMessages(sourceThreadId, {
+        direction: "outbox",
+        peerConversationId: memberThreadId,
+        limit: 20,
+      });
+      return page.items.find(
+        (item) =>
+          item.delivery !== "log_only" &&
+          item.status !== "failed" &&
+          item.status !== "blocked_muted" &&
+          item.status !== "blocked_circuit_open",
+      )?.createdAtMs;
+    },
+    notifySourceThread: async ({ sourceThreadId, clientCommandId, content, meta }) => {
+      const sourceThread = threads.get(sourceThreadId);
+      const delivery = resolveMultiAgentsSourceNotificationDelivery({
+        coreKind: sourceThread?.coreKind,
+        acpAgentId: sourceThread?.acpAgentId,
+        awaitingUser: false,
+      });
+      const result = await bus.sendMessage("eco-multi-agents", {
+        toConversationId: sourceThreadId,
+        content,
+        delivery,
+        clientCommandId,
+        meta,
+      });
+      return { status: result.status };
+    },
+  });
+  services.push(multiAgents);
+  multiAgents.saveConfig(teamConfig());
+
+  const ref = multiAgents.resolveReference("main", "free-team", "联调测试");
+  const started = (await multiAgents.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  })) as { run: { id: string } };
+
+  const workerApi = await bus.spawnConversation("main", { memberId: "coder", title: "API" , prompt: "实现 API" });
+  const workerRender = await bus.spawnConversation("main", { memberId: "coder", title: "Render", prompt: "实现渲染" });
+
+  // Both workers report back cleanly to main.
+  nowMs += 5_000;
+  await bus.sendMessage(workerApi.conversationId, {
+    toConversationId: "main",
+    content: "API 已完成并提交",
+    delivery: "steer",
+  });
+  await bus.sendMessage(workerRender.conversationId, {
+    toConversationId: "main",
+    content: "渲染核心已完成并提交",
+    delivery: "steer",
+  });
+  busy.delete(workerApi.conversationId);
+  busy.delete(workerRender.conversationId);
+  threads.get(workerApi.conversationId)!.status = "idle";
+  threads.get(workerRender.conversationId)!.status = "idle";
+  await multiAgents.tick();
+
+  const hostNoticesBeforePeer = delivered.filter((d) => d.origin.fromConversationId === "eco-multi-agents");
+  expect(hostNoticesBeforePeer).toHaveLength(0);
+
+  // Peer workerRender sends a notification to workerApi, waking workerApi for a new attempt.
+  // workerApi acknowledges locally without sending a redundant report to main.
+  nowMs += 10_000;
+  await bus.sendMessage(workerRender.conversationId, {
+    toConversationId: workerApi.conversationId,
+    content: "渲染分支已提交，供联调参考",
+    delivery: "queue",
+  });
+  await multiAgents.memberAttemptStarted(workerApi.conversationId, "att_peer_2");
+  busy.add(workerApi.conversationId);
+  threads.get(workerApi.conversationId)!.status = "running";
+  await multiAgents.tick();
+
+  busy.delete(workerApi.conversationId);
+  threads.get(workerApi.conversationId)!.status = "idle";
+  await multiAgents.tick();
+
+  // Must NOT trigger false idle_unreported because main did not assign new work after workerApi's report.
+  expect(delivered.filter((d) => d.origin.fromConversationId === "eco-multi-agents")).toHaveLength(0);
+
+  // Now main sends a genuine follow-up instruction to workerApi, and workerApi finishes without reporting back.
+  nowMs += 10_000;
+  await bus.sendMessage("main", {
+    toConversationId: workerApi.conversationId,
+    content: "请补充错误码单测并回报",
+    delivery: "steer",
+  });
+  await multiAgents.memberAttemptStarted(workerApi.conversationId, "att_main_3");
+  busy.add(workerApi.conversationId);
+  threads.get(workerApi.conversationId)!.status = "running";
+  await multiAgents.tick();
+
+  busy.delete(workerApi.conversationId);
+  threads.get(workerApi.conversationId)!.status = "idle";
+  await multiAgents.tick();
+
+  // Must fire idle_unreported AND deliver via steer into the running Codex main thread.
+  const hostNoticesAfterMain = delivered.filter((d) => d.origin.fromConversationId === "eco-multi-agents");
+  expect(hostNoticesAfterMain).toHaveLength(1);
+  expect(hostNoticesAfterMain[0]?.delivery).toBe("steer");
+  expect(hostNoticesAfterMain[0]?.text).toContain("未向主会话发送回报消息");
+
+  // Completing the run cancels any stale queued host notifications for that runId.
+  await multiAgents.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    status: "completed",
+    review: "全部验证通过",
+  });
+  expect(cancelledRuns).toEqual([{ threadId: "main", runId: started.run.id }]);
 });

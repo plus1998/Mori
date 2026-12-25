@@ -694,7 +694,10 @@ import { ActiveRunBillingStateStore } from "./active-run-billing-state";
 import { type ActiveRunRuntimeStateInput, ActiveRunRuntimeStateStore } from "./active-run-runtime-state";
 import { AgentLifecycleService } from "./agent-lifecycle-service";
 import { type AgentOrchestrationStore, createAgentOrchestrationStore } from "./agent-orchestration-store";
-import { MultiAgentsService } from "./multi-agents-service";
+import {
+  MultiAgentsService,
+  resolveMultiAgentsSourceNotificationDelivery,
+} from "./multi-agents-service";
 import { MULTI_AGENTS_CHANGED } from "../shared/multi-agents";
 import { mergeAgentRegistrySettings } from "./agent-registry-settings";
 import { isRetiredSubagentPreset, projectRetiredSubagentPreset, withoutRetiredSubagentSelection } from "../shared/retired-subagent-preset";
@@ -5339,18 +5342,51 @@ app
         const queued = conversationStore.listThreadFollowUps(threadId, { statuses: ["queued"] });
         if (!queued.length) return;
         const v2 = conversationStore.conversationV2();
+        const isRunHostCommand = (cmd?: string) =>
+          Boolean(cmd && (cmd.startsWith(`${runId}:results:`) || cmd.startsWith(`${runId}:resume:`)));
         const messageIds = new Set([
           ...v2.listMessageIdsByCommandPrefix(threadId, "eco-session-bus", `${runId}:results:`),
           ...v2.listMessageIdsByCommandPrefix(threadId, "eco-session-bus", `${runId}:resume:`),
           ...v2.listMessageIdsByCommandPrefix(threadId, "eco-multi-agents", `${runId}:results:`),
           ...v2.listMessageIdsByCommandPrefix(threadId, "eco-multi-agents", `${runId}:resume:`),
         ]);
+        const followUpIds = new Set<string>();
+        const hostInbox = sessionMessageBus.listMessages(threadId, {
+          direction: "inbox",
+          peerConversationId: "eco-multi-agents",
+          limit: 100,
+        });
+        const checkedBatches = new Set<string>();
+        for (const msg of hostInbox.items) {
+          if (!isRunHostCommand(msg.clientCommandId)) continue;
+          if (msg.batchId) {
+            if (checkedBatches.has(msg.batchId)) continue;
+            checkedBatches.add(msg.batchId);
+            // Only cancel a coalesced batch when every entry in that batch is a host notification
+            // for this runId; never cancel a batch that also carries a real peer worker message.
+            const batchMessages = sessionMessageBus.listByBatchId(msg.batchId);
+            if (
+              batchMessages.length === 0 ||
+              batchMessages.some(
+                (entry) =>
+                  entry.fromConversationId !== "eco-multi-agents" ||
+                  !isRunHostCommand(entry.clientCommandId),
+              )
+            ) {
+              continue;
+            }
+          }
+          if (msg.followUpId) followUpIds.add(msg.followUpId);
+          if (msg.v2MessageId) messageIds.add(msg.v2MessageId);
+        }
         for (const row of queued) {
-          if (!row.conversationMessageId || !messageIds.has(row.conversationMessageId)) continue;
+          const matchedByMessage = Boolean(row.conversationMessageId && messageIds.has(row.conversationMessageId));
+          const matchedByFollowUp = followUpIds.has(row.id);
+          if (!matchedByMessage && !matchedByFollowUp) continue;
           const cancelled = conversationStore.cancelThreadFollowUp(threadId, row.id);
           if (!cancelled) continue;
           if (editingThreadFollowUpByThread.get(threadId) === row.id) editingThreadFollowUpByThread.delete(threadId);
-          emitThreadFollowUpEvent(cancelled, "thread.follow_up.cancelled", "协作已停止，取消排队的协作消息。");
+          emitThreadFollowUpEvent(cancelled, "thread.follow_up.cancelled", "协作已结束，取消排队的协作消息。");
         }
         releaseFollowUpQueuePauseWhenEmpty(threadId);
       },
@@ -5359,20 +5395,43 @@ app
         const page = sessionMessageBus.listMessages(sourceThreadId, {
           direction: "inbox",
           peerConversationId: memberThreadId,
-          limit: 1,
+          limit: 20,
         });
-        const latest = page.items[0];
-        return Boolean(
-          latest &&
-            latest.createdAtMs >= sinceMs &&
-            latest.status !== "failed",
+        return page.items.some(
+          (item) =>
+            item.createdAtMs >= sinceMs &&
+            item.status !== "failed" &&
+            item.status !== "blocked_muted" &&
+            item.status !== "blocked_circuit_open",
         );
       },
+      latestSourceWakeupAt: (memberThreadId, sourceThreadId) => {
+        const page = sessionMessageBus.listMessages(sourceThreadId, {
+          direction: "outbox",
+          peerConversationId: memberThreadId,
+          limit: 20,
+        });
+        const latestWake = page.items.find(
+          (item) =>
+            item.delivery !== "log_only" &&
+            item.status !== "failed" &&
+            item.status !== "blocked_muted" &&
+            item.status !== "blocked_circuit_open",
+        );
+        return latestWake?.createdAtMs;
+      },
       notifySourceThread: async ({ sourceThreadId, clientCommandId, content, meta }) => {
+        const sourceThread = conversationStore.getThread(sourceThreadId);
+        const liveState = getSessionThreadLiveState(sourceThreadId);
+        const delivery = resolveMultiAgentsSourceNotificationDelivery({
+          coreKind: sourceThread?.coreKind,
+          acpAgentId: sourceThread?.acpAgentId,
+          awaitingUser: liveState.awaitingUser,
+        });
         const result = await sessionMessageBus.sendMessage("eco-multi-agents", {
           toConversationId: sourceThreadId,
           content,
-          delivery: "queue",
+          delivery,
           clientCommandId,
           meta,
         });
@@ -18395,6 +18454,9 @@ async function drainPreparedNextQueuedThreadFollowUp(
       deliveryBoundary: forceEscalatedDrain ? "forced_interrupt" : "safe_boundary",
       ...(target.priority ? { priority: target.priority } : {}),
       ...(target.followUpId ? { followUpId: target.followUpId } : {}),
+      ...("followUpIds" in target && target.followUpIds?.length
+        ? { followUpIds: target.followUpIds }
+        : {}),
       ...(excludeFollowUpId ? { excludeFollowUpId } : {}),
     });
     return { claimed, forceEscalatedDrain, guidedFollowUpId };

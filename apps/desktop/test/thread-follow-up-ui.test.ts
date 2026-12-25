@@ -40,6 +40,39 @@ test("async answer queue previews show the question and answer while preserving 
   expect(row.prompt).toBe(prompt);
 });
 
+test("session message envelopes in queue previews unwrap XML cleanly", () => {
+  const peerPrompt =
+    '<mori_session_message id="smsg_1" from="thr_worker" from_title="后端 API" delivery="queue" sent_at="2026-12-25T06:41:00Z">\n已完成接口整改\n测试全部通过\n</mori_session_message>';
+  const peerRow = followUp("peer-msg", { prompt: peerPrompt });
+  const peerPreview = formatThreadFollowUpPreview(peerRow, Infinity);
+  expect(peerPreview).toContain("后端 API");
+  expect(peerPreview).toContain("已完成接口整改 测试全部通过");
+  expect(peerPreview).not.toContain("<mori_session_message");
+  expect(peerRow.prompt).toBe(peerPrompt);
+
+  const hostPrompt =
+    '<mori_session_message id="smsg_2" from="eco-multi-agents" from_title="Multi-Agents" delivery="queue" sent_at="2026-12-25T06:41:35Z">\n【Multi-Agents 成员结束提醒】成员「Coder1」已结束本轮执行。\n</mori_session_message>';
+  const hostPreview = formatThreadFollowUpPreview(followUp("host-msg", { prompt: hostPrompt }), Infinity);
+  expect(hostPreview).toBe("【Multi-Agents 成员结束提醒】成员「Coder1」已结束本轮执行。");
+  expect(hostPreview).not.toContain("<mori_session_message");
+
+  const batchPrompt = [
+    '<mori_session_message_batch id="sbatch_1" count="2">',
+    '<mori_session_message id="smsg_a" from="thr_w1" from_title="Worker A" delivery="steer" sent_at="2026-12-25T06:41:00Z">',
+    "进度一",
+    "</mori_session_message>",
+    '<mori_session_message id="smsg_b" from="thr_w1" from_title="Worker A" delivery="steer" sent_at="2026-12-25T06:41:01Z">',
+    "进度二",
+    "</mori_session_message>",
+    "</mori_session_message_batch>",
+  ].join("\n");
+  const batchPreview = formatThreadFollowUpPreview(followUp("batch-msg", { prompt: batchPrompt }), Infinity);
+  expect(batchPreview).toContain("Worker A");
+  expect(batchPreview).toContain("2");
+  expect(batchPreview).toContain("进度一 进度二");
+  expect(batchPreview).not.toContain("<mori_session_message");
+});
+
 test("isLiveFollowUpThreadStatus only opens running and queued UI", () => {
   expect(isLiveFollowUpThreadStatus("running")).toBe(true);
   expect(isLiveFollowUpThreadStatus("queued")).toBe(true);

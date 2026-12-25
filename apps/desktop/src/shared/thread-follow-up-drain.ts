@@ -1,4 +1,10 @@
 import type { PromptImageAttachment, ThreadPendingFollowUp, ThreadStatus } from "./ipc";
+import {
+  combineSessionMessageEnvelopes,
+  DEFAULT_STEER_BATCH_MAX_CHARS,
+  DEFAULT_STEER_BATCH_MAX_ITEMS,
+  parseSessionMessageEnvelope,
+} from "./session-messaging";
 
 // `idle` is drainable so queue Resume after a user stop can send. Stop itself must
 // auto-pause first; otherwise cancel cleanup would silently drain remaining follow-ups.
@@ -39,6 +45,12 @@ export function shouldBlockThreadFollowUpDrain(input: {
   return input.threadStatus === "awaiting_plan" && input.hasStoredPendingPlan;
 }
 
+export function isSessionMessageFollowUp(
+  followUp: Pick<ThreadPendingFollowUp, "prompt" | "attachments">,
+): boolean {
+  return !followUp.attachments?.length && Boolean(parseSessionMessageEnvelope(followUp.prompt));
+}
+
 /** Pick one independent delivery while ordinary messages keep their order and pause. */
 export function selectThreadFollowUpDrainTarget(input: {
   followUps: readonly ThreadPendingFollowUp[];
@@ -47,8 +59,11 @@ export function selectThreadFollowUpDrainTarget(input: {
   isAsyncClarificationAnswer: (followUp: ThreadPendingFollowUp) => boolean;
   hasFollowUpQueuePaused?: boolean;
   isScheduledMessage?: (followUp: ThreadPendingFollowUp) => boolean;
+  sessionBatchMaxItems?: number;
+  sessionBatchMaxChars?: number;
 }): {
   followUpId?: string;
+  followUpIds?: string[];
   priority?: "escalated";
   isAsyncClarificationAnswer: boolean;
   isScheduledMessage?: boolean;
@@ -64,10 +79,41 @@ export function selectThreadFollowUpDrainTarget(input: {
     if (scheduled)
       return { followUpId: scheduled.id, isAsyncClarificationAnswer: false, isScheduledMessage: true };
   }
+  const hasEscalated = eligible.some((followUp) => followUp.priority === "escalated");
+  const lane = hasEscalated
+    ? eligible.filter((followUp) => followUp.priority === "escalated")
+    : eligible;
+  const head = lane[0];
+  if (head && isSessionMessageFollowUp(head) && !input.isScheduledMessage?.(head)) {
+    const maxItems = Math.max(1, input.sessionBatchMaxItems ?? DEFAULT_STEER_BATCH_MAX_ITEMS);
+    const maxChars = Math.max(1, input.sessionBatchMaxChars ?? DEFAULT_STEER_BATCH_MAX_CHARS);
+    const batchIds: string[] = [head.id];
+    let totalChars = head.prompt.length;
+    for (let i = 1; i < lane.length && batchIds.length < maxItems; i++) {
+      const candidate = lane[i]!;
+      if (
+        !isSessionMessageFollowUp(candidate) ||
+        input.isAsyncClarificationAnswer(candidate) ||
+        input.isScheduledMessage?.(candidate)
+      ) {
+        break;
+      }
+      if (totalChars + candidate.prompt.length > maxChars) {
+        break;
+      }
+      batchIds.push(candidate.id);
+      totalChars += candidate.prompt.length;
+    }
+    if (batchIds.length > 1) {
+      return {
+        followUpIds: batchIds,
+        ...(hasEscalated ? { priority: "escalated" as const } : {}),
+        isAsyncClarificationAnswer: false,
+      };
+    }
+  }
   return {
-    ...(eligible.some((followUp) => followUp.priority === "escalated")
-      ? { priority: "escalated" as const }
-      : {}),
+    ...(hasEscalated ? { priority: "escalated" as const } : {}),
     isAsyncClarificationAnswer: false,
   };
 }
@@ -176,19 +222,30 @@ export function canEscalatedFollowUpProgressNow(input: {
 }
 
 export function buildThreadFollowUpDisplayPrompt(followUps: readonly ThreadPendingFollowUp[]): string {
-  const next = nextDeliveredFollowUp(followUps);
-  return next ? normalizeFollowUpPrompt(next) : "";
+  return buildDeliveredFollowUpPrompt(followUps);
 }
 
 export function buildThreadFollowUpDrainPrompt(followUps: readonly ThreadPendingFollowUp[]): string {
-  const next = nextDeliveredFollowUp(followUps);
-  return next ? normalizeFollowUpPrompt(next) : "";
+  return buildDeliveredFollowUpPrompt(followUps);
 }
 
 export function collectThreadFollowUpAttachments(
   followUps: readonly ThreadPendingFollowUp[],
 ): PromptImageAttachment[] {
   return [...(nextDeliveredFollowUp(followUps)?.attachments ?? [])];
+}
+
+function buildDeliveredFollowUpPrompt(followUps: readonly ThreadPendingFollowUp[]): string {
+  const delivered = followUps.filter((followUp) => followUp.status === "delivered");
+  if (delivered.length === 0) return "";
+  if (delivered.length > 1 && delivered.every((followUp) => isSessionMessageFollowUp(followUp))) {
+    const combined = combineSessionMessageEnvelopes(
+      delivered.map((followUp) => followUp.prompt),
+      `sbatch_drain_${delivered[0]!.id}`,
+    );
+    if (combined) return combined;
+  }
+  return normalizeFollowUpPrompt(delivered[0]!);
 }
 
 function nextDeliveredFollowUp(

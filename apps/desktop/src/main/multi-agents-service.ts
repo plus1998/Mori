@@ -13,6 +13,7 @@ import type {
   MultiAgentsTaskStatus,
 } from "../shared/multi-agents";
 import { isThreadRuntimeConfig, type ThreadRuntimeConfig } from "../shared/thread-runtime-config";
+import { coreSupportsMidTurnFollowUp } from "../shared/thread-follow-up-core";
 import { isAntigravityAccountId } from "./antigravity-accounts";
 import { migrateGrokMultiAgents } from "./grok-migration";
 import { ACCOUNT_BURST_MS, type AccountLoads, type ResolvedRecommendedAccount } from "./recommended-account-resolver";
@@ -28,6 +29,7 @@ interface Host {
   validateMember(config: MultiAgentsConfig): void;
   nativeAgentKeys(threadId: string): string[];
   hasMemberReported?(memberThreadId: string, sourceThreadId: string, sinceMs: number): boolean;
+  latestSourceWakeupAt?(memberThreadId: string, sourceThreadId: string): number | undefined;
   notifySourceThread?(input: {
     runId: string;
     sourceThreadId: string;
@@ -36,6 +38,20 @@ interface Host {
     content: string;
     meta: Record<string, unknown>;
   }): Promise<{ status: string; reason?: string }>;
+}
+
+/**
+ * Use non-destructive mid-turn steer when the source conversation supports it and is not
+ * awaiting user interaction; otherwise fall back to queue so we neither get rejected by
+ * awaiting-user gates nor interrupt/cancel an active non-mid-turn run (e.g. Grok ACP).
+ */
+export function resolveMultiAgentsSourceNotificationDelivery(input: {
+  coreKind?: string | undefined;
+  acpAgentId?: string | undefined;
+  awaitingUser: boolean;
+}): "steer" | "queue" {
+  if (input.awaitingUser) return "queue";
+  return coreSupportsMidTurnFollowUp(input.coreKind, input.acpAgentId) ? "steer" : "queue";
 }
 
 export interface PreparedMemberSpawn {
@@ -648,10 +664,13 @@ export class MultiAgentsService {
     const worktreeHint = useWorktree
       ? "你运行在独立的标准 Git 工作树分支中：请直接在当前分支完成改动与验证，完成后执行 git commit，并通过 mori_context.send_conversation_message 将你的分支名、commit hash、改动摘要和测试结果发回发起会话。"
       : "你与发起会话共享工作区目录，请避免覆盖他人正在编辑的文件；完成后通过 mori_context.send_conversation_message 将结果发回发起会话。";
+    const conciseReportHint =
+      "汇报给发起会话时请保持精简结构化摘要（分支、commit、关键改动、验证结论与阻塞项，尽量控制在 300–500 字内；详细日志与长清单保留在当前会话中，主会话如需细节会调用 read_conversation 查看）。收到纯通知类消息时不要礼貌性重复汇报。";
     return [
       `你是协作团队「${run.config.name}」的成员 ${member.name}（memberId: ${member.id}），职责：${member.responsibility}。`,
       `发起本次协作的主会话 ID：${run.sourceThreadId}。你可以随时通过 mori_context.send_conversation_message 与主会话或同组其他协作会话自由沟通。`,
       worktreeHint,
+      conciseReportHint,
       "",
       rawPrompt,
     ].join("\n");
@@ -902,6 +921,7 @@ export class MultiAgentsService {
     }
 
     let shouldStopActiveSessions = false;
+    let shouldCancelQueuedNotifications = false;
     const updated = await this.exclusive(target.id, async () => {
       const run = this.runs().find((value) => value.id === target.id);
       if (!run) throw new Error("Multi-Agents 执行不存在。");
@@ -985,6 +1005,7 @@ export class MultiAgentsService {
             );
           }
           run.status = "completed";
+          shouldCancelQueuedNotifications = true;
           if (!hasMessage) delete run.message;
         } else if (nextRunStatus === "cancelled") {
           const hasActiveMember = run.tasks.some(
@@ -994,6 +1015,7 @@ export class MultiAgentsService {
             shouldStopActiveSessions = true;
           } else {
             run.status = "cancelled";
+            shouldCancelQueuedNotifications = true;
           }
         } else {
           run.status = nextRunStatus;
@@ -1005,6 +1027,13 @@ export class MultiAgentsService {
       return run;
     });
 
+    if (shouldCancelQueuedNotifications) {
+      try {
+        this.host.cancelNotifications(updated.sourceThreadId, updated.id);
+      } catch (error) {
+        console.warn(`[multi-agents] failed to cancel stale notifications for ${updated.id}:`, error);
+      }
+    }
     if (shouldStopActiveSessions) {
       const stopped = await this.stopSessions(updated.id, false);
       return this.formatRunStatus(stopped);
@@ -1255,14 +1284,42 @@ export class MultiAgentsService {
     return changed;
   }
 
-  private async notifyMemberLifecycleEvents(run: MultiAgentsRun): Promise<boolean> {
-    if (run.status !== "running" || !this.host.notifySourceThread) return false;
+  private collectPendingLifecycleNotifications(run: MultiAgentsRun): Array<{
+    taskId: string;
+    memberThreadId: string;
+    attemptKey: string;
+    terminalKey: string;
+    failKey: string;
+    payload: {
+      runId: string;
+      sourceThreadId: string;
+      memberThreadId: string;
+      clientCommandId: string;
+      content: string;
+      meta: Record<string, unknown>;
+    };
+  }> {
+    if (run.status !== "running" || !this.host.notifySourceThread) return [];
     const sourceThread = this.host.thread(run.sourceThreadId);
-    if (!sourceThread || sourceThread.status === "awaiting_plan") return false;
+    if (!sourceThread || sourceThread.status === "awaiting_plan") return [];
 
-    let changed = false;
+    const pending: Array<{
+      taskId: string;
+      memberThreadId: string;
+      attemptKey: string;
+      terminalKey: string;
+      failKey: string;
+      payload: {
+        runId: string;
+        sourceThreadId: string;
+        memberThreadId: string;
+        clientCommandId: string;
+        content: string;
+        meta: Record<string, unknown>;
+      };
+    }> = [];
     for (const task of run.tasks) {
-      if (this.stopRequests.has(run.id)) return changed;
+      if (this.stopRequests.has(run.id)) return pending;
       if (!task.threadId || task.status === "cancelled") continue;
       if (isAgentManagedTaskStatus(task) && task.status !== "running") continue;
       const thread = this.host.thread(task.threadId);
@@ -1274,21 +1331,26 @@ export class MultiAgentsService {
       } else if (!this.isThreadActive(task.threadId)) {
         if (thread.status === "failed" || thread.status === "blocked") {
           outcome = thread.status;
-        } else if (
-          task.status === "succeeded" &&
-          this.host.hasMemberReported &&
-          !this.host.hasMemberReported(
+        } else if (task.status === "succeeded" && this.host.hasMemberReported) {
+          const dispatchedAt = task.dispatchedAt ?? 0;
+          const latestSourceWakeupAt = this.host.latestSourceWakeupAt?.(
             task.threadId,
             run.sourceThreadId,
-            Math.max(0, (task.attemptStartedAt ?? task.dispatchedAt ?? 0) - 1000),
-          )
-        ) {
-          outcome = "idle_unreported";
+          );
+          const reportSinceMs =
+            latestSourceWakeupAt !== undefined && latestSourceWakeupAt > dispatchedAt
+              ? latestSourceWakeupAt
+              : this.host.latestSourceWakeupAt
+                ? Math.max(0, dispatchedAt - 1000)
+                : Math.max(0, (task.attemptStartedAt ?? dispatchedAt) - 1000);
+          if (!this.host.hasMemberReported(task.threadId, run.sourceThreadId, reportSinceMs)) {
+            outcome = "idle_unreported";
+          }
         }
       }
       if (!outcome) continue;
 
-      const attemptKey = task.runtimeAttemptId || `attempt:${task.attempt}`;
+      const attemptKey = taskAttemptKey(task);
       const terminalKey = `${attemptKey}:${outcome}`;
       if (task.notifiedTerminalKey === terminalKey) continue;
 
@@ -1328,9 +1390,13 @@ export class MultiAgentsService {
         ].join("\n");
       }
 
-      const failKey = `${run.id}:${task.id}:${terminalKey}`;
-      try {
-        const delivery = await this.host.notifySourceThread({
+      pending.push({
+        taskId: task.id,
+        memberThreadId: task.threadId,
+        attemptKey,
+        terminalKey,
+        failKey: `${run.id}:${task.id}:${terminalKey}`,
+        payload: {
           runId: run.id,
           sourceThreadId: run.sourceThreadId,
           memberThreadId: task.threadId,
@@ -1345,38 +1411,66 @@ export class MultiAgentsService {
             outcome,
             ...(quotaExhausted ? { quotaExhausted: true } : {}),
           },
-        });
-        if (notifiedTerminalStatuses.has(delivery.status)) {
-          this.notifyFailures.delete(failKey);
-          task.notifiedTerminalKey = terminalKey;
-          changed = true;
-        } else {
-          const attempts = (this.notifyFailures.get(failKey) ?? 0) + 1;
-          this.notifyFailures.set(failKey, attempts);
-          console.warn(
-            `[multi-agents] failed to notify source thread ${run.sourceThreadId} for ${task.threadId} (${delivery.status}): ${delivery.reason ?? "unknown"}`,
+        },
+      });
+    }
+    return pending;
+  }
+
+  private async dispatchPendingLifecycleNotifications(
+    runId: string,
+    pending: ReturnType<MultiAgentsService["collectPendingLifecycleNotifications"]>,
+  ): Promise<void> {
+    if (pending.length === 0 || !this.host.notifySourceThread) return;
+    const notifySourceThread = this.host.notifySourceThread;
+    const settled = await Promise.all(
+      pending.map(async (item) => {
+        try {
+          const delivery = await notifySourceThread(item.payload);
+          return { item, ok: notifiedTerminalStatuses.has(delivery.status), delivery };
+        } catch (error) {
+          return { item, ok: false, error };
+        }
+      }),
+    );
+
+    await this.exclusive(runId, async () => {
+      const run = this.runs().find((value) => value.id === runId);
+      if (!run) return;
+      let changed = false;
+      for (const result of settled) {
+        const { item } = result;
+        const task = run.tasks.find((value) => value.id === item.taskId);
+        if (result.ok) {
+          this.notifyFailures.delete(item.failKey);
+          if (task && taskAttemptKey(task) === item.attemptKey && task.notifiedTerminalKey !== item.terminalKey) {
+            task.notifiedTerminalKey = item.terminalKey;
+            changed = true;
+          }
+          continue;
+        }
+        const attempts = (this.notifyFailures.get(item.failKey) ?? 0) + 1;
+        this.notifyFailures.set(item.failKey, attempts);
+        if (result.error !== undefined) {
+          console.error(
+            `[multi-agents] error notifying source thread ${item.payload.sourceThreadId} for ${item.memberThreadId}:`,
+            result.error,
           );
-          if (attempts >= MAX_NOTIFICATION_ATTEMPTS) {
-            this.notifyFailures.delete(failKey);
-            task.notifiedTerminalKey = terminalKey;
+        } else {
+          console.warn(
+            `[multi-agents] failed to notify source thread ${item.payload.sourceThreadId} for ${item.memberThreadId} (${result.delivery?.status ?? "unknown"}): ${result.delivery?.reason ?? "unknown"}`,
+          );
+        }
+        if (attempts >= MAX_NOTIFICATION_ATTEMPTS) {
+          this.notifyFailures.delete(item.failKey);
+          if (task && taskAttemptKey(task) === item.attemptKey && task.notifiedTerminalKey !== item.terminalKey) {
+            task.notifiedTerminalKey = item.terminalKey;
             changed = true;
           }
         }
-      } catch (error) {
-        const attempts = (this.notifyFailures.get(failKey) ?? 0) + 1;
-        this.notifyFailures.set(failKey, attempts);
-        console.error(
-          `[multi-agents] error notifying source thread ${run.sourceThreadId} for ${task.threadId}:`,
-          error,
-        );
-        if (attempts >= MAX_NOTIFICATION_ATTEMPTS) {
-          this.notifyFailures.delete(failKey);
-          task.notifiedTerminalKey = terminalKey;
-          changed = true;
-        }
       }
-    }
-    return changed;
+      if (changed) this.update(run);
+    });
   }
 
   async tick(): Promise<void> {
@@ -1392,19 +1486,22 @@ export class MultiAgentsService {
           continue;
         }
         if (!trackingStatuses.has(initial.status) || initial.config.mode !== "sessions") continue;
-        await this.exclusive(initial.id, async () => {
+        const pendingNotifications = await this.exclusive(initial.id, async () => {
           const run = this.runs().find((value) => value.id === initial.id);
-          if (!run || !trackingStatuses.has(run.status) || this.stopRequests.has(run.id)) return;
+          if (!run || !trackingStatuses.has(run.status) || this.stopRequests.has(run.id)) return [];
           if (!this.host.thread(run.sourceThreadId)) {
             run.status = "cancelled";
             run.message = "来源主会话已删除，协作已结束。";
             this.update(run);
-            return;
+            return [];
           }
           const synced = this.syncLiveTasks(run);
-          const notified = await this.notifyMemberLifecycleEvents(run);
-          if (synced || notified) this.update(run);
+          if (synced) this.update(run);
+          return this.collectPendingLifecycleNotifications(run);
         });
+        if (pendingNotifications.length > 0) {
+          await this.dispatchPendingLifecycleNotifications(initial.id, pendingNotifications);
+        }
       }
     } finally {
       this.ticking = false;

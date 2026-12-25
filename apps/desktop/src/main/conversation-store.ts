@@ -5187,15 +5187,19 @@ export class ConversationStore {
       priority?: ThreadFollowUpPriority;
       /** Claim this one independently delivered answer without consuming ordinary rows. */
       followUpId?: string;
+      /** Claim a pre-selected ordered batch (e.g. consecutive queued session messages). */
+      followUpIds?: readonly string[];
       deliveryBoundary?: ThreadFollowUpBoundary;
       excludeFollowUpId?: string;
     },
   ): ThreadPendingFollowUp[] {
-    const queued = this.listThreadFollowUps(threadId, { statuses: ["queued"] })
+    const allowedIds = input?.followUpIds?.length ? new Set(input.followUpIds) : undefined;
+    const filtered = this.listThreadFollowUps(threadId, { statuses: ["queued"] })
       .filter((followUp) => !input?.followUpId || followUp.id === input.followUpId)
+      .filter((followUp) => !allowedIds || allowedIds.has(followUp.id))
       .filter((followUp) => !input?.priority || followUp.priority === input.priority)
-      .filter((followUp) => !input?.excludeFollowUpId || followUp.id !== input.excludeFollowUpId)
-      .slice(0, 1);
+      .filter((followUp) => !input?.excludeFollowUpId || followUp.id !== input.excludeFollowUpId);
+    const queued = allowedIds ? filtered : filtered.slice(0, 1);
     if (queued.length === 0) {
       return [];
     }

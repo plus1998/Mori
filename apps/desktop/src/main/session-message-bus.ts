@@ -4,6 +4,8 @@ import {
   DEFAULT_CIRCUIT_COOLDOWN_MS,
   DEFAULT_CIRCUIT_MAX_EXCHANGES,
   DEFAULT_CIRCUIT_WINDOW_MS,
+  DEFAULT_STEER_BATCH_MAX_CHARS,
+  DEFAULT_STEER_BATCH_MAX_ITEMS,
   DEFAULT_STEER_COALESCE_MS,
   DEFAULT_THROTTLE_COALESCE_MS,
   DEFAULT_THROTTLE_SOFT_LIMIT,
@@ -155,6 +157,8 @@ type TimerHandle = ReturnType<typeof setTimeout>;
 
 export interface SessionMessageBusOptions {
   steerCoalesceMs?: number;
+  steerBatchMaxItems?: number;
+  steerBatchMaxChars?: number;
   throttleWindowMs?: number;
   throttleSoftLimit?: number;
   throttleCoalesceMs?: number;
@@ -172,6 +176,7 @@ interface PendingBatchEntry {
   resolve: (result: SessionMessageBusSendResult) => void;
   throttled: boolean;
   coalesceDelayMs: number;
+  exemptFromCircuit: boolean;
 }
 
 interface PendingSteerBatch {
@@ -461,8 +466,18 @@ function errorToText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as PromiseLike<T>).then === "function"
+  );
+}
+
 export class SessionMessageBus {
   private readonly steerCoalesceMs: number;
+  private readonly steerBatchMaxItems: number;
+  private readonly steerBatchMaxChars: number;
   private readonly throttleWindowMs: number;
   private readonly throttleSoftLimit: number;
   private readonly throttleCoalesceMs: number;
@@ -475,7 +490,8 @@ export class SessionMessageBus {
   private readonly externalGlobalPaused?: () => boolean;
 
   private readonly pendingBatches = new Map<string, PendingSteerBatch>();
-  private readonly pairLocks = new Map<string, Promise<void>>();
+  private readonly targetLocks = new Map<string, Promise<void>>();
+  private readonly immediateDeliveries = new Map<string, Promise<void>>();
   private readonly listeners = new Set<SessionMessageListener>();
   private disposed = false;
 
@@ -485,6 +501,8 @@ export class SessionMessageBus {
     options: SessionMessageBusOptions = {},
   ) {
     this.steerCoalesceMs = options.steerCoalesceMs ?? DEFAULT_STEER_COALESCE_MS;
+    this.steerBatchMaxItems = Math.max(1, options.steerBatchMaxItems ?? DEFAULT_STEER_BATCH_MAX_ITEMS);
+    this.steerBatchMaxChars = Math.max(1, options.steerBatchMaxChars ?? DEFAULT_STEER_BATCH_MAX_CHARS);
     this.throttleWindowMs = options.throttleWindowMs ?? DEFAULT_THROTTLE_WINDOW_MS;
     this.throttleSoftLimit = options.throttleSoftLimit ?? DEFAULT_THROTTLE_SOFT_LIMIT;
     this.throttleCoalesceMs = options.throttleCoalesceMs ?? DEFAULT_THROTTLE_COALESCE_MS;
@@ -515,21 +533,24 @@ export class SessionMessageBus {
     };
   }
 
-  private async withPairLock<T>(pairKey: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.pairLocks.get(pairKey) ?? Promise.resolve();
+  private async withTargetLock<T>(targetKey: string, fn: () => T | Promise<T>): Promise<T> {
+    const previous = this.targetLocks.get(targetKey);
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const tail = previous.then(() => current);
-    this.pairLocks.set(pairKey, tail);
-    await previous;
+    const tail = previous ? previous.then(() => current) : current;
+    this.targetLocks.set(targetKey, tail);
+    if (previous) {
+      await previous;
+    }
     try {
-      return await fn();
+      const result = fn();
+      return isPromiseLike(result) ? await result : result;
     } finally {
       release();
-      if (this.pairLocks.get(pairKey) === tail) {
-        this.pairLocks.delete(pairKey);
+      if (this.targetLocks.get(targetKey) === tail) {
+        this.targetLocks.delete(targetKey);
       }
     }
   }
@@ -759,7 +780,9 @@ export class SessionMessageBus {
       throw new Error(`目标会话 ${toConversationId} 为只读虚拟通道，仅支持 log_only，不支持 ${delivery} 唤醒。`);
     }
 
-    const pairKey = [sender.conversationId, recipient.conversationId].sort().join("\0");
+    // Serialize decisions and batch reservations per target conversation so concurrent
+    // workers arriving at an idle target do not race into multiple immediate dispatches.
+    const exemptFromCircuit = sender.deliverable === false;
     type PreparedSend =
       | { kind: "done"; result: SessionMessageBusSendResult }
       | {
@@ -768,13 +791,14 @@ export class SessionMessageBus {
           delivery: "steer" | "queue";
           targetBusyState: SessionConversationBusyState;
           meta?: Record<string, unknown>;
+          releaseImmediate?: () => void;
         }
       | {
           kind: "coalesce";
           promise: Promise<SessionMessageBusSendResult>;
         };
 
-    const prepared = await this.withPairLock<PreparedSend>(pairKey, async () => {
+    const prepared = await this.withTargetLock<PreparedSend>(recipient.conversationId, () => {
       if (this.disposed) {
         throw new Error("SessionMessageBus 已关闭，无法发送消息。");
       }
@@ -836,171 +860,199 @@ export class SessionMessageBus {
         return { kind: "done", result: buildSendResult(stored) };
       }
 
-      const pairControl = this.store.getPairControl(fromThreadId, toConversationId, nowMs);
-      if (pairControl.circuitOpen) {
-        const untilText =
-          pairControl.circuitOpenUntilMs !== undefined
-            ? new Date(pairControl.circuitOpenUntilMs).toISOString()
-            : undefined;
-        const stored = this.store.createMessage({
-          ...baseInput,
-          status: "blocked_circuit_open",
-          error:
-            pairControl.circuitReason ??
-            `双向会话熔断中，冷却至 ${untilText ?? "手动重置"}。`,
-          countsForWake: false,
-        });
-        this.emitMessage(stored);
-        const result = buildSendResult(stored);
-        if (untilText !== undefined) {
-          result.circuitOpenUntil = untilText;
+      // One-way non-deliverable virtual channels (e.g. eco-multi-agents host notices)
+      // cannot form bidirectional ping-pong loops, so exempt them from pair circuit breaking.
+      if (!exemptFromCircuit) {
+        const pairControl = this.store.getPairControl(fromThreadId, toConversationId, nowMs);
+        if (pairControl.circuitOpen) {
+          const untilText =
+            pairControl.circuitOpenUntilMs !== undefined
+              ? new Date(pairControl.circuitOpenUntilMs).toISOString()
+              : undefined;
+          const stored = this.store.createMessage({
+            ...baseInput,
+            status: "blocked_circuit_open",
+            error:
+              pairControl.circuitReason ??
+              `双向会话熔断中，冷却至 ${untilText ?? "手动重置"}。`,
+            countsForWake: false,
+          });
+          this.emitMessage(stored);
+          const result = buildSendResult(stored);
+          if (untilText !== undefined) {
+            result.circuitOpenUntil = untilText;
+          }
+          return { kind: "done", result };
         }
-        return { kind: "done", result };
-      }
 
-      const pairWindowSinceMs = Math.max(
-        nowMs - this.circuitWindowMs,
-        pairControl.windowStartedAtMs ?? 0,
-      );
-      const pairExchangeCount = this.store.countPairExchangesSince(
-        fromThreadId,
-        toConversationId,
-        pairWindowSinceMs,
-      );
-      if (pairExchangeCount >= this.circuitMaxExchanges) {
-        const untilMs = nowMs + this.circuitCooldownMs;
-        const untilIso = new Date(untilMs).toISOString();
-        const reason = `与会话「${recipient.title}」在 ${Math.round(this.circuitWindowMs / 1000)} 秒内双向唤醒超过 ${this.circuitMaxExchanges} 次，已自动熔断至 ${untilIso}。`;
-        const opened = this.store.openPairCircuit({
-          threadA: fromThreadId,
-          threadB: toConversationId,
-          untilMs,
-          reason,
-          recentExchangeCount: pairExchangeCount + 1,
-          windowStartedAtMs: pairControl.windowStartedAtMs ?? Math.max(0, pairWindowSinceMs),
-          nowMs,
-        });
-        this.emitControl(fromThreadId, opened.controlA);
-        this.emitControl(toConversationId, opened.controlB);
-
-        const stored = this.store.createMessage({
-          ...baseInput,
-          status: "blocked_circuit_open",
-          error: reason,
-          countsForWake: false,
-        });
-        this.emitMessage(stored);
-        return {
-          kind: "done",
-          result: {
-            ...buildSendResult(stored),
-            circuitOpenUntil: untilIso,
-          },
-        };
-      }
-
-      const liveState = await this.host.getThreadLiveState(toConversationId);
-      if (this.disposed) {
-        const stored = this.store.createMessage({
-          ...baseInput,
-          status: "failed",
-          error: "SessionMessageBus 已关闭，消息未投递。",
-          targetBusyState: toBusyState(liveState),
-          countsForWake: false,
-        });
-        this.emitMessage(stored);
-        return { kind: "done", result: buildSendResult(stored) };
-      }
-      const targetBusyState = toBusyState(liveState);
-
-      if (liveState.awaitingUser && delivery === "steer") {
-        const reasonDetail = liveState.awaitingReason ? `（${liveState.awaitingReason}）` : "";
-        const stored = this.store.createMessage({
-          ...baseInput,
-          status: "failed",
-          error: `目标会话正在等待用户处理${reasonDetail}，已拒绝 steer 投递（未自动降级为 queue）。`,
-          targetBusyState,
-          countsForWake: false,
-        });
-        this.emitMessage(stored);
-        return { kind: "done", result: buildSendResult(stored) };
-      }
-
-      const targetRecentCount = this.store.countTargetMessagesSince(
-        toConversationId,
-        nowMs - this.throttleWindowMs,
-      );
-      const throttled = targetRecentCount >= this.throttleSoftLimit;
-      if (throttled) {
-        const updatedControl = this.store.setThrottledUntil(
-          toConversationId,
-          nowMs + this.throttleCoalesceMs,
-          nowMs,
+        const pairWindowSinceMs = Math.max(
+          nowMs - this.circuitWindowMs,
+          pairControl.windowStartedAtMs ?? 0,
         );
-        this.emitControl(toConversationId, updatedControl);
+        const pairExchangeCount = this.store.countPairExchangesSince(
+          fromThreadId,
+          toConversationId,
+          pairWindowSinceMs,
+        );
+        if (pairExchangeCount >= this.circuitMaxExchanges) {
+          const untilMs = nowMs + this.circuitCooldownMs;
+          const untilIso = new Date(untilMs).toISOString();
+          const reason = `与会话「${recipient.title}」在 ${Math.round(this.circuitWindowMs / 1000)} 秒内双向唤醒超过 ${this.circuitMaxExchanges} 次，已自动熔断至 ${untilIso}。`;
+          const opened = this.store.openPairCircuit({
+            threadA: fromThreadId,
+            threadB: toConversationId,
+            untilMs,
+            reason,
+            recentExchangeCount: pairExchangeCount + 1,
+            windowStartedAtMs: pairControl.windowStartedAtMs ?? Math.max(0, pairWindowSinceMs),
+            nowMs,
+          });
+          this.emitControl(fromThreadId, opened.controlA);
+          this.emitControl(toConversationId, opened.controlB);
+
+          const stored = this.store.createMessage({
+            ...baseInput,
+            status: "blocked_circuit_open",
+            error: reason,
+            countsForWake: false,
+          });
+          this.emitMessage(stored);
+          return {
+            kind: "done",
+            result: {
+              ...buildSendResult(stored),
+              circuitOpenUntil: untilIso,
+            },
+          };
+        }
       }
 
-      if (delivery === "queue") {
-        const accepted = this.store.createMessage({
-          ...baseInput,
-          status: "accepted",
-          ...(throttled ? { throttled: true } : {}),
-          targetBusyState,
-          countsForWake: true,
-        });
-        this.emitMessage(accepted);
+      const finishWithLiveState = (liveState: SessionThreadLiveState): PreparedSend => {
+        if (this.disposed) {
+          const stored = this.store.createMessage({
+            ...baseInput,
+            status: "failed",
+            error: "SessionMessageBus 已关闭，消息未投递。",
+            targetBusyState: toBusyState(liveState),
+            countsForWake: false,
+          });
+          this.emitMessage(stored);
+          return { kind: "done", result: buildSendResult(stored) };
+        }
+        const targetBusyState = toBusyState(liveState);
+
+        if (liveState.awaitingUser && delivery === "steer") {
+          const reasonDetail = liveState.awaitingReason ? `（${liveState.awaitingReason}）` : "";
+          const stored = this.store.createMessage({
+            ...baseInput,
+            status: "failed",
+            error: `目标会话正在等待用户处理${reasonDetail}，已拒绝 steer 投递（未自动降级为 queue）。`,
+            targetBusyState,
+            countsForWake: false,
+          });
+          this.emitMessage(stored);
+          return { kind: "done", result: buildSendResult(stored) };
+        }
+
+        const targetRecentCount = this.store.countTargetMessagesSince(
+          toConversationId,
+          nowMs - this.throttleWindowMs,
+        );
+        const throttled = targetRecentCount >= this.throttleSoftLimit;
+        if (throttled) {
+          const updatedControl = this.store.setThrottledUntil(
+            toConversationId,
+            nowMs + this.throttleCoalesceMs,
+            nowMs,
+          );
+          this.emitControl(toConversationId, updatedControl);
+        }
+
+        if (delivery === "queue") {
+          const accepted = this.store.createMessage({
+            ...baseInput,
+            status: "accepted",
+            ...(throttled ? { throttled: true } : {}),
+            targetBusyState,
+            countsForWake: true,
+          });
+          this.emitMessage(accepted);
+          return {
+            kind: "deliver_immediate",
+            accepted,
+            delivery: "queue",
+            targetBusyState,
+            ...(args.meta ? { meta: args.meta } : {}),
+          };
+        }
+
+        // delivery === "steer"
+        const existingBatch = this.pendingBatches.get(toConversationId);
+        const immediateInFlight = this.immediateDeliveries.has(toConversationId);
+        if (!liveState.busy && !liveState.awaitingUser && !existingBatch && !immediateInFlight) {
+          const accepted = this.store.createMessage({
+            ...baseInput,
+            status: "accepted",
+            ...(throttled ? { throttled: true } : {}),
+            targetBusyState: "idle",
+            countsForWake: true,
+          });
+          this.emitMessage(accepted);
+          let release!: () => void;
+          const inflight = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          this.immediateDeliveries.set(toConversationId, inflight);
+          const releaseImmediate = () => {
+            release();
+            if (this.immediateDeliveries.get(toConversationId) === inflight) {
+              this.immediateDeliveries.delete(toConversationId);
+            }
+          };
+          return {
+            kind: "deliver_immediate",
+            accepted,
+            delivery: "steer",
+            targetBusyState: "idle",
+            ...(args.meta ? { meta: args.meta } : {}),
+            releaseImmediate,
+          };
+        }
+
+        const delayMs = throttled ? this.throttleCoalesceMs : this.steerCoalesceMs;
         return {
-          kind: "deliver_immediate",
-          accepted,
-          delivery: "queue",
-          targetBusyState,
-          ...(args.meta ? { meta: args.meta } : {}),
+          kind: "coalesce",
+          promise: this.enqueueCoalescedSteer({
+            baseInput,
+            throttled,
+            delayMs,
+            targetBusyState: immediateInFlight ? "running" : targetBusyState,
+            nowMs,
+            exemptFromCircuit,
+          }),
         };
-      }
-
-      // delivery === "steer"
-      const existingBatch = this.pendingBatches.get(toConversationId);
-      if (!liveState.busy && !liveState.awaitingUser && !existingBatch) {
-        const accepted = this.store.createMessage({
-          ...baseInput,
-          status: "accepted",
-          ...(throttled ? { throttled: true } : {}),
-          targetBusyState: "idle",
-          countsForWake: true,
-        });
-        this.emitMessage(accepted);
-        return {
-          kind: "deliver_immediate",
-          accepted,
-          delivery: "steer",
-          targetBusyState: "idle",
-          ...(args.meta ? { meta: args.meta } : {}),
-        };
-      }
-
-      const delayMs = throttled ? this.throttleCoalesceMs : this.steerCoalesceMs;
-      return {
-        kind: "coalesce",
-        promise: this.enqueueCoalescedSteer({
-          baseInput,
-          throttled,
-          delayMs,
-          targetBusyState,
-          nowMs,
-        }),
       };
+
+      const liveStateOrPromise = this.host.getThreadLiveState(toConversationId);
+      return isPromiseLike(liveStateOrPromise)
+        ? liveStateOrPromise.then(finishWithLiveState)
+        : finishWithLiveState(liveStateOrPromise);
     });
 
     if (prepared.kind === "done") {
       return prepared.result;
     }
     if (prepared.kind === "deliver_immediate") {
-      return await this.deliverImmediate(
-        prepared.accepted,
-        prepared.delivery,
-        prepared.targetBusyState,
-        prepared.meta,
-      );
+      try {
+        return await this.deliverImmediate(
+          prepared.accepted,
+          prepared.delivery,
+          prepared.targetBusyState,
+          prepared.meta,
+        );
+      } finally {
+        prepared.releaseImmediate?.();
+      }
     }
     return await prepared.promise;
   }
@@ -1070,6 +1122,7 @@ export class SessionMessageBus {
     delayMs: number;
     targetBusyState: SessionConversationBusyState;
     nowMs: number;
+    exemptFromCircuit: boolean;
   }): Promise<SessionMessageBusSendResult> {
     const toConversationId = args.baseInput.toConversationId;
     let batch = this.pendingBatches.get(toConversationId);
@@ -1097,6 +1150,7 @@ export class SessionMessageBus {
         resolve,
         throttled: args.throttled,
         coalesceDelayMs: effectiveDelayMs,
+        exemptFromCircuit: args.exemptFromCircuit,
       };
       if (!batch) {
         const created: PendingSteerBatch = {
@@ -1141,6 +1195,12 @@ export class SessionMessageBus {
     const entries = batch.entries;
     if (entries.length === 0) return;
 
+    // Wait for any in-flight immediate wake of this target so liveState reflects the started turn.
+    const inflight = this.immediateDeliveries.get(toConversationId);
+    if (inflight) {
+      await inflight.catch(() => {});
+    }
+
     const nowMs = this.now();
     if (this.disposed) {
       this.failBatchEntries(
@@ -1175,35 +1235,37 @@ export class SessionMessageBus {
 
     const deliverableEntries: PendingBatchEntry[] = [];
     for (const entry of entries) {
-      const pairControl = this.store.getPairControl(
-        entry.message.fromConversationId,
-        toConversationId,
-        nowMs,
-      );
-      if (pairControl.circuitOpen) {
-        const untilText =
-          pairControl.circuitOpenUntilMs !== undefined
-            ? new Date(pairControl.circuitOpenUntilMs).toISOString()
-            : undefined;
-        const reason =
-          pairControl.circuitReason ??
-          `双向会话熔断中，待合批消息未投递（冷却至 ${untilText ?? "手动重置"}）。`;
-        const updated = this.store.updateMessage(entry.message.busMessageId, {
-          status: "blocked_circuit_open",
-          statusReason: reason,
-          error: reason,
-          coalescedCount: entries.length,
-          countsForWake: false,
-          deliveredAtMs: null,
-          updatedAtMs: nowMs,
-        });
-        this.emitMessage(updated);
-        const result = buildSendResult(updated, { coalesceDelayMs: batch.delayMs });
-        if (untilText !== undefined) {
-          result.circuitOpenUntil = untilText;
+      if (!entry.exemptFromCircuit) {
+        const pairControl = this.store.getPairControl(
+          entry.message.fromConversationId,
+          toConversationId,
+          nowMs,
+        );
+        if (pairControl.circuitOpen) {
+          const untilText =
+            pairControl.circuitOpenUntilMs !== undefined
+              ? new Date(pairControl.circuitOpenUntilMs).toISOString()
+              : undefined;
+          const reason =
+            pairControl.circuitReason ??
+            `双向会话熔断中，待合批消息未投递（冷却至 ${untilText ?? "手动重置"}）。`;
+          const updated = this.store.updateMessage(entry.message.busMessageId, {
+            status: "blocked_circuit_open",
+            statusReason: reason,
+            error: reason,
+            coalescedCount: entries.length,
+            countsForWake: false,
+            deliveredAtMs: null,
+            updatedAtMs: nowMs,
+          });
+          this.emitMessage(updated);
+          const result = buildSendResult(updated, { coalesceDelayMs: batch.delayMs });
+          if (untilText !== undefined) {
+            result.circuitOpenUntil = untilText;
+          }
+          entry.resolve(result);
+          continue;
         }
-        entry.resolve(result);
-        continue;
       }
       deliverableEntries.push(entry);
     }
@@ -1235,54 +1297,84 @@ export class SessionMessageBus {
       return;
     }
 
-    const messages = deliverableEntries.map((entry) => entry.message);
-    const primary = messages[0]!;
-    const isMulti = messages.length > 1;
-    const text = formatBatchEnvelope(messages, batch.batchId);
-
-    let deliveryResult: SessionDeliverToThreadResult;
-    try {
-      deliveryResult = await this.host.deliverToThread({
-        conversationId: toConversationId,
-        clientCommandId: isMulti ? batch.batchId : (primary.clientCommandId ?? primary.busMessageId),
-        text,
-        delivery: "steer",
-        origin: toOrigin(primary, "steer"),
-      });
-    } catch (error) {
-      deliveryResult = {
-        status: "failed",
-        reason: `合批投递异常：${errorToText(error)}`,
-      };
+    // Partition large fan-in batches so a single steer payload stays bounded.
+    const chunks: PendingBatchEntry[][] = [];
+    let currentChunk: PendingBatchEntry[] = [];
+    let currentChars = 0;
+    for (const entry of deliverableEntries) {
+      const entryChars = entry.message.body.length;
+      if (
+        currentChunk.length > 0 &&
+        (currentChunk.length >= this.steerBatchMaxItems ||
+          currentChars + entryChars > this.steerBatchMaxChars)
+      ) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentChars = 0;
+      }
+      currentChunk.push(entry);
+      currentChars += entryChars;
+    }
+    if (currentChunk.length > 0) {
+      chunks.push(currentChunk);
     }
 
-    const updatedAtMs = this.now();
-    const isFailure = deliveryResult.status === "failed";
-    const statusReason = isFailure
-      ? (deliveryResult.reason ?? "投递失败")
-      : (deliveryResult.reason ?? null);
-    for (const entry of deliverableEntries) {
-      const isPrimary = entry.message.busMessageId === primary.busMessageId;
-      const updated = this.store.updateMessage(entry.message.busMessageId, {
-        status: deliveryResult.status,
-        statusReason,
-        error: isFailure ? (deliveryResult.reason ?? "投递失败") : null,
-        ...(isFailure ? { countsForWake: false } : {}),
-        coalescedCount: messages.length,
-        coalescedIntoBusMessageId: isMulti && !isPrimary ? primary.busMessageId : null,
-        followUpId: deliveryResult.followUpId ?? null,
-        v2MessageId: deliveryResult.v2MessageId ?? null,
-        turnId: deliveryResult.turnId ?? null,
-        targetBusyState,
-        deliveredAtMs: isFailure ? null : updatedAtMs,
-        updatedAtMs,
-      });
-      this.emitMessage(updated);
-      entry.resolve(
-        buildSendResult(updated, {
-          coalesceDelayMs: batch.delayMs,
-        }),
-      );
+    for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
+      const chunkEntries = chunks[chunkIndex]!;
+      const chunkBatchId =
+        chunks.length === 1 ? batch.batchId : `${batch.batchId}_${chunkIndex + 1}`;
+      const messages = chunkEntries.map((entry) => entry.message);
+      const primary = messages[0]!;
+      const isMulti = messages.length > 1;
+      const text = formatBatchEnvelope(messages, chunkBatchId);
+
+      let deliveryResult: SessionDeliverToThreadResult;
+      try {
+        deliveryResult = await this.host.deliverToThread({
+          conversationId: toConversationId,
+          clientCommandId: isMulti
+            ? chunkBatchId
+            : (primary.clientCommandId ?? primary.busMessageId),
+          text,
+          delivery: "steer",
+          origin: toOrigin(primary, "steer"),
+        });
+      } catch (error) {
+        deliveryResult = {
+          status: "failed",
+          reason: `合批投递异常：${errorToText(error)}`,
+        };
+      }
+
+      const updatedAtMs = this.now();
+      const isFailure = deliveryResult.status === "failed";
+      const statusReason = isFailure
+        ? (deliveryResult.reason ?? "投递失败")
+        : (deliveryResult.reason ?? null);
+      for (const entry of chunkEntries) {
+        const isPrimary = entry.message.busMessageId === primary.busMessageId;
+        const updated = this.store.updateMessage(entry.message.busMessageId, {
+          status: deliveryResult.status,
+          statusReason,
+          error: isFailure ? (deliveryResult.reason ?? "投递失败") : null,
+          ...(isFailure ? { countsForWake: false } : {}),
+          batchId: chunkBatchId,
+          coalescedCount: messages.length,
+          coalescedIntoBusMessageId: isMulti && !isPrimary ? primary.busMessageId : null,
+          followUpId: deliveryResult.followUpId ?? null,
+          v2MessageId: deliveryResult.v2MessageId ?? null,
+          turnId: deliveryResult.turnId ?? null,
+          targetBusyState,
+          deliveredAtMs: isFailure ? null : updatedAtMs,
+          updatedAtMs,
+        });
+        this.emitMessage(updated);
+        entry.resolve(
+          buildSendResult(updated, {
+            coalesceDelayMs: batch.delayMs,
+          }),
+        );
+      }
     }
   }
 
@@ -1316,6 +1408,10 @@ export class SessionMessageBus {
       threadId: currentThreadId,
       ...args,
     });
+  }
+
+  listByBatchId(batchId: string): StoredSessionMessage[] {
+    return this.store.listByBatchId(batchId);
   }
 
   getControl(threadId: string): SessionMessageControlState {

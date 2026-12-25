@@ -160,7 +160,12 @@ import type {
 } from "../shared/ipc";
 import { type PromptImagePreview, readPromptImagePreviews } from "../shared/prompt-image-metadata";
 import { attachOutputTokensToRequestSpans } from "../shared/request-span-usage";
-import type { SessionMessageControlState } from "../shared/session-messaging";
+import {
+  parseSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelopeItem,
+  type SessionMessageControlState,
+} from "../shared/session-messaging";
 import { isAgentDisplayRole, normalizeAgentDisplayRole } from "../shared/subagent-roles";
 import { resolveSubagentActivityTitle } from "../shared/subagent-task-name";
 import { isThreadFailureNoticeType } from "../shared/thread-failure-message";
@@ -294,61 +299,11 @@ type OpenImageDisplayToolHandler = (toolUseId: string) => void;
 type OpenImageDisplayArtifactHandler = (artifactId: string) => void;
 type OpenConversationHandler = (conversationId: string) => void;
 
-export interface ParsedSessionMessageEnvelopeItem {
-  id?: string;
-  fromConversationId?: string;
-  fromTitle?: string;
-  fromProject?: string;
-  delivery?: string;
-  replyTo?: string;
-  metaKind?: string;
-  sentAt?: string;
-  body: string;
-}
-
-export interface ParsedSessionMessageEnvelope {
-  batchId?: string;
-  items: ParsedSessionMessageEnvelopeItem[];
-  displayBody: string;
-}
-
-function decodeXmlEntities(value: string): string {
-  return value
-    .replaceAll("&#13;", "\r")
-    .replaceAll("&#10;", "\n")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&amp;", "&");
-}
-
-function parseXmlAttributes(rawAttrs: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  const attrPattern = /([a-zA-Z_][\w:-]*)="([^"]*)"/g;
-  for (const match of rawAttrs.matchAll(attrPattern)) {
-    const key = match[1];
-    const rawValue = match[2];
-    if (key && rawValue !== undefined) {
-      attrs[key] = decodeXmlEntities(rawValue);
-    }
-  }
-  return attrs;
-}
-
-function unwrapSingleSessionMessageBody(rawBody: string): string {
-  let body = rawBody;
-  if (body.startsWith("\r\n")) {
-    body = body.slice(2);
-  } else if (body.startsWith("\n")) {
-    body = body.slice(1);
-  }
-  if (body.endsWith("\r\n")) {
-    body = body.slice(0, -2);
-  } else if (body.endsWith("\n")) {
-    body = body.slice(0, -1);
-  }
-  return body.replace(/&lt;(\/?mori_session_message)/gi, "<$1");
-}
+export {
+  parseSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelopeItem,
+};
 
 export function isNavigableSessionConversationId(conversationId?: string): boolean {
   const trimmed = conversationId?.trim() ?? "";
@@ -356,74 +311,6 @@ export function isNavigableSessionConversationId(conversationId?: string): boole
   if (trimmed === "eco-multi-agents") return false;
   if (trimmed.startsWith("operator:")) return false;
   return true;
-}
-
-function buildParsedSessionMessageItem(
-  rawAttrs: string,
-  rawBody: string,
-): ParsedSessionMessageEnvelopeItem {
-  const attrs = parseXmlAttributes(rawAttrs);
-  return {
-    ...(attrs.id ? { id: attrs.id } : {}),
-    ...(attrs.from ? { fromConversationId: attrs.from } : {}),
-    ...(attrs.from_title ? { fromTitle: attrs.from_title } : {}),
-    ...(attrs.from_project ? { fromProject: attrs.from_project } : {}),
-    ...(attrs.delivery ? { delivery: attrs.delivery } : {}),
-    ...(attrs.reply_to ? { replyTo: attrs.reply_to } : {}),
-    ...(attrs.meta_kind ? { metaKind: attrs.meta_kind } : {}),
-    ...(attrs.sent_at ? { sentAt: attrs.sent_at } : {}),
-    body: unwrapSingleSessionMessageBody(rawBody),
-  };
-}
-
-/**
- * Unwrap `<mori_session_message>` / `<mori_session_message_batch>` XML envelopes
- * emitted by `session-message-bus.ts` so the UI displays clean message content
- * while preserving provenance metadata in the origin header.
- */
-export function parseSessionMessageEnvelope(text: string): ParsedSessionMessageEnvelope | undefined {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("<mori_session_message")) {
-    return undefined;
-  }
-  const singleMatch = /^<mori_session_message\s+([^>]+)>([\s\S]*)<\/mori_session_message>$/u.exec(trimmed);
-  if (singleMatch && singleMatch[1] !== undefined && singleMatch[2] !== undefined) {
-    if (singleMatch[2].includes("</mori_session_message>")) {
-      return undefined;
-    }
-    const item = buildParsedSessionMessageItem(singleMatch[1], singleMatch[2]);
-    return { items: [item], displayBody: item.body };
-  }
-  const batchMatch = /^<mori_session_message_batch\s+([^>]+)>([\s\S]*)<\/mori_session_message_batch>$/u.exec(
-    trimmed,
-  );
-  if (batchMatch && batchMatch[1] !== undefined && batchMatch[2] !== undefined) {
-    const batchAttrs = parseXmlAttributes(batchMatch[1]);
-    const inner = batchMatch[2];
-    const items: ParsedSessionMessageEnvelopeItem[] = [];
-    const itemPattern = /<mori_session_message\s+([^>]+)>([\s\S]*?)<\/mori_session_message>/gu;
-    let cursor = 0;
-    for (const match of inner.matchAll(itemPattern)) {
-      const index = match.index ?? 0;
-      if (inner.slice(cursor, index).trim().length > 0) {
-        return undefined;
-      }
-      if (match[1] === undefined || match[2] === undefined) {
-        return undefined;
-      }
-      items.push(buildParsedSessionMessageItem(match[1], match[2]));
-      cursor = index + match[0].length;
-    }
-    if (items.length === 0 || inner.slice(cursor).trim().length > 0) {
-      return undefined;
-    }
-    return {
-      ...(batchAttrs.id ? { batchId: batchAttrs.id } : {}),
-      items,
-      displayBody: items.map((entry) => entry.body).join("\n\n"),
-    };
-  }
-  return undefined;
 }
 
 const SESSION_MESSAGE_DELIVERY_I18N: Readonly<Record<string, string>> = {
