@@ -7,6 +7,8 @@ export interface MacBrightnessApi {
   displays(): DisplayInfo[];
   get(id: number, method?: DisplayDimmingMethod): DisplayLevels;
   set(id: number, levels: DisplayLevels): void;
+  setDisplayEnabled(id: number, enabled: boolean): Promise<void>;
+  isDisplayOnline(id: number): boolean;
 }
 
 function check(result: number, operation: string): void {
@@ -81,6 +83,19 @@ export function createMacBrightnessApi(
     "int CGGetDisplayTransferByTable(uint32_t, uint32_t, _Out_ float *, _Out_ float *, _Out_ float *, _Out_ uint32_t *)",
   );
   const setGamma = cg.func("int CGSetDisplayTransferByTable(uint32_t, uint32_t, float *, float *, float *)");
+  const beginConfig = cg.func("int CGBeginDisplayConfiguration(_Out_ void **)");
+  const configureEnabled = cg.func("int CGSConfigureDisplayEnabled(void *, uint32_t, bool)");
+  const completeConfig = cg.func("int CGCompleteDisplayConfiguration(void *, uint32_t)");
+  const cancelConfig = cg.func("int CGCancelDisplayConfiguration(void *)");
+
+  function onlineDisplayIds(): number[] {
+    const count = [0];
+    check(list(0, null, count), "CGGetOnlineDisplayList");
+    const ids = new Uint32Array(count[0] ?? 0);
+    if (!ids.length) return [];
+    check(list(ids.length, ids, count), "CGGetOnlineDisplayList");
+    return Array.from(ids.slice(0, count[0]));
+  }
 
   function displayKey(id: number): string {
     const ref = uuid(id);
@@ -157,6 +172,25 @@ export function createMacBrightnessApi(
           setGamma(id, levels.red.length, levels.red, levels.green, levels.blue),
           `Display ${id}: CGSetDisplayTransferByTable`,
         );
+      }
+    },
+    isDisplayOnline(id: number): boolean {
+      return onlineDisplayIds().includes(id);
+    },
+    async setDisplayEnabled(id: number, enabled: boolean): Promise<void> {
+      const config: [unknown] = [null];
+      check(beginConfig(config), "CGBeginDisplayConfiguration");
+      const err = configureEnabled(config[0], id, enabled);
+      if (err !== 0) {
+        cancelConfig(config[0]);
+        throw new Error(`Display ${id}: CGSConfigureDisplayEnabled(${enabled}) failed (${err}).`);
+      }
+      check(completeConfig(config[0], 1), `Display ${id}: CGCompleteDisplayConfiguration`);
+      const deadline = Date.now() + 3000;
+      while (onlineDisplayIds().includes(id) !== enabled) {
+        if (Date.now() >= deadline)
+          throw new Error(`Display ${id}: timed out waiting for display to ${enabled ? "enable" : "disable"}.`);
+        await new Promise((resolve) => setTimeout(resolve, 150));
       }
     },
   };

@@ -21,6 +21,8 @@ export interface BrightnessApi {
   displays(): Awaitable<DisplayInfo[]>;
   get(id: number, method?: DisplayDimmingMethod): Awaitable<DisplayLevels>;
   set(id: number, levels: DisplayLevels): Awaitable<void>;
+  setDisplayEnabled?(id: number, enabled: boolean): Awaitable<void>;
+  isDisplayOnline?(id: number): Awaitable<boolean>;
   dispose?(): void;
 }
 

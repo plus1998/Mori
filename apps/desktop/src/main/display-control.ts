@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type {
   DisplayControlChange,
   DisplayControlMonitor,
@@ -14,6 +16,10 @@ import {
   type DisplayLevels,
 } from "./display-native";
 
+interface DisabledDisplay {
+  display: DisplayInfo;
+  order: number;
+}
 interface DimmedDisplay {
   display: DisplayInfo;
   original: DisplayLevels;
@@ -28,6 +34,8 @@ export class DisplayControl {
   private activity: ActivityAssertion | undefined;
   private brightness: BrightnessApi | undefined;
   private readonly dimmedDisplays = new Map<string, DimmedDisplay>();
+  private readonly disabledDisplays = new Map<string, DisabledDisplay>();
+  private disabledStoreLoaded = false;
   private readonly seenDisplays = new Set<string>();
   private dimmingRequested = false;
   private shortcutRegistered = false;
@@ -43,7 +51,36 @@ export class DisplayControl {
       ? createWindowsBrightnessApi
       : createMacBrightnessApi,
     private readonly recovery?: DisplayRecoveryShortcut,
+    private readonly disabledStorePath?: string,
   ) {}
+
+  private loadDisabledDisplays(onlineKeys: Set<string>): void {
+    if (this.disabledStoreLoaded) return;
+    this.disabledStoreLoaded = true;
+    if (!this.disabledStorePath || !existsSync(this.disabledStorePath)) return;
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.disabledStorePath, "utf8"));
+      if (!Array.isArray(parsed)) return;
+      let changed = false;
+      for (const item of parsed) {
+        const entry = item as { display?: DisplayInfo; order?: number };
+        if (!entry?.display || typeof entry.display.id !== "number" || typeof entry.display.key !== "string" || typeof entry.display.name !== "string" || typeof entry.display.internal !== "boolean" || typeof entry.order !== "number") continue;
+        if (onlineKeys.has(entry.display.key)) { changed = true; continue; }
+        this.disabledDisplays.set(entry.display.key, { display: entry.display, order: entry.order });
+      }
+      if (changed) this.persistDisabledDisplays();
+    } catch { /* Ignore corrupt store. */ }
+  }
+
+  private persistDisabledDisplays(): void {
+    if (!this.disabledStorePath) return;
+    if (this.disabledDisplays.size === 0) {
+      if (existsSync(this.disabledStorePath)) unlinkSync(this.disabledStorePath);
+      return;
+    }
+    mkdirSync(dirname(this.disabledStorePath), { recursive: true });
+    writeFileSync(this.disabledStorePath, JSON.stringify(Array.from(this.disabledDisplays.values())));
+  }
 
   private getBrightness(): BrightnessApi {
     this.brightness ??= this.createBrightness();
@@ -71,10 +108,15 @@ export class DisplayControl {
   private async readState(): Promise<DisplayControlState> {
     const displays: DisplayControlMonitor[] = [];
     let brightnessError: string | undefined;
+    let powerControlAvailable: boolean | undefined;
     if (this.platform === "darwin" || this.platform === "win32") {
       try {
         const api = this.getBrightness();
-        for (const display of await api.displays()) {
+        powerControlAvailable = this.platform === "darwin" && typeof api.setDisplayEnabled === "function";
+        const online = await api.displays();
+        this.loadDisabledDisplays(new Set(online.map((d) => d.key)));
+        const onlineKeys = new Set(online.map((d) => d.key));
+        for (const display of online) {
           const record = this.dimmedDisplays.get(display.key);
           try {
             const levels = await api.get(display.id, record?.original.method);
@@ -93,6 +135,14 @@ export class DisplayControl {
             });
           }
         }
+        const disabled = Array.from(this.disabledDisplays.values())
+          .filter((entry) => !onlineKeys.has(entry.display.key))
+          .sort((a, b) => a.order - b.order);
+        for (const entry of disabled) {
+          const monitor: DisplayControlMonitor = { ...entry.display, status: "disabled" };
+          const insertAt = displays.findIndex((d) => d.id > entry.display.id);
+          if (insertAt === -1) displays.push(monitor); else displays.splice(insertAt, 0, monitor);
+        }
       } catch (error) {
         brightnessError = String(error);
       }
@@ -100,10 +150,13 @@ export class DisplayControl {
     return {
       preventAutoLock: !!this.activity,
       dimmed: !brightnessError && displays.some((display) => display.status === "dimmed") &&
-        displays.every((display) => display.status === "dimmed" || display.status === "unsupported"),
+        displays.every((display) => display.status === "dimmed" || display.status === "unsupported" || display.status === "disabled"),
       brightnessAvailable: displays.some((display) => display.method !== undefined),
+      ...(powerControlAvailable !== undefined ? { powerControlAvailable } : {}),
       displays,
-      pendingRestores: this.dimmingRequested ? 0 : this.dimmedDisplays.size,
+      pendingRestores: this.dimmingRequested
+        ? 0
+        : Array.from(this.dimmedDisplays.keys()).filter((key) => !this.disabledDisplays.has(key)).length,
       ...(brightnessError ? { brightnessError } : {}),
       ...(this.error ? { error: this.error } : {}),
     };
@@ -119,14 +172,17 @@ export class DisplayControl {
     if (
       !input ||
       typeof input.enabled !== "boolean" ||
-      !["preventAutoLock", "dimmed"].includes(input.control)
+      !["preventAutoLock", "dimmed", "displayPower"].includes(input.control) ||
+      (input.control === "displayPower" && (typeof input.displayKey !== "string" || input.displayKey.length === 0))
     ) {
       throw new Error("Invalid display control change.");
     }
     this.error = undefined;
     await this.refreshInternal();
     try {
-      if (input.control === "preventAutoLock") {
+      if (input.control === "displayPower") {
+        await this.setDisplayPower(input.displayKey, input.enabled);
+      } else if (input.control === "preventAutoLock") {
         if (input.enabled && !this.activity) {
           const activity = this.createActivity();
           try {
@@ -155,13 +211,96 @@ export class DisplayControl {
     return this.readState();
   }
 
-  toggle(control: DisplayControlChange["control"]): Promise<DisplayControlState> {
+  toggle(control: "preventAutoLock" | "dimmed"): Promise<DisplayControlState> {
     return this.enqueue(() =>
       this.apply({
         control,
         enabled: control === "preventAutoLock" ? !this.activity : !this.dimmingRequested,
       }),
     );
+  }
+
+  private async setDisplayPower(displayKey: string, enabled: boolean): Promise<void> {
+    const api = this.getBrightness();
+    if (typeof api.setDisplayEnabled !== "function")
+      throw new Error("Per-display power control is not supported on this platform.");
+    const online = await api.displays();
+    this.loadDisabledDisplays(new Set(online.map((d) => d.key)));
+    if (!enabled) {
+      if (this.disabledDisplays.has(displayKey)) return;
+      const index = online.findIndex((d) => d.key === displayKey);
+      if (index === -1) throw new Error(`Display not found or already offline: ${displayKey}`);
+      if (online.length <= 1) throw new Error("At least one display must remain enabled.");
+      const target = online[index]!;
+      if (!this.shortcutRegistered) {
+        this.recovery?.register();
+        this.shortcutRegistered = true;
+      }
+      this.disabledDisplays.set(displayKey, { display: target, order: index });
+      this.persistDisabledDisplays();
+      try {
+        await api.setDisplayEnabled(target.id, false);
+      } catch (error) {
+        this.disabledDisplays.delete(displayKey);
+        this.persistDisabledDisplays();
+        throw error;
+      }
+      return;
+    }
+    if (online.some((d) => d.key === displayKey)) {
+      if (this.disabledDisplays.delete(displayKey)) this.persistDisabledDisplays();
+      return;
+    }
+    const record = this.disabledDisplays.get(displayKey);
+    if (!record) throw new Error(`Display is not disabled by Mori: ${displayKey}`);
+    await api.setDisplayEnabled(record.display.id, true);
+    this.disabledDisplays.delete(displayKey);
+    this.persistDisabledDisplays();
+    const dimmedRecord = this.dimmedDisplays.get(displayKey);
+    if (!dimmedRecord && this.dimmingRequested) {
+      const fresh = (await api.displays()).find((d) => d.key === displayKey);
+      if (fresh) await this.dimDisplay({ display: fresh, original: await api.get(fresh.id) });
+    } else if (dimmedRecord) {
+      const fresh = (await api.displays()).find((d) => d.key === displayKey);
+      if (fresh) {
+        dimmedRecord.display = fresh;
+        if (!this.dimmingRequested) await this.restoreBrightness();
+        else await api.set(fresh.id, minimumDisplayLevels(dimmedRecord.original));
+      }
+    }
+  }
+
+  async restoreAll(): Promise<DisplayControlState> {
+    return this.enqueue(async () => {
+      this.dimmingRequested = false;
+      const errors: string[] = [];
+      try { await this.restoreDisabledDisplays(); } catch (error) { errors.push(String(error)); }
+      try { await this.restoreBrightness(); } catch (error) { errors.push(String(error)); }
+      this.syncTimer();
+      if (errors.length) {
+        this.error = errors.join("\n");
+        throw new Error(errors.join("\n"));
+      }
+      return this.readState();
+    });
+  }
+
+  private async restoreDisabledDisplays(): Promise<void> {
+    if (!this.disabledDisplays.size) return;
+    const api = this.getBrightness();
+    if (typeof api.setDisplayEnabled !== "function") return;
+    const errors: string[] = [];
+    for (const [key, record] of Array.from(this.disabledDisplays)) {
+      try {
+        const online = await api.displays();
+        if (!online.some((d) => d.key === key)) await api.setDisplayEnabled(record.display.id, true);
+        this.disabledDisplays.delete(key);
+      } catch (error) {
+        errors.push(String(error));
+      }
+    }
+    this.persistDisabledDisplays();
+    if (errors.length) throw new Error(errors.join("\n"));
   }
 
   private async startDimming(): Promise<void> {
@@ -210,7 +349,7 @@ export class DisplayControl {
   }
 
   private syncTimer(): void {
-    if (!this.activity && !this.dimmingRequested && !this.dimmedDisplays.size) {
+    if (!this.activity && !this.dimmingRequested && !this.dimmedDisplays.size && !this.disabledDisplays.size) {
       if (this.timer) clearInterval(this.timer);
       this.timer = undefined;
     } else if (!this.timer && !this.closing) {
@@ -230,7 +369,7 @@ export class DisplayControl {
       }, 1000);
       this.timer.unref();
     }
-    if (!this.dimmingRequested && !this.dimmedDisplays.size && this.shortcutRegistered) {
+    if (!this.dimmingRequested && !this.dimmedDisplays.size && !this.disabledDisplays.size && this.shortcutRegistered) {
       this.recovery?.unregister();
       this.shortcutRegistered = false;
     }
@@ -252,10 +391,16 @@ export class DisplayControl {
 
   private async refreshInternal(): Promise<void> {
     this.refreshActivity();
-    if (this.dimmingRequested || this.dimmedDisplays.size) {
+    if (this.dimmingRequested || this.dimmedDisplays.size || this.disabledDisplays.size) {
       try {
         const api = this.getBrightness();
         const displays = await api.displays();
+        this.loadDisabledDisplays(new Set(displays.map((d) => d.key)));
+        if (this.disabledDisplays.size > 0) {
+          for (const display of displays) {
+            if (this.disabledDisplays.delete(display.key)) this.persistDisabledDisplays();
+          }
+        }
         if (this.dimmingRequested) {
           for (const display of displays) {
             const record = this.dimmedDisplays.get(display.key);
@@ -317,16 +462,17 @@ export class DisplayControl {
       this.activity?.release();
       this.activity = undefined;
       this.dimmingRequested = false;
-      try {
-        await this.restoreBrightness();
-      } catch (error) {
+      const errors: string[] = [];
+      try { await this.restoreDisabledDisplays(); } catch (error) { errors.push(String(error)); }
+      try { await this.restoreBrightness(); } catch (error) { errors.push(String(error)); }
+      if (errors.length) {
         // Quit may be cancelled after a restore failure. Keep originals and the
         // recovery shortcut alive so the running app can retry.
         this.closing = false;
         this.disposal = undefined;
-        this.error = String(error);
+        this.error = errors.join("\n");
         this.syncTimer();
-        throw error;
+        throw new Error(errors.join("\n"));
       }
       if (this.shortcutRegistered) this.recovery?.unregister();
       this.shortcutRegistered = false;

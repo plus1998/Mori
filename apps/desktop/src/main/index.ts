@@ -1680,7 +1680,7 @@ const displayControl: DisplayControl = new DisplayControl(
       const accelerator = keyboardShortcutsStore.get()["restore-display"]?.[0];
       if (!accelerator) throw new Error("请先在设置 → 键盘快捷键中设置恢复屏幕亮度的快捷键。");
       if (!globalShortcut.register(accelerator, () => {
-        void displayControl.set({ control: "dimmed", enabled: false }).catch((error) => {
+        void displayControl.restoreAll().catch((error) => {
           process.stderr.write(`[eco] display restoration failed: ${String(error)}\n`);
         });
       })) {
@@ -1694,6 +1694,7 @@ const displayControl: DisplayControl = new DisplayControl(
       registeredDisplayRestoreShortcut = undefined;
     },
   },
+  path.join(app.getPath("userData"), "disabled-displays.json"),
 );
 let applicationShutdownDeps: ApplicationShutdownDeps | undefined;
 
