@@ -275,7 +275,8 @@
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 @keyframes multi-agents-flow-dash {
-  to { stroke-dashoffset: -16; }
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -14; }
 }
 .multi-agents-head-dot {
   width: 7px;
@@ -381,7 +382,7 @@
 .multi-agents-canvas-edge[data-tone="running"] {
   stroke: var(--accent);
   stroke-dasharray: 4 3;
-  animation: multi-agents-flow-dash 0.9s linear infinite;
+  animation: multi-agents-flow-dash 0.8s linear infinite;
 }
 .multi-agents-canvas-edge[data-tone="success"] {
   stroke: var(--success);
