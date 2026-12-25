@@ -5412,6 +5412,33 @@ button.sidebar-settings-meta {
   background: color-mix(in srgb, var(--follow-up-card-text) 5%, transparent);
 }
 
+.follow-up-row--scheduled {
+  cursor: default;
+}
+
+.follow-up-row--scheduled .follow-up-card-leading-icon {
+  color: color-mix(in srgb, var(--accent, #3b82f6) 72%, var(--follow-up-card-label));
+}
+
+.follow-up-row--scheduled .follow-up-card-text {
+  cursor: default;
+}
+
+.follow-up-scheduled-time {
+  display: none;
+  flex: 0 0 auto;
+  color: var(--follow-up-card-label);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .follow-up-row--scheduled .follow-up-scheduled-time {
+    display: inline;
+  }
+}
+
 .follow-up-card-main {
   display: flex;
   flex: 1 1 auto;

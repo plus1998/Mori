@@ -7386,6 +7386,10 @@ function App() {
 
   const activeFollowUps = activeThread ? (followUpsByThread[activeThread.id] ?? []) : [];
   const queuedFollowUps = useMemo(() => queuedThreadFollowUps(activeFollowUps), [activeFollowUps]);
+  const activeScheduledMessages = useMemo(
+    () => (activeThread ? scheduledMessages.filter((item) => item.threadId === activeThread.id) : []),
+    [activeThread, scheduledMessages],
+  );
   const activeSubagentTimings = activeConversationV2?.projectionExtras?.subagentTimings;
   const activeSubagentMetrics = activeConversationV2?.projectionExtras?.subagentMetrics;
   const coderTodos = activeConversationV2 ? conversationV2TodosToCoderTodos(activeConversationV2) : [];
@@ -15567,7 +15571,7 @@ function App() {
     );
 
   const showComposerContextOverlays = !asrSession.active && showLanding && !taskPanelFullscreenOpen;
-  const showComposerInputOverlays = queuedFollowUps.length > 0 || showComposerContextOverlays;
+  const showComposerInputOverlays = queuedFollowUps.length > 0 || activeScheduledMessages.length > 0 || showComposerContextOverlays;
   // Reported by the Feed, which owns the clock: the run is live, its waiting line is not up,
   // and nothing visible has changed for half a second — the gap while the agent writes its
   // next tool call. See `composer-floating-loading.ts`.
@@ -15607,10 +15611,11 @@ function App() {
       <div className="composer-input-stack">
         {showComposerInputOverlays ? (
           <div ref={composerInputOverlaysRef} className="composer-input-overlays">
-            {queuedFollowUps.length > 0 ? (
+            {(queuedFollowUps.length > 0 || activeScheduledMessages.length > 0) ? (
               <FollowUpQueuePanel
                 variant={taskPanelFullscreenOpen ? "floating" : "default"}
                 followUps={queuedFollowUps}
+                scheduledMessages={activeScheduledMessages}
                 editingFollowUpId={editingFollowUpId}
                 queuePaused={Boolean(activeThread?.followUpQueuePaused)}
                 threadActive={isLiveFollowUpThreadStatus(activeThread?.status) && !activeThread?.cancelling}
