@@ -1,6 +1,7 @@
 import type { ThreadSummary } from "../shared/ipc";
 import type { ScheduleDefinition, ScheduledMessageNewThread } from "../shared/scheduling";
 import type { ConversationStore } from "./conversation-store";
+import { newAcpAgentId } from "./new-acp-thread";
 import type { SchedulingStore } from "./scheduling-store";
 
 /** No user message or run is created until the schedule is actually dispatched. */
@@ -17,7 +18,7 @@ export function saveNewScheduledMessageThread(
     workspacePath: input.workspacePath, coreKind: input.executionProfile.coreKind,
     runtimeConfig: input.executionProfile.runtimeConfig,
     createdAt: definition.createdAt, updatedAt: definition.createdAt, coreLockedAt: definition.createdAt,
-    ...(input.executionProfile.coreKind === "acp" ? { acpAgentId: "grok" as const } : {}),
+    ...(input.executionProfile.coreKind === "acp" ? { acpAgentId: newAcpAgentId(input.executionProfile.runtimeConfig) } : {}),
   };
   conversations.saveThread(thread, db => {
     schedules.insertInTransaction(db, definition, creationKey);

@@ -273,6 +273,7 @@ import {
 } from "electron";
 import { ClaudeMidTurnPortRegistry } from "./claude-mid-turn-port";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
+import { newAcpAgentId, prepareNewAcpThreadConfig } from "./new-acp-thread";
 import { decideClaudeResume, snapshotClaudeResumeRoutes } from "./claude-resume-decision";
 import {
   type ClaudePromptSessionLine,
@@ -8784,7 +8785,13 @@ async function registerIpcHandlers(): Promise<void> {
       if (typeof workspacePath !== "string" || !workspacePath.trim()) throw new Error("工作目录不能为空。");
       const workspace = await inspectWorkspace(path.resolve(workspacePath));
       const draft = input.newThread.draftSubagents === undefined ? undefined : parseSubagentDraft(input.newThread.draftSubagents);
-      const executionProfile = pinSchedulingProfile(input.newThread.executionProfile, draft !== undefined);
+      const profile = input.newThread.executionProfile;
+      const executionProfile: ScheduleExecutionProfile = profile?.coreKind === "acp"
+        ? { coreKind: "acp", runtimeConfig: await prepareNewAcpThreadConfig(
+            projectRetiredSubagentPreset(parseThreadRuntimeConfigInput(profile.runtimeConfig), true),
+            antigravityAccounts, true,
+          ) }
+        : pinSchedulingProfile(profile, draft !== undefined);
       if (draft) {
         const { coreKind, runtimeConfig } = executionProfile;
         const settings = getModelSettingsSnapshot();
@@ -18967,7 +18974,10 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       }
       return definedProps({
         mcpServers: toAcpMcpServers(prepared.mcpServers),
-        promptAppend: appendBrowserPrompt(mcpHubGateway.getThreadPromptAppend(threadId), CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId)),
+        promptAppend: appendBrowserPrompt(
+          mcpHubGateway.getThreadPromptAppend(threadId),
+          [CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId), SCHEDULING_PROMPT].join("\n\n"),
+        ),
         browserSkillPath: prepared.browserSkillPath,
       });
     },
@@ -21637,7 +21647,7 @@ function pinSchedulingProfile(profile: ScheduleExecutionProfile, keepCandidateId
       && isCandidateModelReferenceAvailable(model, source), keepCandidateIdentity);
 }
 
-function validateSchedulingProfile(profile: ScheduleExecutionProfile): void {
+function validateSchedulingProfile(profile: ScheduleExecutionProfile, kind: "session_message" | "scheduled_task"): void {
   if (!profile || !isCoreKind(profile.coreKind)) throw new Error("Harness 不可用。");
   if (profile.coreKind === "acp") {
     if (profile.runtimeConfig.antigravityAccountId) {
@@ -21646,7 +21656,7 @@ function validateSchedulingProfile(profile: ScheduleExecutionProfile): void {
       }
       return;
     }
-    if (!profile.runtimeConfig.grokModelId?.trim()) throw new Error("Grok 任务缺少固定模型。");
+    if (kind === "scheduled_task" && !profile.runtimeConfig.grokModelId?.trim()) throw new Error("Grok 任务缺少固定模型。");
     return;
   }
   const routes = roleRoutesForThreadConfig(getModelSettingsSnapshot(), profile.runtimeConfig);
@@ -21880,21 +21890,8 @@ async function startNewThread(
     }
   }
   let parsedRuntimeConfig = projectRetiredSubagentPreset(parseThreadRuntimeConfigInput(payload.runtimeConfig), true);
-  const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
-  if (antigravityAccountId) {
-    if (parsedRuntimeConfig.sessionMode === "ask") throw new Error("Antigravity 不支持 Ask 模式。");
-    const generation = await antigravityAccounts.assertReady(antigravityAccountId);
-    if (options.verifyAntigravityGeneration && parsedRuntimeConfig.antigravityLoginGeneration &&
-        parsedRuntimeConfig.antigravityLoginGeneration !== generation) {
-      throw new Error("推荐的 Antigravity 账号登录状态已变更，请重新派发。");
-    }
-    if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
-    else delete parsedRuntimeConfig.antigravityLoginGeneration;
-    parsedRuntimeConfig = await resolvePersistedAntigravityRuntimeConfig({
-      accountId: antigravityAccountId,
-      incoming: parsedRuntimeConfig,
-      listModels: (accountId) => antigravityAccounts.listModels(accountId),
-    });
+  if (coreKind === "acp") {
+    parsedRuntimeConfig = await prepareNewAcpThreadConfig(parsedRuntimeConfig, antigravityAccounts, options.verifyAntigravityGeneration);
   }
 
   if (payload.planExecutionId !== undefined &&
@@ -21983,7 +21980,7 @@ async function startNewThread(
   if ((options.scheduled || projectSubagentSelection) && !resolvedRuntimeConfig.ok) throw new Error(resolvedRuntimeConfig.reason);
   const status: ThreadSummary["status"] = resolvedRuntimeConfig.ok ? "running" : "blocked";
   const now = new Date().toISOString();
-  const acpAgentId = coreKind === "acp" ? (antigravityAccountId ? "antigravity" as const : "grok" as const) : undefined;
+  const acpAgentId = coreKind === "acp" ? newAcpAgentId(threadRuntime) : undefined;
   const thread: ThreadSummary = {
     id: options.threadId ?? `thr_${randomUUID()}`,
     title: options.title ?? resolvePendingThreadTitle(currentAppLocale()),
