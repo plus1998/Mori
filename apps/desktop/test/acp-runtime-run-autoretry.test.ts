@@ -101,7 +101,7 @@ function terminalEvent(
 
 /** Fake ACP driver: replays the given terminals per run; records dispose calls. */
 function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
-  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]>, attachments: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["attachments"]> };
+  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]>, systemPromptAppends: [] as Array<string | undefined>, attachments: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["attachments"]> };
   const fake = {
     run(input: Parameters<AcpAgentDriver["run"]>[0]): AsyncGenerator<SdkRunEventLike, void, unknown> {
       const index = state.runs;
@@ -111,6 +111,7 @@ function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
       state.envs.push(input.env);
       state.proxyEndpoints.push(input.proxyEndpoint);
       state.mcpServers.push(input.mcpServers);
+      state.systemPromptAppends.push(input.systemPromptAppend);
       state.attachments.push(input.attachments);
       const payload: SdkRunEventLike["payload"] = input.signal?.aborted
         ? { status: "cancelled", reason: "cancelled by user" }
@@ -250,7 +251,7 @@ test("ACP injects the selected account's access token for each conversation", as
   expect(routes.state.proxyEndpoints).toEqual(["socks5://proxy.example.test:1080", "socks5://proxy.example.test:1080"]);
 });
 
-test.each(["grok", "antigravity"] as const)("%s ACP receives MCP servers and the directory before the resolved user prompt", async (acpAgentId) => {
+test.each(["grok", "antigravity"] as const)("%s ACP keeps MCP guidance out of the user prompt when needed", async (acpAgentId) => {
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
@@ -262,9 +263,14 @@ test.each(["grok", "antigravity"] as const)("%s ACP receives MCP servers and the
   deps.resolveAcpPrompt = async () => ({ prompt: "resolved user prompt" });
   const input = makeInput();
   await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId } }, deps, driver);
-  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[]; mcpServers: unknown[] } }).state;
+  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[]; mcpServers: unknown[]; systemPromptAppends: Array<string | undefined> } }).state;
   expect(state.mcpServers).toEqual([[hub]]);
-  expect(state.prompts).toEqual(["External MCP: database — query records\n\nresolved user prompt"]);
+  expect(state.prompts).toEqual([
+    acpAgentId === "grok" ? "External MCP: database — query records\n\nresolved user prompt" : "resolved user prompt",
+  ]);
+  expect(state.systemPromptAppends).toEqual([
+    acpAgentId === "antigravity" ? "External MCP: database — query records" : undefined,
+  ]);
   expect(state.userPromptsForPlan).toEqual(["hello"]);
 });
 
@@ -304,9 +310,10 @@ test("Antigravity keeps its existing browser instructions and native Hub names",
   deps.resolveAcpMcpResources = async () => ({ mcpServers: [], promptAppend, browserSkillPath });
   const input = makeInput();
   await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId: "antigravity" } }, deps, driver);
-  const { state } = driver as unknown as { state: { prompts: string[] } };
-  expect(state.prompts).toEqual([
-    `${promptAppend}\n\nMori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.\n\nhello`,
+  const { state } = driver as unknown as { state: { prompts: string[]; systemPromptAppends: Array<string | undefined> } };
+  expect(state.prompts).toEqual(["hello"]);
+  expect(state.systemPromptAppends).toEqual([
+    `${promptAppend}\n\nMori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.`,
   ]);
 });
 

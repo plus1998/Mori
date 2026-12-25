@@ -102,6 +102,8 @@ export type AcpAgentRunInput = {
   attachments?: readonly AcpPromptImageAttachment[];
   /** Eco MCP servers mapped to ACP `session/new` / `session/load` `mcpServers`. */
   mcpServers?: readonly AcpMcpServer[];
+  /** Antigravity-only system prompt append, kept out of the user prompt for native title generation. */
+  systemPromptAppend?: string;
   /**
    * Antigravity-only: explicit list of MCP server names to load eagerly via
    * `_meta.antigravity.eagerMcpServers`. When omitted, defaults to `[ECO_MCP_HUB_MCP_SERVER]`
@@ -2069,10 +2071,17 @@ export class AcpAgentDriver {
       mcpServers,
       input.eagerMcpServers,
     );
-    const sessionMeta =
-      eagerMcpServers.length > 0
-        ? { antigravity: { eagerMcpServers } }
-        : undefined;
+    const antigravityMeta = input.acpAgentId === "antigravity"
+      ? {
+          ...(eagerMcpServers.length > 0 ? { eagerMcpServers } : {}),
+          ...(input.systemPromptAppend?.trim()
+            ? { systemPrompt: { append: input.systemPromptAppend.trim() } }
+            : {}),
+        }
+      : undefined;
+    const sessionMeta = antigravityMeta && Object.keys(antigravityMeta).length > 0
+      ? { antigravity: antigravityMeta }
+      : undefined;
 
     if (connection.sessionId && (!resumeId || resumeId === connection.sessionId)) {
       connection.sessionOpenStage = "reused";

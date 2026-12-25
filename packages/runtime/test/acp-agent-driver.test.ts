@@ -2907,7 +2907,7 @@ describe("AcpAgentDriver", () => {
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "eco-acp-eager-override-"));
     const mcpServers = [{ name: "mori_mcp", type: "http" as const, url: "http://127.0.0.1:4321/mcp", headers: [] }];
-    const runWith = async (threadId: string, eagerMcpServers?: readonly string[]) => {
+    const runWith = async (threadId: string, eagerMcpServers?: readonly string[], systemPromptAppend?: string) => {
       const fake = createFakeAcpChild();
       const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
       try {
@@ -2926,6 +2926,7 @@ describe("AcpAgentDriver", () => {
             }),
             mcpServers,
             ...(eagerMcpServers !== undefined ? { eagerMcpServers } : {}),
+            ...(systemPromptAppend ? { systemPromptAppend } : {}),
           }),
         );
         await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
@@ -2953,6 +2954,10 @@ describe("AcpAgentDriver", () => {
 
       const lazyParams = await runWith("thr_explicit_lazy", []);
       expect(lazyParams._meta).toBeUndefined();
+      const appendedParams = await runWith("thr_system_prompt", [], "Use Mori MCP Hub tools.");
+      expect(appendedParams._meta).toEqual({
+        antigravity: { systemPrompt: { append: "Use Mori MCP Hub tools." } },
+      });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

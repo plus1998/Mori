@@ -432,7 +432,7 @@ export async function startAcpThreadRunWithDriver(
     ]).join("\n\n");
     // agy dispatches native slash commands from the start of the user prompt.
     const antigravitySlashCommand = acpAgentId === "antigravity" && /^\/[\w-]+(?:\s|$)/u.test(resolvedPrompt.trimStart());
-    const promptForAgent = promptAppend && !antigravitySlashCommand
+    const promptForAgent = promptAppend && acpAgentId !== "antigravity" && !antigravitySlashCommand
       ? `${promptAppend}\n\n${resolvedPrompt}`
       : resolvedPrompt;
     const onCreatePlan = deps.resolveAcpCreatePlanHandler?.({
@@ -521,6 +521,7 @@ export async function startAcpThreadRunWithDriver(
         ...(resumeSessionId ? { resumeSessionId } : {}),
         ...(!retrySessionId && attachments?.length ? { attachments } : {}),
         mcpServers: mcpResources?.mcpServers ?? [],
+        ...(acpAgentId === "antigravity" && promptAppend ? { systemPromptAppend: promptAppend } : {}),
         ...(onCreatePlan ? { onCreatePlan } : {}),
         ...(onAskQuestion ? { onAskQuestion } : {}),
         ...(onElicitation ? { onElicitation } : {}),
