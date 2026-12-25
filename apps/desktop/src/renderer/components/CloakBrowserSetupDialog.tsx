@@ -246,27 +246,29 @@ export function CloakBrowserSetupDialog({
       <div className="settings-modal-body">
         <div className="cloakbrowser-setup-section">
           <div className="cloakbrowser-setup-section-head">
-            <span>{zh ? `此账号使用的版本（${account.name}）` : `Build for ${account.name}`}</span>
+            <span>{zh ? "账号版本" : "Account build"}</span>
             {profileVersion?.chromeVersion ? (
-              <span className="cloakbrowser-status-pill">
-                {zh
-                  ? `会话目录 Chromium ${profileVersion.chromeVersion}`
-                  : `Profile Chromium ${profileVersion.chromeVersion}`}
+              <span className="cloakbrowser-status-pill is-badge">
+                {zh ? `会话 v${profileVersion.chromeVersion}` : `Profile v${profileVersion.chromeVersion}`}
               </span>
             ) : null}
           </div>
-          <div className="cloakbrowser-controls">
+          <div
+            className="models-settings-tabs cloakbrowser-account-build-tabs"
+            role="group"
+            aria-label={zh ? "账号使用的版本" : "Build for this account"}
+          >
             {(
               [
-                { value: "default", label: zh ? "跟随全局默认" : "Global default" },
-                { value: "local", label: zh ? "本地版（免密钥）" : "Local (keyless)" },
-                { value: "licensed", label: zh ? "授权版（需密钥）" : "Licensed (key required)" },
+                { value: "default", label: zh ? "跟随默认" : "Default" },
+                { value: "local", label: zh ? "本地版" : "Local" },
+                { value: "licensed", label: zh ? "授权版" : "Licensed" },
               ] as const
             ).map((option) => (
               <button
                 key={option.value}
                 type="button"
-                className={accountBuildSelection === option.value ? "plan-button primary" : "settings-modal-cancel"}
+                className={accountBuildSelection === option.value ? "models-settings-tab active" : "models-settings-tab"}
                 aria-pressed={accountBuildSelection === option.value}
                 disabled={busy}
                 onClick={() => void handleSaveAccountBuild(option.value)}
@@ -278,37 +280,39 @@ export function CloakBrowserSetupDialog({
           <p className="cloakbrowser-meta-note">
             {zh
               ? `当前生效：${effectiveBuild === "local" ? "本地版" : "授权版"}${
-                  accountBuildSelection === "default" ? "（跟随全局默认）" : "（已单独固定）"
-                }。本地版不传密钥，也不与授权版争用并发窗口。`
-              : `Active: ${effectiveBuild === "local" ? "Local build" : "Licensed build"}${
-                  accountBuildSelection === "default" ? " (global default)" : " (pinned for this account)"
-                }. Local builds do not send a license key or share the licensed concurrency queue.`}
+                  accountBuildSelection === "default" ? "（跟随默认）" : ""
+                } · ${effectiveBuild === "local" ? "免密钥，不占并发窗口" : "需密钥，按密钥排队"}`
+              : `Active: ${effectiveBuild === "local" ? "Local" : "Licensed"}${
+                  accountBuildSelection === "default" ? " (default)" : ""
+                } · ${effectiveBuild === "local" ? "keyless, no seat limit" : "license key required"}`}
           </p>
           {versionMismatch ? (
-            <div className="codex-account-sync-error" role="alert">
-              <p>
-                {versionMismatch.direction === "downgrade"
-                  ? zh
-                    ? `版本不兼容：该账号的会话数据已由 Chromium ${versionMismatch.profileMajor} 写入，使用 Chromium ${versionMismatch.targetMajor} 打开可能闪退或损坏数据。`
-                    : `Version mismatch: this account profile was written by Chromium ${versionMismatch.profileMajor}. Opening it with Chromium ${versionMismatch.targetMajor} may crash or corrupt data.`
-                  : zh
-                    ? `版本不兼容：该账号的会话数据由 Chromium ${versionMismatch.profileMajor} 创建，直接用 Chromium ${versionMismatch.targetMajor} 打开可能导致登录态失效且无法降级回 ${versionMismatch.profileMajor}。`
-                    : `Version mismatch: this account profile was created with Chromium ${versionMismatch.profileMajor}. Opening it with Chromium ${versionMismatch.targetMajor} may drop the session and prevent downgrading back to ${versionMismatch.profileMajor}.`}
+            <div className="cloakbrowser-version-alert" role="alert">
+              <p className="cloakbrowser-version-alert-message">
+                <ShieldAlert size={14} aria-hidden />
+                <span>
+                  {versionMismatch.direction === "downgrade"
+                    ? zh
+                      ? `会话由 Chromium ${versionMismatch.profileMajor} 写入，使用 ${versionMismatch.targetMajor} 打开可能闪退或损坏数据。`
+                      : `Profile was written by Chromium ${versionMismatch.profileMajor}. Opening with ${versionMismatch.targetMajor} may crash or corrupt data.`
+                    : zh
+                      ? `会话由 Chromium ${versionMismatch.profileMajor} 创建，直接用 ${versionMismatch.targetMajor} 打开可能掉登录且无法降级回 ${versionMismatch.profileMajor}。`
+                      : `Profile was created with Chromium ${versionMismatch.profileMajor}. Opening with ${versionMismatch.targetMajor} may drop login and block downgrading.`}
+                </span>
               </p>
-              <div className="cloakbrowser-controls">
-                <button
-                  type="button"
-                  className="settings-modal-cancel"
-                  disabled={busy || installing}
-                  onClick={() => void handleBackupAndResetProfile()}
-                >
-                  {zh ? "备份并重置该账号会话" : "Backup & reset profile"}
-                </button>
-              </div>
+              <button
+                type="button"
+                className="cloakbrowser-danger-button"
+                disabled={busy || installing}
+                onClick={() => void handleBackupAndResetProfile()}
+              >
+                {zh ? "备份并重置会话" : "Backup & reset profile"}
+              </button>
             </div>
           ) : null}
           {notice ? <p className="cloakbrowser-meta-note">{notice}</p> : null}
         </div>
+        <div className="cloakbrowser-tabs-wrap">
         <div
           className="models-settings-tabs cloakbrowser-build-tabs"
           role="tablist"
@@ -602,7 +606,7 @@ export function CloakBrowserSetupDialog({
                     onClick={() => void handleInstall()}
                   >
                     {busy ? <Loader2 size={13} className="mcp-spin" /> : <Download size={13} />}
-                    {status?.source !== "custom" && status?.phase === "installed"
+                    {licensedBuildStatus?.phase === "installed"
                       ? zh ? "更新/重装" : "Reinstall"
                       : zh ? "一键自动安装" : "Install automatically"}
                   </button>
@@ -610,6 +614,7 @@ export function CloakBrowserSetupDialog({
               )}
             </div>
           </div>
+        </div>
         </div>
 
         {error || status?.error ? (

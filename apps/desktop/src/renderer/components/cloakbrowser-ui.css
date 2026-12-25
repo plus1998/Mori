@@ -1,14 +1,24 @@
 .cloakbrowser-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cloakbrowser-status-pill.is-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .cloakbrowser-status-pill.is-installed {
-  color: var(--status-success, #22c55e);
+  color: var(--status-success, #16a34a);
 }
 
 .cloakbrowser-status-pill.is-broken {
@@ -142,20 +152,153 @@
 }
 
 .cloakbrowser-setup-dialog {
-  width: min(500px, calc(100vw - 32px));
+  width: min(520px, calc(100vw - 32px));
+}
+
+.cloakbrowser-setup-dialog .settings-modal-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloakbrowser-setup-dialog .settings-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: min(72vh, 620px);
+  overflow-y: auto;
+}
+
+.cloakbrowser-setup-dialog .settings-modal-body .settings-modal-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-surface, #fff);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cloakbrowser-setup-dialog .settings-modal-body .settings-modal-cancel:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 18%, transparent);
+}
+
+.cloakbrowser-setup-dialog .settings-modal-body .plan-button.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cloakbrowser-setup-dialog .cloakbrowser-input-row {
+  max-width: none;
+  justify-content: flex-start;
+}
+
+.cloakbrowser-setup-dialog .cloakbrowser-meta-note {
+  margin: 0;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.cloakbrowser-account-build-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  margin: 0;
+}
+
+.cloakbrowser-account-build-tabs .models-settings-tab {
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.cloakbrowser-version-alert {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 28%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #dc2626) 6%, transparent);
+}
+
+.cloakbrowser-version-alert-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger, #dc2626);
+}
+
+.cloakbrowser-version-alert-message svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.cloakbrowser-danger-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 34%, transparent);
+  border-radius: 7px;
+  background: var(--bg-surface, #fff);
+  color: var(--danger, #dc2626);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.cloakbrowser-danger-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger, #dc2626) 8%, transparent);
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 50%, transparent);
+}
+
+.cloakbrowser-danger-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cloakbrowser-tabs-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 2px;
 }
 
 .models-settings-tabs.cloakbrowser-build-tabs {
-  margin-bottom: 12px;
+  margin-bottom: 0;
+  align-self: flex-start;
 }
 
 .cloakbrowser-setup-section {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
+  background: var(--bg-surface, transparent);
 }
 
 .cloakbrowser-setup-section + .cloakbrowser-setup-section {
@@ -166,8 +309,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
+}
+
+.cloakbrowser-setup-section-head > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
