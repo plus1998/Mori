@@ -43544,6 +43544,30 @@ body.is-resizing-browser-split::before {
   border-style: dashed;
 }
 
+.running-display-monitor-card.is-disabled {
+  opacity: 0.78;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--text-tertiary) 36%, transparent);
+}
+
+.running-display-monitor-card.is-disabled .running-display-screen-frame {
+  background: #101218;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--text-tertiary) 36%, transparent);
+}
+
+.running-display-monitor-card.is-disabled .running-display-screen-index {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.running-display-monitor-card.is-disabled .running-display-screen-dot {
+  background: var(--text-tertiary);
+}
+
+.running-display-screen-badge.is-disabled {
+  color: rgba(255, 255, 255, 0.56);
+}
+
 .running-display-monitor-card.is-restorePending {
   border-color: color-mix(in srgb, #d97706 34%, transparent);
 }
@@ -43683,6 +43707,61 @@ body.is-resizing-browser-split::before {
   height: 4px;
   transform: translateX(-50%);
   background: color-mix(in srgb, var(--text-secondary) 30%, transparent);
+}
+
+.running-display-monitor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.running-display-power-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.running-display-power-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 45%, transparent);
+  color: var(--danger, #dc2626);
+  background: color-mix(in srgb, var(--danger, #dc2626) 8%, var(--bg-main));
+}
+
+.running-display-power-btn.is-off {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent-text, var(--accent));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-main));
+}
+
+.running-display-power-btn.is-off:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-main));
+}
+
+.running-display-power-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.running-display-power-btn:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+.running-display-monitor-footer .running-display-monitor-name {
+  flex: 1 1 auto;
 }
 
 .running-display-monitor-name {

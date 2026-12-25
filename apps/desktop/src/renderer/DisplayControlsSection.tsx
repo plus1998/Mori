@@ -1,4 +1,4 @@
-import { Ban, Contrast, LockKeyholeOpen, RotateCcw, Sun, SunDim } from "lucide-react";
+import { Ban, Contrast, LockKeyholeOpen, Power, PowerOff, RotateCcw, Sun, SunDim } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -16,6 +16,9 @@ function desktopApi() {
 }
 
 function monitorMethodIcon(display: DisplayControlMonitor) {
+  if (display.status === "disabled") {
+    return <PowerOff className="running-display-screen-badge is-disabled" size={11} aria-hidden />;
+  }
   if (display.status === "unsupported") {
     return <Ban className="running-display-screen-badge is-unsupported" size={11} aria-hidden />;
   }
@@ -55,6 +58,8 @@ export function DisplayControlsView({
   const preventAutoLock = state?.preventAutoLock ?? false;
   const dimmed = state?.dimmed ?? false;
   const dimDisabled = !state || (!state.brightnessAvailable && !dimmed) || busy;
+  const powerControlAvailable = Boolean(state?.powerControlAvailable);
+  const onlineDisplayCount = displays.filter((display) => display.status !== "disabled").length;
 
   return (
     <section className="running-display-controls" aria-label={t("app.running.displayControls")}>
@@ -125,6 +130,8 @@ export function DisplayControlsView({
               .filter(Boolean)
               .join("\n");
             const visualStatus = display.status === "ready" && dimmed ? "dimmed" : display.status;
+            const isDisabled = display.status === "disabled";
+            const isLastOnline = !isDisabled && onlineDisplayCount <= 1;
             return (
               <li
                 key={display.key}
@@ -141,7 +148,23 @@ export function DisplayControlsView({
                   </span>
                   <span className="running-display-screen-stand" />
                 </span>
-                <span className="running-display-monitor-name">{name}</span>
+                {powerControlAvailable ? (
+                  <span className="running-display-monitor-footer">
+                    <span className="running-display-monitor-name">{name}</span>
+                    <button
+                      type="button"
+                      className={isDisabled ? "running-display-power-btn is-off" : "running-display-power-btn"}
+                      disabled={busy || (!isDisabled && isLastOnline)}
+                      aria-label={t(isDisabled ? "app.running.enableDisplay" : "app.running.disableDisplay", { name })}
+                      title={isDisabled ? t("app.running.enableDisplayHint") : isLastOnline ? t("app.running.keepOneDisplayHint") : t("app.running.disableDisplayHint")}
+                      onClick={() => onChange({ control: "displayPower", displayKey: display.key, enabled: isDisabled })}
+                    >
+                      <Power size={11} aria-hidden />
+                    </button>
+                  </span>
+                ) : (
+                  <span className="running-display-monitor-name">{name}</span>
+                )}
               </li>
             );
           })}
