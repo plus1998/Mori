@@ -6854,6 +6854,30 @@ abstract class AppLocalizations {
   /// **'This desktop version does not support display controls. Please update Mori.'**
   String get desktopDisplayUpgrade;
 
+  /// No description provided for @desktopDisplayDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Turned off'**
+  String get desktopDisplayDisabled;
+
+  /// No description provided for @desktopDisplayTurnOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off display'**
+  String get desktopDisplayTurnOff;
+
+  /// No description provided for @desktopDisplayTurnOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on display'**
+  String get desktopDisplayTurnOn;
+
+  /// No description provided for @desktopDisplayKeepOne.
+  ///
+  /// In en, this message translates to:
+  /// **'At least one display must stay on'**
+  String get desktopDisplayKeepOne;
+
   /// No description provided for @approvalClarificationTitle.
   ///
   /// In en, this message translates to:

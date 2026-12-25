@@ -352,13 +352,18 @@ class DesktopRpc implements ReadAloudRemote {
 
   Future<DesktopDisplayState> setDisplayControl(
     String control,
-    bool enabled,
-  ) async => DesktopDisplayState.fromJson(
+    bool enabled, {
+    String? displayKey,
+  }) async => DesktopDisplayState.fromJson(
     await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
       'display-control:set',
       [
-        {'control': control, 'enabled': enabled},
+        {
+          'control': control,
+          'enabled': enabled,
+          if (displayKey != null) 'displayKey': displayKey,
+        },
       ],
     ),
   );

@@ -5,6 +5,7 @@ class DesktopDisplayState {
     required this.brightnessAvailable,
     required this.displays,
     required this.pendingRestores,
+    this.powerControlAvailable = false,
     this.error,
   });
 
@@ -16,6 +17,7 @@ class DesktopDisplayState {
         displays: (json['displays'] as List)
             .map(
               (value) => (
+                key: value['key'] as String? ?? '',
                 name: value['name'] as String,
                 status: value['status'] as String,
                 error: value['error'] as String?,
@@ -23,6 +25,7 @@ class DesktopDisplayState {
             )
             .toList(),
         pendingRestores: json['pendingRestores'] as int,
+        powerControlAvailable: json['powerControlAvailable'] as bool? ?? false,
         error: [
           json['brightnessError'],
           json['error'],
@@ -32,7 +35,8 @@ class DesktopDisplayState {
   final bool preventAutoLock;
   final bool dimmed;
   final bool brightnessAvailable;
-  final List<({String name, String status, String? error})> displays;
+  final List<({String key, String name, String status, String? error})> displays;
+  final bool powerControlAvailable;
   final int pendingRestores;
   final String? error;
 }

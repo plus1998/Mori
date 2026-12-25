@@ -50,7 +50,7 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
     if (state == AppLifecycleState.resumed) unawaited(_refresh());
   }
 
-  Future<void> _refresh({String? control, bool? enabled}) async {
+  Future<void> _refresh({String? control, bool? enabled, String? displayKey}) async {
     if (!mounted || _busy) return;
     final rpc = ref.read(desktopRpcProvider);
     final connectFirst = context.l10n.settingsConnectPcFirst;
@@ -62,7 +62,7 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
       if (!mounted || ref.read(desktopRpcProvider) != rpc) return;
       final state = control == null
           ? await rpc.getDisplayControl()
-          : await rpc.setDisplayControl(control, enabled!);
+          : await rpc.setDisplayControl(control, enabled!, displayKey: displayKey);
       if (!mounted || ref.read(desktopRpcProvider) != rpc) return;
       setState(() {
         _state = state;
@@ -187,17 +187,52 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
             ),
           if (state != null) ...[
             for (final display in state.displays)
-              ListTile(
-                title: Text(display.name),
-                subtitle: Text(
-                  display.error ??
-                      switch (display.status) {
-                        'dimmed' => l.desktopScreenDimmed,
-                        'ready' => l.desktopScreenNotDimmed,
-                        'restorePending' => l.desktopDisplayRestorePending,
-                        _ => l.desktopDisplayUnsupported,
-                      },
-                ),
+              Builder(
+                builder: (context) {
+                  final onlineCount = state.displays
+                      .where((d) => d.status != 'disabled')
+                      .length;
+                  final isDisabled = display.status == 'disabled';
+                  final isLastOnline = !isDisabled && onlineCount <= 1;
+                  return ListTile(
+                    title: Text(display.name),
+                    subtitle: Text(
+                      display.error ??
+                          switch (display.status) {
+                            'dimmed' => l.desktopScreenDimmed,
+                            'ready' => l.desktopScreenNotDimmed,
+                            'disabled' => l.desktopDisplayDisabled,
+                            'restorePending' => l.desktopDisplayRestorePending,
+                            _ => l.desktopDisplayUnsupported,
+                          },
+                    ),
+                    trailing:
+                        state.powerControlAvailable && display.key.isNotEmpty
+                        ? IconButton(
+                            icon: Icon(
+                              isDisabled
+                                  ? Icons.power_settings_new
+                                  : Icons.power_settings_new_outlined,
+                              color: isDisabled
+                                  ? Theme.of(context).colorScheme.primary
+                                  : null,
+                            ),
+                            tooltip: isDisabled
+                                ? l.desktopDisplayTurnOn
+                                : (isLastOnline
+                                      ? l.desktopDisplayKeepOne
+                                      : l.desktopDisplayTurnOff),
+                            onPressed: (_busy || isLastOnline)
+                                ? null
+                                : () => _refresh(
+                                    control: 'displayPower',
+                                    enabled: isDisabled,
+                                    displayKey: display.key,
+                                  ),
+                          )
+                        : null,
+                  );
+                },
               ),
             if (state.pendingRestores > 0)
               Padding(

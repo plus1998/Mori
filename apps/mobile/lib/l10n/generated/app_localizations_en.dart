@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -3936,6 +3937,18 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopDisplayUpgrade =>
       'This desktop version does not support display controls. Please update Mori.';
+
+  @override
+  String get desktopDisplayDisabled => 'Turned off';
+
+  @override
+  String get desktopDisplayTurnOff => 'Turn off display';
+
+  @override
+  String get desktopDisplayTurnOn => 'Turn on display';
+
+  @override
+  String get desktopDisplayKeepOne => 'At least one display must stay on';
 
   @override
   String get approvalClarificationTitle => 'Answer a question';

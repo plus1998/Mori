@@ -15,14 +15,26 @@ import 'package:flutter_test/flutter_test.dart';
 
 final _selected = StateProvider<_Rpc>((ref) => _Rpc());
 
-DesktopDisplayState _state({bool dimmed = true}) => DesktopDisplayState(
+DesktopDisplayState _state({
+  bool dimmed = true,
+  bool powerControlAvailable = false,
+  List<({String key, String name, String status, String? error})>? displays,
+}) => DesktopDisplayState(
   preventAutoLock: true,
   dimmed: dimmed,
   brightnessAvailable: true,
-  displays: [
-    (name: 'Display', status: dimmed ? 'dimmed' : 'ready', error: null),
-  ],
+  displays:
+      displays ??
+      [
+        (
+          key: '',
+          name: 'Display',
+          status: dimmed ? 'dimmed' : 'ready',
+          error: null,
+        ),
+      ],
   pendingRestores: 0,
+  powerControlAvailable: powerControlAvailable,
 );
 
 class _Rpc extends DesktopRpc {
@@ -31,7 +43,7 @@ class _Rpc extends DesktopRpc {
   int reads = 0;
   Object? error;
   Completer<DesktopDisplayState>? pending;
-  final changes = <(String, bool)>[];
+  final changes = <(String, bool, String?)>[];
   @override
   Future<DesktopDisplayState> getDisplayControl() async {
     reads++;
@@ -42,9 +54,10 @@ class _Rpc extends DesktopRpc {
   @override
   Future<DesktopDisplayState> setDisplayControl(
     String control,
-    bool enabled,
-  ) async {
-    changes.add((control, enabled));
+    bool enabled, {
+    String? displayKey,
+  }) async {
+    changes.add((control, enabled, displayKey));
     return state = _state(dimmed: enabled);
   }
 }
@@ -53,6 +66,15 @@ class _Client extends EcoCenterClient {
   _Client() : super(store: CredentialStore());
   String? channel;
   List<dynamic>? args;
+  Map<String, dynamic> response = {
+    'preventAutoLock': true,
+    'dimmed': false,
+    'brightnessAvailable': true,
+    'displays': [
+      {'name': 'Display', 'status': 'ready'},
+    ],
+    'pendingRestores': 0,
+  };
   @override
   Future<T> invoke<T>(
     String desktopDeviceId,
@@ -62,16 +84,7 @@ class _Client extends EcoCenterClient {
   }) async {
     this.channel = channel;
     this.args = args;
-    return {
-          'preventAutoLock': true,
-          'dimmed': false,
-          'brightnessAvailable': true,
-          'displays': [
-            {'name': 'Display', 'status': 'ready'},
-          ],
-          'pendingRestores': 0,
-        }
-        as T;
+    return response as T;
   }
 }
 
@@ -83,16 +96,44 @@ void main() {
       final rpc = DesktopRpc(client, 'desktop');
       expect((await rpc.getDisplayControl()).dimmed, false);
       expect(client.channel, 'display-control:get');
-      expect(
-        (await rpc.setDisplayControl('dimmed', true)).displays.single.status,
-        'ready',
-      );
+      final legacy = await rpc.setDisplayControl('dimmed', true);
+      expect(legacy.displays.single.status, 'ready');
+      expect(legacy.displays.single.key, '');
+      expect(legacy.powerControlAvailable, false);
       expect(client.channel, 'display-control:set');
       expect(client.args, [
         {'control': 'dimmed', 'enabled': true},
       ]);
     },
   );
+
+
+  test('displayPower RPC sends displayKey and parses disabled state', () async {
+    final client = _Client()
+      ..response = {
+        'preventAutoLock': true,
+        'dimmed': false,
+        'brightnessAvailable': true,
+        'powerControlAvailable': true,
+        'displays': [
+          {'key': 'uuid-2', 'name': 'Display 2', 'status': 'disabled'},
+        ],
+        'pendingRestores': 0,
+      };
+    final rpc = DesktopRpc(client, 'desktop');
+    final state = await rpc.setDisplayControl(
+      'displayPower',
+      false,
+      displayKey: 'uuid-2',
+    );
+    expect(client.channel, 'display-control:set');
+    expect(client.args, [
+      {'control': 'displayPower', 'enabled': false, 'displayKey': 'uuid-2'},
+    ]);
+    expect(state.powerControlAvailable, true);
+    expect(state.displays.single.key, 'uuid-2');
+    expect(state.displays.single.status, 'disabled');
+  });
 
   Future<ProviderContainer> open(WidgetTester tester, _Rpc rpc) async {
     final container = ProviderContainer(
@@ -130,7 +171,7 @@ void main() {
       expect(find.text('当前未处于最低亮度，可重新开启'), findsNWidgets(2));
       await tester.tap(find.text('亮度调至最低'));
       await tester.pumpAndSettle();
-      expect(rpc.changes, [('dimmed', true)]);
+      expect(rpc.changes, [('dimmed', true, null)]);
       expect(find.text('已确认处于最低亮度'), findsNWidgets(2));
       await tester.tap(find.text('巡查'));
       await tester.pumpAndSettle();
@@ -163,4 +204,55 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('power buttons toggle displays and guard last online display',
+      (tester) async {
+    final rpc = _Rpc()
+      ..state = _state(
+        powerControlAvailable: true,
+        displays: [
+          (key: 'd1', name: 'Display 1', status: 'ready', error: null),
+          (key: 'd2', name: 'Display 2', status: 'ready', error: null),
+        ],
+      );
+    await open(tester, rpc);
+    expect(find.byIcon(Icons.power_settings_new_outlined), findsNWidgets(2));
+    await tester.tap(find.byIcon(Icons.power_settings_new_outlined).at(1));
+    await tester.pumpAndSettle();
+    expect(rpc.changes, [('displayPower', false, 'd2')]);
+
+    rpc.state = _state(
+      powerControlAvailable: true,
+      displays: [
+        (key: 'd1', name: 'Display 1', status: 'ready', error: null),
+        (key: 'd2', name: 'Display 2', status: 'disabled', error: null),
+      ],
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('已关闭'), findsOneWidget);
+    final buttons = tester.widgetList<IconButton>(find.byType(IconButton)).where((b) => b.tooltip == '关闭此显示器' || b.tooltip == '开启此显示器' || b.tooltip == '至少需保留 1 块开启的显示器').toList();
+    expect(buttons, hasLength(2));
+    expect(buttons.first.onPressed, isNull);
+    expect(buttons.first.tooltip, '至少需保留 1 块开启的显示器');
+    expect(buttons.last.onPressed, isNotNull);
+    await tester.tap(find.byTooltip('开启此显示器'));
+    await tester.pumpAndSettle();
+    expect(rpc.changes.last, ('displayPower', true, 'd2'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('no power buttons when powerControlAvailable is false',
+      (tester) async {
+    final rpc = _Rpc()
+      ..state = _state(
+        displays: [
+          (key: 'd1', name: 'Display 1', status: 'ready', error: null),
+        ],
+      );
+    await open(tester, rpc);
+    expect(find.byIcon(Icons.power_settings_new), findsNothing);
+    expect(find.byIcon(Icons.power_settings_new_outlined), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

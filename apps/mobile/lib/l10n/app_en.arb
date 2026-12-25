@@ -1327,6 +1327,10 @@
   "desktopDisplayRestorePending": "Brightness restoration pending; reconnect displays and disable dimming to retry",
   "desktopDisplayUnsupported": "Brightness control is unsupported",
   "desktopDisplayUpgrade": "This desktop version does not support display controls. Please update Mori.",
+  "desktopDisplayDisabled": "Turned off",
+  "desktopDisplayTurnOff": "Turn off display",
+  "desktopDisplayTurnOn": "Turn on display",
+  "desktopDisplayKeepOne": "At least one display must stay on",
   "@desktopDisplayCheckedAt": {
     "placeholders": {
       "time": {

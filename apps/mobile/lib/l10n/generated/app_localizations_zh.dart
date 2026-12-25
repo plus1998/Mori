@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -3683,6 +3684,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopDisplayUpgrade => '当前电脑版本不支持屏幕控制，请升级 Mori。';
+
+  @override
+  String get desktopDisplayDisabled => '已关闭';
+
+  @override
+  String get desktopDisplayTurnOff => '关闭此显示器';
+
+  @override
+  String get desktopDisplayTurnOn => '开启此显示器';
+
+  @override
+  String get desktopDisplayKeepOne => '至少需保留 1 块开启的显示器';
 
   @override
   String get approvalClarificationTitle => '回答问题';
