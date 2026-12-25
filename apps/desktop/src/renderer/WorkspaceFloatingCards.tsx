@@ -18,6 +18,7 @@ import {
   Lightbulb,
   ListTodo,
   Loader2,
+  Maximize2,
   MoreHorizontal,
   Square,
   SquareTerminal,
@@ -922,6 +923,7 @@ export function WorkspaceFloatingCards({
     Boolean(onOpenScriptsDialog || worktreeControl) ||
     gitStatus?.isGitRepository !== false;
   const [commitsRefreshKey, setCommitsRefreshKey] = useState(0);
+  const [gitGraphModalOpen, setGitGraphModalOpen] = useState(false);
   const [gitActionsAnchor, setGitActionsAnchor] = useState<HTMLButtonElement | null>(null);
   const closeGitActions = useCallback(() => setGitActionsAnchor(null), []);
   useEffect(() => setGitActionsAnchor(null), [workspacePath]);
@@ -1521,11 +1523,28 @@ export function WorkspaceFloatingCards({
               </>
             }
             maxBodyHeight={300}
+            headerAction={
+              <button
+                type="button"
+                className="git-graph-expand-btn"
+                title={t("workspaceGit.expandGraph")}
+                aria-label={t("workspaceGit.expandGraph")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setGitGraphModalOpen(true);
+                }}
+              >
+                <Maximize2 size={13} aria-hidden />
+              </button>
+            }
           >
             <WorkspaceGitCommitGraph
               workspacePath={workspacePath}
+              {...(workspaceLabel !== undefined && { workspaceLabel })}
               refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
               embedded
+              externalModalOpen={gitGraphModalOpen}
+              onExternalModalOpenChange={setGitGraphModalOpen}
             />
           </WorkspacePanelSection>
         ) : null}
