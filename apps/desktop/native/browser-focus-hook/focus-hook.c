@@ -8,6 +8,20 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static inline void atomic_inc_u64(uint64_t *target) {
+  InterlockedIncrement64((volatile LONG64 *)target);
+}
+#else
+static inline void atomic_inc_u64(uint64_t *target) {
+  __atomic_fetch_add(target, 1, __ATOMIC_RELAXED);
+}
+#endif
+
 typedef void (*FocusFunction)(void *, void *);
 typedef int (*FilterFunction)(void *, const void *, const void *);
 typedef struct {
@@ -116,7 +130,7 @@ static void mori_notif_perm_on_leave(GumInvocationListener *listener, GumInvocat
       uintptr_t ret = (uintptr_t)gum_invocation_context_get_return_value(ic);
       if ((uint32_t)ret == MORI_PERM_STATUS_DENIED) {
         gum_invocation_context_replace_return_value(ic, (gpointer)(uintptr_t)MORI_PERM_STATUS_ASK);
-        __atomic_fetch_add(&notif_perm_hits, 1, __ATOMIC_RELAXED);
+        atomic_inc_u64(&notif_perm_hits);
       }
     }
     return;
@@ -127,7 +141,7 @@ static void mori_notif_perm_on_leave(GumInvocationListener *listener, GumInvocat
     uint32_t *status = (uint32_t *)notif_doc_sret[d];
     if (*status == MORI_PERM_STATUS_DENIED) {
       *status = MORI_PERM_STATUS_ASK;
-      __atomic_fetch_add(&notif_perm_hits, 1, __ATOMIC_RELAXED);
+      atomic_inc_u64(&notif_perm_hits);
     }
   }
 }
@@ -206,7 +220,7 @@ static void mori_ua_brand_listener_on_enter(GumInvocationListener *listener, Gum
   uint8_t *opt = (uint8_t *)gum_invocation_context_get_nth_argument(ic, arg_index);
   if (opt && opt[0x30] == 0) {
     gum_invocation_context_replace_nth_argument(ic, arg_index, self->replacement);
-    __atomic_fetch_add(self->hits, 1, __ATOMIC_RELAXED);
+    atomic_inc_u64(self->hits);
   }
 }
 
