@@ -817,3 +817,33 @@ test("parallel prepareMemberSpawn spreads Antigravity accounts before startNewTh
   const s4 = await service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 4", useWorktree: true });
   expect(s4.runtimeConfig.antigravityAccountId).toBe(s2.runtimeConfig.antigravityAccountId);
 });
+
+test("snapshot skips latestAttempt when a historical member thread no longer exists", async () => {
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    recommendAntigravity: async () => ({ accountId: "agy_default", generation: "gen-1" }),
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: () => false,
+    latestAttempt: (id) => {
+      if (!threads.has(id)) {
+        throw new Error(`Conversation V2 stream does not exist: ${id}`);
+      }
+      return undefined;
+    },
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+  });
+  services.push(service);
+  service.saveConfig(config());
+  const ref = service.resolveReference("main", "pair", "协作");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+  const spawned = await service.prepareMemberSpawn("main", { memberId: "a", prompt: "子任务" });
+  // Ensure the member thread is absent (deleted / never registered).
+  expect(threads.has(spawned.threadId)).toBe(false);
+
+  const snapshot = service.snapshot();
+  expect(snapshot.runs[0]?.tasks[0]?.busyState).toBe("idle");
+});

@@ -5193,7 +5193,7 @@ app
       },
       thread: id => conversationStore.getThread(id),
       busy: id => activeRunRuntimeState.hasRun(id) || threadRunPreparations.has(id),
-      latestAttempt: id => conversationStore.listRunAttempts(id).at(-1),
+      latestAttempt: id => (conversationStore.getThread(id) ? conversationStore.listRunAttempts(id).at(-1) : undefined),
       cancel: async id => {
         const thread = conversationStore.getThread(id);
         if (!thread) return;

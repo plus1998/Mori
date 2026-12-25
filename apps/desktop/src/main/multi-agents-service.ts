@@ -588,12 +588,12 @@ export class MultiAgentsService {
   }
 
   private isThreadActive(threadId: string): boolean {
+    if (this.host.busy(threadId)) return true;
     const thread = this.host.thread(threadId);
-    const status = thread?.status;
+    if (!thread) return false;
     return (
-      this.host.busy(threadId) ||
-      status === "running" ||
-      status === "queued" ||
+      thread.status === "running" ||
+      thread.status === "queued" ||
       this.host.latestAttempt(threadId)?.status === "running"
     );
   }
