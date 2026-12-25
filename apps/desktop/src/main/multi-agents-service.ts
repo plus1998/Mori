@@ -271,7 +271,7 @@ export class MultiAgentsService {
   }
 
   snapshot() {
-    const runs = this.runs();
+    const runs = this.runs().map((run) => this.formatRunStatus(run));
     const relations: { source: string; child: string }[] = runs.flatMap((run) =>
       run.tasks.flatMap((task) =>
         task.threadId ? [{ source: run.sourceThreadId, child: task.threadId }] : [],

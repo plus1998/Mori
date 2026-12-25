@@ -35,6 +35,8 @@ export interface MultiAgentsTaskInput {
 }
 
 export type MultiAgentsTaskStatus = "queued" | "running" | "succeeded" | "failed" | "blocked" | "cancelled";
+export type MultiAgentsTaskBusyState = "running" | "awaiting_user" | "idle";
+export type MultiAgentsTaskDisplayStatus = MultiAgentsRun["status"] | MultiAgentsTaskStatus | "awaiting_plan";
 export interface MultiAgentsTask extends MultiAgentsTaskInput {
   status: MultiAgentsTaskStatus;
   attempt: number;
@@ -42,6 +44,12 @@ export interface MultiAgentsTask extends MultiAgentsTaskInput {
   attemptStartedAt?: number;
   threadId?: string;
   runtimeAttemptId?: string;
+  /** Runtime-derived fields attached by formatRunStatus() / snapshot(), not persisted in SQLite. */
+  conversationId?: string;
+  busyState?: MultiAgentsTaskBusyState;
+  worktreePath?: string;
+  branchName?: string;
+  targetBranch?: string;
   /** Attempt key for which the main agent explicitly set this task's status (host sync must not overwrite it). */
   agentStatusAttempt?: string;
   notifiedTerminalKey?: string;
@@ -99,10 +107,11 @@ export interface MultiAgentsSnapshot {
 
 export const MULTI_AGENTS_CHANGED = "thread.multi_agents_updated";
 
-export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsRun["status"] | MultiAgentsTaskStatus, string> = {
+export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsTaskDisplayStatus, string> = {
   planning: "待拆分",
   running: "执行中",
   awaiting_review: "待主代理验收",
+  awaiting_plan: "等待审批",
   completed: "已验收",
   paused: "已暂停",
   stopping: "停止中",
@@ -117,7 +126,9 @@ export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsRun["status"] | Multi
 export function resolveMultiAgentsTaskDisplayStatus(
   runStatus: MultiAgentsRun["status"],
   taskStatus: MultiAgentsTaskStatus,
-): MultiAgentsRun["status"] | MultiAgentsTaskStatus {
+  busyState?: MultiAgentsTaskBusyState,
+): MultiAgentsTaskDisplayStatus {
+  if (taskStatus === "running" && busyState === "awaiting_user") return "awaiting_plan";
   return runStatus === "completed" && taskStatus === "succeeded" ? "completed" : taskStatus;
 }
 

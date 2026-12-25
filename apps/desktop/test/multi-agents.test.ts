@@ -311,13 +311,28 @@ test("spawned conversation links and member sessions group under parent in sideb
   await h.service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
 
   const member = await h.service.prepareMemberSpawn("main", { memberId: "a", prompt: "成员任务" });
-  const memberThread = thread(member.threadId, "/repo");
+  const memberThread = {
+    ...thread(member.threadId, "/repo"),
+    status: "awaiting_plan" as const,
+    workLocation: {
+      worktree: {
+        worktreePath: "/repo-wt/a",
+        branchName: "wt/coder-a",
+        checkoutBranch: "wt/coder-a",
+        targetBranch: "main",
+      },
+    },
+  };
   const freeChild = thread("thr_free_child", "/repo");
   h.threads.set(memberThread.id, memberThread);
   h.threads.set(freeChild.id, freeChild);
   h.service.recordConversationLink("main", freeChild.id);
 
   const snapshot = h.service.snapshot();
+  expect(snapshot.runs[0]?.tasks[0]?.busyState).toBe("awaiting_user");
+  expect(snapshot.runs[0]?.tasks[0]?.branchName).toBe("wt/coder-a");
+  expect(snapshot.runs[0]?.tasks[0]?.worktreePath).toBe("/repo-wt/a");
+  expect(snapshot.runs[0]?.tasks[0]?.targetBranch).toBe("main");
   expect(snapshot.groups).toHaveLength(1);
   expect(snapshot.groups?.[0]?.children.map((item) => item.id).sort()).toEqual(
     [memberThread.id, freeChild.id].sort(),
