@@ -209,7 +209,10 @@ export class AntigravityPricingCache {
     try {
       const fetchHtml = async (url: string, label: string): Promise<string> => {
         const response = await fetchImpl(url, {
-          headers: { accept: "text/html,application/xhtml+xml" },
+          headers: {
+            accept: "text/html,application/xhtml+xml",
+            "accept-language": "en-US,en;q=0.9",
+          },
           signal: controller.signal,
         });
         if (!response.ok) {

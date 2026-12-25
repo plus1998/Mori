@@ -13,9 +13,9 @@ import {
 import { AntigravityPricingCache } from "../src/main/antigravity-pricing-cache";
 import { SAMPLE_MODEL_GARDEN_HTML, SAMPLE_PARTNER_PRICING_HTML } from "./antigravity-api-pricing-fixture";
 
-const asFetch = (fn: (url: string) => Promise<Response>): typeof fetch =>
+const asFetch = (fn: (url: string, init?: RequestInit) => Promise<Response>): typeof fetch =>
   Object.assign(
-    ((input: RequestInfo | URL) => fn(String(input))) as typeof fetch,
+    ((input: RequestInfo | URL, init?: RequestInit) => fn(String(input), init)) as typeof fetch,
     { preconnect: () => {} },
   );
 
@@ -99,10 +99,47 @@ describe("Google Model Garden pricing parsers", () => {
     expect(() => parseGoogleModelGardenPartnerPricing("<html><body>No tables</body></html>")).toThrow(
       "未找到 Global 模型价格表",
     );
+    expect(() => parseGoogleModelGardenPricing('<html lang="zh-CN"><body></body></html>')).toThrow(
+      "返回了非英文页面（lang=zh-CN）",
+    );
+    expect(() => parseGoogleModelGardenPartnerPricing('<html lang="zh-CN"><body></body></html>')).toThrow(
+      "返回了非英文页面（lang=zh-CN）",
+    );
   });
 });
 
 describe("AntigravityPricingCache and billing integration", () => {
+  test("requests English official pages explicitly with hl=en and Accept-Language", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-pricing-lang-"));
+    try {
+      const seen: Array<{ url: string; acceptLanguage: string | null }> = [];
+      const cache = new AntigravityPricingCache({
+        cachePath: path.join(dir, "pricing-cache-v1.json"),
+        fetchImpl: asFetch(async (url, init) => {
+          const headers = new Headers(init?.headers);
+          seen.push({ url, acceptLanguage: headers.get("accept-language") });
+          return new Response(
+            url.includes("partner-models") ? SAMPLE_PARTNER_PRICING_HTML : SAMPLE_MODEL_GARDEN_HTML,
+            { status: 200 },
+          );
+        }),
+      });
+
+      await cache.syncForModels(["gemini-4-neon"]);
+      expect(seen).toEqual([
+        {
+          url: "https://cloud.google.com/model-garden/pricing?hl=en",
+          acceptLanguage: "en-US,en;q=0.9",
+        },
+        {
+          url: "https://cloud.google.com/model-garden/partner-models/pricing?hl=en",
+          acceptLanguage: "en-US,en;q=0.9",
+        },
+      ]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
   test("fetches once, reuses disk cache for known models, and refetches when a new model appears", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-pricing-cache-"));
     try {

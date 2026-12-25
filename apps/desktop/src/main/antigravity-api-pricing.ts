@@ -16,9 +16,9 @@ export {
   type AntigravityApiTokenRates,
 } from "../shared/antigravity-api-pricing";
 
-export const GOOGLE_MODEL_GARDEN_PRICING_URL = "https://cloud.google.com/model-garden/pricing";
+export const GOOGLE_MODEL_GARDEN_PRICING_URL = "https://cloud.google.com/model-garden/pricing?hl=en";
 export const GOOGLE_MODEL_GARDEN_PARTNER_PRICING_URL =
-  "https://cloud.google.com/model-garden/partner-models/pricing";
+  "https://cloud.google.com/model-garden/partner-models/pricing?hl=en";
 
 const MONTHS: Record<string, number> = {
   january: 0,
@@ -61,6 +61,7 @@ const STANDARD_FIRST_PARTY_TABS = new Set(["standard", "standard model", "token-
  * Throws when the page structure changes and yields no valid pricing tables.
  */
 export function parseGoogleModelGardenPricing(html: string): Record<string, AntigravityApiPricing> {
+  assertEnglishPricingPage(html, "Google Model Garden 官方定价页");
   const tables = extractHtmlTables(html);
   const prices: Record<string, AntigravityApiPricing> = {};
   let parsedTables = 0;
@@ -110,6 +111,7 @@ export function parseGoogleModelGardenPricing(html: string): Record<string, Anti
  * Throws when the page structure changes and yields no valid partner pricing tables.
  */
 export function parseGoogleModelGardenPartnerPricing(html: string): Record<string, AntigravityApiPricing> {
+  assertEnglishPricingPage(html, "Google Model Garden Partner 官方定价页");
   const tables = extractHtmlTables(html);
   const prices: Record<string, AntigravityApiPricing> = {};
   let parsedTables = 0;
@@ -759,6 +761,16 @@ function addPricingWindow(
   }
   existing.windows.push(window);
   existing.windows.sort((a, b) => (a.startsAt ?? -Infinity) - (b.startsAt ?? -Infinity));
+}
+
+function assertEnglishPricingPage(html: string, label: string): void {
+  const htmlTagMatch = html.match(/<html\b[^>]*>/i);
+  if (!htmlTagMatch) return;
+  const lang = getHtmlAttr(htmlTagMatch[0], "lang")?.trim();
+  if (!lang) return;
+  if (!/^en(?:-[a-z0-9]+)*$/i.test(lang)) {
+    throw new Error(`${label}返回了非英文页面（lang=${lang}），无法安全解析官方单价。`);
+  }
 }
 
 /**
