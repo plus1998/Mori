@@ -72,13 +72,17 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
       });
     } catch (error) {
       if (!mounted || ref.read(desktopRpcProvider) != rpc) return;
+      final isUpgradeNeeded =
+          error is EcoCenterException &&
+          (error.code == EcoRpcConstants.methodNotFound ||
+              error.code == EcoRpcConstants.invalidParams);
+      final shouldClearState = control == null || isUpgradeNeeded;
       setState(() {
-        _state = null;
-        _checkedAt = null;
-        _error =
-            error is EcoCenterException &&
-                (error.code == EcoRpcConstants.methodNotFound ||
-                    error.code == EcoRpcConstants.invalidParams)
+        if (shouldClearState) {
+          _state = null;
+          _checkedAt = null;
+        }
+        _error = isUpgradeNeeded
             ? context.l10n.desktopDisplayUpgrade
             : error.toString();
       });

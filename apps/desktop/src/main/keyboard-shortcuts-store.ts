@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  acceleratorIdentity,
   defaultShortcutBindings,
   SHORTCUT_DEFINITIONS,
   type KeyboardShortcutsSnapshot,
@@ -52,13 +51,27 @@ export class KeyboardShortcutsStore {
     }
   }
   private loadBindings(value: Record<string, unknown>): ShortcutBindings {
-    const id = "open-codex-quota-pool";
-    if (id in value) return validateShortcutBindings(value, this.platform);
-    const bindings = validateShortcutBindings({ ...value, [id]: [] }, this.platform);
-    const defaults = defaultShortcutBindings(this.platform)[id] ?? [];
-    const assigned = new Set(Object.values(bindings).flat().map((key) => acceleratorIdentity(key, this.platform)));
-    // A new default must not invalidate a shortcut the user saved in an older version.
-    bindings[id] = defaults.filter((key) => !assigned.has(acceleratorIdentity(key, this.platform)));
+    const defaults = defaultShortcutBindings(this.platform);
+    const missingIds = Object.keys(defaults).filter((id) => !(id in value));
+    if (!missingIds.length) return validateShortcutBindings(value, this.platform);
+    const seed: Record<string, unknown> = { ...value };
+    for (const id of missingIds) seed[id] = [];
+    const bindings = validateShortcutBindings(seed, this.platform);
+    // New defaults added in later versions must never invalidate shortcuts the user
+    // already saved. Fill each missing id with only its non-conflicting defaults.
+    for (const id of missingIds) {
+      const accepted: string[] = [];
+      for (const key of defaults[id] ?? []) {
+        const candidate = [...accepted, key];
+        try {
+          validateShortcutBindings({ ...bindings, [id]: candidate }, this.platform);
+          accepted.push(key);
+        } catch {
+          /* Skip conflicting default key when upgrading older saved bindings. */
+        }
+      }
+      bindings[id] = accepted;
+    }
     return bindings;
   }
   get(): ShortcutBindings {

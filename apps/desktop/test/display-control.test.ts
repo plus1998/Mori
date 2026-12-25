@@ -689,4 +689,138 @@ describe("per-display power control", () => {
       await f3.controller.dispose().catch(() => {});
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  test("disabling a display does not require or register the restore shortcut, and dimming afterwards registers once", async () => {
+    const d1 = monitor(1), d2 = monitor(2);
+    let online = [d1, d2];
+    const removed = new Map<number, Monitor>();
+    let activeRegistrations = 0;
+    let totalRegistrations = 0;
+    let totalUnregistrations = 0;
+    const controller = new DisplayControl(
+      "darwin",
+      () => ({ refresh() {}, release() {} }),
+      () => ({
+        displays: () => online.map(({ id, key, name, internal }) => ({ id, key, name, internal })),
+        get: (id: number) => clone((online.find((m) => m.id === id) ?? removed.get(id))!.levels),
+        set(id: number, value: DisplayLevels) { (online.find((m) => m.id === id) ?? removed.get(id))!.levels = clone(value); },
+        async setDisplayEnabled(id: number, enabled: boolean) {
+          if (!enabled) {
+            const idx = online.findIndex((m) => m.id === id);
+            removed.set(id, online[idx]!);
+            online.splice(idx, 1);
+          } else {
+            const target = removed.get(id)!;
+            removed.delete(id);
+            online.push(target);
+          }
+        },
+      }),
+      {
+        register() {
+          if (activeRegistrations > 0) throw new Error("duplicate global shortcut registration");
+          activeRegistrations++;
+          totalRegistrations++;
+        },
+        unregister() {
+          activeRegistrations--;
+          totalUnregistrations++;
+        },
+      },
+    );
+    try {
+      await controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+      expect(totalRegistrations).toBe(0);
+      expect(activeRegistrations).toBe(0);
+      expect(controller.hasActiveDimming).toBe(false);
+
+      await controller.set({ control: "dimmed", enabled: true });
+      expect(totalRegistrations).toBe(1);
+      expect(activeRegistrations).toBe(1);
+      expect(controller.hasActiveDimming).toBe(true);
+
+      // Restoring dimming via the recovery shortcut restores brightness only and keeps the disabled screen off.
+      const state = await controller.restoreDimming();
+      expect(state.dimmed).toBe(false);
+      expect(d1.levels).toEqual({ method: "backlight", value: 0.7 });
+      expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("disabled");
+      expect(activeRegistrations).toBe(0);
+      expect(totalUnregistrations).toBe(1);
+      expect(controller.hasActiveDimming).toBe(false);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  test("disabling another display while software dimming is active reapplies gamma reset by OS reconfiguration", async () => {
+    const internal = monitor(1, "backlight", 0.7);
+    const external = monitor(2, "software", 0.7);
+    const originalGamma = clone(external.levels);
+    let online = [internal, external];
+    const removed = new Map<number, Monitor>();
+    const controller = new DisplayControl(
+      "darwin",
+      () => ({ refresh() {}, release() {} }),
+      () => ({
+        displays: () => online.map(({ id, key, name, internal }) => ({ id, key, name, internal })),
+        get: (id: number) => clone((online.find((m) => m.id === id) ?? removed.get(id))!.levels),
+        set(id: number, value: DisplayLevels) { (online.find((m) => m.id === id) ?? removed.get(id))!.levels = clone(value); },
+        async setDisplayEnabled(id: number, enabled: boolean) {
+          if (!enabled) {
+            const idx = online.findIndex((m) => m.id === id);
+            removed.set(id, online[idx]!);
+            online.splice(idx, 1);
+            // Simulate macOS WindowServer resetting gamma tables on remaining displays.
+            external.levels = clone(originalGamma);
+          } else {
+            const target = removed.get(id)!;
+            removed.delete(id);
+            online.push(target);
+            external.levels = clone(originalGamma);
+          }
+        },
+      }),
+      { register() {}, unregister() {} },
+    );
+    try {
+      await controller.set({ control: "dimmed", enabled: true });
+      const afterDisable = await controller.set({ control: "displayPower", displayKey: "uuid-1", enabled: false });
+      expect(afterDisable.dimmed).toBe(true);
+      expect(displayLevelsAreMinimum(external.levels)).toBe(true);
+      await controller.refresh();
+      expect((await controller.getState()).dimmed).toBe(true);
+      expect(displayLevelsAreMinimum(external.levels)).toBe(true);
+
+      const afterEnable = await controller.set({ control: "displayPower", displayKey: "uuid-1", enabled: true });
+      expect(afterEnable.dimmed).toBe(true);
+      expect(displayLevelsAreMinimum(internal.levels)).toBe(true);
+      expect(displayLevelsAreMinimum(external.levels)).toBe(true);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  test("toggle refreshes brightness before deciding direction and handles externally dimmed screens explicitly", async () => {
+    const display = monitor(1, "backlight", 0.7);
+    const f = createFixture({}, [display], "darwin");
+    try {
+      await f.controller.set({ control: "dimmed", enabled: true });
+      // User presses hardware brightness up before the 1s patrol runs.
+      display.levels = { method: "backlight", value: 0.5 };
+      // Immediate shortcut toggle should dim again on the first press, not be a no-op.
+      const state = await f.controller.toggle("dimmed");
+      expect(state.dimmed).toBe(true);
+      expect(displayLevelsAreMinimum(display.levels)).toBe(true);
+      await f.controller.set({ control: "dimmed", enabled: false });
+      expect(display.levels).toEqual({ method: "backlight", value: 0.5 });
+
+      // Externally set to 0% without Mori tracking: disabling reports an explicit error and never records 0 as original.
+      display.levels = { method: "backlight", value: 0 };
+      await expect(f.controller.set({ control: "dimmed", enabled: false })).rejects.toThrow("并非由 Mori 调暗");
+      await expect(f.controller.toggle("dimmed")).rejects.toThrow("并非由 Mori 调暗");
+      await expect(f.controller.set({ control: "dimmed", enabled: true })).rejects.toThrow("已处于最低亮度");
+    } finally {
+      await f.controller.dispose();
+    }
+  });
 });

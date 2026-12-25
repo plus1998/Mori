@@ -137,3 +137,27 @@ test("no power buttons when powerControlAvailable false or omitted", () => {
     expect(markup).not.toContain("running-display-power-btn");
   }
 });
+
+test("empty recovery shortcut does not show stale macOS shortcut in tooltips and pendingRestores keeps dim toggle enabled", () => {
+  const markup = renderLocalized(
+    createElement(DisplayControlsView, {
+      state: {
+        preventAutoLock: false,
+        dimmed: false,
+        brightnessAvailable: false,
+        pendingRestores: 1,
+        displays: [
+          { id: 1, key: "d1", name: "External", internal: false, method: "software", status: "restorePending" },
+        ],
+      },
+      recovery: "",
+      busy: false,
+      error: "",
+      onChange: () => undefined,
+    }),
+    "zh-CN",
+  );
+  expect(markup).not.toContain("⌘⇧L");
+  const dimTile = markup.match(/<button[^>]*is-dim-tile[^>]*>/);
+  expect(dimTile?.[0]).not.toContain("disabled");
+});

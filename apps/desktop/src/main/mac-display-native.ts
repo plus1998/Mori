@@ -72,6 +72,12 @@ export function createMacBrightnessApi(
   const ds = koffi.load("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices");
   const list = cg.func("int CGGetOnlineDisplayList(uint32_t, _Out_ uint32_t *, _Out_ uint32_t *)");
   const builtIn = cg.func("uint32_t CGDisplayIsBuiltin(uint32_t)");
+  let canChangeBrightness: ((id: number) => boolean) | undefined;
+  try {
+    canChangeBrightness = ds.func("bool DisplayServicesCanChangeBrightness(uint32_t)");
+  } catch {
+    canChangeBrightness = undefined;
+  }
   const get = ds.func("int DisplayServicesGetBrightness(uint32_t, _Out_ float *)");
   const set = ds.func("int DisplayServicesSetBrightness(uint32_t, float)");
   const uuid = colors.func("void *CGDisplayCreateUUIDFromDisplayID(uint32_t)");
@@ -131,19 +137,24 @@ export function createMacBrightnessApi(
     },
     get(id, method) {
       if (method !== "software") {
-        const value = [0];
-        const result = get(id, value);
-        const brightness = value[0];
-        if (
-          result === 0 &&
-          brightness !== undefined &&
-          Number.isFinite(brightness) &&
-          brightness >= 0 &&
-          brightness <= 1
-        ) {
-          return { method: "backlight", value: brightness };
+        const nativeControllable = canChangeBrightness ? canChangeBrightness(id) : true;
+        if (nativeControllable) {
+          const value = [0];
+          const result = get(id, value);
+          const brightness = value[0];
+          if (
+            result === 0 &&
+            brightness !== undefined &&
+            Number.isFinite(brightness) &&
+            brightness >= 0 &&
+            brightness <= 1
+          ) {
+            return { method: "backlight", value: brightness };
+          }
+          if (method === "backlight") throw new Error(`Display ${id}: brightness read failed (${result}).`);
+        } else if (method === "backlight") {
+          throw new Error(`Display ${id}: backlight control is unavailable.`);
         }
-        if (method === "backlight") throw new Error(`Display ${id}: brightness read failed (${result}).`);
       }
       // HDMI/DDC, DisplayLink and virtual displays may have no native backlight
       // API. Software dimming is an explicit mode in the UI, not a claim that

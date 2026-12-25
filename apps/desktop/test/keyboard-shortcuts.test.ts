@@ -25,6 +25,9 @@ for (const platform of ["darwin", "win32", "linux"]) {
     expect(defaults["toggle-display-dimming"]).toEqual(
       platform !== "linux" ? ["CommandOrControl+Shift+D"] : undefined,
     );
+    expect(defaults["restore-display"]).toEqual(
+      platform !== "linux" ? ["CommandOrControl+Shift+L"] : undefined,
+    );
     const event = {
       key: "J",
       code: "KeyJ",
@@ -171,15 +174,28 @@ test("Windows global conflicts clear only unavailable bindings and persist acros
   }
 });
 
-test("upgrading shortcuts keeps a custom key that overlaps the quota pool default", () => {
+test("upgrading shortcuts keeps custom keys that overlap newly added defaults", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mori-shortcut-upgrade-"));
   try {
     const file = path.join(directory, "keyboard-shortcuts.json");
     const store = new KeyboardShortcutsStore(file, "darwin");
-    fs.writeFileSync(file, JSON.stringify({ bindings: { "open-search": ["Command+Shift+Y"] } }));
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        bindings: {
+          "open-search": ["Command+Shift+Y"],
+          "open-todos": ["Command+Shift+D"],
+          "open-scheduling": ["Command+Shift+L"],
+        },
+      }),
+    );
     store.load();
     expect(store.get()["open-search"]).toEqual(["Shift+Command+Y"]);
     expect(store.get()["open-codex-quota-pool"]).toEqual([]);
+    expect(store.get()["open-todos"]).toEqual(["Shift+Command+D"]);
+    expect(store.get()["toggle-display-dimming"]).toEqual([]);
+    expect(store.get()["open-scheduling"]).toEqual(["Shift+Command+L"]);
+    expect(store.get()["restore-display"]).toEqual([]);
     store.save(store.get());
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

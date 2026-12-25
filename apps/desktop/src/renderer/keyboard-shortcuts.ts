@@ -64,5 +64,7 @@ export function useKeyboardShortcuts() {
 }
 export async function saveKeyboardShortcuts(bindings: ShortcutBindings) {
   if (!window.eco) throw new Error("桌面快捷键服务未连接，请重启应用。");
-  update(await window.eco.saveKeyboardShortcuts(bindings));
+  const saved = await window.eco.saveKeyboardShortcuts(bindings);
+  update(saved);
+  return saved;
 }

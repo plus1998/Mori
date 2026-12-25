@@ -48,16 +48,13 @@ export function DisplayControlsView({
   onChange: (input: DisplayControlChange) => void;
 }) {
   const { t } = useTranslation();
-  const dimScreenHint = recovery
-    ? t("app.running.dimScreenHint").replace("⌘⇧L", recovery)
-    : t("app.running.dimScreenHint");
-  const softwareDimmingHint = recovery
-    ? t("app.running.softwareDimmingHint").replace("⌘⇧L", recovery)
-    : t("app.running.softwareDimmingHint");
+  const recoveryLabel = recovery || t("moriUi.keyboardShortcutsSettings.unassigned");
+  const dimScreenHint = t("app.running.dimScreenHint").replace("⌘⇧L", recoveryLabel);
+  const softwareDimmingHint = t("app.running.softwareDimmingHint").replace("⌘⇧L", recoveryLabel);
   const displays = state?.displays ?? [];
   const preventAutoLock = state?.preventAutoLock ?? false;
   const dimmed = state?.dimmed ?? false;
-  const dimDisabled = !state || (!state.brightnessAvailable && !dimmed) || busy;
+  const dimDisabled = !state || (!state.brightnessAvailable && !dimmed && !(state.pendingRestores > 0)) || busy;
   const powerControlAvailable = Boolean(state?.powerControlAvailable);
   const onlineDisplayCount = displays.filter((display) => display.status !== "disabled").length;
 
@@ -211,7 +208,10 @@ export function DisplayControlsSection() {
       fetching = true;
       try {
         const next = await desktopApi().getDisplayControlState();
-        if (mounted.current && !busyRef.current) setState(next);
+        if (mounted.current && !busyRef.current) {
+          setState(next);
+          setError("");
+        }
       } catch (reason) {
         if (mounted.current) setError(String(reason));
       } finally {
@@ -237,6 +237,12 @@ export function DisplayControlsSection() {
       if (mounted.current) setState(next);
     } catch (reason) {
       if (mounted.current) setError(String(reason));
+      try {
+        const latest = await desktopApi().getDisplayControlState();
+        if (mounted.current) setState(latest);
+      } catch {
+        /* Preserve the action error if state sync also fails. */
+      }
     } finally {
       busyRef.current = false;
       if (mounted.current) setBusy(false);

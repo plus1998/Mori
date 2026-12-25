@@ -48,7 +48,7 @@ import type { ThreadWorktreeActionRequest, ThreadWorkLocationRequest } from "../
 import { APP_MENU_COMMANDS } from "../shared/ipc";
 import { KeyboardShortcutsStore } from "./keyboard-shortcuts-store";
 import { checkGlobalShortcutConflicts } from "./global-shortcut-binding";
-import { matchesShortcut, validateShortcutBindings, type ShortcutBindings } from "../shared/keyboard-shortcuts";
+import { acceleratorIdentity, matchesShortcut, validateShortcutBindings, type ShortcutBindings } from "../shared/keyboard-shortcuts";
 import { MoriComputerUse } from "./mori-computer-use";
 import { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { recordProviderUsage } from "./provider-usage-recorder";
@@ -1672,6 +1672,11 @@ function applyApplicationShortcuts(bindings: ShortcutBindings): void {
   currentShortcutBindings = bindings;
 }
 
+const onDisplayRestoreShortcut = (): void => {
+  void displayControl.restoreDimming().catch((error) => {
+    process.stderr.write(`[eco] display restoration failed: ${String(error)}\n`);
+  });
+};
 const displayControl: DisplayControl = new DisplayControl(
   process.platform,
   process.platform === "win32" ? createWindowsActivityAssertion : createMacActivityAssertion,
@@ -1681,11 +1686,19 @@ const displayControl: DisplayControl = new DisplayControl(
     register: () => {
       const accelerator = keyboardShortcutsStore.get()["restore-display"]?.[0];
       if (!accelerator) throw new Error("请先在设置 → 键盘快捷键中设置恢复屏幕亮度的快捷键。");
-      if (!globalShortcut.register(accelerator, () => {
-        void displayControl.restoreAll().catch((error) => {
-          process.stderr.write(`[eco] display restoration failed: ${String(error)}\n`);
-        });
-      })) {
+      if (
+        registeredDisplayRestoreShortcut &&
+        acceleratorIdentity(registeredDisplayRestoreShortcut, process.platform) ===
+          acceleratorIdentity(accelerator, process.platform) &&
+        globalShortcut.isRegistered(registeredDisplayRestoreShortcut)
+      ) {
+        return;
+      }
+      if (registeredDisplayRestoreShortcut && registeredDisplayRestoreShortcut !== accelerator) {
+        globalShortcut.unregister(registeredDisplayRestoreShortcut);
+        registeredDisplayRestoreShortcut = undefined;
+      }
+      if (!globalShortcut.register(accelerator, onDisplayRestoreShortcut)) {
         recordKeyboardShortcutConflict("restore-display", accelerator);
         throw new Error("恢复屏幕亮度的快捷键冲突，已清空，请在键盘快捷键设置中更换。");
       }
@@ -3123,7 +3136,11 @@ async function createMainWindow(
     if (displayShortcut) {
       event.preventDefault();
       void displayControl.toggle(displayShortcut[1]).catch((error) => {
-        dialog.showErrorBox("屏幕控制失败", errorMessage(error));
+        void dialog.showMessageBox(window, {
+          type: "error",
+          title: "屏幕控制失败",
+          message: errorMessage(error),
+        });
       });
       return;
     }
@@ -9579,7 +9596,6 @@ async function registerIpcHandlers(): Promise<void> {
       if (shortcutRecordingWindow === owner) await endShortcutRecording();
       return;
     }
-    if (registeredDisplayRestoreShortcut) throw new Error("请先恢复屏幕亮度，再录制快捷键。");
     if (shortcutRecordingWindow && shortcutRecordingWindow !== owner)
       throw new Error("另一窗口正在录制快捷键。");
     shortcutRecordingWindow = owner;
@@ -9613,14 +9629,23 @@ async function registerIpcHandlers(): Promise<void> {
     const operation = shortcutSettingsWrite.then(async () => {
       const requested = validateShortcutBindings(value, process.platform);
       const previous = keyboardShortcutsStore.snapshot();
-      if (
-        registeredDisplayRestoreShortcut &&
-        JSON.stringify(requested["restore-display"]) !== JSON.stringify(previous.bindings["restore-display"])
-      )
-        throw new Error("请先恢复屏幕亮度，再修改恢复屏幕的快捷键。");
+      const changedIds = Object.keys(requested).filter(
+        (id) => JSON.stringify(requested[id]) !== JSON.stringify(previous.bindings[id]),
+      );
+      const restoreChanged = changedIds.includes("restore-display");
+      const nextRestore = requested["restore-display"]?.[0] ?? "";
+      if (registeredDisplayRestoreShortcut && restoreChanged && !nextRestore) {
+        throw new Error("请先恢复屏幕亮度，再清空恢复屏幕亮度的快捷键。");
+      }
       const checked = checkGlobalShortcutConflicts({ ...previous, bindings: requested }, globalShortcut);
       const next = checked.bindings;
       const conflicts = { ...checked.conflicts };
+      if (changedIds.length === 1) {
+        const editedId = changedIds[0]!;
+        if (requested[editedId]?.length && conflicts[editedId]) {
+          throw new Error("该全局快捷键已被其他应用占用，请更换其他组合键。");
+        }
+      }
       const applyMori = async (bindings: ShortcutBindings) => {
         const personalHostForApply = getPersonalAssistantHost();
         if (personalHostForApply)
@@ -9629,15 +9654,40 @@ async function registerIpcHandlers(): Promise<void> {
             shortcut: bindings["mori-floating"]?.[0] ?? "",
           });
       };
+      const previousRegisteredRestore = registeredDisplayRestoreShortcut;
       try {
+        if (
+          previousRegisteredRestore &&
+          restoreChanged &&
+          nextRestore &&
+          acceleratorIdentity(nextRestore, process.platform) !==
+            acceleratorIdentity(previousRegisteredRestore, process.platform)
+        ) {
+          if (!globalShortcut.register(nextRestore, onDisplayRestoreShortcut)) {
+            throw new Error("恢复屏幕亮度的快捷键已被其他应用占用，请更换其他组合键。");
+          }
+          globalShortcut.unregister(previousRegisteredRestore);
+          registeredDisplayRestoreShortcut = nextRestore;
+        }
         const conflict = await applyMori(next);
         if (conflict) {
+          if (changedIds.length === 1 && changedIds[0] === "mori-floating" && requested["mori-floating"]?.length) {
+            throw new Error("该全局快捷键已被其他应用占用，请更换其他组合键。");
+          }
           next["mori-floating"] = [];
           conflicts["mori-floating"] = conflict;
         }
         applyApplicationShortcuts(next);
         keyboardShortcutsStore.save(next, conflicts);
       } catch (error) {
+        if (previousRegisteredRestore && registeredDisplayRestoreShortcut !== previousRegisteredRestore) {
+          if (registeredDisplayRestoreShortcut) globalShortcut.unregister(registeredDisplayRestoreShortcut);
+          if (globalShortcut.register(previousRegisteredRestore, onDisplayRestoreShortcut)) {
+            registeredDisplayRestoreShortcut = previousRegisteredRestore;
+          } else {
+            registeredDisplayRestoreShortcut = undefined;
+          }
+        }
         const conflict = await applyMori(previous.bindings);
         if (conflict) recordKeyboardShortcutConflict("mori-floating", conflict);
         applyApplicationShortcuts(keyboardShortcutsStore.get());

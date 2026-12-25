@@ -55,13 +55,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     "global",
     "CommandOrControl+Shift+M",
   ),
-  shortcut(
-    "restore-display",
-    "恢复屏幕亮度",
-    "全局快捷键；屏幕调暗时恢复全部屏幕",
-    "global",
-    "CommandOrControl+Shift+L",
-  ),
+  {
+    ...shortcut(
+      "restore-display",
+      "恢复屏幕亮度",
+      "全局快捷键；屏幕调暗时恢复屏幕亮度",
+      "global",
+      "CommandOrControl+Shift+L",
+    ),
+    platforms: ["darwin", "win32"],
+  },
   shortcut("composer-send", "发送消息", "在对话输入框发送；运行中按当前策略追加消息", "composer", "Enter"),
   shortcut("composer-newline", "消息换行", "在对话输入框插入换行", "composer", "Shift+Enter", "Alt+Enter"),
   shortcut(

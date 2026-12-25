@@ -45,6 +45,7 @@ class _Rpc extends DesktopRpc {
   DesktopDisplayState state = _state();
   int reads = 0;
   Object? error;
+  Object? setError;
   Completer<DesktopDisplayState>? pending;
   final changes = <(String, bool, String?)>[];
   @override
@@ -61,6 +62,7 @@ class _Rpc extends DesktopRpc {
     String? displayKey,
   }) async {
     changes.add((control, enabled, displayKey));
+    if (setError != null) throw setError!;
     return state = _state(dimmed: enabled);
   }
 }
@@ -303,6 +305,27 @@ void main() {
     await open(tester, rpc);
     expect(find.byIcon(Icons.power_settings_new), findsNothing);
     expect(find.byIcon(Icons.power_settings_new_outlined), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('action failure preserves monitor cards while displaying error',
+      (tester) async {
+    final rpc = _Rpc()
+      ..state = _state(
+        dimmed: false,
+        powerControlAvailable: true,
+        displays: [
+          (key: 'd1', name: 'Display 1', status: 'ready', internal: true, method: 'backlight', error: null),
+          (key: 'd2', name: 'Display 2', status: 'ready', internal: false, method: 'software', error: null),
+        ],
+      )
+      ..setError = StateError('请先设置恢复快捷键');
+    await open(tester, rpc);
+    await tester.tap(find.text('亮度调至最低'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DesktopDisplayMonitorGrid), findsOneWidget);
+    expect(find.text('Display 1'), findsOneWidget);
+    expect(find.textContaining('请先设置恢复快捷键'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 }

@@ -154,7 +154,11 @@ export function KeyboardShortcutsSettings() {
     }
     setBusy(true);
     try {
-      await saveKeyboardShortcuts(next);
+      const saved = await saveKeyboardShortcuts(next);
+      if (saved.conflicts?.[editing.definition.id]) {
+        setEditError(t("moriUi.keyboardShortcutsSettings.conflictHint"));
+        return;
+      }
       setEditing(undefined);
     } catch (e) {
       setEditError(e instanceof Error ? e.message : String(e));
