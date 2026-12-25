@@ -140,8 +140,8 @@ export class DisplayControl {
           .sort((a, b) => a.order - b.order);
         for (const entry of disabled) {
           const monitor: DisplayControlMonitor = { ...entry.display, status: "disabled" };
-          const insertAt = displays.findIndex((d) => d.id > entry.display.id);
-          if (insertAt === -1) displays.push(monitor); else displays.splice(insertAt, 0, monitor);
+          const insertAt = Math.max(0, Math.min(entry.order, displays.length));
+          displays.splice(insertAt, 0, monitor);
         }
       } catch (error) {
         brightnessError = String(error);
@@ -259,7 +259,13 @@ export class DisplayControl {
     const dimmedRecord = this.dimmedDisplays.get(displayKey);
     if (!dimmedRecord && this.dimmingRequested) {
       const fresh = (await api.displays()).find((d) => d.key === displayKey);
-      if (fresh) await this.dimDisplay({ display: fresh, original: await api.get(fresh.id) });
+      if (fresh) {
+        try {
+          await this.dimDisplay({ display: fresh, original: await api.get(fresh.id) });
+        } catch {
+          /* Unsupported monitors remain explicitly listed in getState(). */
+        }
+      }
     } else if (dimmedRecord) {
       const fresh = (await api.displays()).find((d) => d.key === displayKey);
       if (fresh) {
@@ -305,7 +311,8 @@ export class DisplayControl {
 
   private async startDimming(): Promise<void> {
     await this.restoreBrightness();
-    if (this.dimmedDisplays.size) throw new Error("Reconnect displays to finish restoring brightness first.");
+    if (Array.from(this.dimmedDisplays.keys()).some((key) => !this.disabledDisplays.has(key)))
+      throw new Error("Reconnect displays to finish restoring brightness first.");
     const api = this.getBrightness();
     const displays = await api.displays();
     const targets: DimmedDisplay[] = [];

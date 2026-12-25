@@ -554,6 +554,11 @@ describe("per-display power control", () => {
       expect(d1.levels).toEqual({ method: "backlight", value: 0.7 });
       expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("disabled");
       expect(state.pendingRestores).toBe(0);
+      // Re-enabling dimming while a previously dimmed display is disabled must not be blocked.
+      state = await f.controller.set({ control: "dimmed", enabled: true });
+      expect(state.dimmed).toBe(true);
+      state = await f.controller.set({ control: "dimmed", enabled: false });
+      expect(d1.levels).toEqual({ method: "backlight", value: 0.7 });
       state = await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: true });
       expect(d2.levels).toEqual({ method: "backlight", value: 0.7 });
       expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("ready");
@@ -594,9 +599,30 @@ describe("per-display power control", () => {
     await f1.controller.dispose();
     const f2 = createPowerFixture([monitor(1), monitor(2)]);
     await f2.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+    let restoredOnDispose = false;
+    const d1 = monitor(1), d2 = monitor(2);
+    let online = [d1, d2];
+    const f3 = new DisplayControl(
+      "darwin",
+      () => ({ refresh() {}, release() {} }),
+      () => ({
+        displays: () => online.map(({ id, key, name, internal }) => ({ id, key, name, internal })),
+        get: (id: number) => clone(online.find((m) => m.id === id)!.levels),
+        set(id: number, value: DisplayLevels) { online.find((m) => m.id === id)!.levels = clone(value); },
+        async setDisplayEnabled(id: number, enabled: boolean) {
+          if (!enabled) online = online.filter((m) => m.id !== id);
+          else {
+            online = [d1, d2];
+            restoredOnDispose = true;
+          }
+        },
+      }),
+    );
+    await f3.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+    await f3.dispose();
     await f2.controller.dispose();
-    // dispose re-enabled internally; a fresh state check via new instance not needed
-    expect(true).toBe(true);
+    expect(restoredOnDispose).toBe(true);
+    expect(online.map((m) => m.key)).toEqual(["uuid-1", "uuid-2"]);
   });
 
   test("persistence restores disabled display across instances", async () => {
