@@ -232,6 +232,8 @@ import {
   type GitGetWorkspaceFileDiffRequest,
   type GitListCommitModelOptionsRequest,
   type GitListCommitModelOptionsResult,
+  type GitCommitDetailResult,
+  type GitGetCommitDetailRequest,
   type GitListCommitsRequest,
   type GitListCommitsResult,
   type GitPullRequest,
@@ -2094,6 +2096,9 @@ const api = {
   },
   listGitCommits(request: GitListCommitsRequest): Promise<GitListCommitsResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitListCommits, request);
+  },
+  getGitCommitDetail(request: GitGetCommitDetailRequest): Promise<GitCommitDetailResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.gitGetCommitDetail, request);
   },
   checkoutGitBranch(request: GitCheckoutBranchRequest): Promise<GitWorkingTreeStatus> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitCheckoutBranch, request);

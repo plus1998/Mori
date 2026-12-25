@@ -451,6 +451,7 @@ import {
   isGitCommitRequest,
   isGitFetchRequest,
   isGitGenerateCommitMessageRequest,
+  isGitGetCommitDetailRequest,
   isGitListCommitsRequest,
   isGitPullRequest,
   isGitPushRequest,
@@ -1045,6 +1046,7 @@ import {
   handleGitPull,
   handleGitPush,
   handleGitSaveCommitModelPreference,
+  getGitCommitDetail,
   listGitCommits,
 } from "./git-service";
 import { asGitCommitMessageReply, GitCommitGenerationRegistry, isGitCommitRequestId } from "./git-commit-generation";
@@ -16527,9 +16529,16 @@ async function registerIpcHandlers(): Promise<void> {
     }
     return listGitCommits(
       payload.workspacePath.trim(),
-      { skip: payload.skip, limit: payload.limit },
+      { skip: payload.skip, limit: payload.limit, ...(payload.all !== undefined ? { all: payload.all } : {}) },
       runGitCommand,
     );
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.gitGetCommitDetail, async (payload: unknown) => {
+    if (!isGitGetCommitDetailRequest(payload)) {
+      throw new Error("Invalid git get commit detail request.");
+    }
+    return getGitCommitDetail(payload.workspacePath.trim(), payload.sha, runGitCommand);
   });
 
   registerDesktopCommand(IPC_CHANNELS.gitCheckoutBranch, async (payload: unknown) => {

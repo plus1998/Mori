@@ -469,6 +469,7 @@ export const IPC_CHANNELS = {
   gitStatusChanged: "git:status-changed",
   gitDiscardWorkspaceChanges: "git:discard-workspace-changes",
   gitListCommits: "git:list-commits",
+  gitGetCommitDetail: "git:get-commit-detail",
   gitCheckoutBranch: "git:checkout-branch",
   gitCreateBranch: "git:create-branch",
   gitGenerateCommitMessage: "git:generate-commit-message",
@@ -1673,6 +1674,48 @@ export interface GitCommitRecord {
   relativeDate: string;
   decorations: string[];
   tags: string[];
+  parents: string[];
+  authorEmail?: string;
+  authoredAt?: string;
+  isHead?: boolean;
+  branches?: string[];
+  remoteBranches?: string[];
+}
+
+export interface GitGetCommitDetailRequest {
+  workspacePath: string;
+  sha: string;
+}
+
+export interface GitCommitDetailFile {
+  path: string;
+  previousPath?: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "copied" | "other";
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetailResult {
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  author: string;
+  authorEmail: string;
+  authoredAt: string;
+  relativeDate: string;
+  committer: string;
+  committedAt: string;
+  decorations: string[];
+  branches: string[];
+  remoteBranches: string[];
+  tags: string[];
+  isHead: boolean;
+  files: GitCommitDetailFile[];
+  totalAdditions: number;
+  totalDeletions: number;
 }
 
 export type WorkspaceDiffFileStatus = "modified" | "untracked" | "added" | "deleted";
@@ -1746,6 +1789,7 @@ export interface GitListCommitsRequest {
   workspacePath: string;
   skip: number;
   limit: number;
+  all?: boolean;
 }
 
 export interface GitListCommitsResult {
@@ -3718,7 +3762,19 @@ export function isGitListCommitsRequest(value: unknown): value is GitListCommits
     Number.isFinite(record.skip) &&
     typeof record.limit === "number" &&
     Number.isFinite(record.limit) &&
-    record.limit > 0
+    record.limit > 0 &&
+    (record.all === undefined || typeof record.all === "boolean")
+  );
+}
+
+export function isGitGetCommitDetailRequest(value: unknown): value is GitGetCommitDetailRequest {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.workspacePath === "string" &&
+    record.workspacePath.trim().length > 0 &&
+    typeof record.sha === "string" &&
+    /^[0-9a-fA-F]{4,64}$/.test(record.sha)
   );
 }
 

@@ -125,6 +125,48 @@ export interface GitCommitRecord {
   relativeDate: string;
   decorations: string[];
   tags: string[];
+  parents: string[];
+  authorEmail?: string;
+  authoredAt?: string;
+  isHead?: boolean;
+  branches?: string[];
+  remoteBranches?: string[];
+}
+
+export interface GitGetCommitDetailRequest {
+  workspacePath: string;
+  sha: string;
+}
+
+export interface GitCommitDetailFile {
+  path: string;
+  previousPath?: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "copied" | "other";
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetailResult {
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  author: string;
+  authorEmail: string;
+  authoredAt: string;
+  relativeDate: string;
+  committer: string;
+  committedAt: string;
+  decorations: string[];
+  branches: string[];
+  remoteBranches: string[];
+  tags: string[];
+  isHead: boolean;
+  files: GitCommitDetailFile[];
+  totalAdditions: number;
+  totalDeletions: number;
 }
 
 export interface WorkspaceDiffResult {
@@ -455,95 +497,121 @@ export async function getGitWorkingTreeStatus(
   };
 }
 
-function parseGitLogDecorations(raw: string): { decorations: string[]; tags: string[] } {
-  const trimmed = raw
-    .trim()
-    .replace(/^\(|\)$/g, "")
-    .trim();
-  if (!trimmed) {
-    return { decorations: [], tags: [] };
-  }
-  const labels = new Set<string>();
-  const tags = new Set<string>();
+function parseGitLogDecorations(raw: string): {
+  decorations: string[];
+  tags: string[];
+  isHead: boolean;
+  branches: string[];
+  remoteBranches: string[];
+} {
+  const trimmed = raw.trim().replace(/^\(|\)$/g, "").trim();
+  if (!trimmed) return { decorations: [], tags: [], isHead: false, branches: [], remoteBranches: [] };
+  const labels = new Set<string>(); const tags = new Set<string>();
+  const branches = new Set<string>(); const remoteBranches = new Set<string>();
+  let isHead = false;
   for (const part of trimmed.split(",")) {
-    const item = part.trim();
-    if (!item) {
-      continue;
-    }
+    const item = part.trim(); if (!item) continue;
     const tagMatch = item.match(/^tag:\s*(.+)$/);
-    if (tagMatch?.[1]) {
-      tags.add(tagMatch[1].trim());
-      continue;
-    }
+    if (tagMatch?.[1]) { tags.add(tagMatch[1].trim()); continue; }
     const headMatch = item.match(/^HEAD\s*->\s*(.+)$/);
-    if (headMatch?.[1]) {
-      labels.add(headMatch[1].trim());
-      continue;
-    }
-    const originMatch = item.match(/^origin\/(.+)$/);
-    if (originMatch?.[1]) {
-      labels.add(originMatch[1].trim());
-      continue;
-    }
-    labels.add(item);
+    if (headMatch?.[1]) { isHead = true; const b = headMatch[1].trim(); labels.add(b); branches.add(b); continue; }
+    if (item === "HEAD") { isHead = true; continue; }
+    if (item.includes("/")) { labels.add(item); remoteBranches.add(item); continue; }
+    labels.add(item); branches.add(item);
   }
-  return { decorations: [...labels], tags: [...tags] };
+  return { decorations: [...labels], tags: [...tags], isHead, branches: [...branches], remoteBranches: [...remoteBranches] };
 }
 
 function parseGitLogLine(line: string): GitCommitRecord {
-  const [sha = "", shortSha = "", subject = "", author = "", relativeDate = "", decorationsRaw = ""] =
-    line.split("\x1f");
-  const { decorations, tags } = parseGitLogDecorations(decorationsRaw);
+  const [sha = "", shortSha = "", subject = "", author = "", relativeDate = "", decorationsRaw = "", parentsRaw = "", authorEmail = "", authoredAt = ""] = line.split("\x1f");
+  const parsed = parseGitLogDecorations(decorationsRaw);
   return {
-    sha,
-    shortSha,
-    subject,
-    author,
-    relativeDate,
-    decorations,
-    tags,
+    sha, shortSha, subject, author, relativeDate,
+    decorations: parsed.decorations, tags: parsed.tags,
+    parents: parentsRaw ? parentsRaw.split(/\s+/).filter(Boolean) : [],
+    ...(authorEmail ? { authorEmail } : {}),
+    ...(authoredAt ? { authoredAt } : {}),
+    ...(parsed.isHead ? { isHead: true } : {}),
+    ...(parsed.branches.length ? { branches: parsed.branches } : {}),
+    ...(parsed.remoteBranches.length ? { remoteBranches: parsed.remoteBranches } : {}),
   };
 }
 
 export async function listGitCommits(
   workspacePath: string,
-  options: { skip: number; limit: number },
+  options: { skip: number; limit: number; all?: boolean },
   run: GitRunner = defaultGitRunner,
 ): Promise<{ commits: GitCommitRecord[]; hasMore: boolean }> {
   const cwd = path.resolve(workspacePath);
   const revParse = await run(["git", "rev-parse", "--show-toplevel"], cwd);
-  if (revParse.exitCode !== 0) {
-    return { commits: [], hasMore: false };
-  }
-
+  if (revParse.exitCode !== 0) return { commits: [], hasMore: false };
   const hasGitCommits = (await run(["git", "rev-parse", "--verify", "HEAD"], cwd)).exitCode === 0;
-  if (!hasGitCommits) {
-    return { commits: [], hasMore: false };
-  }
-
+  if (!hasGitCommits) return { commits: [], hasMore: false };
   const skip = Math.max(0, options.skip);
   const limit = Math.max(1, options.limit);
   const fetchCount = limit + 1;
-  const result = await run(
-    [
-      "git",
-      "log",
-      `--skip=${skip}`,
-      "-n",
-      String(fetchCount),
-      "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%d",
-    ],
-    cwd,
-  );
-  if (result.exitCode !== 0) {
-    return { commits: [], hasMore: false };
-  }
-
+  const args = ["git", "log", `--skip=${skip}`, "-n", String(fetchCount), "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%d%x1f%P%x1f%ae%x1f%aI"];
+  if (options.all === true) args.push("--all", "--date-order"); else args.push("--date-order");
+  const result = await run(args, cwd);
+  if (result.exitCode !== 0) return { commits: [], hasMore: false };
   const lines = result.stdout.split("\n").filter(Boolean);
   const hasMore = lines.length > limit;
+  return { commits: lines.slice(0, limit).map(parseGitLogLine), hasMore };
+}
+
+function mapDiffStatus(code: string): GitCommitDetailFile["status"] {
+  switch (code[0]) { case "A": return "added"; case "M": return "modified"; case "D": return "deleted"; case "R": return "renamed"; case "C": return "copied"; default: return "other"; }
+}
+
+export async function getGitCommitDetail(workspacePath: string, sha: string, run: GitRunner = defaultGitRunner): Promise<GitCommitDetailResult> {
+  const cwd = path.resolve(workspacePath);
+  const meta = await run(["git", "show", "--no-patch", "--pretty=format:%H%x1f%h%x1f%P%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%aI%x1f%cr%x1f%cn%x1f%cI%x1f%d", sha], cwd);
+  if (meta.exitCode !== 0) throw new Error(meta.stderr.trim() || meta.stdout.trim() || `git show ${sha} failed`);
+  const parts = meta.stdout.split("\x1f");
+  if (parts.length < 12) throw new Error(`git show ${sha} returned unexpected format`);
+  const [fullSha = "", shortSha = "", parentsRaw = "", subject = "", body = "", author = "", authorEmail = "", authoredAt = "", relativeDate = "", committer = "", committedAt = "", decorationsRaw = ""] = parts;
+  const parsed = parseGitLogDecorations(decorationsRaw);
+  const nameStatus = await run(["git", "diff-tree", "--no-commit-id", "--name-status", "-r", "-m", "--first-parent", "--root", "-z", sha], cwd);
+  if (nameStatus.exitCode !== 0) throw new Error(nameStatus.stderr.trim() || nameStatus.stdout.trim() || `git diff-tree --name-status ${sha} failed`);
+  const numstat = await run(["git", "diff-tree", "--no-commit-id", "--numstat", "-r", "-m", "--first-parent", "--root", "-z", sha], cwd);
+  if (numstat.exitCode !== 0) throw new Error(numstat.stderr.trim() || numstat.stdout.trim() || `git diff-tree --numstat ${sha} failed`);
+  const tokens = nameStatus.stdout.split("\0").filter((t) => t.length > 0);
+  type Entry = { status: GitCommitDetailFile["status"]; path: string; previousPath?: string };
+  const entries: Entry[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i] ?? ""; const status = mapDiffStatus(code);
+    if (status === "renamed" || status === "copied") {
+      const prev = tokens[i + 1] ?? ""; const cur = tokens[i + 2] ?? ""; i += 2;
+      entries.push({ status, path: cur, ...(prev ? { previousPath: prev } : {}) });
+    } else {
+      entries.push({ status, path: tokens[i + 1] ?? "" });
+    }
+  }
+  const rawNum = numstat.stdout.split("\0");
+  type Stat = { additions: number; deletions: number; binary: boolean; path: string };
+  const stats: Stat[] = [];
+  for (let i = 0; i < rawNum.length; i++) {
+    const rec = rawNum[i] ?? ""; if (!rec) continue;
+    const tabParts = rec.split("\t");
+    if (tabParts.length < 3) continue;
+    const [aStr = "0", dStr = "0", p = ""] = tabParts;
+    const binary = aStr === "-" && dStr === "-";
+    const additions = binary ? 0 : Number.parseInt(aStr, 10) || 0;
+    const deletions = binary ? 0 : Number.parseInt(dStr, 10) || 0;
+    let path = p;
+    if (i + 1 < rawNum.length && rawNum[i + 1] && !rawNum[i + 1].includes("\t")) { path = rawNum[i + 1]; i++; }
+    stats.push({ additions, deletions, binary, path });
+  }
+  const files: GitCommitDetailFile[] = entries.map((e) => {
+    const s = stats.find((x) => x.path === e.path) ?? stats.find((x) => x.path === e.previousPath);
+    return { path: e.path, ...(e.previousPath ? { previousPath: e.previousPath } : {}), status: e.status, additions: s?.additions ?? 0, deletions: s?.deletions ?? 0, binary: s?.binary ?? false };
+  });
+  const finalFiles = files.length ? files : stats.map((s) => ({ path: s.path, status: "modified" as const, additions: s.additions, deletions: s.deletions, binary: s.binary }));
   return {
-    commits: lines.slice(0, limit).map(parseGitLogLine),
-    hasMore,
+    sha: fullSha, shortSha, parents: parentsRaw ? parentsRaw.split(/\s+/).filter(Boolean) : [],
+    subject, body: body.replace(/\n+$/, ""), author, authorEmail, authoredAt, relativeDate, committer, committedAt,
+    decorations: parsed.decorations, branches: parsed.branches, remoteBranches: parsed.remoteBranches, tags: parsed.tags, isHead: parsed.isHead,
+    files: finalFiles, totalAdditions: finalFiles.reduce((s, f) => s + f.additions, 0), totalDeletions: finalFiles.reduce((s, f) => s + f.deletions, 0),
   };
 }
 
