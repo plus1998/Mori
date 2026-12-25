@@ -50,7 +50,8 @@ const thread = (id: string, workspacePath = "/repo"): ThreadSummary => ({
   updatedAt: "2026-11-10T00:00:00Z",
 });
 
-function createHarness(initialThreads: ThreadSummary[] = [thread("main")]) {
+function createHarness(initialThreads: ThreadSummary[] = [thread("main")],
+  resolveRecommended?: ConstructorParameters<typeof MultiAgentsService>[1]["resolveRecommended"]) {
   const threads = new Map<string, ThreadSummary>(initialThreads.map((item) => [item.id, item]));
   const busyThreads = new Set<string>();
   const attempts = new Map<string, { attemptId: string; status: string }>();
@@ -59,7 +60,7 @@ function createHarness(initialThreads: ThreadSummary[] = [thread("main")]) {
   let changed = 0;
 
   const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async () => ({ accountId: "agy_default", generation: "gen-1" }),
+    resolveRecommended: resolveRecommended ?? (async () => { throw new Error("unexpected automatic selection"); }),
     nativeAgentKeys: () => ["coder", "reviewer"],
     thread: (id) => threads.get(id),
     busy: (id) => busyThreads.has(id),
@@ -185,7 +186,9 @@ test("Antigravity auto-selected member spreads concurrent spawns across accounts
   const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
   const busyThreads = new Set<string>();
   const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async (modelId, accountLoads) => {
+    resolveRecommended: async (policy, loads) => {
+      const modelId = policy.providers[0]!.modelId!;
+      const accountLoads = loads.antigravity;
       const { selected } = await recommendAntigravityAccount(
         { modelId },
         {
@@ -213,9 +216,9 @@ test("Antigravity auto-selected member spreads concurrent spawns across accounts
             },
           }),
         },
-        { accountLoads },
+        { accountLoads, eligible: () => true },
       );
-      return selected!;
+      return { ...selected!, provider: "antigravity", skipped: [] };
     },
     nativeAgentKeys: () => [],
     thread: (id) => threads.get(id),
@@ -240,9 +243,8 @@ test("Antigravity auto-selected member spreads concurrent spawns across accounts
         name: "AGY Coder",
         responsibility: "写代码",
         coreKind: "acp",
-        autoSelectAntigravityAccount: true,
+        recommendedAccounts: { providers: [{ provider: "antigravity", modelId: "gemini-2.5-pro" }] },
         runtimeConfig: normalizeThreadRuntimeConfig({
-          antigravityModelId: "gemini-2.5-pro",
           sessionMode: "agent",
           orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
         }),
@@ -395,152 +397,50 @@ test("native subagents mode validates enabled keys and rejects unsupported harne
   expect(started.instructions).not.toContain("multi_agents_accept");
 });
 
-test("Antigravity auto-selected member validates and enforces configured antigravityAccountIds scope", async () => {
-  const agy1 = "agy_11111111-1111-4111-8111-111111111111";
-  const agy2 = "agy_22222222-2222-4222-8222-222222222222";
-  const agy3 = "agy_33333333-3333-4333-8333-333333333333";
-  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
-  const busyThreads = new Set<string>();
-  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async (modelId, accountLoads, accountIds) => {
-      const whitelist = accountIds?.length ? new Set(accountIds) : undefined;
-      const { selected, skipped } = await recommendAntigravityAccount(
-        { modelId },
-        {
-          listAntigravityAccounts: () => [
-            { id: agy1, generation: "g1" },
-            { id: agy2, generation: "g2" },
-            { id: agy3, generation: "g3" },
-          ],
-          agy: async (id) => ({
-            quota: {
-              fetchedAt: Date.now(),
-              windows: [
-                {
-                  id: "w",
-                  group: "Gemini Models",
-                  name: "Weekly",
-                  window: "weekly",
-                  // agy1 has more quota than agy2, so agy2 is only chosen when scoped out.
-                  remainingFraction: id === agy1 ? 0.95 : id === agy2 ? 0.6 : 0.0,
-                  resetAt: Date.now() + 86_400_000,
-                },
-              ],
-            },
-            catalog: {
-              modelId,
-              models: [{ id: modelId, displayName: "Gemini Helium" }],
-              thinkingLevels: [],
-            },
-          }),
-        },
-        {
-          accountLoads,
-          ...(whitelist ? { eligible: (id) => whitelist.has(id) } : {}),
-        },
-      );
-      if (!selected) throw new Error(`无可用推荐账号 · ${skipped.join("，")}`);
-      return selected;
-    },
-    nativeAgentKeys: () => [],
-    thread: (id) => threads.get(id),
-    busy: (id) => busyThreads.has(id),
-    latestAttempt: () => undefined,
-    cancel: async () => {},
-    cancelNotifications: () => {},
-    changed: () => {},
-    validateMember: () => {},
-  });
-  services.push(service);
-
-  const baseMember = {
-    id: "coder",
-    name: "AGY Coder",
-    responsibility: "写代码",
-    coreKind: "acp" as const,
-    autoSelectAntigravityAccount: true,
-    runtimeConfig: normalizeThreadRuntimeConfig({
-      antigravityModelId: "gemini-helium",
-      sessionMode: "agent",
+test("old automatic members migrate to single-provider policies without independent scopes", () => {
+  const { service } = createHarness();
+  const old = { ...config().members[0]!, coreKind: "acp" as const, autoSelectAntigravityAccount: true,
+    antigravityAccountIds: ["old"], runtimeConfig: normalizeThreadRuntimeConfig({ sessionMode: "agent",
       orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
-    }),
-  };
+      antigravityModelId: "gemini-pro", antigravityThinkingLevel: "high" }) };
+  const saved = service.saveConfig(config({ members: [old, {
+    ...config().members[1]!, coreKind: "acp",
+    runtimeConfig: normalizeThreadRuntimeConfig({ sessionMode: "agent", grokModelId: "auto",
+      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } } }),
+  }] }));
+  expect(saved.members[0]?.recommendedAccounts).toEqual({ providers: [{ provider: "antigravity", modelId: "gemini-pro", thinkingLevel: "high" }] });
+  expect(saved.members[1]?.recommendedAccounts).toEqual({ providers: [{ provider: "grok" }] });
+  expect(JSON.stringify(service.configs())).not.toContain("antigravityAccountIds");
+  expect(saved.members[0]?.runtimeConfig.antigravityModelId).toBeUndefined();
+});
 
-  // Invalid account IDs or non-auto mode with scope are rejected explicitly.
-  expect(() =>
-    service.saveConfig({
-      id: "invalid-id",
-      name: "Invalid",
-      mode: "sessions",
-      maxConcurrency: 2,
-      agentKeys: [],
-      members: [{ ...baseMember, antigravityAccountIds: ["not-an-agy-id"] }],
-    }),
-  ).toThrow("无效的 Antigravity 账号范围配置");
-
-  expect(() =>
-    service.saveConfig({
-      id: "non-auto-scope",
-      name: "Non Auto",
-      mode: "sessions",
-      maxConcurrency: 2,
-      agentKeys: [],
-      members: [
-        {
-          ...baseMember,
-          autoSelectAntigravityAccount: false,
-          antigravityAccountIds: [agy2],
-          runtimeConfig: normalizeThreadRuntimeConfig({
-            antigravityAccountId: agy1,
-            antigravityModelId: "gemini-helium",
-            sessionMode: "agent",
-            orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
-          }),
-        },
-      ],
-    }),
-  ).toThrow("仅自动选择模式支持限定 Antigravity 账号范围");
-
-  // Deduplicates IDs and drops empty scope arrays.
-  const savedEmpty = service.saveConfig({
-    id: "empty-scope",
-    name: "Empty Scope",
-    mode: "sessions",
-    maxConcurrency: 2,
-    agentKeys: [],
-    members: [{ ...baseMember, antigravityAccountIds: [] }],
+test("each spawn resolves the current available provider, with no previous binding leaking", async () => {
+  const picks = [
+    { provider: "grok" as const, accountId: "g1", modelId: "grok-4", generation: "1", skipped: [] },
+    { provider: "codex" as const, accountId: "c1", modelId: "gpt", reasoningEffort: "high" as const, skipped: [] },
+  ];
+  const { service } = createHarness([thread("main")], async (policy, loads) => {
+    expect(policy.providers.map(rule => rule.provider)).toEqual(["codex", "grok"]);
+    if (picks.length === 1) expect(loads.grok.get("g1")).toBe(1);
+    if (!picks.length) throw new Error("额度池为空");
+    return picks.shift()!;
   });
-  expect(savedEmpty.members[0]?.antigravityAccountIds).toBeUndefined();
-
-  const savedScoped = service.saveConfig({
-    id: "scoped",
-    name: "Scoped AGY",
-    mode: "sessions",
-    maxConcurrency: 2,
-    agentKeys: [],
-    members: [{ ...baseMember, antigravityAccountIds: [agy2, agy2] }],
-  });
-  expect(savedScoped.members[0]?.antigravityAccountIds).toEqual([agy2]);
-
-  const ref = service.resolveReference("main", "scoped", "限定账号范围执行");
-  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
-  const spawned = await service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 1" });
-  expect(spawned.runtimeConfig.antigravityAccountId).toBe(agy2);
-
-  // Scoped only to an exhausted account fails explicitly instead of falling back outside scope.
-  service.saveConfig({
-    id: "scoped-exhausted",
-    name: "Scoped Exhausted",
-    mode: "sessions",
-    maxConcurrency: 2,
-    agentKeys: [],
-    members: [{ ...baseMember, antigravityAccountIds: [agy3] }],
-  });
-  const ref2 = service.resolveReference("main", "scoped-exhausted", "只选耗尽账号");
-  await service.tool("main", "multi_agents_start", { configId: ref2.configId, requestId: ref2.requestId });
-  await expect(service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 2" })).rejects.toThrow(
-    "无可用推荐账号",
-  );
+  const member = config().members[0]!;
+  member.recommendedAccounts = { providers: [{ provider: "codex" }, { provider: "grok" }] };
+  service.saveConfig(config({ members: [member] }));
+  const { configId, requestId } = service.resolveReference("main", "pair", "spawn");
+  await service.tool("main", "multi_agents_start", { configId, requestId });
+  const spawn = () => service.prepareMemberSpawn("main", { memberId: "a", prompt: "任务" });
+  const first = await spawn();
+  expect(first.coreKind).toBe("acp");
+  expect(first.runtimeConfig.grokAccountId).toBe("g1");
+  expect(first.runtimeConfig.orchestrationSelection?.mainModel).toBeUndefined();
+  const second = await spawn();
+  expect(second.coreKind).toBe("codex");
+  expect(second.runtimeConfig.orchestrationSelection?.mainModel).toMatchObject({ accountId: "c1", thinkingEffort: "high" });
+  expect(second.runtimeConfig.grokAccountId).toBeUndefined();
+  await expect(spawn()).rejects.toThrow("额度池为空");
+  expect(service.runs()[0]?.tasks.map(task => task.model?.accountId)).toEqual(["g1", "c1"]);
 });
 
 test("tick notifies source thread when a member hits quota exhaustion or exits without reporting, without duplicating", async () => {
@@ -557,7 +457,7 @@ test("tick notifies source thread when a member hits quota exhaustion or exits w
   }> = [];
 
   const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async () => ({ accountId: "agy_11111111-1111-4111-8111-111111111111", generation: "g1" }),
+    resolveRecommended: async () => ({ provider: "antigravity", modelId: "gemini-pro", skipped: [], accountId: "agy_11111111-1111-4111-8111-111111111111", generation: "g1" }),
     nativeAgentKeys: () => [],
     thread: (id) => threads.get(id),
     busy: (id) => busyThreads.has(id),
@@ -727,7 +627,9 @@ test("parallel prepareMemberSpawn spreads Antigravity accounts before startNewTh
   const agy3 = "agy_33333333-3333-4333-8333-333333333333";
   const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
   const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async (modelId, accountLoads) => {
+    resolveRecommended: async (policy, loads) => {
+      const modelId = policy.providers[0]!.modelId!;
+      const accountLoads = loads.antigravity;
       const { selected } = await recommendAntigravityAccount(
         { modelId },
         {
@@ -757,9 +659,9 @@ test("parallel prepareMemberSpawn spreads Antigravity accounts before startNewTh
             },
           }),
         },
-        { accountLoads },
+        { accountLoads, eligible: () => true },
       );
-      return selected!;
+      return { ...selected!, provider: "antigravity", skipped: [] };
     },
     nativeAgentKeys: () => [],
     thread: (id) => threads.get(id),
@@ -784,9 +686,8 @@ test("parallel prepareMemberSpawn spreads Antigravity accounts before startNewTh
         name: "AGY Coder",
         responsibility: "并行开发",
         coreKind: "acp",
-        autoSelectAntigravityAccount: true,
+        recommendedAccounts: { providers: [{ provider: "antigravity", modelId: "gemini-helium" }] },
         runtimeConfig: normalizeThreadRuntimeConfig({
-          antigravityModelId: "gemini-helium",
           sessionMode: "agent",
           orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
         }),
@@ -821,7 +722,7 @@ test("parallel prepareMemberSpawn spreads Antigravity accounts before startNewTh
 test("snapshot skips latestAttempt when a historical member thread no longer exists", async () => {
   const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
   const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async () => ({ accountId: "agy_default", generation: "gen-1" }),
+    resolveRecommended: async () => ({ provider: "antigravity", modelId: "gemini-pro", skipped: [], accountId: "agy_default", generation: "gen-1" }),
     nativeAgentKeys: () => [],
     thread: (id) => threads.get(id),
     busy: () => false,

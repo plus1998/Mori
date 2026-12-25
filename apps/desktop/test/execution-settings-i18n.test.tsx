@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { AntigravityAccountScopeControl, MultiAgentsChoices } from "../src/renderer/MultiAgentsPanel";
+import { MultiAgentsChoices } from "../src/renderer/MultiAgentsPanel";
 import { MoriAvatarSettings } from "../src/renderer/MoriAvatarSettings";
-import type { MultiAgentsConfig, MultiAgentsMember } from "../src/shared/multi-agents";
-import { normalizeThreadRuntimeConfig } from "../src/shared/thread-runtime-config";
+import type { MultiAgentsConfig } from "../src/shared/multi-agents";
+import { RecommendedAccountsEditor } from "../src/renderer/RecommendedAccountsEditor";
 import { renderLocalized } from "./i18n-test";
 
 test("Multi-Agents choices localize native member counts and unavailable states", () => {
@@ -51,54 +51,15 @@ test("avatar frame and animation labels follow the selected locale", () => {
   expect(zh).toContain("第 1 帧");
 });
 
-test("Multi-Agents Antigravity account scope renders connected and unavailable accounts in zh-CN and en-US", () => {
-  const member: MultiAgentsMember = {
-    id: "coder",
-    name: "Coder1",
-    responsibility: "开发",
-    coreKind: "acp",
-    autoSelectAntigravityAccount: true,
-    antigravityAccountIds: [
-      "agy_11111111-1111-4111-8111-111111111111",
-      "agy_99999999-9999-4999-8999-999999999999",
-    ],
-    runtimeConfig: normalizeThreadRuntimeConfig({
-      antigravityModelId: "gemini-helium",
-      sessionMode: "agent",
-    }),
-  };
-  const accounts = [
-    {
-      id: "agy_11111111-1111-4111-8111-111111111111",
-      name: "Work AGY",
-      proxyMode: "direct" as const,
-      connected: true,
-      loginGeneration: "g1",
-    },
-    {
-      id: "agy_22222222-2222-4222-8222-222222222222",
-      name: "Backup AGY",
-      proxyMode: "direct" as const,
-      connected: true,
-      loginGeneration: "g2",
-    },
-  ];
-  const control = (
-    <AntigravityAccountScopeControl
-      member={member}
-      accounts={accounts}
-      onChange={() => {}}
-    />
-  );
+test("automatic selection shows the three providers and one shared pool manager", () => {
+  const control = <RecommendedAccountsEditor value={{ providers: [{ provider: "codex" }] }} onChange={() => {}} />;
   const zh = renderLocalized(control, "zh-CN");
-  expect(zh).toContain("清空限定");
-  expect(zh).toContain("Work AGY");
-  expect(zh).toContain("Backup AGY");
-  expect(zh).toContain("agy_99999999-9999-4999-8999-999999999999");
-  expect(zh).toContain("不可用");
-
+  expect(zh.match(/type="checkbox"/g)).toHaveLength(3);
+  expect(zh).toContain("管理额度池");
+  expect(zh).toContain("高级设置");
+  expect(zh).not.toContain("清空限定");
+  expect(zh).not.toContain("指定模型");
   const en = renderLocalized(control, "en-US");
-  expect(en).toContain("Clear scope");
-  expect(en).toContain("Unavailable");
-  expect(en).not.toMatch(/[\u3400-\u9fff]|multiAgents\./u);
+  expect(en).toContain("Manage quota pool");
+  expect(en).toContain("Advanced settings");
 });

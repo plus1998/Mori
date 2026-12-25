@@ -1,3 +1,4 @@
+import { validateRecommendedAccountPolicy, type RecommendedAccountPolicy } from "../shared/recommended-accounts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isAntigravityIndividualQuotaError } from "@eco/runtime";
@@ -14,14 +15,10 @@ import type {
 import { isThreadRuntimeConfig, type ThreadRuntimeConfig } from "../shared/thread-runtime-config";
 import { isAntigravityAccountId } from "./antigravity-accounts";
 import { migrateGrokMultiAgents } from "./grok-migration";
-import { ACCOUNT_BURST_MS } from "./recommended-account-resolver";
+import { ACCOUNT_BURST_MS, type AccountLoads, type ResolvedRecommendedAccount } from "./recommended-account-resolver";
 
 interface Host {
-  recommendAntigravity(
-    modelId: string,
-    accountLoads: ReadonlyMap<string, number>,
-    accountIds?: readonly string[],
-  ): Promise<{ accountId: string; generation: string }>;
+  resolveRecommended(policy: RecommendedAccountPolicy, loads: AccountLoads): Promise<ResolvedRecommendedAccount>;
   thread(id: string): ThreadSummary | undefined;
   busy(id: string): boolean;
   latestAttempt(id: string): { attemptId: string; status: string } | undefined;
@@ -92,6 +89,58 @@ const isQuotaExhaustedMessage = (error: string) =>
     error,
   ) ||
   /额度已耗尽|额度不足|限额/.test(error);
+
+// Normalize both saved teams and run snapshots. Never copy old account scopes into a pool.
+function normalizeTeam(config: MultiAgentsConfig) {
+  for (const member of config.members) {
+    const legacy = member as MultiAgentsMember & { autoSelectAntigravityAccount?: boolean; antigravityAccountIds?: unknown };
+    const runtime = member.runtimeConfig;
+    if (!member.recommendedAccounts && member.coreKind === "acp") {
+      if (legacy.autoSelectAntigravityAccount) {
+        if (runtime.antigravityAccountId || runtime.antigravityLoginGeneration || runtime.grokModelId || runtime.grokAccountId)
+          throw new Error(`${member.name}: 自动选择时不能绑定账号。`);
+        member.recommendedAccounts = { providers: [{
+          provider: "antigravity",
+          ...(runtime.antigravityModelId ? { modelId: runtime.antigravityModelId } : {}),
+          ...(runtime.antigravityThinkingLevel ? { thinkingLevel: runtime.antigravityThinkingLevel } : {}),
+        }] };
+      } else if (runtime.grokModelId && !runtime.grokAccountId && !runtime.antigravityAccountId && !runtime.antigravityModelId) {
+        member.recommendedAccounts = { providers: [{ provider: "grok",
+          ...(runtime.grokModelId !== "auto" ? { modelId: runtime.grokModelId } : {}) }] };
+      }
+    }
+    delete legacy.autoSelectAntigravityAccount;
+    delete legacy.antigravityAccountIds;
+    if (member.recommendedAccounts) {
+      const checked = validateRecommendedAccountPolicy(member.recommendedAccounts);
+      if (!checked.ok) throw new Error(`${member.name} · ${checked.error}`);
+      member.recommendedAccounts = checked.value;
+      member.coreKind = checked.value.providers[0]?.provider === "codex" ? "codex" : "acp";
+      delete runtime.mainAgentModelOverride;
+      delete runtime.resolvedOrchestrationSnapshot;
+      if (runtime.orchestrationSelection) delete runtime.orchestrationSelection.mainModel;
+      delete runtime.grokAccountId;
+      delete runtime.grokModelId;
+      delete runtime.antigravityAccountId;
+      delete runtime.antigravityLoginGeneration;
+      delete runtime.antigravityModelId;
+      delete runtime.antigravityThinkingLevel;
+    }
+  }
+  return config;
+}
+
+function taskModel(runtime: ThreadRuntimeConfig): MultiAgentsTask["model"] {
+  if (runtime.antigravityAccountId && runtime.antigravityModelId)
+    return { providerId: "antigravity", accountId: runtime.antigravityAccountId, modelId: runtime.antigravityModelId };
+  if (runtime.grokAccountId && runtime.grokModelId)
+    return { providerId: "grok", accountId: runtime.grokAccountId, modelId: runtime.grokModelId };
+  const selected = runtime.resolvedOrchestrationSnapshot?.mainAgent.modelRef ?? runtime.orchestrationSelection?.mainModel;
+  const model = runtime.mainAgentModelOverride ?? selected;
+  if (!model) return;
+  const accountId = selected?.providerId === model.providerId ? selected.accountId : undefined;
+  return { providerId: model.providerId, modelId: model.modelId, ...(accountId ? { accountId } : {}) };
+}
 
 export class MultiAgentsService {
   private timer?: ReturnType<typeof setInterval>;
@@ -165,7 +214,7 @@ export class MultiAgentsService {
     return this.db
       .prepare("SELECT value_json FROM multi_agents_configs ORDER BY id")
       .all()
-      .map((row) => JSON.parse(row.value_json as string));
+      .map((row) => normalizeTeam(JSON.parse(row.value_json as string)));
   }
 
   references(): ComposerReference[] {
@@ -198,11 +247,11 @@ export class MultiAgentsService {
       maxConcurrency: config.maxConcurrency,
       members:
         config.mode === "sessions"
-          ? config.members.map(({ id, name, responsibility, coreKind }) => ({
+          ? config.members.map(({ id, name, responsibility, coreKind, recommendedAccounts }) => ({
               memberId: id,
               name,
               responsibility,
-              harness: coreKind,
+              harness: recommendedAccounts ? recommendedAccounts.providers.map(rule => rule.provider) : coreKind,
             }))
           : config.agentKeys,
       tool: "mori_context.multi_agents_start",
@@ -267,7 +316,11 @@ export class MultiAgentsService {
     return this.db
       .prepare("SELECT value_json FROM multi_agents_runs ORDER BY rowid DESC")
       .all()
-      .map((row) => JSON.parse(row.value_json as string));
+      .map((row) => {
+        const run: MultiAgentsRun = JSON.parse(row.value_json as string);
+        normalizeTeam(run.config);
+        return run;
+      });
   }
 
   snapshot() {
@@ -310,33 +363,10 @@ export class MultiAgentsService {
 
   private validateMembers(config: MultiAgentsConfig) {
     for (const member of config.members) {
-      const auto = member.autoSelectAntigravityAccount;
-      if (auto !== undefined && (typeof auto !== "boolean" || (auto && member.coreKind !== "acp")))
-        throw new Error(`${member.name}: 无效的 Antigravity 账号选择方式。`);
-      const scope = member.antigravityAccountIds;
-      if (scope !== undefined) {
-        if (!Array.isArray(scope) || scope.some((id) => !isAntigravityAccountId(id)))
-          throw new Error(`${member.name}: 无效的 Antigravity 账号范围配置。`);
-        const deduped = [...new Set(scope)];
-        if (deduped.length > 0) {
-          if (member.coreKind !== "acp" || !auto)
-            throw new Error(`${member.name}: 仅自动选择模式支持限定 Antigravity 账号范围。`);
-          member.antigravityAccountIds = deduped;
-        } else {
-          delete member.antigravityAccountIds;
-        }
-      }
-      if (member.coreKind !== "acp") continue;
-      const { antigravityAccountId, antigravityModelId, grokModelId, grokAccountId } =
-        member.runtimeConfig;
-      if (auto || antigravityAccountId !== undefined || antigravityModelId !== undefined) {
-        if (
-          auto &&
-          (antigravityAccountId !== undefined ||
-            member.runtimeConfig.antigravityLoginGeneration !== undefined)
-        )
-          throw new Error(`${member.name}: 自动选择时不能绑定 Antigravity 账号。`);
-        if (!auto && !isAntigravityAccountId(antigravityAccountId))
+      if (member.recommendedAccounts || member.coreKind !== "acp") continue;
+      const { antigravityAccountId, antigravityModelId, grokModelId, grokAccountId } = member.runtimeConfig;
+      if (antigravityAccountId !== undefined || antigravityModelId !== undefined) {
+        if (!isAntigravityAccountId(antigravityAccountId))
           throw new Error(`${member.name}: 请选择 Antigravity 账号。`);
         if (!antigravityModelId?.trim()) throw new Error(`${member.name}: 请选择 Antigravity 模型。`);
         if (grokModelId || grokAccountId)
@@ -390,9 +420,9 @@ export class MultiAgentsService {
       )
         throw new Error("成员 Harness 或运行配置无效。");
       const model = member.runtimeConfig.orchestrationSelection?.mainModel;
-      if (member.coreKind !== "acp" && (!model?.providerId || !model.modelId))
+      if (!member.recommendedAccounts && member.coreKind !== "acp" && (!model?.providerId || !model.modelId))
         throw new Error(`请为 ${member.name} 选择模型。`);
-      if (model?.providerId === "eco-coding-chatgpt" && !model.accountId)
+      if (!member.recommendedAccounts && model?.providerId === "eco-coding-chatgpt" && !model.accountId)
         throw new Error(`请为 ${member.name} 指定账号。`);
       if (member.runtimeConfig.sessionMode !== "agent") throw new Error("成员必须使用 Agent 模式。");
       if (member.runtimeConfig.orchestrationSelection?.subagents.mode !== "none")
@@ -405,6 +435,7 @@ export class MultiAgentsService {
       members: raw.mode === "sessions" ? raw.members : [],
       agentKeys: raw.mode === "subagents" ? raw.agentKeys : [],
     });
+    normalizeTeam(config);
     this.validateMembers(config);
     this.db
       .prepare(
@@ -461,19 +492,8 @@ export class MultiAgentsService {
       task.runtimeAttemptId = attemptId;
       delete task.error;
       const config = this.host.thread(threadId)?.runtimeConfig;
-      const selectedModel =
-        config?.resolvedOrchestrationSnapshot?.mainAgent.modelRef ??
-        config?.orchestrationSelection?.mainModel;
-      const model = config?.mainAgentModelOverride ?? selectedModel;
-      if (model) {
-        const accountId =
-          selectedModel?.providerId === model.providerId ? selectedModel.accountId : undefined;
-        task.model = {
-          providerId: model.providerId,
-          modelId: model.modelId,
-          ...(accountId ? { accountId } : {}),
-        };
-      }
+      const model = config && taskModel(config);
+      if (model) task.model = model;
       this.update(run);
     });
   }
@@ -565,11 +585,11 @@ export class MultiAgentsService {
     if (!run) return "";
     const members =
       run.config.mode === "sessions"
-        ? run.config.members.map(({ id, name, responsibility, coreKind, runtimeConfig }) => ({
+        ? run.config.members.map(({ id, name, responsibility, coreKind, runtimeConfig, recommendedAccounts }) => ({
             memberId: id,
             name,
             responsibility,
-            harness: coreKind,
+            harness: recommendedAccounts ? recommendedAccounts.providers.map(rule => rule.provider) : coreKind,
             model:
               runtimeConfig.antigravityModelId ??
               runtimeConfig.grokModelId ??
@@ -598,34 +618,22 @@ export class MultiAgentsService {
     );
   }
 
-  private antigravityAccountLoads(
-    runs: readonly MultiAgentsRun[],
-  ): ReadonlyMap<string, number> {
-    const loads = new Map<string, number>();
-    const count = (id: string | undefined) => {
-      if (id) loads.set(id, (loads.get(id) ?? 0) + 1);
-    };
+  private accountLoads(runs: readonly MultiAgentsRun[]): AccountLoads {
+    const loads = { codex: new Map<string, number>(), antigravity: new Map<string, number>(), grok: new Map<string, number>() };
     const cutoff = Date.now() - ACCOUNT_BURST_MS;
     for (const active of runs) {
       if (active.config.mode !== "sessions" || !activeStatuses.has(active.status)) continue;
       for (const task of active.tasks) {
         if (!task.threadId || !task.dispatchedAt || task.dispatchedAt <= cutoff) continue;
         const thread = this.host.thread(task.threadId);
-        // Parallel spawns may still be creating a Git worktree before the thread
-        // is registered in conversationStore; fall back to the reserved task model.
-        if (thread) {
-          if (
-            thread.coreKind === "acp" &&
-            (task.status === "running" || this.isThreadActive(task.threadId))
-          ) {
-            count(
-              thread.runtimeConfig?.antigravityAccountId ??
-                (task.model?.providerId === "antigravity" ? task.model.accountId : undefined),
-            );
-          }
-        } else if (task.status === "running" && task.model?.providerId === "antigravity") {
-          count(task.model.accountId);
-        }
+        if (task.status !== "running" && !(thread && this.isThreadActive(task.threadId))) continue;
+        // A worktree can still be starting before its conversation is registered.
+        const model = (thread?.runtimeConfig && taskModel(thread.runtimeConfig)) ?? task.model;
+        if (!model?.accountId) continue;
+        const provider = model.providerId === "openai" ? "codex" : model.providerId;
+        if (provider !== "codex" && provider !== "antigravity" && provider !== "grok") continue;
+        const counts = loads[provider];
+        counts.set(model.accountId, (counts.get(model.accountId) ?? 0) + 1);
       }
     }
     return loads;
@@ -703,24 +711,29 @@ export class MultiAgentsService {
         );
       }
 
-      let runtimeConfig = structuredClone(member.runtimeConfig);
-      if (member.autoSelectAntigravityAccount) {
-        const { accountId, generation } = await this.host.recommendAntigravity(
-          runtimeConfig.antigravityModelId!,
-          this.antigravityAccountLoads(runs),
-          member.antigravityAccountIds,
-        );
-        if (this.stopRequests.has(run.id)) {
-          throw new Error("协作正在停止，已取消本次成员派生。");
+      const runtimeConfig = structuredClone(member.runtimeConfig);
+      let coreKind = member.coreKind;
+      if (member.recommendedAccounts) {
+        const picked = await this.host.resolveRecommended(member.recommendedAccounts, this.accountLoads(runs));
+        if (this.stopRequests.has(run.id)) throw new Error("协作正在停止，已取消本次成员派生。");
+        coreKind = picked.provider === "codex" ? "codex" : "acp";
+        if (picked.provider === "codex") {
+          if (!runtimeConfig.orchestrationSelection) throw new Error("成员缺少 Codex 运行配置。");
+          runtimeConfig.orchestrationSelection.mainModel = {
+            providerId: "openai", modelId: picked.modelId, accountId: picked.accountId,
+            ...(picked.reasoningEffort ? { thinkingEffort: picked.reasoningEffort } : {}),
+          };
+        } else if (picked.provider === "antigravity") {
+          if (!isAntigravityAccountId(picked.accountId) || !picked.generation)
+            throw new Error("推荐的 Antigravity 账号缺少有效登录信息。");
+          runtimeConfig.antigravityAccountId = picked.accountId;
+          runtimeConfig.antigravityLoginGeneration = picked.generation;
+          runtimeConfig.antigravityModelId = picked.modelId;
+          if (picked.thinkingLevel) runtimeConfig.antigravityThinkingLevel = picked.thinkingLevel;
+        } else {
+          runtimeConfig.grokAccountId = picked.accountId;
+          runtimeConfig.grokModelId = picked.modelId;
         }
-        if (!isAntigravityAccountId(accountId) || !generation) {
-          throw new Error("推荐的 Antigravity 账号缺少有效登录信息。");
-        }
-        runtimeConfig = {
-          ...runtimeConfig,
-          antigravityAccountId: accountId,
-          antigravityLoginGeneration: generation,
-        };
       }
 
       const index = run.tasks.length + 1;
@@ -734,16 +747,7 @@ export class MultiAgentsService {
       const effectivePrompt = this.formatMemberPrompt(run, member, input.prompt, useWorktree);
 
       const now = Date.now();
-      const reservedModel =
-        member.coreKind === "acp" &&
-        runtimeConfig.antigravityAccountId &&
-        runtimeConfig.antigravityModelId
-          ? {
-              providerId: "antigravity",
-              modelId: runtimeConfig.antigravityModelId,
-              accountId: runtimeConfig.antigravityAccountId,
-            }
-          : undefined;
+      const reservedModel = taskModel(runtimeConfig);
       const task: MultiAgentsTask = {
         id: taskId,
         memberId: member.id,
@@ -768,7 +772,7 @@ export class MultiAgentsService {
         taskId,
         threadId,
         member,
-        coreKind: member.coreKind,
+        coreKind,
         runtimeConfig,
         title: effectiveTitle,
         prompt: effectivePrompt,

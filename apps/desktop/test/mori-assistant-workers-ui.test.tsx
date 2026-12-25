@@ -116,9 +116,8 @@ test("默认启用推荐账号模式并支持混选排序，可切换回手动�
   expect(html).toContain("Codex (ChatGPT)");
   expect(html).toContain("Antigravity");
   expect(html).toContain("Grok");
-  expect(html).toContain("优先级 1");
-  expect(html).toContain("优先级 2");
-  expect(html).toContain("优先级 3");
+  expect(html).toContain("管理额度池");
+  expect(html).not.toContain("优先级 1");
   const draft = defaultWorkerDraft("codex", []);
   expect(draft.accountMode).toBe("recommended");
   expect(draft.modelSource).toBe("recommended");
@@ -215,10 +214,9 @@ test("派发预设界面无未翻译乱码，拆分 Antigravity 与 Grok，并�
     "zh-CN",
   );
   expect(recHtml).not.toContain("moriOperatorUiCopy");
-  expect(recHtml).toContain("周额度最早刷新");
-  expect(recHtml).toContain("已有会话低于 2% 时重新推荐");
-  expect(recHtml).toContain("7 天内到期且不续费");
-  expect(recHtml).toContain("优先级 1");
+  expect(recHtml).toContain("管理额度池");
+  expect(recHtml).toContain("高级设置");
+  expect(recHtml).not.toContain("优先级 1");
   expect(recHtml).toContain("Codex (ChatGPT)");
   expect(recHtml).toContain("Antigravity");
   expect(recHtml).toContain("Grok");
@@ -228,13 +226,10 @@ test("推荐账号编辑器复选框使用 mori-check 避免被全局 label 规�
   const html = renderLocalized(
     <RecommendedAccountsEditor
       value={{ providers: [{ provider: "codex" }] }}
-      codexAccounts={[]}
-      agyAccounts={[]}
-      grokAccounts={[]}
       onChange={() => {}}
     />,
     "zh-CN",
   );
-  expect(html).toContain("mori-check mori-rec-add-chip");
+  expect(html).toContain("mori-check mori-rec-provider");
   expect(html).not.toContain("moriOperatorUiCopy");
 });

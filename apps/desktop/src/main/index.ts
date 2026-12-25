@@ -1,3 +1,5 @@
+import { QuotaPoolStore } from "./quota-pool-store";
+import type { QuotaPoolsState } from "../shared/quota-pool";
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
 import { createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
 import { createDispatchProbe } from "./operator-dispatch-probe";
@@ -1995,6 +1997,7 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
 
+let quotaPoolStore: QuotaPoolStore;
 const sharedAccountSelector = createRecommendedAccountSelector();
 
 const antigravityRecommendationSources: AntigravityRecommendationSources = {
@@ -2011,6 +2014,119 @@ const antigravityRecommendationSources: AntigravityRecommendationSources = {
     await antigravityAccounts.assertThreadReady(id, generation);
     return { quota, catalog };
   },
+};
+
+const grokQuotaRequests = new GrokQuotaRequests();
+async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
+  if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
+  const account = grokApiKeyStore.get(id);
+  if (account.oauthExpiresAt === undefined) {
+    return { ok: false as const, code: "quotaUnavailable" as const };
+  }
+  if (account.oauthExpiresAt === 0) {
+    return { ok: false as const, code: "quotaLoginRequired" as const };
+  }
+  if (!account.enabled) {
+    throw new Error("请先启用该 Grok 账号，再刷新额度。");
+  }
+  const credential = grokApiKeyStore.credentialForAccount(id);
+  if (credential.kind !== "oauth") {
+    return { ok: false as const, code: "quotaUnavailable" as const };
+  }
+  return grokQuotaRequests.query(account, reason, async () => {
+    try {
+      const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
+        grokOAuthCredentials.tokens(id),
+        grokProxyEnv(credential.proxy),
+      ]);
+      const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
+      if (cliResult.ok) {
+        grokApiKeyStore.saveQuota(id, cliResult.quota);
+        desktopEventCenter.publish({
+          kind: "grok-quota.changed",
+          payload: { accountId: id },
+          aggregateKey: "grok-accounts",
+        });
+        return cliResult;
+      }
+      logEcoDiag("grok-account.cli-quota.non-ok", {
+        accountId: id,
+        code: cliResult.code,
+      });
+      return cliResult;
+    } catch (error) {
+      const message = errorMessage(error);
+      logEcoDiag("grok-account.cli-quota.failed", { accountId: id, error: message });
+      return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
+        ? { ok: false as const, code: "quotaLoginRequired" as const }
+        : { ok: false as const, code: "quotaRequestFailed" as const };
+    }
+  });
+}
+
+const resolveRecommendedAccount = async (
+  policy: import("../shared/recommended-accounts").RecommendedAccountPolicy,
+  excluded?: ReadonlySet<string>,
+  current?: CurrentAccount,
+  activeLoads?: import("./recommended-account-resolver").AccountLoads,
+) => {
+  let codexCatalog: Promise<{ models: string[]; modelReasoningEfforts: Record<string, readonly string[]> }> | undefined;
+  const readCodexCatalog = () =>
+    (codexCatalog ??= getCodexModelCatalogService()
+      .listModels()
+      .then((models) => {
+        const visible = models.filter((m) => !m.hidden);
+        const modelReasoningEfforts: Record<string, readonly string[]> = {};
+        for (const model of visible) {
+          modelReasoningEfforts[model.modelId] = model.reasoningEfforts;
+        }
+        return {
+          models: visible.map((m) => m.modelId),
+          modelReasoningEfforts,
+        };
+      }));
+  const defaultCodexRef = buildTaskRuntimeDefaults("codex", app.getPath("userData")).orchestrationSelection?.mainModel;
+  const defaultCodexModelId = defaultCodexRef?.providerId === "openai" ? defaultCodexRef.modelId : undefined;
+  return sharedAccountSelector(
+    policy,
+    {
+      pools: quotaPoolStore.snapshot(),
+      ...(activeLoads ? { activeLoads } : {}),
+      listCodexAccountIds: async () => {
+        const service = await getOpenAIAccountService();
+        return service.listAccountChoicesReadonly().filter((a) => a.selectable).map((a) => a.accountId);
+      },
+      codex: async (id) => {
+        const service = await getOpenAIAccountService();
+        const [balance, catalog] = await Promise.all([service.queryDispatchQuota(id), readCodexCatalog()]);
+        return {
+          ...balance,
+          models: catalog.models,
+          modelReasoningEfforts: catalog.modelReasoningEfforts,
+          ...(defaultCodexModelId ? { defaultModelId: defaultCodexModelId } : {}),
+        };
+      },
+      ...antigravityRecommendationSources,
+      listGrokAccounts: () =>
+        grokApiKeyStore
+          .list()
+          .filter((a) => a.enabled && a.oauthExpiresAt !== 0)
+          .map((a) => ({ id: a.id, generation: a.updatedAt })),
+      grok: async (id) => {
+        const credential = grokApiKeyStore.credentialForAccount(id);
+        if (credential.kind === "apiKey") return undefined;
+        const result = await queryGrokQuota(id, "dispatch");
+        if (!result.ok) throw new Error("Grok 额度查询失败 · " + result.code);
+        return result.quota;
+      },
+      grokModels: async (id) => {
+        const credential = grokApiKeyStore.credentialForAccount(id);
+        return listGrokAcpModels({ env: await grokCredentialEnv(credential) });
+      },
+    },
+    excluded,
+    current,
+  );
 };
 
 let grokApiKeyStore: GrokApiKeyStore;
@@ -3172,6 +3288,7 @@ app
     app.once("will-quit", () => projectTodoStore.close());
     const providerCodec = createProviderSecretCodec(safeStorage);
     mediaCatalogDb = new todoSqlite.DatabaseSync(dbPath);
+    quotaPoolStore = new QuotaPoolStore(mediaCatalogDb);
     app.once("will-quit", () => mediaCatalogDb.close());
     const snapshotReady = captureMediaMigrationSnapshot(mediaCatalogDb, providerCodec);
     providerStore = await createProviderStore(dbPath, providerCodec);
@@ -4826,7 +4943,7 @@ app
               {
                 threadId: prepared.threadId,
                 title: prepared.title,
-                verifyAntigravityGeneration: Boolean(prepared.member.autoSelectAntigravityAccount),
+                verifyAntigravityGeneration: Boolean(prepared.member.recommendedAccounts && prepared.runtimeConfig.antigravityAccountId),
               },
             );
             const startedMessageId = conversationStore
@@ -5174,19 +5291,7 @@ app
       }
     });
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
-      recommendAntigravity: async (modelId, accountLoads, accountIds) => {
-        const whitelist = accountIds?.length ? new Set(accountIds) : undefined;
-        const { selected, skipped } = await sharedAccountSelector.recommendAntigravity(
-          { modelId },
-          antigravityRecommendationSources,
-          {
-            accountLoads,
-            ...(whitelist ? { eligible: (id) => whitelist.has(id) } : {}),
-          },
-        );
-        if (!selected) throw new Error(`无可用推荐账号 · ${skipped.join("，")}`);
-        return selected;
-      },
+      resolveRecommended: (policy, loads) => resolveRecommendedAccount(policy, undefined, undefined, loads),
       nativeAgentKeys: threadId => {
         const thread = conversationStore.getThread(threadId);
         return thread ? managedThreadDelegationAgents(thread).map(agent => agent.agentKey) : [];
@@ -5256,7 +5361,7 @@ app
         if (config.mode !== "sessions") return;
         const settings = getModelSettingsSnapshot();
         for (const member of config.members) {
-          if (member.coreKind === "acp") continue;
+          if (member.recommendedAccounts || member.coreKind === "acp") continue;
           member.runtimeConfig = materializeThreadRuntimeConfig(settings, member.runtimeConfig);
           const mainModel = member.runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
           if (mainModel && isCodexLoginProvider(mainModel.providerId, settings.providers)) {
@@ -5282,13 +5387,30 @@ app
       multiAgentsService,
       sessionMessageBus,
     );
-    const assertSessionMessagingSender = (event: Electron.IpcMainInvokeEvent): void => {
+    const assertMainOrAssistantSender = (event: Electron.IpcMainInvokeEvent): void => {
       const fromMain = event.sender === getMainWindow()?.webContents;
       const fromPanel = getPersonalAssistantHost()?.windows.isPanelSender(event.sender.id);
       if ((!fromMain && !fromPanel) || event.senderFrame !== event.sender.mainFrame) {
-        throw new Error("仅限桌面主窗口和悬浮助手面板使用跨会话通讯控制。");
+        throw new Error("仅限桌面主窗口和悬浮助手面板使用此操作。");
       }
     };
+    const publishPools = (pools: QuotaPoolsState) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win === getMainWindow() || getPersonalAssistantHost()?.windows.isPanelSender(win.webContents.id))
+          win.webContents.send(IPC_CHANNELS.quotaPoolsChanged, pools);
+      }
+      return pools;
+    };
+    ipcMain.handle(IPC_CHANNELS.quotaPoolsRead, (event, legacy?: QuotaPoolsState) => {
+      assertMainOrAssistantSender(event);
+      if (legacy && event.sender === getMainWindow()?.webContents)
+        return publishPools(quotaPoolStore.snapshot(legacy));
+      return quotaPoolStore.snapshot();
+    });
+    ipcMain.handle(IPC_CHANNELS.quotaPoolsSetMember, (event, provider, id, enabled) => {
+      assertMainOrAssistantSender(event);
+      return publishPools(quotaPoolStore.setMember(provider, id, enabled));
+    });
     const readSessionMessagingThreadId = (payload: unknown): string => {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         throw new Error("跨会话通讯请求参数无效。");
@@ -5300,11 +5422,11 @@ app
       return threadId.trim();
     };
     ipcMain.handle(IPC_CHANNELS.sessionMessagingGetControl, (event, payload) => {
-      assertSessionMessagingSender(event);
+      assertMainOrAssistantSender(event);
       return sessionMessageBus.getControl(readSessionMessagingThreadId(payload));
     });
     ipcMain.handle(IPC_CHANNELS.sessionMessagingSetMuted, (event, payload) => {
-      assertSessionMessagingSender(event);
+      assertMainOrAssistantSender(event);
       const threadId = readSessionMessagingThreadId(payload);
       const muted = (payload as Record<string, unknown>).muted;
       if (typeof muted !== "boolean") {
@@ -5315,11 +5437,11 @@ app
         : sessionMessageBus.setMuted(threadId, muted);
     });
     ipcMain.handle(IPC_CHANNELS.sessionMessagingResetCircuit, (event, payload) => {
-      assertSessionMessagingSender(event);
+      assertMainOrAssistantSender(event);
       return sessionMessageBus.resetCircuit(readSessionMessagingThreadId(payload));
     });
     ipcMain.handle(IPC_CHANNELS.sessionMessagingListForThread, (event, payload) => {
-      assertSessionMessagingSender(event);
+      assertMainOrAssistantSender(event);
       const threadId = readSessionMessagingThreadId(payload);
       const record = payload as Record<string, unknown>;
       const direction = record.direction;
@@ -12136,68 +12258,6 @@ async function registerIpcHandlers(): Promise<void> {
       moriAssistantManager?.notifyAllOperatorsChanged();
     }
   });
-  const selectRecommendedAccount = sharedAccountSelector;
-  const resolveRecommendedAccount = async (
-    policy: import("../shared/recommended-accounts").RecommendedAccountPolicy,
-    excluded?: ReadonlySet<string>,
-    current?: CurrentAccount,
-  ) => {
-    let codexCatalog: Promise<{ models: string[]; modelReasoningEfforts: Record<string, readonly string[]> }> | undefined;
-    const readCodexCatalog = () =>
-      (codexCatalog ??= getCodexModelCatalogService()
-        .listModels()
-        .then((models) => {
-          const visible = models.filter((m) => !m.hidden);
-          const modelReasoningEfforts: Record<string, readonly string[]> = {};
-          for (const model of visible) {
-            modelReasoningEfforts[model.modelId] = model.reasoningEfforts;
-          }
-          return {
-            models: visible.map((m) => m.modelId),
-            modelReasoningEfforts,
-          };
-        }));
-    const defaultCodexRef = buildTaskRuntimeDefaults("codex", app.getPath("userData")).orchestrationSelection?.mainModel;
-    const defaultCodexModelId = defaultCodexRef?.providerId === "openai" ? defaultCodexRef.modelId : undefined;
-    return selectRecommendedAccount(
-      policy,
-      {
-        listCodexAccountIds: async () => {
-          const service = await getOpenAIAccountService();
-          return service.listAccountChoicesReadonly().filter((a) => a.selectable).map((a) => a.accountId);
-        },
-        codex: async (id) => {
-          const service = await getOpenAIAccountService();
-          const [balance, catalog] = await Promise.all([service.queryDispatchQuota(id), readCodexCatalog()]);
-          return {
-            ...balance,
-            models: catalog.models,
-            modelReasoningEfforts: catalog.modelReasoningEfforts,
-            ...(defaultCodexModelId ? { defaultModelId: defaultCodexModelId } : {}),
-          };
-        },
-        ...antigravityRecommendationSources,
-        listGrokAccounts: () =>
-          grokApiKeyStore
-            .list()
-            .filter((a) => a.enabled && a.oauthExpiresAt !== 0)
-            .map((a) => ({ id: a.id, generation: a.updatedAt })),
-        grok: async (id) => {
-          const credential = grokApiKeyStore.credentialForAccount(id);
-          if (credential.kind === "apiKey") return undefined;
-          const result = await queryGrokQuota(id, "dispatch");
-          if (!result.ok) throw new Error("Grok 额度查询失败 · " + result.code);
-          return result.quota;
-        },
-        grokModels: async (id) => {
-          const credential = grokApiKeyStore.credentialForAccount(id);
-          return listGrokAcpModels({ env: await grokCredentialEnv(credential) });
-        },
-      },
-      excluded,
-      current,
-    );
-  };
   const sharedAssistantBaseDepsFactory = () => ({
     resolveRecommendedAccount,
     claudeExecutable: () => {
@@ -12370,7 +12430,6 @@ async function registerIpcHandlers(): Promise<void> {
       ),
   });
 
-  const grokQuotaRequests = new GrokQuotaRequests();
   moriAssistantManager = new MoriAssistantManager({
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
@@ -13291,52 +13350,6 @@ async function registerIpcHandlers(): Promise<void> {
         : grokApiKeyStore.quotaSnapshot(),
     };
   });
-  async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
-    if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
-    const account = grokApiKeyStore.get(id);
-    if (account.oauthExpiresAt === undefined) {
-      return { ok: false as const, code: "quotaUnavailable" as const };
-    }
-    if (account.oauthExpiresAt === 0) {
-      return { ok: false as const, code: "quotaLoginRequired" as const };
-    }
-    if (!account.enabled) {
-      throw new Error("请先启用该 Grok 账号，再刷新额度。");
-    }
-    const credential = grokApiKeyStore.credentialForAccount(id);
-    if (credential.kind !== "oauth") {
-      return { ok: false as const, code: "quotaUnavailable" as const };
-    }
-    return grokQuotaRequests.query(account, reason, async () => {
-      try {
-        const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
-          grokOAuthCredentials.tokens(id),
-          grokProxyEnv(credential.proxy),
-        ]);
-        const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
-        if (cliResult.ok) {
-          grokApiKeyStore.saveQuota(id, cliResult.quota);
-          desktopEventCenter.publish({
-            kind: "grok-quota.changed",
-            payload: { accountId: id },
-            aggregateKey: "grok-accounts",
-          });
-          return cliResult;
-        }
-        logEcoDiag("grok-account.cli-quota.non-ok", {
-          accountId: id,
-          code: cliResult.code,
-        });
-        return cliResult;
-      } catch (error) {
-        const message = errorMessage(error);
-        logEcoDiag("grok-account.cli-quota.failed", { accountId: id, error: message });
-        return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
-          ? { ok: false as const, code: "quotaLoginRequired" as const }
-          : { ok: false as const, code: "quotaRequestFailed" as const };
-      }
-    });
-  }
   registerDesktopCommand(IPC_CHANNELS.grokAccountQueryQuota, queryGrokQuota);
   registerDesktopCommand(IPC_CHANNELS.grokAccountOpenWeb, async (id: unknown, engine?: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");

@@ -1,3 +1,4 @@
+import { useQuotaPools } from "./useQuotaPools";
 import type { AntigravityAgentsViewRequest, AntigravityAgentsManagedView } from "../shared/antigravity-agent-management";
 import type { AntigravityRosterAction } from "./AntigravityAgentsRosterCardBody";
 import { ComposerAntigravityAgents } from "./ComposerAntigravityAgents";
@@ -56,7 +57,6 @@ import {
   type QuotaPoolBlockReason,
   type QuotaPoolProvider,
   quotaPoolProviderLabel,
-  readAllQuotaPools,
   resolveQuotaPoolSwitchPolicy,
 } from "./quota-pool";
 import {
@@ -1393,6 +1393,7 @@ function ActivityUserMessageNavigator({
 }
 
 function App() {
+  const quotaPools = useQuotaPools(true);
   const [moriOpen, setMoriOpen] = useState(false);
   const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
@@ -16121,7 +16122,6 @@ function App() {
     );
   };
 
-  const quotaPools = useMemo(() => readAllQuotaPools(), [codexQuotaPoolOpen]);
   const renderCodexQuotaPool = (suggestion = false) => {
     if (suggestion ? codexQuotaPoolOpen : !codexQuotaPoolOpen) return null;
     const thread = moriOpen ? undefined : activeThread;

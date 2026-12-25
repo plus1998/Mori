@@ -1,3 +1,4 @@
+import type { QuotaPoolsState } from "../shared/quota-pool";
 import type {
   AntigravityAccountQuota,
   AntigravityModelCatalog,
@@ -37,7 +38,11 @@ export const ACCOUNT_BURST_MS = 30_000;
 
 export type CurrentAccount = Pick<ResolvedRecommendedAccount, "provider" | "accountId">;
 
+export type AccountLoads = Record<RecommendableProvider, ReadonlyMap<string, number>>;
+
 export interface RecommendedAccountSources {
+  pools: QuotaPoolsState;
+  activeLoads?: AccountLoads;
   /** Selectable Codex ChatGPT Login account IDs. */
   listCodexAccountIds(): Promise<string[]> | string[];
   /** Query Codex quota + available non-hidden model IDs for an account. */
@@ -79,16 +84,6 @@ export interface RecommendedAccountSelector {
     excluded?: ReadonlySet<string>,
     current?: CurrentAccount,
   ): Promise<ResolvedRecommendedAccount>;
-  recommendAntigravity(
-    rule: Pick<RecommendedProviderRule, "modelId" | "thinkingLevel">,
-    sources: AntigravityRecommendationSources,
-    options?: {
-      now?: number;
-      eligible?: (id: string) => boolean;
-      accountLoads?: ReadonlyMap<string, number>;
-      continuing?: boolean;
-    },
-  ): Promise<Awaited<ReturnType<typeof recommendAntigravityAccount>>>;
 }
 
 // Share reservations across overlapping allocations (assistant, operator, and
@@ -113,28 +108,10 @@ export function createRecommendedAccountSelector(): RecommendedAccountSelector {
     }
   };
 
-  const select = ((
-    policy: RecommendedAccountPolicy,
-    sources: RecommendedAccountSources,
-    excluded?: ReadonlySet<string>,
-    current?: CurrentAccount,
-  ) =>
+  return (policy, sources, excluded, current) =>
     withBatch((sources.now ?? Date.now)(), (loads) =>
       selectRecommendedAccount(policy, sources, excluded, current, loads),
-    )) as RecommendedAccountSelector;
-
-  select.recommendAntigravity = (rule, sources, options = {}) => {
-    const now = options.now ?? Date.now();
-    return withBatch(now, (loads) =>
-      recommendAntigravityAccount(rule, sources, {
-        ...options,
-        now,
-        ...(options.continuing ? {} : { reservations: loads.antigravity }),
-      }),
     );
-  };
-
-  return select;
 }
 
 function takeAccount<T extends { accountId: string; quota: DispatchQuota; index: number }>(
@@ -156,20 +133,25 @@ export async function recommendAntigravityAccount(
   sources: AntigravityRecommendationSources,
   options: {
     now?: number;
-    eligible?: (id: string) => boolean;
+    eligible: (id: string) => boolean;
     accountLoads?: ReadonlyMap<string, number>;
     continuing?: boolean;
     reservations?: Map<string, number>;
-  } = {},
+  },
 ) {
-  const { now = Date.now(), eligible = () => true, accountLoads } = options;
+  const { now = Date.now(), eligible, accountLoads } = options;
   const skipped: string[] = [];
-  const allAccounts = await sources.listAntigravityAccounts();
+  let allAccounts;
+  try {
+    allAccounts = await sources.listAntigravityAccounts();
+  } catch (error) {
+    return { selected: undefined, skipped: [`antigravity · 读取账号失败 · ${errorText(error)}`] };
+  }
   const available = allAccounts.filter(({ id }) => eligible(id));
   if (!available.length) {
     skipped.push(
       allAccounts.length > 0
-        ? "antigravity · 所选账号范围内无可用已登录账号"
+        ? "antigravity · 额度池内无可用已登录账号"
         : "antigravity · 无已登录账号",
     );
   }
@@ -240,21 +222,33 @@ export async function selectRecommendedAccount(
   // Probe only the bound account on continuation. If unusable, run the normal
   // provider order without querying that same account twice.
   const boundRule = current && policy.providers.find(rule =>
-    rule.provider === current.provider && (!rule.accountIds?.length || rule.accountIds.includes(current.accountId)) &&
+    rule.provider === current.provider && sources.pools[rule.provider].ids.includes(current.accountId) &&
     !excluded.has(current.accountId) && !excluded.has(recommendedAccountExclusionKey(current.provider, current.accountId)));
   const passes = policy.providers.map(rule => ({ rule, continuing: false }));
   if (boundRule) passes.unshift({ rule: boundRule, continuing: true });
   for (const { rule, continuing } of passes) {
     const reservations = continuing ? undefined : batch?.[rule.provider];
-    const whitelist = rule.accountIds?.length ? new Set(rule.accountIds) : undefined;
+    const pool = sources.pools[rule.provider];
+    if (pool.error || !pool.ids.length) {
+      skipped.push(`${rule.provider} · ${pool.error ?? "额度池为空"}`);
+      continue;
+    }
+    const whitelist = new Set(pool.ids);
+    const active = sources.activeLoads?.[rule.provider];
     const eligible = (id: string) =>
       (rule !== boundRule || (id === current?.accountId) === continuing) &&
-      (!whitelist || whitelist.has(id)) && !excluded.has(id) && !excluded.has(`${rule.provider}:${id}`);
+      whitelist.has(id) && !excluded.has(id) && !excluded.has(`${rule.provider}:${id}`);
 
     if (rule.provider === "codex") {
-      const availableIds = (await sources.listCodexAccountIds()).filter(eligible);
+      let availableIds;
+      try {
+        availableIds = (await sources.listCodexAccountIds()).filter(eligible);
+      } catch (error) {
+        skipped.push(`codex · 读取账号失败 · ${errorText(error)}`);
+        continue;
+      }
       if (!availableIds.length) {
-        skipped.push("codex · 无可用登录账号");
+        skipped.push("codex · 额度池内无可用登录账号");
         continue;
       }
       const probed = await Promise.all(
@@ -301,7 +295,7 @@ export async function selectRecommendedAccount(
           index: number;
         } => "accountId" in item,
       );
-      const winner = takeAccount(ready, clock(), reservations);
+      const winner = takeAccount(ready, clock(), reservations, active);
       if (winner) {
         return {
           provider: "codex",
@@ -316,7 +310,7 @@ export async function selectRecommendedAccount(
 
     if (rule.provider === "antigravity") {
       const result = await recommendAntigravityAccount(rule, sources, {
-        now: clock(), eligible, continuing, ...(reservations ? { reservations } : {}),
+        now: clock(), eligible, continuing, ...(active ? { accountLoads: active } : {}), ...(reservations ? { reservations } : {}),
       });
       skipped.push(...result.skipped);
       if (result.selected) return { provider: "antigravity", ...result.selected, skipped };
@@ -324,9 +318,15 @@ export async function selectRecommendedAccount(
     }
 
     // Grok
-    const available = (await sources.listGrokAccounts()).filter(({ id }) => eligible(id));
+    let available;
+    try {
+      available = (await sources.listGrokAccounts()).filter(({ id }) => eligible(id));
+    } catch (error) {
+      skipped.push(`grok · 读取账号失败 · ${errorText(error)}`);
+      continue;
+    }
     if (!available.length) {
-      skipped.push("grok · 无可用账号");
+      skipped.push("grok · 额度池内无可用账号");
       continue;
     }
     const probed = await Promise.all(
@@ -347,7 +347,7 @@ export async function selectRecommendedAccount(
         "accountId" in item,
     );
     while (ready.length) {
-      const candidate = takeAccount(ready, clock(), reservations)!;
+      const candidate = takeAccount(ready, clock(), reservations, active)!;
       try {
         const models = await sources.grokModels(candidate.accountId);
         const model = rule.modelId
@@ -370,7 +370,7 @@ export async function selectRecommendedAccount(
     }
   }
 
-  throw new Error(`无可用推荐账号 · ${skipped.join("，")}`);
+  throw new Error(`无可用推荐账号，请检查额度池和模型设置 · ${skipped.join("，")}`);
 }
 
 export function recommendedAccountExclusionKey(provider: RecommendableProvider, accountId: string): string {

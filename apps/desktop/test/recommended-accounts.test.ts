@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { QuotaPoolStore } from "../src/main/quota-pool-store";
 import { expect, test } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -66,6 +68,7 @@ function agyQuota(remainingFraction: number, resetAt = early) {
 
 function baseSources(overrides: Partial<RecommendedAccountSources> = {}): RecommendedAccountSources {
   return {
+    pools: { codex: { ids: ["c1", "c2"] }, antigravity: { ids: ["a1", "a2"] }, grok: { ids: ["gr1"] } },
     now: () => now,
     listCodexAccountIds: () => ["c1", "c2"],
     codex: async (id) => ({
@@ -111,7 +114,6 @@ test("validates recommendable providers only and rejects empty or unsupported pr
     expect(deduped.value.providers[0]).toEqual({
       provider: "codex",
       modelId: "gpt-6-luna",
-      accountIds: ["a", "b"],
     });
   }
 });
@@ -183,10 +185,10 @@ test("falls through to next tier honestly when all accounts in preferred tier ar
   expect(withExclusion.modelId).toBe("grok-4");
 });
 
-test("respects per-provider account whitelist, optional modelId, and fails honestly when all tiers fail", async () => {
+test("respects quota pool membership, optional modelId, and fails honestly when all tiers fail", async () => {
   const picked = await selectRecommendedAccount(
-    { providers: [{ provider: "codex", accountIds: ["c1"], modelId: "gpt-5" }] },
-    baseSources(),
+    { providers: [{ provider: "codex", modelId: "gpt-5" }] },
+    baseSources({ pools: { ...baseSources().pools, codex: { ids: ["c1"] } } }),
   );
   expect(picked).toMatchObject({ provider: "codex", accountId: "c1", modelId: "gpt-5" });
 
@@ -498,6 +500,7 @@ test("Antigravity recommendation ranks only compatible accounts with usable quot
   const picked = await selectRecommendedAccount(
     { providers: [{ provider: "antigravity", modelId: "gemini-pro" }] },
     baseSources({
+      pools: { ...baseSources().pools, antigravity: { ids } },
       listAntigravityAccounts: () => ids.map(id => ({ id, generation: `login-${id}` })),
       agy: async (id, generation, modelId) => {
         if (id === "offline") throw new Error("offline");
@@ -517,13 +520,14 @@ test("Antigravity recommendation ranks only compatible accounts with usable quot
   expect(picked.skipped).toHaveLength(3);
 });
 
-test("Antigravity honors the provider whitelist and excludes earlier attempts before probing", async () => {
+test("Antigravity honors the quota pool and excludes earlier attempts before probing", async () => {
   const probes: string[] = [];
   const sources = baseSources();
   const picked = await selectRecommendedAccount(
-    { providers: [{ provider: "antigravity", accountIds: ["tried", "ready"] }] },
+    { providers: [{ provider: "antigravity" }] },
     {
       ...sources,
+      pools: { ...sources.pools, antigravity: { ids: ["tried", "ready"] } },
       listAntigravityAccounts: () => ["outside", "tried", "ready"].map(id => ({ id, generation: id })),
       agy: async (id, generation) => {
         probes.push(id);
@@ -546,7 +550,7 @@ test("load balancing never picks an idle account with insufficient quota or an i
         thinkingLevels: [],
       },
     }),
-  }, { now, accountLoads: new Map([["busy", 2]]) });
+  }, { now, eligible: () => true, accountLoads: new Map([["busy", 2]]) });
   expect(result.selected?.accountId).toBe("busy");
   expect(result.skipped.join()).toContain("5%");
   expect(result.skipped.join()).toContain("模型 gemini-pro 不可用");
@@ -565,6 +569,7 @@ test("Codex uses confirmed non-renewal to break weekly reset ties within an elig
     incompatible: { quota: codexQuota(90, 60), subscription: ends(2000) },
   };
   const sources = baseSources({
+    pools: { ...baseSources().pools, codex: { ids: Object.keys(balances) } },
     listCodexAccountIds: () => Object.keys(balances),
     codex: async id => ({ ...balances[id as keyof typeof balances], models: id === "incompatible" ? [] : ["gpt"] }),
   });
@@ -636,8 +641,8 @@ test("an existing Antigravity conversation keeps its quota even if a higher tier
     agy: async (...args) => ({ ...await sources.agy(...args), quota: agyQuota(0.02) }),
   }, new Set(), current);
   expect(result.accountId).toBe("a1");
-  const restricted = { providers: [policy.providers[0]!, { ...policy.providers[1]!, accountIds: ["other"] }] };
-  expect((await selectRecommendedAccount(restricted, sources, new Set(), current)).accountId).toBe("c2");
+  sources.pools.antigravity.ids = ["other"];
+  expect((await selectRecommendedAccount(policy, sources, new Set(), current)).accountId).toBe("c2");
 });
 
 test("only overlapping rapid allocations spread across usable accounts, never a continuing thread", async () => {
@@ -672,8 +677,70 @@ test("shared selector spreads overlapping assistant and Multi-Agents Antigravity
   });
   const [assistantPick, multiAgentPick] = await Promise.all([
     select({ providers: [{ provider: "antigravity", modelId: "gemini-pro" }] }, sources),
-    select.recommendAntigravity({ modelId: "gemini-pro" }, sources, { now }),
+    select({ providers: [{ provider: "antigravity", modelId: "gemini-pro" }] }, sources),
   ]);
   expect(assistantPick.accountId).toBe("a1");
-  expect(multiAgentPick.selected?.accountId).toBe("a2");
+  expect(multiAgentPick.accountId).toBe("a2");
+});
+
+test("empty pools skip all probes including a bound account and never use an unlisted Grok key", async () => {
+  const probes: string[] = [];
+  const sources = baseSources({
+    pools: { codex: { ids: [] }, antigravity: { ids: [], error: "读取失败" }, grok: { ids: ["gr1"] } },
+    listCodexAccountIds: () => { throw new Error("unexpected Codex access"); },
+    listAntigravityAccounts: () => { throw new Error("unexpected AGY access"); },
+    listGrokAccounts: () => ["other", "gr1"].map(id => ({ id, generation: "1" })),
+    grok: async id => { probes.push(id); return undefined; },
+  });
+  const policy = { providers: [{ provider: "codex" }, { provider: "antigravity" }, { provider: "grok" }] } as const;
+  const selection = { providers: [...policy.providers] };
+  const pick = await selectRecommendedAccount(selection, sources, new Set(), { provider: "codex", accountId: "c1" });
+  expect(pick.accountId).toBe("gr1");
+  expect(probes).toEqual(["gr1"]);
+  sources.pools.grok.ids = [];
+  await expect(selectRecommendedAccount(selection, sources)).rejects.toThrow(/额度池为空.*读取失败.*额度池为空/);
+});
+
+test("a provider read failure is reported and selection continues only through enabled pools", async () => {
+  const result = await selectRecommendedAccount(
+    { providers: [{ provider: "codex" }, { provider: "antigravity" }] },
+    baseSources({ listCodexAccountIds: () => { throw new Error("offline"); } }),
+  );
+  expect(result.accountId).toBe("a1");
+  expect(result.skipped.join()).toContain("offline");
+});
+
+test("invalid recommended dispatch settings cannot fall through to manual candidates", async () => {
+  let probed = false;
+  await expect(selectDispatch(
+    { coreKind: "codex", dispatchMode: "recommended", bashReviewMode: "auto" },
+    "/repo", undefined, async candidate => { probed = true; return { candidate, quota: {} }; },
+  )).rejects.toThrow("推荐派发缺少提供商");
+  expect(probed).toBe(false);
+});
+
+test("removing an account takes effect for continuation and dispatch without editing the policy", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const pools = new QuotaPoolStore(db);
+    pools.snapshot({ codex: { ids: ["c1"] }, grok: { ids: [] }, antigravity: { ids: [] } });
+    const probes: string[] = [];
+    const sources = baseSources();
+    const resolve = (policy: typeof DEFAULT_RECOMMENDED_ACCOUNT_POLICY) =>
+      selectRecommendedAccount(policy, {
+        ...sources, pools: pools.snapshot(),
+        codex: id => { probes.push(id); return sources.codex(id); },
+      }, new Set(), { provider: "codex", accountId: "c1" });
+    expect((await resolve(DEFAULT_RECOMMENDED_ACCOUNT_POLICY)).accountId).toBe("c1");
+    pools.setMember("codex", "c1", false);
+    pools.setMember("codex", "c2", true);
+    const dispatch = () => selectDispatch(DEFAULT_OPERATOR_DISPATCH_DEFAULTS, "/repo", undefined,
+      async () => { throw new Error("unexpected manual selection"); }, {}, resolve);
+    expect((await dispatch()).accountId).toBe("c2");
+    pools.setMember("codex", "c2", false);
+    await expect(dispatch()).rejects.toThrow("额度池为空");
+    expect(probes).toEqual(["c1", "c2"]);
+  } finally {
+    db.close();
+  }
 });

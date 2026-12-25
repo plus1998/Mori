@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { QuotaPoolStore } from "../src/main/quota-pool-store";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { CoreAvailabilitySnapshot, ThreadSummary } from "../src/shared/ipc";
 import type { OpenAIAccount } from "../src/shared/openai-account";
@@ -14,13 +16,12 @@ import {
   deleteCachedGrokQuota,
   fetchCachedGrokQuota,
   getCachedGrokQuota,
-  readAllQuotaPools,
+  readLegacyQuotaPools,
   readQuotaPoolForProvider,
   resolveEffectiveGrokQuotaResult,
   resolveQuotaPoolSwitchPolicy,
   setCachedGrokQuota,
   subscribeCachedGrokQuota,
-  writeQuotaPoolForProvider,
   type QuotaPoolSwitchPolicyInput,
 } from "../src/renderer/quota-pool";
 import { summarizeGrokQuota } from "../src/renderer/GrokQuotaControl";
@@ -83,26 +84,43 @@ describe("quota pool storage", () => {
     expect(QUOTA_POOL_STORAGE_KEYS.codex).toBe("eco.codex-quota-pool.v1");
 
     storage.setItem(QUOTA_POOL_STORAGE_KEYS.codex, JSON.stringify(["codex-1", "codex-1", "codex-2"]));
-    writeQuotaPoolForProvider("antigravity", ["agy-1", "agy-2", "agy-1"], storage);
-    writeQuotaPoolForProvider("grok", ["cur-1"], storage);
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.antigravity, JSON.stringify(["agy-1", "agy-2", "agy-1"]));
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.grok, JSON.stringify(["cur-1"]));
 
-    const pools = readAllQuotaPools(storage);
+    const pools = readLegacyQuotaPools(storage);
     expect(pools.codex).toEqual({ ids: ["codex-1", "codex-2"] });
     expect(pools.antigravity).toEqual({ ids: ["agy-1", "agy-2"] });
     expect(pools.grok).toEqual({ ids: ["cur-1"] });
 
     // Removing an account updates only that provider's pool
-    writeQuotaPoolForProvider("codex", ["codex-2"], storage);
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.codex, JSON.stringify(["codex-2"]));
     expect(readQuotaPoolForProvider("codex", storage)).toEqual({ ids: ["codex-2"] });
     expect(readQuotaPoolForProvider("antigravity", storage)).toEqual({ ids: ["agy-1", "agy-2"] });
+  });
+
+  test("migration is idempotent, preserves an emptied pool and imports the old Cursor key", () => {
+    const db = new DatabaseSync(":memory:");
+    const store = new QuotaPoolStore(db);
+    expect(store.snapshot().codex.error).toBeTruthy();
+    const storage = new MemoryStorage();
+    storage.setItem("eco.cursor-quota-pool.v1", JSON.stringify(["old"]));
+    const legacy = readLegacyQuotaPools(storage);
+    expect(store.snapshot(legacy).grok.ids).toEqual(["old"]);
+    store.setMember("grok", "old", false);
+    store.setMember("codex", "a", true);
+    store.setMember("codex", "b", true);
+    expect(new QuotaPoolStore(db).snapshot(legacy)).toEqual({
+      codex: { ids: ["a", "b"] }, grok: { ids: [] }, antigravity: { ids: [] },
+    });
+    db.close();
   });
 
   test("reports corrupted storage only for the affected provider", () => {
     const storage = new MemoryStorage();
     storage.setItem(QUOTA_POOL_STORAGE_KEYS.grok, "not-json");
-    writeQuotaPoolForProvider("codex", ["codex-1"], storage);
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.codex, JSON.stringify(["codex-1"]));
 
-    const pools = readAllQuotaPools(storage);
+    const pools = readLegacyQuotaPools(storage);
     expect(pools.codex.error).toBeUndefined();
     expect(pools.codex.ids).toEqual(["codex-1"]);
     expect(pools.grok.error).toBeTruthy();

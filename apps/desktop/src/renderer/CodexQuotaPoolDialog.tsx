@@ -1,3 +1,4 @@
+import { useQuotaPools } from "./useQuotaPools";
 import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
 import { codexQuotaPredatesSubscriptionEnd, codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
@@ -33,11 +34,10 @@ import {
   fetchCachedGrokQuota,
   getCachedGrokQuota,
   quotaPoolProviderLabel,
-  readAllQuotaPools,
+  type QuotaPoolsState,
   resolveEffectiveGrokQuotaResult,
   setCachedGrokQuota,
   subscribeCachedGrokQuota,
-  writeQuotaPoolForProvider,
 } from "./quota-pool";
 import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
 import "./codex-quota-pool.css";
@@ -234,6 +234,7 @@ export function buildAntigravityMeterWindows(
 }
 
 export interface CodexQuotaPoolDialogProps {
+  manageOnly?: false;
   antigravityModel: AcpModelOption | undefined;
   initialTab: QuotaPoolProvider;
   currentHarness: QuotaPoolProvider | undefined;
@@ -245,7 +246,7 @@ export interface CodexQuotaPoolDialogProps {
 }
 
 function useQuotaPoolData(
-  pools: ReturnType<typeof readAllQuotaPools>,
+  pools: QuotaPoolsState,
   activeTab: QuotaPoolProvider,
   editing: boolean,
   antigravityModel: AcpModelOption | undefined,
@@ -551,7 +552,7 @@ function useQuotaPoolData(
 }
 
 export function ComposerQuotaSuggestion({ pools, provider, currentId, existingThread, antigravityModel, onSwitch, onError }: {
-  pools: ReturnType<typeof readAllQuotaPools>;
+  pools: QuotaPoolsState;
   provider: QuotaPoolProvider;
   currentId: string | undefined;
   existingThread: boolean;
@@ -595,16 +596,14 @@ export function ComposerQuotaSuggestion({ pools, provider, currentId, existingTh
   );
 }
 
-export function CodexQuotaPoolDialog({
-  antigravityModel,
-  initialTab,
-  currentHarness,
-  canSwitchHarness,
-  currentAccountByTab,
-  switchBlockedByTab,
-  onSwitch,
-  onClose,
-}: CodexQuotaPoolDialogProps) {
+type PoolManagementProps = Pick<CodexQuotaPoolDialogProps, "initialTab" | "onClose"> & { manageOnly: true };
+const noBinding = { codex: undefined, antigravity: undefined, grok: undefined };
+
+export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolManagementProps) {
+  const { initialTab, onClose, manageOnly } = props;
+  const { currentHarness, antigravityModel, canSwitchHarness, currentAccountByTab, switchBlockedByTab } =
+    props.manageOnly ? { currentHarness: undefined, antigravityModel: undefined, canSwitchHarness: false,
+      currentAccountByTab: noBinding, switchBlockedByTab: noBinding } : props;
   const { t, i18n } = useTranslation();
   const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   const titleId = useId();
@@ -613,9 +612,9 @@ export function CodexQuotaPoolDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   const [activeTab, setActiveTab] = useState<QuotaPoolProvider>(initialTab);
-  const [pools, setPools] = useState(readAllQuotaPools);
+  const pools = useQuotaPools();
   const [storageErrors, setStorageErrors] = useState<Partial<Record<QuotaPoolProvider, string>>>({});
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(Boolean(manageOnly));
   const [selectedByTab, setSelectedByTab] = useState<Record<QuotaPoolProvider, string | undefined>>(
     () => ({ ...currentAccountByTab }),
   );
@@ -638,9 +637,9 @@ export function CodexQuotaPoolDialog({
     refreshGrokQuota, grokById, watchedGrok,
   } = useQuotaPoolData(pools, activeTab, editing, antigravityModel, false);
   const watchedCountByTab: Record<QuotaPoolProvider, number> = {
-    codex: codexAccounts ? watchedCodex.length : pools.codex.ids.length,
-    antigravity: antigravityAccounts ? watchedAntigravity.length : pools.antigravity.ids.length,
-    grok: grokAccounts ? watchedGrok.length : pools.grok.ids.length,
+    codex: pools.codex.ids.length,
+    antigravity: pools.antigravity.ids.length,
+    grok: pools.grok.ids.length,
   };
 
   const activePool = pools[activeTab];
@@ -693,12 +692,9 @@ export function CodexQuotaPoolDialog({
     }
   };
 
-  function setWatched(provider: QuotaPoolProvider, id: string, enabled: boolean) {
-    const currentIds = pools[provider].ids;
-    const nextIds = enabled ? [...currentIds, id] : currentIds.filter((entry) => entry !== id);
+  async function setWatched(provider: QuotaPoolProvider, id: string, enabled: boolean) {
     try {
-      const saved = writeQuotaPoolForProvider(provider, nextIds);
-      setPools((previous) => ({ ...previous, [provider]: { ids: saved } }));
+      await window.eco!.setQuotaPoolMember(provider, id, enabled);
       setStorageErrors((previous) => ({ ...previous, [provider]: undefined }));
       if (!enabled) {
         setSelectedByTab((previous) =>
@@ -711,7 +707,7 @@ export function CodexQuotaPoolDialog({
   }
 
   const canSwitchAccount = (provider: QuotaPoolProvider, id: string): boolean => {
-    if (switchBlockedByTab[provider]) return false;
+    if (manageOnly || switchBlockedByTab[provider]) return false;
     if (id === currentAccountByTab[provider]) return false;
     if (provider === "codex") {
       if (codexError) return false;
@@ -752,7 +748,8 @@ export function CodexQuotaPoolDialog({
     setSwitchError(undefined);
     setSwitching(true);
     try {
-      await onSwitch(provider, accountId);
+      if (props.manageOnly) return;
+      await props.onSwitch(provider, accountId);
       onClose();
     } catch (error) {
       setSwitchError(errorMessage(error));
@@ -936,6 +933,7 @@ export function CodexQuotaPoolDialog({
         className="codex-pool-sr-input"
         type="checkbox"
         checked={checked}
+        disabled={Boolean(activePool.error)}
         onChange={(event) => setWatched(activeTab, id, event.target.checked)}
       />
       <span className={`codex-pool-checkbox-visual${checked ? " is-checked" : ""}`} aria-hidden>
@@ -1226,6 +1224,7 @@ export function CodexQuotaPoolDialog({
         }
       }}
       onClick={(event) => {
+        event.stopPropagation();
         if (event.target === event.currentTarget && !switching) onClose();
       }}
     >
@@ -1252,7 +1251,8 @@ export function CodexQuotaPoolDialog({
                 disabled={!activeAccountsLoaded || Boolean(activePool.error) || switching}
                 onClick={() => {
                   setSwitchError(undefined);
-                  setEditing(!editing);
+                  if (manageOnly) onClose();
+                  else setEditing(!editing);
                 }}
               >
                 {editing ? <Check size={14} aria-hidden /> : <Plus size={14} aria-hidden />}

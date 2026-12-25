@@ -33,8 +33,6 @@ export interface RecommendedProviderRule {
   reasoningEffort?: ThinkingEffort;
   /** Optional Antigravity thinking level (requires explicit modelId and provider === "antigravity"). */
   thinkingLevel?: string;
-  /** Optional account ID whitelist. Omit or leave empty to consider all available accounts. */
-  accountIds?: string[];
 }
 
 export interface RecommendedAccountPolicy {
@@ -57,7 +55,6 @@ export function cloneRecommendedAccountPolicy(policy: RecommendedAccountPolicy):
       ...(rule.modelId ? { modelId: rule.modelId } : {}),
       ...(rule.reasoningEffort ? { reasoningEffort: rule.reasoningEffort } : {}),
       ...(rule.thinkingLevel ? { thinkingLevel: rule.thinkingLevel } : {}),
-      ...(rule.accountIds?.length ? { accountIds: [...rule.accountIds] } : {}),
     })),
   };
 }
@@ -173,20 +170,11 @@ export function validateRecommendedAccountPolicy(
         thinkingLevel = trimmedLevel;
       }
     }
-    let accountIds: string[] | undefined;
-    if (row.accountIds !== undefined && row.accountIds !== null) {
-      if (!Array.isArray(row.accountIds) || row.accountIds.some((id) => typeof id !== "string" || !id.trim())) {
-        return { ok: false, error: `${fieldPrefix}.providers[${i}].accountIds 必须为非空字符串数组。` };
-      }
-      const deduped = [...new Set(row.accountIds.map((id) => id.trim()))];
-      if (deduped.length) accountIds = deduped;
-    }
     providers.push({
       provider: row.provider,
       ...(modelId ? { modelId } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(thinkingLevel ? { thinkingLevel } : {}),
-      ...(accountIds ? { accountIds } : {}),
     });
   }
   return { ok: true, value: { providers } };

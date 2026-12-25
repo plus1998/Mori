@@ -1,5 +1,5 @@
 import { sanitizeInboundFileName } from "./feishu-im-adapter";
-import { selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
+import { dispatchRecommendation, recommendedToDispatchSelection, selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -987,19 +987,11 @@ export class OperatorHost {
     const probe = this.deps.createDispatchProbe?.();
     const resolveRecommended = this.deps.resolveRecommendedAccount;
     if (!probe) {
-      const needsRecommended =
-        !Object.keys(explicit ?? {}).length &&
-        (profile?.defaultDispatchMode === "recommended" ||
-          (!profile?.defaultDispatchMode && defaults.dispatchMode === "recommended"));
-      if (needsRecommended && resolveRecommended) {
-        const recPolicy = profile?.defaultDispatchMode === "recommended"
-          ? profile.defaultRecommendedAccounts
-          : defaults.recommendedAccounts;
-        if (recPolicy?.providers.length) {
-          const bashReviewMode = profile?.defaultBashReviewMode ?? defaults.bashReviewMode;
-          const { recommendedToDispatchSelection } = await import("./operator-dispatch-selection");
-          return recommendedToDispatchSelection(await resolveRecommended(recPolicy), bashReviewMode);
-        }
+      const policyForDispatch = !Object.keys(explicit ?? {}).length && dispatchRecommendation(defaults, profile);
+      if (policyForDispatch) {
+        if (!resolveRecommended) throw new Error("派发推荐账号服务未就绪");
+        const bashReviewMode = profile?.defaultBashReviewMode ?? defaults.bashReviewMode;
+        return recommendedToDispatchSelection(await resolveRecommended(policyForDispatch), bashReviewMode);
       }
       if (defaults.additionalCandidates?.length) throw new Error("派发额度服务未就绪");
       return { ...resolveProjectDispatchDefaults(policy, profile), skipped: [] as string[] };

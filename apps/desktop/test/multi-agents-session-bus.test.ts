@@ -70,7 +70,7 @@ test("Multi-Agents free collaboration spawns concurrent same-member sessions and
   const delivered: SessionDeliverToThreadRequest[] = [];
 
   const multiAgents = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async () => ({ accountId: "agy_1", generation: "g1" }),
+    resolveRecommended: async () => ({ provider: "antigravity", modelId: "gemini-pro", skipped: [], accountId: "agy_1", generation: "g1" }),
     nativeAgentKeys: () => [],
     thread: (id) => threads.get(id),
     busy: (id) => busy.has(id),
@@ -282,7 +282,7 @@ test("Multi-Agents automatically wakes main thread through SessionMessageBus whe
   buses.push(bus);
 
   multiAgents = new MultiAgentsService(new DatabaseSync(":memory:"), {
-    recommendAntigravity: async () => ({ accountId: "agy_11111111-1111-4111-8111-111111111111", generation: "g1" }),
+    resolveRecommended: async () => ({ provider: "antigravity", modelId: "gemini-pro", skipped: [], accountId: "agy_11111111-1111-4111-8111-111111111111", generation: "g1" }),
     nativeAgentKeys: () => [],
     thread: (id) => threads.get(id),
     busy: (id) => busy.has(id),

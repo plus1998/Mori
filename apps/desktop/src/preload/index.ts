@@ -1,3 +1,4 @@
+import type { QuotaPoolsState, QuotaPoolProvider } from "../shared/quota-pool";
 import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
 import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsUpdate, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import type { TailscaleAction, TailscaleSnapshot } from "../shared/tailscale-control";
@@ -1373,6 +1374,17 @@ const api = {
   },
   bulkImportCandidateModels(providerId: string, modelIds: string[], endpointId?: string): Promise<CandidateModelView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelBulkImport, providerId, modelIds, endpointId);
+  },
+  readQuotaPools(legacy?: QuotaPoolsState): Promise<QuotaPoolsState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.quotaPoolsRead, legacy);
+  },
+  setQuotaPoolMember(provider: QuotaPoolProvider, id: string, enabled: boolean): Promise<QuotaPoolsState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.quotaPoolsSetMember, provider, id, enabled);
+  },
+  onQuotaPoolsChanged(listener: (pools: QuotaPoolsState) => void) {
+    const handler = (_event: Electron.IpcRendererEvent, pools: QuotaPoolsState) => listener(pools);
+    ipcRenderer.on(IPC_CHANNELS.quotaPoolsChanged, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.quotaPoolsChanged, handler);
   },
   getCodexModelCatalog(): Promise<CodexModelCatalogSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexModelCatalogGet);

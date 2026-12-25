@@ -1,5 +1,6 @@
+import "./recommended-accounts.css";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   RECOMMENDABLE_PROVIDERS,
   type RecommendableProvider,
@@ -9,41 +10,101 @@ import {
 } from "../shared/recommended-accounts";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { QUOTA_POOL_PROVIDER_ICONS } from "./quota-pool";
-import type { AntigravityAccountView, GrokApiKeyView, ThinkingEffort } from "../shared/ipc";
-import type { OpenAIAccount } from "../shared/openai-account";
+import type { ThinkingEffort } from "../shared/ipc";
+import { useTranslation } from "react-i18next";
+import { useQuotaPools } from "./useQuotaPools";
 import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
-import { AccountScopePicker } from "./components/AccountScopePicker";
+const PoolDialog = lazy(() =>
+  import("./CodexQuotaPoolDialog").then((m) => ({ default: m.CodexQuotaPoolDialog })),
+);
 
 const t = (text: string) => text;
-
-type SimpleAccount = { id: string; label: string; available: boolean };
-
-function desktopApi() {
-  return window.eco;
-}
 
 export interface RecommendedAccountsEditorProps {
   value: RecommendedAccountPolicy;
   onChange: (next: RecommendedAccountPolicy) => void;
   disabled?: boolean;
-  /** Optional preloaded accounts to avoid redundant IPC requests. */
-  codexAccounts?: ReadonlyArray<OpenAIAccount>;
-  agyAccounts?: ReadonlyArray<AntigravityAccountView>;
-  grokAccounts?: ReadonlyArray<GrokApiKeyView>;
 }
 
 export function RecommendedAccountsEditor({
   value,
   onChange,
   disabled = false,
-  codexAccounts: propCodexAccounts,
-  agyAccounts: propAgyAccounts,
-  grokAccounts: propGrokAccounts,
 }: RecommendedAccountsEditorProps) {
+  const { t: translate } = useTranslation();
+  const pools = useQuotaPools();
+  const [manage, setManage] = useState<RecommendableProvider>();
+  const [advanced, setAdvanced] = useState(false);
+  const selected = new Set(value.providers.map((rule) => rule.provider));
+  return (
+    <div className="mori-rec-editor">
+      <div className="mori-rec-list">
+        {RECOMMENDABLE_PROVIDERS.map((provider) => {
+          const checked = selected.has(provider);
+          const pool = pools[provider];
+          return (
+            <label className="mori-check mori-rec-provider" key={provider}>
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={disabled || (checked && selected.size === 1)}
+                onChange={() =>
+                  onChange({
+                    providers: checked
+                      ? value.providers.filter((rule) => rule.provider !== provider)
+                      : [...value.providers, { provider }],
+                  })
+                }
+              />
+              <img width="16" height="16" src={QUOTA_POOL_PROVIDER_ICONS[provider]} alt="" />
+              <strong>{recommendedProviderLabel(provider)}</strong>
+              <span>{pool.error || translate("quotaSelection.count", { count: pool.ids.length })}</span>
+            </label>
+          );
+        })}
+      </div>
+      <div className="mori-rec-controls">
+        <span>{translate("quotaSelection.hint")}</span>
+        <SettingsButton
+          type="button"
+          variant="ghost"
+          disabled={disabled}
+          onClick={() =>
+            setManage(
+              value.providers.find((r) => !pools[r.provider].ids.length)?.provider ??
+                value.providers[0]?.provider ??
+                "codex",
+            )
+          }
+        >
+          {translate("quotaSelection.manage")} ↗
+        </SettingsButton>
+      </div>
+      <SettingsButton
+        type="button"
+        variant="ghost"
+        aria-expanded={advanced}
+        onClick={() => setAdvanced(!advanced)}
+      >
+        {advanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        {translate("quotaSelection.advanced")}
+      </SettingsButton>
+      {advanced && (
+        <AdvancedOptions key={JSON.stringify(pools)} value={value} onChange={onChange} disabled={disabled} />
+      )}
+      {manage && (
+        <Suspense fallback={<span>{translate("common.loading")}</span>}>
+          <PoolDialog manageOnly initialTab={manage} onClose={() => setManage(undefined)} />
+        </Suspense>
+      )}
+    </div>
+  );
+}
+
+function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccountsEditorProps) {
+  const pools = useQuotaPools();
   const [expanded, setExpanded] = useState<Partial<Record<RecommendableProvider, boolean>>>({});
-  const [codexAccounts, setCodexAccounts] = useState<SimpleAccount[]>([]);
-  const [agyAccounts, setAgyAccounts] = useState<SimpleAccount[]>([]);
-  const [grokAccounts, setGrokAccounts] = useState<SimpleAccount[]>([]);
+  const [catalogError, setCatalogError] = useState<Partial<Record<RecommendableProvider, string>>>({});
   const [codexModels, setCodexModels] = useState<
     Array<{ id: string; label: string; reasoningEfforts: string[]; defaultReasoningEffort?: string }>
   >([]);
@@ -57,114 +118,57 @@ export function RecommendedAccountsEditor({
   const [grokModelsLoading, setGrokModelsLoading] = useState(false);
 
   const selectedMap = new Map(value.providers.map((rule) => [rule.provider, rule]));
+  const agySelected = selectedMap.has("antigravity");
   const agySelectedModelId = selectedMap.get("antigravity")?.modelId;
-  const unselected = RECOMMENDABLE_PROVIDERS.filter((provider) => !selectedMap.has(provider));
-
   useEffect(() => {
-    if (propCodexAccounts) {
-      setCodexAccounts(
-        propCodexAccounts.map((a) => ({
-          id: a.id,
-          label: a.name || a.email || a.id,
-          available: a.authState !== "missing" && a.authState !== "reauthorization_required",
-        })),
-      );
-      return;
-    }
-    const api = desktopApi();
-    if (!api?.openAIAccountsList) return;
+    if (!expanded.antigravity || !pools.antigravity.ids.length || !agySelected) return;
     let live = true;
-    void api
-      .openAIAccountsList()
-      .then((list) => {
-        if (!live) return;
-        setCodexAccounts(
-          list.map((a) => ({
-            id: a.id,
-            label: a.name || a.email || a.id,
-            available: a.authState !== "missing" && a.authState !== "reauthorization_required",
-          })),
-        );
+    setAgyThinkingLoading(true);
+    setAgyThinkingError(null);
+    void (async () => {
+      const api = window.eco!;
+      const accounts = (await api.listAntigravityAccounts()).filter(
+        (a) => a.connected && a.loginGeneration && pools.antigravity.ids.includes(a.id),
+      );
+      if (!live) return;
+      if (!accounts.length) throw new Error("额度池中没有已登录的 Antigravity 账号");
+      const results = await Promise.allSettled(
+        accounts.map((a) => api.listAntigravityModels(a.id, agySelectedModelId)),
+      );
+      if (!live) return;
+      const models = new Map<string, string>();
+      const levels = new Map<string, string>();
+      const errors: string[] = [];
+      for (const result of results) {
+        if (result.status === "rejected") {
+          errors.push(String(result.reason));
+          continue;
+        }
+        for (const model of result.value.models) models.set(model.id, model.displayName || model.id);
+        if (agySelectedModelId && result.value.models.some((m) => m.id === agySelectedModelId))
+          for (const level of result.value.thinkingLevels) levels.set(level.value, level.label);
+      }
+      setAgyModels([...models].map(([id, label]) => ({ id, label })));
+      if (agySelectedModelId)
+        setAgyThinkingByModel({
+          [agySelectedModelId]: [...levels].map(([value, label]) => ({ value, label })),
+        });
+      setAgyThinkingError(errors.join(" · "));
+    })()
+      .catch((error) => {
+        if (live) setAgyThinkingError(String(error));
       })
-      .catch(() => {
-        if (live) setCodexAccounts([]);
+      .finally(() => {
+        if (live) setAgyThinkingLoading(false);
       });
     return () => {
       live = false;
     };
-  }, [propCodexAccounts]);
-
-  useEffect(() => {
-    if (propAgyAccounts) {
-      setAgyAccounts(
-        propAgyAccounts.map((a) => ({
-          id: a.id,
-          label: a.name || a.email || a.id,
-          available: a.connected && Boolean(a.loginGeneration),
-        })),
-      );
-      return;
-    }
-    const api = desktopApi();
-    if (!api?.listAntigravityAccounts) return;
-    let live = true;
-    void api
-      .listAntigravityAccounts()
-      .then((list) => {
-        if (!live) return;
-        setAgyAccounts(
-          list.map((a) => ({
-            id: a.id,
-            label: a.name || a.email || a.id,
-            available: a.connected && Boolean(a.loginGeneration),
-          })),
-        );
-      })
-      .catch(() => {
-        if (live) setAgyAccounts([]);
-      });
-    return () => {
-      live = false;
-    };
-  }, [propAgyAccounts]);
-
-  useEffect(() => {
-    if (propGrokAccounts) {
-      setGrokAccounts(
-        propGrokAccounts.map((a) => ({
-          id: a.id,
-          label: a.name || a.id,
-          available: a.enabled && a.oauthExpiresAt !== 0,
-        })),
-      );
-      return;
-    }
-    const api = desktopApi();
-    if (!api?.listGrokApiKeys) return;
-    let live = true;
-    void api
-      .listGrokApiKeys()
-      .then((list) => {
-        if (!live) return;
-        setGrokAccounts(
-          list.map((a) => ({
-            id: a.id,
-            label: a.name || a.id,
-            available: a.enabled && a.oauthExpiresAt !== 0,
-          })),
-        );
-      })
-      .catch(() => {
-        if (live) setGrokAccounts([]);
-      });
-    return () => {
-      live = false;
-    };
-  }, [propGrokAccounts]);
+  }, [expanded.antigravity, agySelectedModelId, pools, agySelected]);
 
   // Load model catalog lazily when a provider's advanced row is expanded
   useEffect(() => {
-    const api = desktopApi();
+    const api = window.eco;
     if (!expanded.codex || !api?.getCodexModelCatalog || codexModels.length) return;
     let live = true;
     void api
@@ -182,83 +186,19 @@ export function RecommendedAccountsEditor({
             })),
         );
       })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [expanded.codex, codexModels.length]);
-
-  useEffect(() => {
-    const api = desktopApi();
-    const firstAgy = agyAccounts.find((a) => a.available);
-    if (!expanded.antigravity || !api?.listAntigravityModels || !firstAgy || agyModels.length) return;
-    let live = true;
-    void api
-      .listAntigravityModels(firstAgy.id)
-      .then((catalog) => {
-        if (!live) return;
-        setAgyModels(catalog.models.map((m) => ({ id: m.id, label: m.displayName || m.id })));
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [expanded.antigravity, agyAccounts, agyModels.length]);
-
-  useEffect(() => {
-    const api = desktopApi();
-    const firstAgy = agyAccounts.find((a) => a.available);
-    if (
-      !expanded.antigravity ||
-      !api?.listAntigravityModels ||
-      !firstAgy ||
-      !agySelectedModelId ||
-      Object.hasOwn(agyThinkingByModel, agySelectedModelId)
-    ) {
-      return;
-    }
-    let live = true;
-    setAgyThinkingLoading(true);
-    setAgyThinkingError(null);
-    void api
-      .listAntigravityModels(firstAgy.id, agySelectedModelId)
-      .then((catalog) => {
-        if (!live) return;
-        setAgyThinkingByModel((prev) => ({
-          ...prev,
-          [agySelectedModelId]: catalog.thinkingLevels ?? [],
-        }));
-      })
       .catch((error) => {
-        if (!live) return;
-        setAgyThinkingError(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => {
-        if (live) setAgyThinkingLoading(false);
+        if (live) setCatalogError((prev) => ({ ...prev, codex: String(error) }));
       });
     return () => {
       live = false;
     };
-  }, [expanded.antigravity, agyAccounts, agySelectedModelId, agyThinkingByModel]);
-
-  const accountsFor = (provider: RecommendableProvider): SimpleAccount[] =>
-    provider === "codex" ? codexAccounts : provider === "antigravity" ? agyAccounts : grokAccounts;
+  }, [expanded.codex, codexModels.length]);
 
   const modelsFor = (provider: RecommendableProvider): Array<{ id: string; label: string }> =>
     provider === "codex" ? codexModels : provider === "antigravity" ? agyModels : grokModels;
 
   const commit = (providers: RecommendedProviderRule[]) => {
     onChange({ providers });
-  };
-
-  const toggleProvider = (provider: RecommendableProvider, checked: boolean) => {
-    if (checked) {
-      if (selectedMap.has(provider)) return;
-      commit([...value.providers, { provider }]);
-    } else {
-      if (value.providers.length <= 1) return;
-      commit(value.providers.filter((rule) => rule.provider !== provider));
-    }
   };
 
   const move = (index: number, offset: number) => {
@@ -276,7 +216,6 @@ export function RecommendedAccountsEditor({
       modelId?: string;
       reasoningEffort?: ThinkingEffort | "";
       thinkingLevel?: string;
-      accountIds?: string[];
     },
   ) => {
     commit(
@@ -284,13 +223,9 @@ export function RecommendedAccountsEditor({
         if (rule.provider !== provider) return rule;
         const nextModelId = patch.modelId !== undefined ? patch.modelId : rule.modelId;
         let nextReasoningEffort: ThinkingEffort | undefined =
-          patch.reasoningEffort !== undefined
-            ? patch.reasoningEffort || undefined
-            : rule.reasoningEffort;
+          patch.reasoningEffort !== undefined ? patch.reasoningEffort || undefined : rule.reasoningEffort;
         let nextThinkingLevel: string | undefined =
-          patch.thinkingLevel !== undefined
-            ? patch.thinkingLevel || undefined
-            : rule.thinkingLevel;
+          patch.thinkingLevel !== undefined ? patch.thinkingLevel || undefined : rule.thinkingLevel;
 
         if (patch.modelId !== undefined && patch.modelId !== (rule.modelId ?? "")) {
           if (provider === "codex") {
@@ -308,13 +243,6 @@ export function RecommendedAccountsEditor({
           ...(nextModelId ? { modelId: nextModelId } : {}),
           ...(provider === "codex" && nextReasoningEffort ? { reasoningEffort: nextReasoningEffort } : {}),
           ...(provider === "antigravity" && nextThinkingLevel ? { thinkingLevel: nextThinkingLevel } : {}),
-          ...(patch.accountIds !== undefined
-            ? patch.accountIds.length
-              ? { accountIds: patch.accountIds }
-              : {}
-            : rule.accountIds?.length
-              ? { accountIds: rule.accountIds }
-              : {}),
         };
         return merged;
       }),
@@ -322,13 +250,25 @@ export function RecommendedAccountsEditor({
   };
 
   const loadGrokModels = async () => {
-    const api = desktopApi();
-    const firstGrok = grokAccounts.find((a) => a.available);
-    if (!api?.listGrokModels || !firstGrok || grokModelsLoading) return;
+    const api = window.eco;
+    if (!api || grokModelsLoading) return;
     setGrokModelsLoading(true);
     try {
-      const list = await api.listGrokModels(firstGrok.id);
-      setGrokModels(list.map((m) => ({ id: m.id, label: m.displayName || m.id })));
+      const accounts = (await api.listGrokApiKeys()).filter(
+        (a) => a.enabled && a.oauthExpiresAt !== 0 && pools.grok.ids.includes(a.id),
+      );
+      if (!accounts.length) throw new Error("额度池中没有可用 Grok 账号");
+      const results = await Promise.allSettled(accounts.map((a) => api.listGrokModels(a.id)));
+      const models = new Map<string, string>();
+      const errors: string[] = [];
+      for (const result of results) {
+        if (result.status === "rejected") errors.push(String(result.reason));
+        else for (const model of result.value) models.set(model.id, model.displayName || model.id);
+      }
+      setGrokModels([...models].map(([id, label]) => ({ id, label })));
+      setCatalogError((prev) => ({ ...prev, grok: errors.join(" · ") }));
+    } catch (error) {
+      setCatalogError((prev) => ({ ...prev, grok: String(error) }));
     } finally {
       setGrokModelsLoading(false);
     }
@@ -337,26 +277,18 @@ export function RecommendedAccountsEditor({
   return (
     <div className="mori-rec-editor">
       <div className="ma-hint" style={{ margin: 0 }}>
-        {moriOperatorUiText("按服务商优先级选择。同层优先使用周额度最早刷新的账号。刷新时间相同时，优先使用 7 天内到期且不续费的 Codex 账号。周剩余额度低于 5% 时不主动推荐，已有会话低于 2% 时重新推荐。Claude Code、Pi 和自定义服务商仅支持手动指定。")}
+        {moriOperatorUiText(
+          "按服务商优先级选择。同层优先使用周额度最早刷新的账号。刷新时间相同时，优先使用 7 天内到期且不续费的 Codex 账号。周剩余额度低于 5% 时不主动推荐，已有会话低于 2% 时重新推荐。Claude Code、Pi 和自定义服务商仅支持手动指定。",
+        )}
       </div>
 
       <div className="mori-rec-list">
         {value.providers.map((rule, index) => {
-          const accounts = accountsFor(rule.provider);
           const models = modelsFor(rule.provider);
           const isOpen = Boolean(expanded[rule.provider]);
-          const availableCount = accounts.filter((a) => a.available).length;
-          const subsetCount = rule.accountIds?.length ?? 0;
           return (
             <div key={rule.provider} className="mori-rec-card">
               <div className="mori-rec-card-head">
-                <input
-                  type="checkbox"
-                  checked
-                  disabled={disabled || value.providers.length <= 1}
-                  title={value.providers.length <= 1 ? t("至少保留一个推荐提供商") : undefined}
-                  onChange={(e) => toggleProvider(rule.provider, e.target.checked)}
-                />
                 <span className="mori-rec-priority">
                   {t("优先级")} {index + 1}
                 </span>
@@ -373,12 +305,8 @@ export function RecommendedAccountsEditor({
                   {rule.modelId ? rule.modelId : t("默认模型")}
                   {rule.provider === "codex" && rule.reasoningEffort ? ` · ${rule.reasoningEffort}` : ""}
                   {rule.provider === "antigravity" && rule.thinkingLevel ? ` · ${rule.thinkingLevel}` : ""}
-                  {" · "}
-                  {subsetCount
-                    ? `${t("已限定")} ${subsetCount} ${t("个账号")}`
-                    : `${t("全部可用账号")} (${availableCount})`}
                 </span>
-                <div className="mori-dispatch-card-actions">
+                <div className="mori-rec-card-actions">
                   <SettingsButton
                     type="button"
                     variant="ghost"
@@ -447,7 +375,7 @@ export function RecommendedAccountsEditor({
                         <SettingsButton
                           type="button"
                           variant="ghost"
-                          disabled={disabled || grokModelsLoading || !grokAccounts.some((a) => a.available)}
+                          disabled={disabled || grokModelsLoading || !pools.grok.ids.length}
                           onClick={() => void loadGrokModels()}
                         >
                           {grokModelsLoading ? t("加载中…") : t("读取模型")}
@@ -456,131 +384,113 @@ export function RecommendedAccountsEditor({
                     </div>
                   </label>
 
-                  {rule.provider === "codex" ? (() => {
-                    const selectedModel = rule.modelId
-                      ? codexModels.find((m) => m.id === rule.modelId)
-                      : undefined;
-                    const efforts = selectedModel?.reasoningEfforts ?? [];
-                    const hasStaleEffort = Boolean(rule.reasoningEffort && !efforts.includes(rule.reasoningEffort));
-                    const effortDisabled = disabled || (!rule.modelId && !rule.reasoningEffort) || (Boolean(rule.modelId) && efforts.length === 0 && !hasStaleEffort);
-                    return (
-                      <label className="mori-rec-field">
-                        <span>{t("思考强度（留空则使用模型/工作流默认强度）")}</span>
-                        <SettingsSelect
-                          disabled={effortDisabled}
-                          value={rule.reasoningEffort ?? ""}
-                          onChange={(e) =>
-                            updateRule(rule.provider, {
-                              reasoningEffort: e.target.value as ThinkingEffort | "",
-                            })
-                          }
-                        >
-                          <option value="">
-                            {!rule.modelId && !rule.reasoningEffort
-                              ? t("请先指定模型后再设置思考强度")
-                              : rule.modelId && efforts.length === 0 && !hasStaleEffort
-                                ? t("当前模型未提供思考强度选项")
-                                : selectedModel?.defaultReasoningEffort
-                                  ? `${t("默认")} (${selectedModel.defaultReasoningEffort})`
-                                  : t("默认（使用模型/工作流默认强度）")}
-                          </option>
-                          {hasStaleEffort && rule.reasoningEffort ? (
-                            <option value={rule.reasoningEffort}>
-                              {rule.reasoningEffort} ({t("当前模型不支持或未加载")})
-                            </option>
-                          ) : null}
-                          {efforts.map((effort) => (
-                            <option key={effort} value={effort}>
-                              {effort}
-                            </option>
-                          ))}
-                        </SettingsSelect>
-                      </label>
-                    );
-                  })() : null}
+                  {rule.provider === "codex"
+                    ? (() => {
+                        const selectedModel = rule.modelId
+                          ? codexModels.find((m) => m.id === rule.modelId)
+                          : undefined;
+                        const efforts = selectedModel?.reasoningEfforts ?? [];
+                        const hasStaleEffort = Boolean(
+                          rule.reasoningEffort && !efforts.includes(rule.reasoningEffort),
+                        );
+                        const effortDisabled =
+                          disabled ||
+                          (!rule.modelId && !rule.reasoningEffort) ||
+                          (Boolean(rule.modelId) && efforts.length === 0 && !hasStaleEffort);
+                        return (
+                          <label className="mori-rec-field">
+                            <span>{t("思考强度（留空则使用模型/工作流默认强度）")}</span>
+                            <SettingsSelect
+                              disabled={effortDisabled}
+                              value={rule.reasoningEffort ?? ""}
+                              onChange={(e) =>
+                                updateRule(rule.provider, {
+                                  reasoningEffort: e.target.value as ThinkingEffort | "",
+                                })
+                              }
+                            >
+                              <option value="">
+                                {!rule.modelId && !rule.reasoningEffort
+                                  ? t("请先指定模型后再设置思考强度")
+                                  : rule.modelId && efforts.length === 0 && !hasStaleEffort
+                                    ? t("当前模型未提供思考强度选项")
+                                    : selectedModel?.defaultReasoningEffort
+                                      ? `${t("默认")} (${selectedModel.defaultReasoningEffort})`
+                                      : t("默认（使用模型/工作流默认强度）")}
+                              </option>
+                              {hasStaleEffort && rule.reasoningEffort ? (
+                                <option value={rule.reasoningEffort}>
+                                  {rule.reasoningEffort} ({t("当前模型不支持或未加载")})
+                                </option>
+                              ) : null}
+                              {efforts.map((effort) => (
+                                <option key={effort} value={effort}>
+                                  {effort}
+                                </option>
+                              ))}
+                            </SettingsSelect>
+                          </label>
+                        );
+                      })()
+                    : null}
 
-                  {rule.provider === "antigravity" ? (() => {
-                    const loaded = rule.modelId ? Object.hasOwn(agyThinkingByModel, rule.modelId) : false;
-                    const levels = rule.modelId ? (agyThinkingByModel[rule.modelId] ?? []) : [];
-                    const hasStaleLevel = Boolean(rule.thinkingLevel && !levels.some((l) => l.value === rule.thinkingLevel));
-                    const levelDisabled =
-                      disabled ||
-                      (!rule.modelId && !rule.thinkingLevel) ||
-                      (Boolean(rule.modelId) && agyThinkingLoading) ||
-                      (Boolean(rule.modelId) && loaded && levels.length === 0 && !hasStaleLevel);
-                    return (
-                      <label className="mori-rec-field">
-                        <span>{t("思考强度（留空则使用模型默认强度）")}</span>
-                        <SettingsSelect
-                          disabled={levelDisabled}
-                          value={rule.thinkingLevel ?? ""}
-                          onChange={(e) =>
-                            updateRule(rule.provider, { thinkingLevel: e.target.value })
-                          }
-                        >
-                          <option value="">
-                            {!rule.modelId && !rule.thinkingLevel
-                              ? t("请先指定模型后再设置思考强度")
-                              : agyThinkingLoading
-                                ? t("加载思考强度中…")
-                                : loaded && levels.length === 0 && !hasStaleLevel
-                                  ? t("当前模型未提供思考强度选项")
-                                  : t("默认（使用模型默认强度）")}
-                          </option>
-                          {hasStaleLevel && rule.thinkingLevel ? (
-                            <option value={rule.thinkingLevel}>
-                              {rule.thinkingLevel} ({t("当前模型不支持或未加载")})
-                            </option>
-                          ) : null}
-                          {levels.map((level) => (
-                            <option key={level.value} value={level.value}>
-                              {level.label}
-                            </option>
-                          ))}
-                        </SettingsSelect>
-                        {agyThinkingError ? (
-                          <span className="mori-muted" style={{ fontSize: 12 }}>
-                            {t("获取思考强度失败：")}
-                            {agyThinkingError}
-                          </span>
-                        ) : null}
-                      </label>
-                    );
-                  })() : null}
+                  {rule.provider === "antigravity"
+                    ? (() => {
+                        const loaded = rule.modelId ? Object.hasOwn(agyThinkingByModel, rule.modelId) : false;
+                        const levels = rule.modelId ? (agyThinkingByModel[rule.modelId] ?? []) : [];
+                        const hasStaleLevel = Boolean(
+                          rule.thinkingLevel && !levels.some((l) => l.value === rule.thinkingLevel),
+                        );
+                        const levelDisabled =
+                          disabled ||
+                          (!rule.modelId && !rule.thinkingLevel) ||
+                          (Boolean(rule.modelId) && agyThinkingLoading) ||
+                          (Boolean(rule.modelId) && loaded && levels.length === 0 && !hasStaleLevel);
+                        return (
+                          <label className="mori-rec-field">
+                            <span>{t("思考强度（留空则使用模型默认强度）")}</span>
+                            <SettingsSelect
+                              disabled={levelDisabled}
+                              value={rule.thinkingLevel ?? ""}
+                              onChange={(e) => updateRule(rule.provider, { thinkingLevel: e.target.value })}
+                            >
+                              <option value="">
+                                {!rule.modelId && !rule.thinkingLevel
+                                  ? t("请先指定模型后再设置思考强度")
+                                  : agyThinkingLoading
+                                    ? t("加载思考强度中…")
+                                    : loaded && levels.length === 0 && !hasStaleLevel
+                                      ? t("当前模型未提供思考强度选项")
+                                      : t("默认（使用模型默认强度）")}
+                              </option>
+                              {hasStaleLevel && rule.thinkingLevel ? (
+                                <option value={rule.thinkingLevel}>
+                                  {rule.thinkingLevel} ({t("当前模型不支持或未加载")})
+                                </option>
+                              ) : null}
+                              {levels.map((level) => (
+                                <option key={level.value} value={level.value}>
+                                  {level.label}
+                                </option>
+                              ))}
+                            </SettingsSelect>
+                            {agyThinkingError ? (
+                              <span className="mori-muted" style={{ fontSize: 12 }}>
+                                {t("获取模型或思考强度失败：")}
+                                {agyThinkingError}
+                              </span>
+                            ) : null}
+                          </label>
+                        );
+                      })()
+                    : null}
 
-                  <AccountScopePicker
-                    accounts={accounts}
-                    selectedIds={rule.accountIds ?? []}
-                    disabled={disabled}
-                    headerLabel={t("账号范围（全不选表示使用该提供商的全部可用账号）")}
-                    clearLabel={t("清空限定")}
-                    emptyText={t("当前未检测到该提供商的已登录/可用账号。")}
-                    unavailableLabel={t("不可用")}
-                    onChange={(next) => updateRule(rule.provider, { accountIds: next })}
-                  />
+                  {catalogError[rule.provider] && <span role="alert">{catalogError[rule.provider]}</span>}
                 </div>
               ) : null}
             </div>
           );
         })}
-
-        {unselected.length > 0 ? (
-          <div className="mori-rec-add-row">
-            <span className="mori-muted">{t("可加入混选：")}</span>
-            {unselected.map((provider) => (
-              <label key={provider} className="mori-check mori-rec-add-chip">
-                <input
-                  type="checkbox"
-                  checked={false}
-                  disabled={disabled}
-                  onChange={(e) => toggleProvider(provider, e.target.checked)}
-                />
-                <img src={QUOTA_POOL_PROVIDER_ICONS[provider]} alt="" width={13} height={13} aria-hidden />
-                <span>{recommendedProviderLabel(provider)}</span>
-              </label>
-            ))}
-          </div>
-        ) : null}
       </div>
     </div>
   );

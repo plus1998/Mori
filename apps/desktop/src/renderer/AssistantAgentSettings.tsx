@@ -210,7 +210,6 @@ export function AssistantAgentSettings({
         {settings.accountMode === "recommended" && (
           <RecommendedAccountsEditor
             value={settings.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
-            codexAccounts={snapshot.accounts}
             onChange={(next) => patch("recommendedAccounts", next)}
           />
         )}
@@ -561,7 +560,6 @@ function WorkerProfiles({
               <div className="ma-wide">
                 <RecommendedAccountsEditor
                   value={draft.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
-                  codexAccounts={snapshot.accounts}
                   onChange={(next) =>
                     set({
                       ...draft,

@@ -1,3 +1,4 @@
+import type { RecommendedAccountPolicy } from "./recommended-accounts";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { ModelRef } from "./agent-orchestration";
 import type { ThreadPendingPlan, ThreadSummary } from "./ipc";
@@ -8,10 +9,8 @@ export interface MultiAgentsMember {
   name: string;
   responsibility: string;
   coreKind: CoreKind;
-  /** Resolve a concrete account and login generation for each new Antigravity session. */
-  autoSelectAntigravityAccount?: boolean;
-  /** Optional Antigravity account ID whitelist when autoSelectAntigravityAccount is true. */
-  antigravityAccountIds?: string[];
+  /** Present for automatic selection. The concrete harness is resolved per spawn. */
+  recommendedAccounts?: RecommendedAccountPolicy;
   runtimeConfig: ThreadRuntimeConfig;
 }
 

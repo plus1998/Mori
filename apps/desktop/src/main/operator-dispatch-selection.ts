@@ -65,14 +65,8 @@ export async function selectDispatch(
 ): Promise<DispatchSelection> {
   const resolved = projectDefaults(defaults, profile);
   const { bashReviewMode } = resolved;
-  const projectUsesRecommended = profile?.defaultDispatchMode === "recommended";
-  const effectiveRecommended =
-    projectUsesRecommended
-      ? profile?.defaultRecommendedAccounts
-      : !profile?.defaultDispatchMode && !hasPinnedProjectCandidate(profile) && defaults.dispatchMode === "recommended"
-        ? defaults.recommendedAccounts
-        : undefined;
-  if (!Object.keys(explicit).length && effectiveRecommended?.providers.length) {
+  const effectiveRecommended = !Object.keys(explicit).length && dispatchRecommendation(defaults, profile);
+  if (effectiveRecommended) {
     if (!resolveRecommended) throw new Error("派发推荐账号服务未就绪");
     const picked = await resolveRecommended(effectiveRecommended);
     return recommendedToDispatchSelection(picked, bashReviewMode);
@@ -126,6 +120,15 @@ export async function selectDispatch(
     }
   }
   throw new Error(`无可用派发候选 · ${skipped.join("，")}`);
+}
+
+export function dispatchRecommendation(defaults: OperatorDispatchDefaults, profile?: ProjectProfileRecord) {
+  const project = profile?.defaultDispatchMode === "recommended";
+  if (!project && (profile?.defaultDispatchMode || hasPinnedProjectCandidate(profile) || defaults.dispatchMode !== "recommended"))
+    return undefined;
+  const policy = project ? profile.defaultRecommendedAccounts : defaults.recommendedAccounts;
+  if (!policy?.providers.length) throw new Error("推荐派发缺少提供商，请检查派发设置。");
+  return policy;
 }
 
 function hasPinnedProjectCandidate(profile?: ProjectProfileRecord): boolean {

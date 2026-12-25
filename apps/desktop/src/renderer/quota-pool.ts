@@ -13,8 +13,8 @@ import { codexAccountIdForThread, isCodexAuthThread } from "../shared/codex-auth
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { ModelRef } from "../shared/agent-orchestration";
 
-export const QUOTA_POOL_PROVIDERS = ["codex", "antigravity", "grok"] as const;
-export type QuotaPoolProvider = (typeof QUOTA_POOL_PROVIDERS)[number];
+import { normalizePoolIds, type QuotaPoolsState, type QuotaPoolListState, type QuotaPoolProvider } from "../shared/quota-pool";
+export { QUOTA_POOL_PROVIDERS, type QuotaPoolProvider, type QuotaPoolsState, type QuotaPoolListState } from "../shared/quota-pool";
 
 export const QUOTA_POOL_PROVIDER_ICONS: Record<QuotaPoolProvider, string> = {
   codex: "./agent-icons/codex.ico",
@@ -28,59 +28,34 @@ export const QUOTA_POOL_STORAGE_KEYS: Record<QuotaPoolProvider, string> = {
   grok: "eco.grok-quota-pool.v1",
 };
 
-export interface QuotaPoolListState {
-  ids: string[];
-  error?: string;
-}
-
-export type QuotaPoolsState = Record<QuotaPoolProvider, QuotaPoolListState>;
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 export function readQuotaPoolForProvider(
   provider: QuotaPoolProvider,
-  storage: Storage = window.localStorage,
+  storage?: Storage,
 ): QuotaPoolListState {
   try {
+    storage ??= window.localStorage;
     const key = QUOTA_POOL_STORAGE_KEYS[provider];
     let raw = storage.getItem(key);
     if (provider === "grok" && raw === null) {
       const legacyKey = "eco.cursor-quota-pool.v1";
       raw = storage.getItem(legacyKey);
-      if (raw !== null) {
-        storage.setItem(key, raw);
-        storage.removeItem(legacyKey);
-      }
     }
-    if (raw === null) return { ids: [] };
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value) || !value.every((id) => typeof id === "string" && id.trim())) {
-      throw new Error(`Invalid ${provider} quota pool data.`);
-    }
-    return { ids: [...new Set(value)] };
+    return { ids: raw === null ? [] : normalizePoolIds(JSON.parse(raw)) };
   } catch (error) {
     return { ids: [], error: errorMessage(error) };
   }
 }
 
-export function readAllQuotaPools(storage: Storage = window.localStorage): QuotaPoolsState {
+export function readLegacyQuotaPools(storage?: Storage): QuotaPoolsState {
   return {
     codex: readQuotaPoolForProvider("codex", storage),
     antigravity: readQuotaPoolForProvider("antigravity", storage),
     grok: readQuotaPoolForProvider("grok", storage),
   };
-}
-
-export function writeQuotaPoolForProvider(
-  provider: QuotaPoolProvider,
-  ids: string[],
-  storage: Storage = window.localStorage,
-): string[] {
-  const normalized = [...new Set(ids.filter((id) => typeof id === "string" && id.trim().length > 0))];
-  storage.setItem(QUOTA_POOL_STORAGE_KEYS[provider], JSON.stringify(normalized));
-  return normalized;
 }
 
 export type QuotaPoolBlockReason =
