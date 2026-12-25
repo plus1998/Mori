@@ -1370,6 +1370,7 @@ import {
   requestSingleAuxiliaryTitle,
   resolveFailedThreadTitle,
   resolvePendingThreadTitle,
+  resolveThreadTitlePrompt,
   shouldReplaceAutoThreadTitle,
   summarizeThreadTitle,
 } from "./thread-title";
@@ -11260,9 +11261,13 @@ async function registerIpcHandlers(): Promise<void> {
       return { ok: true as const, regenerated: false };
     }
     const regenerated = scheduleThreadTitleSummary(threadId);
-    if (!regenerated && usesChatGptLogin(thread) && (thread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP &&
-        canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind, thread.acpAgentId)) {
-      throw new Error("当前会话尚未连接到 Codex Login，请继续会话后再生成标题。");
+    if (!regenerated && canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind, thread.acpAgentId)) {
+      if (!resolveThreadTitleInput(thread).prompt) {
+        throw new Error("当前消息暂无可用于生成标题的文字内容，请等待首轮回复完成后重试。");
+      }
+      if (usesChatGptLogin(thread) && (thread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP) {
+        throw new Error("当前会话尚未连接到 Codex Login，请继续会话后再生成标题。");
+      }
     }
     return { ok: true as const, regenerated };
   });
@@ -17676,13 +17681,45 @@ function applyCoreSessionTitle(threadId: string, rawTitle: string): void {
   emitThreadEvent(threadId, "thread.title_updated", "标题已更新", "system", false, { title });
 }
 
+function readTodoTextForTitle(todoId: string): { text: string } | undefined {
+  if (!projectTodoStore) {
+    return undefined;
+  }
+  try {
+    return projectTodoStore.get(todoId, false);
+  } catch (error) {
+    if (error instanceof Error && error.message === "Todo no longer exists.") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function readLatestAssistantTextForTitle(threadId: string): string | undefined {
+  const page = conversationStore.conversationV2().transcriptPage(threadId, undefined, 12);
+  const latest = [...page.messages]
+    .reverse()
+    .find((message) => message.role === "assistant" && message.body.trim());
+  return latest?.body.trim() || undefined;
+}
+
+function resolveThreadTitleInput(thread: ThreadSummary): { prompt: string; deferred: boolean } {
+  const resolved = resolveThreadTitlePrompt(thread.prompt, { readTodo: readTodoTextForTitle });
+  if (resolved.hasTaskText) {
+    return { prompt: resolved.text, deferred: false };
+  }
+  const assistantText = readLatestAssistantTextForTitle(thread.id);
+  return { prompt: assistantText ?? "", deferred: true };
+}
+
 function emitThreadTitleFailure(threadId: string, reason?: string): void {
   const thread = conversationStore.getThread(threadId);
   if (!thread || !shouldReplaceAutoThreadTitle(thread.title)) {
     return;
   }
   const message = reason?.trim() ? `会话标题生成失败：${reason.trim()}` : "会话标题生成失败";
-  const fallbackTitle = resolveFailedThreadTitle(thread.prompt, currentAppLocale());
+  const titlePrompt = resolveThreadTitleInput(thread).prompt;
+  const fallbackTitle = resolveFailedThreadTitle(titlePrompt, currentAppLocale());
   if (fallbackTitle !== thread.title) {
     conversationStore.updateThreadTitle(threadId, fallbackTitle);
   }
@@ -17721,7 +17758,7 @@ async function resolveSelectedModelOutputOptions(
   };
 }
 
-function codexTitleTask(thread: ThreadSummary) {
+function codexTitleTask(thread: ThreadSummary, titlePrompt: string) {
   if ((thread.codexTitleStep ?? 0) >= CODEX_TITLE_LAST_STEP) return;
   const rootId = codexThreadMap.getCodexThreadId(thread.id);
   const client = rootId && getOwnedCodexRuntimeClientForThread(rootId);
@@ -17749,11 +17786,11 @@ function codexTitleTask(thread: ThreadSummary) {
               const options = await resolveSelectedModelOutputOptions(auxiliary);
               if (!isCurrent()) return;
               const route = resolveAuxiliaryModelRoute(auxiliary, providerStore, options);
-              return requestSingleAuxiliaryTitle(route, thread.prompt, structured);
+              return requestSingleAuxiliaryTitle(route, titlePrompt, structured);
             },
           } : {}),
           luna: () => generateCodexSessionTitle({
-            client, rootId, accountId, prompt: thread.prompt, isCurrent,
+            client, rootId, accountId, prompt: titlePrompt, isCurrent,
             cwd: thread.workLocation?.worktree?.worktreePath ?? thread.workspacePath,
             onUsage: recordAccountUsage,
           }),
@@ -17765,7 +17802,7 @@ function codexTitleTask(thread: ThreadSummary) {
   };
 }
 
-function scheduleThreadTitleSummary(threadId: string): boolean {
+function scheduleThreadTitleSummary(threadId: string, options?: { deferredOnly?: boolean }): boolean {
   const thread = conversationStore.getThread(threadId);
   if (
     !thread ||
@@ -17773,12 +17810,15 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
   ) {
     return false;
   }
+  const titleInput = resolveThreadTitleInput(thread);
+  if (options?.deferredOnly && !titleInput.deferred) return false;
+  if (!titleInput.prompt) return false;
   const login = usesChatGptLogin(thread);
-  const loginTask = login ? codexTitleTask(thread) : undefined;
+  const loginTask = login ? codexTitleTask(thread, titleInput.prompt) : undefined;
   if (login ? !loginTask : !thread.runtimeConfig?.auxiliaryModel) return false;
 
   titleGeneratingThreadIds.add(threadId);
-  const prompt = thread.prompt;
+  const prompt = titleInput.prompt;
   emitThreadEvent(threadId, "thread.title_generating", "", "system", false, {
     titleGenerating: true,
   });
@@ -18043,6 +18083,13 @@ async function finalizeMainThreadRunCleanup(input: FinalizeThreadRunCleanupInput
     },
   });
   await cleanupPendingClaudeFork(input.threadId);
+  try {
+    scheduleThreadTitleSummary(input.threadId, { deferredOnly: true });
+  } catch (error) {
+    process.stderr.write(
+      `[eco] failed to schedule deferred title summary (${input.threadId}): ${errorMessage(error)}\n`,
+    );
+  }
   try {
     await drainQueuedThreadFollowUpsAfterRun(input.threadId);
   } catch (error) {
