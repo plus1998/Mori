@@ -3698,6 +3698,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopDisplayKeepOne => '至少需保留 1 块开启的显示器';
 
   @override
+  String get desktopConnectedDisplays => '已连接显示器';
+
+  @override
+  String desktopInternalDisplay(int number) {
+    return '内建显示器 $number';
+  }
+
+  @override
+  String desktopExternalDisplay(int number) {
+    return '外接显示器 $number';
+  }
+
+  @override
   String get approvalClarificationTitle => '回答问题';
 
   @override

@@ -6878,6 +6878,24 @@ abstract class AppLocalizations {
   /// **'At least one display must stay on'**
   String get desktopDisplayKeepOne;
 
+  /// No description provided for @desktopConnectedDisplays.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected displays'**
+  String get desktopConnectedDisplays;
+
+  /// No description provided for @desktopInternalDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in display {number}'**
+  String desktopInternalDisplay(int number);
+
+  /// No description provided for @desktopExternalDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'External display {number}'**
+  String desktopExternalDisplay(int number);
+
   /// No description provided for @approvalClarificationTitle.
   ///
   /// In en, this message translates to:

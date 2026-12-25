@@ -10,6 +10,7 @@ import '../../core/models/eco_types.dart';
 import '../../core/providers/desktop_bind_ready.dart';
 import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/lifecycle_tracker.dart';
+import 'desktop_display_monitor_grid.dart';
 import 'settings_disclosure_row.dart';
 import '../threads/thread_providers.dart';
 
@@ -186,54 +187,18 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
               ),
             ),
           if (state != null) ...[
-            for (final display in state.displays)
-              Builder(
-                builder: (context) {
-                  final onlineCount = state.displays
-                      .where((d) => d.status != 'disabled')
-                      .length;
-                  final isDisabled = display.status == 'disabled';
-                  final isLastOnline = !isDisabled && onlineCount <= 1;
-                  return ListTile(
-                    title: Text(display.name),
-                    subtitle: Text(
-                      display.error ??
-                          switch (display.status) {
-                            'dimmed' => l.desktopScreenDimmed,
-                            'ready' => l.desktopScreenNotDimmed,
-                            'disabled' => l.desktopDisplayDisabled,
-                            'restorePending' => l.desktopDisplayRestorePending,
-                            _ => l.desktopDisplayUnsupported,
-                          },
-                    ),
-                    trailing:
-                        state.powerControlAvailable && display.key.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(
-                              isDisabled
-                                  ? Icons.power_settings_new
-                                  : Icons.power_settings_new_outlined,
-                              color: isDisabled
-                                  ? Theme.of(context).colorScheme.primary
-                                  : null,
-                            ),
-                            tooltip: isDisabled
-                                ? l.desktopDisplayTurnOn
-                                : (isLastOnline
-                                      ? l.desktopDisplayKeepOne
-                                      : l.desktopDisplayTurnOff),
-                            onPressed: (_busy || isLastOnline)
-                                ? null
-                                : () => _refresh(
-                                    control: 'displayPower',
-                                    enabled: isDisabled,
-                                    displayKey: display.key,
-                                  ),
-                          )
-                        : null,
-                  );
-                },
+            if (state.displays.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              DesktopDisplayMonitorGrid(
+                state: state,
+                busy: _busy,
+                onTogglePower: (displayKey, enabled) => _refresh(
+                  control: 'displayPower',
+                  enabled: enabled,
+                  displayKey: displayKey,
+                ),
               ),
+            ],
             if (state.pendingRestores > 0)
               Padding(
                 padding: const EdgeInsets.all(16),

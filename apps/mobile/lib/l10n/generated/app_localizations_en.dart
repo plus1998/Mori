@@ -3951,6 +3951,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get desktopDisplayKeepOne => 'At least one display must stay on';
 
   @override
+  String get desktopConnectedDisplays => 'Connected displays';
+
+  @override
+  String desktopInternalDisplay(int number) {
+    return 'Built-in display $number';
+  }
+
+  @override
+  String desktopExternalDisplay(int number) {
+    return 'External display $number';
+  }
+
+  @override
   String get approvalClarificationTitle => 'Answer a question';
 
   @override

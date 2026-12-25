@@ -1259,6 +1259,23 @@
   "desktopDisplayTurnOff": "关闭此显示器",
   "desktopDisplayTurnOn": "开启此显示器",
   "desktopDisplayKeepOne": "至少需保留 1 块开启的显示器",
+  "desktopConnectedDisplays": "已连接显示器",
+  "desktopInternalDisplay": "内建显示器 {number}",
+  "@desktopInternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "desktopExternalDisplay": "外接显示器 {number}",
+  "@desktopExternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "approvalClarificationTitle": "回答问题",
   "approvalPlanExecutionOptions": "更多计划执行选项",
   "approvalPlanScheduleExecution": "指定时间执行",

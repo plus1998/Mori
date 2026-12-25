@@ -1,3 +1,12 @@
+typedef DesktopDisplayMonitor = ({
+  String key,
+  String name,
+  String status,
+  bool internal,
+  String? method,
+  String? error,
+});
+
 class DesktopDisplayState {
   const DesktopDisplayState({
     required this.preventAutoLock,
@@ -20,6 +29,8 @@ class DesktopDisplayState {
                 key: value['key'] as String? ?? '',
                 name: value['name'] as String,
                 status: value['status'] as String,
+                internal: value['internal'] as bool? ?? false,
+                method: value['method'] as String?,
                 error: value['error'] as String?,
               ),
             )
@@ -35,7 +46,7 @@ class DesktopDisplayState {
   final bool preventAutoLock;
   final bool dimmed;
   final bool brightnessAvailable;
-  final List<({String key, String name, String status, String? error})> displays;
+  final List<DesktopDisplayMonitor> displays;
   final bool powerControlAvailable;
   final int pendingRestores;
   final String? error;

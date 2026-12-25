@@ -1331,6 +1331,23 @@
   "desktopDisplayTurnOff": "Turn off display",
   "desktopDisplayTurnOn": "Turn on display",
   "desktopDisplayKeepOne": "At least one display must stay on",
+  "desktopConnectedDisplays": "Connected displays",
+  "desktopInternalDisplay": "Built-in display {number}",
+  "@desktopInternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "desktopExternalDisplay": "External display {number}",
+  "@desktopExternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "@desktopDisplayCheckedAt": {
     "placeholders": {
       "time": {
