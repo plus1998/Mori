@@ -6,7 +6,11 @@ import { groupSidebarThreads } from "../src/renderer/multi-agents-sidebar";
 import { composerReferenceToken } from "../src/shared/composer-references";
 import type { ThreadSummary } from "../src/shared/ipc";
 import type { MultiAgentsConfig } from "../src/shared/multi-agents";
-import { parseThreadApprovePlanPayload } from "../src/shared/plan-approval";
+import {
+  appendApprovedPlanExecutionContext,
+  parseThreadApprovePlanPayload,
+  requireApprovedPlanMultiAgentsContext,
+} from "../src/shared/plan-approval";
 import { normalizeThreadRuntimeConfig } from "../src/shared/thread-runtime-config";
 
 const services: MultiAgentsService[] = [];
@@ -747,4 +751,38 @@ test("snapshot skips latestAttempt when a historical member thread no longer exi
 
   const snapshot = service.snapshot();
   expect(snapshot.runs[0]?.tasks[0]?.busyState).toBe("idle");
+});
+
+test("prepared plan approval Multi-Agents prompt combines cleanly into Codex turn input", async () => {
+  const h = createHarness([thread("main")]);
+  h.service.saveConfig(config({ id: "helium", name: "Helium", maxConcurrency: 5 }));
+  await h.service.prepare(
+    "multi_plan_1",
+    "main",
+    "helium",
+    {
+      referenceId: "plan_main_1",
+      version: 1,
+      threadId: "main",
+      workspacePath: "/repo",
+      userPrompt: "重构模块",
+      analysis: "分析",
+      plan: "# 实施方案\n\n1. 更新服务",
+      createdAt: "2026-12-25T02:00:00Z",
+    },
+    "/repo",
+    "优先并行开发",
+  );
+
+  const context = requireApprovedPlanMultiAgentsContext(
+    { kind: "multi_agents", configId: "helium" },
+    h.service.prompt("main"),
+  );
+  const turnPrompt = appendApprovedPlanExecutionContext("Implement the plan.", context);
+  expect(turnPrompt).toStartWith("Implement the plan.\n\n<Multi-Agents runId=\"multi_plan_1\">");
+  expect(turnPrompt).toContain("Helium");
+  expect(turnPrompt).toContain("\"memberId\":\"a\"");
+  expect(turnPrompt).toContain("mori_context.spawn_conversation");
+  expect(turnPrompt).toContain("<approved_plan version=\"1\" planId=\"plan_main_1\">");
+  expect(turnPrompt).toContain("优先并行开发");
 });

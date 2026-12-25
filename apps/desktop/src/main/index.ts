@@ -561,7 +561,12 @@ import {
   type OpenAIAccountCreateInput,
   type OpenAIAccountUpdateInput,
 } from "../shared/openai-account";
-import { parseThreadApprovePlanPayload, parseThreadDismissPlanPayload } from "../shared/plan-approval";
+import {
+  appendApprovedPlanExecutionContext,
+  parseThreadApprovePlanPayload,
+  parseThreadDismissPlanPayload,
+  requireApprovedPlanMultiAgentsContext,
+} from "../shared/plan-approval";
 import {
   buildMainAgentModelKey,
   buildOrchestrationRuntimeKey,
@@ -8148,6 +8153,7 @@ async function approveThreadPlan(payload: unknown) {
         // "指定子代理执行已批准计划": the renderer only sends the choice; the host re-reads
         // the thread, pending plan, and locked orchestration snapshot to validate it.
         const delegationAgents = managedThreadDelegationAgents(approvalThread);
+        let multiAgentsExecutionContext: string | undefined;
         if (request.executionTarget?.kind === "multi_agents") {
           const multiTarget = request.executionTarget;
           const pendingPlan = conversationStore.getPendingPlan(threadId);
@@ -8162,6 +8168,10 @@ async function approveThreadPlan(payload: unknown) {
           }
           await multiAgentsService.prepare(`multi_${request.clientCommandId}`, threadId, selected.id, pendingPlan,
             resolveThreadWorktreePath(threadId) || approvalThread.workspacePath, request.executionTarget.additionalMessage);
+          multiAgentsExecutionContext = requireApprovedPlanMultiAgentsContext(
+            request.executionTarget,
+            multiAgentsService.prompt(threadId),
+          );
         }
         let forcedTarget: Extract<PlanExecutionTarget, { kind: "subagent" }> | undefined;
         if (request.executionTarget && request.executionTarget.kind === "subagent") {
@@ -8248,6 +8258,7 @@ async function approveThreadPlan(payload: unknown) {
             result = await startCodexThreadContinuation({
               threadId,
               prompt: forcedContract ?? "Implement the plan.",
+              ...(multiAgentsExecutionContext ? { turnContextAppend: multiAgentsExecutionContext } : {}),
               runtimeConfigInput: runtimeConfig,
               preparedRuntimeDispatch: runtimeDispatch,
             });
@@ -19711,6 +19722,7 @@ async function startCodexThreadContinuation(
       : {}),
     ...(!rewindCompletedEarly && input.rewindTarget ? { rewindTarget: input.rewindTarget } : {}),
     ...(input.displayPrompt?.trim() ? { displayPrompt: input.displayPrompt.trim() } : {}),
+    ...(input.turnContextAppend?.trim() ? { turnContextAppend: input.turnContextAppend.trim() } : {}),
     ...(input.preparedRuntimeDispatch ? { runtimeDispatch: input.preparedRuntimeDispatch } : {}),
   });
   if (input.preparedRuntimeDispatch) {
@@ -19791,6 +19803,7 @@ async function startCodexThreadRun(
     continuation: boolean;
     rewindTarget?: ThreadActivityRewindTarget;
     displayPrompt?: string;
+    turnContextAppend?: string;
     runtimeDispatch?: PreparedHistoryRuntimeDispatch;
   },
 ): Promise<void> {
@@ -19944,6 +19957,10 @@ async function startCodexThreadRun(
           ...(input.roleRoutes ? { routesOverride: input.roleRoutes } : {}),
           signal: controller.signal,
         });
+        const executionPrompt = appendApprovedPlanExecutionContext(
+          mainPrompt,
+          input.turnContextAppend,
+        );
         const namedRoles = projectGate?.authorizedRoleIds;
         return runCodexThreadRequest({
           threadId: input.thread.id,
@@ -20214,7 +20231,7 @@ async function startCodexThreadRun(
                     throw new Error("Codex 无法保存本轮发送状态，未发送此轮。");
                 } } : {}),
                 ...(armedCodexHandoff
-                  ? { injectHistory: armedCodexHandoff.codexInjectOptions(mainPrompt) }
+                  ? { injectHistory: armedCodexHandoff.codexInjectOptions(executionPrompt) }
                   : {}),
                 onTurnBound: ({ ecoThreadId, codexThreadId, turnId, client }) => {
                   codexTurnStarted = true;
@@ -20286,7 +20303,7 @@ async function startCodexThreadRun(
               const agentRegistry = resolveAgentRuntimeConfigForThreadId(input.thread.id);
               const runInput = {
                 threadId: input.thread.id,
-                prompt: mainPrompt,
+                prompt: executionPrompt,
                 workspacePath: input.workspace.path,
                 worktreePath: cwd,
                 routes,
@@ -22284,6 +22301,8 @@ interface StartThreadContinuationInput {
   /** Starts a new Codex turn with input: [] against the existing remote thread. */
   codexEmptyInput?: boolean;
   displayPrompt?: string;
+  /** Host-generated turn context appended after reference/WeChat/skill resolution (never shown in UI). */
+  turnContextAppend?: string;
   runtimeConfigInput?: ThreadRuntimeConfigInput;
   attachments?: PromptImageAttachment[];
   rewindTarget?: ThreadActivityRewindTarget;

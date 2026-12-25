@@ -4,6 +4,46 @@ import { isThreadRuntimeConfig } from "./thread-runtime-config";
 
 export type { PlanExecutionTarget };
 
+/**
+ * Require non-empty Multi-Agents execution context when a plan is approved with
+ * `executionTarget.kind === "multi_agents"`. Never silently fall back to main-agent
+ * execution if the prepared collaboration prompt is missing.
+ */
+export function requireApprovedPlanMultiAgentsContext(
+  executionTarget: PlanExecutionTarget | undefined,
+  multiAgentsPrompt: string | undefined,
+): string | undefined {
+  if (executionTarget?.kind !== "multi_agents") {
+    return undefined;
+  }
+  const trimmed = multiAgentsPrompt?.trim() ?? "";
+  if (!trimmed) {
+    throw new Error("Multi-Agents 协作指令未生成，已中止计划执行。");
+  }
+  return trimmed;
+}
+
+/**
+ * Append host-generated execution context (such as an active Multi-Agents team roster
+ * for a resumed Codex turn) onto an already-resolved main prompt.
+ *
+ * Appending after reference/WeChat/skill resolution prevents plan body text from being
+ * misinterpreted as user composer tokens or external tool authorization, while ensuring
+ * Codex receives the instructions in `turn/start` input (working around openai/codex#19045
+ * where `thread/resume` ignores updated `developerInstructions` on the resumed turn).
+ */
+export function appendApprovedPlanExecutionContext(
+  resolvedPrompt: string,
+  executionContext: string | undefined,
+): string {
+  const context = executionContext?.trim() ?? "";
+  if (!context) {
+    return resolvedPrompt;
+  }
+  const base = resolvedPrompt.trimEnd();
+  return base ? `${base}\n\n${context}` : context;
+}
+
 function parsePlanExecutionTarget(raw: unknown): PlanExecutionTarget | undefined {
   if (raw === undefined || raw === null) {
     return undefined;
