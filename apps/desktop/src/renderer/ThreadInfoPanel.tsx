@@ -945,6 +945,7 @@ export function ThreadInfoPanel({
         <div className="thread-info-git-graph-footer">
           <WorkspaceGitCommitGraph
             workspacePath={workspacePath!}
+            workspaceLabel={projectLabel}
             refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
           />
         </div>
