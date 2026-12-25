@@ -18,7 +18,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -257,10 +256,26 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
   }, [open, scope, refreshToken, workspacePath]);
 
   useEffect(() => {
-    if (!open || initialSelectedAppliedRef.current || !initialSelectedSha) return;
+    detailCacheRef.current.clear();
+  }, [workspacePath, refreshToken]);
+
+  useEffect(() => {
+    if (!open) {
+      initialSelectedAppliedRef.current = false;
+      return;
+    }
+    if (initialSelectedAppliedRef.current || !initialSelectedSha) return;
     initialSelectedAppliedRef.current = true;
     setSelectedSha(initialSelectedSha);
   }, [open, initialSelectedSha]);
+
+  useEffect(() => {
+    if (!open || !initialSelectedSha) return;
+    const idx = layout.shaToRowIndex.get(initialSelectedSha);
+    if (idx !== undefined) {
+      virtualizer.scrollToIndex(idx, { align: "center" });
+    }
+  }, [open, initialSelectedSha, layout.shaToRowIndex, virtualizer]);
 
   useEffect(() => {
     if (!open) return;

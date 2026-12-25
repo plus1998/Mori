@@ -84,7 +84,7 @@ export const GitGraphRowSvg = memo(function GitGraphRowSvg({
           cx={geo.dot.cx}
           cy={geo.dot.cy}
           r={geo.dot.innerR}
-          fill="var(--bg-surface, #ffffff)"
+          fill="var(--bg-elevated, #ffffff)"
         />
       ) : null}
     </svg>

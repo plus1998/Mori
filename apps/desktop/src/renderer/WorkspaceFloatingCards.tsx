@@ -28,7 +28,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, type ReactNode, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pathToName } from "../shared/home-project";
 import { countEnabledMcpServers } from "../shared/composer-mcp";
@@ -47,6 +47,7 @@ import type {
   CodexBackgroundTerminal,
   GrokAgentInfo,
   GrokBuiltinSubagentType,
+  GitCommitRecord,
   GitSettingsSnapshot,
   GitWorkingTreeStatus,
   ImageGenerationArtifact,
@@ -80,6 +81,10 @@ import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtim
 import { type RuntimeAgentThemes, resolveSubagentRowThemeStyle } from "./runtime-agent-theme";
 import type { ThreadRunProjectionSubagentCard } from "./conversation-v2-projection-view";
 import { WorkspaceGitCommitGraph } from "./WorkspaceGitCommitGraph";
+
+const WorkspaceGitGraphModal = lazy(() =>
+  import("./WorkspaceGitGraphModal").then((module) => ({ default: module.WorkspaceGitGraphModal })),
+);
 import { WorkspaceProjectSubagents, type WorkspaceProjectSubagentsProps } from "./WorkspaceProjectSubagents";
 import { WorkspaceGitSection } from "./WorkspaceGitSection";
 import { persistCardExpanded, readCardExpanded } from "./workspace-floating-card-storage";
@@ -309,9 +314,8 @@ export function WorkspacePanelSection({
           </h3>
         )}
         {summary ? <span className="workspace-panel-section-summary">{summary}</span> : null}
-        {headerAction ? (
-          <div className="workspace-panel-section-action">{headerAction}</div>
-        ) : collapsible ? (
+        {headerAction ? <div className="workspace-panel-section-action">{headerAction}</div> : null}
+        {collapsible ? (
           <button
             type="button"
             className="workspace-panel-section-chevron-btn"
@@ -923,10 +927,17 @@ export function WorkspaceFloatingCards({
     Boolean(onOpenScriptsDialog || worktreeControl) ||
     gitStatus?.isGitRepository !== false;
   const [commitsRefreshKey, setCommitsRefreshKey] = useState(0);
-  const [gitGraphModalOpen, setGitGraphModalOpen] = useState(false);
+  const [gitGraphModalState, setGitGraphModalState] = useState<{
+    open: boolean;
+    selectedSha?: string;
+    initialCommits?: GitCommitRecord[];
+  }>({ open: false });
   const [gitActionsAnchor, setGitActionsAnchor] = useState<HTMLButtonElement | null>(null);
   const closeGitActions = useCallback(() => setGitActionsAnchor(null), []);
-  useEffect(() => setGitActionsAnchor(null), [workspacePath]);
+  useEffect(() => {
+    setGitActionsAnchor(null);
+    setGitGraphModalState({ open: false });
+  }, [workspacePath]);
   const showCommitGraph = Boolean(workspacePath && gitStatus?.isGitRepository && gitStatus.hasGitCommits);
   const branchLabel = gitStatus?.branch ?? "—";
   const enabledMcpCount = composerMcpSettings ? countEnabledMcpServers(composerMcpSettings) : 0;
@@ -1511,42 +1522,66 @@ export function WorkspaceFloatingCards({
         ) : null}
 
         {showCommitGraph && workspacePath ? (
-          <WorkspacePanelSection
-            id="workspace-git-graph"
-            title={t("workspaceCards.gitGraph")}
-            defaultExpanded={false}
-            persistExpanded={false}
-            summary={
-              <>
-                <GitGraph size={14} aria-hidden />
-                <span className="floating-workspace-card-bubble-detail">{branchLabel}</span>
-              </>
-            }
-            maxBodyHeight={300}
-            headerAction={
-              <button
-                type="button"
-                className="git-graph-expand-btn"
-                title={t("workspaceGit.expandGraph")}
-                aria-label={t("workspaceGit.expandGraph")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setGitGraphModalOpen(true);
-                }}
-              >
-                <Maximize2 size={13} aria-hidden />
-              </button>
-            }
-          >
-            <WorkspaceGitCommitGraph
-              workspacePath={workspacePath}
-              {...(workspaceLabel !== undefined && { workspaceLabel })}
-              refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
-              embedded
-              externalModalOpen={gitGraphModalOpen}
-              onExternalModalOpenChange={setGitGraphModalOpen}
-            />
-          </WorkspacePanelSection>
+          <>
+            <WorkspacePanelSection
+              id="workspace-git-graph"
+              title={t("workspaceCards.gitGraph")}
+              defaultExpanded={false}
+              persistExpanded={false}
+              summary={
+                <>
+                  <GitGraph size={14} aria-hidden />
+                  <span className="floating-workspace-card-bubble-detail">{branchLabel}</span>
+                </>
+              }
+              maxBodyHeight={300}
+              headerAction={
+                <button
+                  type="button"
+                  className="git-graph-expand-btn"
+                  title={t("workspaceGit.expandGraph")}
+                  aria-label={t("workspaceGit.expandGraph")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setGitGraphModalState({ open: true });
+                  }}
+                >
+                  <Maximize2 size={13} aria-hidden />
+                </button>
+              }
+            >
+              <WorkspaceGitCommitGraph
+                workspacePath={workspacePath}
+                {...(workspaceLabel !== undefined && { workspaceLabel })}
+                refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
+                embedded
+                onOpenExpandedModal={(options) =>
+                  setGitGraphModalState({
+                    open: true,
+                    ...(options?.selectedSha !== undefined && { selectedSha: options.selectedSha }),
+                    ...(options?.initialCommits !== undefined && { initialCommits: options.initialCommits }),
+                  })
+                }
+              />
+            </WorkspacePanelSection>
+            {gitGraphModalState.open ? (
+              <Suspense fallback={null}>
+                <WorkspaceGitGraphModal
+                  open={gitGraphModalState.open}
+                  workspacePath={workspacePath}
+                  workspaceLabel={projectLabel}
+                  refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
+                  {...(gitGraphModalState.initialCommits !== undefined && {
+                    initialCommits: gitGraphModalState.initialCommits,
+                  })}
+                  {...(gitGraphModalState.selectedSha !== undefined && {
+                    initialSelectedSha: gitGraphModalState.selectedSha,
+                  })}
+                  onClose={() => setGitGraphModalState({ open: false })}
+                />
+              </Suspense>
+            ) : null}
+          </>
         ) : null}
       </div>
     </section>

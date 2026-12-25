@@ -22,6 +22,8 @@ export interface WorkspaceGitCommitGraphProps {
   /** Optional external control to open expanded modal (e.g. triggered from card headerAction). */
   externalModalOpen?: boolean;
   onExternalModalOpenChange?: (open: boolean) => void;
+  /** When provided, delegates modal opening to the parent (so modal stays mounted even when card collapses). */
+  onOpenExpandedModal?: (options?: { selectedSha?: string; initialCommits?: GitCommitRecord[] }) => void;
 }
 
 export interface CompactRefBadge {
@@ -67,6 +69,7 @@ export function WorkspaceGitCommitGraph({
   embedded = false,
   externalModalOpen,
   onExternalModalOpenChange,
+  onOpenExpandedModal,
 }: WorkspaceGitCommitGraphProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(embedded);
@@ -78,10 +81,11 @@ export function WorkspaceGitCommitGraph({
   const [selectedShaForModal, setSelectedShaForModal] = useState<string | undefined>();
   const sentinelRef = useRef<HTMLLIElement>(null);
   const graphBodyRef = useRef<HTMLDivElement>(null);
-  const loadingRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+  const requestIdRef = useRef(0);
 
   const isControlled = externalModalOpen !== undefined;
-  const modalOpen = isControlled ? externalModalOpen : internalModalOpen;
+  const modalOpen = onOpenExpandedModal ? false : isControlled ? externalModalOpen : internalModalOpen;
 
   const setModalOpen = useCallback(
     (open: boolean) => {
@@ -96,10 +100,17 @@ export function WorkspaceGitCommitGraph({
 
   const openModal = useCallback(
     (sha?: string) => {
+      if (onOpenExpandedModal) {
+        onOpenExpandedModal({
+          ...(sha !== undefined && { selectedSha: sha }),
+          initialCommits: commits,
+        });
+        return;
+      }
       setSelectedShaForModal(sha);
       setModalOpen(true);
     },
-    [setModalOpen],
+    [commits, onOpenExpandedModal, setModalOpen],
   );
 
   const compactConfig = useMemo(() => resolveGitGraphMetrics("metro", "compact"), []);
@@ -108,10 +119,16 @@ export function WorkspaceGitCommitGraph({
 
   const loadPage = useCallback(
     async (skip: number, replace: boolean) => {
-      if (!window.eco?.listGitCommits || loadingRef.current) {
+      if (!window.eco?.listGitCommits) {
         return;
       }
-      loadingRef.current = true;
+      if (!replace && loadingMoreRef.current) {
+        return;
+      }
+      const requestId = replace ? ++requestIdRef.current : requestIdRef.current;
+      if (!replace) {
+        loadingMoreRef.current = true;
+      }
       setLoading(true);
       setError(undefined);
       try {
@@ -121,12 +138,21 @@ export function WorkspaceGitCommitGraph({
           limit: COMPACT_PAGE_SIZE,
           all: true,
         });
+        if (requestId !== requestIdRef.current) {
+          return;
+        }
         setCommits((current) => {
           const next = replace ? result.commits : [...current, ...result.commits];
           return next.slice(0, MAX_COMPACT_COMMITS);
         });
-        setHasMore(result.hasMore && (replace ? result.commits.length : skip + result.commits.length) < MAX_COMPACT_COMMITS);
+        setHasMore(
+          result.hasMore &&
+            (replace ? result.commits.length : skip + result.commits.length) < MAX_COMPACT_COMMITS,
+        );
       } catch (loadError) {
+        if (requestId !== requestIdRef.current) {
+          return;
+        }
         const message = loadError instanceof Error ? loadError.message : t("workspaceGit.historyLoadFailed");
         setError(message);
         if (replace) {
@@ -134,8 +160,12 @@ export function WorkspaceGitCommitGraph({
           setHasMore(false);
         }
       } finally {
-        loadingRef.current = false;
-        setLoading(false);
+        if (!replace) {
+          loadingMoreRef.current = false;
+        }
+        if (requestId === requestIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [t, workspacePath],
@@ -200,7 +230,7 @@ export function WorkspaceGitCommitGraph({
 
   const graphBody = (
     <div ref={graphBodyRef} className="thread-info-workspace-git-graph-body">
-      {embedded && !onExternalModalOpenChange ? (
+      {embedded && !onExternalModalOpenChange && !onOpenExpandedModal ? (
         <div className="git-graph-compact-header-row">{expandButton}</div>
       ) : null}
       {error ? <p className="thread-info-workspace-git-graph-error">{error}</p> : null}

@@ -211,7 +211,7 @@ export function computeGitGraphLayout<T extends GitGraphCommitInput>(
     const passThroughLanes: GitGraphLaneSegment[] = [];
     for (let i = 0; i < activeLanes.length; i += 1) {
       const entry = activeLanes[i];
-      if (i !== commitLane && entry !== null && !matchingLanes.includes(i)) {
+      if (i !== commitLane && entry != null && !matchingLanes.includes(i)) {
         passThroughLanes.push({ lane: i, colorIndex: entry.colorIndex });
       }
     }
@@ -471,7 +471,7 @@ export function buildGitGraphRowGeometry(
     cy,
     r: config.dotRadius,
     fill: config.colors[row.colorIndex % config.colors.length] ?? "#888888",
-    stroke: config.useNeutralLines ? "currentColor" : "var(--bg-surface, #ffffff)",
+    stroke: config.useNeutralLines ? "currentColor" : "var(--bg-elevated, #ffffff)",
     strokeWidth: config.useNeutralLines ? 1.8 : 1.5,
     isHead: row.isHead,
     isMerge: row.isMergeCommit,
