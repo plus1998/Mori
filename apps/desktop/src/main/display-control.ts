@@ -112,7 +112,7 @@ export class DisplayControl {
     if (this.platform === "darwin" || this.platform === "win32") {
       try {
         const api = this.getBrightness();
-        powerControlAvailable = this.platform === "darwin" && typeof api.setDisplayEnabled === "function";
+        powerControlAvailable = typeof api.setDisplayEnabled === "function";
         const online = await api.displays();
         this.loadDisabledDisplays(new Set(online.map((d) => d.key)));
         const onlineKeys = new Set(online.map((d) => d.key));
@@ -239,7 +239,7 @@ export class DisplayControl {
       this.disabledDisplays.set(displayKey, { display: target, order: index });
       this.persistDisabledDisplays();
       try {
-        await api.setDisplayEnabled(target.id, false);
+        await api.setDisplayEnabled(target.id, false, target.key);
       } catch (error) {
         this.disabledDisplays.delete(displayKey);
         this.persistDisabledDisplays();
@@ -253,7 +253,7 @@ export class DisplayControl {
     }
     const record = this.disabledDisplays.get(displayKey);
     if (!record) throw new Error(`Display is not disabled by Mori: ${displayKey}`);
-    await api.setDisplayEnabled(record.display.id, true);
+    await api.setDisplayEnabled(record.display.id, true, record.display.key);
     this.disabledDisplays.delete(displayKey);
     this.persistDisabledDisplays();
     const dimmedRecord = this.dimmedDisplays.get(displayKey);
@@ -299,7 +299,7 @@ export class DisplayControl {
     for (const [key, record] of Array.from(this.disabledDisplays)) {
       try {
         const online = await api.displays();
-        if (!online.some((d) => d.key === key)) await api.setDisplayEnabled(record.display.id, true);
+        if (!online.some((d) => d.key === key)) await api.setDisplayEnabled(record.display.id, true, record.display.key);
         this.disabledDisplays.delete(key);
       } catch (error) {
         errors.push(String(error));

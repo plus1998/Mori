@@ -51,7 +51,11 @@ interface WindowsMonitor {
 }
 
 export interface DisplayWorker {
-  request(operation: "list" | "get" | "set", key?: string, value?: number): Promise<unknown>;
+  request(
+    operation: "list" | "get" | "set" | "setEnabled" | "isOnline",
+    key?: string,
+    value?: number | boolean,
+  ): Promise<unknown>;
   dispose(): void;
 }
 
@@ -119,7 +123,11 @@ export class WindowsDisplayWorker implements DisplayWorker {
     return child;
   }
 
-  async request(operation: "list" | "get" | "set", key?: string, value?: number): Promise<unknown> {
+  async request(
+    operation: "list" | "get" | "set" | "setEnabled" | "isOnline",
+    key?: string,
+    value?: number | boolean,
+  ): Promise<unknown> {
     if (this.pending) throw new Error("A Windows display operation is already running.");
     const child = this.start();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -132,7 +140,11 @@ export class WindowsDisplayWorker implements DisplayWorker {
           child.kill();
           reject(new Error(`Windows display ${operation} timed out. ${this.stderr}`));
         }, 15000);
-        child.stdin.write(`${JSON.stringify({ operation, key, value })}\n`);
+        const payload =
+          operation === "setEnabled"
+            ? { operation, key, enabled: Boolean(value) }
+            : { operation, key, value };
+        child.stdin.write(`${JSON.stringify(payload)}\n`);
       });
     } finally {
       if (timer) clearTimeout(timer);
@@ -185,6 +197,12 @@ export function createWindowsBrightnessApi(
     async set(id, levels: DisplayLevels) {
       if (levels.method !== "backlight") throw new Error("Windows software dimming is not supported.");
       await worker.request("set", keyForId(id), levels.value);
+    },
+    async setDisplayEnabled(id: number, enabled: boolean, key?: string) {
+      await worker.request("setEnabled", key ?? keyForId(id), enabled);
+    },
+    async isDisplayOnline(id: number, key?: string) {
+      return Boolean(await worker.request("isOnline", key ?? keyForId(id)));
     },
     dispose: () => worker.dispose(),
   };
