@@ -2580,7 +2580,8 @@ export interface ThreadCompletionNotificationResult {
     | "thread_not_found"
     | "thread_not_completed"
     | "notification_content_unavailable"
-    | "preference_disabled";
+    | "preference_disabled"
+    | "multi_agents_sub_thread";
 }
 
 export type ThreadApprovalNotificationKind = "plan" | "bash";
@@ -2599,7 +2600,8 @@ export interface ThreadApprovalNotificationResult {
     | "thread_not_found"
     | "approval_not_pending"
     | "notification_content_unavailable"
-    | "preference_disabled";
+    | "preference_disabled"
+    | "multi_agents_sub_thread";
 }
 
 export interface ThreadClarificationNotificationRequest {
@@ -2616,7 +2618,8 @@ export interface ThreadClarificationNotificationResult {
     | "thread_not_found"
     | "clarification_not_pending"
     | "notification_content_unavailable"
-    | "preference_disabled";
+    | "preference_disabled"
+    | "multi_agents_sub_thread";
 }
 
 export interface ThreadStartRequest {

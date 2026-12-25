@@ -5,7 +5,11 @@ import { recommendAntigravityAccount } from "../src/main/recommended-account-res
 import { groupSidebarThreads } from "../src/renderer/multi-agents-sidebar";
 import { composerReferenceToken } from "../src/shared/composer-references";
 import type { ThreadSummary } from "../src/shared/ipc";
-import type { MultiAgentsConfig } from "../src/shared/multi-agents";
+import {
+  collectMultiAgentsMemberThreadIds,
+  isMultiAgentsMemberThread,
+  type MultiAgentsConfig,
+} from "../src/shared/multi-agents";
 import {
   appendApprovedPlanExecutionContext,
   parseThreadApprovePlanPayload,
@@ -785,4 +789,31 @@ test("prepared plan approval Multi-Agents prompt combines cleanly into Codex tur
   expect(turnPrompt).toContain("mori_context.spawn_conversation");
   expect(turnPrompt).toContain("<approved_plan version=\"1\" planId=\"plan_main_1\">");
   expect(turnPrompt).toContain("优先并行开发");
+});
+
+test("identifies Multi-Agents member sub-threads without matching source or ordinary linked threads", async () => {
+  const h = createHarness([thread("main"), thread("plain-child")]);
+  h.service.saveConfig(config());
+  const resolved = h.service.resolveReference("main", "pair", "拆分任务");
+  await h.service.tool("main", "multi_agents_start", {
+    configId: resolved.configId,
+    requestId: resolved.requestId,
+  });
+  const spawned = await h.service.prepareMemberSpawn("main", {
+    memberId: "a",
+    prompt: "实现 A",
+  });
+  h.threads.set(spawned.threadId, thread(spawned.threadId));
+  h.service.recordConversationLink("main", "plain-child");
+
+  expect(h.service.isMemberThread(spawned.threadId)).toBe(true);
+  expect(h.service.isMemberThread("main")).toBe(false);
+  expect(h.service.isMemberThread("plain-child")).toBe(false);
+  expect(h.service.isMemberThread("")).toBe(false);
+
+  const runs = h.service.snapshot().runs;
+  expect(isMultiAgentsMemberThread(runs, spawned.threadId)).toBe(true);
+  expect(isMultiAgentsMemberThread(runs, "main")).toBe(false);
+  expect(isMultiAgentsMemberThread(runs, "plain-child")).toBe(false);
+  expect([...collectMultiAgentsMemberThreadIds(runs)]).toEqual([spawned.threadId]);
 });

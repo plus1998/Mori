@@ -122,6 +122,32 @@ export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsTaskDisplayStatus, st
   blocked: "阻塞",
 };
 
+export function isMultiAgentsMemberThread(
+  runs: readonly Pick<MultiAgentsRun, "sourceThreadId" | "tasks">[],
+  threadId: string,
+): boolean {
+  if (!threadId) return false;
+  return runs.some(
+    (run) =>
+      run.sourceThreadId !== threadId &&
+      run.tasks.some((task) => task.threadId === threadId),
+  );
+}
+
+export function collectMultiAgentsMemberThreadIds(
+  runs: readonly Pick<MultiAgentsRun, "sourceThreadId" | "tasks">[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const run of runs) {
+    for (const task of run.tasks) {
+      if (task.threadId && task.threadId !== run.sourceThreadId) {
+        ids.add(task.threadId);
+      }
+    }
+  }
+  return ids;
+}
+
 export function resolveMultiAgentsTaskDisplayStatus(
   runStatus: MultiAgentsRun["status"],
   taskStatus: MultiAgentsTaskStatus,

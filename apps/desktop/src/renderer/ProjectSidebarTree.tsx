@@ -641,7 +641,7 @@ function ProjectSidebarTreeView({
                 const multiRun = multiAgentsSnapshot?.runs.find(run => run.sourceThreadId === thread.id);
                 const memberEntry = multiAgentsSnapshot?.runs
                   .flatMap(run => run.tasks.map(task => ({ run, task })))
-                  .find(({ task }) => task.threadId === thread.id);
+                  .find(({ run, task }) => task.threadId === thread.id && run.sourceThreadId !== thread.id);
                 const memberTaskStatus = memberEntry
                   ? resolveMultiAgentsTaskDisplayStatus(memberEntry.run.status, memberEntry.task.status)
                   : undefined;
@@ -655,7 +655,7 @@ function ProjectSidebarTreeView({
                 });
                 const executionError = execution?.error
                   ? t("planExecution.loadFailed", { detail: execution.error }) : undefined;
-                const isThreadUnread = unreadThreadIds.has(thread.id);
+                const isThreadUnread = !memberEntry && unreadThreadIds.has(thread.id);
                 const hasThreadStatusIndicator =
                   isThreadAwaitingApproval ||
                   isThreadBusy ||

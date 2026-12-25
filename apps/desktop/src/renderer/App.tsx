@@ -548,6 +548,7 @@ import {
 import { PackageScriptsDialog } from "./PackageScriptsDialog";
 import { PlanApprovalPanel } from "./PlanApprovalPanel";
 import { MultiAgentsSettingsPanel, useMultiAgentsSnapshot } from "./MultiAgentsPanel";
+import { collectMultiAgentsMemberThreadIds } from "../shared/multi-agents";
 import { PlanExecutionLinks } from "./PlanExecutionLinks";
 import { ProjectSidebarTree } from "./ProjectSidebarTree";
 import { ProjectTerminalSettingsDialog } from "./ProjectTerminalSettingsDialog";
@@ -755,6 +756,7 @@ const EXPECTED_NOTIFICATION_NOOP_REASONS = new Set([
   "notification_content_unavailable",
   "approval_not_pending",
   "clarification_not_pending",
+  "multi_agents_sub_thread",
 ]);
 
 function reportDesktopNotification(
@@ -1487,6 +1489,12 @@ function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("preferences");
   const [voiceSettingsTab, setVoiceSettingsTab] = useState<VoiceSettingsTab>("input");
   const multiAgents = useMultiAgentsSnapshot();
+  const multiAgentsSubThreadIds = useMemo(
+    () => collectMultiAgentsMemberThreadIds(multiAgents.snapshot.runs),
+    [multiAgents.snapshot.runs],
+  );
+  const multiAgentsSubThreadIdsRef = useRef(multiAgentsSubThreadIds);
+  multiAgentsSubThreadIdsRef.current = multiAgentsSubThreadIds;
   const [settingsSearch, setSettingsSearch] = useState("");
   const [aboutMoriLocation, setAboutMoriLocation] = useState<AboutMoriLocation>();
   const openAboutMori = useCallback((location?: AboutMoriLocation) => {
@@ -2987,6 +2995,26 @@ function App() {
   }, [sidebarAttentionDismissals.dismissEntry]);
 
   useEffect(() => {
+    if (multiAgentsSubThreadIds.size === 0) return;
+    setUnreadThreadIds((current) => {
+      let hasSubThread = false;
+      for (const threadId of current) {
+        if (multiAgentsSubThreadIds.has(threadId)) {
+          hasSubThread = true;
+          break;
+        }
+      }
+      if (!hasSubThread) return current;
+      const next = new Set(current);
+      for (const threadId of multiAgentsSubThreadIds) {
+        next.delete(threadId);
+      }
+      window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
+      return next;
+    });
+  }, [multiAgentsSubThreadIds]);
+
+  useEffect(() => {
     if (moriOpen || !document.hasFocus()) return;
     const id = selectedThreadIdRef.current;
     if (!id) return;
@@ -3171,6 +3199,7 @@ function App() {
       refreshPending: refreshPendingClarificationForThread,
       notify: (threadId, toolUseId) => {
         ensureThreadListed(threadId);
+        if (multiAgentsSubThreadIdsRef.current.has(threadId)) return;
         reportDesktopNotification(
           eco.showThreadClarificationNotification({
             threadId,
@@ -3454,7 +3483,11 @@ function App() {
         );
       }
 
-      if (event.type === "plan_approval.requested" || event.type === "thread.plan_cleared") {
+      const isMultiAgentsSubThread = multiAgentsSubThreadIdsRef.current.has(event.threadId);
+      if (
+        !isMultiAgentsSubThread &&
+        (event.type === "plan_approval.requested" || event.type === "thread.plan_cleared")
+      ) {
         revealSidebarAttention(`plan:${event.threadId}`);
       }
       if (event.type === "thread.plan_cleared") {
@@ -3464,32 +3497,34 @@ function App() {
           void fetchApprovedPlanForThread(event.threadId);
         }
       } else if (event.type === "thread.completed") {
-        revealSidebarAttention(`completed:${event.threadId}`);
         clearPendingPlanForThread(event.threadId);
-        const activelyViewed = isThreadActivelyViewed(
-          moriOpenRef.current ? undefined : selectedThreadIdRef.current,
-          event.threadId,
-          document.hasFocus(),
-        );
-        if (!activelyViewed) {
-          setUnreadThreadIds((current) => {
-            if (current.has(event.threadId)) {
-              return current;
-            }
-            const next = new Set(current);
-            next.add(event.threadId);
-            window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
-            return next;
-          });
+        if (!isMultiAgentsSubThread) {
+          revealSidebarAttention(`completed:${event.threadId}`);
+          const activelyViewed = isThreadActivelyViewed(
+            moriOpenRef.current ? undefined : selectedThreadIdRef.current,
+            event.threadId,
+            document.hasFocus(),
+          );
+          if (!activelyViewed) {
+            setUnreadThreadIds((current) => {
+              if (current.has(event.threadId)) {
+                return current;
+              }
+              const next = new Set(current);
+              next.add(event.threadId);
+              window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
+              return next;
+            });
+          }
+          // Main process re-checks app preferences + OS permission before calling Electron Notification.
+          reportDesktopNotification(
+            window.eco!.showThreadCompletionNotification({
+              threadId: event.threadId,
+              threadSelected: !moriOpenRef.current && selectedThreadIdRef.current === event.threadId,
+            }),
+            "task completion",
+          );
         }
-        // Main process re-checks app preferences + OS permission before calling Electron Notification.
-        reportDesktopNotification(
-          window.eco!.showThreadCompletionNotification({
-            threadId: event.threadId,
-            threadSelected: !moriOpenRef.current && selectedThreadIdRef.current === event.threadId,
-          }),
-          "task completion",
-        );
       }
 
       if (event.plan && event.threadId) {
@@ -3554,7 +3589,7 @@ function App() {
           : event.type === "bash_approval.requested"
             ? "bash"
             : undefined;
-      if (approvalNotificationKind) {
+      if (approvalNotificationKind && !isMultiAgentsSubThread) {
         reportDesktopNotification(
           window.eco!.showThreadApprovalNotification({
             threadId: event.threadId,
@@ -4949,6 +4984,7 @@ function App() {
           pendingPlansByThread,
           pendingBashApprovalsByThread: activePendingBashApprovalsByThread,
           pendingClarificationsByThread,
+          excludedThreadIds: multiAgentsSubThreadIds,
         }),
         sidebarAttentionDismissals.dismissed,
       ),
@@ -4958,6 +4994,7 @@ function App() {
       pendingPlansByThread,
       activePendingBashApprovalsByThread,
       pendingClarificationsByThread,
+      multiAgentsSubThreadIds,
       sidebarAttentionDismissals.dismissed,
     ],
   );

@@ -8130,13 +8130,17 @@ function emitThreadNotificationDismissedToMain(notice: MoriAssistantNotice): voi
 function evaluateDesktopNotificationDelivery(
   kind: "completion" | "approval" | "question",
   threadSelected: boolean,
-): { ok: true } | { ok: false; reason: "unsupported" | "preference_disabled" } {
+  threadId?: string,
+): { ok: true } | { ok: false; reason: "unsupported" | "preference_disabled" | "multi_agents_sub_thread" } {
   return evaluateDesktopNotificationPolicy(
     kind,
     threadSelected,
     Notification.isSupported(),
     notificationSettingsStore.get(),
     getMainWindow(),
+    {
+      isMultiAgentsSubThread: Boolean(threadId && multiAgentsService?.isMemberThread(threadId)),
+    },
   );
 }
 
@@ -9691,7 +9695,7 @@ async function registerIpcHandlers(): Promise<void> {
     ) {
       return { shown: false, reason: "invalid_request" } as const;
     }
-    const gate = evaluateDesktopNotificationDelivery("completion", payload.threadSelected);
+    const gate = evaluateDesktopNotificationDelivery("completion", payload.threadSelected, payload.threadId);
     if (!gate.ok) {
       return { shown: false, reason: gate.reason } as const;
     }
@@ -9717,7 +9721,7 @@ async function registerIpcHandlers(): Promise<void> {
 
     // Reading the SDK session above yields to the event loop. The user may have
     // returned to the window or changed preferences while it was loading.
-    const deliveryGate = evaluateDesktopNotificationDelivery("completion", payload.threadSelected);
+    const deliveryGate = evaluateDesktopNotificationDelivery("completion", payload.threadSelected, thread.id);
     if (!deliveryGate.ok) {
       return { shown: false, reason: deliveryGate.reason } as const;
     }
@@ -9736,7 +9740,7 @@ async function registerIpcHandlers(): Promise<void> {
     ) {
       return { shown: false, reason: "invalid_request" } as const;
     }
-    const gate = evaluateDesktopNotificationDelivery("approval", payload.threadSelected);
+    const gate = evaluateDesktopNotificationDelivery("approval", payload.threadSelected, payload.threadId);
     if (!gate.ok) {
       return { shown: false, reason: gate.reason } as const;
     }
@@ -9788,7 +9792,7 @@ async function registerIpcHandlers(): Promise<void> {
     ) {
       return { shown: false, reason: "invalid_request" } as const;
     }
-    const gate = evaluateDesktopNotificationDelivery("question", payload.threadSelected);
+    const gate = evaluateDesktopNotificationDelivery("question", payload.threadSelected, payload.threadId);
     if (!gate.ok) {
       return { shown: false, reason: gate.reason } as const;
     }
@@ -20714,11 +20718,7 @@ function maybeScheduleCodexComposerPrediction(input: {
     return;
   }
   if (schedulingService?.store.isScheduledTaskThread(input.ecoThreadId)) return;
-  if (
-    multiAgentsService
-      ?.forThread(input.ecoThreadId)
-      .some((run) => run.tasks.some((task) => task.threadId === input.ecoThreadId))
-  ) {
+  if (multiAgentsService?.isMemberThread(input.ecoThreadId)) {
     return;
   }
   if (codexThreadMap.getCodexThreadId(input.ecoThreadId) !== input.codexThreadId) return;

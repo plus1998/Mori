@@ -5,12 +5,13 @@ import { isAntigravityIndividualQuotaError } from "@eco/runtime";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import { COMPOSER_REFERENCE_PATTERN, parseComposerReference, type ComposerReference } from "../shared/composer-references";
 import type { ThreadPendingPlan, ThreadSummary } from "../shared/ipc";
-import type {
-  MultiAgentsConfig,
-  MultiAgentsMember,
-  MultiAgentsRun,
-  MultiAgentsTask,
-  MultiAgentsTaskStatus,
+import {
+  isMultiAgentsMemberThread,
+  type MultiAgentsConfig,
+  type MultiAgentsMember,
+  type MultiAgentsRun,
+  type MultiAgentsTask,
+  type MultiAgentsTaskStatus,
 } from "../shared/multi-agents";
 import { isThreadRuntimeConfig, type ThreadRuntimeConfig } from "../shared/thread-runtime-config";
 import { coreSupportsMidTurnFollowUp } from "../shared/thread-follow-up-core";
@@ -483,6 +484,11 @@ export class MultiAgentsService {
     return this.runs().filter(
       (run) => run.sourceThreadId === id || run.tasks.some((task) => task.threadId === id),
     );
+  }
+
+  isMemberThread(id: string): boolean {
+    if (!id) return false;
+    return isMultiAgentsMemberThread(this.runs(), id);
   }
 
   async memberAttemptStarted(threadId: string, attemptId: string): Promise<void> {

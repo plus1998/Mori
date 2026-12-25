@@ -339,3 +339,33 @@ test("invalid or unavailable ignore storage reports a failure", () => {
     ),
   ).toThrow("quota exceeded");
 });
+
+test("excludes Multi-Agents sub-threads from all sidebar attention kinds while keeping main threads", () => {
+  const items = buildSidebarAttentionItems({
+    threads: [
+      thread({ id: "main", title: "主会话", status: "completed", updatedAt: "2026-01-05T00:00:00.000Z" }),
+      thread({ id: "sub-done", title: "子会话完成", status: "completed", updatedAt: "2026-01-04T00:00:00.000Z" }),
+      thread({ id: "sub-plan", title: "子会话计划", status: "awaiting_plan", updatedAt: "2026-01-03T00:00:00.000Z" }),
+      thread({ id: "sub-await", title: "子会话等待", status: "awaiting_plan", updatedAt: "2026-01-02T00:00:00.000Z" }),
+      thread({ id: "sub-bash", title: "子会话命令", status: "running", updatedAt: "2026-01-01T12:00:00.000Z" }),
+      thread({ id: "sub-ask", title: "子会话提问", status: "running", updatedAt: "2026-01-01T10:00:00.000Z" }),
+    ],
+    unreadThreadIds: new Set(["main", "sub-done"]),
+    pendingPlansByThread: {
+      "sub-plan": plan({ threadId: "sub-plan" }),
+    },
+    pendingBashApprovalsByThread: {
+      "sub-bash": bash({ threadId: "sub-bash", toolUseId: "bash-1" }),
+    },
+    pendingClarificationsByThread: {
+      "sub-ask": {
+        threadId: "sub-ask",
+        toolUseId: "ask-1",
+        questions: [{ question: "需要确认吗？", options: [] }],
+      },
+    },
+    excludedThreadIds: new Set(["sub-done", "sub-plan", "sub-await", "sub-bash", "sub-ask"]),
+  });
+
+  expect(items.map((item) => item.id)).toEqual(["completed:main"]);
+});
