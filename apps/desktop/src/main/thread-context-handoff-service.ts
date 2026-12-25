@@ -214,7 +214,9 @@ export class ThreadContextHandoffService {
       minSeq: number,
     ) => {
       const removedCount = source.messages.length - filteredMessages.length;
-      if (removedCount === 0) return rawLatestSeq;
+      // The source query already excludes queued current-turn IDs, so they may never
+      // reach prepareMessages. Keep their acceptance out of the reported coverage.
+      if (removedCount === 0 && !excludedMessageIdSet) return rawLatestSeq;
       let maxSeq = minSeq;
       for (const message of filteredMessages) {
         if (message.createdSeq > maxSeq) maxSeq = message.createdSeq;

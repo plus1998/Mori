@@ -16,6 +16,7 @@ import {
   escapeHistoricalSlashCommands,
   isLeadingSlashCommand,
 } from "../src/main/context-handoff-builder";
+import { finalizeAcceptedConversationV2Messages } from "../src/main/conversation-v2-accepted-finalization";
 import { ConversationStore } from "../src/main/conversation-store";
 import { decideAcpResume } from "../src/main/acp-runtime-run";
 import {
@@ -36,6 +37,16 @@ function makeStore(): { db: DatabaseSync; store: ConversationStore } {
   const store = new ConversationStore(db, { freshStorageMode: "v2_only" });
   store.initialize();
   return { db, store };
+}
+
+async function confirmDelivery(store: ConversationStore, conversationId: string, messageId: string) {
+  await finalizeAcceptedConversationV2Messages({
+    store: store.conversationV2(),
+    conversationId,
+    messageIds: [messageId],
+    resolveAttachments: async attachments => [...attachments],
+    createPreviews: attachments => attachments.map((attachment, index) => ({ ...attachment, id: String(index), data: "preview-only" })),
+  });
 }
 
 describe("context-handoff-builder", () => {
@@ -183,11 +194,18 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       store.saveSdkSession("thr_switch", "claude_sess_1", cwd);
       const v2 = store.conversationV2();
-      v2.sendMessage({
+      const initial = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_switch",
         clientCommandId: "cmd_1",
         text: "Initial task",
+      });
+      await confirmDelivery(store, "thr_switch", initial.messageId);
+      const queued = v2.sendMessage({
+        principalId: "desktop", conversationId: "thr_switch", clientCommandId: "later", text: "Only after delivery",
+      });
+      const followUp = store.enqueueThreadFollowUp({
+        threadId: "thr_switch", prompt: "Only after delivery", conversationMessageId: queued.messageId,
       });
       const seqAfterClaude = v2.latestStreamSeq("thr_switch");
 
@@ -240,6 +258,9 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       expect(prep.kind).toBe("ready");
       if (prep.kind === "ready") {
+        expect(prep.prepared.built.inlineText).toContain("Initial task");
+        expect(prep.prepared.built.inlineText).not.toContain("Only after delivery");
+        expect(JSON.stringify(prep.prepared.built.codexInjectItems)).not.toContain("Only after delivery");
         store.saveThreadCoreSession({
           threadId: "thr_switch",
           coreKind: "codex",
@@ -273,11 +294,28 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       }
 
       // Add a Codex-era message
-      v2.sendMessage({
+      const work = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_switch",
         clientCommandId: "cmd_2",
         text: "Codex work message",
+      });
+      await confirmDelivery(store, "thr_switch", work.messageId);
+      expect(store.getThreadFollowUp("thr_switch", followUp.id)?.status).toBe("queued");
+      const claimed = store.claimQueuedThreadFollowUps("thr_switch", {
+        deliveryMode: "resume", deliveryBoundary: "safe_boundary",
+      });
+      expect(claimed.map(row => row.conversationMessageId)).toEqual([queued.messageId]);
+      await confirmDelivery(store, "thr_switch", queued.messageId);
+      const deliveredSeq = v2.latestStreamSeq("thr_switch");
+      v2.appendRuntime({
+        conversationId: "thr_switch", eventId: "later_target", type: "message.history_targeted",
+        occurredAt: now, messageId: queued.messageId,
+        payload: { historyTarget: { activityLineId: "sdk:later" } },
+      });
+      expect(v2.readHandoffSourceItems("thr_switch", deliveredSeq).messages).toEqual([]);
+      v2.sendMessage({
+        principalId: "desktop", conversationId: "thr_switch", clientCommandId: "waiting", text: "Still waiting",
       });
       const seqAfterCodex = v2.latestStreamSeq("thr_switch");
 
@@ -312,6 +350,9 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       expect(deltaPrep.kind).toBe("ready");
       if (deltaPrep.kind === "ready") {
+        expect(deltaPrep.prepared.built.selectedItems.map(item => item.text)).toEqual([
+          "Codex work message", "Only after delivery",
+        ]);
         expect(deltaPrep.prepared.built.strategy).toBe("delta");
         expect(deltaPrep.prepared.built.inlineText).toContain("Codex work message");
         expect(deltaPrep.prepared.built.inlineText).not.toContain("Initial task");
@@ -377,6 +418,12 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
           { ...original, data: "preview-only" },
           { mediaType: "image/png", contentRef: "sha256:" + "b".repeat(64) },
         ],
+      });
+      await confirmDelivery(store, "thr_agy_switch", previous.messageId);
+      const pendingImage = await imageStore.persistImageBytes(Buffer.from("queued"), "image/png");
+      const pending = v2.sendMessage({
+        principalId: "desktop", conversationId: "thr_agy_switch", clientCommandId: "agy_pending",
+        text: "Waiting for later", attachments: [pendingImage],
       });
       const seqA = v2.latestStreamSeq("thr_agy_switch");
       // Simulate Account A finishing a turn without accountLabel cached on last_executed_binding
@@ -460,6 +507,9 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       if (prep.kind === "ready") {
         expect(prep.prepared.inlinePrompt("continue")).toContain(original.path);
         expect(prep.prepared.built.inlineText).toContain(previous.messageId);
+        expect(JSON.stringify(prep.prepared.built)).not.toContain(pending.messageId);
+        expect(JSON.stringify(prep.prepared.built)).not.toContain(pendingImage.path);
+        expect(v2.getMessage("thr_agy_switch", pending.messageId)?.status).toBe("queued");
         expect(JSON.stringify(prep.prepared.built.codexInjectItems)).toContain(original.path);
         expect(prep.prepared.built.inlineText).toContain("image 2 original unavailable");
         expect(prep.prepared.built.inlineText).not.toContain(accepted.messageId);
@@ -567,12 +617,13 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         },
       });
       const v2 = store.conversationV2();
-      v2.sendMessage({
+      const previous = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_failed_agy",
         clientCommandId: "cmd_old_1",
         text: "页面内点击图片会触发下载",
       });
+      await confirmDelivery(store, "thr_failed_agy", previous.messageId);
       const seqBeforeSwitch = v2.latestStreamSeq("thr_failed_agy");
 
       const switched = store.switchThreadHarness({
@@ -1077,12 +1128,13 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         message: "",
       });
       const v2 = store.conversationV2();
-      v2.sendMessage({
+      const first = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_hydrate_labels",
         clientCommandId: "cmd_h1",
         text: "first turn",
       });
+      await confirmDelivery(store, "thr_hydrate_labels", first.messageId);
 
       const service = new ThreadContextHandoffService({
         conversationStore: store,

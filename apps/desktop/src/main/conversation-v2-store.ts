@@ -3432,26 +3432,40 @@ export class ConversationV2Store {
         return { latestSeq: 0, messages: [], tools: [] };
       }
       const stream = this.requireExistingStream(conversationId);
+      // A follow-up can be accepted before the target binding's cursor and delivered after it.
+      // Use the first successful finalization for handoff ordering. version_seq alone also
+      // advances on history-target metadata changes, which must not replay a delivered prompt.
       const messageRows = this.db
         .prepare(
-          `SELECT message_id, run_id, role, channel, body, status, created_seq, occurred_at,
+          `SELECT message_id, run_id, role, channel, body, status, occurred_at,
+                  CASE WHEN role = 'user' AND status = 'final' AND version_seq > created_seq THEN
+                    COALESCE((
+                      SELECT e.seq FROM conversation_events_v2 e
+                      WHERE e.conversation_id = m.conversation_id AND e.message_id = m.message_id
+                        AND e.type = 'message.finalized'
+                        AND COALESCE(json_extract(e.payload_json, '$.status'), 'final') = 'final'
+                      ORDER BY e.seq LIMIT 1
+                    ), created_seq)
+                  ELSE created_seq END AS handoff_seq,
                   CASE WHEN role = 'user' AND attachments_json IS NOT NULL THEN (
                     SELECT json_group_array(json_object(
                       'mediaType', json_extract(value, '$.mediaType'),
                       'contentRef', json_extract(value, '$.contentRef')
                     )) FROM json_each(attachments_json) WHERE type = 'object'
                   ) END AS images_json
-           FROM conversation_messages_v2
+           FROM conversation_messages_v2 m
            WHERE conversation_id = ?
              AND is_deleted = 0
-             AND created_seq > ?
+             AND (role <> 'user' OR status <> 'queued')
+             AND version_seq > ?
+             AND handoff_seq > ?
              AND (
                (role IN ('user', 'assistant') AND channel IN ('answer', 'commentary'))
                OR (role = 'system' AND channel = 'system')
              )
-           ORDER BY created_seq ASC, message_id ASC`,
+           ORDER BY handoff_seq ASC, message_id ASC`,
         )
-        .all(conversationId, afterSeq) as Array<{
+        .all(conversationId, afterSeq, afterSeq) as Array<{
         message_id: string;
         run_id: string | null;
         role: "user" | "assistant" | "system";
@@ -3459,7 +3473,7 @@ export class ConversationV2Store {
         body: string;
         images_json: string | null;
         status: string;
-        created_seq: number;
+        handoff_seq: number;
         occurred_at: string | null;
       }>;
       const toolRows = this.db
@@ -3490,7 +3504,7 @@ export class ConversationV2Store {
           body: row.body,
           images: row.images_json ? requiredArray(parseJson(row.images_json), "handoff.images") : [],
           status: row.status,
-          createdSeq: row.created_seq,
+          createdSeq: row.handoff_seq,
           ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
         })),
         tools: toolRows.map((row) => ({
