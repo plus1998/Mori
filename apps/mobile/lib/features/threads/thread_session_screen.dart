@@ -1021,7 +1021,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
     if (host == null ||
         workspace.isEmpty ||
-        !const {'codex', 'claude', 'pi'}.contains(_coreKind)) {
+        !supportsDraftSubagentCoreKind(_coreKind)) {
       _clearSubagentDraft();
       return null;
     }
@@ -1527,38 +1527,13 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
     setState(() => _starting = true);
     try {
-      var sendRuntimeConfig = downgradeApprovalDependentFeatures(
-        await ref.read(
-          newThreadComposerRuntimeConfigProvider((
-            runtimeConfig: runtimeConfig,
-            workspacePath: workspacePath,
-          )).future,
-        ),
+      final sendRuntimeConfig = await resolveNewThreadSendRuntimeConfig(
+        ref,
+        runtimeConfig: runtimeConfig,
+        workspacePath: workspacePath,
+        coreKind: coreKind,
+        acpAgentId: coreKind == 'acp' ? _acpAgentId : null,
       );
-      if (_coreKind == 'acp' &&
-          _acpAgentId == 'antigravity' &&
-          (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true)) {
-        final accountId = sendRuntimeConfig.antigravityAccountId?.trim() ?? '';
-        if (accountId.isNotEmpty) {
-          final models =
-              ref
-                  .read(
-                    antigravityAccountCatalogProvider((
-                      accountId: accountId,
-                      modelId: null,
-                    )),
-                  )
-                  .valueOrNull
-                  ?.models ??
-              const <AcpModelOption>[];
-          final resolved = resolveAcpSelectedModel(models, null);
-          if (resolved.id != null) {
-            sendRuntimeConfig = sendRuntimeConfig.copyWith(
-              antigravityModelId: resolved.id,
-            );
-          }
-        }
-      }
       if (sendRuntimeConfig.bashReviewMode != runtimeConfig.bashReviewMode) {
         ref.read(runtimeConfigProvider.notifier).state = sendRuntimeConfig;
         if (mounted) {

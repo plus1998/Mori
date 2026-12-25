@@ -418,7 +418,9 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
               onChanged: widget.onChanged,
               workspacePath: widget.workspacePath,
               category: category,
-              subagentDraft: widget.subagentDraft,
+              subagentDraft: supportsDraftSubagentCoreKind(widget.coreKind)
+                  ? widget.subagentDraft
+                  : null,
               coreKind: widget.coreKind,
             ),
           ),

@@ -27,6 +27,7 @@ import '../../core/widgets/composer_prompt_editing_controller.dart';
 import 'composer_controls.dart';
 import 'composer_reference_picker.dart';
 import 'composer_plus_menu.dart';
+import 'composer_runtime_config_provider.dart';
 import 'composer_toolbar_icon.dart';
 import 'ios_composer_send_button.dart';
 import '../threads/thread_providers.dart';
@@ -116,6 +117,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
   ComposerPlusMenuRoute? _plusMenuRoute;
   bool _speechBusy = false;
   bool _speechFinishing = false;
+  bool _scheduling = false;
   bool _discardSpeechResult = false;
   double _speechAudioLevel = 0;
   StreamSubscription<double>? _speechLevelSubscription;
@@ -271,9 +273,84 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     final images = List<PromptImageAttachment>.of(widget.attachments);
     final isNew = widget.threadId.isEmpty;
     final threadId = isNew ? 'thr_${const Uuid().v4()}' : widget.threadId;
-    final scope = isNew ? widget.subagentDraft : null;
-    final selection = scope?.selection;
+    final coreKind = widget.coreKind;
+    final acpAgentId = widget.acpAgentId;
+    final workspacePath = widget.workspacePath;
+    final runtimeConfig = widget.runtimeConfig;
+    final isNewAntigravity = _isNewAntigravity;
+    final scope = isNew && supportsDraftSubagentCoreKind(coreKind)
+        ? widget.subagentDraft
+        : null;
+    final desktopId = ref.read(desktopRpcProvider)?.desktopDeviceId;
+    final selection =
+        scope != null &&
+            scope.isActive &&
+            scope.coreKind == coreKind &&
+            scope.workspacePath == workspacePath &&
+            scope.hostId == desktopId
+        ? scope.selection
+        : null;
     _focusNode.unfocus();
+    ThreadRuntimeConfigInput? effectiveConfig;
+    if (isNew) {
+      if (isNewAntigravity && !_hasAntigravityAccount) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(context.l10n.composerMainModelPickerSelectAccount),
+          ),
+        );
+        return;
+      }
+      setState(() => _scheduling = true);
+      try {
+        final resolved = await resolveNewThreadSendRuntimeConfig(
+          ref,
+          runtimeConfig: runtimeConfig,
+          workspacePath: workspacePath,
+          coreKind: coreKind!,
+          acpAgentId: acpAgentId,
+        );
+        if (!mounted ||
+            widget.threadId.isNotEmpty ||
+            widget.coreKind != coreKind ||
+            widget.acpAgentId != acpAgentId ||
+            widget.workspacePath != workspacePath ||
+            (selection != null &&
+                (!scope!.isActive ||
+                    !identical(widget.subagentDraft, scope) ||
+                    scope.hostId !=
+                        ref.read(desktopRpcProvider)?.desktopDeviceId))) {
+          return;
+        }
+        if (isNewAntigravity &&
+            (resolved.antigravityAccountId?.trim().isEmpty ?? true)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(context.l10n.composerMainModelPickerSelectAccount),
+            ),
+          );
+          return;
+        }
+        if (resolved.bashReviewMode != runtimeConfig.bashReviewMode) {
+          widget.onRuntimeConfigChanged(resolved);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(context.l10n.auxiliaryModelAutoReviewFallback),
+            ),
+          );
+        }
+        effectiveConfig = resolved;
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(localizedAppError(error, context.l10n))),
+          );
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _scheduling = false);
+      }
+    }
     final editor = showScheduleEditor(
       context,
       threadId: threadId,
@@ -288,9 +365,9 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                 scope.hostId == ref.read(desktopRpcProvider)?.desktopDeviceId,
       newThread: isNew
           ? ScheduledMessageNewThread(
-              workspacePath: widget.workspacePath,
-              coreKind: widget.coreKind!,
-              runtimeConfig: widget.runtimeConfig,
+              workspacePath: workspacePath,
+              coreKind: coreKind!,
+              runtimeConfig: effectiveConfig!,
               draftSubagents: selection,
             )
           : null,
@@ -302,14 +379,23 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     }
   }
 
+  bool get _isNewAntigravity =>
+      widget.threadId.isEmpty &&
+      widget.coreKind == 'acp' &&
+      widget.acpAgentId == 'antigravity';
+
+  bool get _hasAntigravityAccount =>
+      widget.runtimeConfig.antigravityAccountId?.trim().isNotEmpty == true;
+
   // Scheduling is independent of the active run; due messages join its queue.
   bool get _canSchedule =>
       !widget.sendBusy &&
-      widget.acpAgentId != 'antigravity' &&
+      !_scheduling &&
       (widget.threadId.isNotEmpty ||
           (widget.workspacePath.trim().isNotEmpty &&
               widget.coreKind != null &&
-              widget.onScheduledThreadCreated != null));
+              widget.onScheduledThreadCreated != null &&
+              (!_isNewAntigravity || _hasAntigravityAccount)));
 
   void _clearScheduledDraft(String draft, List<PromptImageAttachment> images) {
     if (!mounted ||
