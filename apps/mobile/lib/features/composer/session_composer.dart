@@ -168,7 +168,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       widget.controller.text.trim().isNotEmpty || widget.attachments.isNotEmpty;
 
   bool get _canSend {
-    if (widget.sendBusy) {
+    if (widget.sendBusy || _scheduling) {
       return false;
     }
     final modelSettings = ref.read(modelSettingsProvider).valueOrNull;
@@ -282,25 +282,27 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
         ? widget.subagentDraft
         : null;
     final desktopId = ref.read(desktopRpcProvider)?.desktopDeviceId;
-    final selection =
-        scope != null &&
-            scope.isActive &&
-            scope.coreKind == coreKind &&
-            scope.workspacePath == workspacePath &&
-            scope.hostId == desktopId
-        ? scope.selection
-        : null;
+    final selection = scope?.selection;
+    bool isCurrentDraft() =>
+        mounted &&
+        widget.threadId.isEmpty &&
+        widget.coreKind == coreKind &&
+        widget.acpAgentId == acpAgentId &&
+        widget.workspacePath == workspacePath &&
+        ref.read(desktopRpcProvider)?.desktopDeviceId == desktopId &&
+        (!isNewAntigravity ||
+            (widget.runtimeConfig.antigravityAccountId ==
+                    runtimeConfig.antigravityAccountId &&
+                widget.runtimeConfig.antigravityLoginGeneration ==
+                    runtimeConfig.antigravityLoginGeneration)) &&
+        (scope == null ||
+            (desktopId != null &&
+                scope.matches(desktopId, workspacePath, coreKind!) &&
+                identical(widget.subagentDraft, scope) &&
+                identical(scope.selection, selection)));
     _focusNode.unfocus();
     ThreadRuntimeConfigInput? effectiveConfig;
     if (isNew) {
-      if (isNewAntigravity && !_hasAntigravityAccount) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(context.l10n.composerMainModelPickerSelectAccount),
-          ),
-        );
-        return;
-      }
       setState(() => _scheduling = true);
       try {
         final resolved = await resolveNewThreadSendRuntimeConfig(
@@ -310,24 +312,14 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
           coreKind: coreKind!,
           acpAgentId: acpAgentId,
         );
-        if (!mounted ||
-            widget.threadId.isNotEmpty ||
-            widget.coreKind != coreKind ||
-            widget.acpAgentId != acpAgentId ||
-            widget.workspacePath != workspacePath ||
-            (selection != null &&
-                (!scope!.isActive ||
-                    !identical(widget.subagentDraft, scope) ||
-                    scope.hostId !=
-                        ref.read(desktopRpcProvider)?.desktopDeviceId))) {
-          return;
-        }
-        if (isNewAntigravity &&
-            (resolved.antigravityAccountId?.trim().isEmpty ?? true)) {
+        if (!mounted) return;
+        if (!isCurrentDraft() ||
+            widget.sendBusy ||
+            (isNewAntigravity &&
+                resolved.antigravityAccountId !=
+                    runtimeConfig.antigravityAccountId)) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(context.l10n.composerMainModelPickerSelectAccount),
-            ),
+            SnackBar(content: Text(context.l10n.composerSubagentDraftReview)),
           );
           return;
         }
@@ -356,13 +348,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       threadId: threadId,
       initialPrompt: draft,
       initialAttachments: images,
-      isCurrentLandingDraft: selection == null
-          ? null
-          : () =>
-                mounted &&
-                scope!.isActive &&
-                identical(widget.subagentDraft, scope) &&
-                scope.hostId == ref.read(desktopRpcProvider)?.desktopDeviceId,
+      isCurrentLandingDraft: isNew ? isCurrentDraft : null,
       newThread: isNew
           ? ScheduledMessageNewThread(
               workspacePath: workspacePath,

@@ -35,6 +35,7 @@ export function resolveComposerScheduledMessageEditor<TAttachment>(input: {
   coreKind: CoreKind;
   isAntigravity: boolean;
   antigravityAccountId: string | undefined;
+  antigravityLoginGeneration: string | undefined;
   grokModelSendIssue: string | undefined;
   resolveRuntimeConfigForSend: () => ThreadRuntimeConfig | null;
   createThreadId: () => string;
@@ -72,8 +73,8 @@ export function resolveComposerScheduledMessageEditor<TAttachment>(input: {
   if (input.isAntigravity && !input.antigravityAccountId) {
     return { ok: false, error: input.messages.missingAntigravityAccount };
   }
-  const runtimeConfig = input.resolveRuntimeConfigForSend();
-  if (!runtimeConfig) {
+  const resolved = input.resolveRuntimeConfigForSend();
+  if (!resolved) {
     return {
       ok: false,
       error:
@@ -81,6 +82,14 @@ export function resolveComposerScheduledMessageEditor<TAttachment>(input: {
           ? input.messages.missingAcpConfig
           : input.messages.missingRuntimeConfig,
     };
+  }
+  const runtimeConfig = structuredClone(resolved);
+  if (input.isAntigravity) {
+    if (runtimeConfig.antigravityAccountId !== input.antigravityAccountId) {
+      return { ok: false, error: input.messages.missingAntigravityAccount };
+    }
+    // The user may sign in again while the scheduling dialog is open.
+    if (input.antigravityLoginGeneration) runtimeConfig.antigravityLoginGeneration = input.antigravityLoginGeneration;
   }
   return {
     ok: true,
@@ -90,7 +99,7 @@ export function resolveComposerScheduledMessageEditor<TAttachment>(input: {
         workspacePath: input.projectPath,
         executionProfile: {
           coreKind: input.coreKind,
-          runtimeConfig: structuredClone(runtimeConfig),
+          runtimeConfig,
         },
       },
       draft,

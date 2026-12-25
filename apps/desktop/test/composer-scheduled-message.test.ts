@@ -23,6 +23,7 @@ function baseInput() {
     coreKind: "acp" as const,
     isAntigravity: false,
     antigravityAccountId: undefined as string | undefined,
+    antigravityLoginGeneration: undefined as string | undefined,
     grokModelSendIssue: undefined as string | undefined,
     resolveRuntimeConfigForSend: (): ThreadRuntimeConfig | null => null,
     createThreadId: () => "thr_new-1",
@@ -127,6 +128,7 @@ test("new Antigravity thread uses the effective send config and clones it", () =
     coreKind: "acp",
     isAntigravity: true,
     antigravityAccountId: "agy-acc-1",
+    antigravityLoginGeneration: "login-1",
     resolveRuntimeConfigForSend: () => effectiveConfig,
     draftAttachments,
   });
@@ -137,11 +139,12 @@ test("new Antigravity thread uses the effective send config and clones it", () =
     workspacePath: "/repo",
     executionProfile: {
       coreKind: "acp",
-      runtimeConfig: effectiveConfig,
+      runtimeConfig: { ...effectiveConfig, antigravityLoginGeneration: "login-1" },
     },
   });
   expect(result.editor.newThread?.executionProfile.runtimeConfig.grokModelId).toBeUndefined();
   expect(result.editor.newThread?.executionProfile.runtimeConfig.grokAccountId).toBeUndefined();
+  expect(effectiveConfig.antigravityLoginGeneration).toBeUndefined();
 
   // Mutating the source objects after opening must not corrupt the captured profile or draft.
   effectiveConfig.antigravityModelId = "mutated";

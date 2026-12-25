@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
@@ -974,6 +975,7 @@ void main() {
     String? coreKind,
     String? acpAgentId,
     ComposerSubagentDraftScope? subagentDraft,
+    VoidCallback? onSend,
     ValueChanged<String>? onScheduledThreadCreated,
   }) => Align(
     alignment: Alignment.bottomCenter,
@@ -992,7 +994,7 @@ void main() {
       hasActivity: threadId.isNotEmpty,
       onPickImage: () {},
       onRemoveAttachment: (_) {},
-      onSend: () {},
+      onSend: onSend ?? () {},
       onStop: () {},
       onRuntimeConfigChanged: onChanged ?? (_) {},
       onScheduledThreadCreated: onScheduledThreadCreated,
@@ -1415,6 +1417,56 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(ScheduleEditor), findsNothing);
       expect(controller.text, 'Sending draft');
+    },
+  );
+
+  testWidgets(
+    'switching Antigravity accounts while preparing a schedule preserves the draft',
+    (tester) async {
+      final controller = TextEditingController(text: 'Keep this draft');
+      addTearDown(controller.dispose);
+      final ready = Completer<void>();
+      var config = const ThreadRuntimeConfig(
+        antigravityAccountId: 'agy_a',
+        antigravityModelId: 'gemini-pro',
+        subagentEnabled: {},
+        sessionMode: 'agent',
+        bashReviewMode: 'always',
+      );
+      late StateSetter change;
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          overrides: _scheduleWorkspaceOverrides(waitForProject: ready.future),
+          child: StatefulBuilder(
+            builder: (_, rebuild) {
+              change = rebuild;
+              return menuComposer(
+                controller,
+                config: config,
+                threadId: '',
+                coreKind: 'acp',
+                acpAgentId: 'antigravity',
+                onSend: () => fail('Must not send during schedule preparation'),
+                onScheduledThreadCreated: (_) => fail('Must not create'),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add scheduled message'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.send), warnIfMissed: false);
+      change(() => config = config.copyWith(antigravityAccountId: 'agy_b'));
+      await tester.pump();
+      ready.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(ScheduleEditor), findsNothing);
+      expect(find.textContaining('Review and save'), findsOneWidget);
+      expect(controller.text, 'Keep this draft');
     },
   );
 
@@ -2884,16 +2936,18 @@ class _ScheduleTestRpc extends DesktopRpc {
 
 List<Override> _scheduleWorkspaceOverrides({
   Map<String, bool> projectEnabled = const {},
+  Future<void>? waitForProject,
 }) => [
   desktopRpcProvider.overrideWithValue(_ScheduleTestRpc()),
   desktopBindReadyOverrideProvider.overrideWithValue(true),
   workflowSettingsProvider.overrideWith((ref) async => null),
-  projectIntegrationsSettingsProvider('/workspace').overrideWith(
-    (ref) async => ProjectIntegrationsSettingsSnapshot(
+  projectIntegrationsSettingsProvider('/workspace').overrideWith((ref) async {
+    if (waitForProject != null) await waitForProject;
+    return ProjectIntegrationsSettingsSnapshot(
       workspacePath: '/workspace',
       enabled: projectEnabled,
-    ),
-  ),
+    );
+  }),
 ];
 
 class _FailingConfigRpc extends DesktopRpc {

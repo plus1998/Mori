@@ -15005,6 +15005,7 @@ function App() {
       coreKind: composerCoreKind,
       isAntigravity: composerAntigravity,
       antigravityAccountId: composerAntigravityAccountId,
+      antigravityLoginGeneration,
       grokModelSendIssue,
       resolveRuntimeConfigForSend: resolveComposerRuntimeConfigForSend,
       createThreadId: () => `thr_${crypto.randomUUID()}`,
