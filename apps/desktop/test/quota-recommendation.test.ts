@@ -116,3 +116,38 @@ test("an existing thread suggests replacing an unwatched account only below 2% w
   expect(suggest(undefined, "current")).toBeUndefined();
   expect(suggest(0, "current")).toBe("new");
 });
+
+test("5h quota below 10% is not recommended even with an earlier weekly reset, and existing threads switch below 5%", () => {
+  const model = { id: "gemini", displayName: "Gemini" };
+  const makeQuota = (fiveHour: number, weekly: number, weeklyResetAt: number) => ({
+    fetchedAt: now,
+    windows: [
+      { id: "h", group: "Gemini Models", name: "", window: "5h" as const, remainingFraction: fiveHour, resetAt: now + 10 },
+      { id: "w", group: "Gemini Models", name: "", window: "weekly" as const, remainingFraction: weekly, resetAt: weeklyResetAt },
+    ],
+  });
+  const quotas = new Map([
+    ["low5h", makeQuota(0.04, 0.52, now + 100)],
+    ["at10", makeQuota(0.1, 0.87, now + 200)],
+    ["full", makeQuota(1, 0.97, now + 300)],
+  ]);
+  const accounts = new Map([...quotas.keys()].map(id => [id, { id }]));
+  const ranked = rankPoolAccounts(["low5h", "at10", "full"], accounts, (account, purpose) =>
+    agyDispatchQuota(quotas.get(account.id)!, model, purpose), now);
+  expect(ranked.accounts.map(a => a.id)).toEqual(["at10", "full", "low5h"]);
+  expect(ranked.recommended?.id).toBe("at10");
+
+  const suggest5h = (fiveHour: number, current?: string) => {
+    const map = new Map([["new", { id: "new" }], ["current", { id: "current" }]]);
+    return rankPoolAccounts(["new"], map, (account, purpose) =>
+      agyDispatchQuota(
+        account.id === "new" ? makeQuota(0.1, 0.8, now + 200) : makeQuota(fiveHour, 0.8, now + 100),
+        model,
+        purpose,
+      ), now, current).recommended?.id;
+  };
+  expect(suggest5h(0.0999)).toBe("new");
+  expect(suggest5h(0.05, "current")).toBeUndefined();
+  expect(suggest5h(0.0499, "current")).toBe("new");
+  expect(suggest5h(0.04, "current")).toBe("new");
+});

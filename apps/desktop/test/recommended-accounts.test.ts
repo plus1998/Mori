@@ -632,6 +632,38 @@ test("continuation keeps 2% weekly but below 2% seeks a replacement with at leas
   await expect(selectRecommendedAccount(policy, sources, new Set(), current)).rejects.toThrow("低于 5%");
 });
 
+test("continuation keeps 5% 5h quota but below 5% seeks a replacement with at least 10% 5h", async () => {
+  const policy = { providers: [{ provider: "antigravity" as const }] };
+  const current = { provider: "antigravity" as const, accountId: "a1" };
+  let currentFiveHour = 0.05;
+  let replacementFiveHour = 0.1;
+  const makeAgy = (fiveHour: number, weeklyReset: number) => ({
+    quota: {
+      fetchedAt: now,
+      windows: [
+        { id: "h", name: "5h", group: "Gemini Models", window: "5h" as const, remainingFraction: fiveHour, resetAt: early },
+        { id: "w", name: "Weekly", group: "Gemini Models", window: "weekly" as const, remainingFraction: 0.52, resetAt: weeklyReset },
+      ],
+    },
+    catalog: {
+      modelId: "gemini-pro",
+      models: [{ id: "gemini-pro", displayName: "Gemini Pro" }],
+      thinkingLevels: [],
+    },
+  });
+  const sources = baseSources({
+    listAntigravityAccounts: () => [{ id: "a1", generation: "g1" }, { id: "a2", generation: "g2" }],
+    agy: async (id) => id === "a1" ? makeAgy(currentFiveHour, early) : makeAgy(replacementFiveHour, late),
+  });
+  expect((await selectRecommendedAccount(policy, sources, new Set(), current)).accountId).toBe("a1");
+  currentFiveHour = 0.0499;
+  const switched = await selectRecommendedAccount(policy, sources, new Set(), current);
+  expect(switched.accountId).toBe("a2");
+  expect(switched.skipped.join()).toContain("5 小时剩余额度低于 5%");
+  replacementFiveHour = 0.0999;
+  await expect(selectRecommendedAccount(policy, sources, new Set(), current)).rejects.toThrow("5 小时剩余额度低于 10%");
+});
+
 test("an existing Antigravity conversation keeps its quota even if a higher tier becomes usable", async () => {
   const current = { provider: "antigravity" as const, accountId: "a1" };
   const sources = baseSources();

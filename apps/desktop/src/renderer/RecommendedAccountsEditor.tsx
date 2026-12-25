@@ -278,7 +278,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
     <div className="mori-rec-editor">
       <div className="ma-hint" style={{ margin: 0 }}>
         {moriOperatorUiText(
-          "按服务商优先级选择。同层优先使用周额度最早刷新的账号。刷新时间相同时，优先使用 7 天内到期且不续费的 Codex 账号。周剩余额度低于 5% 时不主动推荐，已有会话低于 2% 时重新推荐。Claude Code、Pi 和自定义服务商仅支持手动指定。",
+          "按服务商优先级选择。同层优先使用周额度最早刷新的账号。刷新时间相同时，优先使用 7 天内到期且不续费的 Codex 账号。周剩余低于 5% 或 5 小时剩余低于 10% 时不主动推荐，已有会话周剩余低于 2% 或 5 小时剩余低于 5% 时重新推荐。Claude Code、Pi 和自定义服务商仅支持手动指定。",
         )}
       </div>
 

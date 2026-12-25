@@ -90,8 +90,10 @@ function summarize(windows: Window[], purpose: QuotaPurpose = "recommend"): Disp
     if (key === "fiveHour" && w.resetAt) result.fiveHourResetAt = w.resetAt;
   }
   const weeklyFloor = purpose === "continue" ? 2 : 5;
+  const fiveHourFloor = purpose === "continue" ? 5 : 10;
   if (result.weekly !== undefined && result.weekly < weeklyFloor) result.blocked = `周剩余额度低于 ${weeklyFloor}%`;
-  else if ((result.fiveHour ?? 100) <= 0) result.blocked = "5 小时额度已耗尽";
+  else if (result.fiveHour !== undefined && result.fiveHour <= 0) result.blocked = "5 小时额度已耗尽";
+  else if (result.fiveHour !== undefined && result.fiveHour < fiveHourFloor) result.blocked = `5 小时剩余额度低于 ${fiveHourFloor}%`;
   else if ((result.other ?? 100) <= 0) result.blocked = "额度已耗尽";
   return result;
 }
@@ -133,10 +135,15 @@ export function agyDispatchQuota(
 }
 
 // Outside an AGY conversation the pool shows every group. Rank by the best usable one.
-export function antigravityPoolQuota(quota: AntigravityAccountQuota, model: AcpModelOption | undefined, now: number) {
-  if (model) return agyDispatchQuota(quota, model);
+export function antigravityPoolQuota(
+  quota: AntigravityAccountQuota,
+  model: AcpModelOption | undefined,
+  now: number,
+  purpose: QuotaPurpose = "recommend",
+) {
+  if (model) return agyDispatchQuota(quota, model, purpose);
   const groups = new Set([...quota.windows, ...(quota.countedBuckets ?? [])].map(b => b.group.trim().toLowerCase()));
-  return [...groups].map(group => agyGroupDispatchQuota(quota, group))
+  return [...groups].map(group => agyGroupDispatchQuota(quota, group, purpose))
     .filter(q => !q.blocked).sort((a, b) => compareDispatchQuota(a, b, now))[0];
 }
 

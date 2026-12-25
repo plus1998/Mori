@@ -534,7 +534,7 @@ function useQuotaPoolData(
       const state = antigravityQuotas[antigravityQuotaKey(account)];
       const quota = state?.quota ?? account.quota;
       if (state?.error || !quota || antigravityQuotaResetIsDue(quota, now)) return;
-      return antigravityModel ? agyDispatchQuota(quota, antigravityModel, purpose) : antigravityPoolQuota(quota, undefined, now);
+      return antigravityModel ? agyDispatchQuota(quota, antigravityModel, purpose) : antigravityPoolQuota(quota, undefined, now, purpose);
     }, now, activeTab === "antigravity" ? continuingId : undefined);
   const { accounts: watchedGrok, recommended: grok } = rankPoolAccounts(pools.grok.ids, grokById, account => {
     if (!canSwitchGrokAccount(account)) return { blocked: "账号不可用" };

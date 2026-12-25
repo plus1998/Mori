@@ -58,14 +58,24 @@ test("policy keeps ordering and shared permission through normalization, legacy 
   expect(validate({ ...legacy, additionalCandidates: [{ coreKind: "acp", accountId: "A" }] }).ok).toBe(false);
 });
 
-test("weekly window supplies the reset independently of short reset and exact 5% is usable", () => {
+test("weekly window supplies the reset independently of short reset and exact thresholds are usable", () => {
   for (const weekly of [4.99, 5, 5.01]) {
-    const result = codexDispatchQuota(codex(weekly, 0.1));
+    const result = codexDispatchQuota(codex(weekly, 10));
     expect(result.resetAt).toBe(late);
     expect(result.fiveHourResetAt).toBe(early);
     expect(Boolean(result.blocked)).toBe(weekly < 5);
   }
-  expect(codexDispatchQuota(codex(50, 0)).blocked).toContain("5 小时");
+  for (const fiveHour of [9.99, 10, 10.01]) {
+    const result = codexDispatchQuota(codex(50, fiveHour));
+    expect(Boolean(result.blocked)).toBe(fiveHour < 10);
+  }
+  for (const fiveHour of [4.99, 5, 5.01]) {
+    const result = codexDispatchQuota(codex(50, fiveHour), undefined, "continue");
+    expect(Boolean(result.blocked)).toBe(fiveHour < 5);
+  }
+  expect(codexDispatchQuota(codex(50, 9.99)).blocked).toBe("5 小时剩余额度低于 10%");
+  expect(codexDispatchQuota(codex(50, 4.99), undefined, "continue").blocked).toBe("5 小时剩余额度低于 5%");
+  expect(codexDispatchQuota(codex(50, 0)).blocked).toBe("5 小时额度已耗尽");
 });
 
 test("mixed dispatch uses per-model quota groups, one query per account and skips failed or removed models", async () => {
