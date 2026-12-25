@@ -1342,6 +1342,7 @@
   "multiAgentsStatusPlanning": "待拆分",
   "multiAgentsStatusRunning": "执行中",
   "multiAgentsStatusAwaitingReview": "待主代理验收",
+  "multiAgentsStatusAwaitingPlan": "等待审批",
   "multiAgentsStatusCompleted": "已验收",
   "multiAgentsStatusPaused": "已暂停",
   "multiAgentsStatusStopping": "停止中",
@@ -1351,6 +1352,21 @@
   "multiAgentsStatusSucceeded": "已完成",
   "multiAgentsStatusFailed": "失败",
   "multiAgentsStatusBlocked": "阻塞",
+  "multiAgentsMainCoordinator": "主代理协调",
+  "multiAgentsConvergenceGate": "汇聚验收",
+  "multiAgentsAwaitingDispatch": "待派发",
+  "multiAgentsNativeSubagentShort": "原生子代理",
+  "multiAgentsReassignedCount": "已重派 {count}",
+  "@multiAgentsReassignedCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsHideReassigned": "隐藏已重派",
+  "multiAgentsOpenFlowDetails": "全部详情",
+  "multiAgentsTapNodeHint": "点击节点查看详情或跳转会话",
+  "multiAgentsBranchLabel": "分支",
+  "multiAgentsAutoSelectAccount": "自动选择账号",
   "multiAgentsPlanVersion": "计划 v{version}",
   "@multiAgentsPlanVersion": {
     "placeholders": {

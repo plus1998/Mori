@@ -7304,6 +7304,12 @@ abstract class AppLocalizations {
   /// **'Awaiting review'**
   String get multiAgentsStatusAwaitingReview;
 
+  /// No description provided for @multiAgentsStatusAwaitingPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting approval'**
+  String get multiAgentsStatusAwaitingPlan;
+
   /// No description provided for @multiAgentsStatusCompleted.
   ///
   /// In en, this message translates to:
@@ -7357,6 +7363,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Blocked'**
   String get multiAgentsStatusBlocked;
+
+  /// No description provided for @multiAgentsMainCoordinator.
+  ///
+  /// In en, this message translates to:
+  /// **'Main coordinator'**
+  String get multiAgentsMainCoordinator;
+
+  /// No description provided for @multiAgentsConvergenceGate.
+  ///
+  /// In en, this message translates to:
+  /// **'Convergence gate'**
+  String get multiAgentsConvergenceGate;
+
+  /// No description provided for @multiAgentsAwaitingDispatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting dispatch'**
+  String get multiAgentsAwaitingDispatch;
+
+  /// No description provided for @multiAgentsNativeSubagentShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Native subagent'**
+  String get multiAgentsNativeSubagentShort;
+
+  /// No description provided for @multiAgentsReassignedCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Reassigned {count}'**
+  String multiAgentsReassignedCount(int count);
+
+  /// No description provided for @multiAgentsHideReassigned.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide reassigned'**
+  String get multiAgentsHideReassigned;
+
+  /// No description provided for @multiAgentsOpenFlowDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Details'**
+  String get multiAgentsOpenFlowDetails;
+
+  /// No description provided for @multiAgentsTapNodeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a node to inspect or open its session'**
+  String get multiAgentsTapNodeHint;
+
+  /// No description provided for @multiAgentsBranchLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch'**
+  String get multiAgentsBranchLabel;
+
+  /// No description provided for @multiAgentsAutoSelectAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto account'**
+  String get multiAgentsAutoSelectAccount;
 
   /// No description provided for @multiAgentsPlanVersion.
   ///

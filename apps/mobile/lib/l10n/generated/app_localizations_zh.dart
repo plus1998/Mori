@@ -3918,6 +3918,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get multiAgentsStatusAwaitingReview => '待主代理验收';
 
   @override
+  String get multiAgentsStatusAwaitingPlan => '等待审批';
+
+  @override
   String get multiAgentsStatusCompleted => '已验收';
 
   @override
@@ -3943,6 +3946,38 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get multiAgentsStatusBlocked => '阻塞';
+
+  @override
+  String get multiAgentsMainCoordinator => '主代理协调';
+
+  @override
+  String get multiAgentsConvergenceGate => '汇聚验收';
+
+  @override
+  String get multiAgentsAwaitingDispatch => '待派发';
+
+  @override
+  String get multiAgentsNativeSubagentShort => '原生子代理';
+
+  @override
+  String multiAgentsReassignedCount(int count) {
+    return '已重派 $count';
+  }
+
+  @override
+  String get multiAgentsHideReassigned => '隐藏已重派';
+
+  @override
+  String get multiAgentsOpenFlowDetails => '全部详情';
+
+  @override
+  String get multiAgentsTapNodeHint => '点击节点查看详情或跳转会话';
+
+  @override
+  String get multiAgentsBranchLabel => '分支';
+
+  @override
+  String get multiAgentsAutoSelectAccount => '自动选择账号';
 
   @override
   String multiAgentsPlanVersion(int version) {

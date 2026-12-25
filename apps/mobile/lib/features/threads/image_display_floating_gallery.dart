@@ -33,6 +33,8 @@ class ImageDisplayFloatingGallery extends StatefulWidget {
     this.controller,
     this.onDeleteArtifact,
     this.bottomInset = 0,
+    this.topOffset = 0,
+    this.onExpandedChanged,
   });
 
   final List<ImageDisplayArtifact> artifacts;
@@ -41,6 +43,8 @@ class ImageDisplayFloatingGallery extends StatefulWidget {
   final ImageDisplayThumbnailQuality thumbnailQuality;
   final ImageDisplayFloatingGalleryController? controller;
   final double bottomInset;
+  final double topOffset;
+  final ValueChanged<bool>? onExpandedChanged;
   final Future<void> Function(String artifactId)? onDeleteArtifact;
 
   @override
@@ -51,13 +55,20 @@ class ImageDisplayFloatingGallery extends StatefulWidget {
 class ImageDisplayFloatingGalleryController extends ChangeNotifier {
   String? _focusArtifactId;
   var _expandToken = 0;
+  var _collapseToken = 0;
 
   String? get focusArtifactId => _focusArtifactId;
   int get expandToken => _expandToken;
+  int get collapseToken => _collapseToken;
 
   void reveal({String? artifactId}) {
     _focusArtifactId = artifactId;
     _expandToken += 1;
+    notifyListeners();
+  }
+
+  void collapse() {
+    _collapseToken += 1;
     notifyListeners();
   }
 
@@ -85,6 +96,7 @@ class _ImageDisplayFloatingGalleryState
   String? _highlightId;
   int _lastSeenCount = 0;
   int _lastExpandToken = 0;
+  int _lastCollapseToken = 0;
   late final AnimationController _pulseController;
   final Map<String, _ThumbLoadState> _loads = {};
 
@@ -135,12 +147,22 @@ class _ImageDisplayFloatingGalleryState
   void _onController() {
     final controller = widget.controller;
     if (controller == null) return;
+    if (controller.collapseToken != _lastCollapseToken) {
+      _lastCollapseToken = controller.collapseToken;
+      if (_expanded) {
+        setState(() => _expanded = false);
+        widget.onExpandedChanged?.call(false);
+      }
+      return;
+    }
     if (controller.expandToken != _lastExpandToken) {
       _lastExpandToken = controller.expandToken;
+      final wasExpanded = _expanded;
       setState(() {
         _expanded = true;
         _highlightId = controller.focusArtifactId;
       });
+      if (!wasExpanded) widget.onExpandedChanged?.call(true);
       _loadThumbnails();
       _triggerPulse();
     }
@@ -153,8 +175,17 @@ class _ImageDisplayFloatingGalleryState
   }
 
   void _expand() {
-    setState(() => _expanded = true);
+    if (!_expanded) {
+      setState(() => _expanded = true);
+      widget.onExpandedChanged?.call(true);
+    }
     _loadThumbnails();
+  }
+
+  void _collapse() {
+    if (!_expanded) return;
+    setState(() => _expanded = false);
+    widget.onExpandedChanged?.call(false);
   }
 
   void _triggerPulse() {
@@ -335,7 +366,11 @@ class _ImageDisplayFloatingGalleryState
 
     final eco = ecoColors(context);
     final media = MediaQuery.of(context);
-    final top = media.padding.top + kToolbarHeight + 12;
+    final top =
+        media.padding.top +
+        kToolbarHeight +
+        12 +
+        (_expanded ? 0 : widget.topOffset);
     final bottom = widget.bottomInset + 12;
 
     return Positioned(
@@ -434,7 +469,7 @@ class _ImageDisplayFloatingGalleryState
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     tooltip: l10n.commonCollapse,
-                    onPressed: () => setState(() => _expanded = false),
+                    onPressed: _collapse,
                     icon: Icon(
                       Icons.keyboard_arrow_down_rounded,
                       size: 22,

@@ -4180,6 +4180,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get multiAgentsStatusAwaitingReview => 'Awaiting review';
 
   @override
+  String get multiAgentsStatusAwaitingPlan => 'Awaiting approval';
+
+  @override
   String get multiAgentsStatusCompleted => 'Accepted';
 
   @override
@@ -4205,6 +4208,39 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get multiAgentsStatusBlocked => 'Blocked';
+
+  @override
+  String get multiAgentsMainCoordinator => 'Main coordinator';
+
+  @override
+  String get multiAgentsConvergenceGate => 'Convergence gate';
+
+  @override
+  String get multiAgentsAwaitingDispatch => 'Awaiting dispatch';
+
+  @override
+  String get multiAgentsNativeSubagentShort => 'Native subagent';
+
+  @override
+  String multiAgentsReassignedCount(int count) {
+    return 'Reassigned $count';
+  }
+
+  @override
+  String get multiAgentsHideReassigned => 'Hide reassigned';
+
+  @override
+  String get multiAgentsOpenFlowDetails => 'Details';
+
+  @override
+  String get multiAgentsTapNodeHint =>
+      'Tap a node to inspect or open its session';
+
+  @override
+  String get multiAgentsBranchLabel => 'Branch';
+
+  @override
+  String get multiAgentsAutoSelectAccount => 'Auto account';
 
   @override
   String multiAgentsPlanVersion(int version) {

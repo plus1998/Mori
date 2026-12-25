@@ -1421,6 +1421,7 @@
   "multiAgentsStatusPlanning": "Planning",
   "multiAgentsStatusRunning": "Running",
   "multiAgentsStatusAwaitingReview": "Awaiting review",
+  "multiAgentsStatusAwaitingPlan": "Awaiting approval",
   "multiAgentsStatusCompleted": "Accepted",
   "multiAgentsStatusPaused": "Paused",
   "multiAgentsStatusStopping": "Stopping",
@@ -1430,6 +1431,21 @@
   "multiAgentsStatusSucceeded": "Done",
   "multiAgentsStatusFailed": "Failed",
   "multiAgentsStatusBlocked": "Blocked",
+  "multiAgentsMainCoordinator": "Main coordinator",
+  "multiAgentsConvergenceGate": "Convergence gate",
+  "multiAgentsAwaitingDispatch": "Awaiting dispatch",
+  "multiAgentsNativeSubagentShort": "Native subagent",
+  "multiAgentsReassignedCount": "Reassigned {count}",
+  "@multiAgentsReassignedCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsHideReassigned": "Hide reassigned",
+  "multiAgentsOpenFlowDetails": "Details",
+  "multiAgentsTapNodeHint": "Tap a node to inspect or open its session",
+  "multiAgentsBranchLabel": "Branch",
+  "multiAgentsAutoSelectAccount": "Auto account",
   "multiAgentsPlanVersion": "Plan v{version}",
   "@multiAgentsPlanVersion": {
     "placeholders": {

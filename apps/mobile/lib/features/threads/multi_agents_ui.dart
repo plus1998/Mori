@@ -12,6 +12,7 @@ import '../../core/theme/eco_theme.dart';
 import '../../core/widgets/eco_action_sheet.dart';
 import '../../core/widgets/eco_pressable.dart';
 import '../../l10n/generated/app_localizations.dart';
+import 'multi_agents_floating_canvas.dart';
 import 'thread_providers.dart';
 
 String multiAgentsStatusLabel(AppLocalizations l10n, String status) =>
@@ -19,6 +20,7 @@ String multiAgentsStatusLabel(AppLocalizations l10n, String status) =>
       'planning' => l10n.multiAgentsStatusPlanning,
       'running' => l10n.multiAgentsStatusRunning,
       'awaiting_review' => l10n.multiAgentsStatusAwaitingReview,
+      'awaiting_plan' => l10n.multiAgentsStatusAwaitingPlan,
       'completed' => l10n.multiAgentsStatusCompleted,
       'paused' => l10n.multiAgentsStatusPaused,
       'stopping' => l10n.multiAgentsStatusStopping,
@@ -41,12 +43,12 @@ String multiAgentsStatusLabel(AppLocalizations l10n, String status) =>
     bg: eco.statusAllowBg,
     fg: eco.statusAllowText,
   ),
-  'awaiting_review' => (
+  'awaiting_review' || 'awaiting_plan' || 'paused' => (
     dot: eco.warnAccent,
     bg: eco.statusWarnBg,
     fg: eco.statusWarnText,
   ),
-  'failed' || 'blocked' || 'interrupted' => (
+  'failed' || 'blocked' || 'stopping' || 'interrupted' => (
     dot: eco.danger,
     bg: eco.dangerSoft,
     fg: eco.danger,
@@ -681,6 +683,22 @@ class _MultiAgentsFlowSheetState extends ConsumerState<_MultiAgentsFlowSheet> {
                         onOpenParent: () =>
                             widget.onNavigateThread(widget.sourceThreadId),
                       ),
+                      const SizedBox(height: 10),
+                      MultiAgentsWorkflowCanvas(
+                        run: run,
+                        currentThreadId: widget.currentThreadId,
+                        sourceTitle: snapshot.sourceThreadTitle(
+                          run.sourceThreadId,
+                        ),
+                        showCancelled: true,
+                        maxHeight: 196,
+                        onTapHub:
+                            widget.currentThreadId != widget.sourceThreadId
+                            ? () =>
+                                  widget.onNavigateThread(widget.sourceThreadId)
+                            : null,
+                        onTapTask: (task) => _highlightDependency(task.id),
+                      ),
                       if (run.tasks.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         _TaskFilterBar(
@@ -692,6 +710,7 @@ class _MultiAgentsFlowSheetState extends ConsumerState<_MultiAgentsFlowSheet> {
                         for (final task in _filteredTasks(run.tasks))
                           _TaskFlowCard(
                             key: ValueKey('ma-task-card-${task.id}'),
+                            runStatus: run.status,
                             task: task,
                             member: run.config.memberById(task.memberId),
                             isCurrentThread:
@@ -948,6 +967,7 @@ class _TaskFilterBar extends StatelessWidget {
 class _TaskFlowCard extends StatelessWidget {
   const _TaskFlowCard({
     super.key,
+    required this.runStatus,
     required this.task,
     required this.member,
     required this.isCurrentThread,
@@ -958,6 +978,7 @@ class _TaskFlowCard extends StatelessWidget {
     required this.onNavigateThread,
   });
 
+  final String runStatus;
   final MultiAgentsTask task;
   final MultiAgentsMember? member;
   final bool isCurrentThread;
@@ -1079,7 +1100,10 @@ class _TaskFlowCard extends StatelessWidget {
                 runSpacing: 5,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  MultiAgentsStatusBadge(status: task.status, compact: true),
+                  MultiAgentsStatusBadge(
+                    status: task.displayStatusForRun(runStatus),
+                    compact: true,
+                  ),
                   if (member != null && member!.name.isNotEmpty)
                     Text(
                       member!.name,
