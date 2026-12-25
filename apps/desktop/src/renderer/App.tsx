@@ -333,7 +333,6 @@ import {
   buildConversationV2OnlyProjection,
   isSessionMessageCircuitActive,
   SessionMessageCircuitBanner,
-  SessionMessageMuteToggle,
 } from "./ActivityLogView";
 import { AppMessage, useAppMessage } from "./AppMessage";
 import { AsrMicButton, AsrVoiceComposer, isAsrComposerConfigured, useAsrRecorder } from "./AsrRecorder";
@@ -4695,6 +4694,24 @@ function App() {
       }
     },
     [activeThread?.id, sessionMessageControlBusy, showAppMessageError],
+  );
+
+  const updateActiveSessionMessageMuted = useCallback(
+    async (muted: boolean) => {
+      const threadId = activeThread?.id;
+      const api = window.eco?.sessionMessaging;
+      if (!threadId || !api || sessionMessageControlBusy) return;
+      setSessionMessageControlBusy(true);
+      try {
+        const next = await api.setMuted(threadId, muted);
+        if (activeThreadIdRef.current === threadId) {
+          setSessionMessageControl(next);
+        }
+      } finally {
+        setSessionMessageControlBusy(false);
+      }
+    },
+    [activeThread?.id, sessionMessageControlBusy],
   );
 
   const resetActiveSessionMessageCircuit = useCallback(async () => {
@@ -16859,17 +16876,17 @@ function App() {
                         threadId={activeThread.id}
                         wechatFollowEnabled={activeThread.wechatFollowEnabled === true}
                         onWechatFollowChange={updateThreadWechatFollow}
+                        sessionMessageMute={
+                          activeSessionMessageControl
+                            ? {
+                                muted: activeSessionMessageControl.muted,
+                                busy: sessionMessageControlBusy,
+                                onChange: updateActiveSessionMessageMuted,
+                              }
+                            : undefined
+                        }
                         onOpenSettings={() => openVoiceSettings("readAloud")}
                       />
-                      {activeSessionMessageControl ? (
-                        <SessionMessageMuteToggle
-                          muted={activeSessionMessageControl.muted}
-                          busy={sessionMessageControlBusy}
-                          onToggle={() =>
-                            void setActiveSessionMessageMuted(!activeSessionMessageControl.muted)
-                          }
-                        />
-                      ) : null}
                       {(usesChatGptLogin(activeThread)
                         ? (activeThread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP
                         : activeThread.runtimeConfig?.auxiliaryModel) && canRegenerateThreadTitle(
