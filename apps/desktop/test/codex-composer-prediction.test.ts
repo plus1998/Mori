@@ -372,4 +372,50 @@ describe("CodexComposerPredictionController", () => {
       { threadId: "eco-1", sourceTurnId: "turn-3", suggestion: null },
     ]);
   });
+
+  test("getLatest tracks the active cached suggestion across emit, cancel, invalidate, and clearThread", async () => {
+    const events: ComposerPredictionUpdateEvent[] = [];
+    const client = {
+      request<T>(_method: string, params?: unknown): Promise<T> {
+        const expectedTurnId = (params as { expectedTurnId?: string } | undefined)?.expectedTurnId ?? "turn-1";
+        return Promise.resolve({ sourceTurnId: expectedTurnId, text: '{"suggestion":"Check CI logs"}' } as T);
+      },
+    };
+    const controller = new CodexComposerPredictionController({
+      onUpdated: (event) => events.push(event),
+    });
+
+    expect(controller.getLatest("eco-1")).toBeNull();
+    controller.schedule({
+      client,
+      ecoThreadId: "eco-1",
+      codexThreadId: "codex-1",
+      sourceTurnId: "turn-1",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.getLatest("eco-1")).toEqual({
+      threadId: "eco-1",
+      sourceTurnId: "turn-1",
+      suggestion: "Check CI logs",
+    });
+
+    controller.cancel("eco-1");
+    expect(controller.getLatest("eco-1")).toBeNull();
+
+    controller.schedule({
+      client,
+      ecoThreadId: "eco-1",
+      codexThreadId: "codex-1",
+      sourceTurnId: "turn-2",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getLatest("eco-1")?.sourceTurnId).toBe("turn-2");
+
+    controller.invalidate("eco-1");
+    expect(controller.getLatest("eco-1")).toBeNull();
+    expect(events.at(-1)).toEqual({ threadId: "eco-1", sourceTurnId: "", suggestion: null });
+  });
 });

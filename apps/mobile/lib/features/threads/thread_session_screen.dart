@@ -56,6 +56,7 @@ import '../projects/project_providers.dart';
 import '../scheduling/schedule_editor.dart';
 import 'activity_feed.dart';
 import 'activity_feed_scroll_coordinator.dart';
+import 'composer_prediction_provider.dart';
 import 'conversation_v2_activity_feed.dart';
 import '../../core/sync/conversation_v2_session.dart';
 import 'conversation_v2_projection.dart';
@@ -206,6 +207,19 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       }
       _syncSessionWakeLock();
       return;
+    }
+    if (state == AppLifecycleState.resumed && !_isLanding) {
+      final thread = ref.read(threadSessionProvider(widget.threadId)).thread;
+      if (usesChatGptLogin(
+        coreKind: thread?.coreKind,
+        runtimeConfig: thread?.runtimeConfig,
+      )) {
+        unawaited(
+          ref
+              .read(composerPredictionProvider(widget.threadId).notifier)
+              .syncFromDesktop(),
+        );
+      }
     }
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
@@ -493,7 +507,39 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           setState(() => _stopBusy = false);
         }
       }
+      if (nextThread?.status == 'running' && prevThread?.status != 'running') {
+        final provider = composerPredictionProvider(widget.threadId);
+        if (ref.exists(provider)) {
+          ref.read(provider.notifier).clearLocal();
+        }
+      }
     });
+
+    final isCodexLoginThread = usesChatGptLogin(
+      coreKind: thread?.coreKind,
+      runtimeConfig: thread?.runtimeConfig,
+    );
+    final composerPredictionsEnabled =
+        ref
+            .watch(workflowSettingsProvider)
+            .valueOrNull
+            ?.composerPredictionsEnabled ??
+        true;
+    final threadPrediction = isCodexLoginThread
+        ? ref.watch(composerPredictionProvider(widget.threadId))
+        : null;
+    final activeComposerPrediction =
+        composerPredictionsEnabled &&
+            isCodexLoginThread &&
+            !isRunning &&
+            !isAwaitingPlan &&
+            !followUpMode &&
+            !showBashApproval &&
+            !showPlanApproval &&
+            !showClarification &&
+            _editingFollowUpId == null
+        ? threadPrediction?.suggestion
+        : null;
 
     final hasWorkspaceChanges = workspaceChanges?.hasChanges ?? false;
     final hasFloatingComposerContent =
@@ -947,6 +993,25 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                 : (showLanding
                                       ? composerLandingPlaceholder(context.l10n)
                                       : null),
+                            prediction: activeComposerPrediction,
+                            onAcceptPrediction: activeComposerPrediction != null
+                                ? () => ref
+                                      .read(
+                                        composerPredictionProvider(
+                                          widget.threadId,
+                                        ).notifier,
+                                      )
+                                      .dismiss(cancelInFlight: false)
+                                : null,
+                            onDismissPrediction: activeComposerPrediction != null
+                                ? () => ref
+                                      .read(
+                                        composerPredictionProvider(
+                                          widget.threadId,
+                                        ).notifier,
+                                      )
+                                      .dismiss()
+                                : null,
                             recoveryNotice:
                                 session.composerRestore != null &&
                                     _deferredComposerRestoreRevision ==
@@ -1461,6 +1526,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               antigravityAccountId ?? workflow.defaultAntigravityAccountId,
           acpGrokModelId: workflow.acpGrokModelId,
           showBilling: workflow.showBilling,
+          composerPredictionsEnabled: workflow.composerPredictionsEnabled,
           defaultBashReviewMode: workflow.defaultBashReviewMode,
           contextWindowLimitTokens: workflow.contextWindowLimitTokens,
           maxOutputLimitTokens: workflow.maxOutputLimitTokens,

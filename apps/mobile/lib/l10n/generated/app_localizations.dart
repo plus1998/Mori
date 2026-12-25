@@ -338,6 +338,30 @@ abstract class AppLocalizations {
   /// **'Show cumulative usage and cost in Composer.'**
   String get settingsShowBillingSubtitle;
 
+  /// No description provided for @settingsComposerPredictions.
+  ///
+  /// In en, this message translates to:
+  /// **'Show composer predictions'**
+  String get settingsComposerPredictions;
+
+  /// No description provided for @settingsComposerPredictionsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Suggest the next message after replies on Codex Login threads. Tap to fill the draft without sending.'**
+  String get settingsComposerPredictionsSubtitle;
+
+  /// No description provided for @composerPredictionAccept.
+  ///
+  /// In en, this message translates to:
+  /// **'Use suggestion'**
+  String get composerPredictionAccept;
+
+  /// No description provided for @composerPredictionDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss suggestion'**
+  String get composerPredictionDismiss;
+
   /// No description provided for @settingsThumbnailQuality.
   ///
   /// In en, this message translates to:

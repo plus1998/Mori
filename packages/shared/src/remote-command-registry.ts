@@ -89,6 +89,8 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("composer-draft:delete", "Delete composer draft", "write_safe", RPC_INVOKE, [
     objectArg(["contextKey", "expectedRevision"]),
   ]),
+  command("composer-prediction:get", "Get latest composer prediction", "read", RPC_INVOKE, [stringArg()]),
+  command("composer-prediction:cancel", "Cancel or dismiss composer prediction", "write_safe", RPC_INVOKE, [stringArg()]),
   command("prompt-image:upload-begin", "Begin chunked prompt image upload", "write_safe", RPC_INVOKE, [
     objectArg(["contextKey", "imageId", "mediaType", "totalBytes"]),
   ]),

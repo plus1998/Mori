@@ -62,6 +62,9 @@ class SessionComposer extends ConsumerStatefulWidget {
     required this.onStop,
     required this.onRuntimeConfigChanged,
     this.inputHint,
+    this.prediction,
+    this.onAcceptPrediction,
+    this.onDismissPrediction,
     this.recoveryNotice,
     this.onRestoreDraft,
     this.billing,
@@ -94,6 +97,9 @@ class SessionComposer extends ConsumerStatefulWidget {
   final VoidCallback onStop;
   final ValueChanged<ThreadRuntimeConfigInput> onRuntimeConfigChanged;
   final String? inputHint;
+  final String? prediction;
+  final VoidCallback? onAcceptPrediction;
+  final VoidCallback? onDismissPrediction;
   final String? recoveryNotice;
   final VoidCallback? onRestoreDraft;
   final ThreadBillingSnapshot? billing;
@@ -119,6 +125,8 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
   bool _speechFinishing = false;
   bool _scheduling = false;
   bool _discardSpeechResult = false;
+  bool _acceptingPrediction = false;
+  bool _lastHasText = false;
   double _speechAudioLevel = 0;
   StreamSubscription<double>? _speechLevelSubscription;
   MobileAsrService? _speechRecorder;
@@ -126,6 +134,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
   @override
   void initState() {
     super.initState();
+    _lastHasText = widget.controller.text.isNotEmpty;
     widget.controller.addListener(_handleControllerChanged);
   }
 
@@ -135,13 +144,49 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     _plusMenuRoute?.refresh();
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleControllerChanged);
+      _lastHasText = widget.controller.text.isNotEmpty;
       widget.controller.addListener(_handleControllerChanged);
     }
   }
 
   void _handleControllerChanged() {
+    final hasText = widget.controller.text.isNotEmpty;
+    if (hasText && !_lastHasText && !_acceptingPrediction && widget.prediction != null) {
+      widget.onDismissPrediction?.call();
+    }
+    _lastHasText = hasText;
     _plusMenuRoute?.refresh();
     setState(() {});
+  }
+
+  void _handleAcceptPrediction() {
+    final text = widget.prediction?.trim();
+    if (text == null || text.isEmpty) return;
+    _acceptingPrediction = true;
+    try {
+      widget.onAcceptPrediction?.call();
+      widget.controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    } finally {
+      _acceptingPrediction = false;
+      _lastHasText = widget.controller.text.isNotEmpty;
+    }
+    _focusNode.requestFocus();
+  }
+
+  bool get _showPrediction {
+    final prediction = widget.prediction?.trim();
+    if (prediction == null || prediction.isEmpty) return false;
+    final value = widget.controller.value;
+    final composing = value.isComposingRangeValid && !value.composing.isCollapsed;
+    return value.text.isEmpty &&
+        widget.attachments.isEmpty &&
+        !widget.isRunning &&
+        !widget.followUpMode &&
+        !widget.sendBusy &&
+        !composing;
   }
 
   @override
@@ -649,6 +694,12 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                         workspacePath: widget.workspacePath,
                         coreKind: widget.coreKind,
                       ),
+                    if (_showPrediction)
+                      _ComposerPredictionBar(
+                        prediction: widget.prediction!.trim(),
+                        onAccept: _handleAcceptPrediction,
+                        onDismiss: widget.onDismissPrediction,
+                      ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       child: TextField(
@@ -805,6 +856,97 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComposerPredictionBar extends StatelessWidget {
+  const _ComposerPredictionBar({
+    required this.prediction,
+    required this.onAccept,
+    this.onDismiss,
+  });
+
+  final String prediction;
+  final VoidCallback onAccept;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: Material(
+        color: eco.textMuted.withValues(alpha: isDark ? 0.14 : 0.08),
+        borderRadius: BorderRadius.circular(12),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: '${context.l10n.composerPredictionAccept}: $prediction',
+                child: InkWell(
+                  key: const ValueKey('composer-prediction-accept'),
+                  onTap: onAccept,
+                  borderRadius: const BorderRadius.horizontal(
+                    left: Radius.circular(12),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            prediction,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: eco.textSecondary,
+                              fontSize: 13.5,
+                              height: 1.35,
+                              letterSpacing: -0.1,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.north_east_rounded,
+                          size: 16,
+                          color: eco.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (onDismiss != null)
+              Semantics(
+                button: true,
+                label: context.l10n.composerPredictionDismiss,
+                child: InkWell(
+                  key: const ValueKey('composer-prediction-dismiss'),
+                  onTap: onDismiss,
+                  borderRadius: const BorderRadius.horizontal(
+                    right: Radius.circular(12),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: eco.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

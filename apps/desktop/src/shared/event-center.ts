@@ -1,5 +1,11 @@
 import type { ConversationSyncEffect } from "@eco/shared";
-import type { IpcChannel, TerminalStreamEvent, ThreadLiveEvent, WorkspaceDiffChangedEvent } from "./ipc";
+import type {
+  ComposerPredictionUpdateEvent,
+  IpcChannel,
+  TerminalStreamEvent,
+  ThreadLiveEvent,
+  WorkspaceDiffChangedEvent,
+} from "./ipc";
 
 export const EVENT_CENTER_PROTOCOL_VERSION = 1 as const;
 export const EVENT_CENTER_JSON_RPC_VERSION = "2.0" as const;
@@ -26,6 +32,7 @@ export type EventCenterEventKind =
   | "thread.context"
   | "conversation.sync_effect"
   | "conversation.projection_extras"
+  | "composer.prediction_updated"
   | "settings.updated"
   | "openai-accounts.changed"
   | "antigravity-models.refreshed"
@@ -42,6 +49,7 @@ export type EventCenterEventKind =
 
 export type ThreadEventCenterEventKind = Exclude<
   EventCenterEventKind,
+  | "composer.prediction_updated"
   | "openai-accounts.changed"
   | "antigravity-models.refreshed"
   | "grok-quota.changed"
@@ -151,6 +159,7 @@ export interface EventCenterPayloadMap {
   "conversation.projection_extras": {
     conversationId: string;
   };
+  "composer.prediction_updated": ComposerPredictionUpdateEvent;
   "settings.updated": ThreadLiveEvent;
   "openai-accounts.changed": Record<string, never>;
   "antigravity-models.refreshed": { accountId: string };

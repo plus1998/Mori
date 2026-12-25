@@ -2624,6 +2624,28 @@ class DesktopRpc implements ReadAloudRemote {
     return WorkflowSettingsSnapshot.fromJson(result);
   }
 
+  Future<ComposerPrediction?> getComposerPrediction(String threadId) async {
+    final result = await _client.invoke<dynamic>(
+      desktopDeviceId,
+      'composer-prediction:get',
+      [threadId],
+    );
+    if (result == null) return null;
+    if (result is! Map) {
+      throw const FormatException('composer-prediction:get returned a non-object payload.');
+    }
+    final parsed = ComposerPrediction.fromJson(Map<String, dynamic>.from(result));
+    return parsed.suggestion == null ? null : parsed;
+  }
+
+  Future<void> cancelComposerPrediction(String threadId) async {
+    await _client.invoke<dynamic>(
+      desktopDeviceId,
+      'composer-prediction:cancel',
+      [threadId],
+    );
+  }
+
   Future<IntegrationAvailabilitySnapshot> getIntegrationAvailability() async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,

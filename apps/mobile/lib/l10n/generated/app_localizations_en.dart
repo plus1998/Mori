@@ -139,6 +139,19 @@ class AppLocalizationsEn extends AppLocalizations {
       'Show cumulative usage and cost in Composer.';
 
   @override
+  String get settingsComposerPredictions => 'Show composer predictions';
+
+  @override
+  String get settingsComposerPredictionsSubtitle =>
+      'Suggest the next message after replies on Codex Login threads. Tap to fill the draft without sending.';
+
+  @override
+  String get composerPredictionAccept => 'Use suggestion';
+
+  @override
+  String get composerPredictionDismiss => 'Dismiss suggestion';
+
+  @override
   String get settingsThumbnailQuality => 'Media thumbnail quality';
 
   @override

@@ -130,6 +130,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsShowBillingSubtitle => '在 Composer 中显示对话累计用量和费用。';
 
   @override
+  String get settingsComposerPredictions => '显示输入框预测';
+
+  @override
+  String get settingsComposerPredictionsSubtitle =>
+      '在 Codex Login 会话回复完成后建议下一条消息，点按填入草稿，不会自动发送。';
+
+  @override
+  String get composerPredictionAccept => '填入建议';
+
+  @override
+  String get composerPredictionDismiss => '忽略建议';
+
+  @override
   String get settingsThumbnailQuality => '媒体库缩略图清晰度';
 
   @override

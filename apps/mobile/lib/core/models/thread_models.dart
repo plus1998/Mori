@@ -600,6 +600,60 @@ String? _migratedAcpAgent(Object? core, Object? agent) {
   return core == 'cursor' || id == 'cursor' ? 'grok' : id;
 }
 
+class ComposerPrediction {
+  const ComposerPrediction({
+    required this.threadId,
+    required this.sourceTurnId,
+    this.suggestion,
+  });
+
+  factory ComposerPrediction.fromJson(Map<String, dynamic> json) {
+    final threadId = json['threadId'];
+    final sourceTurnId = json['sourceTurnId'];
+    final suggestion = json['suggestion'];
+    if (threadId is! String || threadId.isEmpty) {
+      throw const FormatException('ComposerPrediction.threadId must be a non-empty string.');
+    }
+    if (sourceTurnId is! String) {
+      throw const FormatException('ComposerPrediction.sourceTurnId must be a string.');
+    }
+    if (suggestion != null && suggestion is! String) {
+      throw const FormatException('ComposerPrediction.suggestion must be a string or null.');
+    }
+    final normalized = suggestion?.trim();
+    return ComposerPrediction(
+      threadId: threadId,
+      sourceTurnId: sourceTurnId,
+      suggestion: (normalized == null || normalized.isEmpty) ? null : normalized,
+    );
+  }
+
+  final String threadId;
+  final String sourceTurnId;
+  final String? suggestion;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ComposerPrediction &&
+      other.threadId == threadId &&
+      other.sourceTurnId == sourceTurnId &&
+      other.suggestion == suggestion;
+
+  @override
+  int get hashCode => Object.hash(threadId, sourceTurnId, suggestion);
+}
+
+bool usesChatGptLogin({
+  String? coreKind,
+  ThreadRuntimeConfig? runtimeConfig,
+}) {
+  if (coreKind != 'codex') return false;
+  final model =
+      runtimeConfig?.resolvedOrchestrationSnapshot?.mainAgent.modelRef ??
+      runtimeConfig?.orchestrationSelection?.mainModel;
+  return model?.providerId == 'openai';
+}
+
 class WorkflowSettingsSnapshot {
   const WorkflowSettingsSnapshot({
     required this.sessionMode,
@@ -608,6 +662,7 @@ class WorkflowSettingsSnapshot {
     this.defaultAntigravityAccountId,
     this.acpGrokModelId,
     this.showBilling = true,
+    this.composerPredictionsEnabled = true,
     this.defaultBashReviewMode = 'always',
     this.contextWindowLimitTokens = defaultContextWindowLimitTokens,
     this.maxOutputLimitTokens = defaultMaxOutputLimitTokens,
@@ -686,6 +741,7 @@ class WorkflowSettingsSnapshot {
         json['acpGrokModelId'] ?? json['acpCursorModelId'],
       ),
       showBilling: json['showBilling'] != false,
+      composerPredictionsEnabled: json['composerPredictionsEnabled'] != false,
       defaultBashReviewMode: normalizeBashReviewMode(
         json['defaultBashReviewMode'] as String?,
       ),
@@ -720,6 +776,7 @@ class WorkflowSettingsSnapshot {
     if (acpGrokModelId != null && acpGrokModelId!.isNotEmpty)
       'acpGrokModelId': acpGrokModelId,
     'showBilling': showBilling,
+    'composerPredictionsEnabled': composerPredictionsEnabled,
     'defaultBashReviewMode': defaultBashReviewMode,
     'contextWindowLimitTokens': contextWindowLimitTokens,
     'maxOutputLimitTokens': maxOutputLimitTokens,
@@ -741,6 +798,7 @@ class WorkflowSettingsSnapshot {
   final String? defaultAntigravityAccountId;
   final String? acpGrokModelId;
   final bool showBilling;
+  final bool composerPredictionsEnabled;
   final String defaultBashReviewMode;
   final int contextWindowLimitTokens;
   // Either a fixed token count or the dynamic mode persisted by desktop.

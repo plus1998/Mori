@@ -583,10 +583,12 @@ import { CodexComposerPredictionController } from "./codex-composer-prediction";
 
 const codexComposerPredictions = new CodexComposerPredictionController({
   onUpdated: (event) => {
-    const win = getMainWindow();
-    if (win && !win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.composerPredictionUpdated, event);
-    }
+    desktopEventCenter.publish({
+      kind: "composer.prediction_updated",
+      payload: event,
+      threadId: event.threadId,
+      aggregateKey: `thread:${event.threadId}`,
+    });
   },
   onLog: (message) => {
     process.stderr.write(`${message}\n`);
@@ -15040,6 +15042,12 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.threadSubagentDraft, previewMobileSubagentDraft);
 
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => projectLiveWorkflowDefaults(workflowSettingsStore.get()));
+
+  registerDesktopCommand(IPC_CHANNELS.composerPredictionGet, async (threadId: unknown) => {
+    if (typeof threadId !== "string" || !threadId.trim()) return null;
+    if (workflowSettingsStore.get().composerPredictionsEnabled === false) return null;
+    return codexComposerPredictions.getLatest(threadId.trim());
+  });
 
   registerDesktopCommand(IPC_CHANNELS.composerPredictionCancel, async (threadId: unknown) => {
     if (typeof threadId !== "string" || !threadId.trim()) return;

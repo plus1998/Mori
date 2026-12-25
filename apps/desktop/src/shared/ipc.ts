@@ -400,6 +400,7 @@ export const IPC_CHANNELS = {
   threadSubagentDraft: "thread:subagent-draft",
   workflowSettingsGet: "workflow-settings:get",
   workflowSettingsSave: "workflow-settings:save",
+  composerPredictionGet: "composer-prediction:get",
   composerPredictionUpdated: "composer-prediction:updated",
   composerPredictionCancel: "composer-prediction:cancel",
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",

@@ -111,7 +111,7 @@ export interface CodexComposerPredictionControllerOptions {
 export class CodexComposerPredictionController {
   private readonly active = new Map<string, ActivePrediction>();
   private readonly seqByThread = new Map<string, number>();
-  private readonly presentedThreads = new Set<string>();
+  private readonly latestByThread = new Map<string, ComposerPredictionUpdateEvent>();
   private readonly unsupportedClients = new WeakSet<SampleClient>();
   private readonly timeoutMs: number;
 
@@ -144,16 +144,21 @@ export class CodexComposerPredictionController {
     void this.run(entry, ecoThreadId, codexThreadId, sourceTurnId);
   }
 
+  /** Returns the latest active suggestion cached for a thread, or null if none is presented. */
+  getLatest(ecoThreadId: string): ComposerPredictionUpdateEvent | null {
+    return this.latestByThread.get(ecoThreadId) ?? null;
+  }
+
   /** Silent cancel invoked when the renderer already dismissed its local suggestion. */
   cancel(ecoThreadId: string): void {
-    this.presentedThreads.delete(ecoThreadId);
+    this.latestByThread.delete(ecoThreadId);
     this.cancelInFlight(ecoThreadId);
   }
 
   /** Cancels any in-flight request and notifies the renderer to clear any presented suggestion. */
   invalidate(ecoThreadId: string): void {
     this.cancelInFlight(ecoThreadId);
-    if (this.presentedThreads.delete(ecoThreadId)) {
+    if (this.latestByThread.delete(ecoThreadId)) {
       this.options.onUpdated({ threadId: ecoThreadId, sourceTurnId: "", suggestion: null });
     }
   }
@@ -165,7 +170,7 @@ export class CodexComposerPredictionController {
   }
 
   cancelAll(): void {
-    const threadIds = new Set<string>([...this.active.keys(), ...this.presentedThreads]);
+    const threadIds = new Set<string>([...this.active.keys(), ...this.latestByThread.keys()]);
     for (const threadId of threadIds) {
       this.invalidate(threadId);
     }
@@ -184,9 +189,9 @@ export class CodexComposerPredictionController {
 
   private emitUpdated(event: ComposerPredictionUpdateEvent): void {
     if (event.suggestion) {
-      this.presentedThreads.add(event.threadId);
+      this.latestByThread.set(event.threadId, event);
     } else {
-      this.presentedThreads.delete(event.threadId);
+      this.latestByThread.delete(event.threadId);
     }
     this.options.onUpdated(event);
   }
@@ -245,7 +250,7 @@ export class CodexComposerPredictionController {
         this.options.onLog?.(
           `[codex-prediction] ignored mismatched sourceTurnId expected=${sourceTurnId} got=${result.sourceTurnId}`,
         );
-        if (this.presentedThreads.has(ecoThreadId)) {
+        if (this.latestByThread.has(ecoThreadId)) {
           this.emitUpdated({ threadId: ecoThreadId, sourceTurnId, suggestion: null });
         }
         return;
