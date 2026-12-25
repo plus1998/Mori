@@ -362,7 +362,7 @@ class DesktopRpc implements ReadAloudRemote {
         {
           'control': control,
           'enabled': enabled,
-          if (displayKey != null) 'displayKey': displayKey,
+          'displayKey': ?displayKey,
         },
       ],
     ),

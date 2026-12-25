@@ -44,7 +44,7 @@ test("decoration fallback and empty", () => {
 });
 
 test("i18n keys present and non-empty in both locales", () => {
-  const keys = ["expandGraph","graphModalTitle","scopeAll","scopeCurrent","templateMetro","templateBlackarrow","densityCompact","densityStandard","densityRelaxed","searchPlaceholder","commitCount","commitCountFiltered","loadMore","refreshGraph","copySha","copied","detailTitle","detailLoading","detailLoadFailed","detailParents","detailAuthor","detailDate","detailFiles","detailNoFiles","detailBinary","detailNoMatch","mergeCommit"];
+  const keys = ["expandGraph","graphModalTitle","scopeAll","scopeCurrent","templateMetro","templateBlackarrow","densityCompact","densityStandard","densityRelaxed","searchPlaceholder","commitCount_one","commitCount_other","commitCountFiltered_one","commitCountFiltered_other","loadMore","refreshGraph","copySha","copied","detailTitle","detailLoading","detailLoadFailed","detailParents","detailAuthor","detailDate","detailFiles","detailNoFiles","detailBinary","detailNoMatch","mergeCommit"];
   for (const lang of ["zh-CN", "en-US"] as const) {
     for (const k of keys) {
       const v = i18nCatalogs[lang].translation[`workspaceGit.${k}` as keyof typeof i18nCatalogs["zh-CN"]["translation"]];

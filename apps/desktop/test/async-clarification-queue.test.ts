@@ -164,8 +164,8 @@ test("question answers only bypass queue pause; unresolved gates still block del
 });
 
 test("an explicit Guide or an edited answer retains its own queue selection", () => {
-  const answer = { id: "answer", status: "queued", priority: "normal" } as ThreadPendingFollowUp;
-  const guide = { id: "guide", status: "queued", priority: "escalated" } as ThreadPendingFollowUp;
+  const answer = { id: "answer", status: "queued", priority: "normal", prompt: "answer" } as ThreadPendingFollowUp;
+  const guide = { id: "guide", status: "queued", priority: "escalated", prompt: "guide" } as ThreadPendingFollowUp;
   const base = {
     followUps: [guide, answer],
     isAsyncClarificationAnswer: (row: ThreadPendingFollowUp) => row.id === "answer",

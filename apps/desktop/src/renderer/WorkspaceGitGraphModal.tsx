@@ -377,7 +377,7 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
 
   const isFiltering = searchQuery.trim() !== "";
   const countLabel = isFiltering
-    ? t("workspaceGit.commitCountFiltered", { matched: visibleCommits.length, total: commits.length })
+    ? t("workspaceGit.commitCountFiltered", { matched: visibleCommits.length, count: commits.length })
     : t("workspaceGit.commitCount", { count: commits.length });
 
   const segmented = (

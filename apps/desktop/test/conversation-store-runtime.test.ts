@@ -1986,8 +1986,8 @@ test.skipIf(!sqliteAvailable)("derives hostUiFeatures for acp grok and claude th
     coreKind: "claude",
   });
   expect(store.getThread("thr_grok")?.hostUiFeatures).toEqual({
-    contextUsage: "hide",
-    billing: "hide",
+    contextUsage: "show",
+    billing: "show",
   });
   expect(store.getThread("thr_claude")?.hostUiFeatures).toEqual({
     contextUsage: "show",
