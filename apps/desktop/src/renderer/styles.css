@@ -14504,6 +14504,10 @@ button.default-agent-option:focus-visible {
   margin: 0 0 20px;
 }
 
+.run-log-user-prompt--session-message {
+  align-items: flex-start;
+}
+
 .run-log-user-prompt-content {
   --run-log-user-prompt-bg: #2a2a2a;
   --run-log-user-prompt-fg: #f5f5f5;
@@ -14532,6 +14536,214 @@ button.default-agent-option:focus-visible {
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
   color: var(--text-secondary);
+}
+
+.session-message-origin-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.session-message-origin-icon {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+
+.session-message-origin-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-message-origin-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.session-message-origin-dot {
+  display: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.session-message-card {
+  --session-message-card-bg: color-mix(in srgb, var(--text-primary) 2.6%, var(--bg-main));
+  --session-message-card-border: color-mix(in srgb, var(--border-subtle) 74%, transparent);
+  --session-message-card-divider: color-mix(in srgb, var(--border-subtle) 54%, transparent);
+  width: min(560px, 94%);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--session-message-card-border);
+  border-radius: 12px;
+  background: var(--session-message-card-bg);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .session-message-card {
+  --session-message-card-bg: color-mix(in srgb, var(--text-primary) 1.8%, var(--bg-main));
+  --session-message-card-border: color-mix(in srgb, var(--border-subtle) 82%, transparent);
+  --session-message-card-divider: color-mix(in srgb, var(--border-subtle) 62%, transparent);
+}
+
+.session-message-card > .run-log-user-prompt-origin--session {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 100%;
+  margin: 0;
+  padding: 9px 14px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--session-message-card-divider);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.session-message-card .run-log-user-prompt-origin-link {
+  color: var(--text-secondary);
+  min-width: 0;
+  transition: color 120ms ease;
+}
+
+.session-message-card .run-log-user-prompt-origin-link:hover,
+.session-message-card .run-log-user-prompt-origin-link:focus-visible {
+  color: var(--text-primary);
+}
+
+.session-message-card .run-log-user-prompt-origin-title {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge {
+  gap: 5px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge .session-message-origin-dot {
+  display: inline-block;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-steer {
+  background: transparent;
+  color: color-mix(in srgb, #60a5fa 48%, var(--text-secondary));
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-steer .session-message-origin-dot {
+  background: #60a5fa;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-queue {
+  background: transparent;
+  color: color-mix(in srgb, #d99b38 52%, var(--text-secondary));
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-queue .session-message-origin-dot {
+  background: #d9a043;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-batch {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.session-message-card-images {
+  padding: 10px 14px 0;
+}
+
+.session-message-card-body-wrap {
+  position: relative;
+}
+
+.session-message-card-body {
+  margin: 0;
+  padding: 11px 14px 12px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: calc(var(--codex-feed-font-size, 14px) - 0.5px);
+  line-height: 1.58;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+
+.session-message-card.has-toggle.is-collapsed .session-message-card-body {
+  padding-bottom: 18px;
+}
+
+.session-message-card-body.collapsed {
+  max-height: 148px;
+  overflow: hidden;
+}
+
+.session-message-card-body.expanded {
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-primary) 22%, transparent) transparent;
+}
+
+.session-message-card-body .markdown-content {
+  color: inherit;
+  --markdown-text: var(--text-primary);
+  --markdown-heading: var(--text-primary);
+}
+
+.session-message-card-fade {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 46px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--session-message-card-bg) 0%, transparent),
+    var(--session-message-card-bg) 82%
+  );
+  pointer-events: none;
+}
+
+.session-message-card-expand {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 30px;
+  margin: 0;
+  padding: 4px 14px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.session-message-card-expand:hover,
+.session-message-card-expand:focus-visible {
+  color: var(--text-primary);
 }
 
 .run-log-user-prompt-origin-link {

@@ -160,6 +160,10 @@ test("UserPromptBlock renders session_message origin cleanly without raw XML tag
   );
   expect(zhSteer).toContain('data-origin-kind="session_message"');
   expect(zhSteer).toContain('data-delivery="steer"');
+  expect(zhSteer).toContain("run-log-user-prompt--session-message");
+  expect(zhSteer).toContain('data-session-message-card="true"');
+  expect(zhSteer).toContain("run-log-message-meta--start");
+  expect(zhSteer).not.toContain("run-log-user-prompt-bubble");
   expect(zhSteer).toContain("来自会话「Backend API」");
   expect(zhSteer).toContain("实时插话");
   expect(zhSteer).toContain("run-log-user-prompt-origin-link");
@@ -207,6 +211,10 @@ test("UserPromptBlock preserves scheduled_message rendering and plain user promp
     "zh-CN",
   );
   expect(plain).toContain("这是一条普通用户消息");
+  expect(plain).toContain("run-log-user-prompt-bubble");
+  expect(plain).toContain("run-log-message-meta--end");
+  expect(plain).not.toContain("run-log-user-prompt--session-message");
+  expect(plain).not.toContain("data-session-message-card");
   expect(plain).not.toContain("run-log-user-prompt-origin");
 });
 

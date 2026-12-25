@@ -73,7 +73,6 @@ import {
   Image as ImageIcon,
   Images,
   LoaderCircle,
-  MessageSquare,
   Minimize2,
   Monitor,
   PanelRight,
@@ -620,36 +619,43 @@ export function SessionMessageOriginBar({
       data-origin-kind="session_message"
       data-delivery={origin.delivery}
     >
-      <MessageSquare size={12} aria-hidden />
-      {canNavigate ? (
-        <button
-          type="button"
-          className="run-log-user-prompt-origin-link"
-          title={t("sessionMessaging.origin.openTitle", {
-            title: origin.fromTitle,
-          })}
-          onClick={() => onOpenConversation!(origin.fromConversationId)}
-        >
-          <span>{t("sessionMessaging.origin.label", { title: origin.fromTitle })}</span>
-          <ArrowUpRight size={11} aria-hidden />
-        </button>
-      ) : (
-        <span className="run-log-user-prompt-origin-title">
-          {t("sessionMessaging.origin.label", { title: origin.fromTitle })}
-        </span>
-      )}
-      <span className={`run-log-user-prompt-origin-badge is-${origin.delivery}`}>
-        {t(
-          origin.delivery === "steer"
-            ? "sessionMessaging.delivery.steer"
-            : "sessionMessaging.delivery.queue",
+      <div className="session-message-origin-left">
+        <Bot size={13} strokeWidth={1.75} className="session-message-origin-icon" aria-hidden />
+        {canNavigate ? (
+          <button
+            type="button"
+            className="run-log-user-prompt-origin-link"
+            title={t("sessionMessaging.origin.openTitle", {
+              title: origin.fromTitle,
+            })}
+            onClick={() => onOpenConversation!(origin.fromConversationId)}
+          >
+            <span className="session-message-origin-label">
+              {t("sessionMessaging.origin.label", { title: origin.fromTitle })}
+            </span>
+            <ArrowUpRight size={11} aria-hidden />
+          </button>
+        ) : (
+          <span className="run-log-user-prompt-origin-title">
+            {t("sessionMessaging.origin.label", { title: origin.fromTitle })}
+          </span>
         )}
-      </span>
-      {batchCount && batchCount > 1 ? (
-        <span className="run-log-user-prompt-origin-badge is-batch">
-          {t("sessionMessaging.origin.batchCount", { count: batchCount })}
+      </div>
+      <div className="session-message-origin-right">
+        <span className={`run-log-user-prompt-origin-badge is-${origin.delivery}`}>
+          <i className="session-message-origin-dot" aria-hidden />
+          {t(
+            origin.delivery === "steer"
+              ? "sessionMessaging.delivery.steer"
+              : "sessionMessaging.delivery.queue",
+          )}
         </span>
-      ) : null}
+        {batchCount && batchCount > 1 ? (
+          <span className="run-log-user-prompt-origin-badge is-batch">
+            {t("sessionMessaging.origin.batchCount", { count: batchCount })}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -7774,6 +7780,14 @@ export function UserPromptBlock({
     return () => observer.disconnect();
   }, [text, expanded]);
 
+  const isSessionPeerCard = Boolean(
+    sessionOrigin &&
+      !editing &&
+      !imInboundDisplay &&
+      !multiAgentsTask &&
+      !multiAgentsHostNotification,
+  );
+
   const contentClassName = [
     "run-log-user-prompt-content",
     canToggle ? "has-toggle" : "",
@@ -7782,18 +7796,72 @@ export function UserPromptBlock({
     .filter(Boolean)
     .join(" ");
 
+  const sessionCardClassName = [
+    "session-message-card",
+    canToggle ? "has-toggle" : "",
+    expanded ? "is-expanded" : "is-collapsed",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const promptBodyContent = approvalFeedback ? (
+    <ApprovalFeedbackCard feedback={approvalFeedback} />
+  ) : asyncQuestionReplies ? (
+    <ClarificationAnswersCard rows={asyncQuestionReplies} variant="user" />
+  ) : hasMultipleBatchSenders && sessionMessageEnvelope ? (
+    <div className="session-message-batch-sections">
+      {sessionMessageEnvelope.items.map((item, idx) => {
+        const senderTitle = item.fromTitle ?? item.fromConversationId ?? "Unknown";
+        const canJump = Boolean(
+          onOpenConversation &&
+            item.fromConversationId &&
+            isNavigableSessionConversationId(item.fromConversationId),
+        );
+        return (
+          <div key={item.id ?? idx} className="session-message-batch-section">
+            <div className="session-message-batch-section-header">
+              {canJump ? (
+                <button
+                  type="button"
+                  className="run-log-user-prompt-origin-link"
+                  onClick={() => onOpenConversation!(item.fromConversationId!)}
+                >
+                  <span>{i18n.t("sessionMessaging.origin.label", { title: senderTitle })}</span>
+                  <ArrowUpRight size={11} aria-hidden />
+                </button>
+              ) : (
+                <span className="run-log-user-prompt-origin-title">
+                  {i18n.t("sessionMessaging.origin.label", { title: senderTitle })}
+                </span>
+              )}
+            </div>
+            <MarkdownContent text={item.body} userPrompt />
+          </div>
+        );
+      })}
+    </div>
+  ) : (
+    <MarkdownContent text={displayText} userPrompt />
+  );
+
   return (
     <article
-      className={["run-log-user-prompt", className].filter(Boolean).join(" ")}
+      className={[
+        "run-log-user-prompt",
+        isSessionPeerCard ? "run-log-user-prompt--session-message" : "",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
       {...(anchorId && { "data-user-message-anchor-id": anchorId })}
     >
-      {!imInboundDisplay && sessionOrigin ? (
+      {!imInboundDisplay && sessionOrigin && !isSessionPeerCard ? (
         <SessionMessageOriginBar
           origin={sessionOrigin}
           {...(sessionMessageEnvelope ? { batchCount: sessionMessageEnvelope.items.length } : {})}
           {...(onOpenConversation ? { onOpenConversation } : {})}
         />
-      ) : !imInboundDisplay && (origin?.kind === "scheduled_message" || originLabel) ? (
+      ) : !imInboundDisplay && !sessionOrigin && (origin?.kind === "scheduled_message" || originLabel) ? (
         <span
           className="run-log-user-prompt-origin"
           data-origin-kind={origin?.kind === "scheduled_message" ? "scheduled_message" : undefined}
@@ -7956,6 +8024,52 @@ export function UserPromptBlock({
             />
           );
         })()
+      ) : isSessionPeerCard && sessionOrigin ? (
+        <section className={sessionCardClassName} data-session-message-card="true">
+          <SessionMessageOriginBar
+            origin={sessionOrigin}
+            {...(sessionMessageEnvelope ? { batchCount: sessionMessageEnvelope.items.length } : {})}
+            {...(onOpenConversation ? { onOpenConversation } : {})}
+          />
+          {deliveryFailed ? (
+            <div className="run-log-user-prompt-delivery-failed" role="status">
+              <CircleAlert size={14} aria-hidden />
+              {i18n.t("activity.userPromptNotDelivered")}
+            </div>
+          ) : null}
+          {images.length > 0 ? (
+            <div className="run-log-user-prompt-images session-message-card-images">
+              {images.map((image, index) => (
+                <UserPromptImage
+                  key={image.id}
+                  image={image}
+                  index={index}
+                  contextKey={imageContextKey}
+                  onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
+                />
+              ))}
+            </div>
+          ) : null}
+          <div className={["session-message-card-body-wrap", expanded ? "expanded" : "collapsed"].join(" ")}>
+            <div
+              ref={bodyRef}
+              className={["session-message-card-body", expanded ? "expanded" : "collapsed"].join(" ")}
+            >
+              {promptBodyContent}
+            </div>
+            {canToggle && !expanded ? <div className="session-message-card-fade" aria-hidden /> : null}
+          </div>
+          {canToggle ? (
+            <button
+              type="button"
+              className="session-message-card-expand"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+            >
+              {expanded ? i18n.t("activity.collapse") : i18n.t("activity.expandFull")}
+            </button>
+          ) : null}
+        </section>
       ) : (
         <div className={contentClassName}>
           <div className="run-log-user-prompt-bubble">
@@ -7983,47 +8097,7 @@ export function UserPromptBlock({
                 ref={bodyRef}
                 className={["run-log-user-prompt-body", expanded ? "expanded" : "collapsed"].join(" ")}
               >
-                {approvalFeedback ? (
-                  <ApprovalFeedbackCard feedback={approvalFeedback} />
-                ) : asyncQuestionReplies ? (
-                  <ClarificationAnswersCard rows={asyncQuestionReplies} variant="user" />
-                ) : hasMultipleBatchSenders && sessionMessageEnvelope ? (
-                  <div className="session-message-batch-sections">
-                    {sessionMessageEnvelope.items.map((item, idx) => {
-                      const senderTitle = item.fromTitle ?? item.fromConversationId ?? "Unknown";
-                      const canJump = Boolean(
-                        onOpenConversation &&
-                          item.fromConversationId &&
-                          isNavigableSessionConversationId(item.fromConversationId),
-                      );
-                      return (
-                        <div key={item.id ?? idx} className="session-message-batch-section">
-                          <div className="session-message-batch-section-header">
-                            {canJump ? (
-                              <button
-                                type="button"
-                                className="run-log-user-prompt-origin-link"
-                                onClick={() => onOpenConversation!(item.fromConversationId!)}
-                              >
-                                <span>
-                                  {i18n.t("sessionMessaging.origin.label", { title: senderTitle })}
-                                </span>
-                                <ArrowUpRight size={11} aria-hidden />
-                              </button>
-                            ) : (
-                              <span className="run-log-user-prompt-origin-title">
-                                {i18n.t("sessionMessaging.origin.label", { title: senderTitle })}
-                              </span>
-                            )}
-                          </div>
-                          <MarkdownContent text={item.body} userPrompt />
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <MarkdownContent text={displayText} userPrompt />
-                )}
+                {promptBodyContent}
               </div>
               {canToggle && !expanded ? <div className="run-log-user-prompt-fade" aria-hidden /> : null}
             </div>
@@ -8043,7 +8117,7 @@ export function UserPromptBlock({
       {/* 用户消息的操作区只跟着「文本非空」走，不随会话进行状态隐藏：
           延迟挂载 meta 的策略只针对 agent 侧流式输出（turn final summary）。 */}
       <RunLogMessageMeta
-        align="end"
+        align={isSessionPeerCard ? "start" : "end"}
         sticky={Boolean(onForkMessage && rewindTarget && !editing)}
         copyText={copyText}
         {...(createdAt ? { createdAt } : {})}
