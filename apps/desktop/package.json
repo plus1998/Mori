@@ -1,6 +1,6 @@
 {
   "name": "@eco/desktop",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Mori desktop app",
   "author": "Mori",
   "type": "module",
