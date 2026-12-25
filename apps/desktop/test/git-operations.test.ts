@@ -749,11 +749,40 @@ test("getGitCommitDetail parses merge, rename, binary and multiline body", async
     return { exitCode: 0, stdout: "", stderr: "" };
   };
   const d = await getGitCommitDetail("/tmp/repo", "abc123", run);
-  expect(d.parents).toEqual(["111", "222"]); expect(d.body).toBe("line1\nline2"); expect(d.isHead).toBe(true);
-  expect(d.files).toContainEqual({ path: "src/a.ts", status: "modified", additions: 2, deletions: 1, binary: false });
-  expect(d.files).toContainEqual({ path: "new name.ts", previousPath: "old name.ts", status: "renamed", additions: 0, deletions: 0, binary: false });
-  expect(d.files).toContainEqual({ path: "img.png", status: "added", additions: 0, deletions: 0, binary: true });
-  expect(d.totalAdditions).toBe(2); expect(d.totalDeletions).toBe(1);
+  expect(d.parents).toEqual(["111", "222"]);
+  expect(d.body).toBe("line1\nline2");
+  expect(d.isHead).toBe(true);
+  expect(d.files).toEqual([
+    { path: "src/a.ts", status: "modified", additions: 2, deletions: 1, binary: false },
+    { path: "new name.ts", previousPath: "old name.ts", status: "renamed", additions: 0, deletions: 0, binary: false },
+    { path: "img.png", status: "added", additions: 0, deletions: 0, binary: true },
+  ]);
+  expect(d.totalAdditions).toBe(2);
+  expect(d.totalDeletions).toBe(1);
+});
+
+test("listGitCommits distinguishes local slash branches from remote branches and skips remote HEAD", async () => {
+  const run = async (args: string[]) => {
+    const key = args.join(" ");
+    if (key.includes("rev-parse --show-toplevel")) return { exitCode: 0, stdout: "/tmp/repo", stderr: "" };
+    if (key.includes("rev-parse --verify HEAD")) return { exitCode: 0, stdout: "abc", stderr: "" };
+    if (key.includes("log --skip=0")) {
+      return {
+        exitCode: 0,
+        stdout:
+          "abc123\x1fabc1234\x1ffeat: branch\x1fAlice\x1f1m ago\x1f (HEAD -> refs/heads/beta, refs/heads/feature/graph, refs/remotes/origin/HEAD -> refs/remotes/origin/beta, refs/remotes/origin/beta, tag: refs/tags/v2.0)\x1f111\x1falice@x.com\x1f2026-01-01T00:00:00Z",
+        stderr: "",
+      };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const r = await listGitCommits("/tmp/repo", { skip: 0, limit: 5, all: true }, run);
+  expect(r.commits[0]).toMatchObject({
+    isHead: true,
+    branches: ["beta", "feature/graph"],
+    remoteBranches: ["origin/beta"],
+    tags: ["v2.0"],
+  });
 });
 
 test("getGitCommitDetail parses root commit with no parents", async () => {
