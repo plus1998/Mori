@@ -132,7 +132,7 @@ test("ACP update_todos payload guard requires liveType and todos", () => {
   expect(isAcpUpdateTodosPayload({ liveType: "acp.update_todos" })).toBe(false);
 });
 
-test("applyAcpUpdateTodos replace and merge keep cursor ids and statuses", () => {
+test("applyAcpUpdateTodos replace and merge keep Grok ids and statuses", () => {
   let stored: CoderTodoItem[] = [];
   const services = {
     listTodos: () => stored,

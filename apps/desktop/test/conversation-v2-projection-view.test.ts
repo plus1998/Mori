@@ -4191,7 +4191,7 @@ test("buildThreadRunProjectionViewModel keeps a growing file tool group key stab
 });
 
 test("buildProjectionDisplayTimelineItems keeps thinkingStartedAt when the final stamps duration 0", () => {
-  const streamKey = "thr_acp:agent_cursor:block:thinking:0";
+  const streamKey = "thr_acp:agent_grok:block:thinking:0";
   const rows = buildProjectionDisplayTimelineItems(
     [
       item({
@@ -5629,7 +5629,7 @@ test("buildThreadRunProjectionViewModel hides absorbed planner Agent delegation 
   expect(view.subagentCards[0]?.missionText).toBe("Implement export filters in src/api.ts");
 });
 
-test("buildThreadRunProjectionViewModel marks Cursor ACP nested subagents as non-openable", () => {
+test("buildThreadRunProjectionViewModel marks Grok ACP nested subagents as non-openable", () => {
   const subAgentId = "acp-sub:call-agent-a";
   const view = buildThreadRunProjectionViewModel(
     projection({

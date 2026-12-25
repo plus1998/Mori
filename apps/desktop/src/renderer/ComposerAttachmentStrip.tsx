@@ -37,7 +37,7 @@ export function ComposerAttachmentStrip({ attachments, removeDisabled, onRemove 
                   aria-label={attachment.previewUrl ? openLabel : t("app.imagePreviewUnavailable")}
                 >
                   {attachment.previewUrl ? (
-                    <img src={attachment.previewUrl} alt={alt} />
+                    <img src={attachment.previewUrl} alt={alt} draggable={false} />
                   ) : (
                     <span className="composer-attachment-preview-missing">
                       {t("app.imagePreviewUnavailable")}

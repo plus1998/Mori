@@ -1,3 +1,5 @@
+import { isLegacyGrokCore } from "../shared/upgrade-legacy-grok-core";
+import { migrateGrokWorkflow } from "./grok-migration";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
@@ -61,7 +63,7 @@ export function normalizeFollowUpDeliveryMode(value: unknown): FollowUpDeliveryM
 }
 
 export type AcpAgentsEnabledSettings = {
-  cursor?: boolean;
+  grok?: boolean;
 };
 
 export interface WorkflowSettingsSnapshot {
@@ -69,15 +71,17 @@ export interface WorkflowSettingsSnapshot {
   defaultCoreKind?: CoreKind;
   /** Per-ACP-agent opt-in. Absent/false = off. */
   acpAgentsEnabled?: AcpAgentsEnabledSettings;
-  /** Cursor ACP model id; absent means let Cursor use its own current/default. */
-  acpCursorModelId?: string;
-  /** Cursor ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Cursor login. */
-  acpCursorApiKey?: string;
+  /** Grok ACP model id; absent means let Grok use its own current/default. */
+  acpGrokModelId?: string;
+  /** Grok ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Grok login. */
+  acpGrokApiKey?: string;
   /** Agent for new conversations when defaultCoreKind is `"acp"`. */
   defaultAcpAgentId?: AcpAgentId;
   defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
+  /** Whether Composer suggests the next message on Codex Login threads. Defaults to true. */
+  composerPredictionsEnabled?: boolean;
   /**
    * Default execution approval mode for new sessions.
    * Absent / invalid → `"always"` (request approval).
@@ -102,6 +106,7 @@ export function defaultWorkflowSettings(): WorkflowSettingsSnapshot {
     sessionMode: "agent",
     defaultCoreKind: DEFAULT_CORE_KIND,
     showBilling: true,
+    composerPredictionsEnabled: true,
     defaultBashReviewMode: "always",
     contextWindowLimitTokens: DEFAULT_GLOBAL_CONTEXT_WINDOW_LIMIT,
     maxOutputLimitTokens: DEFAULT_GLOBAL_MAX_OUTPUT_LIMIT,
@@ -128,17 +133,19 @@ export class WorkflowSettingsStore {
         updated_at TEXT NOT NULL
       );
     `);
+    migrateGrokWorkflow(this.db);
   }
 
   get(): WorkflowSettingsSnapshot {
     const sessionMode = this.readSessionMode();
     const storedCoreKind = this.readDefaultCoreKindRaw();
     const acpAgentsEnabled = this.readAcpAgentsEnabled();
-    const acpCursorModelId = this.readAcpCursorModelId();
-    const acpCursorApiKey = this.readAcpCursorApiKey();
+    const acpGrokModelId = this.readAcpGrokModelId();
+    const acpGrokApiKey = this.readAcpGrokApiKey();
     const defaultAcpAgentId = this.readDefaultAcpAgentId();
     const defaultAntigravityAccountId = this.readDefaultAntigravityAccountId();
     const showBilling = this.readShowBilling();
+    const composerPredictionsEnabled = this.readComposerPredictionsEnabled();
     const defaultBashReviewMode = this.readDefaultBashReviewMode();
     const contextWindowLimitTokens = this.readContextWindowLimitTokens();
     const maxOutputLimitTokens = this.readMaxOutputLimitTokens();
@@ -159,22 +166,23 @@ export class WorkflowSettingsStore {
           Object.entries(mcpServersEnabled).filter(([key]) => key !== ECO_AGENT_BROWSER_MCP_SERVER),
         )
       : undefined;
-    const legacyCursorEnabled = this.readLegacyCursorCoreEnabled();
-    const legacyCursorModelId = this.readLegacyCursorModelId();
-    const hasLegacyCursorKeys = this.hasLegacyCursorKeys();
+    const legacyGrokEnabled = this.readLegacyGrokCoreEnabled();
+    const legacyGrokModelId = this.readLegacyGrokModelId();
+    const hasLegacyGrokKeys = this.hasLegacyGrokKeys();
     // One-shot migrate: legacy cursor_* keys → ACP fields (normalize also handles IPC payloads).
     const migrated = normalizeWorkflowSettingsSnapshot({
       sessionMode,
       defaultCoreKind: storedCoreKind,
       ...(acpAgentsEnabled ? { acpAgentsEnabled } : {}),
-      ...(acpCursorModelId ? { acpCursorModelId } : {}),
-      ...(acpCursorApiKey ? { acpCursorApiKey } : {}),
+      ...(acpGrokModelId ? { acpGrokModelId } : {}),
+      ...(acpGrokApiKey ? { acpGrokApiKey } : {}),
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
       ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
+      composerPredictionsEnabled,
       defaultBashReviewMode,
-      ...(legacyCursorEnabled ? { cursorCoreEnabled: true } : {}),
-      ...(legacyCursorModelId ? { cursorModelId: legacyCursorModelId } : {}),
+      ...(legacyGrokEnabled ? { grokCoreEnabled: true } : {}),
+      ...(legacyGrokModelId ? { grokModelId: legacyGrokModelId } : {}),
       contextWindowLimitTokens,
       maxOutputLimitTokens,
       followUpDeliveryMode,
@@ -188,7 +196,7 @@ export class WorkflowSettingsStore {
       ...(integrationsEnabled ? { integrationsEnabled } : {}),
     });
     // Persist migrated ACP keys and delete legacy keys (not only in-memory normalize).
-    if (hasLegacyCursorKeys) {
+    if (hasLegacyGrokKeys) {
       return this.save(migrated);
     }
     return migrated;
@@ -222,38 +230,38 @@ export class WorkflowSettingsStore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
       .run("default_core_kind", JSON.stringify(normalized.defaultCoreKind ?? DEFAULT_CORE_KIND), now);
-    if (normalized.acpAgentsEnabled?.cursor === true) {
+    if (normalized.acpAgentsEnabled?.grok === true) {
       this.db
         .prepare(
           `INSERT INTO workflow_settings (key, value_json, updated_at)
            VALUES (?, ?, ?)
            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
         )
-        .run("acp_agents_enabled", JSON.stringify({ cursor: true }), now);
+        .run("acp_agents_enabled", JSON.stringify({ grok: true }), now);
     } else {
       this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("acp_agents_enabled");
     }
-    if (normalized.acpCursorModelId) {
+    if (normalized.acpGrokModelId) {
       this.db
         .prepare(
           `INSERT INTO workflow_settings (key, value_json, updated_at)
            VALUES (?, ?, ?)
            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
         )
-        .run("acp_cursor_model_id", JSON.stringify(normalized.acpCursorModelId), now);
+        .run("acp_grok_model_id", JSON.stringify(normalized.acpGrokModelId), now);
     } else {
-      this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("acp_cursor_model_id");
+      this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("acp_grok_model_id");
     }
-    if (normalized.acpCursorApiKey) {
+    if (normalized.acpGrokApiKey) {
       this.db
         .prepare(
           `INSERT INTO workflow_settings (key, value_json, updated_at)
            VALUES (?, ?, ?)
            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
         )
-        .run("acp_cursor_api_key", JSON.stringify(normalized.acpCursorApiKey), now);
+        .run("acp_grok_api_key", JSON.stringify(normalized.acpGrokApiKey), now);
     } else {
-      this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("acp_cursor_api_key");
+      this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("acp_grok_api_key");
     }
     if (normalized.defaultAcpAgentId) {
       this.db
@@ -275,9 +283,9 @@ export class WorkflowSettingsStore {
     } else {
       this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("default_antigravity_account_id");
     }
-    // Drop legacy Cursor opt-in keys after ACP migration write.
-    this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("cursor_model_id");
-    this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("cursor_core_enabled");
+    // Drop legacy Grok opt-in keys after ACP migration write.
+    this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("grok_model_id");
+    this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("grok_core_enabled");
     this.db
       .prepare(
         `INSERT INTO workflow_settings (key, value_json, updated_at)
@@ -285,6 +293,17 @@ export class WorkflowSettingsStore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
       .run("show_billing", JSON.stringify(normalized.showBilling !== false), now);
+    this.db
+      .prepare(
+        `INSERT INTO workflow_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(
+        "composer_predictions_enabled",
+        JSON.stringify(normalized.composerPredictionsEnabled !== false),
+        now,
+      );
     this.db
       .prepare(
         `INSERT INTO workflow_settings (key, value_json, updated_at)
@@ -502,10 +521,10 @@ export class WorkflowSettingsStore {
     }
   }
 
-  private readAcpCursorModelId(): string | undefined {
+  private readAcpGrokModelId(): string | undefined {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
-      .get("acp_cursor_model_id") as { value_json: string } | undefined;
+      .get("acp_grok_model_id") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) return undefined;
     try {
       const parsed = JSON.parse(row.value_json) as unknown;
@@ -515,10 +534,10 @@ export class WorkflowSettingsStore {
     }
   }
 
-  private readAcpCursorApiKey(): string | undefined {
+  private readAcpGrokApiKey(): string | undefined {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
-      .get("acp_cursor_api_key") as { value_json: string } | undefined;
+      .get("acp_grok_api_key") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) return undefined;
     try {
       const parsed = JSON.parse(row.value_json) as unknown;
@@ -535,7 +554,7 @@ export class WorkflowSettingsStore {
     if (!row?.value_json?.trim()) return undefined;
     try {
       const parsed = JSON.parse(row.value_json) as unknown;
-      return parsed === "cursor" || parsed === "antigravity" ? parsed : undefined;
+      return parsed === "grok" || parsed === "antigravity" ? parsed : undefined;
     } catch {
       return undefined;
     }
@@ -554,10 +573,10 @@ export class WorkflowSettingsStore {
     }
   }
 
-  private readLegacyCursorModelId(): string | undefined {
+  private readLegacyGrokModelId(): string | undefined {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
-      .get("cursor_model_id") as { value_json: string } | undefined;
+      .get("grok_model_id") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) return undefined;
     try {
       const parsed = JSON.parse(row.value_json) as unknown;
@@ -567,10 +586,10 @@ export class WorkflowSettingsStore {
     }
   }
 
-  private readLegacyCursorCoreEnabled(): boolean {
+  private readLegacyGrokCoreEnabled(): boolean {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
-      .get("cursor_core_enabled") as { value_json: string } | undefined;
+      .get("grok_core_enabled") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) return false;
     try {
       return JSON.parse(row.value_json) === true;
@@ -579,14 +598,14 @@ export class WorkflowSettingsStore {
     }
   }
 
-  private hasLegacyCursorKeys(): boolean {
+  private hasLegacyGrokKeys(): boolean {
     const enabled = this.db
       .prepare(`SELECT 1 AS ok FROM workflow_settings WHERE key = ?`)
-      .get("cursor_core_enabled") as { ok: number } | undefined;
+      .get("grok_core_enabled") as { ok: number } | undefined;
     if (enabled) return true;
     const model = this.db
       .prepare(`SELECT 1 AS ok FROM workflow_settings WHERE key = ?`)
-      .get("cursor_model_id") as { ok: number } | undefined;
+      .get("grok_model_id") as { ok: number } | undefined;
     return Boolean(model);
   }
 
@@ -594,6 +613,20 @@ export class WorkflowSettingsStore {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
       .get("show_billing") as { value_json: string } | undefined;
+    if (!row?.value_json?.trim()) {
+      return true;
+    }
+    try {
+      return JSON.parse(row.value_json) !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  private readComposerPredictionsEnabled(): boolean {
+    const row = this.db
+      .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
+      .get("composer_predictions_enabled") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) {
       return true;
     }
@@ -778,13 +811,14 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
   const record = value as Record<string, unknown>;
   const defaultCoreKind = normalizeDefaultCoreKind(record.defaultCoreKind);
   const acpAgentsEnabled = resolveAcpAgentsEnabled(record);
-  const acpCursorModelId =
-    normalizeAcpCursorModelId(record.acpCursorModelId) ?? normalizeAcpCursorModelId(record.cursorModelId);
-  const acpCursorApiKey = normalizeAcpCursorApiKey(record.acpCursorApiKey);
+  const acpGrokModelId =
+    normalizeAcpGrokModelId(record.acpGrokModelId) ?? normalizeAcpGrokModelId(record.grokModelId);
+  const acpGrokApiKey = normalizeAcpGrokApiKey(record.acpGrokApiKey);
   const defaultAcpAgentId = resolveDefaultAcpAgentId(record, defaultCoreKind);
   const defaultAntigravityAccountId = defaultAcpAgentId === "antigravity" &&
     typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim();
   const showBilling = record.showBilling !== false;
+  const composerPredictionsEnabled = record.composerPredictionsEnabled !== false;
   const defaultBashReviewMode = normalizeBashReviewMode(record.defaultBashReviewMode);
   const contextWindowLimitTokens = normalizeGlobalContextWindowLimit(record.contextWindowLimitTokens);
   const maxOutputLimitTokens = normalizeGlobalMaxOutputTokens(record.maxOutputLimitTokens);
@@ -798,7 +832,7 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
   const codexAuthModel = normalizeCodexAuthModel(record.codexAuthModel);
   const mcpServersEnabled = normalizeMcpServersEnabled(record.mcpServersEnabled);
   const integrationsEnabled = normalizeIntegrationsEnabled(record.integrationsEnabled);
-  const acpCursorApiKeyPart = acpCursorApiKey ? { acpCursorApiKey } : {};
+  const acpGrokApiKeyPart = acpGrokApiKey ? { acpGrokApiKey } : {};
   const mcpPart = mcpServersEnabled ? { mcpServersEnabled } : {};
   const integrationsPart = integrationsEnabled ? { integrationsEnabled } : {};
   const harnessSelections = normalizeHarnessSelections(record.harnessSelections);
@@ -811,11 +845,12 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
       sessionMode: record.sessionMode,
       defaultCoreKind,
       ...(acpAgentsEnabled ? { acpAgentsEnabled } : {}),
-      ...(acpCursorModelId ? { acpCursorModelId } : {}),
-      ...acpCursorApiKeyPart,
+      ...(acpGrokModelId ? { acpGrokModelId } : {}),
+      ...acpGrokApiKeyPart,
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
       ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
+      composerPredictionsEnabled,
       defaultBashReviewMode,
       contextWindowLimitTokens,
       maxOutputLimitTokens,
@@ -839,7 +874,7 @@ function normalizeCodexAuthModel(value: unknown): MainAgentModelOverride | undef
 }
 
 function normalizeDefaultCoreKind(value: unknown): CoreKind {
-  if (value === "cursor") {
+  if (isLegacyGrokCore(value)) {
     return "acp";
   }
   return isCoreKind(value) ? value : DEFAULT_CORE_KIND;
@@ -850,8 +885,8 @@ function normalizeAcpAgentsEnabled(value: unknown): AcpAgentsEnabledSettings | u
     return undefined;
   }
   const record = value as Record<string, unknown>;
-  if (record.cursor === true) {
-    return { cursor: true };
+  if (record.grok === true) {
+    return { grok: true };
   }
   return undefined;
 }
@@ -859,8 +894,8 @@ function normalizeAcpAgentsEnabled(value: unknown): AcpAgentsEnabledSettings | u
 function resolveAcpAgentsEnabled(record: Record<string, unknown>): AcpAgentsEnabledSettings | undefined {
   const fromNew = normalizeAcpAgentsEnabled(record.acpAgentsEnabled);
   if (fromNew) return fromNew;
-  if (record.cursorCoreEnabled === true) {
-    return { cursor: true };
+  if (record.grokCoreEnabled === true) {
+    return { grok: true };
   }
   return undefined;
 }
@@ -872,44 +907,44 @@ function resolveDefaultAcpAgentId(
   if (defaultCoreKind === "acp" && record.defaultAcpAgentId === "antigravity") {
     return "antigravity";
   }
-  if (record.defaultAcpAgentId === "cursor") {
-    return "cursor";
+  if (record.defaultAcpAgentId === "grok") {
+    return "grok";
   }
-  if (defaultCoreKind === "acp" || record.defaultCoreKind === "cursor") {
-    return "cursor";
+  if (defaultCoreKind === "acp" || isLegacyGrokCore(record.defaultCoreKind)) {
+    return "grok";
   }
   return undefined;
 }
 
-function normalizeAcpCursorModelId(value: unknown): string | undefined {
+function normalizeAcpGrokModelId(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed && trimmed.length <= 256 ? trimmed : undefined;
 }
 
-function normalizeAcpCursorApiKey(value: unknown): string | undefined {
+function normalizeAcpGrokApiKey(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed && trimmed.length <= 512 ? trimmed : undefined;
 }
 
 /**
- * Resolve the effective Cursor ACP API key for a workflow-settings save.
+ * Resolve the effective Grok ACP API key for a workflow-settings save.
  *
  * The key is a device-local secret. Partial-update callers (notably the mobile
  * `workflow-settings:save`) omit the field entirely because they never carry the
  * raw key; omission must mean "no change" so a key set on this device is not
  * silently deleted. Only an explicit string sets (non-blank) or clears (blank) it.
  */
-export function resolveAcpCursorApiKeyForSave(
-  payload: { acpCursorApiKey?: unknown },
+export function resolveAcpGrokApiKeyForSave(
+  payload: { acpGrokApiKey?: unknown },
   previousKey: string | undefined,
 ): string | undefined {
-  const explicit = payload.acpCursorApiKey;
+  const explicit = payload.acpGrokApiKey;
   if (typeof explicit !== "string") {
     return previousKey;
   }
-  return normalizeAcpCursorApiKey(explicit);
+  return normalizeAcpGrokApiKey(explicit);
 }
 
 export function isWorkflowSettingsSnapshot(value: unknown): value is WorkflowSettingsSnapshot {
@@ -920,30 +955,31 @@ export function isWorkflowSettingsSnapshot(value: unknown): value is WorkflowSet
   const coreKindOk =
     record.defaultCoreKind === undefined ||
     isCoreKind(record.defaultCoreKind) ||
-    record.defaultCoreKind === "cursor";
+    isLegacyGrokCore(record.defaultCoreKind);
   const acpAgentsOk =
     record.acpAgentsEnabled === undefined ||
     (typeof record.acpAgentsEnabled === "object" &&
       record.acpAgentsEnabled !== null &&
       !Array.isArray(record.acpAgentsEnabled) &&
-      ((record.acpAgentsEnabled as Record<string, unknown>).cursor === undefined ||
-        typeof (record.acpAgentsEnabled as Record<string, unknown>).cursor === "boolean"));
+      ((record.acpAgentsEnabled as Record<string, unknown>).grok === undefined ||
+        typeof (record.acpAgentsEnabled as Record<string, unknown>).grok === "boolean"));
   return (
     isSessionMode(record.sessionMode) &&
     coreKindOk &&
     acpAgentsOk &&
-    (record.acpCursorModelId === undefined ||
-      normalizeAcpCursorModelId(record.acpCursorModelId) !== undefined) &&
-    (record.acpCursorApiKey === undefined ||
-      normalizeAcpCursorApiKey(record.acpCursorApiKey) !== undefined) &&
-    (record.defaultAcpAgentId === undefined || record.defaultAcpAgentId === "cursor" || record.defaultAcpAgentId === "antigravity") &&
+    (record.acpGrokModelId === undefined ||
+      normalizeAcpGrokModelId(record.acpGrokModelId) !== undefined) &&
+    (record.acpGrokApiKey === undefined ||
+      normalizeAcpGrokApiKey(record.acpGrokApiKey) !== undefined) &&
+    (record.defaultAcpAgentId === undefined || record.defaultAcpAgentId === "grok" || record.defaultAcpAgentId === "antigravity") &&
     (record.defaultAntigravityAccountId === undefined ||
       (typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim().length > 0)) &&
     (record.showBilling === undefined || typeof record.showBilling === "boolean") &&
+    (record.composerPredictionsEnabled === undefined || typeof record.composerPredictionsEnabled === "boolean") &&
     (record.defaultBashReviewMode === undefined || isBashReviewMode(record.defaultBashReviewMode)) &&
     // Legacy fields accepted so older renderer payloads migrate via normalize.
-    (record.cursorModelId === undefined || normalizeAcpCursorModelId(record.cursorModelId) !== undefined) &&
-    (record.cursorCoreEnabled === undefined || typeof record.cursorCoreEnabled === "boolean") &&
+    (record.grokModelId === undefined || normalizeAcpGrokModelId(record.grokModelId) !== undefined) &&
+    (record.grokCoreEnabled === undefined || typeof record.grokCoreEnabled === "boolean") &&
     (record.contextWindowLimitTokens === undefined ||
       isGlobalContextWindowLimit(record.contextWindowLimitTokens)) &&
     (record.maxOutputLimitTokens === undefined || isGlobalMaxOutputTokens(record.maxOutputLimitTokens)) &&

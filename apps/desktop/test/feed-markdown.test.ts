@@ -216,7 +216,7 @@ test("CJK emphasis keeps literal markers in code and escaped text", () => {
 
 test("renderFeedMarkdownHtml serializes tables blockquotes and file refs", () => {
   const html = renderFeedMarkdownHtml(
-    ["> note", "", "| h |", "| --- |", "| c |", "", "See /tmp/x.ts"].join("\n"),
+    ["> note", "", "| h |", "| --- |", "| c |", "", "See @file{/tmp/x.ts} and /media/activity/templates/*"].join("\n"),
   );
   expect(html).toContain("<blockquote>");
   expect(html).toContain('<table class="markdown-table">');
@@ -226,6 +226,31 @@ test("renderFeedMarkdownHtml serializes tables blockquotes and file refs", () =>
   expect(html).toContain("<td>");
   expect(html).toContain("markdown-file-ref");
   expect(html).not.toMatch(/class="markdown-file-ref"[^>]*target="_blank"/);
+  expect(html).toContain('class="markdown-file-ref-raw"');
+  expect(html).toContain("/media/activity/templates/*");
+});
+
+test("bare slash paths preserve original text and inline marks until filesystem pre-resolution", () => {
+  const text = "感觉不需要每个目录单独配白名单啊，直接走 /media/activity/templates/* 都是白名单";
+  for (const userPrompt of [false, true]) {
+    const doc = createFeedMarkdownDoc(text, userPrompt);
+    expect(doc.textContent).toBe(text);
+    let candidateRawText: string | null | undefined;
+    doc.descendants((node) => {
+      if (node.type.name === "file_ref") candidateRawText = node.attrs.rawText;
+    });
+    expect(candidateRawText).toBe("/media/activity/templates/*");
+
+    const html = renderFeedMarkdownHtml(text, userPrompt);
+    expect(html).toContain('class="markdown-file-ref-raw"');
+    expect(html).toContain("/media/activity/templates/*");
+    expect(html).not.toContain('class="markdown-file-ref"');
+    expect(html).not.toContain("<a ");
+  }
+
+  const boldHtml = renderFeedMarkdownHtml("**直接走 /api/v1/users 都是白名单**", true);
+  expect(boldHtml).toContain('<strong><span class="markdown-file-ref-raw"');
+  expect(boldHtml).toContain("/api/v1/users</span></strong>");
 });
 
 test("markdownTableHeaderMinWidthCh prefers about half the unwrapped measure", () => {

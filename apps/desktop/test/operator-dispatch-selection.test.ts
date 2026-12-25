@@ -20,7 +20,7 @@ const defaults: OperatorDispatchDefaults = {
     { coreKind: "codex", accountId: "A", providerId: "openai", modelId: "gpt" },
     { coreKind: "acp", antigravityAccountId: "B", modelId: "gemini" },
     { coreKind: "acp", antigravityAccountId: "B", modelId: "claude" },
-    { coreKind: "acp", cursorAccountId: "C", modelId: "grok" },
+    { coreKind: "acp", grokAccountId: "C", modelId: "grok" },
   ],
 };
 
@@ -58,21 +58,31 @@ test("policy keeps ordering and shared permission through normalization, legacy 
   expect(validate({ ...legacy, additionalCandidates: [{ coreKind: "acp", accountId: "A" }] }).ok).toBe(false);
 });
 
-test("weekly window determines priority independently of short reset and exact 5% is usable", () => {
+test("weekly window supplies the reset independently of short reset and exact thresholds are usable", () => {
   for (const weekly of [4.99, 5, 5.01]) {
-    const result = codexDispatchQuota(codex(weekly, 0.1));
+    const result = codexDispatchQuota(codex(weekly, 10));
     expect(result.resetAt).toBe(late);
     expect(result.fiveHourResetAt).toBe(early);
     expect(Boolean(result.blocked)).toBe(weekly < 5);
   }
-  expect(codexDispatchQuota(codex(50, 0)).blocked).toContain("5 小时");
+  for (const fiveHour of [9.99, 10, 10.01]) {
+    const result = codexDispatchQuota(codex(50, fiveHour));
+    expect(Boolean(result.blocked)).toBe(fiveHour < 10);
+  }
+  for (const fiveHour of [4.99, 5, 5.01]) {
+    const result = codexDispatchQuota(codex(50, fiveHour), undefined, "continue");
+    expect(Boolean(result.blocked)).toBe(fiveHour < 5);
+  }
+  expect(codexDispatchQuota(codex(50, 9.99)).blocked).toBe("5 小时剩余额度低于 10%");
+  expect(codexDispatchQuota(codex(50, 4.99), undefined, "continue").blocked).toBe("5 小时剩余额度低于 5%");
+  expect(codexDispatchQuota(codex(50, 0)).blocked).toBe("5 小时额度已耗尽");
 });
 
 test("mixed dispatch uses per-model quota groups, one query per account and skips failed or removed models", async () => {
   let calls = 0;
   const probe = createDispatchProbe({
     defaults: () => ({}) as never,
-    defaultCursor: () => undefined,
+    defaultGrok: () => undefined,
     checkRoute: () => {},
     codex: async () => ({ quota: codex(75, 25), models: ["gpt"] }),
     agy: async () => {
@@ -102,8 +112,8 @@ test("mixed dispatch uses per-model quota groups, one query per account and skip
         },
       };
     },
-    cursorModels: async () => [],
-    cursor: async () => {
+    grokModels: async () => [],
+    grok: async () => {
       throw new Error("断开连接");
     },
   });
@@ -119,6 +129,7 @@ test("mixed dispatch uses per-model quota groups, one query per account and skip
     undefined,
     probe,
   );
+  // Codex has 25% left in its tightest window. Claude has just 5%, with an earlier reset.
   expect(result).toMatchObject({ antigravityAccountId: "B", modelId: "claude", bashReviewMode: "auto" });
   expect(calls).toBe(1);
   expect(result.skipped.join()).toContain("5%");
@@ -129,7 +140,7 @@ test("mixed dispatch uses per-model quota groups, one query per account and skip
 test("weekly beats earlier non-weekly resets, then known resets, then stable order", async () => {
   const probe: DispatchProbe = async (candidate) => ({
     candidate,
-    quota: candidate.cursorAccountId
+    quota: candidate.grokAccountId
       ? { resetAt: early }
       : candidate.accountId || candidate.antigravityAccountId
         ? { weekly: 50, resetAt: late }
@@ -140,7 +151,7 @@ test("weekly beats earlier non-weekly resets, then known resets, then stable ord
     ...defaults,
     additionalCandidates: [{ coreKind: "pi" as const }, defaults.additionalCandidates![3]!],
   };
-  expect((await selectDispatch(nonWeekly, "/", undefined, probe)).cursorAccountId).toBe("C");
+  expect((await selectDispatch(nonWeekly, "/", undefined, probe)).grokAccountId).toBe("C");
   expect(
     (await selectDispatch(nonWeekly, "/", undefined, async (candidate) => ({ candidate, quota: {} })))
       .coreKind,
@@ -157,12 +168,12 @@ test("a project can override only permission or pin one candidate, and all block
     accountId: "A",
     bashReviewMode: "always",
   });
-  const pinned = { ...project, defaultCoreKind: "acp" as const, defaultCursorAccountId: "C" };
+  const pinned = { ...project, defaultCoreKind: "acp" as const, defaultGrokAccountId: "C" };
   const result = await selectDispatch(defaults, "/", pinned, probe);
-  expect(result).toEqual({ coreKind: "acp", cursorAccountId: "C", bashReviewMode: "always", skipped: [] });
+  expect(result).toEqual({ coreKind: "acp", grokAccountId: "C", bashReviewMode: "always", skipped: [] });
   await expect(
     selectDispatch(defaults, "/", pinned, async (candidate) => {
-      expect(candidate.cursorAccountId).toBe("C");
+      expect(candidate.grokAccountId).toBe("C");
       return { candidate, quota: { blocked: "已耗尽" } };
     }),
   ).rejects.toThrow("已耗尽");
@@ -173,25 +184,25 @@ test("a project can override only permission or pin one candidate, and all block
   ).rejects.toThrow("无可用派发候选");
 });
 
-test("many Cursor candidates do not launch model discovery until eligible for selection", async () => {
+test("many Grok candidates do not launch model discovery until eligible for selection", async () => {
   const catalogs: string[] = [];
   const probe = createDispatchProbe({
     defaults: () => ({}) as never,
-    defaultCursor: () => undefined,
+    defaultGrok: () => undefined,
     checkRoute: () => {},
     codex: async () => ({ quota: codex(75, 25), models: ["gpt"] }),
     agy: async () => {
       throw new Error("unexpected");
     },
-    cursor: async () => undefined,
-    cursorModels: async (id) => {
+    grok: async () => undefined,
+    grokModels: async (id) => {
       catalogs.push(id);
       return [{ id: "grok", displayName: "Grok", current: true, default: true }];
     },
   });
   const rows = Array.from({ length: 50 }, (_, i) => ({
     coreKind: "acp" as const,
-    cursorAccountId: String(i),
+    grokAccountId: String(i),
     modelId: i ? "grok" : "removed",
   }));
   const pool = {
@@ -205,7 +216,29 @@ test("many Cursor candidates do not launch model discovery until eligible for se
   expect((await selectDispatch(pool, "/", undefined, probe)).accountId).toBe("A");
   expect(catalogs).toEqual([]);
   const selected = await selectDispatch(pool, "/", undefined, probe, { coreKind: "acp" });
-  expect(selected).toMatchObject({ cursorAccountId: "1", modelId: "grok" });
+  expect(selected).toMatchObject({ grokAccountId: "1", modelId: "grok" });
   expect(selected.skipped.join()).toContain("模型不可用");
   expect(catalogs).toEqual(["0", "1"]);
+});
+
+test("manual dispatch candidates respect non-renewing Codex subscriptions without overriding an explicit account", async () => {
+  const candidates: OperatorDispatchDefaults = {
+    coreKind: "codex", providerId: "openai", modelId: "gpt", accountId: "ample", bashReviewMode: "auto",
+    additionalCandidates: [{ coreKind: "codex", providerId: "openai", modelId: "gpt", accountId: "ending" }],
+  };
+  const probe = createDispatchProbe({
+    defaults: () => ({}) as never,
+    defaultGrok: () => undefined,
+    checkRoute: () => {},
+    codex: async id => ({
+      quota: codex(id === "ample" ? 90 : 15, 95),
+      subscription: { status: "available", activeUntil: new Date(early).toISOString(), willRenew: id !== "ending" },
+      models: ["gpt"],
+    }),
+    agy: async () => { throw new Error("unexpected"); },
+    grok: async () => undefined,
+    grokModels: async () => [],
+  });
+  expect((await selectDispatch(candidates, "/", undefined, probe)).accountId).toBe("ending");
+  expect((await selectDispatch(candidates, "/", undefined, probe, { accountId: "ample" })).accountId).toBe("ample");
 });

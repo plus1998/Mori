@@ -1,3 +1,4 @@
+import { migrateGrokOrchestration } from "./grok-migration";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
@@ -55,6 +56,7 @@ export class AgentOrchestrationStore {
       );
 
     `);
+    migrateGrokOrchestration(this.db);
   }
 
   listAgentTemplates(): AgentTemplate[] {

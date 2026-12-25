@@ -1,3 +1,9 @@
+import { useQuotaPools } from "./useQuotaPools";
+import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
+import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
+import { codexQuotaPredatesSubscriptionEnd, codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
+import { agyDispatchQuota, antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota } from "../shared/operator-dispatch-quota";
+import { rankPoolAccounts } from "./quota-recommendation";
 import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -6,8 +12,8 @@ import type {
   AntigravityAccountQuota,
   AntigravityAccountView,
   AntigravityQuotaChange,
-  CursorAccountQuotaResult,
-  CursorApiKeyView,
+  GrokAccountQuotaResult,
+  GrokApiKeyView,
 } from "../shared/ipc";
 import { type AppLocale, formatAppDateTime } from "../shared/locale";
 import {
@@ -15,7 +21,7 @@ import {
   type OpenAIAccount,
   type OpenAIAccountQuota,
 } from "../shared/openai-account";
-import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
+import { codexQuotaPeriod, codexQuotaResetAt, formatCodexSubscriptionText } from "./codex-quota-reminder";
 import {
   QUOTA_POOL_PROVIDERS,
   QUOTA_POOL_PROVIDER_ICONS,
@@ -23,16 +29,15 @@ import {
   antigravityQuotaResetIsDue,
   canSwitchAntigravityAccount,
   canSwitchCodexAccount,
-  canSwitchCursorAccount,
-  cursorQuotaResetIsDue,
-  fetchCachedCursorQuota,
-  getCachedCursorQuota,
+  canSwitchGrokAccount,
+  grokQuotaResetIsDue,
+  fetchCachedGrokQuota,
+  getCachedGrokQuota,
   quotaPoolProviderLabel,
-  readAllQuotaPools,
-  resolveEffectiveCursorQuotaResult,
-  setCachedCursorQuota,
-  subscribeCachedCursorQuota,
-  writeQuotaPoolForProvider,
+  type QuotaPoolsState,
+  resolveEffectiveGrokQuotaResult,
+  setCachedGrokQuota,
+  subscribeCachedGrokQuota,
 } from "./quota-pool";
 import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
 import "./codex-quota-pool.css";
@@ -52,6 +57,8 @@ function antigravityQuotaKey(account: Pick<AntigravityAccountView, "id" | "login
 interface MeterWindow {
   id: string;
   label: string;
+  displayLabel?: string | undefined;
+  vendorIcons?: readonly AcpModelVendor[] | undefined;
   remaining: number;
   resetAt?: number | undefined;
   fetchedAt: number;
@@ -59,7 +66,22 @@ interface MeterWindow {
   showUnknownReset?: boolean | undefined;
 }
 
-function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; now: number }) {
+export function resolveAntigravityQuotaGroupVendors(group: string): AcpModelVendor[] {
+  const text = group.trim().toLowerCase();
+  const vendors: AcpModelVendor[] = [];
+  if (text.includes("gemini") || text.includes("gemma") || text.includes("google")) {
+    vendors.push("google");
+  }
+  if (text.includes("claude") || text.includes("anthropic")) {
+    vendors.push("anthropic");
+  }
+  if (text.includes("gpt") || text.includes("openai") || text.includes("chatgpt")) {
+    vendors.push("gpt");
+  }
+  return vendors;
+}
+
+export function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; now: number }) {
   const { t, i18n } = useTranslation();
   const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   return (
@@ -78,10 +100,26 @@ function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; 
         const resetDate = window.resetAt === undefined ? undefined : new Date(window.resetAt);
         const hasValidReset = Boolean(resetDate && Number.isFinite(resetDate.getTime()));
         const due = window.resetAt !== undefined && window.fetchedAt < window.resetAt && window.resetAt <= now;
+        const visibleLabel = window.displayLabel ?? window.label;
         return (
           <span className="codex-pool-window" data-level={level} key={window.id}>
             <span className="codex-pool-window-heading">
-              <span title={window.label}>{window.label}</span>
+              <span className="codex-pool-window-label" title={window.label}>
+                {window.vendorIcons?.length ? (
+                  <span className="codex-pool-group-icons" aria-hidden="true">
+                    {window.vendorIcons.map((vendor) => (
+                      <img
+                        key={vendor}
+                        className="codex-pool-group-icon"
+                        data-vendor={vendor}
+                        src={ACP_MODEL_VENDOR_ICONS[vendor]}
+                        alt=""
+                      />
+                    ))}
+                  </span>
+                ) : null}
+                <span className="codex-pool-window-label-text">{visibleLabel}</span>
+              </span>
               <strong data-level={level}>{formattedPercent}%</strong>
             </span>
             <span
@@ -121,7 +159,7 @@ function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; 
 
 type CodexQuotaRequest = { status: "loading" } | { status: "error"; message: string; failedAt: number };
 type AntigravityQuotaState = { loading: boolean; quota?: AntigravityAccountQuota; error?: string };
-type CursorQuotaState = { loading: boolean; result?: CursorAccountQuotaResult };
+type GrokQuotaState = { loading: boolean; result?: GrokAccountQuotaResult };
 
 function nextCodexQuotaResetAt(account: OpenAIAccount, now: number): number | undefined {
   const quota = account.quota;
@@ -130,12 +168,15 @@ function nextCodexQuotaResetAt(account: OpenAIAccount, now: number): number | un
     .filter((window): window is NonNullable<typeof window> => window !== null)
     .map((window) => codexQuotaResetAt(window, quota.fetchedAt))
     .filter((resetAt): resetAt is number => resetAt !== undefined && resetAt > now);
+  const end = codexSubscriptionEndAt(account.subscription);
+  if (end !== undefined && end > now && end > quota.fetchedAt) resetTimes.push(end);
   return resetTimes.length ? Math.min(...resetTimes) : undefined;
 }
 
 function codexQuotaResetIsDue(account: OpenAIAccount, now: number): boolean {
   const quota = account.quota;
   if (!quota) return false;
+  if (codexQuotaPredatesSubscriptionEnd(quota, account.subscription, now)) return true;
   return [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].some((window) => {
     if (!window) return false;
     const resetAt = codexQuotaResetAt(window, quota.fetchedAt);
@@ -168,27 +209,33 @@ function buildCodexMeterWindows(quota: OpenAIAccountQuota, t: ReturnType<typeof 
   });
 }
 
-function buildAntigravityMeterWindows(
+export function buildAntigravityMeterWindows(
   quota: AntigravityAccountQuota,
   t: ReturnType<typeof useTranslation>["t"],
 ): MeterWindow[] {
-  return quota.windows.map((bucket) => ({
-    id: bucket.id,
-    label: `${bucket.group} · ${
+  return sortAntigravityQuotaBuckets(quota.windows).map((bucket) => {
+    const periodLabel =
       bucket.window === "weekly"
         ? t("settings.openaiAccounts.weeklyQuota")
         : bucket.window === "5h"
           ? t("settings.openaiAccounts.windowHours", { count: 5 })
-          : bucket.name
-    }`,
-    remaining: Math.round(bucket.remainingFraction * 100),
-    resetAt: bucket.resetAt,
-    fetchedAt: quota.fetchedAt,
-    showUnknownReset: true,
-  }));
+          : bucket.name;
+    const vendorIcons = resolveAntigravityQuotaGroupVendors(bucket.group);
+    return {
+      id: bucket.id,
+      label: `${bucket.group} · ${periodLabel}`,
+      ...(vendorIcons.length > 0 ? { displayLabel: periodLabel, vendorIcons } : {}),
+      remaining: Math.round(bucket.remainingFraction * 100),
+      resetAt: bucket.resetAt,
+      fetchedAt: quota.fetchedAt,
+      showUnknownReset: true,
+    };
+  });
 }
 
 export interface CodexQuotaPoolDialogProps {
+  manageOnly?: false;
+  antigravityModel: AcpModelOption | undefined;
   initialTab: QuotaPoolProvider;
   currentHarness: QuotaPoolProvider | undefined;
   canSwitchHarness: boolean;
@@ -198,34 +245,18 @@ export interface CodexQuotaPoolDialogProps {
   onClose: () => void;
 }
 
-export function CodexQuotaPoolDialog({
-  initialTab,
-  currentHarness,
-  canSwitchHarness,
-  currentAccountByTab,
-  switchBlockedByTab,
-  onSwitch,
-  onClose,
-}: CodexQuotaPoolDialogProps) {
-  const { t } = useTranslation();
-  const titleId = useId();
-  const radioName = useId();
-  const tabIdPrefix = useId();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-
-  const [activeTab, setActiveTab] = useState<QuotaPoolProvider>(initialTab);
-  const [pools, setPools] = useState(readAllQuotaPools);
-  const [storageErrors, setStorageErrors] = useState<Partial<Record<QuotaPoolProvider, string>>>({});
-  const [editing, setEditing] = useState(false);
-  const [selectedByTab, setSelectedByTab] = useState<Record<QuotaPoolProvider, string | undefined>>(
-    () => ({ ...currentAccountByTab }),
-  );
-  const [switchError, setSwitchError] = useState<string>();
-  const [switching, setSwitching] = useState(false);
+function useQuotaPoolData(
+  pools: QuotaPoolsState,
+  activeTab: QuotaPoolProvider,
+  editing: boolean,
+  antigravityModel: AcpModelOption | undefined,
+  suggestion: boolean,
+  continuingId?: string,
+) {
   const [now, setNow] = useState(Date.now);
 
   // Codex accounts + quota requests
-  const { accounts: codexAccounts, error: codexError, refresh: reloadCodexAccounts } = useOpenAIAccountsData();
+  const { accounts: codexAccounts, error: codexError, refresh: reloadCodexAccounts } = useOpenAIAccountsData(!suggestion || activeTab === "codex");
   const [codexRequests, setCodexRequests] = useState<Record<string, CodexQuotaRequest>>({});
   const codexInFlight = useRef(new Set<string>());
 
@@ -236,23 +267,16 @@ export function CodexQuotaPoolDialog({
   const antigravityInFlight = useRef(new Set<string>());
   const antigravityAutoFetched = useRef(new Set<string>());
 
-  // Cursor accounts + quotas
-  const [cursorAccounts, setCursorAccounts] = useState<CursorApiKeyView[]>();
-  const [cursorError, setCursorError] = useState<string>();
-  const [cursorQuotas, setCursorQuotas] = useState<Record<string, CursorQuotaState>>({});
-  const cursorInFlight = useRef(new Set<string>());
-  const cursorAutoFetched = useRef(new Set<string>());
+  // Grok accounts + quotas
+  const [grokAccounts, setGrokAccounts] = useState<GrokApiKeyView[]>();
+  const [grokError, setGrokError] = useState<string>();
+  const [grokQuotas, setGrokQuotas] = useState<Record<string, GrokQuotaState>>({});
+  const grokInFlight = useRef(new Set<string>());
+  const grokAutoFetched = useRef(new Set<string>());
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    const previousFocus = document.activeElement;
-    dialog?.showModal();
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => {
-      window.clearInterval(timer);
-      dialog?.close();
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
-    };
+    return () => window.clearInterval(timer);
   }, []);
 
   // Load Antigravity accounts
@@ -281,20 +305,20 @@ export function CodexQuotaPoolDialog({
     }
   }, []);
 
-  // Load Cursor accounts
-  const reloadCursorAccounts = useCallback(async () => {
+  // Load Grok accounts
+  const reloadGrokAccounts = useCallback(async () => {
     const eco = window.eco;
-    if (!eco?.listCursorApiKeys) return;
-    setCursorError(undefined);
+    if (!eco?.listGrokApiKeys) return;
+    setGrokError(undefined);
     try {
-      const list = await eco.listCursorApiKeys();
-      setCursorAccounts(list);
-      setCursorQuotas((current) => {
+      const list = await eco.listGrokApiKeys();
+      setGrokAccounts(list);
+      setGrokQuotas((current) => {
         let changed = false;
         const next = { ...current };
         for (const account of list) {
           if (next[account.id]) continue;
-          const cached = getCachedCursorQuota(account.id);
+          const cached = getCachedGrokQuota(account.id);
           if (cached) {
             next[account.id] = { loading: false, result: cached };
             changed = true;
@@ -303,23 +327,27 @@ export function CodexQuotaPoolDialog({
         return changed ? next : current;
       });
     } catch (error) {
-      setCursorError(errorMessage(error));
+      setGrokError(errorMessage(error));
     }
   }, []);
 
+  const loadAntigravity = !suggestion || activeTab === "antigravity";
+  const loadGrok = !suggestion || activeTab === "grok";
   useEffect(() => {
-    void reloadAntigravityAccounts();
-    void reloadCursorAccounts();
-  }, [reloadAntigravityAccounts, reloadCursorAccounts]);
+    if (loadAntigravity) void reloadAntigravityAccounts();
+  }, [loadAntigravity, reloadAntigravityAccounts]);
+  useEffect(() => {
+    if (loadGrok) void reloadGrokAccounts();
+  }, [loadGrok, reloadGrokAccounts]);
 
-  // Live Cursor/Grok quota updates from shared session cache
+  // Live Grok quota updates from shared session cache
   useEffect(() => {
-    return subscribeCachedCursorQuota(() => {
-      setCursorQuotas((current) => {
+    return subscribeCachedGrokQuota(() => {
+      setGrokQuotas((current) => {
         let changed = false;
         const next = { ...current };
-        for (const account of cursorAccounts ?? []) {
-          const cached = getCachedCursorQuota(account.id);
+        for (const account of grokAccounts ?? []) {
+          const cached = getCachedGrokQuota(account.id);
           if (!cached) continue;
           const prev = next[account.id];
           if (!prev || prev.result !== cached) {
@@ -330,7 +358,7 @@ export function CodexQuotaPoolDialog({
         return changed ? next : current;
       });
     });
-  }, [cursorAccounts]);
+  }, [grokAccounts]);
 
   // Live Antigravity quota updates from main process
   useEffect(() => {
@@ -398,20 +426,20 @@ export function CodexQuotaPoolDialog({
     }
   }, []);
 
-  const refreshCursorQuota = useCallback(async (id: string) => {
+  const refreshGrokQuota = useCallback(async (id: string) => {
     const eco = window.eco;
-    if (!eco?.queryCursorAccountQuota || cursorInFlight.current.has(id)) return;
-    cursorInFlight.current.add(id);
-    setCursorQuotas((current) => ({ ...current, [id]: { ...current[id], loading: true } }));
-    let result: CursorAccountQuotaResult;
+    if (!eco?.queryGrokAccountQuota || grokInFlight.current.has(id)) return;
+    grokInFlight.current.add(id);
+    setGrokQuotas((current) => ({ ...current, [id]: { ...current[id], loading: true } }));
+    let result: GrokAccountQuotaResult;
     try {
-      result = await fetchCachedCursorQuota(id, (accountId) => eco.queryCursorAccountQuota(accountId));
+      result = await fetchCachedGrokQuota(id, (accountId) => eco.queryGrokAccountQuota(accountId));
     } catch {
       result = { ok: false, code: "quotaRequestFailed" };
-      setCachedCursorQuota(id, result);
+      setCachedGrokQuota(id, result);
     }
-    setCursorQuotas((current) => ({ ...current, [id]: { loading: false, result } }));
-    cursorInFlight.current.delete(id);
+    setGrokQuotas((current) => ({ ...current, [id]: { loading: false, result } }));
+    grokInFlight.current.delete(id);
   }, []);
 
   // Codex reset-due auto-refresh scheduler
@@ -461,56 +489,157 @@ export function CodexQuotaPoolDialog({
     for (const account of antigravityAccounts) {
       if (!watchedIds.has(account.id) || !account.connected) continue;
       const key = antigravityQuotaKey(account);
-      if (antigravityAutoFetched.current.has(key)) continue;
+
       const quota = antigravityQuotas[key]?.quota ?? account.quota;
       if (quota && !antigravityQuotaResetIsDue(quota, currentTime)) continue;
-      antigravityAutoFetched.current.add(key);
+      const requestKey = JSON.stringify([key, quota?.fetchedAt]);
+      if (antigravityAutoFetched.current.has(requestKey)) continue;
+      antigravityAutoFetched.current.add(requestKey);
       void refreshAntigravityQuota(account, Boolean(quota));
     }
-  }, [activeTab, editing, antigravityAccounts, pools.antigravity.ids, antigravityQuotas, refreshAntigravityQuota]);
+  }, [now, activeTab, editing, antigravityAccounts, pools.antigravity.ids, antigravityQuotas, refreshAntigravityQuota]);
 
-  // Auto-fetch uncached or reset-due watched Cursor accounts when viewing Cursor tab
+  // Auto-fetch uncached or reset-due watched Grok accounts when viewing Grok tab
   useEffect(() => {
-    if (activeTab !== "cursor" || editing || !cursorAccounts) return;
-    const watchedIds = new Set(pools.cursor.ids);
+    if (activeTab !== "grok" || editing || !grokAccounts) return;
+    const watchedIds = new Set(pools.grok.ids);
     const currentTime = Date.now();
-    for (const account of cursorAccounts) {
+    for (const account of grokAccounts) {
       if (!watchedIds.has(account.id)) continue;
       if (!account.enabled || account.oauthExpiresAt === undefined || account.oauthExpiresAt === 0) continue;
-      if (cursorAutoFetched.current.has(account.id)) continue;
-      const cached = resolveEffectiveCursorQuotaResult(
-        cursorQuotas[account.id]?.result ?? getCachedCursorQuota(account.id),
+
+      const cached = resolveEffectiveGrokQuotaResult(
+        grokQuotas[account.id]?.result ?? getCachedGrokQuota(account.id),
         account.quota,
       );
-      if (cached && (!cached.ok || !cursorQuotaResetIsDue(cached.quota, currentTime))) continue;
-      cursorAutoFetched.current.add(account.id);
-      void refreshCursorQuota(account.id);
+      if (cached && (!cached.ok || !grokQuotaResetIsDue(cached.quota, currentTime))) continue;
+      const requestKey = JSON.stringify([account.id, cached?.ok && cached.quota.fetchedAt]);
+      if (grokAutoFetched.current.has(requestKey)) continue;
+      grokAutoFetched.current.add(requestKey);
+      void refreshGrokQuota(account.id);
     }
-  }, [activeTab, editing, cursorAccounts, pools.cursor.ids, cursorQuotas, refreshCursorQuota]);
+  }, [now, activeTab, editing, grokAccounts, pools.grok.ids, grokQuotas, refreshGrokQuota]);
 
-  // Derived per-tab collections
-  const codexById = new Map(codexAccounts?.map((account) => [account.id, account]));
-  const watchedCodex = pools.codex.ids.flatMap((id) => {
-    const account = codexById.get(id);
-    return account ? [account] : [];
-  });
+  const codexById = new Map(codexAccounts?.map(account => [account.id, account]));
+  const antigravityById = new Map(antigravityAccounts?.map(account => [account.id, account]));
+  const grokById = new Map(grokAccounts?.map(account => [account.id, account]));
+  const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(pools.codex.ids, codexById, (account, purpose) => {
+    if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account)) return { blocked: "账号不可用" };
+    if (!account.quota || account.quotaRefresh?.error || codexQuotaResetIsDue(account, now)) return;
+    return codexDispatchQuota(account.quota, account.subscription, purpose);
+  }, now, activeTab === "codex" ? continuingId : undefined);
+  const { accounts: watchedAntigravity, recommended: antigravity } = rankPoolAccounts(
+    pools.antigravity.ids, antigravityById, (account, purpose) => {
+      if (!canSwitchAntigravityAccount(account)) return { blocked: "账号不可用" };
+      const state = antigravityQuotas[antigravityQuotaKey(account)];
+      const quota = state?.quota ?? account.quota;
+      if (state?.error || !quota || antigravityQuotaResetIsDue(quota, now)) return;
+      return antigravityModel ? agyDispatchQuota(quota, antigravityModel, purpose) : antigravityPoolQuota(quota, undefined, now, purpose);
+    }, now, activeTab === "antigravity" ? continuingId : undefined);
+  const { accounts: watchedGrok, recommended: grok } = rankPoolAccounts(pools.grok.ids, grokById, account => {
+    if (!canSwitchGrokAccount(account)) return { blocked: "账号不可用" };
+    const result = resolveEffectiveGrokQuotaResult(grokQuotas[account.id]?.result ?? getCachedGrokQuota(account.id), account.quota);
+    if (!result?.ok || grokQuotaResetIsDue(result.quota, now)) return;
+    return grokDispatchQuota(result.quota);
+  }, now, activeTab === "grok" ? continuingId : undefined);
+  return {
+    now, codexAccounts, codexError, reloadCodexAccounts, codexRequests, refreshCodexQuota, codexById, watchedCodex,
+    antigravityAccounts, antigravityError, reloadAntigravityAccounts, antigravityQuotas, refreshAntigravityQuota,
+    antigravityById, watchedAntigravity, grokAccounts, grokError, reloadGrokAccounts, grokQuotas,
+    refreshGrokQuota, grokById, watchedGrok,
+    recommended: { codex, antigravity, grok }[activeTab],
+  };
+}
 
-  const antigravityById = new Map(antigravityAccounts?.map((account) => [account.id, account]));
-  const watchedAntigravity = pools.antigravity.ids.flatMap((id) => {
-    const account = antigravityById.get(id);
-    return account ? [account] : [];
-  });
+export function ComposerQuotaSuggestion({ pools, provider, currentId, existingThread, antigravityModel, onSwitch, onError }: {
+  pools: QuotaPoolsState;
+  provider: QuotaPoolProvider;
+  currentId: string | undefined;
+  existingThread: boolean;
+  antigravityModel: AcpModelOption | undefined;
+  onSwitch: CodexQuotaPoolDialogProps["onSwitch"];
+  onError: (message: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [switching, setSwitching] = useState(false);
+  const { recommended } = useQuotaPoolData(pools, provider, false, antigravityModel, true, existingThread ? currentId : undefined);
+  const [dismissed, setDismissed] = useState<string>();
+  if (!recommended || recommended.id === currentId || recommended.id === dismissed) return null;
+  const name = recommended.name;
+  return createPortal(
+    <div className="composer-quota-bubble">
+      <button
+        type="button"
+        className="composer-quota-suggestion"
+        title={name}
+        disabled={switching}
+        onClick={async () => {
+          setSwitching(true);
+          try {
+            await onSwitch(provider, recommended.id);
+          } catch (error) {
+            onError(errorMessage(error));
+          } finally {
+            setSwitching(false);
+          }
+        }}
+      >
+        <span>{t("codexQuotaPool.suggestAccount")}</span>
+        <strong>{name}</strong>
+      </button>
+      <button type="button" className="composer-quota-dismiss" aria-label={t("common.close")}
+        onClick={() => setDismissed(recommended.id)}>
+        <X size={12} aria-hidden />
+      </button>
+    </div>,
+    document.body,
+  );
+}
 
-  const cursorById = new Map(cursorAccounts?.map((account) => [account.id, account]));
-  const watchedCursor = pools.cursor.ids.flatMap((id) => {
-    const account = cursorById.get(id);
-    return account ? [account] : [];
-  });
+type PoolManagementProps = Pick<CodexQuotaPoolDialogProps, "initialTab" | "onClose"> & { manageOnly: true };
+const noBinding = { codex: undefined, antigravity: undefined, grok: undefined };
 
+export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolManagementProps) {
+  const { initialTab, onClose, manageOnly } = props;
+  const { currentHarness, antigravityModel, canSwitchHarness, currentAccountByTab, switchBlockedByTab } =
+    props.manageOnly ? { currentHarness: undefined, antigravityModel: undefined, canSwitchHarness: false,
+      currentAccountByTab: noBinding, switchBlockedByTab: noBinding } : props;
+  const { t, i18n } = useTranslation();
+  const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
+  const titleId = useId();
+  const radioName = useId();
+  const tabIdPrefix = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  const [activeTab, setActiveTab] = useState<QuotaPoolProvider>(initialTab);
+  const pools = useQuotaPools();
+  const [storageErrors, setStorageErrors] = useState<Partial<Record<QuotaPoolProvider, string>>>({});
+  const [editing, setEditing] = useState(Boolean(manageOnly));
+  const [selectedByTab, setSelectedByTab] = useState<Record<QuotaPoolProvider, string | undefined>>(
+    () => ({ ...currentAccountByTab }),
+  );
+  const [switchError, setSwitchError] = useState<string>();
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const previousFocus = document.activeElement;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, []);
+
+  const {
+    now, codexAccounts, codexError, reloadCodexAccounts, codexRequests, refreshCodexQuota, codexById, watchedCodex,
+    antigravityAccounts, antigravityError, reloadAntigravityAccounts, antigravityQuotas, refreshAntigravityQuota,
+    antigravityById, watchedAntigravity, grokAccounts, grokError, reloadGrokAccounts, grokQuotas,
+    refreshGrokQuota, grokById, watchedGrok,
+  } = useQuotaPoolData(pools, activeTab, editing, antigravityModel, false);
   const watchedCountByTab: Record<QuotaPoolProvider, number> = {
-    codex: codexAccounts ? watchedCodex.length : pools.codex.ids.length,
-    antigravity: antigravityAccounts ? watchedAntigravity.length : pools.antigravity.ids.length,
-    cursor: cursorAccounts ? watchedCursor.length : pools.cursor.ids.length,
+    codex: pools.codex.ids.length,
+    antigravity: pools.antigravity.ids.length,
+    grok: pools.grok.ids.length,
   };
 
   const activePool = pools[activeTab];
@@ -519,15 +648,15 @@ export function CodexQuotaPoolDialog({
       ? codexAccounts !== undefined
       : activeTab === "antigravity"
         ? antigravityAccounts !== undefined
-        : cursorAccounts !== undefined;
+        : grokAccounts !== undefined;
   const activeAccountsError =
-    activeTab === "codex" ? codexError : activeTab === "antigravity" ? antigravityError : cursorError;
+    activeTab === "codex" ? codexError : activeTab === "antigravity" ? antigravityError : grokError;
   const activeReloadAccounts =
     activeTab === "codex"
       ? reloadCodexAccounts
       : activeTab === "antigravity"
         ? reloadAntigravityAccounts
-        : reloadCursorAccounts;
+        : reloadGrokAccounts;
 
   const activeProviderLabel = quotaPoolProviderLabel(activeTab);
   const activeProviderIcon = QUOTA_POOL_PROVIDER_ICONS[activeTab];
@@ -537,21 +666,21 @@ export function CodexQuotaPoolDialog({
 
   const codexRefreshable = watchedCodex.filter(canRefreshCodexQuota);
   const antigravityRefreshable = watchedAntigravity.filter((account) => account.connected);
-  const cursorRefreshable = watchedCursor;
+  const grokRefreshable = watchedGrok;
 
   const hasRefreshable =
     activeTab === "codex"
       ? codexRefreshable.length > 0
       : activeTab === "antigravity"
         ? antigravityRefreshable.length > 0
-        : cursorRefreshable.length > 0;
+        : grokRefreshable.length > 0;
 
   const refreshing =
     activeTab === "codex"
       ? codexRefreshable.some((account) => codexRequests[account.id]?.status === "loading")
       : activeTab === "antigravity"
         ? antigravityRefreshable.some((account) => antigravityQuotas[antigravityQuotaKey(account)]?.loading)
-        : cursorRefreshable.some((account) => cursorQuotas[account.id]?.loading);
+        : grokRefreshable.some((account) => grokQuotas[account.id]?.loading);
 
   const handleRefreshAll = () => {
     if (activeTab === "codex") {
@@ -559,16 +688,13 @@ export function CodexQuotaPoolDialog({
     } else if (activeTab === "antigravity") {
       for (const account of antigravityRefreshable) void refreshAntigravityQuota(account, true);
     } else {
-      for (const account of cursorRefreshable) void refreshCursorQuota(account.id);
+      for (const account of grokRefreshable) void refreshGrokQuota(account.id);
     }
   };
 
-  function setWatched(provider: QuotaPoolProvider, id: string, enabled: boolean) {
-    const currentIds = pools[provider].ids;
-    const nextIds = enabled ? [...currentIds, id] : currentIds.filter((entry) => entry !== id);
+  async function setWatched(provider: QuotaPoolProvider, id: string, enabled: boolean) {
     try {
-      const saved = writeQuotaPoolForProvider(provider, nextIds);
-      setPools((previous) => ({ ...previous, [provider]: { ids: saved } }));
+      await window.eco!.setQuotaPoolMember(provider, id, enabled);
       setStorageErrors((previous) => ({ ...previous, [provider]: undefined }));
       if (!enabled) {
         setSelectedByTab((previous) =>
@@ -581,7 +707,7 @@ export function CodexQuotaPoolDialog({
   }
 
   const canSwitchAccount = (provider: QuotaPoolProvider, id: string): boolean => {
-    if (switchBlockedByTab[provider]) return false;
+    if (manageOnly || switchBlockedByTab[provider]) return false;
     if (id === currentAccountByTab[provider]) return false;
     if (provider === "codex") {
       if (codexError) return false;
@@ -593,9 +719,9 @@ export function CodexQuotaPoolDialog({
       const account = antigravityById.get(id);
       return Boolean(account && canSwitchAntigravityAccount(account));
     }
-    if (cursorError) return false;
-    const account = cursorById.get(id);
-    return Boolean(account && canSwitchCursorAccount(account));
+    if (grokError) return false;
+    const account = grokById.get(id);
+    return Boolean(account && canSwitchGrokAccount(account));
   };
 
   const activeWatchedLength =
@@ -603,7 +729,7 @@ export function CodexQuotaPoolDialog({
       ? watchedCodex.length
       : activeTab === "antigravity"
         ? watchedAntigravity.length
-        : watchedCursor.length;
+        : watchedGrok.length;
 
   const activeSelectedWatched =
     activeSelectedId !== undefined &&
@@ -611,7 +737,7 @@ export function CodexQuotaPoolDialog({
       ? watchedCodex.some((account) => account.id === activeSelectedId)
       : activeTab === "antigravity"
         ? watchedAntigravity.some((account) => account.id === activeSelectedId)
-        : watchedCursor.some((account) => account.id === activeSelectedId));
+        : watchedGrok.some((account) => account.id === activeSelectedId));
 
   const canSwitchSelected =
     activeSelectedWatched && activeSelectedId !== undefined && canSwitchAccount(activeTab, activeSelectedId);
@@ -622,7 +748,8 @@ export function CodexQuotaPoolDialog({
     setSwitchError(undefined);
     setSwitching(true);
     try {
-      await onSwitch(provider, accountId);
+      if (props.manageOnly) return;
+      await props.onSwitch(provider, accountId);
       onClose();
     } catch (error) {
       setSwitchError(errorMessage(error));
@@ -662,6 +789,7 @@ export function CodexQuotaPoolDialog({
     id,
     name,
     subtitle,
+    subscriptionText,
     planBadge,
     isCurrent,
     selectable,
@@ -673,6 +801,7 @@ export function CodexQuotaPoolDialog({
     id: string;
     name: string;
     subtitle?: string | undefined;
+    subscriptionText?: string | undefined;
     planBadge?: string | undefined;
     isCurrent: boolean;
     selectable: boolean;
@@ -745,6 +874,11 @@ export function CodexQuotaPoolDialog({
                 ) : null}
               </span>
               {subtitle ? <span title={subtitle}>{subtitle}</span> : null}
+              {subscriptionText ? (
+                <span className="codex-pool-subscription" title={subscriptionText}>
+                  {subscriptionText}
+                </span>
+              ) : null}
             </span>
             <span className="codex-pool-badges">
               {loading ? <LoaderCircle size={13} className="mcp-spin codex-pool-row-spinner" aria-hidden /> : null}
@@ -799,6 +933,7 @@ export function CodexQuotaPoolDialog({
         className="codex-pool-sr-input"
         type="checkbox"
         checked={checked}
+        disabled={Boolean(activePool.error)}
         onChange={(event) => setWatched(activeTab, id, event.target.checked)}
       />
       <span className={`codex-pool-checkbox-visual${checked ? " is-checked" : ""}`} aria-hidden>
@@ -867,26 +1002,26 @@ export function CodexQuotaPoolDialog({
         </div>
       );
     }
-    if (activeTab === "cursor" && cursorAccounts) {
-      if (cursorAccounts.length === 0 && pools.cursor.ids.length === 0) {
+    if (activeTab === "grok" && grokAccounts) {
+      if (grokAccounts.length === 0 && pools.grok.ids.length === 0) {
         return renderEmptyState(t("codexQuotaPool.noAccounts", { provider: activeProviderLabel }), false);
       }
       return (
         <div className="codex-pool-choices">
-          {cursorAccounts.map((account) =>
+          {grokAccounts.map((account) =>
             renderChoiceItem({
               id: account.id,
               name: account.name,
               subtitle: !account.enabled
-                ? t("settings.cursorApiKeys.stateDisabled")
+                ? t("settings.grokApiKeys.stateDisabled")
                 : account.oauthExpiresAt === 0
-                  ? t("settings.cursorApiKeys.oauthNotAuthorized")
+                  ? t("settings.grokApiKeys.oauthNotAuthorized")
                   : undefined,
-              checked: pools.cursor.ids.includes(account.id),
+              checked: pools.grok.ids.includes(account.id),
             }),
           )}
-          {pools.cursor.ids
-            .filter((id) => !cursorById.has(id))
+          {pools.grok.ids
+            .filter((id) => !grokById.has(id))
             .map((id) =>
               renderChoiceItem({
                 id,
@@ -928,10 +1063,12 @@ export function CodexQuotaPoolDialog({
                     )
                   : undefined;
             const windows = quota ? buildCodexMeterWindows(quota, t) : [];
+            const subscriptionText = formatCodexSubscriptionText(account.subscription, t, locale, now);
             return renderWatchedRow({
               id: account.id,
               name: account.name,
               subtitle: account.email && account.email !== account.name ? account.email : undefined,
+              subscriptionText,
               planBadge: quota?.planType,
               isCurrent: account.id === activeCurrentAccountId,
               selectable: canSwitchCodexAccount(account),
@@ -998,36 +1135,36 @@ export function CodexQuotaPoolDialog({
       );
     }
 
-    if (!watchedCursor.length) {
+    if (!watchedGrok.length) {
       return renderEmptyState(t("codexQuotaPool.empty", { provider: activeProviderLabel }), true);
     }
     return (
-      <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Cursor`}>
-        {watchedCursor.map((account) => {
-          const quotaState = cursorQuotas[account.id];
+      <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Grok`}>
+        {watchedGrok.map((account) => {
+          const quotaState = grokQuotas[account.id];
           const loading = quotaState?.loading === true;
-          const quotaResult = resolveEffectiveCursorQuotaResult(
-            quotaState?.result ?? getCachedCursorQuota(account.id),
+          const quotaResult = resolveEffectiveGrokQuotaResult(
+            quotaState?.result ?? getCachedGrokQuota(account.id),
             account.quota,
           );
           const quota = quotaResult?.ok ? quotaResult.quota : undefined;
           const quotaError =
             !loading && quotaResult?.ok === false
               ? quotaResult.code === "quotaHttpError"
-                ? t("settings.cursorApiKeys.quotaHttpError", { status: quotaResult.status })
-                : t(`settings.cursorApiKeys.${quotaResult.code}`)
+                ? t("settings.grokApiKeys.quotaHttpError", { status: quotaResult.status })
+                : t(`settings.grokApiKeys.${quotaResult.code}`)
               : undefined;
           const accountStatus = !account.enabled
-            ? t("settings.cursorApiKeys.stateDisabled")
+            ? t("settings.grokApiKeys.stateDisabled")
             : account.oauthExpiresAt === 0
-              ? t("settings.cursorApiKeys.oauthNotAuthorized")
+              ? t("settings.grokApiKeys.oauthNotAuthorized")
               : account.oauthExpiresAt !== undefined && account.oauthExpiresAt <= now
-                ? t("settings.cursorApiKeys.oauthExpired")
+                ? t("settings.grokApiKeys.oauthExpired")
                 : undefined;
           const windows: MeterWindow[] = quota
             ? quota.buckets.map(({ kind, usedPercent }) => ({
                 id: kind,
-                label: t(`settings.cursorApiKeys.quotaBucket.${kind}`),
+                label: t(`settings.grokApiKeys.quotaBucket.${kind}`),
                 remaining: 100 - usedPercent,
                 resetAt: quota.resetAt,
                 fetchedAt: quota.fetchedAt,
@@ -1038,7 +1175,7 @@ export function CodexQuotaPoolDialog({
             name: account.name,
             planBadge: quota?.planType,
             isCurrent: account.id === activeCurrentAccountId,
-            selectable: canSwitchCursorAccount(account),
+            selectable: canSwitchGrokAccount(account),
             loading,
             quotaContent: windows.length ? (
               <QuotaMeterWindows windows={windows} now={now} />
@@ -1087,6 +1224,7 @@ export function CodexQuotaPoolDialog({
         }
       }}
       onClick={(event) => {
+        event.stopPropagation();
         if (event.target === event.currentTarget && !switching) onClose();
       }}
     >
@@ -1113,7 +1251,8 @@ export function CodexQuotaPoolDialog({
                 disabled={!activeAccountsLoaded || Boolean(activePool.error) || switching}
                 onClick={() => {
                   setSwitchError(undefined);
-                  setEditing(!editing);
+                  if (manageOnly) onClose();
+                  else setEditing(!editing);
                 }}
               >
                 {editing ? <Check size={14} aria-hidden /> : <Plus size={14} aria-hidden />}

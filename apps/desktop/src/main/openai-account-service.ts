@@ -7,7 +7,12 @@ import path from "node:path";
 import os from "node:os";
 import { startSocksToHttpBridge, type SocksHttpBridge } from "./socks-http-bridge";
 import type { AccountUsageRecord } from "./account-usage-store";
+import type { WakeModelPricing } from "../shared/account-wake-model";
 import type {
+  CodexDesktopAccountSyncResult,
+  CodexDesktopAccountSyncState,
+  CodexDesktopExternalChange,
+  CodexDesktopRestartResult,
   OpenAIAccount as OpenAIAccountShared,
   OpenAIAccountCreateInput,
   OpenAIAccountDetails,
@@ -15,9 +20,21 @@ import type {
   OpenAIAccountProxyMode,
   OpenAIAccountQuota,
   OpenAIAccountImageQuota,
+  OpenAIAccountSubscription,
   OpenAIAccountUpdateInput,
   OpenAIAccountWakeResult,
 } from "../shared/openai-account";
+import {
+  buildAccessOnlyCodexAuthJson,
+  describeCredentialsStoreIssue,
+  inspectOfficialCodexCredentialsStore,
+  needsProactiveDesktopRefresh,
+  readOfficialCodexAuthJson,
+  resolveOfficialCodexHomeDir,
+  restartOfficialCodexDesktopApp,
+  summarizeOfficialCodexAuthJson,
+  writeOfficialCodexAuthJson,
+} from "./codex-desktop-sync";
 import { OpenAIAccountStore, type OpenAIAccountMetadata } from "./openai-account-store";
 import { startCodexBrowserLogin, type CodexBrowserLogin } from "./codex-browser-login";
 import {
@@ -50,10 +67,17 @@ export type { OpenAIAccount, OpenAIAccountQuota } from "../shared/openai-account
  */
 
 type OpenAIAccount = OpenAIAccountShared;
+type MetadataReader<T> = (account: OpenAIAccountDetails, accessToken: string, chatgptAccountId: string) => Promise<T>;
 
 export interface OpenAIAccountLoginResult {
   success: boolean;
   message: string;
+}
+
+export interface CodexDesktopSyncOptions {
+  codexHomeDir?: string;
+  restartApp?: () => Promise<CodexDesktopRestartResult>;
+  maintenanceIntervalMs?: number;
 }
 
 const ACCOUNT_ID_PATTERN = /^oa_[A-Za-z0-9_-]+$/;
@@ -160,6 +184,8 @@ export class OpenAIAccountService {
   private store: OpenAIAccountStore | undefined;
   private readonly accountWork = new Map<string, Promise<void>>();
   private initialized = false;
+  private backgroundStarted = false;
+  private readSubscription: MetadataReader<OpenAIAccountSubscription> | undefined;
   private readonly codexExecutableProvider: () => string | undefined;
   private readonly activeLogins = new Map<string, CodexBrowserLogin>();
   private readonly updatesDuringRead = new Map<string, { params: unknown; at: number }[]>();
@@ -168,6 +194,12 @@ export class OpenAIAccountService {
   private readonly refreshingAccounts = new Set<string>();
   private readonly wakeRequests = new Map<string, Promise<OpenAIAccountWakeResult>>();
   private readonly quotaRefreshPolicy = new CodexQuotaRefreshPolicy();
+  private readonly officialCodexHomeDir: string;
+  private readonly restartOfficialCodexAppFn: () => Promise<CodexDesktopRestartResult>;
+  private readonly codexDesktopMaintenanceIntervalMs: number;
+  private codexDesktopMaintenanceTimer: ReturnType<typeof setInterval> | undefined;
+  private codexDesktopLastSyncedAt: string | undefined;
+  private codexDesktopLastSyncError: string | undefined;
   private disposing = false;
   wakeBatches!: AccountWakeBatches;
 
@@ -178,14 +210,22 @@ export class OpenAIAccountService {
     private readonly resolveSystemProxy?: SystemProxyResolver,
     private readonly onUsage?: (record:AccountUsageRecord,aggregate:boolean) => void,
     private readonly runAccountClient: typeof withIsolatedCodexAccountClient = withIsolatedCodexAccountClient,
+    private readonly resolveWakeModelPricing?: (modelId: string) => Promise<WakeModelPricing | null>,
+    codexDesktopSync?: CodexDesktopSyncOptions,
   ) {
     this.accountsDir = path.join(userDataDir, "codex-accounts");
     this.mainCodexDir = path.join(userDataDir, "codex");
     this.databasePath = path.join(userDataDir, "eco-coding.sqlite");
     this.codexExecutableProvider = typeof codexExecutable === "string" ? () => codexExecutable : codexExecutable;
+    this.officialCodexHomeDir = codexDesktopSync?.codexHomeDir ?? resolveOfficialCodexHomeDir(process.env, os.homedir(), userDataDir);
+    this.restartOfficialCodexAppFn = codexDesktopSync?.restartApp ?? (() => restartOfficialCodexDesktopApp());
+    this.codexDesktopMaintenanceIntervalMs = codexDesktopSync?.maintenanceIntervalMs ?? 60 * 60 * 1_000;
   }
 
-  async initialize(options: { startBackground?: boolean } = {}): Promise<void> {
+  async initialize(options: {
+    startBackground?: boolean;
+    readSubscription?: MetadataReader<OpenAIAccountSubscription>;
+  } = {}): Promise<void> {
     if (this.initialized) return;
     this.disposing = false;
     await fs.mkdir(this.accountsDir, { recursive: true });
@@ -208,13 +248,34 @@ export class OpenAIAccountService {
         changed: () => this.onAccountsChanged?.(),
       });
       this.initialized = true;
-      if (options.startBackground !== false) this.wakeBatches.start();
+      this.readSubscription = options.readSubscription;
+      if (options.startBackground !== false) this.startBackgroundWork();
     } catch (error) {
       this.initialized = false;
       this.store.close();
       this.store = undefined;
       throw error;
     }
+  }
+
+  startBackgroundWork(): void {
+    if (this.backgroundStarted) return;
+    this.backgroundStarted = true;
+    this.wakeBatches.start();
+    this.startCodexDesktopMaintenance();
+    if (!this.readSubscription) return;
+    // Keep the startup sweep off the critical path and limit simultaneous credential refreshes.
+    const pending = this.getStore().list()
+      .filter(account => account.authJson && (!account.subscription || account.subscription.status === "error"))
+      .map(({ id, subscription }) => ({ id, retryError: subscription?.status === "error" }));
+    const worker = async () => {
+      while (!this.disposing) {
+        const next = pending.pop();
+        if (!next) return;
+        await this.ensureSubscription(next.id, next.retryError);
+      }
+    };
+    for (let i = 0; i < 3; i++) void worker();
   }
 
   private getStore(): OpenAIAccountStore {
@@ -267,6 +328,11 @@ export class OpenAIAccountService {
 
   async dispose(): Promise<void> {
     this.disposing = true;
+    this.backgroundStarted = false;
+    if (this.codexDesktopMaintenanceTimer) {
+      clearInterval(this.codexDesktopMaintenanceTimer);
+      this.codexDesktopMaintenanceTimer = undefined;
+    }
     await this.wakeBatches?.stop();
     const logins = [...this.activeLogins.values()];
     for (const login of logins) login.cancel();
@@ -535,7 +601,12 @@ export class OpenAIAccountService {
     // transient ENOTEMPTY/EBUSY filesystem errors; persistent failures still reject.
     await fs.rm(this.accountDir(accountId), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     this.quotaRefreshPolicy.forget(accountId);
+    const wasDesktopBound = this.getStore().getCodexDesktopAccountId() === accountId;
     this.getStore().delete(accountId);
+    if (wasDesktopBound) {
+      this.codexDesktopLastSyncedAt = undefined;
+      this.codexDesktopLastSyncError = undefined;
+    }
     this.onAccountsChanged?.();
   }
 
@@ -586,7 +657,7 @@ export class OpenAIAccountService {
               const content = await fs.readFile(path.join(codexHomeDir, "auth.json"), "utf8");
               signal.throwIfAborted();
               parseAuthJson(content);
-              await this.saveCredentialsAfterLogin(accountId, content);
+              this.saveCredentialsAfterLogin(accountId, content);
               return;
             } catch (error) {
               saveError = error;
@@ -631,10 +702,297 @@ export class OpenAIAccountService {
     if (login?.loginId === loginId) login.cancel();
   }
 
-  private async saveCredentialsAfterLogin(accountId: string, content: string): Promise<void> {
-    parseAuthJson(content);
+  private saveCredentialsAfterLogin(accountId: string, content: string): void {
     this.getStore().saveAuthJson(accountId, content);
     this.onAccountsChanged?.();
+    if (this.getStore().getCodexDesktopAccountId() === accountId) {
+      void this.syncBoundCodexDesktopAccount(accountId);
+    }
+    if (this.backgroundStarted) void this.ensureSubscription(accountId);
+  }
+
+  private startCodexDesktopMaintenance(): void {
+    if (this.codexDesktopMaintenanceTimer) clearInterval(this.codexDesktopMaintenanceTimer);
+    void this.maintainBoundCodexDesktopAccount();
+    this.codexDesktopMaintenanceTimer = setInterval(() => {
+      void this.maintainBoundCodexDesktopAccount();
+    }, this.codexDesktopMaintenanceIntervalMs);
+    this.codexDesktopMaintenanceTimer.unref?.();
+  }
+
+  private async inspectManagedCodexDesktopDiskState(): Promise<
+    | { status: "managed" }
+    | { status: "external_change"; change: CodexDesktopExternalChange }
+  > {
+    const store = this.getStore();
+    const expectedFingerprint = store.getCodexDesktopManagedFingerprint();
+    const diskContent = await readOfficialCodexAuthJson(this.officialCodexHomeDir);
+    if (diskContent === null) {
+      return { status: "external_change", change: { kind: "deleted" } };
+    }
+    if (expectedFingerprint && contentFingerprint(diskContent) !== expectedFingerprint) {
+      const summary = summarizeOfficialCodexAuthJson(diskContent, "");
+      return {
+        status: "external_change",
+        change: {
+          kind: "modified",
+          ...(summary.authMode ? { authMode: summary.authMode } : {}),
+          ...(summary.email ? { email: summary.email } : {}),
+          ...(summary.accountId ? { accountId: summary.accountId } : {}),
+        },
+      };
+    }
+    return { status: "managed" };
+  }
+
+  async getCodexDesktopSyncState(): Promise<CodexDesktopAccountSyncState> {
+    const store = this.getStore();
+    const rawAccountId = store.getCodexDesktopAccountId();
+    const accountId = rawAccountId && store.get(rawAccountId) ? rawAccountId : null;
+    const storedBackup = store.getCodexDesktopAuthBackup();
+    const backup = storedBackup
+      ? {
+          backedUpAt: storedBackup.backedUpAt,
+          ...(storedBackup.authMode ? { authMode: storedBackup.authMode } : {}),
+          ...(storedBackup.email ? { email: storedBackup.email } : {}),
+          ...(storedBackup.accountId ? { accountId: storedBackup.accountId } : {}),
+        }
+      : undefined;
+    const authPath = path.join(this.officialCodexHomeDir, "auth.json");
+    let credentialsStoreWarning: string | undefined;
+    try {
+      const storeInfo = await inspectOfficialCodexCredentialsStore(this.officialCodexHomeDir);
+      const issue = describeCredentialsStoreIssue(storeInfo);
+      credentialsStoreWarning = issue.blockingError ?? issue.warning;
+    } catch (error) {
+      credentialsStoreWarning = `无法读取官方 Codex 配置文件：${error instanceof Error ? error.message : String(error)}`;
+    }
+    let externalChange: CodexDesktopExternalChange | undefined;
+    let diskReadError: string | undefined;
+    // Never touch or inspect the user's auth.json unless Mori is actively managing it.
+    if (accountId !== null) {
+      try {
+        const diskState = await this.inspectManagedCodexDesktopDiskState();
+        if (diskState.status === "external_change") {
+          externalChange = diskState.change;
+        }
+      } catch (error) {
+        diskReadError = `无法读取官方 Codex auth.json：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    const lastSyncError = diskReadError ?? this.codexDesktopLastSyncError;
+    return {
+      accountId,
+      authPath,
+      ...(backup ? { backup } : {}),
+      ...(externalChange ? { externalChange } : {}),
+      ...(credentialsStoreWarning ? { credentialsStoreWarning } : {}),
+      ...(this.codexDesktopLastSyncedAt ? { lastSyncedAt: this.codexDesktopLastSyncedAt } : {}),
+      ...(lastSyncError ? { lastSyncError } : {}),
+    };
+  }
+
+  async setCodexDesktopAccount(accountId: string | null): Promise<CodexDesktopAccountSyncResult> {
+    const authPath = path.join(this.officialCodexHomeDir, "auth.json");
+    if (accountId === null) {
+      const store = this.getStore();
+      store.setCodexDesktopAccountId(null);
+      store.setCodexDesktopManagedFingerprint(null);
+      this.codexDesktopLastSyncError = undefined;
+      this.onAccountsChanged?.();
+      return { accountId: null, authPath };
+    }
+    if (isSharedCodexAccountId(accountId)) {
+      throw new Error("共享账号缺少完整本地凭据（id_token），无法绑定到官方 Codex 桌面端。");
+    }
+    return this.runAccountWork(accountId, async () => {
+      const storeInfo = await inspectOfficialCodexCredentialsStore(this.officialCodexHomeDir);
+      const issue = describeCredentialsStoreIssue(storeInfo);
+      if (issue.blockingError) {
+        throw new Error(issue.blockingError);
+      }
+
+      const initialAccount = await this.requireAccount(accountId);
+      const state = this.accountAuthState(accountId, initialAccount.authJson);
+      if (state === "missing") {
+        throw new Error("该账号尚未登录 Codex，请先登录。");
+      }
+      if (state === "expired" || state === "reauthorization_required") {
+        throw new Error("该账号登录凭据已失效，请重新登录后再试。");
+      }
+      if (state === "refreshable") {
+        await this.ensureAccountCredentialsUnlocked(accountId);
+      } else if (initialAccount.authJson && needsProactiveDesktopRefresh(initialAccount.authJson)) {
+        await this.forceRefreshAccountCredentialsUnlocked(accountId);
+      }
+
+      const freshAccount = await this.requireAccount(accountId);
+      if (!freshAccount.authJson) {
+        throw new Error("该账号没有可用的登录凭据，请先登录。");
+      }
+      const accessOnlyAuthJson = buildAccessOnlyCodexAuthJson(freshAccount.authJson);
+
+      const store = this.getStore();
+      let backedUpOriginal = false;
+      const existingAuth = await readOfficialCodexAuthJson(this.officialCodexHomeDir);
+      const managedFingerprint = store.getCodexDesktopManagedFingerprint();
+      const isExternalDiskAuth =
+        existingAuth !== null &&
+        existingAuth.trim().length > 0 &&
+        (!managedFingerprint || contentFingerprint(existingAuth) !== managedFingerprint);
+      // Back up only when switching from an external (unmanaged or externally modified) auth.json.
+      // Never overwrite an existing backup with Mori's own access-only file or an empty/deleted file.
+      if (isExternalDiskAuth) {
+        const backedUpAt = new Date().toISOString();
+        const summary = summarizeOfficialCodexAuthJson(existingAuth, backedUpAt);
+        store.setCodexDesktopAuthBackup({ content: existingAuth, ...summary });
+        backedUpOriginal = true;
+      }
+
+      const writtenPath = await writeOfficialCodexAuthJson(this.officialCodexHomeDir, accessOnlyAuthJson);
+      const syncedAt = new Date().toISOString();
+      store.setCodexDesktopAccountId(accountId);
+      store.setCodexDesktopManagedFingerprint(contentFingerprint(accessOnlyAuthJson));
+      this.codexDesktopLastSyncedAt = syncedAt;
+      this.codexDesktopLastSyncError = undefined;
+      this.onAccountsChanged?.();
+      return {
+        accountId,
+        accountName: freshAccount.name,
+        authPath: writtenPath,
+        ...(backedUpOriginal ? { backedUpOriginal: true } : {}),
+        ...(issue.warning ? { warning: issue.warning } : {}),
+        syncedAt,
+      };
+    });
+  }
+
+  async restoreCodexDesktopAuthBackup(): Promise<CodexDesktopAccountSyncResult> {
+    const store = this.getStore();
+    const backup = store.getCodexDesktopAuthBackup();
+    if (!backup) {
+      throw new Error("没有可恢复的原有 auth.json 备份。");
+    }
+    const storeInfo = await inspectOfficialCodexCredentialsStore(this.officialCodexHomeDir);
+    const issue = describeCredentialsStoreIssue(storeInfo);
+    const warning = issue.blockingError ?? issue.warning;
+    const writtenPath = await writeOfficialCodexAuthJson(this.officialCodexHomeDir, backup.content);
+    const syncedAt = new Date().toISOString();
+    store.setCodexDesktopAccountId(null);
+    store.setCodexDesktopManagedFingerprint(null);
+    store.setCodexDesktopAuthBackup(null);
+    this.codexDesktopLastSyncedAt = syncedAt;
+    this.codexDesktopLastSyncError = undefined;
+    this.onAccountsChanged?.();
+    return {
+      accountId: null,
+      authPath: writtenPath,
+      restoredBackup: true,
+      ...(warning ? { warning } : {}),
+      syncedAt,
+    };
+  }
+
+  async restartCodexDesktopApp(): Promise<CodexDesktopRestartResult> {
+    return this.restartOfficialCodexAppFn();
+  }
+
+  private async forceRefreshAccountCredentialsUnlocked(accountId: string): Promise<void> {
+    const account = await this.requireAccount(accountId);
+    if (!account.authJson) throw new Error("账号没有登录凭据。");
+    const original = account.authJson;
+    this.refreshingAccounts.add(accountId);
+    this.onAccountsChanged?.();
+    try {
+      await this.withAccountClient(accountId, async (client) => {
+        await client.request("account/read", { refreshToken: true }, { timeoutMs: 30_000 });
+      });
+      const updated = await this.requireAccount(accountId);
+      if (this.readAuthState(updated.authJson) !== "configured") {
+        throw new Error("Codex 尚未写回有效的新访问令牌，请重试刷新；现有登录凭据已保留。");
+      }
+    } catch (error) {
+      this.recordCredentialFailure(accountId, original, error);
+      throw error;
+    } finally {
+      this.refreshingAccounts.delete(accountId);
+      this.onAccountsChanged?.();
+    }
+  }
+
+  private async syncBoundCodexDesktopAccount(accountId: string): Promise<void> {
+    if (this.disposing) return;
+    try {
+      await this.runAccountWork(accountId, () => this.syncCodexDesktopAccountUnlocked(accountId));
+    } catch (error) {
+      if (this.disposing) return;
+      console.warn(`[codex-desktop-sync] 自动同步账号 ${accountId} 失败:`, error);
+    }
+  }
+
+  private async syncCodexDesktopAccountUnlocked(accountId: string): Promise<void> {
+    if (this.disposing || !this.store || this.store.getCodexDesktopAccountId() !== accountId) return;
+    const account = this.store.get(accountId);
+    if (!account?.authJson) return;
+    try {
+      const diskState = await this.inspectManagedCodexDesktopDiskState();
+      if (diskState.status === "external_change") {
+        this.codexDesktopLastSyncError = diskState.change.kind === "deleted"
+          ? "检测到官方 Codex 的 auth.json 已被外部删除，Mori 已暂停自动同步。"
+          : "检测到官方 Codex 的 auth.json 已被外部修改，Mori 已暂停自动覆盖同步。";
+        this.onAccountsChanged?.();
+        return;
+      }
+      const storeInfo = await inspectOfficialCodexCredentialsStore(this.officialCodexHomeDir);
+      const issue = describeCredentialsStoreIssue(storeInfo);
+      if (issue.blockingError) {
+        throw new Error(issue.blockingError);
+      }
+      const accessOnlyAuthJson = buildAccessOnlyCodexAuthJson(account.authJson);
+      await writeOfficialCodexAuthJson(this.officialCodexHomeDir, accessOnlyAuthJson);
+      this.store.setCodexDesktopManagedFingerprint(contentFingerprint(accessOnlyAuthJson));
+      this.codexDesktopLastSyncedAt = new Date().toISOString();
+      this.codexDesktopLastSyncError = undefined;
+    } catch (error) {
+      this.codexDesktopLastSyncError = error instanceof Error ? error.message : String(error);
+      console.warn(`[codex-desktop-sync] 写回官方 Codex auth.json 失败 (${accountId}):`, error);
+    }
+    this.onAccountsChanged?.();
+  }
+
+  /** Proactively refresh the desktop-bound account before official Codex's 8-day refresh window. */
+  async maintainBoundCodexDesktopAccount(): Promise<void> {
+    if (this.disposing || !this.store) return;
+    const accountId = this.store.getCodexDesktopAccountId();
+    if (!accountId || isSharedCodexAccountId(accountId)) return;
+    try {
+      await this.runAccountWork(accountId, async () => {
+        if (this.disposing || !this.store || this.store.getCodexDesktopAccountId() !== accountId) return;
+        const diskState = await this.inspectManagedCodexDesktopDiskState();
+        if (diskState.status === "external_change") {
+          this.codexDesktopLastSyncError = diskState.change.kind === "deleted"
+            ? "检测到官方 Codex 的 auth.json 已被外部删除，Mori 已暂停自动同步。"
+            : "检测到官方 Codex 的 auth.json 已被外部修改，Mori 已暂停自动覆盖同步。";
+          this.onAccountsChanged?.();
+          return;
+        }
+        const account = this.store.get(accountId);
+        if (!account?.authJson) return;
+        const state = this.accountAuthState(accountId, account.authJson);
+        if (state === "refreshable") {
+          await this.ensureAccountCredentialsUnlocked(accountId);
+          await this.syncCodexDesktopAccountUnlocked(accountId);
+        } else if (state === "configured" && needsProactiveDesktopRefresh(account.authJson)) {
+          await this.forceRefreshAccountCredentialsUnlocked(accountId);
+          await this.syncCodexDesktopAccountUnlocked(accountId);
+        }
+      });
+    } catch (error) {
+      if (this.disposing) return;
+      this.codexDesktopLastSyncError = error instanceof Error ? error.message : String(error);
+      console.warn(`[codex-desktop-sync] 后台续期失败 (${accountId}):`, error);
+      this.onAccountsChanged?.();
+    }
   }
 
   /** Manually set auth.json content for an account. */
@@ -645,8 +1003,7 @@ export class OpenAIAccountService {
     } catch (error) {
       return { success: false, message: error instanceof Error ? error.message : "auth.json 格式无效" };
     }
-    this.getStore().saveAuthJson(accountId, content);
-    this.onAccountsChanged?.();
+    this.saveCredentialsAfterLogin(accountId, content);
     return { success: true, message: "auth.json 已保存" };
   }
 
@@ -757,7 +1114,7 @@ export class OpenAIAccountService {
       const account = await this.requireAccount(accountId);
       if (!account.authJson) throw new Error("该账号没有登录凭据，请先登录。");
       const credentials = contentFingerprint(account.authJson);
-      const decision = this.quotaRefreshPolicy.check(accountId, credentials, account.quota, reason);
+      const decision = this.quotaRefreshPolicy.check(accountId, credentials, account.quota, reason, account.subscription);
       if (decision !== "query") {
         if (account.quota) return account.quota;
         throw new Error("尚无额度数据，请手动刷新。");
@@ -773,25 +1130,66 @@ export class OpenAIAccountService {
     return work;
   }
 
-  async refreshAccountMetadata(
-    accountId: string,
-    read: (account: OpenAIAccountDetails, accessToken: string, chatgptAccountId: string) => Promise<OpenAIAccountMetadata>,
-  ): Promise<void> {
+  async queryDispatchQuota(accountId: string): Promise<{ quota: OpenAIAccountQuota } & Pick<OpenAIAccount, "subscription">> {
+    // The newly discovered end date can invalidate an otherwise fresh quota.
+    await this.ensureSubscription(accountId);
+    const quota = await this.queryQuota(accountId, "dispatch");
+    if (isSharedCodexAccountId(accountId)) return { quota };
+    // Read both from the same identity-checked record after any credential refresh.
+    const account = await this.requireAccount(accountId);
+    if (!account.quota) throw new Error("查询期间账号额度已失效，请重试。");
+    return { quota: account.quota, ...(account.subscription ? { subscription: account.subscription } : {}) };
+  }
+
+  private async ensureSubscription(accountId: string, retryError = false): Promise<void> {
+    const read = this.readSubscription;
+    if (!read || isSharedCodexAccountId(accountId) || this.disposing) return;
+    try {
+      await this.runAccountWork(accountId, async () => {
+        // Check inside the account queue so concurrent dispatch and login share the result.
+        const account = this.getStore().get(accountId);
+        if (!account?.authJson) return;
+        if (account.subscription && (!retryError || account.subscription.status !== "error")) return;
+        const state = this.accountAuthState(accountId, account.authJson);
+        if (state !== "configured" && state !== "refreshable") return;
+        await this.refreshAccountMetadataUnlocked(accountId, async (...args) => {
+          try {
+            return { subscription: await read(...args) };
+          } catch {
+            // Report transport failures in account settings. Retry on next launch or manually.
+            return { subscription: { status: "error" } };
+          }
+        });
+      });
+    } catch (error) {
+      console.warn(`[codex-subscription] 自动查询失败 ${accountId}:`, error);
+    }
+  }
+
+  async refreshAccountSubscription(accountId: string): Promise<void> {
+    const read = this.readSubscription;
+    if (!read) throw new Error("订阅查询服务尚未初始化。");
+    await this.refreshAccountMetadata(accountId, async (...args) => ({ subscription: await read(...args) }));
+  }
+
+  async refreshAccountMetadata(accountId: string, read: MetadataReader<OpenAIAccountMetadata>): Promise<void> {
     if (isSharedCodexAccountId(accountId)) throw new Error("请在主设备查询共享账号的订阅或重置卡。");
-    await this.runAccountWork(accountId, async () => {
-      await this.ensureAccountCredentialsUnlocked(accountId);
-      const account = await this.requireAccount(accountId);
-      const chatgptAccountId = account.authJson && readAuthAccountId(account.authJson);
-      if (!account.authJson || !chatgptAccountId) throw new Error("账号缺少 ChatGPT 登录凭据。");
-      const auth = parseAuthJson(account.authJson);
-      const tokens = auth.tokens as Record<string, unknown> | undefined;
-      const accessToken = (tokens?.access_token ?? auth.access_token) as string;
-      const metadata = await read(account, accessToken, chatgptAccountId);
-      if (!this.getStore().saveAccountMetadata(accountId, account.authJson, metadata)) {
-        throw new Error("查询期间账号凭据已变更，请重试。");
-      }
-      this.onAccountsChanged?.();
-    });
+    await this.runAccountWork(accountId, () => this.refreshAccountMetadataUnlocked(accountId, read));
+  }
+
+  private async refreshAccountMetadataUnlocked(accountId: string, read: MetadataReader<OpenAIAccountMetadata>): Promise<void> {
+    await this.ensureAccountCredentialsUnlocked(accountId);
+    const account = await this.requireAccount(accountId);
+    const chatgptAccountId = account.authJson && readAuthAccountId(account.authJson);
+    if (!account.authJson || !chatgptAccountId) throw new Error("账号缺少 ChatGPT 登录凭据。");
+    const auth = parseAuthJson(account.authJson);
+    const tokens = auth.tokens as Record<string, unknown> | undefined;
+    const accessToken = (tokens?.access_token ?? auth.access_token) as string;
+    const metadata = await read(account, accessToken, chatgptAccountId);
+    if (!this.getStore().saveAccountMetadata(accountId, account.authJson, metadata)) {
+      throw new Error("查询期间账号凭据已变更，请重试。");
+    }
+    this.onAccountsChanged?.();
   }
 
   /** Assistant-only read capability. Never joins refresh, reconciliation, switching or writeback paths. */
@@ -805,10 +1203,17 @@ export class OpenAIAccountService {
     }), accounts);
   }
 
-  async queryAllAccountQuotasReadonly(source: "live" | "cache" = "live", signal?: AbortSignal) {
+  async queryAllAccountQuotasReadonly(
+    source: "live" | "cache" = "live",
+    signal?: AbortSignal,
+    accountIds?: ReadonlySet<string>,
+  ) {
     const store = this.getStore();
+    const accounts = accountIds
+      ? store.listReadonlyQuotaAccounts().filter((account) => accountIds.has(account.id))
+      : store.listReadonlyQuotaAccounts();
     return queryReadonlyAccountQuotas({
-      accounts: store.listReadonlyQuotaAccounts(), source,
+      accounts, source,
       ...(signal ? { signal } : {}),
       authUnchanged: (account) => store.readonlyQuotaAuthUnchanged(account.id, account.authJson),
       query: async (account) => {
@@ -927,8 +1332,13 @@ export class OpenAIAccountService {
           // Verify this account and renew expired credentials before spending any quota.
           await readCodexAccountQuota(client, refreshToken, expectedAccountId);
           try {
-            reply = await wakeCodexAccount(client, modelId,90_000,
-              this.onUsage ? {accountId,onUsage:this.onUsage} : undefined);
+            reply = await wakeCodexAccount(
+              client,
+              modelId,
+              90_000,
+              this.onUsage ? { accountId, onUsage: this.onUsage } : undefined,
+              this.resolveWakeModelPricing,
+            );
           } catch (error) {
             // Finish the independent quota read, then report the model failure
             // outside trackQuotaQuery so it cannot poison quota errors/backoff.
@@ -1021,6 +1431,7 @@ export class OpenAIAccountService {
               if (readAuthAccountId(updatedAuth) !== chatgptAccountId) throw new Error("刷新后的账号身份不匹配");
               if (this.getStore().get(accountId)?.authJson !== account.authJson) throw new Error("查询期间账号凭据已变更");
               this.getStore().saveAuthJson(accountId, updatedAuth);
+              await this.syncCodexDesktopAccountUnlocked(accountId);
               this.onAccountsChanged?.();
             } catch (error) {
               preserveCredentials = true;

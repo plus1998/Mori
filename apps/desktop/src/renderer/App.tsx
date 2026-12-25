@@ -1,3 +1,4 @@
+import { useQuotaPools } from "./useQuotaPools";
 import type { AntigravityAgentsViewRequest, AntigravityAgentsManagedView } from "../shared/antigravity-agent-management";
 import type { AntigravityRosterAction } from "./AntigravityAgentsRosterCardBody";
 import { ComposerAntigravityAgents } from "./ComposerAntigravityAgents";
@@ -138,6 +139,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  Suspense,
   startTransition,
   useCallback,
   useEffect,
@@ -208,9 +210,9 @@ import {
   type ClaudeBackgroundTask,
   type CodexBackgroundTerminal,
   type CoreAvailabilitySnapshot,
-  type CursorAgentsListResult,
-  type CursorApiKeyView,
-  type CursorModelOption,
+  type GrokAgentsListResult,
+  type GrokApiKeyView,
+  type GrokModelOption,
   deriveMcpServersEnabled,
   deriveSubagentEnabledFromSnapshot,
   type EcoConnectDeepLink,
@@ -295,6 +297,7 @@ import {
   type SkillInfo,
   type SkillLayout,
 } from "../shared/skills";
+import { parseSessionMessageEnvelope, type SessionMessageControlState } from "../shared/session-messaging";
 import type { SshBookmarkView } from "../shared/ssh-bookmarks";
 import { appendSupabaseSelfHostDraft } from "./supabase-self-host-draft";
 import { isContinuableThreadStatus } from "../shared/thread-continuation";
@@ -313,7 +316,7 @@ import { usesRewindOnRequestRetry } from "../shared/thread-request-retry";
 import {
   buildAcpThreadRuntimeConfig,
   materializeThreadOrchestrationSnapshot,
-  resolveAcpCursorModelIdForSend,
+  resolveAcpGrokModelIdForSend,
   threadRuntimeConfigsEquivalent,
 } from "../shared/thread-runtime-config";
 import { pruneThreadRuntimeConfigReferences } from "../shared/thread-runtime-config-references";
@@ -326,7 +329,11 @@ import { parseTtsTaskTabId, type TtsArtifact, type TtsSettingsSnapshot, ttsTaskT
 import type { WebChatItem, WebChatListView } from "../shared/web-chat-list";
 import { defaultWebChatListSnapshot, mergeWebChatList } from "../shared/web-chat-list";
 import { ActivityHeaderProjectInfo } from "./ActivityHeaderProjectInfo";
-import { buildConversationV2OnlyProjection } from "./ActivityLogView";
+import {
+  buildConversationV2OnlyProjection,
+  isSessionMessageCircuitActive,
+  SessionMessageCircuitBanner,
+} from "./ActivityLogView";
 import { AppMessage, useAppMessage } from "./AppMessage";
 import { AsrMicButton, AsrVoiceComposer, isAsrComposerConfigured, useAsrRecorder } from "./AsrRecorder";
 import { resolveActivityUserMessageActiveAnchorId } from "./activity-user-message-nav";
@@ -431,6 +438,10 @@ import {
 import { buildComposerGlobalRuntimeConfig } from "./composer-global-runtime-config";
 import { buildEffectiveComposerRuntimeConfig } from "./composer-runtime-config";
 import {
+  canOpenComposerScheduledMessage,
+  resolveComposerScheduledMessageEditor,
+} from "./composer-scheduled-message";
+import {
   composerRequiresOrchestration,
   composerShowsRouteConfig,
   isBuiltInOpenAiProvider,
@@ -438,9 +449,11 @@ import {
 } from "./composer-model-availability";
 import { appendPlanReference, planHandoffForSend } from "./composer-plan-handoff";
 import {
+  applySlashCommandSelection,
   applySlashSkillSelection,
   buildSkillMap,
   fileAttachmentToken,
+  filterAcpCommandsForSlash,
   filterSkillsForSlash,
   parseSlashQuery,
 } from "./composer-skills";
@@ -486,6 +499,7 @@ import {
   LazyBrowserSettingsPanel,
   LazyBrowserWebviewLayer,
   LazyCodexQuotaPoolDialog,
+  LazyComposerQuotaSuggestion,
   LazyCenterServerSettingsPanel,
   LazyComputerUseSettingsPanel,
   LazyContextWindowSettingsPanel,
@@ -532,6 +546,7 @@ import {
 import { PackageScriptsDialog } from "./PackageScriptsDialog";
 import { PlanApprovalPanel } from "./PlanApprovalPanel";
 import { MultiAgentsSettingsPanel, useMultiAgentsSnapshot } from "./MultiAgentsPanel";
+import { collectMultiAgentsMemberThreadIds } from "../shared/multi-agents";
 import { PlanExecutionLinks } from "./PlanExecutionLinks";
 import { ProjectSidebarTree } from "./ProjectSidebarTree";
 import { ProjectTerminalSettingsDialog } from "./ProjectTerminalSettingsDialog";
@@ -645,6 +660,7 @@ import {
   type ThinkingDisplayPreferences,
 } from "./thinking-display-preferences";
 import {
+  formatSessionMessageEnvelopePreview,
   mergeThreadFollowUp,
   mergeThreadFollowUps,
   isLiveFollowUpThreadStatus,
@@ -738,6 +754,7 @@ const EXPECTED_NOTIFICATION_NOOP_REASONS = new Set([
   "notification_content_unavailable",
   "approval_not_pending",
   "clarification_not_pending",
+  "multi_agents_sub_thread",
 ]);
 
 function reportDesktopNotification(
@@ -869,7 +886,7 @@ function sidebarCenterPresenceDotKind(state: CenterServerConnectionState): "onli
 }
 
 const emptyMcpSettings: McpSettingsSnapshot = { servers: [] };
-const emptyCursorModels: CursorModelOption[] = [];
+const emptyGrokModels: GrokModelOption[] = [];
 const CORE_AVAILABILITY_MAX_AGE_MS = 5 * 60_000;
 
 const emptyImageGenerationSettings: ImageGenerationSettingsSnapshot = {
@@ -1141,8 +1158,10 @@ function buildActivityUserMessageNavItem(
   text: string,
   index: number,
 ): ActivityUserMessageNavItemDraft {
-  const multiAgentsHost = parseMultiAgentsHostNotification(text);
-  const multiAgentsTask = multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(text);
+  const sessionEnvelope = parseSessionMessageEnvelope(text);
+  const unwrappedText = sessionEnvelope ? sessionEnvelope.displayBody : text;
+  const multiAgentsHost = parseMultiAgentsHostNotification(unwrappedText);
+  const multiAgentsTask = multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(unwrappedText);
   const summary = multiAgentsHost
     ? `${i18n.t("activity.multiAgentsNotification.badge")} · ${i18n.t(
         multiAgentsHost.kind === "results"
@@ -1151,7 +1170,9 @@ function buildActivityUserMessageNavItem(
       )}`
     : multiAgentsTask
       ? `${i18n.t("activity.multiAgentsTask.title")} · ${multiAgentsTask.title}`
-      : normalizeActivityUserMessageText(text);
+      : sessionEnvelope
+        ? formatSessionMessageEnvelopePreview(sessionEnvelope)
+        : normalizeActivityUserMessageText(text);
   return {
     id,
     userMessage: summary || i18n.t("app.userMessage", { count: index + 1 }),
@@ -1379,6 +1400,7 @@ function ActivityUserMessageNavigator({
 }
 
 function App() {
+  const quotaPools = useQuotaPools(true);
   const [moriOpen, setMoriOpen] = useState(false);
   const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
@@ -1462,8 +1484,15 @@ function App() {
     requestId: number;
   }>();
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("preferences");
+  const [cloakBrowserFocusNonce, setCloakBrowserFocusNonce] = useState(0);
   const [voiceSettingsTab, setVoiceSettingsTab] = useState<VoiceSettingsTab>("input");
   const multiAgents = useMultiAgentsSnapshot();
+  const multiAgentsSubThreadIds = useMemo(
+    () => collectMultiAgentsMemberThreadIds(multiAgents.snapshot.runs),
+    [multiAgents.snapshot.runs],
+  );
+  const multiAgentsSubThreadIdsRef = useRef(multiAgentsSubThreadIds);
+  multiAgentsSubThreadIdsRef.current = multiAgentsSubThreadIds;
   const [settingsSearch, setSettingsSearch] = useState("");
   const [aboutMoriLocation, setAboutMoriLocation] = useState<AboutMoriLocation>();
   const openAboutMori = useCallback((location?: AboutMoriLocation) => {
@@ -1491,7 +1520,24 @@ function App() {
     };
     openLinkedSection();
     window.addEventListener("hashchange", openLinkedSection);
-    return () => window.removeEventListener("hashchange", openLinkedSection);
+    const openSettingsEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ section?: unknown; anchor?: unknown }>).detail;
+      const section = detail?.section;
+      const anchor = detail?.anchor;
+      if (section === "browser" || section === "cloakbrowser") {
+        setSettingsSection("browser");
+        setSettingsSearch("");
+        setSettingsOpen(true);
+        if (section === "cloakbrowser" || anchor === "cloakbrowser") {
+          setCloakBrowserFocusNonce((count) => count + 1);
+        }
+      }
+    };
+    window.addEventListener("mori:open-settings-section", openSettingsEvent);
+    return () => {
+      window.removeEventListener("hashchange", openLinkedSection);
+      window.removeEventListener("mori:open-settings-section", openSettingsEvent);
+    };
   }, [openAboutMori]);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => readStoredAppTheme());
   const [localePreference, setLocalePreference] = useState<AppLocalePreference>(initialLocalePreference);
@@ -1603,6 +1649,7 @@ function App() {
               t("settings.language"),
               t("settings.cacheBreakTips"),
               t("settings.showBilling"),
+              t("settings.composerPredictions"),
               t("settings.followUpDelivery"),
               t("settings.followUpDelivery.queue"),
               t("settings.followUpDelivery.steer"),
@@ -1663,7 +1710,7 @@ function App() {
               "清理",
               "retention",
               "old chats",
-              "cursor",
+              "grok",
               "antigravity",
               "agy",
               "acp",
@@ -1707,7 +1754,20 @@ function App() {
             id: "browser",
             label: t("settings.browser"),
             icon: Globe,
-            keywords: [t("settings.browser.agentIntegration"), "browser", "cdp", "agent-browser", "浏览器"],
+            keywords: [
+              t("settings.browser.agentIntegration"),
+              "browser",
+              "cdp",
+              "agent-browser",
+              "浏览器",
+              "cloakbrowser",
+              "cloak",
+              "fingerprint",
+              "stealth",
+              "指纹浏览器",
+              "本地版",
+              "授权版",
+            ],
           },
           {
             id: "computerUse",
@@ -1811,11 +1871,52 @@ function App() {
     sessionMode: "agent",
     defaultCoreKind: DEFAULT_CORE_KIND,
     showBilling: true,
+    composerPredictionsEnabled: true,
     defaultBashReviewMode: "always",
     contextWindowLimitTokens: 262_144,
     maxOutputLimitTokens: "dynamic",
     followUpDeliveryMode: "steer",
   });
+  const [composerPredictionsByThread, setComposerPredictionsByThread] = useState<
+    Record<string, { sourceTurnId: string; suggestion: string }>
+  >({});
+  useEffect(() => {
+    const subscribe = window.eco?.onComposerPredictionUpdated;
+    if (!subscribe) return;
+    return subscribe((event) => {
+      setComposerPredictionsByThread((current) => {
+        if (!event.suggestion) {
+          if (!(event.threadId in current)) return current;
+          const next = { ...current };
+          delete next[event.threadId];
+          return next;
+        }
+        return {
+          ...current,
+          [event.threadId]: {
+            sourceTurnId: event.sourceTurnId,
+            suggestion: event.suggestion,
+          },
+        };
+      });
+    });
+  }, []);
+  const acceptingComposerPredictionRef = useRef(false);
+  const dismissComposerPrediction = useCallback(
+    (threadId?: string, options?: { cancelInFlight?: boolean }) => {
+      if (!threadId) return;
+      setComposerPredictionsByThread((current) => {
+        if (!(threadId in current)) return current;
+        const next = { ...current };
+        delete next[threadId];
+        return next;
+      });
+      if (options?.cancelInFlight !== false) {
+        void window.eco?.cancelComposerPrediction?.(threadId)?.catch(() => undefined);
+      }
+    },
+    [],
+  );
   const [centerServerSettings, setCenterServerSettings] =
     useState<CenterServerSettingsSnapshot>(emptyCenterServerSettings);
   const centerServerSyncVisible = useMemo(() => {
@@ -1868,7 +1969,7 @@ function App() {
     });
   }, []);
   const [skillsSnapshot, setSkillsSnapshot] = useState<SkillsListResult>();
-  const [cursorAgentsSnapshot, setCursorAgentsSnapshot] = useState<CursorAgentsListResult>();
+  const [grokAgentsSnapshot, setGrokAgentsSnapshot] = useState<GrokAgentsListResult>();
   const antigravityAgentsRequestEpoch = useRef(0);
   const [antigravityAgentsRevision, setAntigravityAgentsRevision] = useState(0);
   const [antigravityAgentsSnapshot, setAntigravityAgentsSnapshot] = useState<{ scope: string; view: AntigravityAgentsManagedView }>();
@@ -1890,6 +1991,7 @@ function App() {
   const composerSubagentsButtonRef = useRef<HTMLButtonElement>(null);
   const [modelsSettingsTab, setModelsSettingsTab] = useState<ModelsSettingsTab>("subagents");
   const [modelsSettingsChatGptAccountId, setModelsSettingsChatGptAccountId] = useState<string>();
+  const [modelsSettingsProviderId, setModelsSettingsProviderId] = useState<string>();
   const composerPlusButtonRef = useRef<HTMLButtonElement>(null);
   const composerImageInputRef = useRef<HTMLInputElement>(null);
   const composerAnchorRef = useRef<HTMLDivElement>(null);
@@ -1898,6 +2000,9 @@ function App() {
     useComposerInputOverlaysHeight();
   const [composerCursor, setComposerCursor] = useState(0);
   const [composerSkillActiveIndex, setComposerSkillActiveIndex] = useState(0);
+  const [acpAvailableCommandsByThread, setAcpAvailableCommandsByThread] = useState<
+    Record<string, import("@eco/shared").AcpAvailableCommand[]>
+  >({});
   const [isLoadingSkills, setIsLoadingSkills] = useState(false);
   const [skillsLinking, setSkillsLinking] = useState(false);
   const [skillsLinkResult, setSkillsLinkResult] = useState<LinkAgentsSkillsResult>();
@@ -2520,21 +2625,21 @@ function App() {
     cached?: { snapshot: CoreAvailabilitySnapshot; checkedAt: number };
     pending?: Promise<CoreAvailabilitySnapshot>;
   }>({});
-  const [cursorProbeLoading, setCursorProbeLoading] = useState(false);
+  const [grokProbeLoading, setGrokProbeLoading] = useState(false);
   const [acpEnableInFlight, setAcpEnableInFlight] = useState(false);
-  const cursorModelsRef = useRef(new Map<string, {
-    models: CursorModelOption[];
+  const grokModelsRef = useRef(new Map<string, {
+    models: GrokModelOption[];
     loading: boolean;
     error?: string;
   }>());
-  const [cursorModelCatalogs, setCursorModelCatalogs] = useState(cursorModelsRef.current);
-  const [cursorApiKeys, setCursorApiKeys] = useState<CursorApiKeyView[]>([]);
-  const cursorAccountRevision = useMemo(() => JSON.stringify(cursorApiKeys.map(account => [
+  const [grokModelCatalogs, setGrokModelCatalogs] = useState(grokModelsRef.current);
+  const [grokApiKeys, setGrokApiKeys] = useState<GrokApiKeyView[]>([]);
+  const grokAccountRevision = useMemo(() => JSON.stringify(grokApiKeys.map(account => [
     account.id, account.enabled, account.updatedAt, account.oauthExpiresAt,
-  ])), [cursorApiKeys]);
-  const cursorCatalogKey = useCallback((accountId?: string, threadId?: string) =>
-    JSON.stringify([accountId, accountId ? null : threadId, cursorAccountRevision]),
-  [cursorAccountRevision]);
+  ])), [grokApiKeys]);
+  const grokCatalogKey = useCallback((accountId?: string, threadId?: string) =>
+    JSON.stringify([accountId, accountId ? null : threadId, grokAccountRevision]),
+  [grokAccountRevision]);
   const [gitStatusByWorkspace, setGitStatusByWorkspace] = useState<WorkspaceGitStatusCache>({});
   const gitStatusByWorkspaceRef = useRef<WorkspaceGitStatusCache>({});
   const [gitStatusBusy, setGitStatusBusy] = useState(false);
@@ -2595,6 +2700,7 @@ function App() {
   const [imageArtifactsByThread, setImageArtifactsByThread] = useState<
     Record<string, ImageGenerationArtifact[]>
   >({});
+  const [imageArtifactFocusNonce, setImageArtifactFocusNonce] = useState(0);
   const [imageDisplayArtifactsByThread, setImageDisplayArtifactsByThread] = useState<
     Record<string, ImageDisplayArtifact[]>
   >({});
@@ -2609,6 +2715,9 @@ function App() {
   /** 已入队过的画廊项（按 key 去重，保证每次工具调用只触发一次悬浮窗）。 */
   const imageGalleryEnqueuedRef = useRef<Set<string>>(new Set());
   const activeThreadIdRef = useRef<string | undefined>(undefined);
+  const [sessionMessageControl, setSessionMessageControl] = useState<SessionMessageControlState | null>(null);
+  const [sessionMessageControlBusy, setSessionMessageControlBusy] = useState(false);
+  const [dismissedSessionCircuitKey, setDismissedSessionCircuitKey] = useState<string | null>(null);
 
   const enqueueImageGalleryItems = useCallback((items: ImageGalleryQueueItem[]) => {
     const fresh = items.filter((item) =>
@@ -2740,7 +2849,7 @@ function App() {
     if (options?.useCache && probe.cached && Date.now() - probe.cached.checkedAt < CORE_AVAILABILITY_MAX_AGE_MS) {
       return probe.cached.snapshot;
     }
-    if (!options?.useCache || !probe.cached) setCursorProbeLoading(true);
+    if (!options?.useCache || !probe.cached) setGrokProbeLoading(true);
     probe.pending ??= (async () => {
       const availability = await api.getCoreAvailability();
       probe.cached = { snapshot: availability, checkedAt: Date.now() };
@@ -2748,7 +2857,7 @@ function App() {
       return availability;
     })().finally(() => {
       delete probe.pending;
-      setCursorProbeLoading(false);
+      setGrokProbeLoading(false);
     });
     try {
       return await probe.pending;
@@ -2766,33 +2875,33 @@ function App() {
   }, [refreshCoreAvailability]);
 
   useEffect(() => {
-    if (!window.eco?.listCursorApiKeys) return;
+    if (!window.eco?.listGrokApiKeys) return;
     let cancelled = false;
-    void window.eco.listCursorApiKeys().then((keys) => {
-      if (!cancelled) setCursorApiKeys(keys);
+    void window.eco.listGrokApiKeys().then((keys) => {
+      if (!cancelled) setGrokApiKeys(keys);
     }).catch((caught) => {
       if (!cancelled) setError(errorMessage(caught));
     });
     return () => { cancelled = true; };
   }, [settingsOpen, settingsSection]);
 
-  const refreshCursorModels = useCallback((accountId?: string, threadId?: string, force = false) => {
-    if (!window.eco?.listCursorModels) return;
-    const key = cursorCatalogKey(accountId, threadId);
-    const cached = cursorModelsRef.current.get(key);
+  const refreshGrokModels = useCallback((accountId?: string, threadId?: string, force = false) => {
+    if (!window.eco?.listGrokModels) return;
+    const key = grokCatalogKey(accountId, threadId);
+    const cached = grokModelsRef.current.get(key);
     if (cached && (cached.loading || !force)) return;
 
     const publish = (catalog: NonNullable<typeof cached>) => {
-      const next = new Map(cursorModelsRef.current).set(key, catalog);
-      cursorModelsRef.current = next;
-      setCursorModelCatalogs(next);
+      const next = new Map(grokModelsRef.current).set(key, catalog);
+      grokModelsRef.current = next;
+      setGrokModelCatalogs(next);
     };
-    publish({ models: emptyCursorModels, loading: true });
+    publish({ models: emptyGrokModels, loading: true });
     void window.eco
-      .listCursorModels(accountId, threadId)
+      .listGrokModels(accountId, threadId)
       .then(models => publish({ models, loading: false }))
-      .catch(error => publish({ models: emptyCursorModels, loading: false, error: errorMessage(error) }));
-  }, [cursorCatalogKey]);
+      .catch(error => publish({ models: emptyGrokModels, loading: false, error: errorMessage(error) }));
+  }, [grokCatalogKey]);
 
   const refreshAntigravityModels = useCallback((accountId: string, loginGeneration?: string, modelId?: string, force = false) => {
     if (!window.eco?.listAntigravityModels) return;
@@ -2864,6 +2973,56 @@ function App() {
       }),
     [],
   );
+
+  useEffect(() => {
+    void window.eco?.reportThreadViewChanged?.({
+      ...(selectedThreadId ? { selectedThreadId } : {}),
+      moriOpen,
+      ...(moriOpen ? { activeMoriAssistantId } : {}),
+      overlayOpen: settingsOpen || schedulingOpen,
+    });
+  }, [selectedThreadId, moriOpen, activeMoriAssistantId, settingsOpen, schedulingOpen]);
+
+  useEffect(() => {
+    const offDismissed = window.eco?.onThreadNotificationDismissed?.((event) => {
+      if (event.kind === "completion") {
+        setUnreadThreadIds((current) => {
+          if (!current.has(event.threadId)) return current;
+          const next = new Set(current);
+          next.delete(event.threadId);
+          window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
+          return next;
+        });
+        return;
+      }
+      if ((event.kind === "approval" || event.kind === "question") && event.attentionId) {
+        sidebarAttentionDismissals.dismissEntry(event.attentionId, event.revision ?? "");
+      }
+    });
+    return () => {
+      offDismissed?.();
+    };
+  }, [sidebarAttentionDismissals.dismissEntry]);
+
+  useEffect(() => {
+    if (multiAgentsSubThreadIds.size === 0) return;
+    setUnreadThreadIds((current) => {
+      let hasSubThread = false;
+      for (const threadId of current) {
+        if (multiAgentsSubThreadIds.has(threadId)) {
+          hasSubThread = true;
+          break;
+        }
+      }
+      if (!hasSubThread) return current;
+      const next = new Set(current);
+      for (const threadId of multiAgentsSubThreadIds) {
+        next.delete(threadId);
+      }
+      window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
+      return next;
+    });
+  }, [multiAgentsSubThreadIds]);
 
   useEffect(() => {
     if (moriOpen || !document.hasFocus()) return;
@@ -3050,6 +3209,7 @@ function App() {
       refreshPending: refreshPendingClarificationForThread,
       notify: (threadId, toolUseId) => {
         ensureThreadListed(threadId);
+        if (multiAgentsSubThreadIdsRef.current.has(threadId)) return;
         reportDesktopNotification(
           eco.showThreadClarificationNotification({
             threadId,
@@ -3333,7 +3493,11 @@ function App() {
         );
       }
 
-      if (event.type === "plan_approval.requested" || event.type === "thread.plan_cleared") {
+      const isMultiAgentsSubThread = multiAgentsSubThreadIdsRef.current.has(event.threadId);
+      if (
+        !isMultiAgentsSubThread &&
+        (event.type === "plan_approval.requested" || event.type === "thread.plan_cleared")
+      ) {
         revealSidebarAttention(`plan:${event.threadId}`);
       }
       if (event.type === "thread.plan_cleared") {
@@ -3343,32 +3507,34 @@ function App() {
           void fetchApprovedPlanForThread(event.threadId);
         }
       } else if (event.type === "thread.completed") {
-        revealSidebarAttention(`completed:${event.threadId}`);
         clearPendingPlanForThread(event.threadId);
-        const activelyViewed = isThreadActivelyViewed(
-          moriOpenRef.current ? undefined : selectedThreadIdRef.current,
-          event.threadId,
-          document.hasFocus(),
-        );
-        if (!activelyViewed) {
-          setUnreadThreadIds((current) => {
-            if (current.has(event.threadId)) {
-              return current;
-            }
-            const next = new Set(current);
-            next.add(event.threadId);
-            window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
-            return next;
-          });
+        if (!isMultiAgentsSubThread) {
+          revealSidebarAttention(`completed:${event.threadId}`);
+          const activelyViewed = isThreadActivelyViewed(
+            moriOpenRef.current ? undefined : selectedThreadIdRef.current,
+            event.threadId,
+            document.hasFocus(),
+          );
+          if (!activelyViewed) {
+            setUnreadThreadIds((current) => {
+              if (current.has(event.threadId)) {
+                return current;
+              }
+              const next = new Set(current);
+              next.add(event.threadId);
+              window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
+              return next;
+            });
+          }
+          // Main process re-checks app preferences + OS permission before calling Electron Notification.
+          reportDesktopNotification(
+            window.eco!.showThreadCompletionNotification({
+              threadId: event.threadId,
+              threadSelected: !moriOpenRef.current && selectedThreadIdRef.current === event.threadId,
+            }),
+            "task completion",
+          );
         }
-        // Main process re-checks app preferences + OS permission before calling Electron Notification.
-        reportDesktopNotification(
-          window.eco!.showThreadCompletionNotification({
-            threadId: event.threadId,
-            threadSelected: !moriOpenRef.current && selectedThreadIdRef.current === event.threadId,
-          }),
-          "task completion",
-        );
       }
 
       if (event.plan && event.threadId) {
@@ -3388,6 +3554,14 @@ function App() {
         setThreads((current) =>
           current.map((thread) => (thread.id === event.threadId ? { ...thread, runtimeConfig } : thread)),
         );
+      }
+
+      if (event.type === "acp.available_commands" && Array.isArray(event.acpAvailableCommands)) {
+        const commands = event.acpAvailableCommands;
+        setAcpAvailableCommandsByThread((current) => ({
+          ...current,
+          [event.threadId]: commands,
+        }));
       }
 
       if (event.externalSessionId) {
@@ -3425,7 +3599,7 @@ function App() {
           : event.type === "bash_approval.requested"
             ? "bash"
             : undefined;
-      if (approvalNotificationKind) {
+      if (approvalNotificationKind && !isMultiAgentsSubThread) {
         reportDesktopNotification(
           window.eco!.showThreadApprovalNotification({
             threadId: event.threadId,
@@ -4499,6 +4673,142 @@ function App() {
   }, [enqueueImageGalleryItems]);
 
   useEffect(() => {
+    const threadId = activeThread?.id;
+    const api = window.eco;
+    if (!threadId || !api?.sessionMessaging) {
+      setSessionMessageControl(null);
+      return;
+    }
+    let cancelled = false;
+    setSessionMessageControl((current) =>
+      current?.conversationId === threadId ? current : null,
+    );
+    void api.sessionMessaging
+      .getControl(threadId)
+      .then((control) => {
+        if (!cancelled && activeThreadIdRef.current === threadId) {
+          setSessionMessageControl(control);
+        }
+      })
+      .catch((caught) => {
+        if (!cancelled && activeThreadIdRef.current === threadId) {
+          showAppMessageError(errorMessage(caught));
+        }
+      });
+    const unsubscribe =
+      typeof api.onSessionMessagingChanged === "function"
+        ? api.onSessionMessagingChanged((event) => {
+            if (event.conversationId !== threadId) return;
+            if (event.kind === "control" && event.control) {
+              setSessionMessageControl(event.control);
+            }
+          })
+        : undefined;
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [activeThread?.id, showAppMessageError]);
+
+  const activeSessionMessageControl =
+    activeThread && sessionMessageControl?.conversationId === activeThread.id
+      ? sessionMessageControl
+      : null;
+
+  useEffect(() => {
+    const threadId = activeSessionMessageControl?.conversationId;
+    const until = activeSessionMessageControl?.circuitOpenUntil;
+    const api = window.eco?.sessionMessaging;
+    if (!threadId || !until || !api || !activeSessionMessageControl.circuitOpen) return;
+    const untilMs = Date.parse(until);
+    if (!Number.isFinite(untilMs)) return;
+    const delayMs = Math.max(50, untilMs - Date.now() + 100);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void api
+        .getControl(threadId)
+        .then((next) => {
+          if (!cancelled && activeThreadIdRef.current === threadId) {
+            setSessionMessageControl(next);
+          }
+        })
+        .catch(() => undefined);
+    }, delayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeSessionMessageControl?.conversationId,
+    activeSessionMessageControl?.circuitOpen,
+    activeSessionMessageControl?.circuitOpenUntil,
+  ]);
+
+  const activeSessionCircuitKey =
+    activeSessionMessageControl && activeSessionMessageControl.circuitOpen
+      ? `${activeSessionMessageControl.conversationId}:${activeSessionMessageControl.circuitOpenUntil ?? "open"}`
+      : null;
+
+  const setActiveSessionMessageMuted = useCallback(
+    async (muted: boolean, dismissCircuitBanner = false) => {
+      const threadId = activeThread?.id;
+      const api = window.eco?.sessionMessaging;
+      if (!threadId || !api || sessionMessageControlBusy) return;
+      setSessionMessageControlBusy(true);
+      try {
+        const next = await api.setMuted(threadId, muted);
+        if (activeThreadIdRef.current === threadId) {
+          setSessionMessageControl(next);
+          if (dismissCircuitBanner && muted && next.circuitOpen) {
+            setDismissedSessionCircuitKey(`${threadId}:${next.circuitOpenUntil ?? "open"}`);
+          }
+        }
+      } catch (caught) {
+        showAppMessageError(errorMessage(caught));
+      } finally {
+        setSessionMessageControlBusy(false);
+      }
+    },
+    [activeThread?.id, sessionMessageControlBusy, showAppMessageError],
+  );
+
+  const updateActiveSessionMessageMuted = useCallback(
+    async (muted: boolean) => {
+      const threadId = activeThread?.id;
+      const api = window.eco?.sessionMessaging;
+      if (!threadId || !api || sessionMessageControlBusy) return;
+      setSessionMessageControlBusy(true);
+      try {
+        const next = await api.setMuted(threadId, muted);
+        if (activeThreadIdRef.current === threadId) {
+          setSessionMessageControl(next);
+        }
+      } finally {
+        setSessionMessageControlBusy(false);
+      }
+    },
+    [activeThread?.id, sessionMessageControlBusy],
+  );
+
+  const resetActiveSessionMessageCircuit = useCallback(async () => {
+    const threadId = activeThread?.id;
+    const api = window.eco?.sessionMessaging;
+    if (!threadId || !api || sessionMessageControlBusy) return;
+    setSessionMessageControlBusy(true);
+    try {
+      const next = await api.resetCircuit(threadId);
+      if (activeThreadIdRef.current === threadId) {
+        setSessionMessageControl(next);
+        setDismissedSessionCircuitKey(null);
+      }
+    } catch (caught) {
+      showAppMessageError(errorMessage(caught));
+    } finally {
+      setSessionMessageControlBusy(false);
+    }
+  }, [activeThread?.id, sessionMessageControlBusy, showAppMessageError]);
+
+  useEffect(() => {
     if (!window.eco?.onImageDisplayArtifactChanged) return;
     return window.eco.onImageDisplayArtifactChanged((artifact) => {
       if (artifact.threadId !== selectedThreadIdRef.current) return;
@@ -4684,6 +4994,7 @@ function App() {
           pendingPlansByThread,
           pendingBashApprovalsByThread: activePendingBashApprovalsByThread,
           pendingClarificationsByThread,
+          excludedThreadIds: multiAgentsSubThreadIds,
         }),
         sidebarAttentionDismissals.dismissed,
       ),
@@ -4693,6 +5004,7 @@ function App() {
       pendingPlansByThread,
       activePendingBashApprovalsByThread,
       pendingClarificationsByThread,
+      multiAgentsSubThreadIds,
       sidebarAttentionDismissals.dismissed,
     ],
   );
@@ -5746,7 +6058,7 @@ function App() {
       return;
     }
     void refreshSkillsList(currentProjectPath);
-    void refreshCursorAgentsList(currentProjectPath);
+    void refreshGrokAgentsList(currentProjectPath);
   }, [currentProjectPath]);
 
   useEffect(() => {
@@ -5806,15 +6118,15 @@ function App() {
     setComposerPlusReturnToSubagents(false);
   }, [activeThread?.id, currentProjectPath]);
 
-  // Cursor ACP is available when CLI probe succeeds (legacy acpAgentsEnabled switch has no UI).
-  const showAcpCursor = coreAvailability?.cursor.available === true;
+  // Grok ACP is available when CLI probe succeeds (legacy acpAgentsEnabled switch has no UI).
+  const showAcpGrok = coreAvailability?.grok.available === true;
 
   useEffect(() => {
     const next = resolveDraftCoreKindWhenAcpHidden({
       draftCoreKind: newThreadCoreKind,
       coreAvailabilityResolved: coreAvailability !== undefined,
-      showAcpCursor: showAcpCursor || Boolean(draftAntigravityAccountId),
-      selectionInFlight: acpEnableInFlight || cursorProbeLoading,
+      showAcpGrok: showAcpGrok || Boolean(draftAntigravityAccountId),
+      selectionInFlight: acpEnableInFlight || grokProbeLoading,
       ...(workflowSettings.defaultCoreKind !== undefined
         ? { defaultCoreKind: workflowSettings.defaultCoreKind }
         : {}),
@@ -5824,11 +6136,11 @@ function App() {
     }
   }, [
     newThreadCoreKind,
-    showAcpCursor,
+    showAcpGrok,
     draftAntigravityAccountId,
     coreAvailability,
     acpEnableInFlight,
-    cursorProbeLoading,
+    grokProbeLoading,
     workflowSettings.defaultCoreKind,
   ]);
 
@@ -5948,58 +6260,58 @@ function App() {
       return changed ? next : current;
     });
   }), []);
-  const composerUsesCursor = composerCoreKind === "acp" && !composerAntigravity;
-  const defaultUsableCursorAccountId = useMemo(() => {
+  const composerUsesGrok = composerCoreKind === "acp" && !composerAntigravity;
+  const defaultUsableGrokAccountId = useMemo(() => {
     const now = Date.now();
-    const usable = cursorApiKeys.filter((account) => account.enabled && account.oauthExpiresAt !== 0);
+    const usable = grokApiKeys.filter((account) => account.enabled && account.oauthExpiresAt !== 0);
     return (
       usable.find((account) => account.oauthExpiresAt == null || account.oauthExpiresAt > now)?.id ??
       usable[0]?.id
     );
-  }, [cursorApiKeys]);
-  const cursorAccountId = activeThread
-    ? activeThread.runtimeConfig?.cursorAccountId
-    : (composerRuntimeConfig?.cursorAccountId ?? defaultUsableCursorAccountId);
-  const cursorThreadId = activeThread?.id;
-  const cursorCatalog = cursorModelCatalogs.get(cursorCatalogKey(cursorAccountId, cursorThreadId));
-  const cursorModels = cursorCatalog?.models ?? emptyCursorModels;
-  const cursorModelsLoading = cursorCatalog?.loading ?? false;
-  const cursorModelsError = cursorCatalog?.error;
-  const knownCursorModels = useMemo(() => {
-    const byId = new Map<string, CursorModelOption>();
-    for (const catalog of cursorModelCatalogs.values()) {
+  }, [grokApiKeys]);
+  const grokAccountId = activeThread
+    ? activeThread.runtimeConfig?.grokAccountId
+    : (composerRuntimeConfig?.grokAccountId ?? defaultUsableGrokAccountId);
+  const grokThreadId = activeThread?.id;
+  const grokCatalog = grokModelCatalogs.get(grokCatalogKey(grokAccountId, grokThreadId));
+  const grokModels = grokCatalog?.models ?? emptyGrokModels;
+  const grokModelsLoading = grokCatalog?.loading ?? false;
+  const grokModelsError = grokCatalog?.error;
+  const knownGrokModels = useMemo(() => {
+    const byId = new Map<string, GrokModelOption>();
+    for (const catalog of grokModelCatalogs.values()) {
       for (const model of catalog.models) {
         if (!byId.has(model.id)) byId.set(model.id, model);
       }
     }
     return [...byId.values()];
-  }, [cursorModelCatalogs]);
-  const configuredCursorModelId = resolveAcpCursorModelIdForSend({
+  }, [grokModelCatalogs]);
+  const configuredGrokModelId = resolveAcpGrokModelIdForSend({
     runtimeConfig: composerRuntimeConfig,
-    ...(workflowSettings.acpCursorModelId !== undefined
-      ? { workflowDefault: workflowSettings.acpCursorModelId }
+    ...(workflowSettings.acpGrokModelId !== undefined
+      ? { workflowDefault: workflowSettings.acpGrokModelId }
       : {}),
   });
-  const composerAcpSelectedModelId = useMemo(() => configuredCursorModelId
-    ? findAcpWireModelId(configuredCursorModelId, cursorModels.map(model => ({
+  const composerAcpSelectedModelId = useMemo(() => configuredGrokModelId
+    ? findAcpWireModelId(configuredGrokModelId, grokModels.map(model => ({
         modelId: model.id, name: model.displayName,
       })))
-    : undefined, [configuredCursorModelId, cursorModels]);
-  const cursorModelHintIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId && !cursorModelsLoading
-    ? cursorModelsError
-      ? t("settings.acpModel.loadError", { error: cursorModelsError })
+    : undefined, [configuredGrokModelId, grokModels]);
+  const grokModelHintIssue = composerUsesGrok && grokCatalog && configuredGrokModelId && !composerAcpSelectedModelId && !grokModelsLoading
+    ? grokModelsError
+      ? t("settings.acpModel.loadError", { error: grokModelsError })
       : t("settings.acpModel.unavailableSelection", {
           model: formatAcpModelLabel(
-            configuredCursorModelId,
+            configuredGrokModelId,
             t,
-            knownCursorModels.find(model => model.id === configuredCursorModelId),
+            knownGrokModels.find(model => model.id === configuredGrokModelId),
           ),
         })
     : undefined;
-  const cursorModelSendIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId
-    ? cursorModelsLoading
+  const grokModelSendIssue = composerUsesGrok && grokCatalog && configuredGrokModelId && !composerAcpSelectedModelId
+    ? grokModelsLoading
       ? t("settings.acpModel.loading")
-      : cursorModelHintIssue
+      : grokModelHintIssue
     : undefined;
   const defaultModelHarness = globalModelHarness ?? (isOrchestrationHarness(workflowSettings.defaultCoreKind)
     ? workflowSettings.defaultCoreKind
@@ -6024,9 +6336,9 @@ function App() {
     ? resolveHarnessOrchestrationSelection(composerCoreKind, settings, projectModelSettings)
     : undefined;
   const composerProjectSelectionReady = Boolean(activeThread || !currentProjectPath || projectModelSettings);
-  const draftCursorModelId = projectModelSettings?.cursorModelId === undefined
-    ? workflowSettings.acpCursorModelId
-    : projectModelSettings.cursorModelId ?? undefined;
+  const draftGrokModelId = projectModelSettings?.grokModelId === undefined
+    ? workflowSettings.acpGrokModelId
+    : projectModelSettings.grokModelId ?? undefined;
   const composerAvailableSkills = useMemo(() => {
     const projectSkills = skillsSnapshot?.projectSkills ?? [];
     const userSkills = skillsSnapshot?.userSkills ?? [];
@@ -6084,6 +6396,12 @@ function App() {
   const showProjectSkillsPanel =
     Boolean(currentProjectPath) &&
     (isLoadingSkills || projectCoreSkills.length > 0 || projectAgentsOnly.length > 0);
+  const activeAcpCommands = useMemo(() => {
+    if (composerCoreKind !== "acp" || !activeThread?.id) {
+      return [];
+    }
+    return acpAvailableCommandsByThread[activeThread.id] ?? [];
+  }, [acpAvailableCommandsByThread, activeThread?.id, composerCoreKind]);
   const composerSkillSlash = useMemo(() => parseSlashQuery(prompt, composerCursor), [prompt, composerCursor]);
   const referencedSkillNames = useMemo(() => new Set(parseExplicitSkillNames(prompt)), [prompt]);
   const composerSkillMatches = useMemo(() => {
@@ -6092,12 +6410,22 @@ function App() {
     }
     return filterSkillsForSlash(composerSkillSlash.query, slashPickerSkills, referencedSkillNames);
   }, [composerSkillSlash, slashPickerSkills, referencedSkillNames]);
+  const composerAcpCommandMatches = useMemo(() => {
+    if (!composerSkillSlash || activeAcpCommands.length === 0) {
+      return [];
+    }
+    return filterAcpCommandsForSlash(composerSkillSlash.query, activeAcpCommands);
+  }, [composerSkillSlash, activeAcpCommands]);
+  const composerSlashTotalMatches = composerSkillMatches.length + composerAcpCommandMatches.length;
   const composerSkillPopoverOpen =
-    !answerRequest && composerSupportsSkills && Boolean(composerSkillSlash) && slashPickerSkills.length > 0;
+    !answerRequest &&
+    composerSupportsSkills &&
+    Boolean(composerSkillSlash) &&
+    (slashPickerSkills.length > 0 || activeAcpCommands.length > 0);
 
   useEffect(() => {
-    setComposerSkillActiveIndex(Math.max(0, composerSkillMatches.length - 1));
-  }, [composerSkillSlash?.query, composerSkillSlash?.start, composerSkillMatches.length]);
+    setComposerSkillActiveIndex(Math.max(0, composerSlashTotalMatches - 1));
+  }, [composerSkillSlash?.query, composerSkillSlash?.start, composerSlashTotalMatches]);
 
   const buildComposerDefaultConfig = useCallback(
     (options?: {
@@ -6110,7 +6438,7 @@ function App() {
         if (currentProjectPath && !projectModelSettings) return undefined;
         if (composerCoreKind === "acp") {
           return buildAcpThreadRuntimeConfig({
-            ...(draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+            ...(draftGrokModelId ? { grokModelId: draftGrokModelId } : {}),
             sessionMode: options?.planModeOverride ? "plan" : "agent",
             bashReviewMode: normalizeBashReviewMode(defaults.defaultBashReviewMode),
             ...(defaults.defaultAuxiliaryModel ? { auxiliaryModel: defaults.defaultAuxiliaryModel } : {}),
@@ -6163,7 +6491,7 @@ function App() {
       projectOrchestrationSelection,
       projectModelSettings,
       composerCoreKind,
-      draftCursorModelId,
+      draftGrokModelId,
       globalSelectionForHarness,
     ],
   );
@@ -6241,7 +6569,7 @@ function App() {
     composerCoreKind,
     settings.mainAgentConfigs,
     settings.mainAgentPrompts,
-    workflowSettings.acpCursorModelId,
+    workflowSettings.acpGrokModelId,
   ]);
 
   const selectedOrchestrationSnapshot = useMemo(
@@ -6324,7 +6652,7 @@ function App() {
     if (!composerProjectSelectionReady) return null;
     const base = effectiveComposerRuntimeConfig ?? composerRuntimeConfig;
     if (composerCoreKind === "acp") {
-      if (cursorModelSendIssue) return null;
+      if (grokModelSendIssue) return null;
       if (composerAntigravity && !composerAntigravityAccountId) return null;
       const sendAntigravityModelId = composerAntigravityModelId ?? antigravityDefaultModelId;
       return buildAcpThreadRuntimeConfig({
@@ -6335,8 +6663,8 @@ function App() {
               ...(sendAntigravityModelId && composerAntigravityThinkingLevel ? { antigravityThinkingLevel: composerAntigravityThinkingLevel } : {}),
             }
           : {
-              ...(composerAcpSelectedModelId ? { cursorModelId: composerAcpSelectedModelId } : {}),
-              ...(cursorAccountId ? { cursorAccountId } : {}),
+              ...(composerAcpSelectedModelId ? { grokModelId: composerAcpSelectedModelId } : {}),
+              ...(grokAccountId ? { grokAccountId } : {}),
             }),
         sessionMode: composerAntigravity
           ? base?.sessionMode === "plan"
@@ -6417,7 +6745,7 @@ function App() {
     } catch {
       return null;
     }
-  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, antigravityDefaultModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, cursorAccountId, cursorModelSendIssue,
+  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, antigravityDefaultModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, grokAccountId, grokModelSendIssue,
     composerRuntimeConfig,
     composerCoreKind,
     composerGlobalOrchestrationSelection,
@@ -6733,7 +7061,7 @@ function App() {
     currentProjectPath &&
       composerHasContent &&
       composerRoutesReady &&
-      !cursorModelSendIssue &&
+      !grokModelSendIssue &&
       !isStarting &&
       !planActionBusy &&
       !clarificationBusy &&
@@ -7058,6 +7386,10 @@ function App() {
 
   const activeFollowUps = activeThread ? (followUpsByThread[activeThread.id] ?? []) : [];
   const queuedFollowUps = useMemo(() => queuedThreadFollowUps(activeFollowUps), [activeFollowUps]);
+  const activeScheduledMessages = useMemo(
+    () => (activeThread ? scheduledMessages.filter((item) => item.threadId === activeThread.id) : []),
+    [activeThread, scheduledMessages],
+  );
   const activeSubagentTimings = activeConversationV2?.projectionExtras?.subagentTimings;
   const activeSubagentMetrics = activeConversationV2?.projectionExtras?.subagentMetrics;
   const coderTodos = activeConversationV2 ? conversationV2TodosToCoderTodos(activeConversationV2) : [];
@@ -8275,6 +8607,20 @@ function App() {
       setTaskPanelActiveTab(tabId);
       setSelectedSubagentAgentId(undefined);
       setTaskPanelFullscreen(false);
+      setImageArtifactFocusNonce((current) => current + 1);
+      revealTaskPanel();
+    },
+    [revealTaskPanel],
+  );
+
+  const navigateImageGenerationArtifact = useCallback(
+    (fromArtifactId: string, toArtifactId: string) => {
+      if (fromArtifactId === toArtifactId) return;
+      const fromTabId = imageGenerationTaskTabId(fromArtifactId);
+      const toTabId = imageGenerationTaskTabId(toArtifactId);
+      setOpenTaskPanelTabIds((current) => replaceOpenTaskPanelTab(current, fromTabId, toTabId));
+      setTaskPanelActiveTab(toTabId);
+      setSelectedSubagentAgentId(undefined);
       revealTaskPanel();
     },
     [revealTaskPanel],
@@ -8312,6 +8658,27 @@ function App() {
       setTaskPanelActiveTab(tabId);
       setSelectedSubagentAgentId(undefined);
       setTaskPanelFullscreen(false);
+      revealTaskPanel();
+    },
+    [revealTaskPanel],
+  );
+
+  const navigateImageDisplayArtifact = useCallback(
+    (fromArtifactId: string, toArtifactId: string) => {
+      if (fromArtifactId === toArtifactId) return;
+      if (deletedImageDisplayArtifactIdsRef.current.has(toArtifactId)) return;
+      const fromTabId = imageDisplayTaskTabId(fromArtifactId);
+      const toTabId = imageDisplayTaskTabId(toArtifactId);
+      setOpenTaskPanelTabIds((current) => {
+        if (current.includes(toTabId)) return current.filter((id) => id !== fromTabId);
+        const index = current.indexOf(fromTabId);
+        if (index < 0) return addOpenTaskPanelTab(current, toTabId);
+        const next = [...current];
+        next[index] = toTabId;
+        return next;
+      });
+      setTaskPanelActiveTab(toTabId);
+      setSelectedSubagentAgentId(undefined);
       revealTaskPanel();
     },
     [revealTaskPanel],
@@ -10526,8 +10893,8 @@ function App() {
       setError(draftWorktreeError || "正在恢复草稿工作位置，请稍后重试。");
       return false;
     }
-    if (!composerFollowUpMode && cursorModelSendIssue) {
-      setError(cursorModelSendIssue);
+    if (!composerFollowUpMode && grokModelSendIssue) {
+      setError(grokModelSendIssue);
       return false;
     }
     if (!canSendWithPrompt) return false;
@@ -11281,13 +11648,13 @@ function App() {
     }
   }
 
-  async function refreshCursorAgentsList(workspacePath?: string) {
-    if (!window.eco?.listCursorAgents) return;
+  async function refreshGrokAgentsList(workspacePath?: string) {
+    if (!window.eco?.listGrokAgents) return;
     try {
-      const snapshot = await window.eco.listCursorAgents(workspacePath);
-      setCursorAgentsSnapshot(snapshot);
+      const snapshot = await window.eco.listGrokAgents(workspacePath);
+      setGrokAgentsSnapshot(snapshot);
     } catch (caught) {
-      console.warn("[eco] listCursorAgents failed", caught);
+      console.warn("[eco] listGrokAgents failed", caught);
     }
   }
 
@@ -11360,7 +11727,8 @@ function App() {
     setSettingsOpen(true);
   }
 
-  function openProviderSettings(tab: ModelsSettingsTab = "providers") {
+  function openProviderSettings(tab: ModelsSettingsTab = "providers", providerId?: string) {
+    setModelsSettingsProviderId(tab === "providers" ? providerId?.trim() || undefined : undefined);
     setModelsSettingsTab(tab);
     setSettingsSection("providers");
     setSettingsOpen(true);
@@ -11511,6 +11879,24 @@ function App() {
         showBilling,
       });
       setWorkflowSettings(saved);
+    } catch (caught) {
+      setError(errorMessage(caught));
+    }
+  }
+
+  async function saveComposerPredictionsEnabled(composerPredictionsEnabled: boolean) {
+    if (!window.eco?.saveWorkflowSettings) {
+      return;
+    }
+    try {
+      const saved = await window.eco.saveWorkflowSettings({
+        ...workflowSettings,
+        composerPredictionsEnabled,
+      });
+      setWorkflowSettings(saved);
+      if (!composerPredictionsEnabled) {
+        setComposerPredictionsByThread({});
+      }
     } catch (caught) {
       setError(errorMessage(caught));
     }
@@ -12049,7 +12435,7 @@ function App() {
     const preservedBashReviewMode =
       existing?.bashReviewMode ?? normalizeBashReviewMode(workflowSettings.defaultBashReviewMode);
     if (targetCoreKind === "acp") {
-      const defaultCursorAccount = composerRuntimeConfig?.cursorAccountId ?? defaultUsableCursorAccountId;
+      const defaultGrokAccount = composerRuntimeConfig?.grokAccountId ?? defaultUsableGrokAccountId;
       const baseAcp = buildAcpThreadRuntimeConfig({
         sessionMode: preservedSessionMode,
         bashReviewMode: preservedBashReviewMode,
@@ -12058,8 +12444,8 @@ function App() {
         ...(existing?.auxiliaryModel ? { auxiliaryModel: existing.auxiliaryModel } : {}),
         ...(existing?.approvalModel ? { approvalModel: existing.approvalModel } : {}),
         ...(existing?.visionModel ? { visionModel: existing.visionModel } : {}),
-        ...(targetAcpAgentId === "cursor" && draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
-        ...(targetAcpAgentId === "cursor" && defaultCursorAccount ? { cursorAccountId: defaultCursorAccount } : {}),
+        ...(targetAcpAgentId === "grok" && draftGrokModelId ? { grokModelId: draftGrokModelId } : {}),
+        ...(targetAcpAgentId === "grok" && defaultGrokAccount ? { grokAccountId: defaultGrokAccount } : {}),
       });
       return { ...baseAcp, ...overrides };
     }
@@ -12261,8 +12647,8 @@ function App() {
       (composerCoreKind === "acp"
         ? buildAcpThreadRuntimeConfig({
             sessionMode: "agent",
-            ...(workflowSettings.acpCursorModelId
-              ? { cursorModelId: workflowSettings.acpCursorModelId }
+            ...(workflowSettings.acpGrokModelId
+              ? { grokModelId: workflowSettings.acpGrokModelId }
               : {}),
             ...(workflowSettings.defaultVisionModel
               ? { visionModel: workflowSettings.defaultVisionModel }
@@ -12297,8 +12683,8 @@ function App() {
       (composerCoreKind === "acp"
         ? buildAcpThreadRuntimeConfig({
             sessionMode: "agent",
-            ...(workflowSettings.acpCursorModelId
-              ? { cursorModelId: workflowSettings.acpCursorModelId }
+            ...(workflowSettings.acpGrokModelId
+              ? { grokModelId: workflowSettings.acpGrokModelId }
               : {}),
             ...(workflowSettings.defaultVisionModel
               ? { visionModel: workflowSettings.defaultVisionModel }
@@ -12329,8 +12715,8 @@ function App() {
       (composerCoreKind === "acp"
         ? buildAcpThreadRuntimeConfig({
             sessionMode: "agent",
-            ...(workflowSettings.acpCursorModelId
-              ? { cursorModelId: workflowSettings.acpCursorModelId }
+            ...(workflowSettings.acpGrokModelId
+              ? { grokModelId: workflowSettings.acpGrokModelId }
               : {}),
             ...(workflowSettings.defaultAuxiliaryModel
               ? { auxiliaryModel: workflowSettings.defaultAuxiliaryModel }
@@ -12359,22 +12745,22 @@ function App() {
     }
   }
 
-  async function selectComposerCursorAccount(accountId: string | undefined) {
+  async function selectComposerGrokAccount(accountId: string | undefined) {
     if (!canEditComposerConfig || !accountId) return;
-    const { cursorAccountId: _previous, ...base } = composerRuntimeConfig ?? buildAcpThreadRuntimeConfig();
-    await persistComposerRuntimeConfig({ ...base, cursorAccountId: accountId });
-    refreshCursorModels(accountId, activeThread?.id);
+    const { grokAccountId: _previous, ...base } = composerRuntimeConfig ?? buildAcpThreadRuntimeConfig();
+    await persistComposerRuntimeConfig({ ...base, grokAccountId: accountId });
+    refreshGrokModels(accountId, activeThread?.id);
   }
 
   async function selectComposerAcpModel(modelId: string | undefined) {
-    if (!canEditComposerConfig || (modelId !== undefined && !cursorModels.some(model => model.id === modelId))) {
+    if (!canEditComposerConfig || (modelId !== undefined && !grokModels.some(model => model.id === modelId))) {
       return;
     }
     const base =
       composerRuntimeConfig ??
       buildAcpThreadRuntimeConfig({
         sessionMode: "agent",
-        ...(workflowSettings.acpCursorModelId ? { cursorModelId: workflowSettings.acpCursorModelId } : {}),
+        ...(workflowSettings.acpGrokModelId ? { grokModelId: workflowSettings.acpGrokModelId } : {}),
         ...(workflowSettings.defaultAuxiliaryModel
           ? { auxiliaryModel: workflowSettings.defaultAuxiliaryModel }
           : {}),
@@ -12382,15 +12768,15 @@ function App() {
           ? { approvalModel: workflowSettings.defaultApprovalModel }
           : {}),
         ...(workflowSettings.defaultVisionModel ? { visionModel: workflowSettings.defaultVisionModel } : {}),
-        ...(modelId ? { cursorModelId: modelId } : {}),
+        ...(modelId ? { grokModelId: modelId } : {}),
       });
-    const { cursorModelId: _current, ...rest } = base;
+    const { grokModelId: _current, ...rest } = base;
     const persisted = await persistComposerRuntimeConfig({
       ...rest,
-      ...(modelId ? { cursorModelId: modelId } : {}),
+      ...(modelId ? { grokModelId: modelId } : {}),
     });
     if (persisted && !activeThread) {
-      await saveProjectOrchestrationSettings({ coreKind: "acp", cursorModelId: modelId ?? null });
+      await saveProjectOrchestrationSettings({ coreKind: "acp", grokModelId: modelId ?? null });
     }
   }
 
@@ -13315,6 +13701,7 @@ function App() {
       window.localStorage.setItem(unreadThreadsStorageKey, JSON.stringify([...next]));
       return next;
     });
+    void window.eco?.dismissThreadNotifications?.({ threadId, reason: "deleted" });
     if (selectedThreadIdRef.current === threadId) {
       commitSidebarThreadSelection(undefined);
       applyFeedThreadSelection(undefined, { immediate: true });
@@ -13887,30 +14274,58 @@ function App() {
     });
   }
 
+  function selectComposerAcpCommand(command: import("@eco/shared").AcpAvailableCommand) {
+    const composer = composerRef.current;
+    if (!composerSkillSlash || !composer) {
+      return;
+    }
+    const selectionEnd = composer.getSelectionEnd();
+    const { next, cursor } = applySlashCommandSelection(
+      prompt,
+      { start: composerSkillSlash.start, end: selectionEnd },
+      command.name,
+    );
+    setPrompt(next);
+    setComposerSkillActiveIndex(0);
+    queueMicrotask(() => {
+      composer.setCursor(cursor);
+      composer.focus();
+      composer.fitHeight();
+      setComposerCursor(cursor);
+    });
+  }
+
   function handleComposerKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (composerReferencesMenu.onKeyDown(event)) return;
     if (composerSkillPopoverOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
         setComposerSkillActiveIndex((current) =>
-          composerSkillMatches.length === 0 ? 0 : (current + 1) % composerSkillMatches.length,
+          composerSlashTotalMatches === 0 ? 0 : (current + 1) % composerSlashTotalMatches,
         );
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
         setComposerSkillActiveIndex((current) =>
-          composerSkillMatches.length === 0
+          composerSlashTotalMatches === 0
             ? 0
-            : (current - 1 + composerSkillMatches.length) % composerSkillMatches.length,
+            : (current - 1 + composerSlashTotalMatches) % composerSlashTotalMatches,
         );
         return;
       }
       if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
-        const match = composerSkillMatches[composerSkillActiveIndex];
-        if (match) {
-          selectComposerSkill(match.skill);
+        if (composerSkillActiveIndex < composerSkillMatches.length) {
+          const match = composerSkillMatches[composerSkillActiveIndex];
+          if (match) {
+            selectComposerSkill(match.skill);
+          }
+        } else {
+          const command = composerAcpCommandMatches[composerSkillActiveIndex - composerSkillMatches.length];
+          if (command) {
+            selectComposerAcpCommand(command);
+          }
         }
         return;
       }
@@ -13926,6 +14341,26 @@ function App() {
       insertComposerNewline();
       return;
     }
+    if (
+      activeComposerPrediction &&
+      !answerRequest &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.ctrlKey
+    ) {
+      if (event.key === "Tab") {
+        event.preventDefault();
+        acceptComposerPrediction();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissComposerPrediction(activeThread?.id);
+        return;
+      }
+    }
     if (answerRequest) {
       if (shortcutMatches(event, "composer-send")) {
         event.preventDefault();
@@ -13934,7 +14369,7 @@ function App() {
       return;
     }
     // Follow-up mode: ⌘↩ does the opposite of the default delivery (queue ↔ steer).
-    // Cursor ACP has no native mid-turn steer; ⌘↩ queues the same as Enter.
+    // Grok ACP has no native mid-turn steer; ⌘↩ queues the same as Enter.
     if (composerFollowUpMode && shortcutMatches(event, "composer-opposite")) {
       event.preventDefault();
       if (!canSend) {
@@ -14264,8 +14699,11 @@ function App() {
             onSelectTtsArtifact={openTtsArtifact}
             imageArtifacts={activeThread ? (imageArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectImageArtifact={openImageGenerationArtifact}
+            onNavigateImageArtifact={navigateImageGenerationArtifact}
+            imageArtifactFocusNonce={imageArtifactFocusNonce}
             imageDisplayArtifacts={activeThread ? (imageDisplayArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectImageDisplayArtifact={openImageDisplayArtifact}
+            onNavigateImageDisplayArtifact={navigateImageDisplayArtifact}
             onDeleteImageDisplayArtifact={deleteImageDisplayArtifact}
             {...(reviewDiff && { reviewDiff })}
             reviewLoading={reviewDiffLoading}
@@ -14488,6 +14926,51 @@ function App() {
   const composerDisabled = answerRequest
     ? clarificationBusy
     : Boolean(activeThread && !threadAcceptsInput && !composerFollowUpMode);
+  const activeComposerPrediction =
+    workflowSettings.composerPredictionsEnabled !== false &&
+    activeThread &&
+    usesChatGptLogin(activeThread) &&
+    activeThread.status !== "running" &&
+    activeThread.status !== "awaiting_plan" &&
+    !answerRequest &&
+    !showBashApproval &&
+    !showPlanApproval &&
+    !contextCompactionInFlight &&
+    !composerEditorText &&
+    composerEditorImages.length === 0 &&
+    !composerSkillPopoverOpen &&
+    !composerReferencesMenu.open &&
+    !composerDisabled
+      ? composerPredictionsByThread[activeThread.id]?.suggestion
+      : undefined;
+  useEffect(() => {
+    if (activeThread?.status !== "running") return;
+    const threadId = activeThread.id;
+    setComposerPredictionsByThread((current) => {
+      if (!(threadId in current)) return current;
+      const next = { ...current };
+      delete next[threadId];
+      return next;
+    });
+  }, [activeThread?.id, activeThread?.status]);
+  function acceptComposerPrediction() {
+    if (!activeComposerPrediction || !activeThread) return;
+    const text = activeComposerPrediction;
+    dismissComposerPrediction(activeThread.id, { cancelInFlight: false });
+    acceptingComposerPredictionRef.current = true;
+    try {
+      if (composerRef.current) {
+        composerRef.current.replaceAllText(text);
+      } else {
+        setComposerEditorText(text);
+      }
+    } finally {
+      acceptingComposerPredictionRef.current = false;
+    }
+    if (composerRoutePopoverOpen) {
+      setComposerRoutePopoverOpen(false);
+    }
+  }
 
   useEffect(() => {
     const insert = (event: Event) => {
@@ -14592,15 +15075,31 @@ function App() {
         thread.id === scheduledMessageEditor.threadId && isCodexAuthThread(thread),
       ));
   function openComposerScheduledMessage() {
-    if (!window.eco || !composerContextKey || (!activeThread && (!currentProjectPath || !composerRuntimeConfig))) return;
-    setScheduledMessageEditor({
-      threadId: activeThread?.id ?? `thr_${crypto.randomUUID()}`,
-      ...(!activeThread ? { newThread: {
-        workspacePath: currentProjectPath!,
-        executionProfile: { coreKind: composerCoreKind, runtimeConfig: structuredClone(composerRuntimeConfig!) },
-      } } : {}),
-      draft: { contextKey: composerContextKey, prompt: composerPromptRef.current, attachments: [...composerAttachmentsRef.current] },
+    const result = resolveComposerScheduledMessageEditor({
+      hasEcoBridge: Boolean(window.eco),
+      contextKey: composerContextKey,
+      activeThreadId: activeThread?.id,
+      projectPath: currentProjectPath,
+      coreKind: composerCoreKind,
+      isAntigravity: composerAntigravity,
+      antigravityAccountId: composerAntigravityAccountId,
+      antigravityLoginGeneration,
+      grokModelSendIssue,
+      resolveRuntimeConfigForSend: resolveComposerRuntimeConfigForSend,
+      createThreadId: () => `thr_${crypto.randomUUID()}`,
+      draftPrompt: composerPromptRef.current,
+      draftAttachments: composerAttachmentsRef.current,
+      messages: {
+        missingAntigravityAccount: t("workspaceCards.antigravityAgents.sessionBlocker.noAccount"),
+        missingAcpConfig: t("scheduling.configRequired"),
+        missingRuntimeConfig: t("app.configureOrchestration"),
+      },
     });
+    if (!result.ok) {
+      if (result.error) setError(result.error);
+      return;
+    }
+    setScheduledMessageEditor(result.editor);
   }
   const composerCompact = !showLanding;
   useLayoutEffect(() => {
@@ -14701,6 +15200,7 @@ function App() {
       runtimeConfig={composerRuntimeConfig ?? undefined}
       onClose={() => setComposerRoutePopoverOpen(false)}
       onAddProvider={openProviderSettings}
+      onEditProvider={(providerId) => { setComposerRoutePopoverOpen(false); openProviderSettings("providers", providerId); }}
       onSelectMainModel={selectComposerMainModel}
       onSelectMainPrompt={selectComposerMainPrompt}
       onSelectAuxiliaryModel={selectComposerAuxiliaryModel}
@@ -14859,8 +15359,8 @@ function App() {
     : undefined;
   const composerHarnessChoices = buildComposerHarnessChoices({
     availability: coreAvailability,
-    loading: cursorProbeLoading,
-    hasGrokAccount: Boolean(defaultUsableCursorAccountId),
+    loading: grokProbeLoading,
+    hasGrokAccount: Boolean(defaultUsableGrokAccountId),
     hasAntigravityAccount: Boolean(preparedComposerAntigravityAccount),
     hasAntigravityModel: Boolean(preparedComposerAntigravityModel),
     checkingAntigravity: preparedComposerAntigravityKey !== undefined &&
@@ -14891,6 +15391,7 @@ function App() {
       throw new Error(composerHarnessBlocked ?? target?.unavailableReason ?? t("composer.harness.unavailable"));
     }
     antigravitySwitchRequestRef.current += 1;
+    setScheduledMessageEditor(undefined);
     if (!activeThread) {
       setDraftAntigravityAccountId(target.acpAgentId === "antigravity" ? preparedComposerAntigravityAccount?.id : undefined);
       setNewThreadCoreKind(target.coreKind);
@@ -14905,8 +15406,8 @@ function App() {
           ...(preparedComposerAntigravityCatalog?.catalog?.currentThinkingLevel
             ? { antigravityThinkingLevel: preparedComposerAntigravityCatalog.catalog.currentThinkingLevel } : {}),
         }
-      : target.acpAgentId === "cursor" && defaultUsableCursorAccountId
-        ? { cursorAccountId: defaultUsableCursorAccountId }
+      : target.acpAgentId === "grok" && defaultUsableGrokAccountId
+        ? { grokAccountId: defaultUsableGrokAccountId }
         : undefined;
     const saved = await switchActiveThreadHarness({
       coreKind: target.coreKind,
@@ -14961,7 +15462,7 @@ function App() {
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
         harness={composerHarnessControl}
-        models={antigravityCatalog?.catalog?.models ?? emptyCursorModels}
+        models={antigravityCatalog?.catalog?.models ?? emptyGrokModels}
         selectedModelId={composerAntigravitySelectedModelId}
         thinking={{
           options: antigravityThinkingCatalog?.catalog?.thinkingLevels ?? [],
@@ -14976,7 +15477,7 @@ function App() {
         loading={Boolean(composerAntigravityAccountId) && (antigravityCatalog?.loading ?? true)}
         {...(antigravityCatalogError ? { error: antigravityCatalogError } : {})}
         openRequest={modelPickerOpenRequest}
-        accounts={antigravityAccounts.map(account => ({ id: account.id, name: account.name, enabled: account.connected }))}
+        accounts={antigravityAccounts.map(account => ({ id: account.id, name: account.name, enabled: account.connected, antigravityQuota: account.quota, antigravityLoginGeneration: account.loginGeneration }))}
         selectedAccountId={composerAntigravityAccountId}
         accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
         onAccountChange={(nextAccountId) => {
@@ -15012,39 +15513,39 @@ function App() {
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
         harness={composerHarnessControl}
-        models={cursorModels}
-        knownModels={knownCursorModels}
-        selectedModelId={composerAcpSelectedModelId ?? configuredCursorModelId}
+        models={grokModels}
+        knownModels={knownGrokModels}
+        selectedModelId={composerAcpSelectedModelId ?? configuredGrokModelId}
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={isSavingSettings || !canEditComposerModel}
-        loading={cursorModelsLoading}
-        {...(cursorModelsError ? { error: cursorModelsError } : {})}
+        loading={grokModelsLoading}
+        {...(grokModelsError ? { error: grokModelsError } : {})}
         openRequest={modelPickerOpenRequest}
-        accounts={cursorApiKeys}
+        accounts={grokApiKeys}
         accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
-        selectedAccountId={cursorAccountId}
+        selectedAccountId={grokAccountId}
         onAccountChange={(nextAccountId) => {
-          if (!nextAccountId || nextAccountId === cursorAccountId) return;
+          if (!nextAccountId || nextAccountId === grokAccountId) return;
           if (activeThread) {
             void switchActiveThreadHarness({
               coreKind: "acp",
-              acpAgentId: "cursor",
-              runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
-                cursorAccountId: nextAccountId,
+              acpAgentId: "grok",
+              runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "grok", {
+                grokAccountId: nextAccountId,
               }),
             }).then((saved) => {
               if (saved && typeof saved !== "boolean") {
-                refreshCursorModels(nextAccountId, activeThread.id);
+                refreshGrokModels(nextAccountId, activeThread.id);
               }
             });
             return;
           }
-          void selectComposerCursorAccount(nextAccountId);
+          void selectComposerGrokAccount(nextAccountId);
         }}
-        onRefreshModels={() => refreshCursorModels(cursorAccountId, cursorThreadId, true)}
+        onRefreshModels={() => refreshGrokModels(grokAccountId, grokThreadId, true)}
         onOpen={() => {
-          refreshCursorModels(cursorAccountId, cursorThreadId);
-          void window.eco?.listCursorApiKeys().then(setCursorApiKeys).catch((error) => setError(errorMessage(error)));
+          refreshGrokModels(grokAccountId, grokThreadId);
+          void window.eco?.listGrokApiKeys().then(setGrokApiKeys).catch((error) => setError(errorMessage(error)));
         }}
         onChange={(modelId) => void selectComposerAcpModel(modelId)}
       />
@@ -15065,11 +15566,12 @@ function App() {
         readOnly={isSavingSettings || !canEditComposerModel}
         onSelect={selectComposerMainModel}
         onAddProvider={openProviderSettings}
+        onEditProvider={(providerId) => openProviderSettings("providers", providerId)}
       />
     );
 
   const showComposerContextOverlays = !asrSession.active && showLanding && !taskPanelFullscreenOpen;
-  const showComposerInputOverlays = queuedFollowUps.length > 0 || showComposerContextOverlays;
+  const showComposerInputOverlays = queuedFollowUps.length > 0 || activeScheduledMessages.length > 0 || showComposerContextOverlays;
   // Reported by the Feed, which owns the clock: the run is live, its waiting line is not up,
   // and nothing visible has changed for half a second — the gap while the agent writes its
   // next tool call. See `composer-floating-loading.ts`.
@@ -15109,10 +15611,11 @@ function App() {
       <div className="composer-input-stack">
         {showComposerInputOverlays ? (
           <div ref={composerInputOverlaysRef} className="composer-input-overlays">
-            {queuedFollowUps.length > 0 ? (
+            {(queuedFollowUps.length > 0 || activeScheduledMessages.length > 0) ? (
               <FollowUpQueuePanel
                 variant={taskPanelFullscreenOpen ? "floating" : "default"}
                 followUps={queuedFollowUps}
+                scheduledMessages={activeScheduledMessages}
                 editingFollowUpId={editingFollowUpId}
                 queuePaused={Boolean(activeThread?.followUpQueuePaused)}
                 threadActive={isLiveFollowUpThreadStatus(activeThread?.status) && !activeThread?.cancelling}
@@ -15251,10 +15754,12 @@ function App() {
                   query={composerSkillSlash?.query ?? ""}
                   skills={slashPickerSkills}
                   matches={composerSkillMatches}
+                  acpCommands={composerAcpCommandMatches}
                   activeIndex={composerSkillActiveIndex}
                   anchorRef={composerAnchorRef}
                   onActiveIndexChange={setComposerSkillActiveIndex}
                   onSelect={selectComposerSkill}
+                  onSelectAcpCommand={selectComposerAcpCommand}
                   onClose={() => syncComposerCursor()}
                 />
                 <div className="composer-primary">
@@ -15290,6 +15795,9 @@ function App() {
                     value={composerEditorText}
                     onChange={(next) => {
                       setComposerEditorText(next);
+                      if (next && activeThread?.id && !acceptingComposerPredictionRef.current) {
+                        dismissComposerPrediction(activeThread.id);
+                      }
                       if (composerRoutePopoverOpen) {
                         setComposerRoutePopoverOpen(false);
                       }
@@ -15301,6 +15809,8 @@ function App() {
                     onPaste={handleComposerPaste}
                     onPasteImageFiles={(files) => void addComposerImageFiles(files)}
                     placeholder={composerPlaceholder}
+                    prediction={activeComposerPrediction}
+                    onAcceptPrediction={acceptComposerPrediction}
                     runningStartedAt={taskPanelFullscreenOpen && activeThread?.status === "running" && !showComposerDockApproval
                       ? displayProjection?.attempts.find((attempt) => attempt.status === "running")?.startedAt
                       : undefined}
@@ -15338,7 +15848,12 @@ function App() {
                         onSelectMode={(mode) => void selectComposerSessionMode(mode)}
                         onPickImage={() => composerImageInputRef.current?.click()}
                         onAddScheduledMessage={
-                          window.eco && !composerAntigravity && composerContextKey && (activeThread || (currentProjectPath && composerRuntimeConfig))
+                          canOpenComposerScheduledMessage({
+                            hasEcoBridge: Boolean(window.eco),
+                            contextKey: composerContextKey,
+                            hasActiveThread: Boolean(activeThread),
+                            projectPath: currentProjectPath,
+                          })
                             ? openComposerScheduledMessage
                             : undefined
                         }
@@ -15430,15 +15945,15 @@ function App() {
                                 return account.quota;
                               })()}
                             />
-                          ) : composerUsesCursor && cursorAccountId ? (() => {
-                            const account = cursorApiKeys.find(item => item.id === cursorAccountId);
+                          ) : composerUsesGrok && grokAccountId ? (() => {
+                            const account = grokApiKeys.find(item => item.id === grokAccountId);
                             const canAutoQuery = Boolean(
                               account?.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt > 0,
                             );
                             return (
                               <GrokQuotaControl
-                                key={cursorAccountId}
-                                accountId={cursorAccountId}
+                                key={grokAccountId}
+                                accountId={grokAccountId}
                                 accountName={account?.name}
                                 initialQuota={account?.quota}
                                 canAutoQuery={canAutoQuery}
@@ -15462,6 +15977,7 @@ function App() {
                         agentThemes={activeRuntimeAgentThemes}
                         agentModelLabels={agentModelLabels}
                       /> : null}
+                      {!answerRequest && !taskPanelFullscreenOpen && renderCodexQuotaPool(true)}
                       {!answerRequest && (taskPanelFullscreenOpen ? (
                         <ComposerFloatingSettings>
                           {renderComposerModelControl(composerAnchorRef, false, true)}
@@ -15529,8 +16045,8 @@ function App() {
                   {!answerRequest && !composerFollowUpMode && isRetiredSubagentPreset(activeThread?.runtimeConfig) && (
                     <p className="composer-hint" role="status">{t("composer.route.subagentPresetRetired")}</p>
                   )}
-                  {!answerRequest && !composerFollowUpMode && cursorModelHintIssue && (
-                    <p className="composer-hint" role="status">{cursorModelHintIssue}</p>
+                  {!answerRequest && !composerFollowUpMode && grokModelHintIssue && (
+                    <p className="composer-hint" role="status">{grokModelHintIssue}</p>
                   )}
                   {!answerRequest &&
                   !composerRoutesReady &&
@@ -15684,8 +16200,8 @@ function App() {
     );
   };
 
-  const renderCodexQuotaPool = () => {
-    if (!codexQuotaPoolOpen) return null;
+  const renderCodexQuotaPool = (suggestion = false) => {
+    if (suggestion ? codexQuotaPoolOpen : !codexQuotaPoolOpen) return null;
     const thread = moriOpen ? undefined : activeThread;
     const policy = resolveQuotaPoolSwitchPolicy({
       moriOpen,
@@ -15693,7 +16209,7 @@ function App() {
       composerCoreKind,
       composerAntigravity,
       composerAntigravityAccountId,
-      composerCursorAccountId: cursorAccountId,
+      composerGrokAccountId: grokAccountId,
       composerCodexModel: composerPickerModel,
       canEditComposerConfig,
       canEditComposerModel,
@@ -15701,6 +16217,17 @@ function App() {
       isSavingSettings,
       coreAvailability,
     });
+
+    const modelId = composerAntigravitySelectedModelId ?? antigravityDefaultModelId;
+    const antigravityModel = composerAntigravity && modelId
+      ? antigravityCatalog?.catalog?.models.find(model => model.id === modelId) ?? { id: modelId, displayName: modelId }
+      : undefined;
+    const provider = policy.currentHarness;
+    if (suggestion && (!provider || policy.blockedByTab[provider] || !quotaPools[provider].ids.length ||
+      (provider === "antigravity" && !antigravityModel) ||
+      (provider === "codex" && !composerUsesCodexAccount))) {
+      return null;
+    }
 
     const formatBlockReason = (reason: QuotaPoolBlockReason | undefined): string | undefined => {
       if (!reason) return undefined;
@@ -15732,7 +16259,7 @@ function App() {
     const switchBlockedByTab: Record<QuotaPoolProvider, string | undefined> = {
       codex: formatBlockReason(policy.blockedByTab.codex),
       antigravity: formatBlockReason(policy.blockedByTab.antigravity),
-      cursor: formatBlockReason(policy.blockedByTab.cursor),
+      grok: formatBlockReason(policy.blockedByTab.grok),
     };
 
     const resolveDraftCodexBaseModel = async (): Promise<ModelRef> => {
@@ -15960,24 +16487,24 @@ function App() {
         return;
       }
 
-      // provider === "cursor"
-      if (window.eco?.listCursorApiKeys && !cursorApiKeys.some((item) => item.id === accountId)) {
-        const keys = await window.eco.listCursorApiKeys();
-        setCursorApiKeys(keys);
+      // provider === "grok"
+      if (window.eco?.listGrokApiKeys && !grokApiKeys.some((item) => item.id === accountId)) {
+        const keys = await window.eco.listGrokApiKeys();
+        setGrokApiKeys(keys);
       }
       if (thread) {
         const saved = await switchActiveThreadHarness({
           coreKind: "acp",
-          acpAgentId: "cursor",
-          runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
-            cursorAccountId: accountId,
+          acpAgentId: "grok",
+          runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "grok", {
+            grokAccountId: accountId,
           }),
           throwOnError: true,
         });
         if (typeof saved === "boolean" || saved.coreKind !== "acp" || saved.acpAgentId === "antigravity") {
           throw new Error(t("codexSwitch.failed"));
         }
-        refreshCursorModels(accountId, thread.id);
+        refreshGrokModels(accountId, thread.id);
         return;
       }
 
@@ -15985,7 +16512,7 @@ function App() {
         composerCoreKind === "acp" && composerRuntimeConfig
           ? composerRuntimeConfig
           : buildAcpThreadRuntimeConfig({
-              ...(draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+              ...(draftGrokModelId ? { grokModelId: draftGrokModelId } : {}),
               sessionMode: "agent",
               bashReviewMode: normalizeBashReviewMode(workflowSettings.defaultBashReviewMode),
               ...(workflowSettings.defaultAuxiliaryModel
@@ -15996,8 +16523,8 @@ function App() {
                 : {}),
               ...(workflowSettings.defaultVisionModel ? { visionModel: workflowSettings.defaultVisionModel } : {}),
             });
-      const { cursorAccountId: _previous, ...restAcpConfig } = baseAcpConfig;
-      const nextAcpConfig: ThreadRuntimeConfig = { ...restAcpConfig, cursorAccountId: accountId };
+      const { grokAccountId: _previous, ...restAcpConfig } = baseAcpConfig;
+      const nextAcpConfig: ThreadRuntimeConfig = { ...restAcpConfig, grokAccountId: accountId };
       if (composerCoreKind !== "acp") {
         pendingDraftRuntimeConfigRef.current = {
           scope: JSON.stringify([currentProjectPath, "acp"]),
@@ -16008,12 +16535,31 @@ function App() {
       }
       setDraftAntigravityAccountId(undefined);
       setNewThreadCoreKind("acp");
-      refreshCursorModels(accountId, undefined);
+      refreshGrokModels(accountId, undefined);
     };
 
+    if (suggestion && provider) {
+      return (
+        <Suspense fallback={null}>
+          <LazyComposerQuotaSuggestion
+            key={provider === "grok" ? grokAccountRevision : provider === "antigravity"
+              ? JSON.stringify(antigravityAccounts.map(a => [a.id, a.connected, a.loginGeneration]))
+              : provider}
+            pools={quotaPools}
+            provider={provider}
+            currentId={policy.currentAccountByTab[provider]}
+            existingThread={Boolean(thread)}
+            antigravityModel={antigravityModel}
+            onSwitch={switchQuotaPoolAccount}
+            onError={setError}
+          />
+        </Suspense>
+      );
+    }
     return (
       <SuspensePanel>
         <LazyCodexQuotaPoolDialog
+          antigravityModel={antigravityModel}
           initialTab={policy.initialTab}
           currentHarness={policy.currentHarness}
           canSwitchHarness={policy.canSwitchHarness}
@@ -16068,28 +16614,53 @@ function App() {
               piUnavailableReason: coreAvailability.pi.reason,
             })}
             {...(coreAvailability?.pi.version ? { piVersion: coreAvailability.pi.version } : {})}
-            cursorAvailable={coreAvailability?.cursor.available === true}
+            grokAvailable={coreAvailability?.grok.available === true}
             antigravitySelected={composerAntigravity}
             {...(coreAvailability?.antigravity?.version
               ? { antigravityVersion: coreAvailability.antigravity.version }
               : {})}
             onSelectAntigravity={() => void selectAntigravityHarness()}
-            cursorProbeLoading={cursorProbeLoading || acpEnableInFlight}
-            {...(coreAvailability?.cursor.reason && {
-              cursorUnavailableReason: coreAvailability.cursor.reason,
+            grokProbeLoading={grokProbeLoading || acpEnableInFlight}
+            {...(coreAvailability?.grok.reason && {
+              grokUnavailableReason: coreAvailability.grok.reason,
             })}
-            {...(coreAvailability?.cursor.version ? { cursorVersion: coreAvailability.cursor.version } : {})}
+            {...(coreAvailability?.grok.version ? { grokVersion: coreAvailability.grok.version } : {})}
             {...(coreAvailability?.claude.version ? { claudeVersion: coreAvailability.claude.version } : {})}
             attentionItems={attentionItems}
-            onDismissAttentionItems={sidebarAttentionDismissals.dismiss}
+            onDismissAttentionItems={(items) => {
+              sidebarAttentionDismissals.dismiss(items);
+              for (const item of items) {
+                if (item.kind === "completed") {
+                  void window.eco?.dismissThreadNotifications?.({
+                    threadId: item.threadId,
+                    kinds: ["completion"],
+                    reason: "dismissed",
+                  });
+                } else if (item.kind === "plan" || item.kind === "bash") {
+                  void window.eco?.dismissThreadNotifications?.({
+                    threadId: item.threadId,
+                    kinds: ["approval"],
+                    attentionIds: [item.id],
+                    reason: "dismissed",
+                  });
+                } else if (item.kind === "question") {
+                  void window.eco?.dismissThreadNotifications?.({
+                    threadId: item.threadId,
+                    kinds: ["question"],
+                    attentionIds: [item.id],
+                    reason: "dismissed",
+                  });
+                }
+              }
+            }}
             attentionDismissalError={sidebarAttentionDismissals.error}
             onChange={(coreKind) => {
               antigravitySwitchRequestRef.current += 1;
               if (activeThread) {
-                const targetAcpAgentId = coreKind === "acp" ? "cursor" : undefined;
+                const targetAcpAgentId = coreKind === "acp" ? "grok" : undefined;
                 if (
                   activeThread.coreKind === coreKind &&
-                  (coreKind !== "acp" || activeThread.acpAgentId === "cursor")
+                  (coreKind !== "acp" || activeThread.acpAgentId === "grok")
                 ) {
                   return;
                 }
@@ -16102,7 +16673,7 @@ function App() {
               setDraftAntigravityAccountId(undefined);
               if (coreKind === "acp") {
                 setNewThreadCoreKind("acp");
-                if (coreAvailability?.cursor.available !== true) {
+                if (coreAvailability?.grok.available !== true) {
                   void refreshCoreAvailability({ reportError: true });
                 }
                 return;
@@ -16409,6 +16980,15 @@ function App() {
                         threadId={activeThread.id}
                         wechatFollowEnabled={activeThread.wechatFollowEnabled === true}
                         onWechatFollowChange={updateThreadWechatFollow}
+                        sessionMessageMute={
+                          activeSessionMessageControl
+                            ? {
+                                muted: activeSessionMessageControl.muted,
+                                busy: sessionMessageControlBusy,
+                                onChange: updateActiveSessionMessageMuted,
+                              }
+                            : undefined
+                        }
                         onOpenSettings={() => openVoiceSettings("readAloud")}
                       />
                       {(usesChatGptLogin(activeThread)
@@ -16534,6 +17114,17 @@ function App() {
                   </div>
                 ) : (
                   <div className="codex-feed-stack">
+                    {activeThread &&
+                    activeSessionMessageControl &&
+                    activeSessionCircuitKey !== dismissedSessionCircuitKey &&
+                    isSessionMessageCircuitActive(activeSessionMessageControl) ? (
+                      <SessionMessageCircuitBanner
+                        control={activeSessionMessageControl}
+                        busy={sessionMessageControlBusy}
+                        onResume={() => void resetActiveSessionMessageCircuit()}
+                        onKeepMuted={() => void setActiveSessionMessageMuted(true, true)}
+                      />
+                    ) : null}
                     {activeThread && <ThreadShares key={activeThread.id} threadId={activeThread.id}/>}
                     {activeThread ? <PlanExecutionLinks threadId={activeThread.id} excludePlanId={showPlanApproval ? pendingPlan?.referenceId : undefined} onNavigate={threadId => void navigatePlanConversation(threadId)} /> : null}
                     <div
@@ -16609,6 +17200,7 @@ function App() {
                                   onOpenImageGenerationTool={openImageGenerationTool}
                                   onOpenImageDisplayTool={openImageDisplayTool}
                                   onOpenImageDisplayArtifact={openImageDisplayArtifact}
+                                  onOpenConversation={(threadId) => void navigatePlanConversation(threadId)}
                                   onLoadProjectionDetail={loadConversationV2ProjectionDetail}
                                   thinkingDisplayMode={thinkingDisplayPreferences.mode}
                                   {...(activeSubagentTimings && {
@@ -16737,11 +17329,11 @@ function App() {
                   showAntigravityBuiltinReference={activeThread?.coreKind === "acp" && activeThread.acpAgentId === "antigravity"}
                   {...(activeThread?.coreKind === "acp" &&
                   activeThread.acpAgentId !== "antigravity" &&
-                  cursorAgentsSnapshot
+                  grokAgentsSnapshot
                     ? {
-                        cursorAgentsRoster: {
-                          agents: cursorAgentsSnapshot.agents,
-                          builtins: cursorAgentsSnapshot.builtins,
+                        grokAgentsRoster: {
+                          agents: grokAgentsSnapshot.agents,
+                          builtins: grokAgentsSnapshot.builtins,
                         },
                       }
                     : {})}
@@ -17062,6 +17654,8 @@ function App() {
                     onDefaultBashReviewModeChange={saveDefaultBashReviewMode}
                     showBilling={workflowSettings.showBilling !== false}
                     onShowBillingChange={saveShowBilling}
+                    composerPredictionsEnabled={workflowSettings.composerPredictionsEnabled !== false}
+                    onComposerPredictionsEnabledChange={saveComposerPredictionsEnabled}
                     tokenSpeedMode={tokenSpeedPreferences.mode}
                     onTokenSpeedModeChange={(mode) => setTokenSpeedPreferences({ mode })}
                     thinkingDisplayMode={thinkingDisplayPreferences.mode}
@@ -17142,7 +17736,11 @@ function App() {
                 {settingsSection === "usage" && <LazyUsageSettingsPanel />}
 
                 {settingsSection === "browser" && (
-                  <LazyBrowserSettingsPanel settings={browserSettings} onSave={saveBrowserSettingsSnapshot} />
+                  <LazyBrowserSettingsPanel
+                    settings={browserSettings}
+                    onSave={saveBrowserSettingsSnapshot}
+                    cloakBrowserFocusNonce={cloakBrowserFocusNonce}
+                  />
                 )}
 
                 {settingsSection === "computerUse" &&
@@ -17220,7 +17818,7 @@ function App() {
                       claude: coreAvailability?.claude.version,
                       codex: coreAvailability?.codex.version,
                       pi: coreAvailability?.pi.version,
-                      cursor: coreAvailability?.cursor.version,
+                      grok: coreAvailability?.grok.version,
                       antigravity: coreAvailability?.antigravity?.version,
                     }}
                     codexAvailable={coreAvailability?.codex.available !== false}
@@ -17231,11 +17829,11 @@ function App() {
                     {...(coreAvailability?.pi.reason && {
                       piUnavailableReason: coreAvailability.pi.reason,
                     })}
-                    cursorAvailable={coreAvailability?.cursor.available === true}
-                    {...(coreAvailability?.cursor.reason && {
-                      cursorUnavailableReason: coreAvailability.cursor.reason,
+                    grokAvailable={coreAvailability?.grok.available === true}
+                    {...(coreAvailability?.grok.reason && {
+                      grokUnavailableReason: coreAvailability.grok.reason,
                     })}
-                    cursorProbeLoading={cursorProbeLoading || acpEnableInFlight}
+                    grokProbeLoading={grokProbeLoading || acpEnableInFlight}
                     busy={isSavingSettings || acpEnableInFlight}
                     onChange={(coreKind, agentId) => {
                       if (agentId === "antigravity") {
@@ -17247,10 +17845,10 @@ function App() {
                           setAcpEnableInFlight(true);
                           try {
                             const availability = await refreshCoreAvailability({ reportError: true });
-                            if (availability?.cursor.available !== true) {
+                            if (availability?.grok.available !== true) {
                               return;
                             }
-                            await saveDefaultCoreKind("acp", "cursor");
+                            await saveDefaultCoreKind("acp", "grok");
                           } finally {
                             setAcpEnableInFlight(false);
                           }
@@ -17259,8 +17857,8 @@ function App() {
                       }
                       void saveDefaultCoreKind(coreKind);
                     }}
-                    acpCursorApiKeyConfigured={cursorApiKeys.some((key) => key.enabled && (key.oauthExpiresAt === undefined || key.oauthExpiresAt > Date.now()))}
-                    onManageCursorApiKeys={() => openProviderSettings("cursorApiKeys")}
+                    acpGrokApiKeyConfigured={grokApiKeys.some((key) => key.enabled && (key.oauthExpiresAt === undefined || key.oauthExpiresAt > Date.now()))}
+                    onManageGrokApiKeys={() => openProviderSettings("grokApiKeys")}
                     onManageAntigravityAccounts={() => openProviderSettings("antigravityAccounts")}
                   />
                 )}
@@ -17343,6 +17941,8 @@ function App() {
                       initialTab={modelsSettingsTab}
                       {...(modelsSettingsChatGptAccountId && {initialChatGptAccountId: modelsSettingsChatGptAccountId})}
                       onInitialChatGptAccountHandled={() => setModelsSettingsChatGptAccountId(undefined)}
+                      {...(modelsSettingsProviderId && {initialProviderId: modelsSettingsProviderId})}
+                      onInitialProviderHandled={() => setModelsSettingsProviderId(undefined)}
                       busy={isSavingSettings}
                       onSettingsChange={setSettings}
                       onSavingChange={setIsSavingSettings}

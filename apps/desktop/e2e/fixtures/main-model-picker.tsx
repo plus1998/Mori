@@ -108,7 +108,7 @@ document.documentElement.dataset.theme = fixtureParams.get("theme") === "dark" ?
 function Fixture() {
   const anchorRef = useRef<HTMLDivElement>(null);
   const [model, setModel] = useState<ModelRef>({ providerId: "openai", modelId: "Login local model", accountId: "login-account" });
-  const [cursorModel, setCursorModel] = useState({ id: "gpt-test", displayName: "GPT test" });
+  const [grokModel, setGrokModel] = useState({ id: "gpt-test", displayName: "GPT test" });
   const [harness, setHarness] = useState<ComposerHarnessId>(fixtureParams.has("acp") ? "acp" : "codex");
   const [agyCacheReady, setAgyCacheReady] = useState(false);
   if (harnessFixture) {
@@ -117,7 +117,7 @@ function Fixture() {
       choices: buildComposerHarnessChoices({
         availability: {
           codex: { available: true }, claude: { available: true }, pi: { available: false },
-          cursor: { available: true }, antigravity: { available: true },
+          grok: { available: true }, antigravity: { available: true },
         },
         hasGrokAccount: true,
         hasAntigravityAccount: true,
@@ -143,8 +143,8 @@ function Fixture() {
           anchorRef={anchorRef}
           antigravity={harness === "antigravity"}
           harness={control}
-          models={[cursorModel]}
-          selectedModelId={cursorModel.id}
+          models={[grokModel]}
+          selectedModelId={grokModel.id}
           onChange={() => { selections += 1; }}
         /> : <ComposerMainModelPicker
           key={harness}
@@ -169,8 +169,8 @@ function Fixture() {
     </div>
     {new URLSearchParams(location.search).has("acp") ? <ComposerAcpModelTrigger
       anchorRef={anchorRef}
-      models={[cursorModel]}
-      onRefreshModels={() => setCursorModel({ id: "gpt-refreshed", displayName: "GPT refreshed" })}
+      models={[grokModel]}
+      onRefreshModels={() => setGrokModel({ id: "gpt-refreshed", displayName: "GPT refreshed" })}
       selectedModelId="gpt-test" readOnly={readOnly} onChange={() => { selections += 1; }} /> : null}
     <button type="button" onClick={() => rejectOauthCatalog?.(new Error("OAuth catalog read failed"))}>
       Fail OAuth catalog

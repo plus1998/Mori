@@ -7,7 +7,6 @@ import {
   type RequestBillingDelta,
 } from "@eco/runtime";
 import type { BillingUsageSource, ModelsDevMapping, RouteManualSpec, RuntimeAgentRole } from "../shared/ipc";
-import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import {
   buildPlannerModelLabel,
   type ResolvedUsageRoute,
@@ -62,6 +61,18 @@ function resolveUsageRates(
 
 export type CodexApiRatesLookup = (modelId: string, usage: ParsedUsage) => Promise<ModelCostRates | null>;
 
+export type AntigravityApiRatesLookup = (
+  modelId: string,
+  usage: ParsedUsage,
+  observedAt: number,
+) => Promise<ModelCostRates | null>;
+
+export type GrokApiRatesLookup = (
+  modelId: string,
+  usage: ParsedUsage,
+  isAggregate: boolean,
+) => Promise<ModelCostRates | null>;
+
 export interface UsageBillingContextUpdate {
   role: RuntimeAgentRole;
   modelId: string;
@@ -93,6 +104,9 @@ export interface ResolveSingleUsageBillingArtifactsInput {
   runtimeRoutes: readonly RuntimeRoute[];
   lookupPricing: UsageBillingPricingLookup;
   lookupCodexApiRates?: CodexApiRatesLookup;
+  lookupAntigravityApiRates?: AntigravityApiRatesLookup;
+  lookupGrokApiRates?: GrokApiRatesLookup;
+  grokUsageIsAggregate?: boolean;
   codexPlannerModelId?: string;
   source?: BillingUsageSource;
   observedAt?: number;
@@ -149,7 +163,8 @@ export async function resolveSingleUsageBillingArtifacts(
     billingRole = input.routeRole ? input.role : (usageRoute?.role ?? input.role);
   }
 
-  const actualLookup = source !== "antigravity" && usageRoute
+  const skipRoutePricing = source === "antigravity" || source === "grok";
+  const actualLookup = !skipRoutePricing && usageRoute
     ? await input.lookupPricing(
         usageRoute.provider.authMethod === "chatgpt_subscription"
           ? { ...usageRoute, modelId: resolvedModelId ?? usageRoute.modelId }
@@ -158,7 +173,7 @@ export async function resolveSingleUsageBillingArtifacts(
         source !== "proxy",
       )
     : null;
-  const plannerLookup = source !== "antigravity" && plannerRoute
+  const plannerLookup = !skipRoutePricing && plannerRoute
     ? await input.lookupPricing(plannerRoute, input.usage, source !== "proxy")
     : null;
   let actualRates = resolveUsageRates(actualLookup, usageRoute);
@@ -179,7 +194,26 @@ export async function resolveSingleUsageBillingArtifacts(
   }
   if (source === "antigravity") {
     resolvedModelId = input.modelId;
-    actualRates = resolveAntigravityApiRates(resolvedModelId, input.usage, input.observedAt ?? Date.now());
+    actualRates =
+      resolvedModelId && input.lookupAntigravityApiRates
+        ? await input.lookupAntigravityApiRates(
+            resolvedModelId,
+            input.usage,
+            input.observedAt ?? Date.now(),
+          )
+        : null;
+    plannerRates = actualRates;
+  }
+  if (source === "grok") {
+    resolvedModelId = input.modelId;
+    actualRates =
+      resolvedModelId && input.lookupGrokApiRates
+        ? await input.lookupGrokApiRates(
+            resolvedModelId,
+            input.usage,
+            input.grokUsageIsAggregate === true,
+          )
+        : null;
     plannerRates = actualRates;
   }
   const requestKey =

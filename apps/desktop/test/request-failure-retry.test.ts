@@ -104,14 +104,14 @@ test("readUserPromptRetryIdentity prefers rewindTarget then streamKey", () => {
         id: "tre:live_1",
         eventType: "thread.status",
         role: "user",
-        text: "Cursor 失败后再试",
+        text: "Grok 失败后再试",
         streamKey: "user:from-stream",
         metadata: { liveType: "thread.user_prompt" },
       }),
     ),
   ).toEqual({
     activityLineId: "user:from-stream",
-    prompt: "Cursor 失败后再试",
+    prompt: "Grok 失败后再试",
     hasImages: false,
   });
 });
@@ -174,7 +174,7 @@ test("isRetryableRequestFailureItem accepts connection, upstream, and thread fai
   expect(
     isRetryableRequestFailureItem(
       item({
-        id: "cursor-exhausted",
+        id: "grok-exhausted",
         eventType: "message.final",
         text: "Error: RetriableError: [resource_exhausted] Error",
         metadata: { activityOrigin: "sdk.upstream_error" },
@@ -185,7 +185,7 @@ test("isRetryableRequestFailureItem accepts connection, upstream, and thread fai
   expect(
     isRetryableRequestFailureItem(
       item({
-        id: "cursor-exhausted-raw",
+        id: "grok-exhausted-raw",
         eventType: "message.final",
         text: "Error: RetriableError: [resource_exhausted] Error",
       }),
@@ -213,7 +213,7 @@ test("isRetryableRequestFailureItem accepts connection, upstream, and thread fai
   ).toBe(false);
 });
 
-test("buildRequestFailureRetryTargets maps Cursor RetriableError finals tagged at emit", () => {
+test("buildRequestFailureRetryTargets maps Grok RetriableError finals tagged at emit", () => {
   const targets = buildRequestFailureRetryTargets({
     coreKind: "acp",
     threadStatus: "failed",

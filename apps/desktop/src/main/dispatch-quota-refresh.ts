@@ -1,4 +1,4 @@
-import type { CursorAccountQuota, CursorAccountQuotaResult } from "../shared/ipc";
+import type { GrokAccountQuota, GrokAccountQuotaResult } from "../shared/ipc";
 import { nextDispatchQuotaResetAt, type DispatchQuotaSnapshot } from "../shared/operator-dispatch-quota";
 
 // Mori writes newer usage snapshots as they arrive. Age alone never invalidates a snapshot.
@@ -13,14 +13,14 @@ export function canReuseDispatchQuota(quota: DispatchQuotaSnapshot | undefined, 
   return reset === undefined || reset > now;
 }
 
-export class CursorQuotaRequests {
-  private readonly pending = new Map<string, Promise<CursorAccountQuotaResult>>();
+export class GrokQuotaRequests {
+  private readonly pending = new Map<string, Promise<GrokAccountQuotaResult>>();
 
   query(
-    account: { id: string; updatedAt: string; quota?: CursorAccountQuota },
+    account: { id: string; updatedAt: string; quota?: GrokAccountQuota },
     reason: "dispatch" | "manual",
-    refresh: () => Promise<CursorAccountQuotaResult>,
-  ): Promise<CursorAccountQuotaResult> {
+    refresh: () => Promise<GrokAccountQuotaResult>,
+  ): Promise<GrokAccountQuotaResult> {
     const key = JSON.stringify([account.id, account.updatedAt]);
     const current = this.pending.get(key);
     if (current) return current;

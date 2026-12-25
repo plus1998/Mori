@@ -66,6 +66,58 @@ test("scheduled message provenance survives replay and rebuild without changing 
   }
 });
 
+test("session message provenance survives replay and rebuild without changing provider text", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new ConversationV2Store(db);
+    store.initialize();
+    const origin = {
+      kind: "session_message" as const,
+      busMessageId: "smsg_roundtrip",
+      fromConversationId: "thr_sender",
+      fromTitle: "Backend API",
+      fromProject: "backend",
+      delivery: "steer" as const,
+      replyTo: "smsg_prev",
+      metaKind: "multi_agents.summary",
+    };
+    const input = {
+      principalId: "eco-session-bus",
+      conversationId: "session-origin",
+      clientCommandId: "smsg_roundtrip",
+      text: '<mori_session_message id="smsg_roundtrip" from="thr_sender" from_title="Backend API" delivery="steer" sent_at="2026-12-24T02:00:00Z">\n请同步接口字段\n</mori_session_message>',
+      origin,
+    };
+    const receipt = store.sendMessage(input);
+    store.appendRuntime({
+      conversationId: input.conversationId,
+      eventId: "session-final",
+      type: "message.finalized",
+      occurredAt: "2026-12-24T02:00:00Z",
+      messageId: receipt.messageId,
+      payload: { status: "final" },
+    });
+    const bootstrap = store.bootstrap(input.conversationId);
+    const empty = installConversationV2Bootstrap({ ...bootstrap, snapshotSeq: 0, messages: [], turns: [] });
+    const effects = store.sync(input.conversationId, bootstrap.storeEpoch, 0).effects;
+    const replay = applyConversationV2Effects(empty, effects);
+    const message = replay.messages.get(receipt.messageId);
+    expect(message?.body).toBe(input.text);
+    expect(message?.origin).toEqual(origin);
+    const projected = buildConversationV2OnlyProjection(replay).timeline.find((item) => item.role === "user");
+    expect(projected?.text).toBe(input.text);
+    expect(projected?.metadata?.messageOrigin).toEqual(origin);
+    expect(() => store.sendMessage({ ...input, origin: { ...origin, fromTitle: "Changed" } })).toThrow("different request");
+    const reopened = new ConversationV2Store(db);
+    reopened.initialize();
+    reopened.rebuildReadModels(input.conversationId);
+    expect(reopened.getMessage(input.conversationId, receipt.messageId)).toEqual(message);
+    expect(reopened.sendMessage(input)).toEqual(receipt);
+  } finally {
+    db.close();
+  }
+});
+
 test("detail fields survive durable effects, renderer replay and read-model rebuild", () => {
   const db = new DatabaseSync(":memory:");
   try {

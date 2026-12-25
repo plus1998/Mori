@@ -844,7 +844,7 @@ async function runAcpProbe(hub: RunningHub, tokens: { a: string; b: string }) {
         threadId,
         prompt: marker,
         workspacePath: workspace,
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         executable: fakeAgent,
         mcpServers,
         ...(resumeSessionId ? { resumeSessionId } : {}),
@@ -863,7 +863,7 @@ async function runAcpProbe(hub: RunningHub, tokens: { a: string; b: string }) {
   await rm(workspace, { recursive: true, force: true });
   return {
     status: "pass",
-    agentImplementation: "scripts/mcp-hub-probe/fake-acp-agent.mjs (ACP protocol v1 probe, not Cursor)",
+    agentImplementation: "scripts/mcp-hub-probe/fake-acp-agent.mjs (ACP protocol v1 probe, not Grok)",
     concurrentThreads: ["acp-A", "acp-B"],
     dynamicSearchAndCall: "pass in fake agent",
     eventCounts: { A: runA.count, B: runB.count, AResume: resumedA.count },
@@ -980,7 +980,7 @@ async function main() {
         codexCliHarness: readCodexCliVersion(codexHarnessExecutable) ?? "not installed",
         piCodingAgent: JSON.parse(readFileSync(path.join(repoRoot, "packages/runtime/node_modules/@earendil-works/pi-coding-agent/package.json"), "utf8")).version,
         piMcpExtension: "official MCP extension (createMcpExtension)",
-        acpAgent: "fake-acp-agent probe v0.1.0 (Cursor ACP 未验证)",
+        acpAgent: "fake-acp-agent probe v0.1.0 (Grok ACP 未验证)",
       },
       hub: hubResult,
       runtimes: { Codex: codex, Claude: claude, Pi: pi, ACP: acp },

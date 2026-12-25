@@ -19,6 +19,14 @@ const ACCOUNT_ID_PATTERN = /^oa_[A-Za-z0-9_-]+$/u;
 const MIGRATION_KEY = "legacy_migration_v1";
 const ACTIVE_KEY = "active_account_id";
 
+export interface StoredCodexDesktopAuthBackup {
+  content: string;
+  backedUpAt: string;
+  authMode?: string;
+  email?: string;
+  accountId?: string;
+}
+
 export interface StoredOpenAIAccount extends OpenAIAccountDetails {
   name: string;
 }
@@ -358,6 +366,61 @@ export class OpenAIAccountStore {
   setWakeModel(modelId: string | null): void {
     if (modelId !== null && !modelId.trim()) throw new Error("唤醒模型不能为空。");
     this.setSetting("wake_model_id", modelId?.trim() ?? "");
+  }
+
+  getCodexDesktopAccountId(): string | null {
+    return this.setting("codex_desktop_account_id") || null;
+  }
+
+  setCodexDesktopAccountId(accountId: string | null): void {
+    if (accountId !== null) {
+      if (!ACCOUNT_ID_PATTERN.test(accountId) || !this.get(accountId)) {
+        throw new Error(`OpenAI account not found: ${accountId}`);
+      }
+      this.setSetting("codex_desktop_account_id", accountId);
+      return;
+    }
+    this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run("codex_desktop_account_id");
+  }
+
+  getCodexDesktopAuthBackup(): StoredCodexDesktopAuthBackup | null {
+    const raw = this.setting("codex_desktop_auth_backup_v1");
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+      const record = parsed as Record<string, unknown>;
+      if (typeof record.content !== "string" || typeof record.backedUpAt !== "string") return null;
+      return {
+        content: record.content,
+        backedUpAt: record.backedUpAt,
+        ...(typeof record.authMode === "string" ? { authMode: record.authMode } : {}),
+        ...(typeof record.email === "string" ? { email: record.email } : {}),
+        ...(typeof record.accountId === "string" ? { accountId: record.accountId } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  setCodexDesktopAuthBackup(backup: StoredCodexDesktopAuthBackup | null): void {
+    if (backup === null) {
+      this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run("codex_desktop_auth_backup_v1");
+      return;
+    }
+    this.setSetting("codex_desktop_auth_backup_v1", JSON.stringify(backup));
+  }
+
+  getCodexDesktopManagedFingerprint(): string | null {
+    return this.setting("codex_desktop_managed_fingerprint") || null;
+  }
+
+  setCodexDesktopManagedFingerprint(fingerprint: string | null): void {
+    if (fingerprint === null) {
+      this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run("codex_desktop_managed_fingerprint");
+      return;
+    }
+    this.setSetting("codex_desktop_managed_fingerprint", fingerprint);
   }
 
   getRejectedCredentialFingerprint(accountId: string): string | undefined {
@@ -746,6 +809,10 @@ export class OpenAIAccountStore {
       this.clearSyncConflict(accountId);
       this.db.prepare("DELETE FROM openai_accounts WHERE id = ?").run(accountId);
       this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run(`auth_rejected:${accountId}`);
+      if (this.getCodexDesktopAccountId() === accountId) {
+        this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run("codex_desktop_account_id");
+        this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run("codex_desktop_managed_fingerprint");
+      }
     });
   }
 

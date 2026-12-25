@@ -26,6 +26,10 @@ export interface ThreadContextHandoffServiceDeps {
   resolveCurrentRunAttemptId(threadId: string): string | undefined;
   scheduleProjectionUpdated(threadId: string): void;
   emitThreadUpdated?(thread: ThreadSummary): void;
+  resolveEndpointAccountLabel?: (
+    endpoint: ContextHandoffEndpoint,
+  ) => Promise<string | undefined> | string | undefined;
+  resolveEndpointAccountLabelSync?: (endpoint: ContextHandoffEndpoint) => string | undefined;
 }
 
 export interface PreparedContextHandoff {
@@ -109,6 +113,24 @@ export class ThreadContextHandoffService {
     this.activePreparedByThread.delete(threadId);
   }
 
+  private async hydrateEndpoint(endpoint: ContextHandoffEndpoint): Promise<ContextHandoffEndpoint> {
+    if (endpoint.accountLabel?.trim() || !this.deps.resolveEndpointAccountLabel) {
+      return endpoint;
+    }
+    const label = (await this.deps.resolveEndpointAccountLabel(endpoint))?.trim();
+    return label ? { ...endpoint, accountLabel: label } : endpoint;
+  }
+
+  async hydratePendingHandoff(
+    pending: PendingContextHandoffSummary,
+  ): Promise<PendingContextHandoffSummary> {
+    const [from, to] = await Promise.all([
+      this.hydrateEndpoint(pending.from),
+      this.hydrateEndpoint(pending.to),
+    ]);
+    return from === pending.from && to === pending.to ? pending : { ...pending, from, to };
+  }
+
   async prepareForTurn(input: {
     thread: ThreadSummary;
     cwd: string;
@@ -121,8 +143,8 @@ export class ThreadContextHandoffService {
     /** True when the target Harness only supports inline prompt handoff (so leading /cmd must defer). */
     inlineOnly?: boolean;
   }): Promise<PrepareContextHandoffResult> {
-    const pending = input.thread.pendingContextHandoff;
-    if (!pending) {
+    const rawPending = input.thread.pendingContextHandoff;
+    if (!rawPending) {
       this.activePreparedByThread.delete(input.thread.id);
       return { kind: "none" };
     }
@@ -131,6 +153,7 @@ export class ThreadContextHandoffService {
       this.activePreparedByThread.delete(input.thread.id);
       return { kind: "deferred" };
     }
+    const pending = await this.hydratePendingHandoff(rawPending);
 
     const store = this.deps.conversationStore;
     const v2 = store.conversationV2();
@@ -191,7 +214,9 @@ export class ThreadContextHandoffService {
       minSeq: number,
     ) => {
       const removedCount = source.messages.length - filteredMessages.length;
-      if (removedCount === 0) return rawLatestSeq;
+      // The source query already excludes queued current-turn IDs, so they may never
+      // reach prepareMessages. Keep their acceptance out of the reported coverage.
+      if (removedCount === 0 && !excludedMessageIdSet) return rawLatestSeq;
       let maxSeq = minSeq;
       for (const message of filteredMessages) {
         if (message.createdSeq > maxSeq) maxSeq = message.createdSeq;
@@ -403,12 +428,18 @@ export class ThreadContextHandoffService {
 
   recordCompletedTurnBinding(thread: ThreadSummary, accountLabel?: string): void {
     if (!thread.coreKind) return;
-    const endpoint = buildContextHandoffEndpoint({
+    const baseEndpoint = buildContextHandoffEndpoint({
       coreKind: thread.coreKind,
       ...(thread.acpAgentId ? { acpAgentId: thread.acpAgentId } : {}),
       ...(thread.runtimeConfig ? { runtimeConfig: thread.runtimeConfig } : {}),
-      ...(accountLabel ? { accountLabel } : {}),
+      ...(accountLabel?.trim() ? { accountLabel: accountLabel.trim() } : {}),
     });
+    const resolvedLabel =
+      baseEndpoint.accountLabel ?? this.deps.resolveEndpointAccountLabelSync?.(baseEndpoint)?.trim();
+    const endpoint =
+      resolvedLabel && !baseEndpoint.accountLabel
+        ? { ...baseEndpoint, accountLabel: resolvedLabel }
+        : baseEndpoint;
     const seq = this.deps.conversationStore.conversationV2().latestStreamSeq(thread.id);
     this.deps.conversationStore.recordThreadLastExecutedBinding(thread.id, endpoint, seq);
   }

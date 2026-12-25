@@ -142,7 +142,7 @@ export interface ThreadRunProjectionSubagentCard {
   missionText: string;
   /**
    * When false, the card is status-only (no Task drawer).
-   * Cursor ACP nested subagents have no inspectable transcript on the wire.
+   * Grok ACP nested subagents have no inspectable transcript on the wire.
    */
   openable: boolean;
   /** Images submitted with the user prompt and available to image_view. */

@@ -9,6 +9,7 @@ import {
   Copy,
   FolderGit2,
   LoaderCircle,
+  Maximize2,
   Pause,
   Pencil,
   Play,
@@ -17,19 +18,24 @@ import {
   Square,
   Trash2,
   UsersRound,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/agent-orchestration";
-import type { ModelSettingsSnapshot, ThreadRuntimeConfig } from "../shared/ipc";
+import type { AntigravityAccountView, AntigravityModelCatalog, ModelSettingsSnapshot, ThreadRuntimeConfig } from "../shared/ipc";
 import type { ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import {
   MULTI_AGENTS_CHANGED,
   resolveMultiAgentsTaskDisplayStatus,
+  summarizeMultiAgentsTasks,
   type MultiAgentsConfig,
   type MultiAgentsMember,
   type MultiAgentsRun,
   type MultiAgentsSnapshot,
+  type MultiAgentsTask,
+  type MultiAgentsTaskDisplayStatus,
 } from "../shared/multi-agents";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import {
@@ -38,6 +44,8 @@ import {
   SettingsSelect,
   SettingsTextarea,
 } from "./components/SettingsControls";
+import { RecommendedAccountsEditor } from "./RecommendedAccountsEditor";
+import { cloneRecommendedAccountPolicy, DEFAULT_RECOMMENDED_ACCOUNT_POLICY } from "../shared/recommended-accounts";
 import { SettingsPage, SettingsSection } from "./components/SettingsPage";
 import { SettingsResourceList, SettingsResourceRow } from "./components/SettingsResourceList";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
@@ -89,6 +97,12 @@ function memberConfig(base: ThreadRuntimeConfig, model?: ModelRef): ThreadRuntim
   const next = structuredClone(base);
   delete next.resolvedOrchestrationSnapshot;
   delete next.mainAgentModelOverride;
+  delete next.grokAccountId;
+  delete next.grokModelId;
+  delete next.antigravityAccountId;
+  delete next.antigravityLoginGeneration;
+  delete next.antigravityModelId;
+  delete next.antigravityThinkingLevel;
   next.sessionMode = "agent";
   next.subagentEnabled = { explore: false, architect: false, coder: false, reviewer: false, tester: false };
   next.orchestrationSelection = {
@@ -99,8 +113,93 @@ function memberConfig(base: ThreadRuntimeConfig, model?: ModelRef): ThreadRuntim
   return next;
 }
 
-const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Grok · ACP" };
-const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "grok.ico" };
+const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Grok · ACP", antigravity: "Antigravity · ACP" };
+const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "grok.ico", antigravity: "gemini.png" };
+
+function memberHarness(member: MultiAgentsMember) {
+  return member.coreKind === "acp" && member.runtimeConfig.antigravityAccountId !== undefined
+    ? "antigravity"
+    : member.coreKind;
+}
+
+function AntigravityMemberPicker({ member, accounts, accountsError, onChange }: {
+  member: MultiAgentsMember;
+  accounts: AntigravityAccountView[] | undefined;
+  accountsError: string;
+  onChange: (member: MultiAgentsMember) => void;
+}) {
+  const { t } = useTranslation();
+  const [models, setModels] = useState<AntigravityModelCatalog["models"]>();
+  const [error, setError] = useState("");
+  const config = member.runtimeConfig;
+  const accountId = config.antigravityAccountId ?? "";
+  const connected = accounts?.some(account => account.id === accountId);
+  useEffect(() => {
+    if (!accounts || !accountId || !connected) return;
+    let disposed = false;
+    void window.eco!.listAntigravityModels(accountId).then(catalog => {
+      if (!disposed) setModels(catalog.models);
+    }, error => { if (!disposed) setError(String(error)); });
+    return () => { disposed = true; };
+  }, [accounts, accountId, connected]);
+  const displayError = accountsError || error;
+  return (
+    <div className="multi-agents-antigravity">
+      <SettingsSelect aria-label={t("moriUi.assistant.selectAccount")} value={accountId}
+        onChange={event => {
+          setError("");
+          setModels(undefined);
+          onChange({ ...member, runtimeConfig: { ...memberConfig(config), antigravityAccountId: event.target.value } });
+        }}>
+        <option value="" disabled>{t("moriUi.assistant.selectAccount")}</option>
+        {accountId && accounts && !connected && <option disabled value={accountId}>{accountId} · {t("multiAgents.unavailable")}</option>}
+        {accounts?.map(account => (
+          <option key={account.id} value={account.id}>{account.name || account.id}</option>
+        ))}
+      </SettingsSelect>
+      {accounts && !accounts.length && <span>{t("multiAgents.signInAntigravity")}</span>}
+      <SettingsSelect aria-label={t("moriUi.assistant.selectModel")} value={config.antigravityModelId ?? ""}
+        disabled={!models?.length}
+        onChange={event => onChange({
+          ...member, runtimeConfig: { ...config, antigravityModelId: event.target.value },
+        })}>
+        <option value="" disabled>{t("moriUi.assistant.selectModel")}</option>
+        {config.antigravityModelId && !models?.some(model => model.id === config.antigravityModelId) && (
+          <option disabled value={config.antigravityModelId}>{config.antigravityModelId}{models && ' · ' + t("multiAgents.unavailable")}</option>
+        )}
+        {models?.map(model => <option key={model.id} value={model.id}>{model.displayName}</option>)}
+      </SettingsSelect>
+      {models?.length === 0 && !displayError && (
+        <span>{t("multiAgents.noModels")}</span>
+      )}
+      {displayError && <span role="alert">{displayError}</span>}
+    </div>
+  );
+}
+
+function GrokMemberAccount({ member, onChange }: {
+  member: MultiAgentsMember;
+  onChange: (member: MultiAgentsMember) => void;
+}) {
+  const { t } = useTranslation();
+  const [accounts, setAccounts] = useState<Array<{ id: string; name: string }>>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    void window.eco!.listGrokApiKeys().then(rows =>
+      setAccounts(rows.filter(row => row.enabled && row.oauthExpiresAt !== 0)),
+      error => setError(String(error)));
+  }, []);
+  const id = member.runtimeConfig.grokAccountId ?? "";
+  return <>
+    <SettingsSelect aria-label={t("moriUi.assistant.selectAccount")} value={id}
+      onChange={event => onChange({ ...member, runtimeConfig: { ...member.runtimeConfig, grokAccountId: event.target.value } })}>
+      <option disabled value="">{t("moriUi.assistant.selectAccount")}</option>
+      {id && !accounts.some(a => a.id === id) && <option value={id} disabled>{id} · {t("multiAgents.unavailable")}</option>}
+      {accounts.map(a => <option key={a.id} value={a.id}>{a.name || a.id}</option>)}
+    </SettingsSelect>
+    {error && <span role="alert">{error}</span>}
+  </>;
+}
 
 function providerLabel(id: string, settings?: ModelSettingsSnapshot) {
   if (id === "openai") return "ChatGPT Login";
@@ -128,10 +227,35 @@ function MemberEditor({
   const { t } = useTranslation();
   const anchor = useRef<HTMLDivElement>(null);
   const model = member.runtimeConfig.orchestrationSelection?.mainModel;
+  const isAntigravity = memberHarness(member) === "antigravity";
+  const [antigravityAccounts, setAntigravityAccounts] = useState<AntigravityAccountView[]>();
+  const [antigravityAccountsError, setAntigravityAccountsError] = useState("");
+  useEffect(() => {
+    if (!isAntigravity) {
+      setAntigravityAccounts(undefined);
+      setAntigravityAccountsError("");
+      return;
+    }
+    let disposed = false;
+    void window.eco!.listAntigravityAccounts().then(
+      (result) => {
+        if (!disposed) {
+          setAntigravityAccounts(result.filter((account) => account.connected));
+          setAntigravityAccountsError("");
+        }
+      },
+      (reason) => {
+        if (!disposed) setAntigravityAccountsError(String(reason));
+      },
+    );
+    return () => {
+      disposed = true;
+    };
+  }, [isAntigravity]);
   return (
     <section className="multi-agents-member" aria-label={t("multiAgents.memberConfiguration", { name: member.name || t("multiAgents.unnamedMember") })}>
       <header className="multi-agents-member-header">
-        <img src={`./agent-icons/${harnessIcons[member.coreKind]}`} alt="" aria-hidden />
+        {member.recommendedAccounts ? <Bot size={16} aria-hidden /> : <img src={`./agent-icons/${harnessIcons[memberHarness(member)]}`} alt="" aria-hidden />}
         <h3>{member.name || t("multiAgents.unnamedMember")}</h3>
         <SettingsButton variant="ghost" onClick={onDuplicate} disabled={duplicateDisabled}
           aria-label={t("multiAgents.duplicateMemberName", { name: member.name })}
@@ -169,18 +293,27 @@ function MemberEditor({
                 {...controlProps}
                 variant="inline"
                 aria-label={t("multiAgents.memberHarness")}
-                value={member.coreKind}
+                value={member.recommendedAccounts ? "auto" : memberHarness(member)}
                 onChange={(event) => {
                   const runtimeConfig = memberConfig(member.runtimeConfig);
-                  if (event.target.value === "acp") runtimeConfig.cursorModelId = "auto";
+                  if (event.target.value === "auto") {
+                    onChange({ ...member, coreKind: "codex", runtimeConfig,
+                      recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY) });
+                    return;
+                  }
+                  const kind = event.target.value as keyof typeof harnessLabels;
+                  if (kind === "antigravity") runtimeConfig.antigravityAccountId = "";
+                  if (kind === "acp") runtimeConfig.grokModelId = "auto";
+                  const { recommendedAccounts: _dropped, ...rest } = member;
                   onChange({
-                    ...member,
-                    coreKind: event.target.value as MultiAgentsMember["coreKind"],
+                    ...rest,
+                    coreKind: kind === "antigravity" ? "acp" : kind,
                     runtimeConfig,
                   });
                 }}
               >
-                {(["codex", "claude", "pi", "acp"] as const).map((kind) => (
+                <option value="auto">{t("multiAgents.autoSelectAccount")}</option>
+                {(["codex", "claude", "pi", "acp", "antigravity"] as const).map((kind) => (
                   <option key={kind} value={kind}>
                     {harnessLabels[kind]}
                   </option>
@@ -189,6 +322,11 @@ function MemberEditor({
             </span>
           )}
         />
+        {member.recommendedAccounts ? (
+          <SettingsRow label={t("multiAgents.modelAndAccount")} className="multi-agents-recommended-row"
+            control={() => <RecommendedAccountsEditor value={member.recommendedAccounts!}
+              onChange={recommendedAccounts => onChange({ ...member, recommendedAccounts })} />} />
+        ) : (
         <SettingsRow
           label={t("multiAgents.modelAndAccount")}
           description={
@@ -199,17 +337,27 @@ function MemberEditor({
           stackControlOnNarrow
           control={(controlProps) => (
             <div ref={anchor} className="multi-agents-model-field" {...controlProps}>
-              {member.coreKind === "acp" ? (
+              {isAntigravity ? (
+                <AntigravityMemberPicker
+                  member={member}
+                  accounts={antigravityAccounts}
+                  accountsError={antigravityAccountsError}
+                  onChange={onChange}
+                />
+              ) : member.coreKind === "acp" ? (
+                <>
+                <GrokMemberAccount member={member} onChange={onChange} />
                 <SettingsInput
-                  aria-label={t("multiAgents.cursorModel")}
-                  value={member.runtimeConfig.cursorModelId ?? "auto"}
+                  aria-label={t("multiAgents.grokModel")}
+                  value={member.runtimeConfig.grokModelId ?? "auto"}
                   onChange={(event) =>
                     onChange({
                       ...member,
-                      runtimeConfig: { ...member.runtimeConfig, cursorModelId: event.target.value },
+                      runtimeConfig: { ...member.runtimeConfig, grokModelId: event.target.value },
                     })
                   }
                 />
+                </>
               ) : (
                 <ComposerMainModelPicker
                   anchorRef={anchor}
@@ -224,6 +372,7 @@ function MemberEditor({
             </div>
           )}
         />
+        )}
         <SettingsRow
           label={t("multiAgents.responsibility")}
           description={t("multiAgents.responsibilityHint")}
@@ -301,8 +450,12 @@ export function MultiAgentsSettingsPanel({
   }, []);
   const agentOptions = multiAgentsNativeChoices(nativeRosterLoading ? undefined : nativeRoster);
   const missingKeys = draft?.mode === "subagents" ? draft.agentKeys.filter(key => !agentOptions.has(key)) : [];
-  const canSave = draft?.mode !== "subagents" ||
-    (!nativeRosterLoading && Boolean(nativeRoster) && draft.agentKeys.length > 0 && !missingKeys.length);
+  const canSave = draft?.mode === "sessions"
+    ? draft.members.every(member => member.recommendedAccounts ? member.recommendedAccounts.providers.length > 0 :
+        member.coreKind !== "acp" || (memberHarness(member) === "antigravity"
+          ? Boolean(member.runtimeConfig.antigravityAccountId && member.runtimeConfig.antigravityModelId)
+          : Boolean(member.runtimeConfig.grokAccountId && member.runtimeConfig.grokModelId)))
+    : Boolean(draft && !nativeRosterLoading && nativeRoster && draft.agentKeys.length > 0 && !missingKeys.length);
   const addMember = () => {
     if (!draft || !baseConfig) return;
     const member: MultiAgentsMember = {
@@ -310,6 +463,7 @@ export function MultiAgentsSettingsPanel({
       name: `Coder${draft.members.length + 1}`,
       responsibility: "",
       coreKind: "codex",
+      recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
       runtimeConfig: memberConfig(baseConfig),
     };
     setDraft({ ...draft, members: [...draft.members, member] });
@@ -685,17 +839,788 @@ export function MultiAgentsChoices({
   );
 }
 
-function StatusBadge({
-  status,
-}: {
-  status: MultiAgentsRun["status"] | MultiAgentsRun["tasks"][number]["status"];
-}) {
+function StatusBadge({ status }: { status: MultiAgentsTaskDisplayStatus }) {
   const { t } = useTranslation();
   return (
     <span className="multi-agents-status" data-status={status}>
       <i aria-hidden />
       {t(`multiAgents.status.${status}`)}
     </span>
+  );
+}
+
+type CanvasVisualTone = "running" | "success" | "warning" | "danger" | "muted";
+type PopoverTarget = {
+  key: string;
+  runId: string;
+  kind: "head" | "hub" | "task" | "gate";
+  taskId?: string;
+  rect: { left: number; top: number; right: number; bottom: number };
+};
+
+function statusTone(status: MultiAgentsTaskDisplayStatus): CanvasVisualTone {
+  if (status === "running") return "running";
+  if (status === "succeeded" || status === "completed") return "success";
+  if (status === "awaiting_review" || status === "awaiting_plan" || status === "paused") return "warning";
+  if (status === "failed" || status === "blocked" || status === "stopping" || status === "interrupted") return "danger";
+  return "muted";
+}
+
+function statusDotColor(tone: CanvasVisualTone): string {
+  if (tone === "running") return "var(--accent)";
+  if (tone === "success") return "var(--success)";
+  if (tone === "warning") return "var(--warning, #d97706)";
+  if (tone === "danger") return "var(--danger)";
+  return "var(--text-muted)";
+}
+
+function truncateText(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+}
+
+function useMultiAgentsAccountNames(enabled: boolean): Record<string, string> {
+  const [accountNames, setAccountNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" || !window.eco) return;
+    let disposed = false;
+    const eco = window.eco;
+    void Promise.allSettled([
+      eco.openAIAccountsList(),
+      eco.chatGptSubscriptionAccountsList(),
+      eco.listAntigravityAccounts(),
+    ]).then(([login, oauth, antigravity]) => {
+      if (disposed) return;
+      const next: Record<string, string> = {};
+      if (login.status === "fulfilled") {
+        for (const account of login.value) {
+          if (account.name?.trim()) next[account.id] = account.name.trim();
+        }
+      }
+      if (oauth.status === "fulfilled") {
+        for (const account of oauth.value) {
+          if (account.displayName?.trim()) next[account.accountId] = account.displayName.trim();
+        }
+      }
+      if (antigravity.status === "fulfilled") {
+        for (const account of antigravity.value) {
+          const label = account.name?.trim() || account.email?.trim();
+          if (label) next[account.id] = label;
+        }
+      }
+      setAccountNames(next);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [enabled]);
+  return accountNames;
+}
+
+function MultiAgentsWorkflowCanvas({
+  run,
+  currentThreadId,
+  sourceTitle,
+  showCancelled,
+  pinnedKey,
+  wide = false,
+  onNavigate,
+  onHover,
+  onLeave,
+  onPin,
+}: {
+  run: MultiAgentsRun;
+  currentThreadId?: string | undefined;
+  sourceTitle?: string | undefined;
+  showCancelled: boolean;
+  pinnedKey?: string | null | undefined;
+  wide?: boolean;
+  onNavigate?: ((id: string) => void) | undefined;
+  onHover: (target: PopoverTarget) => void;
+  onLeave: () => void;
+  onPin: (target: PopoverTarget) => void;
+}) {
+  const { t } = useTranslation();
+  const isMemberView = Boolean(currentThreadId && currentThreadId !== run.sourceThreadId);
+  const activeTasks = run.tasks.filter((task) => task.status !== "cancelled");
+  const visibleTasks =
+    wide || showCancelled ? run.tasks : activeTasks.length > 0 ? activeTasks : run.tasks;
+
+  type CanvasItem =
+    | {
+        kind: "static";
+        label: string;
+        sub: string;
+        tone: CanvasVisualTone;
+        key?: undefined;
+        task?: undefined;
+        isCur?: false;
+        ariaLabel: string;
+      }
+    | {
+        kind: "task";
+        task: MultiAgentsTask;
+        member?: MultiAgentsMember | undefined;
+        label: string;
+        sub: string;
+        tone: CanvasVisualTone;
+        displayStatus: MultiAgentsTaskDisplayStatus;
+        isCur: boolean;
+        key: string;
+        ariaLabel: string;
+      };
+
+  const items: CanvasItem[] =
+    run.config.mode === "subagents"
+      ? run.config.agentKeys.map((key) => ({
+          kind: "static",
+          label: key,
+          sub: t("multiAgents.nativeSubagentShort"),
+          tone: "running",
+          ariaLabel: `${key} · ${t("multiAgents.nativeSubagentShort")}`,
+        }))
+      : visibleTasks.length === 0
+        ? run.config.members.length > 0
+          ? run.config.members.map((member) => ({
+              kind: "static",
+              label: member.name,
+              sub: t("multiAgents.awaitingDispatch"),
+              tone: "muted",
+              ariaLabel: `${member.name} · ${t("multiAgents.awaitingDispatch")}`,
+            }))
+          : [
+              {
+                kind: "static",
+                label: t("multiAgents.status.planning"),
+                sub: t("multiAgents.awaitingDispatch"),
+                tone: "muted",
+                ariaLabel: t("multiAgents.waitingForTasks"),
+              },
+            ]
+        : visibleTasks.map((task) => {
+            const member = run.config.members.find((item) => item.id === task.memberId);
+            const displayStatus = resolveMultiAgentsTaskDisplayStatus(
+              run.status,
+              task.status,
+              task.busyState,
+            );
+            const tone = statusTone(displayStatus);
+            const isCur = Boolean(currentThreadId && task.threadId === currentThreadId);
+            const memberName = member?.name ?? task.memberId;
+            return {
+              kind: "task",
+              task,
+              member,
+              label: memberName,
+              sub: task.title || t(`multiAgents.status.${displayStatus}`),
+              tone,
+              displayStatus,
+              isCur,
+              key: `${run.id}:task:${task.id}`,
+              ariaLabel: `${memberName}: ${task.title} · ${t(`multiAgents.status.${displayStatus}`)}`,
+            };
+          });
+
+  const W = wide ? 820 : 260;
+  const lx = wide ? 24 : 10;
+  const lw = wide ? 160 : 34;
+  const mx = wide ? 276 : 76;
+  const mw = wide ? 268 : 114;
+  const rx = wide ? 636 : 220;
+  const rw = wide ? 160 : 30;
+  const nodeH = wide ? 66 : 34;
+  const gap = wide ? 16 : 9;
+  const padY = wide ? 30 : 12;
+  const n = Math.max(items.length, 1);
+  const totalH = Math.max(wide ? 240 : 88, n * nodeH + (n - 1) * gap + padY * 2);
+  const cy = totalH / 2;
+  const hubH = wide ? 68 : 34;
+  const gateH = wide ? 68 : 30;
+  const startY = (totalH - (n * nodeH + (n - 1) * gap)) / 2;
+
+  const gateTone: CanvasVisualTone =
+    run.status === "completed"
+      ? "success"
+      : run.status === "awaiting_review"
+        ? "warning"
+        : run.status === "stopping" || run.status === "interrupted"
+          ? "danger"
+          : "muted";
+  const gateStroke =
+    gateTone === "success"
+      ? "var(--success)"
+      : gateTone === "warning"
+        ? "var(--warning, #d97706)"
+        : gateTone === "danger"
+          ? "var(--danger)"
+          : "var(--text-muted)";
+
+  const hubKey = `${run.id}:hub`;
+  const gateKey = `${run.id}:gate`;
+  const mainSessionLabel = sourceTitle
+    ? t("multiAgents.openMainSessionNamed", { title: sourceTitle })
+    : t("multiAgents.openMainSession");
+
+  const makeTarget = (
+    el: EventTarget & Element,
+    key: string,
+    kind: PopoverTarget["kind"],
+    taskId?: string,
+  ): PopoverTarget => {
+    const rect = el.getBoundingClientRect();
+    return {
+      key,
+      runId: run.id,
+      kind,
+      ...(taskId ? { taskId } : {}),
+      rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+    };
+  };
+
+  return (
+    <svg
+      className={wide ? "multi-agents-canvas-svg is-wide" : "multi-agents-canvas-svg"}
+      viewBox={`0 0 ${W} ${totalH}`}
+      role="group"
+      aria-label={`${run.config.name} ${t("multiAgents.workflowCanvas")}`}
+    >
+      {/* Edges */}
+      {items.map((item, index) => {
+        const y = startY + index * (nodeH + gap);
+        const my = y + nodeH / 2;
+        const leftMid = (lx + lw + mx) / 2;
+        const rightMid = (mx + mw + rx) / 2;
+        const mergeTone: CanvasVisualTone =
+          item.tone === "success" ? "success" : item.tone === "danger" ? "danger" : "muted";
+        return (
+          <g key={`edges-${item.key ?? index}`}>
+            <path
+              className="multi-agents-canvas-edge"
+              data-tone={item.tone}
+              d={`M ${lx + lw} ${cy} C ${leftMid} ${cy}, ${leftMid} ${my}, ${mx} ${my}`}
+            />
+            <path
+              className="multi-agents-canvas-edge"
+              data-tone={mergeTone}
+              d={`M ${mx + mw} ${my} C ${rightMid} ${my}, ${rightMid} ${cy}, ${rx} ${cy}`}
+            />
+          </g>
+        );
+      })}
+
+      {/* Hub (Home) node */}
+      <g
+        className={`multi-agents-canvas-node${!isMemberView ? " is-current" : ""}${pinnedKey === hubKey ? " is-hot" : ""}`}
+        role="button"
+        tabIndex={0}
+        aria-label={isMemberView ? mainSessionLabel : t("multiAgents.mainCoordinator")}
+        onPointerEnter={(event) => onHover(makeTarget(event.currentTarget, hubKey, "hub"))}
+        onPointerLeave={onLeave}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (isMemberView && onNavigate) onNavigate(run.sourceThreadId);
+          else onPin(makeTarget(event.currentTarget, hubKey, "hub"));
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          if (isMemberView && onNavigate) onNavigate(run.sourceThreadId);
+          else onPin(makeTarget(event.currentTarget, hubKey, "hub"));
+        }}
+      >
+        <rect
+          className="multi-agents-canvas-node-rect"
+          x={lx}
+          y={cy - hubH / 2}
+          width={lw}
+          height={hubH}
+          rx={wide ? 13 : 9}
+        />
+        {wide ? (
+          <>
+            <svg
+              x={lx + 14}
+              y={cy - hubH / 2 + 15}
+              width={14}
+              height={14}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--accent-text, var(--accent))"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M3 10.5 12 3l9 7.5" />
+              <path d="M5.5 9.5V20a1 1 0 0 0 1 1H10v-5.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V21h3.5a1 1 0 0 0 1-1V9.5" />
+            </svg>
+            <text
+              x={lx + 33}
+              y={cy - hubH / 2 + 26}
+              fontSize={10.5}
+              fontWeight={600}
+              fill="var(--accent-text, var(--accent))"
+            >
+              {isMemberView ? t("multiAgents.openMainSession") : t("multiAgents.mainCoordinator")}
+            </text>
+            <text
+              className="multi-agents-canvas-node-title"
+              x={lx + 14}
+              y={cy - hubH / 2 + 47}
+              fontSize={12}
+              fontWeight={600}
+            >
+              {truncateText(sourceTitle || run.config.name, 11)}
+            </text>
+          </>
+        ) : (
+          <svg
+            x={lx + lw / 2 - 7}
+            y={cy - 7}
+            width={14}
+            height={14}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke={isMemberView ? "var(--text-primary)" : "var(--accent-text, var(--accent))"}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 10.5 12 3l9 7.5" />
+            <path d="M5.5 9.5V20a1 1 0 0 0 1 1H10v-5.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V21h3.5a1 1 0 0 0 1-1V9.5" />
+          </svg>
+        )}
+      </g>
+
+      {/* Center parallel task / pool nodes */}
+      {items.map((item, index) => {
+        const y = startY + index * (nodeH + gap);
+        const dotColor = statusDotColor(item.tone);
+        const interactive = item.kind === "task";
+        return (
+          <g
+            key={item.key ?? `static-${index}`}
+            className={`multi-agents-canvas-node${item.isCur ? " is-current" : ""}${item.key && pinnedKey === item.key ? " is-hot" : ""}`}
+            data-tone={item.tone}
+            role={interactive ? "button" : undefined}
+            tabIndex={interactive ? 0 : undefined}
+            aria-label={item.ariaLabel}
+            transform={`translate(${mx}, ${y})`}
+            onPointerEnter={
+              interactive ? (event) => onHover(makeTarget(event.currentTarget, item.key, "task", item.task.id)) : undefined
+            }
+            onPointerLeave={interactive ? onLeave : undefined}
+            onClick={
+              interactive
+                ? (event) => {
+                    event.stopPropagation();
+                    onPin(makeTarget(event.currentTarget, item.key, "task", item.task.id));
+                  }
+                : undefined
+            }
+            onKeyDown={
+              interactive
+                ? (event) => {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    onPin(makeTarget(event.currentTarget, item.key, "task", item.task.id));
+                  }
+                : undefined
+            }
+          >
+            <rect className="multi-agents-canvas-node-rect" width={mw} height={nodeH} rx={wide ? 12 : 8} />
+            {wide ? (
+              <>
+                <circle cx={16} cy={24} r={4} fill={dotColor} />
+                <text className="multi-agents-canvas-node-title" x={27} y={28} fontSize={12} fontWeight={600}>
+                  {truncateText(
+                    item.kind === "task" ? `${item.label} · ${item.sub}` : item.label,
+                    20,
+                  )}
+                </text>
+                <text className="multi-agents-canvas-node-sub" x={14} y={48} fontSize={10.5}>
+                  {truncateText(
+                    item.kind === "task"
+                      ? [
+                          t(`multiAgents.status.${item.displayStatus}`),
+                          ...(item.isCur ? [t("multiAgents.currentSession")] : []),
+                          ...(item.task.resultCommit ? [item.task.resultCommit] : []),
+                          ...(item.task.branchName ? [item.task.branchName] : []),
+                        ].join(" · ")
+                      : item.sub,
+                    34,
+                  )}
+                </text>
+              </>
+            ) : (
+              <>
+                <circle cx={11} cy={nodeH / 2} r={3.2} fill={dotColor} />
+                <text className="multi-agents-canvas-node-title" x={20} y={nodeH / 2 - 2} fontSize={9.5} fontWeight={600}>
+                  {truncateText(item.label, 9)}
+                </text>
+                <text className="multi-agents-canvas-node-sub" x={20} y={nodeH / 2 + 9} fontSize={8}>
+                  {truncateText(item.sub, 10)}
+                </text>
+              </>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Convergence gate node */}
+      <g
+        className={`multi-agents-canvas-node multi-agents-canvas-gate${pinnedKey === gateKey ? " is-hot" : ""}`}
+        data-tone={gateTone}
+        role="button"
+        tabIndex={0}
+        aria-label={`${t("multiAgents.convergenceGate")} · ${t(`multiAgents.status.${run.status}`)}`}
+        onPointerEnter={(event) => onHover(makeTarget(event.currentTarget, gateKey, "gate"))}
+        onPointerLeave={onLeave}
+        onClick={(event) => {
+          event.stopPropagation();
+          onPin(makeTarget(event.currentTarget, gateKey, "gate"));
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          onPin(makeTarget(event.currentTarget, gateKey, "gate"));
+        }}
+      >
+        <rect
+          className="multi-agents-canvas-gate-rect"
+          x={rx}
+          y={cy - gateH / 2}
+          width={rw}
+          height={gateH}
+          rx={wide ? 13 : 9}
+        />
+        {wide ? (
+          <>
+            <text x={rx + 16} y={cy - gateH / 2 + 26} fontSize={10.5} fontWeight={600} fill={gateStroke}>
+              {t("multiAgents.convergenceGate")}
+            </text>
+            <text className="multi-agents-canvas-node-title" x={rx + 16} y={cy - gateH / 2 + 47} fontSize={12} fontWeight={600}>
+              {t(`multiAgents.status.${run.status}`)}
+            </text>
+          </>
+        ) : run.status === "stopping" || run.status === "interrupted" ? (
+          <>
+            <path d={`M${rx + rw / 2} ${cy - 4.5}v5`} stroke={gateStroke} strokeWidth={1.9} strokeLinecap="round" />
+            <circle cx={rx + rw / 2} cy={cy + 3.8} r={1.1} fill={gateStroke} />
+          </>
+        ) : run.status === "cancelled" ? (
+          <path d={`M${rx + rw / 2 - 4} ${cy}h8`} stroke={gateStroke} strokeWidth={1.9} strokeLinecap="round" />
+        ) : (
+          <path
+            d={`M${rx + rw / 2 - 4.2} ${cy + 0.3}l2.9 2.9 5.5-5.8`}
+            fill="none"
+            stroke={gateStroke}
+            strokeWidth={1.9}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+      </g>
+    </svg>
+  );
+}
+
+function MultiAgentsPopover({
+  target,
+  run,
+  currentThreadId,
+  sourceTitle,
+  accountNames,
+  onNavigate,
+  onMouseEnter,
+  onMouseLeave,
+  onClose,
+}: {
+  target: PopoverTarget;
+  run: MultiAgentsRun;
+  currentThreadId?: string | undefined;
+  sourceTitle?: string | undefined;
+  accountNames: Record<string, string>;
+  onNavigate?: ((id: string) => void) | undefined;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const popRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({
+    left: target.rect.right + 10,
+    top: target.rect.top - 8,
+  });
+
+  useLayoutEffect(() => {
+    const el = popRef.current;
+    if (!el || typeof window === "undefined") return;
+    const width = el.offsetWidth || 284;
+    const height = el.offsetHeight || 180;
+    let left = target.rect.right + 10;
+    if (left + width > window.innerWidth - 12) left = Math.max(12, target.rect.left - width - 10);
+    let top = target.rect.top - 8;
+    if (top + height > window.innerHeight - 12) top = Math.max(12, window.innerHeight - height - 12);
+    setPos({ left, top });
+  }, [target]);
+
+  const sum = summarizeMultiAgentsTasks(run);
+  const isMemberView = Boolean(currentThreadId && currentThreadId !== run.sourceThreadId);
+  const mainSessionLabel = sourceTitle
+    ? t("multiAgents.openMainSessionNamed", { title: sourceTitle })
+    : t("multiAgents.openMainSession");
+
+  const task = target.kind === "task" ? run.tasks.find((item) => item.id === target.taskId) : undefined;
+  const member = task ? run.config.members.find((item) => item.id === task.memberId) : undefined;
+  const model = task ? (task.model ?? member?.runtimeConfig.orchestrationSelection?.mainModel) : undefined;
+  const displayStatus = task
+    ? resolveMultiAgentsTaskDisplayStatus(run.status, task.status, task.busyState)
+    : undefined;
+  const isCurrentTask = Boolean(task && currentThreadId && task.threadId === currentThreadId);
+  const integrated = Boolean(task?.integratedCommit && task.integratedCommit === task.resultCommit);
+  const modelId = model?.modelId ?? member?.runtimeConfig.antigravityModelId ?? member?.runtimeConfig.grokModelId;
+  const accountId = model?.accountId;
+  const accountDisplay = accountId ? accountNames[accountId] : undefined;
+
+  return createPortal(
+    <div
+      ref={popRef}
+      className="multi-agents-popover"
+      role="dialog"
+      style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+      onPointerEnter={onMouseEnter}
+      onPointerLeave={onMouseLeave}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {target.kind === "head" || target.kind === "hub" ? (
+        <>
+          <div className="multi-agents-pop-head">
+            <div className="multi-agents-pop-title">
+              {run.config.name}
+              {sourceTitle ? ` · ${sourceTitle}` : ""}
+            </div>
+            <StatusBadge status={run.status} />
+          </div>
+          <dl className="multi-agents-pop-kv">
+            <dt>{t("multiAgents.executionMode")}</dt>
+            <dd>
+              {run.config.mode === "sessions"
+                ? t("multiAgents.sessionSummary", {
+                    members: run.config.members.length,
+                    limit: run.config.maxConcurrency,
+                  })
+                : t("multiAgents.nativeSummary", {
+                    members: run.config.agentKeys.length,
+                    limit: run.config.maxConcurrency,
+                  })}
+            </dd>
+            <dt>{t("multiAgents.memberTaskProgress")}</dt>
+            <dd>
+              {t("multiAgents.taskProgress", { completed: sum.completed, total: sum.total })}
+              {sum.cancelled > 0 ? ` (${t("multiAgents.reassignedCount", { count: sum.cancelled })})` : ""}
+            </dd>
+          </dl>
+          {run.message && <p className="multi-agents-pop-note">{run.message}</p>}
+          {run.status === "planning" && (
+            <p className="multi-agents-pop-note">{t("multiAgents.waitingForTasks")}</p>
+          )}
+          {run.config.mode === "subagents" && (
+            <p className="multi-agents-pop-note">
+              {t("multiAgents.nativeProgress", { members: run.config.agentKeys.join(", ") })}
+            </p>
+          )}
+          {isMemberView && onNavigate && (
+            <div className="multi-agents-pop-foot">
+              <button
+                type="button"
+                className="multi-agents-pop-action"
+                onClick={() => {
+                  onClose();
+                  onNavigate(run.sourceThreadId);
+                }}
+              >
+                <ArrowLeft size={11} aria-hidden />
+                {mainSessionLabel}
+              </button>
+            </div>
+          )}
+        </>
+      ) : target.kind === "gate" ? (
+        <>
+          <div className="multi-agents-pop-head">
+            <div className="multi-agents-pop-title">{t("multiAgents.convergenceGate")}</div>
+            <StatusBadge status={run.status} />
+          </div>
+          {run.review && (
+            <p className="multi-agents-pop-note is-success">
+              {t("multiAgents.review")}
+              {run.review}
+            </p>
+          )}
+          {Boolean(run.stop?.failures.length) && (
+            <p className="multi-agents-pop-note is-danger">
+              {run.stop!.failures.map((item) => `${item.threadId}: ${item.message}`).join("\n")}
+            </p>
+          )}
+          {!run.review && !run.stop?.failures.length && (
+            <p className="multi-agents-pop-note">
+              {t("multiAgents.taskProgress", { completed: sum.completed, total: sum.total })}
+            </p>
+          )}
+        </>
+      ) : task && displayStatus ? (
+        <>
+          <div className="multi-agents-pop-head">
+            <div className="multi-agents-pop-title">{task.title}</div>
+            <StatusBadge status={displayStatus} />
+          </div>
+          <dl className="multi-agents-pop-kv">
+            <dt>{t("multiAgents.member")}</dt>
+            <dd>
+              {member?.name ?? task.memberId}
+              {member?.recommendedAccounts ? ` · ${model?.providerId === "openai" ? "Codex" : model?.providerId === "antigravity" ? "Antigravity" : model?.providerId === "grok" ? "Grok" : t("multiAgents.autoSelectAccount")}` :
+                member ? ` · ${harnessLabels[memberHarness(member)]}` : ""}
+              {` · ${t("multiAgents.attempt", { attempt: task.attempt })}`}
+            </dd>
+            {modelId && (
+              <>
+                <dt>{t("multiAgents.modelLabel")}</dt>
+                <dd>
+                  {!member?.recommendedAccounts && member?.coreKind !== "acp" && model?.providerId ? `${providerLabel(model.providerId)} · ` : ""}
+                  {modelId}
+                </dd>
+              </>
+            )}
+            {accountId && (
+              <>
+                <dt>{t("multiAgents.accountLabel")}</dt>
+                <dd title={accountId}>
+                  {accountDisplay ? (
+                    <>
+                      <span>{accountDisplay}</span>
+                      <code className="multi-agents-pop-id">{accountId}</code>
+                    </>
+                  ) : (
+                    <code>{accountId}</code>
+                  )}
+                </dd>
+              </>
+            )}
+            {task.branchName && (
+              <>
+                <dt>{t("multiAgents.branch")}</dt>
+                <dd>
+                  <code>{task.branchName}</code>
+                </dd>
+              </>
+            )}
+            {task.resultCommit && (
+              <>
+                <dt>{t("multiAgents.commitLabel")}</dt>
+                <dd>
+                  <code>{task.resultCommit}</code>{" "}
+                  {integrated ? (
+                    <span className="multi-agents-integrated">
+                      <CircleCheck size={11} aria-hidden />
+                      {task.integrationResolution
+                        ? t("multiAgents.manuallyIntegrated")
+                        : t("multiAgents.integrated")}
+                    </span>
+                  ) : (
+                    <span className="multi-agents-pop-muted">{t("multiAgents.awaitingMerge")}</span>
+                  )}
+                </dd>
+              </>
+            )}
+          </dl>
+          {task.dependsOn.length > 0 && (
+            <p className="multi-agents-pop-note">
+              {t("multiAgents.dependencies")}
+              {task.dependsOn.join("、")}
+            </p>
+          )}
+          {task.error && (
+            <p className={displayStatus === "awaiting_plan" ? "multi-agents-pop-note is-warning" : "multi-agents-pop-note is-danger"}>
+              {task.error}
+            </p>
+          )}
+          {task.integrationError && (
+            <p className="multi-agents-pop-note is-danger">
+              {t("multiAgents.integrationConflict")}
+              {task.integrationError}
+            </p>
+          )}
+          {task.integrationResolution && (
+            <p className="multi-agents-pop-note">
+              {t("multiAgents.manualIntegration")}
+              {task.integrationResolution.review}
+            </p>
+          )}
+          {task.result && <p className="multi-agents-pop-note is-success">{task.result}</p>}
+          {(task.instructions || task.scope.length > 0 || task.acceptance) && (
+            <details className="multi-agents-pop-details">
+              <summary>
+                <ChevronRight size={11} aria-hidden />
+                {t("multiAgents.taskAndAcceptanceCriteria")}
+              </summary>
+              <div>
+                {task.instructions && <p>{task.instructions}</p>}
+                {task.scope.length > 0 && (
+                  <p>
+                    {t("multiAgents.scope")}
+                    {task.scope.join("、")}
+                  </p>
+                )}
+                {task.acceptance && (
+                  <p>
+                    {t("multiAgents.review")}
+                    {task.acceptance}
+                  </p>
+                )}
+              </div>
+            </details>
+          )}
+          {Boolean(task.history?.length) && (
+            <details className="multi-agents-pop-details">
+              <summary>
+                <ChevronRight size={11} aria-hidden />
+                {t("multiAgents.previousAttempts", { total: task.history!.length })}
+              </summary>
+              <div>
+                {task.history!.map((attempt, index) => (
+                  <p key={index}>
+                    {t("multiAgents.attempt", { attempt: attempt.attempt })} · {t(`multiAgents.status.${attempt.status}`)}
+                    {(attempt.error || attempt.result) && (
+                      <>
+                        <br />
+                        {attempt.error || attempt.result}
+                      </>
+                    )}
+                  </p>
+                ))}
+              </div>
+            </details>
+          )}
+          <div className="multi-agents-pop-foot">
+            <span>{isCurrentTask ? t("multiAgents.currentSession") : task.id}</span>
+            {task.threadId && onNavigate && !isCurrentTask && (
+              <button
+                type="button"
+                className="multi-agents-pop-action"
+                aria-label={t("multiAgents.openNamedSession", { name: member?.name ?? t("multiAgents.member") })}
+                onClick={() => {
+                  onClose();
+                  onNavigate(task.threadId!);
+                }}
+              >
+                {t("multiAgents.openMemberSession")}
+                <ArrowUpRight size={11} aria-hidden />
+              </button>
+            )}
+          </div>
+        </>
+      ) : null}
+    </div>,
+    document.body,
   );
 }
 
@@ -715,7 +1640,58 @@ export function MultiAgentsRunPanel({
   const { t } = useTranslation();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showCancelledByRun, setShowCancelledByRun] = useState<Record<string, boolean>>({});
+  const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
+  const [hoveredTarget, setHoveredTarget] = useState<PopoverTarget | null>(null);
+  const [pinnedTarget, setPinnedTarget] = useState<PopoverTarget | null>(null);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const accountNames = useMultiAgentsAccountNames(runs.length > 0);
+
+  useEffect(() => {
+    if (!pinnedTarget && !expandedRunId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPinnedTarget(null);
+        setHoveredTarget(null);
+        setExpandedRunId(null);
+      }
+    };
+    const onDocClick = () => {
+      setPinnedTarget(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("click", onDocClick);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("click", onDocClick);
+    };
+  }, [pinnedTarget, expandedRunId]);
+
+  useEffect(() => () => {
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+  }, []);
+
   if (!runs.length && !loadError) return null;
+
+  const scheduleHide = () => {
+    if (pinnedTarget) return;
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = setTimeout(() => setHoveredTarget(null), 130);
+  };
+  const cancelHide = () => {
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+  };
+  const handleHover = (target: PopoverTarget) => {
+    if (pinnedTarget) return;
+    cancelHide();
+    setHoveredTarget(target);
+  };
+  const handlePin = (target: PopoverTarget) => {
+    cancelHide();
+    setPinnedTarget((prev) => (prev?.key === target.key ? null : target));
+    setHoveredTarget(null);
+  };
+
   const control = async (id: string, action: "pause" | "resume" | "stop") => {
     setBusy(true);
     setError("");
@@ -727,11 +1703,17 @@ export function MultiAgentsRunPanel({
       setBusy(false);
     }
   };
+
+  const activeTarget = pinnedTarget ?? hoveredTarget;
+  const activeRun = activeTarget ? runs.find((run) => run.id === activeTarget.runId) : undefined;
+  const expandedRun = expandedRunId ? runs.find((run) => run.id === expandedRunId) : undefined;
+
   return (
     <div className="multi-agents-runs">
       {loadError && (
         <p role="alert" className="multi-agents-notice is-error">
-          {t("multiAgents.unableToLoadMultiAgentsStatus")}{loadError}
+          {t("multiAgents.unableToLoadMultiAgentsStatus")}
+          {loadError}
         </p>
       )}
       {error && (
@@ -740,233 +1722,231 @@ export function MultiAgentsRunPanel({
         </p>
       )}
       {runs.map((run) => {
-        const succeeded = run.tasks.filter((task) => task.status === "succeeded").length;
+        const taskSummary = summarizeMultiAgentsTasks(run);
         const isMemberView = Boolean(currentThreadId && currentThreadId !== run.sourceThreadId);
         const sourceTitle = sourceThreadTitles?.[run.sourceThreadId]?.trim();
-        const mainSessionLabel = sourceTitle
-          ? t("multiAgents.openMainSessionNamed", { title: sourceTitle })
-          : t("multiAgents.openMainSession");
+        const showCancelled = Boolean(showCancelledByRun[run.id]);
+        const activeCount = run.tasks.length - taskSummary.cancelled;
+        const headTone: CanvasVisualTone =
+          taskSummary.needsAttention && run.status === "running" ? "danger" : statusTone(run.status);
+        const headKey = `${run.id}:head`;
+
         return (
           <details
             key={run.id}
             className="multi-agents-run"
             open={isMemberView || (run.status !== "completed" && run.status !== "cancelled")}
           >
-            <summary className="multi-agents-run-summary">
+            <summary
+              className="multi-agents-run-summary"
+              onPointerEnter={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                handleHover({
+                  key: headKey,
+                  runId: run.id,
+                  kind: "head",
+                  rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+                });
+              }}
+              onPointerLeave={scheduleHide}
+            >
               <div className="multi-agents-run-summary-top">
-                <UsersRound size={15} className="multi-agents-run-icon" aria-hidden />
+                <span className="multi-agents-head-dot" data-tone={headTone} aria-hidden />
                 <strong className="multi-agents-run-title" title={run.config.name}>
                   {run.config.name}
                 </strong>
-                <ChevronRight size={14} className="multi-agents-run-chevron" aria-hidden />
-              </div>
-              <div className="multi-agents-run-summary-meta">
-                <StatusBadge status={run.status} />
-                <small className="multi-agents-run-subtitle">
-                  {run.plan
-                    ? t("multiAgents.planVersion", { version: run.plan.version ?? 1 })
-                    : t("multiAgents.agentRequest")}
-                </small>
+                {taskSummary.total > 0 && (
+                  <span
+                    className="multi-agents-head-ratio"
+                    aria-label={t("multiAgents.taskProgress", {
+                      completed: taskSummary.completed,
+                      total: taskSummary.total,
+                    })}
+                  >
+                    {taskSummary.completed}/{taskSummary.total}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="multi-agents-head-icon-btn"
+                  title={t("multiAgents.expandCanvas")}
+                  aria-label={t("multiAgents.expandCanvas")}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setExpandedRunId(run.id);
+                    setPinnedTarget(null);
+                    setHoveredTarget(null);
+                  }}
+                >
+                  <Maximize2 size={11} aria-hidden />
+                </button>
+                <ChevronRight size={13} className="multi-agents-run-chevron" aria-hidden />
               </div>
             </summary>
-            <div className="multi-agents-run-body">
-              {isMemberView && onNavigate && (
-                <div className="multi-agents-source-row">
-                  <SettingsButton
-                    variant="ghost"
-                    className="multi-agents-open-main"
-                    title={mainSessionLabel}
-                    aria-label={mainSessionLabel}
-                    onClick={() => onNavigate(run.sourceThreadId)}
-                  >
-                    <ArrowLeft size={13} className="multi-agents-open-main-back" aria-hidden />
-                    <span className="multi-agents-open-main-label">
-                      <span className="multi-agents-open-main-kicker">{t("multiAgents.openMainSession")}</span>
-                      {sourceTitle ? (
-                        <span className="multi-agents-open-main-title">{sourceTitle}</span>
-                      ) : null}
-                    </span>
-                    <ArrowUpRight size={13} className="multi-agents-open-main-arrow" aria-hidden />
-                  </SettingsButton>
-                </div>
-              )}
-              {run.tasks.length > 0 && (
-                <div className="multi-agents-progress">
-                  <span>
-                    {t("multiAgents.taskProgress", { completed: succeeded, total: run.tasks.length })}
-                  </span>
-                  <div
-                    role="progressbar"
-                    aria-label={t("multiAgents.memberTaskProgress")}
-                    aria-valuemin={0}
-                    aria-valuemax={run.tasks.length}
-                    aria-valuenow={succeeded}
-                  >
-                    <span style={{ width: `${(100 * succeeded) / run.tasks.length}%` }} />
-                  </div>
-                </div>
-              )}
-              {run.message && (
-                <p role="status" className="multi-agents-run-message">
-                  {run.message}
-                </p>
-              )}
-              {run.status === "planning" && (
-                <p className="multi-agents-run-message">{t("multiAgents.waitingForTasks")}</p>
-              )}
-              {run.config.mode === "subagents" && (
-                <p className="multi-agents-run-message">
-                  {t("multiAgents.nativeProgress", { members: run.config.agentKeys.join(", ") })}
-                </p>
-              )}
-              {run.tasks.length > 0 && (
-                <div className="multi-agents-tasks">
-                  {run.tasks.map((task) => {
-                    const member = run.config.members.find((member) => member.id === task.memberId);
-                    const model = task.model ?? member?.runtimeConfig.orchestrationSelection?.mainModel;
-                    const integrated = task.integratedCommit && task.integratedCommit === task.resultCommit;
-                    const isCurrentTask = Boolean(currentThreadId && task.threadId === currentThreadId);
-                    return (
-                      <section
-                        className={isCurrentTask ? "multi-agents-task is-current" : "multi-agents-task"}
-                        key={task.id}
-                      >
-                        <div className="multi-agents-task-heading">
-                          {member && (
-                            <img src={`./agent-icons/${harnessIcons[member.coreKind]}`} alt="" aria-hidden />
-                          )}
-                          <strong>{task.title}</strong>
-                          {task.threadId && onNavigate && !isCurrentTask && (
-                            <SettingsButton
-                              variant="ghost"
-                              className="multi-agents-open-thread"
-                              title={t("multiAgents.openMemberSession")}
-                              aria-label={t("multiAgents.openNamedSession", { name: member?.name ?? t("multiAgents.member") })}
-                              onClick={() => onNavigate(task.threadId!)}
-                            >
-                              <ArrowUpRight size={14} aria-hidden />
-                            </SettingsButton>
-                          )}
-                        </div>
-                        <div className="multi-agents-task-meta">
-                          <StatusBadge status={resolveMultiAgentsTaskDisplayStatus(run.status, task.status)} />
-                          {isCurrentTask && (
-                            <span className="multi-agents-current-session">{t("multiAgents.currentSession")}</span>
-                          )}
-                          {member?.name && <span>{member.name}</span>}
-                          {member && <span>{harnessLabels[member.coreKind]}</span>}
-                          <span>{t("multiAgents.attempt", { attempt: task.attempt })}</span>
-                          {integrated && (
-                            <span className="multi-agents-integrated">
-                              <CircleCheck size={12} aria-hidden />
-                              {task.integrationResolution ? t("multiAgents.manuallyIntegrated") : t("multiAgents.integrated")}
-                            </span>
-                          )}
-                        </div>
-                        {model && (
-                          <p className="multi-agents-task-model">
-                            {providerLabel(model.providerId)} · {model.modelId}
-                            {model.accountId ? t("multiAgents.account", { id: model.accountId }) : ""}
-                          </p>
-                        )}
-                        {task.dependsOn.length > 0 && (
-                          <p className="multi-agents-task-model">{t("multiAgents.dependencies")}{task.dependsOn.join("、")}</p>
-                        )}
-                        {task.error && <p className="multi-agents-notice is-error">{task.error}</p>}
-                        {task.integrationError && (
-                          <p className="multi-agents-notice is-error">{t("multiAgents.integrationConflict")}{task.integrationError}</p>
-                        )}
-                        {task.integrationResolution && (
-                          <p className="multi-agents-task-model">
-                            {t("multiAgents.manualIntegration")}{task.integrationResolution.review}
-                          </p>
-                        )}
-                        <div className="multi-agents-task-details">
-                          <details>
-                            <summary>
-                              <ChevronRight size={12} aria-hidden />
-                              {t("multiAgents.taskAndAcceptanceCriteria")}
-                            </summary>
-                            <div>
-                              <p>{task.instructions}</p>
-                              <p>{t("multiAgents.scope")}{task.scope.join("、")}</p>
-                              <p>{t("multiAgents.review")}{task.acceptance}</p>
-                            </div>
-                          </details>
-                          {Boolean(task.history?.length) && (
-                            <details>
-                              <summary>
-                                <ChevronRight size={12} aria-hidden />
-                                {t("multiAgents.previousAttempts", { total: task.history!.length })}
-                              </summary>
-                              <div>
-                                {task.history!.map((attempt, index) => (
-                                  <p key={index}>
-                                    {t("multiAgents.attempt", { attempt: attempt.attempt })} · {t(`multiAgents.status.${attempt.status}`)}
-                                    <br />
-                                    {attempt.error || attempt.result}
-                                  </p>
-                                ))}
-                              </div>
-                            </details>
-                          )}
-                          {task.result && (
-                            <details>
-                              <summary>
-                                <ChevronRight size={12} aria-hidden />
-                                {t("multiAgents.executionResults")}
-                              </summary>
-                              <pre>{task.result}</pre>
-                            </details>
-                          )}
-                        </div>
-                      </section>
-                    );
-                  })}
-                </div>
-              )}
-              {run.review && (
-                <p className="multi-agents-run-review">
-                  <CircleCheck size={15} aria-hidden />
-                  <span>{t("multiAgents.review")}{run.review}</span>
-                </p>
-              )}
+
+            {Boolean(run.stop?.failures.length) && (
+              <p
+                role="alert"
+                className="multi-agents-canvas-alert"
+                onPointerEnter={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  handleHover({
+                    key: `${run.id}:gate`,
+                    runId: run.id,
+                    kind: "gate",
+                    rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+                  });
+                }}
+                onPointerLeave={scheduleHide}
+              >
+                {run.stop!.failures.map((item) => item.message).join("；")}
+              </p>
+            )}
+
+            <div className="multi-agents-canvas-stage">
+              <MultiAgentsWorkflowCanvas
+                run={run}
+                currentThreadId={currentThreadId}
+                sourceTitle={sourceTitle}
+                showCancelled={showCancelled}
+                pinnedKey={pinnedTarget?.key}
+                onNavigate={onNavigate}
+                onHover={handleHover}
+                onLeave={scheduleHide}
+                onPin={handlePin}
+              />
             </div>
-            {!["completed", "cancelled"].includes(run.status) && (
+
+            {((taskSummary.cancelled > 0 && activeCount > 0) ||
+              !["completed", "cancelled"].includes(run.status)) && (
               <footer className="multi-agents-run-footer">
-                {run.status === "stopping" ? null : ["paused", "interrupted"].includes(run.status) ? (
-                  <SettingsButton
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => void control(run.id, "resume")}
+                {taskSummary.cancelled > 0 && activeCount > 0 && (
+                  <button
+                    type="button"
+                    className="multi-agents-reassigned-toggle"
+                    onClick={() =>
+                      setShowCancelledByRun((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
+                    }
                   >
-                    <Play size={13} aria-hidden />
-                    {t("multiAgents.resumeScheduling")}
-                  </SettingsButton>
-                ) : (
-                  <SettingsButton
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => void control(run.id, "pause")}
-                  >
-                    <Pause size={13} aria-hidden />
-                    {t("multiAgents.pauseDispatch")}
-                  </SettingsButton>
+                    {showCancelled
+                      ? t("multiAgents.hideReassigned")
+                      : t("multiAgents.reassignedCount", { count: taskSummary.cancelled })}
+                  </button>
                 )}
-                <SettingsButton
-                  variant="ghost"
-                  className="multi-agents-stop"
-                  disabled={busy}
-                  onClick={() => void control(run.id, "stop")}
-                >
-                  <Square size={12} aria-hidden />
-                  {t(run.status === "stopping" ? "multiAgents.retryStop" : "multiAgents.stopAll")}
-                </SettingsButton>
+                {!["completed", "cancelled"].includes(run.status) && (
+                  <div className="multi-agents-run-actions">
+                    {run.status === "stopping" ? null : ["paused", "interrupted"].includes(run.status) ? (
+                      <SettingsButton
+                        variant="ghost"
+                        disabled={busy}
+                        title={t("multiAgents.resumeScheduling")}
+                        onClick={() => void control(run.id, "resume")}
+                      >
+                        <Play size={11} aria-hidden />
+                        {t("multiAgents.resumeShort")}
+                      </SettingsButton>
+                    ) : (
+                      <SettingsButton
+                        variant="ghost"
+                        disabled={busy}
+                        title={t("multiAgents.pauseDispatch")}
+                        onClick={() => void control(run.id, "pause")}
+                      >
+                        <Pause size={11} aria-hidden />
+                        {t("multiAgents.pauseShort")}
+                      </SettingsButton>
+                    )}
+                    <SettingsButton
+                      variant="ghost"
+                      className="multi-agents-stop"
+                      disabled={busy}
+                      title={t(run.status === "stopping" ? "multiAgents.retryStop" : "multiAgents.stopAll")}
+                      onClick={() => void control(run.id, "stop")}
+                    >
+                      <Square size={10} aria-hidden />
+                      {t(run.status === "stopping" ? "multiAgents.retryStopShort" : "multiAgents.stopShort")}
+                    </SettingsButton>
+                  </div>
+                )}
               </footer>
             )}
           </details>
         );
       })}
+
+      {typeof document !== "undefined" && activeTarget && activeRun && (
+        <MultiAgentsPopover
+          target={activeTarget}
+          run={activeRun}
+          currentThreadId={currentThreadId}
+          sourceTitle={sourceThreadTitles?.[activeRun.sourceThreadId]?.trim()}
+          accountNames={accountNames}
+          onNavigate={onNavigate}
+          onMouseEnter={cancelHide}
+          onMouseLeave={scheduleHide}
+          onClose={() => {
+            setPinnedTarget(null);
+            setHoveredTarget(null);
+          }}
+        />
+      )}
+
+      {typeof document !== "undefined" &&
+        expandedRun &&
+        createPortal(
+          <div
+            className="multi-agents-canvas-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${expandedRun.config.name} ${t("multiAgents.workflowCanvas")}`}
+            onClick={() => {
+              setExpandedRunId(null);
+              setPinnedTarget(null);
+              setHoveredTarget(null);
+            }}
+          >
+            <div
+              className="multi-agents-canvas-modal"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <header className="multi-agents-canvas-modal-head">
+                <h3>
+                  <UsersRound size={15} aria-hidden />
+                  <span>{expandedRun.config.name}</span>
+                  <StatusBadge status={expandedRun.status} />
+                </h3>
+                <SettingsButton
+                  variant="ghost"
+                  aria-label={t("multiAgents.closeCanvas")}
+                  onClick={() => {
+                    setExpandedRunId(null);
+                    setPinnedTarget(null);
+                    setHoveredTarget(null);
+                  }}
+                >
+                  <X size={14} aria-hidden />
+                  {t("multiAgents.closeCanvas")}
+                </SettingsButton>
+              </header>
+              <div className="multi-agents-canvas-modal-body">
+                <MultiAgentsWorkflowCanvas
+                  run={expandedRun}
+                  currentThreadId={currentThreadId}
+                  sourceTitle={sourceThreadTitles?.[expandedRun.sourceThreadId]?.trim()}
+                  showCancelled
+                  wide
+                  pinnedKey={pinnedTarget?.key}
+                  onNavigate={onNavigate}
+                  onHover={handleHover}
+                  onLeave={scheduleHide}
+                  onPin={handlePin}
+                />
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

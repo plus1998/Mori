@@ -26,7 +26,7 @@ const usageSummary = {
 test("hides composer usage pills when ACP host UI features are hide", () => {
   const markup = renderLocalized(
     createElement(ComposerThreadUsagePills, {
-      threadId: "thr_cursor",
+      threadId: "thr_grok",
       threadStatus: "running",
       usageSummary,
       hostUiFeatures: { contextUsage: "hide", billing: "hide" },

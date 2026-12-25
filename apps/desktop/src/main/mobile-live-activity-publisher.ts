@@ -2,7 +2,7 @@ export type MobileActivityHarness =
   | "claude"
   | "codex"
   | "pi"
-  | "cursor"
+  | "grok"
   | "antigravity";
 
 export function resolveMobileActivityHarness(
@@ -15,9 +15,10 @@ export function resolveMobileActivityHarness(
     case "pi":
       return coreKind;
     case "cursor":
-      return "cursor";
+    case "grok":
+      return "grok";
     case "acp":
-      return acpAgentId === "antigravity" ? "antigravity" : "cursor";
+      return acpAgentId === "antigravity" ? "antigravity" : "grok";
     default:
       return undefined;
   }

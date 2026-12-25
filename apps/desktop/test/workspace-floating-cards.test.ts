@@ -76,11 +76,11 @@ test("agent orchestration is hidden when the snapshot only has the main agent", 
   expect(markup).not.toContain("智能体编排");
 });
 
-test("ACP Cursor agents roster is read-only (no switches)", () => {
+test("ACP Grok agents roster is read-only (no switches)", () => {
   const markup = renderToStaticMarkup(
     createElement(WorkspaceFloatingCards, {
       hasActiveThread: true,
-      cursorAgentsRoster: {
+      grokAgentsRoster: {
         builtins: ["explore"],
         agents: [
           {
@@ -89,23 +89,23 @@ test("ACP Cursor agents roster is read-only (no switches)", () => {
             readonly: true,
             isBackground: false,
             source: "project",
-            layout: "cursor",
-            filePath: "/repo/.cursor/agents/verifier.md",
+            layout: "grok",
+            filePath: "/repo/.grok/agents/verifier.md",
           },
         ],
       },
     }),
   );
 
-  expect(markup).toContain('aria-controls="workspace-cursor-agents-body"');
-  expect(markup).toContain('id="workspace-cursor-agents-body"');
+  expect(markup).toContain('aria-controls="workspace-grok-agents-body"');
+  expect(markup).toContain('id="workspace-grok-agents-body"');
   expect(markup).toContain("verifier");
   expect(markup).toContain("explore");
   expect(markup).toContain("只读");
   expect(markup).not.toContain('type="checkbox"');
 });
 
-test("ACP Cursor roster hides Eco fake subagent toggles even if labels are passed", () => {
+test("ACP Grok roster hides Eco fake subagent toggles even if labels are passed", () => {
   const markup = renderToStaticMarkup(
     createElement(WorkspaceFloatingCards, {
       hasActiveThread: true,
@@ -113,14 +113,14 @@ test("ACP Cursor roster hides Eco fake subagent toggles even if labels are passe
       subagentEnabled: { ...settings, coder: true },
       canEditComposerConfig: true,
       onToggleComposerSubagent: () => {},
-      cursorAgentsRoster: {
+      grokAgentsRoster: {
         builtins: ["explore"],
         agents: [],
       },
     }),
   );
 
-  expect(markup).toContain('aria-controls="workspace-cursor-agents-body"');
+  expect(markup).toContain('aria-controls="workspace-grok-agents-body"');
   expect(markup).not.toContain('aria-controls="workspace-agents-body"');
   expect(markup).not.toContain('type="checkbox"');
 });
@@ -138,7 +138,7 @@ test("Multi-Agents run status is rendered inside workspace cards", () => {
   expect(markup).toContain("读取 Multi-Agents 状态失败：offline");
 });
 
-test("Multi-Agents run card uses stacked summary rows and omits empty task container while planning", () => {
+test("Multi-Agents run card renders minimal header and dot-grid canvas while planning", () => {
   const markup = renderToStaticMarkup(
     createElement(WorkspaceFloatingCards, {
       multiAgentsRuns: [
@@ -164,10 +164,10 @@ test("Multi-Agents run card uses stacked summary rows and omits empty task conta
   );
 
   expect(markup).toContain("multi-agents-run-summary-top");
-  expect(markup).toContain("multi-agents-run-summary-meta");
+  expect(markup).toContain("multi-agents-canvas-svg");
   expect(markup).toContain("本地模型");
   expect(markup).toContain("待拆分");
-  expect(markup).toContain("等待主代理拆分任务，所选成员是可用成员池。");
+  expect(markup).toContain("待派发");
   expect(markup).not.toContain('class="multi-agents-tasks"');
 });
 

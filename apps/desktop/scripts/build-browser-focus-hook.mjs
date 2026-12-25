@@ -60,10 +60,19 @@ if (!profile) {
       const args = windowsFocusCompileArguments({ sources, cache, objectDir, output: temporaryLibrary });
       execFileSync("cl.exe", args, { env: compilerEnv, cwd: objectDir, stdio: "inherit" });
     } else {
-      const exports = ["install", "uninstall", "depth", "blocked", "allowed", "error"];
+      const exports = [
+        "browser_focus_install", "browser_focus_uninstall", "browser_focus_depth",
+        "browser_focus_blocked", "browser_focus_allowed", "browser_focus_error",
+        "browser_ua_brand_install", "browser_ua_brand_uninstall", "browser_ua_brand_error",
+        "browser_ua_brand_major_hits", "browser_ua_brand_full_hits",
+        "browser_preferred_langs_install", "browser_preferred_langs_uninstall",
+        "browser_preferred_langs_error",
+        "browser_notif_perm_install", "browser_notif_perm_uninstall",
+        "browser_notif_perm_error", "browser_notif_perm_hits",
+      ];
       execFileSync("xcrun", ["clang", "-std=c11", "-O2", "-arch", "arm64", "-mmacosx-version-min=13.0",
         "-dynamiclib", "-fvisibility=hidden", ...sources, "-I", cache, "-L", cache, "-lfrida-gum", "-lresolv", "-lm",
-        ...exports.map(name => `-Wl,-exported_symbol,_mori_browser_focus_${name}`),
+        ...exports.map(name => `-Wl,-exported_symbol,_mori_${name}`),
         "-Wl,-install_name,@rpath/libmori-browser-focus.dylib", "-o", temporaryLibrary], { stdio: "inherit" });
       execFileSync("codesign", ["--force", "--sign", "-", temporaryLibrary], { stdio: "inherit" });
     }

@@ -85,9 +85,9 @@ test("resolves canonical harness keys without fabricating unknown cores", () => 
   expect(resolveMobileActivityHarness("claude")).toBe("claude");
   expect(resolveMobileActivityHarness("codex")).toBe("codex");
   expect(resolveMobileActivityHarness("pi")).toBe("pi");
-  expect(resolveMobileActivityHarness("cursor")).toBe("cursor");
-  expect(resolveMobileActivityHarness("acp", "cursor")).toBe("cursor");
-  expect(resolveMobileActivityHarness("acp")).toBe("cursor");
+  expect(resolveMobileActivityHarness("cursor")).toBe("grok");
+  expect(resolveMobileActivityHarness("acp", "grok")).toBe("grok");
+  expect(resolveMobileActivityHarness("acp")).toBe("grok");
   expect(resolveMobileActivityHarness("acp", "antigravity")).toBe("antigravity");
   expect(resolveMobileActivityHarness(undefined)).toBeUndefined();
   expect(resolveMobileActivityHarness("other")).toBeUndefined();

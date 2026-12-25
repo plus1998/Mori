@@ -66,6 +66,7 @@ import {
   slimStreamEventMessage,
 } from "./sdk-stream-events.js";
 import { formatSkillActivityLabel, resolveSkillDisplayName } from "./skill-display";
+import { formatSdkApiRetryMessage } from "./runtime-activity-display.js";
 import { mergeStreamText } from "./stream-text";
 import { normalizeSdkSubagentType } from "./subagent-resume.js";
 import { SubagentRuntimeLimitController } from "./subagent-runtime-limit.js";
@@ -95,6 +96,7 @@ import {
   reviewerAgentPrompt,
 } from "./prompts/index.js";
 import {
+  claudeNativeRole,
   defaultSubagentAvailability,
   ecoSubagentKeyForRole,
   effectiveSubagentAvailability,
@@ -856,6 +858,11 @@ export type SdkToolPermissionDecision =
   | { behavior: "allow"; updatedInput?: Record<string, unknown> }
   | { behavior: "deny"; message: string; interrupt?: boolean };
 
+/** True when Claude Agent SDK 0.3.357+ threw a structured `SESSION_NOT_FOUND` error. */
+export function isClaudeSdkSessionNotFoundError(error: unknown): boolean {
+  return isRecord(error) && error.code === "SESSION_NOT_FOUND";
+}
+
 export async function deleteClaudeAgentSdkSession(input: {
   sessionId: string;
   dir?: string;
@@ -1123,17 +1130,17 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       : undefined;
     const availableDynamicDefinitions =
       dynamicAgents && phase.availability
-        ? filterAgentDefinitions(dynamicAgents.definitions, phase.availability)
+        ? filterAgentDefinitions(dynamicAgents.definitions, phase.availability, managedClaude)
         : dynamicAgents?.definitions;
     const scopedDefinitions = managedClaude
       ? Object.fromEntries(Object.entries(availableDynamicDefinitions ?? {}).filter(([key]) =>
-          managedRoleKeys.has(key) && exactManagedRoutes(key).length === 1))
+          managedRoleKeys.has(key) && exactManagedRoutes(claudeNativeRole(key)?.key ?? key).length === 1))
       : input.agentRegistry ? availableDynamicDefinitions : undefined;
     const requiredRole = managedGate?.requestedClaudeRoleKey;
     const dynamicDefinitions = scopedDefinitions || requiredRole
       ? applyClaudeSubagentCompactionWindows(scopedDefinitions ?? {}, input.routes, {
           ...(requiredRole && { requiredKey: sdkAgentKeyForOrchestrationAgent(requiredRole) }),
-          ...(managedClaude && { findRoleRoute: (key) => exactManagedRoutes(key)[0] }),
+          ...(managedClaude && { findRoleRoute: (key) => exactManagedRoutes(claudeNativeRole(key)?.key ?? key)[0] }),
           onUnavailable: (key, reason) =>
             this.options.onContextProbe?.("subagent_compaction_unavailable", { key, reason }),
         })
@@ -1189,7 +1196,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           };
         }
       : undefined;
-    const allowedSdkBuiltinAgentKeys = managedClaude ? [] : phase.planningPhase ? [SDK_PLAN_AGENT_KEY] : undefined;
+
     const approvedExitPlanToolUseId = !phase.planningPhase
       ? phase.approvedExitPlanToolUseId?.trim()
       : undefined;
@@ -1276,6 +1283,9 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     const dynamicAgentKeys = effectiveDynamicDefinitions ? Object.keys(effectiveDynamicDefinitions) : undefined;
     if (requiredRole && !dynamicAgentKeys?.includes(sdkAgentKeyForOrchestrationAgent(requiredRole)))
       throw new Error(`指定的 Claude 子代理 ${requiredRole} 未能建立本轮权限配置；未发送请求。`);
+    const allowedSdkBuiltinAgentKeys = managedClaude
+      ? dynamicAgentKeys?.filter(key => claudeNativeRole(key)) ?? []
+      : phase.planningPhase ? [SDK_PLAN_AGENT_KEY] : undefined;
     const sdkDisallowedTools = mergeSdkDisallowedTools(
       toolPermissions?.main.disallowed,
       input.sdkSession?.disallowedTools,
@@ -1460,6 +1470,8 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
         if (/^(?:CLAUDE_CODE_(?:SUBAGENT_MODEL|USE_(?:BEDROCK|FOUNDRY|VERTEX))|ANTHROPIC_(?:MODEL|DEFAULT_.*_MODEL|CUSTOM_HEADERS|.*_BASE_URL)|CLAUDE_CODE_API_KEY_HELPER.*)$/u.test(key))
           delete env[key];
       }
+      // Explore normally selects Haiku. Keep it on the authenticated parent alias.
+      if (allowedSdkBuiltinAgentKeys?.includes("Explore")) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = mainModel;
       if (managedNativeSessionId) env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = "1";
     }
     applyThinkingToQueryOptions(queryOptions, plannerRoute.thinkingEffort);
@@ -1480,7 +1492,11 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       queryOptions.mcpServersDelivery = "initialize";
     }
     if (effectiveDynamicDefinitions) {
-      queryOptions.agents = effectiveDynamicDefinitions;
+      // Native entries only supply host permissions. Registering them as custom
+      // definitions would shadow the SDK's prompts and behavior.
+      queryOptions.agents = managedClaude
+        ? Object.fromEntries(Object.entries(effectiveDynamicDefinitions).filter(([key]) => !claudeNativeRole(key)))
+        : effectiveDynamicDefinitions;
     }
 
     this.options.onContextProbe?.("query_start", {
@@ -2520,6 +2536,9 @@ export function applyEcoSdkSettings(
       ANTHROPIC_BASE_URL: baseUrl.replace(/\/+$/, ""),
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
       CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1",
+      // SDK 0.3.351+: reap idle background shell tasks when system memory is critically low.
+      CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP:
+        existingEnv.CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP ?? "1",
       ...(options.contextWindow !== undefined
         ? {
             CLAUDE_CODE_MAX_CONTEXT_TOKENS: serializeSdkContextWindow(options.contextWindow),
@@ -3828,6 +3847,10 @@ function mapUserToolResultEvents(
   const hasFailedAgentOutput = isFailedAgentOutput(agentOutput);
   const detached = agentOutput?.detachedToolCall === true;
   const structuredContentOmitted = agentOutput?.structuredContentOmitted === true;
+  const readNotText = parseSdkReadNotText(agentOutput);
+  const notebookPart = parseSdkNotebookPart(agentOutput);
+  const openBlockers = parseSdkOpenBlockers(agentOutput);
+  const stoppedByMessage = agentOutput?.stoppedByMessage === true;
   const resourceLinks = parseSdkResourceLinks(
     (agentOutput && (agentOutput.resourceLinks ?? agentOutput.resource_links)) ??
       message.resourceLinks ??
@@ -3865,6 +3888,10 @@ function mapUserToolResultEvents(
                 ...(descriptor?.input && { input: descriptor.input }),
                 message: output || "Tool execution failed.",
                 ...(nonExecutionKind ? { non_execution_kind: nonExecutionKind } : {}),
+                ...(readNotText && { notText: readNotText }),
+                ...(notebookPart && { notebookPart }),
+                ...(openBlockers && { openBlockers }),
+                ...(stoppedByMessage && { stoppedByMessage: true }),
                 ...(resourceLinks && { resource_links: resourceLinks }),
               }
             : {
@@ -3878,6 +3905,10 @@ function mapUserToolResultEvents(
                 ...(agentOutput?.structuredContent !== undefined && {
                   structuredContent: agentOutput.structuredContent,
                 }),
+                ...(readNotText && { notText: readNotText }),
+                ...(notebookPart && { notebookPart }),
+                ...(openBlockers && { openBlockers }),
+                ...(stoppedByMessage && { stoppedByMessage: true }),
                 tool_name: descriptor?.name ?? "Tool",
                 ...(toolUseId && { tool_use_id: toolUseId }),
                 ...(descriptor?.input && { input: descriptor.input }),
@@ -3930,6 +3961,84 @@ function normalizeSdkToolNonExecutionKind(value: unknown): SdkToolNonExecutionKi
     return value;
   }
   return undefined;
+}
+
+export type SdkReadNotTextReason = "utf16be" | "utf32le" | "not_utf8" | "nul" | "utf16le_odd_length";
+
+export interface SdkNotebookPart {
+  firstCell: number;
+  totalCells: number;
+}
+
+function parseSdkReadNotText(agentOutput: Record<string, unknown> | undefined): SdkReadNotTextReason | undefined {
+  if (!agentOutput || !isRecord(agentOutput.file)) {
+    return undefined;
+  }
+  const value = agentOutput.file.notText;
+  if (
+    value === "utf16be" ||
+    value === "utf32le" ||
+    value === "not_utf8" ||
+    value === "nul" ||
+    value === "utf16le_odd_length"
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseSdkNotebookPart(agentOutput: Record<string, unknown> | undefined): SdkNotebookPart | undefined {
+  if (!agentOutput || !isRecord(agentOutput.part)) {
+    return undefined;
+  }
+  const { firstCell, totalCells } = agentOutput.part;
+  if (
+    typeof firstCell === "number" &&
+    Number.isInteger(firstCell) &&
+    firstCell >= 1 &&
+    typeof totalCells === "number" &&
+    Number.isInteger(totalCells) &&
+    totalCells >= firstCell
+  ) {
+    return { firstCell, totalCells };
+  }
+  return undefined;
+}
+
+function parseSdkOpenBlockers(agentOutput: Record<string, unknown> | undefined): string[] | undefined {
+  if (!agentOutput || !Array.isArray(agentOutput.openBlockers)) {
+    return undefined;
+  }
+  const blockers = agentOutput.openBlockers
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .map((entry) => entry.trim());
+  return blockers.length > 0 ? blockers : undefined;
+}
+
+function formatSdkToolResultAnnotations(payload: Record<string, unknown>): string | null {
+  const notes: string[] = [];
+  if (typeof payload.notText === "string" && payload.notText.trim()) {
+    notes.push(`non-text (${payload.notText.trim()})`);
+  }
+  if (
+    isRecord(payload.notebookPart) &&
+    typeof payload.notebookPart.firstCell === "number" &&
+    typeof payload.notebookPart.totalCells === "number"
+  ) {
+    notes.push(`from cell ${payload.notebookPart.firstCell}/${payload.notebookPart.totalCells}`);
+  }
+  if (Array.isArray(payload.openBlockers)) {
+    const blockers = payload.openBlockers.filter(
+      (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+    );
+    if (blockers.length > 0) {
+      notes.push(`blocked by ${blockers.join(", ")}`);
+    }
+  }
+  if (payload.stoppedByMessage === true) {
+    notes.push("stopped by new message");
+  }
+  return notes.length > 0 ? notes.join(" · ") : null;
 }
 
 function extractToolResultText(content: unknown): string {
@@ -4809,7 +4918,9 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return formatSkillActivityLabel(skillName);
     }
     const detail = formatToolInputSummary(payload.tool_name, payload.input);
-    return detail ? `Tool: ${payload.tool_name} · ${detail}` : `Tool: ${payload.tool_name}`;
+    const annotations = formatSdkToolResultAnnotations(payload);
+    const combined = [detail, annotations].filter(Boolean).join(" · ");
+    return combined ? `Tool: ${payload.tool_name} · ${combined}` : `Tool: ${payload.tool_name}`;
   }
 
   if (payload.type === "tool_use_summary" && typeof payload.summary === "string") {
@@ -4871,9 +4982,7 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return null;
     }
     if (payload.subtype === "api_retry") {
-      const attempt = typeof payload.attempt === "number" ? payload.attempt : "?";
-      const maxRetries = typeof payload.max_retries === "number" ? payload.max_retries : "?";
-      return `API retry ${attempt}/${maxRetries}…`;
+      return formatSdkApiRetryMessage(payload);
     }
     if (payload.subtype === "permission_denied" && typeof payload.tool_name === "string") {
       const reason = typeof payload.message === "string" ? `: ${payload.message}` : "";

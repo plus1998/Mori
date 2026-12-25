@@ -41,20 +41,6 @@ interface UsageBreakdownPanelProps {
   agentDisplayNames?: RuntimeAgentDisplayNames;
 }
 
-function formatLedgerEventAgentLabel(event: ThreadUsageLedgerEventView): string | undefined {
-  if (!event.agentId) {
-    return undefined;
-  }
-  const agentId = event.agentId.trim();
-  if (!agentId) {
-    return undefined;
-  }
-  if (agentId === event.billingRole || agentId === "main") {
-    return i18n.t("usage.mainSession");
-  }
-  return agentId.slice(-8);
-}
-
 function attributionStatusLabel(status: ThreadUsageLedgerEventView["attributionStatus"]): string {
   if (status === "pending") {
     return i18n.t("usage.pending");
@@ -325,7 +311,7 @@ function BreakdownRows({
   );
 }
 
-function LedgerEventRow({
+export function LedgerEventRow({
   event,
   agentDisplayNames,
   showSource,
@@ -336,13 +322,14 @@ function LedgerEventRow({
 }) {
   const attributionLabel = attributionStatusLabel(event.attributionStatus);
   const billingRole = resolveLedgerEventBillingRole(event);
+  const showRole = billingRole !== "main";
   const roleLabel =
     resolveRuntimeAgentName(billingRole, agentDisplayNames) ?? formatRoleModelLabel(billingRole);
   const routeRoleLabel =
     resolveRuntimeAgentName(event.routeRole, agentDisplayNames) ?? formatRoleModelLabel(event.routeRole);
+  const routeRoleDiffers = ledgerEventRouteRoleDiffers(event);
   const providerModel = formatLedgerEventProviderModel(event);
-  const formattedAgentLabel = formatLedgerEventAgentLabel(event);
-  const agentLabel = formattedAgentLabel ? `agent ${formattedAgentLabel}` : i18n.t("usage.noAgent");
+  const showMeta = Boolean(providerModel?.providerLabel || showRole || routeRoleDiffers || showSource);
   const tokenBadge = formatUsageBadge({
     inputTokens: event.inputTokens,
     outputTokens: event.outputTokens,
@@ -369,10 +356,9 @@ function LedgerEventRow({
   const reportedCostUsd =
     computedCostAvailable && event.reportedCostUsd !== undefined ? event.reportedCostUsd : undefined;
   const detailParts = [
-    roleLabel,
+    showRole ? roleLabel : undefined,
     providerModel?.title,
-    agentLabel,
-    ledgerEventRouteRoleDiffers(event) ? i18n.t("usage.route", { role: routeRoleLabel }) : undefined,
+    routeRoleDiffers ? i18n.t("usage.route", { role: routeRoleLabel }) : undefined,
     attributionLabel || undefined,
     event.attributionReason,
     showSource ? event.source : undefined,
@@ -428,26 +414,23 @@ function LedgerEventRow({
           ) : null}
         </span>
       </span>
-      <span className="usage-breakdown-event-meta">
-        {providerModel?.providerLabel ? (
-          <span className="usage-breakdown-event-provider">{providerModel.providerLabel}</span>
-        ) : null}
-        <span className="usage-breakdown-event-role">{roleLabel}</span>
-        <span
-          className={formattedAgentLabel ? "usage-breakdown-event-agent" : "usage-breakdown-event-no-agent"}
-        >
-          {agentLabel}
+      {showMeta ? (
+        <span className="usage-breakdown-event-meta">
+          {providerModel?.providerLabel ? (
+            <span className="usage-breakdown-event-provider">{providerModel.providerLabel}</span>
+          ) : null}
+          {showRole ? <span className="usage-breakdown-event-role">{roleLabel}</span> : null}
+          {routeRoleDiffers ? (
+            <span
+              className="usage-breakdown-event-route"
+              title={i18n.t("usage.proxyRoute", { role: routeRoleLabel })}
+            >
+              {i18n.t("usage.route", { role: routeRoleLabel })}
+            </span>
+          ) : null}
+          {showSource ? <span className="usage-breakdown-event-source">{event.source}</span> : null}
         </span>
-        {ledgerEventRouteRoleDiffers(event) ? (
-          <span
-            className="usage-breakdown-event-route"
-            title={i18n.t("usage.proxyRoute", { role: routeRoleLabel })}
-          >
-            {i18n.t("usage.route", { role: routeRoleLabel })}
-          </span>
-        ) : null}
-        {showSource ? <span className="usage-breakdown-event-source">{event.source}</span> : null}
-      </span>
+      ) : null}
       <span className="usage-breakdown-event-footer">
         <span className="usage-breakdown-event-token-detail" title={i18n.t("billing.tokenTitle")}>
           {tokenBadge}

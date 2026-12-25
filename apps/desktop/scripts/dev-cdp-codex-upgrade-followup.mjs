@@ -123,7 +123,7 @@ if (await coreBtn.count()) {
 const ui = await page.evaluate(() => {
   const core =
     document.querySelector('button[aria-label*="当前 Core"]')?.getAttribute("aria-label") ||
-    [...document.querySelectorAll("button")].find((b) => /Codex|Claude|Cursor/.test(b.textContent || ""))
+    [...document.querySelectorAll("button")].find((b) => /Codex|Claude|Grok/.test(b.textContent || ""))
       ?.textContent ||
     null;
   const triggers = [...document.querySelectorAll("button.composer-agents-trigger, .composer-context-bar button")]

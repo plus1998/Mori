@@ -56,7 +56,7 @@ test("builds ACP Composer config from global settings", () => {
     settings: emptySettings,
     workflowDefaults: workflowDefaults({
       sessionMode: "plan",
-      acpCursorModelId: "global-cursor-model",
+      acpGrokModelId: "global-grok-model",
       defaultAuxiliaryModel: {
         providerId: "provider-1",
         modelId: "auxiliary-global",
@@ -73,7 +73,7 @@ test("builds ACP Composer config from global settings", () => {
   });
 
   expect(config).toMatchObject({
-    cursorModelId: "global-cursor-model",
+    grokModelId: "global-grok-model",
     sessionMode: "agent",
     auxiliaryModel: {
       modelId: "auxiliary-global",

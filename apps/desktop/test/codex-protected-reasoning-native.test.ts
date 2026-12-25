@@ -28,7 +28,7 @@ test("the protected-reasoning verifier survives a fresh process without storing 
 const ORIGIN = "offline-protected-reasoning-from-ordinary";
 const SCOPED = "offline-protected-reasoning-before-tool";
 for (const version of ["v1", "v2"]) test.skipIf(process.env.ECO_CODEX_REAL_APP_SERVER_TEST !== "1")(
-  `Codex 0.177.4 ${version}: Anthropic reasoning survives an ordinary turn, enabling independent roles and a real tool result`,
+  `Codex 0.180.0 ${version}: Anthropic reasoning survives an ordinary turn, enabling independent roles and a real tool result`,
   async () => {
     const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "mori-protected-reasoning-native-")));
     const cx = path.join(dir, "codex"), home = path.join(dir, "home"), ws = path.join(dir, "work");
@@ -115,7 +115,7 @@ for (const version of ["v1", "v2"]) test.skipIf(process.env.ECO_CODEX_REAL_APP_S
       child.stderr?.resume();
       client = CodexAppServerClient.attachToProcess(child, { timeoutMs: 8_000 });
       const c = client;
-      assert.match((await c.initialize()).userAgent ?? "", /0\.177\.4/);
+      assert.match((await c.initialize()).userAgent ?? "", /0\.180\.0/);
       const completed = new Map<string, any>();
       c.addNotificationHandler((method, payload: any) => {
         if (payload.threadId !== root || !payload.turn?.id) return;

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { createBuiltInAgentTemplates, type ResolvedOrchestrationSnapshot } from "../src/shared/agent-orchestration";
 import type { CandidateModelView, ProviderConfigView } from "../src/shared/ipc";
 import {
-  inspectProjectSubagents, listCodexGatewaySubagentChoices, listEligibleProjectSubagentCandidates, materializeProjectSubagents, mergeCodexNativeSubagentDefaults, projectSubagentDefinitions,
+  inspectProjectSubagents, listCodexGatewaySubagentChoices, listEligibleProjectSubagentCandidates, materializeProjectSubagents, mergeNativeSubagentDefaults, projectSubagentDefinitions,
   projectSubagentEndpointFingerprint, withProjectSubagentCandidateSnapshot, rebindCodexLoginFollowingRoles, type ProjectSubagentCatalog,
 } from "../src/main/project-subagent-runtime";
 import { type ProjectSubagentRole } from "../src/shared/project-subagent-config";
@@ -418,21 +418,21 @@ test("Codex landing only defaults native roles, and cannot overwrite explicit pr
   const codex = { coreKind: "codex" as const };
   const names = (list: readonly ProjectSubagentRole[]) => list.map(role =>
     [defs.find(def => def.roleId === role.roleId)?.name, role.enabled, role.selection.mode]);
-  const seeded = mergeCodexNativeSubagentDefaults(codex, defs, 0, []);
+  const seeded = mergeNativeSubagentDefaults(codex, defs, 0, []);
   expect(names(seeded)).toEqual([
     ["default", true, "follow-main"], ["explorer", true, "follow-main"], ["worker", true, "follow-main"],
   ]);
   const worker = { ...seeded[2]!, enabled: false };
   const explicit = { ...worker, selection: { mode: "explicit", model: asRef(child) } } satisfies ProjectSubagentRole;
-  expect(mergeCodexNativeSubagentDefaults(codex, defs, 2, [explicit])).toEqual([explicit, ...seeded.slice(0, 2)]);
-  expect(mergeCodexNativeSubagentDefaults(codex, defs, 2, [])).toEqual([]);
-  expect(mergeCodexNativeSubagentDefaults({ ...codex, threadId: "old" }, defs, 0, [])).toEqual([]);
-  expect(mergeCodexNativeSubagentDefaults({ ...codex, threadId: "old" }, defs, 3, [worker])).toEqual([worker]);
-  expect(mergeCodexNativeSubagentDefaults({ coreKind: "pi" }, defs, 0, [])).toEqual([]);
-  expect(mergeCodexNativeSubagentDefaults({ coreKind: "claude" }, defs, 0, [])).toEqual([]);
-  expect(mergeCodexNativeSubagentDefaults({ coreKind: "acp" }, defs, 0, [])).toEqual([]);
+  expect(mergeNativeSubagentDefaults(codex, defs, 2, [explicit])).toEqual([explicit, ...seeded.slice(0, 2)]);
+  expect(mergeNativeSubagentDefaults(codex, defs, 2, [])).toEqual([]);
+  expect(mergeNativeSubagentDefaults({ ...codex, threadId: "old" }, defs, 0, [])).toEqual([]);
+  expect(mergeNativeSubagentDefaults({ ...codex, threadId: "old" }, defs, 3, [worker])).toEqual([worker]);
+  expect(mergeNativeSubagentDefaults({ coreKind: "pi" }, defs, 0, [])).toEqual([]);
+  expect(mergeNativeSubagentDefaults({ coreKind: "claude" }, defs, 0, [])).toEqual([]);
+  expect(mergeNativeSubagentDefaults({ coreKind: "acp" }, defs, 0, [])).toEqual([]);
   const legacy = { ...defs.find(def => def.agentKey === "coder")!, agentKey: "Worker" };
-  const block = mergeCodexNativeSubagentDefaults(codex, [legacy, ...defs], 1, [
+  const block = mergeNativeSubagentDefaults(codex, [legacy, ...defs], 1, [
     { roleId: legacy.roleId, enabled: true, selection: { mode: "follow-main" } },
   ]);
   expect(block.find(role => role.roleId === worker.roleId)?.enabled).toBe(false);
@@ -440,7 +440,7 @@ test("Codex landing only defaults native roles, and cannot overwrite explicit pr
 
 test("Codex implicit defaults share supported API, Login and OAuth main routes without picking another account", () => {
   const defs = projectSubagentDefinitions(undefined, templates, undefined, "codex");
-  const roles = mergeCodexNativeSubagentDefaults({ coreKind: "codex" }, defs, 0, []);
+  const roles = mergeNativeSubagentDefaults({ coreKind: "codex" }, defs, 0, []);
   const catalog = scope([parent]);
   const openAI = { ...provider, id: "openai", authMethod: "auth_json" as const };
   const authCatalog = { ...catalog, getProvider: (id: string) => id === "openai" ? openAI : catalog.getProvider(id),
@@ -460,7 +460,7 @@ test("Codex implicit defaults share supported API, Login and OAuth main routes w
 test("an implicit Codex role can be explicitly picked on the first turn without permitting ordinary prompts", async () => {
   const { createProjectSubagentTurnGate } = await import("../src/main/project-subagent-turn-gate");
   const defs = projectSubagentDefinitions(undefined, [], undefined, "codex");
-  const prefs = mergeCodexNativeSubagentDefaults({ coreKind: "codex" }, defs, 0, []).map(role =>
+  const prefs = mergeNativeSubagentDefaults({ coreKind: "codex" }, defs, 0, []).map(role =>
     role.roleId.endsWith("/explorer") ? { ...role, enabled: false } : role);
   const enabled = new Set(prefs.filter(role => role.enabled).map(role => role.roleId));
   const roles = defs.filter(def => enabled.has(def.roleId)).map(def =>
@@ -485,7 +485,8 @@ test("discovery ignores retired Mori IDs in stale inputs; only a saved exact ref
   for (const harness of ["codex", "claude", "pi"] as const) {
     const fresh = scopedProjectSubagentDefinitions(snapshot, stale, canonical, harness);
     expect(fresh.filter(d=>d.source === "codex-native").map(d=>d.name)).toEqual(harness === "codex" ? ["default","explorer","worker"] : []);
-    expect(fresh.filter(d=>d.source !== "codex-native").map(d=>d.templateId)).toEqual([sameName.id]);
+    expect(fresh.filter(d=>d.source === "claude-native").map(d=>d.name)).toEqual(harness === "claude" ? ["Explore", "Plan", "general-purpose"] : []);
+    expect(fresh.filter(d=>d.source !== "codex-native" && d.source !== "claude-native").map(d=>d.templateId)).toEqual([sameName.id]);
     const saved = { roleId:"builtin.coding.coder/coder", enabled:true, selection:{mode:"follow-main"} } as const;
     const old = scopedProjectSubagentDefinitions(undefined, [sameName], canonical, harness, [saved]);
     const picked = old.filter(d=>d.source === "legacy");
@@ -530,4 +531,18 @@ test("Claude picker and saved-role inspection use the 100k floor without affecti
   expect(issues([selection(boundary)])).toEqual([]);
   expect(issues([{ ...explicit, selection: { mode: "follow-main" } }], 99_999))
     .toEqual([{ roleId: role.roleId, code: "claude-context-too-small" }]);
+});
+
+test("Claude defaults are independent, preserve opt-outs and never expand existing conversations", () => {
+  const defs = projectSubagentDefinitions(undefined, [], undefined, "claude");
+  expect(defs.map(def => def.name)).toEqual(["Explore", "Plan", "general-purpose"]);
+  const project = { coreKind: "claude" as const };
+  const defaults = mergeNativeSubagentDefaults(project, defs, 0, []);
+  expect(defaults.map(r => r.enabled)).toEqual([true, true, true]);
+  const disabled = { ...defaults[0]!, enabled: false };
+  const custom = { ...disabled, roleId: "custom", enabled: true };
+  expect(mergeNativeSubagentDefaults(project, defs, 2, [disabled, custom]))
+    .toEqual([disabled, custom, ...defaults.slice(1)]);
+  expect(mergeNativeSubagentDefaults(project, defs, 1, [])).toEqual([]);
+  expect(mergeNativeSubagentDefaults({ ...project, threadId: "existing" }, defs, 1, [custom])).toEqual([custom]);
 });

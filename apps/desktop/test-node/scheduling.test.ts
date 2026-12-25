@@ -15,7 +15,7 @@ import { approveScheduledPlan, assertScheduledPlanCurrent, inspectScheduledPlanC
 import { inspectScheduledRun } from "../src/main/scheduling-inspection";
 
 const baseTime = Date.parse("2026-10-08T00:00:00Z");
-const profile: ScheduleExecutionProfile = { coreKind: "acp", runtimeConfig: buildAcpThreadRuntimeConfig({ cursorModelId: "cheap-model" }) };
+const profile: ScheduleExecutionProfile = { coreKind: "acp", runtimeConfig: buildAcpThreadRuntimeConfig({ grokModelId: "cheap-model" }) };
 const task = (requestId: string, at = baseTime + 60_000): ScheduleCreateInput => ({ kind: "scheduled_task", requestId, name: requestId, prompt: "Self-contained instructions", workspacePath: "/tmp/project", executionProfile: profile, trigger: { type: "at", at: new Date(at).toISOString() } });
 
 async function fixture(t: test.TestContext, overrides: Partial<SchedulingDeps> = {}) {
@@ -28,7 +28,7 @@ async function fixture(t: test.TestContext, overrides: Partial<SchedulingDeps> =
   const states = new Map<string, ReturnType<SchedulingDeps["inspect"]>>();
   const deps: SchedulingDeps = {
     inheritProfile: () => ({ workspacePath: "/tmp/inherited", executionProfile: structuredClone(profile) }),
-    validateProfile: value => { if (!value.runtimeConfig.cursorModelId) throw new Error("Model missing"); },
+    validateProfile: value => { if (!value.runtimeConfig.grokModelId) throw new Error("Model missing"); },
     assertThread: id => { if (id !== "source") throw new Error("Thread missing"); },
     canDispatch: () => !busy,
     dispatch: async occurrence => { dispatched.push(occurrence); states.set(occurrence.id, { status: "running" }); return { threadId: occurrence.threadId! }; },
@@ -242,7 +242,7 @@ test("definitions persist and creation/run-now retries deduplicate", async t => 
   assert.throws(() => f.service.create({ ...task("one"), prompt: "different" }), /请求标识/);
   assert.throws(() => f.service.create(task("one", baseTime + 120_000)), /请求标识/);
   const reopened = new SchedulingStore(f.dbPath);
-  assert.equal(reopened.get(definition.id)?.executionProfile?.runtimeConfig.cursorModelId, "cheap-model");
+  assert.equal(reopened.get(definition.id)?.executionProfile?.runtimeConfig.grokModelId, "cheap-model");
   reopened.close();
   const manual = f.service.runNow(definition.id, "stable-manual");
   assert.equal(f.service.runNow(definition.id, "stable-manual").id, manual.id);
@@ -256,11 +256,11 @@ test("Agent creation inherits host profile; later Agent updates preserve user's 
   const created = f.service.create({ ...task("auto"), executionProfile: { ...profile, coreKind: "codex" } } as ScheduleCreateInput, { source: "agent", threadId: "source" });
   assert.equal(created.executionProfile?.coreKind, "acp");
   assert.equal(created.workspacePath, "/tmp/inherited");
-  const updated = f.service.update({ id: created.id, expectedRevision: 1, executionProfile: { coreKind: "pi", runtimeConfig: { ...profile.runtimeConfig, cursorModelId: "cheaper-user-model" } } });
+  const updated = f.service.update({ id: created.id, expectedRevision: 1, executionProfile: { coreKind: "pi", runtimeConfig: { ...profile.runtimeConfig, grokModelId: "cheaper-user-model" } } });
   const agentUpdate = f.service.update({ id: created.id, expectedRevision: updated.revision, prompt: "Updated instructions" }, { source: "agent", threadId: "source" });
   assert.equal(agentUpdate.executionProfile?.coreKind, "pi");
-  assert.equal(agentUpdate.executionProfile?.runtimeConfig.cursorModelId, "cheaper-user-model");
-  assert.equal(f.service.create(task("auto"), { source: "agent", threadId: "source" }).executionProfile?.runtimeConfig.cursorModelId, "cheaper-user-model");
+  assert.equal(agentUpdate.executionProfile?.runtimeConfig.grokModelId, "cheaper-user-model");
+  assert.equal(f.service.create(task("auto"), { source: "agent", threadId: "source" }).executionProfile?.runtimeConfig.grokModelId, "cheaper-user-model");
   assert.throws(() => f.service.update({ id: created.id, expectedRevision: agentUpdate.revision, executionProfile: profile }, { source: "agent", threadId: "source" }), /运行配置/);
   assert.throws(() => f.service.update({ id: created.id, expectedRevision: 1, prompt: "stale" }), /配置已被修改/);
   assert.throws(() => f.service.remove(created.id, { source: "agent", threadId: "other" }), /当前会话/);
@@ -455,12 +455,12 @@ test("profile edits replace waiting occurrences but cannot alter a started occur
   const f = await fixture(t);
   const definition = f.service.create(task("editable"));
   f.setBusy(true); f.setNow(baseTime + 60_000); await f.service.tick();
-  const edited = f.service.update({ id: definition.id, expectedRevision: 1, enabled: true, trigger: { type: "at", at: new Date(baseTime + 120_000).toISOString() }, executionProfile: { ...profile, runtimeConfig: { ...profile.runtimeConfig, cursorModelId: "edited-model" } } });
+  const edited = f.service.update({ id: definition.id, expectedRevision: 1, enabled: true, trigger: { type: "at", at: new Date(baseTime + 120_000).toISOString() }, executionProfile: { ...profile, runtimeConfig: { ...profile.runtimeConfig, grokModelId: "edited-model" } } });
   assert.equal(f.store.occurrences()[0]?.status, "cancelled");
   f.setBusy(false); f.setNow(baseTime + 120_000); await f.service.tick();
-  assert.equal(f.dispatched[0]?.definition.executionProfile?.runtimeConfig.cursorModelId, "edited-model");
+  assert.equal(f.dispatched[0]?.definition.executionProfile?.runtimeConfig.grokModelId, "edited-model");
   f.service.update({ id: edited.id, expectedRevision: edited.revision, executionProfile: profile });
-  assert.equal(f.store.occurrences(["running"])[0]?.definition.executionProfile?.runtimeConfig.cursorModelId, "edited-model");
+  assert.equal(f.store.occurrences(["running"])[0]?.definition.executionProfile?.runtimeConfig.grokModelId, "edited-model");
 });
 
 test("unknown crash receipt pauses schedule without re-dispatch; known completed receipt settles", async t => {
@@ -480,10 +480,10 @@ test("model-only edit updates an overdue waiting one-shot without dropping it", 
   const f = await fixture(t);
   const definition = f.service.create(task("waiting-edit"));
   f.setBusy(true); f.setNow(baseTime + 60_000); await f.service.tick();
-  f.service.update({ id: definition.id, expectedRevision: 1, trigger: definition.trigger, executionProfile: { ...profile, runtimeConfig: { ...profile.runtimeConfig, cursorModelId: "new-cheap-model" } } });
+  f.service.update({ id: definition.id, expectedRevision: 1, trigger: definition.trigger, executionProfile: { ...profile, runtimeConfig: { ...profile.runtimeConfig, grokModelId: "new-cheap-model" } } });
   assert.equal(f.store.occurrences()[0]?.status, "pending");
   f.setBusy(false); await f.service.tick();
-  assert.equal(f.dispatched[0]?.definition.executionProfile?.runtimeConfig.cursorModelId, "new-cheap-model");
+  assert.equal(f.dispatched[0]?.definition.executionProfile?.runtimeConfig.grokModelId, "new-cheap-model");
 });
 
 test("approval pauses recurrence, preserves waiting run, and tracks user completion", async t => {

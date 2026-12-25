@@ -1,6 +1,7 @@
 import type { CodexAppServerClient } from "./codex-app-server-client.js";
 
 export const CODEX_FORK_METHOD = "thread/fork";
+export const CODEX_THREAD_TURNS_LIST_METHOD = "thread/turns/list";
 
 /** @deprecated Prefer CODEX_FORK_METHOD — production rewind no longer uses thread/rollback. */
 export const CODEX_ROLLBACK_METHOD = "thread/rollback";
@@ -69,57 +70,72 @@ export class CodexRollbackNotAvailable extends CodexForkNotAvailable {
   }
 }
 
-type CodexTurnReadShape = {
+export type CodexTurnReadShape = {
   id?: unknown;
-  items?: Array<{ id?: unknown; clientId?: unknown; type?: unknown }>;
+  status?: unknown;
+  items?: Array<{ id?: unknown; clientId?: unknown; type?: unknown; text?: unknown }>;
 };
 
-type CodexThreadReadPage = {
+type CodexThreadReadMetadata = {
   thread?: {
     cwd?: string;
-    turns?: CodexTurnReadShape[];
-    turnsBackwardsCursor?: string | null;
-    turns_backwards_cursor?: string | null;
   };
 };
 
-/** Read all rewind-relevant turns while honoring Codex 0.167 paginated history. */
-async function readCodexThreadTurns(
+type CodexThreadTurnsListPage = {
+  data?: CodexTurnReadShape[];
+  nextCursor?: string | null;
+};
+
+/**
+ * Read all turns of a Codex thread using Codex 0.179+ metadata-only `thread/read`
+ * (`includeTurns: false`) followed by paginated `thread/turns/list` (`sortDirection: "asc"`,
+ * `itemsView: "full"`). Avoids deprecated `thread/read { includeTurns: true }`.
+ */
+export async function readCodexThreadTurns(
   client: Pick<CodexAppServerClient, "request">,
   threadId: string,
 ): Promise<{ turns: CodexTurnReadShape[]; cwd?: string }> {
-  const first = await client.request<CodexThreadReadPage>("thread/read", {
+  const meta = await client.request<CodexThreadReadMetadata>("thread/read", {
     threadId,
-    includeTurns: true,
+    includeTurns: false,
   });
-  const firstThread = first.thread;
-  const turns = [...(firstThread?.turns ?? [])];
-  let cursor = firstThread?.turnsBackwardsCursor ?? firstThread?.turns_backwards_cursor ?? null;
+  const turns: CodexTurnReadShape[] = [];
+  let cursor: string | null = null;
   const seen = new Set<string>();
-  for (let page = 0; cursor && page < 64; page += 1) {
+  for (let page = 0; page < 64; page += 1) {
+    const next: CodexThreadTurnsListPage = await client.request<CodexThreadTurnsListPage>(
+      CODEX_THREAD_TURNS_LIST_METHOD,
+      {
+        threadId,
+        sortDirection: "asc",
+        itemsView: "full",
+        ...(cursor ? { cursor } : {}),
+      },
+    );
+    if (!Array.isArray(next.data)) {
+      throw new CodexForkNotAvailable("Codex thread/turns/list returned without a data array.", {
+        nextAction: "Verify Codex app-server supports thread/turns/list (0.179+) and retry.",
+      });
+    }
+    turns.push(...next.data);
+    cursor = typeof next.nextCursor === "string" && next.nextCursor.trim() ? next.nextCursor : null;
+    if (!cursor) {
+      break;
+    }
     if (seen.has(cursor)) {
-      throw new CodexForkNotAvailable("Codex thread/read returned a repeated history cursor.", {
+      throw new CodexForkNotAvailable("Codex thread/turns/list returned a repeated history cursor.", {
         nextAction: "Reload the thread history and retry rewind.",
       });
     }
     seen.add(cursor);
-    const next = await client.request<CodexThreadReadPage>("thread/read", {
-      threadId,
-      includeTurns: true,
-      turnsBackwardsCursor: cursor,
-    });
-    const nextTurns = next.thread?.turns ?? [];
-    // A backwards cursor returns older turns; keep chronological order for
-    // target-turn lookup and preserve the first page's cwd.
-    turns.unshift(...nextTurns);
-    cursor = next.thread?.turnsBackwardsCursor ?? next.thread?.turns_backwards_cursor ?? null;
   }
   if (cursor) {
     throw new CodexForkNotAvailable("Codex thread history exceeded the pagination limit.", {
       nextAction: "Select a newer user message and retry rewind.",
     });
   }
-  return { turns, ...(firstThread?.cwd ? { cwd: firstThread.cwd } : {}) };
+  return { turns, ...(meta.thread?.cwd ? { cwd: meta.thread.cwd } : {}) };
 }
 
 /**

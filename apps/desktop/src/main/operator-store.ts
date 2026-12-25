@@ -1,3 +1,8 @@
+import {
+  validateRecommendedAccountPolicy,
+  type RecommendedAccountPolicy,
+} from "../shared/recommended-accounts";
+import { migrateGrokOperator } from "./grok-migration";
 import { KnowledgeIndex, knowledgeScope } from "./knowledge-index";
 import { prepareKnowledge } from "./knowledge-chunks";
 import type { ResolveEmbeddingProvider } from "./embedding-client";
@@ -128,7 +133,9 @@ export interface SaveProjectProfileInput {
   defaultModelId?: string | null;
   defaultAccountId?: string | null;
   defaultAntigravityAccountId?: string | null;
-  defaultCursorAccountId?: string | null;
+  defaultGrokAccountId?: string | null;
+  defaultDispatchMode?: "recommended" | "manual" | null;
+  defaultRecommendedAccounts?: RecommendedAccountPolicy | null;
   defaultBashReviewMode?: BashReviewMode | null;
   boundChatIds?: string[];
   useWorktreeForIm?: boolean;
@@ -190,7 +197,9 @@ interface ProjectProfileRow {
   default_model_id: string | null;
   default_account_id: string | null;
   default_antigravity_account_id: string | null;
-  default_cursor_account_id: string | null;
+  default_grok_account_id: string | null;
+  default_dispatch_mode: string | null;
+  default_recommended_accounts_json: string | null;
   default_bash_review_mode: string | null;
   bound_chat_ids_json: string;
   use_worktree_for_im: number;
@@ -449,6 +458,13 @@ function parseJsonRecord(raw: string): Record<string, unknown> {
     : {};
 }
 
+export interface ExternalSessionCheckpoint {
+  file: string;
+  through: string;
+  references: string[];
+  memories: Record<string, string>;
+}
+
 export class OperatorStore {
   readonly mem0: Mem0Index;
   readonly knowledgeIndex: KnowledgeIndex;
@@ -704,6 +720,17 @@ export class OperatorStore {
         ON im_outbox(channel_id, coalesce_key)
         WHERE status = 'pending' AND coalesce_key IS NOT NULL;
 
+      CREATE TABLE IF NOT EXISTS im_single_approvals (
+        card_id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        message_id TEXT,
+        consumed_at TEXT,
+        UNIQUE(channel_id, message_id)
+      );
+
       CREATE TABLE IF NOT EXISTS operator_request_cards (
         id TEXT PRIMARY KEY,
         seq INTEGER NOT NULL UNIQUE,
@@ -937,11 +964,20 @@ export class OperatorStore {
     if (!projectCols.has("default_antigravity_account_id")) {
       this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_antigravity_account_id TEXT");
     }
-    if (!projectCols.has("default_cursor_account_id")) {
-      this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_cursor_account_id TEXT");
+    migrateGrokOperator(this.db);
+    if (!projectCols.has("default_grok_account_id")) {
+      this.db.exec(projectCols.has("default_cursor_account_id")
+        ? "ALTER TABLE project_profiles RENAME COLUMN default_cursor_account_id TO default_grok_account_id"
+        : "ALTER TABLE project_profiles ADD COLUMN default_grok_account_id TEXT");
     }
     if (!projectCols.has("default_bash_review_mode")) {
       this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_bash_review_mode TEXT");
+    }
+    if (!projectCols.has("default_dispatch_mode")) {
+      this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_dispatch_mode TEXT");
+    }
+    if (!projectCols.has("default_recommended_accounts_json")) {
+      this.db.exec("ALTER TABLE project_profiles ADD COLUMN default_recommended_accounts_json TEXT");
     }
 
     const knowledgeCols = new Set(
@@ -1608,10 +1644,29 @@ export class OperatorStore {
       input.defaultAntigravityAccountId === undefined
         ? (existing?.defaultAntigravityAccountId ?? null)
         : input.defaultAntigravityAccountId;
-    const defaultCursorAccountId =
-      input.defaultCursorAccountId === undefined
-        ? (existing?.defaultCursorAccountId ?? null)
-        : input.defaultCursorAccountId;
+    const defaultGrokAccountId =
+      input.defaultGrokAccountId === undefined
+        ? (existing?.defaultGrokAccountId ?? null)
+        : input.defaultGrokAccountId;
+    const defaultDispatchMode =
+      input.defaultDispatchMode === undefined
+        ? (existing?.defaultDispatchMode ?? null)
+        : input.defaultDispatchMode;
+    let defaultRecommendedAccountsJson: string | null;
+    if (input.defaultRecommendedAccounts === undefined) {
+      defaultRecommendedAccountsJson = existing?.defaultRecommendedAccounts
+        ? JSON.stringify(existing.defaultRecommendedAccounts)
+        : null;
+    } else if (input.defaultRecommendedAccounts === null) {
+      defaultRecommendedAccountsJson = null;
+    } else {
+      const checked = validateRecommendedAccountPolicy(
+        input.defaultRecommendedAccounts,
+        "defaultRecommendedAccounts",
+      );
+      if (!checked.ok) throw new Error(checked.error);
+      defaultRecommendedAccountsJson = JSON.stringify(checked.value);
+    }
     const defaultBashReviewMode =
       input.defaultBashReviewMode === undefined
         ? (existing?.defaultBashReviewMode ?? null)
@@ -1632,9 +1687,9 @@ export class OperatorStore {
           `INSERT INTO project_profiles(
             project_path, display_name, aliases_json, description, tech_stack, default_branch,
             default_core_kind, default_provider_id, default_model_id,
-            default_account_id, default_antigravity_account_id, default_cursor_account_id, default_bash_review_mode,
+            default_account_id, default_antigravity_account_id, default_grok_account_id, default_dispatch_mode, default_recommended_accounts_json, default_bash_review_mode,
             bound_chat_ids_json, use_worktree_for_im, enabled_for_operator, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(project_path) DO UPDATE SET
             display_name = excluded.display_name,
             aliases_json = excluded.aliases_json,
@@ -1646,7 +1701,9 @@ export class OperatorStore {
             default_model_id = excluded.default_model_id,
             default_account_id = excluded.default_account_id,
             default_antigravity_account_id = excluded.default_antigravity_account_id,
-            default_cursor_account_id = excluded.default_cursor_account_id,
+            default_grok_account_id = excluded.default_grok_account_id,
+            default_dispatch_mode = excluded.default_dispatch_mode,
+            default_recommended_accounts_json = excluded.default_recommended_accounts_json,
             default_bash_review_mode = excluded.default_bash_review_mode,
             bound_chat_ids_json = excluded.bound_chat_ids_json,
             use_worktree_for_im = excluded.use_worktree_for_im,
@@ -1665,7 +1722,9 @@ export class OperatorStore {
           defaultModelId,
           defaultAccountId,
           defaultAntigravityAccountId,
-          defaultCursorAccountId,
+          defaultGrokAccountId,
+          defaultDispatchMode,
+          defaultRecommendedAccountsJson,
           defaultBashReviewMode,
           JSON.stringify(boundChatIds),
           Number(useWorktreeForIm),
@@ -1725,9 +1784,21 @@ export class OperatorStore {
       ...(row.default_antigravity_account_id
         ? { defaultAntigravityAccountId: row.default_antigravity_account_id }
         : {}),
-      ...(row.default_cursor_account_id
-        ? { defaultCursorAccountId: row.default_cursor_account_id }
+      ...(row.default_grok_account_id
+        ? { defaultGrokAccountId: row.default_grok_account_id }
         : {}),
+      ...(row.default_dispatch_mode === "recommended" || row.default_dispatch_mode === "manual"
+        ? { defaultDispatchMode: row.default_dispatch_mode }
+        : {}),
+      ...(() => {
+        if (!row.default_recommended_accounts_json) return {};
+        try {
+          const parsed = validateRecommendedAccountPolicy(JSON.parse(row.default_recommended_accounts_json));
+          return parsed.ok ? { defaultRecommendedAccounts: parsed.value } : {};
+        } catch {
+          return {};
+        }
+      })(),
       ...(row.default_bash_review_mode && isBashReviewMode(row.default_bash_review_mode)
         ? { defaultBashReviewMode: row.default_bash_review_mode }
         : {}),
@@ -2051,6 +2122,74 @@ export class OperatorStore {
           (b.status IN ('debouncing','queued','triaging') OR (b.status='ignored' AND t.gate_outcome='drop_ignore'))))
       ORDER BY e.received_at ASC
     `).all(channelId, chatId, JSON.stringify(ids)) as unknown as { messageId: string; pendingBatchId: string | null }[];
+  }
+
+  externalSession(key: string): ExternalSessionCheckpoint | undefined {
+    const row = this.db.prepare("SELECT value_json FROM operator_meta WHERE key = ?")
+      .get("external-session:" + key);
+    return row ? JSON.parse(String(row.value_json)) : undefined;
+  }
+
+  saveExternalSession(key: string, value?: ExternalSessionCheckpoint) {
+    if (!value) {
+      this.db.prepare("DELETE FROM operator_meta WHERE key = ?").run("external-session:" + key);
+      return;
+    }
+    this.db.prepare("INSERT OR REPLACE INTO operator_meta VALUES (?, ?, ?)")
+      .run("external-session:" + key, JSON.stringify(value), new Date().toISOString());
+  }
+
+  colleagueRequests(scope: { channelId: string; chatId: string; topic: string; sender: string }, principal: string) {
+    return this.db.prepare(`
+      SELECT DISTINCT c.id, c.status, c.mode, c.created_at, j.status AS execution
+      FROM operator_request_cards c JOIN im_inbound_events e ON e.batch_id = c.batch_id
+      LEFT JOIN dispatch_jobs j ON j.id = c.dispatch_job_id
+      WHERE c.channel_id = ? AND e.chat_id = ? AND COALESCE(json_extract(e.raw_meta_json, '$.threadId'), '') = ?
+        AND e.sender_platform_id = ? AND c.requester_principal_id = ?
+      ORDER BY c.created_at DESC LIMIT 5
+    `).all(scope.channelId, scope.chatId, scope.topic, scope.sender, principal);
+  }
+
+  searchChatMessages(scope: { channelId: string; chatId: string; chatType: string; topic: string; before: string; sender: string; mentioned: boolean },
+    query: string, limit = 16) {
+    // Replies inherit the topic of their target. A main-chat search never reads topic bodies.
+    const rows = this.db.prepare(`
+      WITH visible AS (
+        SELECT * FROM im_inbound_events WHERE channel_id = ? AND chat_id = ? AND chat_type = ?
+          AND received_at <= ? AND (ingest_status = 'accepted' OR
+            (? = 1 AND ingest_status = 'ignored_no_mention' AND json_extract(raw_meta_json, '$.senderType') IS NOT 'app'))
+          AND COALESCE(json_extract(raw_meta_json, '$.threadId'), '') = ?
+          AND (chat_type = 'group' OR sender_platform_id = ?)
+      )
+      SELECT platform_message_id AS id, sender_platform_id AS sender, received_at AS time,
+        json_extract(raw_meta_json, '$.parentId') AS parent,
+        (SELECT display_name FROM principals WHERE id = visible.principal_id) AS name,
+        substr(text_content,1,1200) AS body, attachments_json AS attachments
+        FROM visible WHERE instr(lower(text_content), lower(?)) > 0
+      UNION ALL
+      SELECT o.platform_message_id, 'assistant', o.created_at, o.reply_to_message_id, '助理', substr(o.content_preview,1,1200), '[]'
+        FROM im_outbound_messages o JOIN visible v ON v.platform_message_id = o.reply_to_message_id
+        WHERE o.channel_id = v.channel_id AND o.chat_id = v.chat_id AND o.recalled_at IS NULL
+          AND o.created_at <= ? AND instr(lower(o.content_preview),lower(?)) > 0
+      ORDER BY time DESC LIMIT ?
+    `).all(scope.channelId, scope.chatId, scope.chatType, scope.before, Number(scope.mentioned), scope.topic, scope.sender, query, scope.before, query, limit);
+    return rows.map(row => {
+      const attachments = JSON.parse(String(row.attachments)) as InboundEventRecord["attachments"];
+      const normalizedAttachments = attachments
+        .filter((att) => att.platformFileKey || att.unsupportedReason)
+        .map((att) => ({
+          kind: att.kind,
+          platformMessageId: att.platformMessageId || String(row.id),
+          ...(att.platformFileKey ? { platformFileKey: att.platformFileKey } : {}),
+          ...(att.fileName ? { fileName: att.fileName } : {}),
+          ...(att.unsupportedReason ? { unsupportedReason: att.unsupportedReason } : {}),
+        }));
+      return {
+        id: String(row.id), sender: String(row.sender), name: row.name, parent: row.parent, time: String(row.time), body: String(row.body),
+        image: attachments.some(a => a.kind === "image"),
+        ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
+      };
+    });
   }
 
   listRecentInboundEventsForChat(
@@ -2726,6 +2865,56 @@ export class OperatorStore {
     return row ? this.mapRequestCardRow(row) : undefined;
   }
 
+  createImApproval(card: RequestCardRecord, seq: number, owner: string, scope: string, kind: "project" | "other") {
+    return this.transaction(() => {
+      const saved = this.saveRequestCard(card, seq);
+      this.db.prepare("INSERT INTO im_single_approvals(card_id,channel_id,owner_id,scope,kind) VALUES(?,?,?,?,?)")
+        .run(card.id, card.channelId, owner, scope, kind);
+      this.setRequestDeadline(card.id, new Date(Date.parse(card.createdAt) + 86_400_000).toISOString());
+      return saved;
+    });
+  }
+
+  markImApprovalSent(id: string, messageId: string) {
+    this.db.prepare("UPDATE im_single_approvals SET message_id = ? WHERE card_id = ?").run(messageId, id);
+  }
+
+  imApproval(id: string) {
+    return this.db.prepare("SELECT * FROM im_single_approvals WHERE card_id = ?").get(id) as
+      { owner_id: string; scope: string; kind: "project" | "other"; message_id: string | null; consumed_at: string | null } | undefined;
+  }
+
+  imApprovalForReply(channel: string, parent: string) {
+    return this.db.prepare("SELECT card_id FROM im_single_approvals WHERE channel_id = ? AND message_id = ?")
+      .get(channel, parent)?.card_id as string | undefined;
+  }
+
+  consumeImApproval(id: string) {
+    return this.db.prepare(`UPDATE im_single_approvals SET consumed_at = ? WHERE card_id = ?
+      AND consumed_at IS NULL AND message_id IS NOT NULL`).run(new Date().toISOString(), id).changes === 1;
+  }
+
+  desktopRequestCards(limit: number) {
+    const rows = this.db.prepare(`SELECT c.* FROM operator_request_cards c
+      WHERE NOT EXISTS (SELECT 1 FROM im_single_approvals a WHERE a.card_id = c.id)
+      ORDER BY c.created_at DESC LIMIT ?`).all(limit) as unknown as RequestCardRow[];
+    return rows.map(row => this.mapRequestCardRow(row));
+  }
+
+  setRequestDeadline(id: string, deadline: string) {
+    this.db.prepare("INSERT INTO operator_meta VALUES (?, ?, ?)")
+      .run("request-deadline:" + id, JSON.stringify(deadline), new Date().toISOString());
+  }
+
+  dueRequestCards(now: string, id?: string) {
+    const rows = this.db.prepare(`
+      SELECT c.* FROM operator_request_cards c JOIN operator_meta m ON m.key = 'request-deadline:' || c.id
+      WHERE c.status = 'pending_owner' AND json_extract(m.value_json, '$') <= ?
+        AND (? IS NULL OR c.id = ?) ORDER BY c.created_at LIMIT 100
+    `).all(now, id ?? null, id ?? null) as unknown as RequestCardRow[];
+    return rows.map(row => this.mapRequestCardRow(row));
+  }
+
   listRequestCards(limit = 50, status?: RequestCardStatus): RequestCardRecord[] {
     const rows = (
       status
@@ -3338,7 +3527,7 @@ export class OperatorStore {
     chatType?: "direct" | "group";
     chatId?: string;
     replyToMessageId?: string;
-    msgType?: "text" | "card" | "image";
+    msgType?: "text" | "card" | "image" | "file";
     contentPreview?: string;
   }): OutboundMessageRecord {
     const now = nowIso();
@@ -3382,6 +3571,12 @@ export class OperatorStore {
       .run(now, now, channelId, platformMessageId);
   }
 
+  isChatReplyTarget(channelId: string, chatId: string, id: string) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM im_outbound_messages
+      WHERE channel_id = ? AND chat_id = ? AND platform_message_id = ? AND recalled_at IS NULL`)
+      .get(channelId, chatId, id));
+  }
+
   listRecentOutboundMessages(options?: {
     channelId?: string;
     chatId?: string;
@@ -3419,7 +3614,14 @@ export class OperatorStore {
       chatType: row.chat_type === "direct" ? "direct" : "group",
       chatId: row.chat_id,
       ...(row.reply_to_message_id ? { replyToMessageId: row.reply_to_message_id } : {}),
-      msgType: row.msg_type === "card" ? "card" : row.msg_type === "image" ? "image" : "text",
+      msgType:
+        row.msg_type === "card"
+          ? "card"
+          : row.msg_type === "image"
+            ? "image"
+            : row.msg_type === "file"
+              ? "file"
+              : "text",
       contentPreview: row.content_preview,
       ...(row.recalled_at ? { recalledAt: row.recalled_at } : {}),
       createdAt: row.created_at,
@@ -4239,7 +4441,7 @@ export interface OutboundMessageRecord {
   chatType: "direct" | "group";
   chatId: string;
   replyToMessageId?: string;
-  msgType: "text" | "card" | "image";
+  msgType: "text" | "card" | "image" | "file";
   contentPreview: string;
   recalledAt?: string;
   createdAt: string;

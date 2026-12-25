@@ -3,7 +3,7 @@ export const SUBAGENT_ROLES = ["explore", "architect", "coder", "reviewer", "tes
 /** Codex spawn without an orchestration agent_type uses the main-agent configuration. */
 export const CODEX_GENERAL_SPAWN_ROLE = "general";
 
-/** Claude SDK built-in Explore key. Eco blocks this and registers its own configured Explore agent. */
+/** Claude SDK built-in Explore key. Separate from the custom eco_explore agent. */
 export const SDK_EXPLORE_AGENT_KEY = "Explore";
 
 /** Official Claude SDK built-in agent. Eco blocks it unless a session explicitly opts in. */
@@ -24,7 +24,18 @@ export const SDK_BUILTIN_SUBAGENT_NAMES = [
   "Bash",
 ] as const;
 
-/** SDK built-ins that remain blocked because Eco does not expose them as user-selectable agents. */
+// Stable host keys keep native Explore distinct from legacy eco_explore.
+export const CLAUDE_NATIVE_SUBAGENTS = [
+  { key: "claude_native_explore", name: SDK_EXPLORE_AGENT_KEY, description: "Search and inspect the codebase without editing files." },
+  { key: "claude_native_plan", name: SDK_PLAN_AGENT_KEY, description: "Research and design an implementation plan." },
+  { key: "claude_native_general", name: SDK_GENERAL_PURPOSE_AGENT_KEY, description: "Handle multi-step research and implementation tasks." },
+] as const;
+
+export function claudeNativeRole(name: string) {
+  return CLAUDE_NATIVE_SUBAGENTS.find(role => role.name === name);
+}
+
+/** Block built-ins unless explicitly selected for this turn. */
 export const SDK_BLOCKED_BUILTIN_SUBAGENT_NAMES = [
   SDK_GENERAL_PURPOSE_AGENT_KEY,
   "statusline-setup",
@@ -159,10 +170,11 @@ export function agentDefinitionAvailabilityRole(key: string): SubagentRole | und
 export function filterAgentDefinitions<T extends Record<string, unknown>>(
   definitions: T,
   availability: SubagentAvailability,
+  allowNativeExplore = false,
 ): Partial<T> {
   const filtered: Partial<T> = {};
   for (const [key, value] of Object.entries(definitions)) {
-    if (key === SDK_EXPLORE_AGENT_KEY) {
+    if (!allowNativeExplore && key === SDK_EXPLORE_AGENT_KEY) {
       continue;
     }
     const role = agentDefinitionAvailabilityRole(key);

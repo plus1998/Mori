@@ -718,7 +718,7 @@ test("Node SQLite persists composer drafts and clears deleted thread drafts", as
     "thread:thr_composer_draft",
     "thread draft",
     undefined,
-    "Cursor session failed",
+    "Grok session failed",
   );
   assert.equal(reloaded.getComposerDraft("thread:thr_composer_draft")?.prompt, "thread draft");
   const reopened = await createConversationStore(databasePath);
@@ -726,10 +726,10 @@ test("Node SQLite persists composer drafts and clears deleted thread drafts", as
   assert.equal(reopened.listInitialThreads().threads[0]?.hasComposerDraft, true);
   assert.equal(reopened.listThreadPage("/tmp/project").threads[0]?.hasComposerDraft, true);
   const autosaved = reloaded.saveComposerDraft("thread:thr_composer_draft", "thread draft");
-  assert.equal(autosaved?.recoveryReason, "Cursor session failed");
+  assert.equal(autosaved?.recoveryReason, "Grok session failed");
   assert.equal(autosaved?.revision, versioned?.revision);
   const edited = reloaded.saveComposerDraft("thread:thr_composer_draft", "thread draft edited");
-  assert.equal(edited?.recoveryReason, "Cursor session failed");
+  assert.equal(edited?.recoveryReason, "Grok session failed");
   assert.notEqual(edited?.revision, versioned?.revision);
   assert.equal(reloaded.deleteComposerDraft("thread:thr_composer_draft", "stale-version"), false);
   assert.equal(reloaded.getComposerDraft("thread:thr_composer_draft")?.revision, edited?.revision);

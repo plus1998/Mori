@@ -579,7 +579,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   } else if (req.method === 'thread/unsubscribe') send(req.id, {});
 });
 `, { mode: 0o755 });
-  const service = new OpenAIAccountService(root, executable);
+  const service = new OpenAIAccountService(
+    root,
+    executable,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (modelId) => (modelId === "gpt-6-luna" ? { input: 0.5, output: 2 } : null),
+  );
   await service.initialize();
   cleanups.push(() => service.dispose());
   const active = await service.createAccount("Running");
@@ -630,4 +638,119 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   expect(await service.getAuthJsonContent(inactive.id)).toBe(freshAuth);
   expect(await service.getAuthJsonContent(active.id)).toBe(original);
   expect((await fs.readdir(path.join(root, "codex-accounts"))).some((name) => name.startsWith("quota-"))).toBe(false);
+});
+
+test("dispatch pairs the persisted non-renewal date with the current account quota and refreshes at expiry", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(Date.now());
+  cleanups.push(async () => { clock.mockRestore(); });
+  const root = await serviceRoot();
+  let reads = 0;
+  const client = quotaClient(method => {
+    if (method === "account/read") return accountResponse;
+    reads++;
+    return rateLimits;
+  });
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined,
+    async (_input, operation) => operation(client));
+  await service.initialize({ startBackground: false });
+  cleanups.push(() => service.dispose());
+  const account = await service.createAccount("Subscription");
+  await service.setAuthJson(account.id, freshAuth);
+  const cached = await service.queryQuota(account.id);
+  const end = cached.fetchedAt + 1_000;
+  const subscription = { status: "available" as const, activeUntil: new Date(end).toISOString(), willRenew: false };
+  await service.refreshAccountMetadata(account.id, async () => ({ subscription }));
+  expect(await service.queryDispatchQuota(account.id)).toEqual({ quota: cached, subscription });
+  expect(reads).toBe(1);
+  clock.mockReturnValue(end);
+  const refreshed = await service.queryDispatchQuota(account.id);
+  expect(refreshed.quota.fetchedAt).toBe(end);
+  expect(await service.queryDispatchQuota(account.id)).toEqual(refreshed);
+  expect(reads).toBe(2);
+  await service.setAuthJson(account.id, freshAuth.replace("acct-quota", "acct-other"));
+  expect((await service.getAccountDetails(account.id)).subscription).toBeUndefined();
+});
+
+test("first dispatch waits for the missing subscription, shares the read and keeps the result across launches", async () => {
+  const root = await serviceRoot();
+  const client = quotaClient(method => method === "account/read" ? accountResponse : rateLimits);
+  const subscription = { status: "available" as const, activeUntil: new Date(Date.now() + 60_000).toISOString(), willRenew: false };
+  const requests: string[] = [];
+  const readSubscription = async (_account: unknown, token: string, identity: string) => {
+    requests.push(`${identity}:${token}`);
+    return subscription;
+  };
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined,
+    async (_input, operation) => operation(client));
+  await service.initialize({ startBackground: false, readSubscription });
+  cleanups.push(() => service.dispose());
+  const { id } = await service.createAccount("First dispatch");
+  await service.setAuthJson(id, freshAuth);
+  const quota = await service.queryQuota(id);
+  expect(requests).toEqual([]);
+  const results = await Promise.all([service.queryDispatchQuota(id), service.queryDispatchQuota(id)]);
+  expect(results).toEqual([{ quota, subscription }, { quota, subscription }]);
+  await service.dispose();
+  await service.initialize({ readSubscription });
+  expect(await service.queryDispatchQuota(id)).toEqual({ quota, subscription });
+  expect(requests).toEqual([`acct-quota:${JSON.parse(freshAuth).tokens.access_token}`]);
+});
+
+test("startup and login fill missing subscriptions by identity without rechecking unavailable results", async () => {
+  const root = await serviceRoot();
+  const service = new OpenAIAccountService(root);
+  const requests: string[] = [];
+  await service.initialize({
+    startBackground: false,
+    readSubscription: async (_account, _token, identity) => {
+      requests.push(identity);
+      return { status: "unavailable" };
+    },
+  });
+  cleanups.push(() => service.dispose());
+  const { id } = await service.createAccount("Existing login");
+  await service.setAuthJson(id, freshAuth);
+  const other = await service.createAccount("No login yet");
+  const expired = await service.createAccount("Expired without refresh token");
+  await service.setAuthJson(expired.id, auth(1, "", "2026-01-01T00:00:00Z"));
+  service.startBackgroundWork();
+  await service.ensureAccountCredentials(id);
+  expect((await service.listAccounts()).find(account => account.id === id)?.subscription).toEqual({ status: "unavailable" });
+  await service.setAuthJson(id, freshAuth);
+  await service.ensureAccountCredentials(id);
+  expect(requests).toEqual(["acct-quota"]);
+  await service.setAuthJson(id, freshAuth.replace("acct-quota", "acct-new"));
+  await service.ensureAccountCredentials(id);
+  await service.setAuthJson(other.id, freshAuth.replace("acct-quota", "acct-other"));
+  await service.ensureAccountCredentials(other.id);
+  expect(requests).toEqual(["acct-quota", "acct-new", "acct-other"]);
+  await service.refreshAccountSubscription(id);
+  expect(requests.at(-1)).toBe("acct-new");
+  expect(requests).toHaveLength(4);
+});
+
+test("transport errors remain visible, do not block quota or repeat every dispatch, and retry at startup", async () => {
+  const root = await serviceRoot();
+  const client = quotaClient(method => method === "account/read" ? accountResponse : rateLimits);
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined,
+    async (_input, operation) => operation(client));
+  let reads = 0;
+  const readSubscription = async () => {
+    if (++reads === 1) throw new Error("offline");
+    return { status: "available" as const, activeUntil: "2030-01-01T00:00:00Z", willRenew: true };
+  };
+  await service.initialize({ readSubscription });
+  cleanups.push(() => service.dispose());
+  const { id } = await service.createAccount("Offline");
+  await service.setAuthJson(id, freshAuth);
+  const first = await service.queryDispatchQuota(id);
+  expect(first.subscription).toEqual({ status: "error" });
+  expect(first.quota.planType).toBe("plus");
+  expect(await service.queryDispatchQuota(id)).toEqual(first);
+  expect(reads).toBe(1);
+  await service.dispose();
+  await service.initialize({ readSubscription });
+  await service.ensureAccountCredentials(id);
+  expect((await service.getAccountDetails(id)).subscription?.status).toBe("available");
+  expect(reads).toBe(2);
 });

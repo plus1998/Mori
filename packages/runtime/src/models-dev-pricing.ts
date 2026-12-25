@@ -18,6 +18,14 @@ export interface ModelsDevProviderEntry {
   models: Record<string, ModelsDevModelEntry>;
 }
 
+export type ModelsDevProviderTier = "official" | "openrouter" | "other";
+
+const PROVIDER_TIER_RANK: Record<ModelsDevProviderTier, number> = {
+  official: 0,
+  openrouter: 1,
+  other: 2,
+};
+
 /** First-party labs that publish via OpenAI-compatible APIs in models.dev. */
 const OFFICIAL_OPENAI_COMPATIBLE_PROVIDER_IDS = new Set([
   "alibaba",
@@ -38,7 +46,20 @@ const OFFICIAL_OPENAI_COMPATIBLE_PROVIDER_IDS = new Set([
   "zhipuai-coding-plan",
 ]);
 
+export function isOpenRouterModelsDevProvider(
+  providerKey: string,
+  provider?: Pick<ModelsDevProviderEntry, "npm">,
+): boolean {
+  if (providerKey.trim().toLowerCase() === "openrouter") {
+    return true;
+  }
+  return provider?.npm?.trim() === "@openrouter/ai-sdk-provider";
+}
+
 export function isOfficialModelsDevProvider(providerKey: string, provider: ModelsDevProviderEntry): boolean {
+  if (isOpenRouterModelsDevProvider(providerKey, provider)) {
+    return false;
+  }
   const npm = provider.npm?.trim();
   if (!npm) {
     return true;
@@ -49,6 +70,16 @@ export function isOfficialModelsDevProvider(providerKey: string, provider: Model
   return OFFICIAL_OPENAI_COMPATIBLE_PROVIDER_IDS.has(providerKey);
 }
 
+export function classifyModelsDevProvider(
+  providerKey: string,
+  provider: ModelsDevProviderEntry,
+): ModelsDevProviderTier {
+  if (isOpenRouterModelsDevProvider(providerKey, provider)) {
+    return "openrouter";
+  }
+  return isOfficialModelsDevProvider(providerKey, provider) ? "official" : "other";
+}
+
 export function filterOfficialModelsDevProviders(catalog: ModelsDevCatalog): ModelsDevCatalog {
   const filtered: ModelsDevCatalog = {};
   for (const [providerKey, provider] of Object.entries(catalog)) {
@@ -57,6 +88,44 @@ export function filterOfficialModelsDevProviders(catalog: ModelsDevCatalog): Mod
     }
   }
   return filtered;
+}
+
+/**
+ * Ordered list of catalog providers to search:
+ * explicit `providerHint` first (when present), then official providers,
+ * then OpenRouter, then all other providers.
+ */
+export function getOrderedModelsDevProviders(
+  catalog: ModelsDevCatalog,
+  providerHint: string | null,
+): Array<[string, ModelsDevProviderEntry]> {
+  const ordered: Array<[string, ModelsDevProviderEntry]> = [];
+  const seen = new Set<string>();
+
+  if (providerHint && catalog[providerHint]) {
+    ordered.push([providerHint, catalog[providerHint]!]);
+    seen.add(providerHint);
+  }
+
+  const official: Array<[string, ModelsDevProviderEntry]> = [];
+  const openrouter: Array<[string, ModelsDevProviderEntry]> = [];
+  const other: Array<[string, ModelsDevProviderEntry]> = [];
+
+  for (const [providerKey, provider] of Object.entries(catalog)) {
+    if (seen.has(providerKey)) {
+      continue;
+    }
+    const tier = classifyModelsDevProvider(providerKey, provider);
+    if (tier === "official") {
+      official.push([providerKey, provider]);
+    } else if (tier === "openrouter") {
+      openrouter.push([providerKey, provider]);
+    } else {
+      other.push([providerKey, provider]);
+    }
+  }
+
+  return [...ordered, ...official, ...openrouter, ...other];
 }
 
 export interface ModelsDevModelEntry {
@@ -157,28 +226,60 @@ export function expandModelLookupCandidates(modelId: string, providerHint: strin
   return [...candidates];
 }
 
-export function lookupModelCostInCatalog(
+/**
+ * Shared prioritized lookup across catalog providers:
+ * explicit `providerHint` first (when present), then official providers,
+ * then OpenRouter, then all other providers.
+ *
+ * Runs strict matching (exact, case-insensitive, alias, and OpenRouter
+ * vendor-prefix suffix) across the priority order before falling back to fuzzy
+ * substring matching, so a fuzzy hit in an earlier tier cannot shadow an exact
+ * match in a later tier.
+ */
+export function lookupModelInCatalog<T>(
   catalog: ModelsDevCatalog,
   providerHint: string | null,
   modelId: string,
-): ModelPricingLookup | null {
-  const candidates = expandModelLookupCandidates(modelId, providerHint);
-  if (candidates.length === 0) {
+  extract: (entry: ModelsDevModelEntry) => T | null,
+): { providerKey: string; value: T } | null {
+  const trimmed = modelId.trim();
+  if (!trimmed) {
     return null;
   }
 
-  for (const candidate of candidates) {
-    const match = lookupModelCostForCandidate(catalog, providerHint, candidate);
-    if (match) {
-      return match;
+  const orderedProviders = getOrderedModelsDevProviders(catalog, providerHint);
+  const baseCandidates = expandModelLookupCandidates(trimmed, null);
+  const openRouterCandidates = expandModelLookupCandidates(trimmed, "openrouter");
+
+  const getCandidatesForProvider = (
+    providerKey: string,
+    provider: ModelsDevProviderEntry,
+  ): string[] =>
+    isOpenRouterModelsDevProvider(providerKey, provider) ? openRouterCandidates : baseCandidates;
+
+  for (const [providerKey, provider] of orderedProviders) {
+    const candidates = getCandidatesForProvider(providerKey, provider);
+    for (const candidate of candidates) {
+      const value = findStrictMatchInProvider(provider, candidate, extract);
+      if (value !== null) {
+        return { providerKey, value };
+      }
+    }
+    if (isOpenRouterModelsDevProvider(providerKey, provider)) {
+      for (const candidate of candidates) {
+        const value = findVendorSuffixMatchInProvider(provider, candidate, extract);
+        if (value !== null) {
+          return { providerKey, value };
+        }
+      }
     }
   }
 
-  if (providerHint) {
-    for (const candidate of expandModelLookupCandidates(modelId, null)) {
-      const match = lookupModelCostForCandidate(catalog, null, candidate);
-      if (match) {
-        return match;
+  for (const [providerKey, provider] of orderedProviders) {
+    for (const candidate of getCandidatesForProvider(providerKey, provider)) {
+      const value = findFuzzyMatchInProvider(provider, candidate, extract);
+      if (value !== null) {
+        return { providerKey, value };
       }
     }
   }
@@ -186,38 +287,13 @@ export function lookupModelCostInCatalog(
   return null;
 }
 
-function lookupModelCostForCandidate(
+export function lookupModelCostInCatalog(
   catalog: ModelsDevCatalog,
   providerHint: string | null,
-  trimmed: string,
+  modelId: string,
 ): ModelPricingLookup | null {
-  if (providerHint && catalog[providerHint]) {
-    const direct = lookupInProvider(catalog[providerHint]!, trimmed);
-    if (direct) {
-      return buildPricingLookup(providerHint, direct);
-    }
-  }
-
-  for (const [providerKey, provider] of Object.entries(catalog)) {
-    if (providerHint && providerKey !== providerHint) {
-      continue;
-    }
-    const match = lookupInProvider(provider, trimmed);
-    if (match) {
-      return buildPricingLookup(providerKey, match);
-    }
-  }
-
-  if (!providerHint) {
-    for (const [providerKey, provider] of Object.entries(catalog)) {
-      const match = lookupInProvider(provider, trimmed);
-      if (match) {
-        return buildPricingLookup(providerKey, match);
-      }
-    }
-  }
-
-  return null;
+  const result = lookupModelInCatalog(catalog, providerHint, modelId, matchFromEntry);
+  return result ? buildPricingLookup(result.providerKey, result.value) : null;
 }
 
 function buildPricingLookup(
@@ -280,21 +356,28 @@ export interface ModelsDevCatalogModelOption {
 }
 
 export function listModelsDevCatalogOptions(catalog: ModelsDevCatalog): ModelsDevCatalogModelOption[] {
-  const options: ModelsDevCatalogModelOption[] = [];
-  for (const [providerKey, provider] of Object.entries(filterOfficialModelsDevProviders(catalog))) {
+  const options: Array<ModelsDevCatalogModelOption & { tierRank: number }> = [];
+  for (const [providerKey, provider] of Object.entries(catalog)) {
+    const tierRank = PROVIDER_TIER_RANK[classifyModelsDevProvider(providerKey, provider)];
     for (const entry of Object.values(provider.models)) {
       options.push({
         providerKey,
         modelId: entry.id,
         displayName: entry.name?.trim() || entry.id,
+        tierRank,
       });
     }
   }
-  return options.sort((left, right) => {
-    const leftLabel = `${left.providerKey}/${left.displayName}`;
-    const rightLabel = `${right.providerKey}/${right.displayName}`;
-    return leftLabel.localeCompare(rightLabel);
-  });
+  return options
+    .sort((left, right) => {
+      if (left.tierRank !== right.tierRank) {
+        return left.tierRank - right.tierRank;
+      }
+      const leftLabel = `${left.providerKey}/${left.displayName}`;
+      const rightLabel = `${right.providerKey}/${right.displayName}`;
+      return leftLabel.localeCompare(rightLabel);
+    })
+    .map(({ providerKey, modelId, displayName }) => ({ providerKey, modelId, displayName }));
 }
 
 function matchFromEntry(entry: ModelsDevModelEntry): {
@@ -313,14 +396,15 @@ function matchFromEntry(entry: ModelsDevModelEntry): {
   };
 }
 
-function lookupInProvider(
+function findStrictMatchInProvider<T>(
   provider: ModelsDevProviderEntry,
   modelId: string,
-): { modelId: string; rates: ModelCostRates; displayName?: string } | null {
+  extract: (entry: ModelsDevModelEntry) => T | null,
+): T | null {
   const exact = provider.models[modelId];
   if (exact) {
-    const matched = matchFromEntry(exact);
-    if (matched) {
+    const matched = extract(exact);
+    if (matched !== null) {
       return matched;
     }
   }
@@ -328,8 +412,8 @@ function lookupInProvider(
   const lower = modelId.toLowerCase();
   for (const entry of Object.values(provider.models)) {
     if (entry.id.toLowerCase() === lower) {
-      const matched = matchFromEntry(entry);
-      if (matched) {
+      const matched = extract(entry);
+      if (matched !== null) {
         return matched;
       }
     }
@@ -341,19 +425,50 @@ function lookupInProvider(
       .filter((entry) => aliasPrefixes.some((prefix) => entry.id.toLowerCase().includes(prefix)))
       .sort((a, b) => b.id.localeCompare(a.id));
     for (const entry of candidates) {
-      const matched = matchFromEntry(entry);
-      if (matched) {
+      const matched = extract(entry);
+      if (matched !== null) {
         return matched;
       }
     }
   }
 
+  return null;
+}
+
+function findVendorSuffixMatchInProvider<T>(
+  provider: ModelsDevProviderEntry,
+  modelId: string,
+  extract: (entry: ModelsDevModelEntry) => T | null,
+): T | null {
+  const lower = modelId.toLowerCase();
+  if (lower.includes("/")) {
+    return null;
+  }
+  for (const entry of Object.values(provider.models)) {
+    const entryLower = entry.id.toLowerCase();
+    const slashIndex = entryLower.lastIndexOf("/");
+    if (slashIndex !== -1 && entryLower.slice(slashIndex + 1) === lower) {
+      const matched = extract(entry);
+      if (matched !== null) {
+        return matched;
+      }
+    }
+  }
+  return null;
+}
+
+function findFuzzyMatchInProvider<T>(
+  provider: ModelsDevProviderEntry,
+  modelId: string,
+  extract: (entry: ModelsDevModelEntry) => T | null,
+): T | null {
+  const lower = modelId.toLowerCase();
   const fuzzy = Object.values(provider.models)
     .filter((entry) => entry.id.toLowerCase().includes(lower) || lower.includes(entry.id.toLowerCase()))
     .sort((a, b) => b.id.length - a.id.length);
   for (const entry of fuzzy) {
-    const matched = matchFromEntry(entry);
-    if (matched) {
+    const matched = extract(entry);
+    if (matched !== null) {
       return matched;
     }
   }
@@ -362,10 +477,10 @@ function lookupInProvider(
 }
 
 export function parseModelsDevCatalog(payload: unknown): ModelsDevCatalog {
-  if (!payload || typeof payload !== "object") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return {};
   }
-  return filterOfficialModelsDevProviders(payload as ModelsDevCatalog);
+  return payload as ModelsDevCatalog;
 }
 
 export async function fetchModelsDevCatalog(

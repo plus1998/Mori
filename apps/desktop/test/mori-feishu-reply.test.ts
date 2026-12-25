@@ -29,7 +29,7 @@ test("explicit silence, non-owner traffic and unrelated turns do not trigger del
   expect(FeishuReplyDelivery.forMessage()).toBeUndefined();
 });
 
-test.each(["mori_im_send_card", "mori_im_send_message", "mori_im_send_image"])("%s receipt completes without a second send", async (name) => {
+test.each(["mori_im_send_card", "mori_im_send_message", "mori_im_send_image", "mori_im_send_file"])("%s receipt completes without a second send", async (name) => {
   const guard = FeishuReplyDelivery.forMessage(meta)!;
   await guard.call(name, { replyToMessageId: meta.platformMessageId }, async (args) => {
     expect(args.chatId).toBe(meta.chatId);
@@ -111,6 +111,7 @@ test("pre-dispatch send failure (e.g. image upload missing im:resource) still al
   await guard.finish(async (prompt) => {
     followUpPrompt = prompt;
     expect(() => guard.checkTool("mori_im_send_image")).toThrow("只允许向原消息发送一次文本回复");
+    expect(() => guard.checkTool("mori_im_send_file")).toThrow("只允许向原消息发送一次文本回复");
     await guard.call("mori_im_send_message", { ...target, text: "图片上传失败，请开通 im:resource 权限。" }, async (args) => {
       expect(args.replyInThread).toBe(true);
       sentCount += 1;

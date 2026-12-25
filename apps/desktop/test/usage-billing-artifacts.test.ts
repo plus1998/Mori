@@ -262,3 +262,33 @@ test("Codex account billing reads refreshed prices for the actual and distinct p
   expect(unknown.actualRates).toBeNull();
   expect(unknown.plannerRates).toBeNull();
 });
+
+test("grok resolves USD via lookupGrokApiRates with aggregate flag and ignores route pricing", async () => {
+  let seen: { modelId: string; isAggregate: boolean } | undefined;
+  const result = await resolveSingleUsageBillingArtifacts({
+    threadId: "thr_grok",
+    role: "main",
+    source: "grok",
+    modelId: "grok-4.7",
+    grokUsageIsAggregate: true,
+    usage: {
+      inputTokens: 10_000,
+      outputTokens: 1_000,
+      cacheReadTokens: 20_000,
+      cacheCreationTokens: 0,
+    },
+    runtimeRoutes: [],
+    lookupPricing: async () => {
+      throw new Error("lookupPricing should not be called for grok");
+    },
+    lookupGrokApiRates: async (modelId, _usage, isAggregate) => {
+      seen = { modelId, isAggregate };
+      return { input: 2, output: 6, cacheRead: 0.5 };
+    },
+  });
+  expect(seen).toEqual({ modelId: "grok-4.7", isAggregate: true });
+  expect(result.requestBilling.pricingResolved).toBe(true);
+  // 10k * $2/M + 1k * $6/M + 20k * $0.5/M = 0.02 + 0.006 + 0.01 = 0.036
+  expect(result.requestBilling.ecoCostUsd).toBeCloseTo(0.036);
+  expect(result.requestBilling.plannerTokenCostUsd).toBeCloseTo(0.036);
+});

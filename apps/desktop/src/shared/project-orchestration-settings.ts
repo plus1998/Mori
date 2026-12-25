@@ -8,7 +8,7 @@ export interface ProjectOrchestrationSettingsSnapshot {
   workspacePath: string;
   orchestrationSelection?: OrchestrationSelection;
   harnessSelections?: HarnessSelections;
-  cursorModelId?: string | null;
+  grokModelId?: string | null;
 }
 
 export function normalizeProjectOrchestrationSelection(value: unknown): OrchestrationSelection | undefined {
@@ -58,7 +58,7 @@ export function normalizeHarnessSelections(value: unknown): HarnessSelections | 
 
 export type ProjectHarnessSelection =
   | { coreKind?: OrchestrationHarness; orchestrationSelection: OrchestrationSelection }
-  | { coreKind: "acp"; cursorModelId: string | null };
+  | { coreKind: "acp"; grokModelId: string | null };
 
 export type ProjectOrchestrationSettingsUpdate = { workspacePath: string } & ProjectHarnessSelection;
 

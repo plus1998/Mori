@@ -4,6 +4,7 @@ import {
   createWindowsBrightnessApi,
   type DisplayWorker,
 } from "../src/main/windows-display-native";
+import { WINDOWS_DISPLAY_SCRIPT } from "../src/main/windows-display-worker";
 
 describe("Windows idle activity", () => {
   for (const arch of ["x64", "arm64", "ia32"]) {
@@ -102,4 +103,64 @@ test("Windows brightness keeps PnP identities through reordered enumeration and 
     api.dispose?.();
   }
   expect(closed).toBe(true);
+});
+
+test("Windows power control delegates setEnabled/isOnline and supports persisted keys across restart", async () => {
+  const first = {
+    key: "wmi:DISPLAY\\LGD06A1\\4&1&0&UID256_0",
+    name: "Internal",
+    internalDisplay: true,
+    value: 0.8,
+    error: null as string | null,
+  };
+  const second = {
+    key: "ddc:\\\\?\\DISPLAY#DELA1B2#5&2&0&UID4352#{guid}:0",
+    name: "External",
+    internalDisplay: false,
+    value: 0.5,
+    error: null as string | null,
+  };
+  let online = [first, second];
+  const ops: unknown[] = [];
+  const worker: DisplayWorker = {
+    async request(operation, key, value) {
+      ops.push([operation, key, value]);
+      if (operation === "list") return online;
+      if (operation === "isOnline") return online.some((entry) => entry.key === key);
+      if (operation === "setEnabled") {
+        if (value === false) online = online.filter((entry) => entry.key !== key);
+        else if (key === second.key && !online.includes(second)) online = [first, second];
+        return null;
+      }
+      throw new Error(`unexpected op: ${operation}`);
+    },
+    dispose() {},
+  };
+
+  const api = createWindowsBrightnessApi(worker);
+  const list = await api.displays();
+  expect(await api.isDisplayOnline?.(list[1]!.id)).toBe(true);
+  await api.setDisplayEnabled?.(list[1]!.id, false);
+  expect(await api.isDisplayOnline?.(list[1]!.id)).toBe(false);
+
+  // Fresh API instance (simulating restart) has never enumerated the disabled screen,
+  // so numeric id lookup would fail unless the persisted key is passed explicitly.
+  const restartedApi = createWindowsBrightnessApi(worker);
+  await restartedApi.displays();
+  await expect(restartedApi.setDisplayEnabled?.(99, true)).rejects.toThrow("Unknown Windows display");
+  await restartedApi.setDisplayEnabled?.(99, true, second.key);
+  expect(await restartedApi.isDisplayOnline?.(99, second.key)).toBe(true);
+  expect(ops).toContainEqual(["setEnabled", second.key, false]);
+  expect(ops).toContainEqual(["setEnabled", second.key, true]);
+});
+
+test("Windows worker script wires session-scoped CCD power APIs", () => {
+  const codeWithoutComments = WINDOWS_DISPLAY_SCRIPT.replace(/\/\/[^\n]*/g, "");
+  expect(codeWithoutComments).toContain("QueryDisplayConfig");
+  expect(codeWithoutComments).toContain("SetDisplayConfig");
+  expect(codeWithoutComments).toContain("DisplayConfigGetDeviceInfo");
+  expect(codeWithoutComments).toContain("'setEnabled'");
+  expect(codeWithoutComments).toContain("'isOnline'");
+  expect(codeWithoutComments).not.toContain("SDC_SAVE_TO_DATABASE");
+  expect(codeWithoutComments).not.toContain("0x00000200");
 });

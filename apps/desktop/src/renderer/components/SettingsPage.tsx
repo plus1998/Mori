@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import "./settings-page.css";
 
 interface SettingsPageProps {
@@ -7,6 +7,11 @@ interface SettingsPageProps {
   actions?: ReactNode;
   className?: string;
   children: ReactNode;
+}
+
+interface SettingsSectionProps extends SettingsPageProps {
+  id?: string;
+  sectionRef?: Ref<HTMLElement>;
 }
 
 export function SettingsPage({ title, description, actions, className, children }: SettingsPageProps) {
@@ -24,9 +29,21 @@ export function SettingsPage({ title, description, actions, className, children 
   );
 }
 
-export function SettingsSection({ title, description, actions, className, children }: SettingsPageProps) {
+export function SettingsSection({
+  id,
+  sectionRef,
+  title,
+  description,
+  actions,
+  className,
+  children,
+}: SettingsSectionProps) {
   return (
-    <section className={["settings-ui-section", className].filter(Boolean).join(" ")}>
+    <section
+      id={id}
+      ref={sectionRef}
+      className={["settings-ui-section", className].filter(Boolean).join(" ")}
+    >
       <header className="settings-ui-section-header" data-description={description != null}>
         <div>
           <h2>{title}</h2>

@@ -231,6 +231,19 @@ class SettingsScreen extends ConsumerWidget {
                                 nextValue: value,
                               ),
                             ),
+                            const EcoGroupedDivider(),
+                            SettingsSwitchRow(
+                              title: l10n.settingsComposerPredictions,
+                              subtitle: l10n.settingsComposerPredictionsSubtitle,
+                              value: workflow?.composerPredictionsEnabled ?? true,
+                              enabled: desktopConnected,
+                              onChanged: (value) =>
+                                  saveSettingsComposerPredictionsEnabled(
+                                    ref,
+                                    context: context,
+                                    nextValue: value,
+                                  ),
+                            ),
                           ],
                         ),
                       ),

@@ -10,6 +10,7 @@ import '../../core/models/eco_types.dart';
 import '../../core/providers/desktop_bind_ready.dart';
 import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/lifecycle_tracker.dart';
+import 'desktop_display_monitor_grid.dart';
 import 'settings_disclosure_row.dart';
 import '../threads/thread_providers.dart';
 
@@ -50,7 +51,7 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
     if (state == AppLifecycleState.resumed) unawaited(_refresh());
   }
 
-  Future<void> _refresh({String? control, bool? enabled}) async {
+  Future<void> _refresh({String? control, bool? enabled, String? displayKey}) async {
     if (!mounted || _busy) return;
     final rpc = ref.read(desktopRpcProvider);
     final connectFirst = context.l10n.settingsConnectPcFirst;
@@ -62,7 +63,7 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
       if (!mounted || ref.read(desktopRpcProvider) != rpc) return;
       final state = control == null
           ? await rpc.getDisplayControl()
-          : await rpc.setDisplayControl(control, enabled!);
+          : await rpc.setDisplayControl(control, enabled!, displayKey: displayKey);
       if (!mounted || ref.read(desktopRpcProvider) != rpc) return;
       setState(() {
         _state = state;
@@ -186,19 +187,18 @@ class _DesktopDisplayPageState extends ConsumerState<SettingsDesktopDisplayPage>
               ),
             ),
           if (state != null) ...[
-            for (final display in state.displays)
-              ListTile(
-                title: Text(display.name),
-                subtitle: Text(
-                  display.error ??
-                      switch (display.status) {
-                        'dimmed' => l.desktopScreenDimmed,
-                        'ready' => l.desktopScreenNotDimmed,
-                        'restorePending' => l.desktopDisplayRestorePending,
-                        _ => l.desktopDisplayUnsupported,
-                      },
+            if (state.displays.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              DesktopDisplayMonitorGrid(
+                state: state,
+                busy: _busy,
+                onTogglePower: (displayKey, enabled) => _refresh(
+                  control: 'displayPower',
+                  enabled: enabled,
+                  displayKey: displayKey,
                 ),
               ),
+            ],
             if (state.pendingRestores > 0)
               Padding(
                 padding: const EdgeInsets.all(16),

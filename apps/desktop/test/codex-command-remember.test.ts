@@ -103,3 +103,44 @@ test("remembered shell prefixes do not auto-approve separate network or unlabele
   expect(await f.request({ command: null })).toEqual({ decision: "decline" });
   expect(f.reviews()).toBe(2);
 });
+
+test("remembered shell prefixes do not bypass Codex 0.179+ sandbox-retry approvalId or writeStdin prompts", async () => {
+  const f = fixture("auto");
+  f.state.rememberBashPrefix("thread", f.command);
+  f.decide("denied");
+
+  // Sandbox retry keeps itemId and carries a distinct non-null approvalId.
+  // It must suppress remember-prefix, tag sandboxRetry, and skip auto-review.
+  expect(
+    await f.request({
+      itemId: "sandbox-item-1",
+      approvalId: "retry-approval-uuid-1",
+      reason: "Retry command outside sandbox",
+    }),
+  ).toEqual({ decision: "decline" });
+  expect(f.events[0]).toMatchObject({
+    type: "bash_approval.requested",
+    bashApproval: {
+      sandboxRetry: true,
+      suppressAlwaysAllowRule: true,
+    },
+  });
+
+  // Stdin prompts must never be bypassed by remembered command prefixes.
+  expect(
+    await f.request({
+      kind: "writeStdin",
+      approvalId: "stdin-approval-uuid-1",
+    }),
+  ).toEqual({ decision: "decline" });
+  expect(f.events[1]).toMatchObject({
+    type: "bash_approval.requested",
+    bashApproval: {
+      writeStdin: true,
+      suppressAlwaysAllowRule: true,
+    },
+  });
+
+  // Only writeStdin invoked the model reviewer; sandboxRetry escalated directly to human.
+  expect(f.reviews()).toBe(1);
+});

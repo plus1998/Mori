@@ -1,3 +1,9 @@
+import {
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  validateRecommendedAccountPolicy,
+} from "../shared/recommended-accounts";
+import { migrateGrokConfig } from "./grok-migration";
 import { assistantAgents } from "../shared/assistant-subtask";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -43,7 +49,7 @@ export function parseAssistantSettings(
   ] as const) {
     if (typeof result[key] !== "boolean") throw new Error(`助手配置 ${key} 必须为布尔值。`);
   }
-  for (const key of ["cursorVersion", "cursorAccountId", "cursorModel", "agyAccountId", "agyGeneration", "agyModel", "name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote", "roleTitle", "roleDescription"] as const) {
+  for (const key of ["grokVersion", "grokAccountId", "grokModel", "agyAccountId", "agyGeneration", "agyModel", "name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote", "roleTitle", "roleDescription"] as const) {
     if (typeof result[key] !== "string") throw new Error(`助手配置 ${key} 必须为文本。`);
     result[key] = result[key].trim();
   }
@@ -55,17 +61,51 @@ export function parseAssistantSettings(
   if (result.projectScopeMode !== "all" && result.projectScopeMode !== "allowlist") {
     throw new Error("助理项目范围模式无效。");
   }
+  if (result.accountMode !== "recommended" && result.accountMode !== "manual") {
+    throw new Error("助手账号选择模式无效。");
+  }
+  const recommendedValidation = validateRecommendedAccountPolicy(
+    result.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+    "recommendedAccounts",
+  );
+  if (result.accountMode === "recommended") {
+    if (!recommendedValidation.ok) throw new Error(recommendedValidation.error);
+    result.recommendedAccounts = recommendedValidation.value;
+  } else {
+    result.recommendedAccounts = recommendedValidation.ok
+      ? recommendedValidation.value
+      : cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY);
+  }
   if(!Array.isArray(result.subtaskProfiles) || typeof result.defaultSubtaskProfile!=="string") throw new Error("分身配置格式无效。");
   const names=new Set<string>();
   result.subtaskProfiles=result.subtaskProfiles.map(profile=>{
     if(!profile || !assistantAgents.includes(profile.agent) || typeof profile.name!=="string" ||
-      !/^[\p{L}\p{N} _-]{1,48}$/u.test(profile.name) || !profile.name.trim() || names.has(profile.name.trim()) ||
-      typeof profile.model!=="string" || !profile.model.trim() || profile.model.length>160)
+      !/^[\p{L}\p{N} _-]{1,48}$/u.test(profile.name) || !profile.name.trim() || names.has(profile.name.trim()))
       throw new Error("分身配置需提供唯一名称、Agent 和模型。");
-    const base={name:profile.name.trim(),agent:profile.agent,model:profile.model.trim()};
+    const isRecommended = profile.accountMode === "recommended" || profile.modelSource === "recommended";
+    if (isRecommended) {
+      const checked = validateRecommendedAccountPolicy(
+        profile.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+        `subtaskProfiles[${profile.name}].recommendedAccounts`,
+      );
+      if (!checked.ok) throw new Error(checked.error);
+      const firstProvider = checked.value.providers[0]!.provider;
+      names.add(profile.name.trim());
+      return {
+        name: profile.name.trim(),
+        agent: firstProvider,
+        model: typeof profile.model === "string" ? profile.model.trim() : "",
+        modelSource: "recommended" as const,
+        accountMode: "recommended" as const,
+        recommendedAccounts: checked.value,
+      };
+    }
+    if (typeof profile.model!=="string" || !profile.model.trim() || profile.model.length>160)
+      throw new Error("分身配置需提供唯一名称、Agent 和模型。");
+    const base={name:profile.name.trim(),agent:profile.agent,model:profile.model.trim(),accountMode:"manual" as const};
     names.add(base.name);
     const nonempty=(s:unknown):s is string=>typeof s==="string" && !!s.trim() && s.length<=256;
-    if(profile.agent==="cursor" || profile.agent==="antigravity"){
+    if(profile.agent==="grok" || profile.agent==="antigravity"){
       if(profile.modelSource!=="acp" || !nonempty(profile.accountId) || !nonempty(profile.generation))
         throw new Error("请选择分身的 ACP 账号。");
       return {...base,modelSource:"acp" as const,accountId:profile.accountId,generation:profile.generation};
@@ -80,20 +120,26 @@ export function parseAssistantSettings(
     throw new Error("并行分身数量应为 1 到 8 的整数。");
   if (!assistantAgents.includes(result.agent) || (result.subtaskAgent !== "inherit" && !assistantAgents.includes(result.subtaskAgent)))
     throw new Error("该 Agent 尚未完成助理运行时验证。");
-  if ((result.agent === "antigravity" || result.subtaskAgent === "antigravity") &&
-      (!result.agyAccountId || !result.agyGeneration || !result.agyModel))
-    throw new Error("请选择 Antigravity 账号与模型。");
-  if ((result.agent === "cursor" || result.subtaskAgent === "cursor") &&
-      (!result.cursorAccountId || !result.cursorVersion || !result.cursorModel))
-    throw new Error("请选择 Cursor 账号与模型。");
+  if (result.accountMode === "manual") {
+    if ((result.agent === "antigravity" || result.subtaskAgent === "antigravity") &&
+        (!result.agyAccountId || !result.agyGeneration || !result.agyModel))
+      throw new Error("请选择 Antigravity 账号与模型。");
+    if ((result.agent === "grok" || result.subtaskAgent === "grok") &&
+        (!result.grokAccountId || !result.grokVersion || !result.grokModel))
+      throw new Error("请选择 Grok 账号与模型。");
+  }
   result.groupPeerCollaboration = normalizeGroupPeerCollaborationSettings(result.groupPeerCollaboration);
   if (result.workspaceGitRemote && !isGitRemoteAddress(result.workspaceGitRemote))
     throw new Error("请输入 HTTPS 或 SSH Git 仓库地址，登录凭据请使用本机 Git 配置。");
   if (!result.name || result.name.length > 60) throw new Error("助手名称需要 1–60 个字符。");
-  if (!result.model || result.model.length > 160) throw new Error("请选择助手模型。");
+  if (result.accountMode === "manual") {
+    if (!result.model || result.model.length > 160) throw new Error("请选择助手模型。");
+  } else if (result.model.length > 160) {
+    throw new Error("助手模型名称过长。");
+  }
   if (result.modelSource !== "chatgpt" && result.modelSource !== "custom")
     throw new Error("助手模型来源无效。");
-  if (result.enabled && result.modelSource === "custom" && !result.providerId)
+  if (result.accountMode === "manual" && result.enabled && result.modelSource === "custom" && !result.providerId)
     throw new Error("启用助手前请选择自定义模型服务商。");
   if (result.petKey && !/^(codex|codex-home|mori):[^/\\]+$/.test(result.petKey))
     throw new Error("宠物标识无效。");
@@ -235,6 +281,7 @@ export class MoriAssistantStore {
       throw error;
     }
     const value = JSON.parse(raw) as MoriAssistantState;
+    const migrated = migrateGrokConfig(value);
     if (
       value.version !== 1 ||
       !Array.isArray(value.sessions) ||
@@ -251,9 +298,14 @@ export class MoriAssistantStore {
       (!value.imSessionByKey || typeof value.imSessionByKey !== "object" ||
         Array.isArray(value.imSessionByKey) || Object.values(value.imSessionByKey).some(id => typeof id !== "string")))
       throw new Error("IM 独立会话映射无效，原文件已保留。");
-    this.state = { ...value, settings: parseAssistantSettings(value.settings, this.defaultSettings) };
+    const legacySettings =
+      value.settings && typeof value.settings === "object" && !Array.isArray(value.settings) &&
+      !Object.hasOwn(value.settings, "accountMode")
+        ? { ...this.defaultSettings, accountMode: "manual" as const }
+        : this.defaultSettings;
+    this.state = { ...value, settings: parseAssistantSettings(value.settings, legacySettings) };
     // Older versions exposed a task project preference. Mori's own workspace is managed locally.
-    if (!Object.hasOwn(value.settings, "agent") || Object.hasOwn(value.settings, "defaultProject")) await this.save();
+    if (migrated || !Object.hasOwn(value.settings, "agent") || Object.hasOwn(value.settings, "defaultProject")) await this.save();
   }
 
   save(): Promise<void> {

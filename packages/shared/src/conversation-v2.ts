@@ -198,19 +198,67 @@ export interface ConversationSyncEffect {
   effect: ConversationEffect;
 }
 
-export interface ConversationMessageOrigin {
-  kind: "scheduled_message";
-  scheduleId: string;
-  name: string;
+export type ConversationMessageOrigin =
+  | {
+      kind: "scheduled_message";
+      scheduleId: string;
+      name: string;
+    }
+  | {
+      kind: "session_message";
+      busMessageId: string;
+      fromConversationId: string;
+      fromTitle: string;
+      fromProject?: string;
+      delivery: "steer" | "queue";
+      replyTo?: string;
+      metaKind?: string;
+    };
+
+const SCHEDULED_MESSAGE_ORIGIN_KEYS = new Set(["kind", "scheduleId", "name"]);
+const SESSION_MESSAGE_ORIGIN_KEYS = new Set([
+  "kind",
+  "busMessageId",
+  "fromConversationId",
+  "fromTitle",
+  "fromProject",
+  "delivery",
+  "replyTo",
+  "metaKind",
+]);
+
+function isOriginText(value: unknown, maxLength: number): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= maxLength;
+}
+
+function isOptionalOriginText(value: unknown, maxLength: number): boolean {
+  return value === undefined || isOriginText(value, maxLength);
 }
 
 export function isConversationMessageOrigin(value: unknown): value is ConversationMessageOrigin {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const origin = value as Record<string, unknown>;
-  return origin.kind === "scheduled_message" &&
-    typeof origin.scheduleId === "string" && origin.scheduleId.trim().length > 0 && origin.scheduleId.length <= 200 &&
-    typeof origin.name === "string" && origin.name.trim().length > 0 && origin.name.length <= 200 &&
-    Object.keys(origin).every(key => key === "kind" || key === "scheduleId" || key === "name");
+  const keys = Object.keys(origin);
+  if (origin.kind === "scheduled_message") {
+    return (
+      isOriginText(origin.scheduleId, 200) &&
+      isOriginText(origin.name, 200) &&
+      keys.every((key) => SCHEDULED_MESSAGE_ORIGIN_KEYS.has(key))
+    );
+  }
+  if (origin.kind === "session_message") {
+    return (
+      isOriginText(origin.busMessageId, 200) &&
+      isOriginText(origin.fromConversationId, 200) &&
+      isOriginText(origin.fromTitle, 200) &&
+      isOptionalOriginText(origin.fromProject, 4096) &&
+      (origin.delivery === "steer" || origin.delivery === "queue") &&
+      isOptionalOriginText(origin.replyTo, 200) &&
+      isOptionalOriginText(origin.metaKind, 200) &&
+      keys.every((key) => SESSION_MESSAGE_ORIGIN_KEYS.has(key))
+    );
+  }
+  return false;
 }
 
 export interface ConversationMessage {

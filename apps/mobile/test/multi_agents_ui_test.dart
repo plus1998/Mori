@@ -8,6 +8,7 @@ import 'package:eco_mobile/core/storage/credential_store.dart';
 import 'package:eco_mobile/core/theme/eco_theme.dart';
 import 'package:eco_mobile/features/approvals/plan_approval_panel.dart';
 import 'package:eco_mobile/features/projects/project_list_widgets.dart';
+import 'package:eco_mobile/features/threads/multi_agents_floating_canvas.dart';
 import 'package:eco_mobile/features/threads/multi_agents_ui.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
@@ -17,6 +18,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('ACP members distinguish Antigravity from Grok', () {
+    final member = MultiAgentsMember.fromJson({
+      'coreKind': 'acp',
+      'runtimeConfig': {'antigravityModelId': 'gemini-test'},
+    });
+    expect(member.harnessLabel, 'Antigravity · ACP');
+    expect(member.antigravityModelId, 'gemini-test');
+    expect(
+      MultiAgentsMember.fromJson({'coreKind': 'acp'}).harnessLabel,
+      'Grok · ACP',
+    );
+  });
+
   final parentThread = ThreadSummary.fromJson({
     'id': 'thr_parent',
     'title': 'Implement mobile Multi-Agents',
@@ -342,18 +356,23 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Multi-Agents workflow'), findsOneWidget);
-      expect(find.text('Wire RPC snapshot'), findsOneWidget);
-      expect(find.text('Build flow bottom sheet'), findsOneWidget);
       expect(
-        find.text('RenderFlex overflow on small viewport'),
+        find.byKey(const ValueKey('multi-agents-workflow-canvas')),
         findsOneWidget,
       );
+      expect(find.byKey(const ValueKey('ma-canvas-task-T1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ma-canvas-task-T2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ma-task-card-T1')), findsOneWidget);
 
       // Filter to issues only.
       await tester.tap(find.text('Issues (1)'));
       await tester.pumpAndSettle();
-      expect(find.text('Wire RPC snapshot'), findsNothing);
-      expect(find.text('Build flow bottom sheet'), findsOneWidget);
+      expect(find.byKey(const ValueKey('ma-task-card-T1')), findsNothing);
+      expect(find.byKey(const ValueKey('ma-task-card-T2')), findsOneWidget);
+      expect(
+        find.text('RenderFlex overflow on small viewport'),
+        findsOneWidget,
+      );
 
       // Pause dispatch calls RPC.
       await tester.tap(find.byKey(const ValueKey('ma-control-pause')));
@@ -474,6 +493,203 @@ void main() {
     expect(pickedTarget?.configId, 'cfg_team');
     expect(pickedTarget?.additionalMessage, 'Keep layout compact');
   });
+
+  test('MultiAgentsTask displayStatusForRun and summarizeTasks mirror desktop', () {
+    final run = MultiAgentsRun.fromJson({
+      'id': 'run_sum',
+      'sourceThreadId': 'thr_parent',
+      'workspacePath': '/repo',
+      'status': 'running',
+      'revision': 3,
+      'createdAt': '2026-12-01T00:01:00.000Z',
+      'config': {
+        'id': 'cfg_team',
+        'name': 'Team',
+        'mode': 'sessions',
+        'maxConcurrency': 2,
+        'agentKeys': [],
+        'members': [],
+      },
+      'stop': {
+        'includeSource': false,
+        'requestsIssued': false,
+        'failures': [
+          {'threadId': 'thr_x', 'message': 'Stop timed out'},
+        ],
+      },
+      'tasks': [
+        {
+          'id': 'T0',
+          'memberId': 'm1',
+          'title': 'Old cancelled task',
+          'instructions': '',
+          'scope': [],
+          'dependsOn': [],
+          'acceptance': '',
+          'status': 'cancelled',
+          'attempt': 1,
+        },
+        {
+          'id': 'T1',
+          'memberId': 'm1',
+          'title': 'Awaiting user plan',
+          'instructions': '',
+          'scope': [],
+          'dependsOn': [],
+          'acceptance': '',
+          'status': 'running',
+          'busyState': 'awaiting_user',
+          'branchName': 'ma/t1',
+          'attempt': 1,
+        },
+        {
+          'id': 'T2',
+          'memberId': 'm2',
+          'title': 'Finished task',
+          'instructions': '',
+          'scope': [],
+          'dependsOn': [],
+          'acceptance': '',
+          'status': 'succeeded',
+          'attempt': 1,
+        },
+      ],
+    });
+
+    expect(run.tasks[1].displayStatusForRun(run.status), 'awaiting_plan');
+    expect(run.tasks[1].branchName, 'ma/t1');
+    expect(run.tasks[2].displayStatusForRun('completed'), 'completed');
+    expect(run.stopFailures.single.message, 'Stop timed out');
+
+    final summary = run.summarizeTasks();
+    expect(summary.completed, 1);
+    expect(summary.total, 2);
+    expect(summary.cancelled, 1);
+    expect(summary.needsAttention, isTrue);
+  });
+
+  testWidgets(
+    'MultiAgentsFloatingCanvas expands dot-grid canvas, inspects nodes, controls run, and jumps to session',
+    (tester) async {
+      final rpc = _FakeMultiAgentsRpc(snapshot);
+      final navigated = <String>[];
+      String? openedSheetSource;
+      await tester.pumpWidget(
+        _TestHost(
+          overrides: [
+            desktopRpcProvider.overrideWithValue(rpc),
+            multiAgentsSnapshotProvider.overrideWith((ref) async => snapshot),
+          ],
+          child: Stack(
+            children: [
+              MultiAgentsFloatingCanvas(
+                threadId: 'thr_parent',
+                snapshot: snapshot,
+                onNavigateThread: (targetId) async => navigated.add(targetId),
+                onOpenFlowSheet: (sourceId, {initialRunId}) =>
+                    openedSheetSource = sourceId,
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Collapsed pill shows progress ratio and no expanded window.
+      expect(
+        find.byKey(const ValueKey('multi-agents-floating-pill')),
+        findsOneWidget,
+      );
+      expect(find.text('1/2'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('multi-agents-floating-window')),
+        findsNothing,
+      );
+
+      // Tapping pill opens the floating workflow canvas window.
+      await tester.tap(find.byKey(const ValueKey('multi-agents-floating-pill')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('multi-agents-floating-window')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('multi-agents-workflow-canvas')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('ma-canvas-hub')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ma-canvas-task-T1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ma-canvas-task-T2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ma-canvas-gate')), findsOneWidget);
+
+      // Tapping a task node opens the inline inspector with error & session jump.
+      await tester.tap(find.byKey(const ValueKey('ma-canvas-task-T2')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('multi-agents-canvas-inspector')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('RenderFlex overflow on small viewport'),
+        findsOneWidget,
+      );
+
+      // Pause dispatch from floating canvas footer.
+      await tester.tap(find.byKey(const ValueKey('ma-canvas-pause')));
+      await tester.pump();
+      expect(rpc.controlCalls, [('run_1', 'pause')]);
+
+      // Jump to member session collapses the floating window and navigates.
+      await tester.tap(find.byKey(const ValueKey('ma-inspector-open-task-T2')));
+      await tester.pump();
+      expect(navigated, ['thr_child_2']);
+      expect(
+        find.byKey(const ValueKey('multi-agents-floating-window')),
+        findsNothing,
+      );
+
+      // Re-open and tap details button to open full sheet.
+      await tester.tap(find.byKey(const ValueKey('multi-agents-floating-pill')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('multi-agents-floating-open-sheet')),
+      );
+      await tester.pump();
+      expect(openedSheetSource, 'thr_parent');
+    },
+  );
+
+  testWidgets(
+    'MultiAgentsFloatingCanvas shows quick back-to-parent action in child sessions',
+    (tester) async {
+      final navigated = <String>[];
+      await tester.pumpWidget(
+        _TestHost(
+          child: Stack(
+            children: [
+              MultiAgentsFloatingCanvas(
+                threadId: 'thr_child_2',
+                snapshot: snapshot,
+                onNavigateThread: (targetId) async => navigated.add(targetId),
+                onOpenFlowSheet: (_, {initialRunId}) {},
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('multi-agents-floating-back-parent')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('multi-agents-floating-back-parent')),
+      );
+      await tester.pump();
+      expect(navigated, ['thr_parent']);
+    },
+  );
 }
 
 class _TestHost extends StatelessWidget {

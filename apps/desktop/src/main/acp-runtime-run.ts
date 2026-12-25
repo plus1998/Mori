@@ -14,10 +14,11 @@ import {
   isAcpProviderExhaustionMessage,
   isAntigravityIndividualQuotaError,
   isAntigravityNetworkIssueError,
-  killTrackedCursorAcpProcesses,
+  killTrackedGrokAcpProcesses,
 } from "@eco/runtime";
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
-import { definedProps } from "@eco/shared";
+import { isGrokQuotaExhaustedError } from "@eco/runtime/grok-usage";
+import { definedProps, isCompactCommand } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
 import { buildEcoAgentBrowserPromptAppend } from "../shared/browser";
 import { mergeEcoMcpHubPromptParts } from "../shared/mcp-hub-tool-usage";
@@ -30,7 +31,7 @@ import {
 import type { ActiveRunRuntimeStateInput } from "./active-run-runtime-state";
 import { resolveAbortReason } from "./claude-run-terminal";
 import type { PreparedConversationCommandDispatch } from "./conversation-command-dispatch";
-import type { AccountProxyRoute } from "./cursor-account-proxy";
+import type { AccountProxyRoute } from "./grok-account-proxy";
 import type { RequestAttemptResult } from "./request-retry";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
 import {
@@ -89,8 +90,8 @@ export interface AcpRuntimeOrchestrationDeps {
   ) => { coreKind: string; externalSessionId: string; cwd: string } | undefined;
   resolveAntigravityProxy?: (id: string) => Promise<AccountProxyRoute>;
   prepareAntigravity?: (id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined) => Promise<import("@eco/runtime").AcpProcessLaunch>;
-  /** Env (incl. `{ CURSOR_API_KEY }`) plus the resolved outbound route for the Cursor ACP child. */
-  resolveAcpCursorProxy?: (threadId: string, accountId?: string) => Promise<AccountProxyRoute | undefined>;
+  /** Env (incl. `{ CURSOR_API_KEY }`) plus the resolved outbound route for the Grok ACP child. */
+  resolveAcpGrokProxy?: (threadId: string, accountId?: string) => Promise<AccountProxyRoute | undefined>;
   resolveAcpMcpResources?: (input: {
     acpAgentId: AcpAgentId;
     threadId: string;
@@ -125,7 +126,7 @@ export interface AcpRuntimeOrchestrationDeps {
   hasStoredPendingPlan: (threadId: string) => boolean;
   /**
    * Drop a dead parked create_plan waiter but keep the stored pending plan so
-   * approve can continue asynchronously (Cursor may already have disconnected).
+   * approve can continue asynchronously (Grok may already have disconnected).
    */
   releasePlanBridgeKeepPending: (threadId: string, reason: string) => void;
   applyRunDecision: (input: { threadId: string; decision: ThreadRunOutcomeDecision }) => Promise<void>;
@@ -157,6 +158,28 @@ export interface AcpRuntimeOrchestrationDeps {
   onMidTurnReady?: (threadId: string) => void;
   /** Called once an Antigravity turn finishes after emitting billed `usage.recorded` and releasing its ACP connection. */
   onAntigravityUsageTurnFinished?: (input: { accountId: string; loginGeneration?: string }) => void;
+  /** Immediate quota cache eviction + refresh when a live Antigravity turn hits individual quota exhaustion. */
+  onAntigravityQuotaExhausted?: (input: {
+    accountId: string;
+    loginGeneration?: string;
+    reason: string;
+  }) => Promise<void> | void;
+  /** Called once a Grok ACP turn finishes so Mori can sync persisted `usage.json` and proactively refresh quota. */
+  onGrokTurnFinished?: (input: {
+    threadId: string;
+    accountId: string;
+    externalSessionId?: string;
+  }) => Promise<void> | void;
+  /** Proactive quota refresh when a live Grok ACP turn hits a rate-limit / usage-limit error. */
+  onGrokQuotaExhausted?: (input: {
+    accountId: string;
+    reason: string;
+  }) => Promise<void> | void;
+  /** Emits context.compaction.started/completed/failed for manual Antigravity `/compact` runs. */
+  onContextCompactionStatus?: (
+    threadId: string,
+    input: { stage: "started" | "completed" | "failed"; trigger: "manual"; detail?: string },
+  ) => void;
 }
 
 function createDefaultAcpDriver(): AcpAgentDriver {
@@ -190,19 +213,19 @@ export function setAcpAgentDriverForTests(next: AcpAgentDriver | null): void {
   activeDriver = next ?? createDefaultAcpDriver();
 }
 
-/** Max automatic retries after an unstarted Cursor ACP retriable failure. */
+/** Max automatic retries after an unstarted Grok ACP retriable failure. */
 export const MAX_ACP_AUTORETRIES = 2;
 
 /** Total attempts allowed for one ACP run when auto-retry applies. */
 export const ACP_MAX_ATTEMPTS = MAX_ACP_AUTORETRIES + 1;
 
 /**
- * Auto-retry gate for unstarted Cursor ACP retriable failures.
+ * Auto-retry gate for unstarted Grok ACP retriable failures.
  *
  * Retry only when the turn produced no tools/thoughts (no side effects), the
  * failure is a transient upstream RetriableError envelope, and the run was not
  * cancelled (e.g. a user steer = cancel + resume took over). Retries reuse the
- * same long-lived process and Cursor session — callers must never dispose or
+ * same long-lived process and Grok session — callers must never dispose or
  * cancel the driver here.
  */
 export function resolveAcprAutoRetry(input: {
@@ -359,6 +382,8 @@ export async function startAcpThreadRunWithDriver(
   let consumeSettled = false;
   let observedTurnProgress = false;
   let antigravityRetrySessionId: string | undefined;
+  const manualCompact = acpAgentId === "antigravity" && isCompactCommand(input.prompt);
+  let manualCompactStarted = false;
   try {
     deps.startActiveRun(input.thread.id, {
       controller,
@@ -368,6 +393,10 @@ export async function startAcpThreadRunWithDriver(
       deps.markInterrupted(input.thread.id, deps.cannotResumeWithoutSessionMessage());
       return;
     }
+    if (manualCompact) {
+      manualCompactStarted = true;
+      deps.onContextCompactionStatus?.(input.thread.id, { stage: "started", trigger: "manual" });
+    }
     if (coldStartContinuation) {
       process.stderr.write(
         `[eco-acp] continue cold-start thread=${input.thread.id} reason=no_session_binding_before_first_agent_output\n`,
@@ -376,8 +405,8 @@ export async function startAcpThreadRunWithDriver(
     const accountId =
       acpAgentId === "antigravity"
         ? input.thread.runtimeConfig?.antigravityAccountId ?? ""
-        : input.thread.runtimeConfig?.cursorAccountId ?? "";
-    const [mcpResources, { prompt: resolvedPrompt, attachments }, initialAntigravityProxy, initialCursorProxy] = await Promise.all([
+        : input.thread.runtimeConfig?.grokAccountId ?? "";
+    const [mcpResources, { prompt: resolvedPrompt, attachments }, initialAntigravityProxy, initialGrokProxy] = await Promise.all([
       deps.resolveAcpMcpResources?.({
         acpAgentId,
         threadId: input.thread.id,
@@ -391,19 +420,19 @@ export async function startAcpThreadRunWithDriver(
         signal: controller.signal,
       }),
       acpAgentId === "antigravity" ? deps.resolveAntigravityProxy?.(accountId) : Promise.resolve(undefined),
-      acpAgentId === "cursor" ? deps.resolveAcpCursorProxy?.(input.thread.id, accountId) : Promise.resolve(undefined),
+      acpAgentId === "grok" ? deps.resolveAcpGrokProxy?.(input.thread.id, accountId) : Promise.resolve(undefined),
     ]);
     // Antigravity already receives browser guidance with its own Hub tool names.
-    // Cursor only receives the service directory and context references by default.
+    // Grok only receives the service directory and context references by default.
     const browserSkillPath = mcpResources?.browserSkillPath;
     const promptAppend = mergeEcoMcpHubPromptParts([
       mcpResources?.promptAppend,
-      browserSkillPath && acpAgentId === "cursor" ? buildEcoAgentBrowserPromptAppend(input.thread.id) : undefined,
+      browserSkillPath && acpAgentId === "grok" ? buildEcoAgentBrowserPromptAppend(input.thread.id) : undefined,
       browserSkillPath ? `Mori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.` : undefined,
     ]).join("\n\n");
     // agy dispatches native slash commands from the start of the user prompt.
     const antigravitySlashCommand = acpAgentId === "antigravity" && /^\/[\w-]+(?:\s|$)/u.test(resolvedPrompt.trimStart());
-    const promptForAgent = promptAppend && !antigravitySlashCommand
+    const promptForAgent = promptAppend && acpAgentId !== "antigravity" && !antigravitySlashCommand
       ? `${promptAppend}\n\n${resolvedPrompt}`
       : resolvedPrompt;
     const onCreatePlan = deps.resolveAcpCreatePlanHandler?.({
@@ -423,10 +452,10 @@ export async function startAcpThreadRunWithDriver(
       workspacePath: cwd,
       signal: controller.signal,
     });
-    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy, hasPriorAgyAlias } = deps;
+    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpGrokProxy, hasPriorAgyAlias } = deps;
     const observationThreadId = input.thread.id;
     let cachedInitialAntigravityProxy = initialAntigravityProxy;
-    let cachedInitialCursorProxy = initialCursorProxy;
+    let cachedInitialGrokProxy = initialGrokProxy;
     let usedInitialProxy = false;
     const runOnce = async (retrySessionId?: string, observedRunId?: string): Promise<RequestAttemptResult> => {
       const antigravityProxy =
@@ -436,18 +465,18 @@ export async function startAcpThreadRunWithDriver(
             : await resolveAntigravityProxy?.(accountId)
           : undefined;
       const proxyEnv = antigravityProxy?.env;
-      const cursorProxy =
-        acpAgentId === "cursor"
+      const grokProxy =
+        acpAgentId === "grok"
           ? !usedInitialProxy
-            ? cachedInitialCursorProxy
-            : await resolveAcpCursorProxy?.(input.thread.id, accountId)
+            ? cachedInitialGrokProxy
+            : await resolveAcpGrokProxy?.(input.thread.id, accountId)
           : undefined;
       usedInitialProxy = true;
       cachedInitialAntigravityProxy = undefined;
-      cachedInitialCursorProxy = undefined;
+      cachedInitialGrokProxy = undefined;
       const model = acpAgentId === "antigravity"
         ? input.thread.runtimeConfig?.antigravityModelId
-        : input.thread.runtimeConfig?.cursorModelId;
+        : input.thread.runtimeConfig?.grokModelId;
       const thinkingLevel = acpAgentId === "antigravity" ? input.thread.runtimeConfig?.antigravityThinkingLevel : undefined;
       const resumeSessionId = retrySessionId ?? (resume.kind === "resume" ? resume.sessionId : undefined);
       if (retrySessionId && controller.signal.aborted) {
@@ -483,15 +512,16 @@ export async function startAcpThreadRunWithDriver(
             }
           : {}),
         ...(antigravityProxy?.endpoint ? { proxyEndpoint: antigravityProxy.endpoint } : {}),
-        ...(cursorProxy
+        ...(grokProxy
           ? {
-              env: cursorProxy.env,
-              ...(cursorProxy.endpoint ? { proxyEndpoint: cursorProxy.endpoint } : {}),
+              env: grokProxy.env,
+              ...(grokProxy.endpoint ? { proxyEndpoint: grokProxy.endpoint } : {}),
             }
           : {}),
         ...(resumeSessionId ? { resumeSessionId } : {}),
         ...(!retrySessionId && attachments?.length ? { attachments } : {}),
         mcpServers: mcpResources?.mcpServers ?? [],
+        ...(acpAgentId === "antigravity" && promptAppend ? { systemPromptAppend: promptAppend } : {}),
         ...(onCreatePlan ? { onCreatePlan } : {}),
         ...(onAskQuestion ? { onAskQuestion } : {}),
         ...(onElicitation ? { onElicitation } : {}),
@@ -521,6 +551,18 @@ export async function startAcpThreadRunWithDriver(
         deps.onAntigravityUsageTurnFinished?.({
           accountId,
           ...(loginGeneration ? { loginGeneration } : {}),
+        });
+      }
+      if (acpAgentId === "grok" && accountId && (observedTurnProgress || attemptResult.ok)) {
+        const session = deps.getThreadCoreSession(input.thread.id);
+        const externalSessionId =
+          session?.coreKind === "acp" && session.externalSessionId.trim()
+            ? session.externalSessionId.trim()
+            : undefined;
+        deps.onGrokTurnFinished?.({
+          threadId: input.thread.id,
+          accountId,
+          ...(externalSessionId ? { externalSessionId } : {}),
         });
       }
       return attemptResult;
@@ -606,11 +648,48 @@ export async function startAcpThreadRunWithDriver(
       !isRequestAttemptAborted(result) &&
       isAntigravityIndividualQuotaError(result.reason)
     ) {
+      if (accountId) {
+        await deps.onAntigravityQuotaExhausted?.({
+          accountId,
+          ...(input.thread.runtimeConfig?.antigravityLoginGeneration
+            ? { loginGeneration: input.thread.runtimeConfig.antigravityLoginGeneration }
+            : {}),
+          reason: result.reason,
+        });
+      }
+      if (manualCompactStarted) {
+        deps.onContextCompactionStatus?.(input.thread.id, {
+          stage: "failed",
+          trigger: "manual",
+          detail: result.reason,
+        });
+      }
       deps.updateThread(input.thread.id, { status: "failed", message: result.reason });
       return;
     }
+    if (
+      acpAgentId === "grok" &&
+      !result.ok &&
+      !isRequestAttemptAborted(result) &&
+      isGrokQuotaExhaustedError(result.reason)
+    ) {
+      if (accountId) {
+        await deps.onGrokQuotaExhausted?.({ accountId, reason: result.reason });
+      }
+    }
     const hasPendingPlan = deps.hasStoredPendingPlan(input.thread.id);
     const decision = resolveAcpThreadRunDecision({ mode, result, hasPendingPlan });
+    if (manualCompactStarted) {
+      if (result.ok) {
+        deps.onContextCompactionStatus?.(input.thread.id, { stage: "completed", trigger: "manual" });
+      } else {
+        deps.onContextCompactionStatus?.(input.thread.id, {
+          stage: "failed",
+          trigger: "manual",
+          detail: result.reason,
+        });
+      }
+    }
     if (decision.kind === "awaiting_plan") {
       // Disconnect fallback only: run already ended while create_plan was still pending.
       // Happy path keeps the RPC parked inside driver.run until the user decides.
@@ -666,6 +745,13 @@ export async function startAcpThreadRunWithDriver(
     }
     const message = deps.errorMessage(error);
     const reason = isAcpLoadSessionFailure(message) ? deps.loadSessionFailedMessage(message) : message;
+    if (manualCompactStarted) {
+      deps.onContextCompactionStatus?.(input.thread.id, {
+        stage: "failed",
+        trigger: "manual",
+        detail: reason,
+      });
+    }
     if (consumeSettled || observedTurnProgress || input.runtimeDispatch || antigravityRetrySessionId) {
       deps.markInterrupted(input.thread.id, reason);
       return;
@@ -782,12 +868,12 @@ export function reapIdleAcpRuntimes(now = Date.now()): number {
 
 /**
  * App quit: dispose every Eco-tracked ACP connection and kill leftover managed trees.
- * Does not scan/kill other apps' Cursor ACP processes.
+ * Does not scan/kill other apps' Grok ACP processes.
  */
 export function stopAllAcpRuntimes(): void {
   for (const controller of antigravityAutoRetries.values()) {
     controller.abort("ACP runtimes stopped");
   }
   activeDriver.disposeAll();
-  killTrackedCursorAcpProcesses();
+  killTrackedGrokAcpProcesses();
 }

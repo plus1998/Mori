@@ -2,7 +2,7 @@ export const CORE_KINDS = ["claude", "codex", "pi", "acp"] as const;
 
 export type CoreKind = (typeof CORE_KINDS)[number];
 /** ACP agent identity under coreKind `"acp"`. */
-export type AcpAgentId = "cursor" | "antigravity";
+export type AcpAgentId = "grok" | "antigravity";
 export type CoreSessionMode = "agent" | "plan" | "ask";
 export type CoreCapabilitySupport = "native" | "eco" | "unsupported";
 
@@ -35,8 +35,8 @@ export const PI_CORE_CAPABILITIES = {
 } as const satisfies CoreCapabilities;
 
 /**
- * ACP host capabilities (Cursor adapter).
- * Plan/Ask are native Cursor modes; plan approval is Eco UI over cursor/create_plan.
+ * ACP host capabilities (Grok adapter).
+ * Plan/Ask are native Grok modes; plan approval is Eco UI over cursor/create_plan.
  * toolApproval remains unsupported until permission cards are wired (MVP auto-allows).
  */
 export const ACP_CORE_CAPABILITIES = {

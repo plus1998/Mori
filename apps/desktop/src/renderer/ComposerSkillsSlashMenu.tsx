@@ -1,3 +1,4 @@
+import { Terminal } from "lucide-react";
 import {
   type CSSProperties,
   type RefObject,
@@ -8,6 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import type { AcpAvailableCommand } from "@eco/shared";
 import type { SkillInfo } from "../shared/skills";
 import { formatSkillDisplayName } from "./composer-skills";
 import { layoutSlashMenu, SkillMenuRow } from "./composer-skills-ui";
@@ -18,10 +20,12 @@ interface ComposerSkillsSlashMenuProps {
   query: string;
   skills: readonly SkillInfo[];
   matches: readonly SkillFuzzyMatch[];
+  acpCommands?: readonly AcpAvailableCommand[];
   activeIndex: number;
   anchorRef: RefObject<HTMLElement | null>;
   onActiveIndexChange: (index: number) => void;
   onSelect: (skill: SkillInfo) => void;
+  onSelectAcpCommand?: (command: AcpAvailableCommand) => void;
   onClose: () => void;
 }
 
@@ -30,15 +34,18 @@ export function ComposerSkillsSlashMenu({
   query,
   skills,
   matches,
+  acpCommands = [],
   activeIndex,
   anchorRef,
   onActiveIndexChange,
   onSelect,
+  onSelectAcpCommand,
   onClose,
 }: ComposerSkillsSlashMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const [panelStyle, setPanelStyle] = useState<CSSProperties>({ visibility: "hidden" });
+  const totalCount = matches.length + acpCommands.length;
 
   const updatePosition = useCallback(() => {
     const anchor = anchorRef.current;
@@ -59,7 +66,7 @@ export function ComposerSkillsSlashMenu({
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [open, updatePosition, matches.length]);
+  }, [open, updatePosition, totalCount]);
 
   useEffect(() => {
     if (!open) {
@@ -86,30 +93,34 @@ export function ComposerSkillsSlashMenu({
   }, [open, onClose, anchorRef]);
 
   useEffect(() => {
-    if (!open || matches.length === 0) {
+    if (!open || totalCount === 0) {
       return;
     }
     const row = listRef.current?.children[activeIndex] as HTMLElement | undefined;
     row?.scrollIntoView({ block: "nearest" });
-  }, [open, activeIndex, matches.length]);
+  }, [open, activeIndex, totalCount]);
 
   if (!open) {
     return null;
   }
 
   const emptyMessage =
-    skills.length === 0 ? "没有可用的 Skill" : query.trim() ? "没有匹配的 Skill" : "输入 Skill 名称筛选";
+    skills.length === 0 && acpCommands.length === 0
+      ? "没有可用的 Skill 或命令"
+      : query.trim()
+        ? "没有匹配的 Skill 或命令"
+        : "输入 Skill 或命令名称筛选";
 
   return createPortal(
     <div
       ref={panelRef}
       className="composer-skill-menu"
       role="listbox"
-      aria-label="选择 Skill"
+      aria-label="选择 Skill 或命令"
       style={panelStyle}
       onMouseDown={(event) => event.preventDefault()}
     >
-      {matches.length === 0 ? (
+      {totalCount === 0 ? (
         <p className="composer-skill-menu-empty">{emptyMessage}</p>
       ) : (
         <ul ref={listRef} className="composer-skill-menu-list">
@@ -138,6 +149,43 @@ export function ComposerSkillsSlashMenu({
                   </>
                 }
               />
+            );
+          })}
+          {acpCommands.map((command, cmdIndex) => {
+            const index = matches.length + cmdIndex;
+            const active = index === activeIndex;
+            const titleParts = highlightQueryInLabel(query, `/${command.name}`);
+            const subtitle = [command.description, command.inputHint].filter(Boolean).join(" · ");
+            return (
+              <li key={`acp-cmd:${command.name}`}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={active ? "composer-skill-menu-item is-active" : "composer-skill-menu-item"}
+                  onMouseEnter={() => onActiveIndexChange(index)}
+                  onClick={() => onSelectAcpCommand?.(command)}
+                >
+                  <span className="composer-skill-menu-icon" aria-hidden>
+                    <Terminal size={16} />
+                  </span>
+                  <span className="composer-skill-menu-text">
+                    <span className="composer-skill-menu-title">
+                      {titleParts.map((part, partIndex) =>
+                        part.match ? (
+                          <strong key={partIndex} className="composer-skill-menu-match">
+                            {part.text}
+                          </strong>
+                        ) : (
+                          <span key={partIndex}>{part.text}</span>
+                        ),
+                      )}
+                    </span>
+                    {subtitle ? <span className="composer-skill-menu-desc">{subtitle}</span> : null}
+                  </span>
+                  <span className="composer-skill-badge">ACP</span>
+                </button>
+              </li>
             );
           })}
         </ul>

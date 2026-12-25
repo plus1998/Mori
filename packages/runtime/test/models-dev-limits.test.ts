@@ -44,6 +44,50 @@ test("lookupModelLimitsInCatalog exact match", () => {
   expect(result?.limits.maxOutputTokens).toBe(64000);
 });
 
+test("lookupModelLimitsInCatalog follows official, openrouter, other priority without cost", () => {
+  const catalog = parseModelsDevCatalog({
+    packyapi: {
+      id: "packyapi",
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "model-a": { id: "model-a", limit: { context: 64_000 } },
+        "model-b": { id: "model-b", limit: { context: 64_000 } },
+        "model-c": { id: "model-c", limit: { context: 128_000 } },
+      },
+    },
+    openrouter: {
+      id: "openrouter",
+      npm: "@openrouter/ai-sdk-provider",
+      models: {
+        "lab/model-a": { id: "lab/model-a", limit: { context: 128_000 } },
+        "lab/model-b": { id: "lab/model-b", limit: { context: 256_000 } },
+      },
+    },
+    openai: {
+      id: "openai",
+      npm: "@ai-sdk/openai",
+      models: {
+        "model-a": { id: "model-a", limit: { context: 400_000 } },
+      },
+    },
+  });
+
+  expect(lookupModelLimitsInCatalog(catalog, null, "model-a")).toMatchObject({
+    providerKey: "openai",
+    limits: { contextTokens: 400_000 },
+  });
+  expect(lookupModelLimitsInCatalog(catalog, null, "model-b")).toMatchObject({
+    providerKey: "openrouter",
+    modelId: "lab/model-b",
+    limits: { contextTokens: 256_000 },
+  });
+  expect(lookupModelLimitsInCatalog(catalog, null, "model-c")).toMatchObject({
+    providerKey: "packyapi",
+    modelId: "model-c",
+    limits: { contextTokens: 128_000 },
+  });
+});
+
 test("formatContextLimit compacts token counts", () => {
   expect(formatContextLimit(200_000)).toBe("200K");
   expect(formatContextLimit(1_000_000)).toBe("1.0M");
@@ -113,7 +157,7 @@ Conversation: 42.8K
   expect(segments.find((s) => s.key === "conversation")?.tokens).toBe(42800);
 });
 
-test("parseContextCommandResult maps Claude and Cursor style categories", () => {
+test("parseContextCommandResult maps Claude and Grok style categories", () => {
   const segments = parseContextCommandResult(`
 Messages: 10K
 MCP tools: 2K
@@ -239,6 +283,29 @@ test("parseSdkGetContextUsageBreakdown skips deferred sizes and uses messageBrea
   expect(parsed?.segments.find((segment) => segment.label === "用户消息")?.tokens).toBe(2098);
   expect(parsed?.segments.find((segment) => segment.label === "未归因上下文")?.tokens).toBe(27_418);
   expect(parsed?.segments.some((segment) => segment.label.startsWith("工具 ·"))).toBe(true);
+});
+
+test("parseSdkGetContextUsageBreakdown matches SDK 0.3.357+ category id and kind before display names", () => {
+  const parsed = parseSdkGetContextUsageBreakdown({
+    totalTokens: 50_000,
+    maxTokens: 200_000,
+    percentage: 25,
+    categories: [
+      { id: "system_prompt", name: "Renamed Prompt Label", tokens: 8_000, kind: "used" },
+      { id: "mcp_instructions", name: "Server Instructions", tokens: 4_000, kind: "used" },
+      { id: "custom_agents", name: "Agents Label Changed", tokens: 3_000, kind: "used" },
+      { id: "messages", name: "Dialog", tokens: 35_000, kind: "used" },
+      { id: "autocompact_buffer", name: "Autocompact reserve", tokens: 33_000, kind: "buffer" },
+      { id: "free_space", name: "Remaining", tokens: 117_000, kind: "free" },
+      { id: "mcp_tools_deferred", name: "MCP deferred", tokens: 9_000, kind: "deferred" },
+    ],
+  });
+  expect(parsed?.occupied).toBe(50_000);
+  expect(parsed?.segments.find((segment) => segment.key === "systemPrompt")?.tokens).toBe(8_000);
+  expect(parsed?.segments.find((segment) => segment.key === "mcp")?.tokens).toBe(4_000);
+  expect(parsed?.segments.find((segment) => segment.key === "subagentDefinitions")?.tokens).toBe(3_000);
+  expect(parsed?.segments.find((segment) => segment.key === "conversation")?.tokens).toBe(35_000);
+  expect(parsed?.segments.find((segment) => segment.key === "unattributed")).toBeUndefined();
 });
 
 test("effectiveContextLimit deducts autocompact buffer and output reserve", () => {

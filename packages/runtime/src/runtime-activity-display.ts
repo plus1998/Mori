@@ -18,6 +18,24 @@ import {
   resolveReadTargetFromToolInput,
 } from "./tool-target.js";
 
+export function formatSdkApiRetryMessage(payload: Record<string, unknown>): string {
+  const attempt = typeof payload.attempt === "number" ? payload.attempt : "?";
+  const maxRetries = typeof payload.max_retries === "number" ? payload.max_retries : "?";
+  const usageLimit = isRecord(payload.usage_limit) ? payload.usage_limit : undefined;
+  const resetsAt =
+    typeof usageLimit?.resets_at === "number" && Number.isFinite(usageLimit.resets_at)
+      ? usageLimit.resets_at
+      : undefined;
+  if (resetsAt === undefined) {
+    return `API retry ${attempt}/${maxRetries}…`;
+  }
+  const rateLimitType =
+    typeof usageLimit?.rate_limit_type === "string" && usageLimit.rate_limit_type.trim()
+      ? usageLimit.rate_limit_type.trim()
+      : "usage_limit";
+  return `API retry ${attempt}/${maxRetries} (${rateLimitType}, resets ${new Date(resetsAt * 1000).toISOString()})…`;
+}
+
 export function extractSdkRunFailure(payload: unknown): string | null {
   if (!isRecord(payload)) {
     return null;
@@ -272,7 +290,12 @@ export function formatAgentEventDisplay(
 }
 
 export function formatAgentEventLine(event: Pick<AgentEvent, "type" | "payload" | "role">): string | null {
-  if (event.type === "run.terminal" || event.type === "session.captured" || event.type === "session.title") {
+  if (
+    event.type === "run.terminal" ||
+    event.type === "session.captured" ||
+    event.type === "session.title" ||
+    event.type === "available_commands.updated"
+  ) {
     return null;
   }
   if (event.type === "usage.recorded" || event.type === "todo.updated") {
@@ -545,7 +568,30 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return formatSkillActivityLabel(skillName);
     }
     const detail = formatToolResultDisplayDetail(payload.tool_name, payload.input, payload.content);
-    return detail ? `Tool: ${payload.tool_name} · ${detail}` : `Tool: ${payload.tool_name}`;
+    const annotations: string[] = [];
+    if (typeof payload.notText === "string" && payload.notText.trim()) {
+      annotations.push(`non-text (${payload.notText.trim()})`);
+    }
+    if (
+      isRecord(payload.notebookPart) &&
+      typeof payload.notebookPart.firstCell === "number" &&
+      typeof payload.notebookPart.totalCells === "number"
+    ) {
+      annotations.push(`from cell ${payload.notebookPart.firstCell}/${payload.notebookPart.totalCells}`);
+    }
+    if (Array.isArray(payload.openBlockers)) {
+      const blockers = payload.openBlockers.filter(
+        (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+      );
+      if (blockers.length > 0) {
+        annotations.push(`blocked by ${blockers.join(", ")}`);
+      }
+    }
+    if (payload.stoppedByMessage === true) {
+      annotations.push("stopped by new message");
+    }
+    const combined = [detail, ...annotations].filter(Boolean).join(" · ");
+    return combined ? `Tool: ${payload.tool_name} · ${combined}` : `Tool: ${payload.tool_name}`;
   }
 
   if (payload.type === "tool_use_summary" && typeof payload.summary === "string") {
@@ -601,9 +647,7 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       return null;
     }
     if (payload.subtype === "api_retry") {
-      const attempt = typeof payload.attempt === "number" ? payload.attempt : "?";
-      const maxRetries = typeof payload.max_retries === "number" ? payload.max_retries : "?";
-      return `API retry ${attempt}/${maxRetries}…`;
+      return formatSdkApiRetryMessage(payload);
     }
     if (payload.subtype === "permission_denied" && typeof payload.tool_name === "string") {
       const reason = typeof payload.message === "string" ? `: ${payload.message}` : "";

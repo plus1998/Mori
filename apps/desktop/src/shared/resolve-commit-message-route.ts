@@ -1,4 +1,4 @@
-import { supportsModelCapability } from "./api-compat";
+import { supportsModelCapability, type UpstreamApiCompat } from "./api-compat";
 import { normalizeAgentRole } from "@eco/shared";
 import type {
   CandidateModelView,
@@ -18,6 +18,8 @@ export interface CommitMessageCandidateModel {
   candidateModelId: string;
   providerId: string;
   providerName: string;
+  providerBaseUrl?: string;
+  providerApiCompat?: UpstreamApiCompat;
   modelId: string;
   displayName?: string;
   modelsDevMapping?: CandidateModelView["modelsDevMapping"];
@@ -65,6 +67,8 @@ export function listCommitMessageCandidateModels(
         candidateModelId: candidate.id,
         providerId: provider.id,
         providerName: provider.name,
+        ...(provider.baseUrl && { providerBaseUrl: provider.baseUrl }),
+        ...(provider.apiCompat && { providerApiCompat: provider.apiCompat }),
         modelId: candidate.modelId,
         ...(candidate.displayName && { displayName: candidate.displayName }),
         ...(candidate.modelsDevMapping && { modelsDevMapping: candidate.modelsDevMapping }),

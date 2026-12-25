@@ -29,7 +29,7 @@ import type {
   TtsSettingsSnapshot,
 } from "./tts";
 
-const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "cursor", "antigravity"] as const;
+const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "grok", "antigravity"] as const;
 export type AccountBrowserProvider = typeof ACCOUNT_BROWSER_PROVIDERS[number];
 
 export function isAccountBrowserProvider(value: unknown): value is AccountBrowserProvider {
@@ -74,11 +74,14 @@ export const IPC_CHANNELS = {
   appShowThreadClarificationNotification: "app:show-thread-clarification-notification",
   appConsumePendingThreadOpen: "app:consume-pending-thread-open",
   appThreadOpenRequested: "app:thread-open-requested",
+  appThreadViewChanged: "app:thread-view-changed",
+  appThreadNotificationsDismiss: "app:thread-notifications-dismiss",
+  appThreadNotificationDismissed: "app:thread-notification-dismissed",
   coreAvailabilityGet: "core:availability-get",
   clipboardReadText: "clipboard:read-text",
   clipboardReadImage: "clipboard:read-image",
   clipboardWriteImage: "clipboard:write-image",
-  cursorModelsList: "cursor:models-list",
+  grokModelsList: "grok:models-list",
   workspaceOpen: "workspace:open",
   workspaceOpenPath: "workspace:open-path",
   workspaceSyncProjectList: "workspace:sync-project-list",
@@ -134,10 +137,11 @@ export const IPC_CHANNELS = {
   modelProviderTest: "model-provider:test",
   visionModelTest: "vision-model:test",
   visionModelTestCancel: "vision-model:test-cancel",
-  cursorApiKeysList: "cursor-api-keys:list",
+  grokApiKeysList: "grok-api-keys:list",
   grokQuotaSnapshot: "grok:quota-snapshot",
-  cursorAccountQueryQuota: "cursor-account:query-quota",
-  cursorAccountOpenWeb: "cursor-account:open-web",
+  grokAccountQueryQuota: "grok-account:query-quota",
+  grokQuotaChanged: "grok:quota-changed",
+  grokAccountOpenWeb: "grok-account:open-web",
   accountBrowserClearCache: "account-browser:clear-cache",
   antigravityAccountsList: "antigravity:accounts-list",
   antigravityModelsList: "antigravity:models-list",
@@ -151,6 +155,14 @@ export const IPC_CHANNELS = {
   antigravityManagedAgentApply: "antigravity:managed-agent-apply",
   antigravityQuotaQuery: "antigravity:quota-query",
   antigravityQuotaChanged: "antigravity:quota-changed",
+  antigravityAccountsWake: "antigravity:wake",
+  antigravityAccountsWakeBatchesList: "antigravity:wake-batches:list",
+  antigravityAccountsWakeBatchesSave: "antigravity:wake-batches:save",
+  antigravityAccountsWakeBatchesRemove: "antigravity:wake-batches:remove",
+  antigravityAccountsWakeBatchesRun: "antigravity:wake-batches:run",
+  antigravityAccountsGetWakeModel: "antigravity:wake-model:get",
+  antigravityAccountsSetWakeModel: "antigravity:wake-model:set",
+  antigravityCachedWakeModelsList: "antigravity:wake-models-cached:list",
   antigravityAccountSave: "antigravity:account-save",
   antigravityAccountDetails: "antigravity:account-details",
   antigravityAccountDelete: "antigravity:account-delete",
@@ -168,16 +180,16 @@ export const IPC_CHANNELS = {
   antigravityBuildTerminalCommand: "antigravity:build-terminal-command",
   codexOpenTerminal: "codex:open-terminal",
   codexBuildTerminalCommand: "codex:build-terminal-command",
-  cursorOpenTerminal: "cursor-account:open-terminal",
-  cursorBuildTerminalCommand: "cursor-account:build-terminal-command",
-  cursorOAuthLogin: "cursor-oauth:login",
-  cursorExternalLoginStart: "cursor-oauth:external-start",
-  cursorExternalLoginStatus: "cursor-oauth:external-status",
-  cursorExternalLoginCancel: "cursor-oauth:external-cancel",
-  cursorApiKeySave: "cursor-api-keys:save",
-  cursorApiKeyDelete: "cursor-api-keys:delete",
-  cursorApiKeySetEnabled: "cursor-api-keys:set-enabled",
-  cursorApiKeysImport: "cursor-api-keys:import",
+  grokOpenTerminal: "grok-account:open-terminal",
+  grokBuildTerminalCommand: "grok-account:build-terminal-command",
+  grokOAuthLogin: "grok-oauth:login",
+  grokExternalLoginStart: "grok-oauth:external-start",
+  grokExternalLoginStatus: "grok-oauth:external-status",
+  grokExternalLoginCancel: "grok-oauth:external-cancel",
+  grokApiKeySave: "grok-api-keys:save",
+  grokApiKeyDelete: "grok-api-keys:delete",
+  grokApiKeySetEnabled: "grok-api-keys:set-enabled",
+  grokApiKeysImport: "grok-api-keys:import",
   chatGptSubscriptionAccountsList: "chatgpt-subscription:accounts-list",
   chatGptSubscriptionAccountModelsList: "chatgpt-subscription:account-models-list",
   accountUsageHistory: "account-usage:history",
@@ -220,6 +232,10 @@ export const IPC_CHANNELS = {
   openAIAccountsWakeBatchesRun: "openai-accounts:wake-batches:run",
   openAIAccountsGetWakeModel: "openai-accounts:wake-model:get",
   openAIAccountsSetWakeModel: "openai-accounts:wake-model:set",
+  openAIAccountsGetCodexDesktopSync: "openai-accounts:codex-desktop-sync:get",
+  openAIAccountsSetCodexDesktopAccount: "openai-accounts:codex-desktop-sync:set",
+  openAIAccountsRestoreCodexDesktopBackup: "openai-accounts:codex-desktop-sync:restore-backup",
+  openAIAccountsRestartCodexDesktop: "openai-accounts:codex-desktop:restart",
   openAIAccountsResetQuota: "openai-accounts:reset-quota",
   openAIAccountsImageEnabled: "openai-accounts:image-enabled",
   openAIAccountsImageQuota: "openai-accounts:image-quota",
@@ -303,6 +319,11 @@ export const IPC_CHANNELS = {
   multiAgentsSave: "multi-agents:save",
   multiAgentsDelete: "multi-agents:delete",
   multiAgentsControl: "multi-agents:control",
+  sessionMessagingGetControl: "session-messaging:get-control",
+  sessionMessagingSetMuted: "session-messaging:set-muted",
+  sessionMessagingResetCircuit: "session-messaging:reset-circuit",
+  sessionMessagingListForThread: "session-messaging:list-for-thread",
+  sessionMessagingChanged: "session-messaging:changed",
   threadDismissPlan: "thread:dismiss-plan",
   threadPlanExecutions: "thread:plan-executions",
   threadFollowUpEnqueue: "thread:follow-up-enqueue",
@@ -339,6 +360,7 @@ export const IPC_CHANNELS = {
   worktreeManagedForceReview: "worktree:managed-force-review",
   worktreeManagedForceDelete: "worktree:managed-force-delete",
   worktreeManagedForget: "worktree:managed-forget",
+  worktreeManagedDiscardMissing: "worktree:managed-discard-missing",
   worktreeManagedConfirmMerged: "worktree:managed-confirm-merged",
   terminalList: "terminal:list",
   terminalSpawn: "terminal:spawn",
@@ -360,7 +382,7 @@ export const IPC_CHANNELS = {
   skillsCatalogLeaderboard: "skills:catalog-leaderboard",
   skillsCatalogSearch: "skills:catalog-search",
   skillsCatalogInstall: "skills:catalog-install",
-  cursorAgentsList: "cursor-agents:list",
+  grokAgentsList: "grok-agents:list",
   projectSkillsSettingsGet: "project-skills-settings:get",
   projectSkillsSettingsSave: "project-skills-settings:save",
   projectMcpSettingsGet: "project-mcp-settings:get",
@@ -379,6 +401,9 @@ export const IPC_CHANNELS = {
   threadSubagentDraft: "thread:subagent-draft",
   workflowSettingsGet: "workflow-settings:get",
   workflowSettingsSave: "workflow-settings:save",
+  composerPredictionGet: "composer-prediction:get",
+  composerPredictionUpdated: "composer-prediction:updated",
+  composerPredictionCancel: "composer-prediction:cancel",
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
   integratedWebSearchSettingsSave: "integrated-web-search-settings:save",
   integratedWebSearchTest: "integrated-web-search:test",
@@ -430,6 +455,9 @@ export const IPC_CHANNELS = {
   candidateModelDelete: "candidate-model:delete",
   candidateModelReorder: "candidate-model:reorder",
   candidateModelBulkImport: "candidate-model:bulk-import",
+  quotaPoolsRead: "quota-pools:read",
+  quotaPoolsSetMember: "quota-pools:set-member",
+  quotaPoolsChanged: "quota-pools:changed",
   codexModelCatalogGet: "codex-model-catalog:get",
   codexModelCatalogRefresh: "codex-model-catalog:refresh",
   codexModelCatalogAdd: "codex-model-catalog:add",
@@ -441,6 +469,7 @@ export const IPC_CHANNELS = {
   gitStatusChanged: "git:status-changed",
   gitDiscardWorkspaceChanges: "git:discard-workspace-changes",
   gitListCommits: "git:list-commits",
+  gitGetCommitDetail: "git:get-commit-detail",
   gitCheckoutBranch: "git:checkout-branch",
   gitCreateBranch: "git:create-branch",
   gitGenerateCommitMessage: "git:generate-commit-message",
@@ -485,6 +514,9 @@ export const IPC_CHANNELS = {
   accountWebBrowserGetPreferences: "account-web-browser:get-preferences",
   accountWebBrowserSetPreference: "account-web-browser:set-preference",
   accountWebBrowserSetAccountLicenseKey: "account-web-browser:set-account-license-key",
+  accountWebBrowserSetAccountBuild: "account-web-browser:set-account-build",
+  accountWebBrowserGetProfileVersion: "account-web-browser:get-profile-version",
+  accountWebBrowserBackupAndResetProfile: "account-web-browser:backup-and-reset-profile",
   computerUseSettingsGet: "computer-use-settings:get",
   computerUseSettingsSave: "computer-use-settings:save",
   computerUseDoctor: "computer-use:doctor",
@@ -701,35 +733,56 @@ export interface AntigravityTerminalCommandResult {
   usesMoriProxyBridge: boolean;
 }
 
-export type CursorTerminalLaunchResult = AntigravityTerminalLaunchResult;
-export type CursorTerminalCommandResult = AntigravityTerminalCommandResult;
+export type GrokTerminalLaunchResult = AntigravityTerminalLaunchResult;
+export type GrokTerminalCommandResult = AntigravityTerminalCommandResult;
 
 export interface CoreAvailabilitySnapshot {
   antigravity?: { available: boolean; version?: string };
   claude: { available: true; version?: string };
   codex: { available: boolean; reason?: string; version?: string };
   pi: { available: boolean; reason?: string; version?: string };
-  cursor: { available: boolean; reason?: string; version?: string };
+  grok: { available: boolean; reason?: string; version?: string };
 }
 
-export type CursorExternalLoginStatus =
+export type GrokExternalLoginStatus =
   | { state: "pending"; url?: string }
-  | { state: "connected"; account: CursorApiKeyView }
+  | { state: "connected"; account: GrokApiKeyView }
   | { state: "failed"; message: string }
   | { state: "cancelled" };
 
-export interface CursorModelOption {
+export interface GrokModelOption {
   id: string;
   displayName: string;
   current: boolean;
   default: boolean;
 }
 
+export type AntigravityModelOption = import("./acp-model-vendor").AcpModelOption & {
+  apiPricing?: import("./antigravity-api-pricing").AntigravityApiPricing;
+};
+
 export interface AntigravityModelCatalog {
-  models: import("./acp-model-vendor").AcpModelOption[];
+  models: AntigravityModelOption[];
   modelId?: string;
   thinkingLevels: { value: string; label: string }[];
   currentThinkingLevel?: string;
+}
+
+export interface AntigravityQuotaCountedBucket {
+  id: string;
+  group: string;
+  name: string;
+  window: string;
+  remainingAmount: number;
+  resetAt?: number;
+}
+
+export interface AntigravityQuotaUnavailableBucket {
+  id: string;
+  group: string;
+  name: string;
+  window: string;
+  resetAt?: number;
 }
 
 export interface AntigravityAccountQuota {
@@ -742,6 +795,12 @@ export interface AntigravityAccountQuota {
     remainingFraction: number;
     resetAt?: number;
   }[];
+  /** AGY 1.5.29+ count-based buckets (`remaining_amount` / `<N> remaining`) without a percentage fraction. */
+  countedBuckets?: AntigravityQuotaCountedBucket[];
+  /** AGY 1.5.28+ buckets whose remaining telemetry is omitted / `"Quota info unavailable"`. */
+  unavailableBuckets?: AntigravityQuotaUnavailableBucket[];
+  /** AGY 1.5.28+ groups that report no metered buckets (e.g. shared/informational pools). */
+  informationalGroups?: string[];
 }
 
 export type AntigravityQuotaChange = { accountId: string; loginGeneration: string } &
@@ -776,16 +835,16 @@ export {
   ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES,
 } from "./antigravity-agents";
 export type {
-  CursorAgentInfo,
-  CursorAgentLayout,
-  CursorAgentSource,
-  CursorAgentsListResult,
-  CursorBuiltinSubagentType,
-} from "./cursor-agents";
+  GrokAgentInfo,
+  GrokAgentLayout,
+  GrokAgentSource,
+  GrokAgentsListResult,
+  GrokBuiltinSubagentType,
+} from "./grok-agents";
 export {
-  CURSOR_AGENTS_REL,
-  CURSOR_BUILTIN_SUBAGENT_TYPES,
-} from "./cursor-agents";
+  GROK_AGENTS_REL,
+  GROK_BUILTIN_SUBAGENT_TYPES,
+} from "./grok-agents";
 export type {
   EventCenterEnvelope,
   EventCenterEventKind,
@@ -1099,7 +1158,7 @@ export interface WorkspaceFileEntry {
 
 export interface WorkspacePathInfo {
   path: string;
-  kind: "file" | "directory" | "unsupported";
+  kind: "file" | "directory" | "unsupported" | "missing";
 }
 
 export interface WorkspaceFileReadRequest {
@@ -1342,7 +1401,7 @@ export interface CodexBackgroundTerminalTerminateResult {
 /** Release unused Codex processes after ten minutes. */
 export const CODEX_APP_SERVER_IDLE_TIMEOUT_MS = 10 * 60_000;
 
-/** Release unused ACP processes (Antigravity / Cursor) after ten minutes. */
+/** Release unused ACP processes (Antigravity / Grok) after ten minutes. */
 export const ACP_PROCESS_IDLE_TIMEOUT_MS = 10 * 60_000;
 
 /** Release unused in-process PI sessions (and attached stdio MCP servers) after ten minutes. */
@@ -1366,11 +1425,11 @@ export interface CodexAppServerProcessView {
   };
 }
 
-/** A live ACP child process (Antigravity `agy acp` / Cursor `agent acp`) owned by the desktop main process. */
+/** A live ACP child process (Antigravity `agy acp` / Grok `agent acp`) owned by the desktop main process. */
 export interface AcpProcessView {
   pid: number;
   threadId: string;
-  acpAgentId: "cursor" | "antigravity";
+  acpAgentId: "grok" | "antigravity";
   executable: string;
   workspacePath: string;
   busy: boolean;
@@ -1515,16 +1574,18 @@ export interface WorkflowSettingsSnapshot {
   sessionMode: import("./session-mode").SessionMode;
   defaultCoreKind?: import("@eco/runtime/core-runtime").CoreKind;
   /** Per-ACP-agent opt-in. Absent/false = off. */
-  acpAgentsEnabled?: { cursor?: boolean };
-  /** Cursor ACP model id; absent means let Cursor use its own current/default. */
-  acpCursorModelId?: string;
-  /** Cursor ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Cursor login. */
-  acpCursorApiKey?: string;
+  acpAgentsEnabled?: { grok?: boolean };
+  /** Grok ACP model id; absent means let Grok use its own current/default. */
+  acpGrokModelId?: string;
+  /** Grok ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Grok login. */
+  acpGrokApiKey?: string;
   /** Agent for new conversations when defaultCoreKind is `"acp"`. */
   defaultAcpAgentId?: import("@eco/runtime/core-runtime").AcpAgentId;
   defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
+  /** Whether Composer suggests the next message on Codex Login threads. Defaults to true. */
+  composerPredictionsEnabled?: boolean;
   /** Default execution approval mode for new sessions. Absent → `"always"`. */
   defaultBashReviewMode?: import("../../../../packages/bash-policy/src").BashReviewMode;
   contextWindowLimitTokens: number;
@@ -1543,6 +1604,12 @@ export interface WorkflowSettingsSnapshot {
   codexAuthModel?: import("./thread-runtime-config").MainAgentModelOverride;
   mcpServersEnabled?: Record<string, boolean>;
   integrationsEnabled?: IntegrationsEnabledSettings;
+}
+
+export interface ComposerPredictionUpdateEvent {
+  threadId: string;
+  sourceTurnId: string;
+  suggestion: string | null;
 }
 
 export type {
@@ -1607,6 +1674,48 @@ export interface GitCommitRecord {
   relativeDate: string;
   decorations: string[];
   tags: string[];
+  parents: string[];
+  authorEmail?: string;
+  authoredAt?: string;
+  isHead?: boolean;
+  branches?: string[];
+  remoteBranches?: string[];
+}
+
+export interface GitGetCommitDetailRequest {
+  workspacePath: string;
+  sha: string;
+}
+
+export interface GitCommitDetailFile {
+  path: string;
+  previousPath?: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "copied" | "other";
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetailResult {
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  author: string;
+  authorEmail: string;
+  authoredAt: string;
+  relativeDate: string;
+  committer: string;
+  committedAt: string;
+  decorations: string[];
+  branches: string[];
+  remoteBranches: string[];
+  tags: string[];
+  isHead: boolean;
+  files: GitCommitDetailFile[];
+  totalAdditions: number;
+  totalDeletions: number;
 }
 
 export type WorkspaceDiffFileStatus = "modified" | "untracked" | "added" | "deleted";
@@ -1680,6 +1789,7 @@ export interface GitListCommitsRequest {
   workspacePath: string;
   skip: number;
   limit: number;
+  all?: boolean;
 }
 
 export interface GitListCommitsResult {
@@ -1759,6 +1869,8 @@ export interface CommitModelOptionView {
   candidateModelId: string;
   providerId: string;
   providerName: string;
+  providerBaseUrl?: string;
+  providerApiCompat?: UpstreamApiCompat;
   modelId: string;
   modelLabel: string;
   providerColor: string;
@@ -1836,15 +1948,22 @@ export type {
   AccountWebBrowserPreference,
   AccountWebBrowserPreferencesMap,
   CloakBrowserActiveWindow,
+  CloakBrowserBuildSelection,
+  CloakBrowserBuildStatus,
   CloakBrowserInstallPhase,
   CloakBrowserInstallProgress,
+  CloakBrowserProfileVersionInfo,
   CloakBrowserStatus,
 } from "./cloakbrowser";
 export {
   ACCOUNT_WEB_BROWSER_ENGINES,
+  CLOAKBROWSER_BUILD_SELECTIONS,
   accountWebBrowserPreferenceKey,
   isAccountWebBrowserEngine,
+  isCloakBrowserBuildSelection,
   maskLicenseKey,
+  parseChromiumMajorVersion,
+  resolveEffectiveCloakBuild,
 } from "./cloakbrowser";
 export type { BrowserAgentPresenceEvent } from "./browser-agent-presence";
 export { BROWSER_AGENT_PRESENCE_IDLE_MS } from "./browser-agent-presence";
@@ -1933,32 +2052,32 @@ export type { ProjectIntegrationsSettingsSnapshot } from "./integrations";
 export type { ProjectOrchestrationSettingsSnapshot, ProjectOrchestrationSettingsUpdate } from "./project-orchestration-settings";
 export type { ProviderTokenCountMode, UpstreamApiCompat };
 
-export interface CursorAccountQuota {
+export interface GrokAccountQuota {
   planType: string;
   fetchedAt: number;
   resetAt?: number;
   buckets: Array<{ kind: "total" | "auto" | "api"; usedPercent: number }>;
 }
 
-export type CursorAccountQuotaResult =
-  | { ok: true; quota: CursorAccountQuota }
+export type GrokAccountQuotaResult =
+  | { ok: true; quota: GrokAccountQuota }
   | { ok: false; code: "quotaHttpError"; status: number }
   | { ok: false; code: "quotaLoginRequired" | "quotaUnavailable" | "quotaInvalidResponse" | "quotaTimeout" | "quotaRequestFailed" };
 
-export interface CursorApiKeyView {
+export interface GrokApiKeyView {
   id: string;
   name: string;
   enabled: boolean;
   apiKeyPreview: string;
   oauthExpiresAt?: number;
-  quota?: CursorAccountQuota;
+  quota?: GrokAccountQuota;
   proxyMode?: import("./openai-account").OpenAIAccountProxyMode;
   proxyUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface CursorApiKeyInput {
+export interface GrokApiKeyInput {
   authKind?: "oauth";
   proxyMode?: import("./openai-account").OpenAIAccountProxyMode;
   proxyUrl?: string;
@@ -1968,11 +2087,11 @@ export interface CursorApiKeyInput {
   enabled?: boolean;
 }
 
-export interface CursorApiKeyImportResult {
+export interface GrokApiKeyImportResult {
   added: number;
   updated: number;
   skipped: number;
-  accounts: CursorApiKeyView[];
+  accounts: GrokApiKeyView[];
 }
 
 /** Additional supplier-owned endpoints. An omitted baseUrl follows the supplier address. */
@@ -2224,7 +2343,7 @@ export {
   materializeThreadOrchestrationSnapshot,
   normalizeThreadRuntimeConfig,
   orchestrationResourceLookupFromSettings,
-  resolveAcpCursorModelIdForSend,
+  resolveAcpGrokModelIdForSend,
   resolveBusyThreadRuntimeConfigUpdate,
   resolveMainAgentModelOverrideForProvider,
   resolveMainAgentSystemPromptPreset,
@@ -2461,7 +2580,7 @@ export interface ThreadSummary {
   hasQueuedFollowUps?: boolean;
   /** Harness permanently selected for this thread after first run. */
   coreKind?: import("@eco/runtime/core-runtime").CoreKind;
-  /** ACP agent under `coreKind: "acp"` (MVP: `"cursor"`). */
+  /** ACP agent under `coreKind: "acp"` (MVP: `"grok"`). */
   acpAgentId?: import("@eco/runtime/core-runtime").AcpAgentId;
   /** Derived ACP host UI visibility; never persisted. */
   hostUiFeatures?: import("@eco/runtime/acp-host-ui-features").AcpHostUiFeatures;
@@ -2505,7 +2624,8 @@ export interface ThreadCompletionNotificationResult {
     | "thread_not_found"
     | "thread_not_completed"
     | "notification_content_unavailable"
-    | "preference_disabled";
+    | "preference_disabled"
+    | "multi_agents_sub_thread";
 }
 
 export type ThreadApprovalNotificationKind = "plan" | "bash";
@@ -2524,7 +2644,8 @@ export interface ThreadApprovalNotificationResult {
     | "thread_not_found"
     | "approval_not_pending"
     | "notification_content_unavailable"
-    | "preference_disabled";
+    | "preference_disabled"
+    | "multi_agents_sub_thread";
 }
 
 export interface ThreadClarificationNotificationRequest {
@@ -2541,7 +2662,8 @@ export interface ThreadClarificationNotificationResult {
     | "thread_not_found"
     | "clarification_not_pending"
     | "notification_content_unavailable"
-    | "preference_disabled";
+    | "preference_disabled"
+    | "multi_agents_sub_thread";
 }
 
 export interface ThreadStartRequest {
@@ -3041,6 +3163,10 @@ export interface BashApprovalRequest {
   kind?: BashApprovalKind;
   /** Codex 0.167+ marks interactive commands as human-only approvals. */
   humanCommand?: boolean;
+  /** Codex 0.179+ unsandboxed retry callback carrying a distinct approvalId. */
+  sandboxRetry?: boolean;
+  /** Codex interactive writeStdin approval prompt. */
+  writeStdin?: boolean;
   /** When set, this approval is for a filesystem tool outside the workspace. */
   filesystemTool?: string;
   filesystemPath?: string;
@@ -3086,6 +3212,29 @@ export interface PlanApprovalRequest {
 
 export type PlanApprovalDecision = "approved" | "denied";
 
+export type ThreadNotificationNoticeKind = "completion" | "approval" | "question" | "reminder";
+
+export interface ThreadViewChangedPayload {
+  selectedThreadId?: string;
+  moriOpen: boolean;
+  activeMoriAssistantId?: string;
+  overlayOpen: boolean;
+}
+
+export interface ThreadNotificationsDismissPayload {
+  threadId: string;
+  kinds?: ThreadNotificationNoticeKind[];
+  attentionIds?: string[];
+  reason: "viewed" | "dismissed" | "deleted" | "resolved";
+}
+
+export interface ThreadNotificationDismissedEvent {
+  threadId: string;
+  kind: ThreadNotificationNoticeKind;
+  attentionId?: string;
+  revision?: string;
+}
+
 export type ContextSegmentKey =
   | "systemPrompt"
   | "toolDefinitions"
@@ -3128,7 +3277,9 @@ export interface ThreadContextInstanceSnapshot {
 }
 
 export interface ThreadContextSnapshot {
-  source?: "antigravity";
+  source?: "antigravity" | "grok";
+  /** True when only the context window limit is known and live occupancy is unavailable. */
+  occupancyUnknown?: boolean;
   /** Context is unavailable; render this error instead of a window or percentage. */
   error?: string;
   occupied: number;
@@ -3166,7 +3317,7 @@ export interface ThreadModelUsageEntry {
   costBasis?: "list" | "managed" | "unknown";
 }
 
-export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi" | "antigravity";
+export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi" | "antigravity" | "grok";
 
 export interface TokenCostBreakdown {
   inputUsd: number;
@@ -3441,6 +3592,8 @@ export interface ThreadLiveEvent {
   settingsDigest?: string;
   /** ACP/Codex/PI session id captured for resume; patches ThreadSummary.externalSessionId. */
   externalSessionId?: string;
+  /** ACP `available_commands_update` slash commands advertised for this session (e.g. AGY `/usage`, `/compact`). */
+  acpAvailableCommands?: import("@eco/shared").AcpAvailableCommand[];
   tool?: ThreadRunToolMetadata;
   /** Restore composer after a zero-output ACP start failure discarded the turn. */
   composerRestore?: {
@@ -3609,7 +3762,19 @@ export function isGitListCommitsRequest(value: unknown): value is GitListCommits
     Number.isFinite(record.skip) &&
     typeof record.limit === "number" &&
     Number.isFinite(record.limit) &&
-    record.limit > 0
+    record.limit > 0 &&
+    (record.all === undefined || typeof record.all === "boolean")
+  );
+}
+
+export function isGitGetCommitDetailRequest(value: unknown): value is GitGetCommitDetailRequest {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.workspacePath === "string" &&
+    record.workspacePath.trim().length > 0 &&
+    typeof record.sha === "string" &&
+    /^[0-9a-fA-F]{4,64}$/.test(record.sha)
   );
 }
 
@@ -3933,7 +4098,7 @@ export function isStorageCleanupRequest(
     action !== "clearCodexSessions" &&
     action !== "clearClaudeSessions" &&
     action !== "clearPiAgent" &&
-    action !== "clearCursorSessions" &&
+    action !== "clearGrokSessions" &&
     action !== "clearAntigravityCaches" &&
     action !== "clearAntigravityOrphanSessions" &&
     action !== "clearAntigravitySessions" &&

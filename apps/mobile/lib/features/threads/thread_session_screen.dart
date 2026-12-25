@@ -56,10 +56,12 @@ import '../projects/project_providers.dart';
 import '../scheduling/schedule_editor.dart';
 import 'activity_feed.dart';
 import 'activity_feed_scroll_coordinator.dart';
+import 'composer_prediction_provider.dart';
 import 'conversation_v2_activity_feed.dart';
 import '../../core/sync/conversation_v2_session.dart';
 import 'conversation_v2_projection.dart';
 import 'conversation_action_sheets.dart';
+import 'multi_agents_floating_canvas.dart';
 import 'multi_agents_ui.dart';
 import 'projection_activity_feed.dart';
 import 'image_display_provider.dart';
@@ -99,6 +101,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   final _picker = ImagePicker();
   final _imageDisplayGalleryController =
       ImageDisplayFloatingGalleryController();
+  final _multiAgentsFloatingController = MultiAgentsFloatingCanvasController();
+  bool _multiAgentsCanvasExpanded = false;
   bool _bashApprovalBusy = false;
   bool _planActionBusy = false;
   bool _clarificationBusy = false;
@@ -117,7 +121,6 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   String? _followUpEscalateBusyId;
   bool _followUpQueuePauseBusy = false;
   double _lastKeyboardInset = 0;
-  double _topBannerHeight = 0;
   String? _deferredComposerRestoreRevision;
 
   bool get _isLanding => widget.threadId == threadSessionNewPathSegment;
@@ -207,6 +210,19 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       _syncSessionWakeLock();
       return;
     }
+    if (state == AppLifecycleState.resumed && !_isLanding) {
+      final thread = ref.read(threadSessionProvider(widget.threadId)).thread;
+      if (usesChatGptLogin(
+        coreKind: thread?.coreKind,
+        runtimeConfig: thread?.runtimeConfig,
+      )) {
+        unawaited(
+          ref
+              .read(composerPredictionProvider(widget.threadId).notifier)
+              .syncFromDesktop(),
+        );
+      }
+    }
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
@@ -235,6 +251,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     WidgetsBinding.instance.removeObserver(this);
     unawaited(sessionWakeLock.disable());
     _imageDisplayGalleryController.dispose();
+    _multiAgentsFloatingController.dispose();
     _promptController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -257,6 +274,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   }
 
   void _revealImageDisplayGallery(String artifactId) {
+    _multiAgentsFloatingController.collapse();
     _imageDisplayGalleryController.reveal(artifactId: artifactId);
   }
 
@@ -493,7 +511,39 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           setState(() => _stopBusy = false);
         }
       }
+      if (nextThread?.status == 'running' && prevThread?.status != 'running') {
+        final provider = composerPredictionProvider(widget.threadId);
+        if (ref.exists(provider)) {
+          ref.read(provider.notifier).clearLocal();
+        }
+      }
     });
+
+    final isCodexLoginThread = usesChatGptLogin(
+      coreKind: thread?.coreKind,
+      runtimeConfig: thread?.runtimeConfig,
+    );
+    final composerPredictionsEnabled =
+        ref
+            .watch(workflowSettingsProvider)
+            .valueOrNull
+            ?.composerPredictionsEnabled ??
+        true;
+    final threadPrediction = isCodexLoginThread
+        ? ref.watch(composerPredictionProvider(widget.threadId))
+        : null;
+    final activeComposerPrediction =
+        composerPredictionsEnabled &&
+            isCodexLoginThread &&
+            !isRunning &&
+            !isAwaitingPlan &&
+            !followUpMode &&
+            !showBashApproval &&
+            !showPlanApproval &&
+            !showClarification &&
+            _editingFollowUpId == null
+        ? threadPrediction?.suggestion
+        : null;
 
     final hasWorkspaceChanges = workspaceChanges?.hasChanges ?? false;
     final hasFloatingComposerContent =
@@ -580,9 +630,10 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final multiAgentsAsync = ref.watch(multiAgentsSnapshotProvider);
     final multiAgentsSnapshot =
         multiAgentsAsync.valueOrNull ?? MultiAgentsSnapshot.empty;
-    final hasMultiAgentsBanner =
-        multiAgentsSnapshot.runsForSourceThread(widget.threadId).isNotEmpty ||
-        multiAgentsSnapshot.memberContextForThread(widget.threadId) != null;
+    final hasMultiAgentsFloating =
+        multiAgentsSnapshot.runsForThread(widget.threadId).isNotEmpty;
+    final hasFloatingOverlays =
+        hasMultiAgentsFloating || imageDisplayArtifacts.isNotEmpty;
 
     return PopScope(
       onPopInvokedWithResult: (didPop, result) {
@@ -608,60 +659,94 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           gitStatus: gitStatus,
           onRevealImageDisplay: imageDisplayArtifacts.isEmpty
               ? null
-              : () => _imageDisplayGalleryController.reveal(
-                  artifactId: imageDisplayArtifacts.last.id,
-                ),
+              : () =>
+                    _revealImageDisplayGallery(imageDisplayArtifacts.last.id),
         ),
         body: ThreadSessionConversationLayout(
-          topBanner: hasMultiAgentsBanner
-              ? MultiAgentsSessionBanner(
-                  threadId: widget.threadId,
-                  snapshot: multiAgentsSnapshot,
-                  onOpenFlowSheet: (sourceThreadId, {initialRunId}) =>
-                      unawaited(
-                        showMultiAgentsFlowSheet(
-                          context,
-                          sourceThreadId: sourceThreadId,
-                          currentThreadId: widget.threadId,
-                          initialRunId: initialRunId,
-                          onNavigateThread: _navigateToMultiAgentsThread,
-                        ),
-                      ),
-                  onNavigateThread: _navigateToMultiAgentsThread,
-                )
-              : null,
-          onTopBannerHeightChanged: (height) {
-            if (mounted && (_topBannerHeight - height).abs() >= 0.5) {
-              setState(() => _topBannerHeight = height);
-            }
-          },
           floatingComposer: floatingComposer,
-          floatingOverlayBuilder: imageDisplayArtifacts.isEmpty
+          floatingOverlayBuilder: !hasFloatingOverlays
               ? null
-              : (controlsBottomInset) => ImageDisplayFloatingGallery(
-                  artifacts: imageDisplayArtifacts,
-                  controller: _imageDisplayGalleryController,
-                  bottomInset: controlsBottomInset,
-                  thumbnailQuality: thumbnailQuality,
-                  loadThumbnail: (id) => _loadImageDisplayArtifactBytes(
-                    id,
-                    thumbnailQuality: thumbnailQuality,
-                  ),
-                  loadBytes: _loadImageDisplayArtifactBytes,
-                  onDeleteArtifact: (id) async {
-                    final rpc = ref.read(desktopRpcProvider);
-                    if (rpc == null) {
-                      throw StateError('Desktop is not connected');
-                    }
-                    try {
-                      await rpc.deleteImageDisplayArtifact(id);
-                    } finally {
-                      ref.invalidate(
-                        threadImageDisplayArtifactsProvider(widget.threadId),
-                      );
-                    }
-                  },
-                ),
+              : (controlsBottomInset) {
+                  final multiAgentsOverlay = hasMultiAgentsFloating
+                      ? MultiAgentsFloatingCanvas(
+                          threadId: widget.threadId,
+                          snapshot: multiAgentsSnapshot,
+                          controller: _multiAgentsFloatingController,
+                          bottomInset: controlsBottomInset,
+                          onExpandedChanged: (expanded) {
+                            if (expanded) {
+                              _imageDisplayGalleryController.collapse();
+                            }
+                            if (mounted &&
+                                _multiAgentsCanvasExpanded != expanded) {
+                              setState(
+                                () => _multiAgentsCanvasExpanded = expanded,
+                              );
+                            }
+                          },
+                          onNavigateThread: _navigateToMultiAgentsThread,
+                          onOpenFlowSheet:
+                              (sourceThreadId, {initialRunId}) => unawaited(
+                                showMultiAgentsFlowSheet(
+                                  context,
+                                  sourceThreadId: sourceThreadId,
+                                  currentThreadId: widget.threadId,
+                                  initialRunId: initialRunId,
+                                  onNavigateThread:
+                                      _navigateToMultiAgentsThread,
+                                ),
+                              ),
+                        )
+                      : null;
+                  final imageOverlay = imageDisplayArtifacts.isNotEmpty
+                      ? ImageDisplayFloatingGallery(
+                          artifacts: imageDisplayArtifacts,
+                          controller: _imageDisplayGalleryController,
+                          bottomInset: controlsBottomInset,
+                          topOffset: hasMultiAgentsFloating ? 48 : 0,
+                          thumbnailQuality: thumbnailQuality,
+                          onExpandedChanged: (expanded) {
+                            if (expanded) {
+                              _multiAgentsFloatingController.collapse();
+                            }
+                          },
+                          loadThumbnail: (id) => _loadImageDisplayArtifactBytes(
+                            id,
+                            thumbnailQuality: thumbnailQuality,
+                          ),
+                          loadBytes: _loadImageDisplayArtifactBytes,
+                          onDeleteArtifact: (id) async {
+                            final rpc = ref.read(desktopRpcProvider);
+                            if (rpc == null) {
+                              throw StateError('Desktop is not connected');
+                            }
+                            try {
+                              await rpc.deleteImageDisplayArtifact(id);
+                            } finally {
+                              ref.invalidate(
+                                threadImageDisplayArtifactsProvider(
+                                  widget.threadId,
+                                ),
+                              );
+                            }
+                          },
+                        )
+                      : null;
+                  if (multiAgentsOverlay != null && imageOverlay == null) {
+                    return multiAgentsOverlay;
+                  }
+                  if (imageOverlay != null && multiAgentsOverlay == null) {
+                    return imageOverlay;
+                  }
+                  return Positioned.fill(
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: _multiAgentsCanvasExpanded
+                          ? [imageOverlay!, multiAgentsOverlay!]
+                          : [multiAgentsOverlay!, imageOverlay!],
+                    ),
+                  );
+                },
           foreground: sessionContentBooting
               ? SessionContentBootLoading(
                   semanticLabel: context.l10n.feedOpening,
@@ -698,7 +783,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   scrollCoordinator: _scrollCoordinator,
                   isRunning: isRunning,
                   stopping: stopping,
-                  extraTopPadding: hasMultiAgentsBanner ? _topBannerHeight : 0,
+                  extraTopPadding: 0,
                   feedBottomInset: feedBottomInset,
                   controlsBottomInset: controlsBottomInset,
                   onOpenImageDisplayArtifact: _revealImageDisplayGallery,
@@ -947,6 +1032,25 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                 : (showLanding
                                       ? composerLandingPlaceholder(context.l10n)
                                       : null),
+                            prediction: activeComposerPrediction,
+                            onAcceptPrediction: activeComposerPrediction != null
+                                ? () => ref
+                                      .read(
+                                        composerPredictionProvider(
+                                          widget.threadId,
+                                        ).notifier,
+                                      )
+                                      .dismiss(cancelInFlight: false)
+                                : null,
+                            onDismissPrediction: activeComposerPrediction != null
+                                ? () => ref
+                                      .read(
+                                        composerPredictionProvider(
+                                          widget.threadId,
+                                        ).notifier,
+                                      )
+                                      .dismiss()
+                                : null,
                             recoveryNotice:
                                 session.composerRestore != null &&
                                     _deferredComposerRestoreRevision ==
@@ -1021,7 +1125,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
     if (host == null ||
         workspace.isEmpty ||
-        !const {'codex', 'claude', 'pi'}.contains(_coreKind)) {
+        !supportsDraftSubagentCoreKind(_coreKind)) {
       _clearSubagentDraft();
       return null;
     }
@@ -1358,7 +1462,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               .read(projectOrchestrationSettingsProvider(workspacePath))
               .valueOrNull;
     final normalizedAcpAgentId = coreKind == 'acp'
-        ? (acpAgentId == 'antigravity' ? 'antigravity' : 'cursor')
+        ? (acpAgentId == 'antigravity' ? 'antigravity' : 'grok')
         : null;
     String? antigravityAccountId;
     if (coreKind == 'acp' && normalizedAcpAgentId == 'antigravity') {
@@ -1379,7 +1483,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         ? buildAcpRuntimeConfig(
             workflow: workflow,
             acpAgentId: normalizedAcpAgentId,
-            cursorModelId: current?.cursorModelId,
+            grokModelId: current?.grokModelId,
             antigravityAccountId: antigravityAccountId,
             antigravityModelId: keepAntigravitySelection
                 ? current?.antigravityModelId
@@ -1459,8 +1563,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           defaultAcpAgentId: acpAgentId ?? workflow.defaultAcpAgentId,
           defaultAntigravityAccountId:
               antigravityAccountId ?? workflow.defaultAntigravityAccountId,
-          acpCursorModelId: workflow.acpCursorModelId,
+          acpGrokModelId: workflow.acpGrokModelId,
           showBilling: workflow.showBilling,
+          composerPredictionsEnabled: workflow.composerPredictionsEnabled,
           defaultBashReviewMode: workflow.defaultBashReviewMode,
           contextWindowLimitTokens: workflow.contextWindowLimitTokens,
           maxOutputLimitTokens: workflow.maxOutputLimitTokens,
@@ -1527,38 +1632,13 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
     setState(() => _starting = true);
     try {
-      var sendRuntimeConfig = downgradeApprovalDependentFeatures(
-        await ref.read(
-          newThreadComposerRuntimeConfigProvider((
-            runtimeConfig: runtimeConfig,
-            workspacePath: workspacePath,
-          )).future,
-        ),
+      final sendRuntimeConfig = await resolveNewThreadSendRuntimeConfig(
+        ref,
+        runtimeConfig: runtimeConfig,
+        workspacePath: workspacePath,
+        coreKind: coreKind,
+        acpAgentId: coreKind == 'acp' ? _acpAgentId : null,
       );
-      if (_coreKind == 'acp' &&
-          _acpAgentId == 'antigravity' &&
-          (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true)) {
-        final accountId = sendRuntimeConfig.antigravityAccountId?.trim() ?? '';
-        if (accountId.isNotEmpty) {
-          final models =
-              ref
-                  .read(
-                    antigravityAccountCatalogProvider((
-                      accountId: accountId,
-                      modelId: null,
-                    )),
-                  )
-                  .valueOrNull
-                  ?.models ??
-              const <AcpModelOption>[];
-          final resolved = resolveAcpSelectedModel(models, null);
-          if (resolved.id != null) {
-            sendRuntimeConfig = sendRuntimeConfig.copyWith(
-              antigravityModelId: resolved.id,
-            );
-          }
-        }
-      }
       if (sendRuntimeConfig.bashReviewMode != runtimeConfig.bashReviewMode) {
         ref.read(runtimeConfigProvider.notifier).state = sendRuntimeConfig;
         if (mounted) {

@@ -320,8 +320,8 @@ export type {
 export * from "./acp-agent-driver.js";
 export type { AcpObservedChildActivity } from "./acp-child-observation.js";
 export * from "./acp-client.js";
-export * from "./acp-cursor-agent.js";
-export * from "./acp-cursor-extensions.js";
+export * from "./acp-grok-agent.js";
+export * from "./acp-grok-extensions.js";
 export * from "./acp-event-map.js";
 export * from "./acp-host-ui-features.js";
 export * from "./acp-jsonrpc.js";
@@ -449,11 +449,11 @@ export {
 } from "./context-breakdown";
 export * from "./core-runtime";
 export {
-  type CursorAgentModelListOptions,
-  type CursorAgentModelOption,
-  listCursorAgentModels,
-  parseCursorAgentModelsOutput,
-} from "./cursor-agent-models";
+  type GrokAgentModelListOptions,
+  type GrokAgentModelOption,
+  listGrokAgentModels,
+  parseGrokAgentModelsOutput,
+} from "./grok-agent-models";
 export * from "./mori-html-host-tool.js";
 export * from "./mori-image-display-tool.js";
 export * from "./mori-image-view-tool.js";
@@ -505,22 +505,27 @@ export {
 } from "./models-dev-limits";
 export {
   buildModelPricingSummary,
+  classifyModelsDevProvider,
   expandModelLookupCandidates,
   fetchModelsDevCatalog,
   filterOfficialModelsDevProviders,
   findModelEntryByKey,
   formatModelPricingLabel,
   formatRatePerMillion,
+  getOrderedModelsDevProviders,
   isOfficialModelsDevProvider,
+  isOpenRouterModelsDevProvider,
   listModelsDevCatalogOptions,
   lookupModelCostByKey,
   lookupModelCostInCatalog,
+  lookupModelInCatalog,
   type ModelPricingLookup,
   type ModelPricingSummary,
   type ModelsDevCatalog,
   type ModelsDevCatalogModelOption,
   type ModelsDevModelEntry,
   type ModelsDevProviderEntry,
+  type ModelsDevProviderTier,
   parseModelsDevCatalog,
   resolveProviderKeyFromBaseUrl,
 } from "./models-dev-pricing";
@@ -607,6 +612,7 @@ export {
   type SdkModelUsageBilling,
   shortenModelId,
 } from "./usage";
+export { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 export * from "./windows-job-object.js";
 
 export { globalPiBashTaskRegistry, type PiBashTask } from "./pi-bash-tasks.js";

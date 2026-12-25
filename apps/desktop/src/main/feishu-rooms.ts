@@ -55,15 +55,19 @@ function inbound(
   const isMergeForward = meta.messageType === "merge_forward";
   const attachments = event.attachments
     .filter((a) => !a.platformMessageId || a.platformMessageId === event.platformMessageId)
-    .filter((a) => !(text && (a.kind === "unsupported" || (isMergeForward && a.kind === "image"))))
+    .filter((a) => !(text && (a.kind === "unsupported" || isMergeForward)))
     .map((a) =>
       a.kind === "image"
         ? "[图片]"
-        : a.fileName
-          ? "[" + a.fileName + "]"
-          : a.kind === "unsupported" && a.unsupportedReason
-            ? "[" + a.unsupportedReason + "]"
-            : "[附件]",
+        : a.kind === "audio"
+          ? a.fileName ? "[语音: " + a.fileName + "]" : "[语音]"
+          : a.kind === "video"
+            ? a.fileName ? "[视频: " + a.fileName + "]" : "[视频]"
+            : a.fileName
+              ? "[" + a.fileName + "]"
+              : a.kind === "unsupported" && a.unsupportedReason
+                ? "[" + a.unsupportedReason + "]"
+                : "[附件]",
     );
   const parent = meta.parentId ?? meta.rootId;
   const sender =
@@ -100,7 +104,7 @@ function outbound(source: Source, event: OutboundMessageRecord): GroupPost {
       ? "消息已撤回"
       : event.contentPreview.length === 1200
         ? event.contentPreview + "…"
-        : event.contentPreview || (event.msgType === "card" ? "[卡片]" : event.msgType === "image" ? "[图片]" : "[非文本消息]"),
+        : event.contentPreview || (event.msgType === "card" ? "[卡片]" : event.msgType === "image" ? "[图片]" : event.msgType === "file" ? "[文件]" : "[非文本消息]"),
     assistantId: source.inst.id,
     bot: true,
     sent: true,

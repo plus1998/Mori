@@ -4,6 +4,7 @@ import {
   parseCodexAsyncQuestionReplyText,
 } from "../shared/codex-async-questions";
 import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
+import { parseSessionMessageEnvelope, type ParsedSessionMessageEnvelope } from "../shared/session-messaging";
 import { i18n } from "./i18n";
 
 export function isLiveFollowUpThreadStatus(status?: ThreadStatus): boolean {
@@ -92,9 +93,33 @@ function isTerminalFollowUp(item: ThreadPendingFollowUp): boolean {
   return item.status !== "queued" && item.status !== "delivered";
 }
 
+export function formatSessionMessageEnvelopePreview(
+  envelope: ParsedSessionMessageEnvelope,
+): string {
+  const bodySummary = envelope.displayBody.replace(/\s+/g, " ").trim();
+  const first = envelope.items[0];
+  if (first?.fromConversationId === "eco-multi-agents") {
+    const badge = i18n.t("activity.multiAgentsNotification.badge");
+    if (!bodySummary) return badge;
+    return bodySummary.startsWith("【Multi-Agents") ? bodySummary : `${badge} · ${bodySummary}`;
+  }
+  const fromTitle = first?.fromTitle?.trim();
+  if (fromTitle) {
+    const origin = i18n.t("sessionMessaging.origin.label", { title: fromTitle });
+    const prefix =
+      envelope.items.length > 1
+        ? `${origin} (${i18n.t("sessionMessaging.origin.batchCount", { count: envelope.items.length })})`
+        : origin;
+    return bodySummary ? `${prefix} · ${bodySummary}` : prefix;
+  }
+  return bodySummary;
+}
+
 export function formatThreadFollowUpPreview(followUp: ThreadPendingFollowUp, maxLength = 120): string {
   const replies = parseCodexAsyncQuestionReplyText(followUp.prompt);
-  const hostNotification = replies ? undefined : parseMultiAgentsHostNotification(followUp.prompt);
+  const sessionEnvelope = replies ? undefined : parseSessionMessageEnvelope(followUp.prompt);
+  const unwrappedPrompt = sessionEnvelope ? sessionEnvelope.displayBody : followUp.prompt;
+  const hostNotification = replies ? undefined : parseMultiAgentsHostNotification(unwrappedPrompt);
   const prompt = replies
     ? formatCodexAsyncQuestionReplySummary(replies)
     : hostNotification
@@ -103,7 +128,9 @@ export function formatThreadFollowUpPreview(followUp: ThreadPendingFollowUp, max
             ? "activity.multiAgentsNotification.resultsTitle"
             : "activity.multiAgentsNotification.resumedTitle",
         )}`
-      : followUp.prompt.trim();
+      : sessionEnvelope
+        ? formatSessionMessageEnvelopePreview(sessionEnvelope)
+        : followUp.prompt.trim();
   const imageCount = followUp.attachments?.length ?? 0;
   const clipped = prompt.length > maxLength ? `${prompt.slice(0, maxLength - 3)}...` : prompt;
   const imageLabel = i18n.t("thread.followUpImages", { count: imageCount });

@@ -13,6 +13,8 @@ import type {
 import { PERSONAL_ASSISTANT_ID } from "../src/shared/mori-assistants";
 import { FEISHU_CAPABILITIES } from "../src/main/feishu-im-adapter";
 import { MoriAssistantManager } from "../src/main/mori-assistant-manager";
+import { MoriAssistantService } from "../src/main/mori-assistant-service";
+import { MORI_ASSISTANT_CHANNELS } from "../src/shared/mori-assistant";
 import { McpStore } from "../src/main/mcp-store";
 import { ConversationStore } from "../src/main/conversation-store";
 import { SchedulingStore } from "../src/main/scheduling-store";
@@ -80,6 +82,7 @@ function createTestManager(
   dataDir: string,
   adapterHandles: Map<string, MockFeishuAdapterHandle>,
   botIdByAppId: Record<string, { openId: string; name: string }>,
+  withProvider = false,
 ) {
   const convDb = new DatabaseSync(path.join(dataDir, "conversations.sqlite"));
   const conversations = new ConversationStore(convDb);
@@ -93,6 +96,15 @@ function createTestManager(
     personalWorkspaceDir: path.join(dataDir, "personal-workspace"),
     mcpStore,
     idleReleaseMs: 0,
+    personalHostExtras: {
+      showMain: async () => {},
+      onNoticeDismissed: (notice) => {
+        dismissedNotices.push({ id: notice.id, threadId: notice.threadId, kind: notice.kind });
+      },
+      onSessionSelected: (assistantId, threadId) => {
+        selectedSessions.push({ assistantId, threadId });
+      },
+    },
     createBaseAssistantDeps: () => ({
       schedules,
       notifyScheduled: async () => {},
@@ -108,7 +120,9 @@ function createTestManager(
             throw new Error("not used");
           },
         }) as never,
-      executable: () => undefined,
+      assistantGrok: { env: async () => ({}) },
+      assistantAgy: { validate: async () => {}, launch: async () => { throw new Error("unexpected launch"); } },
+      executable: () => withProvider ? "codex" : undefined,
       resolveSystemProxy: async () => ({ mode: "direct" }),
       invoke: async (channel, args) => {
         if (channel !== "thread:start") return {};
@@ -127,8 +141,9 @@ function createTestManager(
       modelSettings: () => ({}),
       manageModels: async () => ({}),
       defaultScheduleProfile: () => ({ coreKind: "codex", runtimeConfig: {} as never }),
-      customProviders: () => [],
+      customProviders: () => withProvider ? [{ id: "test", name: "Test", models: [] }] : [],
       prepareCustomProvider: async () => {
+        if (withProvider) return { providerId: "test", apiCompat: "anthropic", gatewayBaseUrl: "http://127.0.0.1:1" };
         throw new Error("not used");
       },
       currentProject: () => undefined,
@@ -377,6 +392,7 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       // Set maxHops=2, cooldownSeconds=0 on pm so we can deterministically test the hop circuit-breaker
       await pm.service.saveSettings({
         ...pm.service.settings,
+        accountMode: "manual",
         groupPeerCollaboration: { enabled: true, maxHops: 2, cooldownSeconds: 0 },
       });
 
@@ -645,7 +661,7 @@ test("work portrait uploads stay with the selected assistant across edits, resta
     await expect(personal.saveSettings({ ...personal.settings, avatar: first })).rejects.toThrow(/头像/);
     const change = async (id: string, avatar: string | null) => {
       const { service } = manager.requireInstance(id);
-      return service.saveSettings({ ...service.settings, avatar });
+      return service.saveSettings({ ...service.settings, accountMode: "manual", avatar });
     };
     for (const invalid of ["https://invalid.test/avatar.png", "data:image/png;base64,incomplete", first.slice(0, -8),
       "data:image/png;base64," + "0".repeat(100_000)]) {
@@ -792,6 +808,41 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
     expect(sent[2]?.attachments).toHaveLength(1);
     expect(fs.readFileSync(sent[2]!.attachments[0]!)).toEqual(png);
     expect(sent[2]?.context).toEqual([]);
+
+    // Non-image attachments (file / audio / video) are NOT auto-downloaded; metadata is exposed so the AI downloads on demand via mori_im_download_file
+    const downloadedFiles: string[] = [];
+    operator.downloadInboundFile = async (_ch, msgId, key) => {
+      downloadedFiles.push(`${msgId}:${key}`);
+      throw new Error("should not auto-download");
+    };
+    message.text = "";
+    input.batch.combinedText = "";
+    input.batch.attachments = [
+      { kind: "file", platformMessageId: "om_file_1", platformFileKey: "file_pdf", fileName: "需求.pdf" },
+      { kind: "audio", platformMessageId: "om_audio_1", platformFileKey: "audio_1" },
+      { kind: "video", platformMessageId: "om_video_1", platformFileKey: "video_1", fileName: "录屏.mp4" },
+    ];
+    await run(input);
+    expect(downloadedFiles).toEqual([]);
+    expect(sent[3]?.prompt).toContain("待按需下载的飞书文件「需求.pdf」");
+    expect(sent[3]?.prompt).toContain('messageId="om_file_1"');
+    expect(sent[3]?.prompt).toContain('fileKey="file_pdf"');
+    expect(sent[3]?.prompt).toContain("待按需下载的飞书语音");
+    expect(sent[3]?.prompt).toContain('fileKey="audio_1"');
+    expect(sent[3]?.prompt).toContain("待按需下载的飞书视频「录屏.mp4」");
+    expect(sent[3]?.prompt).toContain("mori_im_download_file");
+    expect(sent[3]?.prompt).not.toContain("非图片文件暂未自动下载");
+
+    // Non-vision image formats (e.g. BMP) are also surfaced with mori_im_download_file params instead of auto-writing to disk
+    const bmpBytes = Buffer.from([0x42, 0x4d, 0x00, 0x00, 0x00, 0x00]);
+    operator.downloadInboundImage = async () => ({ bytes: bmpBytes, mimeType: "image/bmp" });
+    input.batch.attachments = [{ kind: "image", platformMessageId: "om_bmp", platformFileKey: "img_bmp" }];
+    await run(input);
+    expect(sent[4]?.attachments).toEqual([]);
+    expect(sent[4]?.prompt).toContain("mori_im_download_file");
+    expect(sent[4]?.prompt).toContain('messageId="om_bmp"');
+    expect(sent[4]?.prompt).toContain('fileKey="img_bmp"');
+    expect(sent[4]?.prompt).toContain('resourceType="image"');
   } finally {
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
@@ -937,6 +988,268 @@ test("跟进巡检触发助理失败时，飞书与微信渠道收到脱敏失�
     expect(wechatSent).toHaveLength(1);
     expect(wechatSent[0]).toContain("W-002");
     expect(wechatSent[0]).toContain("Bad Gateway");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("同事会话随工作助理切换引擎和模型，不能沿用旧会话或替换不支持的引擎", async () => {
+  const dataDir = makeTempDir("mori-work-engine-");
+  const { manager } = createTestManager(dataDir, new Map(), {}, true);
+  try {
+    await manager.initialize();
+    const work = await manager.createWorkAssistant({ name: "林莹", templateId: "developer" });
+    const { service } = manager.requireInstance(work.id);
+    const host = {
+      restricted: { instructions: "仅限本群", verify() {} },
+      cwd: dataDir, tools: [], onText() {}, onActivity() {}, callTool: async () => ({}),
+    };
+    let previous: Awaited<ReturnType<typeof service.prepareColleagueSession>> | undefined;
+    for (const agent of ["codex", "claude", "pi", "grok", "antigravity"] as const) {
+      service.store.state.settings = {
+        ...service.settings,
+        enabled: true,
+        accountMode: "manual",
+        agent,
+        modelSource: "custom",
+        providerId: "test",
+        model: agent + "-model",
+      };
+      const prepared = await service.prepareColleagueSession();
+      expect(prepared.settings.model).toBe(agent + "-model");
+      expect(prepared.current()).toBe(true);
+      expect(prepared.binding).not.toBe(previous?.binding);
+      if (previous) expect(previous.current()).toBe(false);
+      previous = prepared;
+      const creating = prepared.create(host, dataDir, () => {});
+      if (agent === "grok" || agent === "antigravity") {
+        const session = await creating;
+        expect(session.constructor.name).toBe("AssistantAcpSession");
+        await session.close();
+      } else {
+        const session = await creating;
+        expect(session.constructor.name).toBe(agent === "codex" ? "MoriAssistantRuntime" : "AssistantSdkSession");
+        await session.close();
+      }
+    }
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作助理和普通任务回退主窗口", async () => {
+  const dataDir = makeTempDir("mori-notice-routing-");
+  const convDb = new DatabaseSync(path.join(dataDir, "conversations.sqlite"));
+  const conversations = new ConversationStore(convDb);
+  conversations.initialize();
+  const schedules = new SchedulingStore(path.join(dataDir, "schedules.sqlite"));
+  const mcpStore = new McpStore(new DatabaseSync(path.join(dataDir, "mcp.sqlite")));
+  mcpStore.initialize();
+
+  const openedInMain: string[] = [];
+  const showPanelCalls: Array<{ revealChat?: boolean } | undefined> = [];
+  const dismissedNotices: Array<{ id: number; threadId: string; kind: string }> = [];
+  const selectedSessions: Array<{ assistantId: string; threadId: string }> = [];
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const notices = new Map<
+    number,
+    {
+      id: number;
+      kind: "completion" | "approval" | "question" | "reminder";
+      threadId: string;
+      title: string;
+      body: string;
+      persistent: boolean;
+      attentionId?: string;
+    }
+  >();
+
+  const manager = new MoriAssistantManager({
+    dataDir,
+    personalWorkspaceDir: path.join(dataDir, "personal-workspace"),
+    mcpStore,
+    ipcMain: {
+      handle(channel, listener) {
+        handlers.set(channel, (...args: unknown[]) => listener({} as never, ...args));
+      },
+      removeHandler(channel) {
+        handlers.delete(channel);
+      },
+    },
+    idleReleaseMs: 0,
+    personalHostExtras: {
+      showMain: async () => {},
+      onNoticeDismissed: (notice) => {
+        dismissedNotices.push({ id: notice.id, threadId: notice.threadId, kind: notice.kind });
+      },
+      onSessionSelected: (assistantId, threadId) => {
+        selectedSessions.push({ assistantId, threadId });
+      },
+    },
+    createBaseAssistantDeps: () => ({
+      schedules,
+      notifyScheduled: async () => {},
+      dataDir,
+      conversations,
+      vaultSecretCodec: noopSecretCodec,
+      runGit: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      accounts: async () =>
+        ({
+          listAccounts: async () => [],
+          getAccountProxyConfig: async () => ({ mode: "direct" }),
+          getExternalChatGptTokens: async () => {
+            throw new Error("not used");
+          },
+        }) as never,
+      assistantGrok: { env: async () => ({}) },
+      assistantAgy: { validate: async () => {}, launch: async () => { throw new Error("unexpected launch"); } },
+      executable: () => undefined,
+      resolveSystemProxy: async () => ({ mode: "direct" }),
+      invoke: async () => ({}),
+      defaultRuntimeConfig: () => ({}) as never,
+      modelSettings: () => ({}),
+      manageModels: async () => ({}),
+      defaultScheduleProfile: () => ({ coreKind: "codex", runtimeConfig: {} as never }),
+      customProviders: () => [],
+      prepareCustomProvider: async () => {
+        throw new Error("not used");
+      },
+      currentProject: () => undefined,
+      desktopProjects: () => [],
+      computerUse: {
+        status: () => ({ enabled: false, available: false, actionApprovalMode: "always_ask" }),
+        listTools: async () => ({ tools: [] }),
+        callTool: async () => ({}),
+        close: () => {},
+      } as never,
+      skills: {
+        discover: async () => ({ projectSkills: [], userSkills: [], warnings: [] }),
+      },
+      openThread: async (id) => {
+        openedInMain.push(id);
+      },
+    }),
+    createPersonalHost: (personalDeps) => {
+      const service = new MoriAssistantService({
+        ...personalDeps,
+        changed: personalDeps.onChanged,
+        settingsChanged: async () => {},
+      });
+      return {
+        service,
+        windows: {
+          async showPanel(options?: { revealChat?: boolean }) {
+            showPanelCalls.push(options);
+          },
+          hidePanel() {},
+          takeNotice(id: number) {
+            const found = notices.get(id);
+            notices.delete(id);
+            return found;
+          },
+          close() {},
+        },
+        wechat: { status: { status: "disconnected" } },
+        pets: { list: () => [] },
+        initialize: async () => {
+          await service.initialize();
+        },
+        close: async () => {
+          await service.close();
+        },
+      } as never;
+    },
+    createOperatorBaseDeps: () => ({
+      secretCodec: noopSecretCodec,
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => createMockFeishuAdapter(cfg.channelId, "ou_test", "Test").adapter,
+      listThreads: () => [],
+      listEmbeddingModels: () => [],
+      resolveEmbeddingProvider: () => {
+        throw new Error("not used");
+      },
+      listTriageModelOptions: () => [],
+      runTriageModel: async () => ({ text: "{}" }),
+      dispatchTask: async () => {
+        throw new Error("not used");
+      },
+      replyDirectToThread: async () => {},
+      readThreadDigest: () => "",
+    }),
+  });
+
+  try {
+    await manager.initialize();
+    const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID);
+    const work = await manager.createWorkAssistant({ name: "Kai", templateId: "developer" });
+    const workInst = manager.requireInstance(work.id);
+
+    personal.service.store.state.settings = { ...personal.service.settings, enabled: true };
+    personal.service.store.state.sessions = [
+      { threadId: "thr_personal_a", title: "日常提醒", updatedAt: "2026-12-22T09:00:00.000Z" },
+      { threadId: "thr_personal_b", title: "当前对话", updatedAt: "2026-12-22T09:01:00.000Z" },
+    ];
+    personal.service.store.state.currentThreadId = "thr_personal_b";
+
+    workInst.service.store.state.settings = { ...workInst.service.settings, enabled: true };
+    workInst.service.store.state.sessions = [
+      { threadId: "thr_work_1", title: "工作提醒", updatedAt: "2026-12-22T09:02:00.000Z" },
+    ];
+    workInst.service.store.state.currentThreadId = "thr_work_1";
+
+    let selectCount = 0;
+    const origSelect = personal.service.selectSession.bind(personal.service);
+    personal.service.selectSession = async (id: string) => {
+      selectCount += 1;
+      await origSelect(id);
+    };
+
+    const noticeOpen = handlers.get(MORI_ASSISTANT_CHANNELS.noticeOpen)!;
+
+    // 1. Personal assistant different session: switches session and opens floating panel.
+    notices.set(1, { id: 1, kind: "reminder", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "充电", persistent: true });
+    await noticeOpen(1, false);
+    expect(personal.service.store.state.currentThreadId).toBe("thr_personal_a");
+    expect(selectCount).toBe(1);
+    expect(showPanelCalls).toEqual([{ revealChat: true }]);
+    expect(openedInMain).toEqual([]);
+
+    // 2. Personal assistant same session: opens floating panel without re-selecting.
+    notices.set(2, { id: 2, kind: "reminder", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "再提醒", persistent: true });
+    await noticeOpen(2, false);
+    expect(selectCount).toBe(1);
+    expect(showPanelCalls).toEqual([{ revealChat: true }, { revealChat: true }]);
+    expect(openedInMain).toEqual([]);
+
+    // 3. Dismissed notice notifies desktop read sync without opening any window.
+    notices.set(3, { id: 3, kind: "completion", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "关闭", persistent: false, attentionId: "completed:thr_personal_a" });
+    await noticeOpen(3, true);
+    expect(showPanelCalls).toHaveLength(2);
+    expect(openedInMain).toEqual([]);
+    expect(dismissedNotices).toEqual([{ id: 3, threadId: "thr_personal_a", kind: "completion" }]);
+
+    // 4. Work assistant session falls back to main window.
+    notices.set(4, { id: 4, kind: "reminder", threadId: "thr_work_1", title: "Mori 定时提醒", body: "工作", persistent: true });
+    await noticeOpen(4, false);
+    expect(showPanelCalls).toHaveLength(2);
+    expect(openedInMain).toEqual(["thr_work_1"]);
+
+    // 5. Regular task thread falls back to main window.
+    notices.set(5, { id: 5, kind: "completion", threadId: "thr_task_99", title: "任务完成", body: "完成", persistent: false });
+    await noticeOpen(5, false);
+    expect(showPanelCalls).toHaveLength(2);
+    expect(openedInMain).toEqual(["thr_work_1", "thr_task_99"]);
+
+    // 5b. Selecting a session via IPC notifies viewed-thread dismissal hook.
+    const selectSessionHandler = handlers.get(MORI_ASSISTANT_CHANNELS.selectSession)!;
+    await selectSessionHandler("thr_personal_b", PERSONAL_ASSISTANT_ID);
+    expect(selectedSessions).toEqual([{ assistantId: PERSONAL_ASSISTANT_ID, threadId: "thr_personal_b" }]);
+
+    // 6. Disabled personal assistant falls back to main window.
+    personal.service.store.state.settings = { ...personal.service.settings, enabled: false };
+    expect(await manager.openPersonalSessionInFloatingPanel("thr_personal_a")).toBe(false);
   } finally {
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

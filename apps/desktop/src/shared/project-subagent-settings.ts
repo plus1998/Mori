@@ -22,7 +22,7 @@ export interface ProjectSubagentDefinition {
   roleId: string;
   agentKey: string;
   name: string;
-  source?: "mori" | "legacy" | "codex-native";
+  source?: "mori" | "legacy" | "codex-native" | "claude-native";
   usesLocalCompatibility?: true;
   description?: string;
   prompt?: string;

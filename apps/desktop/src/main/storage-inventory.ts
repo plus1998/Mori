@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolveCursorAcpSessionsDir } from "@eco/runtime";
+import { resolveGrokAcpSessionsDir } from "@eco/runtime";
 import { resolveCodexHomeDir } from "@eco/runtime/codex-config-sync";
 import type {
   StorageCategoryId,
@@ -78,8 +78,8 @@ export interface StorageInventoryPaths {
   claudeFileHistoryDir?: string;
   /** Override for tests; `userData/pi-agent`. */
   piAgentDir?: string;
-  /** Override for tests; `~/.cursor/acp-sessions`. */
-  cursorSessionsDir?: string;
+  /** Override for tests; `~/.grok/acp-sessions`. */
+  grokSessionsDir?: string;
   /** Override for tests; `userData/antigravity-accounts`. */
   antigravityAccountsDir?: string;
   /** Override for tests; default `userData/worktrees`. */
@@ -353,7 +353,7 @@ export async function buildStorageUsageSnapshot(
   const claudeProjectsDir = path.resolve(paths.claudeProjectsDir ?? resolveClaudeProjectsDir());
   const claudeFileHistoryDir = path.resolve(paths.claudeFileHistoryDir ?? resolveClaudeFileHistoryDir());
   const piAgentDir = path.resolve(paths.piAgentDir ?? path.join(userDataDir, "pi-agent"));
-  const cursorSessionsDir = path.resolve(paths.cursorSessionsDir ?? resolveCursorAcpSessionsDir());
+  const grokSessionsDir = path.resolve(paths.grokSessionsDir ?? resolveGrokAcpSessionsDir());
   const antigravityAccountsDir = path.resolve(
     paths.antigravityAccountsDir ?? path.join(userDataDir, "antigravity-accounts"),
   );
@@ -392,7 +392,7 @@ export async function buildStorageUsageSnapshot(
     claudeSessions,
     codexHome,
     piAgent,
-    cursorSessions,
+    grokSessions,
     antigravityData,
     mediaAttachments,
     imageLibrary,
@@ -405,7 +405,7 @@ export async function buildStorageUsageSnapshot(
     measureClaudeSessionBytes(claudeProjectsDir, claudeFileHistoryDir),
     measureMultiplePaths(codexDirs),
     measurePathBytes(piAgentDir),
-    measurePathBytes(cursorSessionsDir),
+    measurePathBytes(grokSessionsDir),
     measurePathBytes(antigravityAccountsDir),
     measureMultiplePaths(mediaDirs),
     measurePathBytes(imageLibraryDir),
@@ -460,11 +460,11 @@ export async function buildStorageUsageSnapshot(
       detail: { fileCount: piAgent.fileCount },
     },
     {
-      id: "cursorSessions",
-      path: cursorSessionsDir,
-      bytes: cursorSessions.bytes,
-      exists: cursorSessions.exists,
-      detail: { fileCount: cursorSessions.fileCount },
+      id: "grokSessions",
+      path: grokSessionsDir,
+      bytes: grokSessions.bytes,
+      exists: grokSessions.exists,
+      detail: { fileCount: grokSessions.fileCount },
     },
     {
       id: "antigravityData",

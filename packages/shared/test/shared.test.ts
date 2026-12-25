@@ -78,10 +78,10 @@ test("registers explicit remote command definitions", () => {
   expect(isRemoteCommandChannel("settings:digest")).toBe(true);
   expect(validateRemoteCommandArgs("grok:quota-snapshot", [])).toEqual({ ok: true });
   expect(validateRemoteCommandArgs("grok:quota-snapshot", ["thread"])).toEqual({ ok: true });
-  expect(validateRemoteCommandArgs("cursor-account:query-quota", ["account"])).toEqual({ ok: true });
-  expect(validateRemoteCommandArgs("cursor-account:query-quota", []).ok).toBe(false);
-  expect(isRemoteCommandChannel("cursor-api-keys:list")).toBe(false);
-  expect(isRemoteCommandChannel("cursor:models-list")).toBe(true);
+  expect(validateRemoteCommandArgs("grok-account:query-quota", ["account"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("grok-account:query-quota", []).ok).toBe(false);
+  expect(isRemoteCommandChannel("grok-api-keys:list")).toBe(false);
+  expect(isRemoteCommandChannel("grok:models-list")).toBe(true);
   expect(getRemoteCommandDefinition("antigravity:accounts-list")).toMatchObject({
     risk: "read",
     args: [],
@@ -397,7 +397,7 @@ test("validates remote command args", () => {
   expect(validateRemoteCommandArgs("center-server:sign-in", [])).toMatchObject({ ok: false });
   expect(validateRemoteCommandArgs("candidate-model:list", ["provider-1"])).toEqual({ ok: true });
   expect(validateRemoteCommandArgs("candidate-model:list", [])).toMatchObject({ ok: false });
-  expect(validateRemoteCommandArgs("cursor:models-list", [])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("grok:models-list", [])).toEqual({ ok: true });
 });
 
 test("registers workspace remote command definitions", () => {

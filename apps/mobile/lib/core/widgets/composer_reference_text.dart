@@ -120,6 +120,7 @@ class ComposerReferenceTextLayout {
 
 IconData _referenceIcon(ComposerPromptSegment reference) =>
     switch (reference.kind) {
+      'file' => Icons.insert_drive_file_outlined,
       'project' => Icons.folder_outlined,
       'todo' => Icons.checklist_rounded,
       'plan' => Icons.description_outlined,

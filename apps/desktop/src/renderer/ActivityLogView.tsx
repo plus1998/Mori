@@ -51,6 +51,9 @@ import { isConversationMessageOrigin, readCodexNativeAgentLaunch } from "@eco/sh
 import {
   AppWindow,
   ArrowDownToLine,
+  ArrowUpRight,
+  Bell,
+  BellOff,
   BookOpen,
   Bot,
   ChevronDown,
@@ -156,6 +159,12 @@ import type {
 } from "../shared/ipc";
 import { type PromptImagePreview, readPromptImagePreviews } from "../shared/prompt-image-metadata";
 import { attachOutputTokensToRequestSpans } from "../shared/request-span-usage";
+import {
+  parseSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelopeItem,
+  type SessionMessageControlState,
+} from "../shared/session-messaging";
 import { isAgentDisplayRole, normalizeAgentDisplayRole } from "../shared/subagent-roles";
 import { resolveSubagentActivityTitle } from "../shared/subagent-task-name";
 import { isThreadFailureNoticeType } from "../shared/thread-failure-message";
@@ -287,6 +296,488 @@ type OpenSubagentHandler = (agentId: string) => void;
 type OpenImageGenerationToolHandler = (toolUseId: string) => void;
 type OpenImageDisplayToolHandler = (toolUseId: string) => void;
 type OpenImageDisplayArtifactHandler = (artifactId: string) => void;
+type OpenConversationHandler = (conversationId: string) => void;
+
+export {
+  parseSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelope,
+  type ParsedSessionMessageEnvelopeItem,
+};
+
+export function isNavigableSessionConversationId(conversationId?: string): boolean {
+  const trimmed = conversationId?.trim() ?? "";
+  if (!trimmed) return false;
+  if (trimmed === "eco-multi-agents") return false;
+  if (trimmed.startsWith("operator:")) return false;
+  return true;
+}
+
+const SESSION_MESSAGE_DELIVERY_I18N: Readonly<Record<string, string>> = {
+  steer: "sessionMessaging.delivery.steer",
+  queue: "sessionMessaging.delivery.queue",
+  log_only: "sessionMessaging.delivery.log_only",
+};
+
+const SESSION_MESSAGE_STATUS_I18N: Readonly<Record<string, string>> = {
+  accepted: "sessionMessaging.status.accepted",
+  coalescing: "sessionMessaging.status.coalescing",
+  steered: "sessionMessaging.status.steered",
+  started_turn: "sessionMessaging.status.started_turn",
+  queued: "sessionMessaging.status.queued",
+  logged_only: "sessionMessaging.status.logged_only",
+  blocked_muted: "sessionMessaging.status.blocked_muted",
+  blocked_circuit_open: "sessionMessaging.status.blocked_circuit_open",
+  failed: "sessionMessaging.status.failed",
+};
+
+function isSendConversationMessageToolName(toolName?: string): boolean {
+  const normalized = toolName?.trim().toLowerCase() ?? "";
+  return (
+    normalized === "send_conversation_message" ||
+    normalized.endsWith(":send_conversation_message") ||
+    normalized.endsWith("__send_conversation_message") ||
+    normalized.endsWith(".send_conversation_message")
+  );
+}
+
+function isHubCallToolName(toolName?: string): boolean {
+  const normalized = toolName?.trim().toLowerCase() ?? "";
+  return normalized === "call_tool" || normalized === "mcp_mori_mcp_call_tool";
+}
+
+function extractSendConversationMessageCall(
+  toolName: string,
+  values: Record<string, unknown>,
+): { toConversationId?: string; delivery?: string } | undefined {
+  if (isSendConversationMessageToolName(toolName)) {
+    return {
+      ...(typeof values.toConversationId === "string" && values.toConversationId.trim()
+        ? { toConversationId: values.toConversationId.trim() }
+        : {}),
+      ...(typeof values.delivery === "string" && values.delivery.trim()
+        ? { delivery: values.delivery.trim() }
+        : {}),
+    };
+  }
+  if (
+    isHubCallToolName(toolName) &&
+    typeof values.name === "string" &&
+    isSendConversationMessageToolName(values.name)
+  ) {
+    const args = isRecord(values.arguments) ? values.arguments : {};
+    return {
+      ...(typeof args.toConversationId === "string" && args.toConversationId.trim()
+        ? { toConversationId: args.toConversationId.trim() }
+        : {}),
+      ...(typeof args.delivery === "string" && args.delivery.trim()
+        ? { delivery: args.delivery.trim() }
+        : {}),
+    };
+  }
+  return undefined;
+}
+
+function parseSessionMessageSendOutput(output?: string): {
+  target?: string;
+  targetConversationId?: string;
+  delivery?: string;
+  status?: string;
+  statusReason?: string;
+} | undefined {
+  const trimmed = output?.trim();
+  if (!trimmed) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  const record = isRecord(parsed.record) ? parsed.record : undefined;
+  const toTitle = typeof record?.toTitle === "string" ? record.toTitle.trim() : "";
+  const toConversationId =
+    typeof parsed.toConversationId === "string"
+      ? parsed.toConversationId.trim()
+      : typeof record?.toConversationId === "string"
+        ? record.toConversationId.trim()
+        : "";
+  const delivery =
+    typeof parsed.delivery === "string"
+      ? parsed.delivery.trim()
+      : typeof record?.delivery === "string"
+        ? record.delivery.trim()
+        : "";
+  const status =
+    typeof parsed.status === "string"
+      ? parsed.status.trim()
+      : typeof record?.status === "string"
+        ? record.status.trim()
+        : "";
+  const statusReason =
+    typeof parsed.statusReason === "string"
+      ? parsed.statusReason.trim()
+      : typeof record?.statusReason === "string"
+        ? record.statusReason.trim()
+        : typeof parsed.error === "string"
+          ? parsed.error.trim()
+          : typeof record?.error === "string"
+            ? record.error.trim()
+            : "";
+  if (!toTitle && !toConversationId && !status) {
+    return undefined;
+  }
+  // When matched through a generic Hub call_tool wrapper, require the bus result shape.
+  if (!toConversationId || !status) {
+    return undefined;
+  }
+  return {
+    target: toTitle || toConversationId,
+    targetConversationId: toConversationId,
+    ...(delivery ? { delivery } : {}),
+    status,
+    ...(statusReason ? { statusReason } : {}),
+  };
+}
+
+function parseSendMessageLabelTarget(label?: string): { target?: string; delivery?: string } {
+  const trimmed = label?.trim() ?? "";
+  if (!trimmed) return {};
+  const match = /to=([^\s·]+)(?:\s*·\s*(steer|queue|log_only))?/iu.exec(trimmed);
+  if (!match) return {};
+  return {
+    ...(match[1] ? { target: match[1] } : {}),
+    ...(match[2] ? { delivery: match[2].toLowerCase() } : {}),
+  };
+}
+
+export interface SendConversationMessageCardMeta {
+  targetLabel?: string;
+  targetConversationId?: string;
+  delivery?: string;
+  status?: string;
+  statusReason?: string;
+}
+
+export function extractSendConversationMessageCardMeta(
+  block: Pick<Extract<ActivityDetailBlock, { kind: "action" }>, "toolName" | "label" | "toolOutput">,
+): SendConversationMessageCardMeta | undefined {
+  const isDirectTool = isSendConversationMessageToolName(block.toolName);
+  const isHubTool = isHubCallToolName(block.toolName);
+  if (!isDirectTool && !isHubTool) return undefined;
+  const outputInfo = parseSessionMessageSendOutput(block.toolOutput);
+  if (!isDirectTool && !outputInfo) return undefined;
+  const labelInfo = parseSendMessageLabelTarget(block.label);
+  const targetConversationId = outputInfo?.targetConversationId ?? labelInfo.target;
+  const targetLabel = outputInfo?.target ?? labelInfo.target;
+  const delivery = outputInfo?.delivery ?? labelInfo.delivery;
+  return {
+    ...(targetLabel ? { targetLabel } : {}),
+    ...(targetConversationId ? { targetConversationId } : {}),
+    ...(delivery ? { delivery } : {}),
+    ...(outputInfo?.status ? { status: outputInfo.status } : {}),
+    ...(outputInfo?.statusReason ? { statusReason: outputInfo.statusReason } : {}),
+  };
+}
+
+function sessionMessageStatusTone(status?: string): string {
+  if (!status) return "neutral";
+  if (status === "steered" || status === "started_turn" || status === "logged_only") return "success";
+  if (status === "queued" || status === "coalescing" || status === "accepted") return "warning";
+  return "danger";
+}
+
+export function SessionMessageSendToolSummary({
+  meta,
+  onOpenConversation,
+}: {
+  meta: SendConversationMessageCardMeta;
+  onOpenConversation?: OpenConversationHandler;
+}) {
+  const { t } = useTranslation();
+  const deliveryKey = meta.delivery ? SESSION_MESSAGE_DELIVERY_I18N[meta.delivery] : undefined;
+  const deliveryLabel = deliveryKey ? t(deliveryKey) : meta.delivery;
+  const statusKey = meta.status ? SESSION_MESSAGE_STATUS_I18N[meta.status] : undefined;
+  const statusLabel = statusKey ? t(statusKey) : meta.status;
+  const canNavigate = Boolean(
+    onOpenConversation &&
+      meta.targetConversationId &&
+      isNavigableSessionConversationId(meta.targetConversationId),
+  );
+  return (
+    <div className="session-message-tool-card" data-status={meta.status ?? "pending"}>
+      <div className="session-message-tool-card-row">
+        {meta.delivery ? (
+          <span className={`run-log-user-prompt-origin-badge is-${meta.delivery}`}>
+            {deliveryLabel}
+          </span>
+        ) : null}
+        {statusLabel ? (
+          <span
+            className={`session-message-tool-status-badge is-${sessionMessageStatusTone(meta.status)}`}
+          >
+            {statusLabel}
+          </span>
+        ) : null}
+        {canNavigate && meta.targetConversationId ? (
+          <button
+            type="button"
+            className="session-message-tool-open-link"
+            onClick={() => onOpenConversation!(meta.targetConversationId!)}
+          >
+            <span>
+              {t("sessionMessaging.tool.openTarget", {
+                target: meta.targetLabel ?? meta.targetConversationId,
+              })}
+            </span>
+            <ArrowUpRight size={11} aria-hidden />
+          </button>
+        ) : null}
+      </div>
+      {meta.statusReason ? (
+        <div className="session-message-tool-card-reason">{meta.statusReason}</div>
+      ) : null}
+    </div>
+  );
+}
+
+export function formatSendConversationMessageActionLine(
+  block: Pick<Extract<ActivityDetailBlock, { kind: "action" }>, "toolName" | "label" | "toolOutput">,
+  phase: "running" | "done",
+  translate: (key: string, options?: Record<string, unknown>) => string = (key, options) =>
+    options !== undefined ? i18n.t(key, options) : i18n.t(key),
+): string | undefined {
+  const isDirectTool = isSendConversationMessageToolName(block.toolName);
+  const isHubTool = isHubCallToolName(block.toolName);
+  if (!isDirectTool && !isHubTool) {
+    return undefined;
+  }
+  const outputInfo = parseSessionMessageSendOutput(block.toolOutput);
+  if (!isDirectTool && !outputInfo) {
+    return undefined;
+  }
+  const labelInfo = parseSendMessageLabelTarget(block.label);
+  const target = outputInfo?.target ?? labelInfo.target;
+  const deliveryKey = outputInfo?.delivery ?? labelInfo.delivery;
+  const deliveryLabel =
+    deliveryKey && SESSION_MESSAGE_DELIVERY_I18N[deliveryKey]
+      ? translate(SESSION_MESSAGE_DELIVERY_I18N[deliveryKey])
+      : deliveryKey;
+  if (phase === "running") {
+    if (target && deliveryLabel) {
+      return translate("sessionMessaging.tool.sendRunning", { target, delivery: deliveryLabel });
+    }
+    return translate("sessionMessaging.tool.sendRunningFallback");
+  }
+  const statusKey = outputInfo?.status ? SESSION_MESSAGE_STATUS_I18N[outputInfo.status] : undefined;
+  const statusLabel = statusKey ? translate(statusKey) : outputInfo?.status;
+  if (target && statusLabel && deliveryLabel) {
+    return translate("sessionMessaging.tool.sendDone", {
+      target,
+      delivery: deliveryLabel,
+      status: statusLabel,
+    });
+  }
+  if (target && statusLabel) {
+    return translate("sessionMessaging.tool.sendDoneNoDelivery", { target, status: statusLabel });
+  }
+  if (target && deliveryLabel) {
+    return translate("sessionMessaging.tool.sendRunning", { target, delivery: deliveryLabel });
+  }
+  return translate("sessionMessaging.tool.sendDoneFallback");
+}
+
+export function isSessionMessageCircuitActive(
+  control: SessionMessageControlState | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!control) return false;
+  if (control.circuitOpenUntil) {
+    const untilMs = Date.parse(control.circuitOpenUntil);
+    if (Number.isFinite(untilMs)) {
+      return untilMs > nowMs;
+    }
+  }
+  return control.circuitOpen;
+}
+
+export function SessionMessageOriginBar({
+  origin,
+  batchCount,
+  onOpenConversation,
+}: {
+  origin: Extract<ConversationMessageOrigin, { kind: "session_message" }>;
+  batchCount?: number;
+  onOpenConversation?: OpenConversationHandler;
+}) {
+  const { t } = useTranslation();
+  const canNavigate = Boolean(
+    onOpenConversation && isNavigableSessionConversationId(origin.fromConversationId),
+  );
+  return (
+    <div
+      className="run-log-user-prompt-origin run-log-user-prompt-origin--session"
+      data-origin-kind="session_message"
+      data-delivery={origin.delivery}
+    >
+      <div className="session-message-origin-left">
+        <Bot size={13} strokeWidth={1.75} className="session-message-origin-icon" aria-hidden />
+        {canNavigate ? (
+          <button
+            type="button"
+            className="run-log-user-prompt-origin-link"
+            title={t("sessionMessaging.origin.openTitle", {
+              title: origin.fromTitle,
+            })}
+            onClick={() => onOpenConversation!(origin.fromConversationId)}
+          >
+            <span className="session-message-origin-label">
+              {t("sessionMessaging.origin.label", { title: origin.fromTitle })}
+            </span>
+            <ArrowUpRight size={11} aria-hidden />
+          </button>
+        ) : (
+          <span className="run-log-user-prompt-origin-title">
+            {t("sessionMessaging.origin.label", { title: origin.fromTitle })}
+          </span>
+        )}
+      </div>
+      <div className="session-message-origin-right">
+        <span className={`run-log-user-prompt-origin-badge is-${origin.delivery}`}>
+          <i className="session-message-origin-dot" aria-hidden />
+          {t(
+            origin.delivery === "steer"
+              ? "sessionMessaging.delivery.steer"
+              : "sessionMessaging.delivery.queue",
+          )}
+        </span>
+        {batchCount && batchCount > 1 ? (
+          <span className="run-log-user-prompt-origin-badge is-batch">
+            {t("sessionMessaging.origin.batchCount", { count: batchCount })}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function SessionMessageMuteToggle({
+  muted,
+  busy = false,
+  onToggle,
+}: {
+  muted: boolean;
+  busy?: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const label = muted
+    ? t("sessionMessaging.control.unmuteHint")
+    : t("sessionMessaging.control.muteHint");
+  return (
+    <button
+      type="button"
+      className={["activity-header-session-mute", muted ? "is-muted" : ""].filter(Boolean).join(" ")}
+      aria-pressed={muted}
+      aria-label={label}
+      title={label}
+      disabled={busy}
+      onClick={onToggle}
+    >
+      {muted ? (
+        <BellOff size={14} strokeWidth={ICON_STROKE} aria-hidden />
+      ) : (
+        <Bell size={14} strokeWidth={ICON_STROKE} aria-hidden />
+      )}
+      <span>
+        {muted
+          ? t("sessionMessaging.control.mutedLabel")
+          : t("sessionMessaging.control.muteLabel")}
+      </span>
+    </button>
+  );
+}
+
+export function SessionMessageCircuitBanner({
+  control,
+  busy = false,
+  onResume,
+  onKeepMuted,
+}: {
+  control: SessionMessageControlState;
+  busy?: boolean;
+  onResume: () => void;
+  onKeepMuted: () => void;
+}) {
+  const { t } = useTranslation();
+  const untilLabel = (() => {
+    if (!control.circuitOpenUntil) return undefined;
+    const timestamp = Date.parse(control.circuitOpenUntil);
+    if (!Number.isFinite(timestamp)) return undefined;
+    return new Date(timestamp).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  })();
+  const count = control.recentExchangeCount;
+  const reason = control.circuitReason?.trim();
+  const description = reason
+    ? untilLabel
+      ? t("sessionMessaging.circuit.descriptionWithReason", { reason, count, until: untilLabel })
+      : t("sessionMessaging.circuit.descriptionWithReasonNoTime", { reason, count })
+    : untilLabel
+      ? t("sessionMessaging.circuit.description", { count, until: untilLabel })
+      : t("sessionMessaging.circuit.descriptionNoTime", { count });
+  return (
+    <section
+      className="session-message-circuit-banner"
+      role="alert"
+      aria-label={t("sessionMessaging.circuit.title")}
+    >
+      <div className="session-message-circuit-banner-content">
+        <span className="session-message-circuit-banner-icon" aria-hidden>
+          <ShieldAlert size={16} strokeWidth={ICON_STROKE} />
+        </span>
+        <div className="session-message-circuit-banner-copy">
+          <div className="session-message-circuit-banner-title">
+            {t("sessionMessaging.circuit.title")}
+          </div>
+          <div className="session-message-circuit-banner-desc">{description}</div>
+          {control.circuitPeers && control.circuitPeers.length > 0 ? (
+            <div className="session-message-circuit-banner-peers">
+              <span>{t("sessionMessaging.circuit.peersLabel")}</span>
+              {control.circuitPeers.map((peerId) => (
+                <code key={peerId} className="session-message-circuit-peer-tag">
+                  {peerId}
+                </code>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div className="session-message-circuit-banner-actions">
+        <button
+          type="button"
+          className="session-message-circuit-action is-primary"
+          disabled={busy}
+          onClick={onResume}
+        >
+          {t("sessionMessaging.circuit.resume")}
+        </button>
+        <button
+          type="button"
+          className="session-message-circuit-action"
+          disabled={busy || control.muted}
+          onClick={onKeepMuted}
+        >
+          {control.muted
+            ? t("sessionMessaging.circuit.alreadyMuted")
+            : t("sessionMessaging.circuit.keepMuted")}
+        </button>
+      </div>
+    </section>
+  );
+}
 type ProjectionDetailLoader = (kind: ThreadRunProjectionDetailKind, key: string) => Promise<void>;
 type ProjectionRequestSpan = ThreadRunProjectionSnapshot["requestSpans"][number];
 type ProjectionRequestSpansById = Map<string, ProjectionRequestSpan>;
@@ -732,6 +1223,7 @@ export interface ActivityLogViewProps {
   onOpenImageGenerationTool?: OpenImageGenerationToolHandler;
   onOpenImageDisplayTool?: OpenImageDisplayToolHandler;
   onOpenImageDisplayArtifact?: OpenImageDisplayArtifactHandler;
+  onOpenConversation?: OpenConversationHandler;
   /** Called when planner / main-window log content changes — scroll the activity feed. */
   onPlannerLayoutChange?: ActivityFeedLayoutChange;
   /**
@@ -1527,25 +2019,33 @@ function conversationV2ToolPresentation(tool: ConversationToolCall): {
   metadata: Record<string, unknown>;
 } {
   const values = conversationV2ToolInputRecord(tool);
-  const detail = conversationV2ToolText(values, [
-    "command",
-    "CommandLine",
-    "cmd",
-    "script",
-    "file_path",
-    "filePath",
-    "path",
-    "Path",
-    "query",
-    "Query",
-    "url",
-    "Url",
-    "pattern",
-    "Pattern",
-    "detail",
-    "description",
-    "toolSummary",
-  ]);
+  const sendConversationCall = extractSendConversationMessageCall(tool.name, values);
+  const detail = sendConversationCall
+    ? [
+        sendConversationCall.toConversationId ? `to=${sendConversationCall.toConversationId}` : undefined,
+        sendConversationCall.delivery,
+      ]
+        .filter(Boolean)
+        .join(" · ") || undefined
+    : conversationV2ToolText(values, [
+        "command",
+        "CommandLine",
+        "cmd",
+        "script",
+        "file_path",
+        "filePath",
+        "path",
+        "Path",
+        "query",
+        "Query",
+        "url",
+        "Url",
+        "pattern",
+        "Pattern",
+        "detail",
+        "description",
+        "toolSummary",
+      ]);
   const outputPreview = conversationV2ToolPreview(tool.output);
   const presentation: Record<string, unknown> = {
     name: tool.name,
@@ -2223,6 +2723,9 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
       {...(props.onOpenImageDisplayArtifact && {
         onOpenImageDisplayArtifact: props.onOpenImageDisplayArtifact,
       })}
+      {...(props.onOpenConversation && {
+        onOpenConversation: props.onOpenConversation,
+      })}
       {...(props.onPlannerLayoutChange && {
         onPlannerLayoutChange: props.onPlannerLayoutChange,
       })}
@@ -2273,6 +2776,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onOpenImageGenerationTool,
   onOpenImageDisplayTool,
   onOpenImageDisplayArtifact,
+  onOpenConversation,
   thinkingDisplayMode,
 }: {
   projection: ThreadRunProjectionSnapshot;
@@ -2286,6 +2790,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onOpenImageGenerationTool?: OpenImageGenerationToolHandler;
   onOpenImageDisplayTool?: OpenImageDisplayToolHandler;
   onOpenImageDisplayArtifact?: OpenImageDisplayArtifactHandler;
+  onOpenConversation?: OpenConversationHandler;
   onRestorePrompt?: RestorePromptHandler;
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
@@ -2681,6 +3186,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
     ...(onOpenImageGenerationTool && { onOpenImageGenerationTool }),
     ...(onOpenImageDisplayTool && { onOpenImageDisplayTool }),
     ...(onOpenImageDisplayArtifact && { onOpenImageDisplayArtifact }),
+    ...(onOpenConversation && { onOpenConversation }),
     ...(agentDisplayNames && { agentDisplayNames }),
     ...(agentThemes && { agentThemes }),
     // ACP/Pi have no history rewrite; active runs also omit the message-action handlers so
@@ -2834,6 +3340,7 @@ type ProjectionFeedEntrySharedProps = {
   onOpenImageGenerationTool?: OpenImageGenerationToolHandler;
   onOpenImageDisplayTool?: OpenImageDisplayToolHandler;
   onOpenImageDisplayArtifact?: OpenImageDisplayArtifactHandler;
+  onOpenConversation?: OpenConversationHandler;
   onRestorePrompt?: RestorePromptHandler;
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
@@ -3255,6 +3762,7 @@ function ProjectionMainFeedEntryContent({
   onOpenImageGenerationTool,
   onOpenImageDisplayTool,
   onOpenImageDisplayArtifact,
+  onOpenConversation,
   onRestorePrompt,
   onLoadUserMessageEdit,
   onRewriteUserMessage,
@@ -3285,6 +3793,7 @@ function ProjectionMainFeedEntryContent({
   onOpenImageGenerationTool?: OpenImageGenerationToolHandler;
   onOpenImageDisplayTool?: OpenImageDisplayToolHandler;
   onOpenImageDisplayArtifact?: OpenImageDisplayArtifactHandler;
+  onOpenConversation?: OpenConversationHandler;
   onRestorePrompt?: RestorePromptHandler;
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
@@ -3338,6 +3847,7 @@ function ProjectionMainFeedEntryContent({
         {...(onOpenImageGenerationTool && { onOpenImageGenerationTool })}
         {...(onOpenImageDisplayTool && { onOpenImageDisplayTool })}
         {...(onOpenImageDisplayArtifact && { onOpenImageDisplayArtifact })}
+        {...(onOpenConversation && { onOpenConversation })}
       />
     );
   }
@@ -4235,6 +4745,10 @@ function formatBlockActionLine(
   const skillLabel = isSkillActivityLabel(block.label.trim()) ? block.label.trim() : undefined;
   if (skillLabel) {
     return skillLabel;
+  }
+  const sessionMessageLabel = formatSendConversationMessageActionLine(block, phase);
+  if (sessionMessageLabel) {
+    return sessionMessageLabel;
   }
   return formatActionLine(
     {
@@ -5331,6 +5845,7 @@ function ProjectionTimelineEntry({
   onOpenImageGenerationTool,
   onOpenImageDisplayTool,
   onOpenImageDisplayArtifact,
+  onOpenConversation,
 }: {
   item: ThreadRunProjectionTimelineItem;
   requestSpansById: Map<string, ThreadRunProjectionSnapshot["requestSpans"][number]>;
@@ -5360,6 +5875,7 @@ function ProjectionTimelineEntry({
   onOpenImageGenerationTool?: OpenImageGenerationToolHandler;
   onOpenImageDisplayTool?: OpenImageDisplayToolHandler;
   onOpenImageDisplayArtifact?: OpenImageDisplayArtifactHandler;
+  onOpenConversation?: OpenConversationHandler;
 }) {
   const omitIdentity = compact || hideSubagentIdentity;
   if (deferWaitingIndicator && isDeferredThinkingStatusItem(item, requestSpansById, deferReasoningStageTip)) {
@@ -5387,6 +5903,7 @@ function ProjectionTimelineEntry({
         {...(isConversationMessageOrigin(item.metadata?.messageOrigin)
           ? { origin: item.metadata.messageOrigin }
           : {})}
+        {...(onOpenConversation ? { onOpenConversation } : {})}
         images={readPromptImagePreviews(item.metadata, true)}
         imageContextKey={typeof item.metadata?.conversationV2ConversationId === "string"
           ? `thread:${item.metadata.conversationV2ConversationId}` : undefined}
@@ -5583,6 +6100,7 @@ function ProjectionTimelineEntry({
           onActionActivate: () => onOpenImageDisplayTool(imageDisplayToolUseId),
         })}
       {...(onOpenImageDisplayArtifact && { onOpenImageDisplayArtifact })}
+      {...(onOpenConversation && { onOpenConversation })}
     />,
     { compact, tight: isTightFeedDetailBlock(block) },
   );
@@ -5788,6 +6306,7 @@ function DetailBlock({
   createdAt,
   onActionActivate,
   onOpenImageDisplayArtifact,
+  onOpenConversation,
   onRetry,
 }: {
   block: ActivityDetailBlock;
@@ -5804,6 +6323,7 @@ function DetailBlock({
   createdAt?: string;
   onActionActivate?: () => void;
   onOpenImageDisplayArtifact?: OpenImageDisplayArtifactHandler;
+  onOpenConversation?: OpenConversationHandler;
   onRetry?: () => void;
 }) {
   const omitSubagent = shouldOmitSubagentIdentity(block, hideSubagentIdentity);
@@ -5899,26 +6419,40 @@ function DetailBlock({
         />
       );
     }
+    const sessionMessageLabel = formatSendConversationMessageActionLine(
+      block,
+      block.lifecycle === "running" || block.lifecycle === "approval-pending" ? "running" : "done",
+    );
+    const sessionMessageCardMeta = extractSendConversationMessageCardMeta(block);
+    const effectiveActionLabelOverride = actionLabelOverride ?? sessionMessageLabel;
+    const effectiveActionDetails =
+      actionDetails ??
+      (sessionMessageCardMeta && (sessionMessageCardMeta.status || sessionMessageCardMeta.targetConversationId) ? (
+        <SessionMessageSendToolSummary
+          meta={sessionMessageCardMeta}
+          {...(onOpenConversation ? { onOpenConversation } : {})}
+        />
+      ) : undefined);
     return (
       <RunLogAction
         icon={block.icon}
         label={block.label}
-        {...(actionLabelOverride && {
-          displayLabelOverride: actionLabelOverride,
+        {...(effectiveActionLabelOverride && {
+          displayLabelOverride: effectiveActionLabelOverride,
         })}
         {...(block.startedAt && { startedAt: block.startedAt })}
         {...(block.bashRun && { bashRun: block.bashRun })}
         {...(block.fileChange && { fileChange: block.fileChange })}
         {...(block.webSearch && { webSearch: block.webSearch })}
-        {...(!actionDetails && block.toolOutput && { toolOutput: block.toolOutput })}
-        {...(actionDetails && { details: actionDetails })}
+        {...(!effectiveActionDetails && block.toolOutput && { toolOutput: block.toolOutput })}
+        {...(effectiveActionDetails && { details: effectiveActionDetails })}
         {...(block.lifecycle && { lifecycle: block.lifecycle })}
         {...(block.subagent && { subagent: block.subagent })}
         {...(block.subagentConversationId && {
           subagentConversationId: block.subagentConversationId,
         })}
         omitRoleLabel={omitSubagent}
-        forceDetailsExpanded={forceActionDetailsExpanded}
+        forceDetailsExpanded={forceActionDetailsExpanded || Boolean(sessionMessageCardMeta?.status)}
         {...(onActionActivate && { onActivate: onActionActivate })}
         {...(!omitSubagent && modelByRole && { modelByRole })}
       />
@@ -6909,11 +7443,12 @@ function UserPromptImage({ image, index, contextKey, onOpen }: {
   );
 }
 
-function UserPromptBlock({
+export function UserPromptBlock({
   text,
   deliveryFailed = false,
   origin,
   originLabel,
+  onOpenConversation,
   images = [],
   imageContextKey,
   imMeta,
@@ -6933,6 +7468,7 @@ function UserPromptBlock({
   deliveryFailed?: boolean;
   origin?: ConversationMessageOrigin;
   originLabel?: string | undefined;
+  onOpenConversation?: OpenConversationHandler;
   images?: readonly PromptImagePreview[];
   imageContextKey?: string | undefined;
   imMeta?: MoriAssistantImMessageMeta | undefined;
@@ -6950,13 +7486,33 @@ function UserPromptBlock({
 }) {
   const asyncQuestionReplies = useMemo(() => parseCodexAsyncQuestionReplyText(text), [text]);
   const approvalFeedback = useMemo(() => parseApprovalFeedback(text), [text]);
-  const multiAgentsTask = useMemo(() => parseMultiAgentsTaskPrompt(text), [text]);
-  const multiAgentsHostNotification = useMemo(() => parseMultiAgentsHostNotification(text), [text]);
+  const sessionOrigin = origin?.kind === "session_message" ? origin : undefined;
+  const sessionMessageEnvelope = useMemo(
+    () => (sessionOrigin ? parseSessionMessageEnvelope(text) : undefined),
+    [sessionOrigin, text],
+  );
+  const displayText = sessionMessageEnvelope ? sessionMessageEnvelope.displayBody : text;
+  const hasMultipleBatchSenders = useMemo(() => {
+    if (!sessionMessageEnvelope || sessionMessageEnvelope.items.length < 2) return false;
+    const senders = new Set(
+      sessionMessageEnvelope.items.map(
+        (item) => item.fromConversationId ?? item.fromTitle ?? "",
+      ),
+    );
+    return senders.size > 1;
+  }, [sessionMessageEnvelope]);
+  const multiAgentsTask = useMemo(() => parseMultiAgentsTaskPrompt(displayText), [displayText]);
+  const multiAgentsHostNotification = useMemo(
+    () => parseMultiAgentsHostNotification(displayText),
+    [displayText],
+  );
   const imInboundDisplay = useMemo(() => resolveImInboundMessageDisplay(text, imMeta), [text, imMeta]);
   const copyText =
     imInboundDisplay?.body ??
     approvalFeedback?.feedback ??
-    (asyncQuestionReplies ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies) : text);
+    (asyncQuestionReplies
+      ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies)
+      : displayText);
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editRequestRef = useRef(0);
@@ -6970,14 +7526,42 @@ function UserPromptBlock({
   const [editLoading, setEditLoading] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | undefined>();
-  const [lightboxImage, setLightboxImage] = useState<{
-    image: PromptImagePreview;
-    alt: string;
-    label: string;
+  const [lightboxTarget, setLightboxTarget] = useState<{
+    id: string;
+    source: "images" | "edit";
   } | null>(null);
-  const closeLightbox = useCallback(() => setLightboxImage(null), []);
+  const closeLightbox = useCallback(() => setLightboxTarget(null), []);
+  const lightboxSourceImages = lightboxTarget?.source === "edit" ? editImages : images;
+  const lightboxPreviewImages = useMemo(
+    () => lightboxSourceImages.filter((entry) => Boolean(entry.contentRef || entry.data)),
+    [lightboxSourceImages],
+  );
+  const lightboxIndex = lightboxTarget
+    ? lightboxPreviewImages.findIndex((entry) => entry.id === lightboxTarget.id)
+    : -1;
+  const lightboxImage = lightboxIndex >= 0 ? lightboxPreviewImages[lightboxIndex] : undefined;
+  const lightboxNumber = lightboxImage ? lightboxSourceImages.indexOf(lightboxImage) + 1 : 0;
+  const lightboxNavigation =
+    lightboxImage && lightboxPreviewImages.length > 1
+      ? {
+          index: lightboxIndex,
+          count: lightboxPreviewImages.length,
+          onPrevious: () => {
+            const prev = lightboxPreviewImages[lightboxIndex - 1];
+            if (prev && lightboxTarget) setLightboxTarget({ id: prev.id, source: lightboxTarget.source });
+          },
+          onNext: () => {
+            const next = lightboxPreviewImages[lightboxIndex + 1];
+            if (next && lightboxTarget) setLightboxTarget({ id: next.id, source: lightboxTarget.source });
+          },
+        }
+      : undefined;
   const canEdit = Boolean(
-    allowUserMessageRewrite && rewindTarget && onLoadUserMessageEdit && onRewriteUserMessage,
+    !sessionOrigin &&
+      allowUserMessageRewrite &&
+      rewindTarget &&
+      onLoadUserMessageEdit &&
+      onRewriteUserMessage,
   );
 
   const makeEditImage = useCallback(
@@ -7196,6 +7780,14 @@ function UserPromptBlock({
     return () => observer.disconnect();
   }, [text, expanded]);
 
+  const isSessionPeerCard = Boolean(
+    sessionOrigin &&
+      !editing &&
+      !imInboundDisplay &&
+      !multiAgentsTask &&
+      !multiAgentsHostNotification,
+  );
+
   const contentClassName = [
     "run-log-user-prompt-content",
     canToggle ? "has-toggle" : "",
@@ -7204,14 +7796,77 @@ function UserPromptBlock({
     .filter(Boolean)
     .join(" ");
 
+  const sessionCardClassName = [
+    "session-message-card",
+    canToggle ? "has-toggle" : "",
+    expanded ? "is-expanded" : "is-collapsed",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const promptBodyContent = approvalFeedback ? (
+    <ApprovalFeedbackCard feedback={approvalFeedback} />
+  ) : asyncQuestionReplies ? (
+    <ClarificationAnswersCard rows={asyncQuestionReplies} variant="user" />
+  ) : hasMultipleBatchSenders && sessionMessageEnvelope ? (
+    <div className="session-message-batch-sections">
+      {sessionMessageEnvelope.items.map((item, idx) => {
+        const senderTitle = item.fromTitle ?? item.fromConversationId ?? "Unknown";
+        const canJump = Boolean(
+          onOpenConversation &&
+            item.fromConversationId &&
+            isNavigableSessionConversationId(item.fromConversationId),
+        );
+        return (
+          <div key={item.id ?? idx} className="session-message-batch-section">
+            <div className="session-message-batch-section-header">
+              {canJump ? (
+                <button
+                  type="button"
+                  className="run-log-user-prompt-origin-link"
+                  onClick={() => onOpenConversation!(item.fromConversationId!)}
+                >
+                  <span>{i18n.t("sessionMessaging.origin.label", { title: senderTitle })}</span>
+                  <ArrowUpRight size={11} aria-hidden />
+                </button>
+              ) : (
+                <span className="run-log-user-prompt-origin-title">
+                  {i18n.t("sessionMessaging.origin.label", { title: senderTitle })}
+                </span>
+              )}
+            </div>
+            <MarkdownContent text={item.body} userPrompt />
+          </div>
+        );
+      })}
+    </div>
+  ) : (
+    <MarkdownContent text={displayText} userPrompt />
+  );
+
   return (
     <article
-      className={["run-log-user-prompt", className].filter(Boolean).join(" ")}
+      className={[
+        "run-log-user-prompt",
+        isSessionPeerCard ? "run-log-user-prompt--session-message" : "",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
       {...(anchorId && { "data-user-message-anchor-id": anchorId })}
     >
-      {!imInboundDisplay && (origin || originLabel) ? (
-        <span className="run-log-user-prompt-origin">
-          {origin ? <Clock3 size={12} aria-hidden /> : null}
+      {!imInboundDisplay && sessionOrigin && !isSessionPeerCard ? (
+        <SessionMessageOriginBar
+          origin={sessionOrigin}
+          {...(sessionMessageEnvelope ? { batchCount: sessionMessageEnvelope.items.length } : {})}
+          {...(onOpenConversation ? { onOpenConversation } : {})}
+        />
+      ) : !imInboundDisplay && !sessionOrigin && (origin?.kind === "scheduled_message" || originLabel) ? (
+        <span
+          className="run-log-user-prompt-origin"
+          data-origin-kind={origin?.kind === "scheduled_message" ? "scheduled_message" : undefined}
+        >
+          {origin?.kind === "scheduled_message" ? <Clock3 size={12} aria-hidden /> : null}
           {originLabel ?? i18n.t("scheduling.messageOrigin")}
         </span>
       ) : null}
@@ -7245,7 +7900,7 @@ function UserPromptBlock({
                     <button
                       type="button"
                       className="run-log-user-prompt-edit-attachment-preview"
-                      onClick={() => setLightboxImage({ image, alt, label: openLabel })}
+                      onClick={() => setLightboxTarget({ id: image.id, source: "edit" })}
                       aria-label={openLabel}
                       disabled={editLoading || editSaving}
                     >
@@ -7358,7 +8013,7 @@ function UserPromptBlock({
                             image={image}
                             index={index}
                             contextKey={imageContextKey}
-                            onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                            onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
                           />
                         ))}
                       </div>
@@ -7369,6 +8024,52 @@ function UserPromptBlock({
             />
           );
         })()
+      ) : isSessionPeerCard && sessionOrigin ? (
+        <section className={sessionCardClassName} data-session-message-card="true">
+          <SessionMessageOriginBar
+            origin={sessionOrigin}
+            {...(sessionMessageEnvelope ? { batchCount: sessionMessageEnvelope.items.length } : {})}
+            {...(onOpenConversation ? { onOpenConversation } : {})}
+          />
+          {deliveryFailed ? (
+            <div className="run-log-user-prompt-delivery-failed" role="status">
+              <CircleAlert size={14} aria-hidden />
+              {i18n.t("activity.userPromptNotDelivered")}
+            </div>
+          ) : null}
+          {images.length > 0 ? (
+            <div className="run-log-user-prompt-images session-message-card-images">
+              {images.map((image, index) => (
+                <UserPromptImage
+                  key={image.id}
+                  image={image}
+                  index={index}
+                  contextKey={imageContextKey}
+                  onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
+                />
+              ))}
+            </div>
+          ) : null}
+          <div className={["session-message-card-body-wrap", expanded ? "expanded" : "collapsed"].join(" ")}>
+            <div
+              ref={bodyRef}
+              className={["session-message-card-body", expanded ? "expanded" : "collapsed"].join(" ")}
+            >
+              {promptBodyContent}
+            </div>
+            {canToggle && !expanded ? <div className="session-message-card-fade" aria-hidden /> : null}
+          </div>
+          {canToggle ? (
+            <button
+              type="button"
+              className="session-message-card-expand"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+            >
+              {expanded ? i18n.t("activity.collapse") : i18n.t("activity.expandFull")}
+            </button>
+          ) : null}
+        </section>
       ) : (
         <div className={contentClassName}>
           <div className="run-log-user-prompt-bubble">
@@ -7386,7 +8087,7 @@ function UserPromptBlock({
                     image={image}
                     index={index}
                     contextKey={imageContextKey}
-                    onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                    onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
                   />
                 ))}
               </div>
@@ -7396,13 +8097,7 @@ function UserPromptBlock({
                 ref={bodyRef}
                 className={["run-log-user-prompt-body", expanded ? "expanded" : "collapsed"].join(" ")}
               >
-                {approvalFeedback ? (
-                  <ApprovalFeedbackCard feedback={approvalFeedback} />
-                ) : asyncQuestionReplies ? (
-                  <ClarificationAnswersCard rows={asyncQuestionReplies} variant="user" />
-                ) : (
-                  <MarkdownContent text={text} userPrompt />
-                )}
+                {promptBodyContent}
               </div>
               {canToggle && !expanded ? <div className="run-log-user-prompt-fade" aria-hidden /> : null}
             </div>
@@ -7422,7 +8117,7 @@ function UserPromptBlock({
       {/* 用户消息的操作区只跟着「文本非空」走，不随会话进行状态隐藏：
           延迟挂载 meta 的策略只针对 agent 侧流式输出（turn final summary）。 */}
       <RunLogMessageMeta
-        align="end"
+        align={isSessionPeerCard ? "start" : "end"}
         sticky={Boolean(onForkMessage && rewindTarget && !editing)}
         copyText={copyText}
         {...(createdAt ? { createdAt } : {})}
@@ -7449,9 +8144,10 @@ function UserPromptBlock({
 
       {lightboxImage ? (
         <PromptImageLightbox
-          image={lightboxImage.image}
-          alt={lightboxImage.alt}
-          label={lightboxImage.label}
+          image={lightboxImage}
+          alt={i18n.t("activity.userImageAlt", { count: lightboxNumber })}
+          label={i18n.t("activity.userImageOpen", { count: lightboxNumber })}
+          {...(lightboxNavigation ? { navigation: lightboxNavigation } : {})}
           onClose={closeLightbox}
         />
       ) : null}

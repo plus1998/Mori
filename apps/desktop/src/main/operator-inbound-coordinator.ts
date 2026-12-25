@@ -41,6 +41,7 @@ interface QueuedBatchItem {
 
 export interface OperatorInboundCoordinatorDeps {
   ownerSubtaskControls?: boolean;
+  colleagueSessions?: boolean;
   getFlowControl(): InboundCoordinatorFlowControl;
   getPolicyRevision(): number;
   onBatchUpdated(batch: MessageBatchRecord): void;
@@ -144,7 +145,9 @@ export class OperatorInboundCoordinator {
     const key = [
       input.message.channelId,
       input.message.address.chatId,
-      input.message.address.threadKey,
+      this.deps.colleagueSessions && input.principal.role !== "owner" &&
+        !input.message.address.inThread && !input.message.rawMeta.parentId && !input.message.rawMeta.quotedMessageId
+        ? "main" : input.message.address.threadKey,
       input.principal.id,
       input.message.senderPlatformId,
       // Do not merge ambient discussion with an explicit call for help.

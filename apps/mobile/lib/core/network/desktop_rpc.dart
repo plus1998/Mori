@@ -352,13 +352,18 @@ class DesktopRpc implements ReadAloudRemote {
 
   Future<DesktopDisplayState> setDisplayControl(
     String control,
-    bool enabled,
-  ) async => DesktopDisplayState.fromJson(
+    bool enabled, {
+    String? displayKey,
+  }) async => DesktopDisplayState.fromJson(
     await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
       'display-control:set',
       [
-        {'control': control, 'enabled': enabled},
+        {
+          'control': control,
+          'enabled': enabled,
+          'displayKey': ?displayKey,
+        },
       ],
     ),
   );
@@ -2439,8 +2444,8 @@ class DesktopRpc implements ReadAloudRemote {
     return GlobalSettingsDigest.fromJson(result);
   }
 
-  Future<List<CursorModelOption>> listCursorModels() =>
-      _listAcpModels('cursor:models-list', const []);
+  Future<List<GrokModelOption>> listGrokModels() =>
+      _listAcpModels('grok:models-list', const []);
 
   Future<GrokQuotaSnapshot?> grokQuotaSnapshot(String threadId) async {
     final result = await _client.invoke<Map<String, dynamic>>(
@@ -2457,7 +2462,7 @@ class DesktopRpc implements ReadAloudRemote {
   Future<String?> refreshGrokQuota(String accountId) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
-      'cursor-account:query-quota',
+      'grok-account:query-quota',
       [accountId],
       deadlineMs: 60000,
     );
@@ -2622,6 +2627,28 @@ class DesktopRpc implements ReadAloudRemote {
       [settings.toJson()],
     );
     return WorkflowSettingsSnapshot.fromJson(result);
+  }
+
+  Future<ComposerPrediction?> getComposerPrediction(String threadId) async {
+    final result = await _client.invoke<dynamic>(
+      desktopDeviceId,
+      'composer-prediction:get',
+      [threadId],
+    );
+    if (result == null) return null;
+    if (result is! Map) {
+      throw const FormatException('composer-prediction:get returned a non-object payload.');
+    }
+    final parsed = ComposerPrediction.fromJson(Map<String, dynamic>.from(result));
+    return parsed.suggestion == null ? null : parsed;
+  }
+
+  Future<void> cancelComposerPrediction(String threadId) async {
+    await _client.invoke<dynamic>(
+      desktopDeviceId,
+      'composer-prediction:cancel',
+      [threadId],
+    );
   }
 
   Future<IntegrationAvailabilitySnapshot> getIntegrationAvailability() async {

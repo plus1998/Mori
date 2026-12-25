@@ -132,7 +132,7 @@ export function isSkillAvailableForCore(
   coreKind: "claude" | "codex" | "pi" | "acp",
 ): boolean {
   if (coreKind === "acp") {
-    // ACP (Cursor) owns its native rules/skills; Eco does not inject or rewrite them.
+    // ACP (Grok) owns its native rules/skills; Eco does not inject or rewrite them.
     return false;
   }
   if (coreKind === "pi") {

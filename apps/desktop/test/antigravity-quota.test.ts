@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createElement } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AntigravityAccounts,
   buildAntigravityQuotaArgs,
@@ -19,6 +20,11 @@ import {
   AntigravityQuotaPopoverBody,
   resolveDefaultAntigravityQuotaTab,
 } from "../src/renderer/AntigravityQuotaControl";
+import {
+  QuotaMeterWindows,
+  buildAntigravityMeterWindows,
+  resolveAntigravityQuotaGroupVendors,
+} from "../src/renderer/CodexQuotaPoolDialog";
 import { renderLocalized } from "./i18n-test";
 
 const quotaOutput = (remaining: unknown = 0.9988) => JSON.stringify({
@@ -67,6 +73,172 @@ test("rejects malformed quotas and ordinary agy print output", () => {
   for (const output of [quotaOutput(1.5), quotaOutput(null), '{"status":"SUCCESS","response":"unknown command"}']) {
     expect(() => parseAntigravityQuota(output, 0)).toThrow("invalid quota response");
   }
+});
+
+test("preserves AGY 1.5.28+/1.5.29+ counted, unavailable, and informational quota buckets without fabricating zero", () => {
+  const fetchedAt = Date.parse("2026-12-20T04:00:00Z");
+  const partial = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.75 },
+              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly" },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              {
+                id: "3p-daily",
+                name: "Daily Messages",
+                window: "daily",
+                remaining_amount: 12,
+                reset_time: "2026-12-21T00:00:00Z",
+              },
+            ],
+          },
+          {
+            name: "Workspace Shared Pool",
+            buckets: [],
+          },
+        ],
+      },
+    },
+  });
+  const parsed = parseAntigravityQuota(partial, fetchedAt);
+  expect(parsed).toEqual({
+    fetchedAt,
+    windows: [
+      {
+        id: "gemini-5h",
+        group: "Gemini Models",
+        name: "Five Hour Limit Remaining",
+        window: "5h",
+        remainingFraction: 0.75,
+      },
+    ],
+    countedBuckets: [
+      {
+        id: "3p-daily",
+        group: "Claude and GPT models",
+        name: "Daily Messages",
+        window: "daily",
+        remainingAmount: 12,
+        resetAt: Date.parse("2026-12-21T00:00:00Z"),
+      },
+    ],
+    unavailableBuckets: [
+      {
+        id: "gemini-weekly",
+        group: "Gemini Models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
+      },
+    ],
+    informationalGroups: ["Workspace Shared Pool"],
+  });
+  expect(parseCachedAntigravityQuota(parsed)).toEqual(parsed);
+
+  // An empty groups array still fails explicitly.
+  const emptyGroups = JSON.stringify({
+    status: "SUCCESS",
+    command: { name: "usage", data: { groups: [] } },
+  });
+  expect(() => parseAntigravityQuota(emptyGroups, fetchedAt)).toThrow("did not report any quota windows");
+});
+
+test("parses and renders AGY 1.5.29+/1.5.31+ ACP /usage markdown with counted, unavailable, and informational entries", () => {
+  const fetchedAt = Date.parse("2026-12-20T04:00:00Z");
+  const markdown = [
+    "### Quota",
+    "- **Gemini Models**",
+    "  - Five Hour Limit Remaining: 91% (resets 2026-12-20 09:00 UTC)",
+    "  - Weekly Limit Remaining: Quota info unavailable",
+    "- **Claude and GPT models**",
+    "  - Daily Messages: 12 remaining (resets 2026-12-21 00:00 UTC)",
+    "- **Workspace Shared Pool**",
+  ].join("\n");
+  const parsed = parseAntigravityAcpUsageMarkdown(markdown, fetchedAt);
+  expect(parsed).toEqual({
+    fetchedAt,
+    windows: [
+      {
+        id: "gemini-5h",
+        group: "Gemini Models",
+        name: "Five Hour Limit Remaining",
+        window: "5h",
+        remainingFraction: 0.91,
+        resetAt: Date.parse("2026-12-20T09:00:00Z"),
+      },
+    ],
+    countedBuckets: [
+      {
+        id: "3p-daily-messages",
+        group: "Claude and GPT models",
+        name: "Daily Messages",
+        window: "daily-messages",
+        remainingAmount: 12,
+        resetAt: Date.parse("2026-12-21T00:00:00Z"),
+      },
+    ],
+    unavailableBuckets: [
+      {
+        id: "gemini-weekly",
+        group: "Gemini Models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
+      },
+    ],
+    informationalGroups: ["Workspace Shared Pool"],
+  });
+
+  const geminiPopover = renderLocalized(
+    createElement(AntigravityQuotaPopoverBody, {
+      accountName: "大号",
+      quota: parsed,
+      activeTab: "gemini",
+      onSelectTab: () => {},
+      loading: false,
+      onRefresh: () => {},
+      onDismiss: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(geminiPopover).toContain("剩余 91%");
+  expect(geminiPopover).toContain("暂未提供百分比额度");
+
+  const otherPopover = renderLocalized(
+    createElement(AntigravityQuotaPopoverBody, {
+      accountName: "大号",
+      quota: parsed,
+      activeTab: "other",
+      onSelectTab: () => {},
+      loading: false,
+      onRefresh: () => {},
+      onDismiss: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(otherPopover).toContain("剩余 12 次");
+  expect(otherPopover).toContain("Workspace Shared Pool");
+  expect(otherPopover).toContain("共享额度池（无独立计量窗口）");
+
+  // Composer mini pill shows counted remaining amount when percentage is absent for the active vendor group.
+  const countedMini = renderLocalized(
+    createElement(AntigravityQuotaControl, {
+      accountId: "A",
+      initialQuota: parsed,
+      model: { id: "claude-sonnet-5-5" },
+    }),
+    "zh-CN",
+  );
+  expect(countedMini).toContain('class="codex-quota-mini-value">12');
+  expect(countedMini).toContain("剩余 12 次");
 });
 
 test("composer quota shows only the selected model group's percentage and mini bars", () => {
@@ -162,6 +334,73 @@ test("quota popover tabs default to active model group and switch between Gemini
   expect(otherTabHtml).toContain("Claude and GPT models");
   expect(otherTabHtml).toContain("剩余 100%");
   expect(otherTabHtml).not.toContain("Gemini Models");
+});
+
+test("orders 5-hour quota above weekly quota in popover, parsed JSON, and cached payloads", () => {
+  const fetchedAt = Date.parse("2026-12-21T07:51:47Z");
+  const reversedJson = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.79 },
+              { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.98 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.6 },
+              { id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.9 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const parsed = parseAntigravityQuota(reversedJson, fetchedAt);
+  expect(parsed.windows.map(w => w.id)).toEqual(["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]);
+
+  const unsortedCached = {
+    fetchedAt,
+    windows: [
+      { id: "gemini-weekly", group: "Gemini Models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.79 },
+      { id: "gemini-5h", group: "Gemini Models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 0.98 },
+      { id: "3p-weekly", group: "Claude and GPT models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.6 },
+      { id: "3p-5h", group: "Claude and GPT models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 0.9 },
+    ],
+  };
+  expect(parseCachedAntigravityQuota(unsortedCached)?.windows.map(w => w.id)).toEqual([
+    "gemini-5h",
+    "gemini-weekly",
+    "3p-5h",
+    "3p-weekly",
+  ]);
+
+  // Even when a caller passes an unsorted quota directly, the popover renders 5h above weekly.
+  for (const tab of ["gemini", "other"] as const) {
+    const html = renderLocalized(
+      createElement(AntigravityQuotaPopoverBody, {
+        accountName: "大号",
+        quota: unsortedCached,
+        activeTab: tab,
+        onSelectTab: () => {},
+        loading: false,
+        onRefresh: () => {},
+        onDismiss: () => {},
+      }),
+      "zh-CN",
+    );
+    const fiveHourIndex = html.indexOf("5 小时额度");
+    const weeklyIndex = html.indexOf("周额度");
+    expect(fiveHourIndex).toBeGreaterThan(-1);
+    expect(weeklyIndex).toBeGreaterThan(-1);
+    expect(fiveHourIndex).toBeLessThan(weeklyIndex);
+  }
 });
 
 test("validates persisted cached quotas and rejects malformed payloads", () => {
@@ -370,14 +609,6 @@ test("parses agy acp /usage markdown into structured quota windows and rejects m
     fetchedAt,
     windows: [
       {
-        id: "gemini-weekly",
-        group: "Gemini Models",
-        name: "Weekly Limit Remaining",
-        window: "weekly",
-        remainingFraction: 0.85,
-        resetAt: Date.parse("2026-12-21T07:34:00Z"),
-      },
-      {
         id: "gemini-5h",
         group: "Gemini Models",
         name: "Five Hour Limit Remaining",
@@ -386,17 +617,25 @@ test("parses agy acp /usage markdown into structured quota windows and rejects m
         resetAt: Date.parse("2026-12-15T15:14:00+08:00"),
       },
       {
-        id: "3p-weekly",
-        group: "Claude and GPT models",
+        id: "gemini-weekly",
+        group: "Gemini Models",
         name: "Weekly Limit Remaining",
         window: "weekly",
-        remainingFraction: 1,
+        remainingFraction: 0.85,
+        resetAt: Date.parse("2026-12-21T07:34:00Z"),
       },
       {
         id: "3p-5h",
         group: "Claude and GPT models",
         name: "Five Hour Limit Remaining",
         window: "5h",
+        remainingFraction: 1,
+      },
+      {
+        id: "3p-weekly",
+        group: "Claude and GPT models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
         remainingFraction: 1,
       },
     ],
@@ -411,11 +650,11 @@ test("parses agy acp /usage markdown into structured quota windows and rejects m
   const parsedLocal = parseAntigravityAcpUsageMarkdown(localSample, fetchedAt);
   expect(parsedLocal.windows[0]?.resetAt).toBe(new Date(2026, 11, 21, 15, 34, 0).getTime());
 
-  // Rejects missing Quota section, unavailable/counted buckets, and out-of-range percentages.
+  // Rejects missing/empty Quota section, out-of-range percentages, and unparseable reset times.
   for (const bad of [
     "",
     "### Session\n- Total tokens: 0",
-    "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: Quota info unavailable",
+    "### Quota\n",
     "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 120%",
     "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 80% (resets soon)",
   ]) {
@@ -472,20 +711,20 @@ test("queryQuota prefers warm ACP /usage fast path and updates cache + broadcast
     expect(proxyCalls).toBe(0);
     expect(quota.windows).toEqual([
       {
-        id: "gemini-weekly",
-        group: "Gemini Models",
-        name: "Weekly Limit Remaining",
-        window: "weekly",
-        remainingFraction: 0.84,
-        resetAt: Date.parse("2026-12-21T07:34:00Z"),
-      },
-      {
         id: "gemini-5h",
         group: "Gemini Models",
         name: "Five Hour Limit Remaining",
         window: "5h",
         remainingFraction: 0.97,
         resetAt: Date.parse("2026-12-15T12:14:00Z"),
+      },
+      {
+        id: "gemini-weekly",
+        group: "Gemini Models",
+        name: "Weekly Limit Remaining",
+        window: "weekly",
+        remainingFraction: 0.84,
+        resetAt: Date.parse("2026-12-21T07:34:00Z"),
       },
     ]);
     expect(broadcasted).toHaveLength(1);
@@ -565,6 +804,108 @@ test("refreshQuotaAfterUsage enforces 3-minute cooldown, uses warm ACP only, and
     expect(warmCalls).toBe(3);
     expect(proxyCalls).toBe(0);
     expect(broadcasted).toHaveLength(2);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("quota pool renders vendor icons instead of long group names for Antigravity windows", () => {
+  expect(resolveAntigravityQuotaGroupVendors("Gemini Models")).toEqual(["google"]);
+  expect(resolveAntigravityQuotaGroupVendors("Claude and GPT models")).toEqual(["anthropic", "gpt"]);
+  expect(resolveAntigravityQuotaGroupVendors("Claude Models")).toEqual(["anthropic"]);
+  expect(resolveAntigravityQuotaGroupVendors("GPT Models")).toEqual(["gpt"]);
+  expect(resolveAntigravityQuotaGroupVendors("Custom Pool")).toEqual([]);
+
+  const fetchedAt = Date.parse("2026-12-21T07:51:47Z");
+  const quota = {
+    fetchedAt,
+    windows: [
+      { id: "gemini-5h", group: "Gemini Models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 1 },
+      { id: "gemini-weekly", group: "Gemini Models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.46 },
+      { id: "3p-5h", group: "Claude and GPT models", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 1 },
+      { id: "3p-weekly", group: "Claude and GPT models", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.69 },
+      { id: "custom-5h", group: "Custom Pool", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 0.5 },
+    ],
+  };
+
+  let windows: ReturnType<typeof buildAntigravityMeterWindows> = [];
+  function CaptureWindows() {
+    const { t } = useTranslation();
+    windows = buildAntigravityMeterWindows(quota, t);
+    return createElement(QuotaMeterWindows, { windows, now: fetchedAt });
+  }
+  const html = renderLocalized(createElement(CaptureWindows), "zh-CN");
+  expect(windows[0]?.displayLabel).toBe("5 小时额度");
+  expect(windows[0]?.label).toBe("Gemini Models · 5 小时额度");
+  expect(windows[0]?.vendorIcons).toEqual(["google"]);
+  expect(windows[2]?.displayLabel).toBe("5 小时额度");
+  expect(windows[2]?.label).toBe("Claude and GPT models · 5 小时额度");
+  expect(windows[2]?.vendorIcons).toEqual(["anthropic", "gpt"]);
+  expect(windows[4]?.displayLabel).toBeUndefined();
+  expect(windows[4]?.vendorIcons).toBeUndefined();
+  expect(windows[4]?.label).toBe("Custom Pool · 5 小时额度");
+  expect(html).toContain('src="./agent-icons/gemini.png"');
+  expect(html).toContain('src="./agent-icons/claude-code.ico"');
+  expect(html).toContain('src="./agent-icons/codex.ico"');
+  expect(html).toContain('title="Gemini Models · 5 小时额度"');
+  expect(html).toContain('title="Claude and GPT models · 5 小时额度"');
+  expect(html).toContain('aria-label="Claude and GPT models · 5 小时额度"');
+  expect(html).toContain('<span class="codex-pool-window-label-text">5 小时额度</span>');
+  expect(html).toContain('<span class="codex-pool-window-label-text">周额度</span>');
+  expect(html).toContain('<span class="codex-pool-window-label-text">Custom Pool · 5 小时额度</span>');
+  expect(html).not.toContain('<span class="codex-pool-window-label-text">Claude and GPT models · 5 小时额度</span>');
+});
+
+test("invalidateQuotaAfterExhaustion evicts cached memory and disk quota and forces fresh dispatch telemetry", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-exhaust-"));
+  const accountId = "agy_11111111-1111-4111-8111-111111111111";
+  const generation = "gen-exhaust-1";
+  const previousPath = process.env.PATH;
+  let remainingPercent = 85;
+  let warmQueries = 0;
+  try {
+    await installQuotaTestCli(root);
+    const accountDir = path.join(root, accountId);
+    const cliDir = path.join(accountDir, "antigravity-cli");
+    await fs.mkdir(cliDir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(accountDir, "profile.json"), JSON.stringify({ name: "Exhausted AGY", proxyMode: "direct" }), { mode: 0o600 });
+    await fs.writeFile(path.join(accountDir, "verified"), generation, { mode: 0o600 });
+    await fs.writeFile(path.join(cliDir, "antigravity-oauth-token"), "{}", { mode: 0o600 });
+
+    const manager = new AntigravityAccounts(
+      root,
+      async () => ({ env: {} }),
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        warmQueries += 1;
+        return [
+          "### Quota",
+          "- **Gemini Models**",
+          `  - Weekly Limit Remaining: ${remainingPercent}% (resets 2099-12-31 00:00 UTC)`,
+        ].join("\n");
+      },
+    );
+
+    // Initial dispatch populates memory + disk cache with 85% and far-future reset.
+    const initial = await manager.queryQuota(accountId, "dispatch", generation);
+    expect(initial.windows[0]?.remainingFraction).toBe(0.85);
+    expect(warmQueries).toBe(1);
+
+    // Without invalidation, dispatch reuses the stale 85% cache even after upstream drops to 0.
+    remainingPercent = 0;
+    const cachedBeforeInvalidation = await manager.queryQuota(accountId, "dispatch", generation);
+    expect(cachedBeforeInvalidation.windows[0]?.remainingFraction).toBe(0.85);
+    expect(warmQueries).toBe(1);
+
+    // After runtime quota exhaustion, invalidation evicts cache and forces fresh 0% telemetry.
+    await manager.invalidateQuotaAfterExhaustion(accountId, generation);
+    const freshAfterInvalidation = await manager.queryQuota(accountId, "dispatch", generation);
+    expect(freshAfterInvalidation.windows[0]?.remainingFraction).toBe(0);
+    expect(warmQueries).toBe(2);
   } finally {
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;

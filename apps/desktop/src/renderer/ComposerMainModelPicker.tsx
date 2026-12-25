@@ -1,20 +1,20 @@
 import { formatModelDisplayName } from "../shared/model-id";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
-import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
 import { withCodexLoginAccount } from "../shared/codex-auth-thread";
-import { Check, ChevronDown, CircleHelp, Search } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, Search, Settings2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { CandidateModelView, CommitModelOptionView, ModelRef, ThinkingEffort } from "../shared/ipc";
 import type { CodexModelCatalogSnapshot } from "../shared/models";
 import type { OpenAIAccountQuota } from "../shared/openai-account";
-import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
+import { resolveConfiguredProviderBrandLogo } from "../shared/provider-brand-logo";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
 import { ComposerModelPickerTopbar, type ComposerHarnessControl } from "./ComposerHarnessPicker";
 import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
 import { FastModeIcon } from "./FastModeIcon";
 import { ComposerModelLabel, formatComposerModelName } from "./ComposerModelLabel";
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
+import { codexPickerQuotaEntries, ModelPickerAccountQuota } from "./ModelPickerAccountQuota";
 
 type Source = "login" | "oauth" | string;
 type PickerPurpose = "main" | "assistant" | "subagent" | "auxiliary" | "vision" | "approval";
@@ -22,6 +22,9 @@ export function modelPickerAccountMode(source: Source, purpose: PickerPurpose): 
   if (source === "oauth") return "select";
   if (source === "login") return purpose === "subagent" ? "inherit" : (purpose === "main" || purpose === "assistant") ? "select" : "none";
   return "none";
+}
+export function canEditProviderInPicker(providerId: string, managedCatalog: boolean): boolean {
+  return !managedCatalog && providerId !== "login" && providerId !== "oauth";
 }
 type PickerDataKey = "custom" | "loginAccounts" | "oauthAccounts" | "loginModels";
 type Account = { id: string; name: string; available?: boolean; statusLabel?: string; quota?: OpenAIAccountQuota | undefined; quotaError?: string | undefined };
@@ -89,7 +92,11 @@ export function buildMainModelProviderOptions(
     if (eligibleCandidateIds && !eligibleCandidateIds.has(candidate.candidateModelId)) continue;
     let provider = custom.get(candidate.providerId);
     if (!provider) {
-      const icon = resolveProviderBrandLogo({ name: candidate.providerName })?.iconSrc;
+      const icon = resolveConfiguredProviderBrandLogo({
+        name: candidate.providerName,
+        baseUrl: candidate.providerBaseUrl,
+        apiCompat: candidate.providerApiCompat,
+      })?.iconSrc;
       provider = { id: candidate.providerId, name: candidate.providerName,
         color: candidate.providerColor,
         ...(icon ? { icon } : {}),
@@ -126,6 +133,7 @@ export function ComposerMainModelPicker({
   invalidLabel,
   onSelect,
   onAddProvider,
+  onEditProvider,
   openRequest = 0,
   panelZIndex,
   purpose = "main",
@@ -174,6 +182,7 @@ export function ComposerMainModelPicker({
   invalidLabel?: string | undefined;
   onSelect: (model: ModelRef) => void | Promise<void>;
   onAddProvider?: (() => void) | undefined;
+  onEditProvider?: ((providerId: string) => void) | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -686,17 +695,43 @@ export function ComposerMainModelPicker({
           <div className="composer-main-model-picker-section-label">{t("composer.mainPicker.providers")}</div>
           <div ref={providerListRef} className="composer-main-model-picker-providers"
             aria-label={t("composer.mainPicker.providers")}>
-            {visibleProviders.map((provider) => <button key={provider.id} type="button"
-              className={provider.id === source ? "is-selected" : ""}
-              aria-pressed={provider.id === source}
-              onClick={() => { setSource(provider.id); setAccountId(""); if (!readOnly) setActiveChoice(undefined); }}>
-              {provider.icon ? <img className="composer-main-model-picker-provider-icon"
-                src={provider.icon} alt="" aria-hidden />
-                : <span className="composer-main-model-picker-provider-dot"
-                  style={{ backgroundColor: provider.color }} aria-hidden />}
-              <span>{provider.name}</span>
-              {provider.id === source ? <Check size={14} aria-hidden /> : null}
-            </button>)}
+            {visibleProviders.map((provider) => {
+              const selected = provider.id === source;
+              const editable = Boolean(onEditProvider && canEditProviderInPicker(provider.id, managedCatalog));
+              const content = <>
+                {provider.icon ? <img className="composer-main-model-picker-provider-icon"
+                  src={provider.icon} alt="" aria-hidden />
+                  : <span className="composer-main-model-picker-provider-dot"
+                    style={{ backgroundColor: provider.color }} aria-hidden />}
+                <span>{provider.name}</span>
+                {selected ? <Check size={14} {...(editable ? { className: "composer-main-model-picker-provider-check" } : {})} aria-hidden /> : null}
+              </>;
+              const onPick = () => { setSource(provider.id); setAccountId(""); if (!readOnly) setActiveChoice(undefined); };
+              if (!editable) {
+                return <button key={provider.id} type="button"
+                  className={selected ? "is-selected" : ""}
+                  aria-pressed={selected}
+                  onClick={onPick}>
+                  {content}
+                </button>;
+              }
+              const editLabel = t("settings.models.configureProvider", { name: provider.name });
+              return <div key={provider.id} className={`composer-main-model-picker-provider-row${selected ? " is-selected" : ""}`}>
+                <button type="button"
+                  className={`composer-main-model-picker-provider-option${selected ? " is-selected" : ""}`}
+                  aria-pressed={selected}
+                  onClick={onPick}>
+                  {content}
+                </button>
+                <button type="button"
+                  className="composer-main-model-picker-provider-edit"
+                  title={editLabel}
+                  aria-label={editLabel}
+                  onClick={() => { setOpen(false); onEditProvider?.(provider.id); }}>
+                  <Settings2 size={13} aria-hidden />
+                </button>
+              </div>;
+            })}
           </div>
         </div>
         <div className="composer-main-model-picker-content">
@@ -728,42 +763,9 @@ export function ComposerMainModelPicker({
                 <span className="composer-main-model-picker-account-details">
                   <span className="composer-main-model-picker-account-name" title={account.name}>{account.name}</span>
                   {account.statusLabel ? <span className="composer-main-model-picker-account-status">{account.statusLabel}</span> : null}
-                  {source === "login" ? <span className="composer-main-model-picker-account-quota"
-                    title={account.quotaError || undefined}>
-                    {account.quotaError ? <span className="composer-main-model-picker-quota-error">{t("codexQuota.refreshFailed")}</span> : null}
-                    {account.quota && (account.quota.rateLimit.primaryWindow || account.quota.rateLimit.secondaryWindow)
-                      ? [account.quota.rateLimit.primaryWindow, account.quota.rateLimit.secondaryWindow]
-                        .filter((window) => window !== null)
-                        .map((window, index) => {
-                          const label = codexQuotaPeriod(window.limitWindowSeconds) === "month"
-                            ? t("settings.openaiAccounts.monthlyQuota")
-                            : codexQuotaPeriod(window.limitWindowSeconds) === "week"
-                              ? t("settings.openaiAccounts.weeklyQuota")
-                              : window.limitWindowSeconds > 0
-                              ? t("settings.openaiAccounts.windowHours", { count: window.limitWindowSeconds / 3_600 })
-                              : t("settings.openaiAccounts.quotaWindow");
-                          const remaining = Math.round(Math.max(0, Math.min(100, 100 - window.usedPercent)));
-                          const remainingText = t("codexSwitch.remaining", { percent: remaining });
-                          const resetAt = codexQuotaResetAt(window, account.quota!.fetchedAt);
-                          const resetText = resetAt === undefined
-                            ? t("settings.openaiAccounts.quotaResetUnknown")
-                            : resetAt <= Date.now()
-                              ? t("settings.openaiAccounts.quotaResetDueShort")
-                              : t("settings.openaiAccounts.quotaResetAtShort", { time: new Date(resetAt).toLocaleString(i18n.language, {
-                                month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-                              }) });
-                          return <span className="composer-main-model-picker-quota-window" key={index}>
-                            <span className="composer-main-model-picker-quota-heading"><span>{label}</span><span>{remaining}%</span></span>
-                            <span className={`composer-main-model-picker-quota-track${remaining <= 10 ? " is-limited" : remaining <= 20 ? " is-low" : ""}`}
-                              role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
-                              aria-valuenow={remaining} aria-valuetext={remainingText}>
-                              <span style={{ width: `${remaining}%` }} />
-                            </span>
-                            <span className="composer-main-model-picker-quota-reset" title={resetText}>{resetText}</span>
-                          </span>;
-                        })
-                      : t("settings.openaiAccounts.quotaIdle")}
-                  </span> : null}
+                  {source === "login" ? <ModelPickerAccountQuota
+                    entries={account.quota ? codexPickerQuotaEntries(account.quota, t) : []}
+                    error={account.quotaError} /> : null}
                 </span>{account.id === accountId ? <Check size={14} aria-hidden /> : null}
               </button>) : <p className="composer-main-model-picker-hint">{accountsLoading
                 ? t("composer.mainPicker.loading") : t("composer.mainPicker.noAccounts")}</p>}

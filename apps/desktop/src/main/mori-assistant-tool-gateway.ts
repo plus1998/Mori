@@ -1,3 +1,4 @@
+import { AssistantImageResult } from "./inbound-image";
 import { randomBytes, randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -74,6 +75,7 @@ export class MoriAssistantToolGateway {
             if (!this.tools.some((tool) => tool.name === name)) throw new Error("未知的 Mori 工具入口。");
             try {
               const result = await this.call(name, args, `${this.serverName}-${randomUUID()}`, signal);
+              if (result instanceof AssistantImageResult) return { content: result.images };
               if (name === "mori_mcp_call_tool") return result as McpToolCallResult;
               const text = this.serverName === MORI_BROWSER_MCP_SERVER && typeof result === "string"
                 ? result

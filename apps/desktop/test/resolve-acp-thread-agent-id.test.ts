@@ -7,13 +7,13 @@ import {
 } from "../src/main/acp-runtime-run";
 import { resolveAcpThreadAgentId } from "../src/main/resolve-acp-thread-agent-id";
 
-test("resolveAcpThreadAgentId defaults missing id to cursor", () => {
-  expect(resolveAcpThreadAgentId({})).toBe("cursor");
-  expect(resolveAcpThreadAgentId({ acpAgentId: undefined })).toBe("cursor");
+test("resolveAcpThreadAgentId defaults missing id to grok", () => {
+  expect(resolveAcpThreadAgentId({})).toBe("grok");
+  expect(resolveAcpThreadAgentId({ acpAgentId: undefined })).toBe("grok");
 });
 
-test("resolveAcpThreadAgentId accepts cursor", () => {
-  expect(resolveAcpThreadAgentId({ acpAgentId: "cursor" })).toBe("cursor");
+test("resolveAcpThreadAgentId accepts grok", () => {
+  expect(resolveAcpThreadAgentId({ acpAgentId: "grok" })).toBe("grok");
 });
 
 test("resolveAcpThreadAgentId rejects unsupported ids", () => {

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { type GatewayProvider, mapApiCompatToUpstreamKind, type ResolvedProviderRoute, type UpstreamKind } from "@eco/gateway";
 import {
+  CLAUDE_NATIVE_SUBAGENTS,
   applyThinkingToMessagesBody,
   type GlobalMaxOutputTokens,
   type ParsedUsage,
@@ -745,8 +746,19 @@ async function prepareAgainstBinding(
       ) };
     }
     try {
+      // SDK built-ins inherit the main alias. Attribute only proven native
+      // children on the very same endpoint, never a custom role or another model.
+      const parent = slot;
+      const inherited = new Map<string, AnthropicProxyResolvedRoute>();
+      if (parent.role === "main") for (const native of CLAUDE_NATIVE_SUBAGENTS) {
+        const child = sessionRoutes.find(entry => entry.role === native.key);
+        if (child && child.candidateModelId === parent.candidateModelId && child.provider.id === parent.provider.id &&
+            child.modelId === parent.modelId && child.endpointFingerprint === parent.endpointFingerprint)
+          inherited.set(native.name, child);
+      }
       owner = await binding.managedClaude.authority.admit(input.headers ?? new Headers(),
-        slot.role === "main" ? undefined : sdkAgentKeyForOrchestrationAgent(slot.role), input.signal);
+        slot.role === "main" ? undefined : sdkAgentKeyForOrchestrationAgent(slot.role), input.signal, [...inherited.keys()]);
+      if (owner.inheritedRole) route = { ...parent, role: inherited.get(owner.inheritedRole)!.role };
       input.signal?.throwIfAborted();
     } catch (error) {
       releaseLease();
@@ -760,7 +772,7 @@ async function prepareAgainstBinding(
           fresh.candidate.modelId !== slot.modelId || projectSubagentEndpointFingerprint(fresh.candidate) !== slot.endpointFingerprint) {
         throw new Error("candidate changed");
       }
-      route = refreshCandidateBindingRoute(slot, fresh);
+      route = refreshCandidateBindingRoute(route ?? slot, fresh);
       const gatewayProvider: GatewayProvider = {
         ...fresh.gatewayProvider,
         managedClaudeRequest: true,

@@ -10,7 +10,7 @@ Codex Login 是 Mori 账号登录的设计参照。一张账号卡片代表一�
 | 服务 | Web 入口 | CLI 入口 |
 | --- | --- | --- |
 | Codex | ChatGPT 网页 | Codex CLI |
-| Cursor | Cursor Dashboard，含用量查询 | Cursor Agent CLI，支持 OAuth 或 API Key |
+| Grok | Grok Dashboard，含用量查询 | Grok Agent CLI，支持 OAuth 或 API Key |
 | Antigravity（AGY） | Gemini 网页 | Antigravity CLI（`agy acp`） |
 
 ## 用户操作
@@ -33,11 +33,11 @@ Codex Login 是 Mori 账号登录的设计参照。一张账号卡片代表一�
 
 ChatGPT Web 和内置 Codex OAuth 通过同一账号 ID 获取同一浏览器档案。Web 通过账号浏览器读取并保存 ChatGPT 会话，Codex 从临时 `CODEX_HOME` 读取 CLI 登录凭证并单独保存。外部授权模式返回可复制链接，支持提交完整回调地址，并校验地址和 OAuth state。 [入口与授权流程](../apps/desktop/src/main/index.ts#L9241) · [账号存储与 CLI 登录](../apps/desktop/src/main/openai-account-service.ts#L501) · [外部授权弹窗](../apps/desktop/src/renderer/components/CodexExternalLoginDialog.tsx)
 
-### Cursor
+### Grok
 
 OAuth 账号的 Dashboard 和内置 CLI 授权页已经共用账号浏览器档案。这是与 Codex 一致的设计。Dashboard 用量查询使用网页 Cookie，CLI 登录凭证经 Mori 加密保存后供 ACP 使用。账号代理覆盖 Dashboard、CLI 登录、凭证刷新和 ACP。语言和时区设置用于内置 CLI 授权页和 Dashboard。
 
-Cursor 卡片的 Web 菜单目前提供打开网页和刷新用量，尚未显示独立 Web 登录状态，也未提供单独清理 Web 会话或退出 CLI 的入口。OAuth 有重新授权和停用操作；停用保留凭证。CLI 菜单支持外部授权。Mori 复制 `agent login` 生成的链接，保持原 CLI 进程等待授权结果。CLI 成功写入凭证后，Mori 加密保存。已实测真实 CLI 生成链接及取消清理，异机账号授权尚未实测。 [Cursor 入口](../apps/desktop/src/main/index.ts#L9044) · [账号凭证注入](../apps/desktop/src/main/index.ts#L5492) · [账号卡片](../apps/desktop/src/renderer/CursorApiKeysPanel.tsx)
+Grok 卡片的 Web 菜单目前提供打开网页和刷新用量，尚未显示独立 Web 登录状态，也未提供单独清理 Web 会话或退出 CLI 的入口。OAuth 有重新授权和停用操作；停用保留凭证。CLI 菜单支持外部授权。Mori 复制 `grok login` 生成的链接，保持原 CLI 进程等待授权结果。CLI 成功写入凭证后，Mori 加密保存。已实测真实 CLI 生成链接及取消清理，异机账号授权尚未实测。 [Grok 入口](../apps/desktop/src/main/index.ts#L9044) · [账号凭证注入](../apps/desktop/src/main/index.ts#L5492) · [账号卡片](../apps/desktop/src/renderer/GrokApiKeysPanel.tsx)
 
 ### Antigravity
 

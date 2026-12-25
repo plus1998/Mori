@@ -9,7 +9,9 @@ import { prepareBrowserProxyBridge, type LocalProxyBridge } from "./local-proxy-
 import {
   type AccountWebBrowserEngine,
   type CloakBrowserActiveWindow,
+  type CloakBrowserProfileVersionInfo,
   accountWebBrowserPreferenceKey,
+  parseChromiumMajorVersion,
 } from "../shared/cloakbrowser";
 import type { AccountBrowserProvider } from "../shared/ipc";
 
@@ -508,6 +510,80 @@ export class CloakBrowserRuntime {
     return path.join(this.profilesRoot, hashId(key));
   }
 
+  async readProfileVersionInfo(
+    provider: AccountBrowserProvider,
+    accountId: string,
+  ): Promise<CloakBrowserProfileVersionInfo> {
+    return this.readProfileVersionInfoAtDir(this.profileDirFor(provider, accountId));
+  }
+
+  private async readProfileVersionInfoAtDir(profileDir: string): Promise<CloakBrowserProfileVersionInfo> {
+    const cookiesPath = path.join(profileDir, "Default", "Cookies");
+    const networkCookiesPath = path.join(profileDir, "Default", "Network", "Cookies");
+    const hasCookiesFile = fs.existsSync(cookiesPath) || fs.existsSync(networkCookiesPath);
+
+    let chromeVersion: string | undefined;
+    try {
+      const prefs = JSON.parse(
+        await fsp.readFile(path.join(profileDir, "Default", "Preferences"), "utf8"),
+      ) as { extensions?: { last_chrome_version?: unknown } };
+      if (typeof prefs?.extensions?.last_chrome_version === "string" && prefs.extensions.last_chrome_version.trim()) {
+        chromeVersion = prefs.extensions.last_chrome_version.trim();
+      }
+    } catch {
+      // No Preferences file yet or unreadable.
+    }
+
+    let webDataVersion: number | undefined;
+    let webDataLastCompatibleVersion: number | undefined;
+    const webDataPath = path.join(profileDir, "Default", "Web Data");
+    if (fs.existsSync(webDataPath)) {
+      try {
+        const sqlite = await import("node:sqlite");
+        const db = new sqlite.DatabaseSync(webDataPath, { readOnly: true });
+        try {
+          const rows = db
+            .prepare("SELECT key, value FROM meta WHERE key IN ('version', 'last_compatible_version')")
+            .all() as Array<{ key?: unknown; value?: unknown }>;
+          for (const row of rows) {
+            const parsed = Number.parseInt(String(row.value ?? ""), 10);
+            if (!Number.isInteger(parsed) || parsed <= 0) continue;
+            if (row.key === "version") webDataVersion = parsed;
+            if (row.key === "last_compatible_version") webDataLastCompatibleVersion = parsed;
+          }
+        } finally {
+          db.close();
+        }
+      } catch {
+        // Locked by running browser or unreadable schema; rely on Preferences version.
+      }
+    }
+
+    const chromeMajor = parseChromiumMajorVersion(chromeVersion);
+    return {
+      ...(chromeVersion ? { chromeVersion } : {}),
+      ...(chromeMajor !== undefined ? { chromeMajor } : {}),
+      ...(webDataVersion !== undefined ? { webDataVersion } : {}),
+      ...(webDataLastCompatibleVersion !== undefined ? { webDataLastCompatibleVersion } : {}),
+      hasCookiesFile,
+    };
+  }
+
+  private async assertProfileVersionCompatible(profileDir: string, targetVersion: string | undefined): Promise<void> {
+    const targetMajor = parseChromiumMajorVersion(targetVersion);
+    if (targetMajor === undefined) return;
+    const info = await this.readProfileVersionInfoAtDir(profileDir);
+    if (info.chromeMajor === undefined || info.chromeMajor === targetMajor) return;
+    if (targetMajor < info.chromeMajor) {
+      throw new Error(
+        `该账号的数据目录已由 Chromium ${info.chromeMajor} 写入，使用 Chromium ${targetMajor} 打开可能闪退或损坏数据。请在 CloakBrowser 配置中将该账号切回对应版本，或先备份并重置该账号会话。`,
+      );
+    }
+    throw new Error(
+      `该账号的数据目录由 Chromium ${info.chromeMajor} 创建，直接用 Chromium ${targetMajor} 打开可能导致登录态失效且无法降级回 ${info.chromeMajor}。请在 CloakBrowser 配置中将该账号固定为对应版本，或先备份并重置该账号会话。`,
+    );
+  }
+
   private async ensureFingerprintSeed(profileDir: string): Promise<number> {
     await fsp.mkdir(profileDir, { recursive: true });
     const seedPath = path.join(profileDir, ".cloakbrowser-seed");
@@ -548,21 +624,20 @@ export class CloakBrowserRuntime {
   }
 
   private async resolveBinaryAndKey(provider: AccountBrowserProvider, accountId: string): Promise<{
+    build: "local" | "licensed";
     binaryPath: string;
+    version?: string | undefined;
     licenseKey: string | undefined;
   }> {
-    const status = await this.deps.manager.getStatus();
-    if (status.phase !== "installed" || !status.binaryPath) {
-      if (status.phase === "downloading" || status.phase === "extracting") {
-        throw new Error("CloakBrowser 正在安装中，请等待安装完成后再打开。");
-      }
-      throw new Error(status.error ?? "CloakBrowser 尚未就绪，请在设置中指定本地路径或下载安装。");
-    }
-    const licenseKey = this.deps.manager.resolveAccountLicenseKey(provider, accountId);
-    if (!licenseKey && status.source !== "custom") {
-      throw new Error("尚未配置 CloakBrowser 密钥，请先填写全局密钥或该账号专属密钥。");
-    }
-    return { binaryPath: status.binaryPath, licenseKey };
+    const resolved = await this.deps.manager.resolveBinaryForAccount(provider, accountId);
+    const profileDir = this.profileDirFor(provider, accountId);
+    await this.assertProfileVersionCompatible(profileDir, resolved.version);
+    return {
+      build: resolved.build,
+      binaryPath: resolved.binaryPath,
+      ...(resolved.version ? { version: resolved.version } : {}),
+      licenseKey: resolved.licenseKey,
+    };
   }
 
   private buildLaunchArgs(input: {
@@ -1476,6 +1551,27 @@ export class CloakBrowserRuntime {
       input.onCleared();
     }
     return this.deps.manager.setAccountEngine(provider, accountId, next);
+  }
+
+  async backupAndResetProfile(
+    provider: AccountBrowserProvider,
+    accountId: string,
+  ): Promise<{ backupPath?: string | undefined }> {
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    return this.runForAccount(key, async () => {
+      await this.closeAccount(provider, accountId);
+      const profileDir = this.profileDirFor(provider, accountId);
+      let backupPath: string | undefined;
+      if (fs.existsSync(profileDir)) {
+        const backupsRoot = path.join(this.deps.userDataDir, "external-browser-profiles", "cloakbrowser-backups");
+        await fsp.mkdir(backupsRoot, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/gu, "-");
+        backupPath = path.join(backupsRoot, `${hashId(key)}-${stamp}`);
+        await fsp.rename(profileDir, backupPath);
+      }
+      this.cachedWebSessionFlags.delete(key);
+      return backupPath ? { backupPath } : {};
+    });
   }
 
   async clearProfile(provider: AccountBrowserProvider, accountId: string): Promise<void> {

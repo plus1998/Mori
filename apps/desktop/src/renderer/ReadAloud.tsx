@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ArrowUpRight,
   Bell,
+  BellOff,
   Check,
   Cloud,
   LoaderCircle,
@@ -48,7 +49,10 @@ import {
   ReadAloudController,
   type ReadAloudPlayer,
 } from "./read-aloud-controller";
-import { ThreadNotificationPanel } from "./ThreadNotificationPanel";
+import {
+  ThreadNotificationPanel,
+  type ThreadSessionMessageMuteControl,
+} from "./ThreadNotificationPanel";
 import "./capability-settings.css";
 import "./tts.css";
 
@@ -255,11 +259,13 @@ export function ThreadNotificationControls({
   onOpenSettings,
   wechatFollowEnabled,
   onWechatFollowChange,
+  sessionMessageMute,
 }: {
   threadId: string;
   onOpenSettings: () => void;
   wechatFollowEnabled: boolean;
   onWechatFollowChange(enabled: boolean): Promise<void>;
+  sessionMessageMute?: ThreadSessionMessageMuteControl | undefined;
 }) {
   const state = useReadAloud();
   const { t } = useTranslation();
@@ -269,6 +275,10 @@ export function ThreadNotificationControls({
   const panelRef = useRef<HTMLDivElement>(null);
   const active = state.threadId === threadId && (state.state === "preparing" || state.state === "speaking");
   const error = state.threadId === threadId ? state.error : undefined;
+  const sessionMuted = Boolean(sessionMessageMute?.muted);
+  const triggerLabel = sessionMuted
+    ? `${t("settings.notifications")} · ${t("sessionMessaging.control.mutedLabel")}`
+    : t("settings.notifications");
   useEffect(() => {
     if (!threadId) return;
     readAloud.stop();
@@ -345,14 +355,20 @@ export function ThreadNotificationControls({
         <button
           ref={triggerRef}
           type="button"
-          className={`codex-main-toolbar-button read-aloud-toolbar-trigger${open ? " is-active" : ""}${error ? " has-error" : ""}`}
-          aria-label={t("settings.notifications")}
-          title={t("settings.notifications")}
+          className={`codex-main-toolbar-button read-aloud-toolbar-trigger${open ? " is-active" : ""}${error ? " has-error" : sessionMuted ? " is-session-muted" : ""}`}
+          aria-label={triggerLabel}
+          title={triggerLabel}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
         >
-          {error ? <AlertCircle size={15} aria-hidden /> : <Bell size={15} aria-hidden />}
+          {error ? (
+            <AlertCircle size={15} aria-hidden />
+          ) : sessionMuted ? (
+            <BellOff size={15} aria-hidden />
+          ) : (
+            <Bell size={15} aria-hidden />
+          )}
           {(wechatFollowEnabled || state.autoRead) && !error ? (
             <i className="read-aloud-auto-dot" aria-hidden />
           ) : null}
@@ -389,6 +405,7 @@ export function ThreadNotificationControls({
               <ThreadNotificationPanel
                 wechatFollowEnabled={wechatFollowEnabled}
                 onWechatFollowChange={onWechatFollowChange}
+                sessionMessageMute={sessionMessageMute}
                 readAloudHasError={Boolean(error)}
                 onClose={() => {
                   setOpen(false);

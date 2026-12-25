@@ -10,10 +10,10 @@ test("acp with pending bridge routes to bridge (not Claude execution)", () => {
   ).toEqual({ kind: "bridge" });
 });
 
-test("cursor with pending bridge routes to bridge", () => {
+test("Grok with pending bridge routes to bridge", () => {
   expect(
     resolveThreadApprovePlanRoute({
-      coreKind: "cursor",
+      coreKind: "grok",
       hasPendingBridge: true,
     }),
   ).toEqual({ kind: "bridge" });
@@ -46,10 +46,10 @@ test("acp without bridge uses continuation (reload/recovery), not silent Claude 
   ).toEqual({ kind: "acp_continuation" });
 });
 
-test("cursor without bridge uses continuation", () => {
+test("Grok without bridge uses continuation", () => {
   expect(
     resolveThreadApprovePlanRoute({
-      coreKind: "cursor",
+      coreKind: "grok",
       hasPendingBridge: false,
     }),
   ).toEqual({ kind: "acp_continuation" });
@@ -68,4 +68,11 @@ test("codex and pi keep their dedicated routes even with a bridge flag", () => {
       hasPendingBridge: false,
     }),
   ).toEqual({ kind: "pi" });
+});
+
+test("legacy ACP plans keep their routing after reload", () => {
+  expect(resolveThreadApprovePlanRoute({ coreKind: "cursor", hasPendingBridge: false }))
+    .toEqual({ kind: "acp_continuation" });
+  expect(resolveThreadApprovePlanRoute({ coreKind: "cursor", hasPendingBridge: true }))
+    .toEqual({ kind: "bridge" });
 });

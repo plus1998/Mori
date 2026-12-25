@@ -1,7 +1,7 @@
 import type { WorkspacePathInfo } from "../shared/ipc";
 
 export interface WorkspacePathInspector {
-  inspectWorkspacePath(request: { path: string }): Promise<WorkspacePathInfo>;
+  inspectWorkspacePath(request: { path: string; allowMissing?: boolean }): Promise<WorkspacePathInfo>;
 }
 
 // A path can appear in several mounted messages. Share only concurrent probes:
@@ -16,7 +16,7 @@ export function probeWorkspacePath(path: string, api: WorkspacePathInspector): P
   }
   const existing = pending.get(path);
   if (existing) return existing;
-  const request = api.inspectWorkspacePath({ path }).finally(() => pending.delete(path));
+  const request = api.inspectWorkspacePath({ path, allowMissing: true }).finally(() => pending.delete(path));
   pending.set(path, request);
   return request;
 }

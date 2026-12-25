@@ -47,18 +47,18 @@
   },
   "overrides": {
     "prismjs": "1.30.0",
-    "@earendil-works/pi-agent-core": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-codemode": "1.10.0",
-    "@earendil-works/pi-mcp": "1.10.0",
-    "@earendil-works/pi-schema": "1.10.0",
-    "@earendil-works/pi-telemetry": "1.10.0",
-    "@earendil-works/pi-tui": "1.10.0"
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-codemode": "1.11.0",
+    "@earendil-works/pi-mcp": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0",
+    "@earendil-works/pi-telemetry": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0"
   },
   "patchedDependencies": {
     "react-dom@19.2.6": "patches/react-dom@19.2.6.patch",
     "node-pty@1.1.0": "patches/node-pty@1.1.0.patch",
-    "@earendil-works/pi-coding-agent@1.10.0": "patches/@earendil-works%2Fpi-coding-agent@1.10.0.patch",
+    "@earendil-works/pi-coding-agent@1.11.0": "patches/@earendil-works%2Fpi-coding-agent@1.11.0.patch",
     "mem0ai@3.3.1": "patches/mem0ai@3.3.1.patch"
   }
 }

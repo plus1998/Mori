@@ -6,6 +6,8 @@ import {
   MORI_ASSISTANT_CHANNELS,
   MORI_PET_SIZE_MAX,
   MORI_PET_SIZE_MIN,
+  type MoriAssistantNotice,
+  type MoriAssistantNoticeKind,
   type MoriAssistantSettings,
   moriPetSize,
 } from "../shared/mori-assistant";
@@ -18,7 +20,8 @@ import {
 import type { MoriAssistantStore } from "./mori-assistant-store";
 import { GlobalShortcutBinding } from "./global-shortcut-binding";
 
-type MoriNotice = { title: string; body: string; threadId: string };
+type NoticeContent = Pick<MoriAssistantNotice, "title" | "body" | "threadId" | "attentionId" | "revision">;
+type MoriNotice = NoticeContent & { id: number; kind: MoriAssistantNoticeKind; persistent: boolean };
 
 const assistantWindows = new WeakSet<BrowserWindow>();
 export function isMoriAssistantWindow(window: BrowserWindow): boolean {
@@ -30,6 +33,8 @@ export class MoriAssistantWindows {
   private panel: BrowserWindow | undefined;
   private panelCreation: Promise<BrowserWindow> | undefined;
   private noticeWindow: BrowserWindow | undefined;
+  private noticeId = 0;
+  private reminders: MoriNotice[] = [];
   private noticeQueue: MoriNotice[] = [];
   private notice: MoriNotice | undefined;
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -55,6 +60,7 @@ export class MoriAssistantWindows {
       icon?: NativeImage;
       store: MoriAssistantStore;
       showMain(): Promise<void>;
+      onPanelFocus?(): void;
       reportError(error: unknown): void;
     },
   ) {}
@@ -173,6 +179,10 @@ export class MoriAssistantWindows {
       return { action: "deny" };
     });
     window.webContents.on("will-navigate", (event) => event.preventDefault());
+    if (mode === "panel") {
+      window.on("focus", () => this.options.onPanelFocus?.());
+      window.on("show", () => this.options.onPanelFocus?.());
+    }
     window.on("close", (event) => {
       if (mode === "panel") {
         event.preventDefault();
@@ -349,6 +359,16 @@ export class MoriAssistantWindows {
     return !!this.panel && !this.panel.isDestroyed() && this.panel.webContents.id === webContentsId;
   }
 
+  isPanelFocused(): boolean {
+    return (
+      !!this.panel &&
+      !this.panel.isDestroyed() &&
+      this.panel.isVisible() &&
+      !this.panel.isMinimized() &&
+      this.panel.isFocused()
+    );
+  }
+
   isPetSender(webContentsId: number): boolean {
     return !!this.ball && !this.ball.isDestroyed() && this.ball.webContents.id === webContentsId;
   }
@@ -408,7 +428,7 @@ export class MoriAssistantWindows {
     this.positionNotice();
   }
 
-  async showPanel(): Promise<void> {
+  async showPanel(options?: { revealChat?: boolean }): Promise<void> {
     if (!this.panel || this.panel.isDestroyed()) {
       this.panelCreation ??= this.create("panel");
       try {
@@ -434,6 +454,9 @@ export class MoriAssistantWindows {
     );
     const y = Math.max(area.y, Math.min(anchor.y - height - 12, area.y + area.height - height));
     this.panel.setBounds({ x, y, width, height });
+    if (options?.revealChat && !this.panel.webContents.isDestroyed()) {
+      this.panel.webContents.send(MORI_ASSISTANT_CHANNELS.openRequested);
+    }
     this.panel.show();
     this.panel.focus();
   }
@@ -450,29 +473,52 @@ export class MoriAssistantWindows {
     }
   }
 
-  get currentNotice(): MoriNotice | undefined {
-    return this.notice;
+  get currentNotice(): MoriAssistantNotice | undefined {
+    return this.notice && { ...this.notice, pending: this.reminders.length };
   }
   showPetReaction(kind: "completion" | "failed" | "approval" | "question"): void {
     if (this.ball && !this.ball.isDestroyed())
       this.ball.webContents.send(MORI_ASSISTANT_CHANNELS.petReaction, kind);
   }
-  showNotice(notice: MoriNotice, kind: "completion" | "approval" | "question"): void {
+  clearPetReaction(kind: "completion" | "failed" | "approval" | "question"): void {
+    if (this.ball && !this.ball.isDestroyed())
+      this.ball.webContents.send(MORI_ASSISTANT_CHANNELS.petReactionClear, kind);
+  }
+  private hasNoticeOfKind(kind: MoriAssistantNoticeKind): boolean {
+    return (
+      this.notice?.kind === kind ||
+      this.noticeQueue.some((item) => item.kind === kind) ||
+      this.reminders.some((item) => item.kind === kind)
+    );
+  }
+  private notifyNoticeWindow(): void {
+    if (this.noticeWindow && !this.noticeWindow.isDestroyed()) {
+      this.noticeWindow.webContents.send(MORI_ASSISTANT_CHANNELS.changed);
+    }
+  }
+  showNotice(content: NoticeContent, kind: MoriAssistantNoticeKind): void {
     if (!this.ball || this.ball.isDestroyed()) return;
-    if (kind !== "completion") this.showPetReaction(kind);
-    this.noticeQueue.push(notice);
+    if (kind === "approval" || kind === "question") this.showPetReaction(kind);
+    // A temporary notice can interrupt a reminder without acknowledging it.
+    if (this.notice?.persistent) {
+      this.reminders.push(this.notice);
+      this.notice = undefined;
+    }
+    const notice: MoriNotice = { ...content, id: ++this.noticeId, kind, persistent: kind === "reminder" };
+    if (notice.persistent) this.reminders.push(notice);
+    else this.noticeQueue.push(notice);
     void this.showNextNotice().catch(this.options.reportError);
   }
   private async showNextNotice(): Promise<void> {
     if (
       this.notice ||
       this.noticeCreation ||
-      !this.noticeQueue.length ||
+      (!this.noticeQueue.length && !this.reminders.length) ||
       !this.ball ||
       this.ball.isDestroyed()
     )
       return;
-    this.notice = this.noticeQueue.shift();
+    this.notice = this.noticeQueue.shift() ?? this.reminders.pop();
     this.noticeCreation = (async () => {
       if (!this.noticeWindow || this.noticeWindow.isDestroyed())
         this.noticeWindow = await this.create("notice");
@@ -484,9 +530,8 @@ export class MoriAssistantWindows {
       this.positionNotice();
       this.noticeWindow.webContents.send(MORI_ASSISTANT_CHANNELS.changed);
       this.noticeWindow.showInactive();
-      this.noticeTimer = setTimeout(() => {
-        this.takeNotice();
-      }, 12000);
+      const { id, persistent } = this.notice;
+      if (!persistent) this.noticeTimer = setTimeout(() => this.takeNotice(id), 12000);
     })();
     try {
       await this.noticeCreation;
@@ -496,17 +541,66 @@ export class MoriAssistantWindows {
       throw error;
     } finally {
       this.noticeCreation = undefined;
-      if (!this.notice && this.noticeQueue.length) void this.showNextNotice().catch(this.options.reportError);
+      if (!this.notice && (this.noticeQueue.length || this.reminders.length)) void this.showNextNotice().catch(this.options.reportError);
     }
   }
-  takeNotice(): MoriNotice | undefined {
+  takeNotice(id: number): MoriNotice | undefined {
+    if (this.notice?.id !== id) return undefined;
     const notice = this.notice;
     this.notice = undefined;
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = undefined;
     this.noticeWindow?.hide();
+    if (notice.kind !== "reminder" && !this.hasNoticeOfKind(notice.kind)) {
+      this.clearPetReaction(notice.kind);
+    }
     void this.showNextNotice().catch(this.options.reportError);
     return notice;
+  }
+  dismissNoticesByThread(
+    threadId: string,
+    kinds?: ReadonlySet<MoriAssistantNoticeKind>,
+    attentionIds?: ReadonlySet<string>,
+  ): number {
+    if (!threadId) return 0;
+    const matches = (item: MoriNotice) => {
+      if (item.threadId !== threadId) return false;
+      if (kinds && !kinds.has(item.kind)) return false;
+      if (attentionIds && (!item.attentionId || !attentionIds.has(item.attentionId))) return false;
+      return true;
+    };
+    const removedKinds = new Set<MoriAssistantNoticeKind>();
+    let removed = 0;
+    const filterQueue = (list: MoriNotice[]): MoriNotice[] =>
+      list.filter((item) => {
+        if (!matches(item)) return true;
+        removed += 1;
+        removedKinds.add(item.kind);
+        return false;
+      });
+    this.noticeQueue = filterQueue(this.noticeQueue);
+    this.reminders = filterQueue(this.reminders);
+    let currentRemoved = false;
+    if (this.notice && matches(this.notice)) {
+      currentRemoved = true;
+      removed += 1;
+      removedKinds.add(this.notice.kind);
+      this.notice = undefined;
+      if (this.noticeTimer) clearTimeout(this.noticeTimer);
+      this.noticeTimer = undefined;
+      this.noticeWindow?.hide();
+    }
+    if (currentRemoved) {
+      void this.showNextNotice().catch(this.options.reportError);
+    } else if (removed > 0) {
+      this.notifyNoticeWindow();
+    }
+    for (const kind of removedKinds) {
+      if (kind !== "reminder" && !this.hasNoticeOfKind(kind)) {
+        this.clearPetReaction(kind);
+      }
+    }
+    return removed;
   }
   private positionNotice(): void {
     if (!this.ball || this.ball.isDestroyed() || !this.noticeWindow || this.noticeWindow.isDestroyed())
@@ -528,6 +622,7 @@ export class MoriAssistantWindows {
     this.noticeTimer = undefined;
     this.notice = undefined;
     this.noticeQueue = [];
+    this.reminders = [];
     this.noticeWindow?.destroy();
     this.noticeWindow = undefined;
   }

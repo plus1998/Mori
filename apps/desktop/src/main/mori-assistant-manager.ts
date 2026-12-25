@@ -24,6 +24,7 @@ import {
   createDefaultWorkAssistantSettings,
   MORI_ASSISTANT_CHANNELS,
   type MoriAssistantImMessageMeta,
+  type MoriAssistantNotice,
   type MoriAssistantSettings,
 } from "../shared/mori-assistant";
 import {
@@ -73,7 +74,7 @@ import { SubtaskReportBlocked } from "./mori-assistant-subtasks";
 import { type MoriAssistantDeps, MoriAssistantService, QUIET_FOLLOW_UP_REPLY, SCHEDULED_FOLLOW_UP_PREFIX } from "./mori-assistant-service";
 import type { McpStore } from "./mcp-store";
 import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
-import type { PromptImageAttachment } from "../shared/ipc";
+import { detectInboundImageMediaType } from "./inbound-image";
 import {
   isPromptImageAttachmentRecord,
   PromptImageFileStore,
@@ -129,13 +130,14 @@ export interface MoriAssistantManagerDeps {
   personalHostExtras?: {
     showMain(): Promise<void>;
     pickPetDirectory?: () => Promise<string | undefined>;
+    onNoticeDismissed?: (notice: MoriAssistantNotice) => void;
+    onSessionSelected?: (assistantId: string, threadId: string) => void;
   };
   /** Factory for each assistant's OperatorHost dependencies (memory, knowledge, triage, Feishu, dispatch). */
   createOperatorBaseDeps: (input: {
     assistantId: string;
     assistantKind: "personal" | "work";
     paths: AssistantPaths;
-    getAssistantSettings: () => MoriAssistantSettings;
     /** Exclude other assistant sessions from conversation history search. */
     isOtherAssistantSession: (threadId: string) => boolean;
   }) => Omit<
@@ -321,7 +323,6 @@ export class MoriAssistantManager {
       assistantId: profile.id,
       assistantKind: profile.kind,
       paths,
-      getAssistantSettings: () => service.settings,
       isOtherAssistantSession: (threadId) => this.isOtherAssistantSession(profile.id, threadId),
     });
 
@@ -334,7 +335,13 @@ export class MoriAssistantManager {
       defaultFeishuChannelId,
       dataDir: this.deps.dataDir,
       dbPath: paths.storeDbPath,
+      imOnlyApprovals: true,
+      colleagueHome: path.join(paths.rootDir, "colleague-sessions"),
+      prepareColleagueSession: () => service.prepareColleagueSession(),
+      configuredAssistantModel: () => service.settings.agent === "grok" ? service.settings.grokModel
+        : service.settings.agent === "antigravity" ? service.settings.agyModel : service.settings.model,
       knowledgeDir: paths.knowledgeDir,
+      inboundFilesDir: path.join(paths.workspaceDir, "inbound-files"),
       projectScopeMode: () => service.settings.projectScopeMode,
       getRoutingMode: () => service.settings.routingMode,
       getGroupPeerCollaboration: () => service.settings.groupPeerCollaboration,
@@ -356,7 +363,7 @@ export class MoriAssistantManager {
             },
           }
         : {}),
-      runOwnerOperator: async ({ batch, triageRun, message, principal }) => {
+      runOwnerOperator: async ({ batch, triageRun, message, principal, singleApprovalId }) => {
         if (!service.settings.enabled) {
           throw new Error(`助理「${service.settings.name}」尚未启用，请先在桌面端启用该助理。`);
         }
@@ -391,8 +398,8 @@ export class MoriAssistantManager {
         };
         const canAttachHistory = message.platform === "feishu" && !batch.attachments.length &&
           !message.rawMeta.parentId && !message.rawMeta.quotedMessageId &&
-          ["antigravity", "cursor", "codex"].includes(service.settings.agent);
-        const { lines: recentChatLines, images: historyImages, mentionCandidateIds } = operator.buildRecentChatContext({
+          ["antigravity", "grok", "codex"].includes(service.settings.agent);
+        const { lines: recentChatLines, images: historyImages, mentionCandidateIds } = singleApprovalId ? { lines: [], images: [], mentionCandidateIds: [] } : operator.buildRecentChatContext({
           channelId: message.channelId,
           chatId: message.address.chatId,
           ...(canAttachHistory ? {
@@ -417,6 +424,8 @@ export class MoriAssistantManager {
         const recalledKnowledgeLines = knowledgeLines(triageRun.state.recalledKnowledge);
         const persistedImages: PersistedPromptImage[] = [];
         const imageErrors: string[] = [];
+        const inboundKindLabel = (kind: "image" | "file" | "audio" | "video") =>
+          kind === "image" ? "图片" : kind === "audio" ? "语音" : kind === "video" ? "视频" : "文件";
         const imageAttachments = historyImages.length
           ? historyImages
           : batch.attachments.filter((att) => att.kind === "image");
@@ -434,9 +443,16 @@ export class MoriAssistantManager {
               sourceMessageId,
               fileKey,
             );
-            const mediaType = detectInboundImageMediaType(downloaded.bytes);
-            const saved = await this.promptImageStore.persistImageBytes(downloaded.bytes, mediaType);
-            persistedImages.push(saved);
+            try {
+              const mediaType = detectInboundImageMediaType(downloaded.bytes);
+              const saved = await this.promptImageStore.persistImageBytes(downloaded.bytes, mediaType);
+              persistedImages.push(saved);
+            } catch (visionErr) {
+              const reason = visionErr instanceof Error ? visionErr.message : String(visionErr);
+              imageErrors.push(
+                `${reason}（如需读取或转换原始图片，请调用 mori_im_download_file：channelId="${message.channelId}"、messageId="${sourceMessageId}"、fileKey="${fileKey}"、resourceType="image"${att.fileName ? `、fileName="${att.fileName}"` : ""}${downloaded.mimeType ? `，mimeType=${downloaded.mimeType}` : ""}）`,
+              );
+            }
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
             imageErrors.push(reason);
@@ -448,13 +464,30 @@ export class MoriAssistantManager {
             `本批消息共包含 ${imageAttachments.length} 张图片，已下载前 ${maxImImages} 张，其余 ${imageAttachments.length - maxImImages} 张超出单轮图片上限未加载。`,
           );
         }
-        const otherAttachmentNotes = batch.attachments
-          .filter((att) => att.kind !== "image")
-          .map((att) =>
-            att.kind === "unsupported"
-              ? `- 未支持的附件：${att.unsupportedReason || "未知类型"}`
-              : `- ${att.kind} 附件${att.fileName ? `（${att.fileName}）` : ""}（当前仅自动加载图片，非图片文件暂未自动下载）`,
+        const downloadableFileAttachments = batch.attachments.filter(
+          (att): att is typeof att & { kind: "file" | "audio" | "video" } =>
+            att.kind === "file" || att.kind === "audio" || att.kind === "video",
+        );
+        const fileAttachmentNotes: string[] = [];
+        for (const att of downloadableFileAttachments) {
+          const label = inboundKindLabel(att.kind);
+          const fileKey = att.platformFileKey?.trim();
+          const sourceMessageId = att.platformMessageId?.trim() || message.platformMessageId;
+          if (!fileKey) {
+            fileAttachmentNotes.push(
+              `- 未支持的附件：${label}${att.fileName ? `「${att.fileName}」` : ""}缺少 platformFileKey，无法下载。`,
+            );
+            continue;
+          }
+          const namePart = att.fileName ? `「${att.fileName}」` : "";
+          const fileNameArg = att.fileName ? `、fileName="${att.fileName}"` : "";
+          fileAttachmentNotes.push(
+            `- 待按需下载的飞书${label}${namePart}（如需查看内容，请调用 mori_im_download_file：channelId="${message.channelId}"、messageId="${sourceMessageId}"、fileKey="${fileKey}"、resourceType="file"${fileNameArg}；历史消息附件可先通过 mori_im_list_recent_messages 获取元数据）`,
           );
+        }
+        const otherAttachmentNotes = batch.attachments
+          .filter((att) => att.kind === "unsupported")
+          .map((att) => `- 未支持的附件：${att.unsupportedReason || "未知类型"}`);
         const attachmentStatusLines: string[] = [];
         if (historyImages.length) {
           const ids = [...new Set(historyImages.map((att) => att.platformMessageId))];
@@ -478,19 +511,28 @@ export class MoriAssistantManager {
           typeof message.rawMeta?.quotedImageCount === "number"
             ? message.rawMeta.quotedImageCount
             : 0;
+        const quotedFileCount =
+          typeof message.rawMeta?.quotedFileCount === "number"
+            ? message.rawMeta.quotedFileCount
+            : 0;
         const quotedReadError =
           typeof message.rawMeta?.quotedReadError === "string"
             ? message.rawMeta.quotedReadError.trim()
             : "";
-        if (quotedMessageId && (quotedText || quotedImageCount > 0)) {
+        if (quotedMessageId && (quotedText || quotedImageCount > 0 || quotedFileCount > 0)) {
           if (quotedMessageType === "merge_forward" && quotedText) {
-            const imgSuffix = quotedImageCount > 0 ? `（另附带 ${quotedImageCount} 张转发图片）` : "";
+            const extraParts = [
+              quotedImageCount > 0 ? `${quotedImageCount} 张转发图片` : "",
+              quotedFileCount > 0 ? `${quotedFileCount} 个转发文件/音视频` : "",
+            ].filter(Boolean);
+            const suffix = extraParts.length > 0 ? `（另附带 ${extraParts.join("、")}）` : "";
             attachmentStatusLines.push(
-              `- 本条消息引用了一条飞书合并转发消息（msg=${quotedMessageId}）${imgSuffix}，展开内容如下：\n${quotedText}`,
+              `- 本条消息引用了一条飞书合并转发消息（msg=${quotedMessageId}）${suffix}，展开内容如下：\n${quotedText}`,
             );
           } else {
             const parts = [
               quotedImageCount > 0 ? `包含 ${quotedImageCount} 张图片` : "",
+              quotedFileCount > 0 ? `包含 ${quotedFileCount} 个文件/音视频` : "",
               quotedText ? `正文：「${quotedText}」` : "",
             ].filter(Boolean);
             attachmentStatusLines.push(
@@ -508,6 +550,7 @@ export class MoriAssistantManager {
             `- 已成功下载并附带 ${persistedImages.length} 张飞书图片作为本轮视觉输入，请直接查看图片内容并结合上下文回复。`,
           );
         }
+        attachmentStatusLines.push(...fileAttachmentNotes);
         for (const err of imageErrors) {
           attachmentStatusLines.push(`- 飞书图片下载/读取失败（请如实告知主人，切勿假装看到了图片）：${err}`);
         }
@@ -518,16 +561,18 @@ export class MoriAssistantManager {
           batch.combinedText.trim() ||
           (persistedImages.length > 0
             ? `[主人发送了 ${persistedImages.length} 张图片，未附带文字]`
-            : imageErrors.length > 0
-              ? "[主人发送了图片，但图片下载失败，请按上方错误原因如实说明]"
-              : isPureMergeForward
-                ? "[主人发送了飞书合并转发消息，但读取失败，请按上方错误原因如实说明]"
-                : "[无文字内容]");
+            : downloadableFileAttachments.length > 0
+              ? `[主人发送了 ${downloadableFileAttachments.length} 个文件/音视频（${downloadableFileAttachments.map((f) => f.fileName || inboundKindLabel(f.kind)).join("、")}），未附带文字]`
+              : imageErrors.length > 0
+                ? "[主人发送了图片，但图片下载失败，请按上方错误原因如实说明]"
+                : isPureMergeForward
+                  ? "[主人发送了飞书合并转发消息，但读取失败，请按上方错误原因如实说明]"
+                  : "[无文字内容]");
         const prompt = [
           "[来自 IM 机器人的主人消息]",
           `通道上下文：${JSON.stringify(imContext)}`,
           "重要提醒（必读）：这条消息来自飞书，主人正在飞书里等待你的回复。收到表情（Get）不能代替回复，绝不会把你输出的桌面端文字自动转发回飞书！",
-          `回复要求：除非主人明确说无需在飞书回复，否则请务必主动调用 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 将回复发回飞书（推荐传 channelId="${message.channelId}"、chatId="${message.address.chatId}"、chatType="${message.address.chatType}"、replyToMessageId="${message.platformMessageId}"，${message.address.inThread ? "原消息在话题内，请传 replyInThread=true 回复在原话题里" : "原消息在群/私聊主消息流内，请勿主动创建话题，留空或传 replyInThread=false 直接回复"}；如需更新/撤回卡片可用 mori_im_update_card / mori_im_recall_message），发送成功后再在桌面端做简短记录。`,
+          `回复要求：除非主人明确说无需在飞书回复，否则请务必主动调用 mori_im_send_message、mori_im_send_card、mori_im_send_image 或 mori_im_send_file 将回复发回飞书（推荐传 channelId="${message.channelId}"、chatId="${message.address.chatId}"、chatType="${message.address.chatType}"、replyToMessageId="${message.platformMessageId}"，${message.address.inThread ? "原消息在话题内，请传 replyInThread=true 回复在原话题里" : "原消息在群/私聊主消息流内，请勿主动创建话题，留空或传 replyInThread=false 直接回复"}；如需更新/撤回卡片可用 mori_im_update_card / mori_im_recall_message），发送成功后再在桌面端做简短记录。`,
           ...(message.platform === "feishu" && !requestsNoFeishuReply(batch.combinedText) ? [
             "遇到「卡了吗」「不回答了😂」等催问，结合本会话未答问题和实际执行记录，先用 mori_im_send_message 简短说明当前在做什么、卡在哪里或还没开始。状态未知就说尚未确认，不要猜测或重复派发。只问进度时这句就是答复。",
             "需要你亲自多步排查或长时间等待时，在耗时操作前用 mori_im_send_message 发一句具体要查什么，传 progressOnly=true。已有接单通知时不要重复。继续处理，最后另发结论或阻塞原因，最终答复不要传 progressOnly=true。能直接回答就一次说清。",
@@ -574,7 +619,7 @@ export class MoriAssistantManager {
           ...(message.senderPlatformId ? { senderPlatformId: message.senderPlatformId } : {}),
           senderDisplayName,
           senderIsOwner: principal.role === "owner",
-          ...(message.platform === "feishu" && message.address.chatType === "direct" &&
+          ...(!singleApprovalId && message.platform === "feishu" && message.address.chatType === "direct" &&
               !quotedMessageId && !isPureMergeForward && !batch.attachments.length &&
               mentionCandidateIds.length === 0 && batch.combinedText.trim() && {
             standaloneFeishuText: true as const,
@@ -590,7 +635,9 @@ export class MoriAssistantManager {
           ...(recalledMemoryLines.length > 0 ? { recalledMemoryCount: recalledMemoryLines.length } : {}),
           ...(recalledKnowledgeLines.length > 0 ? { recalledKnowledgeCount: recalledKnowledgeLines.length } : {}),
         };
-        const chatKey = `${message.channelId}::${message.address.chatId}`;
+        const chatKey = singleApprovalId ? JSON.stringify(["single-approval", message.channelId, singleApprovalId]) : message.address.inThread
+          ? JSON.stringify([message.channelId, message.address.chatId, message.address.threadKey])
+          : `${message.channelId}::${message.address.chatId}`;
         const sessionTitle =
           message.address.chatType === "group"
             ? `飞书群 · ${chatName || message.address.chatId}`
@@ -602,12 +649,14 @@ export class MoriAssistantManager {
           batch.combinedText.trim() ||
           (persistedImages.length > 0
             ? "[飞书图片]"
-            : imageErrors.length > 0
-              ? "[飞书图片（读取失败）]"
-              : isPureMergeForward
-                ? "[飞书合并转发消息（读取失败）]"
-                : "[飞书消息]");
-        if (message.platform === "feishu" && !batch.attachments.length) {
+            : downloadableFileAttachments.length > 0
+              ? `[飞书${inboundKindLabel(downloadableFileAttachments[0]!.kind)}：${downloadableFileAttachments.map((f) => f.fileName || inboundKindLabel(f.kind)).join("、")}]`
+              : imageErrors.length > 0
+                ? "[飞书图片（读取失败）]"
+                : isPureMergeForward
+                  ? "[飞书合并转发消息（读取失败）]"
+                  : "[飞书消息]");
+        if (!singleApprovalId && message.platform === "feishu" && !batch.attachments.length) {
           const handled = await service.directFeishuSubtask(targetThreadId, imMeta, displayBody, commandId, quotedMessageId ? quotedText : undefined);
           if (handled) return handled;
         }
@@ -774,6 +823,7 @@ export class MoriAssistantManager {
     service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
     service.resolveTaskDispatchDefaults = (projectPath, explicit) => operator.resolveDispatchDefaultsForProject(projectPath, explicit);
+    service.resolveTaskRecommendedPolicy = (projectPath) => operator.resolveRecommendedPolicyForProject(projectPath);
 
     if (profile.kind === "work") {
       service.workTracking = {
@@ -820,7 +870,7 @@ export class MoriAssistantManager {
     return managed;
   }
 
-  invalidateAgentAccount(agent: "cursor" | "antigravity", accountId: string) {
+  invalidateAgentAccount(agent: "grok" | "antigravity", accountId: string) {
     for (const { service } of this.instances.values())
       void service.invalidateAgentAccount(agent, accountId).catch(error => this.deps.reportError?.(error));
   }
@@ -1096,6 +1146,19 @@ export class MoriAssistantManager {
     return undefined;
   }
 
+  async openPersonalSessionInFloatingPanel(threadId: string): Promise<boolean> {
+    const owner = this.findBySessionThreadId(threadId);
+    const personalHost = this.personalHost;
+    if (owner?.id !== PERSONAL_ASSISTANT_ID || !personalHost || !owner.service.settings.enabled) {
+      return false;
+    }
+    if (owner.service.store.state.currentThreadId !== threadId) {
+      await owner.service.selectSession(threadId);
+    }
+    await personalHost.windows.showPanel({ revealChat: true });
+    return true;
+  }
+
   hasActiveRun(threadId: string): boolean {
     for (const inst of this.instances.values()) {
       if (inst.service.isRunning && inst.service.store.state.currentThreadId === threadId) {
@@ -1354,9 +1417,12 @@ export class MoriAssistantManager {
     this.handle(M.newSession, (assistantId?: unknown) =>
       this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.newSession(),
     );
-    this.handle(M.selectSession, (id: unknown, assistantId?: unknown) =>
-      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.selectSession(String(id)),
-    );
+    this.handle(M.selectSession, async (id: unknown, assistantId?: unknown) => {
+      const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
+      const threadId = String(id);
+      await inst.service.selectSession(threadId);
+      this.deps.personalHostExtras?.onSessionSelected?.(inst.id, threadId);
+    });
     this.handle(M.respond, (request: unknown) => {
       const req = request as { id: string; answer: string; assistantId?: string };
       return this.requireInstance(req.assistantId).service.respond(req.id, req.answer);
@@ -1405,9 +1471,19 @@ export class MoriAssistantManager {
     this.handle(M.petHitMap, (map: unknown) => this.personalHost?.windows.setPetHitMap(map as MoriPetHitMap));
     this.handle(M.petDragging, (active: unknown) => this.personalHost?.windows.setPetDragging(Boolean(active)));
     this.handle(M.noticeGet, () => this.personalHost?.windows.currentNotice);
-    this.handle(M.noticeOpen, async () => {
-      const notice = this.personalHost?.windows.takeNotice();
-      if (notice) await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
+    this.handle(M.noticeOpen, async (id: unknown, dismiss: unknown) => {
+      if (typeof id !== "number") return;
+      const notice = this.personalHost?.windows.takeNotice(id);
+      if (notice && dismiss === true) {
+        this.deps.personalHostExtras?.onNoticeDismissed?.({
+          ...notice,
+          pending: this.personalHost?.windows.currentNotice?.pending ?? 0,
+        });
+      } else if (notice) {
+        if (!(await this.openPersonalSessionInFloatingPanel(notice.threadId))) {
+          await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
+        }
+      }
     });
     this.handle(M.petList, () => this.personalHost?.pets.list() ?? []);
     this.handle(M.petAsset, (key: unknown) => this.personalHost?.pets.asset(String(key)));
@@ -1650,15 +1726,4 @@ function buildWorkTrackerFollowUpPrompt(
     "",
     ...blocks,
   ].join("\n");
-}
-
-function detectInboundImageMediaType(bytes: Buffer): PromptImageAttachment["mediaType"] {
-  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
-  if (bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
-  const gifHeader = bytes.toString("latin1", 0, 6);
-  if (gifHeader === "GIF87a" || gifHeader === "GIF89a") return "image/gif";
-  if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
-    return "image/webp";
-  }
-  throw new Error("飞书图片格式无法识别；目前支持 JPEG、PNG、GIF 和 WebP。");
 }

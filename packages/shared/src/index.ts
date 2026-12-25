@@ -234,6 +234,7 @@ export type AgentEventType =
   | "changeset.applied"
   | "usage.recorded"
   | "context.usage.updated"
+  | "available_commands.updated"
   /** Context compaction lifecycle (PI native compaction) — mirrors thread-run context.compaction.* events. */
   | "context.compaction.started"
   | "context.compaction.completed"
@@ -250,6 +251,12 @@ export type ClaudeRunTerminal =
   | { status: "failed"; error: string; unstarted?: boolean }
   | { status: "cancelled"; reason: string }
   | { status: "incomplete"; reason: string };
+
+export interface AcpAvailableCommand {
+  name: string;
+  description?: string;
+  inputHint?: string;
+}
 
 export interface PlanReadyPayload {
   userPrompt: string;

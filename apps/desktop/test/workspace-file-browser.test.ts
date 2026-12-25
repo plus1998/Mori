@@ -72,6 +72,21 @@ test("path inspection follows symlinks and reports missing targets instead of gu
   await expect(inspectWorkspacePath({ path: missing })).rejects.toThrow("ENOENT");
   await expect(inspectWorkspacePath({ path: path.join(workspacePath, "broken-link") })).rejects.toThrow("ENOENT");
   await expect(inspectWorkspacePath({ path: "relative/path" })).rejects.toThrow("absolute");
+  expect(await inspectWorkspacePath({ path: missing, allowMissing: true })).toEqual({ path: missing, kind: "missing" });
+  expect(await inspectWorkspacePath({ path: path.join(outsidePath, "templates/*"), allowMissing: true })).toEqual({
+    path: path.join(outsidePath, "templates/*"),
+    kind: "missing",
+  });
+  expect(await inspectWorkspacePath({ path: path.join(filePath, "nested"), allowMissing: true })).toEqual({
+    path: path.join(filePath, "nested"),
+    kind: "missing",
+  });
+  expect(await inspectWorkspacePath({ path: path.join(workspacePath, "broken-link"), allowMissing: true })).toEqual({
+    path: path.join(workspacePath, "broken-link"),
+    kind: "missing",
+  });
+  expect(await inspectWorkspacePath({ path: filePath, allowMissing: true })).toEqual({ path: filePath, kind: "file" });
+  await expect(inspectWorkspacePath({ path: "relative/path", allowMissing: true })).rejects.toThrow("absolute");
 });
 
 test("reads UTF-8 text and truncates it at 2 MiB", async () => {

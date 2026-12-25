@@ -16,12 +16,12 @@ import {
   filterMcpServersForPiSubagent,
   globalPiSessionRegistry,
   listEnabledPiSubagents,
-  mapEcoThinkingEffortToPiThinkingLevel,
   materializeEcoToolPolicy,
   type PiSubagentSpawnHandler,
   type PiSubagentSpawnResult,
   piChildSessionKey,
   piParentSessionKey,
+  resolveEcoPiThinkingLevel,
   resolvePiRouteByRole,
   resolvePiSubagentAgentDir,
   resolvePiSubagentToolAllowlist,
@@ -177,7 +177,10 @@ export function createPiSubagentSpawnHandler(
       }),
       headers,
     });
-    const thinkingLevel = mapEcoThinkingEffortToPiThinkingLevel(route.thinkingEffort);
+    const thinkingLevel = resolveEcoPiThinkingLevel(
+      route.thinkingEffort,
+      route.upstreamModelId ?? route.primary.modelId ?? bindingRoute.aliasModelId,
+    );
 
     const parentPolicy = materializeEcoToolPolicy(input.registry.orchestration.mainAgent.tools);
     const childPolicy = materializeEcoToolPolicy(agent.tools);

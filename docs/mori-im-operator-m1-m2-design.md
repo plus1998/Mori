@@ -1,7 +1,6 @@
 # Mori IM 接线员 M1 ~ M2 详细技术设计
 
-> 关联总体规划：[mori-im-operator-plan.md](file:///Users/plus/Desktop/workspace/ai/eco-coding/docs/mori-im-operator-plan.md)（v1.4）  
-> 关联 M0 实测报告：[mori-feishu-m0-probe.md](file:///Users/plus/Desktop/workspace/ai/eco-coding/docs/mori-feishu-m0-probe.md)  
+> 关联架构总览：[飞书工作伙伴与多助理隔离架构](feishu-assistants.md)  
 > 覆盖范围：**M1（平台抽象层 + 飞书/微信接入 + 基础排查 UI）** 与 **M2（必配第一关分诊 + 策略热更新/Replay Diff + 第二关隔离改造 + 派发闭环修复 + 全链路追踪 UI）**
 
 ---

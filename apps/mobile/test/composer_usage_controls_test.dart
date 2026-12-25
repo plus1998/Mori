@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
@@ -9,6 +10,7 @@ import 'package:eco_mobile/core/models/acp_host_ui_features.dart';
 import 'package:eco_mobile/core/models/acp_models.dart';
 import 'package:eco_mobile/core/models/git_models.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
+import 'package:eco_mobile/core/models/thread_subagent_settings.dart';
 import 'package:eco_mobile/core/models/thread_usage_models.dart';
 import 'package:eco_mobile/core/models/integration_models.dart';
 import 'package:eco_mobile/core/providers/app_providers.dart';
@@ -499,6 +501,7 @@ void main() {
       await tester.pumpWidget(
         _TestApp(
           modelSettings: modelSettings,
+          overrides: newThread ? _scheduleWorkspaceOverrides() : const [],
           child: StatefulBuilder(
             builder: (context, rebuild) => SessionComposer(
               controller: controller,
@@ -565,6 +568,7 @@ void main() {
       await tester.pumpWidget(
         _TestApp(
           modelSettings: modelSettings,
+          overrides: _scheduleWorkspaceOverrides(),
           child: SessionComposer(
             controller: controller,
             attachments: const [],
@@ -969,6 +973,9 @@ void main() {
     bool sendBusy = false,
     String threadId = 'thread-1',
     String? coreKind,
+    String? acpAgentId,
+    ComposerSubagentDraftScope? subagentDraft,
+    VoidCallback? onSend,
     ValueChanged<String>? onScheduledThreadCreated,
   }) => Align(
     alignment: Alignment.bottomCenter,
@@ -979,13 +986,15 @@ void main() {
       threadId: threadId,
       workspacePath: '/workspace',
       coreKind: coreKind,
+      acpAgentId: acpAgentId,
+      subagentDraft: subagentDraft,
       isRunning: running,
       followUpMode: followUpMode,
       sendBusy: sendBusy,
       hasActivity: threadId.isNotEmpty,
       onPickImage: () {},
       onRemoveAttachment: (_) {},
-      onSend: () {},
+      onSend: onSend ?? () {},
       onStop: () {},
       onRuntimeConfigChanged: onChanged ?? (_) {},
       onScheduledThreadCreated: onScheduledThreadCreated,
@@ -1298,6 +1307,7 @@ void main() {
         await tester.pumpWidget(
           _TestApp(
             modelSettings: modelSettings,
+            overrides: newThread ? _scheduleWorkspaceOverrides() : const [],
             child: menuComposer(
               controller,
               threadId: newThread ? '' : 'thread-1',
@@ -1407,6 +1417,394 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(ScheduleEditor), findsNothing);
       expect(controller.text, 'Sending draft');
+    },
+  );
+
+  testWidgets(
+    'switching Antigravity accounts while preparing a schedule preserves the draft',
+    (tester) async {
+      final controller = TextEditingController(text: 'Keep this draft');
+      addTearDown(controller.dispose);
+      final ready = Completer<void>();
+      var config = const ThreadRuntimeConfig(
+        antigravityAccountId: 'agy_a',
+        antigravityModelId: 'gemini-pro',
+        subagentEnabled: {},
+        sessionMode: 'agent',
+        bashReviewMode: 'always',
+      );
+      late StateSetter change;
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          overrides: _scheduleWorkspaceOverrides(waitForProject: ready.future),
+          child: StatefulBuilder(
+            builder: (_, rebuild) {
+              change = rebuild;
+              return menuComposer(
+                controller,
+                config: config,
+                threadId: '',
+                coreKind: 'acp',
+                acpAgentId: 'antigravity',
+                onSend: () => fail('Must not send during schedule preparation'),
+                onScheduledThreadCreated: (_) => fail('Must not create'),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add scheduled message'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.send), warnIfMissed: false);
+      change(() => config = config.copyWith(antigravityAccountId: 'agy_b'));
+      await tester.pump();
+      ready.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(ScheduleEditor), findsNothing);
+      expect(find.textContaining('Review and save'), findsOneWidget);
+      expect(controller.text, 'Keep this draft');
+    },
+  );
+
+  testWidgets(
+    'existing Antigravity thread can schedule via plus menu and long press',
+    (tester) async {
+      final controller = TextEditingController(text: 'Follow up with AGY');
+      addTearDown(controller.dispose);
+      const agyConfig = ThreadRuntimeConfig(
+        antigravityAccountId: 'agy_test',
+        antigravityLoginGeneration: 'login_1',
+        antigravityModelId: 'gemini-pro',
+        antigravityThinkingLevel: 'high',
+        subagentEnabled: {},
+        sessionMode: 'agent',
+        bashReviewMode: 'always',
+      );
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          child: menuComposer(
+            controller,
+            config: agyConfig,
+            threadId: 'thread-agy-1',
+            coreKind: 'acp',
+            acpAgentId: 'antigravity',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add scheduled message'));
+      await tester.pumpAndSettle();
+      var editor = tester.widget<ScheduleEditor>(find.byType(ScheduleEditor));
+      expect(editor.threadId, 'thread-agy-1');
+      expect(editor.newThread, isNull);
+      expect(editor.initialPrompt, 'Follow up with AGY');
+      expect(controller.text, isEmpty);
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+
+      controller.text = 'Long press AGY';
+      await tester.pumpAndSettle();
+      await tester.longPress(find.byIcon(EcoIcons.send));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Schedule send'));
+      await tester.pumpAndSettle();
+      editor = tester.widget<ScheduleEditor>(find.byType(ScheduleEditor));
+      expect(editor.threadId, 'thread-agy-1');
+      expect(editor.newThread, isNull);
+      expect(editor.initialPrompt, 'Long press AGY');
+    },
+  );
+
+  testWidgets(
+    'new Antigravity thread schedules with effective runtime config and omits stale draftSubagents',
+    (tester) async {
+      final controller = TextEditingController(text: 'Start AGY later');
+      addTearDown(controller.dispose);
+      final staleDraft = ComposerSubagentDraftScope(
+        hostId: 'desktop',
+        workspacePath: '/workspace',
+        coreKind: 'claude',
+      );
+      staleDraft.setSelection(
+        DraftSubagentSelection(
+          draftId: staleDraft.draftId,
+          projectRevision: 1,
+          binding: 'binding-1',
+          roles: const [],
+        ),
+      );
+      const agyConfig = ThreadRuntimeConfig(
+        grokModelId: 'grok-stale',
+        antigravityAccountId: 'agy_test',
+        antigravityLoginGeneration: 'login_1',
+        antigravityModelId: 'gemini-pro',
+        antigravityThinkingLevel: 'high',
+        subagentEnabled: {},
+        sessionMode: 'plan',
+        bashReviewMode: 'auto',
+      );
+      ThreadRuntimeConfigInput? updatedConfig;
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          overrides: _scheduleWorkspaceOverrides(
+            projectEnabled: const {'imageGeneration': true},
+          ),
+          child: menuComposer(
+            controller,
+            config: agyConfig,
+            threadId: '',
+            coreKind: 'acp',
+            acpAgentId: 'antigravity',
+            subagentDraft: staleDraft,
+            onChanged: (next) => updatedConfig = next,
+            onScheduledThreadCreated: (_) => fail('Not saved'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add scheduled message'));
+      await tester.pumpAndSettle();
+
+      final editor = tester.widget<ScheduleEditor>(find.byType(ScheduleEditor));
+      expect(editor.threadId, startsWith('thr_'));
+      expect(editor.newThread, isNotNull);
+      expect(editor.newThread!.draftSubagents, isNull);
+      final json = editor.newThread!.toJson();
+      expect(json.containsKey('draftSubagents'), isFalse);
+      final profile = json['executionProfile'] as Map<String, dynamic>;
+      expect(profile['coreKind'], 'acp');
+      final runtime = profile['runtimeConfig'] as Map<String, dynamic>;
+      expect(runtime['antigravityAccountId'], 'agy_test');
+      expect(runtime['antigravityLoginGeneration'], 'login_1');
+      expect(runtime['antigravityModelId'], 'gemini-pro');
+      expect(runtime['antigravityThinkingLevel'], 'high');
+      expect(runtime.containsKey('grokModelId'), isFalse);
+      expect(runtime['sessionMode'], 'plan');
+      expect(runtime['bashReviewMode'], 'always');
+      expect(runtime['integrationsEnabled'], {
+        'imageGeneration': true,
+        'browser': true,
+      });
+      expect(updatedConfig?.bashReviewMode, 'always');
+      expect(controller.text, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'new Antigravity thread resolves default model from account catalog when unset',
+    (tester) async {
+      final controller = TextEditingController(text: 'Default model AGY');
+      addTearDown(controller.dispose);
+      const agyConfig = ThreadRuntimeConfig(
+        antigravityAccountId: 'agy_test',
+        antigravityLoginGeneration: 'login_1',
+        subagentEnabled: {},
+        sessionMode: 'agent',
+        bashReviewMode: 'always',
+      );
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          overrides: [
+            ..._scheduleWorkspaceOverrides(),
+            antigravityAccountCatalogProvider((
+              accountId: 'agy_test',
+              modelId: null,
+            )).overrideWith(
+              (ref) async => const AntigravityModelCatalog(
+                models: [
+                  AcpModelOption(
+                    id: 'gemini-default',
+                    displayName: 'Gemini Default',
+                    current: true,
+                    isDefault: true,
+                  ),
+                ],
+                thinkingLevels: {},
+              ),
+            ),
+          ],
+          child: menuComposer(
+            controller,
+            config: agyConfig,
+            threadId: '',
+            coreKind: 'acp',
+            acpAgentId: 'antigravity',
+            onScheduledThreadCreated: (_) => fail('Not saved'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add scheduled message'));
+      await tester.pumpAndSettle();
+
+      final editor = tester.widget<ScheduleEditor>(find.byType(ScheduleEditor));
+      final runtime =
+          (editor.newThread!.toJson()['executionProfile']
+                  as Map<String, dynamic>)['runtimeConfig']
+              as Map<String, dynamic>;
+      expect(runtime['antigravityAccountId'], 'agy_test');
+      expect(runtime['antigravityLoginGeneration'], 'login_1');
+      expect(runtime['antigravityModelId'], 'gemini-default');
+      expect(runtime.containsKey('grokModelId'), isFalse);
+    },
+  );
+
+  for (final missingAccount in [null, '', '   ']) {
+    testWidgets(
+      'new Antigravity thread without account ($missingAccount) cannot schedule',
+      (tester) async {
+        final controller = TextEditingController(text: 'Needs account');
+        addTearDown(controller.dispose);
+        final agyConfig = ThreadRuntimeConfig(
+          antigravityAccountId: missingAccount,
+          subagentEnabled: const {},
+          sessionMode: 'agent',
+          bashReviewMode: 'always',
+        );
+        await tester.pumpWidget(
+          _TestApp(
+            modelSettings: modelSettings,
+            overrides: _scheduleWorkspaceOverrides(),
+            child: menuComposer(
+              controller,
+              config: agyConfig,
+              threadId: '',
+              coreKind: 'acp',
+              acpAgentId: 'antigravity',
+              onScheduledThreadCreated: (_) => fail('Must not create'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(EcoIcons.add));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Add scheduled message'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditor), findsNothing);
+        expect(controller.text, 'Needs account');
+      },
+    );
+  }
+
+  testWidgets(
+    'new Grok thread omits stale draftSubagents and hides draft scope in subagents sheet',
+    (tester) async {
+      final controller = TextEditingController(text: 'Start Grok later');
+      addTearDown(controller.dispose);
+      final staleDraft = ComposerSubagentDraftScope(
+        hostId: 'desktop',
+        workspacePath: '/workspace',
+        coreKind: 'claude',
+      );
+      staleDraft.setSelection(
+        DraftSubagentSelection(
+          draftId: staleDraft.draftId,
+          projectRevision: 1,
+          binding: 'binding-1',
+          roles: const [],
+        ),
+      );
+      const grokConfig = ThreadRuntimeConfig(
+        grokModelId: 'grok-4',
+        subagentEnabled: {},
+        sessionMode: 'agent',
+        bashReviewMode: 'always',
+      );
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          overrides: _scheduleWorkspaceOverrides(),
+          child: menuComposer(
+            controller,
+            config: grokConfig,
+            threadId: '',
+            coreKind: 'acp',
+            acpAgentId: 'grok',
+            subagentDraft: staleDraft,
+            onScheduledThreadCreated: (_) => fail('Not saved'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      final subagentsItem = find.text('SubAgents');
+      await tester.ensureVisible(subagentsItem);
+      await tester.tap(subagentsItem);
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<ComposerSubagentSettingsSheet>(
+        find.byType(ComposerSubagentSettingsSheet),
+      );
+      expect(sheet.draftScope, isNull);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+
+      final scheduleItem = find.text('Add scheduled message');
+      await tester.ensureVisible(scheduleItem);
+      await tester.tap(scheduleItem);
+      await tester.pumpAndSettle();
+      final editor = tester.widget<ScheduleEditor>(find.byType(ScheduleEditor));
+      final json = editor.newThread!.toJson();
+      expect(json.containsKey('draftSubagents'), isFalse);
+      final profile = json['executionProfile'] as Map<String, dynamic>;
+      expect(profile['coreKind'], 'acp');
+      expect(
+        (profile['runtimeConfig'] as Map<String, dynamic>)['grokModelId'],
+        'grok-4',
+      );
+    },
+  );
+
+  testWidgets(
+    'new Claude thread keeps matching draftSubagents when scheduling',
+    (tester) async {
+      final controller = TextEditingController(text: 'Start Claude later');
+      addTearDown(controller.dispose);
+      final draft = ComposerSubagentDraftScope(
+        hostId: 'desktop',
+        workspacePath: '/workspace',
+        coreKind: 'claude',
+      );
+      final selection = DraftSubagentSelection(
+        draftId: draft.draftId,
+        projectRevision: 2,
+        binding: 'binding-claude',
+        roles: const [],
+      );
+      draft.setSelection(selection);
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          overrides: _scheduleWorkspaceOverrides(),
+          child: menuComposer(
+            controller,
+            threadId: '',
+            coreKind: 'claude',
+            subagentDraft: draft,
+            onScheduledThreadCreated: (_) => fail('Not saved'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add scheduled message'));
+      await tester.pumpAndSettle();
+      final editor = tester.widget<ScheduleEditor>(find.byType(ScheduleEditor));
+      expect(editor.newThread!.toJson()['draftSubagents'], selection.toJson());
     },
   );
 
@@ -1735,17 +2133,17 @@ void main() {
       subagentEnabled: {},
       sessionMode: 'agent',
       bashReviewMode: 'always',
-      cursorModelId: 'cursor-sonnet',
+      grokModelId: 'grok-sonnet',
     );
-    const cursorModels = [
-      CursorModelOption(
-        id: 'cursor-sonnet',
+    const grokModels = [
+      GrokModelOption(
+        id: 'grok-sonnet',
         displayName: 'Sonnet 4.5',
         current: true,
         isDefault: false,
       ),
-      CursorModelOption(
-        id: 'cursor-haiku',
+      GrokModelOption(
+        id: 'grok-haiku',
         displayName: 'Haiku 4.5',
         current: false,
         isDefault: false,
@@ -1777,7 +2175,7 @@ void main() {
           modelSettings: modelSettings,
           candidates: candidates,
           overrides: [
-            cursorModelsProvider.overrideWith((ref) async => cursorModels),
+            grokModelsProvider.overrideWith((ref) async => grokModels),
           ],
           child: ComposerRouteSummary(
             runtimeConfig: coreKind == 'acp'
@@ -1832,7 +2230,7 @@ void main() {
             modelSettings: modelSettings,
             candidates: candidates,
             overrides: [
-              cursorModelsProvider.overrideWith((ref) async => cursorModels),
+              grokModelsProvider.overrideWith((ref) async => grokModels),
               antigravityAccountsProvider.overrideWith((ref) async => []),
             ],
             child: Align(
@@ -1881,7 +2279,7 @@ void main() {
         expect(find.text('Reasoning'), findsOneWidget);
 
         await changeHarness('Grok');
-        expect(picked.last, ('acp', 'cursor'));
+        expect(picked.last, ('acp', 'grok'));
         expect(find.text('Sonnet 4.5'), findsWidgets);
         expect(find.text('ChatGPT Login'), findsNothing);
 
@@ -1898,7 +2296,7 @@ void main() {
         await changeHarness('Grok');
         await tester.tap(find.text('Haiku 4.5'));
         await tester.pumpAndSettle();
-        expect(savedConfig?.cursorModelId, 'cursor-haiku');
+        expect(savedConfig?.grokModelId, 'grok-haiku');
         expect(find.text('Harness'), findsNothing);
 
         await tester.tap(find.byIcon(EcoIcons.add));
@@ -1990,7 +2388,7 @@ void main() {
         },
       });
       var config = thread.runtimeConfig!;
-      var cursorCatalogRequests = 0;
+      var grokCatalogRequests = 0;
       final rpc = _AntigravityModelRpc(thread);
       await tester.pumpWidget(
         _TestApp(
@@ -1998,9 +2396,9 @@ void main() {
             desktopRpcProvider.overrideWithValue(rpc),
             desktopBindReadyOverrideProvider.overrideWithValue(true),
             workflowSettingsProvider.overrideWith((ref) async => null),
-            cursorModelsProvider.overrideWith((ref) async {
-              cursorCatalogRequests++;
-              return cursorModels;
+            grokModelsProvider.overrideWith((ref) async {
+              grokCatalogRequests++;
+              return grokModels;
             }),
           ],
           child: StatefulBuilder(
@@ -2027,7 +2425,7 @@ void main() {
 
       expect(find.text('Antigravity default'), findsNothing);
       expect(find.text('Grok default'), findsNothing);
-      expect(cursorCatalogRequests, 0);
+      expect(grokCatalogRequests, 0);
       expect(rpc.catalogThreadId, thread.id);
       await tester.tap(find.text('Gemini Flash'));
       await tester.pumpAndSettle();
@@ -2187,8 +2585,8 @@ void main() {
         final thread = ThreadSummary.fromJson({
           'id': 'grok-thread',
           'coreKind': 'acp',
-          'acpAgentId': 'cursor',
-          'runtimeConfig': {'cursorModelId': 'grok'},
+          'acpAgentId': 'grok',
+          'runtimeConfig': {'grokModelId': 'grok'},
         });
         final rpc = _GrokRpc();
         await tester.pumpWidget(
@@ -2202,7 +2600,7 @@ void main() {
               runtimeConfig: thread.runtimeConfig!,
               threadId: thread.id,
               coreKind: 'acp',
-              acpAgentId: 'cursor',
+              acpAgentId: 'grok',
               canEdit: false,
               onChanged: (_) {},
             ),
@@ -2283,6 +2681,10 @@ void main() {
         expect(find.text('Session account: Work AGY'), findsOneWidget);
         expect(find.text('82% remaining'), findsOneWidget);
         expect(find.text('65% remaining'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('82% remaining')).dy,
+          lessThan(tester.getTopLeft(find.text('65% remaining')).dy),
+        );
         expect(find.text('Other model groups'), findsNothing);
         expect(find.text('40% remaining'), findsNothing);
 
@@ -2527,6 +2929,27 @@ class _TestApp extends StatelessWidget {
   }
 }
 
+class _ScheduleTestRpc extends DesktopRpc {
+  _ScheduleTestRpc()
+    : super(EcoCenterClient(store: CredentialStore()), 'desktop');
+}
+
+List<Override> _scheduleWorkspaceOverrides({
+  Map<String, bool> projectEnabled = const {},
+  Future<void>? waitForProject,
+}) => [
+  desktopRpcProvider.overrideWithValue(_ScheduleTestRpc()),
+  desktopBindReadyOverrideProvider.overrideWithValue(true),
+  workflowSettingsProvider.overrideWith((ref) async => null),
+  projectIntegrationsSettingsProvider('/workspace').overrideWith((ref) async {
+    if (waitForProject != null) await waitForProject;
+    return ProjectIntegrationsSettingsSnapshot(
+      workspacePath: '/workspace',
+      enabled: projectEnabled,
+    );
+  }),
+];
+
 class _FailingConfigRpc extends DesktopRpc {
   _FailingConfigRpc()
     : super(EcoCenterClient(store: CredentialStore()), 'desktop');
@@ -2589,14 +3012,6 @@ class _AntigravityModelRpc extends DesktopRpc {
   AntigravityAccountQuota _workQuota() => AntigravityAccountQuota(
     fetchedAt: _refreshedQuota ? 1760000100000 : 1760000000000,
     windows: [
-      AntigravityQuotaWindow(
-        id: 'gemini_5h',
-        group: 'gemini models',
-        name: 'Gemini 5h',
-        window: '5h',
-        remainingFraction: _refreshedQuota ? 0.75 : 0.82,
-        resetAt: 1760018000000,
-      ),
       const AntigravityQuotaWindow(
         id: 'gemini_weekly',
         group: 'gemini models',
@@ -2604,6 +3019,14 @@ class _AntigravityModelRpc extends DesktopRpc {
         window: 'weekly',
         remainingFraction: 0.65,
         resetAt: 1760600000000,
+      ),
+      AntigravityQuotaWindow(
+        id: 'gemini_5h',
+        group: 'gemini models',
+        name: 'Gemini 5h',
+        window: '5h',
+        remainingFraction: _refreshedQuota ? 0.75 : 0.82,
+        resetAt: 1760018000000,
       ),
       const AntigravityQuotaWindow(
         id: 'claude_5h',

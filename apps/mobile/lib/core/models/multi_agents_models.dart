@@ -42,8 +42,10 @@ class MultiAgentsMember {
     required this.name,
     required this.responsibility,
     required this.coreKind,
+    this.hasRecommendedAccounts = false,
     this.mainModel,
-    this.cursorModelId,
+    this.grokModelId,
+    this.antigravityModelId,
   });
 
   factory MultiAgentsMember.fromJson(Map<String, dynamic> json) {
@@ -54,19 +56,27 @@ class MultiAgentsMember {
         ? Map<String, dynamic>.from(runtime['orchestrationSelection'] as Map)
         : const <String, dynamic>{};
     final rawMainModel = orchestration['mainModel'];
-    final cursorModel = runtime['cursorModelId'];
+    final antigravityModel = runtime['antigravityModelId'];
+    final grokModel = runtime['grokModelId'] ?? runtime['cursorModelId'];
     return MultiAgentsMember(
       id: (json['id'] as String? ?? '').trim(),
       name: (json['name'] as String? ?? '').trim(),
       responsibility: (json['responsibility'] as String? ?? '').trim(),
-      coreKind: (json['coreKind'] as String? ?? 'claude').trim(),
+      coreKind: json['coreKind'] == 'cursor'
+          ? 'acp'
+          : (json['coreKind'] as String? ?? 'claude').trim(),
+      hasRecommendedAccounts: json['recommendedAccounts'] is Map,
       mainModel: rawMainModel is Map
           ? MultiAgentsModelRef.fromJson(
               Map<String, dynamic>.from(rawMainModel),
             )
           : null,
-      cursorModelId: cursorModel is String && cursorModel.trim().isNotEmpty
-          ? cursorModel.trim()
+      antigravityModelId:
+          antigravityModel is String && antigravityModel.trim().isNotEmpty
+          ? antigravityModel.trim()
+          : null,
+      grokModelId: grokModel is String && grokModel.trim().isNotEmpty
+          ? grokModel.trim()
           : null,
     );
   }
@@ -75,13 +85,16 @@ class MultiAgentsMember {
   final String name;
   final String responsibility;
   final String coreKind;
+  final bool hasRecommendedAccounts;
   final MultiAgentsModelRef? mainModel;
-  final String? cursorModelId;
+  final String? grokModelId;
+  final String? antigravityModelId;
 
   String get harnessLabel => switch (coreKind) {
     'codex' => 'Codex',
     'claude' => 'Claude Code',
     'pi' => 'π',
+    'acp' when antigravityModelId != null => 'Antigravity · ACP',
     'acp' => 'Grok · ACP',
     _ => coreKind,
   };
@@ -108,9 +121,8 @@ class MultiAgentsConfig {
       members: rawMembers
           .whereType<Map>()
           .map(
-            (entry) => MultiAgentsMember.fromJson(
-              Map<String, dynamic>.from(entry),
-            ),
+            (entry) =>
+                MultiAgentsMember.fromJson(Map<String, dynamic>.from(entry)),
           )
           .toList(growable: false),
       agentKeys: rawKeys
@@ -193,6 +205,8 @@ class MultiAgentsTask {
     required this.acceptance,
     required this.status,
     required this.attempt,
+    this.busyState,
+    this.branchName,
     this.threadId,
     this.model,
     this.resultCommit,
@@ -209,6 +223,8 @@ class MultiAgentsTask {
     final rawDeps = json['dependsOn'] as List? ?? const [];
     final rawHistory = json['history'] as List? ?? const [];
     final rawAttempt = json['attempt'];
+    final busyState = json['busyState'];
+    final branchName = json['branchName'];
     final threadId = json['threadId'];
     final rawModel = json['model'];
     final resultCommit = json['resultCommit'];
@@ -235,6 +251,12 @@ class MultiAgentsTask {
       acceptance: (json['acceptance'] as String? ?? '').trim(),
       status: (json['status'] as String? ?? 'queued').trim(),
       attempt: rawAttempt is num ? rawAttempt.toInt() : 0,
+      busyState: busyState is String && busyState.trim().isNotEmpty
+          ? busyState.trim()
+          : null,
+      branchName: branchName is String && branchName.trim().isNotEmpty
+          ? branchName.trim()
+          : null,
       threadId: threadId is String && threadId.trim().isNotEmpty
           ? threadId.trim()
           : null,
@@ -281,6 +303,8 @@ class MultiAgentsTask {
   final String acceptance;
   final String status;
   final int attempt;
+  final String? busyState;
+  final String? branchName;
   final String? threadId;
   final MultiAgentsModelRef? model;
   final String? resultCommit;
@@ -290,6 +314,15 @@ class MultiAgentsTask {
   final String? integrationError;
   final MultiAgentsIntegrationResolution? integrationResolution;
   final List<MultiAgentsTaskAttempt> history;
+
+  String displayStatusForRun(String runStatus) {
+    if (status == 'running' && busyState == 'awaiting_user') {
+      return 'awaiting_plan';
+    }
+    return runStatus == 'completed' && status == 'succeeded'
+        ? 'completed'
+        : status;
+  }
 
   bool get isIntegrated =>
       integratedCommit != null &&
@@ -301,6 +334,37 @@ class MultiAgentsTask {
       status == 'blocked' ||
       (error != null && error!.isNotEmpty) ||
       (integrationError != null && integrationError!.isNotEmpty);
+}
+
+class MultiAgentsStopFailure {
+  const MultiAgentsStopFailure({
+    required this.threadId,
+    required this.message,
+  });
+
+  factory MultiAgentsStopFailure.fromJson(Map<String, dynamic> json) {
+    return MultiAgentsStopFailure(
+      threadId: (json['threadId'] as String? ?? '').trim(),
+      message: (json['message'] as String? ?? '').trim(),
+    );
+  }
+
+  final String threadId;
+  final String message;
+}
+
+class MultiAgentsTaskSummary {
+  const MultiAgentsTaskSummary({
+    required this.completed,
+    required this.total,
+    required this.cancelled,
+    required this.needsAttention,
+  });
+
+  final int completed;
+  final int total;
+  final int cancelled;
+  final bool needsAttention;
 }
 
 class MultiAgentsRun {
@@ -318,6 +382,7 @@ class MultiAgentsRun {
     this.additionalMessage = '',
     this.review,
     this.message,
+    this.stopFailures = const [],
   });
 
   factory MultiAgentsRun.fromJson(Map<String, dynamic> json) {
@@ -331,6 +396,10 @@ class MultiAgentsRun {
       final v = rawPlan['version'];
       planVersion = v is num ? v.toInt() : 1;
     }
+    final rawStop = json['stop'];
+    final rawStopFailures = rawStop is Map && rawStop['failures'] is List
+        ? rawStop['failures'] as List
+        : const [];
     final rawRevision = json['revision'];
     final request = json['request'];
     final review = json['review'];
@@ -361,6 +430,15 @@ class MultiAgentsRun {
       message: message is String && message.trim().isNotEmpty
           ? message.trim()
           : null,
+      stopFailures: rawStopFailures
+          .whereType<Map>()
+          .map(
+            (entry) => MultiAgentsStopFailure.fromJson(
+              Map<String, dynamic>.from(entry),
+            ),
+          )
+          .where((item) => item.message.isNotEmpty)
+          .toList(growable: false),
     );
   }
 
@@ -377,12 +455,33 @@ class MultiAgentsRun {
   final String additionalMessage;
   final String? review;
   final String? message;
+  final List<MultiAgentsStopFailure> stopFailures;
 
-  int get succeededCount =>
-      tasks.where((task) => task.status == 'succeeded').length;
+  MultiAgentsTaskSummary summarizeTasks() {
+    final activeTasks = tasks.where((task) => task.status != 'cancelled');
+    final effective = activeTasks.isNotEmpty ? activeTasks : tasks;
+    final completed = effective.where((task) => task.status == 'succeeded').length;
+    final total = effective.length;
+    final cancelled = tasks.length - activeTasks.length;
+    final needsAttention =
+        !isTerminal &&
+        (status == 'interrupted' ||
+            stopFailures.isNotEmpty ||
+            activeTasks.any((task) => task.hasIssue));
+    return MultiAgentsTaskSummary(
+      completed: completed,
+      total: total,
+      cancelled: cancelled,
+      needsAttention: needsAttention,
+    );
+  }
+
+  int get succeededCount => summarizeTasks().completed;
 
   bool get hasIssues =>
-      status == 'interrupted' || tasks.any((task) => task.hasIssue);
+      status == 'interrupted' ||
+      stopFailures.isNotEmpty ||
+      tasks.any((task) => task.status != 'cancelled' && task.hasIssue);
 
   bool get isTerminal => status == 'completed' || status == 'cancelled';
 
@@ -410,8 +509,7 @@ class MultiAgentsThreadGroup {
       children: rawChildren
           .whereType<Map>()
           .map(
-            (entry) =>
-                ThreadSummary.fromJson(Map<String, dynamic>.from(entry)),
+            (entry) => ThreadSummary.fromJson(Map<String, dynamic>.from(entry)),
           )
           .toList(growable: false),
     );
@@ -467,6 +565,24 @@ class MultiAgentsSnapshot {
   List<MultiAgentsRun> runsForSourceThread(String threadId) => runs
       .where((run) => run.sourceThreadId == threadId)
       .toList(growable: false);
+
+  List<MultiAgentsRun> runsForThread(String threadId) => runs
+      .where(
+        (run) =>
+            run.sourceThreadId == threadId ||
+            run.tasks.any((task) => task.threadId == threadId),
+      )
+      .toList(growable: false);
+
+  String? sourceThreadTitle(String sourceThreadId) {
+    for (final group in groups) {
+      if (group.source.id == sourceThreadId) {
+        final title = group.source.title.trim();
+        if (title.isNotEmpty) return title;
+      }
+    }
+    return null;
+  }
 
   ({MultiAgentsRun run, MultiAgentsTask task, ThreadSummary? sourceThread})?
   memberContextForThread(String threadId) {

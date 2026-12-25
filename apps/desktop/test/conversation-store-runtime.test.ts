@@ -1206,13 +1206,13 @@ test.skipIf(!sqliteAvailable)(
     const now = "2026-11-27T09:13:01.632Z";
     store.saveThread({
       id: threadId,
-      title: "Cursor ACP",
+      title: "Grok ACP",
       prompt: "first prompt",
       workspacePath: dir,
       status: "running",
       message: "",
       coreKind: "acp",
-      acpAgentId: "cursor",
+      acpAgentId: "grok",
       createdAt: now,
       updatedAt: now,
     });
@@ -1958,13 +1958,13 @@ test.skipIf(!sqliteAvailable)(
   },
 );
 
-test.skipIf(!sqliteAvailable)("derives hostUiFeatures for acp cursor and claude threads", async () => {
+test.skipIf(!sqliteAvailable)("derives hostUiFeatures for acp grok and claude threads", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-host-ui-features-"));
   const store = await createConversationStore(path.join(dir, "eco-coding.sqlite"));
   const now = new Date().toISOString();
   store.saveThread({
-    id: "thr_cursor",
-    title: "Cursor",
+    id: "thr_grok",
+    title: "Grok",
     prompt: "hi",
     workspacePath: "/tmp/project",
     status: "idle",
@@ -1972,7 +1972,7 @@ test.skipIf(!sqliteAvailable)("derives hostUiFeatures for acp cursor and claude 
     createdAt: now,
     updatedAt: now,
     coreKind: "acp",
-    acpAgentId: "cursor",
+    acpAgentId: "grok",
   });
   store.saveThread({
     id: "thr_claude",
@@ -1985,9 +1985,9 @@ test.skipIf(!sqliteAvailable)("derives hostUiFeatures for acp cursor and claude 
     updatedAt: now,
     coreKind: "claude",
   });
-  expect(store.getThread("thr_cursor")?.hostUiFeatures).toEqual({
-    contextUsage: "hide",
-    billing: "hide",
+  expect(store.getThread("thr_grok")?.hostUiFeatures).toEqual({
+    contextUsage: "show",
+    billing: "show",
   });
   expect(store.getThread("thr_claude")?.hostUiFeatures).toEqual({
     contextUsage: "show",
@@ -2009,19 +2009,19 @@ test.skipIf(!sqliteAvailable)("surfaces ACP core session id on thread summaries"
     createdAt: now,
     updatedAt: now,
     coreKind: "acp",
-    acpAgentId: "cursor",
+    acpAgentId: "grok",
   });
   expect(store.getThread("thr_acp_session")?.externalSessionId).toBeUndefined();
 
   store.saveThreadCoreSession({
     threadId: "thr_acp_session",
     coreKind: "acp",
-    externalSessionId: "  cursor-acp-sess-1  ",
+    externalSessionId: "  grok-acp-sess-1  ",
     cwd: "/tmp/project",
   });
-  expect(store.getThread("thr_acp_session")?.externalSessionId).toBe("cursor-acp-sess-1");
+  expect(store.getThread("thr_acp_session")?.externalSessionId).toBe("grok-acp-sess-1");
   expect(store.listThreads().find((thread) => thread.id === "thr_acp_session")?.externalSessionId).toBe(
-    "cursor-acp-sess-1",
+    "grok-acp-sess-1",
   );
 });
 

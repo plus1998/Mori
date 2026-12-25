@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -128,6 +129,19 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsShowBillingSubtitle => '在 Composer 中显示对话累计用量和费用。';
+
+  @override
+  String get settingsComposerPredictions => '显示输入框预测';
+
+  @override
+  String get settingsComposerPredictionsSubtitle =>
+      '在 Codex Login 会话回复完成后建议下一条消息，点按填入草稿，不会自动发送。';
+
+  @override
+  String get composerPredictionAccept => '填入建议';
+
+  @override
+  String get composerPredictionDismiss => '忽略建议';
 
   @override
   String get settingsThumbnailQuality => '媒体库缩略图清晰度';
@@ -3672,6 +3686,31 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopDisplayUpgrade => '当前电脑版本不支持屏幕控制，请升级 Mori。';
 
   @override
+  String get desktopDisplayDisabled => '已关闭';
+
+  @override
+  String get desktopDisplayTurnOff => '关闭此显示器';
+
+  @override
+  String get desktopDisplayTurnOn => '开启此显示器';
+
+  @override
+  String get desktopDisplayKeepOne => '至少需保留 1 块开启的显示器';
+
+  @override
+  String get desktopConnectedDisplays => '已连接显示器';
+
+  @override
+  String desktopInternalDisplay(int number) {
+    return '内建显示器 $number';
+  }
+
+  @override
+  String desktopExternalDisplay(int number) {
+    return '外接显示器 $number';
+  }
+
+  @override
   String get approvalClarificationTitle => '回答问题';
 
   @override
@@ -3905,6 +3944,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get multiAgentsStatusAwaitingReview => '待主代理验收';
 
   @override
+  String get multiAgentsStatusAwaitingPlan => '等待审批';
+
+  @override
   String get multiAgentsStatusCompleted => '已验收';
 
   @override
@@ -3930,6 +3972,38 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get multiAgentsStatusBlocked => '阻塞';
+
+  @override
+  String get multiAgentsMainCoordinator => '主代理协调';
+
+  @override
+  String get multiAgentsConvergenceGate => '汇聚验收';
+
+  @override
+  String get multiAgentsAwaitingDispatch => '待派发';
+
+  @override
+  String get multiAgentsNativeSubagentShort => '原生子代理';
+
+  @override
+  String multiAgentsReassignedCount(int count) {
+    return '已重派 $count';
+  }
+
+  @override
+  String get multiAgentsHideReassigned => '隐藏已重派';
+
+  @override
+  String get multiAgentsOpenFlowDetails => '全部详情';
+
+  @override
+  String get multiAgentsTapNodeHint => '点击节点查看详情或跳转会话';
+
+  @override
+  String get multiAgentsBranchLabel => '分支';
+
+  @override
+  String get multiAgentsAutoSelectAccount => '自动选择账号';
 
   @override
   String multiAgentsPlanVersion(int version) {

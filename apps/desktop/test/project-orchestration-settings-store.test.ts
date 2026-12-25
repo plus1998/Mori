@@ -88,7 +88,7 @@ test.skipIf(!sqliteAvailable)("clears defaults when a selected model provider is
   expect(store.get(otherPath).orchestrationSelection).toEqual(otherSelection);
 });
 
-test.skipIf(!sqliteAvailable)("remembers each Harness and explicit Cursor default per project", async () => {
+test.skipIf(!sqliteAvailable)("remembers each Harness and explicit Grok default per project", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-project-harness-settings-"));
   const dbPath = path.join(dir, "settings.db");
   const workspacePath = path.join(dir, "repo");
@@ -102,18 +102,18 @@ test.skipIf(!sqliteAvailable)("remembers each Harness and explicit Cursor defaul
 
   store.save({ workspacePath, coreKind: "codex", orchestrationSelection: selection("openai", "codex") });
   store.save({ workspacePath, coreKind: "claude", orchestrationSelection: selection("api", "claude") });
-  store.save({ workspacePath, coreKind: "acp", cursorModelId: "cursor" });
-  store.save({ workspacePath, coreKind: "acp", cursorModelId: null });
+  store.save({ workspacePath, coreKind: "acp", grokModelId: "grok" });
+  store.save({ workspacePath, coreKind: "acp", grokModelId: null });
   store.save({ workspacePath: otherPath, coreKind: "claude", orchestrationSelection: selection("api", "other") });
 
   const reopened = await createProjectOrchestrationSettingsStore(dbPath);
   expect(reopened.get(workspacePath)).toEqual({
     workspacePath,
     harnessSelections: { codex: selection("openai", "codex"), claude: selection("api", "claude") },
-    cursorModelId: null,
+    grokModelId: null,
   });
   expect(reopened.get(otherPath).harnessSelections).toEqual({ claude: selection("api", "other") });
-  expect(reopened.get(otherPath).cursorModelId).toBeUndefined();
+  expect(reopened.get(otherPath).grokModelId).toBeUndefined();
   expect(reopened.clearMainModelProviderReference("openai")).toBe(1);
   expect(reopened.get(workspacePath).harnessSelections).toEqual({ claude: selection("api", "claude") });
 });

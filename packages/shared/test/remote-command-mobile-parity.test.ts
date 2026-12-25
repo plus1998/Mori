@@ -26,3 +26,20 @@ test("plan links retain the existing positional conversation identity", () => {
   expect(validateRemoteCommandArgs("thread:plan-executions", ["thr_1"])).toEqual({ ok: true });
   expect(validateRemoteCommandArgs("thread:plan-executions", [{}])).toMatchObject({ ok: false });
 });
+
+test("composer prediction commands accept positional threadId", () => {
+  expect(getRemoteCommandDefinition("composer-prediction:get")).toMatchObject({
+    risk: "read",
+    requiredCapabilities: ["rpc:invoke"],
+  });
+  expect(getRemoteCommandDefinition("composer-prediction:cancel")).toMatchObject({
+    risk: "write_safe",
+    requiredCapabilities: ["rpc:invoke"],
+  });
+  expect(validateRemoteCommandArgs("composer-prediction:get", ["thr_1"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("composer-prediction:get", [])).toMatchObject({ ok: false });
+  expect(validateRemoteCommandArgs("composer-prediction:get", [{}])).toMatchObject({ ok: false });
+  expect(validateRemoteCommandArgs("composer-prediction:cancel", ["thr_1"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("composer-prediction:cancel", [])).toMatchObject({ ok: false });
+  expect(validateRemoteCommandArgs("composer-prediction:cancel", [{}])).toMatchObject({ ok: false });
+});

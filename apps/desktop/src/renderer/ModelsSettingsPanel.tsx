@@ -11,7 +11,7 @@ import { ChatGPTSubscriptionAccountsPanel } from "./ChatGPTSubscriptionAccountsP
 import { ClaudeLoginPanel } from "./ClaudeLoginPanel";
 import { AntigravityAccountsPanel } from "./AntigravityAccountsPanel";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
-import { CursorApiKeysPanel } from "./CursorApiKeysPanel";
+import { GrokApiKeysPanel } from "./GrokApiKeysPanel";
 import {
   Check,
   ChevronDown,
@@ -40,6 +40,11 @@ import {
 import { useTranslation } from "react-i18next";
 import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
 import { API_COMPAT_THEME, isChatApiCompat, isMediaApiCompat, MEDIA_PROTOCOLS, requestPathPlaceholderForApiCompat } from "../shared/api-compat";
+import {
+  PROVIDER_BRAND_LOGOS,
+  type ProviderBrandId,
+  resolveOfficialProviderHostBrand,
+} from "../shared/provider-brand-logo";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import type {
   AuxiliaryModelSelection,
@@ -104,7 +109,7 @@ export type ModelsSettingsTab =
   | "openaiAccounts"
   | "claudeLogin"
   | "chatgptAccounts"
-  | "cursorApiKeys"
+  | "grokApiKeys"
   | "antigravityAccounts";
 
 type RuntimeConfigTab = "defaults" | "prompt";
@@ -117,6 +122,8 @@ export interface ModelsSettingsPanelProps {
   initialTab?: ModelsSettingsTab | undefined;
   initialChatGptAccountId?: string | undefined;
   onInitialChatGptAccountHandled?: (() => void) | undefined;
+  initialProviderId?: string | undefined;
+  onInitialProviderHandled?: (() => void) | undefined;
   mode?: "agentBuilder" | "providerSettings" | undefined;
   antigravityAvailable?: boolean | undefined;
   hideCategoryTabs?: boolean | undefined;
@@ -178,34 +185,40 @@ function providerProtocolPresentation(
   return { label: translate("settings.models.customApi"), iconSrc: undefined };
 }
 
-const OFFICIAL_PROVIDER_HOSTS: Record<string, { label: string; iconSrc: string }> = {
-  "api.typesafe.ai": { label: "TypeSafe (Jev)", iconSrc: "./provider-icons/system-one.png" },
-  "api.openai.com": { label: "OpenAI", iconSrc: "./provider-icons/openai.svg" },
-  "api.anthropic.com": { label: "Anthropic", iconSrc: "./provider-icons/claude.ico" },
-  "generativelanguage.googleapis.com": { label: "Google Gemini", iconSrc: "./agent-icons/gemini.png" },
-  "api.deepseek.com": { label: "DeepSeek", iconSrc: "./provider-icons/deepseek.ico" },
-  "api.minimax.io": { label: "MiniMax", iconSrc: "./provider-icons/minimax.ico" },
-  "api.moonshot.cn": { label: "Kimi", iconSrc: "./provider-icons/kimi.ico" },
-  "dashscope.aliyuncs.com": { label: "百炼", iconSrc: "./provider-icons/bailian.png" },
-  "tokenhub.tencentmaas.com": { label: "Tencent Hunyuan", iconSrc: "./provider-icons/tencent-hunyuan.png" },
-  "api.xiaomimimo.com": { label: "Xiaomi MiMo", iconSrc: "./provider-icons/xiaomi-mimo.ico" },
-  "opencode.ai": { label: "OpenCode Zen", iconSrc: "./provider-icons/opencode-zen.ico" },
+const OFFICIAL_PROVIDER_BRAND_LABELS: Record<ProviderBrandId, string> = {
+  grok: "Grok",
+  google: "Google Gemini",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  deepseek: "DeepSeek",
+  doubao: "Doubao",
+  bailian: "百炼",
+  kimi: "Kimi",
+  minimax: "MiniMax",
+  hunyuan: "Tencent Hunyuan",
+  xiaomi: "Xiaomi MiMo",
+  opencode: "OpenCode Zen",
+  openrouter: "OpenRouter",
+  "system-one": "TypeSafe (Jev)",
 };
 
 function providerBrandPresentation(
   provider: Pick<ProviderConfigView, "id" | "baseUrl" | "apiCompat">,
   translate: (key: string) => string,
 ) {
+  const hostBrand = resolveOfficialProviderHostBrand(provider.baseUrl);
+  if (hostBrand) {
+    return {
+      label: hostBrand === "bailian" ? translate("candidateModels.bailian") : OFFICIAL_PROVIDER_BRAND_LABELS[hostBrand],
+      iconSrc: PROVIDER_BRAND_LOGOS[hostBrand],
+    };
+  }
   let hostname = "";
   try {
     hostname = new URL(provider.baseUrl).hostname.toLowerCase();
   } catch {
     // Keep protocol fallback for historical or incomplete URLs.
   }
-  const official = OFFICIAL_PROVIDER_HOSTS[hostname];
-  if (official) return hostname === "dashscope.aliyuncs.com"
-    ? { ...official, label: translate("candidateModels.bailian") }
-    : official;
   const preset = getProviderPresetById(provider.id);
   if (preset) {
     try {
@@ -307,6 +320,8 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   initialTab = "subagents",
   initialChatGptAccountId,
   onInitialChatGptAccountHandled,
+  initialProviderId,
+  onInitialProviderHandled,
   mode = "agentBuilder",
   antigravityAvailable: antigravityAvailableProp,
   hideCategoryTabs = false,
@@ -346,7 +361,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       icon: "./provider-icons/openai.svg",
     },
     {
-      id: "cursorApiKeys",
+      id: "grokApiKeys",
       label: "Grok",
       icon: "./agent-icons/grok.ico",
     },
@@ -377,7 +392,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     [t],
   );
   const openAIAccountsData = useOpenAIAccountsData(mode === "providerSettings" || activeTab === "openaiAccounts");
-  const [cursorKeysRevision, setCursorKeysRevision] = useState(0);
+  const [grokKeysRevision, setGrokKeysRevision] = useState(0);
   const [runtimeConfigTab, setRuntimeConfigTab] = useState<RuntimeConfigTab>("defaults");
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [providerForm, setProviderForm] = useState<ProviderConfigInput>(() => providerToForm());
@@ -402,7 +417,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
         disabled={busy === true}
         onSync={async (domain, syncMode) => {
           const result = await onSyncDomain(domain, syncMode);
-          if (syncMode === "pull") setCursorKeysRevision((value) => value + 1);
+          if (syncMode === "pull") setGrokKeysRevision((value) => value + 1);
           return result;
         }}
       />
@@ -736,6 +751,35 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     () => settings.providers.filter((p) => p.id !== "openai" && p.id !== "eco-coding-chatgpt"),
     [settings.providers],
   );
+  const handledInitialProviderIdRef = useRef<string | undefined>(undefined);
+  const providerCardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  useEffect(() => {
+    const targetProviderId = initialProviderId?.trim();
+    if (!targetProviderId) {
+      handledInitialProviderIdRef.current = undefined;
+      return;
+    }
+    if (
+      activeTab !== "providers" ||
+      handledInitialProviderIdRef.current === targetProviderId ||
+      providerOptions.length === 0
+    ) {
+      return;
+    }
+    handledInitialProviderIdRef.current = targetProviderId;
+    const provider = providerOptions.find((item) => item.id === targetProviderId);
+    if (!provider) {
+      setPanelError(t("settings.models.providerNotFound", { id: targetProviderId }));
+      onInitialProviderHandled?.();
+      return;
+    }
+    setProviderSearchQuery("");
+    openEditProvider(provider);
+    requestAnimationFrame(() => {
+      providerCardRefs.current.get(targetProviderId)?.scrollIntoView({ block: "center" });
+    });
+    onInitialProviderHandled?.();
+  }, [activeTab, initialProviderId, onInitialProviderHandled, providerOptions, t]);
   const filteredProviderOptions = useMemo(() => {
     const query = providerSearchQuery.trim().toLowerCase();
     if (!query) return providerOptions;
@@ -854,7 +898,14 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
                           ? t("candidateModels.keyPending")
                           : "API Key";
                 return (
-                  <article key={provider.id} className={`provider-card ${provider.enabled ? "is-enabled" : "is-disabled"}`}>
+                  <article
+                    key={provider.id}
+                    ref={(node) => {
+                      if (node) providerCardRefs.current.set(provider.id, node);
+                      else providerCardRefs.current.delete(provider.id);
+                    }}
+                    className={`provider-card ${provider.enabled ? "is-enabled" : "is-disabled"}`}
+                  >
                     <div className="provider-card-main">
                       <div className="provider-card-avatar">
                         {brand.iconSrc ? (
@@ -940,10 +991,10 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
           currentProjectPath={currentProjectPath}
         />
       )}
-      {activeTab === "cursorApiKeys" && (
-        <CursorApiKeysPanel
+      {activeTab === "grokApiKeys" && (
+        <GrokApiKeysPanel
           busy={busy}
-          revision={cursorKeysRevision}
+          revision={grokKeysRevision}
           projects={projects}
           currentProjectPath={currentProjectPath}
         />

@@ -14,6 +14,7 @@ export function StatelessModelControl({
   onChange,
   onManageAccounts,
   onAddProvider,
+  onEditProvider,
   panelZIndex,
   allowClear = true,
 }: {
@@ -25,6 +26,7 @@ export function StatelessModelControl({
   onManageAccounts?: (() => void) | undefined;
   allowClear?: boolean;
   onAddProvider?: (() => void) | undefined;
+  onEditProvider?: ((providerId: string) => void) | undefined;
   panelZIndex?: number | undefined;
 }) {
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -46,6 +48,7 @@ export function StatelessModelControl({
         onClear={!allowClear || purpose === "approval" ? undefined : () => onChange(undefined)}
         onManageAccounts={onManageAccounts}
         onAddProvider={onAddProvider}
+        onEditProvider={onEditProvider}
         onSelect={(selection) => {
           if (!selection.candidateModelId) throw new Error("模型缺少候选标识，请重新选择。");
           return onChange({

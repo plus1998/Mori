@@ -439,3 +439,32 @@ test("issued managed binding does not substitute another alias or endpoint and c
     await proxy.close();
   }
 });
+
+test("Claude native requests inherit the parent alias with separate role attribution", async () => {
+  const a = candidate("A", "http://127.0.0.1:1234", "anthropic");
+  const proxy = registerAnthropicModelBinding("http://local-bridge", ["main", "claude_native_explore"].map(role => ({
+    role, provider: a.provider, modelId: sharedModel, candidateModelId: a.candidate.id,
+    endpointFingerprint: projectSubagentEndpointFingerprint(a.candidate),
+  })), { resolveManagedClaudeCandidate: () => a });
+  const scope = proxy.managedClaudeRouting!.openSession("session-a", new AbortController().signal);
+  try {
+    scope.authorizeSpawn("session-a", "call-a", "Explore");
+    scope.noteSubagentStart("session-a", "child-a", "Explore");
+    scope.noteSdkMessage({ type: "system", subtype: "task_started", session_id: "session-a",
+      task_id: "child-a", tool_use_id: "call-a", subagent_type: "Explore" });
+    const model = proxy.routes[0]!.aliasModelId;
+    const result = await prepareClaudeBridgeMessagesRequest({
+      path: "/v1/messages", requestedModel: model, body: { model, messages: [], max_tokens: 100 },
+      headers: new Headers({ "x-api-key": proxy.apiKey, "x-claude-code-session-id": "session-a",
+        "x-claude-code-request-class": "subagent", "x-claude-code-agent-id": "child-a" }),
+    });
+    if (result.kind === "response") throw new Error(await result.response.text());
+    if (result.kind !== "forward") throw new Error("Missing native Claude binding");
+    result.releaseLease();
+    expect(result.role).toBe("claude_native_explore");
+    expect(result.managedCandidateId).toBe(a.candidate.id);
+  } finally {
+    scope.close();
+    await proxy.close();
+  }
+});

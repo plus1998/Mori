@@ -1,3 +1,4 @@
+import type { RecommendedAccountPolicy } from "./recommended-accounts";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { ModelRef } from "./agent-orchestration";
 import type { ThreadPendingPlan, ThreadSummary } from "./ipc";
@@ -8,6 +9,8 @@ export interface MultiAgentsMember {
   name: string;
   responsibility: string;
   coreKind: CoreKind;
+  /** Present for automatic selection. The concrete harness is resolved per spawn. */
+  recommendedAccounts?: RecommendedAccountPolicy;
   runtimeConfig: ThreadRuntimeConfig;
 }
 
@@ -31,11 +34,24 @@ export interface MultiAgentsTaskInput {
 }
 
 export type MultiAgentsTaskStatus = "queued" | "running" | "succeeded" | "failed" | "blocked" | "cancelled";
+export type MultiAgentsTaskBusyState = "running" | "awaiting_user" | "idle";
+export type MultiAgentsTaskDisplayStatus = MultiAgentsRun["status"] | MultiAgentsTaskStatus | "awaiting_plan";
 export interface MultiAgentsTask extends MultiAgentsTaskInput {
   status: MultiAgentsTaskStatus;
   attempt: number;
+  dispatchedAt?: number;
+  attemptStartedAt?: number;
   threadId?: string;
   runtimeAttemptId?: string;
+  /** Runtime-derived fields attached by formatRunStatus() / snapshot(), not persisted in SQLite. */
+  conversationId?: string;
+  busyState?: MultiAgentsTaskBusyState;
+  worktreePath?: string;
+  branchName?: string;
+  targetBranch?: string;
+  /** Attempt key for which the main agent explicitly set this task's status (host sync must not overwrite it). */
+  agentStatusAttempt?: string;
+  notifiedTerminalKey?: string;
   model?: Pick<ModelRef, "providerId" | "modelId" | "accountId">;
   baseCommit?: string;
   resultCommit?: string;
@@ -90,10 +106,11 @@ export interface MultiAgentsSnapshot {
 
 export const MULTI_AGENTS_CHANGED = "thread.multi_agents_updated";
 
-export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsRun["status"] | MultiAgentsTaskStatus, string> = {
+export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsTaskDisplayStatus, string> = {
   planning: "待拆分",
   running: "执行中",
   awaiting_review: "待主代理验收",
+  awaiting_plan: "等待审批",
   completed: "已验收",
   paused: "已暂停",
   stopping: "停止中",
@@ -105,48 +122,61 @@ export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsRun["status"] | Multi
   blocked: "阻塞",
 };
 
+export function isMultiAgentsMemberThread(
+  runs: readonly Pick<MultiAgentsRun, "sourceThreadId" | "tasks">[],
+  threadId: string,
+): boolean {
+  if (!threadId) return false;
+  return runs.some(
+    (run) =>
+      run.sourceThreadId !== threadId &&
+      run.tasks.some((task) => task.threadId === threadId),
+  );
+}
+
+export function collectMultiAgentsMemberThreadIds(
+  runs: readonly Pick<MultiAgentsRun, "sourceThreadId" | "tasks">[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const run of runs) {
+    for (const task of run.tasks) {
+      if (task.threadId && task.threadId !== run.sourceThreadId) {
+        ids.add(task.threadId);
+      }
+    }
+  }
+  return ids;
+}
+
 export function resolveMultiAgentsTaskDisplayStatus(
   runStatus: MultiAgentsRun["status"],
   taskStatus: MultiAgentsTaskStatus,
-): MultiAgentsRun["status"] | MultiAgentsTaskStatus {
+  busyState?: MultiAgentsTaskBusyState,
+): MultiAgentsTaskDisplayStatus {
+  if (taskStatus === "running" && busyState === "awaiting_user") return "awaiting_plan";
   return runStatus === "completed" && taskStatus === "succeeded" ? "completed" : taskStatus;
 }
 
-export function validateMultiAgentsTasks(tasks: MultiAgentsTaskInput[], config: MultiAgentsConfig): void {
-  if (!Array.isArray(tasks) || !tasks.length || tasks.length > 64) throw new Error("每次提交 1–64 个任务。");
-  const ids = new Set<string>();
-  for (const task of tasks) {
-    if (
-      task &&
-      Object.keys(task).some(
-        (key) =>
-          !["id", "memberId", "title", "instructions", "scope", "dependsOn", "acceptance"].includes(key),
-      )
-    )
-      throw new Error("任务只允许包含派发字段，不能指定会话、账号或执行状态。");
-    if (!task || !/^[a-zA-Z0-9_-]{1,80}$/.test(task.id) || ids.has(task.id))
-      throw new Error("任务 ID 必须唯一，且仅含字母、数字、横线或下划线。");
-    ids.add(task.id);
-    if (!config.members.some((member) => member.id === task.memberId))
-      throw new Error(`未知成员：${task.memberId}`);
-    for (const key of ["title", "instructions", "acceptance"] as const)
-      if (typeof task[key] !== "string" || !task[key].trim())
-        throw new Error(`任务 ${task.id} 缺少 ${key}。`);
-    for (const key of ["scope", "dependsOn"] as const)
-      if (!Array.isArray(task[key]) || task[key].some((value) => typeof value !== "string" || !value.trim()))
-        throw new Error(`任务 ${task.id} 的 ${key} 无效。`);
-  }
-  const visiting = new Set<string>(),
-    visited = new Set<string>();
-  const visit = (id: string) => {
-    if (visiting.has(id)) throw new Error("任务依赖不能成环。");
-    if (visited.has(id)) return;
-    const task = tasks.find((value) => value.id === id);
-    if (!task) throw new Error(`依赖任务不存在：${id}`);
-    visiting.add(id);
-    task.dependsOn.forEach(visit);
-    visiting.delete(id);
-    visited.add(id);
+export function summarizeMultiAgentsTasks(run: Pick<MultiAgentsRun, "status" | "tasks">): {
+  completed: number;
+  total: number;
+  cancelled: number;
+  needsAttention: boolean;
+} {
+  const activeTasks = run.tasks.filter((task) => task.status !== "cancelled");
+  const effectiveTasks = activeTasks.length > 0 ? activeTasks : run.tasks;
+  const completed = effectiveTasks.filter((task) => task.status === "succeeded").length;
+  const cancelled = run.tasks.length - activeTasks.length;
+  const needsAttention =
+    run.status !== "completed" &&
+    run.status !== "cancelled" &&
+    activeTasks.some(
+      (task) => task.status === "failed" || task.status === "blocked" || Boolean(task.error),
+    );
+  return {
+    completed,
+    total: effectiveTasks.length,
+    cancelled,
+    needsAttention,
   };
-  tasks.forEach((task) => visit(task.id));
 }

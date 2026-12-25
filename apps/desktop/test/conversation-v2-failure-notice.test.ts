@@ -241,8 +241,8 @@ test.each(["live", "historical"] as const)(
   (delivery) => {
     const { db, store, writer } = setup();
     const failure = blocked({
-      id: "cursor-model-rejected",
-      message: 'Cursor ACP session/set_model failed: ACP model id "haiku" is not in availableModels.',
+      id: "grok-model-rejected",
+      message: 'Grok ACP session/set_model failed: ACP model id "haiku" is not in availableModels.',
       metadata: { liveType: "thread.failed" },
     });
     const feed = () => store.feedWindow({ conversationId: "thread", skeleton: true });

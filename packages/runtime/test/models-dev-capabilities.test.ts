@@ -58,3 +58,71 @@ test("unresolvedModelCapabilities marks unresolved", () => {
   expect(caps.capabilitiesResolved).toBe(false);
   expect(caps.supportsImageInput).toBe(false);
 });
+
+test("lookupModelCapabilitiesInCatalog follows official, openrouter, other priority without cost", () => {
+  const catalog = parseModelsDevCatalog({
+    packyapi: {
+      id: "packyapi",
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "model-a": {
+          id: "model-a",
+          reasoning: false,
+          modalities: { input: ["text"], output: ["text"] },
+        },
+        "model-b": {
+          id: "model-b",
+          reasoning: false,
+          modalities: { input: ["text"], output: ["text"] },
+        },
+        "model-c": {
+          id: "model-c",
+          reasoning: true,
+          modalities: { input: ["text", "image"], output: ["text"] },
+        },
+      },
+    },
+    openrouter: {
+      id: "openrouter",
+      npm: "@openrouter/ai-sdk-provider",
+      models: {
+        "lab/model-a": {
+          id: "lab/model-a",
+          reasoning: false,
+          modalities: { input: ["text"], output: ["text"] },
+        },
+        "lab/model-b": {
+          id: "lab/model-b",
+          reasoning: true,
+          modalities: { input: ["text", "image"], output: ["text"] },
+        },
+      },
+    },
+    anthropic: {
+      id: "anthropic",
+      npm: "@ai-sdk/anthropic",
+      models: {
+        "model-a": {
+          id: "model-a",
+          reasoning: true,
+          modalities: { input: ["text", "image"], output: ["text"] },
+        },
+      },
+    },
+  });
+
+  expect(lookupModelCapabilitiesInCatalog(catalog, null, "model-a")).toMatchObject({
+    providerKey: "anthropic",
+    capabilities: { supportsImageInput: true, supportsReasoning: true },
+  });
+  expect(lookupModelCapabilitiesInCatalog(catalog, null, "model-b")).toMatchObject({
+    providerKey: "openrouter",
+    modelId: "lab/model-b",
+    capabilities: { supportsImageInput: true, supportsReasoning: true },
+  });
+  expect(lookupModelCapabilitiesInCatalog(catalog, null, "model-c")).toMatchObject({
+    providerKey: "packyapi",
+    modelId: "model-c",
+    capabilities: { supportsImageInput: true, supportsReasoning: true },
+  });
+});

@@ -11,11 +11,11 @@ interface DefaultAgentSettingsPanelProps {
   codexUnavailableReason?: string;
   piAvailable?: boolean;
   piUnavailableReason?: string;
-  cursorAvailable?: boolean;
-  cursorUnavailableReason?: string;
-  cursorProbeLoading?: boolean;
-  acpCursorApiKeyConfigured?: boolean;
-  onManageCursorApiKeys?: () => void;
+  grokAvailable?: boolean;
+  grokUnavailableReason?: string;
+  grokProbeLoading?: boolean;
+  acpGrokApiKeyConfigured?: boolean;
+  onManageGrokApiKeys?: () => void;
   onManageAntigravityAccounts?: () => void;
   busy?: boolean;
   onChange: (coreKind: CoreKind, acpAgentId?: AcpAgentId) => void;
@@ -45,11 +45,11 @@ export function DefaultAgentSettingsPanel({
   codexUnavailableReason,
   piAvailable = true,
   piUnavailableReason,
-  cursorAvailable = true,
-  cursorUnavailableReason,
-  cursorProbeLoading = false,
-  acpCursorApiKeyConfigured = false,
-  onManageCursorApiKeys,
+  grokAvailable = true,
+  grokUnavailableReason,
+  grokProbeLoading = false,
+  acpGrokApiKeyConfigured = false,
+  onManageGrokApiKeys,
   onManageAntigravityAccounts,
   busy,
   onChange,
@@ -76,14 +76,14 @@ export function DefaultAgentSettingsPanel({
     },
   ];
   const antigravitySelected = defaultCoreKind === "acp" && defaultAcpAgentId === "antigravity";
-  const cursorSelected = defaultCoreKind === "acp" && !antigravitySelected;
-  const cursorDescription = cursorProbeLoading
-    ? t("settings.defaultAgent.cursorProbing")
-    : !cursorAvailable && cursorUnavailableReason
-      ? cursorUnavailableReason
-      : t("settings.defaultAgent.cursorDescription");
+  const grokSelected = defaultCoreKind === "acp" && !antigravitySelected;
+  const grokDescription = grokProbeLoading
+    ? t("settings.defaultAgent.grokProbing")
+    : !grokAvailable && grokUnavailableReason
+      ? grokUnavailableReason
+      : t("settings.defaultAgent.grokDescription");
   const acpOptions = [
-    { id: "cursor" as const, label: "Grok", description: cursorDescription, selected: cursorSelected, iconSrc: "./agent-icons/grok.ico" },
+    { id: "grok" as const, label: "Grok", description: grokDescription, selected: grokSelected, iconSrc: "./agent-icons/grok.ico" },
     {
       id: "antigravity" as const,
       label: "Antigravity",
@@ -179,7 +179,7 @@ export function DefaultAgentSettingsPanel({
               <input
                 type="radio"
                 name="default-agent"
-                value={option.id === "cursor" ? "acp" : "antigravity"}
+                value={option.id === "grok" ? "acp" : "antigravity"}
                 checked={option.selected}
                 disabled={busy}
                 onChange={() => onChange("acp", option.id)}
@@ -202,22 +202,22 @@ export function DefaultAgentSettingsPanel({
           ))}
         </div>
 
-        {cursorSelected ? (
+        {grokSelected ? (
           <button
             type="button"
             className="default-agent-model-entry"
-            onClick={onManageCursorApiKeys}
+            onClick={onManageGrokApiKeys}
           >
-            {t("settings.defaultAgent.cursorApiKey")}
+            {t("settings.defaultAgent.grokApiKey")}
             {" · "}
             <span
               className={
-                acpCursorApiKeyConfigured ? "default-agent-acp-key-state is-set" : "default-agent-acp-key-state"
+                acpGrokApiKeyConfigured ? "default-agent-acp-key-state is-set" : "default-agent-acp-key-state"
               }
             >
-              {acpCursorApiKeyConfigured
-                ? t("settings.defaultAgent.cursorApiKeyConfigured")
-                : t("settings.defaultAgent.cursorApiKeyNotSet")}
+              {acpGrokApiKeyConfigured
+                ? t("settings.defaultAgent.grokApiKeyConfigured")
+                : t("settings.defaultAgent.grokApiKeyNotSet")}
             </span>
           </button>
         ) : null}

@@ -262,7 +262,7 @@ export function createAcpPermissionHandler(
     }
 
     // Integration settings (browser / computer-use) outrank session bashReviewMode
-    // for their own MCP tools — otherwise "始终允许" is ignored under Cursor ACP + 替我审批.
+    // for their own MCP tools — otherwise "始终允许" is ignored under Grok ACP + 替我审批.
     const openApprovalMode = deps.getBrowserOpenApprovalMode?.() ?? "always_allow";
     if (shouldAutoAllowAcpEcoBrowserTool({ toolName, openApprovalMode })) {
       deps.log?.("acp-permission-browser-auto-allow", {
@@ -329,8 +329,8 @@ export function createAcpPermissionHandler(
     const isExecute = acpPermissionIsExecute(request.toolCall);
 
     let reason = autoReviewReason
-      ? `${deps.agentName ?? "Cursor"} ACP 请求确认 ${toolName}（${autoReviewReason}）`
-      : `${deps.agentName ?? "Cursor"} ACP 请求确认 ${toolName}`;
+      ? `${deps.agentName ?? "Grok"} ACP 请求确认 ${toolName}（${autoReviewReason}）`
+      : `${deps.agentName ?? "Grok"} ACP 请求确认 ${toolName}`;
     let riskScore: number | undefined;
     let riskLevel: BashApprovalRequest["riskLevel"] | undefined;
     let description: string | undefined;

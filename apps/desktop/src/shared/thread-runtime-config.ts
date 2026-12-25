@@ -83,9 +83,9 @@ export interface MainAgentModelOverride {
  * missing selection is valid and a run can start with session/model fields only.
  */
 export interface ThreadRuntimeConfig {
-  /** Cursor Agent CLI model id; only used when coreKind is acp + acpAgentId cursor. */
-  cursorModelId?: string;
-  cursorAccountId?: string;
+  /** Grok Agent CLI model id; only used when coreKind is acp + acpAgentId grok. */
+  grokModelId?: string;
+  grokAccountId?: string;
   antigravityAccountId?: string;
   antigravityModelId?: string;
   antigravityThinkingLevel?: string;
@@ -281,7 +281,7 @@ export function isThreadRuntimeConfig(value: unknown): value is ThreadRuntimeCon
   if (!record.subagentEnabled || typeof record.subagentEnabled !== "object") {
     return false;
   }
-  for (const id of [record.cursorModelId, record.cursorAccountId, record.antigravityAccountId, record.antigravityModelId, record.antigravityThinkingLevel, record.antigravityLoginGeneration]) {
+  for (const id of [record.grokModelId, record.grokAccountId, record.antigravityAccountId, record.antigravityModelId, record.antigravityThinkingLevel, record.antigravityLoginGeneration]) {
     if (id !== undefined && (typeof id !== "string" || !id.trim() || id.trim().length > 256)) return false;
   }
   if (
@@ -537,11 +537,11 @@ export function normalizeThreadRuntimeConfig(config: ThreadRuntimeConfig): Threa
       ? { antigravityThinkingLevel: config.antigravityThinkingLevel.trim().slice(0, 256) }
       : {}),
     ...(config.antigravityLoginGeneration ? { antigravityLoginGeneration: config.antigravityLoginGeneration } : {}),
-    ...(typeof config.cursorAccountId === "string" && config.cursorAccountId.trim()
-      ? { cursorAccountId: config.cursorAccountId.trim().slice(0, 256) }
+    ...(typeof config.grokAccountId === "string" && config.grokAccountId.trim()
+      ? { grokAccountId: config.grokAccountId.trim().slice(0, 256) }
       : {}),
-    ...(typeof config.cursorModelId === "string" && config.cursorModelId.trim()
-      ? { cursorModelId: config.cursorModelId.trim().slice(0, 256) }
+    ...(typeof config.grokModelId === "string" && config.grokModelId.trim()
+      ? { grokModelId: config.grokModelId.trim().slice(0, 256) }
       : {}),
     ...(config.orchestrationSelection && isOrchestrationSelectionDraft(config.orchestrationSelection)
       ? { orchestrationSelection: normalizeOrchestrationSelection(config.orchestrationSelection) }
@@ -605,8 +605,8 @@ export function resolveThreadRuntimeMcpServerKeys(input: {
 }
 
 export function buildAcpThreadRuntimeConfig(input?: {
-  cursorModelId?: string;
-  cursorAccountId?: string;
+  grokModelId?: string;
+  grokAccountId?: string;
   antigravityAccountId?: string;
   antigravityModelId?: string;
   antigravityThinkingLevel?: string;
@@ -620,9 +620,9 @@ export function buildAcpThreadRuntimeConfig(input?: {
   integrationsEnabled?: IntegrationsEnabledSettings;
   skillsEnabled?: SkillsEnabledSettings;
 }): ThreadRuntimeConfig {
-  const cursorAccountId = input?.cursorAccountId?.trim().slice(0, 256);
-  const cursorModelId =
-    typeof input?.cursorModelId === "string" ? input.cursorModelId.trim().slice(0, 256) : "";
+  const grokAccountId = input?.grokAccountId?.trim().slice(0, 256);
+  const grokModelId =
+    typeof input?.grokModelId === "string" ? input.grokModelId.trim().slice(0, 256) : "";
   const auxiliaryModel = normalizeAuxiliaryModelSelection(input?.auxiliaryModel);
   const approvalModel = normalizeApprovalModelSelection(input?.approvalModel);
   const visionModel = normalizeVisionModelSelection(input?.visionModel);
@@ -630,8 +630,8 @@ export function buildAcpThreadRuntimeConfig(input?: {
   const integrationsEnabled = normalizeIntegrationsEnabled(input?.integrationsEnabled);
   const skillsEnabled = normalizeSkillsEnabled(input?.skillsEnabled);
   return {
-    ...(cursorModelId ? { cursorModelId } : {}),
-    ...(cursorAccountId ? { cursorAccountId } : {}),
+    ...(grokModelId ? { grokModelId } : {}),
+    ...(grokAccountId ? { grokAccountId } : {}),
     ...(input?.antigravityAccountId ? { antigravityAccountId: input.antigravityAccountId } : {}),
     ...(input?.antigravityModelId ? { antigravityModelId: input.antigravityModelId } : {}),
     ...(input?.antigravityModelId && input.antigravityThinkingLevel ? { antigravityThinkingLevel: input.antigravityThinkingLevel } : {}),
@@ -647,12 +647,12 @@ export function buildAcpThreadRuntimeConfig(input?: {
   };
 }
 
-export function resolveAcpCursorModelIdForSend(input: {
-  runtimeConfig?: Pick<ThreadRuntimeConfig, "cursorModelId"> | null;
+export function resolveAcpGrokModelIdForSend(input: {
+  runtimeConfig?: Pick<ThreadRuntimeConfig, "grokModelId"> | null;
   workflowDefault?: string;
 }): string | undefined {
   if (input.runtimeConfig) {
-    const selected = input.runtimeConfig.cursorModelId?.trim();
+    const selected = input.runtimeConfig.grokModelId?.trim();
     return selected || undefined;
   }
   const fallback = input.workflowDefault?.trim();
@@ -675,8 +675,8 @@ export function buildThreadRuntimeConfigFromDefaults(input: {
   const integrationsEnabled = normalizeIntegrationsEnabled(input.workflowDefaults.integrationsEnabled);
   const base: ThreadRuntimeConfig = {
     ...materialized,
-    ...(input.workflowDefaults.acpCursorModelId
-      ? { cursorModelId: input.workflowDefaults.acpCursorModelId }
+    ...(input.workflowDefaults.acpGrokModelId
+      ? { grokModelId: input.workflowDefaults.acpGrokModelId }
       : {}),
     ...(input.workflowDefaults.defaultAuxiliaryModel
       ? { auxiliaryModel: input.workflowDefaults.defaultAuxiliaryModel }

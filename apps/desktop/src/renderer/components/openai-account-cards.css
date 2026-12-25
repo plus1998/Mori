@@ -1,4 +1,4 @@
-/* Login cards are list surfaces. Keep these overrides scoped: Cursor cards share
+/* Login cards are list surfaces. Keep these overrides scoped: Grok cards share
    some older class names, and status menus must remain visible outside a card. */
 .codex-accounts-panel {
   container-name: login-accounts;
@@ -274,6 +274,216 @@
 
 .account-list-filter-controls .codex-accounts-search {
   width: 100%;
+}
+
+.codex-desktop-sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-main);
+}
+
+.codex-desktop-sync-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.codex-desktop-sync-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.codex-desktop-sync-title > svg {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.codex-desktop-sync-warning {
+  margin: 2px 0 0;
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.codex-desktop-sync-error {
+  margin: 2px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.codex-desktop-external-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.codex-desktop-external-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.codex-desktop-inline-action {
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+  border-radius: 7px;
+}
+
+.codex-desktop-sync-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.codex-desktop-sync-select {
+  min-width: 210px;
+  max-width: 280px;
+  min-height: 33px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.codex-desktop-restart-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 33px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.codex-desktop-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: var(--eco-modal-z-index, 2147483647);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--popover-bg);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-menu);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.codex-desktop-toast.is-error {
+  border-color: var(--danger);
+}
+
+.codex-desktop-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.codex-desktop-toast-message {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.codex-desktop-toast.is-error .codex-desktop-toast-message {
+  color: var(--danger);
+}
+
+.codex-desktop-toast-detail {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.codex-desktop-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.codex-desktop-toast-restart {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--text-primary);
+  color: var(--bg-main);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 150ms ease;
+}
+
+.codex-desktop-toast-restart:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.codex-desktop-toast-restart:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.codex-desktop-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.codex-desktop-toast-close:hover {
+  background: var(--nav-hover);
+  color: var(--text-primary);
+}
+
+@container login-accounts (max-width: 560px) {
+  .codex-desktop-sync-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .codex-desktop-sync-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .codex-desktop-sync-select {
+    flex: 1 1 180px;
+    max-width: none;
+  }
 }
 
 @container login-accounts (max-width: 340px) {

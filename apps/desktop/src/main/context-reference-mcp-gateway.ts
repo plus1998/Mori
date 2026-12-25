@@ -6,6 +6,17 @@ import { CONTEXT_MCP_SERVER, CONTEXT_REFERENCE_PROMPT } from "../shared/composer
 import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser-mcp-auth";
 import type { ComposerReferenceService } from "./composer-reference-service";
 import type { MultiAgentsService } from "./multi-agents-service";
+import type {
+  SessionListConversationsArgs,
+  SessionMessageBus,
+  SessionSendMessageArgs,
+  SessionSpawnConversationArgs,
+} from "./session-message-bus";
+import {
+  type ListSessionMessagesQuery,
+  type SessionMessageDirection,
+  toPublicSessionMessageRecord,
+} from "./session-message-store";
 import { PROJECT_TODO_STATUSES } from "../shared/project-todos";
 import { buildEcoHttpInjection } from "./mcp-http-descriptor";
 import {
@@ -35,20 +46,38 @@ export const contextReferenceTools = [
     action:{type:"string",enum:["create","list","stop"]}, path:string, channel:{type:"string",enum:["lan","tailscale","supabase"]},
     seconds:{type:"integer",enum:[600,3600,86400,604800]}, id:string, host:string,
   }, ["action"],false),
-  tool("multi_agents_start", "Start collaboration in Agent mode using the exact saved configuration explicitly @Multi-Agents-referenced by the user. Pass configId and requestId from the reference. No approved plan is required. Returns the fixed roster and dispatch/acceptance instructions. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
-  tool("multi_agents_status", "Read the current Multi-Agents run, or the specified runId, including its members, tasks, results and worktree integration status. Main conversation only.", { runId: string }, []),
-  tool("multi_agents_stop", "Main conversation only: stop the specified independent-session Multi-Agents run without interrupting this conversation. Use the runId from start or status. Discards queued tasks and requests cancellation of active members. Returns stopping until cancellation is confirmed; check status or retry the same stop if it reports a failure. Preserves worktrees and results. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
-  tool("multi_agents_submit_tasks", "Dispatch the current Multi-Agents request or approved plan as structured tasks to configured independent member conversations. Host enforces member identity, concurrency, dependency DAG and isolated worktrees. End your turn after submission; the host delivers results as a follow-up.", {
-    tasks: { type: "array", minItems: 1, maxItems: 64, items: { type: "object", additionalProperties: false, required: ["id", "memberId", "title", "instructions", "scope", "dependsOn", "acceptance"], properties: {
-      id: string, memberId: string, title: string, instructions: string, acceptance: string,
-      scope: { type: "array", items: string }, dependsOn: { type: "array", items: string },
-    } } },
-  }, ["tasks"], false),
-  tool("multi_agents_report", "Member conversation only: report actual changes, tests and unresolved issues for your own task, then end your turn. The host verifies turn completion before collecting worktree changes.", { result: string }, ["result"], false),
-  tool("multi_agents_retry", "Main conversation only: return one task to the same member conversation with concrete rework instructions.", { taskId: string, instructions: string }, ["taskId", "instructions"], false),
-  tool("multi_agents_integrate", "Main conversation only: apply a completed member's changes into the main working directory, in dependency order. Fails without applying changes when a patch conflicts. Review and test after integration.", { taskId: string }, ["taskId"], false),
-  tool("multi_agents_resolve_integration", "Main conversation only: after an integration conflict, manually inspect and resolve the member changes in your working directory, then record concrete review/test evidence here. Host snapshots the actual resolved workspace; it does not apply or silently skip the conflicting patch.", { taskId: string, review: string }, ["taskId", "review"], false),
-  tool("multi_agents_accept", "Main conversation only: mark Multi-Agents complete after actual code review and testing. Independent tasks must all have succeeded and been integrated. Supply concrete acceptance evidence.", { review: string }, ["review"], false),
+  tool("multi_agents_start", "Activate the exact saved team configuration explicitly @Multi-Agents-referenced by the user in Agent mode. Pass configId and requestId from the reference. No approved plan is required. Returns the member roster, maxConcurrency and free-collaboration instructions; then use spawn_conversation (with memberId) and send_conversation_message freely. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
+  tool("multi_agents_status", "Read the current Multi-Agents collaboration run (or specified runId), including configured members and spawned member sessions with live busyState, worktreePath and branchName. Main conversation only.", { runId: string }, []),
+  tool(
+    "multi_agents_update",
+    "Main conversation only: maintain the Multi-Agents collaboration state owned by the main agent. Update run status (running, awaiting_review, completed, paused, cancelled), review summary, status message, and/or individual task statuses/results/errors (matched by taskId or conversationId). Use this to mark superseded failed tasks cancelled after re-dispatching and to mark the run completed after verification — never call multi_agents_stop for a completed run.",
+    {
+      runId: string,
+      status: { type: "string", enum: ["running", "awaiting_review", "completed", "paused", "cancelled"] },
+      review: { type: "string" },
+      message: { type: "string" },
+      tasks: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            taskId: string,
+            conversationId: string,
+            status: { type: "string", enum: ["queued", "running", "succeeded", "failed", "blocked", "cancelled"] },
+            title: string,
+            result: { type: "string" },
+            error: { type: "string" },
+            resultCommit: string,
+            integratedCommit: string,
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    [],
+    false,
+  ),
+  tool("multi_agents_stop", "Main conversation only: abort/cancel an active independent-session Multi-Agents collaboration without interrupting this conversation. Only use when cancelling an unwanted or stuck collaboration (use multi_agents_update with status 'completed' when finishing normally). Requests cancellation of active member sessions and preserves worktrees and git commits. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
   tool(
     "list_todos",
     "List user-owned project todos in the authenticated conversation's project, separate from internal Agent plans. Returns todoId, revision, status, text preview and imageCount. Supports status/query filters and pagination.",
@@ -120,6 +149,62 @@ export const contextReferenceTools = [
     "Page through tool input/output summaries for a runId from read_conversation. Bodies are bounded by the transcript store; returned summaries are not a promise of complete raw tool output.",
     { conversationId: string, runId: string, cursor: string, limit },
     ["conversationId", "runId"],
+  ),
+  tool(
+    "list_conversations",
+    "List local Mori conversations across projects with live busyState (idle/running/awaiting_user), mute state, and circuit-breaker status. Returns { currentConversationId, items, hasMore, nextCursor? }. Excludes the current conversation by default unless includeCurrent=true. Supports filtering by query, project, workspacePath, status, includeMuted, limit, and cursor.",
+    {
+      query: { type: "string" },
+      project: { type: "string" },
+      workspacePath: { type: "string" },
+      status: { type: "string", enum: ["idle", "running", "awaiting_user"] },
+      includeCurrent: { type: "boolean" },
+      includeMuted: { type: "boolean" },
+      limit: { type: "integer", minimum: 1, maximum: 200 },
+      cursor: { type: "string", minLength: 1 },
+    },
+    [],
+    true,
+  ),
+  tool(
+    "spawn_conversation",
+    "Spawn a new independent Mori conversation. By default inherits the caller's workspacePath, coreKind, and permission configuration (cannot escalate permissions). When collaborating under an active Multi-Agents run, pass memberId from the roster to apply that member's configured Harness, model and account (the same memberId can be spawned multiple times concurrently up to maxConcurrency). Pass useWorktree=true for an isolated standard git worktree branch. Returns conversationId, title, workspacePath, status, startedMessageId, and optional member/worktree metadata.",
+    {
+      prompt: { type: "string", minLength: 1, maxLength: 64000 },
+      title: { type: "string", minLength: 1, maxLength: 200 },
+      memberId: { type: "string", minLength: 1, maxLength: 200 },
+      workspacePath: { type: "string", minLength: 1, maxLength: 4096 },
+      coreKind: { type: "string", minLength: 1, maxLength: 64 },
+      useWorktree: { type: "boolean" },
+    },
+    ["prompt"],
+    false,
+  ),
+  tool(
+    "send_conversation_message",
+    "Send a cross-project message from the authenticated conversation to another conversation. Sender identity is enforced by the host. delivery is required: steer (nudge active turn or start idle turn, with short-window coalescing when busy), queue (enqueue for next turn), or log_only (persist without waking target). Returns honest delivery status, including blocked_muted, blocked_circuit_open, or failed when applicable.",
+    {
+      toConversationId: { type: "string", minLength: 1, maxLength: 200 },
+      content: { type: "string", minLength: 1, maxLength: 64000 },
+      delivery: { type: "string", enum: ["steer", "queue", "log_only"] },
+      replyTo: { type: "string", minLength: 1, maxLength: 200 },
+      meta: { type: "object", additionalProperties: true },
+    },
+    ["toConversationId", "content", "delivery"],
+    false,
+  ),
+  tool(
+    "list_conversation_messages",
+    "List cross-session message records involving the authenticated conversation, newest first, with cursor pagination. Filter by direction (inbox/outbox/all), peerConversationId, messageId, or beforeCursor.",
+    {
+      direction: { type: "string", enum: ["inbox", "outbox", "all"] },
+      peerConversationId: { type: "string", minLength: 1, maxLength: 200 },
+      messageId: { type: "string", minLength: 1, maxLength: 200 },
+      beforeCursor: { type: "string", minLength: 1 },
+      limit: { type: "integer", minimum: 1, maximum: 200 },
+    },
+    [],
+    true,
   ),
   tool(
     "read_browser_selection",
@@ -260,6 +345,168 @@ const OPERATOR_BRIDGE_TOOL_NAMES = new Set([
   "doc_write",
 ]);
 
+const SESSION_MESSAGING_TOOL_NAMES = new Set([
+  "list_conversations",
+  "spawn_conversation",
+  "send_conversation_message",
+  "list_conversation_messages",
+]);
+
+const SESSION_MESSAGE_DELIVERIES = new Set(["steer", "queue", "log_only"]);
+const SESSION_MESSAGE_DIRECTIONS = new Set(["inbox", "outbox", "all"]);
+const SESSION_CONVERSATION_STATUSES = new Set(["idle", "running", "awaiting_user"]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readOptionalString(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error(`${key} 必须是字符串。`);
+  return value;
+}
+
+function readOptionalNonEmptyString(
+  args: Record<string, unknown>,
+  key: string,
+  maxLength?: number,
+): string | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${key} 必须是非空字符串。`);
+  if (maxLength !== undefined && value.length > maxLength) {
+    throw new Error(`${key} 长度超出上限（最大 ${maxLength} 字符）。`);
+  }
+  return value;
+}
+
+function readRequiredNonEmptyString(
+  args: Record<string, unknown>,
+  key: string,
+  maxLength: number,
+): string {
+  const value = args[key];
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${key} 必须是非空字符串。`);
+  if (value.length > maxLength) {
+    throw new Error(`${key} 长度超出上限（最大 ${maxLength} 字符）。`);
+  }
+  return value;
+}
+
+function readOptionalBoolean(args: Record<string, unknown>, key: string): boolean | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") throw new Error(`${key} 必须是布尔值。`);
+  return value;
+}
+
+function readOptionalInt(
+  args: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${key} 必须是 ${min}..${max} 的整数。`);
+  }
+  return value;
+}
+
+function parseListConversationsArgs(args: Record<string, unknown>): SessionListConversationsArgs {
+  const query = readOptionalString(args, "query");
+  const project = readOptionalString(args, "project");
+  const workspacePath = readOptionalString(args, "workspacePath");
+  const status = args.status;
+  if (status !== undefined && (typeof status !== "string" || !SESSION_CONVERSATION_STATUSES.has(status))) {
+    throw new Error("status 必须是 idle、running 或 awaiting_user。");
+  }
+  const includeCurrent = readOptionalBoolean(args, "includeCurrent");
+  const includeMuted = readOptionalBoolean(args, "includeMuted");
+  const parsedLimit = readOptionalInt(args, "limit", 1, 200);
+  const cursor = readOptionalNonEmptyString(args, "cursor");
+  return {
+    ...(query !== undefined ? { query } : {}),
+    ...(project !== undefined ? { project } : {}),
+    ...(workspacePath !== undefined ? { workspacePath } : {}),
+    ...(status !== undefined ? { status: status as "idle" | "running" | "awaiting_user" } : {}),
+    ...(includeCurrent !== undefined ? { includeCurrent } : {}),
+    ...(includeMuted !== undefined ? { includeMuted } : {}),
+    ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
+    ...(cursor !== undefined ? { cursor } : {}),
+  };
+}
+
+function parseSpawnConversationArgs(args: Record<string, unknown>): SessionSpawnConversationArgs {
+  const prompt = readRequiredNonEmptyString(args, "prompt", 64000);
+  const title = readOptionalNonEmptyString(args, "title", 200);
+  const memberId = readOptionalNonEmptyString(args, "memberId", 200);
+  const workspacePath = readOptionalNonEmptyString(args, "workspacePath", 4096);
+  const coreKind = readOptionalNonEmptyString(args, "coreKind", 64);
+  const useWorktree = readOptionalBoolean(args, "useWorktree");
+  return {
+    prompt,
+    ...(title !== undefined ? { title } : {}),
+    ...(memberId !== undefined ? { memberId } : {}),
+    ...(workspacePath !== undefined ? { workspacePath } : {}),
+    ...(coreKind !== undefined ? { coreKind } : {}),
+    ...(useWorktree !== undefined ? { useWorktree } : {}),
+  };
+}
+
+function parseSendConversationMessageArgs(args: Record<string, unknown>): SessionSendMessageArgs {
+  const toConversationId = readRequiredNonEmptyString(args, "toConversationId", 200);
+  const content = readRequiredNonEmptyString(args, "content", 64000);
+  const delivery = args.delivery;
+  if (typeof delivery !== "string" || !SESSION_MESSAGE_DELIVERIES.has(delivery)) {
+    throw new Error("delivery 必须是 steer、queue 或 log_only。");
+  }
+  const replyTo = readOptionalNonEmptyString(args, "replyTo", 200);
+  const meta = args.meta;
+  if (meta !== undefined && !isPlainRecord(meta)) {
+    throw new Error("meta 必须是普通对象。");
+  }
+  return {
+    toConversationId,
+    content,
+    delivery: delivery as SessionSendMessageArgs["delivery"],
+    ...(replyTo !== undefined ? { replyTo } : {}),
+    ...(meta !== undefined ? { meta } : {}),
+  };
+}
+
+function parseListConversationMessagesArgs(
+  args: Record<string, unknown>,
+): Omit<ListSessionMessagesQuery, "threadId"> {
+  const direction = args.direction;
+  if (
+    direction !== undefined &&
+    (typeof direction !== "string" || !SESSION_MESSAGE_DIRECTIONS.has(direction))
+  ) {
+    throw new Error("direction 必须是 inbox、outbox 或 all。");
+  }
+  const peerConversationId = readOptionalNonEmptyString(args, "peerConversationId", 200);
+  const messageId = readOptionalNonEmptyString(args, "messageId", 200);
+  const beforeCursor = readOptionalNonEmptyString(args, "beforeCursor");
+  const parsedLimit = readOptionalInt(args, "limit", 1, 200);
+  return {
+    ...(direction !== undefined ? { direction: direction as SessionMessageDirection } : {}),
+    ...(peerConversationId !== undefined ? { peerConversationId } : {}),
+    ...(messageId !== undefined ? { messageId } : {}),
+    ...(beforeCursor !== undefined ? { beforeCursor } : {}),
+    ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
+  };
+}
+
+export type SessionMessagingMcpHandler = Pick<
+  SessionMessageBus,
+  "listConversations" | "listConversationsPage" | "spawnConversation" | "sendMessage" | "listMessages"
+>;
+
 export type OperatorContextBridgeHandler = (input: {
   threadId: string;
   name: string;
@@ -273,7 +520,14 @@ export class ContextReferenceMcpGateway {
   private starting: Promise<void> | undefined;
   fileShare?: (threadId:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<unknown>;
   private operatorBridge: OperatorContextBridgeHandler | undefined;
-  constructor(private readonly service: ComposerReferenceService, private readonly multiAgents?: MultiAgentsService) {}
+  constructor(
+    private readonly service: ComposerReferenceService,
+    private readonly multiAgents?: MultiAgentsService,
+    private sessionMessaging?: SessionMessagingMcpHandler,
+  ) {}
+  setSessionMessaging(handler: SessionMessagingMcpHandler | undefined): void {
+    this.sessionMessaging = handler;
+  }
   setOperatorBridge(handler: OperatorContextBridgeHandler | undefined): void {
     this.operatorBridge = handler;
   }
@@ -337,6 +591,46 @@ export class ContextReferenceMcpGateway {
                 if (!this.operatorBridge) throw new Error("IM 接线员双向桥接尚未初始化。");
                 const result = await this.operatorBridge({ threadId, name, args });
                 return { content: [{ type: "text", text: JSON.stringify(result) }] };
+              }
+              if (SESSION_MESSAGING_TOOL_NAMES.has(name)) {
+                if (!this.sessionMessaging) throw new Error("跨会话消息服务尚未初始化。");
+                if (name === "list_conversations") {
+                  const result = await this.sessionMessaging.listConversationsPage(
+                    threadId,
+                    parseListConversationsArgs(args),
+                  );
+                  return { content: [{ type: "text", text: JSON.stringify(result) }] };
+                }
+                if (name === "spawn_conversation") {
+                  const result = await this.sessionMessaging.spawnConversation(
+                    threadId,
+                    parseSpawnConversationArgs(args),
+                  );
+                  return { content: [{ type: "text", text: JSON.stringify(result) }] };
+                }
+                if (name === "send_conversation_message") {
+                  const result = await this.sessionMessaging.sendMessage(
+                    threadId,
+                    parseSendConversationMessageArgs(args),
+                  );
+                  return { content: [{ type: "text", text: JSON.stringify(result) }] };
+                }
+                const page = this.sessionMessaging.listMessages(
+                  threadId,
+                  parseListConversationMessagesArgs(args),
+                );
+                return {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        items: page.items.map(toPublicSessionMessageRecord),
+                        hasMore: page.hasMore,
+                        ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
+                      }),
+                    },
+                  ],
+                };
               }
               if (name === "browser_reference")
                 return (await this.service.browserTool(threadId, args, signal)) as McpToolCallResult;

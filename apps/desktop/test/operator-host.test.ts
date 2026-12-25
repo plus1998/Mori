@@ -8,6 +8,7 @@ import type {
   InboundMessageDetail,
   MemberSyncResult,
   NormalizedInboundMessage,
+  OutboundSendOptions,
 } from "../src/shared/im-channel";
 import {
   DEFAULT_FEISHU_CHANNEL_CONFIG,
@@ -118,7 +119,9 @@ class FakeFeishuAdapter implements IMChannelAdapter {
     this.reactions.push({ messageId, emoji });
   }
 
-  async sendText(address: ChannelAddress, text: string): Promise<{ messageId: string }> {
+  lastOptions?: OutboundSendOptions | undefined;
+  async sendText(address: ChannelAddress, text: string, options?: OutboundSendOptions): Promise<{ messageId: string }> {
+    this.lastOptions = options;
     this.sentTexts.push({ address, text });
     return { messageId: `om_reply_${this.sentTexts.length}` };
   }
@@ -248,7 +251,7 @@ describe("OperatorHost", () => {
       const channelId = DEFAULT_FEISHU_CHANNEL_ID;
       await host.saveFeishuChannel({
         config: { appId: "cli_group", processingMode: "active", groupScopeMode: "allowlist",
-          allowedChatIds: ["oc_test_group_1"], groupRequireMention: true },
+          allowedChatIds: ["oc_test_group_1"], groupRequireMention: false },
         appSecret: "test",
       });
       host.publishPolicy({ bundle: {
@@ -263,8 +266,8 @@ describe("OperatorHost", () => {
         return { messageId: "om_alert" };
       };
       expect(host.getSnapshot().externalChatModel).toEqual({ modelId: "active" });
-      const receive = async (id: string, text: string) => {
-        await host.handleInboundMessage(makeInbound({ platformEventId: id, senderPlatformId: "ou_li", text }));
+      const receive = async (id: string, text: string, mentionedBot = true) => {
+        await host.handleInboundMessage(makeInbound({ platformEventId: id, senderPlatformId: "ou_li", text, mentionedBot }));
         const batchId = host.store.findInboundEventByPlatformMessageId(channelId, "om_" + id)!.batchId!;
         for (let i = 0; i < 100; i++) {
           if (host.store.listTraceSteps(batchId).some(step => step.stage === "gate2_operator"))
@@ -276,6 +279,35 @@ describe("OperatorHost", () => {
       expect((await receive("question", "怎么处理图片上传失败？")).status).toBe("replied");
       expect(adapter.sentTexts.at(-1)?.text).toBe(response);
       expect(alerts).toHaveLength(0);
+      const downloads: string[] = [];
+      const bytes = Buffer.from("89504e470d0a1a0a", "hex");
+      (adapter as IMChannelAdapter).downloadInboundImage = async (id, key) => {
+        downloads.push(id + "/" + key);
+        return { bytes };
+      };
+      const sendPhoto = async (id: string, senderPlatformId: string) => {
+        await host.handleInboundMessage(makeInbound({
+          platformEventId: id, senderPlatformId, text: "", mentionedBot: false,
+          attachments: [{ kind: "image", platformFileKey: "photo" }],
+        }));
+      };
+      await sendPhoto("screen", "ou_li");
+      expect(adapter.sentTexts).toHaveLength(1);
+      response = "图中发通知的是产出系统机器人。";
+      expect((await receive("who", "这谁", false)).status).toBe("replied");
+      expect(downloads).toEqual(["om_screen/photo"]);
+      expect(request).toContain(bytes.toString("base64"));
+      expect(request).toContain("这谁");
+      await sendPhoto("other", "ou_other");
+      await receive("who2", "这谁", false);
+      expect(downloads).toHaveLength(1);
+      expect(request).not.toContain(bytes.toString("base64"));
+      await sendPhoto("missing", "ou_li");
+      (adapter as IMChannelAdapter).downloadInboundImage = async () => { throw new Error("private error"); };
+      request = "";
+      await receive("unreadable", "这谁", false);
+      expect(request).toBe("");
+      expect(adapter.sentTexts.at(-1)?.text).toContain("没能读取");
       response = "OWNER_CONFIRM: 重发账单截图";
       expect((await receive("short", "1")).status).toBe("awaiting_owner");
       expect(request).toContain("好了告诉我");
@@ -1372,6 +1404,19 @@ describe("OperatorHost", () => {
           },
         ],
       });
+      fakeAdapter!.inboundMessagesToReturn.set("om_parent_file", {
+        messageId: "om_parent_file",
+        messageType: "file",
+        text: "",
+        attachments: [
+          {
+            kind: "file",
+            platformMessageId: "om_parent_file",
+            platformFileKey: "file_v3_quoted_1",
+            fileName: "预算表.xlsx",
+          },
+        ],
+      });
       fakeAdapter!.inboundMessagesToReturn.set(
         "om_parent_denied",
         new Error("飞书应用缺少消息权限（im:message）"),
@@ -1394,7 +1439,18 @@ describe("OperatorHost", () => {
         }),
       );
 
-      // 2. Quote lookup failure is recorded honestly in rawMeta instead of silently dropped
+      // 2. Quoted reply to a file message inherits the parent's file attachment and counts quotedFileCount
+      await fakeAdapter!.handlers!.onMessage(
+        makeInbound({
+          platformEventId: "ev_quote_file",
+          platformMessageId: "om_reply_file",
+          text: "总结下这个表",
+          mentionedBot: true,
+          rawMeta: { messageType: "text", parentId: "om_parent_file" },
+        }),
+      );
+
+      // 3. Quote lookup failure is recorded honestly in rawMeta instead of silently dropped
       await fakeAdapter!.handlers!.onMessage(
         makeInbound({
           platformEventId: "ev_quote_fail",
@@ -1406,10 +1462,10 @@ describe("OperatorHost", () => {
       );
 
       expect(fakeAdapter!.reactions.map(r => r.messageId)).toEqual([
-        "om_reply_with_mention", "om_reply_quote_fail",
+        "om_reply_with_mention", "om_reply_file", "om_reply_quote_fail",
       ]);
-      expect(fakeAdapter!.messageReads).toEqual(["om_parent_photo", "om_parent_denied"]);
-      expect(dispatched.length).toBe(2);
+      expect(fakeAdapter!.messageReads).toEqual(["om_parent_photo", "om_parent_file", "om_parent_denied"]);
+      expect(dispatched.length).toBe(3);
       expect(dispatched[0]?.attachments).toEqual([
         {
           kind: "image",
@@ -1419,8 +1475,17 @@ describe("OperatorHost", () => {
       ]);
       expect(dispatched[0]?.rawMeta.quotedMessageId).toBe("om_parent_photo");
       expect(dispatched[0]?.rawMeta.quotedImageCount).toBe(1);
-      expect(dispatched[1]?.attachments).toEqual([]);
-      expect(String(dispatched[1]?.rawMeta.quotedReadError)).toContain("im:message");
+      expect(dispatched[1]?.attachments).toEqual([
+        {
+          kind: "file",
+          platformMessageId: "om_parent_file",
+          platformFileKey: "file_v3_quoted_1",
+          fileName: "预算表.xlsx",
+        },
+      ]);
+      expect(dispatched[1]?.rawMeta.quotedFileCount).toBe(1);
+      expect(dispatched[2]?.attachments).toEqual([]);
+      expect(String(dispatched[2]?.rawMeta.quotedReadError)).toContain("im:message");
     } finally {
       await host.close();
     }
@@ -1919,4 +1984,375 @@ describe("OperatorHost", () => {
       await host.close();
     }
   });
+});
+
+test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的上下文", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { AssistantSdkSession } = await import("../src/main/mori-assistant-sdk");
+  const { DEFAULT_MORI_ASSISTANT_SETTINGS } = await import("../src/shared/mori-assistant");
+  const root = mkdtempSync("/tmp/mori-colleague-");
+  const requests: { messages: { role: string; content: unknown }[]; tools: { function: { name: string } }[] }[] = [];
+  let invoke: { name: string; arguments: string } | undefined;
+  let duringModel: (() => Promise<void>) | undefined;
+  let receivedPath = "";
+  let dispatched = 0;
+  let confirmation = "";
+  const ownerRuns: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      receivedPath = new URL(req.url).pathname;
+      const body = await req.json() as typeof requests[number];
+      requests.push(body);
+      const call = invoke;
+      invoke = undefined;
+      const during = duringModel;
+      duringModel = undefined;
+      await during?.();
+      const delta = call ? { role: "assistant", tool_calls: [{ index: 0, id: "call_" + requests.length,
+        type: "function", function: call }] } : { role: "assistant", content: confirmation || "模型回复" + requests.length };
+      const payload = { id: "reply", model: "mock", object: "chat.completion.chunk",
+        created: 1, choices: [{ index: 0, delta, finish_reason: call ? "tool_calls" : "stop" }] };
+      return new Response("data: " + JSON.stringify(payload) + "\n\ndata: [DONE]\n\n",
+        { headers: { "Content-Type": "text/event-stream" } });
+    },
+  });
+  let adapter!: FakeFeishuAdapter;
+  const channelId = DEFAULT_FEISHU_CHANNEL_ID;
+  const start = async () => {
+    const host = new OperatorHost({
+      dataDir: root, dbPath: root + "/store.sqlite", secretCodec: createTestSecretCodec(),
+      colleagueHome: root + "/sessions",
+      prepareColleagueSession: async () => ({
+        settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent: "pi", model: "mock", modelSource: "custom", providerId: "local" },
+        binding: "pi-test", current: () => true,
+        create: async (host, home, captured) => new AssistantSdkSession(host, "pi", home, {
+          providerId: "local", gatewayBaseUrl: "http://127.0.0.1:" + server.port + "/v1",
+          apiCompat: "openai_chat_completions",
+        }, captured),
+      }),
+      desktopProjects: () => [{ path: root, name: "Test" }], broadcastChanged: () => {},
+      runOwnerOperator: async ({ batch, message, singleApprovalId }) => {
+        ownerRuns.push(singleApprovalId + ":" + batch.combinedText);
+        await host.registry.sendText(message.address, "已回复原会话");
+        return "完成";
+      },
+      projectDispatch: {
+        startProjectThread: async () => {
+          dispatched++;
+          return { threadId: "thr_approved", title: "检查", status: "running" };
+        },
+        getThreadSnapshot: () => undefined,
+      },
+      createFeishuAdapter: cfg => (adapter = new FakeFeishuAdapter(cfg)),
+      getRoutingMode: () => "direct", resolveTriageModelRoute: testJevRoute,
+    });
+    await host.initialize();
+    host.saveProjectProfile({ projectPath: root, displayName: "Test", enabledForOperator: true });
+    await host.saveFeishuChannel({
+      config: { appId: "cli_test", processingMode: "active", groupScopeMode: "allowlist",
+        allowedChatIds: ["oc_test_group_1"], groupRequireMention: false, directMessageMode: "all" }, appSecret: "test",
+    });
+    host.publishPolicy({ bundle: { ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+      flowControl: { ...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl, debounceWindowMs: 0, nonOwnerRpmLimit: 60 } } });
+    await host.toggleChannel({ channelId, enabled: true });
+    host.bindOwnerIdentity({ channelId, platformUserId: "ou_owner_001" });
+    return host;
+  };
+  let host = await start();
+  const ask = async (id: string, senderPlatformId: string, text: string, address?: ChannelAddress) => {
+    await host.handleInboundMessage(makeInbound({ platformEventId: id, senderPlatformId, text, ...(address && { address }) }));
+    const batch = host.store.findInboundEventByPlatformMessageId(channelId, "om_" + id)!.batchId!;
+    for (let i = 0; i < 1000; i++) {
+      const result = host.store.getMessageBatch(batch);
+      if (result?.status === "failed") throw new Error(result.error);
+      if (result?.status === "replied" || result?.status === "awaiting_owner") return;
+      await Bun.sleep(10);
+    }
+    throw new Error("会话未完成");
+  };
+  try {
+    const member = host.store.resolveOrCreatePrincipalForInbound(channelId, "feishu", "ou_li");
+    host.store.updatePrincipal({ id: member.id, role: "colleague" });
+    await ask("first", "ou_li", "帮我查一下");
+    expect(receivedPath).toBe("/v1/chat/completions");
+    expect(requests[0]!.tools.map((t) => t.function.name).sort()).toEqual(
+      ["download_file", "read_image", "request_change", "request_investigation", "search_chat", "search_knowledge", "search_memory"]);
+    await host.close();
+    host = await start();
+    await ask("next", "ou_li", "继续");
+    expect(requests[1]!.messages.some((m) => m.role === "assistant")).toBe(true);
+    await ask("other", "ou_wu", "你好");
+    expect(requests[2]!.tools.some(t => t.function.name.startsWith("request_"))).toBe(false);
+    expect(requests[2]!.messages.some((m) => m.role === "assistant")).toBe(false);
+    invoke = { name: "search_chat", arguments: JSON.stringify({ query: "查一下" }) };
+    await ask("lookup", "ou_li", "昨天说什么了");
+    expect(JSON.stringify(requests.at(-1)!.messages.filter(m => m.role === "tool"))).toContain("帮我查一下");
+    const sent = adapter.sentTexts.length;
+    duringModel = async () => {
+      await host.handleInboundMessage(makeInbound({ senderPlatformId: "ou_li", platformEventId: "extra", text: "补充现象" }));
+    };
+    await ask("question", "ou_li", "这是怎么回事");
+    expect(adapter.sentTexts).toHaveLength(sent + 1);
+    expect(JSON.stringify(requests.at(-1)!.messages.at(-1))).toContain("补充现象");
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    (adapter as IMChannelAdapter).downloadInboundImage = async () => ({ bytes });
+    await host.handleInboundMessage(makeInbound({ platformEventId: "photo", senderPlatformId: "ou_li",
+      mentionedBot: false, text: "", attachments: [{ kind: "image", platformFileKey: "img" }] }));
+    await ask("who", "ou_li", "发通知的哪位");
+    expect(JSON.stringify(requests.at(-1)!.messages.at(-1))).toContain(bytes.toString("base64"));
+    invoke = { name: "request_investigation", arguments: JSON.stringify({ scope: "只读检查异常通知来源" }) };
+    await ask("project", "ou_li", "请核对代码");
+    const card = host.store.listRequestCards()[0]!;
+    expect(card.mode).toBe("readonly");
+    expect(card.rawMessage).toContain("只读检查异常通知来源");
+    expect(card.status).toBe("pending_owner");
+    expect(dispatched).toBe(0);
+    expect(adapter.lastOptions?.mentions).toMatchObject([{ platformUserId: "ou_owner_001" }]);
+    expect(adapter.sentTexts.at(-1)?.text).toContain("只读检查异常通知来源");
+    expect(adapter.sentTexts.at(-1)?.text).toContain("仅限本次");
+    expect(host.getSnapshot().requestCards).toHaveLength(0);
+    const decision = { requestCardId: card.id, action: "approve_direct" as const, projectPathOverride: root };
+    await expect(host.resolveRequestCard(decision)).rejects.toThrow("仅接受飞书");
+    const approve = (id: string, senderPlatformId = "ou_owner_001") => host.handleInboundMessage(makeInbound({
+      platformEventId: id, senderPlatformId, mentionedBot: false, text: "同意 " + card.id + " Test",
+    }));
+    await approve("fake", "ou_li");
+    expect(dispatched).toBe(0);
+    await Promise.all([approve("accept"), approve("repeat")]);
+    const approved = host.store.getRequestCard(card.id)!;
+    expect(dispatched).toBe(1);
+    expect(host.store.getDispatchJob(approved.dispatchJobId!)?.originAddress.chatId).toBe("oc_test_group_1");
+    expect(host.store.getPrincipal(member.id)?.allowedProjects).toEqual([]);
+    await ask("status", "ou_li", "进展如何");
+    expect(JSON.stringify(requests.at(-1)!.messages.at(-1))).toContain("approved_direct");
+    confirmation = "OWNER_CONFIRM: 为核对账单，本次仅重发指定凭证";
+    await ask("other_action", "ou_li", "请重发凭证");
+    const one = host.store.listRequestCards()[0]!;
+    const parent = host.store.imApproval(one.id)!.message_id!;
+    const reply = (id: string, text: string, parentId: string) => host.handleInboundMessage(makeInbound({
+      platformEventId: id, text, mentionedBot: false, rawMeta: { parentId },
+    }));
+    expect(adapter.sentTexts.at(-1)?.text).toContain("为核对账单");
+    await reply("accept_one", "同意", parent);
+    await reply("again", "同意", parent);
+    expect(ownerRuns).toHaveLength(1);
+    expect(ownerRuns[0]).toContain("本次仅重发指定凭证");
+    await ask("another", "ou_li", "再发一次");
+    const second = host.store.listRequestCards()[0]!;
+    expect(second.status).toBe("pending_owner");
+    await reply("deny", "拒绝", host.store.imApproval(second.id)!.message_id!);
+    expect(host.store.getRequestCard(second.id)?.status).toBe("rejected");
+    expect(ownerRuns).toHaveLength(1);
+    const send = adapter.sendText.bind(adapter);
+    adapter.sendText = async (address, text, options) => {
+      if (options?.mentions?.length) throw new Error("模拟无法提及主人");
+      return send(address, text, options);
+    };
+    await expect(ask("missing_owner", "ou_li", "重新申请")).rejects.toThrow("未能确认授权");
+    expect(host.store.listRequestCards()[0]?.status).toBe("expired");
+    expect(host.getSnapshot().requestCards).toHaveLength(0);
+    expect(adapter.sentTexts.at(-1)?.text).not.toContain("桌面");
+    adapter.sendText = send;
+    const direct: string[] = [];
+    (adapter as IMChannelAdapter).sendDirectToUser = async (id, payload) => {
+      direct.push(id + " " + payload.text);
+      return { messageId: "om_dm_notice" };
+    };
+    const dm = { ...makeInbound().address, chatType: "direct" as const, chatId: "oc_private" };
+    await ask("private", "ou_li", "重发凭证", dm);
+    expect(direct[0]).toContain("ou_owner_001");
+    expect(direct[0]).toContain("本次仅重发指定凭证");
+    const privateCard = host.store.listRequestCards()[0]!;
+    await reply("wrong_chat", "同意", "om_dm_notice");
+    expect(host.store.getRequestCard(privateCard.id)?.status).toBe("pending_owner");
+    await host.handleInboundMessage(makeInbound({ platformEventId: "dm_ok", text: "同意 " + privateCard.id,
+      address: { ...dm, chatId: "oc_owner" } }));
+    expect(ownerRuns).toHaveLength(2);
+    expect(ownerRuns[1]).toContain("oc_private");
+    expect(host.getSnapshot().requestCards).toHaveLength(0);
+    confirmation = "";
+    const staleId = "RC-099";
+    host.store.saveRequestCard({ ...card, id: staleId });
+    host.store.setRequestDeadline(staleId, new Date(0).toISOString());
+    await expect(host.resolveRequestCard({ ...decision, requestCardId: staleId })).rejects.toThrow("未执行");
+    expect(host.store.getRequestCard(staleId)?.status).toBe("expired");
+    expect(dispatched).toBe(1);
+    duringModel = async () => {
+      const principal = host.store.findPrincipalByIdentity(channelId, "ou_li")!;
+      host.store.updatePrincipal({ id: principal.id, role: "trusted" });
+    };
+    await expect(ask("revoke", "ou_li", "权限变更")).rejects.toThrow("权限已变更");
+    expect(adapter.sentTexts.at(-1)?.text).not.toContain("模型回复");
+    const beforeDisable = adapter.sentTexts.length;
+    duringModel = async () => { await host.toggleChannel({ channelId, enabled: false }); };
+    await expect(ask("disable", "ou_li", "关闭通道")).rejects.toThrow();
+    expect(adapter.sentTexts).toHaveLength(beforeDisable);
+  } finally {
+    await host.close();
+    server.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("同事会话支持通过 download_file 按需下载可见附件并拦截越权跨会话下载", async () => {
+  const { runColleagueAgent } = await import("../src/main/operator-colleague-agent");
+  const { OperatorStore } = await import("../src/main/operator-store");
+  const { OperatorKnowledgeService } = await import("../src/main/operator-knowledge-service");
+  const { OperatorMemoryService } = await import("../src/main/operator-memory-service");
+  const { mkdtempSync, rmSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const root = mkdtempSync(path.join(tmpdir(), "colleague-download-"));
+  const store = new OperatorStore(":memory:");
+  try {
+    const channelId = DEFAULT_FEISHU_CHANNEL_ID;
+    const knowledge = new OperatorKnowledgeService({
+      dataDir: root,
+      knowledgeDir: path.join(root, "knowledge"),
+      store,
+      fetchFeishuDocument: async () => { throw new Error("unused"); },
+    });
+    const memory = new OperatorMemoryService({ store });
+    const created = store.resolveOrCreatePrincipalForInbound(channelId, "feishu", "ou_colleague");
+    store.updatePrincipal({ id: created.id, role: "colleague" });
+    const principal = store.getPrincipal(created.id)!;
+
+    // Historical file in the same group (visible)
+    const now = new Date().toISOString();
+    store.recordInboundEvent(makeInbound({
+      platformEventId: "ev_hist_file",
+      platformMessageId: "om_hist_file",
+      senderPlatformId: "ou_other_member",
+      text: "历史附件",
+      attachments: [{ kind: "file", platformFileKey: "file_hist_ok", fileName: "方案.docx" }],
+      occurredAt: new Date(Date.now() - 60_000).toISOString(),
+    }), "accepted");
+    // File in another group (MUST NOT be downloadable)
+    store.recordInboundEvent(makeInbound({
+      platformEventId: "ev_other_group",
+      platformMessageId: "om_other_group",
+      senderPlatformId: "ou_secret",
+      address: {
+        channelId, platform: "feishu", chatType: "group", chatId: "oc_secret_group", threadKey: "om_other_group",
+      },
+      text: "机密附件",
+      attachments: [{ kind: "file", platformFileKey: "file_secret", fileName: "机密.pdf" }],
+      occurredAt: new Date(Date.now() - 60_000).toISOString(),
+    }), "accepted");
+
+    const message = makeInbound({
+      platformEventId: "ev_curr",
+      platformMessageId: "om_curr",
+      senderPlatformId: "ou_colleague",
+      text: "帮我下载这个和刚才群里的方案",
+      attachments: [
+        { kind: "file", platformMessageId: "om_curr", platformFileKey: "file_curr", fileName: "报表.xlsx" },
+        { kind: "image", platformMessageId: "om_curr", platformFileKey: "img_bmp" },
+      ],
+      occurredAt: now,
+    });
+    const batch = {
+      id: "batch_colleague_dl",
+      channelId,
+      chatId: message.address.chatId,
+      chatType: message.address.chatType,
+      threadKey: message.address.threadKey,
+      principalId: principal.id,
+      priority: 1 as const,
+      combinedText: message.text,
+      attachments: message.attachments,
+      eventIds: [],
+      status: "operating" as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const downloads: Array<{ id: string; key: string; resourceType?: string; fileName?: string }> = [];
+    let capturedPrompt = "";
+    let downloadResults: unknown[] = [];
+    let crossGroupError = "";
+    const bmpBytes = Buffer.from([0x42, 0x4d, 0x00, 0x00, 0x00, 0x00]);
+
+    const result = await runColleagueAgent({
+      home: path.join(root, "colleague"),
+      store,
+      knowledge,
+      memory,
+      batch,
+      message,
+      principal,
+      policy: DEFAULT_OPERATOR_POLICY_BUNDLE,
+      enabled: () => true,
+      signal: new AbortController().signal,
+      download: async () => ({ bytes: bmpBytes, mimeType: "image/bmp" }),
+      downloadFile: async (id, key, opts) => {
+        downloads.push({
+          id,
+          key,
+          ...(opts.resourceType ? { resourceType: opts.resourceType } : {}),
+          ...(opts.fileName ? { fileName: opts.fileName } : {}),
+        });
+        mkdirSync(opts.saveToDir, { recursive: true });
+        const target = path.join(opts.saveToDir, opts.fileName || `${key}.bin`);
+        writeFileSync(target, "colleague-file-bytes");
+        return { localPath: target, fileName: path.basename(target), mimeType: "application/octet-stream", byteLength: 20 };
+      },
+      session: {
+        settings: { agent: "codex" } as never,
+        binding: "test-binding",
+        current: () => true,
+        create: async (deps) => ({
+          openThread: async () => "thread_1",
+          cancel: async () => {},
+          close: async () => {},
+          send: async (prompt) => {
+            capturedPrompt = String(prompt);
+            // Current message file
+            downloadResults.push(await deps.callTool("download_file", {
+              messageId: "om_curr",
+              fileKey: "file_curr",
+              fileName: "报表.xlsx",
+            }));
+            // Visible historical file in the same group
+            downloadResults.push(await deps.callTool("download_file", {
+              messageId: "om_hist_file",
+              fileKey: "file_hist_ok",
+            }));
+            // Unauthorized cross-group file MUST fail
+            try {
+              await deps.callTool("download_file", {
+                messageId: "om_other_group",
+                fileKey: "file_secret",
+              });
+            } catch (err) {
+              crossGroupError = err instanceof Error ? err.message : String(err);
+            }
+            deps.onText("msg_1", "已按需下载报表和方案，机密文件超出范围未下载。", true);
+          },
+        }),
+      },
+    });
+
+    expect(result.reply).toContain("已按需下载");
+    const parsedPrompt = JSON.parse(capturedPrompt) as {
+      current: { attachments: Array<{ platformMessageId: string; platformFileKey?: string; fileName?: string }>; nonVisionImages?: Array<{ platformFileKey: string }> };
+    };
+    expect(parsedPrompt.current.attachments).toContainEqual({
+      kind: "file",
+      platformMessageId: "om_curr",
+      platformFileKey: "file_curr",
+      fileName: "报表.xlsx",
+    });
+    expect(parsedPrompt.current.nonVisionImages?.[0]?.platformFileKey).toBe("img_bmp");
+    expect(downloads).toEqual([
+      { id: "om_curr", key: "file_curr", resourceType: "file", fileName: "报表.xlsx" },
+      { id: "om_hist_file", key: "file_hist_ok", resourceType: "file", fileName: "方案.docx" },
+    ]);
+    expect(downloadResults).toHaveLength(2);
+    expect(crossGroupError).toContain("超出本会话可见范围");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

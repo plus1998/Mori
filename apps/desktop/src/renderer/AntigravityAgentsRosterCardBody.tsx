@@ -40,7 +40,6 @@ export function AntigravityBuiltinAgentReference({
   const note = t("workspaceCards.antigravityAgents.nativeReferenceNote");
   return (
     <div className="agy-roster-list" role="group" aria-label={source} title={note}>
-      <div className="agy-roster-group-title">{source}</div>
       {builtins.map(name => <div key={name} className="agy-roster-row" tabIndex={-1}>
         <span className="agy-roster-name">{name}</span>
       </div>)}

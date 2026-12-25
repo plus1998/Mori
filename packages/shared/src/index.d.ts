@@ -55,6 +55,7 @@ export type AgentEventType =
   | "changeset.applied"
   | "usage.recorded"
   | "context.usage.updated"
+  | "available_commands.updated"
   | "context.compaction.started"
   | "context.compaction.completed"
   | "context.compaction.failed"
@@ -65,6 +66,11 @@ export type ClaudeRunTerminal =
   | { status: "failed"; error: string; unstarted?: boolean }
   | { status: "cancelled"; reason: string }
   | { status: "incomplete"; reason: string };
+export interface AcpAvailableCommand {
+  name: string;
+  description?: string;
+  inputHint?: string;
+}
 export interface PlanReadyPayload {
   userPrompt: string;
   analysis: string;

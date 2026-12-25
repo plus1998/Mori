@@ -218,6 +218,9 @@
 .read-aloud-toolbar-trigger.has-error {
   color: var(--danger);
 }
+.read-aloud-toolbar-trigger.is-session-muted {
+  color: #f59e0b;
+}
 .read-aloud-popover {
   z-index: 10010;
   overflow: auto;
@@ -290,6 +293,7 @@
   color: var(--text-secondary);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 .thread-notification-tabs button[aria-selected="true"] {
@@ -306,6 +310,9 @@
   height: 4px;
   border-radius: 50%;
   background: currentColor;
+}
+.thread-notification-tab-dot.is-warning {
+  background: #f59e0b;
 }
 .thread-notification-wechat-row {
   display: flex;

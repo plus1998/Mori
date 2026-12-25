@@ -63,9 +63,30 @@ const PROVIDER_BRAND_PATTERNS: readonly { brand: ProviderBrandId; pattern: RegEx
   { brand: "xiaomi", pattern: /xiaomi|mimo|小米/ },
   { brand: "opencode", pattern: /opencode/ },
   { brand: "openrouter", pattern: /openrouter/ },
-  { brand: "system-one", pattern: /typesafe|system-?one/ },
+  { brand: "system-one", pattern: /typesafe|system[-_]?one/ },
   { brand: "openai", pattern: /openai|chatgpt|\bgpt|dall-?e|sora|(^|[^a-z0-9])o[1-4]([^a-z0-9]|$)/ },
 ];
+
+const OFFICIAL_PROVIDER_HOST_BRANDS: Record<string, ProviderBrandId> = {
+  "api.typesafe.ai": "system-one",
+  "api.openai.com": "openai",
+  "api.anthropic.com": "anthropic",
+  "generativelanguage.googleapis.com": "google",
+  "api.deepseek.com": "deepseek",
+  "api.minimax.io": "minimax",
+  "api.minimaxi.com": "minimax",
+  "api.moonshot.cn": "kimi",
+  "api.moonshot.ai": "kimi",
+  "dashscope.aliyuncs.com": "bailian",
+  "tokenhub.tencentmaas.com": "hunyuan",
+  "api.xiaomimimo.com": "xiaomi",
+  "opencode.ai": "opencode",
+  "openrouter.ai": "openrouter",
+  "api.x.ai": "grok",
+  "openspeech.bytedance.com": "doubao",
+  "voice.cn-beijing.volces.com": "doubao",
+  "ark.cn-beijing.volces.com": "doubao",
+};
 
 export interface ProviderBrandLogoInput {
   /** Vendor display name, e.g. "百炼 API". Highest priority. */
@@ -78,6 +99,12 @@ export interface ProviderBrandLogoInput {
   endpoint?: string | undefined;
 }
 
+export interface ConfiguredProviderBrandInput {
+  name?: string | undefined;
+  baseUrl?: string | undefined;
+  apiCompat?: string | undefined;
+}
+
 export interface ProviderBrandLogo {
   brand: ProviderBrandId;
   iconSrc: string;
@@ -87,6 +114,40 @@ function matchBrand(text: string): ProviderBrandId | undefined {
   const haystack = text.trim().toLowerCase();
   if (!haystack) return undefined;
   return PROVIDER_BRAND_PATTERNS.find((entry) => entry.pattern.test(haystack))?.brand;
+}
+
+export function resolveOfficialProviderHostBrand(baseUrl?: string): ProviderBrandId | undefined {
+  if (!baseUrl) return undefined;
+  let hostname = "";
+  try {
+    hostname = new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+  const exact = OFFICIAL_PROVIDER_HOST_BRANDS[hostname];
+  if (exact) return exact;
+  if (hostname.endsWith(".openrouter.ai")) return "openrouter";
+  if (hostname.endsWith(".dashscope.aliyuncs.com") || /^dashscope(?:-intl|-us)?\.aliyuncs\.com$/.test(hostname)) {
+    return "bailian";
+  }
+  return undefined;
+}
+
+export function resolveProtocolBrand(apiCompat?: string): ProviderBrandId | undefined {
+  if (!apiCompat) return undefined;
+  if (apiCompat === "anthropic") return "anthropic";
+  if (apiCompat === "system_one") return "system-one";
+  if (apiCompat.startsWith("doubao_")) return "doubao";
+  if (apiCompat.startsWith("gemini_")) return "google";
+  if (
+    apiCompat === "openai_responses" ||
+    apiCompat === "openai_chat_completions" ||
+    apiCompat === "openai_embeddings" ||
+    apiCompat.startsWith("openai_")
+  ) {
+    return "openai";
+  }
+  return undefined;
 }
 
 /**
@@ -101,4 +162,18 @@ export function resolveProviderBrandLogo(input: ProviderBrandLogoInput): Provide
     if (brand) return { brand, iconSrc: PROVIDER_BRAND_LOGOS[brand] };
   }
   return undefined;
+}
+
+/**
+ * Resolve a configured API provider's logo consistently across Settings and Model Pickers.
+ * Priority: official provider host > protocol (`apiCompat`) > vendor name/endpoint fallback.
+ */
+export function resolveConfiguredProviderBrandLogo(
+  input: ConfiguredProviderBrandInput,
+): ProviderBrandLogo | undefined {
+  const hostBrand = resolveOfficialProviderHostBrand(input.baseUrl);
+  if (hostBrand) return { brand: hostBrand, iconSrc: PROVIDER_BRAND_LOGOS[hostBrand] };
+  const protocolBrand = resolveProtocolBrand(input.apiCompat);
+  if (protocolBrand) return { brand: protocolBrand, iconSrc: PROVIDER_BRAND_LOGOS[protocolBrand] };
+  return resolveProviderBrandLogo({ name: input.name, endpoint: input.baseUrl });
 }

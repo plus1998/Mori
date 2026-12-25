@@ -52,13 +52,24 @@ String antigravityQuotaSummaryString(
   String? modelDisplayName,
 }) {
   final l10n = context.l10n;
-  if (quota == null || quota.windows.isEmpty) return l10n.codexQuotaIdle;
+  if (quota == null || !quota.hasAnyQuota) return l10n.codexQuotaIdle;
   final windows = quota.windowsForModel(
     modelId: modelId,
     displayName: modelDisplayName,
     fallbackToAllIfNoModel: false,
   );
-  if (windows.isEmpty) return l10n.antigravityQuotaModelUnavailable;
+  if (windows.isEmpty) {
+    final counted = quota.countedBucketsForModel(
+      modelId: modelId,
+      displayName: modelDisplayName,
+    );
+    if (counted.isNotEmpty) {
+      return counted
+          .map((bucket) => '${bucket.name}: ${bucket.remainingAmount}')
+          .join(' / ');
+    }
+    return l10n.antigravityQuotaModelUnavailable;
+  }
   final parts = <String>[];
   final resets = <String>[];
   final seenShort = <String>{};
@@ -273,15 +284,29 @@ class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage> {
     final account = snapshot?.account;
     final quota = snapshot?.quota;
 
-    final targetGroup = AntigravityAccountQuota.vendorQuotaGroup(
-      widget.modelId,
-      displayName: widget.modelDisplayName,
-    );
-    final primaryWindows = quota == null || targetGroup == null
+    final primaryWindows = quota == null
         ? const <AntigravityQuotaWindow>[]
-        : quota.windows
-              .where((w) => w.group.trim().toLowerCase() == targetGroup)
-              .toList(growable: false);
+        : quota.windowsForModel(
+            modelId: widget.modelId,
+            displayName: widget.modelDisplayName,
+            fallbackToAllIfNoModel: false,
+          );
+    final primaryCounted = quota == null
+        ? const <AntigravityQuotaCountedBucket>[]
+        : quota.countedBucketsForModel(
+            modelId: widget.modelId,
+            displayName: widget.modelDisplayName,
+          );
+    final primaryUnavailable = quota == null
+        ? const <AntigravityQuotaUnavailableBucket>[]
+        : quota.unavailableBucketsForModel(
+            modelId: widget.modelId,
+            displayName: widget.modelDisplayName,
+          );
+    final hasPrimaryEntries =
+        primaryWindows.isNotEmpty ||
+        primaryCounted.isNotEmpty ||
+        primaryUnavailable.isNotEmpty;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
@@ -335,13 +360,26 @@ class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage> {
                   ],
                 ),
                 const SizedBox(height: 20),
-                if (quota == null || quota.windows.isEmpty)
+                if (quota == null || !quota.hasAnyQuota)
                   _QuotaNotice(text: l.codexQuotaIdle)
-                else if (primaryWindows.isEmpty)
+                else if (!hasPrimaryEntries)
                   _QuotaNotice(text: l.antigravityQuotaModelUnavailable)
-                else
+                else ...[
                   for (final window in primaryWindows)
                     _DetailQuotaWindow(window: window),
+                  for (final bucket in primaryCounted)
+                    _DetailQuotaStatusRow(
+                      label: '${bucket.group} · ${bucket.name}',
+                      value: '${bucket.remainingAmount}',
+                      resetAt: bucket.resetDateTime,
+                    ),
+                  for (final bucket in primaryUnavailable)
+                    _DetailQuotaStatusRow(
+                      label: '${bucket.group} · ${bucket.name}',
+                      value: l.antigravityQuotaModelUnavailable,
+                      resetAt: bucket.resetDateTime,
+                    ),
+                ],
                 if (quota != null && quota.fetchedAt > 0) ...[
                   const SizedBox(height: 6),
                   Text(
@@ -415,6 +453,56 @@ class _DetailQuotaWindow extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 18),
+      ],
+    );
+  }
+}
+
+class _DetailQuotaStatusRow extends StatelessWidget {
+  const _DetailQuotaStatusRow({
+    required this.label,
+    required this.value,
+    this.resetAt,
+  });
+
+  final String label;
+  final String value;
+  final DateTime? resetAt;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final eco = ecoColors(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(color: eco.textSecondary, fontSize: 13),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+        if (resetAt != null) ...[
+          const SizedBox(height: 5),
+          Text(
+            l.codexQuotaResetsAt(
+              DateFormat.Md(
+                Localizations.localeOf(context).toLanguageTag(),
+              ).add_Hm().format(resetAt!),
+            ),
+            style: TextStyle(color: eco.textMuted, fontSize: 11),
+          ),
+        ],
+        const SizedBox(height: 14),
       ],
     );
   }

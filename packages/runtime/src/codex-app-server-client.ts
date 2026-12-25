@@ -65,6 +65,8 @@ export interface CodexAppServerRequestOptions<T = unknown> {
   timeoutMs?: number;
   /** Read-only resource monitoring must not keep an unused process alive. */
   trackActivity?: boolean;
+  /** Invoked synchronously with the JSON-RPC id right after writing the request. */
+  onRequestId?: (id: CodexJsonRpcId) => void;
   /** Runs before later JSON-RPC lines from the same stdout chunk are dispatched. */
   onResult?: (result: T) => void;
 }
@@ -251,6 +253,7 @@ export class CodexAppServerClient {
         // Register pending before write: a synchronous test transport (or any
         // transport that responds re-entrantly) may deliver the response in write().
         this.writeMessage(message);
+        options.onRequestId?.(id);
       } catch (error) {
         clearTimeout(timeout);
         this.pending.delete(id);

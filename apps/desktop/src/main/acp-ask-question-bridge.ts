@@ -7,7 +7,7 @@ import {
   registerPendingClarification,
 } from "./clarification-bridge.js";
 
-/** Cursor CLI freeform option id (when present on the wire). */
+/** Grok CLI freeform option id (when present on the wire). */
 export const ACP_ASK_QUESTION_FREEFORM_OPTION_ID = "__freeform_other__";
 
 export type AcpAskQuestionMappedOption = {
@@ -139,7 +139,7 @@ export function isIgnoredClarificationAnswers(
 }
 
 /**
- * Map Eco clarification labels (or freeform text) back to Cursor option ids.
+ * Map Eco clarification labels (or freeform text) back to Grok option ids.
  * Matched labels → option.id; unmatched freeform text is sent as selectedOptionIds
  * so the agent still receives the user's words (official wire has no freeform_text).
  */
@@ -170,7 +170,7 @@ export function mapClarificationAnswersToAcpAskQuestion(
         selectedOptionIds.push(freeform.id);
         continue;
       }
-      // Official wire has no freeform_text — pass custom text as an option id so Cursor still sees it.
+      // Official wire has no freeform_text — pass custom text as an option id so Grok still sees it.
       selectedOptionIds.push(trimmed);
     }
     return {

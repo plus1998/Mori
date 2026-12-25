@@ -93,6 +93,30 @@ export function getCloakBrowserFreeReleaseGuide(
   return platformTag ? CLOAKBROWSER_LAST_FREE_RELEASES[platformTag] : undefined;
 }
 
+export type CloakBrowserBuildSelection = "default" | "local" | "licensed";
+
+export const CLOAKBROWSER_BUILD_SELECTIONS = ["default", "local", "licensed"] as const;
+
+export function isCloakBrowserBuildSelection(value: unknown): value is CloakBrowserBuildSelection {
+  return value === "default" || value === "local" || value === "licensed";
+}
+
+export interface CloakBrowserBuildStatus {
+  phase: CloakBrowserInstallPhase;
+  version?: string | undefined;
+  binaryPath?: string | undefined;
+  source?: "managed" | "cache" | "custom" | undefined;
+  error?: string | undefined;
+}
+
+export interface CloakBrowserProfileVersionInfo {
+  chromeVersion?: string | undefined;
+  chromeMajor?: number | undefined;
+  webDataVersion?: number | undefined;
+  webDataLastCompatibleVersion?: number | undefined;
+  hasCookiesFile: boolean;
+}
+
 export interface CloakBrowserStatus {
   phase: CloakBrowserInstallPhase;
   platformTag?: CloakBrowserPlatformTag | undefined;
@@ -100,6 +124,8 @@ export interface CloakBrowserStatus {
   binaryPath?: string | undefined;
   source?: "managed" | "cache" | "custom" | undefined;
   customBinaryPath?: string | undefined;
+  localBuild?: CloakBrowserBuildStatus | undefined;
+  licensedBuild?: CloakBrowserBuildStatus | undefined;
   hasGlobalLicenseKey: boolean;
   licenseKeyPreview?: string | undefined;
   progress?: CloakBrowserInstallProgress | undefined;
@@ -109,17 +135,37 @@ export interface CloakBrowserStatus {
 
 export interface AccountWebBrowserPreference {
   engine: AccountWebBrowserEngine;
+  build?: CloakBrowserBuildSelection | undefined;
   hasCustomLicenseKey: boolean;
   customLicenseKeyPreview?: string | undefined;
 }
 
 export type AccountWebBrowserPreferencesMap = Record<string, AccountWebBrowserPreference>;
 
+export function parseChromiumMajorVersion(version: string | undefined): number | undefined {
+  if (!version) return undefined;
+  const match = /^v?(\d+)(?:\.|$)/iu.exec(version.trim());
+  if (!match?.[1]) return undefined;
+  const major = Number.parseInt(match[1], 10);
+  return Number.isInteger(major) && major > 0 ? major : undefined;
+}
+
+export function resolveEffectiveCloakBuild(
+  selection: CloakBrowserBuildSelection | undefined,
+  status: CloakBrowserStatus | null,
+): "local" | "licensed" {
+  if (selection === "local" || selection === "licensed") return selection;
+  if (status?.source === "custom" || status?.customBinaryPath) return "local";
+  return "licensed";
+}
+
 export function accountWebBrowserPreferenceKey(
   provider: AccountBrowserProvider,
   accountId: string,
 ): string {
-  return `${provider}:${accountId}`;
+  // Existing account IDs must retain the same profile hash and browser preferences.
+  const namespace = provider === "grok" && accountId.startsWith("cursor") ? "cursor" : provider;
+  return `${namespace}:${accountId}`;
 }
 
 export function maskLicenseKey(raw: string): string {

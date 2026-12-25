@@ -27,6 +27,7 @@ const defaultWorkflowSettingsExpectation = {
   sessionMode: "agent",
   defaultCoreKind: "codex",
   showBilling: true,
+  composerPredictionsEnabled: true,
   contextWindowLimitTokens: 262_144,
   maxOutputLimitTokens: 32_768,
   followUpDeliveryMode: "steer",
@@ -46,6 +47,16 @@ test("workflow settings show billing defaults on and accepts opt-out", () => {
   );
   expect(isWorkflowSettingsSnapshot({ sessionMode: "agent", showBilling: false })).toBe(true);
   expect(isWorkflowSettingsSnapshot({ sessionMode: "agent", showBilling: "false" })).toBe(false);
+});
+
+test("workflow settings composer predictions defaults on and accepts opt-out", () => {
+  expect(normalizeWorkflowSettingsSnapshot({ sessionMode: "agent" }).composerPredictionsEnabled).toBe(true);
+  expect(
+    normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", composerPredictionsEnabled: false })
+      .composerPredictionsEnabled,
+  ).toBe(false);
+  expect(isWorkflowSettingsSnapshot({ sessionMode: "agent", composerPredictionsEnabled: false })).toBe(true);
+  expect(isWorkflowSettingsSnapshot({ sessionMode: "agent", composerPredictionsEnabled: "false" })).toBe(false);
 });
 
 test("isWorkflowSettingsSnapshot accepts sessionMode", () => {
@@ -174,7 +185,7 @@ test("normalizeWorkflowSettingsSnapshot preserves a valid default Core", () => {
     expect(normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", defaultCoreKind })).toEqual({
       ...defaultWorkflowSettingsExpectation,
       defaultCoreKind,
-      ...(defaultCoreKind === "acp" ? { defaultAcpAgentId: "cursor" } : {}),
+      ...(defaultCoreKind === "acp" ? { defaultAcpAgentId: "grok" } : {}),
     });
   }
   expect(normalizeWorkflowSettingsSnapshot({ sessionMode: "agent", defaultCoreKind: "unknown" })).toEqual(
@@ -228,6 +239,7 @@ test.skipIf(!sqliteAvailable)("workflow settings store persists composer MCP sel
     sessionMode: "plan",
     defaultCoreKind: "codex",
     showBilling: true,
+    composerPredictionsEnabled: true,
     contextWindowLimitTokens: 524_288,
     maxOutputLimitTokens: 65_536,
     followUpDeliveryMode: "steer",

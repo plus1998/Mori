@@ -1,19 +1,19 @@
 import { expect, test } from "bun:test";
 import { ACP_CORE_CAPABILITIES, type AcpAgentId, CORE_KINDS, isCoreKind } from "../src/core-runtime";
 
-test("CORE_KINDS includes acp and excludes first-class cursor", () => {
+test("CORE_KINDS includes acp and excludes first-class grok", () => {
   expect(CORE_KINDS).toContain("acp");
-  expect(CORE_KINDS).not.toContain("cursor");
+  expect(CORE_KINDS).not.toContain("grok");
 });
 
-test("isCoreKind accepts acp and rejects cursor", () => {
+test("isCoreKind accepts acp and rejects grok", () => {
   expect(isCoreKind("acp")).toBe(true);
-  expect(isCoreKind("cursor")).toBe(false);
+  expect(isCoreKind("grok")).toBe(false);
 });
 
-test("AcpAgentId MVP is cursor", () => {
-  const id: AcpAgentId = "cursor";
-  expect(id).toBe("cursor");
+test("AcpAgentId MVP is grok", () => {
+  const id: AcpAgentId = "grok";
+  expect(id).toBe("grok");
 });
 
 test("ACP_CORE_CAPABILITIES advertises plan/ask and eco planApproval", () => {

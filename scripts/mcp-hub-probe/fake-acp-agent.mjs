@@ -2,7 +2,7 @@
 
 // Tiny ACP v1 agent used only by run.ts. It receives mcpServers from Eco's
 // session/new, then performs search_tools + call_tool against the supplied Hub
-// during session/prompt. It is intentionally not Cursor and must not be used
+// during session/prompt. It is intentionally not Grok and must not be used
 // as evidence for all ACP implementations.
 
 import readline from "node:readline";

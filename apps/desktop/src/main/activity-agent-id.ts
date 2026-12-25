@@ -58,7 +58,7 @@ function readDistinctSubagentSessionId(
 }
 
 /**
- * Cursor ACP root-turn events stamp a per-run UUID as `agentId`, but Eco never
+ * Grok ACP root-turn events stamp a per-run UUID as `agentId`, but Eco never
  * mints a matching agent instance / Card. Those rows must land on the main Feed
  * (`scope: main`); nested `acp-sub:*` / parent-tool-linked events keep attribution.
  */

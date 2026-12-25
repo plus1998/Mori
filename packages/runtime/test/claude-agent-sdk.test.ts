@@ -464,6 +464,7 @@ test("applyEcoSdkSettings disables workflows and denies non-open SDK built-in su
     ANTHROPIC_BASE_URL: "http://127.0.0.1:36037",
     CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
     CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1",
+    CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP: "1",
   });
 });
 
@@ -5299,4 +5300,120 @@ test("managed Claude uses the explicitly configured timer in the SubagentStart h
     worktreePath: "/tmp/worktree", routes, signal: new AbortController().signal, agentRegistry: universalAgentRegistry,
   })) { /* drain */ }
   expect(delays).toEqual([60_000]);
+});
+
+test("maps Claude SDK 0.3.353 Read file.notText, notebook part, and TaskUpdate openBlockers onto tool.completed", async () => {
+  const { createSdkStreamContext, mapSdkMessageToEvents } = await import("../src/claude-agent-sdk");
+  const { formatSdkPayloadMessage: formatDisplayMessage } = await import("../src/runtime-activity-display");
+  const streamCtx = createSdkStreamContext();
+  streamCtx.toolUseById.set("read-1", { name: "Read", input: { file_path: "/repo/data.bin" } });
+  streamCtx.toolUseById.set("read-nb", { name: "Read", input: { file_path: "/repo/demo.ipynb" } });
+  streamCtx.toolUseById.set("task-upd", {
+    name: "TaskUpdate",
+    input: { taskId: "task-2", status: "in_progress" },
+  });
+
+  const notTextEvents = mapSdkMessageToEvents(
+    {
+      type: "user",
+      uuid: "u-not-text",
+      session_id: "sess-1",
+      tool_use_result: { type: "text", file: { filePath: "/repo/data.bin", notText: "utf16be" } },
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "read-1", content: "binary bytes" }],
+      },
+    },
+    "thr-1",
+    streamCtx,
+  );
+  expect(notTextEvents).toHaveLength(1);
+  expect(notTextEvents[0]?.payload).toMatchObject({ tool_name: "Read", notText: "utf16be" });
+  expect(formatSdkPayloadMessage(notTextEvents[0]?.payload)).toContain("non-text (utf16be)");
+  expect(formatDisplayMessage(notTextEvents[0]?.payload)).toContain("non-text (utf16be)");
+
+  const nbEvents = mapSdkMessageToEvents(
+    {
+      type: "user",
+      uuid: "u-nb",
+      session_id: "sess-1",
+      tool_use_result: { type: "notebook", part: { firstCell: 4, totalCells: 12 } },
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "read-nb", content: "cells" }],
+      },
+    },
+    "thr-1",
+    streamCtx,
+  );
+  expect(nbEvents[0]?.payload).toMatchObject({
+    tool_name: "Read",
+    notebookPart: { firstCell: 4, totalCells: 12 },
+  });
+  expect(formatSdkPayloadMessage(nbEvents[0]?.payload)).toContain("from cell 4/12");
+  expect(formatDisplayMessage(nbEvents[0]?.payload)).toContain("from cell 4/12");
+
+  const blockerEvents = mapSdkMessageToEvents(
+    {
+      type: "user",
+      uuid: "u-task",
+      session_id: "sess-1",
+      tool_use_result: { success: true, taskId: "task-2", openBlockers: ["task-1", "task-0"] },
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "task-upd", content: "updated" }],
+      },
+    },
+    "thr-1",
+    streamCtx,
+  );
+  expect(blockerEvents[0]?.payload).toMatchObject({
+    tool_name: "TaskUpdate",
+    openBlockers: ["task-1", "task-0"],
+  });
+  expect(formatSdkPayloadMessage(blockerEvents[0]?.payload)).toContain("blocked by task-1, task-0");
+  expect(formatDisplayMessage(blockerEvents[0]?.payload)).toContain("blocked by task-1, task-0");
+});
+
+test("maps Claude SDK 0.3.354-0.3.358 stoppedByMessage, api_retry usage_limit, and SESSION_NOT_FOUND", async () => {
+  const {
+    createSdkStreamContext,
+    isClaudeSdkSessionNotFoundError,
+    mapSdkMessageToEvents,
+  } = await import("../src/claude-agent-sdk");
+  const { formatSdkPayloadMessage: formatDisplayMessage } = await import("../src/runtime-activity-display");
+  const streamCtx = createSdkStreamContext();
+  streamCtx.toolUseById.set("grep-1", { name: "Grep", input: { pattern: "foo" } });
+
+  const stoppedEvents = mapSdkMessageToEvents(
+    {
+      type: "user",
+      uuid: "u-grep-stopped",
+      session_id: "sess-1",
+      tool_use_result: { mode: "files_with_matches", filenames: [], numFiles: 0, timedOut: true, stoppedByMessage: true },
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "grep-1", content: "" }],
+      },
+    },
+    "thr-1",
+    streamCtx,
+  );
+  expect(stoppedEvents).toHaveLength(1);
+  expect(stoppedEvents[0]?.payload).toMatchObject({ tool_name: "Grep", stoppedByMessage: true });
+  expect(formatSdkPayloadMessage(stoppedEvents[0]?.payload)).toContain("stopped by new message");
+  expect(formatDisplayMessage(stoppedEvents[0]?.payload)).toContain("stopped by new message");
+
+  const retryPayload = {
+    type: "system",
+    subtype: "api_retry",
+    attempt: 2,
+    max_retries: 5,
+    usage_limit: { rate_limit_type: "five_hour", resets_at: 1_800_000_000 },
+  };
+  expect(formatSdkPayloadMessage(retryPayload)).toContain("API retry 2/5 (five_hour, resets 2027-01-15T08:00:00.000Z)");
+  expect(formatDisplayMessage(retryPayload)).toContain("API retry 2/5 (five_hour, resets 2027-01-15T08:00:00.000Z)");
+
+  expect(isClaudeSdkSessionNotFoundError(Object.assign(new Error("gone"), { code: "SESSION_NOT_FOUND" }))).toBe(true);
+  expect(isClaudeSdkSessionNotFoundError(new Error("generic"))).toBe(false);
 });

@@ -1,4 +1,6 @@
-export const assistantAgents = ["codex", "antigravity", "claude", "pi", "cursor"] as const;
+import type { AccountSelectionMode, RecommendedAccountPolicy } from "./recommended-accounts";
+
+export const assistantAgents = ["codex", "antigravity", "claude", "pi", "grok"] as const;
 export type AssistantAgent = (typeof assistantAgents)[number];
 
 // Describes the current Mori adapters. Each session must also check its live turn before delivery.
@@ -7,7 +9,7 @@ export const assistantSteering = {
   pi: "accepted",
   antigravity: "experimental",
   claude: "unsupported",
-  cursor: "unsupported",
+  grok: "unsupported",
 } as const satisfies Record<AssistantAgent, string>;
 
 export const workerResources = ["browser", "computer", "mcp", "files"] as const;
@@ -17,14 +19,16 @@ export interface WorkerProfile {
   name: string;
   agent: AssistantAgent;
   model: string;
-  modelSource: "chatgpt" | "custom" | "acp";
+  modelSource: "chatgpt" | "custom" | "acp" | "recommended";
+  accountMode?: AccountSelectionMode;
+  recommendedAccounts?: RecommendedAccountPolicy;
   accountId?: string;
   generation?: string;
   providerId?: string;
 }
 
 export type SubtaskAction = {
-  action: "steer" | "cancel" | "resume" | "answer" | "approve" | "reject" | "recover" | "review";
+  action: "steer" | "cancel" | "resume" | "answer" | "approve" | "reject" | "recover" | "review" | "delete";
   taskId: string;
   runId: string;
   commandId: string;
@@ -70,6 +74,16 @@ export interface SubtaskView {
     text: string;
     status: "submitted" | "accepted" | "consumed" | "unknown" | "rejected";
   }>;
+}
+
+export function canDeleteSubtask(task: SubtaskView) {
+  return (
+    ["completed", "cancelled", "failed", "interrupted"].includes(task.status) &&
+    task.review !== "pending" &&
+    task.review !== "reviewing" &&
+    task.report !== "pending" &&
+    task.report !== "sending"
+  );
 }
 
 /** Classifies control messages only. The host still checks principal, original thread and run. */

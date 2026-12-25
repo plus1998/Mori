@@ -24,13 +24,19 @@ export function WorkspaceProjectSubagents({ view, mainModel, issues, error }: Wo
     const def = byId.get(role.roleId);
     return def ? [{ id: role.roleId, name: def.name, ...(def.description ? { description: def.description } : {}) }] : [];
   }));
+  const groups = view.coreKind === "claude" ? [
+    { title: t("composer.subagentsClaudeNative"), rows: enabled.filter(role => byId.get(role.roleId)?.source === "claude-native") },
+    { title: t("composer.subagentsCustom"), rows: enabled.filter(role => byId.get(role.roleId)?.source !== "claude-native") },
+  ] : [{ title: "", rows: enabled }];
   const phase = view.codexApplication?.phase;
   return <div className="workspace-project-subagents">
     {phase && phase !== "applied" && <p className="workspace-project-subagent-note" role={phase === "failed" ? "alert" : "status"}>
       {t(key + phase)}
     </p>}
-    {enabled.length ? <ul className="workspace-project-subagent-list">
-      {enabled.map(role => {
+    {enabled.length ? groups.filter(group => group.rows.length).map(({ title, rows }) => <div key={title}>
+      {title && <strong className="workspace-project-subagent-note">{title}</strong>}
+      <ul className="workspace-project-subagent-list">
+      {rows.map(role => {
         const def = byId.get(role.roleId);
         const name = def?.name ?? t(key + "removed");
         const explicit = role.selection.mode === "explicit" ? role.selection.model : undefined;
@@ -50,6 +56,6 @@ export function WorkspaceProjectSubagents({ view, mainModel, issues, error }: Wo
           {issues?.[role.roleId] && <span className="workspace-project-subagent-issue">{issues[role.roleId]}</span>}
         </li>;
       })}
-    </ul> : <p className="workspace-project-subagent-note">{t(key + "noSelection")}</p>}
+    </ul></div>) : <p className="workspace-project-subagent-note">{t(key + "noSelection")}</p>}
   </div>;
 }

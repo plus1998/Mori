@@ -402,7 +402,7 @@ export function isBrowserTaskTabId(tabId: string): boolean {
 
 /**
  * Electron session partition for site data (cookies, localStorage, IndexedDB).
- * Shared by all Eco threads in the same workspace — Cursor-style workspace persist.
+ * Shared by all Eco threads in the same workspace.
  * Open pages / CDP targets stay per-thread in BrowserHost; only the storage bucket is shared.
  */
 export function partitionForBrowserWorkspace(workspaceKey: string): string {

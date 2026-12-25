@@ -1,3 +1,4 @@
+import type { QuotaPoolsState, QuotaPoolProvider } from "../shared/quota-pool";
 import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
 import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsUpdate, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
 import type { TailscaleAction, TailscaleSnapshot } from "../shared/tailscale-control";
@@ -11,7 +12,7 @@ import type { ImageLibraryQuery, ImageLibraryPage, LibraryImage, ImageLibraryRea
 import type { KeyboardShortcutsSnapshot, ShortcutBindings } from "../shared/keyboard-shortcuts";
 import type { AccountUsageHistory, AccountUsageQuery, UsageOverview, UsageOverviewQuery } from "../shared/account-usage";
 import { MORI_ASSISTANT_CHANNELS as MORI } from "../shared/mori-assistant";
-import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
+import type { MoriAssistantNotice, MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
 import { MORI_ASSISTANTS_CHANNELS as MORI_ASSISTANTS } from "../shared/mori-assistants";
 import type {
   AssistantChangedEvent,
@@ -211,12 +212,12 @@ import {
   type ComposerDraftSaveRequest,
   type ConversationV2ProjectionExtras,
   type CoreAvailabilitySnapshot,
-  type CursorAgentsListResult,
-  type CursorApiKeyImportResult,
-  type CursorApiKeyInput,
-  type CursorApiKeyView,
-  type CursorAccountQuotaResult,
-  type CursorModelOption,
+  type GrokAgentsListResult,
+  type GrokApiKeyImportResult,
+  type GrokApiKeyInput,
+  type GrokApiKeyView,
+  type GrokAccountQuotaResult,
+  type GrokModelOption,
   type GitCheckoutBranchRequest,
   type GitCommitRequest,
   type GitCommitResult,
@@ -231,6 +232,8 @@ import {
   type GitGetWorkspaceFileDiffRequest,
   type GitListCommitModelOptionsRequest,
   type GitListCommitModelOptionsResult,
+  type GitCommitDetailResult,
+  type GitGetCommitDetailRequest,
   type GitListCommitsRequest,
   type GitListCommitsResult,
   type GitPullRequest,
@@ -355,6 +358,7 @@ import {
   type ThreadUpdateRuntimeConfigRequest,
   type ThreadUserMessageEditGetRequest,
   type ThreadUserMessageEditGetResult,
+  type ComposerPredictionUpdateEvent,
   type WorkflowSettingsSnapshot,
   type WorkspaceDeletePathRequest,
   type WorkspaceDiffResult,
@@ -533,8 +537,8 @@ const api = {
   moriAssistantMoveBall(x: number, y: number): Promise<void> { return ipcRenderer.invoke(MORI.ballMove, { x, y }); },
   moriAssistantPetHitMap(map: import("../shared/mori-pet").MoriPetHitMap): Promise<void> { return ipcRenderer.invoke(MORI.petHitMap, map); },
   moriAssistantPetDragging(active: boolean): Promise<void> { return ipcRenderer.invoke(MORI.petDragging, active); },
-  moriAssistantNotice(): Promise<{ title: string; body: string; threadId: string } | undefined> { return ipcRenderer.invoke(MORI.noticeGet); },
-  moriAssistantOpenNotice(): Promise<void> { return ipcRenderer.invoke(MORI.noticeOpen); },
+  moriAssistantNotice(): Promise<MoriAssistantNotice | undefined> { return ipcRenderer.invoke(MORI.noticeGet); },
+  moriAssistantOpenNotice(id: number, dismiss = false): Promise<void> { return ipcRenderer.invoke(MORI.noticeOpen, id, dismiss); },
   moriPetsList(): Promise<import("../shared/mori-pet").MoriPetList> { return ipcRenderer.invoke(MORI.petList); },
   moriPetsImport(): Promise<import("../shared/mori-pet").MoriPetInfo | undefined> { return ipcRenderer.invoke(MORI.petImport); },
   moriPetAsset(key: string): Promise<import("../shared/mori-pet").MoriPetAsset> { return ipcRenderer.invoke(MORI.petAsset, key); },
@@ -552,6 +556,11 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, kind: "completion" | "failed" | "approval" | "question") => callback(kind);
     ipcRenderer.on(MORI.petReaction, listener);
     return () => ipcRenderer.off(MORI.petReaction, listener);
+  },
+  onMoriPetReactionClear(callback: (kind: "completion" | "failed" | "approval" | "question") => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, kind: "completion" | "failed" | "approval" | "question") => callback(kind);
+    ipcRenderer.on(MORI.petReactionClear, listener);
+    return () => ipcRenderer.off(MORI.petReactionClear, listener);
   },
   onMoriAssistantChanged(callback: () => void): () => void {
     const listener = () => callback();
@@ -646,6 +655,26 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.appThreadOpenRequested, listener);
     return () => ipcRenderer.off(IPC_CHANNELS.appThreadOpenRequested, listener);
   },
+  reportThreadViewChanged(
+    payload: import("../shared/ipc").ThreadViewChangedPayload,
+  ): Promise<{ ok: boolean }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.appThreadViewChanged, payload);
+  },
+  dismissThreadNotifications(
+    payload: import("../shared/ipc").ThreadNotificationsDismissPayload,
+  ): Promise<{ ok: boolean; dismissed?: number }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.appThreadNotificationsDismiss, payload);
+  },
+  onThreadNotificationDismissed(
+    callback: (event: import("../shared/ipc").ThreadNotificationDismissedEvent) => void,
+  ): () => void {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: import("../shared/ipc").ThreadNotificationDismissedEvent,
+    ) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.appThreadNotificationDismissed, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.appThreadNotificationDismissed, listener);
+  },
   onAppMenuCommand(callback: (command: AppMenuCommand) => void): () => void {
     const listener = (_event: Electron.IpcRendererEvent, command: AppMenuCommand) => callback(command);
     ipcRenderer.on(IPC_CHANNELS.appMenuCommand, listener);
@@ -684,6 +713,34 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, payload: import("../shared/ipc").AntigravityQuotaChange) => callback(payload);
     ipcRenderer.on(IPC_CHANNELS.antigravityQuotaChanged, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.antigravityQuotaChanged, listener);
+  },
+  antigravityAccountsWake(accountId: string): Promise<import("../shared/account-wake-batch").AccountWakeResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWake, { accountId });
+  },
+  antigravityAccountsWakeBatchesList(): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesList);
+  },
+  antigravityAccountsWakeBatchesSave(input: import("../shared/account-wake-batch").AccountWakeBatchInput): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesSave, input);
+  },
+  antigravityAccountsWakeBatchesRemove(id: string, expectedRevision: number): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesRemove, { id, expectedRevision });
+  },
+  antigravityAccountsWakeBatchesRun(id: string, retry = false): Promise<import("../shared/account-wake-batch").AccountWakeBatchState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsWakeBatchesRun, { id, retry });
+  },
+  antigravityAccountsGetWakeModel(): Promise<string | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsGetWakeModel);
+  },
+  antigravityAccountsSetWakeModel(modelId: string | null): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsSetWakeModel, { modelId });
+  },
+  listCachedAntigravityWakeModels(): Promise<{
+    id: string;
+    displayName: string;
+    apiPricing?: import("../shared/antigravity-api-pricing").AntigravityApiPricing;
+  }[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityCachedWakeModelsList);
   },
   saveAntigravityAccount(input: import("../shared/ipc").AntigravityAccountInput): Promise<import("../shared/ipc").AntigravityAccount> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountSave, input);
@@ -743,55 +800,65 @@ const api = {
   buildCodexTerminalCommand(accountId: string, workspacePath: string): Promise<string> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexBuildTerminalCommand, accountId, workspacePath);
   },
-  openCursorTerminal(
+  openGrokTerminal(
     request: import("../shared/ipc").AccountTerminalLaunchRequest,
-  ): Promise<import("../shared/ipc").CursorTerminalLaunchResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorOpenTerminal, request);
+  ): Promise<import("../shared/ipc").GrokTerminalLaunchResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokOpenTerminal, request);
   },
-  buildCursorTerminalCommand(
+  buildGrokTerminalCommand(
     accountId: string,
     workspacePath: string,
-  ): Promise<import("../shared/ipc").CursorTerminalCommandResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorBuildTerminalCommand, accountId, workspacePath);
+  ): Promise<import("../shared/ipc").GrokTerminalCommandResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokBuildTerminalCommand, accountId, workspacePath);
   },
-  listCursorModels(accountId?: string, threadId?: string): Promise<CursorModelOption[]> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorModelsList, accountId, threadId);
+  listGrokModels(accountId?: string, threadId?: string): Promise<GrokModelOption[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokModelsList, accountId, threadId);
   },
-  listCursorApiKeys(): Promise<CursorApiKeyView[]> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeysList);
+  listGrokApiKeys(): Promise<GrokApiKeyView[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeysList);
   },
-  queryCursorAccountQuota(id: string, reason: "manual" | "dispatch" = "manual"): Promise<CursorAccountQuotaResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountQueryQuota, id, reason);
+  queryGrokAccountQuota(id: string, reason: "manual" | "dispatch" = "manual"): Promise<GrokAccountQuotaResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokAccountQueryQuota, id, reason);
   },
-  openCursorAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountOpenWeb, id, engine);
+  onGrokQuotaChanged(
+    callback: (event: { accountId: string; quota: import("../shared/ipc").GrokAccountQuota }) => void,
+  ): () => void {
+    const listener = (
+      _event: unknown,
+      payload: { accountId: string; quota: import("../shared/ipc").GrokAccountQuota },
+    ) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.grokQuotaChanged, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.grokQuotaChanged, listener);
+  },
+  openGrokAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokAccountOpenWeb, id, engine);
   },
   clearAccountBrowserCache(provider: import("../shared/ipc").AccountBrowserProvider, id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.accountBrowserClearCache, provider, id);
   },
-  startCursorExternalLogin(id: string): Promise<string> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorExternalLoginStart, id);
+  startGrokExternalLogin(id: string): Promise<string> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokExternalLoginStart, id);
   },
-  getCursorExternalLoginStatus(id: string, attemptId: string): Promise<import("../shared/ipc").CursorExternalLoginStatus> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorExternalLoginStatus, id, attemptId);
+  getGrokExternalLoginStatus(id: string, attemptId: string): Promise<import("../shared/ipc").GrokExternalLoginStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokExternalLoginStatus, id, attemptId);
   },
-  cancelCursorExternalLogin(id: string, attemptId: string): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorExternalLoginCancel, id, attemptId);
+  cancelGrokExternalLogin(id: string, attemptId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokExternalLoginCancel, id, attemptId);
   },
-  loginCursorOAuth(id: string): Promise<CursorApiKeyView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorOAuthLogin, id);
+  loginGrokOAuth(id: string): Promise<GrokApiKeyView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokOAuthLogin, id);
   },
-  saveCursorApiKey(input: CursorApiKeyInput): Promise<CursorApiKeyView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeySave, input);
+  saveGrokApiKey(input: GrokApiKeyInput): Promise<GrokApiKeyView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeySave, input);
   },
-  deleteCursorApiKey(id: string): Promise<{ ok: true }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeyDelete, id);
+  deleteGrokApiKey(id: string): Promise<{ ok: true }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeyDelete, id);
   },
-  setCursorApiKeyEnabled(id: string, enabled: boolean): Promise<CursorApiKeyView> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeySetEnabled, { id, enabled });
+  setGrokApiKeyEnabled(id: string, enabled: boolean): Promise<GrokApiKeyView> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeySetEnabled, { id, enabled });
   },
-  importCursorApiKeys(text: string): Promise<CursorApiKeyImportResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorApiKeysImport, text);
+  importGrokApiKeys(text: string): Promise<GrokApiKeyImportResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokApiKeysImport, text);
   },
   openWorkspace(): Promise<WorkspaceOpenResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.workspaceOpen);
@@ -820,7 +887,7 @@ const api = {
   listWorkspaceEntries(request: WorkspaceFileBrowserRequest): Promise<WorkspaceFileEntry[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.workspaceListEntries, request);
   },
-  inspectWorkspacePath(request: { path: string }): Promise<WorkspacePathInfo> {
+  inspectWorkspacePath(request: { path: string; allowMissing?: boolean }): Promise<WorkspacePathInfo> {
     return ipcRenderer.invoke(IPC_CHANNELS.workspaceInspectPath, request);
   },
   readWorkspaceFile(request: WorkspaceFileReadRequest): Promise<WorkspaceFileReadResult> {
@@ -1234,6 +1301,22 @@ const api = {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsSetWakeModel, { modelId });
   },
 
+  openAIAccountsGetCodexDesktopSync(): Promise<import("../shared/openai-account").CodexDesktopAccountSyncState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsGetCodexDesktopSync);
+  },
+
+  openAIAccountsSetCodexDesktopAccount(accountId: string | null): Promise<import("../shared/openai-account").CodexDesktopAccountSyncResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsSetCodexDesktopAccount, { accountId });
+  },
+
+  openAIAccountsRestoreCodexDesktopBackup(): Promise<import("../shared/openai-account").CodexDesktopAccountSyncResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsRestoreCodexDesktopBackup);
+  },
+
+  openAIAccountsRestartCodexDesktop(): Promise<import("../shared/openai-account").CodexDesktopRestartResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsRestartCodexDesktop);
+  },
+
   openAIAccountsResetQuota(accountId: string, idempotencyKey: string): Promise<{
     outcome: import("../shared/openai-account").CodexQuotaResetOutcome;
   }> {
@@ -1303,6 +1386,17 @@ const api = {
   },
   bulkImportCandidateModels(providerId: string, modelIds: string[], endpointId?: string): Promise<CandidateModelView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelBulkImport, providerId, modelIds, endpointId);
+  },
+  readQuotaPools(legacy?: QuotaPoolsState): Promise<QuotaPoolsState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.quotaPoolsRead, legacy);
+  },
+  setQuotaPoolMember(provider: QuotaPoolProvider, id: string, enabled: boolean): Promise<QuotaPoolsState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.quotaPoolsSetMember, provider, id, enabled);
+  },
+  onQuotaPoolsChanged(listener: (pools: QuotaPoolsState) => void) {
+    const handler = (_event: Electron.IpcRendererEvent, pools: QuotaPoolsState) => listener(pools);
+    ipcRenderer.on(IPC_CHANNELS.quotaPoolsChanged, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.quotaPoolsChanged, handler);
   },
   getCodexModelCatalog(): Promise<CodexModelCatalogSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexModelCatalogGet);
@@ -1392,8 +1486,8 @@ const api = {
   listSkills(workspacePath?: string): Promise<SkillsListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.skillsList, workspacePath);
   },
-  listCursorAgents(workspacePath?: string): Promise<CursorAgentsListResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAgentsList, workspacePath);
+  listGrokAgents(workspacePath?: string): Promise<GrokAgentsListResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.grokAgentsList, workspacePath);
   },
   linkAgentsSkills(request: LinkAgentsSkillsRequest): Promise<LinkAgentsSkillsResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.skillsLinkAgents, request);
@@ -1458,6 +1552,18 @@ const api = {
   },
   saveWorkflowSettings(settings: WorkflowSettingsSnapshot): Promise<WorkflowSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.workflowSettingsSave, settings);
+  },
+  cancelComposerPrediction(threadId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.composerPredictionCancel, threadId);
+  },
+  onComposerPredictionUpdated(
+    callback: (event: ComposerPredictionUpdateEvent) => void,
+  ): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, payload: ComposerPredictionUpdateEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.composerPredictionUpdated, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.composerPredictionUpdated, listener);
   },
   getGitSettings(): Promise<GitSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitSettingsGet);
@@ -1526,6 +1632,25 @@ const api = {
     licenseKey: string,
   ): Promise<import("../shared/ipc").AccountWebBrowserPreference> {
     return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserSetAccountLicenseKey, provider, accountId, licenseKey);
+  },
+  setAccountCloakBrowserBuild(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+    build: import("../shared/ipc").CloakBrowserBuildSelection,
+  ): Promise<import("../shared/ipc").AccountWebBrowserPreference> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserSetAccountBuild, provider, accountId, build);
+  },
+  getAccountCloakBrowserProfileVersion(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+  ): Promise<import("../shared/ipc").CloakBrowserProfileVersionInfo> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserGetProfileVersion, provider, accountId);
+  },
+  backupAndResetAccountCloakBrowserProfile(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+  ): Promise<{ backupPath?: string | undefined }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserBackupAndResetProfile, provider, accountId);
   },
   getComputerUseSettings(): Promise<import("../shared/computer-use").ComputerUseSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.computerUseSettingsGet);
@@ -1727,6 +1852,46 @@ const api = {
   },
   fileShare<T extends import("../shared/file-share").FileShareRequest>(request:T): Promise<import("../shared/file-share").FileShareResponse<T>> {
     return ipcRenderer.invoke(IPC_CHANNELS.fileShare,request);
+  },
+  sessionMessaging: {
+    getControl(threadId: string): Promise<import("../shared/session-messaging").SessionMessageControlState> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingGetControl, { threadId });
+    },
+    setMuted(
+      threadId: string,
+      muted: boolean,
+    ): Promise<import("../shared/session-messaging").SessionMessageControlState> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingSetMuted, { threadId, muted });
+    },
+    resetCircuit(threadId: string): Promise<import("../shared/session-messaging").SessionMessageControlState> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingResetCircuit, { threadId });
+    },
+    listForThread(input: {
+      threadId: string;
+      direction?: "inbox" | "outbox" | "all";
+      peerConversationId?: string;
+      messageId?: string;
+      beforeCursor?: string;
+      limit?: number;
+    }): Promise<{
+      items: import("../shared/session-messaging").SessionMessageRecord[];
+      hasMore: boolean;
+      nextCursor?: string;
+    }> {
+      return ipcRenderer.invoke(IPC_CHANNELS.sessionMessagingListForThread, input);
+    },
+  },
+  onSessionMessagingChanged(
+    callback: (event: import("../shared/session-messaging").SessionMessagingChangedEvent) => void,
+  ): () => void {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: import("../shared/session-messaging").SessionMessagingChangedEvent,
+    ) => {
+      if (payload && typeof payload === "object") callback(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.sessionMessagingChanged, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.sessionMessagingChanged, listener);
   },
   shareConversation(threadId: string): Promise<import("../shared/conversation-share").ConversationShareResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.conversationShare, { threadId });
@@ -1931,6 +2096,9 @@ const api = {
   },
   listGitCommits(request: GitListCommitsRequest): Promise<GitListCommitsResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitListCommits, request);
+  },
+  getGitCommitDetail(request: GitGetCommitDetailRequest): Promise<GitCommitDetailResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.gitGetCommitDetail, request);
   },
   checkoutGitBranch(request: GitCheckoutBranchRequest): Promise<GitWorkingTreeStatus> {
     return ipcRenderer.invoke(IPC_CHANNELS.gitCheckoutBranch, request);
@@ -2242,6 +2410,9 @@ const api = {
   },
   forgetManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForget, request);
+  },
+  discardMissingManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedDiscardMissing, request);
   },
   prepareManagedWorktreeForceDelete(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<import("../shared/thread-worktree").ManagedWorktreeForceReview> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForceReview, request);

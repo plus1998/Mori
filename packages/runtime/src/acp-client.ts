@@ -5,11 +5,11 @@ import {
   type AcpTaskOutcome,
   type AcpUpdateTodosHandler,
   type AcpUpdateTodosOutcome,
-  isCursorMethod,
+  isGrokMethod,
   parseAcpGenerateImageRequest,
   parseAcpTaskRequest,
   parseAcpUpdateTodosRequest,
-} from "./acp-cursor-extensions.js";
+} from "./acp-grok-extensions.js";
 import {
   type AcpFsHandler,
   type AcpFsReadRequest,
@@ -225,13 +225,13 @@ export class AcpClient {
     this.onUpdateTodos = options.onUpdateTodos;
     this.onGenerateImage = options.onGenerateImage;
     this.peer.onRequest((request, signal) => this.handleIncomingRequest(request, signal));
-    this.bindCursorExtensionNotifications();
+    this.bindGrokExtensionNotifications();
   }
 
   async initialize(): Promise<AcpInitializeResult> {
     const result = await this.peer.request(ACP_PROTOCOL.methods.initialize, {
       protocolVersion: ACP_PROTOCOL.protocolVersion,
-      // Empty fs/terminal capabilities: Cursor uses its own FS.
+      // Empty fs/terminal capabilities: Grok uses its own FS.
       // session/request_permission is answered by Eco (or auto-allow when no handler).
       clientCapabilities: {
         ...(this.onElicitation ? { elicitation: { form: {} } } : {}),
@@ -272,7 +272,7 @@ export class AcpClient {
 
   /**
    * Load an existing session.
-   * Measured Cursor shape requires `mcpServers` (array); defaults to [].
+   * Measured Grok shape requires `mcpServers` (array); defaults to [].
    * Result includes `models` / `modes` (same shape as session/new) when the agent returns them.
    */
   async loadSession(input: {
@@ -447,7 +447,7 @@ export class AcpClient {
     });
   }
 
-  private bindCursorExtensionNotifications(): void {
+  private bindGrokExtensionNotifications(): void {
     const bind = (canonical: string, handler: (params: unknown) => void) => {
       const guarded = (params: unknown) => {
         if (this.supportsChildObservation() && (!isRecord(params) ||
@@ -457,13 +457,13 @@ export class AcpClient {
       this.peer.onNotification(canonical, guarded);
       this.peer.onNotification(`_${canonical}`, guarded);
     };
-    bind(ACP_PROTOCOL.clientMethods.cursorUpdateTodos, (params) => {
+    bind(ACP_PROTOCOL.clientMethods.grokUpdateTodos, (params) => {
       void this.resolveUpdateTodos(params);
     });
-    bind(ACP_PROTOCOL.clientMethods.cursorTask, (params) => {
+    bind(ACP_PROTOCOL.clientMethods.grokTask, (params) => {
       void this.resolveTask(params);
     });
-    bind(ACP_PROTOCOL.clientMethods.cursorGenerateImage, (params) => {
+    bind(ACP_PROTOCOL.clientMethods.grokGenerateImage, (params) => {
       void this.resolveGenerateImage(params);
     });
   }
@@ -487,27 +487,27 @@ export class AcpClient {
     if (request.method === ACP_PROTOCOL.clientMethods.elicitationCreate) {
       return this.resolveElicitation(request.params, request.id, signal);
     }
-    if (isCursorMethod(request.method, ACP_PROTOCOL.clientMethods.cursorCreatePlan)) {
+    if (isGrokMethod(request.method, ACP_PROTOCOL.clientMethods.grokCreatePlan)) {
       return {
         outcome: await this.resolveCreatePlan(request.params),
       };
     }
-    if (isCursorMethod(request.method, ACP_PROTOCOL.clientMethods.cursorAskQuestion)) {
+    if (isGrokMethod(request.method, ACP_PROTOCOL.clientMethods.grokAskQuestion)) {
       return {
         outcome: await this.resolveAskQuestion(request.params),
       };
     }
-    if (isCursorMethod(request.method, ACP_PROTOCOL.clientMethods.cursorTask)) {
+    if (isGrokMethod(request.method, ACP_PROTOCOL.clientMethods.grokTask)) {
       return {
         outcome: await this.resolveTask(request.params),
       };
     }
-    if (isCursorMethod(request.method, ACP_PROTOCOL.clientMethods.cursorUpdateTodos)) {
+    if (isGrokMethod(request.method, ACP_PROTOCOL.clientMethods.grokUpdateTodos)) {
       return {
         outcome: await this.resolveUpdateTodos(request.params),
       };
     }
-    if (isCursorMethod(request.method, ACP_PROTOCOL.clientMethods.cursorGenerateImage)) {
+    if (isGrokMethod(request.method, ACP_PROTOCOL.clientMethods.grokGenerateImage)) {
       return {
         outcome: await this.resolveGenerateImage(request.params),
       };
@@ -663,7 +663,7 @@ export class AcpClient {
       return { outcome: "rejected", reason: "ACP cursor/task missing toolCallId" };
     }
     if (!this.onTask) {
-      // Default: ACK completed so Cursor does not treat the host as unsupported / hang.
+      // Default: ACK completed so Grok does not treat the host as unsupported / hang.
       return {
         outcome: "completed",
         ...(request.agentId ? { agentId: request.agentId } : {}),

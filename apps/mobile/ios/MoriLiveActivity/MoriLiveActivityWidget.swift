@@ -64,14 +64,14 @@ struct MoriLiveActivityWidget: Widget {
   }
 
   private enum Harness: String {
-    case claude, codex, pi, cursor, antigravity
+    case claude, codex, pi, grok, antigravity
 
     var name: String {
       switch self {
       case .claude: return "Claude Code"
       case .codex: return "Codex"
       case .pi: return "π"
-      case .cursor: return "Grok"
+      case .grok: return "Grok"
       case .antigravity: return "Antigravity"
       }
     }
@@ -81,12 +81,12 @@ struct MoriLiveActivityWidget: Widget {
       case .claude: return "HarnessClaude"
       case .codex: return "HarnessCodex"
       case .pi: return "HarnessPi"
-      case .cursor: return "HarnessCursor"
+      case .grok: return "HarnessGrok"
       case .antigravity: return "HarnessAntigravity"
       }
     }
 
-    var hasDarkPlate: Bool { self == .pi || self == .cursor }
+    var hasDarkPlate: Bool { self == .pi || self == .grok }
   }
 
   private struct MoriMark: View {

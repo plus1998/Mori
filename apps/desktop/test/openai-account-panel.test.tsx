@@ -252,7 +252,7 @@ test("account cards disable content-visibility clipping whenever a card menu or 
   for (const relativePath of [
     "../src/renderer/AntigravityAccountsPanel.tsx",
     "../src/renderer/ClaudeLoginPanel.tsx",
-    "../src/renderer/CursorApiKeysPanel.tsx",
+    "../src/renderer/GrokApiKeysPanel.tsx",
     "../src/renderer/components/OpenAIAccountsPanel.tsx",
   ]) {
     const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");

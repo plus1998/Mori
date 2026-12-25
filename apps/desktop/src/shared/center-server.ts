@@ -267,7 +267,7 @@ export interface CenterServerVaultStatus {
 }
 
 export type VaultCredentialCheckDomain = "providers" | "sshBookmarks";
-export type VaultCredentialCheckKind = "providerKey" | "providerProxy" | "cursorKeys" | "sshPassword" | "sshPrivateKey";
+export type VaultCredentialCheckKind = "providerKey" | "providerProxy" | "grokKeys" | "sshPassword" | "sshPrivateKey";
 export interface VaultCredentialCheckResult {
   domain: VaultCredentialCheckDomain;
   checked: number;

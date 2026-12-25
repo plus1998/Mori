@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   dispatchCandidates,
@@ -11,23 +11,52 @@ import type { AntigravityAccountQuota } from "../shared/ipc";
 import {
   agyDispatchQuota,
   codexDispatchQuota,
-  cursorDispatchQuota,
+  grokDispatchQuota,
   type DispatchQuota,
   nextDispatchQuotaResetAt,
   type DispatchQuotaSnapshot,
 } from "../shared/operator-dispatch-quota";
+import {
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+} from "../shared/recommended-accounts";
+import { RecommendedAccountsEditor } from "./RecommendedAccountsEditor";
 import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
 import { moriOperatorUiText as t } from "./mori-ui-copy";
 
-const field = { display: "grid", gap: 4, minWidth: 0, fontSize: 12 };
-const bar = { display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" } as const;
+type DispatchAgentChoice = "codex" | "antigravity" | "grok" | "claude" | "pi";
 type Model = { id: string; displayName: string };
 type Account = OperatorDispatchAccountOption;
 type Props = { snapshot: OperatorSnapshot; value: Candidate; onChange(value: Candidate): void };
 
+const AGENT_META: Record<DispatchAgentChoice, { label: string; icon: string }> = {
+  codex: { label: "Codex", icon: "./agent-icons/codex.ico" },
+  antigravity: { label: "Antigravity", icon: "./agent-icons/gemini.png" },
+  grok: { label: "Grok", icon: "./agent-icons/grok.ico" },
+  claude: { label: "Claude Code", icon: "./agent-icons/claude-code.ico" },
+  pi: { label: "Pi", icon: "./agent-icons/pi.svg" },
+};
+
+const AGENT_CHOICES: readonly DispatchAgentChoice[] = [
+  "codex",
+  "antigravity",
+  "grok",
+  "claude",
+  "pi",
+];
+
+function agentChoiceOf(c: Candidate, preferredAcp?: "antigravity" | "grok"): DispatchAgentChoice {
+  if (c.coreKind === "acp") {
+    if (c.grokAccountId) return "grok";
+    if (c.antigravityAccountId) return "antigravity";
+    return preferredAcp ?? "antigravity";
+  }
+  return c.coreKind;
+}
+
 function accountKey(c: Candidate) {
   if (c.antigravityAccountId) return "antigravity:" + c.antigravityAccountId;
-  if (c.cursorAccountId) return "cursor:" + c.cursorAccountId;
+  if (c.grokAccountId) return "grok:" + c.grokAccountId;
   return c.accountId ? "codex_chatgpt:" + c.accountId : "";
 }
 
@@ -50,6 +79,7 @@ function quotaText(q: DispatchQuota) {
     q.fiveHour !== undefined && t("5 小时剩余") + " " + percent(q.fiveHour),
     q.fiveHourResetAt && q.fiveHourResetAt !== q.resetAt && t("重置") + " " + date(q.fiveHourResetAt),
     q.other !== undefined && t("其他额度剩余") + " " + percent(q.other),
+    q.remainingCount !== undefined && t("剩余次数") + " " + q.remainingCount,
     q.blocked && t(q.blocked),
   ]
     .filter(Boolean)
@@ -94,7 +124,7 @@ function AccountModels({ value, onChange, account }: Omit<Props, "snapshot"> & {
         };
       }
       if (kind === "antigravity") return api.listAntigravityModels(id, undefined, !!refresh);
-      const models = await api.listCursorModels(id);
+      const models = await api.listGrokModels(id);
       return { models, modelId: (models.find((m) => m.current) ?? models.find((m) => m.default))?.id };
     };
     const catalog = loadModels();
@@ -150,10 +180,10 @@ function AccountModels({ value, onChange, account }: Omit<Props, "snapshot"> & {
           setAgyQuota(quota);
           scheduleReset(quota);
         } else if (!quotaUnsupported) {
-          const result = await api.queryCursorAccountQuota(id, manual ? "manual" : "dispatch");
+          const result = await api.queryGrokAccountQuota(id, manual ? "manual" : "dispatch");
           if (!live) return;
           if (!result.ok) throw new Error(t("额度查询失败") + " · " + result.code);
-          setSummary(cursorDispatchQuota(result.quota));
+          setSummary(grokDispatchQuota(result.quota));
           scheduleReset(result.quota);
         }
       } catch (error) {
@@ -185,13 +215,13 @@ function AccountModels({ value, onChange, account }: Omit<Props, "snapshot"> & {
   }
   return (
     <>
-      <label style={field}>
-        {t("模型")}
+      <label className="mori-dispatch-field">
+        <span>{t("模型")}</span>
         <SettingsSelect
           disabled={loading || !models.length}
           value={modelId ?? ""}
           onChange={(e) => {
-            const { modelId: old, providerId, ...base } = value;
+            const { modelId: _old, providerId: _provider, ...base } = value;
             onChange(
               e.target.value
                 ? {
@@ -216,20 +246,18 @@ function AccountModels({ value, onChange, account }: Omit<Props, "snapshot"> & {
           ))}
         </SettingsSelect>
       </label>
-      <div style={{ ...bar, gridColumn: "1 / -1", fontSize: 12 }}>
-        <span
-          className={problem || quota?.blocked ? "mori-error" : "mori-muted"}
-          style={{ flex: 1, overflowWrap: "anywhere" }}
-        >
+      <div className="mori-dispatch-quota-bar">
+        <span className={problem || quota?.blocked ? "mori-error" : "mori-muted"}>
           {problem || (quota ? quotaText(quota) : quotaUnsupported ? t("不提供额度") : t("加载中…"))}
         </span>
         <SettingsButton
+          type="button"
           variant="ghost"
           disabled={loading || quotaLoading}
           onClick={() => setRefresh((n) => n + 1)}
         >
-          <RefreshCw size={13} />
-          {t("刷新")}
+          <RefreshCw size={12} />
+          <span>{t("刷新")}</span>
         </SettingsButton>
       </div>
     </>
@@ -237,48 +265,64 @@ function AccountModels({ value, onChange, account }: Omit<Props, "snapshot"> & {
 }
 
 export function DispatchFields({ snapshot, value, onChange }: Props) {
-  const accounts = (snapshot.dispatchAccountOptions ?? []).filter((a) =>
-    value.coreKind === "acp"
-      ? a.kind !== "codex_chatgpt"
-      : value.coreKind === "codex" && a.kind === "codex_chatgpt",
+  const [acpChoice, setAcpChoice] = useState<"antigravity" | "grok">(() =>
+    value.grokAccountId ? "grok" : "antigravity",
   );
+  useEffect(() => {
+    if (value.grokAccountId) setAcpChoice("grok");
+    else if (value.antigravityAccountId) setAcpChoice("antigravity");
+  }, [value.antigravityAccountId, value.grokAccountId]);
+
+  const choice = agentChoiceOf(value, acpChoice);
+  const supportsAccount = choice === "codex" || choice === "antigravity" || choice === "grok";
+  const accountKind: Account["kind"] | undefined =
+    choice === "codex" ? "codex_chatgpt" : choice === "antigravity" ? "antigravity" : choice === "grok" ? "grok" : undefined;
+
+  const accounts = accountKind
+    ? (snapshot.dispatchAccountOptions ?? []).filter((a) => a.kind === accountKind)
+    : [];
   const key = accountKey(value);
   const account = accounts.find((a) => a.kind + ":" + a.id === key);
   const options = snapshot.dispatchModelOptions ?? [];
   const selected = modelKey(value.providerId, value.modelId);
+
   return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))",
-        gap: 8,
-      }}
-    >
-      <label style={field}>
-        Harness
+    <div className="mori-dispatch-fields">
+      <label className="mori-dispatch-field">
+        <span>{t("执行 Agent")}</span>
         <SettingsSelect
-          value={value.coreKind}
-          onChange={(e) => onChange({ coreKind: e.target.value as Candidate["coreKind"] })}
+          value={choice}
+          onChange={(e) => {
+            const next = e.target.value as DispatchAgentChoice;
+            if (next === "antigravity" || next === "grok") {
+              setAcpChoice(next);
+              onChange({ coreKind: "acp" });
+            } else {
+              onChange({ coreKind: next });
+            }
+          }}
         >
-          <option value="codex">Codex</option>
-          <option value="claude">Claude Code</option>
-          <option value="pi">Pi</option>
-          <option value="acp">ACP (Antigravity / Cursor)</option>
+          {AGENT_CHOICES.map((agent) => (
+            <option key={agent} value={agent}>
+              {AGENT_META[agent].label}
+            </option>
+          ))}
         </SettingsSelect>
       </label>
-      {(value.coreKind === "codex" || value.coreKind === "acp") && (
-        <label style={field}>
-          {t("账号")}
+
+      {supportsAccount && (
+        <label className="mori-dispatch-field">
+          <span>{t("账号")}</span>
           <SettingsSelect
             value={key}
             onChange={(e) => {
               const a = accounts.find((item) => item.kind + ":" + item.id === e.target.value);
               onChange({
-                coreKind: value.coreKind,
+                coreKind: choice === "codex" ? "codex" : "acp",
                 ...(a?.kind === "antigravity"
                   ? { antigravityAccountId: a.id }
-                  : a?.kind === "cursor"
-                    ? { cursorAccountId: a.id }
+                  : a?.kind === "grok"
+                    ? { grokAccountId: a.id }
                     : a
                       ? { accountId: a.id }
                       : {}),
@@ -286,7 +330,11 @@ export function DispatchFields({ snapshot, value, onChange }: Props) {
             }}
           >
             <option value="">
-              {value.coreKind === "acp" ? t("跟随桌面端 ACP 默认账号") : t("默认或自定义服务商")}
+              {choice === "antigravity"
+                ? t("请选择 Antigravity 账号")
+                : choice === "grok"
+                  ? t("请选择 Grok 账号")
+                  : t("默认或自定义服务商")}
             </option>
             {key && !account && (
               <option value={key} disabled>
@@ -301,6 +349,7 @@ export function DispatchFields({ snapshot, value, onChange }: Props) {
           </SettingsSelect>
         </label>
       )}
+
       {key ? (
         account && !account.unavailable ? (
           <AccountModels
@@ -310,21 +359,27 @@ export function DispatchFields({ snapshot, value, onChange }: Props) {
             onChange={onChange}
           />
         ) : (
-          <span className="mori-error">{t("账号不可用")}</span>
+          <div className="mori-dispatch-quota-bar">
+            <span className="mori-error">{t("账号不可用")}</span>
+          </div>
         )
-      ) : value.coreKind === "acp" ? (
-        <span className="mori-muted" style={{ fontSize: 12, alignSelf: "center" }}>
-          {value.modelId || t("选择账号后可指定模型")}
-        </span>
+      ) : choice === "antigravity" || choice === "grok" ? (
+        <div className="mori-dispatch-quota-bar">
+          <span className="mori-muted">
+            {accounts.length === 0
+              ? t("当前没有可用账号，请先在账号设置中登录或启用。")
+              : t("选择账号后可指定模型")}
+          </span>
+        </div>
       ) : (
-        <label style={field}>
-          {t("模型")}
+        <label className="mori-dispatch-field">
+          <span>{t("模型")}</span>
           <SettingsSelect
             value={selected}
             onChange={(e) => {
               const model = options.find((m) => modelKey(m.providerId, m.modelId) === e.target.value);
               onChange({
-                coreKind: value.coreKind,
+                coreKind: choice === "codex" ? "codex" : choice,
                 ...(model ? { providerId: model.providerId, modelId: model.modelId } : {}),
               });
             }}
@@ -343,10 +398,13 @@ export function DispatchFields({ snapshot, value, onChange }: Props) {
           </SettingsSelect>
         </label>
       )}
-      {!key && (
-        <span style={{ gridColumn: "1 / -1", fontSize: 12 }} className="mori-muted">
-          {value.modelId ? t("不提供额度") : t("派发时解析默认配置")}
-        </span>
+
+      {!key && choice !== "antigravity" && choice !== "grok" && (
+        <div className="mori-dispatch-quota-bar">
+          <span className="mori-muted">
+            {value.modelId ? t("不提供额度") : t("派发时解析默认配置")}
+          </span>
+        </div>
       )}
     </div>
   );
@@ -361,105 +419,171 @@ export function OperatorDispatchEditor({
   value: OperatorDispatchDefaults;
   onChange(value: OperatorDispatchDefaults): void;
 }) {
+  const mode = value.dispatchMode === "recommended" ? "recommended" : "manual";
+  const isLegacyManual = value.dispatchMode === undefined;
   const rows = dispatchCandidates(value);
+
+  const switchToRecommended = () => {
+    onChange({
+      ...value,
+      dispatchMode: "recommended",
+      recommendedAccounts:
+        value.recommendedAccounts?.providers.length
+          ? value.recommendedAccounts
+          : cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
+    });
+  };
+
   function commit(next: Candidate[]) {
     const [first, ...additionalCandidates] = next;
     if (first)
       onChange({
         ...first,
+        dispatchMode: "manual",
+        ...(value.recommendedAccounts ? { recommendedAccounts: value.recommendedAccounts } : {}),
         bashReviewMode: value.bashReviewMode,
         ...(additionalCandidates.length ? { additionalCandidates } : {}),
       });
   }
+
   function move(index: number, offset: number) {
     const next = [...rows];
     next.splice(index + offset, 0, ...next.splice(index, 1));
     commit(next);
   }
+
   return (
-    <div
-      style={{
-        display: "grid",
-        gap: 10,
-        marginTop: 10,
-        borderTop: "1px solid var(--border-subtle)",
-        paddingTop: 10,
-      }}
-    >
-      <div style={bar}>
-        <strong style={{ flex: 1, fontSize: 13 }}>{t("任务 Agent 全局默认派发预设")}</strong>
-        <SettingsButton onClick={() => commit([...rows, { coreKind: "codex" }])}>
-          <Plus size={14} />
-          {t("添加候选")}
-        </SettingsButton>
+    <div className="mori-dispatch-editor">
+      <div className="mori-dispatch-header">
+        <strong className="mori-dispatch-title">{t("任务 Agent 全局默认派发预设")}</strong>
+        <div className="mori-identity-tabs mori-dispatch-tabs" role="tablist" aria-label={t("账号选择方式")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "recommended"}
+            className={mode === "recommended" ? "is-active" : ""}
+            onClick={switchToRecommended}
+          >
+            <Sparkles size={13} aria-hidden />
+            <span>{t("推荐账号（默认）")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "manual"}
+            className={mode === "manual" ? "is-active" : ""}
+            onClick={() => onChange({ ...value, dispatchMode: "manual" })}
+          >
+            <span>{t("手动指定候选")}</span>
+          </button>
+        </div>
       </div>
-      <label style={{ ...field, maxWidth: 280 }}>
-        {t("默认执行权限")}
-        <SettingsSelect
-          value={value.bashReviewMode}
-          onChange={(e) =>
+
+      <div className="mori-dispatch-perm-row">
+        <label className="mori-dispatch-field" style={{ maxWidth: 280 }}>
+          <span>{t("默认执行权限")}</span>
+          <SettingsSelect
+            value={value.bashReviewMode}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                bashReviewMode: e.target.value as OperatorDispatchDefaults["bashReviewMode"],
+              })
+            }
+          >
+            <option value="allow_all">{t("完全访问 (allow_all)")}</option>
+            <option value="auto">{t("AI 自动审批 (auto)")}</option>
+            <option value="always">{t("每次确认 (always)")}</option>
+          </SettingsSelect>
+        </label>
+      </div>
+
+      {isLegacyManual && (
+        <div className="mori-dispatch-legacy-tip">
+          <span>{t("当前为旧版手动候选配置，可一键切换到推荐账号模式。")}</span>
+          <SettingsButton type="button" variant="secondary" onClick={switchToRecommended}>
+            <Sparkles size={13} aria-hidden />
+            <span>{t("切换为推荐账号")}</span>
+          </SettingsButton>
+        </div>
+      )}
+
+      {mode === "recommended" ? (
+        <RecommendedAccountsEditor
+          value={value.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
+          onChange={(next) =>
             onChange({
               ...value,
-              bashReviewMode: e.target.value as OperatorDispatchDefaults["bashReviewMode"],
+              dispatchMode: "recommended",
+              recommendedAccounts: next,
             })
           }
-        >
-          <option value="allow_all">{t("完全访问 (allow_all)")}</option>
-          <option value="auto">{t("AI 自动审批 (auto)")}</option>
-          <option value="always">{t("每次确认 (always)")}</option>
-        </SettingsSelect>
-      </label>
-      <span className="mori-muted" style={{ fontSize: 12 }}>
-        {t("优先使用周额度最早重置的候选。周剩余低于 5% 或 5 小时额度耗尽时跳过。无周额度的候选排在后面。")}
-      </span>
-      {rows.map((row, index) => (
-        <div
-          key={index}
-          style={{
-            display: "grid",
-            minWidth: 0,
-            gap: 6,
-            padding: 10,
-            border: "1px solid var(--border-subtle)",
-            borderRadius: 10,
-          }}
-        >
-          <div style={bar}>
-            <strong style={{ flex: 1, fontSize: 12 }}>
-              {t("候选")} {index + 1}
-            </strong>
-            <SettingsButton
-              variant="ghost"
-              aria-label={t("上移")}
-              disabled={!index}
-              onClick={() => move(index, -1)}
-            >
-              <ArrowUp size={14} />
-            </SettingsButton>
-            <SettingsButton
-              variant="ghost"
-              aria-label={t("下移")}
-              disabled={index === rows.length - 1}
-              onClick={() => move(index, 1)}
-            >
-              <ArrowDown size={14} />
-            </SettingsButton>
-            <SettingsButton
-              variant="ghost"
-              aria-label={t("删除")}
-              disabled={rows.length === 1}
-              onClick={() => commit(rows.filter((_, i) => i !== index))}
-            >
-              <Trash2 size={14} />
+        />
+      ) : (
+        <div className="mori-dispatch-manual">
+          <div className="mori-dispatch-manual-head">
+            <span className="mori-muted" style={{ fontSize: 12, flex: 1 }}>
+              {t("优先使用周额度最早刷新的账号。刷新时间相同时，优先使用 7 天内到期且不续费的 Codex 账号。周剩余低于 5%、5 小时剩余低于 10% 或任一额度用尽时跳过。")}
+            </span>
+            <SettingsButton type="button" onClick={() => commit([...rows, { coreKind: "codex" }])}>
+              <Plus size={14} />
+              <span>{t("添加候选")}</span>
             </SettingsButton>
           </div>
-          <DispatchFields
-            snapshot={snapshot}
-            value={row}
-            onChange={(next) => commit(rows.map((r, i) => (i === index ? next : r)))}
-          />
+
+          {rows.map((row, index) => {
+            const agent = agentChoiceOf(row);
+            const meta = AGENT_META[agent];
+            return (
+              <div key={index} className="mori-dispatch-card">
+                <div className="mori-dispatch-card-head">
+                  <div className="mori-dispatch-card-title">
+                    <span className="mori-rec-priority">
+                      {t("候选")} {index + 1}
+                    </span>
+                    <img src={meta.icon} alt="" width={14} height={14} aria-hidden />
+                    <strong>{meta.label}</strong>
+                  </div>
+                  <div className="mori-dispatch-card-actions">
+                    <SettingsButton
+                      type="button"
+                      variant="ghost"
+                      aria-label={t("上移")}
+                      disabled={!index}
+                      onClick={() => move(index, -1)}
+                    >
+                      <ArrowUp size={13} />
+                    </SettingsButton>
+                    <SettingsButton
+                      type="button"
+                      variant="ghost"
+                      aria-label={t("下移")}
+                      disabled={index === rows.length - 1}
+                      onClick={() => move(index, 1)}
+                    >
+                      <ArrowDown size={13} />
+                    </SettingsButton>
+                    <SettingsButton
+                      type="button"
+                      variant="ghost"
+                      aria-label={t("删除")}
+                      disabled={rows.length === 1}
+                      onClick={() => commit(rows.filter((_, i) => i !== index))}
+                    >
+                      <Trash2 size={13} />
+                    </SettingsButton>
+                  </div>
+                </div>
+                <DispatchFields
+                  snapshot={snapshot}
+                  value={row}
+                  onChange={(next) => commit(rows.map((r, i) => (i === index ? next : r)))}
+                />
+              </div>
+            );
+          })}
         </div>
-      ))}
+      )}
     </div>
   );
 }

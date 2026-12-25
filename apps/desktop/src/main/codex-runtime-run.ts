@@ -91,6 +91,7 @@ import {
   ensureCodexProviderRuntimeLifecycle,
   ensureGlobalCodexRuntimeLifecycle,
   getCodexRuntimeClientForThread,
+  getCodexRuntimeClients,
   getOwnedCodexRuntimeClientForThread,
   getGlobalCodexRuntimeLifecycle,
   handoffCodexRuntimeThread,
@@ -273,6 +274,7 @@ export interface CodexRuntimeRunDeps {
   /** Runs only after the root Eco -> Codex thread mapping has been persisted successfully. */
   onCodexThreadMapped?: (codexThreadId: string) => void;
   onCodexNativeTurnEnded?: (rootNativeThreadId: string) => void;
+  onCodexNativeTurnStarted?: (ecoThreadId: string) => void;
   /** Only the mapped root can supply the user-facing session title. */
   onCodexThreadName?: (ecoThreadId: string, name: string) => void;
   onCodexContextUpdated?: (resolution: CodexContextSnapshotResolution) => void;
@@ -426,8 +428,10 @@ export function clearPreparedCodexRuntimeForThread(ecoThreadId: string): boolean
 export function isCodexThreadForkPrepared(ecoThreadId: string): boolean {
   return Boolean(preparedRuntimeByThread.get(ecoThreadId.trim())?.mainThreadModel);
 }
-/** Skip MCP reload when the prepared server set is unchanged (keeps warm connections). */
+/** Global MCP fingerprint most recently materialized in config.toml. */
 let lastPreparedMcpFingerprint = "";
+/** Global MCP fingerprint loaded by each live app-server client instance. */
+let loadedMcpFingerprintByClient = new WeakMap<CodexAppServerClient, string>();
 /** Formal Eco model catalog fingerprint currently loaded by the running app-server. */
 let lastPreparedModelCatalogFingerprint = "";
 
@@ -466,6 +470,7 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
   preparedRuntimeByThread.clear();
   lastPreparedRoleIds = [];
   lastPreparedMcpFingerprint = "";
+  loadedMcpFingerprintByClient = new WeakMap();
   lastPreparedModelCatalogFingerprint = "";
   lastPreparedGlobalConfigFingerprint = "";
   desiredGlobalRuntimeRevision = 0;
@@ -1716,11 +1721,27 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
       })),
       loadedModelCatalogSlugs,
     );
-    const client = await startSharedCodexRuntimeLifecycle(runtimeDeps, codexExecutable);
-    if (!client.isInitialized) {
-      throw new Error("Codex app-server client is not initialized after lifecycle start.");
+    if (!input.mainProviderId) {
+      const existingClients = new Set(getCodexRuntimeClients());
+      const client = await startSharedCodexRuntimeLifecycle(runtimeDeps, codexExecutable);
+      if (!client.isInitialized) {
+        throw new Error("Codex app-server client is not initialized after lifecycle start.");
+      }
+      if (lastPreparedMcpFingerprint) {
+        await syncClientMcpIfNeeded(
+          client,
+          lastPreparedMcpFingerprint,
+          loadedGlobalMcpServerNames,
+          runtimeDeps,
+          !existingClients.has(client) && !loadedMcpFingerprintByClient.has(client),
+        );
+      }
+      return finishPreparedRuntime(client, prepared, input);
     }
-    return finishPreparedRuntime(client, prepared, input);
+    return finishPreparedRuntime(undefined, prepared, input, {
+      fingerprint: lastPreparedMcpFingerprint,
+      serverNames: loadedGlobalMcpServerNames,
+    });
   }
 
   // Formal model catalog is a settings-level superset, never a mutable per-thread input.
@@ -1831,6 +1852,9 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
     catalogSync.modelSlugs,
   );
 
+  const mcpFingerprint = fingerprintPreparedMcpServers(globalMcpServers);
+  lastPreparedMcpFingerprint = mcpFingerprint;
+
   // Global MCP has a native reload RPC; candidate capabilities are thread
   // overrides. Neither belongs in the process-launch restart fingerprint.
   const globalConfigFingerprint = fingerprintCodexProviderConfig(
@@ -1848,17 +1872,21 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
   }
   const catalogNeedsRestart = catalogSync.runtimeFingerprint !== lastPreparedModelCatalogFingerprint;
   const configNeedsRestart = globalConfigFingerprint !== lastPreparedGlobalConfigFingerprint;
-  if (catalogNeedsRestart || configNeedsRestart) {
-    await ensureCodexRuntimeRestart(
-      runtimeDeps,
-      codexExecutable,
-      catalogSync.modelSlugs,
-      configSync.mcpServerNames,
-      catalogSync.runtimeFingerprint,
-      globalConfigFingerprint,
-      baselineInput,
-      catalogNeedsRestart ? "model_catalog" : "launch_config",
-    );
+  const restartedGlobalClient =
+    catalogNeedsRestart || configNeedsRestart
+      ? await ensureCodexRuntimeRestart(
+          runtimeDeps,
+          codexExecutable,
+          catalogSync.modelSlugs,
+          configSync.mcpServerNames,
+          catalogSync.runtimeFingerprint,
+          globalConfigFingerprint,
+          baselineInput,
+          catalogNeedsRestart ? "model_catalog" : "launch_config",
+        )
+      : undefined;
+  if (restartedGlobalClient) {
+    loadedMcpFingerprintByClient.set(restartedGlobalClient, mcpFingerprint);
   }
   if (
     input.globalOnly &&
@@ -1867,22 +1895,6 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
   )
     return prepared;
 
-  if (input.globalOnly && !getGlobalCodexRuntimeLifecycle()?.getClient()) {
-    markLoadedGlobalRuntimeBaseline(
-      catalogSync.modelSlugs,
-      configSync.mcpServerNames,
-      catalogSync.runtimeFingerprint,
-      globalConfigFingerprint,
-      baselineInput,
-    );
-    return prepared;
-  }
-
-  const client = await startSharedCodexRuntimeLifecycle(runtimeDeps, codexExecutable);
-
-  if (!client.isInitialized) {
-    throw new Error("Codex app-server client is not initialized after lifecycle start.");
-  }
   if (!catalogNeedsRestart && !configNeedsRestart) {
     // First successful prepare or unchanged baseline still pins the loaded fingerprints.
     markLoadedGlobalRuntimeBaseline(
@@ -1894,29 +1906,77 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
     );
   }
   clearCodexModelCatalogCache();
-  const mcpFingerprint = fingerprintPreparedMcpServers(globalMcpServers);
-  const shouldReloadMcp = mcpFingerprint !== lastPreparedMcpFingerprint;
-  if (!shouldReloadMcp) {
-    runtimeDeps.onStderr?.(
-      `[eco-codex] mcp unchanged servers=${configSync.mcpServerNames.join(",") || "(none)"} (skip reload)\n`,
-    );
-    return finishPreparedRuntime(client, prepared, input);
+
+  if (input.globalOnly && !getGlobalCodexRuntimeLifecycle()?.getClient()) {
+    return prepared;
   }
-  try {
-    await client.request("config/mcpServer/reload", {});
-    lastPreparedMcpFingerprint = mcpFingerprint;
-  } catch (error) {
-    lastPreparedMcpFingerprint = "";
-    throw error;
+
+  // Conversations bound to an explicit provider/account start their own runtime
+  // in finishPreparedRuntime; avoid spawning an unused control-plane process.
+  if (!input.globalOnly && input.mainProviderId) {
+    return finishPreparedRuntime(undefined, prepared, input, {
+      fingerprint: mcpFingerprint,
+      serverNames: configSync.mcpServerNames,
+    });
   }
-  runtimeDeps.onStderr?.(`[eco-codex] mcp reload servers=${configSync.mcpServerNames.join(",") || "(none)"}`);
+
+  const existingGlobalClients = new Set(getCodexRuntimeClients());
+  const client = await startSharedCodexRuntimeLifecycle(runtimeDeps, codexExecutable);
+
+  if (!client.isInitialized) {
+    throw new Error("Codex app-server client is not initialized after lifecycle start.");
+  }
+  await syncClientMcpIfNeeded(
+    client,
+    mcpFingerprint,
+    configSync.mcpServerNames,
+    runtimeDeps,
+    client === restartedGlobalClient ||
+      (!existingGlobalClients.has(client) && !loadedMcpFingerprintByClient.has(client)),
+  );
   return finishPreparedRuntime(client, prepared, input);
 }
 
+interface PreparedMcpSyncState {
+  fingerprint: string;
+  serverNames: readonly string[];
+}
+
+async function syncClientMcpIfNeeded(
+  client: CodexAppServerClient,
+  mcpFingerprint: string,
+  mcpServerNames: readonly string[],
+  runtimeDeps: CodexRuntimeRunDeps,
+  spawnedFresh: boolean,
+): Promise<void> {
+  if (spawnedFresh) {
+    loadedMcpFingerprintByClient.set(client, mcpFingerprint);
+    runtimeDeps.onStderr?.(
+      `[eco-codex] mcp loaded on startup servers=${mcpServerNames.join(",") || "(none)"} (skip reload)\n`,
+    );
+    return;
+  }
+  if (loadedMcpFingerprintByClient.get(client) === mcpFingerprint) {
+    runtimeDeps.onStderr?.(
+      `[eco-codex] mcp unchanged servers=${mcpServerNames.join(",") || "(none)"} (skip reload)\n`,
+    );
+    return;
+  }
+  try {
+    await client.request("config/mcpServer/reload", {});
+    loadedMcpFingerprintByClient.set(client, mcpFingerprint);
+  } catch (error) {
+    loadedMcpFingerprintByClient.delete(client);
+    throw error;
+  }
+  runtimeDeps.onStderr?.(`[eco-codex] mcp reload servers=${mcpServerNames.join(",") || "(none)"}`);
+}
+
 async function finishPreparedRuntime(
-  sharedClient: CodexAppServerClient,
+  sharedClient: CodexAppServerClient | undefined,
   prepared: PreparedCodexRuntime,
   input: PrepareCodexRuntimeInput,
+  mcpSync?: PreparedMcpSyncState,
 ): Promise<PreparedCodexRuntime> {
   if (input.accountId && input.mainProviderId !== "openai") {
     throw new Error("只有 ChatGPT Login 模型可绑定 Login 账号。");
@@ -1957,13 +2017,30 @@ async function finishPreparedRuntime(
     });
     speedCatalog = { path: scopedPath, revision: written.fingerprint };
   }
-  const client = !input.globalOnly && modelProvider
+  const useScopedRuntime = !input.globalOnly && Boolean(modelProvider);
+  const existingClients = useScopedRuntime ? new Set(getCodexRuntimeClients()) : undefined;
+  const client = useScopedRuntime
     ? await startSharedCodexRuntimeLifecycle(
         requireDeps(), resolveCodexExecutable()!, false, input.accountId, modelProvider, speedCatalog,
       )
     : sharedClient;
+  if (!client) {
+    throw new Error("Codex app-server client is missing for runtime preparation.");
+  }
+  if (!client.isInitialized) {
+    throw new Error("Codex app-server client is not initialized after lifecycle start.");
+  }
   const release = input.reserveRuntime ? retainCodexRuntimeClient(client) : undefined;
   try {
+    if (useScopedRuntime && mcpSync?.fingerprint) {
+      await syncClientMcpIfNeeded(
+        client,
+        mcpSync.fingerprint,
+        mcpSync.serverNames,
+        requireDeps(),
+        !existingClients!.has(client) && !loadedMcpFingerprintByClient.has(client),
+      );
+    }
     const codexThreadId = input.ecoThreadId ? deps?.threadMap.getCodexThreadId(input.ecoThreadId) : undefined;
     if (codexThreadId) await handoffCodexRuntimeThread(codexThreadId, client, input.signal);
     const result = await disableBuiltInImagegenSkill(client, prepared, input.skillDiscoveryCwd);
@@ -2147,7 +2224,7 @@ async function ensureCodexRuntimeRestart(
   > &
     RuntimeBaselineInput,
   reason: CodexRuntimeRestartReason,
-): Promise<void> {
+): Promise<CodexAppServerClient | undefined> {
   const lifecycle = getGlobalCodexRuntimeLifecycle();
   const client = lifecycle?.getClient();
   if (!client?.isInitialized) {
@@ -2159,7 +2236,7 @@ async function ensureCodexRuntimeRestart(
       nextConfigFingerprint,
       waitOptions,
     );
-    return;
+    return undefined;
   }
 
   waitOptions.signal?.throwIfAborted();
@@ -2168,12 +2245,12 @@ async function ensureCodexRuntimeRestart(
     waitOptions.globalRuntimeRevision !== undefined &&
     waitOptions.globalRuntimeRevision !== desiredGlobalRuntimeRevision
   )
-    return;
+    return undefined;
 
   runtimeDeps.onStderr?.(
     `[eco-codex] rolling replacement app-server for ${reason} catalog=${nextCatalogFingerprint.slice(0, 12)}`,
   );
-  await startSharedCodexRuntimeLifecycle(runtimeDeps, codexExecutable, true);
+  const replacementClient = await startSharedCodexRuntimeLifecycle(runtimeDeps, codexExecutable, true);
   clearCodexModelCatalogCache();
   markLoadedGlobalRuntimeBaseline(
     nextModelSlugs,
@@ -2182,8 +2259,7 @@ async function ensureCodexRuntimeRestart(
     nextConfigFingerprint,
     waitOptions,
   );
-  // MCP processes are gone with the app-server; force a reload on the next prepare path.
-  lastPreparedMcpFingerprint = "";
+  return replacementClient;
 }
 
 function buildDenyAllMcpThreadConfig(
@@ -2251,9 +2327,27 @@ async function startSharedCodexRuntimeLifecycle(
         if (typeof threadId === "string" && typeof turnId === "string") {
           // Compact also binds a host route from a notification handler.
           // Observe the evidence after all handlers for this message ran.
-          queueMicrotask(() => codexProjectGatewayRoutes.noteNativeTurn(
-            notificationClient, threadId, turnId, method === "turn/completed",
-          ));
+          queueMicrotask(() => {
+            codexProjectGatewayRoutes.noteNativeTurn(
+              notificationClient, threadId, turnId, method === "turn/completed",
+            );
+            if (method !== "turn/started") return;
+            try {
+              const attribution = runtimeDeps.threadMap.getThreadAttribution(threadId);
+              const isRootThread = !attribution?.parentThreadId;
+              const ecoThreadId = isRootThread
+                ? runtimeDeps.threadMap.getEcoThreadId(threadId)
+                : undefined;
+              if (!isRootThread || !ecoThreadId) return;
+              runtimeDeps.onCodexNativeTurnStarted?.(ecoThreadId);
+            } catch (error) {
+              runtimeDeps.onStderr?.(
+                `[codex-prediction] turn/started observer failed: ${
+                  error instanceof Error ? error.message : String(error)
+                }\n`,
+              );
+            }
+          });
         }
       }
       if (method === "turn/completed" && params && typeof params === "object") {

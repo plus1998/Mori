@@ -8,6 +8,7 @@ import {
   type CodexQuotaReminderSnapshot,
   codexQuotaDisplayWindow,
   codexQuotaReminderKey,
+  formatCodexSubscriptionText,
   hasRecentCodexAuthUsage,
   isCodexAuthConversation,
   isCodexAuthThread,
@@ -476,4 +477,108 @@ test("refreshable active credentials keep the cached quota card visible without 
     await monitor.refresh();
     expect(updates.at(-1)?.quota).toEqual(quota);
   } finally { monitor.dispose(); }
+});
+
+test("billing card displays subscription expiry, renewal, unavailable, and error states honestly", () => {
+  const activeUntil = "2027-01-20T12:00:00Z";
+  const renewingHtml = renderLocalized(
+    createElement(CodexQuotaReminderCard, {
+      snapshot: { ...snapshot, subscription: { status: "available", activeUntil, willRenew: true } },
+      variant: "billing",
+      onReset() {},
+    }),
+    "zh-CN",
+  );
+  expect(renewingHtml).toContain("订阅本期有效至 2027/01/20");
+
+  const endingHtml = renderLocalized(
+    createElement(CodexQuotaReminderCard, {
+      snapshot: { ...snapshot, subscription: { status: "available", activeUntil, willRenew: false } },
+      variant: "billing",
+      onReset() {},
+    }),
+    "zh-CN",
+  );
+  expect(endingHtml).toContain("订阅结束日期 2027/01/20");
+
+  const unavailableHtml = renderLocalized(
+    createElement(CodexQuotaReminderCard, {
+      snapshot: { ...snapshot, subscription: { status: "unavailable" } },
+      variant: "billing",
+      onReset() {},
+    }),
+    "zh-CN",
+  );
+  expect(unavailableHtml).toContain("未返回订阅截止日期");
+
+  const errorHtml = renderLocalized(
+    createElement(CodexQuotaReminderCard, {
+      snapshot: { ...snapshot, subscription: { status: "error", httpStatus: 503 } },
+      variant: "billing",
+      onReset() {},
+    }),
+    "zh-CN",
+  );
+  expect(errorHtml).toContain("订阅查询失败（HTTP 503）");
+
+  const reminderHtml = renderLocalized(
+    createElement(CodexQuotaReminderCard, {
+      snapshot: { ...snapshot, subscription: { status: "available", activeUntil, willRenew: false } },
+      onReset() {},
+      onChangeModel() {},
+    }),
+    "zh-CN",
+  );
+  expect(reminderHtml).not.toContain("订阅结束日期");
+});
+
+test("CodexQuotaMonitor forwards subscription metadata into the snapshot", async () => {
+  const subscription = { status: "available" as const, activeUntil: "2027-01-20T12:00:00Z", willRenew: false };
+  const updates: (CodexQuotaReminderSnapshot | undefined)[] = [];
+  const monitor = new CodexQuotaMonitor({
+    openAIAccountsList: async () => [{ ...account, quota, subscription }],
+    openAIAccountsQueryQuota: async () => quota,
+  }, {
+    accountId: () => "A",
+    enabled: () => true,
+    onChange: (value) => updates.push(value),
+    onError: (error) => { throw new Error(error); },
+  });
+  try {
+    await monitor.refresh();
+    expect(updates.at(-1)?.subscription).toEqual(subscription);
+  } finally {
+    monitor.dispose();
+  }
+});
+
+test("formatCodexSubscriptionText shows year/month/day normally and adds time when non-renewing within 7 days", () => {
+  const now = Date.parse("2027-01-18T00:00:00Z");
+  const t = ((key: string, options?: Record<string, unknown>) =>
+    `${key}:${String(options?.date ?? options?.status ?? "")}`) as unknown as Parameters<typeof formatCodexSubscriptionText>[1];
+
+  const soon = formatCodexSubscriptionText(
+    { status: "available", activeUntil: "2027-01-20T12:30:00Z", willRenew: false },
+    t,
+    "zh-CN",
+    now,
+  );
+  expect(soon).toMatch(/^settings\.openaiAccounts\.subscriptionEnds:2027\/01\/20 \d{2}:\d{2}$/);
+
+  const later = formatCodexSubscriptionText(
+    { status: "available", activeUntil: "2027-02-20T12:30:00Z", willRenew: false },
+    t,
+    "zh-CN",
+    now,
+  );
+  expect(later).toBe("settings.openaiAccounts.subscriptionEnds:2027/02/20");
+
+  const renewing = formatCodexSubscriptionText(
+    { status: "available", activeUntil: "2027-01-20T12:30:00Z", willRenew: true },
+    t,
+    "zh-CN",
+    now,
+  );
+  expect(renewing).toBe("settings.openaiAccounts.subscriptionActiveUntil:2027/01/20");
+  expect(formatCodexSubscriptionText(undefined, t, "zh-CN", now)).toBeUndefined();
 });

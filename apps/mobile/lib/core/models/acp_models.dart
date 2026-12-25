@@ -29,7 +29,7 @@ class AcpModelOption {
   final bool isDefault;
 }
 
-typedef CursorModelOption = AcpModelOption;
+typedef GrokModelOption = AcpModelOption;
 
 class AntigravityQuotaWindow {
   const AntigravityQuotaWindow({
@@ -75,31 +75,219 @@ class AntigravityQuotaWindow {
       : DateTime.fromMillisecondsSinceEpoch(resetAt!);
 }
 
+class AntigravityQuotaCountedBucket {
+  const AntigravityQuotaCountedBucket({
+    required this.id,
+    required this.group,
+    required this.name,
+    required this.window,
+    required this.remainingAmount,
+    this.resetAt,
+  });
+
+  factory AntigravityQuotaCountedBucket.fromJson(Map<String, dynamic> json) {
+    final rawResetAt = json['resetAt'];
+    final rawAmount = json['remainingAmount'];
+    return AntigravityQuotaCountedBucket(
+      id: (json['id'] as String? ?? '').trim(),
+      group: (json['group'] as String? ?? '').trim(),
+      name: (json['name'] as String? ?? '').trim(),
+      window: (json['window'] as String? ?? '').trim(),
+      remainingAmount: rawAmount is num && rawAmount.isFinite
+          ? rawAmount.toInt()
+          : -1,
+      resetAt: rawResetAt is num && rawResetAt.isFinite
+          ? rawResetAt.toInt()
+          : null,
+    );
+  }
+
+  final String id;
+  final String group;
+  final String name;
+  final String window;
+  final int remainingAmount;
+  final int? resetAt;
+
+  bool get valid => id.isNotEmpty && remainingAmount >= 0;
+
+  DateTime? get resetDateTime => resetAt == null || resetAt! <= 0
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(resetAt!);
+}
+
+class AntigravityQuotaUnavailableBucket {
+  const AntigravityQuotaUnavailableBucket({
+    required this.id,
+    required this.group,
+    required this.name,
+    required this.window,
+    this.resetAt,
+  });
+
+  factory AntigravityQuotaUnavailableBucket.fromJson(
+    Map<String, dynamic> json,
+  ) {
+    final rawResetAt = json['resetAt'];
+    return AntigravityQuotaUnavailableBucket(
+      id: (json['id'] as String? ?? '').trim(),
+      group: (json['group'] as String? ?? '').trim(),
+      name: (json['name'] as String? ?? '').trim(),
+      window: (json['window'] as String? ?? '').trim(),
+      resetAt: rawResetAt is num && rawResetAt.isFinite
+          ? rawResetAt.toInt()
+          : null,
+    );
+  }
+
+  final String id;
+  final String group;
+  final String name;
+  final String window;
+  final int? resetAt;
+
+  bool get valid => id.isNotEmpty;
+
+  DateTime? get resetDateTime => resetAt == null || resetAt! <= 0
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(resetAt!);
+}
+
+int _antigravityWindowRank(String window) => switch (window.trim().toLowerCase()) {
+  '5h' => 0,
+  'daily' => 1,
+  'weekly' => 2,
+  _ => 3,
+};
+
+List<T> _sortAntigravityBuckets<T>(
+  Iterable<T> buckets,
+  String Function(T) groupOf,
+  String Function(T) windowOf,
+) {
+  final list = buckets.toList(growable: false);
+  if (list.length <= 1) return list;
+  final groupOrder = <String, int>{};
+  final indexed = <({T bucket, int groupRank, int windowRank, int index})>[];
+  for (var i = 0; i < list.length; i++) {
+    final bucket = list[i];
+    final groupKey = groupOf(bucket).trim().toLowerCase();
+    final groupRank = groupOrder.putIfAbsent(groupKey, () => groupOrder.length);
+    indexed.add((
+      bucket: bucket,
+      groupRank: groupRank,
+      windowRank: _antigravityWindowRank(windowOf(bucket)),
+      index: i,
+    ));
+  }
+  indexed.sort((a, b) {
+    final byGroup = a.groupRank.compareTo(b.groupRank);
+    if (byGroup != 0) return byGroup;
+    final byWindow = a.windowRank.compareTo(b.windowRank);
+    if (byWindow != 0) return byWindow;
+    return a.index.compareTo(b.index);
+  });
+  return indexed.map((entry) => entry.bucket).toList(growable: false);
+}
+
 class AntigravityAccountQuota {
   const AntigravityAccountQuota({
     required this.fetchedAt,
     required this.windows,
+    this.countedBuckets = const [],
+    this.unavailableBuckets = const [],
+    this.informationalGroups = const [],
   });
 
   factory AntigravityAccountQuota.fromJson(Map<String, dynamic> json) {
     final rawFetched = json['fetchedAt'];
     final rawWindows = json['windows'] as List? ?? const [];
+    final rawCounted = json['countedBuckets'] as List? ?? const [];
+    final rawUnavailable = json['unavailableBuckets'] as List? ?? const [];
+    final rawInfoGroups = json['informationalGroups'] as List? ?? const [];
     return AntigravityAccountQuota(
       fetchedAt: rawFetched is num ? rawFetched.toInt() : 0,
-      windows: rawWindows
-          .whereType<Map>()
-          .map(
-            (entry) => AntigravityQuotaWindow.fromJson(
-              Map<String, dynamic>.from(entry),
-            ),
-          )
-          .where((window) => window.valid)
+      windows: _sortAntigravityBuckets(
+        rawWindows
+            .whereType<Map>()
+            .map(
+              (entry) => AntigravityQuotaWindow.fromJson(
+                Map<String, dynamic>.from(entry),
+              ),
+            )
+            .where((window) => window.valid),
+        (w) => w.group,
+        (w) => w.window,
+      ),
+      countedBuckets: _sortAntigravityBuckets(
+        rawCounted
+            .whereType<Map>()
+            .map(
+              (entry) => AntigravityQuotaCountedBucket.fromJson(
+                Map<String, dynamic>.from(entry),
+              ),
+            )
+            .where((bucket) => bucket.valid),
+        (b) => b.group,
+        (b) => b.window,
+      ),
+      unavailableBuckets: _sortAntigravityBuckets(
+        rawUnavailable
+            .whereType<Map>()
+            .map(
+              (entry) => AntigravityQuotaUnavailableBucket.fromJson(
+                Map<String, dynamic>.from(entry),
+              ),
+            )
+            .where((bucket) => bucket.valid),
+        (b) => b.group,
+        (b) => b.window,
+      ),
+      informationalGroups: rawInfoGroups
+          .whereType<String>()
+          .map((group) => group.trim())
+          .where((group) => group.isNotEmpty)
           .toList(growable: false),
     );
   }
 
   final int fetchedAt;
   final List<AntigravityQuotaWindow> windows;
+  final List<AntigravityQuotaCountedBucket> countedBuckets;
+  final List<AntigravityQuotaUnavailableBucket> unavailableBuckets;
+  final List<String> informationalGroups;
+
+  bool get hasAnyQuota =>
+      windows.isNotEmpty ||
+      countedBuckets.isNotEmpty ||
+      unavailableBuckets.isNotEmpty ||
+      informationalGroups.isNotEmpty;
+
+  List<AntigravityQuotaCountedBucket> countedBucketsForModel({
+    String? modelId,
+    String? displayName,
+  }) {
+    final group = vendorQuotaGroup(modelId, displayName: displayName);
+    if (group == null) return const [];
+    return _sortAntigravityBuckets(
+      countedBuckets.where((b) => b.group.trim().toLowerCase() == group),
+      (b) => b.group,
+      (b) => b.window,
+    );
+  }
+
+  List<AntigravityQuotaUnavailableBucket> unavailableBucketsForModel({
+    String? modelId,
+    String? displayName,
+  }) {
+    final group = vendorQuotaGroup(modelId, displayName: displayName);
+    if (group == null) return const [];
+    return _sortAntigravityBuckets(
+      unavailableBuckets.where((b) => b.group.trim().toLowerCase() == group),
+      (b) => b.group,
+      (b) => b.window,
+    );
+  }
 
   static String? vendorQuotaGroup(String? modelId, {String? displayName}) {
     final text = '${modelId ?? ''} ${displayName ?? ''}'.trim().toLowerCase();
@@ -136,11 +324,15 @@ class AntigravityAccountQuota {
   }) {
     final group = vendorQuotaGroup(modelId, displayName: displayName);
     if (group == null) {
-      return fallbackToAllIfNoModel ? windows : const [];
+      return fallbackToAllIfNoModel
+          ? _sortAntigravityBuckets(windows, (w) => w.group, (w) => w.window)
+          : const [];
     }
-    return windows
-        .where((w) => w.group.trim().toLowerCase() == group)
-        .toList(growable: false);
+    return _sortAntigravityBuckets(
+      windows.where((w) => w.group.trim().toLowerCase() == group),
+      (w) => w.group,
+      (w) => w.window,
+    );
   }
 
   /// Compact `5h` and `weekly` track remaining percentages (0..100),

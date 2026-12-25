@@ -1,7 +1,7 @@
 <div align="center">
   <img src="apps/desktop/public/splash-icon.png" width="112" alt="Mori Logo" />
   <h1>Mori</h1>
-  <p>Mori 是一个基于顶尖 Agent Harness 的开源桌面 AI 编程工作台<br/>致力于以更低成本编排不同模型，提供更开放、更自由的开发体验。</p>
+  <p><strong>把 Codex、Claude Code、Antigravity、Grok 和 Pi 放进同一个桌面软件</strong><br/>多账号互不串号 · 每个对话独立配工具和模型 · 看得清花了多少钱</p>
   <p>
     <strong>简体中文</strong> · <a href="README.en.md">English</a>
   </p>
@@ -13,37 +13,72 @@
   </p>
 </div>
 
-> 当前 Beta：桌面端免费下载；移动端与自建 Supabase Center 在仓库中，移动端尚未公开发布。
-
-基于 Codex、Claude Code 与 PI 的多代理编程工作台，提供模型路由、子代理编排、成本观测与跨设备协同。
+<p align="center">
+  <a href="https://github.com/plus1998/Mori/releases"><strong>下载桌面端</strong></a> ·
+  <a href="#快速开始"><strong>快速开始</strong></a> ·
+  <a href="docs/acp-isolation.md"><strong>隔离与 ACP 设计</strong></a> ·
+  <a href="docs/USER_GUIDE.md"><strong>使用指南</strong></a> ·
+  <a href="docs/TECHNICAL.md"><strong>技术文档</strong></a>
+</p>
 
 ![Mori 深色主题产品全景：项目边栏、任务会话与 Agent 工作区](docs/assets/eco-product-overview-dark.jpg)
 
-<p align="center"><sub>每个会话独立配置子代理、集成工具、Skills 和 MCP。</sub></p>
+<p align="center"><sub>同一个项目里，不同对话可以同时跑不同的 AI 工具、不同的账号和不同的模型。</sub></p>
+
+---
+
+## 它解决什么烦心事
+
+- **不用开一堆窗口来回切**：一个桌面端同时跑 **Codex**、**Claude Code**、**Pi**、**Antigravity（`agy acp`）** 和 **Grok ACP**，每个对话想用哪个就选哪个，中途还能带着上下文换过去。
+- **多个账号互不串号**：Antigravity 和 Grok 按独立目录存登录态；隔离没生效就直接报错提醒你，不会偷偷用回系统默认账号。→ [查看隔离设计](docs/acp-isolation.md)
+- **不做订阅额度反代**：Codex 走官方 OAuth + `codex app-server`，Antigravity 走 `agy acp`，Grok 走 Grok ACP——直接跑官方运行时，只接管界面、审批和会话管理。
+- **不会「假装记得」上下文**：续聊找不到历史会话时直接告诉你接不上，不会悄悄开新对话糊弄过去。
+- **省掉不必要的贵模型账单**：主代理规划验收，多个低成本 Coder 并行干活；每个对话花了多少钱、缓存命中率多少都能直接看到。
+- **上下文不互相污染**：MCP、Skills、内置浏览器（支持元素级引用校验）和权限按对话单独开关，工具通过 Mori MCP Hub 按需搜索，不会把几百个工具定义全塞进上下文。
+
+---
+
+## 核心亮点
+
+### Multi-Agents 并发协作
+
+配好成员、职责、账号/模型和并发上限，在对话里直接引用。支持**独立会话 + Git Worktree** 和**原生 SubAgents** 两种方式，完成后回报证据，由主代理统一整合验收，不通过继续返工。
+
+![Mori Multi-Agents 并发协作流程：引用配置后由主代理拆任务并行派发，支持独立会话工作树与原生 SubAgents 两种模式，汇总证据后统一验收与返工](docs/assets/mori-multi-agents-flow-dark.jpg)
+
+### 多个低成本 Coder 并发，账单降下来
+
+让最聪明的模型做规划和验收，把独立、可并行的具体开发拆给多个便宜快速的 Coder 在干净上下文里并发执行。
+
+![Mori 深色主题编排示意：主代理规划与验收，多个低成本 Coder 并发执行](docs/assets/eco-orchestration-future-dark.jpg)
+
+### 钱花在哪了，一眼看清
+
+按对话、角色和模型统计费用与缓存命中率，并对比单模型估算。
+
+![Mori 深色主题费用与缓存面板](docs/assets/eco-cost-cache-dark.jpg)
+
+### 离开电脑也能盯任务
+
+仓库内置开源 Flutter 手机端，支持自建 Supabase 或 Tailscale 直连配对：看进度、回消息、点审批、发图和语音，支持 iOS 灵动岛和 Android 实时通知。
 
 ![Mori 移动端：会话列表与远程 Agent 对话](docs/assets/eco-mobile-demo.png)
 
-<p align="center"><sub>手机端浏览 Sessions、跟进任务，并在外出时继续与 Agent 对话。</sub></p>
+> 更多能力（飞书工作伙伴多实例与独立知识库、CloakBrowser 代理隔离、局域网/Tailscale/Supabase 扫码分享文件、定时任务、DOCX/SVG/音视频预览等）见 [使用指南](docs/USER_GUIDE.md) 与 [更新日志](CHANGELOG.md)。
 
-## 为什么是 Mori
-
-如果你已经在用 Codex 或 Claude Code，Mori 把它们放进同一个工作台，并补上官方客户端通常缺少的能力：
-
-- **混用模型** — GPT、Claude、DeepSeek、Kimi 等可自由组合，Responses / Messages / Chat Completions 都能接
-- **分工降本** — 主代理规划验收，子代理并行搜索 / 编码 / 测试，各绑不同价位的模型
-- **会话隔离** — MCP、Skills、工具权限按项目或会话配置，无关上下文不全局注入
-- **独立视觉** — 支持给所有模型装上独立的「眼睛」（视觉）和「画笔」（创意绘画）
-- **费用透明** — 按会话清晰知道自己花了多少钱，并查看缓存命中率
-- **Mobile 互联** — 开源 Flutter 客户端：远程看会话、继续对话、处理审批、发图与语音；配对桌面后走自建 Supabase 中继，无需订阅
-- **全栈开源** — macOS / Windows / Linux 桌面 + Supabase Center，MIT License
-
-不想上多代理也可以：单模型模式照常可用。
+---
 
 ## 快速开始
 
-**[下载桌面端 →](https://github.com/plus1998/Mori/releases)**（macOS / Windows / Linux）
+### 下载安装
 
-从源码运行（建议 Bun `1.4.0` 以上、Node.js `22.14.0` 以上）：
+前往 **[GitHub Releases](https://github.com/plus1998/Mori/releases)** 下载安装包（macOS 13+ / Windows 10/11 / Linux x64）。
+
+> macOS Beta 尚无苹果签名与公证，首次打开放行步骤见[使用指南](docs/USER_GUIDE.md)。
+
+### 从源码运行
+
+需要 Bun `1.4.0+`、Node.js `22.14.0+`。
 
 ```bash
 git clone https://github.com/plus1998/Mori.git
@@ -52,118 +87,34 @@ bun install
 bun run dev
 ```
 
-Dev 启动器负责转发日志和清理自己启动的进程。在 macOS/Linux 上，Ctrl+C 或关闭终端 tab 都会结束 Dev；退出时最多等待 3 秒，再强制清理未退出的进程。每个子进程由独立监护进程持有日志管道，通过 IPC 监测启动器是否仍在运行，因此在 Agent 终端点击停止、启动器被强杀时也会清理子进程。复用的已有 Vite 服务不受影响。
+启动后在「设置 → 模型服务商」填 API，或在账号管理里接入 Codex / Claude Code / Antigravity / Grok 即可开始使用。
 
-首次启动后在「设置 → 模型服务商」添加 API，再创建运行配置。macOS 尚无苹果认可的签名和公证，详见[使用指南](docs/USER_GUIDE.md)。
+---
 
-## 功能概览
+## 文档导航
 
-| 领域 | 能力 |
+### 使用与总览
+
+| 文档 | 内容 |
 | --- | --- |
-| Harness | Codex、Claude Code、PI；每个会话独立选择 |
-| 编排 | 自定义主代理、子代理 roster、模型和工具策略 |
-| 模型路由 | 多服务商；Responses / Messages / Chat Completions |
-| 会话模式 | Agent、Plan、Ask |
-| 上下文 | 占用率、自动压缩、交接恢复 |
-| 成本 | Token、费用、缓存读写、命中率、明细对比 |
-| 扩展 | MCP、Skills、内置浏览器、创意绘画、视觉模型、ASR |
-| 工程工作流 | Git diff、Worktree、终端、代码审查 |
-| 移动协同 | 设备配对、远程会话、审批、图片附件、语音输入 |
+| [使用指南](docs/USER_GUIDE.md) | 安装、账号与模型配置、MCP、Skills、Multi-Agents、手机端与常见问题 |
+| [技术文档](docs/TECHNICAL.md) | 架构、运行时、多协议网关、上下文、计费、存储与发布 |
+| [更新日志](CHANGELOG.md) | 桌面端与移动端各版本更新记录 |
+| Supabase 中继部署 | [Cloud 部署](docs/supabase-deploy.md) · [Docker 自托管](docs/supabase-self-host.md) · [火山引擎（实验性）](docs/supabase-volcengine.md) |
 
-## 支持平台
+### 核心架构与设计
 
-| 平台 | 架构 | 发布产物 | 更新方式 |
-| --- | --- | --- | --- |
-| macOS 13+ | Apple Silicon、Intel | DMG / ZIP | 固定自签名版本支持应用内更新 |
-| Windows 10/11 | x64 | NSIS 安装器 | 支持应用内更新 |
-| Linux | x64 | AppImage | 支持应用内更新 |
+| 文档 | 内容 |
+| --- | --- |
+| [架构决策索引](docs/architecture/INDEX.md) | Codex / Claude / Pi / Antigravity 原生子代理、自定义供应商路由与角色库同步 |
+| [Antigravity（`agy acp`）隔离与 ACP 设计](docs/acp-isolation.md) | 多账号目录隔离、强制文件存储校验、进程隔离、版本门控与 `cannot_resume` 保护 |
+| [Mori MCP Hub 设计](docs/mcp-hub.md) | 固定双入口按需发现、作用域搜索、会话权限继承与调用审计 |
+| [内置浏览器与元素级引用设计](docs/browser-reference.md) | 线程隔离浏览器、页面级 CDP、不可变元素选区与过期校验 |
+| [飞书工作伙伴与多助理隔离架构](docs/feishu-assistants.md) | 1 个个人助理 + N 个工作助理硬隔离、飞书多应用接入、分诊与知识库 |
+| 其他专项设计 | [会话分叉](docs/agent-session-fork.md) · [权限审批场景](docs/agent-approval-scenarios.md) · [排队消息](docs/queued-message-scenarios.md) · [定时任务](docs/scheduling-design.md) · [账号登录](docs/account-login-design.md) · [TTS 集成](docs/tts-integration.md) |
 
-## 特点
+## 当前状态与协议
 
-- **三种 Harness**：Codex、Claude Code、PI 按会话选择；同一项目可并行跑不同 Harness。
-- **会话级隔离**：MCP、Skills、浏览器、创意绘画按会话开启；自动发现项目级 Skills。
-- **多协议网关**：OpenAI Responses、Anthropic Messages、Chat Completions 及本地兼容接口。
-- **独立视觉与集成**：视觉任务单独指定模型；支持创意绘画 API 与移动端 ASR。
-- **全栈开源**：Electron 桌面 + 自建 Supabase Center + Flutter 移动端，MIT License。
+目前桌面端处于 Beta 阶段（`v0.3.4`），macOS 尚未完成苹果签名与公证；手机端和自建 Supabase 也在本仓库持续迭代，欢迎通过 Issues 反馈问题或建议。
 
-### 跨供应商 Agent Team
-
-主代理与子代理独立绑定服务商、模型、协议、MCP 和 Skills；内置 Explore / Architect / Coder / Reviewer / Tester 模板。
-
-![Mori 深色主题 Agent Team 配置：Explore、Coder、Tester 使用 MyCodex Luna](docs/assets/eco-agent-team-dark.jpg)
-
-<p align="center"><sub>主代理与子代理可分别绑定服务商、模型、协议与工具权限。</sub></p>
-
-### 看得见的费用与缓存
-
-按会话 / Agent / 模型追踪成本与缓存；对比编排 vs 未编排估算。
-
-![Mori 深色主题费用与缓存面板](docs/assets/eco-cost-cache-dark.jpg)
-
-<p align="center"><sub>按会话 / Agent / 模型查看成本、缓存命中率，并对比未编排估算。</sub></p>
-
-## 编排与成本理念
-
-子代理 / 多代理机制本身解决的是复杂任务的分工问题。单个高能力模型可以完成复杂任务，但长时间承担搜索、实现、测试和审查，会让上下文变得嘈杂，也会让每个步骤都按最高模型单价计费。主代理可以继续直接面对用户，理解目标、作出调度并统一验收；具体工作则交给更快、更经济或本地运行的模型。子代理的价值在于独立的任务上下文、并行处理相互独立的工作，并让不同成本和能力等级的模型各司其职。
-
-这是 Mori 的核心理念。几乎每家大模型公司都在推出自己的大小模型，这也完美贴合这一趋势。例如 DeepSeek Flash 的快速与超低价、OpenCode 2 的重构理念，以及最近 GPT Luna 资费下降约 80%，都让人感到这股热浪。这一想法在几个月前已经形成，随后又见证大模型的每一步发展都在朝这个方向演进，这也促使 Mori 提前推出并开源。
-
-![Mori 深色主题编排示意：主代理规划与验收，Explore、Coder、Tester 并行执行](docs/assets/eco-orchestration-future-dark.jpg)
-
-<p align="center"><sub>主代理规划与验收；执行角色并行、独立上下文、按模型能力分层计费。</sub></p>
-
-### 一种可复用的配置
-
-在 Mori 中，可以把 `gpt-5.6-sol` 作为主代理或规划者，负责理解需求、拆分任务、决定是否委派并统一验收；把 `gpt-5.6-luna` 配合 `max` reasoning effort 分给 Explore、Coder、Tester 等执行角色。这是一种经过实际测试可用的工作方式。长任务中实际资费降低 60%–80%。
-
-并配上自定义提示词：
-
-```
-(等待补充)
-```
-
-### 直观的价格差异
-
-| 路由示例 | 输入单价 | 输入价差 | 输出单价 | 输出价差 |
-| --- | ---: | ---: | ---: | ---: |
-| `gpt-5.6-sol` vs `gpt-5.6-luna` | `$5.00` vs `$0.20` | Sol 约 `25 倍` | `$30.00` vs `$1.20` | Sol 约 `25 倍` |
-| `Claude Opus 4.8` vs `DeepSeek V4 Flash` | `$5.00` vs `$0.14` | Claude 约 `35.7 倍` | `$25.00` vs `$0.28` | Claude 约 `89.3 倍` |
-
-## 文档
-
-- [使用指南](docs/USER_GUIDE.md)：安装、模型配置、Agent Team、MCP、Skills、移动端与常见问题
-- [技术文档](docs/TECHNICAL.md)：架构、运行时、协议网关、上下文、计费、存储和发布机制
-- [Supabase 部署（Cloud）](docs/supabase-deploy.md)：云项目初次部署与增量更新
-- [Supabase 自托管](docs/supabase-self-host.md)：Docker 自建栈 + Mori schema/函数（人与 Agent 可执行）
-- [火山引擎 Supabase（实验性）](docs/supabase-volcengine.md)：Workspace + CLI 手工部署
-
-## 仓库结构
-
-```text
-apps/
-  desktop/                    Electron + React 桌面端
-  gateway/                    多协议模型网关（本机）
-  mobile/                     Flutter 移动端
-supabase/                     用户自建 Supabase：migration + Edge Functions
-packages/
-  runtime/                    Harness、上下文与编排运行时
-  shared/                     跨端协议和共享类型
-  openai-anthropic-bridge/    OpenAI / Anthropic 协议转换
-  model-router/               模型路由
-  workspace/                  工作区与 Worktree 工作流
-```
-
-## 项目状态
-
-Mori 正在快速迭代。Beta 版本适合体验、反馈和参与开发。
-
-当前优先事项：
-
-- 完成 macOS 签名与公证
-- 建立可复现的多代理质量与费用基准
-- 完善移动端发布流程
-- 补充贡献指南、安全策略和端到端测试
-
-## 开源协议
-
-Mori 基于 [MIT License](LICENSE) 开源。项目名称、Logo 和官方发行渠道不因 MIT 代码授权而自动获得商标授权。
+基于 [MIT License](LICENSE) 开源。项目名称、Logo 和官方发布渠道不因 MIT 授权而自动获得商标授权。

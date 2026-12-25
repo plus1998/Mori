@@ -8,6 +8,7 @@ import {
   createGitBranch,
   discardWorkspaceChanges,
   fetchFromOrigin,
+  getGitCommitDetail,
   getGitWorkingTreeStatus,
   getWorkspaceDiff,
   getWorkspaceFileDiff,
@@ -714,4 +715,84 @@ test("getGitWorkingTreeStatus stays local by default without fetching origin or 
   expect(status.remoteOriginUrl).toBe("git@github.com:eco/repo.git");
   expect(calls.some((args) => args.includes("fetch"))).toBe(false);
   expect(calls.filter((args) => args.join(" ") === "git remote get-url origin")).toHaveLength(1);
+});
+
+test("listGitCommits parses parents, decorations, author fields and all flag", async () => {
+  const calls: string[][] = [];
+  const run = async (args: string[]) => {
+    calls.push(args);
+    const key = args.join(" ");
+    if (key.includes("rev-parse --show-toplevel")) return { exitCode: 0, stdout: "/tmp/repo", stderr: "" };
+    if (key.includes("rev-parse --verify HEAD")) return { exitCode: 0, stdout: "abc", stderr: "" };
+    if (key.includes("log --skip=0")) {
+      return { exitCode: 0, stdout: "abc123\x1fabc1234\x1fMerge branch 'x'\x1fAlice\x1f2 hours ago\x1f (HEAD -> main, origin/main, tag: v1.0)\x1f111 222\x1falice@example.com\x1f2024-01-02T03:04:05+08:00", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const r = await listGitCommits("/tmp/repo", { skip: 0, limit: 5, all: true }, run);
+  expect(r.commits[0]).toMatchObject({ parents: ["111", "222"], isHead: true, branches: ["main"], remoteBranches: ["origin/main"], tags: ["v1.0"], authorEmail: "alice@example.com", authoredAt: "2024-01-02T03:04:05+08:00" });
+  expect(calls.some((a) => a.includes("--all") && a.includes("--date-order"))).toBe(true);
+});
+
+test("getGitCommitDetail parses merge, rename, binary and multiline body", async () => {
+  const run = async (args: string[]) => {
+    const key = args.join(" ");
+    if (key.startsWith("git show ")) {
+      return { exitCode: 0, stdout: "abc123\x1fabc1234\x1f111 222\x1fMerge commit\x1fline1\nline2\x1fAlice\x1falice@example.com\x1f2024-01-02T03:04:05+08:00\x1f2 hours ago\x1fAlice\x1f2024-01-02T03:04:05+08:00\x1f (HEAD -> main, origin/main, tag: v1.0)", stderr: "" };
+    }
+    if (key.includes("diff-tree") && key.includes("--name-status")) {
+      return { exitCode: 0, stdout: "M\0src/a.ts\0R100\0old name.ts\0new name.ts\0A\0img.png\0", stderr: "" };
+    }
+    if (key.includes("diff-tree") && key.includes("--numstat")) {
+      return { exitCode: 0, stdout: "2\t1\tsrc/a.ts\0-\t-\timg.png\0", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const d = await getGitCommitDetail("/tmp/repo", "abc123", run);
+  expect(d.parents).toEqual(["111", "222"]);
+  expect(d.body).toBe("line1\nline2");
+  expect(d.isHead).toBe(true);
+  expect(d.files).toEqual([
+    { path: "src/a.ts", status: "modified", additions: 2, deletions: 1, binary: false },
+    { path: "new name.ts", previousPath: "old name.ts", status: "renamed", additions: 0, deletions: 0, binary: false },
+    { path: "img.png", status: "added", additions: 0, deletions: 0, binary: true },
+  ]);
+  expect(d.totalAdditions).toBe(2);
+  expect(d.totalDeletions).toBe(1);
+});
+
+test("listGitCommits distinguishes local slash branches from remote branches and skips remote HEAD", async () => {
+  const run = async (args: string[]) => {
+    const key = args.join(" ");
+    if (key.includes("rev-parse --show-toplevel")) return { exitCode: 0, stdout: "/tmp/repo", stderr: "" };
+    if (key.includes("rev-parse --verify HEAD")) return { exitCode: 0, stdout: "abc", stderr: "" };
+    if (key.includes("log --skip=0")) {
+      return {
+        exitCode: 0,
+        stdout:
+          "abc123\x1fabc1234\x1ffeat: branch\x1fAlice\x1f1m ago\x1f (HEAD -> refs/heads/beta, refs/heads/feature/graph, refs/remotes/origin/HEAD -> refs/remotes/origin/beta, refs/remotes/origin/beta, tag: refs/tags/v2.0)\x1f111\x1falice@x.com\x1f2026-01-01T00:00:00Z",
+        stderr: "",
+      };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const r = await listGitCommits("/tmp/repo", { skip: 0, limit: 5, all: true }, run);
+  expect(r.commits[0]).toMatchObject({
+    isHead: true,
+    branches: ["beta", "feature/graph"],
+    remoteBranches: ["origin/beta"],
+    tags: ["v2.0"],
+  });
+});
+
+test("getGitCommitDetail parses root commit with no parents", async () => {
+  const run = async (args: string[]) => {
+    const key = args.join(" ");
+    if (key.startsWith("git show ")) return { exitCode: 0, stdout: "root1\x1froot1\x1f\x1finit\x1f\x1fBob\x1fbob@x.com\x1f2024-01-01T00:00:00+00:00\x1f1 day ago\x1fBob\x1f2024-01-01T00:00:00+00:00\x1f", stderr: "" };
+    if (key.includes("--name-status")) return { exitCode: 0, stdout: "A\0a.txt\0", stderr: "" };
+    if (key.includes("--numstat")) return { exitCode: 0, stdout: "3\t0\ta.txt\0", stderr: "" };
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const d = await getGitCommitDetail("/tmp/repo", "root1", run);
+  expect(d.parents).toEqual([]); expect(d.files[0]).toMatchObject({ path: "a.txt", status: "added", additions: 3 });
 });

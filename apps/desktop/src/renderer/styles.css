@@ -5412,6 +5412,33 @@ button.sidebar-settings-meta {
   background: color-mix(in srgb, var(--follow-up-card-text) 5%, transparent);
 }
 
+.follow-up-row--scheduled {
+  cursor: default;
+}
+
+.follow-up-row--scheduled .follow-up-card-leading-icon {
+  color: color-mix(in srgb, var(--accent, #3b82f6) 72%, var(--follow-up-card-label));
+}
+
+.follow-up-row--scheduled .follow-up-card-text {
+  cursor: default;
+}
+
+.follow-up-scheduled-time {
+  display: none;
+  flex: 0 0 auto;
+  color: var(--follow-up-card-label);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .follow-up-row--scheduled .follow-up-scheduled-time {
+    display: inline;
+  }
+}
+
 .follow-up-card-main {
   display: flex;
   flex: 1 1 auto;
@@ -8903,7 +8930,9 @@ button.sidebar-settings-meta {
 }
 
 .bash-approval-queue-badge,
-.bash-approval-subagent-badge {
+.bash-approval-subagent-badge,
+.bash-approval-sandbox-retry-badge,
+.bash-approval-stdin-badge {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -8920,6 +8949,18 @@ button.sidebar-settings-meta {
   border: 1px solid rgba(251, 191, 36, 0.32);
   background: rgba(251, 191, 36, 0.12);
   color: #fde68a;
+}
+
+.bash-approval-sandbox-retry-badge {
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+}
+
+.bash-approval-stdin-badge {
+  border: 1px solid rgba(196, 181, 253, 0.35);
+  background: rgba(139, 92, 246, 0.14);
+  color: #ddd6fe;
 }
 
 .bash-approval-subagent-badge {
@@ -14490,6 +14531,10 @@ button.default-agent-option:focus-visible {
   margin: 0 0 20px;
 }
 
+.run-log-user-prompt--session-message {
+  align-items: flex-start;
+}
+
 .run-log-user-prompt-content {
   --run-log-user-prompt-bg: #2a2a2a;
   --run-log-user-prompt-fg: #f5f5f5;
@@ -14508,6 +14553,507 @@ button.default-agent-option:focus-visible {
   color: var(--text-muted);
   font-size: 11px;
   overflow-wrap: anywhere;
+}
+
+.run-log-user-prompt-origin--session {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  color: var(--text-secondary);
+}
+
+.session-message-origin-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.session-message-origin-icon {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+
+.session-message-origin-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-message-origin-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.session-message-origin-dot {
+  display: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.session-message-card {
+  --session-message-card-bg: color-mix(in srgb, var(--text-primary) 2.6%, var(--bg-main));
+  --session-message-card-border: color-mix(in srgb, var(--border-subtle) 74%, transparent);
+  --session-message-card-divider: color-mix(in srgb, var(--border-subtle) 54%, transparent);
+  width: min(560px, 94%);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--session-message-card-border);
+  border-radius: 12px;
+  background: var(--session-message-card-bg);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .session-message-card {
+  --session-message-card-bg: color-mix(in srgb, var(--text-primary) 1.8%, var(--bg-main));
+  --session-message-card-border: color-mix(in srgb, var(--border-subtle) 82%, transparent);
+  --session-message-card-divider: color-mix(in srgb, var(--border-subtle) 62%, transparent);
+}
+
+.session-message-card > .run-log-user-prompt-origin--session {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 100%;
+  margin: 0;
+  padding: 9px 14px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--session-message-card-divider);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.session-message-card .run-log-user-prompt-origin-link {
+  color: var(--text-secondary);
+  min-width: 0;
+  transition: color 120ms ease;
+}
+
+.session-message-card .run-log-user-prompt-origin-link:hover,
+.session-message-card .run-log-user-prompt-origin-link:focus-visible {
+  color: var(--text-primary);
+}
+
+.session-message-card .run-log-user-prompt-origin-title {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge {
+  gap: 5px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge .session-message-origin-dot {
+  display: inline-block;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-steer {
+  background: transparent;
+  color: color-mix(in srgb, #60a5fa 48%, var(--text-secondary));
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-steer .session-message-origin-dot {
+  background: #60a5fa;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-queue {
+  background: transparent;
+  color: color-mix(in srgb, #d99b38 52%, var(--text-secondary));
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-queue .session-message-origin-dot {
+  background: #d9a043;
+}
+
+.session-message-card .run-log-user-prompt-origin-badge.is-batch {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.session-message-card-images {
+  padding: 10px 14px 0;
+}
+
+.session-message-card-body-wrap {
+  position: relative;
+}
+
+.session-message-card-body {
+  margin: 0;
+  padding: 11px 14px 12px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: calc(var(--codex-feed-font-size, 14px) - 0.5px);
+  line-height: 1.58;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+
+.session-message-card.has-toggle.is-collapsed .session-message-card-body {
+  padding-bottom: 18px;
+}
+
+.session-message-card-body.collapsed {
+  max-height: 148px;
+  overflow: hidden;
+}
+
+.session-message-card-body.expanded {
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-primary) 22%, transparent) transparent;
+}
+
+.session-message-card-body .markdown-content {
+  color: inherit;
+  --markdown-text: var(--text-primary);
+  --markdown-heading: var(--text-primary);
+}
+
+.session-message-card-fade {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 46px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--session-message-card-bg) 0%, transparent),
+    var(--session-message-card-bg) 82%
+  );
+  pointer-events: none;
+}
+
+.session-message-card-expand {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 30px;
+  margin: 0;
+  padding: 4px 14px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.session-message-card-expand:hover,
+.session-message-card-expand:focus-visible {
+  color: var(--text-primary);
+}
+
+.run-log-user-prompt-origin-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.run-log-user-prompt-origin-link:hover,
+.run-log-user-prompt-origin-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.run-log-user-prompt-origin-title {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.run-log-user-prompt-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  color: var(--text-secondary);
+}
+
+.run-log-user-prompt-origin-badge.is-steer {
+  background: color-mix(in srgb, #3b82f6 18%, transparent);
+  color: #60a5fa;
+}
+
+.run-log-user-prompt-origin-badge.is-queue {
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  color: #fbbf24;
+}
+
+.activity-header-session-mute {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.activity-header-session-mute:hover:not(:disabled),
+.activity-header-session-mute:focus-visible {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+
+.activity-header-session-mute.is-muted {
+  border-color: color-mix(in srgb, #f59e0b 40%, transparent);
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #f59e0b;
+}
+
+.activity-header-session-mute:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.session-message-circuit-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin: 0 16px 8px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, #ef4444 38%, var(--border-subtle));
+  border-radius: 12px;
+  background: color-mix(in srgb, #ef4444 10%, var(--bg-elevated));
+  color: var(--text-primary);
+}
+
+.session-message-circuit-banner-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.session-message-circuit-banner-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  color: #f87171;
+}
+
+.session-message-circuit-banner-copy {
+  min-width: 0;
+}
+
+.session-message-circuit-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.session-message-circuit-banner-desc {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.session-message-circuit-banner-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-message-circuit-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.session-message-circuit-action.is-primary {
+  border-color: color-mix(in srgb, #ef4444 45%, transparent);
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.session-message-circuit-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.session-message-circuit-banner-peers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.session-message-circuit-peer-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #ef4444 14%, var(--bg-elevated));
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.session-message-tool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+}
+
+.session-message-tool-card-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-message-tool-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.session-message-tool-status-badge.is-success {
+  background: color-mix(in srgb, #10b981 18%, transparent);
+  color: #34d399;
+}
+
+.session-message-tool-status-badge.is-warning {
+  background: color-mix(in srgb, #f59e0b 18%, transparent);
+  color: #fbbf24;
+}
+
+.session-message-tool-status-badge.is-danger {
+  background: color-mix(in srgb, #ef4444 18%, transparent);
+  color: #f87171;
+}
+
+.session-message-tool-status-badge.is-neutral {
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  color: var(--text-secondary);
+}
+
+.session-message-tool-open-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.session-message-tool-open-link:hover,
+.session-message-tool-open-link:focus-visible {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.session-message-tool-card-reason {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.session-message-batch-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.session-message-batch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
+}
+
+.session-message-batch-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.session-message-batch-section-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .run-log-user-prompt-bubble {
@@ -20151,6 +20697,810 @@ a.run-log-web-search-detail-result-url:focus-visible {
   min-height: 1px;
 }
 
+/* ============================================================================
+   GitGraph.js-inspired Compact Preview & Expanded Virtualized Modal
+   ============================================================================ */
+
+.git-graph-compact-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.git-graph-compact-header-row .thread-info-workspace-git-graph-trigger {
+  flex: 1;
+  min-width: 0;
+}
+
+.git-graph-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0.72;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease,
+    opacity 0.12s ease;
+}
+
+.git-graph-expand-btn:hover {
+  background: var(--nav-hover-solid);
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.git-graph-compact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.git-graph-compact-row-item {
+  margin: 0;
+  padding: 0;
+}
+
+.git-graph-compact-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 26px;
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.1s ease;
+}
+
+.git-graph-compact-row:hover {
+  background: var(--nav-hover-solid);
+}
+
+.git-graph-row-svg {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+  color: var(--text-secondary);
+}
+
+.git-graph-compact-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.git-graph-compact-row:hover .git-graph-compact-subject {
+  color: var(--text-primary);
+}
+
+.git-graph-compact-refs {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 3px;
+}
+
+.git-graph-ref-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 88px;
+  height: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+  border: 1px solid transparent;
+}
+
+.git-graph-ref-badge.is-head {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent);
+}
+
+.git-graph-ref-badge.is-branch {
+  background: color-mix(in srgb, var(--ref-color, var(--accent)) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ref-color, var(--accent)) 32%, transparent);
+  color: var(--ref-color, var(--accent));
+}
+
+.git-graph-ref-badge.is-remote {
+  background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+  border-color: color-mix(in srgb, var(--text-muted) 26%, transparent);
+  border-style: dashed;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.git-graph-ref-badge.is-tag {
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  border-color: color-mix(in srgb, var(--success) 34%, transparent);
+  color: var(--success);
+}
+
+.git-graph-ref-badge.is-decoration {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.git-graph-ref-badge.is-overflow {
+  padding: 1px 5px;
+  background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* Expanded Full GitGraph Modal */
+.git-graph-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--eco-modal-z-index, 12000);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--eco-modal-inset-top, 24px) var(--eco-modal-inset-right, 24px)
+    var(--eco-modal-inset-bottom, 24px) var(--eco-modal-inset-left, 24px);
+  background: rgb(0 0 0 / 38%);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  animation: eco-modal-backdrop-in 0.22s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.git-graph-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(1220px, 94vw);
+  height: min(820px, 88vh);
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--popover-border, var(--border-subtle));
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.34));
+  animation: eco-modal-shell-in 0.26s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.git-graph-modal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 92%, var(--bg-sidebar, transparent));
+}
+
+.git-graph-modal-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.git-graph-modal-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.git-graph-modal-count {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.git-graph-modal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.git-graph-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-muted) 6%, transparent);
+}
+
+.git-graph-segmented > button {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.git-graph-segmented > button:hover {
+  color: var(--text-primary);
+}
+
+.git-graph-segmented > button.is-active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.git-graph-search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-main, var(--bg-elevated)) 70%, transparent);
+  color: var(--text-muted);
+}
+
+.git-graph-search-box:focus-within {
+  border-color: var(--accent);
+}
+
+.git-graph-search-input {
+  width: 190px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.git-graph-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.git-graph-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.git-graph-search-clear:hover {
+  background: var(--nav-hover-solid);
+  color: var(--text-primary);
+}
+
+.git-graph-modal-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.git-graph-modal-icon-btn:hover {
+  background: var(--nav-hover-solid);
+  color: var(--text-primary);
+}
+
+.git-graph-modal-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.git-graph-modal-list-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.git-graph-modal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.git-graph-modal-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 6px;
+  cursor: pointer;
+  user-select: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 45%, transparent);
+  transition: background-color 0.08s ease;
+}
+
+.git-graph-modal-row:hover {
+  background: var(--nav-hover-solid);
+}
+
+.git-graph-modal-row.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.git-graph-modal-row-main {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+}
+
+.git-graph-modal-refs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.git-graph-modal-refs .git-graph-ref-badge {
+  max-width: 160px;
+}
+
+.git-graph-modal-subject {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.git-graph-modal-subject svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.git-graph-modal-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.git-graph-modal-sha-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-muted) 8%, transparent);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.git-graph-modal-sha-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.git-graph-modal-author {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.git-graph-modal-date {
+  min-width: 78px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.git-graph-modal-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.git-graph-modal-load-more:hover:not(:disabled) {
+  background: var(--nav-hover-solid);
+  color: var(--text-primary);
+}
+
+.git-graph-modal-load-more:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.git-graph-modal-empty,
+.git-graph-modal-error,
+.git-graph-modal-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  margin: 0;
+  padding: 32px 16px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.git-graph-modal-error,
+.git-graph-detail-error {
+  color: var(--danger, #c0392b);
+}
+
+/* Right-hand Commit Detail Inspector */
+.git-graph-detail-pane {
+  display: flex;
+  flex-direction: column;
+  width: 370px;
+  flex-shrink: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-sidebar, var(--bg-elevated)) 55%, var(--bg-elevated));
+}
+
+.git-graph-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.git-graph-detail-header h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.git-graph-detail-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.git-graph-detail-close:hover {
+  background: var(--nav-hover-solid);
+  color: var(--text-primary);
+}
+
+.git-graph-detail-loading,
+.git-graph-detail-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 18px 14px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.git-graph-detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  user-select: text;
+}
+
+.git-graph-detail-subject {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.git-graph-detail-body {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-main, var(--bg-elevated)) 65%, transparent);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.git-graph-detail-content .git-graph-modal-refs {
+  flex-wrap: wrap;
+}
+
+.git-graph-detail-meta-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.git-graph-detail-meta-grid > div {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.git-graph-detail-meta-grid dt {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.git-graph-detail-meta-grid dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.git-graph-detail-meta-grid .git-graph-modal-sha-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.git-graph-detail-parents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.git-graph-detail-parent-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.git-graph-detail-parent-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.git-graph-detail-parent-chip:disabled {
+  background: transparent;
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.git-graph-detail-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.git-graph-detail-files-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.git-graph-detail-files ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.git-graph-detail-file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.git-graph-detail-file-row:hover {
+  background: var(--nav-hover-solid);
+}
+
+.git-graph-detail-file-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.git-graph-detail-file-status.is-added {
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  color: var(--success);
+}
+
+.git-graph-detail-file-status.is-modified {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.git-graph-detail-file-status.is-deleted {
+  background: color-mix(in srgb, var(--danger, #e03131) 18%, transparent);
+  color: var(--danger, #e03131);
+}
+
+.git-graph-detail-file-status.is-renamed,
+.git-graph-detail-file-status.is-copied {
+  background: color-mix(in srgb, #e09f00 20%, transparent);
+  color: #c28700;
+}
+
+.git-graph-detail-file-status.is-other {
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  color: var(--text-muted);
+}
+
+.git-graph-detail-file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.git-graph-detail-file-stats {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.git-graph-detail-file-stats .is-additions {
+  color: var(--success);
+}
+
+.git-graph-detail-file-stats .is-deletions {
+  color: var(--danger, #e03131);
+}
+
+.git-graph-detail-no-files {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.git-graph-modal .is-spinning {
+  animation: git-graph-spin 0.9s linear infinite;
+}
+
+@keyframes git-graph-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 820px) {
+  .git-graph-modal-body {
+    flex-direction: column;
+  }
+
+  .git-graph-detail-pane {
+    width: 100%;
+    max-height: 45%;
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+
 .git-commit-panel {
   display: flex;
   flex-direction: column;
@@ -22055,6 +23405,8 @@ a.run-log-web-search-detail-result-url:focus-visible {
   object-fit: cover;
   display: block;
   border-radius: 12px;
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 .composer-attachment-preview {
@@ -22307,6 +23659,62 @@ a.run-log-web-search-detail-result-url:focus-visible {
   content: attr(data-placeholder);
   color: var(--text-muted);
   pointer-events: none;
+}
+
+.composer-prediction-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  pointer-events: none;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+.codex-composer:not(.is-compact) .composer-prediction-overlay {
+  padding-left: 8px;
+}
+
+.codex-composer.is-compact .composer-prediction-overlay {
+  padding-left: 8px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.composer-prediction-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.composer-prediction-tab {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle, color-mix(in srgb, var(--text-muted) 28%, transparent));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  vertical-align: baseline;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.composer-prediction-tab:hover {
+  color: var(--text-heading);
+  border-color: color-mix(in srgb, var(--text-muted) 45%, transparent);
 }
 
 .composer-skill-input-control[contenteditable="false"] {
@@ -25868,7 +27276,7 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   --storage-tone-checkpoints: #0d9488;
   --storage-tone-codex: #d97706;
   --storage-tone-pi: #0284c7;
-  --storage-tone-cursor: #10b981;
+  --storage-tone-grok: #10b981;
   --storage-tone-antigravity: #6366f1;
   --storage-tone-media: #db2777;
   --storage-tone-image-library: #f59e0b;
@@ -25898,8 +27306,8 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 .storage-tone-pi {
   --storage-tone: var(--storage-tone-pi);
 }
-.storage-tone-cursor {
-  --storage-tone: var(--storage-tone-cursor);
+.storage-tone-grok {
+  --storage-tone: var(--storage-tone-grok);
 }
 .storage-tone-antigravity {
   --storage-tone: var(--storage-tone-antigravity);
@@ -33258,6 +34666,10 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
   color: var(--codex-log-faint);
 }
 
+.codex-main:not(.codex-main-landing) .composer-prediction-text {
+  color: var(--codex-log-faint);
+}
+
 .codex-main:not(.codex-main-landing) .composer-meta-pill {
   border-color: var(--composer-pill-border);
   background: var(--composer-pill-bg);
@@ -39026,7 +40438,7 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   color: var(--text-muted);
 }
 
-.workspace-cursor-agent-description {
+.workspace-grok-agent-description {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -39071,7 +40483,7 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   .thread-info-workspace-git-graph.is-embedded
   .thread-info-workspace-git-graph-body {
   max-height: none;
-  padding-top: 0;
+  padding: 2px 0 4px;
 }
 
 .floating-workspace-card-body .thread-info-workspace-git-graph.is-embedded {
@@ -39412,6 +40824,68 @@ body,
 .composer-main-model-picker-account-list button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+.composer-main-model-picker-provider-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+
+.composer-main-model-picker-provider-row:hover,
+.composer-main-model-picker-provider-row:focus-within,
+.composer-main-model-picker-provider-row.is-selected {
+  background: var(--popover-hover);
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-option {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-option:hover,
+.composer-main-model-picker-providers .composer-main-model-picker-provider-option.is-selected {
+  background: transparent;
+}
+
+.composer-main-model-picker-provider-row:hover .composer-main-model-picker-provider-option,
+.composer-main-model-picker-provider-row:focus-within .composer-main-model-picker-provider-option {
+  padding-right: 30px;
+}
+
+.composer-main-model-picker-provider-row:hover .composer-main-model-picker-provider-check,
+.composer-main-model-picker-provider-row:focus-within .composer-main-model-picker-provider-check {
+  opacity: 0;
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-edit {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  flex: 0 0 22px;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  min-height: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--popover-muted, var(--composer-toolbar-icon));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.composer-main-model-picker-provider-row:hover .composer-main-model-picker-provider-edit,
+.composer-main-model-picker-provider-row:focus-within .composer-main-model-picker-provider-edit {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-provider-edit:hover {
+  background: color-mix(in srgb, var(--popover-text) 10%, transparent);
+  color: var(--popover-text);
 }
 
 .composer-main-model-picker-section-label {
@@ -42698,89 +44172,419 @@ body.is-resizing-browser-split::before {
 }
 
 .running-display-controls {
-  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 6px 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.running-display-control {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 28px;
-  padding: 4px 6px;
-  cursor: pointer;
+.running-display-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
 
-.running-display-control > svg {
-  flex: 0 0 auto;
-  color: var(--text-secondary);
-}
-
-.running-display-control > span {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-}
-
-.running-display-details {
-  padding: 0 6px 0 31px;
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 15px;
-}
-
-.running-display-details > summary {
-  width: fit-content;
-  padding: 2px 0;
-  cursor: pointer;
-}
-
-.running-display-details > summary:hover {
-  color: var(--text-secondary);
-}
-
-.running-display-details > summary:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 2px;
-  border-radius: 2px;
-}
-
-.running-display-monitor-summary,
-.running-display-monitor-hint {
-  margin: 5px 0;
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 15px;
-}
-
-.running-display-monitors ul {
+.running-display-tile {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  list-style: none;
-  margin: 6px 0;
-  padding: 0;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--bg-elevated));
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
 }
 
-.running-display-monitors li {
+.running-display-tile:hover:not(:disabled) {
+  background: var(--nav-hover);
+  border-color: var(--border-strong);
+}
+
+.running-display-tile:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.running-display-tile:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.running-display-tile.is-active {
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg-elevated));
+}
+
+.running-display-tile.is-dim-tile.is-active {
+  border-color: color-mix(in srgb, #7c3aed 34%, transparent);
+  background: color-mix(in srgb, #7c3aed 10%, var(--bg-elevated));
+}
+
+[data-theme="dark"] .running-display-tile.is-dim-tile.is-active {
+  border-color: color-mix(in srgb, #a78bfa 36%, transparent);
+  background: color-mix(in srgb, #a78bfa 14%, var(--bg-elevated));
+}
+
+.running-display-tile-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 6px;
 }
 
-.running-display-monitor-name {
-  flex: 1;
-  min-width: 0;
+.running-display-tile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text-secondary) 11%, transparent);
+  color: var(--text-secondary);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.running-display-tile.is-active .running-display-tile-icon {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.running-display-tile.is-dim-tile.is-active .running-display-tile-icon {
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+.running-display-tile-indicator {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text-tertiary) 40%, transparent);
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.running-display-tile.is-active .running-display-tile-indicator {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.running-display-tile.is-dim-tile.is-active .running-display-tile-indicator {
+  background: #7c3aed;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #7c3aed 22%, transparent);
+}
+
+.running-display-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-main);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 14px;
+  letter-spacing: 0.01em;
+}
+
+.running-display-tile.is-dim-tile.is-active .running-display-kbd {
+  border-color: color-mix(in srgb, #7c3aed 32%, transparent);
+  color: #6d28d9;
+}
+
+[data-theme="dark"] .running-display-tile.is-dim-tile.is-active .running-display-kbd {
+  border-color: color-mix(in srgb, #a78bfa 35%, transparent);
+  color: #ddd6fe;
+}
+
+.running-display-tile-label {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 15px;
 }
 
-.running-display-monitor-status {
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
+.running-display-monitors-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.running-display-monitor-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 6px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-primary) 2%, var(--bg-elevated));
+}
+
+.running-display-monitor-card.is-dimmed {
+  border-color: color-mix(in srgb, #7c3aed 26%, transparent);
+  background: color-mix(in srgb, #7c3aed 6%, var(--bg-elevated));
+}
+
+[data-theme="dark"] .running-display-monitor-card.is-dimmed {
+  border-color: color-mix(in srgb, #a78bfa 28%, transparent);
+  background: color-mix(in srgb, #a78bfa 10%, var(--bg-elevated));
+}
+
+.running-display-monitor-card.is-unsupported {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.running-display-monitor-card.is-disabled {
+  opacity: 0.78;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--text-tertiary) 36%, transparent);
+}
+
+.running-display-monitor-card.is-disabled .running-display-screen-frame {
+  background: #101218;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--text-tertiary) 36%, transparent);
+}
+
+.running-display-monitor-card.is-disabled .running-display-screen-index {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.running-display-monitor-card.is-disabled .running-display-screen-dot {
+  background: var(--text-tertiary);
+}
+
+.running-display-screen-badge.is-disabled {
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.running-display-monitor-card.is-restorePending {
+  border-color: color-mix(in srgb, #d97706 34%, transparent);
+}
+
+.running-display-screen-graphic {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.running-display-screen-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 34px;
+  border: 1.5px solid color-mix(in srgb, var(--text-secondary) 28%, transparent);
+  border-radius: 5px;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 14%, var(--bg-main)),
+    color-mix(in srgb, var(--accent) 5%, var(--bg-elevated))
+  );
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.running-display-monitor-card.is-dimmed .running-display-screen-frame {
+  border-color: color-mix(in srgb, #7c3aed 42%, transparent);
+  background: linear-gradient(145deg, #1f2230, #13151d);
+}
+
+.running-display-monitor-card.is-unsupported .running-display-screen-frame {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--text-tertiary) 10%, var(--bg-main));
+}
+
+.running-display-screen-index {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 11px;
+}
+
+.running-display-monitor-card.is-dimmed .running-display-screen-index {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.running-display-screen-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.running-display-monitor-card.is-dimmed .running-display-screen-dot {
+  background: #a78bfa;
+}
+
+.running-display-monitor-card.is-unsupported .running-display-screen-dot {
+  background: var(--text-tertiary);
+}
+
+.running-display-monitor-card.is-restorePending .running-display-screen-dot {
+  background: #f59e0b;
+}
+
+.running-display-screen-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+}
+
+.running-display-screen-badge.is-backlight {
+  color: #d97706;
+}
+
+[data-theme="dark"] .running-display-screen-badge.is-backlight {
+  color: #fbbf24;
+}
+
+.running-display-screen-badge.is-software {
+  color: #6d28d9;
+}
+
+[data-theme="dark"] .running-display-screen-badge.is-software,
+.running-display-monitor-card.is-dimmed .running-display-screen-badge.is-software {
+  color: #c4b5fd;
+}
+
+.running-display-monitor-card.is-dimmed .running-display-screen-badge.is-backlight {
+  color: #fcd34d;
+}
+
+.running-display-screen-badge.is-unsupported {
+  color: var(--text-tertiary);
+}
+
+.running-display-screen-badge.is-pending {
+  color: #d97706;
+}
+
+/* Laptop base for internal display, pedestal stand for external display. */
+.running-display-screen-stand {
+  display: block;
+  margin-top: 2px;
+  background: color-mix(in srgb, var(--text-secondary) 32%, transparent);
+}
+
+.running-display-monitor-card.is-internal .running-display-screen-stand {
+  width: 64px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+}
+
+.running-display-monitor-card.is-external .running-display-screen-stand {
+  position: relative;
+  width: 22px;
+  height: 2px;
+  margin-top: 5px;
+  border-radius: 2px;
+}
+
+.running-display-monitor-card.is-external .running-display-screen-stand::before {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  width: 5px;
+  height: 4px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--text-secondary) 30%, transparent);
+}
+
+.running-display-monitor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.running-display-power-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.running-display-power-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 45%, transparent);
+  color: var(--danger, #dc2626);
+  background: color-mix(in srgb, var(--danger, #dc2626) 8%, var(--bg-main));
+}
+
+.running-display-power-btn.is-off {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent-text, var(--accent));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-main));
+}
+
+.running-display-power-btn.is-off:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-main));
+}
+
+.running-display-power-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.running-display-power-btn:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+.running-display-monitor-footer .running-display-monitor-name {
+  flex: 1 1 auto;
+}
+
+.running-display-monitor-name {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 13px;
+  text-align: center;
+}
+
+.running-display-monitor-hint {
+  margin: 0 2px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 15px;
 }
 
 .running-resources-section + .running-resources-section {
@@ -42913,10 +44717,20 @@ body.is-resizing-browser-split::before {
   background: color-mix(in srgb, var(--accent-text) 7%, var(--bg-elevated));
 }
 
-.running-resources-kind.is-codex {
+.running-resources-kind.is-harness {
   color: var(--text-secondary);
   border-color: color-mix(in srgb, var(--text-secondary) 16%, transparent);
   background: color-mix(in srgb, var(--text-secondary) 7%, var(--bg-elevated));
+}
+
+.running-resources-harness-logo {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  border-radius: 4px;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .running-resources-live-dot {
@@ -42928,6 +44742,19 @@ body.is-resizing-browser-split::before {
   border: 2px solid var(--bg-elevated);
   border-radius: 50%;
   background: var(--success);
+}
+
+.running-resources-harness-section .running-resources-row {
+  min-height: 48px;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+}
+
+.running-resources-harness-section .running-resources-row.is-busy .running-resources-live-dot {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 24%, transparent);
+}
+
+.running-resources-harness-section .running-resources-row:not(.is-busy) .running-resources-live-dot {
+  background: var(--text-tertiary);
 }
 
 .running-resources-item {
@@ -42980,19 +44807,85 @@ body.is-resizing-browser-split::before {
   opacity: 0.8;
 }
 
-.running-resources-process-detail {
+.running-resources-process-thread {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.running-resources-process-thread > svg {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.running-resources-process-account {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 16px;
+}
+
+.running-resources-process-account > svg {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.running-resources-process-account-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 16px;
 }
 
-.running-resources-process-detail.is-proxy {
-  font-family: var(--font-mono);
+.running-resources-process-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.running-resources-process-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   font-size: 10px;
+  line-height: 14px;
+}
+
+.running-resources-process-tag > svg {
+  flex: 0 0 auto;
+}
+
+.running-resources-process-tag-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.running-resources-process-tag.is-proxy {
+  color: #6d28d9;
+  border-color: color-mix(in srgb, #7c3aed 22%, transparent);
+  background: color-mix(in srgb, #7c3aed 9%, transparent);
+  font-family: var(--font-mono);
+}
+
+[data-theme="dark"] .running-resources-process-tag.is-proxy {
+  color: #c4b5fd;
+  border-color: color-mix(in srgb, #a78bfa 26%, transparent);
+  background: color-mix(in srgb, #a78bfa 13%, transparent);
 }
 
 .running-resources-location,
@@ -43063,11 +44956,6 @@ body.is-resizing-browser-split::before {
 .running-resources-icon-button:disabled {
   cursor: wait;
   opacity: 0.5;
-}
-
-.running-resources-codex-section .running-resources-row,
-.running-resources-acp-section .running-resources-row {
-  grid-template-columns: 32px minmax(0, 1fr) auto;
 }
 
 .running-resources-exit-button {
@@ -44298,7 +46186,7 @@ body.is-resizing-browser-split::before {
   font-size: 10.5px;
 }
 
-/* ACP (Cursor) model selection via the unified cascade component */
+/* ACP (Grok) model selection via the unified cascade component */
 .model-cascade-provider-icon {
   flex-shrink: 0;
   width: 16px;

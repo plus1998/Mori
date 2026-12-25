@@ -1,5 +1,5 @@
-import { Download, FolderOpen } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, FolderOpen } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ImageGenerationArtifact } from "../shared/image-generation";
 import { formatIpcInvokeError } from "./AppMessage";
@@ -16,29 +16,185 @@ import {
   revokeImageObjectUrls,
 } from "./image-object-url";
 
-export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGenerationArtifact }) {
+export interface ImageGenerationLightboxEntry {
+  artifactId: string;
+  imageIndex: number;
+}
+
+export function buildImageGenerationLightboxEntries(
+  artifact: ImageGenerationArtifact,
+  artifacts: readonly ImageGenerationArtifact[],
+  crossTaskEnabled: boolean,
+): ImageGenerationLightboxEntry[] {
+  const scope = crossTaskEnabled ? artifacts : [artifact];
+  return scope.flatMap((item) =>
+    item.images.map((_, imageIndex) => ({
+      artifactId: item.id,
+      imageIndex,
+    })),
+  );
+}
+
+export function stepImageGenerationLightboxEntry(
+  entries: readonly ImageGenerationLightboxEntry[],
+  current: ImageGenerationLightboxEntry,
+  delta: -1 | 1,
+): ImageGenerationLightboxEntry | undefined {
+  const index = entries.findIndex(
+    (entry) => entry.artifactId === current.artifactId && entry.imageIndex === current.imageIndex,
+  );
+  if (index < 0) return undefined;
+  return entries[index + delta];
+}
+
+const AUTO_FOCUS_GUARD_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"], [role="alertdialog"], [role="menu"]';
+
+const KEYDOWN_GUARD_SELECTOR =
+  'pre, input, textarea, select, video, audio, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"], [role="menu"]';
+
+interface LoadedArtifactImagesState {
+  key: string;
+  sources: string[];
+  errors: Record<number, string>;
+  loadError?: string;
+}
+
+export function ImageGenerationArtifactDetail({
+  artifact,
+  artifacts = [artifact],
+  onNavigate,
+  surfaceActive = true,
+  focusRequestId,
+}: {
+  artifact: ImageGenerationArtifact;
+  artifacts?: readonly ImageGenerationArtifact[];
+  onNavigate?: (toArtifactId: string) => void;
+  surfaceActive?: boolean;
+  focusRequestId?: number;
+}) {
   const { t } = useTranslation();
-  const [previewIndex, setPreviewIndex] = useState<number>();
+  const detailRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [lightboxTarget, setLightboxTarget] = useState<ImageGenerationLightboxEntry>();
   const imageCount = artifact.images.length;
   const libraryRevision = useImageLibraryRevision();
-  const [images, setImages] = useState<string[]>([]);
-  const [loadError, setLoadError] = useState<string>();
-  const [imageErrors, setImageErrors] = useState<Record<number, string>>({});
+  const loadKey = `${artifact.id}:${imageCount}:${libraryRevision}`;
+  const [loadedState, setLoadedState] = useState<LoadedArtifactImagesState>({
+    key: "",
+    sources: [],
+    errors: {},
+  });
   const [revealError, setRevealError] = useState<string>();
-  const availableIndexes = images.flatMap((source, index) => (source ? [index] : []));
+
+  const isCurrentLoaded = loadedState.key === loadKey;
+  const images = isCurrentLoaded ? loadedState.sources : [];
+  const imageErrors = isCurrentLoaded ? loadedState.errors : {};
+  const loadError = isCurrentLoaded ? loadedState.loadError : undefined;
+  const imagesLoading = imageCount > 0 && !isCurrentLoaded;
+
+  const activeIndex = artifacts.findIndex((item) => item.id === artifact.id);
+  const canNavigate = Boolean(onNavigate) && activeIndex >= 0 && artifacts.length > 1;
+  const previousArtifact = canNavigate ? artifacts[activeIndex - 1] : undefined;
+  const nextArtifact = canNavigate ? artifacts[activeIndex + 1] : undefined;
+
+  const activePreviewIndex =
+    lightboxTarget && lightboxTarget.artifactId === artifact.id && lightboxTarget.imageIndex < imageCount
+      ? lightboxTarget.imageIndex
+      : undefined;
+
+  const crossTaskLightboxEnabled = Boolean(onNavigate) && activeIndex >= 0;
+  const lightboxEntries = useMemo(
+    () => buildImageGenerationLightboxEntries(artifact, artifacts, crossTaskLightboxEnabled),
+    [artifact, artifacts, crossTaskLightboxEnabled],
+  );
+  const activeLightboxEntry =
+    activePreviewIndex !== undefined
+      ? { artifactId: artifact.id, imageIndex: activePreviewIndex }
+      : undefined;
+  const lightboxIndex = activeLightboxEntry
+    ? lightboxEntries.findIndex(
+        (entry) =>
+          entry.artifactId === activeLightboxEntry.artifactId &&
+          entry.imageIndex === activeLightboxEntry.imageIndex,
+      )
+    : -1;
+
+  const selectLightboxEntry = useCallback(
+    (entry: ImageGenerationLightboxEntry | undefined) => {
+      if (!entry) return;
+      setLightboxTarget(entry);
+      if (entry.artifactId !== artifact.id) {
+        onNavigate?.(entry.artifactId);
+      }
+    },
+    [artifact.id, onNavigate],
+  );
+
+  const lightboxNavigation =
+    activeLightboxEntry && lightboxIndex >= 0 && lightboxEntries.length > 1
+      ? {
+          index: lightboxIndex,
+          count: lightboxEntries.length,
+          onPrevious: () =>
+            selectLightboxEntry(stepImageGenerationLightboxEntry(lightboxEntries, activeLightboxEntry, -1)),
+          onNext: () =>
+            selectLightboxEntry(stepImageGenerationLightboxEntry(lightboxEntries, activeLightboxEntry, 1)),
+        }
+      : undefined;
+
+  const closeLightbox = useCallback(() => setLightboxTarget(undefined), []);
+
+  const previousLibraryRevisionRef = useRef(libraryRevision);
+  useEffect(() => {
+    if (previousLibraryRevisionRef.current !== libraryRevision) {
+      previousLibraryRevisionRef.current = libraryRevision;
+      setLightboxTarget(undefined);
+    }
+  }, [libraryRevision]);
+
+  useEffect(() => {
+    setRevealError(undefined);
+    setLightboxTarget((current) =>
+      current && current.artifactId === artifact.id && current.imageIndex < imageCount ? current : undefined,
+    );
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [artifact.id, imageCount]);
+
+  const focusKey = `${artifact.id}:${focusRequestId ?? 0}`;
+  const lastFocusedKeyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!canNavigate || !surfaceActive || activePreviewIndex !== undefined) {
+      lastFocusedKeyRef.current = undefined;
+      return;
+    }
+    if (lastFocusedKeyRef.current === focusKey) return;
+    lastFocusedKeyRef.current = focusKey;
+    const detail = detailRef.current;
+    if (!detail) return;
+    const active = document.activeElement;
+    if (active && detail.contains(active)) return;
+    if (active instanceof Element && active.closest(AUTO_FOCUS_GUARD_SELECTOR)) return;
+    detail.focus({ preventScroll: true });
+  }, [canNavigate, surfaceActive, activePreviewIndex, focusKey]);
 
   useEffect(() => {
     let cancelled = false;
     const objectUrls: string[] = [];
-    setPreviewIndex(undefined);
-    setImages([]);
-    setLoadError(undefined);
-    setImageErrors({});
-    setRevealError(undefined);
-    if (!imageCount) return;
+    if (!imageCount) {
+      setLoadedState({ key: loadKey, sources: [], errors: {} });
+      return;
+    }
     const eco = window.eco;
     if (!eco?.readImageGenerationArtifact) {
-      setLoadError(t("settings.imageGeneration.desktopOnly"));
+      setLoadedState({
+        key: loadKey,
+        sources: [],
+        errors: {},
+        loadError: t("settings.imageGeneration.desktopOnly"),
+      });
       return;
     }
     void Promise.allSettled(
@@ -61,18 +217,24 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
           sources.push(url);
         });
         if (!cancelled) {
-          setImages(sources);
-          setImageErrors(errors);
+          setLoadedState({ key: loadKey, sources, errors });
         }
       })
       .catch((error) => {
-        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
+        if (!cancelled) {
+          setLoadedState({
+            key: loadKey,
+            sources: [],
+            errors: {},
+            loadError: error instanceof Error ? error.message : String(error),
+          });
+        }
       });
     return () => {
       cancelled = true;
       revokeImageObjectUrls(objectUrls);
     };
-  }, [artifact.id, imageCount, libraryRevision, t]);
+  }, [artifact.id, imageCount, loadKey, t]);
 
   async function handleRevealImage(imageIndex: number) {
     if (!window.eco?.revealImageGenerationArtifact) {
@@ -87,8 +249,51 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
     }
   }
 
-  return (
-    <section className="image-artifact-detail image-artifact-detail--generation">
+  const navigateTo = useCallback(
+    (target: ImageGenerationArtifact | undefined, keepContainerFocus = false) => {
+      if (!target || !onNavigate) return;
+      if (keepContainerFocus) {
+        detailRef.current?.focus({ preventScroll: true });
+      }
+      onNavigate(target.id);
+    },
+    [onNavigate],
+  );
+
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (
+        !canNavigate ||
+        activePreviewIndex !== undefined ||
+        event.defaultPrevented ||
+        event.nativeEvent.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (event.target instanceof Element && event.target.closest(KEYDOWN_GUARD_SELECTOR)) {
+        return;
+      }
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const target = event.key === "ArrowLeft" ? previousArtifact : nextArtifact;
+      const inBody =
+        event.target instanceof Element && Boolean(event.target.closest(".image-artifact-detail-body"));
+      navigateTo(target, inBody);
+    },
+    [canNavigate, activePreviewIndex, previousArtifact, nextArtifact, navigateTo],
+  );
+
+  const previewSrc = activePreviewIndex !== undefined ? images[activePreviewIndex] : undefined;
+  const previewError =
+    activePreviewIndex !== undefined ? (imageErrors[activePreviewIndex] ?? loadError) : undefined;
+  const lightboxTitle = artifact.prompt.trim() || t("task.image.generated");
+
+  const detailContent = (
+    <>
       <header>
         <span className={`image-artifact-status is-${artifact.status}`} role="status">
           {t(`task.image.status.${artifact.status}`)}
@@ -148,7 +353,7 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
                   <button
                     type="button"
                     className="image-artifact-preview-button"
-                    onClick={() => setPreviewIndex(index)}
+                    onClick={() => setLightboxTarget({ artifactId: artifact.id, imageIndex: index })}
                     aria-label={`${t("task.image.generated")} ${index + 1}`}
                   >
                     <img src={source} alt={`${t("task.image.generated")} ${index + 1}`} />
@@ -207,29 +412,77 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
           })}
         </div>
       ) : null}
-      {previewIndex !== undefined && images[previewIndex] ? (
+    </>
+  );
+
+  return (
+    <section
+      ref={detailRef}
+      className={
+        canNavigate
+          ? "image-artifact-detail image-artifact-detail--generation has-nav"
+          : "image-artifact-detail image-artifact-detail--generation"
+      }
+      tabIndex={canNavigate ? -1 : undefined}
+      onKeyDown={canNavigate ? handleKeyDown : undefined}
+    >
+      {canNavigate ? (
+        <div ref={bodyRef} className="image-artifact-detail-body">
+          {detailContent}
+        </div>
+      ) : (
+        detailContent
+      )}
+      {canNavigate ? (
+        <div className="image-artifact-nav-bar">
+          <nav className="image-artifact-nav" aria-label={t("task.image.keyboardHint")}>
+            <button
+              type="button"
+              onClick={() => navigateTo(previousArtifact, activeIndex === 1)}
+              disabled={!previousArtifact}
+              aria-label={t("task.image.previous")}
+              title={`${t("task.image.previous")} (←)`}
+              aria-keyshortcuts="ArrowLeft"
+            >
+              <ChevronLeft size={15} aria-hidden />
+            </button>
+            <span
+              className="image-artifact-nav-position"
+              role="status"
+              aria-label={t("task.image.position", {
+                current: activeIndex + 1,
+                total: artifacts.length,
+              })}
+            >
+              {activeIndex + 1}
+              <span aria-hidden> / </span>
+              {artifacts.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigateTo(nextArtifact, activeIndex === artifacts.length - 2)}
+              disabled={!nextArtifact}
+              aria-label={t("task.image.next")}
+              title={`${t("task.image.next")} (→)`}
+              aria-keyshortcuts="ArrowRight"
+            >
+              <ChevronRight size={15} aria-hidden />
+            </button>
+            <span className="image-artifact-nav-hint">{t("task.image.keyboardHint")}</span>
+          </nav>
+        </div>
+      ) : null}
+      {activePreviewIndex !== undefined ? (
         <ImageLightbox
-          src={images[previewIndex] ?? ""}
-          alt={`${t("task.image.generated")} ${previewIndex + 1}`}
-          title={t("task.image.generated")}
+          src={previewSrc ?? ""}
+          loading={imagesLoading && !previewSrc && !previewError}
+          error={previewError}
+          alt={`${t("task.image.generated")} ${activePreviewIndex + 1}`}
+          title={lightboxTitle}
           dialogLabel={t("task.image.generated")}
-          onClose={() => setPreviewIndex(undefined)}
-          onOpenFolder={() => void handleRevealImage(previewIndex)}
-          navigation={{
-            index: availableIndexes.indexOf(previewIndex),
-            count: availableIndexes.length,
-            onPrevious: () =>
-              setPreviewIndex(
-                availableIndexes[
-                  (availableIndexes.indexOf(previewIndex) + availableIndexes.length - 1) %
-                    availableIndexes.length
-                ],
-              ),
-            onNext: () =>
-              setPreviewIndex(
-                availableIndexes[(availableIndexes.indexOf(previewIndex) + 1) % availableIndexes.length],
-              ),
-          }}
+          onClose={closeLightbox}
+          {...(previewSrc ? { onOpenFolder: () => void handleRevealImage(activePreviewIndex) } : {})}
+          {...(lightboxNavigation ? { navigation: lightboxNavigation } : {})}
         />
       ) : null}
     </section>

@@ -50,6 +50,27 @@ ThreadRuntimeConfig _runtimeConfig({
 }
 
 void main() {
+  test('old ACP cache restores Grok agent and model with canonical writes', () {
+    final workflow = WorkflowSettingsSnapshot.fromJson({
+      'defaultCoreKind': 'acp',
+      'defaultAcpAgentId': 'cursor',
+      'acpCursorModelId': 'legacy-model',
+    });
+    expect(workflow.defaultAcpAgentId, 'grok');
+    expect(workflow.toJson()['acpGrokModelId'], 'legacy-model');
+    expect(workflow.toJson().containsKey('acpCursorModelId'), isFalse);
+    final thread = ThreadSummary.fromJson({'coreKind': 'cursor'});
+    expect(thread.coreKind, 'acp');
+    expect(thread.acpAgentId, 'grok');
+    expect(
+      ThreadSummary.fromJson({
+        'coreKind': 'acp',
+        'acpAgentId': 'antigravity',
+      }).acpAgentId,
+      'antigravity',
+    );
+  });
+
   test('draft Harness drops saved Codex Login but keeps OpenAI API models', () {
     final selection = _selection().copyWith(
       mainAgentConfigId: '',
@@ -333,30 +354,37 @@ void main() {
     },
   );
 
-  test('outer-only retired preset drops child rows and disables stale flags', () {
-    final current = buildDefaultRuntimeConfig(
-      modelSettings: _settings(),
-      orchestrationSelection: _selection(),
-    ).toJson();
-    final snapshot = current['resolvedOrchestrationSnapshot'] as Map<String, dynamic>;
-    final upgraded = ThreadRuntimeConfig.fromJson({
-      ...current,
-      'orchestrationSelection': {
-        ..._selection().toJson(),
-        'subagents': {'mode': 'orchestration', 'orchestrationId': 'retired'},
-      },
-      'resolvedOrchestrationSnapshot': {
-        ...snapshot,
-        'agents': ['old stored role'],
-        'strategy': {'kind': 'sequential'},
-      },
-      'subagentEnabled': {'explore': true, 'coder': true},
-    });
-    expect(upgraded.resolvedOrchestrationSnapshot!.agents, isEmpty);
-    expect(upgraded.resolvedOrchestrationSnapshot!.strategy.kind, 'autonomous');
-    expect(upgraded.subagentEnabled.values, everyElement(false));
-    expect(upgraded.toJson()['subagentEnabled'], upgraded.subagentEnabled);
-  });
+  test(
+    'outer-only retired preset drops child rows and disables stale flags',
+    () {
+      final current = buildDefaultRuntimeConfig(
+        modelSettings: _settings(),
+        orchestrationSelection: _selection(),
+      ).toJson();
+      final snapshot =
+          current['resolvedOrchestrationSnapshot'] as Map<String, dynamic>;
+      final upgraded = ThreadRuntimeConfig.fromJson({
+        ...current,
+        'orchestrationSelection': {
+          ..._selection().toJson(),
+          'subagents': {'mode': 'orchestration', 'orchestrationId': 'retired'},
+        },
+        'resolvedOrchestrationSnapshot': {
+          ...snapshot,
+          'agents': ['old stored role'],
+          'strategy': {'kind': 'sequential'},
+        },
+        'subagentEnabled': {'explore': true, 'coder': true},
+      });
+      expect(upgraded.resolvedOrchestrationSnapshot!.agents, isEmpty);
+      expect(
+        upgraded.resolvedOrchestrationSnapshot!.strategy.kind,
+        'autonomous',
+      );
+      expect(upgraded.subagentEnabled.values, everyElement(false));
+      expect(upgraded.toJson()['subagentEnabled'], upgraded.subagentEnabled);
+    },
+  );
 
   test('main agent model override JSON round-trips without losing fields', () {
     final config = _runtimeConfig(
@@ -773,7 +801,7 @@ void main() {
         workflow: const WorkflowSettingsSnapshot(
           sessionMode: 'agent',
           defaultCoreKind: 'acp',
-          acpCursorModelId: '  auto  ',
+          acpGrokModelId: '  auto  ',
           defaultAuxiliaryModel: auxiliaryModel,
           defaultVisionModel: visionModel,
         ),
@@ -781,7 +809,7 @@ void main() {
         coreKind: 'acp',
       );
 
-      expect(config.cursorModelId, 'auto');
+      expect(config.grokModelId, 'auto');
       expect(config.orchestrationSelection, isNull);
       expect(config.resolvedOrchestrationSnapshot, isNull);
       expect(config.mainAgentModelOverride, isNull);
@@ -789,7 +817,7 @@ void main() {
       expect(config.visionModel?.candidateModelId, 'candidate-vision');
 
       final wire = config.toJson();
-      expect(wire['cursorModelId'], 'auto');
+      expect(wire['grokModelId'], 'auto');
       expect(wire.containsKey('orchestrationSelection'), isFalse);
       expect(wire.containsKey('resolvedOrchestrationSnapshot'), isFalse);
       expect(wire.containsKey('mainAgentModelOverride'), isFalse);
@@ -797,7 +825,7 @@ void main() {
       expect(wire['visionModel'], visionModel.toJson());
 
       final decoded = ThreadRuntimeConfig.fromJson(wire);
-      expect(decoded.cursorModelId, 'auto');
+      expect(decoded.grokModelId, 'auto');
       expect(decoded.orchestrationSelection, isNull);
       expect(decoded.resolvedOrchestrationSnapshot, isNull);
       expect(decoded.auxiliaryModel?.modelId, 'fast-model');
@@ -822,7 +850,7 @@ void main() {
         workflow: WorkflowSettingsSnapshot(
           sessionMode: 'agent',
           defaultCoreKind: 'acp',
-          acpCursorModelId: 'auto',
+          acpGrokModelId: 'auto',
           defaultOrchestrationSelection: _selection(),
           defaultAuxiliaryModel: auxiliaryModel,
         ),
@@ -832,7 +860,7 @@ void main() {
       expect(config.orchestrationSelection?.mainAgentConfigId, 'main-1');
       expect(config.resolvedOrchestrationSnapshot, isNotNull);
       expect(config.auxiliaryModel?.modelId, 'fast-model');
-      expect(config.cursorModelId, isNull);
+      expect(config.grokModelId, isNull);
     },
   );
 }

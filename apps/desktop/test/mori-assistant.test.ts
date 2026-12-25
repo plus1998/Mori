@@ -42,6 +42,7 @@ import { ProjectTodoAgentService } from "../src/main/project-todo-agent-service"
 import { ProjectTodoStore } from "../src/main/project-todo-store";
 import { SshBookmarkStore } from "../src/main/ssh-bookmark-store";
 import { composerReferences } from "../src/shared/composer-references";
+import { buildContextHandoffEndpoint } from "../src/shared/thread-context-handoff";
 import { IPC_CHANNELS, type ThreadStartRequest } from "../src/shared/ipc";
 import { createDefaultWorkAssistantSettings, DEFAULT_MORI_ASSISTANT_SETTINGS, moriPetSize } from "../src/shared/mori-assistant";
 import { removeTempDirectory } from "./helpers/temp-directory";
@@ -99,10 +100,10 @@ test("custom assistant settings do not require ChatGPT; old settings keep their 
   const { modelSource: _source, providerId: _provider, ...legacy } = DEFAULT_MORI_ASSISTANT_SETTINGS;
   expect(parseAssistantSettings(legacy).modelSource).toBe("chatgpt");
   expect(
-    parseAssistantSettings({ ...legacy, enabled: true, modelSource: "custom", providerId: "custom" })
+    parseAssistantSettings({ ...legacy, accountMode: "manual", enabled: true, modelSource: "custom", providerId: "custom" })
       .accountIds,
   ).toEqual([]);
-  expect(() => parseAssistantSettings({ ...legacy, enabled: true, modelSource: "custom" })).toThrow("服务商");
+  expect(() => parseAssistantSettings({ ...legacy, accountMode: "manual", enabled: true, modelSource: "custom" })).toThrow("服务商");
   expect(() => parseAssistantSettings({ ...legacy, modelSource: "other" })).toThrow("来源");
 });
 
@@ -208,7 +209,10 @@ test("WeChat keeps opaque message IDs lossless and rejects untrusted credential 
 });
 
 async function fixture(options: {
+  quotaPools?: MoriAssistantDeps["quotaPools"];
   assistantAgy?: MoriAssistantDeps["assistantAgy"];
+  assistantGrok?: MoriAssistantDeps["assistantGrok"];
+  resolveRecommendedAccount?: MoriAssistantDeps["resolveRecommendedAccount"];
   custom?: boolean;
   legacySkill?: boolean;
   realTaskMessages?: boolean;
@@ -476,7 +480,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const mcpStore = new McpStore(db);
   mcpStore.initialize();
   const service = new MoriAssistantService({
+    quotaPools: options.quotaPools ?? (() => ({
+      codex: { ids: ["a", "b", "expired"] },
+      antigravity: { ids: [] },
+      grok: { ids: [] },
+    })),
     ...(options.assistantAgy ? { assistantAgy: options.assistantAgy } : {}),
+    ...(options.assistantGrok ? { assistantGrok: options.assistantGrok } : {}),
+    ...(options.resolveRecommendedAccount ? { resolveRecommendedAccount: options.resolveRecommendedAccount } : {}),
     ...(options.assistantKind ? { assistantKind: options.assistantKind } : {}),
     ...(options.assistantKind === "work" ? { defaultSettings: createDefaultWorkAssistantSettings() } : {}),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
@@ -546,6 +557,28 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
         conversations.saveThreadRuntimeConfig(threadId, runtimeConfig);
         return { thread: conversations.getThread(threadId) };
       }
+      if (channel === IPC_CHANNELS.threadSwitchHarness) {
+        const { threadId, coreKind, acpAgentId, runtimeConfig } = args[0] as {
+          threadId: string;
+          coreKind: "claude" | "codex" | "pi" | "acp";
+          acpAgentId?: "antigravity" | "grok";
+          runtimeConfig: NonNullable<ThreadStartRequest["runtimeConfig"]>;
+        };
+        const existing = conversations.getThread(threadId);
+        if (!existing) throw new Error("Thread was not found.");
+        const updated = conversations.switchThreadHarness({
+          threadId,
+          target: buildContextHandoffEndpoint({
+            coreKind,
+            ...(acpAgentId ? { acpAgentId } : {}),
+            runtimeConfig,
+          }),
+          runtimeConfig,
+          currentCwd: existing.workspacePath,
+          currentStreamSeq: conversations.conversationV2().latestStreamSeq(threadId),
+        });
+        return { thread: updated };
+      }
       if (channel === "conversation:send-message") {
         if (options.realTaskMessages) return conversations.conversationV2().sendMessage(args[0] as Parameters<ReturnType<typeof conversations.conversationV2>["sendMessage"]>[0]);
         return { accepted: true };
@@ -595,6 +628,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   await service.initialize();
   await service.saveSettings({
     ...service.settings,
+    accountMode: "manual",
     enabled: true,
     ...(options.custom
       ? { modelSource: "custom", providerId: "custom", model: "custom-model" }
@@ -695,6 +729,40 @@ test("只允许本轮实际命中的知识引用，用户伪造的提示标记�
     await f.service.send(`重新引用【知识:${ref}】`, "desktop", "kb2");
     expect(bindings).toEqual([ref]);
     expect(f.service.getRunAnswerText("kb2")).toContain("引用不可用");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("桌面工作助理以主人身份调用飞书收录工具，随后可读取本地副本", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const calls: unknown[] = [];
+  const url = "https://acme.feishu.cn/docx/doxcnExample001";
+  f.service.onKnowledgeToolCall = async (caller, name, args) => {
+    calls.push({ caller, name, args });
+    return name === "mori_knowledge_ingest_url"
+      ? { id: "kdoc_example", fetchedRemote: true, unsupportedBlockCount: 1 }
+      : { markdownContent: "发布前检查", hasMore: false };
+  };
+  try {
+    const imported = await assistantTool(f, "mori_knowledge_ingest_url", { url });
+    expect(imported.status).toBe("completed");
+    const read = await assistantTool(f, "mori_knowledge_read", { docId: "kdoc_example" });
+    expect(read.status).toBe("completed");
+    const results = (await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
+    expect(results[0]).toContain("unsupportedBlockCount");
+    expect(results[1]).toContain("发布前检查");
+    expect(calls).toEqual([
+      { caller: "owner", name: "mori_knowledge_ingest_url", args: { url } },
+      { caller: "owner", name: "mori_knowledge_read", args: { docId: "kdoc_example" } },
+    ]);
+    const log = await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8");
+    const request = JSON.parse(log.trim().split("\n")[0]!);
+    expect(request.taskTools).toContain("mori_knowledge_ingest_url");
+    expect(request.taskTools).toContain("mori_knowledge_read");
+    expect(request.developerInstructions).toContain("unsupportedBlockCount");
   } finally {
     await f.service.close();
     f.db.close();
@@ -972,7 +1040,7 @@ test("Mori binds a selected Codex account to a work session without changing the
     expect(f.conversations.getThread("work-1")?.runtimeConfig?.orchestrationSelection?.mainModel)
       .toEqual({ providerId: "openai", modelId: "gpt-6-luna", accountId: "b" });
     const changed = await assistantTool(f, "mori_set_thread_account", { threadId: "work-1", accountId: "a" });
-    expect(changed.output).toEqual({ threadId: "work-1", accountId: "a", appliesTo: "next_turn" });
+    expect(changed.output).toEqual({ threadId: "work-1", provider: "codex", accountId: "a", appliesTo: "next_turn" });
     expect(f.conversations.getThread("work-1")?.runtimeConfig?.orchestrationSelection?.mainModel?.accountId).toBe("a");
     expect(f.tokenAccountIds).toEqual(["a"]);
   } finally { await f.service.close(); f.db.close(); }
@@ -4748,5 +4816,550 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
     await service.close();
     store.close();
     db.close();
+  }
+});
+
+test("推荐账号模式动态切换 AGY 账号及 Codex/AGY 时自动接管并正确记录来源核心", async () => {
+  const dir = await temp();
+  const cli = path.join(dir, "fake-agy-handoff.cjs");
+  const logPath = path.join(dir, "agy-prompts.jsonl");
+  await fs.writeFile(
+    cli,
+    `
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const send = x => console.log(JSON.stringify({jsonrpc:"2.0", ...x}));
+const configOptions = [{id:"model",category:"model",type:"select",currentValue:"test",options:[{value:"test",name:"Test"}]}];
+const sessionId = crypto.randomUUID();
+const account = process.env.TEST_AGY_ACCOUNT;
+const logPath = ${JSON.stringify(logPath)};
+require("node:readline").createInterface({input:process.stdin}).on("line", async line => {
+  const {id, method, params} = JSON.parse(line);
+  let result = {};
+  if (method === "initialize") {
+    result = {protocolVersion:1, agentCapabilities:{loadSession:true, mcpCapabilities:{http:true}}, authMethods:[]};
+  } else if (method === "session/new" || method === "session/load") {
+    const server = params.mcpServers[0];
+    const headers = {"content-type":"application/json", accept:"application/json, text/event-stream", ...Object.fromEntries(server.headers.map(h => [h.name, h.value]))};
+    const init = await fetch(server.url, {method:"POST", headers, body:JSON.stringify({jsonrpc:"2.0", id:"init", method:"initialize", params:{protocolVersion:"2025-03-26", capabilities:{}, clientInfo:{name:"test", version:"1"}}})});
+    headers["Mcp-Session-Id"] = init.headers.get("mcp-session-id");
+    await fetch(server.url, {method:"POST", headers, body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
+    await fetch(server.url, {method:"POST", headers, body:JSON.stringify({jsonrpc:"2.0", id:"list", method:"tools/list"})});
+    result = {sessionId: params.sessionId || sessionId, configOptions};
+  } else if (method === "session/set_config_option") {
+    result = {configOptions};
+  } else if (method === "session/prompt") {
+    const prompt = params.prompt[0].text;
+    fs.appendFileSync(logPath, JSON.stringify({account, sessionId: params.sessionId, method, prompt}) + "\\n");
+    send({method:"session/update", params:{sessionId: params.sessionId, update:{sessionUpdate:"agent_message_chunk", content:{type:"text", text:"reply-from-" + account}}}});
+    result = {stopReason:"end_turn"};
+  }
+  if (id !== undefined) send({id, result});
+});
+`,
+  );
+  const queue: Array<{
+    provider: "codex" | "antigravity" | "grok";
+    accountId: string;
+    generation?: string;
+    modelId: string;
+  }> = [
+    { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" },
+    { provider: "antigravity", accountId: "agy-2", generation: "gen-2", modelId: "test" },
+    { provider: "codex", accountId: "a", modelId: "gpt-6-luna" },
+    { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" },
+  ];
+  const agyNames: Record<string, string> = {
+    "agy-1": "11-30-pro",
+    "agy-2": "tanglingshan290@gmail.com",
+  };
+  let cursor = 0;
+  const f = await fixture({
+    assistantKind: "work",
+    assistantAgy: {
+      validate: async () => {},
+      launch: async (binding) => ({
+        executable: "node",
+        args: [cli],
+        env: { ...process.env, TEST_AGY_ACCOUNT: binding.accountId },
+        verifyStorage: async () => {},
+      }),
+      accountLabel: async (accountId) => agyNames[accountId],
+    },
+    resolveRecommendedAccount: async (_policy, _excluded, current) => {
+      const previous = queue[cursor - 1];
+      expect(current).toEqual(previous ? { provider: previous.provider, accountId: previous.accountId } : undefined);
+      const picked = queue[Math.min(cursor, queue.length - 1)]!;
+      cursor += 1;
+      return picked;
+    },
+  });
+  try {
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "recommended",
+      recommendedAccounts: {
+        providers: [
+          { provider: "antigravity", modelId: "test" },
+          { provider: "codex", modelId: "gpt-6-luna" },
+        ],
+      },
+    });
+    const threadId = await f.service.resolveOrCreateImSession("feishu:default::oc_handoff", "测试群", "feishu");
+
+    await f.service.send("first agy message", "feishu", "rec-1", [], { targetThreadId: threadId });
+    const agy1Session = f.conversations.getThreadCoreSession(threadId);
+    expect(agy1Session?.coreKind).toBe("acp");
+    expect(agy1Session?.metadata?.bindingKey).toBe("acp:antigravity:agy-1:gen-1");
+    expect(f.service.getRunAnswerText("rec-1")).toBe("reply-from-agy-1");
+
+    await f.service.send("second on agy-2", "feishu", "rec-2", [], { targetThreadId: threadId });
+    const agy2Session = f.conversations.getThreadCoreSession(threadId);
+    expect(agy2Session?.coreKind).toBe("acp");
+    expect(agy2Session?.metadata?.bindingKey).toBe("acp:antigravity:agy-2:gen-2");
+    expect(agy2Session?.externalSessionId).not.toBe(agy1Session?.externalSessionId);
+    expect(f.service.getRunAnswerText("rec-2")).toBe("reply-from-agy-2");
+    expect(f.conversations.getThreadHarnessBinding(threadId, "acp:antigravity:agy-1:gen-1")?.externalSessionId).toBe(
+      agy1Session?.externalSessionId,
+    );
+
+    const agyPromptsAfter2 = (await fs.readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { account: string; sessionId: string; prompt: string });
+    expect(agyPromptsAfter2[1]?.account).toBe("agy-2");
+    expect(agyPromptsAfter2[1]?.prompt).toContain("Cross-Harness context handoff (full thread selection)");
+    expect(agyPromptsAfter2[1]?.prompt).toContain("From: Antigravity (11-30-pro) -> To: Antigravity (tanglingshan290@gmail.com)");
+    expect(agyPromptsAfter2[1]?.prompt).toContain("first agy message");
+    expect(f.conversations.getThreadLastExecutedBinding(threadId)?.accountLabel).toBe("tanglingshan290@gmail.com");
+
+    await f.service.send("third on codex", "feishu", "rec-3", [], { targetThreadId: threadId });
+    const codexSession = f.conversations.getThreadCoreSession(threadId);
+    expect(codexSession?.coreKind).toBe("codex");
+    expect(codexSession?.metadata?.bindingKey).toBe("codex:login");
+    expect(f.conversations.getThreadHarnessBinding(threadId, "acp:antigravity:agy-2:gen-2")).toMatchObject({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      bindingKey: "acp:antigravity:agy-2:gen-2",
+      externalSessionId: agy2Session?.externalSessionId,
+      metadata: {
+        antigravityAccountId: "agy-2",
+        antigravityLoginGeneration: "gen-2",
+        bindingKey: "acp:antigravity:agy-2:gen-2",
+      },
+    });
+
+    await f.service.send("fourth back to agy-1", "feishu", "rec-4", [], { targetThreadId: threadId });
+    const agy1Resumed = f.conversations.getThreadCoreSession(threadId);
+    expect(agy1Resumed?.coreKind).toBe("acp");
+    expect(agy1Resumed?.metadata?.bindingKey).toBe("acp:antigravity:agy-1:gen-1");
+    expect(agy1Resumed?.externalSessionId).toBe(agy1Session?.externalSessionId);
+    const agyPromptsAfter4 = (await fs.readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { account: string; sessionId: string; prompt: string });
+    expect(agyPromptsAfter4[2]?.account).toBe("agy-1");
+    expect(agyPromptsAfter4[2]?.prompt).toContain("Cross-Harness context handoff (delta since target last seen)");
+    expect(agyPromptsAfter4[2]?.prompt).toContain("third on codex");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+}, 15000);
+
+test("assistant snapshot hydrates legacy pending handoff labels and manual AGY switch persists account names", async () => {
+  const agyNames: Record<string, string> = {
+    "agy-old": "11-30-pro",
+    "agy-new": "tanglingshan290@gmail.com",
+  };
+  const f = await fixture({
+    assistantAgy: {
+      validate: async () => {},
+      launch: async () => {
+        throw new Error("unexpected launch");
+      },
+      accountLabel: async (accountId) => agyNames[accountId],
+    },
+  });
+  try {
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "manual",
+      agent: "antigravity",
+      agyAccountId: "agy-old",
+      agyGeneration: "gen-old",
+      agyModel: "gemini-helium",
+    });
+    const threadId = await f.service.resolveOrCreateImSession("feishu:default::oc_legacy_label", "开服务器", "feishu");
+    await f.service.selectSession(threadId);
+    f.conversations.conversationV2().sendMessage({
+      principalId: "desktop",
+      conversationId: threadId,
+      clientCommandId: "cmd-legacy-1",
+      text: "hello",
+    });
+
+    // Legacy pending handoff persisted without accountLabel should be hydrated by snapshot().
+    f.conversations.recordThreadLastExecutedBinding(
+      threadId,
+      {
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy-old",
+        loginGeneration: "gen-old",
+        bindingKey: "acp:antigravity:agy-old:gen-old",
+      },
+      1,
+    );
+    f.conversations.switchThreadHarness({
+      threadId,
+      target: {
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy-new",
+        loginGeneration: "gen-new",
+        bindingKey: "acp:antigravity:agy-new:gen-new",
+      },
+      currentCwd: path.join(f.root, "Mori Workspace"),
+      currentStreamSeq: 1,
+    });
+    const hydratedSnap = await f.service.snapshot();
+    expect(hydratedSnap.pendingContextHandoff?.from.accountLabel).toBe("11-30-pro");
+    expect(hydratedSnap.pendingContextHandoff?.to.accountLabel).toBe("tanglingshan290@gmail.com");
+
+    // Manual settings switch persists accountLabel on both endpoints in SQLite.
+    f.conversations.clearPendingContextHandoff(threadId);
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "manual",
+      agent: "antigravity",
+      agyAccountId: "agy-new",
+      agyGeneration: "gen-new",
+      agyModel: "gemini-helium",
+    });
+    const persistedPending = f.conversations.getThread(threadId)?.pendingContextHandoff;
+    expect(persistedPending?.from.accountLabel).toBe("11-30-pro");
+    expect(persistedPending?.to.accountLabel).toBe("tanglingshan290@gmail.com");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("额度池硬约束：默认隐藏池外账号，派发和切号严禁使用池外账号，池异常不静默兜底", async () => {
+  const codexChoices = [
+    { accountId: "pool-1", label: "Pool Plus", authState: "configured" as const, selectable: true },
+    { accountId: "outside-degraded", label: "降智", authState: "configured" as const, selectable: true },
+  ];
+  let currentPools = {
+    codex: { ids: ["pool-1"] },
+    antigravity: { ids: ["agy-in"] },
+    grok: { ids: ["grok-in"] },
+  } as import("../src/shared/quota-pool").QuotaPoolsState;
+
+  const queriedCodexFilter: Array<string[] | undefined> = [];
+  const f = await fixture({
+    quotaPools: () => currentPools,
+    defaultRuntimeConfig: (coreKind) =>
+      coreKind === "acp"
+        ? { subagentEnabled: defaultSubagentAvailability(), sessionMode: "agent", bashReviewMode: "auto" }
+        : {
+            subagentEnabled: defaultSubagentAvailability(),
+            sessionMode: "agent",
+            bashReviewMode: "auto",
+            orchestrationSelection: {
+              mainModel: { providerId: "openai", modelId: "gpt-6-luna", accountId: "pool-1" },
+              mainPrompt: { mode: "builtin" },
+              subagents: { mode: "none" },
+            },
+          },
+    assistantAgy: {
+      validate: async () => {},
+      launch: async () => { throw new Error("unexpected launch"); },
+      listAccounts: async () => [
+        { accountId: "agy-in", label: "AGY 池内", connected: true, loginGeneration: "gen-in" },
+        { accountId: "agy-out", label: "AGY 池外", connected: true, loginGeneration: "gen-out" },
+      ],
+      queryQuota: async (id, source) => ({
+        status: "ok",
+        source,
+        quota: {
+          fetchedAt: Date.now(),
+          windows: [{ id: "w1", group: "gemini", name: "Gemini", window: "5h", remainingFraction: 0.8 }],
+        },
+      }),
+    },
+    assistantGrok: {
+      env: async () => ({}),
+      listAccounts: () => [
+        { accountId: "grok-in", label: "Grok 池内", enabled: true, authKind: "oauth", selectable: true },
+        { accountId: "grok-out", label: "Grok 池外", enabled: true, authKind: "oauth", selectable: true },
+      ],
+      queryQuota: async (_id, source) => ({
+        status: "ok",
+        source,
+        quota: { planType: "supergrok", fetchedAt: Date.now(), buckets: [{ kind: "total", usedPercent: 10 }] },
+      }),
+    },
+  });
+
+  try {
+    const accounts = await f.service["deps"].accounts();
+    accounts.listAccountChoicesReadonly = () => codexChoices.map((c) => ({ ...c }));
+    accounts.queryAllAccountQuotasReadonly = async (source = "live", _signal?: AbortSignal, accountIds?: ReadonlySet<string>) => {
+      queriedCodexFilter.push(accountIds ? [...accountIds] : undefined);
+      const list = accountIds ? codexChoices.filter((c) => accountIds.has(c.accountId)) : codexChoices;
+      return {
+        readOnly: true,
+        checkedAt: Date.now(),
+        requestedSource: source,
+        accounts: list.map((c) => ({
+          accountId: c.accountId,
+          label: c.label,
+          status: "ok" as const,
+          source,
+          freshness: source === "live" ? "live" as const : "cached" as const,
+          fetchedAt: Date.now(),
+          cachedAt: null,
+          cacheStatus: "missing",
+          ordinaryUsageAllowed: true,
+          ageSeconds: 0,
+          buckets: [],
+        })),
+      };
+    };
+
+    // Default list hides out-of-pool accounts across all 3 providers and only reports counts.
+    const defaultList = await f.service["callTool"]("mori_list_accounts", {}, randomUUID(), new AbortController().signal) as Record<string, unknown>;
+    expect(defaultList).toMatchObject({
+      provider: "all",
+      includeOutsidePool: false,
+      excludedOutsidePoolCounts: { codex: 1, antigravity: 1, grok: 1 },
+      accounts: [{ accountId: "pool-1", inQuotaPool: true, selectable: true }],
+      antigravityAccounts: [{ accountId: "agy-in", inQuotaPool: true, selectable: true }],
+      grokAccounts: [{ accountId: "grok-in", inQuotaPool: true, selectable: true }],
+    });
+    expect(JSON.stringify(defaultList)).not.toContain("outside-degraded");
+    expect(JSON.stringify(defaultList)).not.toContain("降智");
+
+    // Explicit includeOutsidePool=true exposes out-of-pool items marked non-selectable.
+    const allList = await f.service["callTool"]("mori_list_accounts", { includeOutsidePool: true }, randomUUID(), new AbortController().signal) as Record<string, unknown>;
+    expect(allList).toMatchObject({
+      includeOutsidePool: true,
+      accounts: [
+        { accountId: "pool-1", inQuotaPool: true, selectable: true },
+        { accountId: "outside-degraded", label: "降智", inQuotaPool: false, selectable: false },
+      ],
+      antigravityAccounts: [
+        { accountId: "agy-in", inQuotaPool: true, selectable: true },
+        { accountId: "agy-out", inQuotaPool: false, selectable: false },
+      ],
+    });
+
+    // Default quota query filters Codex before probing and excludes out-of-pool AGY/Grok accounts.
+    const defaultQuota = await f.service["callTool"]("mori_query_account_quotas", { source: "cache" }, randomUUID(), new AbortController().signal) as Record<string, unknown>;
+    expect(queriedCodexFilter).toEqual([["pool-1"]]);
+    expect(defaultQuota).toMatchObject({
+      readOnly: true,
+      requestedSource: "cache",
+      includeOutsidePool: false,
+      excludedOutsidePoolCounts: { codex: 1, antigravity: 1, grok: 1 },
+      accounts: [{ accountId: "pool-1", inQuotaPool: true }],
+      antigravityAccounts: [{ accountId: "agy-in", inQuotaPool: true, status: "ok" }],
+      grokAccounts: [{ accountId: "grok-in", inQuotaPool: true, status: "ok" }],
+    });
+    expect(JSON.stringify(defaultQuota)).not.toContain("outside-degraded");
+
+    // Starting a task with any out-of-pool account (Codex / AGY / Grok) is strictly rejected.
+    await expect(
+      f.service["callTool"]("mori_start_task", { projectPath: "/test/project", prompt: "修复", accountId: "outside-degraded" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("不在 Codex (ChatGPT) 额度池中");
+    await expect(
+      f.service["callTool"]("mori_start_task", { projectPath: "/test/project", prompt: "修复", coreKind: "acp", antigravityAccountId: "agy-out" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("不在 Antigravity 额度池中");
+    await expect(
+      f.service["callTool"]("mori_start_task", { projectPath: "/test/project", prompt: "修复", coreKind: "acp", grokAccountId: "grok-out" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("不在 Grok 额度池中");
+    expect(f.commands).toHaveLength(0);
+
+    // Start a valid in-pool Codex work thread, then verify out-of-pool switches are rejected.
+    const started = await f.service["callTool"]("mori_start_task", { projectPath: "/test/project", prompt: "修复", accountId: "pool-1" }, randomUUID(), new AbortController().signal) as { threadId: string };
+    await expect(
+      f.service["callTool"]("mori_set_thread_account", { threadId: started.threadId, accountId: "outside-degraded" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("不在 Codex (ChatGPT) 额度池中");
+    await expect(
+      f.service["callTool"]("mori_set_thread_account", { threadId: started.threadId, provider: "antigravity", accountId: "agy-out" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("不在 Antigravity 额度池中");
+    await expect(
+      f.service["callTool"]("mori_set_thread_account", { threadId: started.threadId, provider: "grok", accountId: "grok-out" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("不在 Grok 额度池中");
+
+    // Uninitialized quota pool errors surface honestly instead of falling back.
+    currentPools = {
+      codex: { ids: [], error: "额度池尚未初始化，请打开主窗口完成迁移" },
+      antigravity: { ids: [] },
+      grok: { ids: [] },
+    };
+    await expect(
+      f.service["callTool"]("mori_list_accounts", { provider: "codex" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("额度池尚未初始化");
+    await expect(
+      f.service["callTool"]("mori_query_account_quotas", { provider: "codex" }, randomUUID(), new AbortController().signal),
+    ).rejects.toThrow("额度池尚未初始化");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("mori_set_thread_account 支持跨 Harness 原地切换 AGY / Grok / Codex 及 auto 额度池推荐切号", async () => {
+  const recommendedCalls: Array<{ providers: string[]; excluded: string[] }> = [];
+  const f = await fixture({
+    quotaPools: () => ({
+      codex: { ids: ["codex-1", "codex-2"] },
+      antigravity: { ids: ["agy-1"] },
+      grok: { ids: ["grok-1"] },
+    }),
+    defaultRuntimeConfig: (coreKind) =>
+      coreKind === "acp"
+        ? { subagentEnabled: defaultSubagentAvailability(), sessionMode: "agent", bashReviewMode: "auto" }
+        : {
+            subagentEnabled: defaultSubagentAvailability(),
+            sessionMode: "agent",
+            bashReviewMode: "auto",
+            orchestrationSelection: {
+              mainModel: { providerId: "openai", modelId: "gpt-6-luna", accountId: "codex-1" },
+              mainPrompt: { mode: "builtin" },
+              subagents: { mode: "none" },
+            },
+          },
+    assistantAgy: {
+      validate: async () => {},
+      launch: async () => { throw new Error("unexpected launch"); },
+      listAccounts: async () => [
+        { accountId: "agy-1", label: "AGY One", connected: true, loginGeneration: "gen-agy-1" },
+      ],
+    },
+    assistantGrok: {
+      env: async () => ({}),
+      listAccounts: () => [
+        { accountId: "grok-1", label: "Grok One", enabled: true, authKind: "oauth", selectable: true },
+      ],
+    },
+    resolveRecommendedAccount: async (policy, excluded) => {
+      recommendedCalls.push({
+        providers: policy.providers.map((p) => p.provider),
+        excluded: [...(excluded ?? [])],
+      });
+      if (policy.providers.some((p) => p.provider === "antigravity")) {
+        return {
+          provider: "antigravity",
+          accountId: "agy-1",
+          modelId: "gemini-neon",
+          thinkingLevel: "high",
+          generation: "gen-agy-1",
+          skipped: ["codex · 额度池内无可用登录账号"],
+        };
+      }
+      return {
+        provider: "codex",
+        accountId: "codex-2",
+        modelId: "gpt-6-luna",
+        skipped: [],
+      };
+    },
+  });
+
+  try {
+    const accounts = await f.service["deps"].accounts();
+    accounts.listAccountChoicesReadonly = () => [
+      { accountId: "codex-1", label: "Codex 1", authState: "configured" as const, selectable: true },
+      { accountId: "codex-2", label: "Codex 2", authState: "configured" as const, selectable: true },
+    ];
+
+    // 1. Start on Codex account codex-1
+    const started = await f.service["callTool"](
+      "mori_start_task",
+      { projectPath: "/test/project", prompt: "核对原型", accountId: "codex-1", bashReviewMode: "allow_all" },
+      randomUUID(),
+      new AbortController().signal,
+    ) as { threadId: string };
+
+    // 2. User says "换一个" -> auto=true excludes codex-1 and switches in-place to AGY via thread:switch-harness
+    const autoSwitched = await f.service["callTool"](
+      "mori_set_thread_account",
+      { threadId: started.threadId, auto: true },
+      randomUUID(),
+      new AbortController().signal,
+    );
+    expect(recommendedCalls[0]).toEqual({
+      providers: ["codex", "antigravity", "grok"],
+      excluded: ["codex-1", "codex:codex-1"],
+    });
+    expect(autoSwitched).toEqual({
+      threadId: started.threadId,
+      provider: "antigravity",
+      accountId: "agy-1",
+      modelId: "gemini-neon",
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      switchedHarness: true,
+      skipped: ["codex · 额度池内无可用登录账号"],
+      appliesTo: "next_turn",
+    });
+    expect(f.conversations.getThread(started.threadId)).toMatchObject({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      runtimeConfig: {
+        antigravityAccountId: "agy-1",
+        antigravityLoginGeneration: "gen-agy-1",
+        antigravityModelId: "gemini-neon",
+        antigravityThinkingLevel: "high",
+        bashReviewMode: "allow_all",
+      },
+    });
+
+    // 3. Explicit switch to in-pool Grok preserves bashReviewMode and clears AGY fields
+    const toGrok = await f.service["callTool"](
+      "mori_set_thread_account",
+      { threadId: started.threadId, provider: "grok", accountId: "grok-1", modelId: "grok-4" },
+      randomUUID(),
+      new AbortController().signal,
+    );
+    expect(toGrok).toMatchObject({
+      threadId: started.threadId,
+      provider: "grok",
+      accountId: "grok-1",
+      modelId: "grok-4",
+      coreKind: "acp",
+      acpAgentId: "grok",
+      switchedHarness: true,
+    });
+    expect(f.conversations.getThread(started.threadId)?.runtimeConfig).toMatchObject({
+      grokAccountId: "grok-1",
+      grokModelId: "grok-4",
+      bashReviewMode: "allow_all",
+    });
+    expect(f.conversations.getThread(started.threadId)?.runtimeConfig?.antigravityAccountId).toBeUndefined();
+
+    // 4. Explicit switch back from ACP to Codex via thread:switch-harness
+    const backToCodex = await f.service["callTool"](
+      "mori_set_thread_account",
+      { threadId: started.threadId, provider: "codex", accountId: "codex-2" },
+      randomUUID(),
+      new AbortController().signal,
+    );
+    expect(backToCodex).toMatchObject({
+      threadId: started.threadId,
+      provider: "codex",
+      accountId: "codex-2",
+      coreKind: "codex",
+      switchedHarness: true,
+    });
+    expect(f.conversations.getThread(started.threadId)?.coreKind).toBe("codex");
+    expect(f.conversations.getThread(started.threadId)?.runtimeConfig?.orchestrationSelection?.mainModel?.accountId).toBe("codex-2");
+  } finally {
+    await f.service.close();
+    f.db.close();
   }
 });

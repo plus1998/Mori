@@ -51,9 +51,9 @@ void main() {
     expect(
       resolveThreadMessageFromLiveEvent(
         'thread.unstarted_turn_discarded',
-        'Cursor 会话未启动',
+        'Grok 会话未启动',
       ),
-      'Cursor 会话未启动',
+      'Grok 会话未启动',
     );
     expect(resolveThreadMessageFromLiveEvent('thread.completed', '回答完成。'), '');
   });
@@ -62,7 +62,7 @@ void main() {
     final event = ThreadLiveEvent.fromJson({
       'threadId': 'thr_1',
       'type': 'thread.unstarted_turn_discarded',
-      'message': 'Cursor 会话未启动',
+      'message': 'Grok 会话未启动',
       'composerRestore': {
         'prompt': 'restore this prompt',
         'revision': 'revision_1',
@@ -75,7 +75,7 @@ void main() {
 
     expect(event.composerRestore?.prompt, 'restore this prompt');
     expect(event.composerRestore?.revision, 'revision_1');
-    expect(event.composerRestore?.reason, 'Cursor 会话未启动');
+    expect(event.composerRestore?.reason, 'Grok 会话未启动');
     expect(event.composerRestore?.attachments, hasLength(1));
     expect(event.composerRestore?.attachments.single.mediaType, 'image/png');
   });

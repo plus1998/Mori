@@ -13,6 +13,8 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
     writeFileSync(path.join(workspace, "fixture.txt"), "Local read-only fixture.");
     mkdirSync(path.join(workspace,".claude/agents"),{recursive:true});
     writeFileSync(path.join(workspace,".claude/agents/project_unused.md"),"---\nname: project_unused\ndescription: Project fixture\n---\nRead fixture.");
+    let native = false;
+    const nativeModels: string[] = [];
     let allOff = false;
     let selectedReviewerModel = "eco-small";
     let stopping = false;
@@ -39,7 +41,9 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
         };
         const text = JSON.stringify(body.messages ?? []) + JSON.stringify(body.system);
         requests.push({ model: body.model, historyBefore: text.includes("FIRST_MARKER"), tools: (body.tools ?? []).map(tool => tool.name), message: text, systemText: JSON.stringify(body.system) ?? "", userText: JSON.stringify(body.messages) });
-        const child = body.model === selectedReviewerModel;
+        const nativeChild = native && request.headers.get("x-claude-code-request-class") === "subagent";
+        if (nativeChild) nativeModels.push(body.model);
+        const child = nativeChild || body.model === selectedReviewerModel;
         if (stopping && child) {
           stopRequestSeen = true;
           setTimeout(() => stopController?.abort(), 20);
@@ -68,7 +72,7 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
               branchesInFlight.delete(branch);
             }
           }
-          block = text.includes("fixture-write-checked")
+          block = nativeChild || text.includes("fixture-write-checked")
             ? { type: "text", text: "CHILD_DONE" }
             : { type: "tool_use", id: "fixture-write-checked", name: "Write", input: {
               file_path: path.join(workspace, "fixture.txt"), content: "THIS_MUST_NOT_BE_WRITTEN",
@@ -77,7 +81,7 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
           const call = ++mainCalls;
           block = !allOff && call <= 3
             ? { type: "tool_use", id: `delegate-${call}`, name: "Agent", input: {
-                subagent_type: stopping ? "eco_reader" : ["Explore", "project_unused", "eco_reader", "eco_reader"][call - 1],
+                subagent_type: native ? ["Explore", "Plan", "general-purpose"][call - 1] : stopping ? "eco_reader" : ["Explore", "project_unused", "eco_reader", "eco_reader"][call - 1],
                 description: "Inspect fixture",
                 prompt: "Inspect fixture.txt and report",
                 run_in_background: false,
@@ -85,7 +89,7 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
             : { type: "text", text: "MAIN_DONE" };
         }
         const usage = { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
-        const blocks = !stopping && !child && mainCalls === 3 && block.type === "tool_use"
+        const blocks = !native && !stopping && !child && mainCalls === 3 && block.type === "tool_use"
           ? [{ ...block, input: { ...block.input, prompt: "Inspect FIXTURE_BRANCH_1" } },
             { ...block, id: "delegate-peer", input: { ...block.input, prompt: "Inspect FIXTURE_BRANCH_2" } }]
           : [block];
@@ -137,13 +141,14 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
     } as const;
     const ref = { providerId: "fixture", modelId: "eco-parent" };
     const parentTools = { allowed: ["Read", "Write", "Edit", "Agent"], disallowed: [] };
+    const nativeKeys = ["claude_native_explore", "claude_native_plan", "claude_native_general"];
     const driver = new ClaudeAgentSdkDriver({
       apiKey: "fixture-loopback-key", baseUrl: server.url.origin,
       hookContext: {
         workspacePath: workspace,
         resolveProjectSubagentTurnGate: () => ({
-          managedClaudeRoster: true, authorizedRoleIds: allOff ? [] : ["reader"],
-          claim: role => !allOff && role === "reader" ? { ok: true } : { ok: false, reason: "fixture role not enabled" },
+          managedClaudeRoster: true, authorizedRoleIds: allOff ? [] : native ? nativeKeys : ["reader"],
+          claim: role => !allOff && (native ? nativeKeys.includes(role) : role === "reader") ? { ok: true } : { ok: false, reason: "fixture role not enabled" },
         }),
       },
       loadSdk: async () => ({ query: ({ prompt, options }) => query({
@@ -160,6 +165,7 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
         workspacePath: workspace, worktreePath: workspace, signal,
         routes: [
           { role: "main", primary: { provider: "anthropic", contextWindow: 200_000, modelId: "eco-parent" }, fallbacks: [] },
+          ...nativeKeys.map(role => ({ role, primary: { provider: "anthropic" as const, contextWindow: 200_000, modelId: role }, fallbacks: [] })),
           { role: "reader", primary: { provider: "anthropic", contextWindow: 200_000, modelId: selectedReviewerModel }, fallbacks: [] },
         ],
         ...(resumeId ? { resume: { resumeSessionId: resumeId } } : {}),
@@ -167,7 +173,8 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
           templates: [structuredClone(template) as never], orchestration: {
             mainAgent: { agentKey: "main", templateId: "main", tools: parentTools,
               skills: [], mcpServers: [], modelRef: ref, enabled: true },
-            agents: [{ agentKey: "reader", templateId: template.id, tools: structuredClone(template.defaultTools) as never,
+            agents: native ? nativeKeys.map(agentKey => ({ agentKey, templateId: template.id,
+              tools: structuredClone(template.defaultTools) as never, skills: [], mcpServers: [], modelRef: ref, enabled: true })) : [{ agentKey: "reader", templateId: template.id, tools: structuredClone(template.defaultTools) as never,
               skills: [], mcpServers: [], modelRef: { ...ref, modelId: selectedReviewerModel }, enabled: !allOff }],
             strategy: { kind: "autonomous" },
           },
@@ -214,5 +221,9 @@ test.skipIf(process.env.ECO_CLAUDE_PROJECT_NATIVE_TEST !== "1")(
       expect(requests.slice(rebound).filter(row => row.model === selectedReviewerModel)).toHaveLength(4);
       expect(requests.slice(rebound).some(row => row.model === "eco-small")).toBeFalse();
       expect(requests.slice(rebound).some(row => row.model === "eco-parent" && row.historyBefore)).toBeTrue();
+      native = true;
+      mainCalls = 0;
+      await run();
+      expect(nativeModels).toEqual(["eco-parent", "eco-parent", "eco-parent"]);
     } finally { server.stop(true); rmSync(workspace, {recursive:true,force:true}); }
   }, 30000);

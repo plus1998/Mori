@@ -12,7 +12,7 @@ import { moriScheduledActionSchema, moriScheduledNotificationSchema, type MoriSc
 export interface SchedulingActor { source: "user" | "agent"; threadId?: string; wakeDelaySeconds?: number }
 export interface SchedulingDeps {
   inheritProfile(threadId: string): { workspacePath: string; executionProfile: ScheduleExecutionProfile };
-  validateProfile(profile: ScheduleExecutionProfile): void;
+  validateProfile(profile: ScheduleExecutionProfile, kind: "session_message" | "scheduled_task"): void;
   assertThread(threadId: string): void;
   assertAssistantAction?(threadId: string, action: MoriScheduledAction, notification: MoriScheduledNotification): void;
   assertPlanApproval?(threadId: string, approval: ScheduledPlanApproval, plan: string): void;
@@ -120,7 +120,7 @@ export class SchedulingService {
       requiredText(input.threadId, "目标会话", 200);
       if (newThread) {
         requiredText(newThread.workspacePath, "工作目录");
-        this.deps.validateProfile(newThread.executionProfile);
+        this.deps.validateProfile(newThread.executionProfile, "session_message");
         if (!this.deps.createThreadWithSchedule) throw new Error("当前服务不支持新会话定时消息。");
       } else this.deps.assertThread(input.threadId);
       if (actor.source === "agent") {
@@ -136,7 +136,7 @@ export class SchedulingService {
       target = actor.source === "agent"
         ? this.deps.inheritProfile(requiredText(actor.threadId!, "来源会话"))
         : { workspacePath: requiredText(input.workspacePath, "工作目录"), executionProfile: input.executionProfile };
-      this.deps.validateProfile(target.executionProfile!);
+      this.deps.validateProfile(target.executionProfile!, "scheduled_task");
     } else throw new Error("不支持的定时类型。");
     const definition: ScheduleDefinition = {
       id: newScheduleId(), kind: input.kind, name, prompt, trigger, enabled: true, maxLatenessSeconds, creationSignature,
@@ -169,7 +169,7 @@ export class SchedulingService {
     if (current.revision !== input.expectedRevision) throw new Error("配置已被修改，请刷新后重试。");
     if (actor.source === "agent" && (current.kind !== "scheduled_task" || input.executionProfile || input.workspacePath)) throw new Error("Agent 只能修改独立任务的指令、名称和时间，运行配置由用户管理。");
     if (current.kind !== "scheduled_task" && (input.executionProfile || input.workspacePath)) throw new Error("定时消息沿用目标会话配置，不能设置独立运行配置。");
-    if (input.executionProfile) this.deps.validateProfile(input.executionProfile);
+    if (input.executionProfile) this.deps.validateProfile(input.executionProfile, "scheduled_task");
     if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new Error("enabled 必须为布尔值。");
     const trigger = input.trigger ? normalizeScheduleTrigger(input.trigger) : current.trigger;
     if (current.kind === "assistant_action" && trigger.type !== "at") throw new Error("Mori 定时操作仅支持一次性触发。");
@@ -290,7 +290,7 @@ export class SchedulingService {
 
   private async dispatchOccurrence(dispatching: ScheduleOccurrence): Promise<void> {
     try {
-      if (dispatching.definition.executionProfile) this.deps.validateProfile(dispatching.definition.executionProfile);
+      if (dispatching.definition.executionProfile) this.deps.validateProfile(dispatching.definition.executionProfile, "scheduled_task");
       const receipt = await this.deps.dispatch(dispatching);
       this.store.saveOccurrence({ ...(this.store.getOccurrence(dispatching.id) ?? dispatching), ...receipt,
         status: "running", updatedAt: new Date(this.clock()).toISOString() });

@@ -395,6 +395,10 @@
   line-height: 1.35;
 }
 
+.codex-pool-subscription {
+  font-variant-numeric: tabular-nums;
+}
+
 .codex-pool-badges {
   display: inline-flex;
   align-items: center;
@@ -460,16 +464,47 @@
 
 .codex-pool-window-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
-.codex-pool-window-heading > span {
+.codex-pool-window-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.codex-pool-window-label-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.codex-pool-group-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.codex-pool-group-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
+/* codex.ico is a white spiral with dark gaps; invert only on light themes
+   so the gaps stay visible instead of collapsing into a solid block. */
+[data-theme="light"] .codex-pool-group-icon[data-vendor="gpt"] {
+  filter: invert(1);
+  opacity: 0.88;
 }
 
 .codex-pool-window-heading strong {
@@ -681,4 +716,112 @@
 .codex-pool-switch-button {
   flex-shrink: 0;
   border-radius: 9px;
+}
+
+.codex-composer:has(.composer-footer-actions .composer-model-trigger) {
+  anchor-name: --quota-composer;
+}
+
+.composer-footer-actions .composer-model-trigger {
+  anchor-name: --quota-model;
+}
+
+.composer-quota-bubble {
+  position: fixed;
+  position-anchor: --quota-composer;
+  position-visibility: anchors-visible;
+  bottom: calc(anchor(top) + 12px);
+  right: max(12px, calc(anchor(--quota-model right) - 18px));
+  z-index: 12;
+  width: max-content;
+  max-width: min(320px, 90vw, anchor-size(width));
+  border-radius: 13px;
+  color: var(--text-secondary);
+  background:
+    linear-gradient(115deg, #74d9ff12, transparent 44%, #ffabe50d),
+    color-mix(in srgb, var(--bg-elevated) 62%, transparent);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 2px 10px #5145780d;
+}
+
+body:has(.codex-chat-shell.is-landing .composer-footer-actions .composer-model-trigger) .composer-quota-bubble {
+  top: calc(anchor(bottom) + 10px);
+  bottom: auto;
+  right: anchor(right);
+}
+
+.composer-quota-bubble::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(125deg, #65cef665, #c1abff33 32%, #ffa4cd50 72%, #98e1e659);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+.composer-quota-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 13px;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: 400 12px/18px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.composer-quota-suggestion::before {
+  content: "";
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse at 30% 23%, white 5%, transparent 19%),
+    radial-gradient(circle, transparent 38%, #ffffff50 58%, #ffffffbb 63%, transparent 69%),
+    conic-gradient(from 35deg, #b7a0ff, #ffd1ef, #ffdbaf, #82edee, #83baff, #b7a0ff);
+  mask: radial-gradient(circle, #0002 14%, #0008 45%, black 66%);
+}
+
+.composer-quota-suggestion strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: color-mix(in srgb, var(--text-primary) 74%, var(--text-secondary));
+  font-weight: 400;
+}
+
+.composer-quota-dismiss {
+  position: absolute;
+  right: -8px;
+  top: -8px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  color: inherit;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.composer-quota-bubble:is(:hover, :focus-within) .composer-quota-dismiss {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+body:has(.composer-footer-actions .composer-model-trigger.is-active) .composer-quota-bubble {
+  display: none;
 }

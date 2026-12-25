@@ -15,7 +15,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 test("builds isolated OAuth launch script and copyable commands without leaking JWT tokens", () => {
-  const grokHome = "/Users/plus/Library/Application Support/@eco/desktop/grok-accounts/cursor-oauth-1";
+  const grokHome = "/Users/plus/Library/Application Support/@eco/desktop/grok-accounts/grok-oauth-1";
   const script = buildGrokTerminalLaunchScript({
     executable: "/Users/plus/.local/bin/grok",
     auth: { kind: "oauth", grokHome },
@@ -69,20 +69,20 @@ test("builds isolated OAuth launch script and copyable commands without leaking 
   expect(winCopy).not.toContain("$env:CURSOR_API_KEY=");
   expect(winCopy).toContain("& 'C:\\Users\\Alice\\.grok\\bin\\grok.exe'");
 
-  const cursorKeyCopy = buildGrokTerminalCopyCommand({
+  const grokKeyCopy = buildGrokTerminalCopyCommand({
     platform: "darwin",
     executable: "/Users/plus/.local/bin/grok",
     auth: {
       kind: "apiKey",
       grokHome,
       isolatedNoAuthPath: `${grokHome}/.mori-noauth.json`,
-      apiKey: "key_cursor_123",
+      apiKey: "key_grok_123",
     },
     workspacePath: "/Users/plus/Desktop/project",
     proxyEnv: {},
   });
-  expect(cursorKeyCopy).toContain("AGENT_CLI_CREDENTIAL_STORE='memory' CURSOR_API_KEY='key_cursor_123'");
-  expect(cursorKeyCopy).not.toContain("XAI_API_KEY='");
+  expect(grokKeyCopy).toContain("AGENT_CLI_CREDENTIAL_STORE='memory' CURSOR_API_KEY='key_grok_123'");
+  expect(grokKeyCopy).not.toContain("XAI_API_KEY='");
 });
 
 test("writeGrokTerminalOAuthHome writes 0600 cursor::session auth.json and sign-in-page.json", async () => {

@@ -1,9 +1,11 @@
-import { Activity, ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListTodo, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Trash2 } from "lucide-react";
+import { Activity, ChevronDown, ChevronUp, Clock3, CornerDownRight, GripVertical, ListTodo, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ThreadPendingFollowUp } from "../shared/ipc";
+import type { ScheduleDefinition } from "../shared/scheduling";
 import { BrowserToolbarMenu } from "./BrowserToolbarMenu";
 import { FollowUpPromptPreview } from "./FollowUpPromptPreview";
+import { UserPromptBodyContent } from "./UserPromptBodyContent";
 import { canEscalateThreadFollowUp, isThreadFollowUpGuidancePending } from "./thread-follow-up-ui";
 
 const EXPANDABLE_ROW_THRESHOLD = 3;
@@ -22,6 +24,7 @@ function maxExpandedRowsHeight(variant: "default" | "floating"): number {
 export function FollowUpQueuePanel({
   variant = "default",
   followUps,
+  scheduledMessages = [],
   editingFollowUpId,
   queuePaused,
   threadActive,
@@ -39,6 +42,7 @@ export function FollowUpQueuePanel({
 }: {
   variant?: "default" | "floating";
   followUps: ThreadPendingFollowUp[];
+  scheduledMessages?: readonly ScheduleDefinition[];
   editingFollowUpId: string | undefined;
   queuePaused: boolean;
   threadActive: boolean;
@@ -54,7 +58,7 @@ export function FollowUpQueuePanel({
   onReorder: (followUpIds: string[]) => void;
   onTogglePause: (paused: boolean) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const slotRef = useRef<HTMLDivElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const collapsedRowsHeightRef = useRef<number | undefined>(undefined);
@@ -66,10 +70,11 @@ export function FollowUpQueuePanel({
   const [animatedRowsHeight, setAnimatedRowsHeight] = useState<number>();
   const editingPaused = Boolean(editingFollowUpId);
   const showPauseHint = queuePaused || editingPaused;
+  const hasFollowUps = followUps.length > 0;
   const canExpand = followUps.length > EXPANDABLE_ROW_THRESHOLD;
   const isElevated = canExpand && phase !== "collapsed";
   const isExpanded = canExpand && (phase === "expanding" || phase === "expanded");
-  const showHeader = variant !== "floating" || showPauseHint || canExpand;
+  const showHeader = hasFollowUps && (variant !== "floating" || showPauseHint || canExpand);
   const queueThreadId = followUps[0]?.threadId;
   const pauseHint = editingPaused
     ? t("thread.followUpQueuePausedEditing")
@@ -398,6 +403,27 @@ export function FollowUpQueuePanel({
                     />
                   </>
                 )}
+              </div>
+            </div>
+          );
+        })}
+        {scheduledMessages.map((message) => {
+          const executionAt = message.nextRunAt ?? (message.trigger.type === "at" ? message.trigger.at : undefined);
+          const executionTitle = executionAt
+            ? new Date(executionAt).toLocaleString(i18n.language)
+            : t("scheduling.paused");
+          return (
+            <div
+              key={`scheduled:${message.id}`}
+              className="follow-up-row follow-up-row--scheduled"
+              title={executionTitle}
+            >
+              <div className="follow-up-card-main">
+                <Clock3 className="follow-up-card-leading-icon" size={14} aria-hidden />
+                <span className="follow-up-card-text">
+                  <UserPromptBodyContent text={message.name || message.prompt} interactive={false} />
+                </span>
+                <time className="follow-up-scheduled-time" dateTime={executionAt}>{executionTitle}</time>
               </div>
             </div>
           );

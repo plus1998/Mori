@@ -4,8 +4,8 @@ import { join } from "node:path";
 import {
   acpSubagentAgentId,
   isAcpSubagentAgentId,
-  mapAcpCursorTask,
-  mapAcpCursorUpdateTodos,
+  mapAcpGrokTask,
+  mapAcpGrokUpdateTodos,
   mapAcpObservedSubagentEvent,
   mapAcpSessionUpdate,
   parseAcpSubagentForwardedToolCallId,
@@ -13,11 +13,11 @@ import {
 
 const CTX = {
   threadId: "thr_1",
-  agentId: "agent_cursor",
+  agentId: "agent_grok",
   sessionRunId: "run_1",
 };
 
-test("isAcpSubagentAgentId matches minted Cursor ACP nested agent ids", () => {
+test("isAcpSubagentAgentId matches minted Grok ACP nested agent ids", () => {
   expect(isAcpSubagentAgentId(acpSubagentAgentId("call_1"))).toBe(true);
   expect(isAcpSubagentAgentId("acp-sub:call_1")).toBe(true);
   expect(isAcpSubagentAgentId("coder_1")).toBe(false);
@@ -25,7 +25,7 @@ test("isAcpSubagentAgentId matches minted Cursor ACP nested agent ids", () => {
   expect(isAcpSubagentAgentId(undefined)).toBe(false);
 });
 
-/** Shapes locked from Cursor `agent acp` (2026.08.11-e8db854) sessionUpdate emitters. */
+/** Shapes locked from Grok `agent acp` (2026.08.11-e8db854) sessionUpdate emitters. */
 const FIXTURE_DIR = join(import.meta.dir, "fixtures");
 
 function loadFixture(name: string): unknown {
@@ -395,7 +395,7 @@ test("forwards ACP messageId on thought and message chunks", () => {
   });
 });
 
-test("maps prompt stopReason to run.terminal (Cursor emits on session/prompt result, not session/update)", () => {
+test("maps prompt stopReason to run.terminal (Grok emits on session/prompt result, not session/update)", () => {
   expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, CTX)[0]?.payload).toEqual({
     status: "completed",
   });
@@ -632,9 +632,9 @@ test("Antigravity end_turn with zero-output ⚠ error is unstarted; ordinary ⚠
     status: "completed",
   });
 
-  const cursorCtx = {
+  const grokCtx = {
     ...CTX,
-    acpAgentId: "cursor" as const,
+    acpAgentId: "grok" as const,
     agentMessageText: { value: "" },
     turnProgress: { tools: false, thoughts: false },
   };
@@ -649,9 +649,9 @@ test("Antigravity end_turn with zero-output ⚠ error is unstarted; ordinary ⚠
         },
       },
     },
-    cursorCtx,
+    grokCtx,
   );
-  expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, cursorCtx)[0]?.payload).toEqual({
+  expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, grokCtx)[0]?.payload).toEqual({
     status: "completed",
   });
 });
@@ -696,19 +696,32 @@ test("user_message_chunk is ignored because Eco already recorded the user prompt
   expect(events).toEqual([]);
 });
 
-test("available_commands_update is ignored so it does not pollute the feed", () => {
-  expect(
-    mapAcpSessionUpdate(
-      {
-        sessionId: "sess_1",
-        update: {
-          sessionUpdate: "available_commands_update",
-          availableCommands: [{ name: "copy-request-id" }],
-        },
+test("available_commands_update maps normalized commands to available_commands.updated without polluting the feed", async () => {
+  const { formatAgentEventLine } = await import("../src/runtime-activity-display");
+  const events = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_1",
+      update: {
+        sessionUpdate: "available_commands_update",
+        availableCommands: [
+          { name: "/usage", description: "Show current usage" },
+          { name: "compact", description: "Compact context", input: { hint: "optional focus" } },
+          { name: "USAGE", description: "Duplicate ignored" },
+          { name: "bad name with spaces" },
+        ],
       },
-      CTX,
-    ),
-  ).toEqual([]);
+    },
+    CTX,
+  );
+  expect(events).toHaveLength(1);
+  expect(events[0]?.type).toBe("available_commands.updated");
+  expect(events[0]?.payload).toEqual({
+    commands: [
+      { name: "usage", description: "Show current usage" },
+      { name: "compact", description: "Compact context", inputHint: "optional focus" },
+    ],
+  });
+  expect(formatAgentEventLine(events[0]!)).toBeNull();
 });
 
 test("maps session_info_update title to session.title", () => {
@@ -783,7 +796,7 @@ test("maps cursor/update_todos params to todo.updated with status", () => {
     ],
     merge: true,
   };
-  const [event] = mapAcpCursorUpdateTodos(params, CTX);
+  const [event] = mapAcpGrokUpdateTodos(params, CTX);
   expect(event?.type).toBe("todo.updated");
   expect(event?.payload).toMatchObject({
     source: "acp",
@@ -799,7 +812,7 @@ test("maps cursor/update_todos params to todo.updated with status", () => {
 });
 
 test("maps stream-json TODO_STATUS_* enums on cursor/update_todos", () => {
-  const [event] = mapAcpCursorUpdateTodos(
+  const [event] = mapAcpGrokUpdateTodos(
     {
       toolCallId: "call_status",
       todos: [{ id: "1", content: "Todo #1", status: "TODO_STATUS_IN_PROGRESS" }],
@@ -863,12 +876,12 @@ test("maps Agent tool_call as a normal tool — Cards come from cursor/task, not
 
 test("maps cursor/task to tool.started + agent.started for Cards", () => {
   const tools = new Map<string, { tool_name: string; input: Record<string, unknown> }>();
-  const ctx: Parameters<typeof mapAcpCursorTask>[1] = {
+  const ctx: Parameters<typeof mapAcpGrokTask>[1] = {
     ...CTX,
     tools,
     openSubagents: new Map(),
   };
-  const events = mapAcpCursorTask(
+  const events = mapAcpGrokTask(
     {
       toolCallId: "call_agent_1",
       description: "Explore codebase",
@@ -891,7 +904,7 @@ test("maps cursor/task to tool.started + agent.started for Cards", () => {
     role: "explore",
     payload: {
       source: "acp",
-      liveType: "acp.cursor_task",
+      liveType: "acp.grok_task",
       parentToolUseId: "call_agent_1",
       subagent_type: "explore",
       prompt: "Find where authentication is handled",
@@ -905,12 +918,12 @@ test("maps cursor/task to tool.started + agent.started for Cards", () => {
 });
 
 test("cursor/task with durationMs closes the card immediately", () => {
-  const ctx: Parameters<typeof mapAcpCursorTask>[1] = {
+  const ctx: Parameters<typeof mapAcpGrokTask>[1] = {
     ...CTX,
     tools: new Map(),
     openSubagents: new Map(),
   };
-  const events = mapAcpCursorTask(
+  const events = mapAcpGrokTask(
     {
       toolCallId: "call_done",
       description: "Done explore",
@@ -929,7 +942,7 @@ test("cursor/task with durationMs closes the card immediately", () => {
   ]);
   expect(events[1]?.agentId).toBe("acp-sub:sub_abc");
   expect(events[3]?.payload).toMatchObject({
-    liveType: "acp.cursor_task",
+    liveType: "acp.grok_task",
     durationMs: 1200,
     parentToolUseId: "call_done",
   });
@@ -957,7 +970,7 @@ test("cursor/task after tool_call does not duplicate tool.started", () => {
     },
     ctx,
   );
-  const events = mapAcpCursorTask(
+  const events = mapAcpGrokTask(
     {
       toolCallId: "call_agent_1",
       prompt: "Investigate",
@@ -1353,7 +1366,7 @@ test("maps successful Antigravity step updates to a conversation task snapshot",
 });
 
 test("limits Antigravity task snapshots to the parent conversation", () => {
-  const completeSteps = (acpAgentId: "antigravity" | "cursor", toolCallId: string) =>
+  const completeSteps = (acpAgentId: "antigravity" | "grok", toolCallId: string) =>
     mapAcpSessionUpdate(
       {
         sessionId: "sess_agy",
@@ -1376,7 +1389,7 @@ test("limits Antigravity task snapshots to the parent conversation", () => {
       (event) => event.type,
     ),
   ).toEqual(["tool.completed"]);
-  expect(completeSteps("cursor", "call_steps").map((event) => event.type)).toEqual(["tool.completed"]);
+  expect(completeSteps("grok", "call_steps").map((event) => event.type)).toEqual(["tool.completed"]);
 });
 
 test("maps Antigravity manage_task, schedule, ask_question, and send_message to structured Eco tools", () => {

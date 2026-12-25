@@ -1,5 +1,6 @@
+import { AssistantImageResult, detectInboundImageMediaType } from "./inbound-image";
 import { randomUUID } from "node:crypto";
-import { access, mkdir } from "node:fs/promises";
+import { access, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { buildCodexGatewayModelAlias } from "@eco/runtime/codex-config-sync";
@@ -58,6 +59,7 @@ export class AssistantSdkSession implements AssistantSession {
       this.resume = existing;
       return existing;
     }
+    const restricted = this.host.restricted;
     const pi = await import("@earendil-works/pi-coding-agent");
     const modelRuntime = await pi.ModelRuntime.create({
       authPath: path.join(this.home, "auth.json"),
@@ -91,7 +93,16 @@ export class AssistantSdkSession implements AssistantSession {
       bridgeBaseUrl: route.apiCompat === "anthropic" ? this.base : route.gatewayBaseUrl,
       bridgeModelId: this.model,
       apiCompat: route.apiCompat,
+      ...(restricted ? { headers: { "x-eco-omit-log-content": "1" } } : {}),
     });
+    if (restricted) {
+      // Pin the Bridge protocol. Pi's built-in OpenAI provider otherwise selects Responses.
+      model.provider = "mori-colleague";
+      modelRuntime.registerProvider(model.provider, {
+        baseUrl: model.baseUrl, api: model.api, apiKey: this.localKey, models: [model as never],
+      });
+      await modelRuntime.setRuntimeApiKey(model.provider, this.localKey);
+    }
     const result = await pi.createAgentSession({
       ...opts,
       modelRuntime,
@@ -108,6 +119,8 @@ export class AssistantSdkSession implements AssistantSession {
         parameters: tool.inputSchema as never,
         execute: async (id, args, signal) => {
           const output = await this.host.callTool(tool.name, args as Record<string, unknown>, id, signal);
+          if (output instanceof AssistantImageResult)
+            return { content: output.images, details: {} };
           return { content: [{ type: "text" as const, text: JSON.stringify(output) }], details: {} };
         },
       })),
@@ -115,6 +128,17 @@ export class AssistantSdkSession implements AssistantSession {
     this.pi = result.session;
     if (result.modelFallbackMessage || result.session.model?.id !== this.model)
       throw new Error(result.modelFallbackMessage || "Pi 恢复的模型与当前配置不一致。");
+    if (restricted) {
+      const agent = this.pi.agent;
+      const transform = agent.transformContext;
+      agent.transformContext = async (messages, signal) => {
+        restricted.verify();
+        return transform ? transform(messages, signal) : messages;
+      };
+      const active = new Set(this.pi.getActiveToolNames());
+      if (active.size !== this.host.tools.length || this.host.tools.some(tool => !active.has(tool.name)))
+        throw new Error("受限会话工具与授权范围不一致");
+    }
     const file = manager.getSessionFile();
     if (!file) throw new Error("Pi 未创建持久化会话。");
     this.resume = path.basename(file);
@@ -138,7 +162,11 @@ export class AssistantSdkSession implements AssistantSession {
     source?: MoriAssistantMessageSource,
     paths: string[] = [],
   ) {
-    if (paths.length) throw new Error("当前 SDK 助理仅接入文字消息，未发送附件。");
+    const images = await Promise.all(paths.map(async file => {
+      const bytes = await readFile(file);
+      return { type: "image" as const, data: bytes.toString("base64"), mimeType: detectInboundImageMediaType(bytes) };
+    }));
+    this.host.restricted?.verify();
     this.abort.signal.throwIfAborted();
     const required = requiredAssistantTools(this.host.tools, source);
     const prompt = source === "feishu" ? FEISHU_TURN_INSTRUCTIONS + "\n" + text : text;
@@ -149,7 +177,7 @@ export class AssistantSdkSession implements AssistantSession {
       let failure = "";
       const off = this.pi.subscribe((event) => {
         if (event.type === "agent_start") this.host.onTurnReady?.(id);
-        if (this.host.worker && event.type === "message_start" && event.message.role === "assistant")
+        if ((this.host.worker || this.host.restricted) && event.type === "message_start" && event.message.role === "assistant")
           output = "";
         if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
           output += event.assistantMessageEvent.delta;
@@ -161,7 +189,13 @@ export class AssistantSdkSession implements AssistantSession {
         }
       });
       try {
-        await this.pi.prompt(prompt, { expandPromptTemplates: false });
+        await this.pi.prompt(prompt, { expandPromptTemplates: false, images });
+        if (this.host.restricted) {
+          const last = this.pi.messages.at(-1);
+          if (last?.role !== "assistant" || last.stopReason !== "stop")
+            throw new Error(failure || "Pi 会话没有完成回复");
+          output = last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("");
+        }
         if (failure) throw new Error(failure);
         this.captured(this.resume!);
         if (output) this.host.onText(id, output, true);
@@ -180,12 +214,16 @@ export class AssistantSdkSession implements AssistantSession {
     async function* input() {
       if (await permitted) yield {
         type: "user" as const,
-        message: { role: "user" as const, content: prompt },
+        message: { role: "user" as const, content: [
+          ...images.map(({ data, mimeType }) => ({ type: "image" as const,
+            source: { type: "base64" as const, media_type: mimeType, data } })),
+          { type: "text" as const, text: prompt },
+        ] },
         parent_tool_use_id: null,
       };
     }
     const stream = query({
-      prompt: required.length ? input() : prompt,
+      prompt: required.length || images.length ? input() : prompt,
       options: {
         cwd: this.host.cwd,
         model: this.model,
@@ -200,6 +238,7 @@ export class AssistantSdkSession implements AssistantSession {
         mcpServers: { mori: this.claudeServer },
         allowedTools: this.host.tools.map((tool) => "mcp__mori__" + tool.name),
         permissionMode: "dontAsk",
+        ...(this.host.restricted ? { persistSession: true, extraArgs: { "disable-slash-commands": null } } : {}),
         env: {
           PATH: process.env.PATH,
           HOME: this.home,

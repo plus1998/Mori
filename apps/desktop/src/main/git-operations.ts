@@ -125,6 +125,48 @@ export interface GitCommitRecord {
   relativeDate: string;
   decorations: string[];
   tags: string[];
+  parents: string[];
+  authorEmail?: string;
+  authoredAt?: string;
+  isHead?: boolean;
+  branches?: string[];
+  remoteBranches?: string[];
+}
+
+export interface GitGetCommitDetailRequest {
+  workspacePath: string;
+  sha: string;
+}
+
+export interface GitCommitDetailFile {
+  path: string;
+  previousPath?: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "copied" | "other";
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetailResult {
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  author: string;
+  authorEmail: string;
+  authoredAt: string;
+  relativeDate: string;
+  committer: string;
+  committedAt: string;
+  decorations: string[];
+  branches: string[];
+  remoteBranches: string[];
+  tags: string[];
+  isHead: boolean;
+  files: GitCommitDetailFile[];
+  totalAdditions: number;
+  totalDeletions: number;
 }
 
 export interface WorkspaceDiffResult {
@@ -455,95 +497,336 @@ export async function getGitWorkingTreeStatus(
   };
 }
 
-function parseGitLogDecorations(raw: string): { decorations: string[]; tags: string[] } {
-  const trimmed = raw
-    .trim()
-    .replace(/^\(|\)$/g, "")
-    .trim();
+function parseGitLogDecorations(raw: string): {
+  decorations: string[];
+  tags: string[];
+  isHead: boolean;
+  branches: string[];
+  remoteBranches: string[];
+} {
+  const trimmed = raw.trim().replace(/^\(|\)$/g, "").trim();
   if (!trimmed) {
-    return { decorations: [], tags: [] };
+    return { decorations: [], tags: [], isHead: false, branches: [], remoteBranches: [] };
   }
   const labels = new Set<string>();
   const tags = new Set<string>();
+  const branches = new Set<string>();
+  const remoteBranches = new Set<string>();
+  let isHead = false;
+
   for (const part of trimmed.split(",")) {
     const item = part.trim();
-    if (!item) {
-      continue;
-    }
+    if (!item) continue;
+
     const tagMatch = item.match(/^tag:\s*(.+)$/);
     if (tagMatch?.[1]) {
-      tags.add(tagMatch[1].trim());
+      const tagName = tagMatch[1].trim().replace(/^refs\/tags\//, "");
+      if (tagName) tags.add(tagName);
       continue;
     }
+
     const headMatch = item.match(/^HEAD\s*->\s*(.+)$/);
     if (headMatch?.[1]) {
-      labels.add(headMatch[1].trim());
+      isHead = true;
+      const branchName = headMatch[1].trim().replace(/^refs\/heads\//, "");
+      if (branchName) {
+        labels.add(branchName);
+        branches.add(branchName);
+      }
       continue;
     }
-    const originMatch = item.match(/^origin\/(.+)$/);
-    if (originMatch?.[1]) {
-      labels.add(originMatch[1].trim());
+
+    if (item === "HEAD") {
+      isHead = true;
       continue;
     }
+
+    // Remote symbolic HEAD like "origin/HEAD -> origin/main" or "refs/remotes/origin/HEAD"
+    const remoteSymMatch = item.match(/^(?:refs\/remotes\/)?[^/\s]+\/HEAD(?:\s*->\s*(.+))?$/);
+    if (remoteSymMatch) {
+      if (remoteSymMatch[1]) {
+        const target = remoteSymMatch[1].trim().replace(/^refs\/remotes\//, "");
+        if (target) {
+          labels.add(target);
+          remoteBranches.add(target);
+        }
+      }
+      continue;
+    }
+
+    if (item.startsWith("refs/remotes/")) {
+      const remoteName = item.slice("refs/remotes/".length);
+      if (remoteName) {
+        labels.add(remoteName);
+        remoteBranches.add(remoteName);
+      }
+      continue;
+    }
+
+    if (item.startsWith("refs/heads/")) {
+      const branchName = item.slice("refs/heads/".length);
+      if (branchName) {
+        labels.add(branchName);
+        branches.add(branchName);
+      }
+      continue;
+    }
+
+    if (item.startsWith("refs/tags/")) {
+      const tagName = item.slice("refs/tags/".length);
+      if (tagName) tags.add(tagName);
+      continue;
+    }
+
+    if (item.startsWith("refs/stash")) {
+      continue;
+    }
+
+    if (/^(?:origin|upstream|remotes)\//.test(item)) {
+      const remoteName = item.replace(/^remotes\//, "");
+      labels.add(remoteName);
+      remoteBranches.add(remoteName);
+      continue;
+    }
+
     labels.add(item);
+    branches.add(item);
   }
-  return { decorations: [...labels], tags: [...tags] };
+  return {
+    decorations: [...labels],
+    tags: [...tags],
+    isHead,
+    branches: [...branches],
+    remoteBranches: [...remoteBranches],
+  };
 }
 
 function parseGitLogLine(line: string): GitCommitRecord {
-  const [sha = "", shortSha = "", subject = "", author = "", relativeDate = "", decorationsRaw = ""] =
-    line.split("\x1f");
-  const { decorations, tags } = parseGitLogDecorations(decorationsRaw);
+  const [
+    sha = "",
+    shortSha = "",
+    subject = "",
+    author = "",
+    relativeDate = "",
+    decorationsRaw = "",
+    parentsRaw = "",
+    authorEmail = "",
+    authoredAt = "",
+  ] = line.split("\x1f");
+  const parsed = parseGitLogDecorations(decorationsRaw);
   return {
     sha,
     shortSha,
     subject,
     author,
     relativeDate,
-    decorations,
-    tags,
+    decorations: parsed.decorations,
+    tags: parsed.tags,
+    parents: parentsRaw ? parentsRaw.split(/\s+/).filter(Boolean) : [],
+    ...(authorEmail ? { authorEmail } : {}),
+    ...(authoredAt ? { authoredAt } : {}),
+    ...(parsed.isHead ? { isHead: true } : {}),
+    ...(parsed.branches.length ? { branches: parsed.branches } : {}),
+    ...(parsed.remoteBranches.length ? { remoteBranches: parsed.remoteBranches } : {}),
   };
 }
 
 export async function listGitCommits(
   workspacePath: string,
-  options: { skip: number; limit: number },
+  options: { skip: number; limit: number; all?: boolean },
   run: GitRunner = defaultGitRunner,
 ): Promise<{ commits: GitCommitRecord[]; hasMore: boolean }> {
   const cwd = path.resolve(workspacePath);
   const revParse = await run(["git", "rev-parse", "--show-toplevel"], cwd);
-  if (revParse.exitCode !== 0) {
-    return { commits: [], hasMore: false };
-  }
-
+  if (revParse.exitCode !== 0) return { commits: [], hasMore: false };
   const hasGitCommits = (await run(["git", "rev-parse", "--verify", "HEAD"], cwd)).exitCode === 0;
-  if (!hasGitCommits) {
-    return { commits: [], hasMore: false };
-  }
-
+  if (!hasGitCommits) return { commits: [], hasMore: false };
   const skip = Math.max(0, options.skip);
   const limit = Math.max(1, options.limit);
   const fetchCount = limit + 1;
-  const result = await run(
+  const args = [
+    "git",
+    "log",
+    `--skip=${skip}`,
+    "-n",
+    String(fetchCount),
+    "--decorate=full",
+    "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%d%x1f%P%x1f%ae%x1f%aI",
+  ];
+  if (options.all === true) {
+    args.push("--all", "--date-order");
+  } else {
+    args.push("--date-order");
+  }
+  const result = await run(args, cwd);
+  if (result.exitCode !== 0) return { commits: [], hasMore: false };
+  const lines = result.stdout.split("\n").filter(Boolean);
+  const hasMore = lines.length > limit;
+  return { commits: lines.slice(0, limit).map(parseGitLogLine), hasMore };
+}
+
+function mapDiffStatus(code: string): GitCommitDetailFile["status"] {
+  switch (code[0]) {
+    case "A":
+      return "added";
+    case "M":
+      return "modified";
+    case "D":
+      return "deleted";
+    case "R":
+      return "renamed";
+    case "C":
+      return "copied";
+    default:
+      return "other";
+  }
+}
+
+export async function getGitCommitDetail(
+  workspacePath: string,
+  sha: string,
+  run: GitRunner = defaultGitRunner,
+): Promise<GitCommitDetailResult> {
+  const cwd = path.resolve(workspacePath);
+  const meta = await run(
     [
       "git",
-      "log",
-      `--skip=${skip}`,
-      "-n",
-      String(fetchCount),
-      "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%d",
+      "show",
+      "--no-patch",
+      "--decorate=full",
+      "--pretty=format:%H%x1f%h%x1f%P%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%aI%x1f%cr%x1f%cn%x1f%cI%x1f%d",
+      sha,
     ],
     cwd,
   );
-  if (result.exitCode !== 0) {
-    return { commits: [], hasMore: false };
+  if (meta.exitCode !== 0) {
+    throw new Error(meta.stderr.trim() || meta.stdout.trim() || `git show ${sha} failed`);
+  }
+  const parts = meta.stdout.split("\x1f");
+  if (parts.length < 12) {
+    throw new Error(`git show ${sha} returned unexpected format`);
+  }
+  const [
+    fullSha = "",
+    shortSha = "",
+    parentsRaw = "",
+    subject = "",
+    body = "",
+    author = "",
+    authorEmail = "",
+    authoredAt = "",
+    relativeDate = "",
+    committer = "",
+    committedAt = "",
+    decorationsRaw = "",
+  ] = parts;
+  const parsed = parseGitLogDecorations(decorationsRaw);
+  const nameStatus = await run(
+    ["git", "diff-tree", "--no-commit-id", "--name-status", "-r", "-m", "--first-parent", "--root", "-z", sha],
+    cwd,
+  );
+  if (nameStatus.exitCode !== 0) {
+    throw new Error(nameStatus.stderr.trim() || nameStatus.stdout.trim() || `git diff-tree --name-status ${sha} failed`);
+  }
+  const numstat = await run(
+    ["git", "diff-tree", "--no-commit-id", "--numstat", "-r", "-m", "--first-parent", "--root", "-z", sha],
+    cwd,
+  );
+  if (numstat.exitCode !== 0) {
+    throw new Error(numstat.stderr.trim() || numstat.stdout.trim() || `git diff-tree --numstat ${sha} failed`);
   }
 
-  const lines = result.stdout.split("\n").filter(Boolean);
-  const hasMore = lines.length > limit;
+  const tokens = nameStatus.stdout.split("\0").filter((t) => t.length > 0);
+  type Entry = { status: GitCommitDetailFile["status"]; path: string; previousPath?: string };
+  const entries: Entry[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const code = tokens[i] ?? "";
+    const status = mapDiffStatus(code);
+    if (status === "renamed" || status === "copied") {
+      const prev = tokens[i + 1] ?? "";
+      const cur = tokens[i + 2] ?? "";
+      i += 2;
+      if (cur) {
+        entries.push({ status, path: cur, ...(prev ? { previousPath: prev } : {}) });
+      }
+    } else {
+      const filePath = tokens[i + 1] ?? "";
+      i += 1;
+      if (filePath) {
+        entries.push({ status, path: filePath });
+      }
+    }
+  }
+
+  const rawNum = numstat.stdout.split("\0");
+  type Stat = { additions: number; deletions: number; binary: boolean; path: string };
+  const stats: Stat[] = [];
+  for (let i = 0; i < rawNum.length; i += 1) {
+    const rec = rawNum[i] ?? "";
+    if (!rec) continue;
+    const tabParts = rec.split("\t");
+    if (tabParts.length < 3) continue;
+    const [aStr = "0", dStr = "0", p = ""] = tabParts;
+    const binary = aStr === "-" && dStr === "-";
+    const additions = binary ? 0 : Number.parseInt(aStr, 10) || 0;
+    const deletions = binary ? 0 : Number.parseInt(dStr, 10) || 0;
+    let statPath = p;
+    if (!statPath) {
+      // git diff-tree --numstat -z emits "add\tdel\t\0oldPath\0newPath\0" for renames/copies
+      const newPath = rawNum[i + 2] ?? rawNum[i + 1] ?? "";
+      statPath = newPath;
+      i += rawNum[i + 2] !== undefined ? 2 : 1;
+    }
+    if (statPath) {
+      stats.push({ additions, deletions, binary, path: statPath });
+    }
+  }
+
+  const statByPath = new Map<string, Stat>();
+  for (const s of stats) {
+    statByPath.set(s.path, s);
+  }
+
+  const files: GitCommitDetailFile[] = entries.map((e) => {
+    const s = statByPath.get(e.path) ?? (e.previousPath ? statByPath.get(e.previousPath) : undefined);
+    return {
+      path: e.path,
+      ...(e.previousPath ? { previousPath: e.previousPath } : {}),
+      status: e.status,
+      additions: s?.additions ?? 0,
+      deletions: s?.deletions ?? 0,
+      binary: s?.binary ?? false,
+    };
+  });
+  const finalFiles = files.length
+    ? files
+    : stats.map((s) => ({
+        path: s.path,
+        status: "modified" as const,
+        additions: s.additions,
+        deletions: s.deletions,
+        binary: s.binary,
+      }));
   return {
-    commits: lines.slice(0, limit).map(parseGitLogLine),
-    hasMore,
+    sha: fullSha,
+    shortSha,
+    parents: parentsRaw ? parentsRaw.split(/\s+/).filter(Boolean) : [],
+    subject,
+    body: body.replace(/\n+$/, ""),
+    author,
+    authorEmail,
+    authoredAt,
+    relativeDate,
+    committer,
+    committedAt,
+    decorations: parsed.decorations,
+    branches: parsed.branches,
+    remoteBranches: parsed.remoteBranches,
+    tags: parsed.tags,
+    isHead: parsed.isHead,
+    files: finalFiles,
+    totalAdditions: finalFiles.reduce((sum, f) => sum + f.additions, 0),
+    totalDeletions: finalFiles.reduce((sum, f) => sum + f.deletions, 0),
   };
 }
 

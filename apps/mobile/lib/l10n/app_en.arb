@@ -40,6 +40,10 @@
   "settingsLanguageEnglish": "English",
   "settingsShowBilling": "Show billing",
   "settingsShowBillingSubtitle": "Show cumulative usage and cost in Composer.",
+  "settingsComposerPredictions": "Show composer predictions",
+  "settingsComposerPredictionsSubtitle": "Suggest the next message after replies on Codex Login threads. Tap to fill the draft without sending.",
+  "composerPredictionAccept": "Use suggestion",
+  "composerPredictionDismiss": "Dismiss suggestion",
   "settingsThumbnailQuality": "Media thumbnail quality",
   "settingsThumbnailQualityDataSaver": "Data saver",
   "settingsThumbnailQualityBalanced": "Balanced",
@@ -1323,6 +1327,27 @@
   "desktopDisplayRestorePending": "Brightness restoration pending; reconnect displays and disable dimming to retry",
   "desktopDisplayUnsupported": "Brightness control is unsupported",
   "desktopDisplayUpgrade": "This desktop version does not support display controls. Please update Mori.",
+  "desktopDisplayDisabled": "Turned off",
+  "desktopDisplayTurnOff": "Turn off display",
+  "desktopDisplayTurnOn": "Turn on display",
+  "desktopDisplayKeepOne": "At least one display must stay on",
+  "desktopConnectedDisplays": "Connected displays",
+  "desktopInternalDisplay": "Built-in display {number}",
+  "@desktopInternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "desktopExternalDisplay": "External display {number}",
+  "@desktopExternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "@desktopDisplayCheckedAt": {
     "placeholders": {
       "time": {
@@ -1417,6 +1442,7 @@
   "multiAgentsStatusPlanning": "Planning",
   "multiAgentsStatusRunning": "Running",
   "multiAgentsStatusAwaitingReview": "Awaiting review",
+  "multiAgentsStatusAwaitingPlan": "Awaiting approval",
   "multiAgentsStatusCompleted": "Accepted",
   "multiAgentsStatusPaused": "Paused",
   "multiAgentsStatusStopping": "Stopping",
@@ -1426,6 +1452,21 @@
   "multiAgentsStatusSucceeded": "Done",
   "multiAgentsStatusFailed": "Failed",
   "multiAgentsStatusBlocked": "Blocked",
+  "multiAgentsMainCoordinator": "Main coordinator",
+  "multiAgentsConvergenceGate": "Convergence gate",
+  "multiAgentsAwaitingDispatch": "Awaiting dispatch",
+  "multiAgentsNativeSubagentShort": "Native subagent",
+  "multiAgentsReassignedCount": "Reassigned {count}",
+  "@multiAgentsReassignedCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsHideReassigned": "Hide reassigned",
+  "multiAgentsOpenFlowDetails": "Details",
+  "multiAgentsTapNodeHint": "Tap a node to inspect or open its session",
+  "multiAgentsBranchLabel": "Branch",
+  "multiAgentsAutoSelectAccount": "Auto account",
   "multiAgentsPlanVersion": "Plan v{version}",
   "@multiAgentsPlanVersion": {
     "placeholders": {

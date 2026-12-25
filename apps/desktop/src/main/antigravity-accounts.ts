@@ -1,7 +1,17 @@
 import { canReuseDispatchQuota } from "./dispatch-quota-refresh";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -14,10 +24,13 @@ import {
   killChildProcessTree,
   parseAcpModelConfig,
   parseAcpThoughtLevelConfig,
+  resolveAcpPermissionReject,
   spawnManagedProcess,
   wrapForWindowsShellScript,
+  type ModelCostRates,
+  type ParsedUsage,
 } from "@eco/runtime";
-import type { AccountProxyRoute } from "./cursor-account-proxy";
+import type { AccountProxyRoute } from "./grok-account-proxy";
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import type {
   AntigravityAccount,
@@ -35,6 +48,12 @@ import {
   parseAntigravityQuota,
   parseCachedAntigravityQuota,
 } from "./antigravity-quota";
+import type { AccountWakeBatchState, AccountWakeResult } from "../shared/account-wake-batch";
+import { AccountWakeBatches } from "./account-wake-batches";
+import type { AccountUsageRecord } from "./account-usage-store";
+import { wakeAntigravityAccount } from "./antigravity-account-wake";
+import { AntigravityPricingCache, type AntigravityPricingCacheOptions } from "./antigravity-pricing-cache";
+import { lookupAntigravityApiPricing, type AntigravityApiPricing } from "../shared/antigravity-api-pricing";
 import { readCliVersionOutputAsync } from "./packaged-runtime-executables";
 
 export interface AntigravitySecretCodec {
@@ -365,11 +384,16 @@ export class AntigravityAccounts {
   private readonly saving = new Set<string>();
   private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
   private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
+  private readonly quotaEpoch = new Map<string, number>();
   private readonly warmQuotaRefreshInFlight = new Set<string>();
   private readonly lastWarmQuotaRefreshAttemptAt = new Map<string, number>();
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogRefreshes = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogCache = new Map<string, AntigravityModelCatalog>();
+  private readonly profileNameCache = new Map<string, string>();
+  private readonly wakeRequests = new Map<string, Promise<AccountWakeResult>>();
+  private wakeBatchesInstance: AccountWakeBatches | undefined;
+  private readonly pricingCache: AntigravityPricingCache;
 
   constructor(
     private readonly root: string,
@@ -385,7 +409,230 @@ export class AntigravityAccounts {
     ) => Promise<{ close: () => Promise<void> }>,
     private readonly secretCodec?: AntigravitySecretCodec,
     private readonly queryWarmAcpUsage?: (accountId: string, loginGeneration: string) => Promise<string | undefined>,
-  ) {}
+    private readonly onUsage?: (record: AccountUsageRecord, aggregate: boolean) => void,
+    private readonly onWakeBatchesChanged?: () => void,
+    pricingOptions?: Partial<AntigravityPricingCacheOptions> & { pricingCache?: AntigravityPricingCache },
+  ) {
+    this.pricingCache =
+      pricingOptions?.pricingCache ??
+      new AntigravityPricingCache({
+        cachePath: pricingOptions?.cachePath ?? path.join(this.root, "pricing-cache-v1.json"),
+        ...(pricingOptions?.pricingUrl && { pricingUrl: pricingOptions.pricingUrl }),
+        ...(pricingOptions?.partnerPricingUrl && { partnerPricingUrl: pricingOptions.partnerPricingUrl }),
+        ...(pricingOptions?.fetchImpl && { fetchImpl: pricingOptions.fetchImpl }),
+        ...(pricingOptions?.now && { now: pricingOptions.now }),
+        ...(pricingOptions?.fetchTimeoutMs !== undefined && { fetchTimeoutMs: pricingOptions.fetchTimeoutMs }),
+      });
+  }
+
+  /** Resolve official API rates from the local Antigravity pricing cache without network calls. */
+  resolveApiRates(
+    modelId: string | undefined,
+    usage: ParsedUsage,
+    observedAt: number,
+    isAggregate = false,
+  ): Promise<ModelCostRates | null> {
+    return this.pricingCache.resolveApiRates(modelId, usage, observedAt, isAggregate);
+  }
+
+  private writeJsonAtomicSync(fileName: string, value: unknown): void {
+    mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    const target = path.join(this.root, fileName);
+    const temp = path.join(this.root, `.${fileName}.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temp, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+      renameSync(temp, target);
+    } catch (error) {
+      rmSync(temp, { force: true });
+      throw error;
+    }
+  }
+
+  getWakeModel(): string | null {
+    const file = path.join(this.root, "wake-model.json");
+    let raw: string;
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Antigravity 唤醒模型配置无效。");
+    }
+    const modelId = (parsed as { modelId?: unknown }).modelId;
+    if (modelId === null || modelId === undefined || modelId === "") return null;
+    if (typeof modelId !== "string") {
+      throw new Error("Antigravity 唤醒模型配置无效。");
+    }
+    const trimmed = modelId.trim();
+    return trimmed || null;
+  }
+
+  setWakeModel(modelId: string | null): void {
+    if (modelId !== null && (typeof modelId !== "string" || !modelId.trim())) {
+      throw new Error("唤醒模型不能为空。");
+    }
+    this.writeJsonAtomicSync("wake-model.json", {
+      modelId: modelId === null ? null : modelId.trim(),
+    });
+  }
+
+  private loadWakeBatches(): AccountWakeBatchState {
+    const file = path.join(this.root, "wake-batches.json");
+    let raw: string;
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { version: 1, batches: [] };
+      }
+      throw error;
+    }
+    return JSON.parse(raw) as AccountWakeBatchState;
+  }
+
+  private saveWakeBatches(state: AccountWakeBatchState): void {
+    this.writeJsonAtomicSync("wake-batches.json", state);
+  }
+
+  private listWakeBatchAccountsSync(): { id: string; name: string }[] {
+    let entries;
+    try {
+      entries = readdirSync(this.root, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return entries
+      .filter((entry) => entry.isDirectory() && ACCOUNT_ID.test(entry.name))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(({ name: id }) => {
+        const dir = path.join(this.root, id);
+        let rawProfile: string | undefined;
+        try {
+          rawProfile = readFileSync(path.join(dir, "profile.json"), "utf8");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        const stored =
+          rawProfile !== undefined
+            ? this.parseStoredProfile(JSON.parse(rawProfile))
+            : { name: readFileSync(path.join(dir, "name"), "utf8") };
+        return { id, name: stored.name.trim() || id };
+      });
+  }
+
+  get wakeBatches(): AccountWakeBatches {
+    if (!this.wakeBatchesInstance) {
+      this.wakeBatchesInstance = new AccountWakeBatches({
+        load: () => this.loadWakeBatches(),
+        save: (state) => this.saveWakeBatches(state),
+        accounts: () => this.listWakeBatchAccountsSync(),
+        wake: (id) => this.wakeAccount(id),
+        changed: () => this.onWakeBatchesChanged?.(),
+      });
+    }
+    return this.wakeBatchesInstance;
+  }
+
+  startWakeBatches(): void {
+    this.wakeBatches.start();
+  }
+
+  async stopWakeBatches(): Promise<void> {
+    await this.wakeBatchesInstance?.stop();
+    await Promise.allSettled([...this.wakeRequests.values()]);
+  }
+
+  wakeAccount(id: string): Promise<AccountWakeResult> {
+    if (!isAntigravityAccountId(id)) {
+      return Promise.reject(new Error("Antigravity account ID is invalid."));
+    }
+    const existing = this.wakeRequests.get(id);
+    if (existing) return existing;
+
+    const work = (async (): Promise<AccountWakeResult> => {
+      const generation = await this.assertReady(id);
+      const profile = await this.profile(id);
+      const proxyEnv = (await this.proxyRoute(id)).env;
+      if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
+        throw new Error("Could not configure this Antigravity account’s manual proxy.");
+      }
+      const launch = await this.runtime(id, proxyEnv, generation);
+      const selectedModelId = this.getWakeModel();
+      const woke = await this.withConnection(
+        launch,
+        (peer, client, init) =>
+          wakeAntigravityAccount({
+            client,
+            peer,
+            init,
+            workspace: launch.workspace,
+            selectedModelId,
+            resolveModelPricing: (modelId) =>
+              this.pricingCache.resolveModelUnitPricingEnsuringLoaded(modelId),
+            ...(this.onUsage ? { accounting: { accountId: id, onUsage: this.onUsage } } : {}),
+          }),
+        undefined,
+        { rejectPermissions: true },
+      );
+
+      await this.deleteSession(id, generation, woke.sessionId).catch((error) => {
+        console.error("[antigravity-wake] Cleanup failed:", error);
+      });
+
+      try {
+        await this.queryQuota(id, true, generation);
+      } catch (error) {
+        return {
+          reply: woke.reply,
+          quotaError: error instanceof Error ? error.message : String(error),
+        };
+      }
+      return { reply: woke.reply };
+    })();
+
+    this.wakeRequests.set(id, work);
+    void work.finally(() => this.wakeRequests.delete(id)).catch(() => undefined);
+    return work;
+  }
+
+  /** Collect deduplicated models from connected accounts' local disk caches without launching CLI. */
+  async listCachedWakeModels(): Promise<{ id: string; displayName: string; apiPricing?: AntigravityApiPricing }[]> {
+    const [accounts, cachedPricing] = await Promise.all([
+      this.list(),
+      this.pricingCache.getAllCachedPricing(),
+    ]);
+    const seen = new Map<string, string>();
+    for (const account of accounts) {
+      if (!account.connected || !account.loginGeneration) continue;
+      const cacheFile = this.modelCatalogCacheFile(account.id, account.loginGeneration);
+      let cached: AntigravityModelCatalog | undefined;
+      try {
+        cached = this.catalogCache.get(cacheFile) ?? await this.readModelCatalogCache(cacheFile);
+      } catch {
+        continue;
+      }
+      if (!cached) continue;
+      for (const model of cached.models) {
+        const modelId = model.id.trim();
+        if (!modelId || seen.has(modelId)) continue;
+        seen.set(modelId, model.displayName?.trim() || modelId);
+      }
+    }
+    return [...seen.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))
+      .map(([id, displayName]) => {
+        const apiPricing = lookupAntigravityApiPricing(cachedPricing, id);
+        return {
+          id,
+          displayName,
+          ...(apiPricing && { apiPricing: structuredClone(apiPricing) }),
+        };
+      });
+  }
 
   private accountDir(id: unknown): string {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
@@ -421,12 +668,36 @@ export class AntigravityAccounts {
 
   private async readStoredProfile(id: unknown): Promise<StoredAntigravityProfile> {
     const dir = this.accountDir(id);
+    const accountId = id as string;
     const raw = await fs.readFile(path.join(dir, "profile.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
-    if (raw !== undefined) return this.parseStoredProfile(JSON.parse(raw));
-    return { name: await fs.readFile(path.join(dir, "name"), "utf8"), proxyMode: "system" };
+    const stored =
+      raw !== undefined
+        ? this.parseStoredProfile(JSON.parse(raw))
+        : { name: await fs.readFile(path.join(dir, "name"), "utf8"), proxyMode: "system" as const };
+    const trimmedName = stored.name.trim();
+    if (trimmedName) this.profileNameCache.set(accountId, trimmedName);
+    return stored;
+  }
+
+  cachedAccountLabel(id: unknown): string | undefined {
+    return isAntigravityAccountId(id) ? this.profileNameCache.get(id) : undefined;
+  }
+
+  async accountLabel(id: unknown): Promise<string | undefined> {
+    if (!isAntigravityAccountId(id)) return undefined;
+    try {
+      const stored = await this.readStoredProfile(id);
+      return stored.name.trim() || undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.profileNameCache.delete(id);
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   private profileFieldsFor(stored: StoredAntigravityProfile): AntigravityAccountProfileFields {
@@ -604,6 +875,7 @@ export class AntigravityAccounts {
         const stored = this.buildStoredProfileForSave(input, existing);
         await fs.writeFile(temp, JSON.stringify(stored), { flag: "wx", mode: 0o600 });
         await fs.rename(temp, path.join(dir, "profile.json"));
+        this.profileNameCache.set(id, stored.name);
         const profileFields = this.profileFieldsFor(stored);
         return {
           id,
@@ -638,22 +910,32 @@ export class AntigravityAccounts {
     try {
       await fs.writeFile(path.join(pending, "profile.json"), JSON.stringify(stored), { mode: 0o600 });
       await fs.rename(pending, dir);
+      this.profileNameCache.set(account.id, stored.name);
     } finally {
       await fs.rm(pending, { recursive: true, force: true });
     }
     return account;
   }
 
-  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false } = {}) {
+  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false, colleagueHome = "" } = {}) {
     const executable = await findAntigravityExecutableAsync();
     if (!executable) throw new Error(INSTALL_AGY_ERROR);
-    const dir = this.accountDir(id);
+    const dir = colleagueHome || this.accountDir(id);
     await this.profile(id);
     const cliDir = path.join(dir, "antigravity-cli");
     await fs.mkdir(cliDir, { mode: 0o700 })
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
     const normalizedRoot = this.root.replace(/\\/g, "/");
-    const settings = {
+    if (colleagueHome) {
+      await fs.copyFile(path.join(this.accountDir(id), TOKEN_PATH), path.join(dir, TOKEN_PATH), constants.COPYFILE_EXCL);
+    }
+    const settings = colleagueHome ? {
+      toolPermission: "request-review",
+      permissions: {
+        deny: ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"],
+        allow: ["mcp(mori_mcp/*)"],
+      },
+    } : {
       toolPermission: "request-review",
       permissions: { deny: [`read_file(${normalizedRoot}/**)`, `write_file(${normalizedRoot}/**)`] },
     };
@@ -669,6 +951,7 @@ export class AntigravityAccounts {
     void this.pruneOldLogs(logs, logName);
     const args = ["acp", "--gemini-dir", dir, "--app-data-dir", "antigravity-cli",
       "--sandbox", "--disable-telemetry", "--log-file", logFile];
+    if (colleagueHome) args.push("--include-default-customizations=false");
     if (processPerSession) args.push("--process-per-session");
     const env = this.processEnv(dir, proxyEnv);
     const verifyStorage = async (peer?: AcpJsonRpcPeer) => {
@@ -760,7 +1043,7 @@ export class AntigravityAccounts {
     }
   }
 
-  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, options?: { processPerSession?: boolean }) {
+  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, options?: { processPerSession?: boolean; colleagueHome?: string }) {
     await this.assertThreadReady(id, generation);
     const launch = await this.launch(id, proxyEnv, options);
     await this.assertThreadReady(id, generation);
@@ -1010,6 +1293,12 @@ export class AntigravityAccounts {
     }
   }
 
+  private bumpQuotaEpoch(key: string): number {
+    const next = (this.quotaEpoch.get(key) ?? 0) + 1;
+    this.quotaEpoch.set(key, next);
+    return next;
+  }
+
   async queryQuota(id: unknown, force: boolean | "dispatch" = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     const generation = await this.assertReady(id);
@@ -1019,24 +1308,65 @@ export class AntigravityAccounts {
     const key = JSON.stringify([id, generation]);
     const existing = this.quotaRequests.get(key);
     if (existing) return existing;
+    const epochBeforeRead = this.quotaEpoch.get(key) ?? 0;
     if (force !== true) {
       const cached = await this.readCachedQuota(id, generation);
       // Another dispatch or a manual refresh may have started while reading the disk cache.
       const pending = this.quotaRequests.get(key);
       if (pending) return pending;
-      if (cached && (force === false || canReuseDispatchQuota(cached))) return cached;
+      if (
+        cached &&
+        (this.quotaEpoch.get(key) ?? 0) === epochBeforeRead &&
+        (force === false || canReuseDispatchQuota(cached))
+      ) {
+        return cached;
+      }
     }
+    const requestEpoch = this.quotaEpoch.get(key) ?? 0;
     const request = this.readQuota(id, generation).then(async quota => {
-      this.quotaCache.set(key, quota);
-      await this.writeCachedQuota(id, generation, quota);
-      this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
+      if ((this.quotaEpoch.get(key) ?? 0) === requestEpoch) {
+        this.quotaCache.set(key, quota);
+        await this.writeCachedQuota(id, generation, quota);
+        this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
+      }
       return quota;
     }, error => {
-      this.onQuotaChange?.({ accountId: id, loginGeneration: generation, error: error instanceof Error ? error.message : String(error) });
+      if ((this.quotaEpoch.get(key) ?? 0) === requestEpoch) {
+        this.onQuotaChange?.({ accountId: id, loginGeneration: generation, error: error instanceof Error ? error.message : String(error) });
+      }
       throw error;
-    }).finally(() => this.quotaRequests.delete(key));
+    }).finally(() => {
+      if (this.quotaRequests.get(key) === request) this.quotaRequests.delete(key);
+    });
     this.quotaRequests.set(key, request);
     return request;
+  }
+
+  /**
+   * Immediately evict cached quota when a live turn hits Antigravity individual
+   * quota exhaustion, then start a forced refresh so dispatchers cannot pick the
+   * exhausted account again from a stale pre-exhaustion snapshot.
+   */
+  async invalidateQuotaAfterExhaustion(
+    id: unknown,
+    expectedGeneration?: string,
+  ): Promise<void> {
+    if (!isAntigravityAccountId(id)) return;
+    let generation: string;
+    try {
+      generation = await this.assertReady(id);
+    } catch {
+      return;
+    }
+    if (expectedGeneration !== undefined && generation !== expectedGeneration) return;
+
+    const key = JSON.stringify([id, generation]);
+    this.bumpQuotaEpoch(key);
+    this.quotaCache.delete(key);
+    this.quotaRequests.delete(key);
+    this.lastWarmQuotaRefreshAttemptAt.delete(key);
+    await fs.rm(this.quotaCacheFile(id, generation), { force: true }).catch(() => {});
+    void this.queryQuota(id, true, generation).catch(() => {});
   }
 
   /**
@@ -1068,6 +1398,7 @@ export class AntigravityAccounts {
     const lastActivityAt = Math.max(cached?.fetchedAt ?? 0, lastAttemptAt);
     if (lastActivityAt > 0 && now - lastActivityAt < cooldownMs) return undefined;
 
+    const epoch = this.quotaEpoch.get(key) ?? 0;
     this.warmQuotaRefreshInFlight.add(key);
     this.lastWarmQuotaRefreshAttemptAt.set(key, now);
     try {
@@ -1075,6 +1406,7 @@ export class AntigravityAccounts {
       if (typeof markdown !== "string" || !markdown.trim()) return undefined;
       const quota = parseAntigravityAcpUsageMarkdown(markdown, options?.now ?? Date.now());
       await this.assertThreadReady(id, generation);
+      if ((this.quotaEpoch.get(key) ?? 0) !== epoch) return undefined;
       this.quotaCache.set(key, quota);
       await this.writeCachedQuota(id, generation, quota);
       this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
@@ -1090,6 +1422,12 @@ export class AntigravityAccounts {
     const prefix = `${JSON.stringify([id]).slice(0, -1)},`;
     for (const key of this.quotaCache.keys()) {
       if (key.startsWith(prefix)) this.quotaCache.delete(key);
+    }
+    for (const key of this.quotaRequests.keys()) {
+      if (key.startsWith(prefix)) this.quotaRequests.delete(key);
+    }
+    for (const key of this.quotaEpoch.keys()) {
+      if (key.startsWith(prefix)) this.bumpQuotaEpoch(key);
     }
     for (const key of this.lastWarmQuotaRefreshAttemptAt.keys()) {
       if (key.startsWith(prefix)) this.lastWarmQuotaRefreshAttemptAt.delete(key);
@@ -1177,7 +1515,7 @@ export class AntigravityAccounts {
     if (!cached?.modelId || !cached.models.some((model) => model.id === cached.modelId)) return null;
     await this.assertThreadReady(id, generation);
     this.catalogCache.set(cacheFile, cached);
-    return cached;
+    return this.attachCachedPricing(cached);
   }
 
   async listModels(id: unknown, modelId?: unknown, force = false): Promise<AntigravityModelCatalog> {
@@ -1218,7 +1556,7 @@ export class AntigravityAccounts {
     if (!cached) return this.fetchModelCatalog(id, generation, cacheFile, modelId);
     await this.assertThreadReady(id, generation);
     this.catalogCache.set(cacheFile, cached);
-    return cached;
+    return this.attachCachedPricing(cached);
   }
 
   private async refreshModelCatalog(
@@ -1233,7 +1571,7 @@ export class AntigravityAccounts {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     await this.assertThreadReady(id, generation);
     this.clearModelCatalogCache(id);
-    this.catalogCache.set(cacheFile, catalog);
+    this.catalogCache.set(cacheFile, this.stripCatalogPricing(catalog));
     await Promise.all(entries
       .filter(entry => entry.isFile() && /^mori-models-v1-[a-f0-9]{64}\.json$/u.test(entry.name))
       .map(entry => path.join(dir, entry.name))
@@ -1307,13 +1645,46 @@ export class AntigravityAccounts {
       await fs.rm(pending, { force: true });
     }
     this.catalogCache.set(cacheFile, catalog);
-    return catalog;
+    await this.syncPricingForCatalog(catalog);
+    return this.attachCachedPricing(catalog);
+  }
+
+  private async syncPricingForCatalog(catalog: AntigravityModelCatalog): Promise<void> {
+    try {
+      await this.pricingCache.syncForModels(catalog.models.map((model) => model.id));
+    } catch (error) {
+      console.error("[antigravity-pricing] Failed to refresh official pricing:", error);
+    }
+  }
+
+  private async attachCachedPricing(catalog: AntigravityModelCatalog): Promise<AntigravityModelCatalog> {
+    const cachedPricing = await this.pricingCache.getAllCachedPricing();
+    return {
+      ...catalog,
+      models: catalog.models.map((model) => {
+        const apiPricing = lookupAntigravityApiPricing(cachedPricing, model.id);
+        return {
+          ...model,
+          ...(apiPricing && { apiPricing: structuredClone(apiPricing) }),
+        };
+      }),
+      thinkingLevels: catalog.thinkingLevels.map((level) => ({ ...level })),
+    };
+  }
+
+  private stripCatalogPricing(catalog: AntigravityModelCatalog): AntigravityModelCatalog {
+    return {
+      ...catalog,
+      models: catalog.models.map(({ apiPricing: _apiPricing, ...model }) => model),
+      thinkingLevels: catalog.thinkingLevels.map((level) => ({ ...level })),
+    };
   }
 
   private async withConnection<T>(
     launch: Awaited<ReturnType<AntigravityAccounts["launch"]>>,
     cb: (peer: AcpJsonRpcPeer, client: AcpClient, init: Awaited<ReturnType<AcpClient["initialize"]>>) => Promise<T>,
     signal?: AbortSignal,
+    options?: { rejectPermissions?: boolean },
   ): Promise<T> {
     signal?.throwIfAborted();
     const target = wrapForWindowsShellScript(launch.executable, launch.args);
@@ -1337,7 +1708,16 @@ export class AntigravityAccounts {
     child.stdin!.on("error", cancel);
     child.once("error", cancel);
     child.once("exit", cancel);
-    const client = new AcpClient({ peer, clientInfo: { name: "Mori", version: "1" } });
+    const client = new AcpClient({
+      peer,
+      clientInfo: { name: "Mori", version: "1" },
+      ...(options?.rejectPermissions
+        ? {
+            onRequestPermission: async (req) =>
+              resolveAcpPermissionReject(req) ?? { outcome: { outcome: "cancelled" } },
+          }
+        : {}),
+    });
     try {
       const init = await client.initialize();
       await launch.verifyStorage(peer);
@@ -1775,6 +2155,7 @@ export class AntigravityAccounts {
       // Remove the account from the list atomically before cleaning up its files.
       const removed = path.join(this.root, `.deleted-${randomUUID()}`);
       await fs.rename(dir, removed);
+      this.profileNameCache.delete(id);
       this.clearQuotaState(id);
       await fs.rm(removed, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       if (this.login?.id === id) this.login = undefined;

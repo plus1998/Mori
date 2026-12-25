@@ -346,6 +346,9 @@ export function createElectronEventSink(
         case "project-todo.changed":
           send(IPC_CHANNELS.projectTodoChanged, undefined);
           return;
+        case "composer.prediction_updated":
+          send(IPC_CHANNELS.composerPredictionUpdated, envelope.payload);
+          return;
         case "scheduling.changed":
           send(IPC_CHANNELS.schedulingChanged, undefined);
           return;

@@ -1,5 +1,10 @@
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { ApprovalModelSelection } from "./approval-model";
+import {
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  type RecommendedAccountPolicy,
+} from "./recommended-accounts";
 import type { BashReviewMode } from "./bash-review-ui";
 import type { MoriScheduledFeishuTarget } from "./mori-scheduled-action";
 import type {
@@ -71,29 +76,41 @@ export interface OperatorDispatchCandidate {
   accountId?: string;
   /** Optional Antigravity accountId when coreKind === "acp". */
   antigravityAccountId?: string;
-  /** Optional Cursor ACP accountId when coreKind === "acp". */
-  cursorAccountId?: string;
+  /** Optional Grok ACP accountId when coreKind === "acp". */
+  grokAccountId?: string;
 }
 
 export function hasCompatibleDispatchAccount(c: OperatorDispatchCandidate): boolean {
-  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.cursorAccountId);
-  return !c.antigravityAccountId && !c.cursorAccountId &&
+  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.grokAccountId);
+  return !c.antigravityAccountId && !c.grokAccountId &&
     (!c.accountId || (c.coreKind === "codex" && (!c.providerId || c.providerId === "openai")));
 }
 
 export interface OperatorDispatchDefaults extends OperatorDispatchCandidate {
+  /** When "recommended", selectDispatch resolves strictly via recommendedAccounts tiers. */
+  dispatchMode?: "recommended" | "manual";
+  /** Ordered provider priority tiers used when dispatchMode === "recommended". */
+  recommendedAccounts?: RecommendedAccountPolicy;
   /** The original fields remain the first candidate for existing policies and reception. */
   additionalCandidates?: OperatorDispatchCandidate[];
   /** Permission mode for dispatched work Agents. Default "allow_all" (完全访问). */
   bashReviewMode: BashReviewMode;
 }
 
-export function dispatchCandidates({ bashReviewMode, additionalCandidates = [], ...first }: OperatorDispatchDefaults) {
+export function dispatchCandidates({
+  bashReviewMode,
+  additionalCandidates = [],
+  dispatchMode: _mode,
+  recommendedAccounts: _rec,
+  ...first
+}: OperatorDispatchDefaults) {
   return [first, ...additionalCandidates];
 }
 
 export const DEFAULT_OPERATOR_DISPATCH_DEFAULTS: OperatorDispatchDefaults = {
   coreKind: "codex",
+  dispatchMode: "recommended",
+  recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
   bashReviewMode: "allow_all",
 };
 
@@ -109,7 +126,9 @@ export interface ProjectProfileRecord {
   defaultModelId?: string;
   defaultAccountId?: string;
   defaultAntigravityAccountId?: string;
-  defaultCursorAccountId?: string;
+  defaultGrokAccountId?: string;
+  defaultDispatchMode?: "recommended" | "manual";
+  defaultRecommendedAccounts?: RecommendedAccountPolicy;
   defaultBashReviewMode?: BashReviewMode;
   boundChatIds: string[];
   useWorktreeForIm: boolean;
@@ -160,7 +179,7 @@ export interface TriageState {
     batchId: string;
     combinedText: string;
     attachmentSummary: string[];
-    groupContext?: { mentionedBot: boolean; recentMessages: string[]; quotedText?: string };
+    groupContext?: { mentionedBot: boolean; recentMessages: string[]; imageSourceId?: string; quotedText?: string };
     isReplyToActiveDispatch?: {
       dispatchId: string;
       projectPath: string;
@@ -1265,7 +1284,9 @@ export interface OperatorSaveProjectProfileInput {
   defaultModelId?: string | null;
   defaultAccountId?: string | null;
   defaultAntigravityAccountId?: string | null;
-  defaultCursorAccountId?: string | null;
+  defaultGrokAccountId?: string | null;
+  defaultDispatchMode?: "recommended" | "manual" | null;
+  defaultRecommendedAccounts?: RecommendedAccountPolicy | null;
   defaultBashReviewMode?: BashReviewMode | null;
   boundChatIds?: string[];
   useWorktreeForIm?: boolean;
@@ -1304,7 +1325,7 @@ export interface OperatorDispatchModelOption {
 }
 
 export interface OperatorDispatchAccountOption {
-  kind: "codex_chatgpt" | "antigravity" | "cursor";
+  kind: "codex_chatgpt" | "antigravity" | "grok";
   unavailable?: boolean;
   loginGeneration?: string;
   version?: string;

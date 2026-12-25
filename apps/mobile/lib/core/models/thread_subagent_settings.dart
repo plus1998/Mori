@@ -352,6 +352,10 @@ class DraftSubagentSelection {
   };
 }
 
+/// Whether a new thread's core kind supports Mori-managed draft SubAgents.
+bool supportsDraftSubagentCoreKind(String? coreKind) =>
+    const {'codex', 'claude', 'pi'}.contains(coreKind);
+
 /// Lifetime follows the unsent composer, not a global or project provider.
 class ComposerSubagentDraftScope {
   ComposerSubagentDraftScope({

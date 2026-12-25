@@ -5,7 +5,7 @@
 import type { CandidateModelInput } from "../shared/ipc";
 import type { AgentOrchestrationStore } from "./agent-orchestration-store";
 import type { AsrSettingsStore } from "./asr-settings-store";
-import type { CursorApiKeyStore } from "./cursor-api-key-store";
+import type { GrokApiKeyStore } from "./grok-api-key-store";
 import { type GitSettingsStore, normalizeGitSettingsSnapshot } from "./git-settings-store";
 import type { ImageGenerationStore } from "./image-generation-store";
 import type { IntegratedWebSearchSettingsStore } from "./integrated-web-search-settings-store";
@@ -32,9 +32,9 @@ import type { SshBookmarkStore } from "./ssh-bookmark-store";
 import { sshBookmarkSecretKeyKey, sshBookmarkSecretPasswordKey } from "./ssh-bookmark-store";
 import {
   type DomainSettingsSyncHooks,
-  ECO_CURSOR_API_KEYS_SECRET,
+  ECO_GROK_API_KEYS_SECRET,
   ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
-  ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
+  ECO_WORKFLOW_GROK_API_KEY_SECRET,
   type EcoPlainSecret,
   type EcoSettingsSyncDomain,
   type EcoSyncedSettingsPayload,
@@ -48,7 +48,7 @@ import type { WorkflowSettingsStore } from "./workflow-settings-store";
 export function createDesktopSettingsSyncHooks(input: {
   catalogSync?: CatalogSyncContext;
   providerStore: ProviderStore;
-  cursorApiKeyStore?: CursorApiKeyStore;
+  grokApiKeyStore?: GrokApiKeyStore;
   asrSettingsStore: AsrSettingsStore;
   /** Legacy caller compatibility: drawing settings are no longer read or written by sync. */
   imageGenerationStore?: ImageGenerationStore;
@@ -92,12 +92,12 @@ export function createDesktopSettingsSyncHooks(input: {
               applyProviderCatalog(input, payload, undefined, domain);
               return;
             }
-            const { cursorApiKeyStore, ...stores } = input;
+            const { grokApiKeyStore, ...stores } = input;
             await applyPayload(
               input,
               payload,
               ({ providerStore }) => {
-                // Only these adapters share the catalog's SQLite transaction. Cursor and unrelated
+                // Only these adapters share the catalog's SQLite transaction. Grok and unrelated
                 // stores have their own connections and must not be written while this lock is held.
                 const scoped = {
                   ...stores,
@@ -110,10 +110,10 @@ export function createDesktopSettingsSyncHooks(input: {
             );
             protectedProviders = retained;
             if (!domain || domain === "providers") {
-              const cursor = secrets.find(
-                (row) => row.kind === "workflow" && row.key === ECO_CURSOR_API_KEYS_SECRET,
+              const grok = secrets.find(
+                (row) => row.kind === "workflow" && row.key === ECO_GROK_API_KEYS_SECRET,
               );
-              if (cursor && cursorApiKeyStore) cursorApiKeyStore.applySyncedKeys(cursor.value);
+              if (grok && grokApiKeyStore) grokApiKeyStore.applySyncedKeys(grok.value);
             }
             if (!domain) {
               for (const other of ["defaultAgent", "proxyBridge", "sshBookmarks"] as const) {
@@ -314,18 +314,18 @@ async function applyPayload(
 
 function collectSecrets(input: {
   providerStore: ProviderStore;
-  cursorApiKeyStore?: CursorApiKeyStore;
+  grokApiKeyStore?: GrokApiKeyStore;
   asrSettingsStore: AsrSettingsStore;
   workflowSettingsStore: WorkflowSettingsStore;
   integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
   sshBookmarkStore: SshBookmarkStore;
 }): EcoPlainSecret[] {
   const secrets: EcoPlainSecret[] = [];
-  if (input.cursorApiKeyStore) {
+  if (input.grokApiKeyStore) {
     secrets.push({
       kind: "workflow",
-      key: ECO_CURSOR_API_KEYS_SECRET,
-      value: JSON.stringify(input.cursorApiKeyStore.listWithSecrets()),
+      key: ECO_GROK_API_KEYS_SECRET,
+      value: JSON.stringify(input.grokApiKeyStore.listWithSecrets()),
     });
   }
 
@@ -341,12 +341,12 @@ function collectSecrets(input: {
     }
   }
 
-  const cursorApiKey = input.workflowSettingsStore.get().acpCursorApiKey?.trim();
-  if (cursorApiKey) {
+  const grokApiKey = input.workflowSettingsStore.get().acpGrokApiKey?.trim();
+  if (grokApiKey) {
     secrets.push({
       kind: "workflow",
-      key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
-      value: cursorApiKey,
+      key: ECO_WORKFLOW_GROK_API_KEY_SECRET,
+      value: grokApiKey,
     });
   }
 
@@ -385,7 +385,7 @@ function applySecrets(
   input: {
     protectedProviders: ReadonlySet<string>;
     providerStore: ProviderStore;
-    cursorApiKeyStore?: CursorApiKeyStore;
+    grokApiKeyStore?: GrokApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
     workflowSettingsStore: WorkflowSettingsStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
@@ -404,7 +404,7 @@ function applyDomainSecrets(
   input: {
     protectedProviders: ReadonlySet<string>;
     providerStore: ProviderStore;
-    cursorApiKeyStore?: CursorApiKeyStore;
+    grokApiKeyStore?: GrokApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
     workflowSettingsStore: WorkflowSettingsStore;
     integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
@@ -417,10 +417,10 @@ function applyDomainSecrets(
   const secretIds = new Set(domainSecrets.map((secret) => `${secret.kind}:${secret.key}`));
 
   if (domain === "providers") {
-    const cursorKeys = domainSecrets.find(
-      (secret) => secret.kind === "workflow" && secret.key === ECO_CURSOR_API_KEYS_SECRET,
+    const grokKeys = domainSecrets.find(
+      (secret) => secret.kind === "workflow" && secret.key === ECO_GROK_API_KEYS_SECRET,
     );
-    if (cursorKeys && input.cursorApiKeyStore) input.cursorApiKeyStore.applySyncedKeys(cursorKeys.value);
+    if (grokKeys && input.grokApiKeyStore) input.grokApiKeyStore.applySyncedKeys(grokKeys.value);
     input.providerStore.runInTransaction(() => {
       for (const provider of input.providerStore.listProvidersWithSecrets()) {
         if (isLocalMediaProvider(provider.id) || input.protectedProviders.has(provider.id)) continue;
@@ -491,31 +491,31 @@ function applyDomainSecrets(
   }
 
   if (domain === "defaultAgent") {
-    if (!secretIds.has(`workflow:${ECO_WORKFLOW_CURSOR_API_KEY_SECRET}`)) {
-      const { acpCursorApiKey: _removed, ...workflow } = input.workflowSettingsStore.get();
+    if (!secretIds.has(`workflow:${ECO_WORKFLOW_GROK_API_KEY_SECRET}`)) {
+      const { acpGrokApiKey: _removed, ...workflow } = input.workflowSettingsStore.get();
       input.workflowSettingsStore.save(workflow);
     }
     for (const secret of domainSecrets) {
       if (!secret.value.trim() || secret.kind !== "workflow") {
         continue;
       }
-      if (secret.key === ECO_WORKFLOW_CURSOR_API_KEY_SECRET) {
-        if (input.cursorApiKeyStore) {
+      if (secret.key === ECO_WORKFLOW_GROK_API_KEY_SECRET) {
+        if (input.grokApiKeyStore) {
           // A current key-list snapshot supersedes the old single-key secret.
           // Otherwise a full pull would restore a key the user already deleted.
           if (
-            !secrets.some((entry) => entry.kind === "workflow" && entry.key === ECO_CURSOR_API_KEYS_SECRET)
+            !secrets.some((entry) => entry.kind === "workflow" && entry.key === ECO_GROK_API_KEYS_SECRET)
           ) {
-            input.cursorApiKeyStore.migrateLegacy(secret.value);
+            input.grokApiKeyStore.migrateLegacy(secret.value);
           }
-          const { acpCursorApiKey: _removed, ...workflow } = input.workflowSettingsStore.get();
+          const { acpGrokApiKey: _removed, ...workflow } = input.workflowSettingsStore.get();
           input.workflowSettingsStore.save(workflow);
           continue;
         }
         const current = input.workflowSettingsStore.get();
         input.workflowSettingsStore.save({
           ...current,
-          acpCursorApiKey: secret.value,
+          acpGrokApiKey: secret.value,
         });
       }
     }

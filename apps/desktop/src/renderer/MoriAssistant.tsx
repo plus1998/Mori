@@ -64,6 +64,7 @@ import type { FollowUpDeliveryMode, ThreadPendingFollowUp } from "../shared/ipc"
 import {
   DEFAULT_MORI_ASSISTANT_SETTINGS,
   EGO_LITE_GUIDE_URL,
+  type MoriAssistantNotice,
   type MoriAssistantSettings,
   type MoriAssistantSnapshot,
   type MoriMcpApprovalMode,
@@ -747,19 +748,22 @@ export function MoriAssistantSettingsPanel({
       </section>
     );
   if (!settings || !snapshot) return <p role="status">{error || "正在读取助手设置…"}</p>;
-  const custom = settings.modelSource === "custom";
+  const recommendedAccountMode = settings.accountMode === "recommended";
+  const custom = !recommendedAccountMode && settings.modelSource === "custom";
   const selectedProvider = snapshot.customProviders.find((provider) => provider.id === settings.providerId);
   const missingAccount = needsModelSettings && settings.enabled && !custom && !settings.accountIds.length;
-  const unavailableAccountIds = settings.accountIds.filter(
-    (id) => !snapshot.accounts.some((account) => account.id === id),
-  );
+  const unavailableAccountIds = recommendedAccountMode
+    ? []
+    : settings.accountIds.filter(
+        (id) => !snapshot.accounts.some((account) => account.id === id),
+      );
   const missingProvider = custom && !selectedProvider;
   const invalid =
     missingAccount ||
     agentOptions.invalid ||
     (needsModelSettings && settings.enabled && !custom && unavailableAccountIds.length > 0) ||
     (needsModelSettings && settings.enabled && missingProvider) ||
-    !settings.model.trim() ||
+    (!recommendedAccountMode && !settings.model.trim()) ||
     !settings.name.trim();
   const locked = busy || running || avatarBusy;
   const isFeishuTab = tab === "feishu";
@@ -983,6 +987,10 @@ export function MoriAssistantSettingsPanel({
               operatorSnapshot={operatorSnapshot}
               assistantSnapshot={snapshot}
               readiness={workReadiness}
+              onOpenKnowledge={() => {
+                setWizardOpen(false);
+                setTab("knowledge");
+              }}
               onReloadAll={reloadBoth}
               onClose={() => setWizardOpen(false)}
               onOpenModelProviders={onOpenModelProviders}
@@ -1743,6 +1751,7 @@ export function MoriAssistantSettingsPanel({
                 />
               ) : tab === "knowledge" ? (
                 <MoriOperatorKnowledgeTab
+                  onOpenFeishuSettings={() => setTab("feishu")}
                   onOpenMemory={() => setTab("memory")}
                   assistantId={effectiveAssistantId}
                   assistantKind={isPersonal ? "personal" : "work"}
@@ -2017,6 +2026,14 @@ export function MoriAssistantPanel({
     onSettings?.();
   }, [floating, onOpenWizard, onSettings]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  useEffect(() => {
+    if (!floating) return;
+    return window.eco?.onMoriAssistantOpenRequested?.(() => {
+      setEmbeddedSettingsOpen(false);
+      setFloatingFile(undefined);
+      setHistoryOpen(false);
+    });
+  }, [floating]);
   const historyRef = useRef<HTMLDivElement>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
   const editor = useRef<ComposerSkillsInputHandle>(null);
@@ -2630,6 +2647,15 @@ export function MoriAssistantPanel({
     changeDraft(text);
     editor.current?.focus();
   };
+  const prepareFeishuImport = () => {
+    const prompt = moriOperatorUiText("请把以下飞书文档收录到知识库，逐篇整理要点并告诉我导入结果。");
+    const current = latestDraft.current;
+    if (!current.startsWith(prompt)) changeDraft(`${prompt}\n${current}`);
+    requestAnimationFrame(() => {
+      editor.current?.focus();
+      editor.current?.setCursor(latestDraft.current.length);
+    });
+  };
   const goToEnd = () => {
     setFeedDetached(false);
     end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
@@ -2785,6 +2811,20 @@ export function MoriAssistantPanel({
                 <h2>{t("moriUi.moriAssistant.todayPrompt")}</h2>
                 <p>{t("moriUi.moriAssistant.todayHint")}</p>
                 <div className="mori-starters">
+                  {!isPersonalAssistant && !directed && !editingFollowUpId && (
+                    <SettingsButton
+                      variant="ghost"
+                      type="button"
+                      onClick={prepareFeishuImport}
+                    >
+                      <BookOpen strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.md} />
+                      <span>
+                        <strong>{moriOperatorUiText("从飞书导入")}</strong>
+                        <small>{moriOperatorUiText("粘贴机器人可读的文档链接，让助理收录并整理要点")}</small>
+                      </span>
+                      <ChevronRight strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
+                    </SettingsButton>
+                  )}
                   <SettingsButton
                     variant="ghost"
                     type="button"
@@ -3646,16 +3686,15 @@ export function MoriAssistantPanel({
               <ListChecks size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
               <span>{moriOperatorUiText("跟进清单")}</span>
             </button>
-            {isPersonalAssistant ? (
-              <button
-                type="button"
-                className="workspace-resource-row workspace-mori-card-action"
-                onClick={() => (onOpenSettingsTab ? onOpenSettingsTab("knowledge") : openSettings())}
-              >
-                <BookOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-                <span>{moriOperatorUiText("知识库与记忆")}</span>
-              </button>
-            ) : (
+            <button
+              type="button"
+              className="workspace-resource-row workspace-mori-card-action"
+              onClick={() => (onOpenSettingsTab ? onOpenSettingsTab("knowledge") : openSettings())}
+            >
+              <BookOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+              <span>{isPersonalAssistant ? moriOperatorUiText("知识库与记忆") : moriOperatorUiText("知识库")}</span>
+            </button>
+            {!isPersonalAssistant && (
               <button
                 type="button"
                 className="workspace-resource-row workspace-mori-card-action"
@@ -3902,13 +3941,15 @@ export function MoriAssistantSurface({ mode }: { mode: "ball" | "panel" | "notic
 function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
   const { t } = useTranslation();
   const { snapshot, error } = useAssistant();
-  const [notice, setNotice] = useState<{ title: string; body: string; threadId: string }>();
+  const [notice, setNotice] = useState<MoriAssistantNotice>();
   const [pet, setPet] = useState<MoriPetAsset | undefined>(DEFAULT_MORI_PET);
   const [petError, setPetError] = useState("");
   const [direction, setDirection] = useState<number | null>(null);
   const [petPaused, setPetPaused] = useState(false);
   const [dragAnimation, setDragAnimation] = useState<"drag-right" | "drag-left">();
   const [reaction, setReaction] = useState<MoriPetReaction>();
+  const reactionRef = useRef<MoriPetReaction | undefined>(undefined);
+  reactionRef.current = reaction;
   const [greeting, setGreeting] = useState(false);
   const reactionTimers = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const greetingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -3964,10 +4005,22 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
         reactionTimers.current.push(setTimeout(() => setReaction(undefined), 12000));
       }
     });
+    const offReactionClear = desktopApi().onMoriPetReactionClear((kind) => {
+      const current = reactionRef.current;
+      const shouldClear =
+        (kind === "completion" && (current === "completion" || current === "completion-review")) ||
+        (kind === "failed" && current === "task-failed") ||
+        current === kind;
+      if (!shouldClear) return;
+      for (const timer of reactionTimers.current) clearTimeout(timer);
+      reactionTimers.current = [];
+      setReaction(undefined);
+    });
     return () => {
       offLook();
       offPaused();
       offReaction();
+      offReactionClear();
       for (const timer of reactionTimers.current) clearTimeout(timer);
       reactionTimers.current = [];
       if (greetingTimer.current) clearTimeout(greetingTimer.current);
@@ -4000,15 +4053,16 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
   }, [mode, snapshot?.settings.petKey]);
   if (mode === "notice")
     return notice ? (
-      <button
-        className="mori-notice"
-        type="button"
-        onClick={() => void desktopApi().moriAssistantOpenNotice()}
-      >
-        <span className="mori-notice-label">{t("moriUi.moriAssistant.newActivity")}</span>
-        <strong>{notice.title}</strong>
-        <span className="mori-notice-body">{notice.body}</span>
-      </button>
+      <div className="mori-notice">
+        <button className="mori-notice-open" type="button" onClick={() => void desktopApi().moriAssistantOpenNotice(notice.id)}>
+          <strong>{notice.title}{notice.pending > 0 && <small> +{notice.pending}</small>}</strong>
+          <span className="mori-notice-body">{notice.body.replace(/\*\*|`/g, "")}</span>
+        </button>
+        <button className="mori-notice-close" type="button" aria-label={t("common.close")}
+          onClick={() => void desktopApi().moriAssistantOpenNotice(notice.id, true)}>
+          <X size={14} aria-hidden />
+        </button>
+      </div>
     ) : null;
   const status =
     snapshot?.status === "error"

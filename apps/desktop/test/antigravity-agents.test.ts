@@ -96,10 +96,10 @@ test("discovers Antigravity subagents across account and workspace roots with pr
       path.join(accountDir, "config", "agents", "disabled-here.md"),
       "---\nname: disabled-here\nsubagent: true\n---\n",
     );
-    // Unrelated Cursor agent dir must NOT be picked up for Antigravity
+    // Unrelated Grok agent dir must NOT be picked up for Antigravity
     await writeAgent(
-      path.join(nestedWs, ".cursor", "agents", "cursor-only.md"),
-      "---\nname: cursor-only\ndescription: cursor agent\n---\n",
+      path.join(nestedWs, ".grok", "agents", "grok-only.md"),
+      "---\nname: grok-only\ndescription: grok agent\n---\n",
     );
 
     const result = await listDiscoveredAntigravityAgents({

@@ -1,17 +1,59 @@
+import type { BashReviewMode } from "../shared/bash-review-ui";
 import {
   dispatchCandidates,
   type OperatorDispatchCandidate,
   type OperatorDispatchDefaults,
   type ProjectProfileRecord,
 } from "../shared/im-operator";
-import type { DispatchQuota } from "../shared/operator-dispatch-quota";
+import type { ThinkingEffort } from "../shared/ipc";
+import { compareDispatchQuota, type DispatchQuota } from "../shared/operator-dispatch-quota";
+import type { RecommendedAccountPolicy } from "../shared/recommended-accounts";
+import type { ResolvedRecommendedAccount } from "./recommended-account-resolver";
 
 type Candidate = OperatorDispatchCandidate;
 export type DispatchProbe = (
   candidate: Candidate,
   projectPath: string,
 ) => Promise<{ candidate: Candidate; quota: DispatchQuota; resolveModel?: () => Promise<string> }>;
-export type DispatchSelection = OperatorDispatchDefaults & { skipped: string[] };
+export type DispatchSelection = OperatorDispatchDefaults & {
+  reasoningEffort?: ThinkingEffort;
+  antigravityThinkingLevel?: string;
+  skipped: string[];
+};
+
+export function recommendedToDispatchSelection(
+  resolved: ResolvedRecommendedAccount,
+  bashReviewMode: BashReviewMode,
+): DispatchSelection {
+  if (resolved.provider === "codex") {
+    return {
+      coreKind: "codex",
+      providerId: "openai",
+      accountId: resolved.accountId,
+      modelId: resolved.modelId,
+      ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
+      bashReviewMode,
+      skipped: resolved.skipped,
+    };
+  }
+  if (resolved.provider === "antigravity") {
+    return {
+      coreKind: "acp",
+      antigravityAccountId: resolved.accountId,
+      modelId: resolved.modelId,
+      ...(resolved.thinkingLevel ? { antigravityThinkingLevel: resolved.thinkingLevel } : {}),
+      bashReviewMode,
+      skipped: resolved.skipped,
+    };
+  }
+  return {
+    coreKind: "acp",
+    grokAccountId: resolved.accountId,
+    modelId: resolved.modelId,
+    bashReviewMode,
+    skipped: resolved.skipped,
+  };
+}
 
 export async function selectDispatch(
   defaults: OperatorDispatchDefaults,
@@ -19,14 +61,21 @@ export async function selectDispatch(
   profile: ProjectProfileRecord | undefined,
   probe: DispatchProbe,
   explicit: Partial<Candidate> = {},
+  resolveRecommended?: (policy: RecommendedAccountPolicy) => Promise<ResolvedRecommendedAccount>,
 ): Promise<DispatchSelection> {
   const resolved = projectDefaults(defaults, profile);
   const { bashReviewMode } = resolved;
+  const effectiveRecommended = !Object.keys(explicit).length && dispatchRecommendation(defaults, profile);
+  if (effectiveRecommended) {
+    if (!resolveRecommended) throw new Error("派发推荐账号服务未就绪");
+    const picked = await resolveRecommended(effectiveRecommended);
+    return recommendedToDispatchSelection(picked, bashReviewMode);
+  }
   let candidates = dispatchCandidates(resolved);
   if (Object.keys(explicit).length) {
     const kind =
       explicit.coreKind ??
-      (explicit.cursorAccountId || explicit.antigravityAccountId
+      (explicit.grokAccountId || explicit.antigravityAccountId
         ? "acp"
         : explicit.accountId
           ? "codex"
@@ -36,7 +85,7 @@ export async function selectDispatch(
         (!kind || c.coreKind === kind) &&
         (!explicit.providerId || c.providerId === explicit.providerId) &&
         (!explicit.accountId || c.accountId === explicit.accountId) &&
-        (!explicit.cursorAccountId || c.cursorAccountId === explicit.cursorAccountId) &&
+        (!explicit.grokAccountId || c.grokAccountId === explicit.grokAccountId) &&
         (!explicit.antigravityAccountId || c.antigravityAccountId === explicit.antigravityAccountId),
     );
     candidates = matches.length
@@ -59,13 +108,7 @@ export async function selectDispatch(
   const skipped = results.flatMap((r) => (r.reason ? [r.reason] : []));
   const ready = results.flatMap((r) => (r.candidate ? [r] : []));
   const now = Date.now();
-  const reset = (q: DispatchQuota) => (q.resetAt && q.resetAt > now ? q.resetAt : Infinity);
-  ready.sort(
-    (a, b) =>
-      Number(a.quota.weekly === undefined) - Number(b.quota.weekly === undefined) ||
-      reset(a.quota) - reset(b.quota) ||
-      a.index - b.index,
-  );
+  ready.sort((a, b) => compareDispatchQuota(a.quota, b.quota, now) || a.index - b.index);
   for (const { candidate, resolveModel, index } of ready) {
     try {
       const resolvedModel = resolveModel ? { modelId: await resolveModel() } : {};
@@ -79,11 +122,41 @@ export async function selectDispatch(
   throw new Error(`无可用派发候选 · ${skipped.join("，")}`);
 }
 
+export function dispatchRecommendation(defaults: OperatorDispatchDefaults, profile?: ProjectProfileRecord) {
+  const project = profile?.defaultDispatchMode === "recommended";
+  if (!project && (profile?.defaultDispatchMode || hasPinnedProjectCandidate(profile) || defaults.dispatchMode !== "recommended"))
+    return undefined;
+  const policy = project ? profile.defaultRecommendedAccounts : defaults.recommendedAccounts;
+  if (!policy?.providers.length) throw new Error("推荐派发缺少提供商，请检查派发设置。");
+  return policy;
+}
+
+function hasPinnedProjectCandidate(profile?: ProjectProfileRecord): boolean {
+  if (!profile) return false;
+  return Boolean(
+    profile.defaultCoreKind ||
+    profile.defaultProviderId ||
+    profile.defaultModelId ||
+    profile.defaultAccountId ||
+    profile.defaultAntigravityAccountId ||
+    profile.defaultGrokAccountId,
+  );
+}
+
 export function projectDefaults(
   defaults: OperatorDispatchDefaults,
   profile?: ProjectProfileRecord,
 ): OperatorDispatchDefaults {
   const bashReviewMode = profile?.defaultBashReviewMode ?? defaults.bashReviewMode;
+
+  if (profile?.defaultDispatchMode === "recommended" && profile.defaultRecommendedAccounts) {
+    return {
+      coreKind: profile.defaultRecommendedAccounts.providers[0]?.provider === "codex" ? "codex" : "acp",
+      dispatchMode: "recommended",
+      recommendedAccounts: profile.defaultRecommendedAccounts,
+      bashReviewMode,
+    };
+  }
 
   const project = profile && {
     coreKind: profile.defaultCoreKind,
@@ -91,12 +164,12 @@ export function projectDefaults(
     modelId: profile.defaultModelId,
     accountId: profile.defaultAccountId,
     antigravityAccountId: profile.defaultAntigravityAccountId,
-    cursorAccountId: profile.defaultCursorAccountId,
+    grokAccountId: profile.defaultGrokAccountId,
   };
   if (project && Object.values(project).some(Boolean)) {
     const coreKind =
       project.coreKind ??
-      (project.antigravityAccountId || project.cursorAccountId
+      (project.antigravityAccountId || project.grokAccountId
         ? "acp"
         : project.accountId
           ? "codex"
@@ -108,7 +181,7 @@ export function projectDefaults(
       ...(project.modelId ? { modelId: project.modelId } : {}),
       ...(project.accountId ? { accountId: project.accountId } : {}),
       ...(project.antigravityAccountId ? { antigravityAccountId: project.antigravityAccountId } : {}),
-      ...(project.cursorAccountId ? { cursorAccountId: project.cursorAccountId } : {}),
+      ...(project.grokAccountId ? { grokAccountId: project.grokAccountId } : {}),
     };
   }
   return { ...defaults, bashReviewMode };

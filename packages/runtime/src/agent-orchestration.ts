@@ -5,7 +5,7 @@ import {
   SDK_SKILL_TOOL_NAME,
   SDK_TASK_PROGRESS_TOOL_NAMES,
 } from "./sdk-tool-names.js";
-import { SDK_GENERAL_PURPOSE_AGENT_KEY, SDK_PLAN_AGENT_KEY } from "./subagent-availability.js";
+import { CLAUDE_NATIVE_SUBAGENTS, SDK_GENERAL_PURPOSE_AGENT_KEY, SDK_PLAN_AGENT_KEY } from "./subagent-availability.js";
 import { normalizeSdkSubagentType } from "./subagent-resume.js";
 import {
   capEcoToolPolicyForPhase,
@@ -539,6 +539,8 @@ export function resolveMainAgentAllowedTools(
 }
 
 export function sdkAgentKeyForOrchestrationAgent(agentKey: string): string {
+  const builtin = CLAUDE_NATIVE_SUBAGENTS.find(role => role.key === agentKey);
+  if (builtin) return builtin.name;
   const sanitized = agentKey
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, "_")

@@ -3,12 +3,30 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { FollowUpQueuePanel } from "../src/renderer/FollowUpQueuePanel";
 import type { ThreadPendingFollowUp } from "../src/shared/ipc";
+import type { ScheduleDefinition } from "../src/shared/scheduling";
 import { renderLocalized } from "./i18n-test";
 
 const followUp: ThreadPendingFollowUp = {
   id: "queued", threadId: "thread", prompt: "下一条消息", priority: "normal", status: "queued", deliveryMode: "queued",
   createdAt: "2026-11-13T00:00:00Z", updatedAt: "2026-11-13T00:00:00Z",
 };
+
+const scheduledMessage: ScheduleDefinition = {
+  id: "scheduled",
+  kind: "session_message",
+  name: "定时提醒",
+  prompt: "定时提醒",
+  trigger: { type: "at", at: "2026-12-25T12:30:00Z" },
+  enabled: true,
+  maxLatenessSeconds: 0,
+  source: "user",
+  threadId: "thread",
+  revision: 1,
+  nextRunAt: "2026-12-25T12:30:00Z",
+  createdAt: "2026-12-25T00:00:00Z",
+  updatedAt: "2026-12-25T00:00:00Z",
+};
+
 const makeFollowUps = (count: number): ThreadPendingFollowUp[] =>
   Array.from({ length: count }, (_, index) => ({
     ...followUp,
@@ -111,4 +129,16 @@ test("both main conversation and Mori assistant wire composer overlay height to 
   expect(moriSource).toContain('<div ref={composerInputOverlaysRef} className="composer-input-overlays">');
   expect(moriSource).toContain('"--composer-input-overlays-height": `${floating ? 0 : composerInputOverlaysHeight}px`');
   expect(moriSource).toContain("<ConversationChatShell style={composerInputOverlaysStyle}>");
+});
+
+test("scheduled messages share the queue row style and expose the next execution time on hover", () => {
+  const markup = renderLocalized(
+    <FollowUpQueuePanel {...props} followUps={[]} scheduledMessages={[scheduledMessage]} />,
+    "zh-CN",
+  );
+  expect(markup).toContain("follow-up-row--scheduled");
+  expect(markup).toContain("定时提醒");
+  expect(markup).toContain("12:30");
+  expect(markup).toContain("follow-up-scheduled-time");
+  expect(markup).toContain("lucide-clock3");
 });

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { MultiAgentsChoices } from "../src/renderer/MultiAgentsPanel";
 import { MoriAvatarSettings } from "../src/renderer/MoriAvatarSettings";
 import type { MultiAgentsConfig } from "../src/shared/multi-agents";
+import { RecommendedAccountsEditor } from "../src/renderer/RecommendedAccountsEditor";
 import { renderLocalized } from "./i18n-test";
 
 test("Multi-Agents choices localize native member counts and unavailable states", () => {
@@ -48,4 +49,17 @@ test("avatar frame and animation labels follow the selected locale", () => {
   const zh = renderLocalized(avatar, "zh-CN");
   expect(zh).toContain("待机（推荐）");
   expect(zh).toContain("第 1 帧");
+});
+
+test("automatic selection shows the three providers and one shared pool manager", () => {
+  const control = <RecommendedAccountsEditor value={{ providers: [{ provider: "codex" }] }} onChange={() => {}} />;
+  const zh = renderLocalized(control, "zh-CN");
+  expect(zh.match(/type="checkbox"/g)).toHaveLength(3);
+  expect(zh).toContain("管理额度池");
+  expect(zh).toContain("高级设置");
+  expect(zh).not.toContain("清空限定");
+  expect(zh).not.toContain("指定模型");
+  const en = renderLocalized(control, "en-US");
+  expect(en).toContain("Manage quota pool");
+  expect(en).toContain("Advanced settings");
 });

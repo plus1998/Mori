@@ -50,7 +50,7 @@ test("ACP section is a core list without an enable checkbox", () => {
     createElement(DefaultAgentSettingsPanel, {
       defaultCoreKind: "claude",
       codexAvailable: true,
-      cursorAvailable: true,
+      grokAvailable: true,
       onChange: () => undefined,
     }),
     "zh-CN",
@@ -58,8 +58,8 @@ test("ACP section is a core list without an enable checkbox", () => {
 
   expect(markup).toContain("Harness");
   expect(markup).toContain("ACP");
-  expect(markup).not.toContain("目前仅 Cursor");
-  expect(markup).not.toContain("仅限 Cursor");
+  expect(markup).not.toContain("目前仅 Grok");
+  expect(markup).not.toContain("仅限 Grok");
   expect(markup).toContain("Grok");
   expect(markup).toContain("Grok 是 Agent 编程助手，能理解项目代码并协助编写与修改。");
   expect(markup).toContain("./agent-icons/grok.ico");
@@ -79,7 +79,7 @@ test("Antigravity has its own ACP selection and all five Harness versions are vi
     claude: "2.1.101",
     codex: "0.128.1",
     pi: "0.73.1",
-    cursor: "2026.08.11-e8db854",
+    grok: "2.0.21",
     antigravity: "1.5.20",
   };
   const markup = renderLocalized(createElement(DefaultAgentSettingsPanel, {
@@ -99,12 +99,12 @@ test("Antigravity has its own ACP selection and all five Harness versions are vi
   expect(markup).not.toContain("模型设置");
 });
 
-test("selecting Cursor as default shows account management without model settings", () => {
+test("selecting Grok as default shows account management without model settings", () => {
   const markup = renderLocalized(
     createElement(DefaultAgentSettingsPanel, {
       defaultCoreKind: "acp",
       codexAvailable: true,
-      cursorAvailable: true,
+      grokAvailable: true,
       onChange: () => undefined,
     }),
     "zh-CN",
@@ -114,7 +114,7 @@ test("selecting Cursor as default shows account management without model setting
   expect(markup).toContain("Grok 账号");
   expect(markup).toContain("default-agent-model-entry");
   expect(markup).not.toContain("<select");
-  expect(markup).not.toContain("default-agent-cursor-model");
+  expect(markup).not.toContain("default-agent-grok-model");
 });
 
 test("ACP row stays selectable while probe is running or last check failed", () => {
@@ -122,27 +122,27 @@ test("ACP row stays selectable while probe is running or last check failed", () 
     createElement(DefaultAgentSettingsPanel, {
       defaultCoreKind: "claude",
       codexAvailable: true,
-      cursorAvailable: false,
-      cursorProbeLoading: true,
-      cursorUnavailableReason: "Cursor ACP 探测失败，无法启用。",
+      grokAvailable: false,
+      grokProbeLoading: true,
+      grokUnavailableReason: "Grok ACP 探测失败，无法启用。",
       onChange: () => undefined,
     }),
     "zh-CN",
   );
   expect(probing).toContain("正在检测 Grok CLI…");
-  expect(probing).not.toContain("Cursor ACP 探测失败，无法启用。");
+  expect(probing).not.toContain("Grok ACP 探测失败，无法启用。");
   expect(probing).not.toMatch(/disabled="" name="default-agent" value="acp"/);
 
   const failed = renderLocalized(
     createElement(DefaultAgentSettingsPanel, {
       defaultCoreKind: "claude",
       codexAvailable: true,
-      cursorAvailable: false,
-      cursorUnavailableReason: "未找到 Cursor Agent CLI。",
+      grokAvailable: false,
+      grokUnavailableReason: "未找到 Grok Agent CLI。",
       onChange: () => undefined,
     }),
     "zh-CN",
   );
-  expect(failed).toContain("未找到 Cursor Agent CLI。");
+  expect(failed).toContain("未找到 Grok Agent CLI。");
   expect(failed).not.toMatch(/disabled="" name="default-agent" value="acp"/);
 });

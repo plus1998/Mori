@@ -3514,3 +3514,105 @@ test("async questions from an unmapped Codex thread flush once the mapping lands
   adapter.flushPendingEventsForThread("codex_unmapped_thread");
   expect(seen).toEqual([{ ecoThreadId: "thr_eco_after_map", itemId: "item_pending_q" }]);
 });
+
+test("maps Codex 0.180.0 item/mcpToolCall/progress, item/autoApprovalReview/*, and guardianWarning", () => {
+  const events = collectEvents((record) => {
+    const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
+    adapter.dispatch("item/started", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_180",
+      item: {
+        type: "mcpToolCall",
+        id: "item_mcp_task_1",
+        server: "build_srv",
+        tool: "run_job",
+        status: "inProgress",
+      },
+    });
+    adapter.dispatch("item/mcpToolCall/progress", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_180",
+      itemId: "item_mcp_task_1",
+      message: "Building target 3/5",
+    });
+    adapter.dispatch("item/autoApprovalReview/started", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_180",
+      startedAtMs: 1_700_000_000_000,
+      reviewId: "rev_1",
+      targetItemId: "item_cmd_1",
+      review: { status: "inProgress", riskLevel: null, userAuthorization: null, rationale: null },
+      action: { type: "command" },
+    });
+    adapter.dispatch("item/autoApprovalReview/completed", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_180",
+      startedAtMs: 1_700_000_000_000,
+      completedAtMs: 1_700_000_001_000,
+      reviewId: "rev_1",
+      targetItemId: "item_cmd_1",
+      decisionSource: "agent",
+      review: {
+        status: "denied",
+        riskLevel: "high",
+        userAuthorization: null,
+        rationale: "Writes outside workspace",
+      },
+      action: { type: "command" },
+    });
+    adapter.dispatch("guardianWarning", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_180",
+      message: "Auto-review degraded to manual approval",
+    });
+  });
+
+  const progress = events.find((e) => e.metadata?.codexMethod === "item/mcpToolCall/progress");
+  expect(progress).toMatchObject({
+    id: "tre:codex:tool:item_mcp_task_1:started",
+    eventType: "tool.started",
+    message: "Tool: mcp__build_srv__run_job · Building target 3/5",
+    metadata: {
+      tool: {
+        name: "mcp__build_srv__run_job",
+        detail: "Building target 3/5",
+        toolUseId: "item_mcp_task_1",
+        status: "started",
+        outputPreview: "Building target 3/5",
+      },
+    },
+  });
+
+  const reviewStarted = events.find((e) => e.metadata?.codexMethod === "item/autoApprovalReview/started");
+  expect(reviewStarted).toMatchObject({
+    id: "tre:codex:auto-review:rev_1",
+    eventType: "thread.status",
+    streamState: "streaming",
+    metadata: { reviewId: "rev_1", targetItemId: "item_cmd_1", reviewStatus: "inProgress" },
+  });
+
+  const reviewCompleted = events.find(
+    (e) => e.metadata?.codexMethod === "item/autoApprovalReview/completed",
+  );
+  expect(reviewCompleted).toMatchObject({
+    id: "tre:codex:auto-review:rev_1",
+    eventType: "thread.status",
+    streamState: "finalized",
+    message: "Codex 自动安全审查未通过：Writes outside workspace",
+    metadata: {
+      reviewId: "rev_1",
+      targetItemId: "item_cmd_1",
+      decisionSource: "agent",
+      reviewStatus: "denied",
+      riskLevel: "high",
+      rationale: "Writes outside workspace",
+    },
+  });
+
+  const warning = events.find((e) => e.metadata?.codexMethod === "guardianWarning");
+  expect(warning).toMatchObject({
+    eventType: "thread.status",
+    message: "Auto-review degraded to manual approval",
+    metadata: { liveType: "codex.guardian_warning" },
+  });
+});

@@ -20,12 +20,14 @@ import {
   previewThreadTitleFromStream,
   resolveFailedThreadTitle,
   resolvePendingThreadTitle,
+  resolveThreadTitlePrompt,
   resolveThreadTitleRoute,
   sanitizeThreadTitle,
   shouldReplaceAutoThreadTitle,
   summarizeThreadTitle,
   TITLE_PROMPT_MAX_CHARS,
 } from "../src/main/thread-title";
+import { composerReferenceToken } from "../src/shared/composer-references";
 
 const routes: AnthropicProxyRoute[] = [
   {
@@ -227,7 +229,7 @@ test("canRegenerateThreadTitle only allows an idle original title", () => {
   expect(canRegenerateThreadTitle("已命名会话", false)).toBe(false);
   expect(canRegenerateThreadTitle("新任务", true)).toBe(false);
   expect(canRegenerateThreadTitle("新任务", false, "acp", "antigravity")).toBe(false);
-  expect(canRegenerateThreadTitle("新任务", false, "acp", "cursor")).toBe(true);
+  expect(canRegenerateThreadTitle("新任务", false, "acp", "grok")).toBe(true);
   expect(canRegenerateThreadTitle("新任务", false, "claude")).toBe(true);
 });
 
@@ -389,4 +391,81 @@ test("summarizeThreadTitle uses native Chat Completions for a chat provider", as
   expect(bridgeBody?.model).toBe("qwen3.6-27b");
   expect(bridgeBody?.stream).toBe(false);
   expect(bridgeBody?.thinking).toBeUndefined();
+});
+
+test("resolveThreadTitlePrompt decodes @todo references using full stored text", () => {
+  const token = composerReferenceToken({
+    kind: "todo",
+    id: "todo-1",
+    label: "所有Harness都要支持定时消息",
+    detail: "/workspace/eco-coding",
+  });
+  const result = resolveThreadTitlePrompt(token, {
+    readTodo: (id) =>
+      id === "todo-1"
+        ? { text: "所有Harness都要支持定时消息，逻辑都是一样的，Mori去管理和触发而已" }
+        : undefined,
+  });
+  expect(result).toEqual({
+    text: "所有Harness都要支持定时消息，逻辑都是一样的，Mori去管理和触发而已",
+    hasTaskText: true,
+  });
+  expect(result.text).not.toContain("%");
+});
+
+test("resolveThreadTitlePrompt defers image-only @todo without extra user text", () => {
+  const token = composerReferenceToken({
+    kind: "todo",
+    id: "todo-image-only",
+    label: "待办",
+    detail: "/workspace/eco-coding",
+  });
+  expect(
+    resolveThreadTitlePrompt(`${token} `, {
+      readTodo: () => ({ text: "   " }),
+    }),
+  ).toEqual({ text: "", hasTaskText: false });
+  expect(
+    resolveThreadTitlePrompt(`${token} 帮我按截图修这个样式`, {
+      readTodo: () => ({ text: "" }),
+    }),
+  ).toEqual({ text: "帮我按截图修这个样式", hasTaskText: true });
+  expect(resolveThreadTitlePrompt(token)).toEqual({ text: "", hasTaskText: false });
+});
+
+test("resolveThreadTitlePrompt expands non-todo references and handles deleted todo labels", () => {
+  const todoToken = composerReferenceToken({
+    kind: "todo",
+    id: "todo-deleted",
+    label: "修复导出筛选",
+    detail: "/workspace/eco-coding",
+  });
+  expect(resolveThreadTitlePrompt(todoToken, { readTodo: () => undefined })).toEqual({
+    text: "修复导出筛选",
+    hasTaskText: true,
+  });
+
+  const conversationToken = composerReferenceToken({
+    kind: "conversation",
+    id: "thr_123",
+    label: "审查定制模板",
+    detail: "/workspace/h5_activity",
+  });
+  expect(resolveThreadTitlePrompt(`${conversationToken} 优化一下`)).toEqual({
+    text: "审查定制模板 优化一下",
+    hasTaskText: true,
+  });
+
+  const projectToken = composerReferenceToken({
+    kind: "project",
+    id: "/workspace/eco-coding",
+    label: "",
+    detail: "",
+  });
+  expect(resolveThreadTitlePrompt(`${projectToken} 检查构建`)).toEqual({
+    text: "/workspace/eco-coding 检查构建",
+    hasTaskText: true,
+  });
+
+  expect(resolveThreadTitlePrompt("   \n\t  ")).toEqual({ text: "", hasTaskText: false });
 });

@@ -269,7 +269,7 @@ const sampleRun = (status: MultiAgentsRun["status"] = "running"): MultiAgentsRun
   createdAt: "2026-12-09T00:00:00.000Z",
 });
 
-test("MultiAgentsRunPanel shows return-to-main entry and marks current task in member sessions", () => {
+test("MultiAgentsRunPanel renders horizontal canvas with home return trigger and current node highlight", () => {
   const memberHtml = renderLocalized(
     createElement(MultiAgentsRunPanel, {
       runs: [sampleRun("completed")],
@@ -280,12 +280,9 @@ test("MultiAgentsRunPanel shows return-to-main entry and marks current task in m
     "zh-CN",
   );
 
-  expect(memberHtml).toContain("multi-agents-open-main");
-  expect(memberHtml).toContain("返回主会话");
-  expect(memberHtml).toContain("订单日期优化主任务");
-  expect(memberHtml).toContain("当前会话");
-  expect(memberHtml).toContain("打开 Coder2 会话");
-  expect(memberHtml).not.toContain("打开 Coder1 会话");
+  expect(memberHtml).toContain("multi-agents-canvas-svg");
+  expect(memberHtml).toContain("返回主会话：订单日期优化主任务");
+  expect(memberHtml).toContain("is-current");
   expect(memberHtml).toContain("<details class=\"multi-agents-run\" open=\"\"");
 
   const mainHtml = renderLocalized(
@@ -298,10 +295,10 @@ test("MultiAgentsRunPanel shows return-to-main entry and marks current task in m
     "zh-CN",
   );
 
-  expect(mainHtml).not.toContain("multi-agents-open-main");
-  expect(mainHtml).not.toContain("当前会话");
-  expect(mainHtml).toContain("打开 Coder1 会话");
-  expect(mainHtml).toContain("打开 Coder2 会话");
+  expect(mainHtml).not.toContain("返回主会话");
+  expect(mainHtml).toContain("主会话 · 编排");
+  expect(mainHtml).toContain("Coder1");
+  expect(mainHtml).toContain("Coder2");
 });
 
 test("formatThreadFollowUpPreview summarizes queued host notifications instead of raw JSON", () => {
@@ -319,10 +316,11 @@ test("formatThreadFollowUpPreview summarizes queued host notifications instead o
   expect(preview).not.toContain("{");
 });
 
-test("accepted runs display succeeded member tasks as accepted instead of awaiting review", () => {
+test("accepted runs display succeeded member tasks as accepted and awaiting_user as awaiting_plan", () => {
   expect(resolveMultiAgentsTaskDisplayStatus("completed", "succeeded")).toBe("completed");
   expect(resolveMultiAgentsTaskDisplayStatus("awaiting_review", "succeeded")).toBe("succeeded");
   expect(resolveMultiAgentsTaskDisplayStatus("running", "succeeded")).toBe("succeeded");
+  expect(resolveMultiAgentsTaskDisplayStatus("running", "running", "awaiting_user")).toBe("awaiting_plan");
   expect(resolveMultiAgentsTaskDisplayStatus("completed", "failed")).toBe("failed");
 
   const completedRun = sampleRun("completed");
@@ -349,4 +347,36 @@ test("accepted runs display succeeded member tasks as accepted instead of awaiti
     "zh-CN",
   );
   expect(awaitingHtml).toContain("执行完成，待验收");
+
+  const approvalRun = sampleRun("running");
+  approvalRun.tasks[0]!.status = "running";
+  approvalRun.tasks[0]!.busyState = "awaiting_user";
+  const approvalHtml = renderLocalized(
+    createElement(MultiAgentsRunPanel, {
+      runs: [approvalRun],
+      currentThreadId: "thr_main",
+      onNavigate: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(approvalHtml).toContain("等待审批");
+  expect(approvalHtml).toContain('data-tone="warning"');
+});
+
+test("MultiAgentsRunPanel excludes superseded cancelled tasks from completed progress denominator and collapses them", () => {
+  const run = sampleRun("completed");
+  run.tasks[0]!.status = "succeeded";
+  run.tasks[1]!.status = "cancelled";
+  delete run.tasks[1]!.error;
+  const html = renderLocalized(
+    createElement(MultiAgentsRunPanel, {
+      runs: [run],
+      currentThreadId: "thr_main",
+      onNavigate: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(html).toContain("1 / 1 个任务执行完成");
+  expect(html).toContain("1/1");
+  expect(html).toContain("+1 已改派");
 });

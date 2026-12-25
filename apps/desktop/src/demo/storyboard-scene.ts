@@ -542,6 +542,7 @@ const displayState: DisplayControlState = {
   preventAutoLock: false,
   dimmed: false,
   brightnessAvailable: true,
+  powerControlAvailable: true,
   displays: [
     { id: 1, key: "internal-1", name: "内建显示器 1", internal: true, method: "backlight", status: "ready" },
     { id: 2, key: "external-1", name: "外接显示器 1", internal: false, method: "software", status: "ready" },
@@ -820,6 +821,29 @@ export function createStoryboardDemoScene() {
     },
     [IPC_CHANNELS.openAIAccountsGetWakeModel]: () => null,
     [IPC_CHANNELS.openAIAccountsSetWakeModel]: () => null,
+    [IPC_CHANNELS.openAIAccountsGetCodexDesktopSync]: () => ({
+      accountId: null,
+      authPath: "~/.codex/auth.json",
+    }),
+    [IPC_CHANNELS.openAIAccountsSetCodexDesktopAccount]: (payload) => {
+      const record = (payload ?? {}) as Record<string, unknown>;
+      const accountId = typeof record.accountId === "string" ? record.accountId : null;
+      const account = accountId ? accounts.find((row) => row.id === accountId) : undefined;
+      return {
+        accountId,
+        ...(account ? { accountName: account.name } : {}),
+        authPath: "~/.codex/auth.json",
+      };
+    },
+    [IPC_CHANNELS.openAIAccountsRestoreCodexDesktopBackup]: () => ({
+      accountId: null,
+      restoredBackup: true,
+      authPath: "~/.codex/auth.json",
+    }),
+    [IPC_CHANNELS.openAIAccountsRestartCodexDesktop]: () => ({
+      restarted: true,
+      wasRunning: true,
+    }),
     [IPC_CHANNELS.openAIAccountsWakeBatchesList]: () => wakeBatches,
     [IPC_CHANNELS.openAIAccountsWakeBatchesSave]: (payload) => {
       const record = (payload ?? {}) as Record<string, unknown>;
@@ -839,8 +863,17 @@ export function createStoryboardDemoScene() {
       if (change.control === "dimmed") {
         displayState.dimmed = change.enabled;
         displayState.displays = displayState.displays.map((monitor) =>
-          monitor.method ? { ...monitor, status: change.enabled ? "dimmed" : "ready" } : monitor,
+          monitor.status === "disabled" || !monitor.method ? monitor : { ...monitor, status: change.enabled ? "dimmed" : "ready" },
         );
+      }
+      if (change.control === "displayPower") {
+        const onlineCount = displayState.displays.filter((monitor) => monitor.status !== "disabled").length;
+        if (!change.enabled && onlineCount <= 1) return displayState;
+        displayState.displays = displayState.displays.map((monitor) => {
+          if (monitor.key !== change.displayKey) return monitor;
+          if (!change.enabled) return { ...monitor, status: "disabled" as const };
+          return { ...monitor, status: displayState.dimmed && monitor.method ? "dimmed" as const : "ready" as const };
+        });
       }
       return displayState;
     },

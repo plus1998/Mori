@@ -312,3 +312,36 @@ test("CodexAppServerClient preserves protocol errors from a server-request handl
     },
   ]);
 });
+
+test("CodexAppServerClient invokes onRequestId after writing the request and skips it on write failure", async () => {
+  const { stdin, stdout } = createMockTransport();
+  const client = new CodexAppServerClient(stdin, stdout);
+
+  const samplePromise = client.request(
+    "thread/sample",
+    { threadId: "thr_1" },
+    {
+      trackActivity: false,
+      onRequestId: (id) => {
+        void client.request("thread/sample/cancel", { requestId: id }, { trackActivity: false }).catch(() => undefined);
+      },
+    },
+  );
+
+  const written = await readWrittenMessages(stdin);
+  expect(written).toEqual([
+    { id: 1, method: "thread/sample", params: { threadId: "thr_1" } },
+    { id: 2, method: "thread/sample/cancel", params: { requestId: 1 } },
+  ]);
+
+  writeResponse(stdout, { id: 1, result: { text: null } });
+  writeResponse(stdout, { id: 2, result: {} });
+  await samplePromise;
+
+  client.close();
+  let seenId: unknown;
+  await expect(
+    client.request("thread/sample", { threadId: "thr_1" }, { onRequestId: (id) => { seenId = id; } }),
+  ).rejects.toThrow("stdin is not writable");
+  expect(seenId).toBeUndefined();
+});

@@ -1,3 +1,4 @@
+import { migrateGrokSchedules } from "./grok-migration";
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { ScheduleDefinition, ScheduleOccurrence, ScheduleOccurrenceStatus, SchedulingSnapshot } from "../shared/scheduling";
@@ -29,6 +30,7 @@ export class SchedulingStore {
       CREATE TABLE IF NOT EXISTS schedule_agent_wakeups (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS schedule_agent_wakeup_budget ON schedule_agent_wakeups(thread_id, created_at);
     `);
+    migrateGrokSchedules(this.db);
   }
 
   close(): void { this.db.close(); }

@@ -18,6 +18,7 @@ import {
   Lightbulb,
   ListTodo,
   Loader2,
+  Maximize2,
   MoreHorizontal,
   Square,
   SquareTerminal,
@@ -27,7 +28,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, type ReactNode, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pathToName } from "../shared/home-project";
 import { countEnabledMcpServers } from "../shared/composer-mcp";
@@ -44,8 +45,9 @@ import type {
   PiBashTask,
   ClaudeBackgroundTask,
   CodexBackgroundTerminal,
-  CursorAgentInfo,
-  CursorBuiltinSubagentType,
+  GrokAgentInfo,
+  GrokBuiltinSubagentType,
+  GitCommitRecord,
   GitSettingsSnapshot,
   GitWorkingTreeStatus,
   ImageGenerationArtifact,
@@ -73,12 +75,16 @@ import { ComposerAgentModelsCardBody } from "./ComposerAgentModels";
 import { ComposerIntegrationsCardBody } from "./ComposerIntegrations";
 import { ComposerMcpCardBody } from "./ComposerMcpServers";
 import { ComposerSkillsCardBody } from "./ComposerSkillsControl";
-import { CursorAgentsRosterCardBody } from "./CursorAgentsRosterCardBody";
+import { GrokAgentsRosterCardBody } from "./GrokAgentsRosterCardBody";
 import type { ComposerAgentModelLabel } from "./composer-agent-model-labels";
 import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtime-agent-display";
 import { type RuntimeAgentThemes, resolveSubagentRowThemeStyle } from "./runtime-agent-theme";
 import type { ThreadRunProjectionSubagentCard } from "./conversation-v2-projection-view";
 import { WorkspaceGitCommitGraph } from "./WorkspaceGitCommitGraph";
+
+const WorkspaceGitGraphModal = lazy(() =>
+  import("./WorkspaceGitGraphModal").then((module) => ({ default: module.WorkspaceGitGraphModal })),
+);
 import { WorkspaceProjectSubagents, type WorkspaceProjectSubagentsProps } from "./WorkspaceProjectSubagents";
 import { WorkspaceGitSection } from "./WorkspaceGitSection";
 import { persistCardExpanded, readCardExpanded } from "./workspace-floating-card-storage";
@@ -145,10 +151,10 @@ export interface WorkspaceFloatingCardsProps {
   projectSubagents?: WorkspaceProjectSubagentsProps;
   /** Agy reference roster is independent of the run cards and of file discovery. */
   showAntigravityBuiltinReference?: boolean;
-  /** ACP Cursor: read-only roster from `.cursor/agents` (no toggles). */
-  cursorAgentsRoster?: {
-    agents: readonly CursorAgentInfo[];
-    builtins: readonly CursorBuiltinSubagentType[];
+  /** ACP Grok: read-only roster from `.grok/agents` (no toggles). */
+  grokAgentsRoster?: {
+    agents: readonly GrokAgentInfo[];
+    builtins: readonly GrokBuiltinSubagentType[];
   };
   composerRuntimeConfig?: ThreadRuntimeConfig;
   subagentEnabled?: SubagentEnabledSettings;
@@ -854,7 +860,7 @@ export function WorkspaceFloatingCards({
   agentModelLabels = [],
   projectSubagents,
   showAntigravityBuiltinReference,
-  cursorAgentsRoster,
+  grokAgentsRoster,
   composerRuntimeConfig,
   subagentEnabled,
   canEditComposerConfig,
@@ -922,9 +928,17 @@ export function WorkspaceFloatingCards({
     Boolean(onOpenScriptsDialog || worktreeControl) ||
     gitStatus?.isGitRepository !== false;
   const [commitsRefreshKey, setCommitsRefreshKey] = useState(0);
+  const [gitGraphModalState, setGitGraphModalState] = useState<{
+    open: boolean;
+    selectedSha?: string;
+    initialCommits?: GitCommitRecord[];
+  }>({ open: false });
   const [gitActionsAnchor, setGitActionsAnchor] = useState<HTMLButtonElement | null>(null);
   const closeGitActions = useCallback(() => setGitActionsAnchor(null), []);
-  useEffect(() => setGitActionsAnchor(null), [workspacePath]);
+  useEffect(() => {
+    setGitActionsAnchor(null);
+    setGitGraphModalState({ open: false });
+  }, [workspacePath]);
   const showCommitGraph = Boolean(workspacePath && gitStatus?.isGitRepository && gitStatus.hasGitCommits);
   const branchLabel = gitStatus?.branch ?? "—";
   const enabledMcpCount = composerMcpSettings ? countEnabledMcpServers(composerMcpSettings) : 0;
@@ -937,9 +951,9 @@ export function WorkspaceFloatingCards({
     (skill) => composerSkillsEnabled?.[skill.settingsKey ?? skill.skillFilePath],
   ).length;
   const subagentLabels = agentModelLabels.filter((label) => !label.main);
-  const cursorAgentsCount =
-    (cursorAgentsRoster?.agents.length ?? 0) + (cursorAgentsRoster?.builtins.length ?? 0);
-  const showCursorAgentsRoster = Boolean(hasActiveThread && cursorAgentsRoster && cursorAgentsCount > 0);
+  const grokAgentsCount =
+    (grokAgentsRoster?.agents.length ?? 0) + (grokAgentsRoster?.builtins.length ?? 0);
+  const showGrokAgentsRoster = Boolean(hasActiveThread && grokAgentsRoster && grokAgentsCount > 0);
   const subagentSettings = composerRuntimeConfig?.subagentEnabled ?? subagentEnabled;
   const composerConfigEditableInWorkspace = Boolean(canEditComposerConfig);
   const enabledSubagents = subagentLabels.filter(
@@ -1371,7 +1385,7 @@ export function WorkspaceFloatingCards({
           >
             <WorkspaceProjectSubagents {...projectSubagents} />
           </WorkspacePanelSection>
-        ) : hasActiveThread && subagentLabels.length > 0 && !showCursorAgentsRoster ? (
+        ) : hasActiveThread && subagentLabels.length > 0 && !showGrokAgentsRoster ? (
           <WorkspacePanelSection
             id="workspace-agents"
             title={t("workspaceCards.orchestration")}
@@ -1409,22 +1423,22 @@ export function WorkspaceFloatingCards({
           </WorkspacePanelSection>
         ) : null}
 
-        {showCursorAgentsRoster && cursorAgentsRoster ? (
+        {showGrokAgentsRoster && grokAgentsRoster ? (
           <WorkspacePanelSection
-            id="workspace-cursor-agents"
+            id="workspace-grok-agents"
             title={t("workspaceCards.orchestration")}
-            defaultExpanded={defaultConfigSectionExpanded(cursorAgentsCount)}
+            defaultExpanded={defaultConfigSectionExpanded(grokAgentsCount)}
             summary={
               <>
                 <Users size={14} aria-hidden />
-                <span>{cursorAgentsCount}</span>
+                <span>{grokAgentsCount}</span>
               </>
             }
             maxBodyHeight={320}
           >
-            <CursorAgentsRosterCardBody
-              agents={cursorAgentsRoster.agents}
-              builtins={cursorAgentsRoster.builtins}
+            <GrokAgentsRosterCardBody
+              agents={grokAgentsRoster.agents}
+              builtins={grokAgentsRoster.builtins}
             />
           </WorkspacePanelSection>
         ) : null}
@@ -1509,25 +1523,64 @@ export function WorkspaceFloatingCards({
         ) : null}
 
         {showCommitGraph && workspacePath ? (
-          <WorkspacePanelSection
-            id="workspace-git-graph"
-            title={t("workspaceCards.gitGraph")}
-            defaultExpanded={false}
-            persistExpanded={false}
-            summary={
-              <>
-                <GitGraph size={14} aria-hidden />
-                <span className="floating-workspace-card-bubble-detail">{branchLabel}</span>
-              </>
-            }
-            maxBodyHeight={300}
-          >
-            <WorkspaceGitCommitGraph
-              workspacePath={workspacePath}
-              refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
-              embedded
-            />
-          </WorkspacePanelSection>
+          <>
+            <WorkspacePanelSection
+              id="workspace-git-graph"
+              title={t("workspaceCards.gitGraph")}
+              defaultExpanded={false}
+              persistExpanded={false}
+              summary={
+                <>
+                  <GitGraph size={14} aria-hidden />
+                  <span className="floating-workspace-card-bubble-detail">{branchLabel}</span>
+                  <button
+                    type="button"
+                    className="git-graph-expand-btn"
+                    title={t("workspaceGit.expandGraph")}
+                    aria-label={t("workspaceGit.expandGraph")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setGitGraphModalState({ open: true });
+                    }}
+                  >
+                    <Maximize2 size={12.5} aria-hidden />
+                  </button>
+                </>
+              }
+              maxBodyHeight={300}
+            >
+              <WorkspaceGitCommitGraph
+                workspacePath={workspacePath}
+                {...(workspaceLabel !== undefined && { workspaceLabel })}
+                refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
+                embedded
+                onOpenExpandedModal={(options) =>
+                  setGitGraphModalState({
+                    open: true,
+                    ...(options?.selectedSha !== undefined && { selectedSha: options.selectedSha }),
+                    ...(options?.initialCommits !== undefined && { initialCommits: options.initialCommits }),
+                  })
+                }
+              />
+            </WorkspacePanelSection>
+            {gitGraphModalState.open ? (
+              <Suspense fallback={null}>
+                <WorkspaceGitGraphModal
+                  open={gitGraphModalState.open}
+                  workspacePath={workspacePath}
+                  workspaceLabel={projectLabel}
+                  refreshToken={`${commitsRefreshKey}:${gitStatus?.branch ?? ""}`}
+                  {...(gitGraphModalState.initialCommits !== undefined && {
+                    initialCommits: gitGraphModalState.initialCommits,
+                  })}
+                  {...(gitGraphModalState.selectedSha !== undefined && {
+                    initialSelectedSha: gitGraphModalState.selectedSha,
+                  })}
+                  onClose={() => setGitGraphModalState({ open: false })}
+                />
+              </Suspense>
+            ) : null}
+          </>
         ) : null}
       </div>
     </section>

@@ -137,8 +137,8 @@ for (const core of ["claude", "codex", "pi"]) {
   });
 }
 
-test("Cursor ACP guidance retains its explicit cancel/resume path", async () => {
-  for (const agentId of [undefined, "cursor"]) {
+test("Grok ACP guidance retains its explicit cancel/resume path", async () => {
+  for (const agentId of [undefined, "grok"]) {
     const push = mock(async () => queued);
     const wait = mock(() => {});
     const interrupt = mock(async () => queued);

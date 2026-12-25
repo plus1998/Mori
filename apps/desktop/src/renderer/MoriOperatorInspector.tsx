@@ -368,7 +368,9 @@ interface ProjectEditorDraft {
   defaultModelId: string;
   defaultAccountId: string;
   defaultAntigravityAccountId: string;
-  defaultCursorAccountId: string;
+  defaultGrokAccountId: string;
+  defaultDispatchMode: "recommended" | "manual" | "";
+  defaultRecommendedAccounts: import("../shared/recommended-accounts").RecommendedAccountPolicy | null;
   defaultBashReviewMode: BashReviewMode | "";
   boundChatIdsText: string;
   useWorktreeForIm: boolean;
@@ -387,7 +389,9 @@ function toProjectDraft(project: OperatorProjectView): ProjectEditorDraft {
     defaultModelId: project.defaultModelId ?? "",
     defaultAccountId: project.defaultAccountId ?? "",
     defaultAntigravityAccountId: project.defaultAntigravityAccountId ?? "",
-    defaultCursorAccountId: project.defaultCursorAccountId ?? "",
+    defaultGrokAccountId: project.defaultGrokAccountId ?? "",
+    defaultDispatchMode: project.defaultDispatchMode ?? "",
+    defaultRecommendedAccounts: project.defaultRecommendedAccounts ?? null,
     defaultBashReviewMode: project.defaultBashReviewMode ?? "",
     boundChatIdsText: project.boundChatIds.join(", "),
     useWorktreeForIm: project.useWorktreeForIm,
@@ -724,7 +728,9 @@ export function MoriOperatorInspector({
         defaultModelId: projectDraft.defaultModelId.trim() || null,
         defaultAccountId: projectDraft.defaultAccountId.trim() || null,
         defaultAntigravityAccountId: projectDraft.defaultAntigravityAccountId.trim() || null,
-        defaultCursorAccountId: projectDraft.defaultCursorAccountId.trim() || null,
+        defaultGrokAccountId: projectDraft.defaultGrokAccountId.trim() || null,
+        defaultDispatchMode: projectDraft.defaultDispatchMode || null,
+        defaultRecommendedAccounts: projectDraft.defaultRecommendedAccounts,
         defaultBashReviewMode: projectDraft.defaultBashReviewMode || null,
         boundChatIds: splitCommaList(projectDraft.boundChatIdsText),
         useWorktreeForIm: projectDraft.useWorktreeForIm,
@@ -997,6 +1003,10 @@ export function MoriOperatorInspector({
           assistantSnapshot={effectiveAssistantSnapshot}
           readiness={readiness}
           initialStep={wizardInitialStep}
+          onOpenKnowledge={() => {
+            setTab("knowledge");
+            closeWizard();
+          }}
           onReloadAll={reloadAll}
           onClose={closeWizard}
           onOpenModelProviders={onOpenModelProviders}
@@ -1515,6 +1525,7 @@ export function MoriOperatorInspector({
 
         {tab === "knowledge" && snapshot ? (
           <MoriOperatorKnowledgeTab
+            onOpenFeishuSettings={onOpenFeishuSettings}
             onOpenMemory={() => setTab("memory")}
             assistantId={assistantId}
             assistantKind={isPersonal ? "personal" : "work"}

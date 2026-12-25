@@ -7,13 +7,22 @@ import {
 
 type NotificationWindow = Pick<BrowserWindow, "isDestroyed" | "isVisible" | "isMinimized" | "isFocused">;
 
+export interface DesktopNotificationPolicyOptions {
+  /** Multi-Agents sub-conversations are coordinated by the main process and source conversation. */
+  isMultiAgentsSubThread?: boolean;
+}
+
 export function evaluateDesktopNotificationPolicy(
   kind: DesktopNotificationKind,
   threadSelected: boolean,
   supported: boolean,
   settings: NotificationSettingsSnapshot,
   window: NotificationWindow | undefined,
-): { ok: true } | { ok: false; reason: "unsupported" | "preference_disabled" } {
+  options?: DesktopNotificationPolicyOptions,
+): { ok: true } | { ok: false; reason: "unsupported" | "preference_disabled" | "multi_agents_sub_thread" } {
+  if (options?.isMultiAgentsSubThread) {
+    return { ok: false, reason: "multi_agents_sub_thread" };
+  }
   if (!supported) {
     return { ok: false, reason: "unsupported" };
   }

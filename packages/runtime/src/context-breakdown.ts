@@ -161,15 +161,58 @@ function shouldIgnoreUnknownLabel(label: string): boolean {
   return CONTEXT_TOTAL_LABEL_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
-function shouldSkipSdkCategory(name: string, tokens: number, limit: number, isDeferred?: boolean): boolean {
-  if (tokens <= 0 || !name.trim()) {
+/** Stable category ids emitted by Claude Agent SDK 0.3.357+ `/context` and `getContextUsage()`. */
+const SDK_CATEGORY_ID_TO_SEGMENT: Readonly<Record<string, ContextSegmentKey>> = {
+  system_prompt: "systemPrompt",
+  system_tools: "toolDefinitions",
+  mcp_tools: "mcp",
+  mcp_instructions: "mcp",
+  custom_agents: "subagentDefinitions",
+  memory_files: "rules",
+  skills: "skills",
+  messages: "conversation",
+};
+
+const SDK_SKIPPED_CATEGORY_IDS = new Set([
+  "free_space",
+  "autocompact_buffer",
+  "compact_buffer",
+  "mcp_tools_deferred",
+  "system_tools_deferred",
+]);
+
+function resolveSegmentKeyFromSdkCategoryId(id: unknown): ContextSegmentKey | null {
+  if (typeof id !== "string") {
+    return null;
+  }
+  return SDK_CATEGORY_ID_TO_SEGMENT[id.trim()] ?? null;
+}
+
+function shouldSkipSdkCategory(
+  name: string,
+  tokens: number,
+  limit: number,
+  options?: { id?: unknown; kind?: unknown; isDeferred?: boolean },
+): boolean {
+  if (tokens <= 0) {
     return true;
   }
-  if (isDeferred) {
+  if (options?.isDeferred) {
     return true;
   }
-  if (shouldIgnoreUnknownLabel(name) || /^free\s*space$/i.test(name.trim())) {
+  if (options?.kind === "free" || options?.kind === "buffer" || options?.kind === "deferred") {
     return true;
+  }
+  if (typeof options?.id === "string" && SDK_SKIPPED_CATEGORY_IDS.has(options.id.trim())) {
+    return true;
+  }
+  if (!resolveSegmentKeyFromSdkCategoryId(options?.id)) {
+    if (!name.trim()) {
+      return true;
+    }
+    if (shouldIgnoreUnknownLabel(name) || /^free\s*space$/i.test(name.trim())) {
+      return true;
+    }
   }
   // SDK may report template/deferred sizes larger than the live context window.
   if (tokens > limit) {
@@ -462,11 +505,15 @@ export function parseSdkGetContextUsageBreakdown(payload: unknown): SdkContextUs
   }
 
   const segmentTotals = new Map<ContextSegmentKey, number>();
-  const addCategory = (name: string, tokens: number, isDeferred?: boolean) => {
-    if (shouldSkipSdkCategory(name, tokens, limit, isDeferred)) {
+  const addCategory = (
+    name: string,
+    tokens: number,
+    options?: { id?: unknown; kind?: unknown; isDeferred?: boolean },
+  ) => {
+    if (shouldSkipSdkCategory(name, tokens, limit, options)) {
       return;
     }
-    const key = resolveSegmentKey(name) ?? "unattributed";
+    const key = resolveSegmentKeyFromSdkCategoryId(options?.id) ?? resolveSegmentKey(name) ?? "unattributed";
     segmentTotals.set(key, (segmentTotals.get(key) ?? 0) + tokens);
   };
 
@@ -477,8 +524,11 @@ export function parseSdkGetContextUsageBreakdown(payload: unknown): SdkContextUs
       }
       const name = typeof entry.name === "string" ? entry.name : "";
       const tokens = typeof entry.tokens === "number" ? entry.tokens : 0;
-      const isDeferred = entry.isDeferred === true;
-      addCategory(name, tokens, isDeferred);
+      addCategory(name, tokens, {
+        id: entry.id,
+        kind: entry.kind,
+        isDeferred: entry.isDeferred === true,
+      });
     }
   }
 

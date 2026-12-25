@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { ThreadPendingFollowUp } from "../src/shared/ipc";
-import type { ThreadStatus } from "../src/shared/ipc";
+import type { ThreadPendingFollowUp, ThreadStatus } from "../src/shared/ipc";
+import { parseSessionMessageEnvelope } from "../src/shared/session-messaging";
 import {
   abandonedFollowUpsForConversationMessage,
   buildThreadFollowUpDisplayPrompt,
@@ -9,6 +9,7 @@ import {
   collectThreadFollowUpAttachments,
   isAbandonedThreadFollowUp,
   isFollowUpMidTurnResultDelivered,
+  selectThreadFollowUpDrainTarget,
   shouldAutoPauseFollowUpQueue,
   shouldBlockThreadFollowUpDrain,
   shouldDrainThreadFollowUps,
@@ -351,4 +352,81 @@ test("image-only follow-ups keep their attachments and empty text when delivered
   expect(buildThreadFollowUpDisplayPrompt(messages)).toBe("");
   expect(buildThreadFollowUpDrainPrompt(messages)).toBe("");
   expect(collectThreadFollowUpAttachments(messages)).toEqual(attachments);
+});
+
+test("selectThreadFollowUpDrainTarget batches consecutive queued session messages up to limits and stops at user messages", () => {
+  const msg = (id: string, body: string) =>
+    `<mori_session_message id="smsg_${id}" from="thr_${id}" from_title="Worker ${id}" delivery="queue" sent_at="2026-12-25T06:40:00Z">\n${body}\n</mori_session_message>`;
+
+  const queue = [
+    followUp("s1", { status: "queued", deliveryMode: "queued", prompt: msg("1", "完成模块 A") }),
+    followUp("s2", { status: "queued", deliveryMode: "queued", prompt: msg("2", "完成模块 B") }),
+    followUp("s3", { status: "queued", deliveryMode: "queued", prompt: msg("3", "完成模块 C") }),
+    followUp("u1", { status: "queued", deliveryMode: "queued", prompt: "用户手动补充指令" }),
+    followUp("s4", { status: "queued", deliveryMode: "queued", prompt: msg("4", "完成模块 D") }),
+  ];
+
+  // Batches s1..s3, stops before ordinary user message u1
+  const targetAll = selectThreadFollowUpDrainTarget({
+    followUps: queue,
+    forceEscalatedDrain: false,
+    isAsyncClarificationAnswer: () => false,
+  });
+  expect(targetAll.followUpIds).toEqual(["s1", "s2", "s3"]);
+
+  // Respects item cap
+  const targetMaxItems = selectThreadFollowUpDrainTarget({
+    followUps: queue,
+    forceEscalatedDrain: false,
+    isAsyncClarificationAnswer: () => false,
+    sessionBatchMaxItems: 2,
+  });
+  expect(targetMaxItems.followUpIds).toEqual(["s1", "s2"]);
+
+  // Respects character budget cap
+  const targetMaxChars = selectThreadFollowUpDrainTarget({
+    followUps: queue,
+    forceEscalatedDrain: false,
+    isAsyncClarificationAnswer: () => false,
+    sessionBatchMaxChars: queue[0]!.prompt.length + queue[1]!.prompt.length,
+  });
+  expect(targetMaxChars.followUpIds).toEqual(["s1", "s2"]);
+
+  // Ordinary user message at head does not batch following session messages
+  const userFirst = selectThreadFollowUpDrainTarget({
+    followUps: [queue[3]!, queue[4]!],
+    forceEscalatedDrain: false,
+    isAsyncClarificationAnswer: () => false,
+  });
+  expect(userFirst.followUpIds).toBeUndefined();
+});
+
+test("buildThreadFollowUpDrainPrompt combines multiple delivered session messages including nested batches cleanly", () => {
+  const preBatched = [
+    '<mori_session_message_batch id="sbatch_prev" count="2">',
+    '<mori_session_message id="smsg_1" from="thr_1" from_title="W1" delivery="steer" sent_at="2026-12-25T06:40:00Z">',
+    "第一条",
+    "</mori_session_message>",
+    "",
+    '<mori_session_message id="smsg_2" from="thr_2" from_title="W2" delivery="steer" sent_at="2026-12-25T06:40:01Z">',
+    "第二条",
+    "</mori_session_message>",
+    "</mori_session_message_batch>",
+  ].join("\n");
+  const single =
+    '<mori_session_message id="smsg_3" from="thr_3" from_title="W3" delivery="queue" sent_at="2026-12-25T06:40:02Z">\n第三条\n</mori_session_message>';
+
+  const delivered = [
+    followUp("d1", { prompt: preBatched }),
+    followUp("d2", { prompt: single }),
+  ];
+  const drainPrompt = buildThreadFollowUpDrainPrompt(delivered);
+  const displayPrompt = buildThreadFollowUpDisplayPrompt(delivered);
+  expect(drainPrompt).toBe(displayPrompt);
+  expect(drainPrompt).toContain('count="3"');
+
+  const parsed = parseSessionMessageEnvelope(drainPrompt);
+  expect(parsed).toBeDefined();
+  expect(parsed?.items).toHaveLength(3);
+  expect(parsed?.items.map((item) => item.body)).toEqual(["第一条", "第二条", "第三条"]);
 });

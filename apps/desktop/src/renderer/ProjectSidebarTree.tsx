@@ -30,7 +30,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ThreadSummary } from "../shared/ipc";
 import type { MultiAgentsSnapshot } from "../shared/multi-agents";
-import { resolveMultiAgentsTaskDisplayStatus } from "../shared/multi-agents";
+import { resolveMultiAgentsTaskDisplayStatus, summarizeMultiAgentsTasks } from "../shared/multi-agents";
 import { groupSidebarThreads } from "./multi-agents-sidebar";
 import type { AppLocale } from "../shared/locale";
 import type { PlanExecutionStatus } from "../shared/plan-execution";
@@ -641,7 +641,7 @@ function ProjectSidebarTreeView({
                 const multiRun = multiAgentsSnapshot?.runs.find(run => run.sourceThreadId === thread.id);
                 const memberEntry = multiAgentsSnapshot?.runs
                   .flatMap(run => run.tasks.map(task => ({ run, task })))
-                  .find(({ task }) => task.threadId === thread.id);
+                  .find(({ run, task }) => task.threadId === thread.id && run.sourceThreadId !== thread.id);
                 const memberTaskStatus = memberEntry
                   ? resolveMultiAgentsTaskDisplayStatus(memberEntry.run.status, memberEntry.task.status)
                   : undefined;
@@ -655,7 +655,7 @@ function ProjectSidebarTreeView({
                 });
                 const executionError = execution?.error
                   ? t("planExecution.loadFailed", { detail: execution.error }) : undefined;
-                const isThreadUnread = unreadThreadIds.has(thread.id);
+                const isThreadUnread = !memberEntry && unreadThreadIds.has(thread.id);
                 const hasThreadStatusIndicator =
                   isThreadAwaitingApproval ||
                   isThreadBusy ||
@@ -698,7 +698,19 @@ function ProjectSidebarTreeView({
                     >
                       <span className="chat-item-title-row">
                         <OverflowFadeText className="chat-item-title">{thread.title}</OverflowFadeText>
-                        {childCount > 0 ? <span className="multi-agents-group-progress" title={multiRun ? t(`multiAgents.status.${multiRun.status}`) : "关联的计划执行会话"}>{multiRun ? `${multiRun.tasks.filter(task => task.status === "succeeded").length}/${multiRun.tasks.length} · ${t(`multiAgents.status.${multiRun.status}`)}${multiRun.tasks.some(task => task.error || task.status === "failed" || task.status === "blocked") ? " · 需处理" : ""}` : `${childCount} 个执行会话`}</span> : memberTaskStatus ? <span className="multi-agents-group-progress">{t(`multiAgents.status.${memberTaskStatus}`)}</span> : null}
+                        {childCount > 0 ? (() => {
+                          const multiSummary = multiRun ? summarizeMultiAgentsTasks(multiRun) : undefined;
+                          return (
+                            <span
+                              className="multi-agents-group-progress"
+                              title={multiRun ? t(`multiAgents.status.${multiRun.status}`) : "关联的计划执行会话"}
+                            >
+                              {multiRun && multiSummary
+                                ? `${multiSummary.completed}/${multiSummary.total} · ${t(`multiAgents.status.${multiRun.status}`)}${multiSummary.needsAttention ? " · 需处理" : ""}`
+                                : `${childCount} 个执行会话`}
+                            </span>
+                          );
+                        })() : memberTaskStatus ? <span className="multi-agents-group-progress">{t(`multiAgents.status.${memberTaskStatus}`)}</span> : null}
                         {draftThreadIds?.has(thread.id) ? (
                           <span className="chat-item-draft" title={t("projectTree.draftHint")}>
                             {t("projectTree.draft")}

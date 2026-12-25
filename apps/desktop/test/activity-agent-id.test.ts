@@ -8,7 +8,7 @@ import {
 import type { SubagentMetricsPersistenceStore } from "../src/main/subagent-metrics-persistence";
 import { SubagentMetricsRegistry } from "../src/main/subagent-metrics-registry";
 
-test("shouldOmitAcpRootActivityAgentId drops Cursor ACP per-run UUIDs", () => {
+test("shouldOmitAcpRootActivityAgentId drops Grok ACP per-run UUIDs", () => {
   expect(
     shouldOmitAcpRootActivityAgentId({
       coreKind: "acp",

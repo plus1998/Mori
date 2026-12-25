@@ -17,10 +17,29 @@ import {
   DEFAULT_GROUP_PEER_COLLABORATION,
   PERSONAL_ASSISTANT_ID,
 } from "./mori-assistants";
+import {
+  type AccountSelectionMode,
+  cloneRecommendedAccountPolicy,
+  DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
+  type RecommendedAccountPolicy,
+} from "./recommended-accounts";
 import { MORI_BROWSER_SCOPE_ID } from "./browser";
 
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
+
+export type MoriAssistantNoticeKind = "completion" | "approval" | "question" | "reminder";
+
+export interface MoriAssistantNotice {
+  id: number;
+  kind: MoriAssistantNoticeKind;
+  title: string;
+  body: string;
+  threadId: string;
+  pending: number;
+  attentionId?: string;
+  revision?: string;
+}
 
 export interface MoriAssistantSettings {
   agent: import("./assistant-subtask").AssistantAgent;
@@ -29,9 +48,11 @@ export interface MoriAssistantSettings {
   subtaskLimit: number;
   subtaskProfiles: import("./assistant-subtask").WorkerProfile[];
   defaultSubtaskProfile: string;
-  cursorAccountId: string;
-  cursorVersion: string;
-  cursorModel: string;
+  accountMode: AccountSelectionMode;
+  recommendedAccounts: RecommendedAccountPolicy;
+  grokAccountId: string;
+  grokVersion: string;
+  grokModel: string;
   agyAccountId: string;
   agyGeneration: string;
   agyModel: string;
@@ -240,6 +261,7 @@ export const MORI_ASSISTANT_CHANNELS = {
   petLook: "mori-assistant:pet-look",
   petPaused: "mori-assistant:pet-paused",
   petReaction: "mori-assistant:pet-reaction",
+  petReactionClear: "mori-assistant:pet-reaction-clear",
   petHitMap: "mori-assistant:pet-hit-map",
   petDragging: "mori-assistant:pet-dragging",
   vaultList: "mori-assistant:vault-list",
@@ -255,9 +277,11 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   subtaskLimit: 3,
   subtaskProfiles: [],
   defaultSubtaskProfile: "",
-  cursorAccountId: "",
-  cursorVersion: "",
-  cursorModel: "",
+  accountMode: "recommended",
+  recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
+  grokAccountId: "",
+  grokVersion: "",
+  grokModel: "",
   agyAccountId: "",
   agyGeneration: "",
   agyModel: "",
@@ -325,6 +349,7 @@ export function createDefaultWorkAssistantSettings(overrides?: {
     ...(overrides?.providerId !== undefined ? { providerId: overrides.providerId } : {}),
     ...(overrides?.model ? { model: overrides.model } : {}),
     ...(overrides?.reasoningEffort ? { reasoningEffort: overrides.reasoningEffort } : {}),
+    recommendedAccounts: cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY),
     accountIds: [],
     mcpServerIds: [],
     mcpApprovalModes: {},

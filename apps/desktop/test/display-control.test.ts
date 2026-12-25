@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DisplayControl } from "../src/main/display-control";
 import { displayLevelsAreMinimum, type DisplayInfo, type DisplayLevels } from "../src/main/display-native";
 
@@ -473,3 +476,217 @@ for (const platform of ["darwin", "win32"] as const) {
     });
   });
 }
+
+function createPowerFixture(initial: Monitor[], platform: NodeJS.Platform = "darwin", disabledStorePath?: string) {
+  let monitors = [...initial];
+  const removed = new Map<number, Monitor>();
+  const controller = new DisplayControl(
+    platform,
+    () => ({ refresh() {}, release() {} }),
+    () => ({
+      displays: () => monitors.map(({ id, key, name, internal }) => ({ id, key, name, internal })),
+      get: (id: number) => {
+        const d = monitors.find((m) => m.id === id) ?? removed.get(id);
+        if (!d) throw new Error(`display ${id} unavailable`);
+        return clone(d.levels);
+      },
+      set(id: number, value: DisplayLevels) {
+        const d = monitors.find((m) => m.id === id) ?? removed.get(id);
+        if (!d) throw new Error(`display ${id} unavailable`);
+        d.levels = clone(value);
+      },
+      async setDisplayEnabled(id: number, enabled: boolean) {
+        if (!enabled) {
+          const idx = monitors.findIndex((m) => m.id === id);
+          if (idx === -1) throw new Error(`display ${id} not online`);
+          removed.set(id, monitors[idx]!); monitors.splice(idx, 1);
+        } else {
+          const d = removed.get(id);
+          if (!d) throw new Error(`display ${id} not disabled`);
+          removed.delete(id); monitors.push(d);
+        }
+      },
+      isDisplayOnline: (id: number) => monitors.some((m) => m.id === id),
+    }),
+    { register() {}, unregister() {} },
+    disabledStorePath,
+  );
+  return { controller, setMonitors: (next: Monitor[]) => { monitors = next; } };
+}
+
+describe("per-display power control", () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    test(`${platform} disables and re-enables a single display`, async () => {
+      const f = createPowerFixture([monitor(1), monitor(2)], platform);
+      try {
+        let state = await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+        expect(state.powerControlAvailable).toBe(true);
+        expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("disabled");
+        state = await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: true });
+        expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("ready");
+      } finally { await f.controller.dispose(); }
+    });
+  }
+
+  test("last display cannot be disabled", async () => {
+    const single = createPowerFixture([monitor(1)]);
+    await expect(single.controller.set({ control: "displayPower", displayKey: "uuid-1", enabled: false })).rejects.toThrow("At least one display must remain enabled");
+    await single.controller.dispose();
+    const f = createPowerFixture([monitor(1), monitor(2)]);
+    await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+    await expect(f.controller.set({ control: "displayPower", displayKey: "uuid-1", enabled: false })).rejects.toThrow("At least one display must remain enabled");
+    await f.controller.dispose();
+  });
+
+  test("power control unavailable when native API omits setDisplayEnabled", async () => {
+    const f = createFixture({}, [monitor(1)], "win32");
+    expect((await f.controller.getState()).powerControlAvailable).toBe(false);
+    await expect(f.controller.set({ control: "displayPower", displayKey: "uuid-1", enabled: false })).rejects.toThrow("not supported");
+    await f.controller.dispose();
+  });
+
+  test("re-enable after restart passes persisted display key to native API", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "display-control-win-"));
+    const store = join(dir, "disabled-displays.json");
+    const calls: Array<{ id: number; enabled: boolean; key?: string }> = [];
+    const d1 = { ...monitor(1), key: "wmi:DISPLAY\\INTERNAL_0" };
+    const d2 = { ...monitor(2), key: "ddc:\\\\?\\DISPLAY#EXT#1#{guid}:0" };
+    let online: Monitor[] = [d1, d2];
+    const makeController = () =>
+      new DisplayControl(
+        "win32",
+        () => ({ refresh() {}, release() {} }),
+        () => ({
+          displays: () => online.map(({ id, key, name, internal }) => ({ id, key, name, internal })),
+          get: (id: number) => clone(online.find((m) => m.id === id)!.levels),
+          set(id: number, value: DisplayLevels) { online.find((m) => m.id === id)!.levels = clone(value); },
+          async setDisplayEnabled(id: number, enabled: boolean, key?: string) {
+            calls.push({ id, enabled, key });
+            if (!enabled) online = online.filter((m) => m.key !== key);
+            else if (key === d2.key) online = [d1, d2];
+          },
+        }),
+        { register() {}, unregister() {} },
+        store,
+      );
+    try {
+      const first = makeController();
+      await first.set({ control: "displayPower", displayKey: d2.key, enabled: false });
+      // Simulate process crash/restart without dispose: new controller reads persisted store.
+      const restarted = makeController();
+      const state = await restarted.set({ control: "displayPower", displayKey: d2.key, enabled: true });
+      expect(state.displays.find((d) => d.key === d2.key)?.status).toBe("ready");
+      expect(calls).toEqual([
+        { id: 2, enabled: false, key: d2.key },
+        { id: 2, enabled: true, key: d2.key },
+      ]);
+      await restarted.dispose();
+      await first.dispose().catch(() => {});
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("dimming then disabling keeps dimmed and restores brightness on re-enable", async () => {
+    const d1 = monitor(1), d2 = monitor(2);
+    const f = createPowerFixture([d1, d2]);
+    try {
+      await f.controller.set({ control: "dimmed", enabled: true });
+      let state = await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+      expect(state.dimmed).toBe(true); expect(state.pendingRestores).toBe(0);
+      state = await f.controller.set({ control: "dimmed", enabled: false });
+      expect(d1.levels).toEqual({ method: "backlight", value: 0.7 });
+      expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("disabled");
+      expect(state.pendingRestores).toBe(0);
+      // Re-enabling dimming while a previously dimmed display is disabled must not be blocked.
+      state = await f.controller.set({ control: "dimmed", enabled: true });
+      expect(state.dimmed).toBe(true);
+      state = await f.controller.set({ control: "dimmed", enabled: false });
+      expect(d1.levels).toEqual({ method: "backlight", value: 0.7 });
+      state = await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: true });
+      expect(d2.levels).toEqual({ method: "backlight", value: 0.7 });
+      expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("ready");
+    } finally { await f.controller.dispose(); }
+  });
+
+  test("disabling then dimming keeps disabled display dimmed on re-enable", async () => {
+    const d1 = monitor(1), d2 = monitor(2);
+    const f = createPowerFixture([d1, d2]);
+    try {
+      await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+      let state = await f.controller.set({ control: "dimmed", enabled: true });
+      expect(state.dimmed).toBe(true);
+      expect(state.displays.find((d) => d.key === "uuid-1")?.status).toBe("dimmed");
+      expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("disabled");
+      state = await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: true });
+      expect(displayLevelsAreMinimum(d2.levels)).toBe(true);
+      expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("dimmed");
+    } finally { await f.controller.dispose(); }
+  });
+
+  test("external reappearance clears disabled state", async () => {
+    const d1 = monitor(1), d2 = monitor(2);
+    const f = createPowerFixture([d1, d2]);
+    try {
+      await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+      f.setMonitors([d1, d2]);
+      const state = await f.controller.getState();
+      expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("ready");
+    } finally { await f.controller.dispose(); }
+  });
+
+  test("restoreAll and dispose re-enable disabled displays", async () => {
+    const f1 = createPowerFixture([monitor(1), monitor(2)]);
+    await f1.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+    let state = await f1.controller.restoreAll();
+    expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("ready");
+    await f1.controller.dispose();
+    const f2 = createPowerFixture([monitor(1), monitor(2)]);
+    await f2.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+    let restoredOnDispose = false;
+    const d1 = monitor(1), d2 = monitor(2);
+    let online = [d1, d2];
+    const f3 = new DisplayControl(
+      "darwin",
+      () => ({ refresh() {}, release() {} }),
+      () => ({
+        displays: () => online.map(({ id, key, name, internal }) => ({ id, key, name, internal })),
+        get: (id: number) => clone(online.find((m) => m.id === id)!.levels),
+        set(id: number, value: DisplayLevels) { online.find((m) => m.id === id)!.levels = clone(value); },
+        async setDisplayEnabled(id: number, enabled: boolean) {
+          if (!enabled) online = online.filter((m) => m.id !== id);
+          else {
+            online = [d1, d2];
+            restoredOnDispose = true;
+          }
+        },
+      }),
+    );
+    await f3.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+    await f3.dispose();
+    await f2.controller.dispose();
+    expect(restoredOnDispose).toBe(true);
+    expect(online.map((m) => m.key)).toEqual(["uuid-1", "uuid-2"]);
+  });
+
+  test("persistence restores disabled display across instances", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "display-control-"));
+    const store = join(dir, "disabled-displays.json");
+    try {
+      const d1 = monitor(1), d2 = monitor(2);
+      const f = createPowerFixture([d1, d2], "darwin", store);
+      await f.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+      await f.controller.dispose();
+      // dispose would re-enable, so recreate scenario without dispose: use second store
+      const store2 = join(dir, "second.json");
+      const f2 = createPowerFixture([d1, d2], "darwin", store2);
+      await f2.controller.set({ control: "displayPower", displayKey: "uuid-2", enabled: false });
+      // Simulate restart: new instance sharing same store, monitors only d1 online
+      const f3 = createPowerFixture([d1], "darwin", store2);
+      const state = await f3.controller.getState();
+      expect(state.displays.find((d) => d.key === "uuid-2")?.status).toBe("disabled");
+      // Re-enable via f3: its api removed-map is empty, so setDisplayEnabled would fail;
+      // instead verify listing only, then dispose f2/f3 best-effort
+      await f2.controller.dispose().catch(() => {});
+      await f3.controller.dispose().catch(() => {});
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

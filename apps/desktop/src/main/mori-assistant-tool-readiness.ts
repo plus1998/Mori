@@ -13,6 +13,7 @@ export function requiredAssistantTools(tools: AssistantTool[], source?: MoriAssi
     required.unshift("mori_im_send_message");
     if (tools.some(({ name }) => name === "mori_im_send_card")) required.push("mori_im_send_card");
     if (tools.some(({ name }) => name === "mori_im_send_image")) required.push("mori_im_send_image");
+    if (tools.some(({ name }) => name === "mori_im_send_file")) required.push("mori_im_send_file");
   }
   return required;
 }

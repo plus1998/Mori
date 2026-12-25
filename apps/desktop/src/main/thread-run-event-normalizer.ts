@@ -319,7 +319,7 @@ function isPlannerSubagentDelegationEvent(input: {
     return false;
   }
   const toolName = input.tool?.name.trim();
-  // ACP stamps the Cursor session id on Agent/Task spawns; still treat as main-feed
+  // ACP stamps the Grok session id on Agent/Task spawns; still treat as main-feed
   // delegation so Feed gets subagent styling (Cards come from agent.started separately).
   if (toolName === "Agent" || toolName === "Task") {
     return true;

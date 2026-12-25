@@ -1,0 +1,127 @@
+/* Recommended accounts editor */
+.mori-rec-editor {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mori-rec-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mori-rec-card {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+  min-width: 0;
+}
+
+.mori-rec-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mori-rec-priority {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.mori-rec-icon {
+  flex: none;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
+.mori-rec-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.mori-rec-summary {
+  flex: 1;
+  min-width: 120px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mori-rec-options {
+  display: grid;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.mori-rec-editor .mori-rec-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.mori-rec-model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mori-rec-editor .mori-rec-provider,
+.mori-rec-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mori-rec-editor .mori-rec-provider {
+  cursor: pointer;
+  flex-direction: row;
+  padding: 4px 0;
+}
+.mori-rec-provider strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.mori-rec-provider span {
+  margin-left: auto;
+  overflow-wrap: anywhere;
+}
+.mori-rec-editor > button {
+  justify-self: start;
+}
+
+.mori-rec-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.mori-rec-editor .ma-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}

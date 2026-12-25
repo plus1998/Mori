@@ -27,6 +27,7 @@ import '../../core/widgets/composer_prompt_editing_controller.dart';
 import 'composer_controls.dart';
 import 'composer_reference_picker.dart';
 import 'composer_plus_menu.dart';
+import 'composer_runtime_config_provider.dart';
 import 'composer_toolbar_icon.dart';
 import 'ios_composer_send_button.dart';
 import '../threads/thread_providers.dart';
@@ -61,6 +62,9 @@ class SessionComposer extends ConsumerStatefulWidget {
     required this.onStop,
     required this.onRuntimeConfigChanged,
     this.inputHint,
+    this.prediction,
+    this.onAcceptPrediction,
+    this.onDismissPrediction,
     this.recoveryNotice,
     this.onRestoreDraft,
     this.billing,
@@ -93,6 +97,9 @@ class SessionComposer extends ConsumerStatefulWidget {
   final VoidCallback onStop;
   final ValueChanged<ThreadRuntimeConfigInput> onRuntimeConfigChanged;
   final String? inputHint;
+  final String? prediction;
+  final VoidCallback? onAcceptPrediction;
+  final VoidCallback? onDismissPrediction;
   final String? recoveryNotice;
   final VoidCallback? onRestoreDraft;
   final ThreadBillingSnapshot? billing;
@@ -116,7 +123,10 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
   ComposerPlusMenuRoute? _plusMenuRoute;
   bool _speechBusy = false;
   bool _speechFinishing = false;
+  bool _scheduling = false;
   bool _discardSpeechResult = false;
+  bool _acceptingPrediction = false;
+  bool _lastHasText = false;
   double _speechAudioLevel = 0;
   StreamSubscription<double>? _speechLevelSubscription;
   MobileAsrService? _speechRecorder;
@@ -124,6 +134,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
   @override
   void initState() {
     super.initState();
+    _lastHasText = widget.controller.text.isNotEmpty;
     widget.controller.addListener(_handleControllerChanged);
   }
 
@@ -133,13 +144,49 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     _plusMenuRoute?.refresh();
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleControllerChanged);
+      _lastHasText = widget.controller.text.isNotEmpty;
       widget.controller.addListener(_handleControllerChanged);
     }
   }
 
   void _handleControllerChanged() {
+    final hasText = widget.controller.text.isNotEmpty;
+    if (hasText && !_lastHasText && !_acceptingPrediction && widget.prediction != null) {
+      widget.onDismissPrediction?.call();
+    }
+    _lastHasText = hasText;
     _plusMenuRoute?.refresh();
     setState(() {});
+  }
+
+  void _handleAcceptPrediction() {
+    final text = widget.prediction?.trim();
+    if (text == null || text.isEmpty) return;
+    _acceptingPrediction = true;
+    try {
+      widget.onAcceptPrediction?.call();
+      widget.controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    } finally {
+      _acceptingPrediction = false;
+      _lastHasText = widget.controller.text.isNotEmpty;
+    }
+    _focusNode.requestFocus();
+  }
+
+  bool get _showPrediction {
+    final prediction = widget.prediction?.trim();
+    if (prediction == null || prediction.isEmpty) return false;
+    final value = widget.controller.value;
+    final composing = value.isComposingRangeValid && !value.composing.isCollapsed;
+    return value.text.isEmpty &&
+        widget.attachments.isEmpty &&
+        !widget.isRunning &&
+        !widget.followUpMode &&
+        !widget.sendBusy &&
+        !composing;
   }
 
   @override
@@ -166,7 +213,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       widget.controller.text.trim().isNotEmpty || widget.attachments.isNotEmpty;
 
   bool get _canSend {
-    if (widget.sendBusy) {
+    if (widget.sendBusy || _scheduling) {
       return false;
     }
     final modelSettings = ref.read(modelSettingsProvider).valueOrNull;
@@ -271,26 +318,87 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     final images = List<PromptImageAttachment>.of(widget.attachments);
     final isNew = widget.threadId.isEmpty;
     final threadId = isNew ? 'thr_${const Uuid().v4()}' : widget.threadId;
-    final scope = isNew ? widget.subagentDraft : null;
+    final coreKind = widget.coreKind;
+    final acpAgentId = widget.acpAgentId;
+    final workspacePath = widget.workspacePath;
+    final runtimeConfig = widget.runtimeConfig;
+    final isNewAntigravity = _isNewAntigravity;
+    final scope = isNew && supportsDraftSubagentCoreKind(coreKind)
+        ? widget.subagentDraft
+        : null;
+    final desktopId = ref.read(desktopRpcProvider)?.desktopDeviceId;
     final selection = scope?.selection;
+    bool isCurrentDraft() =>
+        mounted &&
+        widget.threadId.isEmpty &&
+        widget.coreKind == coreKind &&
+        widget.acpAgentId == acpAgentId &&
+        widget.workspacePath == workspacePath &&
+        ref.read(desktopRpcProvider)?.desktopDeviceId == desktopId &&
+        (!isNewAntigravity ||
+            (widget.runtimeConfig.antigravityAccountId ==
+                    runtimeConfig.antigravityAccountId &&
+                widget.runtimeConfig.antigravityLoginGeneration ==
+                    runtimeConfig.antigravityLoginGeneration)) &&
+        (scope == null ||
+            (desktopId != null &&
+                scope.matches(desktopId, workspacePath, coreKind!) &&
+                identical(widget.subagentDraft, scope) &&
+                identical(scope.selection, selection)));
     _focusNode.unfocus();
+    ThreadRuntimeConfigInput? effectiveConfig;
+    if (isNew) {
+      setState(() => _scheduling = true);
+      try {
+        final resolved = await resolveNewThreadSendRuntimeConfig(
+          ref,
+          runtimeConfig: runtimeConfig,
+          workspacePath: workspacePath,
+          coreKind: coreKind!,
+          acpAgentId: acpAgentId,
+        );
+        if (!mounted) return;
+        if (!isCurrentDraft() ||
+            widget.sendBusy ||
+            (isNewAntigravity &&
+                resolved.antigravityAccountId !=
+                    runtimeConfig.antigravityAccountId)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(context.l10n.composerSubagentDraftReview)),
+          );
+          return;
+        }
+        if (resolved.bashReviewMode != runtimeConfig.bashReviewMode) {
+          widget.onRuntimeConfigChanged(resolved);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(context.l10n.auxiliaryModelAutoReviewFallback),
+            ),
+          );
+        }
+        effectiveConfig = resolved;
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(localizedAppError(error, context.l10n))),
+          );
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _scheduling = false);
+      }
+    }
     final editor = showScheduleEditor(
       context,
       threadId: threadId,
       initialPrompt: draft,
       initialAttachments: images,
-      isCurrentLandingDraft: selection == null
-          ? null
-          : () =>
-                mounted &&
-                scope!.isActive &&
-                identical(widget.subagentDraft, scope) &&
-                scope.hostId == ref.read(desktopRpcProvider)?.desktopDeviceId,
+      isCurrentLandingDraft: isNew ? isCurrentDraft : null,
       newThread: isNew
           ? ScheduledMessageNewThread(
-              workspacePath: widget.workspacePath,
-              coreKind: widget.coreKind!,
-              runtimeConfig: widget.runtimeConfig,
+              workspacePath: workspacePath,
+              coreKind: coreKind!,
+              runtimeConfig: effectiveConfig!,
               draftSubagents: selection,
             )
           : null,
@@ -302,14 +410,23 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     }
   }
 
+  bool get _isNewAntigravity =>
+      widget.threadId.isEmpty &&
+      widget.coreKind == 'acp' &&
+      widget.acpAgentId == 'antigravity';
+
+  bool get _hasAntigravityAccount =>
+      widget.runtimeConfig.antigravityAccountId?.trim().isNotEmpty == true;
+
   // Scheduling is independent of the active run; due messages join its queue.
   bool get _canSchedule =>
       !widget.sendBusy &&
-      widget.acpAgentId != 'antigravity' &&
+      !_scheduling &&
       (widget.threadId.isNotEmpty ||
           (widget.workspacePath.trim().isNotEmpty &&
               widget.coreKind != null &&
-              widget.onScheduledThreadCreated != null));
+              widget.onScheduledThreadCreated != null &&
+              (!_isNewAntigravity || _hasAntigravityAccount)));
 
   void _clearScheduledDraft(String draft, List<PromptImageAttachment> images) {
     if (!mounted ||
@@ -577,6 +694,12 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                         workspacePath: widget.workspacePath,
                         coreKind: widget.coreKind,
                       ),
+                    if (_showPrediction)
+                      _ComposerPredictionBar(
+                        prediction: widget.prediction!.trim(),
+                        onAccept: _handleAcceptPrediction,
+                        onDismiss: widget.onDismissPrediction,
+                      ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       child: TextField(
@@ -733,6 +856,97 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComposerPredictionBar extends StatelessWidget {
+  const _ComposerPredictionBar({
+    required this.prediction,
+    required this.onAccept,
+    this.onDismiss,
+  });
+
+  final String prediction;
+  final VoidCallback onAccept;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: Material(
+        color: eco.textMuted.withValues(alpha: isDark ? 0.14 : 0.08),
+        borderRadius: BorderRadius.circular(12),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: '${context.l10n.composerPredictionAccept}: $prediction',
+                child: InkWell(
+                  key: const ValueKey('composer-prediction-accept'),
+                  onTap: onAccept,
+                  borderRadius: const BorderRadius.horizontal(
+                    left: Radius.circular(12),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            prediction,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: eco.textSecondary,
+                              fontSize: 13.5,
+                              height: 1.35,
+                              letterSpacing: -0.1,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.north_east_rounded,
+                          size: 16,
+                          color: eco.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (onDismiss != null)
+              Semantics(
+                button: true,
+                label: context.l10n.composerPredictionDismiss,
+                child: InkWell(
+                  key: const ValueKey('composer-prediction-dismiss'),
+                  onTap: onDismiss,
+                  borderRadius: const BorderRadius.horizontal(
+                    right: Radius.circular(12),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: eco.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

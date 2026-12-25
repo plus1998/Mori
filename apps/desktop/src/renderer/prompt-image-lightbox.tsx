@@ -12,11 +12,13 @@ export function PromptImageLightbox({
   image,
   alt,
   label,
+  navigation,
   onClose,
 }: {
   image: PromptImagePreview;
   alt: string;
   label: string;
+  navigation?: { index: number; count: number; onPrevious: () => void; onNext: () => void };
   onClose: () => void;
 }) {
   const contextKey = useContext(PromptImageContext);
@@ -69,6 +71,7 @@ export function PromptImageLightbox({
       dialogLabel={label}
       loading={Boolean(state.loading)}
       error={state.error}
+      {...(navigation ? { navigation } : {})}
       onClose={onClose}
     />
   );

@@ -424,3 +424,22 @@ test("todo updates notify desktop panels and paired phones without entering thre
   expect(sent).toEqual([{ channel: IPC_CHANNELS.projectTodoChanged, payload: undefined }]);
   expect(remote).toMatchObject([{ params: { kind: "project-todo.changed", payload: {} } }]);
 });
+
+test("composer prediction updates notify desktop renderer and paired phones without entering thread streams", () => {
+  const center = new DesktopEventCenter({ now: fixedNow });
+  const sent: { channel: string; payload: unknown }[] = [];
+  const remote: unknown[] = [];
+  center.subscribe(createElectronEventSink((channel, payload) => sent.push({ channel, payload })));
+  center.subscribe({ publish(_envelope, notification) { remote.push(notification); } });
+  const event = { threadId: "thr_1", sourceTurnId: "turn_1", suggestion: "Run tests" };
+  center.publish({
+    kind: "composer.prediction_updated",
+    payload: event,
+    threadId: event.threadId,
+    aggregateKey: "thread:thr_1",
+  });
+  expect(sent).toEqual([{ channel: IPC_CHANNELS.composerPredictionUpdated, payload: event }]);
+  expect(remote).toMatchObject([
+    { params: { kind: "composer.prediction_updated", threadId: "thr_1", payload: event } },
+  ]);
+});

@@ -405,7 +405,7 @@ function formatEndpointLabel(endpoint: ContextHandoffEndpoint): string {
     endpoint.coreKind === "acp"
       ? endpoint.acpAgentId === "antigravity"
         ? "Antigravity"
-        : "Cursor"
+        : "Grok"
       : endpoint.coreKind === "claude"
         ? "Claude Code"
         : endpoint.coreKind === "codex"

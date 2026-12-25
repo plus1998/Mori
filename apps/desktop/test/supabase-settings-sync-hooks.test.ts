@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createAgentOrchestrationStore } from "../src/main/agent-orchestration-store";
 import { createAsrSettingsStore } from "../src/main/asr-settings-store";
-import { createCursorApiKeyStore } from "../src/main/cursor-api-key-store";
+import { createGrokApiKeyStore } from "../src/main/grok-api-key-store";
 import { createGitSettingsStore } from "../src/main/git-settings-store";
 import { createImageGenerationStore } from "../src/main/image-generation-store";
 import { createIntegratedWebSearchSettingsStore } from "../src/main/integrated-web-search-settings-store";
@@ -17,7 +17,7 @@ import { createProxyBridgeSettingsStore } from "../src/main/proxy-bridge-setting
 import { createSshBookmarkStore } from "../src/main/ssh-bookmark-store";
 import {
   filterSecretsForDomain,
-  ECO_CURSOR_API_KEYS_SECRET,
+  ECO_GROK_API_KEYS_SECRET,
   ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
   ECO_PROXY_URL_SECRET,
   mergeDomainSecrets,
@@ -65,18 +65,18 @@ test("providers domain covers both provider and provider-proxy secret kinds", ()
 });
 
 test.skipIf(!sqliteAvailable)(
-  "desktop sync hooks sync provider proxies and independent Cursor key lists",
+  "desktop sync hooks sync provider proxies and independent Grok key lists",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-provider-proxy-sync-"));
     const dbPath = path.join(dir, "eco-coding.sqlite");
     const codec = createLocalSecretCodec();
     const providerStore = await createProviderStore(dbPath, testProviderCodec);
     const imageGenerationStore = await createImageGenerationStore(dbPath);
-    const cursorApiKeyStore = await createCursorApiKeyStore(dbPath);
-    const cursorKey = cursorApiKeyStore.save({ name: "Work", apiKey: "cursor-key", enabled: false });
+    const grokApiKeyStore = await createGrokApiKeyStore(dbPath);
+    const grokKey = grokApiKeyStore.save({ name: "Work", apiKey: "grok-key", enabled: false });
     const hooks = createDesktopSettingsSyncHooks({
       providerStore,
-      cursorApiKeyStore,
+      grokApiKeyStore,
       asrSettingsStore: await createAsrSettingsStore(dbPath),
       imageGenerationStore,
       workflowSettingsStore: await createWorkflowSettingsStore(dbPath),
@@ -174,41 +174,41 @@ test.skipIf(!sqliteAvailable)(
 
     // Collect: provider key + provider-proxy secret.
     const secrets = hooks.collectPlainSecrets();
-    const cursorSecret = secrets.find((secret) => secret.key === ECO_CURSOR_API_KEYS_SECRET)!;
-    expect(cursorSecret.kind).toBe("workflow");
-    expect(JSON.parse(cursorSecret.value)[0]).toMatchObject({
-      id: cursorKey.id,
+    const grokSecret = secrets.find((secret) => secret.key === ECO_GROK_API_KEYS_SECRET)!;
+    expect(grokSecret.kind).toBe("workflow");
+    expect(JSON.parse(grokSecret.value)[0]).toMatchObject({
+      id: grokKey.id,
       name: "Work",
-      apiKey: "cursor-key",
+      apiKey: "grok-key",
       enabled: false,
     });
-    expect(JSON.stringify(hooks.collectSettingsPayload())).not.toContain("cursor-key");
-    cursorApiKeyStore.remove(cursorKey.id);
+    expect(JSON.stringify(hooks.collectSettingsPayload())).not.toContain("grok-key");
+    grokApiKeyStore.remove(grokKey.id);
     hooks.applyDomainPlainSecrets(secrets, "providers");
-    expect(cursorApiKeyStore.listWithSecrets()[0]).toMatchObject({
-      id: cursorKey.id,
-      apiKey: "cursor-key",
+    expect(grokApiKeyStore.listWithSecrets()[0]).toMatchObject({
+      id: grokKey.id,
+      apiKey: "grok-key",
       enabled: false,
     });
     hooks.applyDomainPlainSecrets([], "providers");
-    expect(cursorApiKeyStore.list()).toHaveLength(1);
+    expect(grokApiKeyStore.list()).toHaveLength(1);
     hooks.applyDomainPlainSecrets(
-      [{ kind: "workflow", key: "acp_cursor_api_key", value: "legacy-cursor-key" }],
+      [{ kind: "workflow", key: "acp_cursor_api_key", value: "legacy-grok-key" }],
       "defaultAgent",
     );
-    expect(cursorApiKeyStore.listWithSecrets().some((key) => key.apiKey === "legacy-cursor-key")).toBe(true);
+    expect(grokApiKeyStore.listWithSecrets().some((key) => key.apiKey === "legacy-grok-key")).toBe(true);
     const fullSnapshot = [
       ...secrets,
-      { kind: "workflow" as const, key: "acp_cursor_api_key", value: "legacy-cursor-key" },
+      { kind: "workflow" as const, key: "acp_cursor_api_key", value: "legacy-grok-key" },
     ];
     hooks.applyPlainSecrets(fullSnapshot);
-    expect(cursorApiKeyStore.listWithSecrets().map((key) => key.apiKey)).toEqual(["cursor-key"]);
+    expect(grokApiKeyStore.listWithSecrets().map((key) => key.apiKey)).toEqual(["grok-key"]);
     hooks.applyPlainSecrets(
       fullSnapshot.map((secret) =>
-        secret.key === ECO_CURSOR_API_KEYS_SECRET ? { ...secret, value: "[]" } : secret,
+        secret.key === ECO_GROK_API_KEYS_SECRET ? { ...secret, value: "[]" } : secret,
       ),
     );
-    expect(cursorApiKeyStore.list()).toEqual([]);
+    expect(grokApiKeyStore.list()).toEqual([]);
     expect(secrets).toContainEqual({
       kind: "provider",
       key: provider.id,
@@ -245,9 +245,9 @@ test.skipIf(!sqliteAvailable)(
   },
 );
 
-test("provider and default-agent sync preserve each other's Cursor secrets", () => {
+test("provider and default-agent sync preserve each other's Grok secrets", () => {
   const legacy = { kind: "workflow" as const, key: "acp_cursor_api_key", value: "legacy-key" };
-  const keys = { kind: "workflow" as const, key: ECO_CURSOR_API_KEYS_SECRET, value: "[]" };
+  const keys = { kind: "workflow" as const, key: ECO_GROK_API_KEYS_SECRET, value: "[]" };
   expect(filterSecretsForDomain([legacy, keys], "providers")).toEqual([keys]);
   expect(filterSecretsForDomain([legacy, keys], "defaultAgent")).toEqual([legacy]);
   expect(mergeDomainSecrets([legacy, keys], [], "providers")).toEqual([legacy]);

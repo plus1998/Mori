@@ -2,7 +2,7 @@ import { lstat, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { AcpClient } from "./acp-client.js";
-import { cursorAcpSpawnError, killChildProcessTree, spawnCursorAcpProcess } from "./acp-cursor-agent.js";
+import { grokAcpSpawnError, killChildProcessTree, spawnGrokAcpProcess } from "./acp-grok-agent.js";
 import { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
 
 export const ACP_SESSION_ID_INVALID = "ACP 会话 id 非法，拒绝删除本地目录。";
@@ -36,20 +36,21 @@ export function acpSessionIdToDelete(
   return id ? id : undefined;
 }
 
-export function resolveCursorAcpSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveGrokAcpSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.GROK_HOME?.trim()) return path.join(env.GROK_HOME.trim(), "acp-sessions");
   const home = env.USERPROFILE?.trim() || env.HOME?.trim();
   if (!home) {
     throw new Error(ACP_SESSION_HOME_MISSING);
   }
-  return path.join(home, ".cursor", "acp-sessions");
+  return path.join(home, ".grok", "acp-sessions");
 }
 
-export function resolveCursorAcpSessionDir(sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
+export function resolveGrokAcpSessionDir(sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
   const id = sessionId.trim();
   if (!SESSION_ID_RE.test(id) || id === "." || id === "..") {
     throw new Error(ACP_SESSION_ID_INVALID);
   }
-  const sessionsDir = resolveCursorAcpSessionsDir(env);
+  const sessionsDir = resolveGrokAcpSessionsDir(env);
   const dir = path.join(sessionsDir, id);
   if (path.basename(dir) !== id || path.dirname(dir) !== sessionsDir) {
     throw new Error(ACP_SESSION_ID_INVALID);
@@ -95,11 +96,11 @@ async function removeGrokSessionDirs(sessionId: string, env: NodeJS.ProcessEnv):
   }
 }
 
-export async function removeCursorAcpSessionDir(
+export async function removeGrokAcpSessionDir(
   sessionId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  const dir = resolveCursorAcpSessionDir(sessionId, env);
+  const dir = resolveGrokAcpSessionDir(sessionId, env);
   const id = sessionId.trim();
   await removeGrokSessionDirs(id, env);
   let st;
@@ -132,8 +133,8 @@ async function defaultTryProtocolDelete(
   sessionId: string,
   env?: NodeJS.ProcessEnv,
 ): Promise<"deleted" | "unsupported"> {
-  const child = spawnCursorAcpProcess({ ...(env ? { env } : {}) });
-  const spawnFailure = cursorAcpSpawnError(child);
+  const child = spawnGrokAcpProcess({ ...(env ? { env } : {}) });
+  const spawnFailure = grokAcpSpawnError(child);
   let peer: AcpJsonRpcPeer | undefined;
   let readlineClosed = false;
   try {
@@ -167,7 +168,7 @@ async function defaultTryProtocolDelete(
       client.confInitialized();
       return init;
     })();
-    // Same guard as cursorAcpSpawnError: if spawn ENOENT wins the race,
+    // Same guard as grokAcpSpawnError: if spawn ENOENT wins the race,
     // finally peer.dispose() rejects in-flight initialize — must not become
     // an unhandledRejection. Attach before race so the losing branch is observed.
     handshake.catch(() => {});
@@ -199,7 +200,7 @@ async function defaultTryProtocolDelete(
   }
 }
 
-export async function deleteCursorAcpSession(input: {
+export async function deleteGrokAcpSession(input: {
   sessionId: string;
   env?: NodeJS.ProcessEnv;
   tryProtocolDelete?: (sessionId: string) => Promise<"deleted" | "unsupported">;
@@ -207,9 +208,9 @@ export async function deleteCursorAcpSession(input: {
   log?: (line: string) => void;
 }): Promise<void> {
   const env = input.env;
-  resolveCursorAcpSessionDir(input.sessionId, env);
+  resolveGrokAcpSessionDir(input.sessionId, env);
   const tryProtocol = input.tryProtocolDelete ?? ((id) => defaultTryProtocolDelete(id, env));
-  const removeDir = input.removeLocalSessionDir ?? ((id) => removeCursorAcpSessionDir(id, env));
+  const removeDir = input.removeLocalSessionDir ?? ((id) => removeGrokAcpSessionDir(id, env));
   const log = input.log ?? ((line) => process.stderr.write(`[eco] ${line}\n`));
 
   let outcome: "deleted" | "unsupported";
@@ -233,22 +234,22 @@ export async function deleteCursorAcpSession(input: {
   await removeDir(input.sessionId);
 }
 
-export interface BatchCursorSessionDeleteResult {
+export interface BatchGrokSessionDeleteResult {
   deletedIds: string[];
   errors: Record<string, string>;
 }
 
 /**
- * Delete multiple Cursor ACP sessions while reusing a single ACP process probe
+ * Delete multiple Grok ACP sessions while reusing a single ACP process probe
  * and JSON-RPC connection instead of spawning one CLI process per conversation.
  */
-export async function deleteCursorAcpSessionsBatch(input: {
+export async function deleteGrokAcpSessionsBatch(input: {
   sessionIds: readonly string[];
   env?: NodeJS.ProcessEnv;
   removeLocalSessionDir?: (sessionId: string) => Promise<void>;
   log?: (line: string) => void;
   concurrency?: number;
-}): Promise<BatchCursorSessionDeleteResult> {
+}): Promise<BatchGrokSessionDeleteResult> {
   const uniqueIds = [...new Set(input.sessionIds.map((id) => id.trim()).filter(Boolean))];
   const deletedIds: string[] = [];
   const errors: Record<string, string> = {};
@@ -257,12 +258,12 @@ export async function deleteCursorAcpSessionsBatch(input: {
   }
 
   const env = input.env;
-  const removeDir = input.removeLocalSessionDir ?? ((id) => removeCursorAcpSessionDir(id, env));
+  const removeDir = input.removeLocalSessionDir ?? ((id) => removeGrokAcpSessionDir(id, env));
   const log = input.log ?? ((line) => process.stderr.write(`[eco] ${line}\n`));
   const validIds: string[] = [];
   for (const id of uniqueIds) {
     try {
-      resolveCursorAcpSessionDir(id, env);
+      resolveGrokAcpSessionDir(id, env);
       validIds.push(id);
     } catch (error) {
       errors[id] = error instanceof Error ? error.message : String(error);
@@ -273,8 +274,8 @@ export async function deleteCursorAcpSessionsBatch(input: {
   }
 
   // Probe protocol capability once with a single ACP process.
-  const child = spawnCursorAcpProcess({ ...(env ? { env } : {}) });
-  const spawnFailure = cursorAcpSpawnError(child);
+  const child = spawnGrokAcpProcess({ ...(env ? { env } : {}) });
+  const spawnFailure = grokAcpSpawnError(child);
   let peer: AcpJsonRpcPeer | undefined;
   let readlineClosed = false;
   let protocolSupported = false;

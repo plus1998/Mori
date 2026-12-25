@@ -71,9 +71,38 @@ export class ContextSnapshotScheduler {
     return true;
   }
 
+  applyGrokContextWindow(threadId: string, limit: number, modelId?: string): void {
+    if (!Number.isSafeInteger(limit) || limit <= 0) return;
+    const previous = this.lastEmitted.get(threadId);
+    if (
+      previous?.source === "grok" &&
+      previous.occupancyUnknown === true &&
+      previous.limit === limit &&
+      previous.modelId === modelId
+    ) {
+      return;
+    }
+    const snapshot: ThreadContextSnapshot = {
+      source: "grok",
+      occupancyUnknown: true,
+      occupied: 0,
+      limit,
+      occupancyPct: 0,
+      limitsResolved: true,
+      displayRole: "main",
+      segments: [],
+      updatedAt: Date.now(),
+      ...(modelId ? { modelId } : {}),
+    };
+    this.errors.delete(threadId);
+    this.lastEmitted.set(threadId, snapshot);
+    this.options.emitContext(threadId, snapshot);
+  }
+
   /** Real-time meter from usage / monitor — never marked stale. */
   emitLiveFromMonitor(threadId: string): void {
-    if (this.lastEmitted.get(threadId)?.source === "antigravity") return;
+    const source = this.lastEmitted.get(threadId)?.source;
+    if (source === "antigravity" || source === "grok") return;
     const snapshot = this.buildSnapshot(threadId);
     if (!snapshot) {
       return;
@@ -101,7 +130,7 @@ export class ContextSnapshotScheduler {
   }
 
   restoreSnapshot(threadId: string, snapshot: ThreadContextSnapshot): void {
-    if (snapshot.source === "antigravity") {
+    if (snapshot.source === "antigravity" || snapshot.source === "grok") {
       this.lastEmitted.set(threadId, snapshot);
       return;
     }
@@ -133,7 +162,7 @@ export class ContextSnapshotScheduler {
 
   clearSubagentState(threadId: string): void {
     const emitted = this.lastEmitted.get(threadId);
-    if (emitted?.source === "antigravity") return;
+    if (emitted?.source === "antigravity" || emitted?.source === "grok") return;
     const plannerRole = emitted?.roles?.find((role) => role.role === "main");
     if (!emitted || !plannerRole) {
       this.lastEmitted.delete(threadId);

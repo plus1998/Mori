@@ -12,7 +12,7 @@ export function coreSupportsMidTurnFollowUp(
   );
 }
 
-/** Guide via native mid-turn input, or ACP cancel/resume when no such ingress exists (Cursor ACP). */
+/** Guide via native mid-turn input, or ACP cancel/resume when no such ingress exists (Grok ACP). */
 export function coreSupportsFollowUpEscalate(
   coreKind: string | undefined,
   acpAgentId?: string,
@@ -20,7 +20,7 @@ export function coreSupportsFollowUpEscalate(
   return coreSupportsMidTurnFollowUp(coreKind, acpAgentId) || coreUsesInterruptForSteer(coreKind, acpAgentId);
 }
 
-/** Cursor ACP maps "steer" to cancel + resume; Claude/Codex/PI/Antigravity ACP use native mid-turn inject. */
+/** Grok ACP maps "steer" to cancel + resume; Claude/Codex/PI/Antigravity ACP use native mid-turn inject. */
 export function coreUsesInterruptForSteer(
   coreKind: string | undefined,
   acpAgentId?: string,

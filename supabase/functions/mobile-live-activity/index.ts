@@ -37,7 +37,7 @@ const validHarnesses = new Set([
   "claude",
   "codex",
   "pi",
-  "cursor",
+  "grok",
   "antigravity",
 ]);
 

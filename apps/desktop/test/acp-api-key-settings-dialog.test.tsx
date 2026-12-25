@@ -13,7 +13,7 @@ test("API key dialog renders input, hint, cancel and save", () => {
     "zh-CN",
   );
 
-  expect(markup).toContain('id="acp-cursor-api-key"');
+  expect(markup).toContain('id="acp-grok-api-key"');
   expect(markup).toContain("用于无法浏览器登录的环境");
   expect(markup).toContain("取消");
   expect(markup).toContain("保存");
@@ -48,7 +48,7 @@ test("panel shows API key entry with configured / not-set state", () => {
     createElement(DefaultAgentSettingsPanel, {
       defaultCoreKind: "acp",
       codexAvailable: true,
-      acpCursorApiKeyConfigured: true,
+      acpGrokApiKeyConfigured: true,
       onChange: () => undefined,
     }),
     "zh-CN",
@@ -90,8 +90,8 @@ test("panel routes key management to provider settings without the legacy single
     createElement(DefaultAgentSettingsPanel, {
       defaultCoreKind: "acp",
       codexAvailable: true,
-      acpCursorApiKeyConfigured: true,
-      onManageCursorApiKeys: () => undefined,
+      acpGrokApiKeyConfigured: true,
+      onManageGrokApiKeys: () => undefined,
       onChange: () => undefined,
     }),
     "zh-CN",

@@ -39,7 +39,17 @@ export interface AssistantSession {
   close(): Promise<void>;
 }
 
+export interface PreparedAssistantSession {
+  settings: MoriAssistantSettings;
+  binding: string;
+  current(): boolean;
+  create(host: AssistantSessionHost, home: string, captured: (id: string) => void): Promise<AssistantSession>;
+}
+
+export class UnsupportedIsolationError extends Error {}
+
 export interface AssistantSessionHost {
+  restricted?: { instructions: string; verify(): void };
   worker?: boolean;
   reviewer?: boolean;
   assistantKind?: AssistantKind;
@@ -63,7 +73,7 @@ export interface AssistantSessionHost {
 
 export const FEISHU_TURN_INSTRUCTIONS =
   "[Mori 本轮通道上下文] 跟进清单巡检按各事项的通知条件决定是否发回飞书，未触发的事项只记日志。" +
-  "直接收到飞书用户消息时，除非用户明确说明无需回复，否则必须主动调用 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 回复原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。桌面文字不会自动转发，只有工具返回成功后才能确认已发送。";
+  "直接收到飞书用户消息时，除非用户明确说明无需回复，否则必须主动调用 mori_im_send_message、mori_im_send_card、mori_im_send_image 或 mori_im_send_file 回复原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。桌面文字不会自动转发，只有工具返回成功后才能确认已发送。";
 
 export function assistantImageInstructions(messageId?: string) {
   if (!messageId) return "[Mori 图片] 本条消息的图片已附上。";
@@ -91,7 +101,13 @@ export function assistantSubtaskInstructions(host: AssistantSessionHost, setting
     canStart &&
       settings.subtaskProfiles.length > 0 &&
       "可传 profile 选择独立分身配置，不能同时传 agent。可用配置 " +
-        JSON.stringify(settings.subtaskProfiles.map(({ name, agent, model }) => ({ name, agent, model }))),
+        JSON.stringify(
+          settings.subtaskProfiles.map(({ name, agent, model, accountMode, recommendedAccounts }) =>
+            accountMode === "recommended"
+              ? { name, mode: "recommended", providers: recommendedAccounts?.providers.map((p) => p.provider) ?? [] }
+              : { name, agent, model },
+          ),
+        ),
     canStart &&
       "分身继承当前助理已授权的工具和发起人身份，可独立查询项目、用 Git 汇总工作、使用技能、知识库、记忆、浏览器、电脑和 MCP 等，以实际工具为准。无需单独申请 resources。只有 Codex 分身能尝试内置网页搜索。需要合并验收的多项任务在同一轮传相同 group。分身交付由本体独立验收。",
     canStart &&
@@ -110,6 +126,9 @@ export function assistantInstructions(
   _sessionKey: string,
 ) {
   const role = host.assistantKind === "personal" ? "个人助理" : "工作助理";
+  if (host.restricted)
+    return [settings.name, settings.roleTitle, settings.roleDescription, settings.instructions,
+      host.restricted.instructions].filter(Boolean).join("\n");
   if (host.reviewer)
     return [
       settings.name,

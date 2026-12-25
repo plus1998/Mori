@@ -6,7 +6,7 @@ import { PassThrough, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
-import type { AccountProxyRoute } from "./cursor-account-proxy";
+import type { AccountProxyRoute } from "./grok-account-proxy";
 import { moriCodexClientInfo } from "./codex-client-info";
 import { buildCodexProxyArgs } from "./codex-proxy";
 import { terminateCodexProcess } from "./codex-runtime-lifecycle";

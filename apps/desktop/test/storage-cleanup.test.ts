@@ -545,25 +545,25 @@ test("PI cleanup preserves files of failed deletions and newly created conversat
   expect(await fs.readFile(path.join(piAgentDir, "failed", "session.jsonl"), "utf8")).toBe("history");
 });
 
-test("storage cleanup validators accept Cursor and Antigravity actions", () => {
+test("storage cleanup validators accept Grok and Antigravity actions", () => {
   for (const action of [
-    "clearCursorSessions",
+    "clearGrokSessions",
     "clearAntigravityCaches",
     "clearAntigravitySessions",
   ] as const) {
     expect(isStorageCleanupAction(action)).toBe(true);
     expect(isStorageCleanupRequest({ action })).toBe(true);
   }
-  expect(isStorageCleanupRequest({ action: "clearCursorSessions", options: { orphansOnly: true } })).toBe(true);
+  expect(isStorageCleanupRequest({ action: "clearGrokSessions", options: { orphansOnly: true } })).toBe(true);
 });
 
-test("clearCursorSessions orphansOnly removes unlinked session dirs and keeps linked/non-dir entries", async () => {
-  const cursorSessionsDir = path.join(tempDir, "cursor-acp-sessions");
-  await fs.mkdir(path.join(cursorSessionsDir, "sess-keep"), { recursive: true });
-  await fs.mkdir(path.join(cursorSessionsDir, "sess-orphan"), { recursive: true });
-  await fs.writeFile(path.join(cursorSessionsDir, "sess-keep", "meta.json"), "keep");
-  await fs.writeFile(path.join(cursorSessionsDir, "sess-orphan", "meta.json"), "orphan-data");
-  await fs.writeFile(path.join(cursorSessionsDir, "stray.txt"), "keep-file");
+test("clearGrokSessions orphansOnly removes unlinked session dirs and keeps linked/non-dir entries", async () => {
+  const grokSessionsDir = path.join(tempDir, "grok-acp-sessions");
+  await fs.mkdir(path.join(grokSessionsDir, "sess-keep"), { recursive: true });
+  await fs.mkdir(path.join(grokSessionsDir, "sess-orphan"), { recursive: true });
+  await fs.writeFile(path.join(grokSessionsDir, "sess-keep", "meta.json"), "keep");
+  await fs.writeFile(path.join(grokSessionsDir, "sess-orphan", "meta.json"), "orphan-data");
+  await fs.writeFile(path.join(grokSessionsDir, "stray.txt"), "keep-file");
 
   const result = await runStorageCleanup(
     {
@@ -571,33 +571,33 @@ test("clearCursorSessions orphansOnly removes unlinked session dirs and keeps li
       databasePath: path.join(tempDir, "x.sqlite"),
       conversationStore: {
         listThreads: () => [
-          { id: "thr_cursor", status: "idle" as const, coreKind: "acp" as const, acpAgentId: "cursor" as const },
+          { id: "thr_grok", status: "idle" as const, coreKind: "acp" as const, acpAgentId: "grok" as const },
           { id: "thr_agy", status: "idle" as const, coreKind: "acp" as const, acpAgentId: "antigravity" as const },
         ],
         getThreadCoreSession: (id: string) =>
-          id === "thr_cursor"
+          id === "thr_grok"
             ? { threadId: id, coreKind: "acp" as const, externalSessionId: "sess-keep", cwd: WORKSPACE_ROOT }
             : id === "thr_agy"
               ? { threadId: id, coreKind: "acp" as const, externalSessionId: "sess-orphan", cwd: WORKSPACE_ROOT }
               : undefined,
       } as never,
       deleteThreadWithExternalState: async () => {},
-      cursorSessionsDir,
+      grokSessionsDir,
     },
-    { action: "clearCursorSessions", options: { orphansOnly: true } },
+    { action: "clearGrokSessions", options: { orphansOnly: true } },
   );
 
   expect(result.ok).toBe(true);
   expect(result.deletedCount).toBe(1);
   expect(result.freedBytes).toBe("orphan-data".length);
-  expect((await fs.readdir(cursorSessionsDir)).sort()).toEqual(["sess-keep", "stray.txt"]);
+  expect((await fs.readdir(grokSessionsDir)).sort()).toEqual(["sess-keep", "stray.txt"]);
 });
 
-test("clearCursorSessions full wipe deletes Cursor ACP threads only and preserves running/failed/other dirs", async () => {
-  const cursorSessionsDir = path.join(tempDir, "cursor-acp-full");
+test("clearGrokSessions full wipe deletes Grok ACP threads only and preserves running/failed/other dirs", async () => {
+  const grokSessionsDir = path.join(tempDir, "grok-acp-full");
   for (const dir of ["sess-idle", "sess-run", "sess-fail", "sess-orphan"]) {
-    await fs.mkdir(path.join(cursorSessionsDir, dir), { recursive: true });
-    await fs.writeFile(path.join(cursorSessionsDir, dir, "meta.json"), dir);
+    await fs.mkdir(path.join(grokSessionsDir, dir), { recursive: true });
+    await fs.writeFile(path.join(grokSessionsDir, dir, "meta.json"), dir);
   }
   const sessionByThread = new Map<string, string>([
     ["thr_cur_idle", "sess-idle"],
@@ -610,11 +610,11 @@ test("clearCursorSessions full wipe deletes Cursor ACP threads only and preserve
     status: "idle" | "running";
     updatedAt: string;
     coreKind: "acp" | "claude";
-    acpAgentId?: "cursor" | "antigravity";
+    acpAgentId?: "grok" | "antigravity";
   }> = [
-    { id: "thr_cur_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
-    { id: "thr_cur_run", status: "running", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
-    { id: "thr_cur_fail", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
+    { id: "thr_cur_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "grok" },
+    { id: "thr_cur_run", status: "running", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "grok" },
+    { id: "thr_cur_fail", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "grok" },
     { id: "thr_agy_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "antigravity" },
     { id: "thr_claude", status: "idle", updatedAt: "2026-01-01", coreKind: "claude" },
   ];
@@ -640,18 +640,18 @@ test("clearCursorSessions full wipe deletes Cursor ACP threads only and preserve
         const index = threads.findIndex((thread) => thread.id === threadId);
         if (index >= 0) threads.splice(index, 1);
         const sessId = sessionByThread.get(threadId);
-        if (sessId) await fs.rm(path.join(cursorSessionsDir, sessId), { recursive: true, force: true });
+        if (sessId) await fs.rm(path.join(grokSessionsDir, sessId), { recursive: true, force: true });
       },
-      cursorSessionsDir,
+      grokSessionsDir,
     },
-    { action: "clearCursorSessions" },
+    { action: "clearGrokSessions" },
   );
 
   expect(deleted).toEqual(["thr_cur_idle"]);
   expect(result.skippedThreadIds).toEqual(["thr_cur_run"]);
   expect(result.errors).toEqual(["thr_cur_fail: delete failed"]);
   expect(result.ok).toBe(false);
-  expect((await fs.readdir(cursorSessionsDir)).sort()).toEqual(["sess-fail", "sess-run"]);
+  expect((await fs.readdir(grokSessionsDir)).sort()).toEqual(["sess-fail", "sess-run"]);
   expect(threads.map((thread) => thread.id).sort()).toEqual([
     "thr_agy_idle",
     "thr_claude",
@@ -738,11 +738,11 @@ test("clearAntigravitySessions deletes only Antigravity ACP threads and skips ru
     status: "idle" | "running";
     updatedAt: string;
     coreKind: "acp" | "codex";
-    acpAgentId?: "cursor" | "antigravity";
+    acpAgentId?: "grok" | "antigravity";
   }> = [
     { id: "thr_agy_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "antigravity" },
     { id: "thr_agy_run", status: "running", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "antigravity" },
-    { id: "thr_cur_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
+    { id: "thr_cur_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "grok" },
     { id: "thr_codex", status: "idle", updatedAt: "2026-01-01", coreKind: "codex" },
   ];
   const deleted: string[] = [];
@@ -777,19 +777,19 @@ test("clearAntigravitySessions deletes only Antigravity ACP threads and skips ru
   ]);
 });
 
-test.skipIf(!sqliteAvailable)("listCleanupThreads exposes normalized acpAgentId for Cursor and Antigravity", async () => {
+test.skipIf(!sqliteAvailable)("listCleanupThreads exposes normalized acpAgentId for Grok and Antigravity", async () => {
   const userDataDir = path.join(tempDir, "userdata-cleanup-acp");
   const store = await createConversationStore(path.join(userDataDir, "eco-coding.sqlite"));
   const now = new Date().toISOString();
   store.saveThread({
-    id: "thr_cursor_1",
-    title: "Cursor",
+    id: "thr_grok_1",
+    title: "Grok",
     prompt: "p",
     workspacePath: WORKSPACE_ROOT,
     status: "idle",
     message: "",
     coreKind: "acp",
-    acpAgentId: "cursor",
+    acpAgentId: "grok",
     createdAt: now,
     updatedAt: now,
   });
@@ -807,8 +807,8 @@ test.skipIf(!sqliteAvailable)("listCleanupThreads exposes normalized acpAgentId 
   });
 
   const rows = Object.fromEntries(store.listCleanupThreads().map((row) => [row.id, row]));
-  expect(rows.thr_cursor_1?.coreKind).toBe("acp");
-  expect(rows.thr_cursor_1?.acpAgentId).toBe("cursor");
+  expect(rows.thr_grok_1?.coreKind).toBe("acp");
+  expect(rows.thr_grok_1?.acpAgentId).toBe("grok");
   expect(rows.thr_agy_1?.coreKind).toBe("acp");
   expect(rows.thr_agy_1?.acpAgentId).toBe("antigravity");
 });
@@ -1003,7 +1003,7 @@ test("clearConversationBatch invokes batch pre-delete and runs post-batch housek
         preDeleteCalls += 1;
         return {
           predeletedAntigravityThreadIds: new Set(candidates.map((c) => c.id)),
-          predeletedCursorThreadIds: new Set(),
+          predeletedGrokThreadIds: new Set(),
           failedThreadErrors: new Map(),
         };
       },

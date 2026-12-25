@@ -435,6 +435,46 @@
   height: 14px;
 }
 
+.workspace-file-viewer__context-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--popover-divider, var(--wfb-border));
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.workspace-file-viewer__context-error > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace-file-viewer__context-error button {
+  display: inline-grid;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.workspace-file-viewer__context-error button:hover {
+  background: var(--popover-hover, var(--nav-hover));
+}
+
+.workspace-file-viewer__context-error button svg {
+  width: 13px;
+  height: 13px;
+}
+
 .workspace-file-viewer__navigator-body {
   min-height: 88px;
   overflow: auto;

@@ -186,7 +186,7 @@ test("OAuth refresh reloads models for the account selected in the open picker",
   expect(await page.evaluate(() => (window as unknown as { pickerRemoteModelReads(): number }).pickerRemoteModelReads())).toBe(2);
 });
 
-test("Cursor refresh updates the model list without closing the picker", async ({ page }) => {
+test("Grok refresh updates the model list without closing the picker", async ({ page }) => {
   await page.goto(fixtureUrl("?acp"));
   await page.locator(".composer-acp-model-trigger").click();
   await expect(page.getByRole("button", { name: "GPT test", exact: true })).toBeVisible();

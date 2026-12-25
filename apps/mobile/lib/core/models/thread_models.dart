@@ -212,7 +212,7 @@ class VisionModelSelection {
 
 class ThreadRuntimeConfig {
   const ThreadRuntimeConfig({
-    this.cursorModelId,
+    this.grokModelId,
     this.antigravityAccountId,
     this.antigravityLoginGeneration,
     this.antigravityModelId,
@@ -234,14 +234,14 @@ class ThreadRuntimeConfig {
   factory ThreadRuntimeConfig.fromJson(Map<String, dynamic> json) {
     // Only decode the current keys. Retired route/profile IDs can appear in an
     // old cache alongside valid settings; never resolve them or send them back.
-    final rawCursorModelId = json['cursorModelId'];
-    if (rawCursorModelId != null &&
-        (rawCursorModelId is! String ||
-            rawCursorModelId.trim().isEmpty ||
-            rawCursorModelId.trim().length > 256)) {
-      throw FormatException('Invalid cursorModelId');
+    final rawGrokModelId = json['grokModelId'] ?? json['cursorModelId'];
+    if (rawGrokModelId != null &&
+        (rawGrokModelId is! String ||
+            rawGrokModelId.trim().isEmpty ||
+            rawGrokModelId.trim().length > 256)) {
+      throw FormatException('Invalid grokModelId');
     }
-    final cursorModelId = (rawCursorModelId as String?)?.trim();
+    final grokModelId = (rawGrokModelId as String?)?.trim();
     String? readAntigravityField(String key) {
       final value = json[key];
       if (value == null) return null;
@@ -337,7 +337,7 @@ class ThreadRuntimeConfig {
     }
     final sessionMode = normalizeSessionMode(json['sessionMode'] as String?);
     return ThreadRuntimeConfig(
-      cursorModelId: cursorModelId,
+      grokModelId: grokModelId,
       antigravityAccountId: readAntigravityField('antigravityAccountId'),
       antigravityLoginGeneration: readAntigravityField(
         'antigravityLoginGeneration',
@@ -350,8 +350,11 @@ class ThreadRuntimeConfig {
       resolvedOrchestrationSnapshot: resolvedOrchestrationSnapshot,
       subagentEnabled: retiredPreset
           ? const {
-              'explore': false, 'architect': false, 'coder': false,
-              'reviewer': false, 'tester': false,
+              'explore': false,
+              'architect': false,
+              'coder': false,
+              'reviewer': false,
+              'tester': false,
             }
           : normalizeSubagentAvailability(parsedSubagents),
       mcpServersEnabled: parsedMcp,
@@ -367,8 +370,8 @@ class ThreadRuntimeConfig {
   }
 
   Map<String, dynamic> toJson() => {
-    if (cursorModelId != null && cursorModelId!.trim().isNotEmpty)
-      'cursorModelId': cursorModelId!.trim(),
+    if (grokModelId != null && grokModelId!.trim().isNotEmpty)
+      'grokModelId': grokModelId!.trim(),
     if (antigravityAccountId != null)
       'antigravityAccountId': antigravityAccountId,
     if (antigravityLoginGeneration != null)
@@ -394,8 +397,8 @@ class ThreadRuntimeConfig {
   };
 
   ThreadRuntimeConfig copyWith({
-    String? cursorModelId,
-    bool clearCursorModelId = false,
+    String? grokModelId,
+    bool clearGrokModelId = false,
     String? antigravityAccountId,
     bool clearAntigravityAccountId = false,
     String? antigravityLoginGeneration,
@@ -448,9 +451,7 @@ class ThreadRuntimeConfig {
                   ? this.antigravityThinkingLevel
                   : null);
     return ThreadRuntimeConfig(
-      cursorModelId: clearCursorModelId
-          ? null
-          : (cursorModelId ?? this.cursorModelId),
+      grokModelId: clearGrokModelId ? null : (grokModelId ?? this.grokModelId),
       antigravityAccountId: nextAntigravityAccountId,
       antigravityLoginGeneration: nextAntigravityLoginGeneration,
       antigravityModelId: nextAntigravityModelId,
@@ -480,7 +481,7 @@ class ThreadRuntimeConfig {
     );
   }
 
-  final String? cursorModelId;
+  final String? grokModelId;
   final String? antigravityAccountId;
   final String? antigravityLoginGeneration;
   final String? antigravityModelId;
@@ -594,14 +595,74 @@ class GlobalSettingsDigest {
   final String digest;
 }
 
+String? _migratedAcpAgent(Object? core, Object? agent) {
+  final id = _optionalTrimmedString(agent);
+  return core == 'cursor' || id == 'cursor' ? 'grok' : id;
+}
+
+class ComposerPrediction {
+  const ComposerPrediction({
+    required this.threadId,
+    required this.sourceTurnId,
+    this.suggestion,
+  });
+
+  factory ComposerPrediction.fromJson(Map<String, dynamic> json) {
+    final threadId = json['threadId'];
+    final sourceTurnId = json['sourceTurnId'];
+    final suggestion = json['suggestion'];
+    if (threadId is! String || threadId.isEmpty) {
+      throw const FormatException('ComposerPrediction.threadId must be a non-empty string.');
+    }
+    if (sourceTurnId is! String) {
+      throw const FormatException('ComposerPrediction.sourceTurnId must be a string.');
+    }
+    if (suggestion != null && suggestion is! String) {
+      throw const FormatException('ComposerPrediction.suggestion must be a string or null.');
+    }
+    final normalized = suggestion?.trim();
+    return ComposerPrediction(
+      threadId: threadId,
+      sourceTurnId: sourceTurnId,
+      suggestion: (normalized == null || normalized.isEmpty) ? null : normalized,
+    );
+  }
+
+  final String threadId;
+  final String sourceTurnId;
+  final String? suggestion;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ComposerPrediction &&
+      other.threadId == threadId &&
+      other.sourceTurnId == sourceTurnId &&
+      other.suggestion == suggestion;
+
+  @override
+  int get hashCode => Object.hash(threadId, sourceTurnId, suggestion);
+}
+
+bool usesChatGptLogin({
+  String? coreKind,
+  ThreadRuntimeConfig? runtimeConfig,
+}) {
+  if (coreKind != 'codex') return false;
+  final model =
+      runtimeConfig?.resolvedOrchestrationSnapshot?.mainAgent.modelRef ??
+      runtimeConfig?.orchestrationSelection?.mainModel;
+  return model?.providerId == 'openai';
+}
+
 class WorkflowSettingsSnapshot {
   const WorkflowSettingsSnapshot({
     required this.sessionMode,
     this.defaultCoreKind,
     this.defaultAcpAgentId,
     this.defaultAntigravityAccountId,
-    this.acpCursorModelId,
+    this.acpGrokModelId,
     this.showBilling = true,
+    this.composerPredictionsEnabled = true,
     this.defaultBashReviewMode = 'always',
     this.contextWindowLimitTokens = defaultContextWindowLimitTokens,
     this.maxOutputLimitTokens = defaultMaxOutputLimitTokens,
@@ -666,13 +727,21 @@ class WorkflowSettingsSnapshot {
     }
     return WorkflowSettingsSnapshot(
       sessionMode: sessionMode,
-      defaultCoreKind: json['defaultCoreKind'] as String?,
-      defaultAcpAgentId: _optionalTrimmedString(json['defaultAcpAgentId']),
+      defaultCoreKind: json['defaultCoreKind'] == 'cursor'
+          ? 'acp'
+          : json['defaultCoreKind'] as String?,
+      defaultAcpAgentId: _migratedAcpAgent(
+        json['defaultCoreKind'],
+        json['defaultAcpAgentId'],
+      ),
       defaultAntigravityAccountId: _optionalTrimmedString(
         json['defaultAntigravityAccountId'],
       ),
-      acpCursorModelId: _optionalTrimmedString(json['acpCursorModelId']),
+      acpGrokModelId: _optionalTrimmedString(
+        json['acpGrokModelId'] ?? json['acpCursorModelId'],
+      ),
       showBilling: json['showBilling'] != false,
+      composerPredictionsEnabled: json['composerPredictionsEnabled'] != false,
       defaultBashReviewMode: normalizeBashReviewMode(
         json['defaultBashReviewMode'] as String?,
       ),
@@ -704,9 +773,10 @@ class WorkflowSettingsSnapshot {
     if (defaultAntigravityAccountId != null &&
         defaultAntigravityAccountId!.isNotEmpty)
       'defaultAntigravityAccountId': defaultAntigravityAccountId,
-    if (acpCursorModelId != null && acpCursorModelId!.isNotEmpty)
-      'acpCursorModelId': acpCursorModelId,
+    if (acpGrokModelId != null && acpGrokModelId!.isNotEmpty)
+      'acpGrokModelId': acpGrokModelId,
     'showBilling': showBilling,
+    'composerPredictionsEnabled': composerPredictionsEnabled,
     'defaultBashReviewMode': defaultBashReviewMode,
     'contextWindowLimitTokens': contextWindowLimitTokens,
     'maxOutputLimitTokens': maxOutputLimitTokens,
@@ -726,8 +796,9 @@ class WorkflowSettingsSnapshot {
   final String? defaultCoreKind;
   final String? defaultAcpAgentId;
   final String? defaultAntigravityAccountId;
-  final String? acpCursorModelId;
+  final String? acpGrokModelId;
   final bool showBilling;
+  final bool composerPredictionsEnabled;
   final String defaultBashReviewMode;
   final int contextWindowLimitTokens;
   // Either a fixed token count or the dynamic mode persisted by desktop.
@@ -970,8 +1041,10 @@ class ThreadSummary {
     createdAt: json['createdAt'] as String? ?? '',
     updatedAt: json['updatedAt'] as String? ?? '',
     message: json['message'] as String? ?? '',
-    coreKind: json['coreKind'] as String?,
-    acpAgentId: json['acpAgentId'] as String?,
+    coreKind: json['coreKind'] == 'cursor'
+        ? 'acp'
+        : json['coreKind'] as String?,
+    acpAgentId: _migratedAcpAgent(json['coreKind'], json['acpAgentId']),
     runtimeConfig: json['runtimeConfig'] != null
         ? ThreadRuntimeConfig.fromJson(
             json['runtimeConfig'] as Map<String, dynamic>,

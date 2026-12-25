@@ -109,11 +109,11 @@ Widget app(Client client, Widget child) => ProviderScope(
       (ref) async => const WorkflowSettingsSnapshot(
         sessionMode: 'agent',
         defaultCoreKind: 'acp',
-        acpCursorModelId: 'test-model',
+        acpGrokModelId: 'test-model',
       ),
     ),
     mcpSettingsProvider.overrideWith((ref) async => null),
-    cursorModelsProvider.overrideWith((ref) async => []),
+    grokModelsProvider.overrideWith((ref) async => []),
     projectListProvider.overrideWith((ref) => const AsyncData(<EcoProject>[])),
     selectedProjectPathProvider.overrideWith(
       () => SelectedProjectPathNotifierForTest(),
@@ -372,7 +372,7 @@ void main() {
           subagentEnabled: {},
           sessionMode: 'agent',
           bashReviewMode: 'manual',
-          cursorModelId: 'fixed-model',
+          grokModelId: 'fixed-model',
         ),
       );
       await tester.pumpWidget(
@@ -441,7 +441,7 @@ void main() {
                 subagentEnabled: {},
                 sessionMode: 'agent',
                 bashReviewMode: 'manual',
-                cursorModelId: 'fixed-model',
+                grokModelId: 'fixed-model',
               ),
             ),
             initialAttachments: [
@@ -627,7 +627,7 @@ void main() {
         'allow_all',
       );
       expect(
-        input['executionProfile']['runtimeConfig']['cursorModelId'],
+        input['executionProfile']['runtimeConfig']['grokModelId'],
         'test-model',
       );
       expect(tester.takeException(), isNull);

@@ -51,7 +51,7 @@ export function AccountTerminalDialog({
   currentProjectPath,
   onClose,
 }: {
-  provider: "antigravity" | "codex" | "cursor";
+  provider: "antigravity" | "codex" | "grok";
   account: Pick<AntigravityAccountView, "id" | "name"> & {
     proxyMode?: OpenAIAccountProxyMode | undefined;
     proxyUrl?: string | undefined;
@@ -79,7 +79,7 @@ export function AccountTerminalDialog({
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [usesMoriProxyBridge, setUsesMoriProxyBridge] = useState(
-    () => (provider === "antigravity" || provider === "cursor") && isSocksManualProxy(account),
+    () => (provider === "antigravity" || provider === "grok") && isSocksManualProxy(account),
   );
   const [error, setError] = useState("");
 
@@ -157,8 +157,8 @@ export function AccountTerminalDialog({
       let command: string;
       if (provider === "codex") {
         command = await api.buildCodexTerminalCommand(account.id, directory);
-      } else if (provider === "cursor") {
-        const result = await api.buildCursorTerminalCommand(account.id, directory);
+      } else if (provider === "grok") {
+        const result = await api.buildGrokTerminalCommand(account.id, directory);
         setUsesMoriProxyBridge(result.usesMoriProxyBridge);
         command = result.command;
       } else {
@@ -184,7 +184,7 @@ export function AccountTerminalDialog({
       savePreferredTerminalId(terminalId);
       const request = { accountId: account.id, workspacePath: workspacePath.trim(), terminalId };
       if (provider === "codex") await api.openCodexTerminal(request);
-      else if (provider === "cursor") await api.openCursorTerminal(request);
+      else if (provider === "grok") await api.openGrokTerminal(request);
       else await api.openAntigravityTerminal(request);
       onClose();
     } catch (failure) {
@@ -360,7 +360,7 @@ export function AccountTerminalDialog({
               <span>
                 {provider === "codex"
                   ? t("settings.openaiAccounts.terminalProxy", { proxy: proxySummary })
-                  : provider === "cursor"
+                  : provider === "grok"
                     ? zh
                       ? `将使用该账号的独立凭证与代理（${proxySummary}）启动 grok，不影响本机 HOME 目录。`
                       : `Launches grok with this account’s isolated credentials and proxy (${proxySummary}) without modifying HOME.`

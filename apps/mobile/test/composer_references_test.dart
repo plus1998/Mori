@@ -7,6 +7,13 @@ String token(String kind, Object data) =>
     '@$kind{${Uri.encodeComponent(jsonEncode(data))}}';
 
 void main() {
+  test('file tokens retain original paths and reject relative paths', () {
+    const raw =
+        r'@file{/tmp/项目/} @file{C:\My Files\a%20b.dart} @file{relative}';
+    expect(composerPromptDisplayText(raw), '项目 a%20b.dart @file{relative}');
+    expect(parseComposerPrompt(raw).map((s) => s.text).join(), raw);
+  });
+
   test(
     'all desktop reference kinds preserve identity and surrounding text',
     () {

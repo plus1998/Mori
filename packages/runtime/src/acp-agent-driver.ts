@@ -6,17 +6,18 @@ import { type AgentEvent, createAgentEvent } from "../../shared/src";
 import { AcpConnectionChildObservation, type AcpChildObservationTarget } from "./acp-child-observation.js";
 import { AcpClient, agentSupportsAntigravityAcpUsage } from "./acp-client.js";
 import {
-  cursorAcpSpawnError,
-  getCursorAcpDiagnostics,
+  captureGrokAcpDiagnostics,
+  grokAcpSpawnError,
+  getGrokAcpDiagnostics,
   killChildProcessTree,
-  resolveCursorAgentExecutable,
-  spawnCursorAcpProcess,
+  resolveGrokAgentExecutable,
+  spawnGrokAcpProcess,
   wrapForWindowsShellScript,
-} from "./acp-cursor-agent.js";
+} from "./acp-grok-agent.js";
 import {
   type AcpEventMapContext,
-  mapAcpCursorTask,
-  mapAcpCursorUpdateTodos,
+  mapAcpGrokTask,
+  mapAcpGrokUpdateTodos,
   mapAcpSessionUpdate,
   mapAcpObservedSubagentEvent,
 } from "./acp-event-map.js";
@@ -56,12 +57,13 @@ import type {
 } from "./acp-types.js";
 import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import type { AcpAgentId } from "./core-runtime.js";
+import { parseGrokModelContextLimit } from "./grok-usage.js";
 import { spawnManagedProcess } from "./managed-process.js";
 import { ECO_MCP_HUB_MCP_SERVER } from "./mori-mcp-hub-tool.js";
 
 /**
- * After cursor/create_plan is accepted, Cursor often ends the planning turn without
- * executing (HAPI #1097 / Cursor ACP dogfood). Eco must continue in the same session.
+ * After cursor/create_plan is accepted, Grok often ends the planning turn without
+ * executing (HAPI #1097 / Grok ACP dogfood). Eco must continue in the same session.
  */
 export const ACP_PLAN_CONTINUE_PROMPT =
   "The user approved the plan. Implement it now with full Agent tools. Follow the approved plan toward the original request.";
@@ -79,7 +81,7 @@ export type AcpAgentRunInput = {
   workspacePath: string;
   signal?: AbortSignal;
   acpAgentId: AcpAgentId;
-  /** Bound account ID for Antigravity or Cursor, used for process display and invalidation. */
+  /** Bound account ID for Antigravity or Grok, used for process display and invalidation. */
   accountId?: string;
   /** Bound Antigravity login generation, used to guard fast ACP probes against stale sign-ins. */
   loginGeneration?: string;
@@ -100,6 +102,8 @@ export type AcpAgentRunInput = {
   attachments?: readonly AcpPromptImageAttachment[];
   /** Eco MCP servers mapped to ACP `session/new` / `session/load` `mcpServers`. */
   mcpServers?: readonly AcpMcpServer[];
+  /** Antigravity-only system prompt append, kept out of the user prompt for native title generation. */
+  systemPromptAppend?: string;
   /**
    * Antigravity-only: explicit list of MCP server names to load eagerly via
    * `_meta.antigravity.eagerMcpServers`. When omitted, defaults to `[ECO_MCP_HUB_MCP_SERVER]`
@@ -112,7 +116,7 @@ export type AcpAgentRunInput = {
   /** Plan mode: park cursor/create_plan until Eco plan approval resolves. */
   onCreatePlan?: AcpCreatePlanHandler;
   onAskQuestion?: AcpAskQuestionHandler;
-  /** Runtime-only AGY form elicitation bridge; Cursor and account probes do not advertise it. */
+  /** Runtime-only AGY form elicitation bridge; Grok and account probes do not advertise it. */
   onElicitation?: AcpElicitationHandler;
   /** Eco host takes over session/request_permission (Zed/ACP: client decides). */
   onRequestPermission?: AcpPermissionHandler;
@@ -149,6 +153,8 @@ export interface AcpDriverProcessSnapshot {
 export type AcpStopProcessResult = "stopped" | "busy" | "not_found";
 
 export type AcpAgentDriverOptions = {
+  /** The process sandbox must also cover host-side ACP file access and idle permission requests. */
+  restrictedSpawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   /** Explicit experimental opt-in: observational activity during the parent turn only. */
   observeStandardSubagents?: boolean;
 
@@ -196,6 +202,8 @@ type AcpLiveTurn = {
   openAnonymousToolCalls: number;
   suppressSessionUpdates: boolean;
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
+  pendingAvailableCommands?: { sessionId: string; events: AgentEvent[] };
+  pendingSessionConfig?: { sessionId: string; config: unknown };
   planAcceptedThisRun: boolean;
   acceptingMidTurn: boolean;
   abortController: AbortController;
@@ -223,6 +231,7 @@ type AcpConnection = {
   initializeResult?: AcpInitializeResult;
   availableModels: readonly AcpAvailableModel[];
   sessionConfig?: unknown;
+  sessionOpenStage?: "session/new" | "session/load" | "reused";
   sessionId?: string;
   initializing: boolean;
   busy: boolean;
@@ -259,17 +268,38 @@ function acpStageError(
     | "session/set_mode"
     | "session/prompt",
   error: unknown,
-  agent: AcpAgentId = "cursor",
+  agent: AcpAgentId = "grok",
 ): Error {
   const message = error instanceof Error ? error.message : String(error);
-  return new Error(`${agent === "antigravity" ? "Antigravity" : "Cursor"} ACP ${stage} failed: ${message}`, {
+  return new Error(`${agent === "antigravity" ? "Antigravity" : "Grok"} ACP ${stage} failed: ${message}`, {
     cause: error,
   });
 }
 
-function withCursorProcessDiagnostics(error: unknown, child: ChildProcess): string {
+function hasAcpConfigOptions(value: unknown): boolean {
+  return Array.isArray((value as { configOptions?: unknown } | null)?.configOptions);
+}
+
+function describeAcpConfigOptions(value: unknown): string {
+  const options = (value as { configOptions?: unknown } | null)?.configOptions;
+  if (!Array.isArray(options)) return "missing";
+  if (options.length === 0) return "[]";
+  const ids = options.map((entry) => {
+    if (!entry || typeof entry !== "object") return "invalid";
+    const record = entry as { id?: unknown; category?: unknown; type?: unknown };
+    const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : "?";
+    const category = typeof record.category === "string" && record.category.trim() ? record.category.trim() : undefined;
+    const type = typeof record.type === "string" && record.type.trim() ? record.type.trim() : undefined;
+    return [id, category && category !== id ? `category=${category}` : undefined, type && type !== "select" ? `type=${type}` : undefined]
+      .filter(Boolean)
+      .join(":");
+  });
+  return `[${ids.join(", ")}]`;
+}
+
+function withGrokProcessDiagnostics(error: unknown, child: ChildProcess): string {
   const message = error instanceof Error ? error.message : String(error);
-  const diagnostics = getCursorAcpDiagnostics(child);
+  const diagnostics = getGrokAcpDiagnostics(child);
   const exit =
     diagnostics.exitCode !== undefined
       ? `exit code ${diagnostics.exitCode}`
@@ -478,7 +508,7 @@ function readAcpStopReason(value: unknown): string | undefined {
 }
 
 /**
- * Spawns Cursor `agent acp` or Antigravity `agy acp`, drives AcpClient over stdio, maps to AgentEvent.
+ * Spawns Grok `grok acp` or Antigravity `agy acp`, drives AcpClient over stdio, maps to AgentEvent.
  * Keeps one long-lived process per thread (Zed-style); cancel is soft (session/cancel only).
  */
 export class AcpAgentDriver {
@@ -488,7 +518,7 @@ export class AcpAgentDriver {
   constructor(private readonly options: AcpAgentDriverOptions = {}) {}
 
   async *run(input: AcpAgentRunInput): AsyncGenerator<AgentEvent> {
-    if (input.acpAgentId !== "cursor" && input.acpAgentId !== "antigravity") {
+    if (input.acpAgentId !== "grok" && input.acpAgentId !== "antigravity") {
       yield createAgentEvent({
         id: `${input.threadId}:acp:unsupported`,
         threadId: input.threadId,
@@ -561,7 +591,7 @@ export class AcpAgentDriver {
       const executable =
         input.acpAgentId === "antigravity"
           ? "agy"
-          : resolveCursorAgentExecutable(input.executable?.trim() || this.options.executable?.trim(), {
+          : resolveGrokAgentExecutable(input.executable?.trim() || this.options.executable?.trim(), {
               env: { ...process.env, ...(this.options.env ?? {}), ...(input.env ?? {}) },
             });
 
@@ -639,6 +669,9 @@ export class AcpAgentDriver {
       const pendingContext = connection.turn.pendingContextUpdate;
       delete connection.turn.pendingContextUpdate;
       if (pendingContext?.sessionId === sessionId) enqueue(pendingContext.events);
+      const pendingCommands = connection.turn.pendingAvailableCommands;
+      delete connection.turn.pendingAvailableCommands;
+      if (pendingCommands?.sessionId === sessionId) enqueue(pendingCommands.events);
       const availableModels = connection.availableModels;
 
       yield createAgentEvent({
@@ -667,12 +700,31 @@ export class AcpAgentDriver {
         }
       }
 
-      if (requestedModel && input.acpAgentId === "cursor") {
+      let grokContextLimitModelId: string | undefined;
+      if (requestedModel && input.acpAgentId === "grok") {
         try {
           const wireModelId = resolveAcpWireModelId(requestedModel, availableModels);
           await connection.client.setModel({ sessionId, modelId: wireModelId });
+          grokContextLimitModelId = wireModelId;
         } catch (error) {
           throw acpStageError("session/set_model", error);
+        }
+      }
+      if (input.acpAgentId === "grok") {
+        const windowInfo = parseGrokModelContextLimit(connection.sessionConfig, grokContextLimitModelId);
+        if (windowInfo) {
+          yield createAgentEvent({
+            id: `${input.threadId}:acp:${sessionRunId}:context-window`,
+            threadId: input.threadId,
+            agentId: sessionRunId,
+            role: "main",
+            type: "context.usage.updated",
+            payload: {
+              source: "grok",
+              limit: windowInfo.limit,
+              ...(windowInfo.modelId ? { modelId: windowInfo.modelId } : {}),
+            },
+          });
         }
       }
       if (input.acpAgentId === "antigravity") {
@@ -684,12 +736,13 @@ export class AcpAgentDriver {
               throw new Error(`Antigravity does not offer mode "${targetMode}" for this session.`);
             }
             if (modeConfig.currentValue !== targetMode) {
-              connection.sessionConfig = await connection.client.setConfigOption({
+              const updated = await connection.client.setConfigOption({
                 sessionId,
                 configId: modeConfig.configId,
                 value: targetMode,
               });
-              if (parseAcpModeConfig(connection.sessionConfig)?.currentValue !== targetMode) {
+              if (hasAcpConfigOptions(updated)) connection.sessionConfig = updated;
+              if (parseAcpModeConfig(updated)?.currentValue !== targetMode) {
                 throw new Error(`Antigravity did not apply mode "${targetMode}".`);
               }
             }
@@ -698,14 +751,19 @@ export class AcpAgentDriver {
           }
           if (requestedModel) {
             const config = parseAcpModelConfig(connection.sessionConfig);
-            if (!config) throw new Error("The Antigravity session did not expose a model selector.");
+            if (!config) {
+              throw new Error(
+                `The Antigravity session did not expose a model selector (stage=${connection.sessionOpenStage ?? "unknown"}, configOptions=${describeAcpConfigOptions(connection.sessionConfig)}).`,
+              );
+            }
             if (config.currentModelId !== requestedModel) {
-              connection.sessionConfig = await connection.client.setConfigOption({
+              const updated = await connection.client.setConfigOption({
                 sessionId,
                 configId: config.configId,
                 value: requestedModel,
               });
-              if (parseAcpModelConfig(connection.sessionConfig)?.currentModelId !== requestedModel) {
+              if (hasAcpConfigOptions(updated)) connection.sessionConfig = updated;
+              if (parseAcpModelConfig(updated)?.currentModelId !== requestedModel) {
                 throw new Error(`Antigravity did not apply model "${requestedModel}".`);
               }
             }
@@ -716,12 +774,13 @@ export class AcpAgentDriver {
               throw new Error(`Antigravity does not offer thinking level "${thinkingLevel}" for this model.`);
             }
             if (config.currentValue !== thinkingLevel) {
-              connection.sessionConfig = await connection.client.setConfigOption({
+              const updated = await connection.client.setConfigOption({
                 sessionId,
                 configId: config.configId,
                 value: thinkingLevel,
               });
-              if (parseAcpThoughtLevelConfig(connection.sessionConfig)?.currentValue !== thinkingLevel) {
+              if (hasAcpConfigOptions(updated)) connection.sessionConfig = updated;
+              if (parseAcpThoughtLevelConfig(updated)?.currentValue !== thinkingLevel) {
                 throw new Error(`Antigravity did not apply thinking level "${thinkingLevel}".`);
               }
             }
@@ -730,7 +789,7 @@ export class AcpAgentDriver {
           throw acpStageError("session/set_config_option", error, input.acpAgentId);
         }
       }
-      if (input.acpAgentId === "cursor") {
+      if (input.acpAgentId === "grok") {
         try {
           await connection.client.setMode({ sessionId, modeId: sessionMode });
         } catch (error) {
@@ -836,7 +895,7 @@ export class AcpAgentDriver {
 
           enqueue(mapAcpSessionUpdate(finalResult, turn.mapCtx));
 
-          // Cursor ACP: accept alone often ends the planning turn with no execution (HAPI #1097).
+          // Grok ACP: accept alone often ends the planning turn with no execution (HAPI #1097).
           // Same-session continue is the standard client handoff — not a Pi/Codex-style new run.
           if (turn.planAcceptedThisRun && !isCancelled()) {
             turn.planAcceptedThisRun = false;
@@ -922,7 +981,7 @@ export class AcpAgentDriver {
                 role: "main",
                 type: "run.terminal",
                 payload: acpFailedTerminalPayload(
-                  withCursorProcessDiagnostics(promptError, active.child),
+                  withGrokProcessDiagnostics(promptError, active.child),
                   turn.mapCtx,
                 ),
               }),
@@ -960,7 +1019,7 @@ export class AcpAgentDriver {
           ? { status: "cancelled", reason: "cancelled by user" }
           : acpFailedTerminalPayload(
               connection
-                ? withCursorProcessDiagnostics(error, connection.child)
+                ? withGrokProcessDiagnostics(error, connection.child)
                 : error instanceof Error
                   ? error.message
                   : String(error),
@@ -1574,6 +1633,11 @@ export class AcpAgentDriver {
     const launch = await input.prepareAntigravity?.();
     if (input.acpAgentId === "antigravity" && !launch) throw new Error("Antigravity account is required.");
     input.signal?.throwIfAborted();
+    const restrictedSpawn = this.options.restrictedSpawn;
+    // Grok merges the parent environment before spawning. Only forward the bound account's overrides.
+    const spawnFn: AcpAgentDriverOptions["spawnFn"] = restrictedSpawn
+      ? (command, args, options) => restrictedSpawn(command, args, { ...options, env: launch?.env ?? env })
+      : this.options.spawnFn;
     const launchTarget = launch ? wrapForWindowsShellScript(launch.executable, launch.args) : undefined;
     const child = launch && launchTarget
       ? spawnManagedProcess({
@@ -1584,16 +1648,16 @@ export class AcpAgentDriver {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           ...(launchTarget.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+          ...(spawnFn ? { spawnFn } : {}),
         }).child
-      : spawnCursorAcpProcess({
+      : spawnGrokAcpProcess({
           executable,
           cwd: input.workspacePath,
           ...(Object.keys(env).length > 0 ? { env } : {}),
-          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+          ...(spawnFn ? { spawnFn } : {}),
         });
-    if (launch) child.stderr?.resume();
-    const spawnFailure = cursorAcpSpawnError(child);
+    if (launch) captureGrokAcpDiagnostics(child);
+    const spawnFailure = grokAcpSpawnError(child);
     if (!child.stdin || !child.stdout) {
       killChildProcessTree(child);
       throw new Error("ACP process requires piped stdin/stdout");
@@ -1651,7 +1715,7 @@ export class AcpAgentDriver {
         ]);
         if (Array.isArray(request.todos) && request.todos.length > 0) {
           turn.enqueue(
-            mapAcpCursorUpdateTodos(
+            mapAcpGrokUpdateTodos(
               { toolCallId: request.toolCallId, todos: request.todos, merge: false },
               turn.mapCtx,
             ),
@@ -1734,12 +1798,12 @@ export class AcpAgentDriver {
         if (turn?.input.onRequestPermission) {
           return turn.input.onRequestPermission(request);
         }
-        if (input.acpAgentId === "antigravity") return { outcome: { outcome: "cancelled" } };
+        if (this.options.restrictedSpawn || input.acpAgentId === "antigravity") return { outcome: { outcome: "cancelled" } };
         const selected = resolveAcpPermissionSelection(request.options, "allow");
         if (selected) return selected;
         throw new Error("ACP session/request_permission had no selectable option");
       },
-      fsHandler: new AcpFsHandler(input.workspacePath),
+      ...(!this.options.restrictedSpawn ? { fsHandler: new AcpFsHandler(input.workspacePath) } : {}),
       onTask: (request) => {
         const turn = connectionHolder.current?.turn;
         if (!turn) {
@@ -1749,7 +1813,7 @@ export class AcpAgentDriver {
             ...(request.durationMs !== undefined ? { durationMs: request.durationMs } : {}),
           };
         }
-        const events = mapAcpCursorTask(request, turn.mapCtx);
+        const events = mapAcpGrokTask(request, turn.mapCtx);
         turn.enqueue(events);
         const agentStarted = events.find((event) => event.type === "agent.started");
         const agentId = typeof agentStarted?.agentId === "string" ? agentStarted.agentId : undefined;
@@ -1762,7 +1826,7 @@ export class AcpAgentDriver {
       onUpdateTodos: (request) => {
         const turn = connectionHolder.current?.turn;
         if (turn) {
-          turn.enqueue(mapAcpCursorUpdateTodos(request, turn.mapCtx));
+          turn.enqueue(mapAcpGrokUpdateTodos(request, turn.mapCtx));
         }
         return { outcome: "accepted" as const, todos: request.todos };
       },
@@ -1821,10 +1885,44 @@ export class AcpAgentDriver {
           return;
         }
       }
+      if (connection && params && typeof params === "object") {
+        const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
+        if (update?.sessionUpdate === "available_commands_update") {
+          const turn = connection.turn;
+          if (!turn || typeof sessionId !== "string") return;
+          const events = mapAcpSessionUpdate(params, turn.mapCtx);
+          if (events.length === 0) return;
+          if (!turn.suppressSessionUpdates && connection.sessionId === sessionId) {
+            turn.enqueue(events);
+          } else if (
+            turn.input.resumeSessionId?.trim() === sessionId ||
+            (!turn.input.resumeSessionId && !connection.sessionId)
+          ) {
+            turn.pendingAvailableCommands = { sessionId, events };
+          }
+          return;
+        }
+      }
       if (connection && input.acpAgentId === "antigravity" && params && typeof params === "object") {
         const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
-        if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
-          connection.sessionConfig = update;
+        if (update?.sessionUpdate === "config_option_update") {
+          if (hasAcpConfigOptions(update)) {
+            if (sessionId === connection.sessionId) {
+              connection.sessionConfig = update;
+              const updatedModels = parseAcpAvailableModels(update);
+              if (updatedModels.length > 0) connection.availableModels = updatedModels;
+            } else {
+              const turn = connection.turn;
+              if (
+                turn &&
+                typeof sessionId === "string" &&
+                (turn.input.resumeSessionId?.trim() === sessionId ||
+                  (!turn.input.resumeSessionId && !connection.sessionId))
+              ) {
+                turn.pendingSessionConfig = { sessionId, config: update };
+              }
+            }
+          }
           return;
         }
         if (update?.sessionUpdate === "usage_update") {
@@ -1845,10 +1943,8 @@ export class AcpAgentDriver {
       }
       const turn = connection?.turn;
       if (!turn || turn.suppressSessionUpdates) return;
-      const mapped = hydrateAntigravityPlanReadyEvents(
-        mapAcpSessionUpdate(params, turn.mapCtx),
-        input.acpAgentId,
-      );
+      const updates = mapAcpSessionUpdate(params, turn.mapCtx);
+      const mapped = this.options.restrictedSpawn ? updates : hydrateAntigravityPlanReadyEvents(updates, input.acpAgentId);
       if (turn.promptTiming) {
         for (const event of mapped) {
           if (event.type === "message.delta" && turn.promptTiming.firstTokenAt === undefined) {
@@ -1975,18 +2071,29 @@ export class AcpAgentDriver {
       mcpServers,
       input.eagerMcpServers,
     );
-    const sessionMeta =
-      eagerMcpServers.length > 0
-        ? { antigravity: { eagerMcpServers } }
-        : undefined;
+    const antigravityMeta = input.acpAgentId === "antigravity"
+      ? {
+          ...(eagerMcpServers.length > 0 ? { eagerMcpServers } : {}),
+          ...(input.systemPromptAppend?.trim()
+            ? { systemPrompt: { append: input.systemPromptAppend.trim() } }
+            : {}),
+        }
+      : undefined;
+    const sessionMeta = antigravityMeta && Object.keys(antigravityMeta).length > 0
+      ? { antigravity: antigravityMeta }
+      : undefined;
 
     if (connection.sessionId && (!resumeId || resumeId === connection.sessionId)) {
+      connection.sessionOpenStage = "reused";
       return connection.sessionId;
     }
 
     input.onSessionOpening?.();
     if (resumeId) {
-      if (turn) turn.suppressSessionUpdates = true;
+      if (turn) {
+        turn.suppressSessionUpdates = true;
+        delete turn.pendingSessionConfig;
+      }
       try {
         const loaded = await connection.client.loadSession({
           sessionId: resumeId,
@@ -1994,8 +2101,16 @@ export class AcpAgentDriver {
           mcpServers,
           ...(sessionMeta ? { meta: sessionMeta } : {}),
         });
-        connection.availableModels = parseAcpAvailableModels(loaded);
-        connection.sessionConfig = loaded;
+        const pendingConfig = turn?.pendingSessionConfig?.sessionId === resumeId
+          ? turn.pendingSessionConfig.config
+          : undefined;
+        if (turn) delete turn.pendingSessionConfig;
+        const resolvedConfig = hasAcpConfigOptions(loaded)
+          ? loaded
+          : pendingConfig ?? loaded;
+        connection.availableModels = parseAcpAvailableModels(resolvedConfig);
+        connection.sessionConfig = resolvedConfig;
+        connection.sessionOpenStage = "session/load";
         if (connection.childObservation?.rootSessionId !== resumeId) {
           connection.childObservation?.dispose();
           delete connection.childObservation;
@@ -2009,14 +2124,23 @@ export class AcpAgentDriver {
       }
     }
 
+    if (turn) delete turn.pendingSessionConfig;
     try {
       const created = await connection.client.newSession({
         cwd: input.workspacePath,
         mcpServers,
         ...(sessionMeta ? { meta: sessionMeta } : {}),
       });
-      connection.availableModels = parseAcpAvailableModels(created);
-      connection.sessionConfig = created;
+      const pendingConfig = turn?.pendingSessionConfig?.sessionId === created.sessionId
+        ? turn.pendingSessionConfig.config
+        : undefined;
+      if (turn) delete turn.pendingSessionConfig;
+      const resolvedConfig = hasAcpConfigOptions(created)
+        ? created
+        : pendingConfig ?? created;
+      connection.availableModels = parseAcpAvailableModels(resolvedConfig);
+      connection.sessionConfig = resolvedConfig;
+      connection.sessionOpenStage = "session/new";
       connection.sessionId = created.sessionId;
       return created.sessionId;
     } catch (error) {

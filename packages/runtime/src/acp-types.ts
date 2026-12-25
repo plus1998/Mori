@@ -34,7 +34,7 @@ export type AcpNewSessionResult = {
   [key: string]: unknown;
 };
 
-/** Cursor ACP session modes advertised by `session/new` (no debug). */
+/** Grok ACP session modes advertised by `session/new` (no debug). */
 export type AcpSessionModeId = "agent" | "plan" | "ask";
 
 export type AcpCreatePlanRequest = {
@@ -141,15 +141,15 @@ import type {
   AcpGenerateImageHandler,
   AcpTaskHandler,
   AcpUpdateTodosHandler,
-} from "./acp-cursor-extensions.js";
+} from "./acp-grok-extensions.js";
 import type { AcpFsHandler } from "./acp-fs.js";
 
 export type {
-  AcpCursorSubagentType,
+  AcpGrokSubagentType,
   AcpTaskHandler,
   AcpTaskOutcome,
   AcpTaskRequest,
-} from "./acp-cursor-extensions.js";
+} from "./acp-grok-extensions.js";
 
 export interface AcpObservedSubagent {
   readonly sessionId: string;
@@ -192,13 +192,13 @@ export interface AcpClientOptions {
    */
   fsHandler?: AcpFsHandler;
   /**
-   * Handles `cursor/task` — Cursor ACP subagent Cards source of truth.
+   * Handles `cursor/task` — Grok ACP subagent Cards source of truth.
    * Without it the peer still ACKs `completed` so the turn does not hang.
    */
   onTask?: AcpTaskHandler;
   /**
    * Handles `cursor/update_todos` (also `_cursor/update_todos`).
-   * Docs call it a notification; live Cursor often sends a JSON-RPC request with `id`.
+   * Docs call it a notification; live Grok often sends a JSON-RPC request with `id`.
    * Without a handler the client still accepts so the turn does not hang, but todos
    * are not projected.
    */
@@ -210,7 +210,7 @@ export interface AcpClientOptions {
   onGenerateImage?: AcpGenerateImageHandler;
 }
 
-/** Locked method / notification names from local `agent acp` probe. */
+/** Locked method / notification names from local `grok acp` probe. */
 export const ACP_PROTOCOL = {
   protocolVersion: 1,
   methods: {
@@ -229,11 +229,11 @@ export const ACP_PROTOCOL = {
   clientMethods: {
     sessionRequestPermission: "session/request_permission",
     elicitationCreate: "elicitation/create",
-    cursorCreatePlan: "cursor/create_plan",
-    cursorAskQuestion: "cursor/ask_question",
-    cursorTask: "cursor/task",
-    cursorUpdateTodos: "cursor/update_todos",
-    cursorGenerateImage: "cursor/generate_image",
+    grokCreatePlan: "cursor/create_plan",
+    grokAskQuestion: "cursor/ask_question",
+    grokTask: "cursor/task",
+    grokUpdateTodos: "cursor/update_todos",
+    grokGenerateImage: "cursor/generate_image",
     fsReadTextFile: "fs/read_text_file",
     fsWriteTextFile: "fs/write_text_file",
   },
@@ -243,10 +243,10 @@ export const ACP_PROTOCOL = {
     sessionCancel: "session/cancel",
     /** Inbound agent → client updates. */
     sessionUpdate: "session/update",
-    /** Cursor extension: todo list + status. Also observed as a request with `id`. */
-    cursorUpdateTodos: "cursor/update_todos",
-    cursorTask: "cursor/task",
-    cursorGenerateImage: "cursor/generate_image",
+    /** Grok extension: todo list + status. Also observed as a request with `id`. */
+    grokUpdateTodos: "cursor/update_todos",
+    grokTask: "cursor/task",
+    grokGenerateImage: "cursor/generate_image",
   },
 } as const;
 

@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -137,6 +138,19 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsShowBillingSubtitle =>
       'Show cumulative usage and cost in Composer.';
+
+  @override
+  String get settingsComposerPredictions => 'Show composer predictions';
+
+  @override
+  String get settingsComposerPredictionsSubtitle =>
+      'Suggest the next message after replies on Codex Login threads. Tap to fill the draft without sending.';
+
+  @override
+  String get composerPredictionAccept => 'Use suggestion';
+
+  @override
+  String get composerPredictionDismiss => 'Dismiss suggestion';
 
   @override
   String get settingsThumbnailQuality => 'Media thumbnail quality';
@@ -3925,6 +3939,31 @@ class AppLocalizationsEn extends AppLocalizations {
       'This desktop version does not support display controls. Please update Mori.';
 
   @override
+  String get desktopDisplayDisabled => 'Turned off';
+
+  @override
+  String get desktopDisplayTurnOff => 'Turn off display';
+
+  @override
+  String get desktopDisplayTurnOn => 'Turn on display';
+
+  @override
+  String get desktopDisplayKeepOne => 'At least one display must stay on';
+
+  @override
+  String get desktopConnectedDisplays => 'Connected displays';
+
+  @override
+  String desktopInternalDisplay(int number) {
+    return 'Built-in display $number';
+  }
+
+  @override
+  String desktopExternalDisplay(int number) {
+    return 'External display $number';
+  }
+
+  @override
   String get approvalClarificationTitle => 'Answer a question';
 
   @override
@@ -4167,6 +4206,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get multiAgentsStatusAwaitingReview => 'Awaiting review';
 
   @override
+  String get multiAgentsStatusAwaitingPlan => 'Awaiting approval';
+
+  @override
   String get multiAgentsStatusCompleted => 'Accepted';
 
   @override
@@ -4192,6 +4234,39 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get multiAgentsStatusBlocked => 'Blocked';
+
+  @override
+  String get multiAgentsMainCoordinator => 'Main coordinator';
+
+  @override
+  String get multiAgentsConvergenceGate => 'Convergence gate';
+
+  @override
+  String get multiAgentsAwaitingDispatch => 'Awaiting dispatch';
+
+  @override
+  String get multiAgentsNativeSubagentShort => 'Native subagent';
+
+  @override
+  String multiAgentsReassignedCount(int count) {
+    return 'Reassigned $count';
+  }
+
+  @override
+  String get multiAgentsHideReassigned => 'Hide reassigned';
+
+  @override
+  String get multiAgentsOpenFlowDetails => 'Details';
+
+  @override
+  String get multiAgentsTapNodeHint =>
+      'Tap a node to inspect or open its session';
+
+  @override
+  String get multiAgentsBranchLabel => 'Branch';
+
+  @override
+  String get multiAgentsAutoSelectAccount => 'Auto account';
 
   @override
   String multiAgentsPlanVersion(int version) {

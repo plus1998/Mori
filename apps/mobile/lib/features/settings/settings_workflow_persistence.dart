@@ -11,6 +11,7 @@ WorkflowSettingsSnapshot workflowSettingsWith({
   required WorkflowSettingsSnapshot? workflow,
   String? defaultCoreKind,
   bool? showBilling,
+  bool? composerPredictionsEnabled,
   String? defaultBashReviewMode,
   bool clearDefaultCoreKind = false,
   int? contextWindowLimitTokens,
@@ -33,8 +34,12 @@ WorkflowSettingsSnapshot workflowSettingsWith({
         : (defaultCoreKind ?? workflow?.defaultCoreKind),
     defaultAcpAgentId: workflow?.defaultAcpAgentId,
     defaultAntigravityAccountId: workflow?.defaultAntigravityAccountId,
-    acpCursorModelId: workflow?.acpCursorModelId,
+    acpGrokModelId: workflow?.acpGrokModelId,
     showBilling: showBilling ?? workflow?.showBilling ?? true,
+    composerPredictionsEnabled:
+        composerPredictionsEnabled ??
+        workflow?.composerPredictionsEnabled ??
+        true,
     defaultBashReviewMode: normalizeBashReviewMode(
       defaultBashReviewMode ?? workflow?.defaultBashReviewMode,
     ),
@@ -77,6 +82,31 @@ Future<void> saveSettingsShowBilling(
     final workflow = await ref.read(workflowSettingsProvider.future);
     await rpc.saveWorkflowSettings(
       workflowSettingsWith(workflow: workflow, showBilling: nextValue),
+    );
+    ref.invalidate(workflowSettingsProvider);
+  } catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(localizedAppError(error, context.l10n))),
+      );
+    }
+  }
+}
+
+Future<void> saveSettingsComposerPredictionsEnabled(
+  WidgetRef ref, {
+  required BuildContext context,
+  required bool nextValue,
+}) async {
+  final rpc = ref.read(desktopRpcProvider);
+  if (rpc == null) return;
+  try {
+    final workflow = await ref.read(workflowSettingsProvider.future);
+    await rpc.saveWorkflowSettings(
+      workflowSettingsWith(
+        workflow: workflow,
+        composerPredictionsEnabled: nextValue,
+      ),
     );
     ref.invalidate(workflowSettingsProvider);
   } catch (error) {

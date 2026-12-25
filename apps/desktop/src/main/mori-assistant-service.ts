@@ -24,7 +24,7 @@ import { codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-
 import { PUBLIC_MEMORY_PREVIEW, type MemoryCaller } from "./operator-memory-service";
 import { OWNER_PRINCIPAL_ID, type AssistantWorkItemRecord, type OperatorDispatchCandidate } from "../shared/im-operator";
 import type { DispatchSelection } from "./operator-dispatch-selection";
-import type { FollowUpDeliveryMode, PromptImageAttachment, ThreadFollowUpPriority, ThreadFollowUpStatus, ThreadPendingFollowUp, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
+import type { FollowUpDeliveryMode, PromptImageAttachment, ThinkingEffort, ThreadFollowUpPriority, ThreadFollowUpStatus, ThreadPendingFollowUp, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
 import type {
   MoriAssistantImMessageMeta,
   MoriAssistantMessageSource,
@@ -57,7 +57,7 @@ import type { ConversationStore } from "./conversation-store";
 import {
   AssistantAcpSession,
   type AssistantAgyAccess,
-  type AssistantCursorAccess,
+  type AssistantGrokAccess,
 } from "./mori-assistant-acp";
 import { moriToolActivity } from "./mori-assistant-activity";
 import { MORI_IM_TOOL_NAME_SET, MORI_IM_TOOLS } from "./mori-assistant-im-tools";
@@ -86,7 +86,23 @@ import {
   MoriAssistantScheduling,
 } from "./mori-assistant-scheduling";
 import { AssistantSdkSession } from "./mori-assistant-sdk";
-import type { AssistantSession, AssistantSessionHost } from "./mori-assistant-session";
+import type { AssistantSession, AssistantSessionHost, PreparedAssistantSession } from "./mori-assistant-session";
+import {
+  recommendedAccountExclusionKey,
+  type ResolvedRecommendedAccount,
+  type CurrentAccount,
+} from "./recommended-account-resolver";
+import type {
+  QuotaPoolProvider,
+  QuotaPoolsState,
+} from "../shared/quota-pool";
+import {
+  isRecommendableProvider,
+  RECOMMENDABLE_PROVIDERS,
+  type RecommendableProvider,
+  type RecommendedAccountPolicy,
+  recommendedProviderLabel,
+} from "../shared/recommended-accounts";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
 import {
   MORI_SKILL_TOOL_NAMES,
@@ -127,6 +143,7 @@ import {
   sanitizeVaultToolInput,
 } from "./mori-vault";
 import { type MoriVaultResolvedSecret, type MoriVaultSecretCodec, MoriVaultStore } from "./mori-vault-store";
+import type { OpenAIAccount } from "../shared/openai-account";
 import type { OpenAIAccountService } from "./openai-account-service";
 import { isPromptImageAttachmentRecord, isPromptImageContentRef, type PersistedPromptImage, type PromptImageFileStore } from "./prompt-image-file-store";
 import type { SchedulingStore } from "./scheduling-store";
@@ -303,7 +320,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_start_task",
-    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Cursor 可传 antigravityAccountId 或 cursorAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
+    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Grok 可传 antigravityAccountId 或 grokAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
     {
       todoId: text,
       workItemId: text,
@@ -315,7 +332,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
       providerId: { type: "string" },
       accountId: text,
       antigravityAccountId: text,
-      cursorAccountId: text,
+      grokAccountId: text,
       bashReviewMode: { type: "string", enum: ["allow_all", "auto", "always"] },
       notifyWechat: { type: "boolean" },
     },
@@ -339,9 +356,15 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   tool("mori_cancel_task", "停止用户指定的工作会话。不会删除历史。", { threadId: text }, ["threadId"]),
   tool(
     "mori_set_thread_account",
-    "为指定 Codex ChatGPT Login 工作会话保存 accountId，供下一轮使用。先查询账号列表，必要时查询额度。工具只保存选择，不会重跑任务。",
-    { threadId: text, accountId: text },
-    ["threadId", "accountId"],
+    "为指定工作会话切换下一轮使用的额度池账号（支持 Codex ChatGPT Login、Antigravity、Grok，跨提供商时原地切换 Harness 并保留上下文交接）。严格只允许额度池内账号。可直接传 provider + accountId（省略 provider 默认 codex）；当用户说「换一个」且未点名具体账号时，传 auto=true（可选 provider / modelId）由系统排除当前账号并按额度池自动挑选下一个可用账号。工具只保存切换，不会自动重跑任务。",
+    {
+      threadId: text,
+      provider: { type: "string", enum: ["codex", "antigravity", "grok"] },
+      accountId: text,
+      modelId: text,
+      auto: { type: "boolean" },
+    },
+    ["threadId"],
   ),
   tool(
     "mori_update_thread_model",
@@ -391,8 +414,14 @@ export interface MoriAssistantDeps {
   conversations: ConversationStore;
   imageStore?: PromptImageFileStore;
   accounts(): Promise<OpenAIAccountService>;
+  quotaPools?: () => QuotaPoolsState;
   assistantAgy?: AssistantAgyAccess;
-  assistantCursor?: AssistantCursorAccess;
+  assistantGrok?: AssistantGrokAccess;
+  resolveRecommendedAccount?: (
+    policy: RecommendedAccountPolicy,
+    excluded?: ReadonlySet<string>,
+    current?: CurrentAccount,
+  ) => Promise<ResolvedRecommendedAccount>;
   claudeExecutable?(): string | undefined;
   executable(): string | undefined;
   resolveSystemProxy: SystemProxyResolver;
@@ -509,6 +538,7 @@ export class MoriAssistantService {
   private runtimeAccount: string | undefined;
   private runtimeThread: string | undefined;
   private runtimeConfiguration: string | undefined;
+  private activeEffectiveSettings: MoriAssistantSettings | undefined;
   private status: MoriAssistantSnapshot["status"] = "idle";
   private error: string | undefined;
   private activity: string | undefined;
@@ -607,6 +637,7 @@ export class MoriAssistantService {
   };
   resolveTaskDispatchDefaults?: (projectPath: string, explicit: Partial<OperatorDispatchCandidate>) =>
     Promise<DispatchSelection>;
+  resolveTaskRecommendedPolicy?: (projectPath: string) => RecommendedAccountPolicy | undefined;
 
   get isWaitingForInput(): boolean {
     return Boolean(this.pendingInput);
@@ -676,8 +707,8 @@ export class MoriAssistantService {
       review: async (tasks, signal) => {
         const settings = this.settings;
 
-        const binding = this.backgroundBinding(settings.agent);
-        if (settings.agent === "codex" && settings.modelSource === "chatgpt") {
+        const binding = await this.backgroundBinding(settings.agent);
+        if (binding.agent === "codex" && binding.modelSource === "chatgpt" && !binding.accountId) {
           const { connection } = await this.resolveConnection(new Set());
           if (connection.type !== "chatgpt") throw new Error("验收账号已变更。");
           binding.accountId = connection.accountId;
@@ -831,6 +862,7 @@ export class MoriAssistantService {
       resolveCurrentRunAttemptId: () => this.runId,
       scheduleProjectionUpdated: () => this.emit(),
       emitThreadUpdated: () => this.emit(),
+      resolveEndpointAccountLabel: (endpoint) => this.resolveEndpointAccountLabel(endpoint),
     });
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
     this.skills = new MoriAssistantSkills(deps.skills, this.workspacePath, () => this.settings.skillKeys);
@@ -946,11 +978,12 @@ export class MoriAssistantService {
     this.subtasks.load();
   }
 
-  async invalidateAgentAccount(agent: "antigravity" | "cursor", accountId: string) {
+  async invalidateAgentAccount(agent: "antigravity" | "grok", accountId: string) {
     const workers = this.subtasks.invalidate(agent, accountId);
+    const active = this.activeEffectiveSettings ?? this.settings;
     if (
-      this.settings.agent === agent &&
-      (agent === "antigravity" ? this.settings.agyAccountId : this.settings.cursorAccountId) === accountId
+      active.agent === agent &&
+      (agent === "antigravity" ? active.agyAccountId : active.grokAccountId) === accountId
     ) {
       this.subtasks.invalidateReview();
       if (this.runtime) await this.cancel();
@@ -1061,6 +1094,9 @@ export class MoriAssistantService {
       return imPlatform ? { ...item, imPlatform } : { ...item };
     });
     const currentThread = id ? this.deps.conversations.getThread(id) : undefined;
+    const pendingContextHandoff = currentThread?.pendingContextHandoff
+      ? await this.handoffService.hydratePendingHandoff(currentThread.pendingContextHandoff)
+      : undefined;
     return {
       assistantId: this.assistantId,
       assistantKind: this.assistantKind,
@@ -1074,9 +1110,7 @@ export class MoriAssistantService {
       ...(id ? { currentThreadId: id } : {}),
       draft: state.draft,
       ...(feed ? { feed } : {}),
-      ...(currentThread?.pendingContextHandoff
-        ? { pendingContextHandoff: currentThread.pendingContextHandoff }
-        : {}),
+      ...(pendingContextHandoff ? { pendingContextHandoff } : {}),
       // Task wakeups carry model instructions and raw transcripts, not user input.
       // Keep them in V2/native context, but exclude them from every UI history page.
       // Cursors still refer to the unfiltered page so older messages stay reachable.
@@ -1156,34 +1190,51 @@ export class MoriAssistantService {
       throw new Error("只有工作助理可以上传头像。");
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");
-    if (settings.agent === "cursor" || settings.subtaskAgent === "cursor") {
-      if (!this.deps.assistantCursor) throw new Error("当前助理不支持 Cursor。");
-      await this.deps.assistantCursor.env(settings.cursorAccountId, settings.cursorVersion);
-      if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
-    }
-    if (settings.agent === "antigravity" || settings.subtaskAgent === "antigravity") {
-      if (!this.deps.assistantAgy) throw new Error("当前助理不支持 Antigravity。");
-      await this.deps.assistantAgy.validate(this.agyBinding(settings));
-      if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
-    }
-    if ([settings.agent, settings.subtaskAgent].some((a) => a === "pi" || a === "claude")) {
-      if (settings.modelSource !== "custom")
-        throw new Error("Pi 和 Claude Code 助理需要自定义模型服务商。");
-      if (settings.enabled) {
-        this.validateCustomProvider(settings);
-        await this.deps.prepareCustomProvider(settings.providerId);
+    const recommended = settings.accountMode === "recommended";
+    if (recommended) {
+      if (!this.deps.resolveRecommendedAccount) {
+        throw new Error("当前助理尚未接入推荐账号服务。");
+      }
+      if (!settings.recommendedAccounts.providers.length) {
+        throw new Error("推荐账号模式至少需要选择一个提供商。");
+      }
+    } else {
+      if (settings.agent === "grok" || settings.subtaskAgent === "grok") {
+        if (!this.deps.assistantGrok) throw new Error("当前助理不支持 Grok。");
+        await this.deps.assistantGrok.env(settings.grokAccountId, settings.grokVersion);
         if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
       }
-    }
-    const needsCodex = settings.agent === "codex" || settings.subtaskAgent === "codex";
-    if (needsCodex) this.validateCustomProvider(settings);
-    if (settings.enabled && needsCodex && settings.modelSource === "chatgpt") {
-      if (!settings.accountIds.length) throw new Error("启用助手前请选择 ChatGPT 账号。");
-      const accounts = await (await this.deps.accounts()).listAccounts();
-      if (settings.accountIds.some((id) => !accounts.some((account) => account.id === id)))
-        throw new Error("选择的助手 ChatGPT 账号已不存在，请重新选择。");
+      if (settings.agent === "antigravity" || settings.subtaskAgent === "antigravity") {
+        if (!this.deps.assistantAgy) throw new Error("当前助理不支持 Antigravity。");
+        await this.deps.assistantAgy.validate(this.agyBinding(settings));
+        if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
+      }
+      if ([settings.agent, settings.subtaskAgent].some((a) => a === "pi" || a === "claude")) {
+        if (settings.modelSource !== "custom")
+          throw new Error("Pi 和 Claude Code 助理需要自定义模型服务商。");
+        if (settings.enabled) {
+          this.validateCustomProvider(settings);
+          await this.deps.prepareCustomProvider(settings.providerId);
+          if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
+        }
+      }
+      const needsCodex = settings.agent === "codex" || settings.subtaskAgent === "codex";
+      if (needsCodex) this.validateCustomProvider(settings);
+      if (settings.enabled && needsCodex && settings.modelSource === "chatgpt") {
+        if (!settings.accountIds.length) throw new Error("启用助手前请选择 ChatGPT 账号。");
+        const accounts = await (await this.deps.accounts()).listAccounts();
+        if (settings.accountIds.some((id) => !accounts.some((account) => account.id === id)))
+          throw new Error("选择的助手 ChatGPT 账号已不存在，请重新选择。");
+      }
     }
     for (const profile of settings.subtaskProfiles) {
+      if (profile.accountMode === "recommended" || profile.modelSource === "recommended") {
+        if (!this.deps.resolveRecommendedAccount)
+          throw new Error("分身配置 " + profile.name + " 需要推荐账号服务。");
+        if (!profile.recommendedAccounts?.providers.length)
+          throw new Error("分身配置 " + profile.name + " 至少需要选择一个推荐提供商。");
+        continue;
+      }
       if (profile.modelSource === "custom") {
         const provider = this.deps.customProviders().find((p) => p.id === profile.providerId);
         if (!provider?.models.some((m) => m.id === profile.model))
@@ -1198,9 +1249,9 @@ export class MoriAssistantService {
           )
         )
           throw new Error("分身配置 " + profile.name + " 的账号不可用。");
-      } else if (profile.agent === "cursor") {
-        if (!this.deps.assistantCursor) throw new Error("Cursor 未接入。");
-        await this.deps.assistantCursor.env(profile.accountId!, profile.generation!);
+      } else if (profile.agent === "grok") {
+        if (!this.deps.assistantGrok) throw new Error("Grok 未接入。");
+        await this.deps.assistantGrok.env(profile.accountId!, profile.generation!);
       } else {
         if (!this.deps.assistantAgy) throw new Error("Antigravity 未接入。");
         await this.deps.assistantAgy.validate({
@@ -1234,7 +1285,7 @@ export class MoriAssistantService {
       throw error;
     }
     await this.releaseRuntime();
-    this.syncSessionsForModelProviderSwitch(previous, settings);
+    await this.syncSessionsForModelProviderSwitch(previous, settings);
     this.subtasks.pump();
     this.error = undefined;
     this.status = "idle";
@@ -1617,7 +1668,7 @@ export class MoriAssistantService {
     }
     if ((this.activeSource === "feishu") !== (source === "feishu"))
       return { status: "not_steerable", reason: "不能跨渠道向活跃轮次插话。" };
-    if (assistantSteering[this.settings.agent] === "unsupported")
+    if (assistantSteering[(this.activeEffectiveSettings ?? this.settings).agent] === "unsupported")
       return { status: "not_steerable", reason: "当前 Agent 未接入中途插话" };
     if (!this.runtime?.canSteer && this.activeTurnReady) {
       await this.activeTurnReady;
@@ -1702,7 +1753,7 @@ export class MoriAssistantService {
       this.steerKnowledge.delete(messageId);
       if (this.runId !== activeRunId)
         return { status: "steered", runId: activeRunId, completion: activeCompletion, beforeAnswerIds };
-      if (assistantSteering[this.settings.agent] !== "confirmed") {
+      if (assistantSteering[(this.activeEffectiveSettings ?? this.settings).agent] !== "confirmed") {
         this.append("message.finalized", acceptedThreadId, activeRunId, { status: "final" }, messageId);
         this.activeSteeredMessages.delete(messageId);
       }
@@ -2184,16 +2235,33 @@ export class MoriAssistantService {
         dispatched || this.activeImMeta || scheduled || !this.isLocalOwnerSource(source) || prompt === "[微信图片]"
           ? prompt
           : await this.withRecalledContext(prompt, userId);
+      let lastEffectiveSettings = this.settings;
       while (!dispatched) {
-        let accountId: string | undefined;
+        let exclusionKey: string | undefined;
         let hasAlternative = false;
+        let canRetryQuota = false;
         try {
-          const selected =
-            this.settings.agent !== "codex"
-              ? { connection: undefined, hasAlternative: false }
-              : await this.resolveConnection(excluded);
-          if (selected.connection?.type === "chatgpt") accountId = selected.connection.accountId;
-          hasAlternative = selected.hasAlternative;
+          const isRecommended = this.settings.accountMode === "recommended";
+          const selected = isRecommended
+            ? await this.resolveRecommendedMainExecution(excluded, threadId)
+            : this.settings.agent !== "codex"
+              ? { effectiveSettings: this.settings, connection: undefined, hasAlternative: false, exclusionKey: undefined }
+              : (() => undefined)();
+          const resolvedExecution = selected ?? await (async () => {
+            const conn = await this.resolveConnection(excluded);
+            return {
+              effectiveSettings: this.settings,
+              connection: conn.connection,
+              hasAlternative: conn.hasAlternative,
+              exclusionKey: conn.connection.type === "chatgpt" ? conn.connection.accountId : undefined,
+            };
+          })();
+          const { effectiveSettings, connection } = resolvedExecution;
+          lastEffectiveSettings = effectiveSettings;
+          this.activeEffectiveSettings = effectiveSettings;
+          exclusionKey = resolvedExecution.exclusionKey;
+          hasAlternative = resolvedExecution.hasAlternative;
+          canRetryQuota = isRecommended || this.settings.autoSwitchAccounts;
           let modelPrompt = enriched;
           if (
             !scheduled &&
@@ -2207,12 +2275,12 @@ export class MoriAssistantService {
                 JSON.stringify(recent);
           }
           this.feishuReply = FeishuReplyDelivery.forMessage(this.activeImMeta);
-          const ensured = await this.ensureRuntime(threadId, selected.connection, {
+          const ensured = await this.ensureRuntime(threadId, connection, {
             rawPrompt: prompt,
             modelPrompt,
             userId,
             imageCount: images.length,
-          });
+          }, effectiveSettings, "agyThinkingLevel" in resolvedExecution ? resolvedExecution.agyThinkingLevel : undefined);
           if (this.stopped || this.closed) throw new Error("助手请求已停止。");
           this.activity = "正在思考";
           this.emit();
@@ -2220,7 +2288,7 @@ export class MoriAssistantService {
           if (!runtime) throw new Error("助手运行实例已断开。");
           await runtime.send(
             ensured.effectivePrompt ?? modelPrompt,
-            this.settings,
+            effectiveSettings,
             source,
             images.map((image) => image.path),
             userId,
@@ -2231,16 +2299,16 @@ export class MoriAssistantService {
             this.activeRunSteerable = false;
             this.activity = "正在回复原飞书消息";
             this.emit();
-            await runtime.send(replyPrompt, this.settings, "feishu");
+            await runtime.send(replyPrompt, effectiveSettings, "feishu");
             if (this.stopped || this.closed) throw new Error("助手已停止。");
           });
           break;
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           if (
-            !accountId ||
+            !exclusionKey ||
             !hasAlternative ||
-            !this.settings.autoSwitchAccounts ||
+            !canRetryQuota ||
             this.stopped ||
             this.closed ||
             this.runAbort?.signal.aborted ||
@@ -2250,7 +2318,7 @@ export class MoriAssistantService {
             this.activeSteeredCount > 0
           )
             throw error;
-          excluded.add(accountId);
+          excluded.add(exclusionKey);
           await this.releaseRuntime();
           this.activity = "当前助手账号额度已用完，正在切换账号";
           this.emit();
@@ -2284,9 +2352,10 @@ export class MoriAssistantService {
       const settledThread = this.deps.conversations.getThread(threadId);
       if (!dispatched && settledThread && !settledThread.pendingContextHandoff) {
         const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
+        const executedEndpoint = await this.resolveAssistantHandoffEndpointWithLabel(lastEffectiveSettings);
         this.deps.conversations.recordThreadLastExecutedBinding(
           threadId,
-          this.resolveAssistantHandoffEndpoint(this.settings),
+          executedEndpoint,
           latestSeq,
         );
       }
@@ -2340,6 +2409,7 @@ export class MoriAssistantService {
       this.activeThreadId = undefined;
       this.activeSchedule = undefined;
       this.activeImMeta = undefined;
+      this.activeEffectiveSettings = undefined;
       this.feishuReply = undefined;
       this.activePrompt = "";
       this.activity = undefined;
@@ -2475,11 +2545,107 @@ export class MoriAssistantService {
     return { connection: { type: "chatgpt", accountId, accounts }, hasAlternative: eligible.length > 1 };
   }
 
-  private backgroundBinding(agent: MoriAssistantSettings["agent"], profileName?: string): WorkerBinding {
+  private applyResolvedRecommendation(
+    base: MoriAssistantSettings,
+    resolved: ResolvedRecommendedAccount,
+  ): MoriAssistantSettings {
+    if (resolved.provider === "codex") {
+      return {
+        ...base,
+        agent: "codex",
+        modelSource: "chatgpt",
+        providerId: "",
+        model: resolved.modelId,
+        ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
+      };
+    }
+    if (resolved.provider === "antigravity") {
+      return {
+        ...base,
+        agent: "antigravity",
+        agyAccountId: resolved.accountId,
+        agyGeneration: resolved.generation ?? "",
+        agyModel: resolved.modelId,
+      };
+    }
+    return {
+      ...base,
+      agent: "grok",
+      grokAccountId: resolved.accountId,
+      grokVersion: resolved.generation ?? "",
+      grokModel: resolved.modelId,
+    };
+  }
+
+  private currentRecommendedAccount(threadId: string): CurrentAccount | undefined {
+    const native = this.deps.conversations.getThreadCoreSession(threadId);
+    const metadata = native?.metadata;
+    if (native?.coreKind === "codex" && typeof metadata?.codexAccountId === "string")
+      return { provider: "codex", accountId: metadata.codexAccountId };
+    if (native?.coreKind === "acp") {
+      if (typeof metadata?.antigravityAccountId === "string")
+        return { provider: "antigravity", accountId: metadata.antigravityAccountId };
+      if (typeof metadata?.grokAccountId === "string")
+        return { provider: "grok", accountId: metadata.grokAccountId };
+    }
+    return undefined;
+  }
+
+  private async resolveRecommendedMainExecution(excluded: ReadonlySet<string>, threadId?: string): Promise<{
+    effectiveSettings: MoriAssistantSettings;
+    connection: AssistantRuntimeDeps["connection"] | undefined;
+    agyThinkingLevel?: string;
+    hasAlternative: boolean;
+    exclusionKey: string;
+  }> {
+    if (!this.deps.resolveRecommendedAccount) {
+      throw new Error("当前助理尚未接入推荐账号服务。");
+    }
+    const current = threadId ? this.currentRecommendedAccount(threadId) : undefined;
+    const resolved = await this.deps.resolveRecommendedAccount(this.settings.recommendedAccounts, excluded, current);
+    const effectiveSettings = this.applyResolvedRecommendation(this.settings, resolved);
+    const connection: AssistantRuntimeDeps["connection"] | undefined =
+      resolved.provider === "codex"
+        ? { type: "chatgpt", accountId: resolved.accountId, accounts: await this.deps.accounts() }
+        : undefined;
+    return {
+      effectiveSettings,
+      connection,
+      ...(resolved.provider === "antigravity" && resolved.thinkingLevel
+        ? { agyThinkingLevel: resolved.thinkingLevel }
+        : {}),
+      hasAlternative: true,
+      exclusionKey: recommendedAccountExclusionKey(resolved.provider, resolved.accountId),
+    };
+  }
+
+  private async backgroundBinding(agent: MoriAssistantSettings["agent"], profileName?: string): Promise<WorkerBinding> {
     const { model, modelSource, providerId, reasoningEffort } = this.settings;
     if (profileName) {
       const profile = this.settings.subtaskProfiles.find((p) => p.name === profileName);
       if (!profile) throw new Error("分身配置不存在，请重新选择。");
+      if (profile.accountMode === "recommended" || profile.modelSource === "recommended") {
+        if (!this.deps.resolveRecommendedAccount || !profile.recommendedAccounts) {
+          throw new Error("分身配置 " + profileName + " 需要推荐账号服务。");
+        }
+        const resolved = await this.deps.resolveRecommendedAccount(profile.recommendedAccounts);
+        return {
+          profile: profileName,
+          recommended: true,
+          agent: resolved.provider,
+          model: resolved.modelId,
+          reasoningEffort: resolved.provider === "codex" && resolved.reasoningEffort
+            ? resolved.reasoningEffort
+            : reasoningEffort,
+          providerId: "",
+          modelSource: "chatgpt",
+          accountId: resolved.accountId,
+          ...(resolved.generation ? { generation: resolved.generation } : {}),
+          ...(resolved.provider === "antigravity" && resolved.thinkingLevel
+            ? { agyThinkingLevel: resolved.thinkingLevel }
+            : {}),
+        };
+      }
       return {
         profile: profileName,
         agent: profile.agent,
@@ -2491,6 +2657,27 @@ export class MoriAssistantService {
         ...(profile.generation ? { generation: profile.generation } : {}),
       };
     }
+    if (this.settings.accountMode === "recommended") {
+      if (!this.deps.resolveRecommendedAccount) {
+        throw new Error("当前助理尚未接入推荐账号服务。");
+      }
+      const resolved = await this.deps.resolveRecommendedAccount(this.settings.recommendedAccounts);
+      return {
+        recommended: true,
+        agent: resolved.provider,
+        model: resolved.modelId,
+        reasoningEffort: resolved.provider === "codex" && resolved.reasoningEffort
+          ? resolved.reasoningEffort
+          : reasoningEffort,
+        providerId: "",
+        modelSource: "chatgpt",
+        accountId: resolved.accountId,
+        ...(resolved.generation ? { generation: resolved.generation } : {}),
+        ...(resolved.provider === "antigravity" && resolved.thinkingLevel
+          ? { agyThinkingLevel: resolved.thinkingLevel }
+          : {}),
+      };
+    }
     const accountId = this.runtimeAccount ?? this.settings.accountIds[0];
     return {
       agent,
@@ -2500,13 +2687,13 @@ export class MoriAssistantService {
       model:
         agent === "antigravity"
           ? this.settings.agyModel
-          : agent === "cursor"
-            ? this.settings.cursorModel
+          : agent === "grok"
+            ? this.settings.grokModel
             : model,
       ...(agent === "antigravity"
         ? { accountId: this.settings.agyAccountId, generation: this.settings.agyGeneration }
-        : agent === "cursor"
-          ? { accountId: this.settings.cursorAccountId, generation: this.settings.cursorVersion }
+        : agent === "grok"
+          ? { accountId: this.settings.grokAccountId, generation: this.settings.grokVersion }
           : accountId && modelSource === "chatgpt"
             ? { accountId }
             : {}),
@@ -2519,28 +2706,39 @@ export class MoriAssistantService {
     home: string,
     captured: (id: string) => void,
   ): Promise<AssistantSession> {
-    const profile = binding.profile ? this.backgroundBinding(binding.agent, binding.profile) : undefined;
-    if (
-      profile &&
-      (["agent", "model", "providerId", "modelSource", "accountId", "generation"] as const).some(
-        (k) => profile[k] !== binding[k],
-      )
-    )
-      throw new Error("分身配置已变更，不能换用其他身份恢复。");
-    if (binding.agent === "cursor") {
+    const pinnedRecommended = binding.recommended === true;
+    const profileDef = binding.profile
+      ? this.settings.subtaskProfiles.find((p) => p.name === binding.profile)
+      : undefined;
+    if (binding.profile && !profileDef) throw new Error("分身配置不存在，请重新选择。");
+    const profileIsRecommended =
+      pinnedRecommended ||
+      profileDef?.accountMode === "recommended" ||
+      profileDef?.modelSource === "recommended";
+    if (profileDef && !profileIsRecommended) {
+      const profile = await this.backgroundBinding(binding.agent, binding.profile);
       if (
-        !this.deps.assistantCursor ||
+        (["agent", "model", "providerId", "modelSource", "accountId", "generation"] as const).some(
+          (k) => profile[k] !== binding[k],
+        )
+      )
+        throw new Error("分身配置已变更，不能换用其他身份恢复。");
+    }
+    const skipStaticMatch = Boolean(profileDef) || pinnedRecommended;
+    if (binding.agent === "grok") {
+      if (
+        !this.deps.assistantGrok ||
         !binding.accountId ||
         !binding.generation ||
-        (!profile &&
-          (binding.accountId !== this.settings.cursorAccountId ||
-            binding.generation !== this.settings.cursorVersion))
+        (!skipStaticMatch &&
+          (binding.accountId !== this.settings.grokAccountId ||
+            binding.generation !== this.settings.grokVersion))
       )
-        throw new Error("Cursor 账号绑定已变更。");
+        throw new Error("Grok 账号绑定已变更。");
       return new AssistantAcpSession(
         host,
         { accountId: binding.accountId, loginGeneration: binding.generation, model: binding.model },
-        this.deps.assistantCursor,
+        this.deps.assistantGrok,
         captured,
       );
     }
@@ -2549,7 +2747,7 @@ export class MoriAssistantService {
         !this.deps.assistantAgy ||
         !binding.accountId ||
         !binding.generation ||
-        (!profile &&
+        (!skipStaticMatch &&
           (binding.accountId !== this.settings.agyAccountId ||
             binding.generation !== this.settings.agyGeneration))
       )
@@ -2560,6 +2758,7 @@ export class MoriAssistantService {
           accountId: binding.accountId,
           loginGeneration: binding.generation,
           model: binding.model,
+          ...(binding.agyThinkingLevel ? { thinkingLevel: binding.agyThinkingLevel } : {}),
         },
         this.deps.assistantAgy,
         captured,
@@ -2567,7 +2766,7 @@ export class MoriAssistantService {
     }
     if (binding.agent === "pi" || binding.agent === "claude") {
       if (
-        !profile &&
+        !profileDef &&
         (this.settings.modelSource !== "custom" || this.settings.providerId !== binding.providerId)
       )
         throw new Error("分身绑定的供应商已变更。");
@@ -2588,7 +2787,7 @@ export class MoriAssistantService {
       const accountId = binding.accountId;
       if (
         !accountId ||
-        (!profile && !this.settings.accountIds.includes(accountId)) ||
+        (!skipStaticMatch && !this.settings.accountIds.includes(accountId)) ||
         !(await accounts.listAccounts()).some(
           (a) =>
             a.id === accountId && a.authState !== "missing" && a.authState !== "reauthorization_required",
@@ -2598,7 +2797,7 @@ export class MoriAssistantService {
       connection = { type: "chatgpt", accountId, accounts };
     } else {
       if (
-        !profile &&
+        !profileDef &&
         (this.settings.providerId !== binding.providerId || this.settings.modelSource !== "custom")
       )
         throw new Error("分身绑定的供应商已变更。");
@@ -2614,8 +2813,11 @@ export class MoriAssistantService {
   }
 
   private newSessionCore() {
-    const agent = this.settings.agent;
-    return agent === "antigravity" || agent === "cursor"
+    const agent =
+      this.settings.accountMode === "recommended"
+        ? (this.settings.recommendedAccounts.providers[0]?.provider ?? "codex")
+        : this.settings.agent;
+    return agent === "antigravity" || agent === "grok"
       ? { coreKind: "acp" as const, acpAgentId: agent }
       : { coreKind: agent };
   }
@@ -2628,16 +2830,43 @@ export class MoriAssistantService {
     };
   }
 
+  private async resolveEndpointAccountLabel(endpoint: ContextHandoffEndpoint): Promise<string | undefined> {
+    if (endpoint.accountLabel?.trim()) return endpoint.accountLabel.trim();
+    if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "antigravity" && endpoint.accountId) {
+      return (await this.deps.assistantAgy?.accountLabel?.(endpoint.accountId))?.trim() || undefined;
+    }
+    if (endpoint.coreKind === "acp" && endpoint.acpAgentId === "grok" && endpoint.accountId) {
+      return this.deps.assistantGrok?.accountLabel?.(endpoint.accountId)?.trim() || undefined;
+    }
+    if (endpoint.coreKind === "codex" && endpoint.codexAuthMode === "api" && endpoint.codexProviderId) {
+      return (
+        this.deps.customProviders().find((provider) => provider.id === endpoint.codexProviderId)?.name?.trim() ||
+        endpoint.codexProviderId
+      );
+    }
+    return undefined;
+  }
+
+  private async hydrateHandoffEndpoint(endpoint: ContextHandoffEndpoint): Promise<ContextHandoffEndpoint> {
+    if (endpoint.accountLabel?.trim()) return endpoint;
+    const accountLabel = await this.resolveEndpointAccountLabel(endpoint);
+    return accountLabel ? { ...endpoint, accountLabel } : endpoint;
+  }
+
   private resolveAssistantHandoffEndpoint(settings: MoriAssistantSettings = this.settings): ContextHandoffEndpoint {
-    if (settings.agent === "cursor") {
+    if (settings.agent === "grok") {
+      const accountLabel = settings.grokAccountId
+        ? this.deps.assistantGrok?.accountLabel?.(settings.grokAccountId)?.trim() || undefined
+        : undefined;
       const endpoint = buildContextHandoffEndpoint({
         coreKind: "acp",
-        acpAgentId: "cursor",
-        accountId: settings.cursorAccountId,
+        acpAgentId: "grok",
+        accountId: settings.grokAccountId,
+        ...(accountLabel ? { accountLabel } : {}),
       });
       return {
         ...endpoint,
-        bindingKey: "acp:cursor:" + settings.cursorAccountId + ":" + settings.cursorVersion,
+        bindingKey: "acp:grok:" + settings.grokAccountId + ":" + settings.grokVersion,
       };
     }
     if (settings.agent === "pi" || settings.agent === "claude")
@@ -2669,6 +2898,18 @@ export class MoriAssistantService {
     });
   }
 
+  private async resolveAssistantHandoffEndpointWithLabel(
+    settings: MoriAssistantSettings = this.settings,
+  ): Promise<ContextHandoffEndpoint> {
+    return this.hydrateHandoffEndpoint(this.resolveAssistantHandoffEndpoint(settings));
+  }
+
+  private async resolveLastExecutedAccountLabel(threadId: string): Promise<string | undefined> {
+    const prevExecuted = this.deps.conversations.getThreadLastExecutedBinding(threadId);
+    if (!prevExecuted || prevExecuted.accountLabel?.trim()) return undefined;
+    return this.resolveEndpointAccountLabel(prevExecuted);
+  }
+
   private targetCodexModelProvider(connection: AssistantRuntimeDeps["connection"]): string {
     return connection.type === "custom" ? buildCodexModelProviderSlug(connection.providerId) : "openai";
   }
@@ -2693,13 +2934,19 @@ export class MoriAssistantService {
     });
   }
 
-  private syncSessionsForModelProviderSwitch(
+  private async syncSessionsForModelProviderSwitch(
     previous: MoriAssistantSettings,
     next: MoriAssistantSettings,
-  ): void {
-    const prevEndpoint = this.resolveAssistantHandoffEndpoint(previous);
-    const nextEndpoint = this.resolveAssistantHandoffEndpoint(next);
-    if (prevEndpoint.bindingKey === nextEndpoint.bindingKey) return;
+  ): Promise<void> {
+    // Recommended mode resolves concrete provider/account bindings dynamically per turn.
+    if (previous.accountMode === "recommended" || next.accountMode === "recommended") return;
+    const prevBase = this.resolveAssistantHandoffEndpoint(previous);
+    const nextBase = this.resolveAssistantHandoffEndpoint(next);
+    if (prevBase.bindingKey === nextBase.bindingKey) return;
+    const [prevEndpoint, nextEndpoint] = await Promise.all([
+      this.hydrateHandoffEndpoint(prevBase),
+      this.hydrateHandoffEndpoint(nextBase),
+    ]);
     const v2 = this.deps.conversations.conversationV2();
     for (const session of this.store.state.sessions) {
       const thread = this.deps.conversations.getThread(session.threadId);
@@ -2707,11 +2954,14 @@ export class MoriAssistantService {
       const hasNative = Boolean(this.deps.conversations.getThreadCoreSession(session.threadId));
       const latestSeq = v2.hasConversation(session.threadId) ? v2.latestStreamSeq(session.threadId) : 0;
       if (!hasNative && latestSeq === 0 && !thread.pendingContextHandoff) continue;
+      const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(session.threadId);
       this.handoffService.clearArmedHandoff(session.threadId);
       this.deps.conversations.switchThreadHarness({
         threadId: session.threadId,
         target: nextEndpoint,
         outgoingEndpoint: prevEndpoint,
+        ...(prevEndpoint.accountLabel ? { outgoingAccountLabel: prevEndpoint.accountLabel } : {}),
+        ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
         currentCwd: this.workspacePath,
         currentStreamSeq: latestSeq,
       });
@@ -2747,6 +2997,110 @@ export class MoriAssistantService {
     };
   }
 
+  async prepareColleagueSession(): Promise<PreparedAssistantSession> {
+    const settings = this.settings;
+    if (!settings.enabled || this.closed) throw new Error("工作助理未启用");
+    const execution = settings.accountMode === "recommended"
+      ? await this.resolveRecommendedMainExecution(new Set())
+      : {
+          effectiveSettings: settings,
+          connection: settings.agent === "codex" ? (await this.resolveConnection(new Set())).connection : undefined,
+        };
+    const effective = execution.effectiveSettings;
+    const connection = execution.connection;
+    const agyThinkingLevel = "agyThinkingLevel" in execution ? execution.agyThinkingLevel : undefined;
+    const endpoint = this.resolveAssistantHandoffEndpoint(effective);
+    return {
+      settings: effective,
+      binding: JSON.stringify([endpoint.bindingKey, effective.agent, effective.model, effective.providerId,
+        connection?.type === "chatgpt" ? connection.accountId : undefined, effective.agyModel, agyThinkingLevel, effective.grokModel,
+        effective.name, effective.roleTitle, effective.roleDescription, effective.instructions]),
+      current: () => !this.closed && settings === this.settings && settings.enabled,
+      create: (host, home, captured) => {
+        if (!host.restricted) throw new Error("缺少同事权限上下文");
+        return this.createAssistantSession(host, effective, connection, home, captured, agyThinkingLevel);
+      },
+    };
+  }
+
+  private async createAssistantSession(
+    host: AssistantSessionHost, settings: MoriAssistantSettings, connection: AssistantRuntimeDeps["connection"] | undefined,
+    home: string, captured: (id: string) => void, agyThinkingLevel?: string,
+  ): Promise<AssistantSession> {
+    const agent = settings.agent;
+    if (agent === "codex") {
+      const executable = this.deps.executable();
+      if (!executable || !connection) throw new Error("未找到 Codex CLI 或账号连接。");
+      return new MoriAssistantRuntime({ ...host, executable, connection, home, resolveSystemProxy: this.deps.resolveSystemProxy });
+    }
+    if (agent === "antigravity" || agent === "grok") {
+      if (agent === "antigravity" && this.deps.assistantAgy)
+        return new AssistantAcpSession(
+          host,
+          { ...this.agyBinding(settings), ...(agyThinkingLevel ? { thinkingLevel: agyThinkingLevel } : {}) },
+          this.deps.assistantAgy,
+          captured,
+        );
+      if (agent === "grok" && this.deps.assistantGrok)
+        return new AssistantAcpSession(host, {
+          accountId: settings.grokAccountId, loginGeneration: settings.grokVersion, model: settings.grokModel,
+        }, this.deps.assistantGrok, captured);
+    }
+    if ((agent === "claude" || agent === "pi") && settings.modelSource === "custom") {
+      return new AssistantSdkSession(host, agent, home, await this.deps.prepareCustomProvider(settings.providerId),
+        captured, agent === "claude" ? this.deps.claudeExecutable?.() : undefined);
+    }
+    throw new Error("所选 Agent 未接入或模型配置无效。");
+  }
+
+  private outgoingEndpointFromNative(
+    native: NonNullable<ReturnType<MoriAssistantDeps["conversations"]["getThreadCoreSession"]>>,
+  ): ContextHandoffEndpoint | undefined {
+    const recordedBindingKey =
+      typeof native.metadata?.bindingKey === "string" && native.metadata.bindingKey.trim()
+        ? native.metadata.bindingKey.trim()
+        : undefined;
+    if (recordedBindingKey) {
+      const acpAgentId =
+        native.coreKind === "acp"
+          ? recordedBindingKey.startsWith("acp:antigravity:")
+            ? "antigravity"
+            : recordedBindingKey.startsWith("acp:grok:")
+              ? "grok"
+              : undefined
+          : undefined;
+      const accountId =
+        typeof native.metadata?.antigravityAccountId === "string" && native.metadata.antigravityAccountId.trim()
+          ? native.metadata.antigravityAccountId.trim()
+          : typeof native.metadata?.grokAccountId === "string" && native.metadata.grokAccountId.trim()
+            ? native.metadata.grokAccountId.trim()
+            : acpAgentId === "grok"
+              ? recordedBindingKey.split(":")[2]?.trim() || undefined
+              : acpAgentId === "antigravity"
+                ? recordedBindingKey.split(":")[2]?.trim() || undefined
+                : undefined;
+      const loginGeneration =
+        typeof native.metadata?.antigravityLoginGeneration === "string" && native.metadata.antigravityLoginGeneration.trim()
+          ? native.metadata.antigravityLoginGeneration.trim()
+          : undefined;
+      return parseContextHandoffEndpoint({
+        coreKind: native.coreKind,
+        bindingKey: recordedBindingKey,
+        ...(acpAgentId ? { acpAgentId } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(loginGeneration ? { loginGeneration } : {}),
+      });
+    }
+    if (native.coreKind === "codex") {
+      const recordedProvider =
+        typeof native.metadata?.modelProvider === "string" && native.metadata.modelProvider.trim()
+          ? native.metadata.modelProvider.trim()
+          : undefined;
+      return this.endpointFromCodexModelProvider(recordedProvider ?? "openai");
+    }
+    return undefined;
+  }
+
   private async ensureRuntime(
     threadId: string,
     connection: AssistantRuntimeDeps["connection"] | undefined,
@@ -2756,26 +3110,29 @@ export class MoriAssistantService {
       userId: string;
       imageCount: number;
     },
+    effectiveSettings: MoriAssistantSettings = this.settings,
+    agyThinkingLevel?: string,
   ): Promise<{ effectivePrompt?: string; handoff?: PreparedContextHandoff }> {
     const custom = connection?.type === "custom";
     const accountId = connection?.type === "chatgpt" ? connection.accountId : undefined;
-    const targetEndpoint = this.resolveAssistantHandoffEndpoint(this.settings);
+    const targetEndpoint = await this.resolveAssistantHandoffEndpointWithLabel(effectiveSettings);
     const targetModelProvider = connection ? this.targetCodexModelProvider(connection) : undefined;
     const { tools, capabilities } = this.assistantTools();
     const configuration = JSON.stringify([
       targetEndpoint.bindingKey,
-      this.settings.agyModel,
-      this.settings.cursorModel,
-      this.settings.name,
-      this.settings.roleTitle,
-      this.settings.roleDescription,
-      this.settings.instructions,
-      this.settings.model,
-      this.settings.modelSource,
-      this.settings.providerId,
+      effectiveSettings.agyModel,
+      agyThinkingLevel,
+      effectiveSettings.grokModel,
+      effectiveSettings.name,
+      effectiveSettings.roleTitle,
+      effectiveSettings.roleDescription,
+      effectiveSettings.instructions,
+      effectiveSettings.model,
+      effectiveSettings.modelSource,
+      effectiveSettings.providerId,
       custom ? connection : undefined,
       ...capabilities,
-      this.settings.subtasksEnabled,
+      effectiveSettings.subtasksEnabled,
     ]);
     this.clearIdleReleaseTimer();
     const pendingBeforeReuse = this.deps.conversations.getThread(threadId)?.pendingContextHandoff;
@@ -2788,8 +3145,6 @@ export class MoriAssistantService {
     )
       return {};
     await this.releaseRuntime();
-    const executable = this.deps.executable();
-    if (connection && !executable) throw new Error("未找到 Codex CLI，请检查工作区依赖。");
     const host: AssistantSessionHost = {
       assistantKind: this.assistantKind,
       cwd: this.workspacePath,
@@ -2808,9 +3163,47 @@ export class MoriAssistantService {
       },
     };
     if (!connection) {
-      const agent = this.settings.agent;
+      const agent = effectiveSettings.agent;
+      const initialThread = this.deps.conversations.getThread(threadId);
+      if (!initialThread || !handoffTurn) throw new Error("助理会话缺失。");
+      const existingNative = this.deps.conversations.getThreadCoreSession(threadId);
+      const nativeMatchesTarget = Boolean(
+        existingNative &&
+          existingNative.coreKind === targetEndpoint.coreKind &&
+          existingNative.metadata?.bindingKey === targetEndpoint.bindingKey,
+      );
+      const pendingTargetsOtherEndpoint = Boolean(
+        initialThread.pendingContextHandoff &&
+          initialThread.pendingContextHandoff.to.bindingKey !== targetEndpoint.bindingKey,
+      );
+      if ((existingNative && !nativeMatchesTarget) || pendingTargetsOtherEndpoint) {
+        const rawOutgoingEndpoint =
+          existingNative && !nativeMatchesTarget ? this.outgoingEndpointFromNative(existingNative) : undefined;
+        const outgoingEndpoint = rawOutgoingEndpoint
+          ? await this.hydrateHandoffEndpoint(rawOutgoingEndpoint)
+          : undefined;
+        if (
+          (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) ||
+          ((!existingNative || nativeMatchesTarget) && pendingTargetsOtherEndpoint)
+        ) {
+          const v2 = this.deps.conversations.conversationV2();
+          const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
+          const anchorSeq = Math.max(0, latestSeq - 2);
+          const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(threadId);
+          this.handoffService.clearArmedHandoff(threadId);
+          this.deps.conversations.switchThreadHarness({
+            threadId,
+            target: targetEndpoint,
+            ...(outgoingEndpoint ? { outgoingEndpoint } : {}),
+            ...(outgoingEndpoint?.accountLabel ? { outgoingAccountLabel: outgoingEndpoint.accountLabel } : {}),
+            ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
+            currentCwd: this.workspacePath,
+            currentStreamSeq: anchorSeq,
+          });
+        }
+      }
       const thread = this.deps.conversations.getThread(threadId);
-      if (!thread || !handoffTurn) throw new Error("助理会话缺失。");
+      if (!thread) throw new Error("助理会话缺失。");
       const native = this.deps.conversations.getThreadCoreSession(threadId);
       const prepared = await this.handoffService.prepareForTurn({
         thread,
@@ -2841,50 +3234,24 @@ export class MoriAssistantService {
             bindingKey: targetEndpoint.bindingKey,
             ...(agent === "antigravity"
               ? {
-                  antigravityAccountId: this.settings.agyAccountId,
-                  antigravityLoginGeneration: this.settings.agyGeneration,
+                  antigravityAccountId: effectiveSettings.agyAccountId,
+                  antigravityLoginGeneration: effectiveSettings.agyGeneration,
                 }
-              : {}),
+              : agent === "grok"
+                ? { grokAccountId: effectiveSettings.grokAccountId }
+                : {}),
           },
         });
       };
-      let runtime: AssistantSession;
-      if (agent === "antigravity" && this.deps.assistantAgy) {
-        runtime = new AssistantAcpSession(host, this.agyBinding(), this.deps.assistantAgy, captured);
-      } else if (agent === "cursor" && this.deps.assistantCursor) {
-        runtime = new AssistantAcpSession(
-          host,
-          {
-            accountId: this.settings.cursorAccountId,
-            loginGeneration: this.settings.cursorVersion,
-            model: this.settings.cursorModel,
-          },
-          this.deps.assistantCursor,
-          captured,
-        );
-      } else if ((agent === "claude" || agent === "pi") && this.settings.modelSource === "custom") {
-        runtime = new AssistantSdkSession(
-          host,
-          agent,
-          this.store.filePath + "." + agent,
-          await this.deps.prepareCustomProvider(this.settings.providerId),
-          captured,
-          agent === "claude" ? this.deps.claudeExecutable?.() : undefined,
-        );
-      } else throw new Error("所选 Agent 未接入或模型配置无效。");
+      const runtime = await this.createAssistantSession(host, effectiveSettings, undefined, this.store.filePath + "." + agent, captured, agyThinkingLevel);
       this.runtime = runtime;
       this.runtimeThread = threadId;
       this.runtimeConfiguration = configuration;
-      await runtime.openThread(this.settings, resume, threadId);
+      await runtime.openThread(effectiveSettings, resume, threadId);
       return handoff ? { effectivePrompt: handoff.inlinePrompt(handoffTurn.modelPrompt), handoff } : {};
     }
-    const runtime = new MoriAssistantRuntime({
-      ...host,
-      executable: executable!,
-      connection,
-      home: this.codexHomeDir,
-      resolveSystemProxy: this.deps.resolveSystemProxy,
-    });
+    const runtime = await this.createAssistantSession(host, effectiveSettings, connection, this.codexHomeDir, () => {});
+    if (!(runtime instanceof MoriAssistantRuntime)) throw new Error("Codex 运行时绑定不一致");
     this.runtime = runtime;
     this.runtimeAccount = accountId;
     this.runtimeThread = threadId;
@@ -2893,39 +3260,57 @@ export class MoriAssistantService {
     try {
       const currentThread = this.deps.conversations.getThread(threadId);
       const existingNative = this.deps.conversations.getThreadCoreSession(threadId);
-      if (currentThread && !currentThread.pendingContextHandoff && existingNative?.externalSessionId) {
+      const pendingTargetsOtherEndpoint = Boolean(
+        currentThread?.pendingContextHandoff &&
+          currentThread.pendingContextHandoff.to.bindingKey !== targetEndpoint.bindingKey,
+      );
+      if (currentThread && existingNative?.externalSessionId) {
         const recordedBindingKey =
           typeof existingNative.metadata?.bindingKey === "string" && existingNative.metadata.bindingKey.trim()
             ? existingNative.metadata.bindingKey.trim()
             : undefined;
-        const recordedProvider =
-          typeof existingNative.metadata?.modelProvider === "string" && existingNative.metadata.modelProvider.trim()
-            ? existingNative.metadata.modelProvider.trim()
-            : undefined;
         let outgoingEndpoint: ContextHandoffEndpoint | undefined;
         if (recordedBindingKey && recordedBindingKey !== targetEndpoint.bindingKey) {
-          outgoingEndpoint =
-            parseContextHandoffEndpoint({ coreKind: "codex", bindingKey: recordedBindingKey }) ??
-            this.endpointFromCodexModelProvider(recordedProvider ?? "openai");
-        } else if (!recordedBindingKey) {
+          const rawOutgoing = this.outgoingEndpointFromNative(existingNative);
+          outgoingEndpoint = rawOutgoing ? await this.hydrateHandoffEndpoint(rawOutgoing) : undefined;
+        } else if (!recordedBindingKey && existingNative.coreKind === "codex") {
           const actualProvider = await runtime.readThreadModelProvider(existingNative.externalSessionId);
           if (actualProvider && actualProvider !== targetModelProvider) {
             outgoingEndpoint = this.endpointFromCodexModelProvider(actualProvider);
           }
         }
-        if (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) {
+        if (
+          (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) ||
+          pendingTargetsOtherEndpoint
+        ) {
           const v2 = this.deps.conversations.conversationV2();
           const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
           const anchorSeq = handoffTurn ? Math.max(0, latestSeq - 2) : latestSeq;
+          const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(threadId);
           this.handoffService.clearArmedHandoff(threadId);
           this.deps.conversations.switchThreadHarness({
             threadId,
             target: targetEndpoint,
-            outgoingEndpoint,
+            ...(outgoingEndpoint ? { outgoingEndpoint } : {}),
+            ...(outgoingEndpoint?.accountLabel ? { outgoingAccountLabel: outgoingEndpoint.accountLabel } : {}),
+            ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
             currentCwd: this.workspacePath,
             currentStreamSeq: anchorSeq,
           });
         }
+      } else if (currentThread && pendingTargetsOtherEndpoint) {
+        const v2 = this.deps.conversations.conversationV2();
+        const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
+        const anchorSeq = handoffTurn ? Math.max(0, latestSeq - 2) : latestSeq;
+        const lastExecutedAccountLabel = await this.resolveLastExecutedAccountLabel(threadId);
+        this.handoffService.clearArmedHandoff(threadId);
+        this.deps.conversations.switchThreadHarness({
+          threadId,
+          target: targetEndpoint,
+          ...(lastExecutedAccountLabel ? { lastExecutedAccountLabel } : {}),
+          currentCwd: this.workspacePath,
+          currentStreamSeq: anchorSeq,
+        });
       }
 
       const freshThread = this.deps.conversations.getThread(threadId);
@@ -2955,6 +3340,7 @@ export class MoriAssistantService {
         metadata: {
           bindingKey: targetEndpoint.bindingKey,
           modelProvider: targetModelProvider,
+          ...(accountId ? { codexAccountId: accountId } : {}),
         },
       });
       if (!custom) {
@@ -3323,7 +3709,7 @@ export class MoriAssistantService {
     return this.subtasks.controlFromDesktop(input, this.store.state.currentThreadId);
   }
 
-  private handleSubtask(name: string, args: Record<string, unknown>, callId: string) {
+  private async handleSubtask(name: string, args: Record<string, unknown>, callId: string) {
     const threadId = this.activeThreadId;
     if (
       !threadId ||
@@ -3359,7 +3745,7 @@ export class MoriAssistantService {
         throw new Error("该 Agent 尚未在当前助理中配置，请先在会话设置中选择。");
       if (override && str("profile")) throw new Error("agent 和 profile 只能选择一项。");
       const profileName = str("profile") || (override ? "" : this.settings.defaultSubtaskProfile);
-      const binding = this.backgroundBinding(override === agent ? agent : selected, profileName);
+      const binding = await this.backgroundBinding(override === agent ? agent : selected, profileName);
       const steering = assistantSteering[binding.agent];
       if (args.requireSteer === true && (steering === "unsupported" || steering === "experimental"))
         throw new Error("当前分身尚未验证原生插话，请指定已配置的 Codex 或 Pi。");
@@ -3546,12 +3932,10 @@ export class MoriAssistantService {
       }
     }
     if (name === MORI_ACCOUNT_QUOTA_TOOL) {
-      if (Object.keys(args).some((key) => key !== "source") ||
-          (args.source !== undefined && args.source !== "live" && args.source !== "cache"))
-        throw new Error("额度工具只允许 source=live 或 source=cache。");
       try {
-        return await (await this.deps.accounts()).queryAllAccountQuotasReadonly(args.source === "cache" ? "cache" : "live", signal);
-      } catch {
+        return await this.queryAccountQuotas(args, signal);
+      } catch (error) {
+        if (error instanceof AccountSelectionError) throw error;
         // No database/proxy/runtime error text may cross the quota capability boundary.
         throw new Error("只读账号额度查询未完成；未通过此工具更新凭据或设置。");
       }
@@ -3943,12 +4327,28 @@ export class MoriAssistantService {
       if (explicitCoreKind && !isCoreKind(explicitCoreKind)) throw new Error(`Unsupported Harness: ${explicitCoreKind}`);
       const explicit: Partial<OperatorDispatchCandidate> = {};
       if (isCoreKind(explicitCoreKind)) explicit.coreKind = explicitCoreKind;
-      for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "cursorAccountId"] as const) {
+      for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "grokAccountId"] as const) {
         if (str(key)) explicit[key] = str(key);
       }
+      if (explicit.accountId) this.assertAccountInQuotaPool("codex", explicit.accountId);
+      if (explicit.antigravityAccountId) this.assertAccountInQuotaPool("antigravity", explicit.antigravityAccountId);
+      if (explicit.grokAccountId) this.assertAccountInQuotaPool("grok", explicit.grokAccountId);
       const dispatchDefaults = await this.resolveTaskDispatchDefaults?.(projectPath, explicit);
-      const { coreKind = "codex", providerId = "", modelId = "", accountId = "",
-        antigravityAccountId = "", cursorAccountId = "" } = { ...dispatchDefaults, ...explicit };
+      const inferredExplicitCoreKind =
+        explicit.coreKind ??
+        (explicit.antigravityAccountId || explicit.grokAccountId
+          ? "acp"
+          : explicit.accountId
+            ? "codex"
+            : undefined);
+      const { coreKind = inferredExplicitCoreKind ?? "codex", providerId = "", modelId = "", accountId = "",
+        antigravityAccountId = "", grokAccountId = "" } = { ...dispatchDefaults, ...explicit };
+      const dispatchReasoningEffort = !explicit.providerId && !explicit.modelId && !explicit.accountId
+        ? dispatchDefaults?.reasoningEffort
+        : undefined;
+      const dispatchAgyThinkingLevel = !explicit.modelId && !explicit.antigravityAccountId
+        ? dispatchDefaults?.antigravityThinkingLevel
+        : undefined;
 
       let config = this.deps.defaultRuntimeConfig(coreKind, projectPath);
       if (coreKind === "acp") {
@@ -3957,24 +4357,27 @@ export class MoriAssistantService {
             ...config,
             antigravityAccountId,
             ...(modelId ? { antigravityModelId: modelId } : {}),
+            ...(modelId && dispatchAgyThinkingLevel ? { antigravityThinkingLevel: dispatchAgyThinkingLevel } : {}),
           };
-          delete config.cursorAccountId;
-          delete config.cursorModelId;
-        } else if (cursorAccountId) {
+          if (!modelId || !dispatchAgyThinkingLevel) delete config.antigravityThinkingLevel;
+          delete config.grokAccountId;
+          delete config.grokModelId;
+        } else if (grokAccountId) {
           config = {
             ...config,
-            cursorAccountId,
-            ...(modelId ? { cursorModelId: modelId } : {}),
+            grokAccountId,
+            ...(modelId ? { grokModelId: modelId } : {}),
           };
           delete config.antigravityAccountId;
           delete config.antigravityModelId;
+          delete config.antigravityThinkingLevel;
         } else if (modelId) {
           config = config.antigravityAccountId
             ? { ...config, antigravityModelId: modelId }
-            : { ...config, cursorModelId: modelId };
+            : { ...config, grokModelId: modelId };
         }
       } else if (accountId) {
-        config = await this.bindWorkAccount(coreKind, config, accountId, providerId, modelId);
+        config = await this.bindWorkAccount(coreKind, config, accountId, providerId, modelId, dispatchReasoningEffort);
       } else if (modelId) {
         if (!providerId) throw new Error("指定模型时必须同时指定 providerId，请先读取模型配置。");
         config.mainAgentModelOverride = this.deps.resolveDispatchModel?.(providerId, modelId) ?? { providerId, modelId };
@@ -4061,7 +4464,10 @@ export class MoriAssistantService {
       const invoke = (toolName: string, input: Record<string, unknown>) => {
         if (
           knowledgeRefs.size &&
-          (toolName === "mori_im_send_message" || toolName === "mori_im_send_card" || toolName === "mori_im_send_image")
+          (toolName === "mori_im_send_message" ||
+            toolName === "mori_im_send_card" ||
+            toolName === "mori_im_send_image" ||
+            toolName === "mori_im_send_file")
         ) {
           const meta = imMeta;
           const samePrivateChat =
@@ -4077,7 +4483,7 @@ export class MoriAssistantService {
           if (
             toolName !== "mori_im_send_image" &&
             /【知识[:：]|kdoc_[0-9a-f-]+|[a-zA-Z]:\\Users\\|\/Users\//u.test(
-              String(input.text ?? input.markdownBody ?? ""),
+              String(toolName === "mori_im_send_file" ? input.fileName ?? "" : input.text ?? input.markdownBody ?? ""),
             )
           )
             throw new Error("对外回复请移除知识库内部编号和本机路径。");
@@ -4164,16 +4570,7 @@ export class MoriAssistantService {
     }
     if (name === "mori_cancel_task") return this.deps.invoke("thread:cancel", [envelope(thread().id)]);
     if (name === "mori_set_thread_account") {
-      const target = thread();
-      if (!target.runtimeConfig) throw new Error("工作会话没有运行配置。");
-      const accountId = str("accountId");
-      const runtimeConfig = await this.bindWorkAccount(target.coreKind, target.runtimeConfig, accountId);
-      signal.throwIfAborted();
-      await this.deps.invoke("thread:update-runtime-config", [{ ...envelope(target.id), runtimeConfig }]);
-      const saved = this.deps.conversations.getThread(target.id);
-      if (!saved || codexAccountIdForThread(saved) !== accountId)
-        throw new Error("工作会话未保存指定的 Codex 账号。");
-      return { threadId: target.id, accountId, appliesTo: "next_turn" };
+      return this.setThreadAccount(thread(), args, envelope, signal);
     }
     if (name === "mori_update_thread_model") {
       const target = thread();
@@ -4203,20 +4600,594 @@ export class MoriAssistantService {
     throw new Error("尚未实现的桌面工具。");
   }
 
+  private readQuotaPools(): QuotaPoolsState {
+    if (!this.deps.quotaPools) {
+      throw new AccountSelectionError("额度池服务未就绪。");
+    }
+    return this.deps.quotaPools();
+  }
+
+  private requireQuotaPoolIds(provider: QuotaPoolProvider): ReadonlySet<string> {
+    const pool = this.readQuotaPools()[provider];
+    if (pool.error) {
+      throw new AccountSelectionError(pool.error);
+    }
+    return new Set(pool.ids);
+  }
+
+  private assertAccountInQuotaPool(provider: QuotaPoolProvider, accountId: string): void {
+    const poolIds = this.requireQuotaPoolIds(provider);
+    if (!poolIds.has(accountId)) {
+      throw new Error(
+        `账号 ${accountId} 不在 ${recommendedProviderLabel(provider)} 额度池中，不能用于派发或切换。请先在 Mori 额度池中勾选该账号，或选择额度池内的其他账号。`,
+      );
+    }
+  }
+
+  private parseAccountQueryArgs(
+    args: Record<string, unknown>,
+    allowSource: boolean,
+  ): { provider: "all" | RecommendableProvider; includeOutsidePool: boolean; source: "live" | "cache" } {
+    const allowed = allowSource
+      ? new Set(["source", "provider", "includeOutsidePool"])
+      : new Set(["provider", "includeOutsidePool"]);
+    if (Object.keys(args).some((key) => !allowed.has(key))) {
+      throw new AccountSelectionError(
+        allowSource
+          ? "额度工具只允许 source、provider 和 includeOutsidePool 参数。"
+          : "账号列表工具只允许 provider 和 includeOutsidePool 参数。",
+      );
+    }
+    if (allowSource && args.source !== undefined && args.source !== "live" && args.source !== "cache") {
+      throw new AccountSelectionError("额度工具只允许 source=live 或 source=cache。");
+    }
+    const rawProvider = args.provider ?? "all";
+    if (
+      rawProvider !== "all" &&
+      !isRecommendableProvider(rawProvider)
+    ) {
+      throw new AccountSelectionError("provider 参数仅支持 all、codex、antigravity 或 grok。");
+    }
+    if (args.includeOutsidePool !== undefined && typeof args.includeOutsidePool !== "boolean") {
+      throw new AccountSelectionError("includeOutsidePool 必须是布尔值。");
+    }
+    return {
+      provider: rawProvider,
+      includeOutsidePool: args.includeOutsidePool === true,
+      source: args.source === "cache" ? "cache" : "live",
+    };
+  }
+
+  private currentThreadProviderAccount(target: ThreadSummary): {
+    provider?: RecommendableProvider;
+    accountId?: string;
+  } {
+    if (target.coreKind === "codex") {
+      const codexId = codexAccountIdForThread(target);
+      return { provider: "codex", ...(codexId ? { accountId: codexId } : {}) };
+    }
+    if (target.coreKind === "acp") {
+      const agyId = target.runtimeConfig?.antigravityAccountId?.trim();
+      if (target.acpAgentId === "antigravity" || agyId) {
+        return { provider: "antigravity", ...(agyId ? { accountId: agyId } : {}) };
+      }
+      const grokId = target.runtimeConfig?.grokAccountId?.trim();
+      if (grokId) {
+        return { provider: "grok", accountId: grokId };
+      }
+    }
+    return {};
+  }
+
   private async listAccountChoices(args: Record<string, unknown>, signal: AbortSignal, worker?: WorkerToolContext) {
-    if (Object.keys(args).length) throw new AccountSelectionError("账号列表工具不接受参数。");
-    const service = await this.deps.accounts();
-    const choices = service.listAccountChoicesReadonly();
-    signal.throwIfAborted();
+    const { provider, includeOutsidePool } = this.parseAccountQueryArgs(args, false);
+    const pools = this.readQuotaPools();
+    const includeCodex = provider === "all" || provider === "codex";
+    const includeAgy = provider === "all" || provider === "antigravity";
+    const includeGrok = provider === "all" || provider === "grok";
     const runningAccountId = worker ? worker.accountId ?? null : this.runId ? this.runtimeAccount ?? null : null;
-    return { runningAccountId,
+    const excludedOutsidePoolCounts: Record<RecommendableProvider, number> = {
+      codex: 0,
+      antigravity: 0,
+      grok: 0,
+    };
+
+    let codexAccounts: Array<{
+      accountId: string;
+      label: string;
+      authState: OpenAIAccount["authState"] | "invalid";
+      selectable: boolean;
+      inQuotaPool: boolean;
+      running: boolean;
+    }> | undefined;
+    let codexError: string | undefined;
+    if (includeCodex) {
+      if (pools.codex.error && !includeOutsidePool) {
+        if (provider === "codex") throw new AccountSelectionError(pools.codex.error);
+        codexError = pools.codex.error;
+        codexAccounts = [];
+      } else {
+        const service = await this.deps.accounts();
+        const choices = service.listAccountChoicesReadonly();
+        signal.throwIfAborted();
+        const poolSet = pools.codex.error ? new Set<string>() : new Set(pools.codex.ids);
+        excludedOutsidePoolCounts.codex = choices.filter((choice) => !poolSet.has(choice.accountId)).length;
+        codexAccounts = choices
+          .filter((choice) => includeOutsidePool || poolSet.has(choice.accountId))
+          .map((choice) => {
+            const inQuotaPool = poolSet.has(choice.accountId);
+            return {
+              ...choice,
+              inQuotaPool,
+              selectable: choice.selectable && inQuotaPool,
+              running: choice.accountId === runningAccountId,
+            };
+          });
+      }
+    }
+
+    let antigravityAccounts: Array<{
+      accountId: string;
+      label: string;
+      connected: boolean;
+      inQuotaPool: boolean;
+      selectable: boolean;
+    }> | undefined;
+    let antigravityError: string | undefined;
+    if (includeAgy) {
+      if (!this.deps.assistantAgy?.listAccounts) {
+        if (provider === "antigravity") throw new AccountSelectionError("当前环境未接入 Antigravity 账号列表查询。");
+      } else if (pools.antigravity.error && !includeOutsidePool) {
+        if (provider === "antigravity") throw new AccountSelectionError(pools.antigravity.error);
+        antigravityError = pools.antigravity.error;
+        antigravityAccounts = [];
+      } else {
+        const list = await this.deps.assistantAgy.listAccounts();
+        signal.throwIfAborted();
+        const poolSet = pools.antigravity.error ? new Set<string>() : new Set(pools.antigravity.ids);
+        excludedOutsidePoolCounts.antigravity = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        antigravityAccounts = list
+          .filter((acc) => includeOutsidePool || poolSet.has(acc.accountId))
+          .map((acc) => {
+            const inQuotaPool = poolSet.has(acc.accountId);
+            return {
+              accountId: acc.accountId,
+              label: acc.label,
+              connected: acc.connected,
+              inQuotaPool,
+              selectable: acc.connected && inQuotaPool,
+            };
+          });
+      }
+    }
+
+    let grokAccounts: Array<{
+      accountId: string;
+      label: string;
+      enabled: boolean;
+      authKind: "oauth" | "apiKey";
+      inQuotaPool: boolean;
+      selectable: boolean;
+    }> | undefined;
+    let grokError: string | undefined;
+    if (includeGrok) {
+      if (!this.deps.assistantGrok?.listAccounts) {
+        if (provider === "grok") throw new AccountSelectionError("当前环境未接入 Grok 账号列表查询。");
+      } else if (pools.grok.error && !includeOutsidePool) {
+        if (provider === "grok") throw new AccountSelectionError(pools.grok.error);
+        grokError = pools.grok.error;
+        grokAccounts = [];
+      } else {
+        const list = this.deps.assistantGrok.listAccounts();
+        const poolSet = pools.grok.error ? new Set<string>() : new Set(pools.grok.ids);
+        excludedOutsidePoolCounts.grok = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        grokAccounts = list
+          .filter((acc) => includeOutsidePool || poolSet.has(acc.accountId))
+          .map((acc) => {
+            const inQuotaPool = poolSet.has(acc.accountId);
+            return {
+              accountId: acc.accountId,
+              label: acc.label,
+              enabled: acc.enabled,
+              authKind: acc.authKind,
+              inQuotaPool,
+              selectable: acc.selectable && inQuotaPool,
+            };
+          });
+      }
+    }
+
+    return {
+      provider,
+      includeOutsidePool,
+      runningAccountId,
       assistantAccountIds: [...this.settings.accountIds],
       assistantAutoSwitchAccounts: this.settings.autoSwitchAccounts,
-      accounts: choices.map((choice) => ({ ...choice, running: choice.accountId === runningAccountId })) };
+      quotaPools: {
+        codex: pools.codex.error ? { error: pools.codex.error } : { ids: pools.codex.ids },
+        antigravity: pools.antigravity.error ? { error: pools.antigravity.error } : { ids: pools.antigravity.ids },
+        grok: pools.grok.error ? { error: pools.grok.error } : { ids: pools.grok.ids },
+      },
+      excludedOutsidePoolCounts,
+      ...(codexAccounts !== undefined ? { accounts: codexAccounts } : {}),
+      ...(codexError ? { codexError } : {}),
+      ...(antigravityAccounts !== undefined ? { antigravityAccounts } : {}),
+      ...(antigravityError ? { antigravityError } : {}),
+      ...(grokAccounts !== undefined ? { grokAccounts } : {}),
+      ...(grokError ? { grokError } : {}),
+    };
+  }
+
+  private async queryAccountQuotas(args: Record<string, unknown>, signal: AbortSignal) {
+    const { provider, includeOutsidePool, source } = this.parseAccountQueryArgs(args, true);
+    const pools = this.readQuotaPools();
+    const includeCodex = provider === "all" || provider === "codex";
+    const includeAgy = provider === "all" || provider === "antigravity";
+    const includeGrok = provider === "all" || provider === "grok";
+    const checkedAt = Date.now();
+    const excludedOutsidePoolCounts: Record<RecommendableProvider, number> = {
+      codex: 0,
+      antigravity: 0,
+      grok: 0,
+    };
+
+    let codexAccounts: Array<Record<string, unknown>> | undefined;
+    let codexError: string | undefined;
+    if (includeCodex) {
+      if (pools.codex.error && !includeOutsidePool) {
+        if (provider === "codex") throw new AccountSelectionError(pools.codex.error);
+        codexError = pools.codex.error;
+        codexAccounts = [];
+      } else {
+        const poolSet = pools.codex.error ? new Set<string>() : new Set(pools.codex.ids);
+        const service = await this.deps.accounts();
+        const raw = await service.queryAllAccountQuotasReadonly(
+          source,
+          signal,
+          includeOutsidePool ? undefined : poolSet,
+        );
+        signal.throwIfAborted();
+        const allChoices = typeof service.listAccountChoicesReadonly === "function"
+          ? service.listAccountChoicesReadonly()
+          : undefined;
+        excludedOutsidePoolCounts.codex = allChoices
+          ? allChoices.filter((choice) => !poolSet.has(choice.accountId)).length
+          : raw.accounts.filter((acc) => !poolSet.has(acc.accountId)).length;
+        codexAccounts = raw.accounts
+          .filter((acc) => includeOutsidePool || poolSet.has(acc.accountId))
+          .map((acc) => ({
+            ...acc,
+            inQuotaPool: poolSet.has(acc.accountId),
+          }));
+      }
+    }
+
+    let antigravityAccounts: Array<Record<string, unknown>> | undefined;
+    let antigravityError: string | undefined;
+    if (includeAgy) {
+      if (!this.deps.assistantAgy?.listAccounts || !this.deps.assistantAgy?.queryQuota) {
+        if (provider === "antigravity") throw new AccountSelectionError("当前环境未接入 Antigravity 额度查询。");
+      } else if (pools.antigravity.error && !includeOutsidePool) {
+        if (provider === "antigravity") throw new AccountSelectionError(pools.antigravity.error);
+        antigravityError = pools.antigravity.error;
+        antigravityAccounts = [];
+      } else {
+        const poolSet = pools.antigravity.error ? new Set<string>() : new Set(pools.antigravity.ids);
+        const list = await this.deps.assistantAgy.listAccounts();
+        signal.throwIfAborted();
+        excludedOutsidePoolCounts.antigravity = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        const targets = list.filter((acc) => includeOutsidePool || poolSet.has(acc.accountId));
+        antigravityAccounts = [];
+        for (const acc of targets) {
+          signal.throwIfAborted();
+          const inQuotaPool = poolSet.has(acc.accountId);
+          if (!acc.connected) {
+            antigravityAccounts.push({
+              accountId: acc.accountId,
+              label: acc.label,
+              connected: false,
+              inQuotaPool,
+              status: "unavailable",
+              source: null,
+              error: "账号未登录。",
+            });
+            continue;
+          }
+          const result = await this.deps.assistantAgy.queryQuota(acc.accountId, source);
+          antigravityAccounts.push({
+            accountId: acc.accountId,
+            label: acc.label,
+            connected: acc.connected,
+            inQuotaPool,
+            status: result.status,
+            source: result.source,
+            ...(result.quota
+              ? {
+                  fetchedAt: result.quota.fetchedAt,
+                  windows: result.quota.windows,
+                  ...(result.quota.countedBuckets ? { countedBuckets: result.quota.countedBuckets } : {}),
+                  ...(result.quota.unavailableBuckets ? { unavailableBuckets: result.quota.unavailableBuckets } : {}),
+                  ...(result.quota.informationalGroups ? { informationalGroups: result.quota.informationalGroups } : {}),
+                }
+              : {}),
+            ...(result.error ? { error: result.error } : {}),
+          });
+        }
+      }
+    }
+
+    let grokAccounts: Array<Record<string, unknown>> | undefined;
+    let grokError: string | undefined;
+    if (includeGrok) {
+      if (!this.deps.assistantGrok?.listAccounts || !this.deps.assistantGrok?.queryQuota) {
+        if (provider === "grok") throw new AccountSelectionError("当前环境未接入 Grok 额度查询。");
+      } else if (pools.grok.error && !includeOutsidePool) {
+        if (provider === "grok") throw new AccountSelectionError(pools.grok.error);
+        grokError = pools.grok.error;
+        grokAccounts = [];
+      } else {
+        const poolSet = pools.grok.error ? new Set<string>() : new Set(pools.grok.ids);
+        const list = this.deps.assistantGrok.listAccounts();
+        excludedOutsidePoolCounts.grok = list.filter((acc) => !poolSet.has(acc.accountId)).length;
+        const targets = list.filter((acc) => includeOutsidePool || poolSet.has(acc.accountId));
+        grokAccounts = [];
+        for (const acc of targets) {
+          signal.throwIfAborted();
+          const inQuotaPool = poolSet.has(acc.accountId);
+          const result = await this.deps.assistantGrok.queryQuota(acc.accountId, source);
+          grokAccounts.push({
+            accountId: acc.accountId,
+            label: acc.label,
+            enabled: acc.enabled,
+            authKind: acc.authKind,
+            inQuotaPool,
+            status: result.status,
+            source: result.source,
+            ...(result.quota
+              ? {
+                  planType: result.quota.planType,
+                  fetchedAt: result.quota.fetchedAt,
+                  ...(result.quota.resetAt !== undefined ? { resetAt: result.quota.resetAt } : {}),
+                  buckets: result.quota.buckets,
+                }
+              : {}),
+            ...(result.error ? { error: result.error } : {}),
+          });
+        }
+      }
+    }
+
+    return {
+      readOnly: true,
+      checkedAt,
+      requestedSource: source,
+      provider,
+      includeOutsidePool,
+      excludedOutsidePoolCounts,
+      ...(codexAccounts !== undefined ? { accounts: codexAccounts } : {}),
+      ...(codexError ? { codexError } : {}),
+      ...(antigravityAccounts !== undefined ? { antigravityAccounts } : {}),
+      ...(antigravityError ? { antigravityError } : {}),
+      ...(grokAccounts !== undefined ? { grokAccounts } : {}),
+      ...(grokError ? { grokError } : {}),
+    };
+  }
+
+  private async setThreadAccount(
+    target: ThreadSummary,
+    args: Record<string, unknown>,
+    envelope: (id: string) => { principalId: string; clientCommandId: string; threadId: string; expectedHistoryRevision: number },
+    signal: AbortSignal,
+  ) {
+    if (!target.runtimeConfig) throw new Error("工作会话没有运行配置。");
+    const auto = args.auto === true;
+    const rawProvider = typeof args.provider === "string" && args.provider.trim() ? args.provider.trim() : "";
+    if (rawProvider && !isRecommendableProvider(rawProvider)) {
+      throw new Error("provider 仅支持 codex、antigravity 或 grok。");
+    }
+    const requestedProvider = rawProvider ? (rawProvider as RecommendableProvider) : undefined;
+    const requestedAccountId = typeof args.accountId === "string" ? args.accountId.trim() : "";
+    const requestedModelId = typeof args.modelId === "string" ? args.modelId.trim() : "";
+
+    let targetProvider: RecommendableProvider;
+    let targetAccountId: string;
+    let targetModelId = requestedModelId;
+    let targetReasoningEffort: ThinkingEffort | undefined;
+    let targetThinkingLevel: string | undefined;
+    let targetGeneration: string | undefined;
+    let skipped: string[] = [];
+
+    if (auto) {
+      if (requestedAccountId) throw new Error("auto=true 时不要同时指定 accountId。");
+      if (!this.deps.resolveRecommendedAccount) {
+        throw new Error("推荐账号服务未就绪，无法自动从额度池换号。");
+      }
+      const current = this.currentThreadProviderAccount(target);
+      const excluded = new Set<string>();
+      if (current.provider && current.accountId) {
+        excluded.add(current.accountId);
+        excluded.add(recommendedAccountExclusionKey(current.provider, current.accountId));
+      }
+      let policy: RecommendedAccountPolicy;
+      if (requestedProvider) {
+        policy = {
+          providers: [{ provider: requestedProvider, ...(requestedModelId ? { modelId: requestedModelId } : {}) }],
+        };
+      } else {
+        const projectPolicy = this.resolveTaskRecommendedPolicy?.(target.workspacePath);
+        if (projectPolicy?.providers.length) {
+          policy = projectPolicy;
+        } else {
+          const ordered: RecommendableProvider[] = current.provider
+            ? [current.provider, ...RECOMMENDABLE_PROVIDERS.filter((item) => item !== current.provider)]
+            : [...RECOMMENDABLE_PROVIDERS];
+          policy = { providers: ordered.map((item) => ({ provider: item })) };
+        }
+      }
+      const resolved = await this.deps.resolveRecommendedAccount(policy, excluded);
+      signal.throwIfAborted();
+      targetProvider = resolved.provider;
+      targetAccountId = resolved.accountId;
+      targetModelId = resolved.modelId;
+      targetReasoningEffort = resolved.reasoningEffort;
+      targetThinkingLevel = resolved.thinkingLevel;
+      targetGeneration = resolved.generation;
+      skipped = resolved.skipped;
+    } else {
+      if (!requestedAccountId) {
+        throw new Error("请提供 accountId，或传 auto=true 按额度池自动切换。");
+      }
+      targetProvider = requestedProvider ?? "codex";
+      this.assertAccountInQuotaPool(targetProvider, requestedAccountId);
+      targetAccountId = requestedAccountId;
+    }
+
+    if (targetProvider === "codex") {
+      if (target.coreKind === "codex") {
+        const runtimeConfig = await this.bindWorkAccount(
+          "codex",
+          target.runtimeConfig,
+          targetAccountId,
+          "openai",
+          targetModelId,
+          targetReasoningEffort,
+        );
+        signal.throwIfAborted();
+        await this.deps.invoke("thread:update-runtime-config", [{ ...envelope(target.id), runtimeConfig }]);
+        const saved = this.deps.conversations.getThread(target.id);
+        if (!saved || codexAccountIdForThread(saved) !== targetAccountId) {
+          throw new Error("工作会话未保存指定的 Codex 账号。");
+        }
+        return {
+          threadId: target.id,
+          provider: "codex" as const,
+          accountId: targetAccountId,
+          ...(targetModelId ? { modelId: targetModelId } : {}),
+          ...(skipped.length ? { skipped } : {}),
+          appliesTo: "next_turn" as const,
+        };
+      }
+      const baseConfig: ThreadRuntimeConfig = {
+        ...this.deps.defaultRuntimeConfig("codex", target.workspacePath),
+        bashReviewMode: target.runtimeConfig.bashReviewMode,
+        sessionMode: target.runtimeConfig.sessionMode,
+      };
+      const runtimeConfig = await this.bindWorkAccount(
+        "codex",
+        baseConfig,
+        targetAccountId,
+        "openai",
+        targetModelId,
+        targetReasoningEffort,
+      );
+      signal.throwIfAborted();
+      await this.deps.invoke("thread:switch-harness", [
+        { ...envelope(target.id), coreKind: "codex", runtimeConfig },
+      ]);
+      const saved = this.deps.conversations.getThread(target.id);
+      if (!saved || saved.coreKind !== "codex" || codexAccountIdForThread(saved) !== targetAccountId) {
+        throw new Error("工作会话未保存指定的 Codex 账号。");
+      }
+      return {
+        threadId: target.id,
+        provider: "codex" as const,
+        accountId: targetAccountId,
+        ...(targetModelId ? { modelId: targetModelId } : {}),
+        coreKind: "codex" as const,
+        switchedHarness: true,
+        ...(skipped.length ? { skipped } : {}),
+        appliesTo: "next_turn" as const,
+      };
+    }
+
+    if (targetProvider === "antigravity") {
+      if (this.deps.assistantAgy?.listAccounts) {
+        const match = (await this.deps.assistantAgy.listAccounts()).find((acc) => acc.accountId === targetAccountId);
+        signal.throwIfAborted();
+        if (!match || !match.connected) {
+          throw new Error("指定的 Antigravity 账号当前未登录或不可选，请查询账号列表。");
+        }
+        if (!targetGeneration && match.loginGeneration) {
+          targetGeneration = match.loginGeneration;
+        }
+      }
+      const baseConfig = this.deps.defaultRuntimeConfig("acp", target.workspacePath);
+      const runtimeConfig: ThreadRuntimeConfig = {
+        ...baseConfig,
+        bashReviewMode: target.runtimeConfig.bashReviewMode,
+        sessionMode: target.runtimeConfig.sessionMode === "ask" ? "agent" : target.runtimeConfig.sessionMode,
+        antigravityAccountId: targetAccountId,
+        ...(targetGeneration ? { antigravityLoginGeneration: targetGeneration } : {}),
+        ...(targetModelId ? { antigravityModelId: targetModelId } : {}),
+        ...(targetModelId && targetThinkingLevel ? { antigravityThinkingLevel: targetThinkingLevel } : {}),
+      };
+      if (!targetModelId || !targetThinkingLevel) delete runtimeConfig.antigravityThinkingLevel;
+      delete runtimeConfig.grokAccountId;
+      delete runtimeConfig.grokModelId;
+      await this.deps.invoke("thread:switch-harness", [
+        { ...envelope(target.id), coreKind: "acp", acpAgentId: "antigravity", runtimeConfig },
+      ]);
+      const saved = this.deps.conversations.getThread(target.id);
+      if (!saved || saved.coreKind !== "acp" || saved.runtimeConfig?.antigravityAccountId !== targetAccountId) {
+        throw new Error("工作会话未保存指定的 Antigravity 账号。");
+      }
+      const savedModelId = saved.runtimeConfig?.antigravityModelId || targetModelId;
+      return {
+        threadId: target.id,
+        provider: "antigravity" as const,
+        accountId: targetAccountId,
+        ...(savedModelId ? { modelId: savedModelId } : {}),
+        coreKind: "acp" as const,
+        acpAgentId: "antigravity" as const,
+        switchedHarness: true,
+        ...(skipped.length ? { skipped } : {}),
+        appliesTo: "next_turn" as const,
+      };
+    }
+
+    // Grok
+    if (this.deps.assistantGrok?.listAccounts) {
+      const match = this.deps.assistantGrok.listAccounts().find((acc) => acc.accountId === targetAccountId);
+      if (!match || !match.selectable) {
+        throw new Error("指定的 Grok 账号当前不可选，请查询账号列表。");
+      }
+    }
+    const baseConfig = this.deps.defaultRuntimeConfig("acp", target.workspacePath);
+    const runtimeConfig: ThreadRuntimeConfig = {
+      ...baseConfig,
+      bashReviewMode: target.runtimeConfig.bashReviewMode,
+      sessionMode: target.runtimeConfig.sessionMode,
+      grokAccountId: targetAccountId,
+      ...(targetModelId ? { grokModelId: targetModelId } : {}),
+    };
+    delete runtimeConfig.antigravityAccountId;
+    delete runtimeConfig.antigravityLoginGeneration;
+    delete runtimeConfig.antigravityModelId;
+    delete runtimeConfig.antigravityThinkingLevel;
+    await this.deps.invoke("thread:switch-harness", [
+      { ...envelope(target.id), coreKind: "acp", acpAgentId: "grok", runtimeConfig },
+    ]);
+    const saved = this.deps.conversations.getThread(target.id);
+    if (!saved || saved.coreKind !== "acp" || saved.runtimeConfig?.grokAccountId !== targetAccountId) {
+      throw new Error("工作会话未保存指定的 Grok 账号。");
+    }
+    const savedModelId = saved.runtimeConfig?.grokModelId || targetModelId;
+    return {
+      threadId: target.id,
+      provider: "grok" as const,
+      accountId: targetAccountId,
+      ...(savedModelId ? { modelId: savedModelId } : {}),
+      coreKind: "acp" as const,
+      acpAgentId: "grok" as const,
+      switchedHarness: true,
+      ...(skipped.length ? { skipped } : {}),
+      appliesTo: "next_turn" as const,
+    };
   }
 
   private async bindWorkAccount(
     coreKind: CoreKind | undefined, config: ThreadRuntimeConfig, accountId: string, providerId = "", modelId = "",
+    reasoningEffort?: ThinkingEffort,
   ): Promise<ThreadRuntimeConfig> {
     if (coreKind !== "codex" || (providerId && providerId !== "openai"))
       throw new Error("指定 ChatGPT Login 账号需要使用 Codex 和 openai 供应商。");
@@ -4231,9 +5202,13 @@ export class MoriAssistantService {
     if (!service.listAccountChoicesReadonly().some(account => account.accountId === accountId && account.selectable))
       throw new Error("指定的 Codex 账号当前不可选，请查询账号列表。");
     const override = modelId ? undefined : resolveMainAgentModelOverrideForProvider(model.providerId, config.mainAgentModelOverride);
+    const nextMainModel = {
+      ...withCodexLoginAccount(model, accountId),
+      ...(reasoningEffort ? { thinkingEffort: reasoningEffort } : {}),
+    };
     const next = {
       ...config,
-      orchestrationSelection: { ...selection, mainModel: withCodexLoginAccount(model, accountId) },
+      orchestrationSelection: { ...selection, mainModel: nextMainModel },
     };
     if (override) next.mainAgentModelOverride = override.serviceTier === "ultrafast" ? { ...override, serviceTier: "default" } : override;
     else if (modelId) delete next.mainAgentModelOverride;

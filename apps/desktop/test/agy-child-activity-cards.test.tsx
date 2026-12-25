@@ -245,7 +245,9 @@ test("completed live run keeps its passive cards when the skeleton evicts tools"
 test("Agy config Cards show the three official references, without pretending any task ran or rendering management toggles", () => {
   const rosters = <WorkspaceFloatingCards hasActiveThread showAntigravityBuiltinReference />;
   const output = renderLocalized(rosters, "zh-CN");
-  expect(output).toContain("Agy 内置（官方参考）");
+  expect(output).toContain('aria-label="Agy 内置（官方参考）"');
+  expect(output).not.toContain("agy-roster-group-title");
+  expect(output).not.toContain(">Agy 内置（官方参考）<");
   expect(output).toContain("不代表当前版本或会话实际载入");
   for (const role of ["self", "research", "image-generator"]) expect(output).toContain(`>${role}<`);
   for (const role of ["default", "worker", "explorer", "Coder", "Reviewer", "browser"]) expect(output).not.toContain(`>${role}<`);

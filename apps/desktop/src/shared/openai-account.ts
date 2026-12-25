@@ -1,3 +1,5 @@
+import type { AccountWakeResult } from "./account-wake-batch";
+
 export interface OpenAIAccountProfile {
   email?: string;
   password?: string;
@@ -70,11 +72,7 @@ export interface OpenAIAccountQuotaRefreshState {
 
 export type CodexQuotaResetOutcome = "reset" | "alreadyRedeemed" | "nothingToReset" | "noCredit";
 
-export interface OpenAIAccountWakeResult {
-  reply: string;
-  /** A greeting succeeded even if the subsequent quota refresh failed. */
-  quotaError?: string;
-}
+export type OpenAIAccountWakeResult = AccountWakeResult;
 
 /** The image_gen balance queried by chatgpt2api, not a verified Codex-only balance. */
 export interface OpenAIAccountImageQuota {
@@ -223,4 +221,44 @@ export interface OpenAIAccountDetails extends OpenAIAccountProfile {
 export interface OpenAIAccountImportResult {
   added: number;
   updated: number;
+}
+
+export interface CodexDesktopAuthBackupInfo {
+  backedUpAt: string;
+  authMode?: string;
+  email?: string;
+  accountId?: string;
+}
+
+export interface CodexDesktopExternalChange {
+  kind: "modified" | "deleted";
+  authMode?: string;
+  email?: string;
+  accountId?: string;
+}
+
+export interface CodexDesktopAccountSyncState {
+  accountId: string | null;
+  authPath: string;
+  backup?: CodexDesktopAuthBackupInfo;
+  externalChange?: CodexDesktopExternalChange;
+  credentialsStoreWarning?: string;
+  lastSyncedAt?: string;
+  lastSyncError?: string;
+}
+
+export interface CodexDesktopAccountSyncResult {
+  accountId: string | null;
+  accountName?: string;
+  authPath: string;
+  backedUpOriginal?: boolean;
+  restoredBackup?: boolean;
+  warning?: string;
+  syncedAt?: string;
+}
+
+export interface CodexDesktopRestartResult {
+  restarted: boolean;
+  wasRunning: boolean;
+  appPath?: string;
 }

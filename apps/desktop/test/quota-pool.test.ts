@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { QuotaPoolStore } from "../src/main/quota-pool-store";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { CoreAvailabilitySnapshot, ThreadSummary } from "../src/shared/ipc";
 import type { OpenAIAccount } from "../src/shared/openai-account";
@@ -8,19 +10,18 @@ import {
   antigravityQuotaResetIsDue,
   canSwitchAntigravityAccount,
   canSwitchCodexAccount,
-  canSwitchCursorAccount,
-  clearCachedCursorQuotas,
-  cursorQuotaResetIsDue,
-  deleteCachedCursorQuota,
-  fetchCachedCursorQuota,
-  getCachedCursorQuota,
-  readAllQuotaPools,
+  canSwitchGrokAccount,
+  clearCachedGrokQuotas,
+  grokQuotaResetIsDue,
+  deleteCachedGrokQuota,
+  fetchCachedGrokQuota,
+  getCachedGrokQuota,
+  readLegacyQuotaPools,
   readQuotaPoolForProvider,
-  resolveEffectiveCursorQuotaResult,
+  resolveEffectiveGrokQuotaResult,
   resolveQuotaPoolSwitchPolicy,
-  setCachedCursorQuota,
-  subscribeCachedCursorQuota,
-  writeQuotaPoolForProvider,
+  setCachedGrokQuota,
+  subscribeCachedGrokQuota,
   type QuotaPoolSwitchPolicyInput,
 } from "../src/renderer/quota-pool";
 import { summarizeGrokQuota } from "../src/renderer/GrokQuotaControl";
@@ -52,7 +53,7 @@ const allAvailable: CoreAvailabilitySnapshot = {
   claude: { available: true },
   codex: { available: true },
   pi: { available: true },
-  cursor: { available: true },
+  grok: { available: true },
 };
 
 function baseInput(overrides: Partial<QuotaPoolSwitchPolicyInput> = {}): QuotaPoolSwitchPolicyInput {
@@ -62,7 +63,7 @@ function baseInput(overrides: Partial<QuotaPoolSwitchPolicyInput> = {}): QuotaPo
     composerCoreKind: "codex",
     composerAntigravity: false,
     composerAntigravityAccountId: undefined,
-    composerCursorAccountId: undefined,
+    composerGrokAccountId: undefined,
     composerCodexModel: undefined,
     canEditComposerConfig: true,
     canEditComposerModel: true,
@@ -74,39 +75,56 @@ function baseInput(overrides: Partial<QuotaPoolSwitchPolicyInput> = {}): QuotaPo
 }
 
 afterEach(() => {
-  clearCachedCursorQuotas();
+  clearCachedGrokQuotas();
 });
 
 describe("quota pool storage", () => {
-  test("preserves legacy Codex storage key and isolates Antigravity and Cursor pools", () => {
+  test("preserves legacy Codex storage key and isolates Antigravity and Grok pools", () => {
     const storage = new MemoryStorage();
     expect(QUOTA_POOL_STORAGE_KEYS.codex).toBe("eco.codex-quota-pool.v1");
 
     storage.setItem(QUOTA_POOL_STORAGE_KEYS.codex, JSON.stringify(["codex-1", "codex-1", "codex-2"]));
-    writeQuotaPoolForProvider("antigravity", ["agy-1", "agy-2", "agy-1"], storage);
-    writeQuotaPoolForProvider("cursor", ["cur-1"], storage);
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.antigravity, JSON.stringify(["agy-1", "agy-2", "agy-1"]));
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.grok, JSON.stringify(["cur-1"]));
 
-    const pools = readAllQuotaPools(storage);
+    const pools = readLegacyQuotaPools(storage);
     expect(pools.codex).toEqual({ ids: ["codex-1", "codex-2"] });
     expect(pools.antigravity).toEqual({ ids: ["agy-1", "agy-2"] });
-    expect(pools.cursor).toEqual({ ids: ["cur-1"] });
+    expect(pools.grok).toEqual({ ids: ["cur-1"] });
 
     // Removing an account updates only that provider's pool
-    writeQuotaPoolForProvider("codex", ["codex-2"], storage);
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.codex, JSON.stringify(["codex-2"]));
     expect(readQuotaPoolForProvider("codex", storage)).toEqual({ ids: ["codex-2"] });
     expect(readQuotaPoolForProvider("antigravity", storage)).toEqual({ ids: ["agy-1", "agy-2"] });
   });
 
+  test("migration is idempotent, preserves an emptied pool and imports the old Cursor key", () => {
+    const db = new DatabaseSync(":memory:");
+    const store = new QuotaPoolStore(db);
+    expect(store.snapshot().codex.error).toBeTruthy();
+    const storage = new MemoryStorage();
+    storage.setItem("eco.cursor-quota-pool.v1", JSON.stringify(["old"]));
+    const legacy = readLegacyQuotaPools(storage);
+    expect(store.snapshot(legacy).grok.ids).toEqual(["old"]);
+    store.setMember("grok", "old", false);
+    store.setMember("codex", "a", true);
+    store.setMember("codex", "b", true);
+    expect(new QuotaPoolStore(db).snapshot(legacy)).toEqual({
+      codex: { ids: ["a", "b"] }, grok: { ids: [] }, antigravity: { ids: [] },
+    });
+    db.close();
+  });
+
   test("reports corrupted storage only for the affected provider", () => {
     const storage = new MemoryStorage();
-    storage.setItem(QUOTA_POOL_STORAGE_KEYS.cursor, "not-json");
-    writeQuotaPoolForProvider("codex", ["codex-1"], storage);
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.grok, "not-json");
+    storage.setItem(QUOTA_POOL_STORAGE_KEYS.codex, JSON.stringify(["codex-1"]));
 
-    const pools = readAllQuotaPools(storage);
+    const pools = readLegacyQuotaPools(storage);
     expect(pools.codex.error).toBeUndefined();
     expect(pools.codex.ids).toEqual(["codex-1"]);
-    expect(pools.cursor.error).toBeTruthy();
-    expect(pools.cursor.ids).toEqual([]);
+    expect(pools.grok.error).toBeTruthy();
+    expect(pools.grok.ids).toEqual([]);
   });
 });
 
@@ -125,16 +143,16 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     expect(policy.currentAccountByTab).toEqual({
       codex: "codex-a",
       antigravity: undefined,
-      cursor: undefined,
+      grok: undefined,
     });
     expect(policy.blockedByTab).toEqual({
       codex: undefined,
       antigravity: undefined,
-      cursor: undefined,
+      grok: undefined,
     });
   });
 
-  test("unstarted conversation defaults initialTab to Antigravity or Cursor when active in composer", () => {
+  test("unstarted conversation defaults initialTab to Antigravity or Grok when active in composer", () => {
     const agyPolicy = resolveQuotaPoolSwitchPolicy(
       baseInput({
         composerCoreKind: "acp",
@@ -145,19 +163,19 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     expect(agyPolicy.initialTab).toBe("antigravity");
     expect(agyPolicy.currentHarness).toBe("antigravity");
     expect(agyPolicy.currentAccountByTab.antigravity).toBe("agy-1");
-    expect(agyPolicy.blockedByTab).toEqual({ codex: undefined, antigravity: undefined, cursor: undefined });
+    expect(agyPolicy.blockedByTab).toEqual({ codex: undefined, antigravity: undefined, grok: undefined });
 
-    const cursorPolicy = resolveQuotaPoolSwitchPolicy(
+    const grokPolicy = resolveQuotaPoolSwitchPolicy(
       baseInput({
         composerCoreKind: "acp",
         composerAntigravity: false,
-        composerCursorAccountId: "cur-1",
+        composerGrokAccountId: "cur-1",
       }),
     );
-    expect(cursorPolicy.initialTab).toBe("cursor");
-    expect(cursorPolicy.currentHarness).toBe("cursor");
-    expect(cursorPolicy.currentAccountByTab.cursor).toBe("cur-1");
-    expect(cursorPolicy.blockedByTab).toEqual({ codex: undefined, antigravity: undefined, cursor: undefined });
+    expect(grokPolicy.initialTab).toBe("grok");
+    expect(grokPolicy.currentHarness).toBe("grok");
+    expect(grokPolicy.currentAccountByTab.grok).toBe("cur-1");
+    expect(grokPolicy.blockedByTab).toEqual({ codex: undefined, antigravity: undefined, grok: undefined });
   });
 
   test("unstarted conversation blocks only unavailable harnesses without blocking others", () => {
@@ -166,17 +184,17 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
         coreAvailability: {
           ...allAvailable,
           antigravity: { available: false },
-          cursor: { available: false, reason: "Cursor CLI not found" },
+          grok: { available: false, reason: "Grok CLI not found" },
         },
       }),
     );
 
     expect(policy.blockedByTab.codex).toBeUndefined();
     expect(policy.blockedByTab.antigravity).toEqual({ kind: "harnessUnavailable", provider: "antigravity" });
-    expect(policy.blockedByTab.cursor).toEqual({
+    expect(policy.blockedByTab.grok).toEqual({
       kind: "harnessUnavailable",
-      provider: "cursor",
-      detail: "Cursor CLI not found",
+      provider: "grok",
+      detail: "Grok CLI not found",
     });
   });
 
@@ -199,7 +217,7 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     expect(policy.currentAccountByTab.codex).toBe("codex-a");
     expect(policy.blockedByTab.codex).toBeUndefined();
     expect(policy.blockedByTab.antigravity).toBeUndefined();
-    expect(policy.blockedByTab.cursor).toBeUndefined();
+    expect(policy.blockedByTab.grok).toBeUndefined();
   });
 
   test("existing Codex thread using custom provider allows handing off to Codex Login and other harnesses when idle", () => {
@@ -218,7 +236,7 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     const policy = resolveQuotaPoolSwitchPolicy(baseInput({ activeThread: thread }));
     expect(policy.blockedByTab.codex).toBeUndefined();
     expect(policy.blockedByTab.antigravity).toBeUndefined();
-    expect(policy.blockedByTab.cursor).toBeUndefined();
+    expect(policy.blockedByTab.grok).toBeUndefined();
 
     const busyPolicy = resolveQuotaPoolSwitchPolicy(
       baseInput({ activeThread: thread, canEditComposerConfig: false }),
@@ -226,23 +244,23 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     expect(busyPolicy.blockedByTab.codex).toEqual({ kind: "conversationBusy" });
   });
 
-  test("existing Cursor thread allows switching Cursor accounts and handing off to other available harnesses", () => {
+  test("existing Grok thread allows switching Grok accounts and handing off to other available harnesses", () => {
     const thread = {
       coreKind: "acp",
-      acpAgentId: "cursor",
+      acpAgentId: "grok",
       status: "idle",
       runtimeConfig: {
-        cursorAccountId: "cur-a",
+        grokAccountId: "cur-a",
       },
     } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig" | "status">;
 
     const policy = resolveQuotaPoolSwitchPolicy(
-      baseInput({ activeThread: thread, composerCoreKind: "acp", composerCursorAccountId: "cur-a" }),
+      baseInput({ activeThread: thread, composerCoreKind: "acp", composerGrokAccountId: "cur-a" }),
     );
-    expect(policy.initialTab).toBe("cursor");
+    expect(policy.initialTab).toBe("grok");
     expect(policy.canSwitchHarness).toBe(true);
-    expect(policy.currentAccountByTab.cursor).toBe("cur-a");
-    expect(policy.blockedByTab.cursor).toBeUndefined();
+    expect(policy.currentAccountByTab.grok).toBe("cur-a");
+    expect(policy.blockedByTab.grok).toBeUndefined();
     expect(policy.blockedByTab.codex).toBeUndefined();
     expect(policy.blockedByTab.antigravity).toBeUndefined();
   });
@@ -270,7 +288,7 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     expect(policy.currentAccountByTab.antigravity).toBe("agy-a");
     expect(policy.blockedByTab.antigravity).toBeUndefined();
     expect(policy.blockedByTab.codex).toBeUndefined();
-    expect(policy.blockedByTab.cursor).toBeUndefined();
+    expect(policy.blockedByTab.grok).toBeUndefined();
   });
 
   test("existing idle Claude thread allows cross-harness takeover while busy thread and Mori view block switching", () => {
@@ -283,7 +301,7 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     expect(claudePolicy.canSwitchHarness).toBe(true);
     expect(claudePolicy.blockedByTab.codex).toBeUndefined();
     expect(claudePolicy.blockedByTab.antigravity).toBeUndefined();
-    expect(claudePolicy.blockedByTab.cursor).toBeUndefined();
+    expect(claudePolicy.blockedByTab.grok).toBeUndefined();
 
     const busyPolicy = resolveQuotaPoolSwitchPolicy(
       baseInput({
@@ -295,19 +313,19 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     expect(busyPolicy.canSwitchHarness).toBe(false);
     expect(busyPolicy.blockedByTab.codex).toEqual({ kind: "conversationBusy" });
     expect(busyPolicy.blockedByTab.antigravity).toEqual({ kind: "conversationBusy" });
-    expect(busyPolicy.blockedByTab.cursor).toEqual({ kind: "conversationBusy" });
+    expect(busyPolicy.blockedByTab.grok).toEqual({ kind: "conversationBusy" });
 
     const moriPolicy = resolveQuotaPoolSwitchPolicy(baseInput({ moriOpen: true }));
     expect(moriPolicy.blockedByTab).toEqual({
       codex: { kind: "moriOpen" },
       antigravity: { kind: "moriOpen" },
-      cursor: { kind: "moriOpen" },
+      grok: { kind: "moriOpen" },
     });
   });
 });
 
 describe("account usability, reset detection and cache helpers", () => {
-  test("validates Codex, Antigravity and Cursor switchability", () => {
+  test("validates Codex, Antigravity and Grok switchability", () => {
     const codexAccount = {
       id: "codex-1",
       name: "Codex 1",
@@ -345,9 +363,9 @@ describe("account usability, reset detection and cache helpers", () => {
     ).toBe(false);
 
     expect(
-      canSwitchCursorAccount({
+      canSwitchGrokAccount({
         id: "cur-1",
-        name: "Cursor 1",
+        name: "Grok 1",
         enabled: true,
         apiKeyPreview: "ck_***",
         createdAt: "2026-11-30",
@@ -355,9 +373,9 @@ describe("account usability, reset detection and cache helpers", () => {
       }),
     ).toBe(true);
     expect(
-      canSwitchCursorAccount({
+      canSwitchGrokAccount({
         id: "cur-2",
-        name: "Cursor 2",
+        name: "Grok 2",
         enabled: false,
         apiKeyPreview: "ck_***",
         createdAt: "2026-11-30",
@@ -365,9 +383,9 @@ describe("account usability, reset detection and cache helpers", () => {
       }),
     ).toBe(false);
     expect(
-      canSwitchCursorAccount({
+      canSwitchGrokAccount({
         id: "cur-3",
-        name: "Cursor 3",
+        name: "Grok 3",
         enabled: true,
         apiKeyPreview: "",
         oauthExpiresAt: 0,
@@ -377,7 +395,7 @@ describe("account usability, reset detection and cache helpers", () => {
     ).toBe(false);
   });
 
-  test("detects reset due for Antigravity and Cursor and caches Cursor quotas", () => {
+  test("detects reset due for Antigravity and Grok and caches Grok quotas", () => {
     expect(
       antigravityQuotaResetIsDue(
         {
@@ -398,17 +416,17 @@ describe("account usability, reset detection and cache helpers", () => {
     ).toBe(false);
 
     expect(
-      cursorQuotaResetIsDue(
+      grokQuotaResetIsDue(
         { planType: "pro", fetchedAt: 1_000, resetAt: 2_000, buckets: [{ kind: "total", usedPercent: 40 }] },
         2_000,
       ),
     ).toBe(true);
 
-    setCachedCursorQuota("cur-1", {
+    setCachedGrokQuota("cur-1", {
       ok: true,
       quota: { planType: "pro", fetchedAt: 1_000, buckets: [{ kind: "total", usedPercent: 20 }] },
     });
-    expect(getCachedCursorQuota("cur-1")).toEqual({
+    expect(getCachedGrokQuota("cur-1")).toEqual({
       ok: true,
       quota: { planType: "pro", fetchedAt: 1_000, buckets: [{ kind: "total", usedPercent: 20 }] },
     });
@@ -431,7 +449,7 @@ describe("account usability, reset detection and cache helpers", () => {
     expect(QUOTA_POOL_PROVIDER_ICONS).toEqual({
       codex: "./agent-icons/codex.ico",
       antigravity: "./agent-icons/gemini.png",
-      cursor: "./agent-icons/grok.ico",
+      grok: "./agent-icons/grok.ico",
     });
     for (const key of keys) {
       expect(i18nCatalogs["zh-CN"].translation[key]).toBeTruthy();
@@ -442,7 +460,7 @@ describe("account usability, reset detection and cache helpers", () => {
   test("deduplicates concurrent Grok quota fetches, notifies subscribers, and summarizes remaining percent", async () => {
     let calls = 0;
     let notifications = 0;
-    const unsubscribe = subscribeCachedCursorQuota(() => {
+    const unsubscribe = subscribeCachedGrokQuota(() => {
       notifications += 1;
     });
     const gate = Promise.withResolvers<void>();
@@ -460,14 +478,14 @@ describe("account usability, reset detection and cache helpers", () => {
           },
         };
       };
-      const first = fetchCachedCursorQuota("cur-dedupe", fetcher);
-      const second = fetchCachedCursorQuota("cur-dedupe", fetcher);
+      const first = fetchCachedGrokQuota("cur-dedupe", fetcher);
+      const second = fetchCachedGrokQuota("cur-dedupe", fetcher);
       gate.resolve();
       const [r1, r2] = await Promise.all([first, second]);
       expect(calls).toBe(1);
       expect(r1).toEqual(r2);
       expect(notifications).toBe(1);
-      expect(getCachedCursorQuota("cur-dedupe")).toEqual(r1);
+      expect(getCachedGrokQuota("cur-dedupe")).toEqual(r1);
 
       expect(summarizeGrokQuota(r1.ok ? r1.quota : undefined)).toEqual({
         remaining: 48,
@@ -489,8 +507,8 @@ describe("account usability, reset detection and cache helpers", () => {
         miniWindows: [{ usedPercent: 20.4 }, { usedPercent: 87.6 }],
       });
 
-      deleteCachedCursorQuota("cur-dedupe");
-      expect(getCachedCursorQuota("cur-dedupe")).toBeUndefined();
+      deleteCachedGrokQuota("cur-dedupe");
+      expect(getCachedGrokQuota("cur-dedupe")).toBeUndefined();
       expect(notifications).toBe(2);
     } finally {
       unsubscribe();
@@ -509,13 +527,22 @@ describe("account usability, reset detection and cache helpers", () => {
       buckets: [{ kind: "total" as const, usedPercent: 55 }],
     };
 
-    expect(resolveEffectiveCursorQuotaResult(undefined, undefined)).toBeUndefined();
-    expect(resolveEffectiveCursorQuotaResult(undefined, older)).toEqual({ ok: true, quota: older });
-    expect(resolveEffectiveCursorQuotaResult({ ok: true, quota: newer }, older)).toEqual({ ok: true, quota: newer });
-    expect(resolveEffectiveCursorQuotaResult({ ok: true, quota: older }, newer)).toEqual({ ok: true, quota: newer });
-    expect(resolveEffectiveCursorQuotaResult({ ok: false, code: "quotaRequestFailed" }, newer)).toEqual({
+    expect(resolveEffectiveGrokQuotaResult(undefined, undefined)).toBeUndefined();
+    expect(resolveEffectiveGrokQuotaResult(undefined, older)).toEqual({ ok: true, quota: older });
+    expect(resolveEffectiveGrokQuotaResult({ ok: true, quota: newer }, older)).toEqual({ ok: true, quota: newer });
+    expect(resolveEffectiveGrokQuotaResult({ ok: true, quota: older }, newer)).toEqual({ ok: true, quota: newer });
+    expect(resolveEffectiveGrokQuotaResult({ ok: false, code: "quotaRequestFailed" }, newer)).toEqual({
       ok: false,
       code: "quotaRequestFailed",
     });
   });
+});
+
+test("Antigravity pool refreshes count and unavailable windows at their next reset", () => {
+  const bucket = { id: "d", group: "Gemini Models", name: "", window: "daily", resetAt: 200 };
+  const quota = { fetchedAt: 100, windows: [], countedBuckets: [{ ...bucket, remainingAmount: 0 }] };
+  expect(antigravityQuotaResetIsDue(quota, 199)).toBe(false);
+  expect(antigravityQuotaResetIsDue(quota, 200)).toBe(true);
+  expect(antigravityQuotaResetIsDue({ ...quota, fetchedAt: 201 }, 201)).toBe(false);
+  expect(antigravityQuotaResetIsDue({ fetchedAt: 100, windows: [], unavailableBuckets: [bucket] }, 200)).toBe(true);
 });

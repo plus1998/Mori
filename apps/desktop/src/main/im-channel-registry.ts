@@ -4,12 +4,15 @@ import type {
   ChannelAddress,
   ChannelChatSummary,
   ChannelRuntimeStatus,
+  DownloadedInboundFile,
   IMChannelAdapter,
   IMChannelHandlers,
+  InboundFileDownloadOptions,
   MemberSyncResult,
   NormalizedCardAction,
   NormalizedInboundMessage,
   OutboundCardSpec,
+  OutboundFileSource,
   OutboundImageSource,
   OutboundSendOptions,
   ReactionEmoji,
@@ -34,14 +37,19 @@ function formatOutboundImagePreview(image: OutboundImageSource): string {
   return "[图片]";
 }
 
+function formatOutboundFilePreview(file: OutboundFileSource): string {
+  const display = file.fileName?.trim() || path.basename(file.path.trim());
+  return display ? `[文件] ${display}` : "[文件]";
+}
+
 export interface OutboundAuditEvent {
-  action: "send_text" | "send_card" | "send_image" | "patch_card" | "send_direct" | "recall";
+  action: "send_text" | "send_card" | "send_image" | "send_file" | "patch_card" | "send_direct" | "recall";
   channelId: string;
   platformMessageId: string;
   chatType?: "direct" | "group";
   chatId?: string;
   replyToMessageId?: string;
-  msgType?: "text" | "card" | "image";
+  msgType?: "text" | "card" | "image" | "file";
   contentPreview?: string;
 }
 
@@ -225,6 +233,36 @@ export class IMChannelRegistry {
     return res;
   }
 
+  async sendFile(
+    address: ChannelAddress,
+    file: OutboundFileSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; fileKey?: string; fileName?: string }> {
+    const adapter = this.require(address.channelId);
+    if (!adapter.capabilities.richAttachments || !adapter.sendFile) {
+      throw new Error(`通道 ${address.channelId}（${adapter.platform}）不支持发送文件能力。`);
+    }
+    const replyInThread =
+      (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
+    const res = await adapter.sendFile(address, file, { replyInThread });
+    if (res.messageId) {
+      this.callbacks.onOutboundAudit?.({
+        action: "send_file",
+        channelId: address.channelId,
+        platformMessageId: res.messageId,
+        chatType: address.chatType,
+        chatId: address.chatId,
+        ...(address.replyToMessageId ? { replyToMessageId: address.replyToMessageId } : {}),
+        msgType: "file",
+        contentPreview: formatOutboundFilePreview({
+          path: file.path,
+          ...(res.fileName || file.fileName ? { fileName: res.fileName ?? file.fileName } : {}),
+        }).slice(0, 1200),
+      });
+    }
+    return res;
+  }
+
   async patchCard(channelId: string, cardMessageId: string, card: OutboundCardSpec): Promise<void> {
     const adapter = this.require(channelId);
     if (!adapter.capabilities.cardUpdateInPlace || !adapter.patchCard) {
@@ -256,8 +294,8 @@ export class IMChannelRegistry {
   async sendDirectToUser(
     channelId: string,
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
-  ): Promise<{ messageId: string; imageKey?: string }> {
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+  ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
     const adapter = this.require(channelId);
     if (!adapter.capabilities.directMessageByUser || !adapter.sendDirectToUser) {
       throw new Error(`通道 ${channelId}（${adapter.platform}）不支持主动私聊指定用户。`);
@@ -265,8 +303,8 @@ export class IMChannelRegistry {
     if (payload.card && !adapter.capabilities.interactiveCards) {
       throw new Error(`通道 ${channelId}（${adapter.platform}）不支持交互卡片能力。`);
     }
-    if (payload.image && !adapter.capabilities.richAttachments) {
-      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持发送图片能力。`);
+    if ((payload.image || payload.file) && !adapter.capabilities.richAttachments) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持发送附件能力。`);
     }
     const res = await adapter.sendDirectToUser(platformUserId, payload);
     if (res.messageId) {
@@ -276,12 +314,17 @@ export class IMChannelRegistry {
         platformMessageId: res.messageId,
         chatType: "direct",
         chatId: platformUserId,
-        msgType: payload.card ? "card" : payload.image ? "image" : "text",
+        msgType: payload.card ? "card" : payload.file ? "file" : payload.image ? "image" : "text",
         contentPreview: (payload.card
           ? `[私聊卡片] ${payload.card.title}: ${payload.card.markdownBody}`
-          : payload.image
-            ? `[私聊图片] ${formatOutboundImagePreview(payload.image).replace(/^\[图片\]\s*/, "")}`.trim()
-            : payload.text ?? ""
+          : payload.file
+            ? `[私聊文件] ${formatOutboundFilePreview({
+                path: payload.file.path,
+                ...(res.fileName || payload.file.fileName ? { fileName: res.fileName ?? payload.file.fileName } : {}),
+              }).replace(/^\[文件\]\s*/, "")}`.trim()
+            : payload.image
+              ? `[私聊图片] ${formatOutboundImagePreview(payload.image).replace(/^\[图片\]\s*/, "")}`.trim()
+              : payload.text ?? ""
         ).slice(0, 1200),
       });
     }
@@ -314,6 +357,19 @@ export class IMChannelRegistry {
       throw new Error(`通道 ${channelId}（${adapter.platform}）暂不支持下载入站图片。`);
     }
     return adapter.downloadInboundImage(messageId, fileKey);
+  }
+
+  async downloadInboundFile(
+    channelId: string,
+    messageId: string,
+    fileKey: string,
+    options: InboundFileDownloadOptions,
+  ): Promise<DownloadedInboundFile> {
+    const adapter = this.require(channelId);
+    if (!adapter.downloadInboundFile) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）暂不支持下载入站文件。`);
+    }
+    return adapter.downloadInboundFile(messageId, fileKey, options);
   }
 
   async testConnection(channelId: string): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }> {

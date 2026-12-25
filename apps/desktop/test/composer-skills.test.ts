@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  applySlashCommandSelection,
   applySlashSkillSelection,
   fileAttachmentToken,
+  filterAcpCommandsForSlash,
   formatSkillDisplayName,
   parsePromptSegments,
   parseSlashQuery,
@@ -26,6 +28,20 @@ test("applySlashSkillSelection inserts $skill-name token", () => {
   const result = applySlashSkillSelection("prefix /ut suffix", { start: 7, end: 10 }, "utools-plugin-dev");
   expect(result.next).toBe("prefix $utools-plugin-dev  suffix");
   expect(result.cursor).toBe(7 + "$utools-plugin-dev ".length);
+});
+
+test("applySlashCommandSelection inserts literal /command token and filterAcpCommandsForSlash ranks prefix matches", () => {
+  const result = applySlashCommandSelection("run /us now", { start: 4, end: 7 }, "/usage");
+  expect(result.next).toBe("run /usage  now");
+  expect(result.cursor).toBe(4 + "/usage ".length);
+
+  const commands = [
+    { name: "compact", description: "Summarize conversation" },
+    { name: "usage", description: "Show quota and usage" },
+    { name: "status", description: "Check current usage status" },
+  ];
+  expect(filterAcpCommandsForSlash("us", commands).map((c) => c.name)).toEqual(["usage", "status"]);
+  expect(filterAcpCommandsForSlash("", commands).map((c) => c.name)).toEqual(["compact", "usage", "status"]);
 });
 
 test("parsePromptSegments splits text, skill, and file tokens", () => {

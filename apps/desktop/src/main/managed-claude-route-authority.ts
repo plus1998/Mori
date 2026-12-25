@@ -10,6 +10,7 @@ export interface ManagedClaudeRequestOwner {
   requestClass: "main" | "subagent" | "compaction";
   agentId?: string;
   parentToolUseId?: string;
+  inheritedRole?: string;
 }
 
 const MAX_IDENTITIES = 1024;
@@ -126,7 +127,7 @@ export class ManagedClaudeRouteAuthority {
     this.wake();
   }
 
-  async admit(headers: Headers, nativeRole: string | undefined, signal?: AbortSignal): Promise<ManagedClaudeRequestOwner> {
+  async admit(headers: Headers, nativeRole: string | undefined, signal?: AbortSignal, inheritedRoles: readonly string[] = []): Promise<ManagedClaudeRequestOwner> {
     const session = this.current;
     if (this.closed || !session || signal?.aborted) throw new ManagedClaudeRouteError("claude_route_session_closed");
     const nativeSession = id(headers.get("x-claude-code-session-id"));
@@ -138,7 +139,8 @@ export class ManagedClaudeRouteAuthority {
         (requestClass !== "main" && requestClass !== "subagent" && requestClass !== "compaction")) {
       throw new ManagedClaudeRouteError("claude_route_identity_conflict");
     }
-    if (!nativeRole) {
+    const inherited = !nativeRole && agentId && inheritedRoles.length > 0;
+    if (!nativeRole && !inherited) {
       if (agentId || requestClass === "subagent") throw new ManagedClaudeRouteError("claude_route_identity_conflict");
       return { sessionId: nativeSession, requestClass };
     }
@@ -153,12 +155,16 @@ export class ManagedClaudeRouteAuthority {
       const task = session.tasks.get(agentId);
       const authorizedRole = task && session.spawns.get(task.tool);
       if (task && session.invalidTools.has(task.tool)) throw new ManagedClaudeRouteError("claude_route_identity_conflict");
-      if ((start && start !== nativeRole) || (task?.role && task.role !== nativeRole) ||
-          (authorizedRole && authorizedRole !== nativeRole)) {
+      const expectedRole = inherited ? authorizedRole : nativeRole;
+      if (inherited && authorizedRole && !inheritedRoles.includes(authorizedRole))
+        throw new ManagedClaudeRouteError("claude_route_identity_conflict");
+      if (expectedRole && ((start && start !== expectedRole) || (task?.role && task.role !== expectedRole) ||
+          (authorizedRole && authorizedRole !== expectedRole))) {
         throw new ManagedClaudeRouteError("claude_route_identity_conflict");
       }
-      if (start && task && authorizedRole === nativeRole && session.toolOwners.get(task.tool) === agentId) {
-        return { sessionId: nativeSession, requestClass, agentId, parentToolUseId: task.tool };
+      if (expectedRole && start && task && authorizedRole === expectedRole && session.toolOwners.get(task.tool) === agentId) {
+        return { sessionId: nativeSession, requestClass, agentId, parentToolUseId: task.tool,
+          ...(inherited ? { inheritedRole: expectedRole } : {}) };
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0 || this.waiting.size >= MAX_WAITERS) throw new ManagedClaudeRouteError("claude_route_unverified");

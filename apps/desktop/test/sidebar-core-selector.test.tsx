@@ -53,8 +53,8 @@ test("open menu partitions Harnesses and ACP as matching lists", () => {
       locked: false,
       busy: false,
       codexAvailable: true,
-      cursorAvailable: false,
-      cursorProbeLoading: false,
+      grokAvailable: false,
+      grokProbeLoading: false,
       initialMenuOpen: true,
       attentionItems: [],
       onChange: () => undefined,
@@ -84,15 +84,15 @@ test("open menu partitions Harnesses and ACP as matching lists", () => {
   expect(markup).not.toMatch(/menuitemradio[\s\S]*Grok[\s\S]*disabled/);
 });
 
-test("ACP Cursor row stays selectable when last probe failed", () => {
+test("ACP Grok row stays selectable when last probe failed", () => {
   const markup = renderLocalized(
     createElement(SidebarCoreSelector, {
       coreKind: "claude",
       locked: false,
       busy: false,
       codexAvailable: true,
-      cursorAvailable: false,
-      cursorUnavailableReason: "未找到 Cursor Agent CLI。",
+      grokAvailable: false,
+      grokUnavailableReason: "未找到 Grok Agent CLI。",
       initialMenuOpen: true,
       attentionItems: [],
       onChange: () => undefined,
@@ -106,10 +106,10 @@ test("ACP Cursor row stays selectable when last probe failed", () => {
   // The row is selectable because the reason is no longer a blocker, and the reason travels
   // as the row's tooltip (`title`, plus the hover tooltip the pointer user sees) instead of
   // being printed inside the row.
-  expect(markup).toContain("未找到 Cursor Agent CLI。");
-  expect(markup).not.toContain("先开启 Cursor 并完成配置检查。");
-  expect(markup).toMatch(/title="未找到 Cursor Agent CLI。"/);
-  expect(markup).not.toMatch(/menuitemradio[\s\S]*Cursor[\s\S]*disabled/);
+  expect(markup).toContain("未找到 Grok Agent CLI。");
+  expect(markup).not.toContain("先开启 Grok 并完成配置检查。");
+  expect(markup).toMatch(/title="未找到 Grok Agent CLI。"/);
+  expect(markup).not.toMatch(/menuitemradio[\s\S]*Grok[\s\S]*disabled/);
 });
 
 test("Antigravity shares the version tooltip without borrowing Grok's version", () => {
@@ -120,8 +120,8 @@ test("Antigravity shares the version tooltip without borrowing Grok's version", 
         locked: false,
         busy: false,
         codexAvailable: true,
-        cursorAvailable: true,
-        cursorVersion: "2.4.6",
+        grokAvailable: true,
+        grokVersion: "2.4.6",
         antigravitySelected: true,
         ...(antigravityVersion ? { antigravityVersion } : {}),
         onSelectAntigravity: () => undefined,
@@ -176,7 +176,7 @@ test("locked ACP thread heading shows ACP tag when acpCoreVisible is false", asy
     expect(markup).toContain("sidebar-core-heading-label");
     expect(markup).toContain("sidebar-core-acp-tag");
     expect(markup).toMatch(/sidebar-core-acp-tag[^>]*>ACP</);
-    expect(markup).not.toContain("Cursor · ACP");
+    expect(markup).not.toContain("Grok · ACP");
     expect(markup).not.toContain("外置");
     expect(markup).not.toContain("External");
     expect(markup).not.toContain('aria-haspopup="menu"');
@@ -190,9 +190,9 @@ test("Core display names match the product labels in both locales", async () => 
   try {
     expect(coreDisplayName("codex")).toBe("Codex");
     expect(coreDisplayName("claude")).toBe("Claude Code");
-    expect(coreDisplayName("acp", "cursor")).toBe("Grok");
+    expect(coreDisplayName("acp", "grok")).toBe("Grok");
     expect(coreDisplayName("acp", "antigravity")).toBe("Antigravity");
-    expect(coreIconSrc("acp", "cursor")).toBe("./agent-icons/grok.ico");
+    expect(coreIconSrc("acp", "grok")).toBe("./agent-icons/grok.ico");
     expect(coreIconSrc("acp", "antigravity")).toBe("./agent-icons/gemini.png");
 
     await i18n.changeLanguage("zh-CN");

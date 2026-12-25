@@ -99,3 +99,62 @@ test("getCatalog writes disk cache after successful fetch", async () => {
   };
   expect(onDisk.catalog.anthropic.models["claude-haiku-4-5"].id).toBe("claude-haiku-4-5");
 });
+
+test("getCatalog retains openrouter and other providers from disk cache and lookup prioritizes tiers", async () => {
+  const cachePath = await tempCachePath("eco-models-dev-tiers-");
+  const diskCatalog = {
+    packyapi: {
+      id: "packyapi",
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "shared-model": { id: "shared-model", cost: { input: 99, output: 99 } },
+        "other-only": { id: "other-only", cost: { input: 0.4, output: 0.8 } },
+      },
+    },
+    openrouter: {
+      id: "openrouter",
+      npm: "@openrouter/ai-sdk-provider",
+      models: {
+        "lab/shared-model": { id: "lab/shared-model", cost: { input: 2, output: 6 } },
+        "lab/or-only": { id: "lab/or-only", cost: { input: 1.5, output: 4.5 } },
+      },
+    },
+    anthropic: {
+      id: "anthropic",
+      npm: "@ai-sdk/anthropic",
+      models: {
+        "shared-model": { id: "shared-model", cost: { input: 1, output: 3 } },
+      },
+    },
+  };
+  await fs.mkdir(path.dirname(cachePath), { recursive: true });
+  await fs.writeFile(
+    cachePath,
+    JSON.stringify({ fetchedAt: Date.now(), catalog: diskCatalog }),
+    "utf8",
+  );
+
+  const cache = new ModelsDevPricingCache({
+    cachePath,
+    fetchImpl: (async () => {
+      throw new Error("should read fresh disk cache");
+    }) as typeof fetch,
+  });
+
+  expect((await cache.lookup("https://relay.example.com/v1", "shared-model"))?.providerKey).toBe(
+    "anthropic",
+  );
+  expect((await cache.lookup("https://relay.example.com/v1", "or-only"))?.providerKey).toBe(
+    "openrouter",
+  );
+  expect((await cache.lookup("https://relay.example.com/v1", "other-only"))?.providerKey).toBe(
+    "packyapi",
+  );
+  expect((await cache.listModelOptions()).map((o) => o.providerKey)).toEqual([
+    "anthropic",
+    "openrouter",
+    "openrouter",
+    "packyapi",
+    "packyapi",
+  ]);
+});

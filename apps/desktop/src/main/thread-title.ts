@@ -1,3 +1,4 @@
+import { COMPOSER_REFERENCE_PATTERN, parseComposerReference } from "../shared/composer-references";
 import {
   canRegenerateThreadTitle,
   coreOwnsSessionTitle,
@@ -31,6 +32,51 @@ export const pendingThreadTitle = PENDING_THREAD_TITLE_ZH;
 
 export function resolvePendingThreadTitle(locale: string): string {
   return locale.trim().toLowerCase().startsWith("zh") ? PENDING_THREAD_TITLE_ZH : PENDING_THREAD_TITLE_EN;
+}
+
+export interface ThreadTitlePromptResult {
+  /** Human-readable text with composer reference tokens expanded. */
+  text: string;
+  /** False when the prompt carries no usable task text (empty or image-only todo placeholder). */
+  hasTaskText: boolean;
+}
+
+const EMPTY_TODO_REFERENCE_LABEL = "待办";
+
+/**
+ * Expand serialized composer reference tokens (e.g. URL-encoded @todo/@conversation JSON)
+ * into readable text before sending prompts to title generators or failure fallbacks.
+ */
+export function resolveThreadTitlePrompt(
+  prompt: string,
+  options?: {
+    readTodo?: (todoId: string) => { text: string } | undefined;
+  },
+): ThreadTitlePromptResult {
+  const replaced = prompt.replace(COMPOSER_REFERENCE_PATTERN, (token, kind: string, encoded: string) => {
+    const ref = parseComposerReference(kind, encoded);
+    if (!ref) {
+      return token;
+    }
+    if (ref.kind === "todo") {
+      const todo = options?.readTodo?.(ref.id);
+      if (todo) {
+        return todo.text.trim();
+      }
+      const label = ref.label.trim();
+      return label && label !== EMPTY_TODO_REFERENCE_LABEL ? label : "";
+    }
+    if (ref.kind === "project") {
+      return ref.label.trim() || ref.id.trim();
+    }
+    return ref.label.trim();
+  });
+  const text = replaced
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+  return { text, hasTaskText: Boolean(text) };
 }
 
 export function resolveFailedThreadTitle(prompt: string, locale: string): string {

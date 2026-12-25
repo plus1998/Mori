@@ -1,7 +1,7 @@
 import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
 import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, type NativeImage } from "electron";
-import { MORI_ASSISTANT_CHANNELS as C } from "../shared/mori-assistant";
+import { MORI_ASSISTANT_CHANNELS as C, type MoriAssistantNotice } from "../shared/mori-assistant";
 import type { MoriPetHitMap } from "../shared/mori-pet";
 import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
 import type { WechatNotification } from "./mori-assistant-wechat";
@@ -28,6 +28,10 @@ export class MoriAssistantHost {
       icon?: NativeImage;
       showMain(): Promise<void>;
       subscribeTasks(callback: (threadId: string) => void): () => void;
+      hasPendingApproval?(threadId: string): boolean;
+      hasPendingQuestion?(threadId: string): boolean;
+      onPanelFocus?(): void;
+      onNoticeDismissed?(notice: MoriAssistantNotice): void;
       reportError(error: unknown): void;
       /** Set false when MoriAssistantManager owns multi-assistant IPC registration. Default true. */
       registerIpc?: boolean;
@@ -115,6 +119,7 @@ export class MoriAssistantHost {
       ...(deps.icon ? { icon: deps.icon } : {}),
       store: this.service.store,
       showMain: deps.showMain,
+      ...(deps.onPanelFocus ? { onPanelFocus: deps.onPanelFocus } : {}),
       reportError: deps.reportError,
     });
     this.service.canNotifyWechat = () => this.wechat.canNotify;
@@ -142,11 +147,20 @@ export class MoriAssistantHost {
       const status = deps.conversations.getThread(id)?.status;
       const previousStatus = previousStatuses.get(id);
       if (status) previousStatuses.set(id, status);
-      else previousStatuses.delete(id);
+      else {
+        previousStatuses.delete(id);
+        this.windows.dismissNoticesByThread(id);
+      }
       if (previousStatus && previousStatus !== status && (status === "completed" || status === "failed"))
         this.windows.showPetReaction(status === "completed" ? "completion" : "failed");
       if (status === "running") runningThreads.add(id);
       else runningThreads.delete(id);
+      if (deps.hasPendingApproval && !deps.hasPendingApproval(id)) {
+        this.windows.dismissNoticesByThread(id, new Set(["approval"]));
+      }
+      if (deps.hasPendingQuestion && !deps.hasPendingQuestion(id)) {
+        this.windows.dismissNoticesByThread(id, new Set(["question"]));
+      }
       if (status === "awaiting_plan" || deps.hasPendingTaskInput?.(id)) pendingThreads.add(id);
       else pendingThreads.delete(id);
       if (wasRunning !== runningThreads.size > 0 || wasPending !== pendingThreads.size > 0)
@@ -257,9 +271,27 @@ export class MoriAssistantHost {
     handlePet(C.petHitMap, (map: MoriPetHitMap) => this.windows.setPetHitMap(map));
     handlePet(C.petDragging, (active: boolean) => this.windows.setPetDragging(active));
     handle(C.noticeGet, () => this.windows.currentNotice);
-    handle(C.noticeOpen, async () => {
-      const notice = this.windows.takeNotice();
-      if (notice) await deps.openThread(notice.threadId);
+    handle(C.noticeOpen, async (id: unknown, dismiss: unknown) => {
+      if (typeof id !== "number") return;
+      const notice = this.windows.takeNotice(id);
+      if (notice && dismiss === true) {
+        deps.onNoticeDismissed?.({
+          ...notice,
+          pending: this.windows.currentNotice?.pending ?? 0,
+        });
+      } else if (notice) {
+        if (
+          this.service.settings.enabled &&
+          this.service.store.state.sessions.some((item) => item.threadId === notice.threadId)
+        ) {
+          if (this.service.store.state.currentThreadId !== notice.threadId) {
+            await this.service.selectSession(notice.threadId);
+          }
+          await this.windows.showPanel({ revealChat: true });
+          return;
+        }
+        await deps.openThread(notice.threadId);
+      }
     });
     handle(C.petList, () => this.pets.list());
     handle(C.petAsset, (key: string) => this.pets.asset(key));

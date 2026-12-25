@@ -423,31 +423,31 @@ test("full and domain sync ignore retired model/role presets on pull and preserv
   expect(cloud.accounts.b.payload.subagentOrchestrations).toBeUndefined();
 });
 
-test("bad SSH and former Cursor rows cannot be fetched or decrypted by a provider-only pull", async () => {
+test("bad SSH and former Grok rows cannot be fetched or decrypted by a provider-only pull", async () => {
   const { cloud, local, input, vaultKey } = await fixture();
   const fromDifferentVault = await generateVaultKey();
-  const { ECO_CURSOR_API_KEYS_SECRET, ECO_WORKFLOW_CURSOR_API_KEY_SECRET, decryptSecretsForDomainStatuses } =
+  const { ECO_GROK_API_KEYS_SECRET, ECO_WORKFLOW_GROK_API_KEY_SECRET, decryptSecretsForDomainStatuses } =
     await import("../src/main/supabase-settings-sync");
   const providerKey = { kind: "provider" as const, key: "test-provider", value: "fixture-only-provider-key" };
   const sshKey = { kind: "ssh" as const, key: "ssh_password:synthetic-bookmark", value: "fixture-only-ssh" };
-  const cursorKeys = { kind: "workflow" as const, key: ECO_CURSOR_API_KEYS_SECRET, value: "fixture-cursor-list" };
+  const grokKeys = { kind: "workflow" as const, key: ECO_GROK_API_KEYS_SECRET, value: "fixture-grok-list" };
   cloud.accounts.a.payload.sshBookmarks = [{
     id: "synthetic-bookmark", name: "Fixture", host: "host.invalid", port: 22, username: "fixture",
     authType: "password", order: 0,
   }];
   cloud.accounts.a.secrets.push(
-    await seal(vaultKey, providerKey), await seal(vaultKey, cursorKeys),
+    await seal(vaultKey, providerKey), await seal(vaultKey, grokKeys),
     await seal(fromDifferentVault, sshKey),
-    await seal(fromDifferentVault, { kind: "workflow", key: ECO_WORKFLOW_CURSOR_API_KEY_SECRET, value: "old-Cursor" }),
+    await seal(fromDifferentVault, { kind: "workflow", key: ECO_WORKFLOW_GROK_API_KEY_SECRET, value: "old-Grok" }),
   );
 
   expect(await syncAccountConfigDomain({ ...input("a"), mode: "pull", domain: "providers" }))
     .toMatchObject({ secretsPulled: 3, settingsPulled: true });
   expect(cloud.cipherReads).toEqual([[
     { kind: "provider-proxy", key: "test-provider" }, { kind: "provider", key: "test-provider" },
-    { kind: "workflow", key: ECO_CURSOR_API_KEYS_SECRET },
+    { kind: "workflow", key: ECO_GROK_API_KEYS_SECRET },
   ]]);
-  expect(local.pulled.at(-1)).toEqual([activeSecrets[1], providerKey, cursorKeys]);
+  expect(local.pulled.at(-1)).toEqual([activeSecrets[1], providerKey, grokKeys]);
   const statuses = await decryptSecretsForDomainStatuses(vaultKey, "a", cloud.accounts.a.payload,
     cloud.accounts.a.secrets.map(row => userRow("a", row)));
   expect(statuses.unavailable).toEqual(["defaultAgent", "sshBookmarks"]);

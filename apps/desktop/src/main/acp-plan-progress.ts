@@ -16,7 +16,7 @@ export interface AcpPlanProgressServices {
   emitTodoList(threadId: string, todos: CoderTodoItem[]): void;
 }
 
-/** True when `todo.updated` carries an ACP plan snapshot from Cursor or Antigravity. */
+/** True when `todo.updated` carries an ACP plan snapshot from Grok or Antigravity. */
 export function isAcpPlanTodoPayload(payload: unknown): payload is {
   liveType: "acp.plan";
   entries: unknown[];
@@ -30,7 +30,7 @@ export function isAcpPlanTodoPayload(payload: unknown): payload is {
   );
 }
 
-/** True when `todo.updated` carries Cursor ACP `cursor/update_todos`. */
+/** True when `todo.updated` carries Grok ACP `cursor/update_todos`. */
 export function isAcpUpdateTodosPayload(payload: unknown): payload is {
   liveType: "acp.update_todos";
   todos: unknown[];
@@ -100,27 +100,27 @@ export function applyAcpUpdateTodos(input: {
   services: AcpPlanProgressServices;
   now?: string;
 }): CoderTodoItem[] {
-  const parsed = parseAcpCursorTodos(input.todos);
+  const parsed = parseAcpGrokTodos(input.todos);
   const existing = input.services.listTodos(input.threadId);
   const todos = input.merge
-    ? mergeAcpCursorTodos(input.threadId, parsed, existing, input.now)
-    : coderTodosFromAcpCursorTodos(input.threadId, parsed, existing, input.now);
+    ? mergeAcpGrokTodos(input.threadId, parsed, existing, input.now)
+    : coderTodosFromAcpGrokTodos(input.threadId, parsed, existing, input.now);
   input.services.replaceTodos(input.threadId, todos);
   input.services.emitTodoList(input.threadId, todos);
   return todos;
 }
 
-export type AcpCursorTodo = {
+export type AcpGrokTodo = {
   id: string;
   content: string;
   status: AcpPlanEntryStatus;
 };
 
-export function parseAcpCursorTodos(todos: unknown): AcpCursorTodo[] {
+export function parseAcpGrokTodos(todos: unknown): AcpGrokTodo[] {
   if (!Array.isArray(todos)) {
     return [];
   }
-  const parsed: AcpCursorTodo[] = [];
+  const parsed: AcpGrokTodo[] = [];
   for (const [index, entry] of todos.entries()) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       continue;
@@ -184,11 +184,11 @@ function acpPlanTodoId(threadId: string, normalizedTitle: string, occurrence: nu
   return `${threadId}:acp-plan:${digest}:${occurrence}`;
 }
 
-function acpCursorTodoId(threadId: string, cursorId: string): string {
-  return `${threadId}:acp-todo:${cursorId}`;
+function acpGrokTodoId(threadId: string, grokId: string): string {
+  return `${threadId}:acp-todo:${grokId}`;
 }
 
-function readAcpCursorTodoId(todo: CoderTodoItem, threadId: string): string | undefined {
+function readAcpGrokTodoId(todo: CoderTodoItem, threadId: string): string | undefined {
   const prefix = `${threadId}:acp-todo:`;
   if (todo.id.startsWith(prefix)) {
     return todo.id.slice(prefix.length);
@@ -196,18 +196,18 @@ function readAcpCursorTodoId(todo: CoderTodoItem, threadId: string): string | un
   return undefined;
 }
 
-export function coderTodosFromAcpCursorTodos(
+export function coderTodosFromAcpGrokTodos(
   threadId: string,
-  items: readonly AcpCursorTodo[],
+  items: readonly AcpGrokTodo[],
   existing: readonly CoderTodoItem[] = [],
   now = new Date().toISOString(),
 ): CoderTodoItem[] {
-  const existingByCursorId = new Map<string, CoderTodoItem>();
+  const existingByGrokId = new Map<string, CoderTodoItem>();
   const existingByTitle = new Map<string, CoderTodoItem[]>();
   for (const item of existing) {
-    const cursorId = readAcpCursorTodoId(item, threadId);
-    if (cursorId) {
-      existingByCursorId.set(cursorId, item);
+    const grokId = readAcpGrokTodoId(item, threadId);
+    if (grokId) {
+      existingByGrokId.set(grokId, item);
     }
     const normalizedTitle = normalizeTaskTitle(item.title);
     const matches = existingByTitle.get(normalizedTitle) ?? [];
@@ -217,9 +217,9 @@ export function coderTodosFromAcpCursorTodos(
 
   return items.map((item, position) => {
     const previous =
-      existingByCursorId.get(item.id) ?? existingByTitle.get(normalizeTaskTitle(item.content))?.shift();
+      existingByGrokId.get(item.id) ?? existingByTitle.get(normalizeTaskTitle(item.content))?.shift();
     return {
-      id: previous?.id ?? acpCursorTodoId(threadId, item.id),
+      id: previous?.id ?? acpGrokTodoId(threadId, item.id),
       threadId,
       title: item.content,
       detail: item.content,
@@ -230,16 +230,16 @@ export function coderTodosFromAcpCursorTodos(
   });
 }
 
-export function mergeAcpCursorTodos(
+export function mergeAcpGrokTodos(
   threadId: string,
-  items: readonly AcpCursorTodo[],
+  items: readonly AcpGrokTodo[],
   existing: readonly CoderTodoItem[] = [],
   now = new Date().toISOString(),
 ): CoderTodoItem[] {
   if (items.length === 0) {
     return [...existing];
   }
-  const updated = coderTodosFromAcpCursorTodos(threadId, items, existing, now);
+  const updated = coderTodosFromAcpGrokTodos(threadId, items, existing, now);
   const updatedIds = new Set(updated.map((item) => item.id));
   const leftover = existing.filter((item) => !updatedIds.has(item.id));
   return [

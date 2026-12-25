@@ -16,6 +16,7 @@ import {
   escapeHistoricalSlashCommands,
   isLeadingSlashCommand,
 } from "../src/main/context-handoff-builder";
+import { finalizeAcceptedConversationV2Messages } from "../src/main/conversation-v2-accepted-finalization";
 import { ConversationStore } from "../src/main/conversation-store";
 import { decideAcpResume } from "../src/main/acp-runtime-run";
 import {
@@ -36,6 +37,16 @@ function makeStore(): { db: DatabaseSync; store: ConversationStore } {
   const store = new ConversationStore(db, { freshStorageMode: "v2_only" });
   store.initialize();
   return { db, store };
+}
+
+async function confirmDelivery(store: ConversationStore, conversationId: string, messageId: string) {
+  await finalizeAcceptedConversationV2Messages({
+    store: store.conversationV2(),
+    conversationId,
+    messageIds: [messageId],
+    resolveAttachments: async attachments => [...attachments],
+    createPreviews: attachments => attachments.map((attachment, index) => ({ ...attachment, id: String(index), data: "preview-only" })),
+  });
 }
 
 describe("context-handoff-builder", () => {
@@ -183,11 +194,18 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       store.saveSdkSession("thr_switch", "claude_sess_1", cwd);
       const v2 = store.conversationV2();
-      v2.sendMessage({
+      const initial = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_switch",
         clientCommandId: "cmd_1",
         text: "Initial task",
+      });
+      await confirmDelivery(store, "thr_switch", initial.messageId);
+      const queued = v2.sendMessage({
+        principalId: "desktop", conversationId: "thr_switch", clientCommandId: "later", text: "Only after delivery",
+      });
+      const followUp = store.enqueueThreadFollowUp({
+        threadId: "thr_switch", prompt: "Only after delivery", conversationMessageId: queued.messageId,
       });
       const seqAfterClaude = v2.latestStreamSeq("thr_switch");
 
@@ -240,6 +258,9 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       expect(prep.kind).toBe("ready");
       if (prep.kind === "ready") {
+        expect(prep.prepared.built.inlineText).toContain("Initial task");
+        expect(prep.prepared.built.inlineText).not.toContain("Only after delivery");
+        expect(JSON.stringify(prep.prepared.built.codexInjectItems)).not.toContain("Only after delivery");
         store.saveThreadCoreSession({
           threadId: "thr_switch",
           coreKind: "codex",
@@ -273,11 +294,28 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       }
 
       // Add a Codex-era message
-      v2.sendMessage({
+      const work = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_switch",
         clientCommandId: "cmd_2",
         text: "Codex work message",
+      });
+      await confirmDelivery(store, "thr_switch", work.messageId);
+      expect(store.getThreadFollowUp("thr_switch", followUp.id)?.status).toBe("queued");
+      const claimed = store.claimQueuedThreadFollowUps("thr_switch", {
+        deliveryMode: "resume", deliveryBoundary: "safe_boundary",
+      });
+      expect(claimed.map(row => row.conversationMessageId)).toEqual([queued.messageId]);
+      await confirmDelivery(store, "thr_switch", queued.messageId);
+      const deliveredSeq = v2.latestStreamSeq("thr_switch");
+      v2.appendRuntime({
+        conversationId: "thr_switch", eventId: "later_target", type: "message.history_targeted",
+        occurredAt: now, messageId: queued.messageId,
+        payload: { historyTarget: { activityLineId: "sdk:later" } },
+      });
+      expect(v2.readHandoffSourceItems("thr_switch", deliveredSeq).messages).toEqual([]);
+      v2.sendMessage({
+        principalId: "desktop", conversationId: "thr_switch", clientCommandId: "waiting", text: "Still waiting",
       });
       const seqAfterCodex = v2.latestStreamSeq("thr_switch");
 
@@ -312,6 +350,9 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       expect(deltaPrep.kind).toBe("ready");
       if (deltaPrep.kind === "ready") {
+        expect(deltaPrep.prepared.built.selectedItems.map(item => item.text)).toEqual([
+          "Codex work message", "Only after delivery",
+        ]);
         expect(deltaPrep.prepared.built.strategy).toBe("delta");
         expect(deltaPrep.prepared.built.inlineText).toContain("Codex work message");
         expect(deltaPrep.prepared.built.inlineText).not.toContain("Initial task");
@@ -377,6 +418,12 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
           { ...original, data: "preview-only" },
           { mediaType: "image/png", contentRef: "sha256:" + "b".repeat(64) },
         ],
+      });
+      await confirmDelivery(store, "thr_agy_switch", previous.messageId);
+      const pendingImage = await imageStore.persistImageBytes(Buffer.from("queued"), "image/png");
+      const pending = v2.sendMessage({
+        principalId: "desktop", conversationId: "thr_agy_switch", clientCommandId: "agy_pending",
+        text: "Waiting for later", attachments: [pendingImage],
       });
       const seqA = v2.latestStreamSeq("thr_agy_switch");
       // Simulate Account A finishing a turn without accountLabel cached on last_executed_binding
@@ -460,6 +507,9 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       if (prep.kind === "ready") {
         expect(prep.prepared.inlinePrompt("continue")).toContain(original.path);
         expect(prep.prepared.built.inlineText).toContain(previous.messageId);
+        expect(JSON.stringify(prep.prepared.built)).not.toContain(pending.messageId);
+        expect(JSON.stringify(prep.prepared.built)).not.toContain(pendingImage.path);
+        expect(v2.getMessage("thr_agy_switch", pending.messageId)?.status).toBe("queued");
         expect(JSON.stringify(prep.prepared.built.codexInjectItems)).toContain(original.path);
         expect(prep.prepared.built.inlineText).toContain("image 2 original unavailable");
         expect(prep.prepared.built.inlineText).not.toContain(accepted.messageId);
@@ -533,14 +583,14 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         claude: { available: true },
         codex: { available: true },
         pi: { available: true },
-        cursor: { available: true },
+        grok: { available: true },
         antigravity: { available: true },
       },
     });
     expect(policy.canSwitchHarness).toBe(true);
     expect(policy.blockedByTab.antigravity).toBeUndefined();
     expect(policy.blockedByTab.codex).toBeUndefined();
-    expect(policy.blockedByTab.cursor).toBeUndefined();
+    expect(policy.blockedByTab.grok).toBeUndefined();
   });
 
   test("prepareForTurn excludes current turn V2 message via excludeMessageIds and cleans up on failure", async () => {
@@ -567,12 +617,13 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         },
       });
       const v2 = store.conversationV2();
-      v2.sendMessage({
+      const previous = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_failed_agy",
         clientCommandId: "cmd_old_1",
         text: "页面内点击图片会触发下载",
       });
+      await confirmDelivery(store, "thr_failed_agy", previous.messageId);
       const seqBeforeSwitch = v2.latestStreamSeq("thr_failed_agy");
 
       const switched = store.switchThreadHarness({
@@ -913,55 +964,55 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
     ).toEqual(["msg-old", "msg-failed", "handoff-done", "msg-new", "turn"]);
   });
 
-  test("isolates Grok (acp:cursor) binding keys per accountId so account switches trigger context handoff", () => {
+  test("isolates Grok (acp:grok) binding keys per accountId so account switches trigger context handoff", () => {
     const endpointA = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+      acpAgentId: "grok",
+      runtimeConfig: { grokAccountId: "grok:key:acctA" },
       accountLabel: "Account A",
     });
     const endpointB = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      runtimeConfig: { cursorAccountId: "cursor-oauth-acctB" },
+      acpAgentId: "grok",
+      runtimeConfig: { grokAccountId: "grok-oauth-acctB" },
       accountLabel: "Account B",
     });
-    expect(endpointA.bindingKey).toBe("acp:cursor:cursor:key:acctA");
-    expect(endpointA.accountId).toBe("cursor:key:acctA");
-    expect(endpointB.bindingKey).toBe("acp:cursor:cursor-oauth-acctB");
-    expect(endpointB.accountId).toBe("cursor-oauth-acctB");
+    expect(endpointA.bindingKey).toBe("acp:grok:grok:key:acctA");
+    expect(endpointA.accountId).toBe("grok:key:acctA");
+    expect(endpointB.bindingKey).toBe("acp:grok:grok-oauth-acctB");
+    expect(endpointB.accountId).toBe("grok-oauth-acctB");
     expect(endpointA.bindingKey).not.toBe(endpointB.bindingKey);
     expect(
       resolveHarnessBindingKey({
         coreKind: "acp",
-        acpAgentId: "cursor",
-        runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+        acpAgentId: "grok",
+        runtimeConfig: { grokAccountId: "grok:key:acctA" },
       }),
-    ).toBe("acp:cursor:cursor:key:acctA");
+    ).toBe("acp:grok:grok:key:acctA");
   });
 
   test("renders Harness names without account labels for cross-Harness handoffs and keeps account labels for same-Harness switches", () => {
     const grokA = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctA",
+      acpAgentId: "grok",
+      accountId: "grok:acctA",
       accountLabel: "CarlyBlack1394@outlook.com",
     });
     const grokB = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctB",
+      acpAgentId: "grok",
+      accountId: "grok:acctB",
       accountLabel: "SecondGrok@outlook.com",
     });
     const grokNoLabelA = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctA",
+      acpAgentId: "grok",
+      accountId: "grok:acctA",
     });
     const grokNoLabelB = buildContextHandoffEndpoint({
       coreKind: "acp",
-      acpAgentId: "cursor",
-      accountId: "cursor:acctB",
+      acpAgentId: "grok",
+      accountId: "grok:acctB",
     });
     const codexLogin = buildContextHandoffEndpoint({
       coreKind: "codex",
@@ -997,7 +1048,7 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         createdAt: now,
         updatedAt: now,
         coreKind: "acp",
-        acpAgentId: "cursor",
+        acpAgentId: "grok",
         message: "",
       });
       const v2 = store.conversationV2();
@@ -1047,6 +1098,125 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       expect(formatContextHandoffMessage({ stage: "completed", from: codexLogin, to: codexApi })).toBe(
         "Codex (ChatGPT) 的上下文已由 Codex (OpenRouter) 接管",
       );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("hydrates missing account labels during handoff preparation, turn completion, and multi-hop switches", async () => {
+    const { db, store } = makeStore();
+    try {
+      const now = "2026-12-23T02:35:00.000Z";
+      const labels: Record<string, string> = {
+        agy_a: "11-30-pro",
+        agy_b: "tanglingshan290@gmail.com",
+      };
+      store.saveThread({
+        id: "thr_hydrate_labels",
+        title: "Hydrate labels",
+        prompt: "hi",
+        workspacePath: "/tmp/ws",
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        runtimeConfig: {
+          antigravityAccountId: "agy_a",
+          antigravityLoginGeneration: "gen-a",
+        },
+        message: "",
+      });
+      const v2 = store.conversationV2();
+      const first = v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_hydrate_labels",
+        clientCommandId: "cmd_h1",
+        text: "first turn",
+      });
+      await confirmDelivery(store, "thr_hydrate_labels", first.messageId);
+
+      const service = new ThreadContextHandoffService({
+        conversationStore: store,
+        resolveCurrentRunAttemptId: () => undefined,
+        scheduleProjectionUpdated: () => {},
+        resolveEndpointAccountLabel: async (endpoint) =>
+          endpoint.accountId ? labels[endpoint.accountId] : undefined,
+        resolveEndpointAccountLabelSync: (endpoint) =>
+          endpoint.accountId ? labels[endpoint.accountId] : undefined,
+      });
+
+      // 1. Completing a turn automatically records the resolved account label.
+      service.recordCompletedTurnBinding(store.getThread("thr_hydrate_labels")!);
+      expect(store.getThreadLastExecutedBinding("thr_hydrate_labels")).toMatchObject({
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy_a",
+        accountLabel: "11-30-pro",
+      });
+
+      // 2. Legacy pending handoff missing labels on both endpoints is hydrated on display and on prepareForTurn.
+      const legacyFrom = buildContextHandoffEndpoint({
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy_a",
+        loginGeneration: "gen-a",
+      });
+      const legacyTo = buildContextHandoffEndpoint({
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        accountId: "agy_b",
+        loginGeneration: "gen-b",
+      });
+      store.recordThreadLastExecutedBinding("thr_hydrate_labels", legacyFrom, 1);
+      store.switchThreadHarness({
+        threadId: "thr_hydrate_labels",
+        target: legacyTo,
+        currentCwd: "/tmp/ws",
+        currentStreamSeq: 1,
+      });
+      const rawPending = store.getThread("thr_hydrate_labels")!.pendingContextHandoff!;
+      expect(rawPending.from.accountLabel).toBeUndefined();
+      expect(rawPending.to.accountLabel).toBeUndefined();
+
+      const hydratedPending = await service.hydratePendingHandoff(rawPending);
+      expect(hydratedPending.from.accountLabel).toBe("11-30-pro");
+      expect(hydratedPending.to.accountLabel).toBe("tanglingshan290@gmail.com");
+
+      const prep = await service.prepareForTurn({
+        thread: store.getThread("thr_hydrate_labels")!,
+        cwd: "/tmp/ws",
+        prompt: "next turn",
+      });
+      expect(prep.kind).toBe("ready");
+      if (prep.kind !== "ready") throw new Error("expected ready");
+      expect(prep.prepared.pending.from.accountLabel).toBe("11-30-pro");
+      expect(prep.prepared.pending.to.accountLabel).toBe("tanglingshan290@gmail.com");
+      expect(prep.prepared.built.inlineText).toContain(
+        "From: Antigravity (11-30-pro) -> To: Antigravity (tanglingshan290@gmail.com)",
+      );
+      prep.prepared.markDelivered({ mode: "inline_prompt" });
+      expect(store.getThreadLastExecutedBinding("thr_hydrate_labels")?.accountLabel).toBe(
+        "tanglingshan290@gmail.com",
+      );
+
+      // 3. Multi-hop switch with explicit lastExecutedAccountLabel backfills lastExecuted without cross-binding mismatch.
+      store.recordThreadLastExecutedBinding("thr_hydrate_labels", legacyFrom, 2);
+      store.switchThreadHarness({
+        threadId: "thr_hydrate_labels",
+        target: buildContextHandoffEndpoint({ coreKind: "codex", codexAuthMode: "login" }),
+        currentCwd: "/tmp/ws",
+        currentStreamSeq: 2,
+      });
+      const afterSecondHop = store.switchThreadHarness({
+        threadId: "thr_hydrate_labels",
+        target: { ...legacyTo, accountLabel: "tanglingshan290@gmail.com" },
+        currentCwd: "/tmp/ws",
+        currentStreamSeq: 2,
+        lastExecutedAccountLabel: "11-30-pro",
+      });
+      expect(afterSecondHop.pendingContextHandoff?.from.accountLabel).toBe("11-30-pro");
+      expect(afterSecondHop.pendingContextHandoff?.to.accountLabel).toBe("tanglingshan290@gmail.com");
     } finally {
       db.close();
     }

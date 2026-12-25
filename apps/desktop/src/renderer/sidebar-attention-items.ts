@@ -25,6 +25,8 @@ export interface BuildSidebarAttentionItemsInput {
   pendingPlansByThread: Readonly<Record<string, ThreadPendingPlan>>;
   pendingBashApprovalsByThread: Readonly<Record<string, BashApprovalRequest>>;
   pendingClarificationsByThread: Readonly<Record<string, ClarificationRequest>>;
+  /** Threads whose notifications are handled elsewhere (e.g. Multi-Agents member sub-threads). */
+  excludedThreadIds?: ReadonlySet<string>;
 }
 
 const KIND_PRIORITY: Record<SidebarAttentionKind, number> = {
@@ -36,10 +38,12 @@ const KIND_PRIORITY: Record<SidebarAttentionKind, number> = {
 
 export function buildSidebarAttentionItems(input: BuildSidebarAttentionItemsInput): SidebarAttentionItem[] {
   const threadsById = new Map(input.threads.map((thread) => [thread.id, thread]));
+  const excludedThreadIds = input.excludedThreadIds;
   const items: SidebarAttentionItem[] = [];
   const planThreadIds = new Set<string>();
 
   for (const [threadId, clarification] of Object.entries(input.pendingClarificationsByThread)) {
+    if (excludedThreadIds?.has(threadId)) continue;
     const thread = threadsById.get(threadId);
     const title = threadTitle(thread);
     if (!title) continue;
@@ -55,6 +59,7 @@ export function buildSidebarAttentionItems(input: BuildSidebarAttentionItemsInpu
   }
 
   for (const [threadId, plan] of Object.entries(input.pendingPlansByThread)) {
+    if (excludedThreadIds?.has(threadId)) continue;
     const thread = threadsById.get(threadId);
     const title = threadTitle(thread, plan.userPrompt);
     if (!title) continue;
@@ -72,6 +77,7 @@ export function buildSidebarAttentionItems(input: BuildSidebarAttentionItemsInpu
   }
 
   for (const thread of input.threads) {
+    if (excludedThreadIds?.has(thread.id)) continue;
     if (thread.status !== "awaiting_plan" || planThreadIds.has(thread.id)) continue;
     const title = threadTitle(thread);
     if (!title) continue;
@@ -85,6 +91,7 @@ export function buildSidebarAttentionItems(input: BuildSidebarAttentionItemsInpu
   }
 
   for (const [threadId, approval] of Object.entries(input.pendingBashApprovalsByThread)) {
+    if (excludedThreadIds?.has(threadId)) continue;
     const thread = threadsById.get(threadId);
     const title = threadTitle(thread);
     if (!title) continue;
@@ -100,6 +107,7 @@ export function buildSidebarAttentionItems(input: BuildSidebarAttentionItemsInpu
   }
 
   for (const threadId of input.unreadThreadIds) {
+    if (excludedThreadIds?.has(threadId)) continue;
     const thread = threadsById.get(threadId);
     const title = threadTitle(thread);
     if (!title) continue;

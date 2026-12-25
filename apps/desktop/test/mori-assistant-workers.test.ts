@@ -363,7 +363,7 @@ test("分身独立配置仅保存账号引用，拒绝重复名称、未知默�
   expect(() => parseAssistantSettings({ subtaskProfiles: [p, p] })).toThrow("唯一名称");
   expect(() => parseAssistantSettings({ defaultSubtaskProfile: "missing" })).toThrow("不存在");
   expect(() =>
-    parseAssistantSettings({ subtaskProfiles: [{ ...p, modelSource: "acp", agent: "cursor" }] }),
+    parseAssistantSettings({ subtaskProfiles: [{ ...p, modelSource: "acp", agent: "grok" }] }),
   ).toThrow("ACP");
 });
 
@@ -426,6 +426,34 @@ test("同组有失败时单独报告失败并标明汇总仅覆盖完成部分",
     await until(() => reports.length === 2);
     expect(reports).toContain("failed");
     expect(reports.find((r) => r.endsWith("A"))).toContain("仅汇报已完成的部分");
+  } finally {
+    await workers.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("删除验收失败的分身仅移除当前记录，重启后保留同组其他任务", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-delete-"));
+  const host = makeHost(dir);
+  host.review = async () => {
+    throw new Error("额度不足");
+  };
+  const workers = new AssistantSubtasks(host);
+  try {
+    const first = workers.start(origin, "a", "A", "go", binding, undefined, undefined, "batch");
+    const second = workers.start(origin, "b", "B", "go", binding, undefined, undefined, "batch");
+    const action = { action: "delete" as const, commandId: "del", taskId: first.taskId, runId: first.runId };
+    await expect(workers.controlFromDesktop(action, origin.threadId)).rejects.toThrow("仍在处理");
+    await until(() => workers.list().every((task) => task.review === "failed"));
+    await expect(workers.control(action, origin)).rejects.toThrow("桌面");
+    await expect(workers.controlFromDesktop(action, "other")).rejects.toThrow("无此分身");
+    await expect(workers.controlFromDesktop({ ...action, runId: "old" }, origin.threadId)).rejects.toThrow("轮次");
+    await workers.controlFromDesktop(action, origin.threadId);
+    expect(workers.list().map((task) => task.taskId)).toEqual([second.taskId]);
+    const restored = new AssistantSubtasks(host);
+    restored.load();
+    expect(restored.list()).toEqual(workers.list());
+    await restored.close();
   } finally {
     await workers.close();
     await rm(dir, { recursive: true, force: true });

@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/models/acp_models.dart';
 import '../../core/models/thread_models.dart';
+import '../../core/models/thread_runtime_config.dart';
 import '../threads/thread_providers.dart';
 
 typedef ComposerRuntimeConfigScope = ({
@@ -63,3 +65,50 @@ final newThreadComposerRuntimeConfigProvider = FutureProvider.autoDispose
         integrationsEnabled: {...?enabled, 'browser': true},
       );
     });
+
+/// Resolve the effective runtime config used by both normal send and scheduled
+/// first-message creation for a new thread.
+Future<ThreadRuntimeConfigInput> resolveNewThreadSendRuntimeConfig(
+  WidgetRef ref, {
+  required ThreadRuntimeConfigInput runtimeConfig,
+  required String workspacePath,
+  required String coreKind,
+  String? acpAgentId,
+}) async {
+  var sendRuntimeConfig = downgradeApprovalDependentFeatures(
+    await ref.read(
+      newThreadComposerRuntimeConfigProvider((
+        runtimeConfig: runtimeConfig,
+        workspacePath: workspacePath,
+      )).future,
+    ),
+  );
+  if (coreKind == 'acp' && acpAgentId == 'antigravity') {
+    if (sendRuntimeConfig.grokModelId != null) {
+      sendRuntimeConfig = sendRuntimeConfig.copyWith(clearGrokModelId: true);
+    }
+    if (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true) {
+      final accountId = sendRuntimeConfig.antigravityAccountId?.trim() ?? '';
+      if (accountId.isNotEmpty) {
+        final models =
+            ref
+                .read(
+                  antigravityAccountCatalogProvider((
+                    accountId: accountId,
+                    modelId: null,
+                  )),
+                )
+                .valueOrNull
+                ?.models ??
+            const <AcpModelOption>[];
+        final resolved = resolveAcpSelectedModel(models, null);
+        if (resolved.id != null) {
+          sendRuntimeConfig = sendRuntimeConfig.copyWith(
+            antigravityModelId: resolved.id,
+          );
+        }
+      }
+    }
+  }
+  return sendRuntimeConfig;
+}

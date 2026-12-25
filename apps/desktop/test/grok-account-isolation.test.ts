@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { formatCursorCliVersion } from "../src/main/core-version";
+import { formatGrokCliVersion } from "../src/main/core-version";
 import {
   buildGrokIsolatedAccountEnv,
   prepareGrokAccountHome,
@@ -32,11 +32,11 @@ describe("grok-account-isolation", () => {
     expect(() => resolveGrokAccountHome(root, "a\\b")).toThrow();
     expect(() => resolveGrokAccountHome(root, "..")).toThrow();
 
-    const colonA = resolveGrokAccountHome(root, "cursor:key:af80e10a5fe245bc9583");
-    const colonB = resolveGrokAccountHome(root, "cursor_key_af80e10a5fe245bc9583");
+    const colonA = resolveGrokAccountHome(root, "grok:key:af80e10a5fe245bc9583");
+    const colonB = resolveGrokAccountHome(root, "grok_key_af80e10a5fe245bc9583");
     expect(path.dirname(colonA)).toBe(path.resolve(root, "grok-accounts"));
     expect(path.basename(colonA)).not.toContain(":");
-    expect(colonA).toBe(resolveGrokAccountHome(root, "cursor:key:af80e10a5fe245bc9583"));
+    expect(colonA).toBe(resolveGrokAccountHome(root, "grok:key:af80e10a5fe245bc9583"));
     expect(colonA).not.toBe(colonB);
   });
 
@@ -49,15 +49,15 @@ describe("grok-account-isolation", () => {
     const sentinel = path.join(hostRuntime, "sentinel.txt");
     writeFileSync(sentinel, "host-runtime-intact");
 
-    const pathsA = await prepareGrokAccountHome(userData, "cursor-key-a", { hostGrokHome });
-    const pathsB = await prepareGrokAccountHome(userData, "cursor-oauth-b", { hostGrokHome });
+    const pathsA = await prepareGrokAccountHome(userData, "grok-key-a", { hostGrokHome });
+    const pathsB = await prepareGrokAccountHome(userData, "grok-oauth-b", { hostGrokHome });
 
     expect(pathsA.grokHome).not.toBe(pathsB.grokHome);
     expect(lstatSync(path.join(pathsA.grokHome, "runtime")).isSymbolicLink()).toBe(true);
     expect(lstatSync(path.join(pathsB.grokHome, "runtime")).isSymbolicLink()).toBe(true);
 
     // Removing account A must unlink the runtime symlink without deleting host runtime files.
-    await removeGrokAccountHome(userData, "cursor-key-a");
+    await removeGrokAccountHome(userData, "grok-key-a");
     expect(() => lstatSync(pathsA.grokHome)).toThrow();
     expect(readFileSync(sentinel, "utf8")).toBe("host-runtime-intact");
     expect(lstatSync(pathsB.grokHome).isDirectory()).toBe(true);
@@ -88,16 +88,16 @@ describe("grok-account-isolation", () => {
     expect(xaiEnv.GROK_BUILD_API_KEY).toBeUndefined();
     expect(xaiEnv.HTTPS_PROXY).toBe("http://127.0.0.1:8888");
 
-    const cursorKeyEnv = buildGrokIsolatedAccountEnv({
+    const grokKeyEnv = buildGrokIsolatedAccountEnv({
       proxyEnv,
       paths,
       credential: { kind: "apiKey", value: "crsr_secret_2" },
     });
-    expect(cursorKeyEnv.XAI_API_KEY).toBeUndefined();
-    expect(cursorKeyEnv.CURSOR_API_KEY).toBe("crsr_secret_2");
-    expect(cursorKeyEnv.CURSOR_AUTH_TOKEN).toBeUndefined();
-    expect(cursorKeyEnv.GROK_SHARED_DAEMON).toBe("0");
-    expect(cursorKeyEnv.GROK_AUTH_PATH).toBe(paths.isolatedNoAuthPath);
+    expect(grokKeyEnv.XAI_API_KEY).toBeUndefined();
+    expect(grokKeyEnv.CURSOR_API_KEY).toBe("crsr_secret_2");
+    expect(grokKeyEnv.CURSOR_AUTH_TOKEN).toBeUndefined();
+    expect(grokKeyEnv.GROK_SHARED_DAEMON).toBe("0");
+    expect(grokKeyEnv.GROK_AUTH_PATH).toBe(paths.isolatedNoAuthPath);
 
     const oauthEnv = buildGrokIsolatedAccountEnv({
       proxyEnv,
@@ -111,11 +111,11 @@ describe("grok-account-isolation", () => {
     expect(oauthEnv.GROK_AUTH_PATH).toBe(paths.isolatedNoAuthPath);
   });
 
-  test("formatCursorCliVersion condenses verbose unified Grok version strings", () => {
-    expect(formatCursorCliVersion("grok 2.0.21 (87734434fd21, public 1.0.112) [unified]")).toBe("grok 2.0.21");
-    expect(formatCursorCliVersion("grok 2.0.21")).toBe("grok 2.0.21");
-    expect(formatCursorCliVersion("2026.03.11-6dfa30c")).toBe("2026.03.11-6dfa30c");
-    expect(formatCursorCliVersion("   ")).toBeUndefined();
-    expect(formatCursorCliVersion(undefined)).toBeUndefined();
+  test("formatGrokCliVersion condenses verbose unified Grok version strings", () => {
+    expect(formatGrokCliVersion("grok 2.0.21 (87734434fd21, public 1.0.112) [unified]")).toBe("grok 2.0.21");
+    expect(formatGrokCliVersion("grok 2.0.21")).toBe("grok 2.0.21");
+    expect(formatGrokCliVersion("2026.03.11-6dfa30c")).toBe("2026.03.11-6dfa30c");
+    expect(formatGrokCliVersion("   ")).toBeUndefined();
+    expect(formatGrokCliVersion(undefined)).toBeUndefined();
   });
 });

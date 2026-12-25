@@ -55,7 +55,7 @@ internal object MoriLiveActivityNotifier {
         CLAUDE("claude", "Claude Code", R.drawable.harness_claude, false),
         CODEX("codex", "Codex", R.drawable.harness_codex, true),
         PI("pi", "π", R.drawable.harness_pi, false),
-        CURSOR("cursor", "Grok", R.drawable.harness_cursor, false),
+        GROK("grok", "Grok", R.drawable.harness_grok, false),
         ANTIGRAVITY("antigravity", "Antigravity", R.drawable.harness_antigravity, false);
 
         companion object {

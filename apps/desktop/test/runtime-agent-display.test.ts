@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { i18n } from "../src/renderer/i18n";
 import {
   buildRuntimeAgentDisplayNames,
   formatRuntimeRoleModelLabel,
@@ -71,4 +72,31 @@ test("formatRuntimeRoleModelLabel prefers runtime agent names and falls back to 
 
   expect(formatRuntimeRoleModelLabel("reviewer", "gpt-5", names)).toBe("Reviewer · gpt-5");
   expect(formatRuntimeRoleModelLabel("unknown", "model-x", names)).toBe("unknown · model-x");
+});
+
+test("buildRuntimeAgentDisplayNames uses localized main agent label for direct mainModel selections", () => {
+  const selection = {
+    mainModel: { providerId: "codex-whtqjz", modelId: "muse-glimmer-15-tp2-text" },
+    mainPrompt: { mode: "builtin" as const },
+    subagents: { mode: "none" as const },
+  };
+  const snapshot = resolveOrchestrationSnapshot(selection, settings);
+  const config: ThreadRuntimeConfig = {
+    orchestrationSelection: selection,
+    resolvedOrchestrationSnapshot: snapshot,
+    sessionMode: "agent",
+    bashReviewMode: "auto",
+    subagentEnabled: {
+      explore: false,
+      architect: false,
+      coder: false,
+      reviewer: false,
+      tester: false,
+    },
+  };
+
+  const names = buildRuntimeAgentDisplayNames(settings, config);
+
+  expect(names.main).toBe(i18n.t("settings.models.mainAgent"));
+  expect(names.main).not.toBe("muse-glimmer-15-tp2-text");
 });

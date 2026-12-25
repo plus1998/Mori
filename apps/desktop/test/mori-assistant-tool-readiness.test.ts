@@ -36,7 +36,7 @@ test("cancelling a stalled SDK status request interrupts the wait", async () => 
 
 test("an ACP resume without tools/list times out without sending session/prompt", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "mori-missing-mcp-"));
-  const cli = path.join(dir, "fake-cursor");
+  const cli = path.join(dir, "fake-grok");
   const session = new AssistantAcpSession(
     {
       cwd: dir,
@@ -46,7 +46,7 @@ test("an ACP resume without tools/list times out without sending session/prompt"
       onActivity: () => {},
     },
     { accountId: "account", loginGeneration: "v", model: "model" },
-    { env: async () => ({ CURSOR_AGENT_EXECUTABLE: cli, HOME: dir, AGENT_CLI_CREDENTIAL_STORE: "memory" }) },
+    { env: async () => ({ GROK_EXECUTABLE: cli, HOME: dir, AGENT_CLI_CREDENTIAL_STORE: "memory" }) },
     () => { throw new Error("session accepted without MCP"); },
   );
   try {
@@ -60,7 +60,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
   if (id !== undefined) console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
 });`, { mode: 0o755 });
     await session.openThread(settings, "resumed");
-    await expect(session.send("hello", settings, "feishu")).rejects.toThrow(/Cursor.*mori_im_send_message.*超时/);
+    await expect(session.send("hello", settings, "feishu")).rejects.toThrow(/Grok.*mori_im_send_message.*超时/);
     const log = await readFile(path.join(dir, "log"), "utf8");
     expect(log).toContain("session/load");
     expect(log).not.toContain("session/prompt");
@@ -140,6 +140,7 @@ test("AGY 助理跳过全量 eagerMcpServers，仅为核心回复与派发工具
     "mori_im_send_message",
     "mori_im_send_card",
     "mori_im_send_image",
+    "mori_im_send_file",
     "mori_start_task",
     "mori_memory_search",
     "agent_browser_open",
@@ -216,6 +217,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
       expect(byName.get("mori_im_send_message")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_im_send_card")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_im_send_image")?._meta).toEqual({ "antigravity/alwaysLoad": true });
+      expect(byName.get("mori_im_send_file")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_start_task")?._meta).toEqual({ "antigravity/alwaysLoad": true });
       expect(byName.get("mori_memory_search")?._meta).toBeUndefined();
       expect(byName.get("agent_browser_open")?._meta).toBeUndefined();

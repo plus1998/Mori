@@ -11,12 +11,18 @@ import {
   resolveAcpModelVendor,
 } from "../shared/acp-model-vendor";
 import type { I18nKey } from "../shared/i18n-catalogs";
+import type { AntigravityAccountQuota } from "../shared/ipc";
 import { AcpModelTags, describeAcpModel, describeAcpModelId } from "./acp-model-display";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
 import { ComposerModelPickerTopbar, type ComposerHarnessControl } from "./ComposerHarnessPicker";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
 import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
+import {
+  antigravityPickerQuotaEntries,
+  antigravityQuotaGroupForVendor,
+  ModelPickerAccountQuota,
+} from "./ModelPickerAccountQuota";
 
 export interface ComposerAcpModelTriggerProps {
   anchorRef: RefObject<HTMLElement | null>;
@@ -31,7 +37,7 @@ export interface ComposerAcpModelTriggerProps {
   onOpen?: () => void;
   onRefreshModels?: () => void;
   openRequest?: number;
-  accounts?: readonly { id: string; name: string; enabled: boolean; oauthExpiresAt?: number }[];
+  accounts?: readonly { id: string; name: string; enabled: boolean; oauthExpiresAt?: number; antigravityQuota?: AntigravityAccountQuota | undefined; antigravityLoginGeneration?: string | undefined }[];
   antigravity?: boolean;
   thinking?: {
     options: readonly { value: string; label: string }[];
@@ -60,7 +66,7 @@ const VENDOR_LABEL_KEYS: Record<AcpModelVendor, I18nKey> = {
 const PANEL_FIXED_HEIGHT = 420;
 
 /**
- * Cursor Harness (ACP) model selection in the composer.
+ * Grok Harness (ACP) model selection in the composer.
  * Mirrors ComposerMainModelPicker: AbovePanel, search, vendor column,
  * account list, and model grid — same interaction as Codex Login.
  */
@@ -92,6 +98,7 @@ export function ComposerAcpModelTrigger({
   const vendorListRef = useRef<HTMLDivElement>(null);
   const accountListRef = useRef<HTMLDivElement>(null);
   const modelListRef = useRef<HTMLDivElement>(null);
+  const [quotaByAccount, setQuotaByAccount] = useState<Record<string, { quota?: AntigravityAccountQuota; error?: string }>>({});
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeVendor, setActiveVendor] = useState<AcpModelVendor>(() =>
@@ -137,19 +144,85 @@ export function ComposerAcpModelTrigger({
 
   const grouped = useMemo(() => groupAcpModelsByVendor(models), [models]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const accountTitle = antigravity ? "Antigravity" : t("settings.cursorApiKeys.title");
+  const accountTitle = antigravity ? "Antigravity" : t("settings.grokApiKeys.title");
   const showAccounts = Boolean(onAccountChange && (accounts?.length || selectedAccountId));
   const accountEntries = useMemo(() => {
     const list = [...(accounts ?? [])];
     if (selectedAccountId && !list.some((account) => account.id === selectedAccountId)) {
       list.push({
         id: selectedAccountId,
-        name: t("settings.cursorApiKeys.unavailableAccount"),
+        name: t("settings.grokApiKeys.unavailableAccount"),
         enabled: false,
       });
     }
     return list;
   }, [accounts, selectedAccountId, t]);
+
+  useEffect(() => {
+    if (!open || !antigravity || !window.eco?.queryAntigravityAccountQuota) return;
+    let cancelled = false;
+    const eco = window.eco;
+    const unsubscribe = eco.onAntigravityQuotaChanged?.((event) => {
+      if (cancelled) return;
+      const entry = accountEntries.find((account) => account.id === event.accountId);
+      if (!entry || (entry.antigravityLoginGeneration && event.loginGeneration !== entry.antigravityLoginGeneration)) return;
+      setQuotaByAccount((current) => {
+        const existing = current[event.accountId];
+        if ("quota" in event) {
+          if (existing?.quota && existing.quota.fetchedAt > event.quota.fetchedAt) return current;
+          return { ...current, [event.accountId]: { quota: event.quota } };
+        }
+        return { ...current, [event.accountId]: { ...(existing?.quota ? { quota: existing.quota } : {}), error: event.error } };
+      });
+    });
+    for (const account of accountEntries) {
+      if (!account.enabled) continue;
+      void eco.queryAntigravityAccountQuota(account.id, false, account.antigravityLoginGeneration).then((quota) => {
+        if (cancelled) return;
+        setQuotaByAccount((current) => {
+          const existing = current[account.id];
+          if (existing?.quota && existing.quota.fetchedAt >= quota.fetchedAt) return current;
+          return { ...current, [account.id]: { quota } };
+        });
+      }).catch((cause: unknown) => {
+        if (cancelled) return;
+        setQuotaByAccount((current) => {
+          const existing = current[account.id];
+          return {
+            ...current,
+            [account.id]: { ...(existing?.quota ? { quota: existing.quota } : {}), error: cause instanceof Error ? cause.message : String(cause) },
+          };
+        });
+      });
+    }
+    return () => { cancelled = true; unsubscribe?.(); };
+  }, [open, antigravity, accountEntries]);
+
+  useEffect(() => {
+    const list = accountListRef.current;
+    if (!open || !antigravity || !list) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.cancelable || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.deltaX || !event.deltaY) return;
+      const step = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? list.clientWidth : 1;
+      const previous = list.scrollLeft;
+      list.scrollLeft += event.deltaY * step;
+      if (list.scrollLeft !== previous) event.preventDefault();
+    };
+    list.addEventListener("wheel", handleWheel, { passive: false });
+    return () => list.removeEventListener("wheel", handleWheel);
+  }, [open, antigravity]);
+
+  const accountQuota = (account: { id: string; antigravityQuota?: AntigravityAccountQuota | undefined }) => {
+    const live = quotaByAccount[account.id];
+    return { quota: live?.quota ?? account.antigravityQuota, error: live?.error };
+  };
+  const showAccountQuotas = antigravity && accountEntries.some((account) => {
+    const { quota, error } = accountQuota(account);
+    return Boolean(quota || error);
+  });
+
 
   const accountQueryMatches = Boolean(
     normalizedQuery &&
@@ -199,8 +272,8 @@ export function ComposerAcpModelTrigger({
     ? accountEntries.find((account) => account.id === selectedAccountId)
     : undefined;
   const selectedAccountName = selectedAccountId
-    ? selectedAccount?.name ?? t("settings.cursorApiKeys.unavailableAccount")
-    : t("settings.cursorApiKeys.unavailableAccount");
+    ? selectedAccount?.name ?? t("settings.grokApiKeys.unavailableAccount")
+    : t("settings.grokApiKeys.unavailableAccount");
   const hoverDetails = [
     ...(loading ? [t("settings.acpModel.loading")] : []),
     ...selectedTags,
@@ -332,11 +405,15 @@ export function ComposerAcpModelTrigger({
                   </div>
                   <div
                     ref={accountListRef}
-                    className="composer-main-model-picker-account-list"
+                    className={`composer-main-model-picker-account-list${showAccountQuotas ? " is-horizontal" : ""}`}
+                    role={showAccountQuotas ? "group" : undefined}
+                    aria-label={showAccountQuotas ? accountTitle : undefined}
+                    tabIndex={showAccountQuotas && visibleAccounts.length ? 0 : undefined}
                   >
                     {visibleAccounts.map((account) => {
                       const unavailable = !account.enabled || account.oauthExpiresAt === 0;
                       const selected = account.id === selectedAccountId;
+                      const { quota, error: quotaError } = accountQuota(account);
                       return (
                         <button
                           key={account.id}
@@ -355,8 +432,13 @@ export function ComposerAcpModelTrigger({
                             </span>
                             {unavailable ? (
                               <span className="composer-main-model-picker-account-status">
-                                {t("settings.cursorApiKeys.unavailableAccount")}
+                                {t("settings.grokApiKeys.unavailableAccount")}
                               </span>
+                            ) : null}
+                            {antigravity && (quota || quotaError) ? (
+                              <ModelPickerAccountQuota
+                                entries={quota ? antigravityPickerQuotaEntries(quota, antigravityQuotaGroupForVendor(activeVendor), t) : []}
+                                error={quotaError} />
                             ) : null}
                           </span>
                           {selected ? <Check size={14} aria-hidden /> : null}
@@ -365,7 +447,7 @@ export function ComposerAcpModelTrigger({
                     })}
                     {!accountEntries.length ? (
                       <p className="composer-main-model-picker-hint">
-                        {t(antigravity ? "settings.antigravityAccounts.empty" : "settings.cursorApiKeys.empty")}
+                        {t(antigravity ? "settings.antigravityAccounts.empty" : "settings.grokApiKeys.empty")}
                       </p>
                     ) : null}
                   </div>

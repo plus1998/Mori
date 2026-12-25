@@ -1,4 +1,5 @@
 import { isApprovalModelSelection, normalizeApprovalModelSelection } from "./approval-model";
+import { validateRecommendedAccountPolicy } from "./recommended-accounts";
 import { isBashReviewMode } from "./bash-review-ui";
 import {
   DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
@@ -371,9 +372,9 @@ export function validateOperatorPolicyBundle(
         typeof row.antigravityAccountId === "string"
           ? row.antigravityAccountId.trim()
           : "";
-      const cursorAccountId =
-        typeof row.cursorAccountId === "string"
-          ? row.cursorAccountId.trim()
+      const grokAccountId =
+        typeof row.grokAccountId === "string"
+          ? row.grokAccountId.trim()
           : "";
       if (modelId && !providerId && rawCoreKind !== "acp") {
         issues.push({
@@ -389,7 +390,7 @@ export function validateOperatorPolicyBundle(
         ...(modelId ? { modelId } : {}),
         ...(accountId ? { accountId } : {}),
         ...(antigravityAccountId ? { antigravityAccountId } : {}),
-        ...(cursorAccountId ? { cursorAccountId } : {}),
+        ...(grokAccountId ? { grokAccountId } : {}),
       };
       if (!hasCompatibleDispatchAccount(candidate)) {
         issues.push({ field, message: "请为派发候选选择与 Harness 匹配的账号和服务商。" });
@@ -417,8 +418,44 @@ export function validateOperatorPolicyBundle(
         additionalCandidates.push(candidate);
       });
     }
+    const rawDispatchMode = rawDispatch.dispatchMode;
+    let dispatchMode: "recommended" | "manual" | undefined;
+    let recommendedAccounts: OperatorDispatchDefaults["recommendedAccounts"];
+    if (rawDispatchMode !== undefined) {
+      if (rawDispatchMode !== "recommended" && rawDispatchMode !== "manual") {
+        issues.push({
+          field: "dispatchDefaults.dispatchMode",
+          message: `不支持的派发模式：${String(rawDispatchMode)}（仅支持 recommended / manual）。`,
+        });
+      } else {
+        dispatchMode = rawDispatchMode;
+      }
+    }
+    if (dispatchMode === "recommended") {
+      const checked = validateRecommendedAccountPolicy(
+        rawDispatch.recommendedAccounts,
+        "dispatchDefaults.recommendedAccounts",
+      );
+      if (!checked.ok) {
+        issues.push({ field: "dispatchDefaults.recommendedAccounts", message: checked.error });
+      } else {
+        recommendedAccounts = checked.value;
+      }
+    } else if (rawDispatch.recommendedAccounts !== undefined) {
+      const checked = validateRecommendedAccountPolicy(
+        rawDispatch.recommendedAccounts,
+        "dispatchDefaults.recommendedAccounts",
+      );
+      if (!checked.ok) {
+        issues.push({ field: "dispatchDefaults.recommendedAccounts", message: checked.error });
+      } else {
+        recommendedAccounts = checked.value;
+      }
+    }
     dispatchDefaults = {
       ...first,
+      ...(dispatchMode ? { dispatchMode } : {}),
+      ...(recommendedAccounts ? { recommendedAccounts } : {}),
       ...(additionalCandidates.length ? { additionalCandidates } : {}),
       bashReviewMode: isBashReviewMode(rawBashMode)
         ? rawBashMode

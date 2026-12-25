@@ -1,7 +1,7 @@
 name: eco_mobile
 description: Mori mobile remote client for Mori Desktop via user-owned Supabase Center.
 publish_to: 'none'
-version: 1.0.1+2
+version: 1.0.2+5
 
 environment:
   sdk: ^3.10.8

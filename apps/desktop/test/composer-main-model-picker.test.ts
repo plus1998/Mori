@@ -1,6 +1,6 @@
 import { codexQuotaPeriod, codexQuotaResetAt } from "../src/renderer/codex-quota-reminder";
 import { expect, test } from "bun:test";
-import { associateOAuthModelEfforts, buildMainModelProviderOptions, modelPickerAccountMode, resolvePickerThinkingEffort,
+import { associateOAuthModelEfforts, buildMainModelProviderOptions, canEditProviderInPicker, modelPickerAccountMode, resolvePickerThinkingEffort,
   shouldAutoFetchCodexCatalog, thinkingEffortsForModel } from "../src/renderer/ComposerMainModelPicker";
 import { assistantModelPatch, assistantModelRef } from "../src/renderer/mori-assistant-model";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
@@ -162,4 +162,69 @@ test("project subagent eligibility matches candidate identity, not provider or m
   expect(build(new Set(["allowed-endpoint"]))[0]?.models.map((entry) => entry.candidateModelId)).toEqual(["allowed-endpoint"]);
   expect(build(new Set())).toEqual([]);
   expect(build()[0]?.models.map((entry) => entry.candidateModelId)).toEqual(["allowed-endpoint", "other-endpoint"]);
+});
+
+test("resolves custom provider logos from official host and apiCompat consistently with Settings", () => {
+  const candidates = [
+    {
+      candidateModelId: "cand-tailscale",
+      providerId: "tailscale-strata",
+      providerName: "TailscaleStrata",
+      providerBaseUrl: "https://ai-studio.tailb1947b.ts.net",
+      providerApiCompat: "anthropic",
+      modelId: "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+      modelLabel: "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+    },
+    {
+      candidateModelId: "cand-1cat",
+      providerId: "1cat",
+      providerName: "1Cat",
+      providerBaseUrl: "https://api.1cat.example",
+      providerApiCompat: "openai_chat_completions",
+      modelId: "DeepSeek-V4.1-Flash",
+      modelLabel: "DeepSeek-V4.1-Flash",
+    },
+    {
+      candidateModelId: "cand-deepseek-renamed",
+      providerId: "custom-ds",
+      providerName: "主力代理",
+      providerBaseUrl: "https://api.deepseek.com",
+      providerApiCompat: "anthropic",
+      modelId: "deepseek-v4-flash",
+      modelLabel: "deepseek-v4-flash",
+    },
+    {
+      candidateModelId: "cand-bailian-coding",
+      providerId: "bailian-coding",
+      providerName: "官方百炼",
+      providerBaseUrl: "https://coding.dashscope.aliyuncs.com",
+      providerApiCompat: "anthropic",
+      modelId: "qwen-plus",
+      modelLabel: "qwen-plus",
+    },
+    {
+      candidateModelId: "cand-openrouter",
+      providerId: "openrouter-custom",
+      providerName: "My Router",
+      providerBaseUrl: "https://openrouter.ai/api/v1",
+      providerApiCompat: "openai_chat_completions",
+      modelId: "anthropic/claude-sonnet-4",
+      modelLabel: "claude-sonnet-4",
+    },
+  ] as CommitModelOptionView[];
+
+  const providers = buildMainModelProviderOptions(candidates, [], false, false);
+  const byId = Object.fromEntries(providers.map((provider) => [provider.id, provider.icon]));
+  expect(byId["tailscale-strata"]).toBe("./provider-icons/claude.ico");
+  expect(byId["1cat"]).toBe("./provider-icons/openai.svg");
+  expect(byId["custom-ds"]).toBe("./provider-icons/deepseek.ico");
+  expect(byId["bailian-coding"]).toBe("./provider-icons/bailian.png");
+  expect(byId["openrouter-custom"]).toBe("./provider-icons/openrouter.ico");
+});
+
+test("allows quick provider editing only for unmanaged custom providers", () => {
+  expect(canEditProviderInPicker("tailscale-strata", false)).toBe(true);
+  expect(canEditProviderInPicker("login", false)).toBe(false);
+  expect(canEditProviderInPicker("oauth", false)).toBe(false);
+  expect(canEditProviderInPicker("tailscale-strata", true)).toBe(false);
 });

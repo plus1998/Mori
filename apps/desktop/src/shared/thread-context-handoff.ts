@@ -139,8 +139,8 @@ export function resolveCodexAuthMode(
  * - `acp:antigravity` binds native sessions to `(accountId, loginGeneration)` on disk, so each
  *   Antigravity account/loginGeneration gets its own isolated bindingKey and triggers context
  *   handoff on switch.
- * - `acp:cursor` (Grok) isolates each account in its own `GROK_HOME`, so each Grok `accountId`
- *   gets its own bindingKey (`acp:cursor:<accountId>`) and triggers context handoff on switch.
+ * - `acp:grok` (Grok) isolates each account in its own `GROK_HOME`, so each Grok `accountId`
+ *   gets its own bindingKey (`acp:grok:<accountId>`) and triggers context handoff on switch.
  */
 export function resolveHarnessBindingKey(input: {
   coreKind: CoreKind;
@@ -149,7 +149,7 @@ export function resolveHarnessBindingKey(input: {
     ThreadRuntimeConfig,
     | "antigravityAccountId"
     | "antigravityLoginGeneration"
-    | "cursorAccountId"
+    | "grokAccountId"
     | "orchestrationSelection"
     | "mainAgentModelOverride"
     | "resolvedOrchestrationSnapshot"
@@ -164,18 +164,18 @@ export function resolveHarnessBindingKey(input: {
       input.acpAgentId ??
       (input.runtimeConfig?.antigravityAccountId
         ? "antigravity"
-        : input.runtimeConfig?.cursorAccountId
-          ? "cursor"
+        : input.runtimeConfig?.grokAccountId
+          ? "grok"
           : input.accountId
             ? "antigravity"
-            : "cursor");
+            : "grok");
     if (agent === "antigravity") {
       const accountId = (input.accountId ?? input.runtimeConfig?.antigravityAccountId ?? "").trim();
       const loginGen = (input.loginGeneration ?? input.runtimeConfig?.antigravityLoginGeneration ?? "").trim();
       return accountId ? `acp:antigravity:${accountId}:${loginGen}` : "acp:antigravity";
     }
-    const cursorAccountId = (input.accountId ?? input.runtimeConfig?.cursorAccountId ?? "").trim();
-    return cursorAccountId ? `acp:${agent}:${cursorAccountId}` : `acp:${agent}`;
+    const grokAccountId = (input.accountId ?? input.runtimeConfig?.grokAccountId ?? "").trim();
+    return grokAccountId ? `acp:${agent}:${grokAccountId}` : `acp:${agent}`;
   }
   if (input.coreKind === "codex") {
     const codexProviderId = (input.codexProviderId ?? resolveCodexProviderId(input.runtimeConfig) ?? "").trim();
@@ -193,8 +193,8 @@ export function isSameHandoffHarness(
 ): boolean {
   if (from.coreKind !== to.coreKind) return false;
   if (from.coreKind === "acp") {
-    const fromAgent = from.acpAgentId === "antigravity" ? "antigravity" : "cursor";
-    const toAgent = to.acpAgentId === "antigravity" ? "antigravity" : "cursor";
+    const fromAgent = from.acpAgentId === "antigravity" ? "antigravity" : "grok";
+    const toAgent = to.acpAgentId === "antigravity" ? "antigravity" : "grok";
     return fromAgent === toAgent;
   }
   return true;
@@ -207,7 +207,7 @@ export function buildContextHandoffEndpoint(input: {
     ThreadRuntimeConfig,
     | "antigravityAccountId"
     | "antigravityLoginGeneration"
-    | "cursorAccountId"
+    | "grokAccountId"
     | "orchestrationSelection"
     | "mainAgentModelOverride"
     | "resolvedOrchestrationSnapshot"
@@ -223,18 +223,18 @@ export function buildContextHandoffEndpoint(input: {
       ? (input.acpAgentId ??
         (input.runtimeConfig?.antigravityAccountId
           ? "antigravity"
-          : input.runtimeConfig?.cursorAccountId
-            ? "cursor"
+          : input.runtimeConfig?.grokAccountId
+            ? "grok"
             : input.accountId
               ? "antigravity"
-              : "cursor"))
+              : "grok"))
       : undefined;
   const accountId =
     input.accountId ??
     (acpAgentId === "antigravity"
       ? input.runtimeConfig?.antigravityAccountId
-      : acpAgentId === "cursor"
-        ? input.runtimeConfig?.cursorAccountId
+      : acpAgentId === "grok"
+        ? input.runtimeConfig?.grokAccountId
         : undefined);
   const loginGeneration =
     input.loginGeneration ??
@@ -281,7 +281,7 @@ export function parseContextHandoffEndpoint(value: unknown): ContextHandoffEndpo
     : undefined;
   if (!bindingKey) return undefined;
   const acpAgentId =
-    record.acpAgentId === "antigravity" || record.acpAgentId === "cursor"
+    record.acpAgentId === "antigravity" || record.acpAgentId === "grok"
       ? record.acpAgentId
       : undefined;
   const accountId = typeof record.accountId === "string" && record.accountId.trim() ? record.accountId.trim() : undefined;

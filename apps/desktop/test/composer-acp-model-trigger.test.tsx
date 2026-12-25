@@ -47,7 +47,7 @@ test("ACP composer trigger shows default label when no model is selected", () =>
   expect(markup).toContain("账号不可用");
 });
 
-test("ACP composer trigger aria-label includes the selected Cursor account", () => {
+test("ACP composer trigger aria-label includes the selected Grok account", () => {
   const markup = renderLocalized(
     createElement(ComposerAcpModelTrigger, {
       anchorRef,
@@ -55,7 +55,7 @@ test("ACP composer trigger aria-label includes the selected Cursor account", () 
       selectedModelId: "claude-4-sonnet",
       accounts: [{
         id: "acc-1",
-        name: "Work Cursor",
+        name: "Work Grok",
         enabled: true,
         apiKeyPreview: "key_…",
         createdAt: "",
@@ -68,7 +68,7 @@ test("ACP composer trigger aria-label includes the selected Cursor account", () 
     "zh-CN",
   );
 
-  expect(markup).toContain("Work Cursor");
+  expect(markup).toContain("Work Grok");
   expect(markup).toContain("composer-hover-tooltip-wrap");
 });
 
@@ -147,7 +147,12 @@ test("describeAcpModelId and formatAcpModelLabel normalize wire model IDs", () =
 
 test("assistant uses the Antigravity icon and a human-readable Gemini model name", () => {
   const markup = renderLocalized(createElement(AssistantHarnessModel, {
-    settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent: "antigravity", agyModel: "gemini-4-hydrogen" },
+    settings: {
+      ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+      accountMode: "manual",
+      agent: "antigravity",
+      agyModel: "gemini-4-hydrogen",
+    },
   }), "zh-CN");
   expect(markup).toContain('src="./agent-icons/gemini.png"');
   expect(markup).toContain('alt="Antigravity"');

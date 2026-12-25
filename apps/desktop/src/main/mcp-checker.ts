@@ -17,7 +17,7 @@ const MAX_CAPTURED_TEXT = 4_000;
 const MAX_PROGRESS_DETAIL_LENGTH = 160;
 const JSON_RPC_VERSION = "2.0";
 
-const DIRECT_PACKAGE_RUNNERS = new Set(["npx", "uvx", "bunx", "pnpx"]);
+export type PackageRunnerKind = "npm" | "uv" | "bun" | "pnpm" | "yarn";
 
 class CheckCancelledError extends Error {
   constructor() {
@@ -82,10 +82,13 @@ interface CheckOptions {
   onProgress?: (progress: CheckProgressUpdate) => void;
 }
 
-export function isPackageRunnerMcpCommand(command: string, args: readonly string[]): boolean {
+export function detectPackageRunnerKind(
+  command: string,
+  args: readonly string[],
+): PackageRunnerKind | undefined {
   const trimmed = command.trim();
   if (!trimmed) {
-    return false;
+    return undefined;
   }
   const base = trimmed
     .split(/[\\/]/)
@@ -93,22 +96,100 @@ export function isPackageRunnerMcpCommand(command: string, args: readonly string
     ?.replace(/\.(exe|cmd|bat)$/i, "")
     .toLowerCase();
   if (!base) {
-    return false;
+    return undefined;
   }
-  if (DIRECT_PACKAGE_RUNNERS.has(base)) {
-    return true;
+  if (base === "npx") {
+    return "npm";
+  }
+  if (base === "uvx") {
+    return "uv";
+  }
+  if (base === "bunx") {
+    return "bun";
+  }
+  if (base === "pnpx") {
+    return "pnpm";
   }
   const nonEmptyArgs = args.map((entry) => entry.trim().toLowerCase()).filter(Boolean);
   if (base === "npm" && nonEmptyArgs[0] === "exec") {
-    return true;
+    return "npm";
   }
-  if ((base === "pnpm" || base === "yarn") && nonEmptyArgs[0] === "dlx") {
-    return true;
+  if (base === "pnpm" && nonEmptyArgs[0] === "dlx") {
+    return "pnpm";
+  }
+  if (base === "yarn" && nonEmptyArgs[0] === "dlx") {
+    return "yarn";
   }
   if (base === "uv" && nonEmptyArgs[0] === "tool" && nonEmptyArgs[1] === "run") {
-    return true;
+    return "uv";
   }
-  return false;
+  return undefined;
+}
+
+export function isPackageRunnerMcpCommand(command: string, args: readonly string[]): boolean {
+  return detectPackageRunnerKind(command, args) !== undefined;
+}
+
+export function classifyPackageRunnerPhase(
+  runner: PackageRunnerKind,
+  line: string,
+  currentPhase: McpServerCheckPhase,
+): McpServerCheckPhase {
+  if (currentPhase === "listing_tools") {
+    return currentPhase;
+  }
+  if (currentPhase === "installing") {
+    return isPackageRunnerInstallCompleteLine(runner, line) ? "handshaking" : "installing";
+  }
+  return isPackageRunnerInstallingLine(runner, line) ? "installing" : currentPhase;
+}
+
+function isPackageRunnerInstallingLine(runner: PackageRunnerKind, line: string): boolean {
+  switch (runner) {
+    case "npm":
+      return (
+        /^need to install the following packages:/i.test(line) ||
+        /^npm warn exec\b.*\bwill be installed\b/i.test(line)
+      );
+    case "uv":
+      return (
+        /^downloading\s+\S+\s+\([^)]+\)/i.test(line) ||
+        /^downloading\s+\S+(?:==|@)/i.test(line) ||
+        /^building\s+\S+(?:==|@)/i.test(line) ||
+        /^built\s+\S+(?:==|@)/i.test(line) ||
+        /^prepared\s+\d+\s+packages?\s+in\b/i.test(line) ||
+        /^resolved\s+\d+\s+packages?\s+in\b/i.test(line)
+      );
+    case "bun":
+      return (
+        /^resolving dependencies\b/i.test(line) ||
+        /^resolved,\s+downloaded and extracted\b/i.test(line) ||
+        /^downloading\s+\S+/i.test(line)
+      );
+    case "pnpm":
+      return (
+        /^progress:\s+resolved\b/i.test(line) ||
+        /^packages:\s+\+\d+/i.test(line) ||
+        /^downloading\s+\S+/i.test(line)
+      );
+    case "yarn":
+      return /^➤\s*YN0000:\s*┌\s*(?:Resolution|Fetch|Link) step\b/i.test(line);
+  }
+}
+
+function isPackageRunnerInstallCompleteLine(runner: PackageRunnerKind, line: string): boolean {
+  switch (runner) {
+    case "npm":
+      return /^added \d+ packages?\b/i.test(line);
+    case "uv":
+      return /^installed\s+\d+\s+packages?\s+in\b/i.test(line);
+    case "bun":
+      return /^saved lockfile\b/i.test(line);
+    case "pnpm":
+      return /^done in\b/i.test(line);
+    case "yarn":
+      return /^➤\s*YN0000:\s*└\s*Completed in\b/i.test(line);
+  }
 }
 
 export function resolveCheckTimeoutMs(input: McpServerConfigInput, explicitTimeoutMs?: number): number {
@@ -169,8 +250,9 @@ async function checkStdioServer(
   }
 
   const args = parseMcpArgsList(input.argsJson ?? "[]");
-  const packageRunner = isPackageRunnerMcpCommand(command, args);
-  const initialPhase: McpServerCheckPhase = packageRunner ? "installing" : "handshaking";
+  const packageRunnerKind = detectPackageRunnerKind(command, args);
+  const packageRunner = packageRunnerKind !== undefined;
+  const initialPhase: McpServerCheckPhase = "handshaking";
   let currentPhase: McpServerCheckPhase = initialPhase;
   let lastProgressDetail: string | undefined;
 
@@ -202,9 +284,19 @@ async function checkStdioServer(
   const client = new StdioMcpClient(child, timeoutMs, {
     packageRunner,
     ...(options.signal ? { signal: options.signal } : {}),
-    onStderrLine: (line) => {
-      if (currentPhase !== "listing_tools") {
-        emitProgress(currentPhase, line);
+    onStderrLines: (lines) => {
+      if (currentPhase === "listing_tools") {
+        return;
+      }
+      let nextPhase: McpServerCheckPhase = currentPhase;
+      if (packageRunnerKind) {
+        for (const line of lines) {
+          nextPhase = classifyPackageRunnerPhase(packageRunnerKind, line, nextPhase);
+        }
+      }
+      const latestLine = lines[lines.length - 1];
+      if (latestLine) {
+        emitProgress(nextPhase, latestLine);
       }
     },
   });
@@ -314,7 +406,7 @@ class StdioMcpClient implements McpClientLike {
     private readonly options: {
       packageRunner?: boolean;
       signal?: AbortSignal;
-      onStderrLine?: (line: string) => void;
+      onStderrLines?: (lines: string[]) => void;
     } = {},
   ) {
     child.stdout.setEncoding("utf8");
@@ -322,9 +414,9 @@ class StdioMcpClient implements McpClientLike {
     child.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
     child.stderr.on("data", (chunk: string) => {
       this.stderr = truncateTail(this.stderr + chunk, MAX_CAPTURED_TEXT);
-      const latestLine = extractLatestProgressLine(chunk);
-      if (latestLine) {
-        this.options.onStderrLine?.(latestLine);
+      const lines = extractProgressLines(chunk);
+      if (lines.length > 0) {
+        this.options.onStderrLines?.(lines);
       }
     });
     child.on("error", (error) => this.rejectAll(new Error(`MCP 进程启动失败: ${error.message}`)));
@@ -953,21 +1045,15 @@ function throwIfCheckAborted(signal?: AbortSignal): void {
   }
 }
 
-function extractLatestProgressLine(chunk: string): string | undefined {
-  const cleaned = chunk
-    .replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, "")
-    .replace(/\r/g, "\n");
-  const lines = cleaned
+function extractProgressLines(chunk: string): string[] {
+  const cleaned = chunk.replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "\n");
+  return cleaned
     .split("\n")
     .map((line) => line.trim())
-    .filter(Boolean);
-  const latest = lines[lines.length - 1];
-  if (!latest) {
-    return undefined;
-  }
-  return latest.length <= MAX_PROGRESS_DETAIL_LENGTH
-    ? latest
-    : `${latest.slice(0, MAX_PROGRESS_DETAIL_LENGTH - 1)}…`;
+    .filter(Boolean)
+    .map((line) =>
+      line.length <= MAX_PROGRESS_DETAIL_LENGTH ? line : `${line.slice(0, MAX_PROGRESS_DETAIL_LENGTH - 1)}…`,
+    );
 }
 
 function unwrapJsonRpcResponse(response: JsonRpcResponse, method: string): unknown {

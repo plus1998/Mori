@@ -136,7 +136,7 @@ for (const v2 of [false, true]) test.skipIf(process.env.ECO_CODEX_REAL_APP_SERVE
       native.stderr?.resume();
       client = CodexAppServerClient.attachToProcess(native, { timeoutMs: 8_000 });
       const c = client;
-      assert.match((await c.initialize()).userAgent ?? "", /0\.177\.4/);
+      assert.match((await c.initialize()).userAgent ?? "", /0\.180\.0/);
       const scoped = (synced: Awaited<ReturnType<typeof prepare>>, guard: typeof firstGate, nonce: string) => ({
         ...synced.threadConfig, thread_unload_delay_secs: 0, hooks: guard.hooks,
         model_providers: { [provider]: { request_max_retries: 0, stream_max_retries: 0,

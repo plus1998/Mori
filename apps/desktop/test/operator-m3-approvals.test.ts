@@ -164,7 +164,6 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
           });
           return { threadId, title: "外部需求修复", status: "running" };
         },
-        sendToProjectThread: async () => ({}),
         getThreadSnapshot: (id) => threads.get(id),
       },
       projectTodos: {
@@ -380,7 +379,6 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
           startedPrompts.push(req.prompt);
           return { threadId: `thr_${startedPrompts.length}`, title: "t", status: "running" };
         },
-        sendToProjectThread: async () => ({}),
         getThreadSnapshot: () => undefined,
       },
     });
@@ -725,7 +723,6 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
       },
       projectDispatch: {
         startProjectThread: async () => ({ threadId: "thr_bridge_1", title: "桥接测试", status: "running" }),
-        sendToProjectThread: async () => ({}),
         getThreadSnapshot: () => ({
           id: "thr_bridge_1",
           workspacePath: "/work/pay",

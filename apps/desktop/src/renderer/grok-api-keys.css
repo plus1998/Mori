@@ -1,0 +1,65 @@
+.grok-api-key-actions,
+.grok-api-key-actions .codex-account-status-popover,
+.grok-api-key-actions .codex-account-actions-menu {
+  -webkit-app-region: no-drag;
+}
+
+.grok-api-key-card.is-disabled .codex-account-avatar,
+.grok-api-key-card.is-disabled .codex-account-identity {
+  opacity: 0.6;
+}
+
+.grok-api-keys-panel .grok-api-key-preview {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.grok-api-key-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.grok-api-key-modal {
+  background: var(--bg-elevated);
+}
+
+.grok-api-key-modal .settings-modal-title {
+  font-size: 17px;
+}
+
+.grok-api-key-import-hint {
+  margin: 0 0 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.grok-api-key-import-textarea {
+  width: 100%;
+  min-height: 180px;
+  font-family: var(--font-mono);
+  resize: vertical;
+}
+
+.grok-api-key-modal .grok-api-key-dialog-error {
+  margin: 0 20px 16px;
+}
+
+.grok-api-key-delete-button {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border-subtle));
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-elevated));
+  color: var(--danger);
+}
+
+@container login-accounts (max-width: 400px) {
+  .grok-api-keys-panel .codex-account-card .codex-account-header-actions {
+    grid-column: 2 / -1;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .grok-api-keys-panel .codex-account-identity {
+    grid-column: 2 / -1;
+  }
+}

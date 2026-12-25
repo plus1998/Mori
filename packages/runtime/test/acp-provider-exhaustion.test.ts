@@ -7,7 +7,7 @@ import {
   splitAntigravityErrorMessage,
 } from "../src/acp-provider-exhaustion.js";
 
-test("detects Cursor RetriableError / resource_exhausted envelopes", () => {
+test("detects Grok RetriableError / resource_exhausted envelopes", () => {
   expect(isAcpProviderExhaustionMessage("Error: RetriableError: [resource_exhausted] Error")).toBe(true);
   expect(isAcpProviderExhaustionMessage("ConnectError: [resource_exhausted] Error")).toBe(true);
   expect(isAcpProviderExhaustionMessage("Error: T: [resource_exhausted] Error")).toBe(true);
@@ -79,7 +79,7 @@ test("detects Antigravity upstream error envelopes without matching ordinary war
   expect(isAntigravityErrorMessage("⚠ transport error (InvalidArgument, HTTP 400)")).toBe(true);
   expect(isAntigravityErrorMessage("⚠ Agent execution terminated due to error.")).toBe(true);
 
-  // Must stay distinct from Cursor's auto-retry exhaustion classifier.
+  // Must stay distinct from Grok's auto-retry exhaustion classifier.
   expect(isAcpProviderExhaustionMessage(err400)).toBe(false);
 
   // Ordinary assistant prose using warning icons must not be misclassified.

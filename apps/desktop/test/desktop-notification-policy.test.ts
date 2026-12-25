@@ -131,3 +131,27 @@ test("explicit notification preferences and OS support still apply", () => {
     reason: "unsupported",
   });
 });
+
+test("suppresses desktop notifications for Multi-Agents sub-threads regardless of focus or preferences", () => {
+  const alwaysSettings = {
+    ...defaultNotificationSettings(),
+    turnCompletion: "always" as const,
+    permissionEnabled: true,
+    questionEnabled: true,
+  };
+  for (const kind of kinds) {
+    expect(
+      evaluateDesktopNotificationPolicy(kind, false, true, alwaysSettings, undefined, {
+        isMultiAgentsSubThread: true,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "multi_agents_sub_thread",
+    });
+    expect(
+      evaluateDesktopNotificationPolicy(kind, false, true, alwaysSettings, undefined, {
+        isMultiAgentsSubThread: false,
+      }),
+    ).toEqual({ ok: true });
+  }
+});

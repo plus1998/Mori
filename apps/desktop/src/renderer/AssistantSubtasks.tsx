@@ -13,7 +13,7 @@ import {
   Users,
 } from "lucide-react";
 import { useId, useState } from "react";
-import { assistantSteering, type SubtaskAction, type SubtaskView } from "../shared/assistant-subtask";
+import { assistantSteering, canDeleteSubtask, type SubtaskAction, type SubtaskView } from "../shared/assistant-subtask";
 import { SettingsButton, SettingsTextarea } from "./components/SettingsControls";
 import "./assistant-workers.css";
 
@@ -104,7 +104,7 @@ function Task({
   const shown = expanded || (task.status === "question" && task.questionId !== dismissedQuestion);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"stop" | "delete">();
   const [error, setError] = useState("");
   const detailsId = useId();
   const ended = ["completed", "cancelled", "failed", "interrupted"].includes(task.status);
@@ -139,7 +139,7 @@ function Task({
         ...(["recover", "resume", "answer", "steer"].includes(kind) ? { text: draft } : {}),
         ...(task.questionId ? { questionId: task.questionId } : {}),
       });
-      setConfirm(false);
+      setConfirm(undefined);
       if (["answer", "recover", "resume", "steer"].includes(kind)) setDraft("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -158,7 +158,7 @@ function Task({
           onClick={() => {
             setExpanded(!shown);
             if (shown) setDismissedQuestion(task.questionId);
-            setConfirm(false);
+            setConfirm(undefined);
           }}
         >
           <Icon size={15} className={Icon === LoaderCircle ? "spinning" : undefined} aria-hidden />
@@ -280,9 +280,9 @@ function Task({
             <div className="ma-actions">
               {!ended &&
                 task.status !== "stopping" &&
-                (confirm ? (
+                (confirm === "stop" ? (
                   <>
-                    <SettingsButton variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>
+                    <SettingsButton variant="ghost" disabled={busy} onClick={() => setConfirm(undefined)}>
                       {t("moriUi.assistant.keepRunning")}
                     </SettingsButton>
                     <SettingsButton variant="danger" disabled={busy} onClick={() => void action("cancel")}>
@@ -294,12 +294,33 @@ function Task({
                     className="ma-stop"
                     variant="ghost"
                     disabled={busy}
-                    onClick={() => setConfirm(true)}
+                    onClick={() => setConfirm("stop")}
                   >
                     {t("moriUi.assistant.stop")}
                   </SettingsButton>
                 ))}
-              {canContinue && (
+              {canDeleteSubtask(task) &&
+                (confirm === "delete" ? (
+                  <>
+                    <span className="ma-hint">{t("moriUi.assistant.deleteTaskHint")}</span>
+                    <SettingsButton variant="ghost" disabled={busy} onClick={() => setConfirm(undefined)}>
+                      {t("moriUi.assistant.keepTask")}
+                    </SettingsButton>
+                    <SettingsButton variant="danger" disabled={busy} onClick={() => void action("delete")}>
+                      {t("moriUi.assistant.confirmDeleteTask")}
+                    </SettingsButton>
+                  </>
+                ) : (
+                  <SettingsButton
+                    className="ma-stop"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setConfirm("delete")}
+                  >
+                    {t("moriUi.assistant.deleteTask")}
+                  </SettingsButton>
+                ))}
+              {canContinue && confirm !== "delete" && (
                 <SettingsButton
                   variant={task.canRecover ? "secondary" : "primary"}
                   disabled={busy || !draft.trim()}
@@ -308,7 +329,7 @@ function Task({
                   {t("moriUi.assistant.linkedTask")}
                 </SettingsButton>
               )}
-              {canContinue && task.canRecover && (
+              {canContinue && confirm !== "delete" && task.canRecover && (
                 <SettingsButton
                   variant="primary"
                   disabled={busy || !draft.trim()}

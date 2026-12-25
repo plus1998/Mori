@@ -17,7 +17,7 @@ import {
   materializeThreadOrchestrationSnapshot,
   normalizeThreadRuntimeConfig,
   parseThreadRuntimeConfigJson,
-  resolveAcpCursorModelIdForSend,
+  resolveAcpGrokModelIdForSend,
   resolveBusyThreadRuntimeConfigUpdate,
   resolveMainAgentSystemPromptPreset,
   resolveThreadOrchestrationSnapshot,
@@ -357,7 +357,7 @@ test("bashReviewMode-only update tolerates mobile snapshot round-trip drift", ()
 
 test("busy runtime-config updates allow bashReviewMode and stateless role models, including ACP", () => {
   const base = buildAcpThreadRuntimeConfig({
-    cursorModelId: "default[]",
+    grokModelId: "default[]",
   });
   expect(
     resolveBusyThreadRuntimeConfigUpdate({
@@ -371,7 +371,7 @@ test("busy runtime-config updates allow bashReviewMode and stateless role models
   expect(
     resolveBusyThreadRuntimeConfigUpdate({
       existing: base,
-      incoming: { ...base, cursorModelId: "other[]" },
+      incoming: { ...base, grokModelId: "other[]" },
     }),
   ).toEqual({ kind: "blocked" });
 });
@@ -751,10 +751,10 @@ test("isThreadRuntimeConfig validates orchestration selection", () => {
   ).toBe(true);
 });
 
-test("isThreadRuntimeConfig accepts a Cursor-only config without Eco orchestration", () => {
+test("isThreadRuntimeConfig accepts a Grok-only config without Eco orchestration", () => {
   expect(
     isThreadRuntimeConfig({
-      cursorModelId: "gpt-5.3-codex",
+      grokModelId: "gpt-5.3-codex",
       subagentEnabled: threadSubagentEnabled,
       sessionMode: "agent",
       bashReviewMode: "always",
@@ -762,17 +762,17 @@ test("isThreadRuntimeConfig accepts a Cursor-only config without Eco orchestrati
   ).toBe(true);
   expect(
     normalizeThreadRuntimeConfig({
-      cursorModelId: "  gpt-5.3-codex  ",
+      grokModelId: "  gpt-5.3-codex  ",
       subagentEnabled: threadSubagentEnabled,
       sessionMode: "agent",
       bashReviewMode: "always",
-    }).cursorModelId,
+    }).grokModelId,
   ).toBe("gpt-5.3-codex");
 });
 
 test("buildAcpThreadRuntimeConfig does not require Eco orchestration", () => {
-  expect(buildAcpThreadRuntimeConfig({ cursorModelId: "gpt-5.3-codex" })).toEqual({
-    cursorModelId: "gpt-5.3-codex",
+  expect(buildAcpThreadRuntimeConfig({ grokModelId: "gpt-5.3-codex" })).toEqual({
+    grokModelId: "gpt-5.3-codex",
     subagentEnabled: threadSubagentEnabled,
     sessionMode: "agent",
     bashReviewMode: "always",
@@ -785,7 +785,7 @@ test("buildAcpThreadRuntimeConfig does not require Eco orchestration", () => {
 test("buildAcpThreadRuntimeConfig keeps auxiliary and vision models", () => {
   expect(
     buildAcpThreadRuntimeConfig({
-      cursorModelId: "gpt-5.3-codex",
+      grokModelId: "gpt-5.3-codex",
       auxiliaryModel: {
         providerId: "p1",
         modelId: "aux",
@@ -798,7 +798,7 @@ test("buildAcpThreadRuntimeConfig keeps auxiliary and vision models", () => {
       },
     }),
   ).toEqual({
-    cursorModelId: "gpt-5.3-codex",
+    grokModelId: "gpt-5.3-codex",
     subagentEnabled: threadSubagentEnabled,
     sessionMode: "agent",
     bashReviewMode: "always",
@@ -817,19 +817,19 @@ test("buildAcpThreadRuntimeConfig keeps auxiliary and vision models", () => {
 
 test("ACP send uses thread model when a runtime config exists, otherwise the workflow default", () => {
   expect(
-    resolveAcpCursorModelIdForSend({
-      runtimeConfig: { cursorModelId: "claude-4-sonnet" },
+    resolveAcpGrokModelIdForSend({
+      runtimeConfig: { grokModelId: "claude-4-sonnet" },
       workflowDefault: "gpt-5.3-codex",
     }),
   ).toBe("claude-4-sonnet");
   expect(
-    resolveAcpCursorModelIdForSend({
+    resolveAcpGrokModelIdForSend({
       runtimeConfig: {},
       workflowDefault: "gpt-5.3-codex",
     }),
   ).toBeUndefined();
   expect(
-    resolveAcpCursorModelIdForSend({
+    resolveAcpGrokModelIdForSend({
       runtimeConfig: null,
       workflowDefault: "gpt-5.3-codex",
     }),

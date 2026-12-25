@@ -1,4 +1,24 @@
 /* These rules belong to the persistent settings card, not the per-account setup dialog. */
+.cloakbrowser-subsections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.cloakbrowser-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cloakbrowser-subsection-title {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
 .cloakbrowser-settings-card :is(.cloakbrowser-status-summary, .cloakbrowser-key-summary) {
   display: flex;
   flex-wrap: wrap;

@@ -1,47 +1,32 @@
 import { afterEach, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MultiAgentsService } from "../src/main/multi-agents-service";
-import { MultiAgentsWorkspace } from "../src/main/multi-agents-workspace";
+import { recommendAntigravityAccount } from "../src/main/recommended-account-resolver";
 import { groupSidebarThreads } from "../src/renderer/multi-agents-sidebar";
+import { composerReferenceToken } from "../src/shared/composer-references";
 import type { ThreadSummary } from "../src/shared/ipc";
 import {
+  collectMultiAgentsMemberThreadIds,
+  isMultiAgentsMemberThread,
   type MultiAgentsConfig,
-  type MultiAgentsTaskInput,
-  validateMultiAgentsTasks,
 } from "../src/shared/multi-agents";
-import { parseThreadApprovePlanPayload } from "../src/shared/plan-approval";
+import {
+  appendApprovedPlanExecutionContext,
+  parseThreadApprovePlanPayload,
+  requireApprovedPlanMultiAgentsContext,
+} from "../src/shared/plan-approval";
 import { normalizeThreadRuntimeConfig } from "../src/shared/thread-runtime-config";
-import { composerReferenceToken } from "../src/shared/composer-references";
 
-const dirs: string[] = [],
-  services: MultiAgentsService[] = [];
-afterEach(async () => {
+const services: MultiAgentsService[] = [];
+afterEach(() => {
   services.splice(0).forEach((service) => service.close());
-  await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
-function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-}
-async function repo() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-multi-agents-test-"));
-  dirs.push(dir);
-  git(dir, "init", "-b", "main");
-  git(dir, "config", "user.name", "Test");
-  git(dir, "config", "user.email", "test@localhost");
-  await fs.writeFile(path.join(dir, "base.txt"), "original\n");
-  git(dir, "add", ".");
-  git(dir, "commit", "-m", "initial");
-  return dir;
-}
-const config = (): MultiAgentsConfig => ({
+
+const config = (overrides: Partial<MultiAgentsConfig> = {}): MultiAgentsConfig => ({
   id: "pair",
   name: "双 Codex",
   mode: "sessions",
-  maxConcurrency: 2,
+  maxConcurrency: 3,
   agentKeys: [],
   members: ["a", "b"].map((id) => ({
     id,
@@ -57,17 +42,10 @@ const config = (): MultiAgentsConfig => ({
       sessionMode: "agent",
     }),
   })),
+  ...overrides,
 });
-const task = (id: string, memberId = "a", dependsOn: string[] = []): MultiAgentsTaskInput => ({
-  id,
-  memberId,
-  dependsOn,
-  title: id,
-  instructions: `implement ${id}`,
-  scope: [`${id}.txt`],
-  acceptance: `test ${id}`,
-});
-const thread = (id: string, workspacePath: string): ThreadSummary => ({
+
+const thread = (id: string, workspacePath = "/repo"): ThreadSummary => ({
   id,
   workspacePath,
   title: id,
@@ -75,578 +53,767 @@ const thread = (id: string, workspacePath: string): ThreadSummary => ({
   coreKind: "codex",
   status: "idle",
   message: "",
+  runtimeConfig: normalizeThreadRuntimeConfig({ sessionMode: "agent" }),
   createdAt: "2026-11-10T00:00:00Z",
   updatedAt: "2026-11-10T00:00:00Z",
 });
 
-test("task validation rejects spoofed members, duplicate ids, absent dependencies and cycles", () => {
-  expect(() =>
-    validateMultiAgentsTasks([{ ...task("x"), threadId: "another-user-thread" } as any], config()),
-  ).toThrow("不能指定会话");
-  expect(() => validateMultiAgentsTasks([task("x", "unknown")], config())).toThrow("未知成员");
-  expect(() => validateMultiAgentsTasks([task("x"), task("x")], config())).toThrow("唯一");
-  expect(() => validateMultiAgentsTasks([task("x", "a", ["absent"])], config())).toThrow("不存在");
-  expect(() => validateMultiAgentsTasks([task("x", "a", ["y"]), task("y", "b", ["x"])], config())).toThrow(
-    "成环",
-  );
-  validateMultiAgentsTasks([task("x"), task("y", "b", ["x"])], config());
-});
+function createHarness(initialThreads: ThreadSummary[] = [thread("main")],
+  resolveRecommended?: ConstructorParameters<typeof MultiAgentsService>[1]["resolveRecommended"]) {
+  const threads = new Map<string, ThreadSummary>(initialThreads.map((item) => [item.id, item]));
+  const busyThreads = new Set<string>();
+  const attempts = new Map<string, { attemptId: string; status: string }>();
+  const cancelled: string[] = [];
+  const cancelErrors = new Map<string, string>();
+  let changed = 0;
 
-test("snapshot includes staged, unstaged and untracked changes without touching the user's branch or index", async () => {
-  const dir = await repo(),
-    workspace = new MultiAgentsWorkspace();
-  await fs.writeFile(path.join(dir, "staged.txt"), "staged\n");
-  git(dir, "add", ".");
-  await fs.writeFile(path.join(dir, "base.txt"), "changed\n");
-  await fs.writeFile(path.join(dir, "untracked.txt"), "untracked\n");
-  const head = git(dir, "rev-parse", "HEAD"),
-    index = git(dir, "write-tree"),
-    status = git(dir, "status", "--porcelain");
-  const baseline = await workspace.capture(dir);
-  expect(git(dir, "show", `${baseline}:base.txt`)).toBe("changed");
-  expect(git(dir, "show", `${baseline}:untracked.txt`)).toBe("untracked");
-  expect(git(dir, "show", `${baseline}:staged.txt`)).toBe("staged");
-  expect(git(dir, "rev-parse", "HEAD")).toBe(head);
-  expect(git(dir, "write-tree")).toBe(index);
-  expect(git(dir, "status", "--porcelain")).toBe(status);
-  const child = path.join(dir, "..", `${path.basename(dir)}-child`);
-  dirs.push(child);
-  git(dir, "worktree", "add", "-b", "member-a", child, head);
-  await workspace.seed(child, baseline);
-  await fs.writeFile(path.join(child, "result.txt"), "member result\n");
-  const result = await workspace.capture(child);
-  await workspace.integrate(dir, baseline, result);
-  await workspace.integrate(dir, baseline, result);
-  expect(await fs.readFile(path.join(dir, "result.txt"), "utf8")).toBe("member result\n");
-  expect(git(dir, "write-tree")).toBe(index);
-  // A conflict must preserve the parent's edits.
-  await fs.writeFile(path.join(child, "base.txt"), "child\n");
-  const conflict = await workspace.capture(child);
-  await fs.writeFile(path.join(dir, "base.txt"), "parent\n");
-  await expect(workspace.integrate(dir, baseline, conflict)).rejects.toThrow();
-  expect(await fs.readFile(path.join(dir, "base.txt"), "utf8")).toBe("parent\n");
-});
-
-async function setup() {
-  const dir = await repo();
-  // Put database outside the repository so it is never included in a snapshot.
-  const dbDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-multi-agents-db-"));
-  dirs.push(dbDir);
-  const database = path.join(dbDir, "runs.sqlite");
-  const threads = new Map<string, ThreadSummary>([["main", thread("main", dir)]]);
-  const started: { id: string; accountId: string | undefined }[] = [],
-    resumed: { id: string; key: string }[] = [],
-    cancelled: string[] = [];
-  let notifyFails = false;
-  const cancelledNotifications: { threadId: string; runId: string }[] = [];
-  const workspace = new MultiAgentsWorkspace();
-  const host = {
-    nativeAgentKeys: () => ["coder"],
-    latestAttempt: (id: string) => ({
-      attemptId: `${id}:attempt`,
-      status:
-        threads.get(id)?.status === "running"
-          ? "running"
-          : threads.get(id)?.status === "failed"
-            ? "failed"
-            : "completed",
-    }),
-    thread: (id: string) => threads.get(id),
-    busy: () => false,
-    changed: () => {},
-    validateMember: () => {},
-    start: async (request: any, id: string, title: string, baseline: string) => {
-      const child = path.join(dbDir, id);
-      git(dir, "worktree", "add", "-b", id, child, "HEAD");
-      await workspace.seed(child, baseline);
-      const item = {
-        ...thread(id, dir),
-        title,
-        status: "running" as const,
-        workLocation: { mode: "isolated" as const, worktree: { worktreePath: child } as any },
-      };
-      threads.set(id, item);
-      started.push({ id, accountId: request.runtimeConfig.orchestrationSelection.mainModel.accountId });
-    },
-    resume: async (id: string, _prompt: string, key: string) => {
-      if (id === "main" && notifyFails) throw new Error("offline");
-      resumed.push({ id, key });
-      if (id !== "main") threads.get(id)!.status = "running";
-    },
-    cancel: async (id: string) => {
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    resolveRecommended: resolveRecommended ?? (async () => { throw new Error("unexpected automatic selection"); }),
+    nativeAgentKeys: () => ["coder", "reviewer"],
+    thread: (id) => threads.get(id),
+    busy: (id) => busyThreads.has(id),
+    latestAttempt: (id) => attempts.get(id),
+    cancel: async (id) => {
       cancelled.push(id);
-      const item = threads.get(id);
-      if (item) item.status = "idle";
+      const err = cancelErrors.get(id);
+      if (err) throw new Error(err);
+      busyThreads.delete(id);
+      const t = threads.get(id);
+      if (t) t.status = "idle";
     },
-    cancelNotifications: (threadId: string, runId: string) => {
-      cancelledNotifications.push({ threadId, runId });
+    cancelNotifications: () => {},
+    changed: () => {
+      changed++;
     },
-  };
-  const service = new MultiAgentsService(new DatabaseSync(database), host);
+    validateMember: () => {},
+  });
   services.push(service);
-  service.saveConfig(config());
-  threads.get("main")!.runtimeConfig = normalizeThreadRuntimeConfig({ sessionMode: "agent" });
-  const plan = {
-    referenceId: "plan-1",
-    version: 1,
-    threadId: "main",
-    workspacePath: dir,
-    worktreePath: dir,
-    userPrompt: "build",
-    analysis: "analysis",
-    plan: "Build A and B",
-  };
-  await service.prepare("run-1", "main", "pair", plan, dir);
-  const finish = async (taskId: string, content = `${taskId} result\n`) => {
-    const current = service.runs()[0]!.tasks.find((task) => task.id === taskId)!;
-    const item = threads.get(current.threadId!)!;
-    await fs.writeFile(path.join(item.workLocation!.worktree!.worktreePath, `${taskId}.txt`), content);
-    await service.tool(item.id, "multi_agents_report", { result: `${taskId} tested` });
-    item.status = "idle";
-  };
-  return {
-    dir,
-    database,
-    host,
-    threads,
-    started,
-    resumed,
-    cancelled,
-    cancelledNotifications,
-    service,
-    plan,
-    finish,
-    setNotifyFails: (value: boolean) => {
-      notifyFails = value;
-    },
-  };
+  return { service, threads, busyThreads, attempts, cancelled, cancelErrors, getChanged: () => changed };
 }
 
-test("Agent references start once without a plan and dispatch through isolated sessions to acceptance", async () => {
-  const { service, threads, started, finish, dir } = await setup();
-  await service.control("run-1", "stop");
-  const prompt = `实现新功能 ${composerReferenceToken(service.references()[0]!)}`;
-  const reference = service.resolveReference("main", "pair", prompt);
-  const args = { configId: reference.configId, requestId: reference.requestId };
-  await expect(service.tool("other", "multi_agents_start", args)).rejects.toThrow("明确 @ 引用");
-  const [first, second] = await Promise.all([
-    service.tool("main", "multi_agents_start", args), service.tool("main", "multi_agents_start", args),
-  ]) as any[];
-  expect(first.run.id).toBe(second.run.id);
-  expect(service.runs()).toHaveLength(2);
-  expect(first.run.plan).toBeUndefined();
-  expect(first.run.request).toContain("实现新功能");
-  expect(first.instructions).toContain("<user_request>");
-  expect(first.instructions).not.toContain("<approved_plan");
-  expect(first.run.request).not.toContain("@multi_agents{");
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("newfeature")] });
-  await service.tick();
-  expect(started).toHaveLength(1);
-  const childId = service.runs()[0]!.tasks[0]!.threadId!;
-  expect(threads.get(childId)!.workLocation?.worktree?.worktreePath).not.toBe(dir);
-  await finish("newfeature");
-  await service.tick();
-  await service.tool("main", "multi_agents_integrate", { taskId: "newfeature" });
-  expect(await fs.readFile(path.join(dir, "newfeature.txt"), "utf8")).toContain("newfeature result");
-  await service.tool("main", "multi_agents_accept", { review: "Checked actual isolated changes and integration." });
-  expect(service.runs()[0]!.status).toBe("completed");
-  await service.tool("main", "multi_agents_start", args);
-  expect(service.runs()).toHaveLength(2);
-});
-
-test("Agent references reject plan mode, stale configurations, missing native members and recursive starts", async () => {
-  const { service, threads, host } = await setup();
-  await service.control("run-1", "stop");
-  const ref = service.resolveReference("main", "pair", "implement feature");
-  const args = { configId: ref.configId, requestId: ref.requestId };
-  threads.get("main")!.runtimeConfig = normalizeThreadRuntimeConfig({ sessionMode: "plan" });
-  await expect(service.tool("main", "multi_agents_start", args)).rejects.toThrow("Agent 模式");
-  threads.get("main")!.runtimeConfig = normalizeThreadRuntimeConfig({ sessionMode: "agent" });
-  service.deleteConfig("pair");
-  await expect(service.tool("main", "multi_agents_start", args)).rejects.toThrow("配置已删除");
-  expect(() => service.resolveReference("main", "pair", "task")).toThrow("配置已删除");
-  service.saveConfig({ ...config(), mode: "subagents", agentKeys: ["coder", "reviewer"] });
-  await expect(service.tool("main", "multi_agents_start", args)).rejects.toThrow("reviewer");
-  host.nativeAgentKeys = () => ["coder", "reviewer"];
-  const native = await service.tool("main", "multi_agents_start", args) as any;
-  expect(native.run.config.mode).toBe("subagents");
-  expect(native.instructions).toContain("原生子代理工具");
-  expect(native.instructions).toContain("最多 2 个并行");
-  await expect(service.tool("main", "multi_agents_stop", { runId: native.run.id })).rejects.toThrow("原生 SubAgents");
-  await service.control(native.run.id, "stop");
-  service.saveConfig(config());
-  const next = service.resolveReference("main", "pair", "another task");
-  await service.tool("main", "multi_agents_start", { configId: next.configId, requestId: next.requestId });
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
-  await service.tick();
-  const childId = service.runs()[0]!.tasks[0]!.threadId!;
-  threads.get(childId)!.runtimeConfig = normalizeThreadRuntimeConfig({ sessionMode: "agent" });
-  const recursive = service.resolveReference(childId, "pair", "recursive task");
-  await expect(service.tool(childId, "multi_agents_start", {
-    configId: recursive.configId, requestId: recursive.requestId,
-  })).rejects.toThrow("不能递归");
-  service.disposeThread("main");
-  await expect(service.tool("main", "multi_agents_start", args)).rejects.toThrow("明确 @ 引用");
-});
-
-test("independent accounts, bounded concurrency, dependency snapshots, result wake-up and explicit acceptance", async () => {
-  const { service, started, resumed, finish, dir, threads } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", {
-    tasks: [task("x"), task("y", "b"), task("z", "a", ["x", "y"])],
+test("same memberId can spawn multiple concurrent sessions up to maxConcurrency", async () => {
+  const h = createHarness();
+  const singleMemberConfig = config({
+    id: "helium",
+    name: "Helium",
+    maxConcurrency: 3,
+    members: [config().members[0]!],
   });
-  await service.tick();
-  expect(started.map((item) => item.accountId)).toEqual(["account-a", "account-b"]);
-  await expect(service.tool("main", "multi_agents_accept", { review: "looks good" })).rejects.toThrow(
-    "未完成",
+  h.service.saveConfig(singleMemberConfig);
+
+  const ref = h.service.resolveReference("main", "helium", "并行完成三个模块");
+  const started = await h.service.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  });
+  expect(started).toMatchObject({ run: { status: "running" } });
+  expect((started as { instructions: string }).instructions).toContain("spawn_conversation");
+  expect((started as { instructions: string }).instructions).toContain("同一 memberId 可以同时派生多个独立会话");
+
+  const s1 = await h.service.prepareMemberSpawn("main", {
+    memberId: "a",
+    title: "模块 1",
+    prompt: "实现模块 1",
+    useWorktree: true,
+  });
+  h.threads.set(s1.threadId, { ...thread(s1.threadId), status: "running", title: s1.title });
+  h.busyThreads.add(s1.threadId);
+
+  const s2 = await h.service.prepareMemberSpawn("main", {
+    memberId: "a",
+    title: "模块 2",
+    prompt: "实现模块 2",
+    useWorktree: true,
+  });
+  h.threads.set(s2.threadId, { ...thread(s2.threadId), status: "running", title: s2.title });
+  h.busyThreads.add(s2.threadId);
+
+  const s3 = await h.service.prepareMemberSpawn("main", {
+    memberId: "a",
+    title: "模块 3",
+    prompt: "实现模块 3",
+    useWorktree: false,
+  });
+  h.threads.set(s3.threadId, { ...thread(s3.threadId), status: "running", title: s3.title });
+  h.busyThreads.add(s3.threadId);
+
+  expect(new Set([s1.threadId, s2.threadId, s3.threadId]).size).toBe(3);
+  expect(s1.prompt).toContain("git commit");
+  expect(s1.prompt).toContain("send_conversation_message");
+  expect(s1.prompt).not.toContain("multi_agents_report");
+  expect(s3.prompt).toContain("共享工作区目录");
+
+  // 4th concurrent spawn hits maxConcurrency=3
+  await expect(
+    h.service.prepareMemberSpawn("main", { memberId: "a", prompt: "实现模块 4" }),
+  ).rejects.toThrow("并发上限");
+
+  // Once one finishes and goes idle, a new spawn succeeds immediately
+  h.busyThreads.delete(s1.threadId);
+  h.threads.get(s1.threadId)!.status = "idle";
+  const s4 = await h.service.prepareMemberSpawn("main", {
+    memberId: "a",
+    title: "模块 4",
+    prompt: "实现模块 4",
+    useWorktree: true,
+  });
+  expect(s4.threadId).toBeTruthy();
+
+  // Rollback releases never-created thread slot
+  await h.service.rollbackMemberSpawn(s4.runId, s4.taskId, s4.threadId);
+  const status = (await h.service.tool("main", "multi_agents_status", {})) as {
+    tasks: Array<{ conversationId?: string; busyState?: string }>;
+  };
+  expect(status.tasks.map((item) => item.conversationId)).toEqual([s1.threadId, s2.threadId, s3.threadId]);
+  expect(status.tasks[0]?.busyState).toBe("idle");
+  expect(status.tasks[1]?.busyState).toBe("running");
+});
+
+test("legacy rigid pipeline tools are completely removed", async () => {
+  const h = createHarness();
+  h.service.saveConfig(config());
+  const ref = h.service.resolveReference("main", "pair", "执行任务");
+  await h.service.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  });
+
+  for (const removed of [
+    "multi_agents_submit_tasks",
+    "multi_agents_report",
+    "multi_agents_retry",
+    "multi_agents_integrate",
+    "multi_agents_resolve_integration",
+    "multi_agents_accept",
+  ]) {
+    await expect(h.service.tool("main", removed, {})).rejects.toThrow("未知 Multi-Agents 工具");
+  }
+});
+
+test("Antigravity auto-selected member spreads concurrent spawns across accounts by load", async () => {
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const busyThreads = new Set<string>();
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    resolveRecommended: async (policy, loads) => {
+      const modelId = policy.providers[0]!.modelId!;
+      const accountLoads = loads.antigravity;
+      const { selected } = await recommendAntigravityAccount(
+        { modelId },
+        {
+          listAntigravityAccounts: () => [
+            { id: "agy_11111111-1111-4111-8111-111111111111", generation: "g1" },
+            { id: "agy_22222222-2222-4222-8222-222222222222", generation: "g2" },
+          ],
+          agy: async (id) => ({
+            quota: {
+              accountId: id,
+              fetchedAt: Date.now(),
+              windows: [
+                {
+                  group: "gemini models",
+                  window: "weekly",
+                  remainingFraction: 1,
+                  resetAt: Date.now() + 86_400_000,
+                },
+              ],
+            },
+            catalog: {
+              modelId,
+              models: [{ id: modelId, name: "Gemini Pro", description: "" }],
+              thinkingLevels: [],
+            },
+          }),
+        },
+        { accountLoads, eligible: () => true },
+      );
+      return { ...selected!, provider: "antigravity", skipped: [] };
+    },
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: (id) => busyThreads.has(id),
+    latestAttempt: () => undefined,
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+  });
+  services.push(service);
+
+  service.saveConfig({
+    id: "agy-auto",
+    name: "AGY Auto",
+    mode: "sessions",
+    maxConcurrency: 4,
+    agentKeys: [],
+    members: [
+      {
+        id: "coder",
+        name: "AGY Coder",
+        responsibility: "写代码",
+        coreKind: "acp",
+        recommendedAccounts: { providers: [{ provider: "antigravity", modelId: "gemini-2.5-pro" }] },
+        runtimeConfig: normalizeThreadRuntimeConfig({
+          sessionMode: "agent",
+          orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+        }),
+      },
+    ],
+  });
+  const ref = service.resolveReference("main", "agy-auto", "并发两个任务");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+
+  const first = await service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 1" });
+  threads.set(first.threadId, {
+    ...thread(first.threadId),
+    coreKind: "acp",
+    status: "running",
+    runtimeConfig: first.runtimeConfig,
+  });
+  busyThreads.add(first.threadId);
+
+  const second = await service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 2" });
+  expect(first.runtimeConfig.antigravityAccountId).toBe("agy_11111111-1111-4111-8111-111111111111");
+  expect(second.runtimeConfig.antigravityAccountId).toBe("agy_22222222-2222-4222-8222-222222222222");
+});
+
+test("multi_agents_stop cancels active member sessions without cancelling source thread; UI stop includes source", async () => {
+  const h = createHarness();
+  h.service.saveConfig(config());
+  const ref = h.service.resolveReference("main", "pair", "协作");
+  const started = (await h.service.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  })) as { run: { id: string } };
+
+  const child = await h.service.prepareMemberSpawn("main", { memberId: "a", prompt: "子任务" });
+  h.threads.set(child.threadId, { ...thread(child.threadId), status: "running" });
+  h.busyThreads.add(child.threadId);
+
+  await expect(h.service.tool(child.threadId, "multi_agents_stop", { runId: started.run.id })).rejects.toThrow(
+    "当前主会话发起",
   );
-  await finish("x");
-  await finish("y");
-  await service.tick();
-  const z = service.runs()[0]!.tasks.find((task) => task.id === "z")!;
-  const zPath = threads.get(z.threadId!)!.workLocation!.worktree!.worktreePath;
-  expect(await fs.readFile(path.join(zPath, "x.txt"), "utf8")).toBe("x result\n");
-  expect(await fs.readFile(path.join(zPath, "y.txt"), "utf8")).toBe("y result\n");
-  await finish("z");
-  await service.tick();
-  expect(service.runs()[0]!.status).toBe("awaiting_review");
-  expect(resumed.filter((item) => item.id === "main")).toHaveLength(1);
-  await service.tick();
-  expect(resumed.filter((item) => item.id === "main")).toHaveLength(1);
-  await expect(service.tool("main", "multi_agents_integrate", { taskId: "z" })).rejects.toThrow("先整合依赖");
-  for (const taskId of ["x", "y", "z"]) await service.tool("main", "multi_agents_integrate", { taskId });
-  expect(await fs.readFile(path.join(dir, "z.txt"), "utf8")).toBe("z result\n");
-  await service.tool("main", "multi_agents_accept", { review: "Reviewed all changes; task tests passed." });
-  expect(service.runs()[0]!.status).toBe("completed");
+  const stopped = await h.service.tool("main", "multi_agents_stop", { runId: started.run.id });
+  expect(stopped).toMatchObject({ runId: started.run.id, status: "cancelled", failures: [] });
+  expect(h.cancelled).toEqual([child.threadId]);
+  expect(h.cancelled).not.toContain("main");
+
+  // Start another run and test UI control stop (includes source)
+  const ref2 = h.service.resolveReference("main", "pair", "第二次协作");
+  const started2 = (await h.service.tool("main", "multi_agents_start", {
+    configId: ref2.configId,
+    requestId: ref2.requestId,
+  })) as { run: { id: string } };
+  const child2 = await h.service.prepareMemberSpawn("main", { memberId: "b", prompt: "子任务 2" });
+  h.threads.set(child2.threadId, { ...thread(child2.threadId), status: "running" });
+  h.busyThreads.add(child2.threadId);
+  h.cancelled.length = 0;
+
+  const uiStopped = await h.service.control(started2.run.id, "stop");
+  expect(uiStopped.status).toBe("cancelled");
+  expect(h.cancelled).toContain(child2.threadId);
+  expect(h.cancelled).toContain("main");
 });
 
-test("failed member blocks dependencies; rework reuses the same conversation and restores downstream scheduling", async () => {
-  const { service, started, threads, resumed, finish } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x"), task("y", "b", ["x"])] });
-  await service.tick();
-  const childId = started[0]!.id;
-  threads.get(childId)!.status = "failed";
-  threads.get(childId)!.message = "test failed";
-  await service.tick();
-  expect(service.runs()[0]!.tasks.map((task) => task.status)).toEqual(["failed", "blocked"]);
-  await service.tool("main", "multi_agents_retry", { taskId: "x", instructions: "fix the failure" });
-  await service.tick();
-  expect(started).toHaveLength(1);
-  expect(resumed.some((item) => item.id === childId)).toBe(true);
-  await finish("x");
-  await service.tick();
-  expect(started).toHaveLength(2);
-  expect(service.runs()[0]!.tasks[1]!.status).toBe("running");
-});
+test("spawned conversation links and member sessions group under parent in sidebar", async () => {
+  const h = createHarness([thread("main", "/repo")]);
+  h.service.saveConfig(config());
+  const ref = h.service.resolveReference("main", "pair", "协作");
+  await h.service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
 
-test("a manual retry in the member conversation reopens its task and unblocks dependents after reporting", async () => {
-  const { service, host, threads, started, resumed, finish } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x"), task("y", "b", ["x"])] });
-  await service.tick();
-  const child = threads.get(started[0]!.id)!;
-  child.status = "failed";
-  child.message = "first provider failed";
-  await service.tick();
-  expect(service.runs()[0]!.status).toBe("awaiting_review");
-  expect(service.runs()[0]!.tasks.map(({ status }) => status)).toEqual(["failed", "blocked"]);
-
-  // A duplicate lifecycle notification from the failed attempt cannot reopen it.
-  await service.memberAttemptStarted(child.id, `${child.id}:attempt`);
-  expect(service.runs()[0]!.tasks[0]!.status).toBe("failed");
-
-  const model = { providerId: "other-provider", modelId: "other-model" };
-  child.runtimeConfig = normalizeThreadRuntimeConfig({
-    sessionMode: "agent",
-    orchestrationSelection: { mainModel: model, mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
-  });
-  child.status = "running";
-  child.message = "";
-  const latestAttempt = host.latestAttempt;
-  host.latestAttempt = (id) => id === child.id
-    ? { attemptId: "manual-retry", status: child.status === "running" ? "running" : "completed" }
-    : latestAttempt(id);
-  const observed = service.memberAttemptStarted(child.id, "manual-retry");
-  // Reporting can happen before the scheduler's next tick.
-  await finish("x");
-  await observed;
-  expect(service.runs()[0]).toMatchObject({ status: "running" });
-  expect(service.runs()[0]!.tasks[0]).toMatchObject({
-    status: "running", threadId: child.id, attempt: 2, model,
-    reportAttemptId: "manual-retry",
-    history: [{ attempt: 1, status: "failed", error: "first provider failed" }],
-  });
-  expect(service.runs()[0]!.tasks[0]!.error).toBeUndefined();
-
-  await service.tick();
-  expect(service.runs()[0]!.tasks.map(({ status }) => status)).toEqual(["succeeded", "running"]);
-  expect(started).toHaveLength(2);
-  expect(resumed.some(({ id }) => id === child.id)).toBe(false);
-});
-
-test("a short manual retry records its latest failure without carrying over an old report", async () => {
-  const { service, host, started, threads } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
-  await service.tick();
-  const child = threads.get(started[0]!.id)!;
-  await service.tool(child.id, "multi_agents_report", { result: "first attempt report" });
-  child.status = "failed";
-  child.message = "first error";
-  await service.tick();
-
-  const observation = service.memberAttemptStarted(child.id, "fast-retry");
-  host.latestAttempt = () => ({ attemptId: "fast-retry", status: "failed" });
-  child.message = "second error";
-  await observation;
-  await service.tick();
-  expect(service.runs()[0]!.tasks[0]).toMatchObject({
-    status: "failed", attempt: 2, error: "second error",
-    history: [{ attempt: 1, status: "failed", result: "first attempt report", error: "first error" }],
-  });
-  expect(service.runs()[0]!.tasks[0]!.result).toBeUndefined();
-
-  await service.control("run-1", "stop");
-  await service.memberAttemptStarted(child.id, "after-stop");
-  expect(service.runs()[0]).toMatchObject({ status: "cancelled", tasks: [{ status: "failed", attempt: 2 }] });
-});
-
-test("a preparation failure before conversation creation can be retried without resuming a nonexistent session", async () => {
-  const { service, host, started, finish } = await setup();
-  const start = host.start;
-  host.start = async () => {
-    throw new Error("Codex CLI unavailable");
+  const member = await h.service.prepareMemberSpawn("main", { memberId: "a", prompt: "成员任务" });
+  const memberThread = {
+    ...thread(member.threadId, "/repo"),
+    status: "awaiting_plan" as const,
+    workLocation: {
+      worktree: {
+        worktreePath: "/repo-wt/a",
+        branchName: "wt/coder-a",
+        checkoutBranch: "wt/coder-a",
+        targetBranch: "main",
+      },
+    },
   };
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
-  await service.tick();
-  expect(service.runs()[0]!.tasks[0]!.status).toBe("failed");
-  expect(service.runs()[0]!.tasks[0]!.error).toContain("Codex CLI unavailable");
-  expect(service.runs()[0]!.tasks[0]!.threadId).toBeUndefined();
-  host.start = start;
-  await service.tool("main", "multi_agents_retry", {
-    taskId: "x",
-    instructions: "CLI installed; run the task",
-  });
-  await service.tick();
-  expect(started).toHaveLength(1);
-  await finish("x");
-  await service.tick();
-  expect(service.runs()[0]!.tasks[0]!.status).toBe("succeeded");
+  const freeChild = thread("thr_free_child", "/repo");
+  h.threads.set(memberThread.id, memberThread);
+  h.threads.set(freeChild.id, freeChild);
+  h.service.recordConversationLink("main", freeChild.id);
+
+  const snapshot = h.service.snapshot();
+  expect(snapshot.runs[0]?.tasks[0]?.busyState).toBe("awaiting_user");
+  expect(snapshot.runs[0]?.tasks[0]?.branchName).toBe("wt/coder-a");
+  expect(snapshot.runs[0]?.tasks[0]?.worktreePath).toBe("/repo-wt/a");
+  expect(snapshot.runs[0]?.tasks[0]?.targetBranch).toBe("main");
+  expect(snapshot.groups).toHaveLength(1);
+  expect(snapshot.groups?.[0]?.children.map((item) => item.id).sort()).toEqual(
+    [memberThread.id, freeChild.id].sort(),
+  );
+
+  const collapsed = groupSidebarThreads(
+    [h.threads.get("main")!, memberThread, freeChild],
+    [...h.threads.values()],
+    snapshot.groups ?? [],
+    new Set(),
+  );
+  expect(collapsed.map((row) => row.thread.id)).toEqual(["main"]);
+  expect(collapsed[0]?.childCount).toBe(2);
+
+  const expanded = groupSidebarThreads(
+    [h.threads.get("main")!, memberThread, freeChild],
+    [...h.threads.values()],
+    snapshot.groups ?? [],
+    new Set(["main"]),
+  );
+  expect(expanded.map((row) => row.thread.id)).toEqual(["main", memberThread.id, freeChild.id]);
 });
 
-test("pause prevents new dispatch, stop cancels children, and result delivery survives a transient failure", async () => {
-  const { service, started, finish, setNotifyFails, resumed, cancelled } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x"), task("y", "a")] });
-  await service.control("run-1", "pause");
-  await service.tick();
-  expect(started).toHaveLength(0);
-  await service.control("run-1", "resume");
-  await service.tick();
-  expect(started).toHaveLength(1);
-  await finish("x");
-  await service.tick();
-  expect(started).toHaveLength(2);
-  await finish("y");
-  setNotifyFails(true);
-  await service.tick();
-  expect(service.runs()[0]!.pendingNotification).toBeDefined();
-  setNotifyFails(false);
-  await service.tick();
-  expect(service.runs()[0]!.pendingNotification).toBeUndefined();
-  expect(resumed.filter((item) => item.key.includes(":results:"))).toHaveLength(1);
-  await service.control("run-1", "stop");
-  expect(cancelled).toContain("main");
-  expect(service.runs()[0]!.status).toBe("cancelled");
-});
-
-test("restart preserves identities and never silently restarts uncertain member executions", async () => {
-  const { service, database, host, started } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
-  await service.tick();
-  const id = started[0]!.id;
-  const reopened = new MultiAgentsService(new DatabaseSync(database), host);
-  services.push(reopened);
-  expect(reopened.runs()[0]!.status).toBe("interrupted");
-  expect(reopened.runs()[0]!.tasks[0]).toMatchObject({ threadId: id, status: "failed" });
-  await reopened.tick();
-  expect(started).toHaveLength(1);
-});
-
-test("Agent stop keeps the main turn alive and waits for member exit", async () => {
-  const { service, host, threads, started, cancelled, cancelledNotifications } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("first"), task("next")] });
-  await service.tick();
-  const child = started[0]!;
-  threads.get("main")!.status = "running";
-  host.cancel = async (id) => { cancelled.push(id); };
-  const args = { runId: "run-1" };
-  await expect(service.tool(child.id, "multi_agents_stop", args)).rejects.toThrow("当前主会话发起");
-  expect(await service.tool("main", "multi_agents_stop", args)).toMatchObject({
-    status: "stopping",
-    tasks: [{ id: "first", status: "running" }, { id: "next", status: "cancelled" }],
-  });
-  expect(cancelled).toEqual([child.id]);
-  expect(cancelledNotifications).toEqual([{ threadId: "main", runId: "run-1" }]);
-  await service.tick();
-  expect(service.runs()[0]!.status).toBe("stopping");
-  threads.get(child.id)!.status = "idle";
-  await service.tick();
-  expect(await service.tool("main", "multi_agents_status", args)).toMatchObject({ status: "cancelled" });
-  expect(await service.tool("main", "multi_agents_stop", args)).toMatchObject({ status: "cancelled" });
-  expect(started).toHaveLength(1);
-  expect(cancelled).toEqual([child.id]);
-  expect(threads.get("main")!.status).toBe("running");
-});
-
-test("stop during member launch prevents the next dispatch and reports a retryable cancellation failure", async () => {
-  const { service, host, started, threads } = await setup();
-  const start = host.start;
-  const entering = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  host.start = async (...args) => {
-    entering.resolve();
-    await release.promise;
-    await start(...args);
-  };
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("first"), task("next", "b")] });
-  const tick = service.tick();
-  await entering.promise;
-  const cancel = host.cancel;
-  host.cancel = async () => { throw new Error("runtime unavailable"); };
-  const args = { runId: "run-1" };
-  const stopping = service.tool("main", "multi_agents_stop", args);
-  const duplicate = service.tool("main", "multi_agents_stop", args);
-  release.resolve();
-  await tick;
-  expect(await stopping).toMatchObject({
-    status: "stopping",
-    failures: [{ threadId: started[0]!.id, message: "runtime unavailable" }],
-  });
-  expect(await duplicate).toEqual(await stopping);
-  await expect(service.control("run-1", "resume")).rejects.toThrow("正在停止");
-  expect(started).toHaveLength(1);
-  expect(threads.get(started[0]!.id)!.status).toBe("running");
-  host.cancel = cancel;
-  expect(await service.tool("main", "multi_agents_stop", args)).toMatchObject({ status: "cancelled", failures: [] });
-});
-
-test("desktop stop all during Agent stop also cancels the main turn", async () => {
-  const { service, host, started, cancelled } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("first")] });
-  await service.tick();
-  const entering = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const cancel = host.cancel;
-  host.cancel = async (id) => {
-    if (id !== "main") {
-      entering.resolve();
-      await release.promise;
-    }
-    await cancel(id);
-  };
-
-  const agentStop = service.tool("main", "multi_agents_stop", { runId: "run-1" });
-  await entering.promise;
-  const desktopStop = service.control("run-1", "stop");
-  release.resolve();
-  expect(await desktopStop).toMatchObject({ status: "cancelled" });
-  expect(await agentStop).toMatchObject({ status: "cancelled" });
-  expect(cancelled).toEqual([started[0]!.id, "main"]);
-});
-
-test("a cancelled runtime cannot become success merely because it reported a result earlier", async () => {
-  const { service, host, finish } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x")] });
-  await service.tick();
-  await finish("x");
-  host.latestAttempt = (id) => ({ attemptId: `${id}:attempt`, status: "cancelled" });
-  await service.tick();
-  expect(service.runs()[0]!.tasks[0]!.status).toBe("failed");
-});
-
-test("rework preserves attempts, reuses member conversations and invalidates downstream results", async () => {
-  const { service, finish, started, dir, threads } = await setup();
-  await service.tool("main", "multi_agents_submit_tasks", { tasks: [task("x"), task("y", "b", ["x"])] });
-  await service.tick();
-  await finish("x");
-  await service.tick();
-  await finish("y");
-  await service.tick();
-  await service.tool("main", "multi_agents_integrate", { taskId: "x" });
-  await service.tool("main", "multi_agents_integrate", { taskId: "y" });
-  await service.tool("main", "multi_agents_retry", { taskId: "x", instructions: "fix x after integration" });
-  expect(service.runs()[0]!.tasks.map((task) => task.status)).toEqual(["queued", "queued"]);
-  await service.tick();
-  await finish("x", "x revised\n");
-  await service.tick();
-  const y = service.runs()[0]!.tasks[1]!;
-  expect(
-    await fs.readFile(
-      path.join(threads.get(y.threadId!)!.workLocation!.worktree!.worktreePath, "x.txt"),
-      "utf8",
-    ),
-  ).toBe("x revised\n");
-  await finish("y", "y revised\n");
-  await service.tick();
-  expect(started).toHaveLength(2);
-  expect(service.runs()[0]!.tasks.map((task) => task.history?.length)).toEqual([1, 1]);
-  await service.tool("main", "multi_agents_integrate", { taskId: "x" });
-  await expect(service.tool("main", "multi_agents_integrate", { taskId: "y" })).rejects.toThrow("整合冲突");
-  expect(await fs.readFile(path.join(dir, "y.txt"), "utf8")).toBe("y result\n");
-  await fs.writeFile(path.join(dir, "y.txt"), "y revised\n");
-  await service.tool("main", "multi_agents_resolve_integration", {
-    taskId: "y",
-    review: "Resolved dependency overlap; checked x and y revisions.",
-  });
-  await service.tool("main", "multi_agents_accept", { review: "Both revisions tested." });
-  expect(service.runs()[0]!.status).toBe("completed");
-});
-
-test("native configurations discard irrelevant unfinished session drafts", async () => {
-  const { service } = await setup();
-  const native = service.saveConfig({
-    ...config(),
-    mode: "subagents",
-    agentKeys: ["coder", "reviewer"],
-    members: [{ id: "unfinished" } as any],
-  });
-  expect(native.members).toEqual([]);
-  expect(native.agentKeys).toEqual(["coder", "reviewer"]);
-});
-
-test("plan approval parses stable Multi-Agents configuration id and extra instructions", () => {
-  const request = {
-    principalId: "desktop",
-    clientCommandId: "approve",
+test("plan approval payload and @Multi-Agents token parsing remain valid", () => {
+  const parsed = parseThreadApprovePlanPayload({
+    principalId: "user",
+    clientCommandId: "cmd_1",
     threadId: "main",
     expectedHistoryRevision: 1,
-    executionTarget: { kind: "multi_agents", configId: " pair ", additionalMessage: "test first" },
-  };
-  expect(parseThreadApprovePlanPayload(request).executionTarget).toEqual({
-    kind: "multi_agents",
-    configId: "pair",
-    additionalMessage: "test first",
+    executionTarget: { kind: "multi_agents", configId: "pair" },
   });
-  expect(() =>
-    parseThreadApprovePlanPayload({ ...request, executionTarget: { kind: "multi_agents" } }),
-  ).toThrow("请选择");
+  expect(parsed.executionTarget).toEqual({ kind: "multi_agents", configId: "pair" });
+
+  const token = composerReferenceToken({
+    kind: "multi_agents",
+    id: "pair",
+    label: "双 Codex",
+    detail: "独立会话 · Coder a, Coder b · 并发 3",
+  });
+  expect(token).toContain("@multi_agents{");
 });
 
-test("sidebar replaces a busy child list position with its expandable source and avoids duplicates", () => {
-  const main = thread("main", "/workspace"),
-    a = thread("a", "/workspace"),
-    b = thread("b", "/workspace"),
-    other = thread("other", "/workspace");
-  const groups = [{ source: main, children: [a, b] }];
-  expect(
-    groupSidebarThreads([a, main, other], [a, main, b, other], groups, new Set()).map((row) => row.thread.id),
-  ).toEqual(["main", "other"]);
-  expect(
-    groupSidebarThreads([a, main, other], [a, main, b, other], groups, new Set(["main"])).map((row) => [
-      row.thread.id,
-      row.depth,
-    ]),
-  ).toEqual([
-    ["main", 0],
-    ["a", 1],
-    ["b", 1],
-    ["other", 0],
+test("native subagents mode validates enabled keys and rejects unsupported harnesses", async () => {
+  const h = createHarness([thread("main")]);
+  h.service.saveConfig({
+    id: "native",
+    name: "原生团队",
+    mode: "subagents",
+    maxConcurrency: 2,
+    members: [],
+    agentKeys: ["coder", "reviewer"],
+  });
+  const ref = h.service.resolveReference("main", "native", "用原生子代理执行");
+  const started = (await h.service.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  })) as { run: { status: string }; instructions: string };
+  expect(started.run.status).toBe("running");
+  expect(started.instructions).toContain("原生子代理工具");
+  expect(started.instructions).not.toContain("multi_agents_accept");
+});
+
+test("old automatic members migrate to single-provider policies without independent scopes", () => {
+  const { service } = createHarness();
+  const old = { ...config().members[0]!, coreKind: "acp" as const, autoSelectAntigravityAccount: true,
+    antigravityAccountIds: ["old"], runtimeConfig: normalizeThreadRuntimeConfig({ sessionMode: "agent",
+      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+      antigravityModelId: "gemini-pro", antigravityThinkingLevel: "high" }) };
+  const saved = service.saveConfig(config({ members: [old, {
+    ...config().members[1]!, coreKind: "acp",
+    runtimeConfig: normalizeThreadRuntimeConfig({ sessionMode: "agent", grokModelId: "auto",
+      orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } } }),
+  }] }));
+  expect(saved.members[0]?.recommendedAccounts).toEqual({ providers: [{ provider: "antigravity", modelId: "gemini-pro", thinkingLevel: "high" }] });
+  expect(saved.members[1]?.recommendedAccounts).toEqual({ providers: [{ provider: "grok" }] });
+  expect(JSON.stringify(service.configs())).not.toContain("antigravityAccountIds");
+  expect(saved.members[0]?.runtimeConfig.antigravityModelId).toBeUndefined();
+});
+
+test("each spawn resolves the current available provider, with no previous binding leaking", async () => {
+  const picks = [
+    { provider: "grok" as const, accountId: "g1", modelId: "grok-4", generation: "1", skipped: [] },
+    { provider: "codex" as const, accountId: "c1", modelId: "gpt", reasoningEffort: "high" as const, skipped: [] },
+  ];
+  const { service } = createHarness([thread("main")], async (policy, loads) => {
+    expect(policy.providers.map(rule => rule.provider)).toEqual(["codex", "grok"]);
+    if (picks.length === 1) expect(loads.grok.get("g1")).toBe(1);
+    if (!picks.length) throw new Error("额度池为空");
+    return picks.shift()!;
+  });
+  const member = config().members[0]!;
+  member.recommendedAccounts = { providers: [{ provider: "codex" }, { provider: "grok" }] };
+  service.saveConfig(config({ members: [member] }));
+  const { configId, requestId } = service.resolveReference("main", "pair", "spawn");
+  await service.tool("main", "multi_agents_start", { configId, requestId });
+  const spawn = () => service.prepareMemberSpawn("main", { memberId: "a", prompt: "任务" });
+  const first = await spawn();
+  expect(first.coreKind).toBe("acp");
+  expect(first.runtimeConfig.grokAccountId).toBe("g1");
+  expect(first.runtimeConfig.orchestrationSelection?.mainModel).toBeUndefined();
+  const second = await spawn();
+  expect(second.coreKind).toBe("codex");
+  expect(second.runtimeConfig.orchestrationSelection?.mainModel).toMatchObject({ accountId: "c1", thinkingEffort: "high" });
+  expect(second.runtimeConfig.grokAccountId).toBeUndefined();
+  await expect(spawn()).rejects.toThrow("额度池为空");
+  expect(service.runs()[0]?.tasks.map(task => task.model?.accountId)).toEqual(["g1", "c1"]);
+});
+
+test("tick notifies source thread when a member hits quota exhaustion or exits without reporting, without duplicating", async () => {
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const busyThreads = new Set<string>();
+  const attempts = new Map<string, { attemptId: string; status: string }>();
+  const reported = new Set<string>();
+  const notifications: Array<{
+    sourceThreadId: string;
+    memberThreadId: string;
+    clientCommandId: string;
+    content: string;
+    meta: Record<string, unknown>;
+  }> = [];
+
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    resolveRecommended: async () => ({ provider: "antigravity", modelId: "gemini-pro", skipped: [], accountId: "agy_11111111-1111-4111-8111-111111111111", generation: "g1" }),
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: (id) => busyThreads.has(id),
+    latestAttempt: (id) => attempts.get(id),
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+    hasMemberReported: (memberThreadId) => reported.has(memberThreadId),
+    notifySourceThread: async (input) => {
+      notifications.push(input);
+      return { status: "started_turn" };
+    },
+  });
+  services.push(service);
+  service.saveConfig(config());
+
+  const ref = service.resolveReference("main", "pair", "并行执行");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+
+  const workerQuota = await service.prepareMemberSpawn("main", { memberId: "a", title: "Worker 3", prompt: "开发后台 UI" });
+  const workerReported = await service.prepareMemberSpawn("main", { memberId: "b", title: "Worker 2", prompt: "开发后端 API" });
+  const workerSilent = await service.prepareMemberSpawn("main", { memberId: "a", title: "Worker 4", prompt: "开发模板" });
+
+  threads.set(workerQuota.threadId, { ...thread(workerQuota.threadId), status: "running", title: workerQuota.title });
+  threads.set(workerReported.threadId, { ...thread(workerReported.threadId), status: "running", title: workerReported.title });
+  threads.set(workerSilent.threadId, { ...thread(workerSilent.threadId), status: "running", title: workerSilent.title });
+  busyThreads.add(workerQuota.threadId);
+  busyThreads.add(workerReported.threadId);
+  busyThreads.add(workerSilent.threadId);
+
+  // Worker 3 hits Antigravity individual quota reached
+  busyThreads.delete(workerQuota.threadId);
+  attempts.set(workerQuota.threadId, { attemptId: "att_quota_1", status: "failed" });
+  threads.get(workerQuota.threadId)!.status = "failed";
+  threads.get(workerQuota.threadId)!.message =
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h52m6s.";
+
+  // Worker 2 reports back and finishes cleanly
+  reported.add(workerReported.threadId);
+  busyThreads.delete(workerReported.threadId);
+  attempts.set(workerReported.threadId, { attemptId: "att_ok_1", status: "completed" });
+  threads.get(workerReported.threadId)!.status = "idle";
+
+  // Worker 4 finishes silently without calling send_conversation_message
+  busyThreads.delete(workerSilent.threadId);
+  attempts.set(workerSilent.threadId, { attemptId: "att_silent_1", status: "completed" });
+  threads.get(workerSilent.threadId)!.status = "idle";
+
+  await service.tick();
+  expect(notifications).toHaveLength(2);
+
+  const quotaNotice = notifications.find((n) => n.memberThreadId === workerQuota.threadId);
+  expect(quotaNotice).toBeDefined();
+  expect(quotaNotice?.content).toContain("账号额度耗尽");
+  expect(quotaNotice?.content).toContain("Individual quota reached");
+  expect(quotaNotice?.content).toContain('memberId: "a"');
+  expect(quotaNotice?.meta).toMatchObject({ outcome: "failed", quotaExhausted: true });
+
+  const silentNotice = notifications.find((n) => n.memberThreadId === workerSilent.threadId);
+  expect(silentNotice).toBeDefined();
+  expect(silentNotice?.content).toContain("未向主会话发送回报消息");
+  expect(silentNotice?.meta).toMatchObject({ outcome: "idle_unreported" });
+
+  // Worker 2 already reported via bus -> no duplicate host notification
+  expect(notifications.find((n) => n.memberThreadId === workerReported.threadId)).toBeUndefined();
+
+  // Subsequent ticks do not re-send already delivered notifications
+  await service.tick();
+  expect(notifications).toHaveLength(2);
+
+  // If a new attempt starts on the failed worker and fails again, tick notifies once more
+  await service.memberAttemptStarted(workerQuota.threadId, "att_quota_2");
+  attempts.set(workerQuota.threadId, { attemptId: "att_quota_2", status: "failed" });
+  threads.get(workerQuota.threadId)!.status = "failed";
+  threads.get(workerQuota.threadId)!.message = "HTTP 503 Service Unavailable";
+  await service.tick();
+  expect(notifications).toHaveLength(3);
+  expect(notifications[2]?.content).toContain("HTTP 503 Service Unavailable");
+});
+
+test("main agent owns Multi-Agents status via multi_agents_update and host tick never overwrites it", async () => {
+  const h = createHarness();
+  h.service.saveConfig(config());
+  const ref = h.service.resolveReference("main", "pair", "完成全部模块");
+  const started = (await h.service.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  })) as { run: { id: string } };
+
+  const worker1 = await h.service.prepareMemberSpawn("main", { memberId: "a", title: "Worker 1", prompt: "模块 1" });
+  const workerFailed = await h.service.prepareMemberSpawn("main", { memberId: "b", title: "Worker 2", prompt: "模块 2" });
+  h.threads.set(worker1.threadId, { ...thread(worker1.threadId), status: "idle", title: worker1.title });
+  h.threads.set(workerFailed.threadId, {
+    ...thread(workerFailed.threadId),
+    status: "failed",
+    message: "Individual quota reached.",
+    title: workerFailed.title,
+  });
+  h.attempts.set(workerFailed.threadId, { attemptId: "att_fail_1", status: "failed" });
+  await h.service.tick();
+
+  // Main agent spawns a retry worker and marks the old failed task cancelled via multi_agents_update
+  const workerRetry = await h.service.prepareMemberSpawn("main", { memberId: "b", title: "Worker 2 (重试)", prompt: "模块 2 重试" });
+  h.threads.set(workerRetry.threadId, { ...thread(workerRetry.threadId), status: "running", title: workerRetry.title });
+  h.busyThreads.add(workerRetry.threadId);
+
+  const afterRetire = (await h.service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    tasks: [
+      { conversationId: workerFailed.threadId, status: "cancelled", result: "已由重试会话接管" },
+      { taskId: worker1.taskId, status: "succeeded", result: "已合并", resultCommit: "abc123", integratedCommit: "abc123" },
+    ],
+  })) as { tasks: Array<{ id: string; status: string; error?: string; result?: string }> };
+
+  const retiredTask = afterRetire.tasks.find((t) => t.id === workerFailed.taskId);
+  expect(retiredTask?.status).toBe("cancelled");
+  expect(retiredTask?.error).toBeUndefined();
+  expect(retiredTask?.result).toBe("已由重试会话接管");
+
+  // Cannot mark completed while retry worker is still actively running
+  await expect(
+    h.service.tool("main", "multi_agents_update", { runId: started.run.id, status: "completed" }),
+  ).rejects.toThrow("仍有运行中的成员会话");
+
+  // Even if tick runs while workerFailed thread is still failed, host does NOT overwrite agent's status
+  h.busyThreads.delete(workerRetry.threadId);
+  h.threads.get(workerRetry.threadId)!.status = "idle";
+  await h.service.tick();
+
+  // Main agent marks the run completed with review summary (instead of calling multi_agents_stop)
+  const completed = (await h.service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    status: "completed",
+    review: "全部模块已合入 main 并通过全量单测。",
+    tasks: [
+      { conversationId: workerRetry.threadId, status: "succeeded", result: "重试完成并合入" },
+    ],
+  })) as { status: string; review?: string; tasks: Array<{ id: string; status: string }> };
+
+  expect(completed.status).toBe("completed");
+  expect(completed.review).toBe("全部模块已合入 main 并通过全量单测。");
+  expect(completed.tasks.find((t) => t.id === workerFailed.taskId)?.status).toBe("cancelled");
+  expect(completed.tasks.find((t) => t.id === workerRetry.taskId)?.status).toBe("succeeded");
+
+  // Unknown taskId fails explicitly rather than silently succeeding
+  await expect(
+    h.service.tool("main", "multi_agents_update", {
+      runId: started.run.id,
+      tasks: [{ taskId: "missing-task", status: "cancelled" }],
+    }),
+  ).rejects.toThrow("未找到目标任务");
+
+  // Reopening to running allows spawning additional follow-up workers without re-referencing
+  const reopened = (await h.service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    status: "running",
+  })) as { status: string };
+  expect(reopened.status).toBe("running");
+  const followUp = await h.service.prepareMemberSpawn("main", { memberId: "a", prompt: "补充回归测试" });
+  expect(followUp.threadId).toBeTruthy();
+});
+
+test("parallel prepareMemberSpawn spreads Antigravity accounts before startNewThread registers threads", async () => {
+  const agy1 = "agy_11111111-1111-4111-8111-111111111111";
+  const agy2 = "agy_22222222-2222-4222-8222-222222222222";
+  const agy3 = "agy_33333333-3333-4333-8333-333333333333";
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    resolveRecommended: async (policy, loads) => {
+      const modelId = policy.providers[0]!.modelId!;
+      const accountLoads = loads.antigravity;
+      const { selected } = await recommendAntigravityAccount(
+        { modelId },
+        {
+          listAntigravityAccounts: () => [
+            { id: agy1, generation: "g1" },
+            { id: agy2, generation: "g2" },
+            { id: agy3, generation: "g3" },
+          ],
+          agy: async () => ({
+            quota: {
+              fetchedAt: Date.now(),
+              windows: [
+                {
+                  id: "w",
+                  group: "Gemini Models",
+                  name: "Weekly",
+                  window: "weekly",
+                  remainingFraction: 0.9,
+                  resetAt: Date.now() + 86_400_000,
+                },
+              ],
+            },
+            catalog: {
+              modelId,
+              models: [{ id: modelId, displayName: "Gemini Helium" }],
+              thinkingLevels: [],
+            },
+          }),
+        },
+        { accountLoads, eligible: () => true },
+      );
+      return { ...selected!, provider: "antigravity", skipped: [] };
+    },
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: () => false,
+    latestAttempt: () => undefined,
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+  });
+  services.push(service);
+
+  service.saveConfig({
+    id: "agy-parallel",
+    name: "AGY Parallel",
+    mode: "sessions",
+    maxConcurrency: 4,
+    agentKeys: [],
+    members: [
+      {
+        id: "coder",
+        name: "AGY Coder",
+        responsibility: "并行开发",
+        coreKind: "acp",
+        recommendedAccounts: { providers: [{ provider: "antigravity", modelId: "gemini-helium" }] },
+        runtimeConfig: normalizeThreadRuntimeConfig({
+          sessionMode: "agent",
+          orchestrationSelection: { mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+        }),
+      },
+    ],
+  });
+  const ref = service.resolveReference("main", "agy-parallel", "同时派发三个任务");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+
+  // Simulate 3 concurrent spawn_conversation calls while startNewThread is still creating git worktrees
+  // (none of the child threads exist in `threads` yet).
+  const [s1, s2, s3] = await Promise.all([
+    service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 1", useWorktree: true }),
+    service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 2", useWorktree: true }),
+    service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 3", useWorktree: true }),
   ]);
+
+  expect(
+    new Set([
+      s1.runtimeConfig.antigravityAccountId,
+      s2.runtimeConfig.antigravityAccountId,
+      s3.runtimeConfig.antigravityAccountId,
+    ]),
+  ).toEqual(new Set([agy1, agy2, agy3]));
+
+  // Rolling back s2 releases agy2's reserved load so the next spawn reuses it ahead of loaded accounts.
+  await service.rollbackMemberSpawn(s2.runId, s2.taskId, s2.threadId);
+  const s4 = await service.prepareMemberSpawn("main", { memberId: "coder", prompt: "任务 4", useWorktree: true });
+  expect(s4.runtimeConfig.antigravityAccountId).toBe(s2.runtimeConfig.antigravityAccountId);
+});
+
+test("snapshot skips latestAttempt when a historical member thread no longer exists", async () => {
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const service = new MultiAgentsService(new DatabaseSync(":memory:"), {
+    resolveRecommended: async () => ({ provider: "antigravity", modelId: "gemini-pro", skipped: [], accountId: "agy_default", generation: "gen-1" }),
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: () => false,
+    latestAttempt: (id) => {
+      if (!threads.has(id)) {
+        throw new Error(`Conversation V2 stream does not exist: ${id}`);
+      }
+      return undefined;
+    },
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+  });
+  services.push(service);
+  service.saveConfig(config());
+  const ref = service.resolveReference("main", "pair", "协作");
+  await service.tool("main", "multi_agents_start", { configId: ref.configId, requestId: ref.requestId });
+  const spawned = await service.prepareMemberSpawn("main", { memberId: "a", prompt: "子任务" });
+  // Ensure the member thread is absent (deleted / never registered).
+  expect(threads.has(spawned.threadId)).toBe(false);
+
+  const snapshot = service.snapshot();
+  expect(snapshot.runs[0]?.tasks[0]?.busyState).toBe("idle");
+});
+
+test("prepared plan approval Multi-Agents prompt combines cleanly into Codex turn input", async () => {
+  const h = createHarness([thread("main")]);
+  h.service.saveConfig(config({ id: "helium", name: "Helium", maxConcurrency: 5 }));
+  await h.service.prepare(
+    "multi_plan_1",
+    "main",
+    "helium",
+    {
+      referenceId: "plan_main_1",
+      version: 1,
+      threadId: "main",
+      workspacePath: "/repo",
+      userPrompt: "重构模块",
+      analysis: "分析",
+      plan: "# 实施方案\n\n1. 更新服务",
+      createdAt: "2026-12-25T02:00:00Z",
+    },
+    "/repo",
+    "优先并行开发",
+  );
+
+  const context = requireApprovedPlanMultiAgentsContext(
+    { kind: "multi_agents", configId: "helium" },
+    h.service.prompt("main"),
+  );
+  const turnPrompt = appendApprovedPlanExecutionContext("Implement the plan.", context);
+  expect(turnPrompt).toStartWith("Implement the plan.\n\n<Multi-Agents runId=\"multi_plan_1\">");
+  expect(turnPrompt).toContain("Helium");
+  expect(turnPrompt).toContain("\"memberId\":\"a\"");
+  expect(turnPrompt).toContain("mori_context.spawn_conversation");
+  expect(turnPrompt).toContain("<approved_plan version=\"1\" planId=\"plan_main_1\">");
+  expect(turnPrompt).toContain("优先并行开发");
+});
+
+test("identifies Multi-Agents member sub-threads without matching source or ordinary linked threads", async () => {
+  const h = createHarness([thread("main"), thread("plain-child")]);
+  h.service.saveConfig(config());
+  const resolved = h.service.resolveReference("main", "pair", "拆分任务");
+  await h.service.tool("main", "multi_agents_start", {
+    configId: resolved.configId,
+    requestId: resolved.requestId,
+  });
+  const spawned = await h.service.prepareMemberSpawn("main", {
+    memberId: "a",
+    prompt: "实现 A",
+  });
+  h.threads.set(spawned.threadId, thread(spawned.threadId));
+  h.service.recordConversationLink("main", "plain-child");
+
+  expect(h.service.isMemberThread(spawned.threadId)).toBe(true);
+  expect(h.service.isMemberThread("main")).toBe(false);
+  expect(h.service.isMemberThread("plain-child")).toBe(false);
+  expect(h.service.isMemberThread("")).toBe(false);
+
+  const runs = h.service.snapshot().runs;
+  expect(isMultiAgentsMemberThread(runs, spawned.threadId)).toBe(true);
+  expect(isMultiAgentsMemberThread(runs, "main")).toBe(false);
+  expect(isMultiAgentsMemberThread(runs, "plain-child")).toBe(false);
+  expect([...collectMultiAgentsMemberThreadIds(runs)]).toEqual([spawned.threadId]);
 });

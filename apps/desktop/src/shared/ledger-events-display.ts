@@ -31,7 +31,7 @@ export function ledgerEventDuplicateKey(event: {
     // Distinct physical requests can have identical model, role and token counts.
     return JSON.stringify([event.source, event.requestKey]);
   }
-  if (event.source === "antigravity" && event.requestKey) {
+  if ((event.source === "antigravity" || event.source === "grok") && event.requestKey) {
     return JSON.stringify([event.source, event.requestKey]);
   }
   return [

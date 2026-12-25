@@ -40,6 +40,10 @@
   "settingsLanguageEnglish": "English",
   "settingsShowBilling": "显示用量",
   "settingsShowBillingSubtitle": "在 Composer 中显示对话累计用量和费用。",
+  "settingsComposerPredictions": "显示输入框预测",
+  "settingsComposerPredictionsSubtitle": "在 Codex Login 会话回复完成后建议下一条消息，点按填入草稿，不会自动发送。",
+  "composerPredictionAccept": "填入建议",
+  "composerPredictionDismiss": "忽略建议",
   "settingsThumbnailQuality": "媒体库缩略图清晰度",
   "settingsThumbnailQualityDataSaver": "省流量",
   "settingsThumbnailQualityBalanced": "均衡",
@@ -1251,6 +1255,27 @@
   "desktopDisplayRestorePending": "有屏幕等待恢复亮度，请连接屏幕后关闭最低亮度重试",
   "desktopDisplayUnsupported": "不支持亮度控制",
   "desktopDisplayUpgrade": "当前电脑版本不支持屏幕控制，请升级 Mori。",
+  "desktopDisplayDisabled": "已关闭",
+  "desktopDisplayTurnOff": "关闭此显示器",
+  "desktopDisplayTurnOn": "开启此显示器",
+  "desktopDisplayKeepOne": "至少需保留 1 块开启的显示器",
+  "desktopConnectedDisplays": "已连接显示器",
+  "desktopInternalDisplay": "内建显示器 {number}",
+  "@desktopInternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "desktopExternalDisplay": "外接显示器 {number}",
+  "@desktopExternalDisplay": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "approvalClarificationTitle": "回答问题",
   "approvalPlanExecutionOptions": "更多计划执行选项",
   "approvalPlanScheduleExecution": "指定时间执行",
@@ -1338,6 +1363,7 @@
   "multiAgentsStatusPlanning": "待拆分",
   "multiAgentsStatusRunning": "执行中",
   "multiAgentsStatusAwaitingReview": "待主代理验收",
+  "multiAgentsStatusAwaitingPlan": "等待审批",
   "multiAgentsStatusCompleted": "已验收",
   "multiAgentsStatusPaused": "已暂停",
   "multiAgentsStatusStopping": "停止中",
@@ -1347,6 +1373,21 @@
   "multiAgentsStatusSucceeded": "已完成",
   "multiAgentsStatusFailed": "失败",
   "multiAgentsStatusBlocked": "阻塞",
+  "multiAgentsMainCoordinator": "主代理协调",
+  "multiAgentsConvergenceGate": "汇聚验收",
+  "multiAgentsAwaitingDispatch": "待派发",
+  "multiAgentsNativeSubagentShort": "原生子代理",
+  "multiAgentsReassignedCount": "已重派 {count}",
+  "@multiAgentsReassignedCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsHideReassigned": "隐藏已重派",
+  "multiAgentsOpenFlowDetails": "全部详情",
+  "multiAgentsTapNodeHint": "点击节点查看详情或跳转会话",
+  "multiAgentsBranchLabel": "分支",
+  "multiAgentsAutoSelectAccount": "自动选择账号",
   "multiAgentsPlanVersion": "计划 v{version}",
   "@multiAgentsPlanVersion": {
     "placeholders": {

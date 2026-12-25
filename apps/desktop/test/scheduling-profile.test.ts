@@ -18,13 +18,13 @@ test("freezes effective main-model override and stays fixed when global configur
   expect(resolveThreadOrchestrationSnapshot(settings, saved.runtimeConfig)?.mainAgent.modelRef.modelId).toBe("effective-cheap");
 });
 
-test("incomplete configuration and implicit Cursor model are rejected", () => {
+test("incomplete configuration and implicit Grok model are rejected", () => {
   const settings: ModelSettingsSnapshot = { providers: [], routeProfiles: [], agentTemplates: [], mainAgentConfigs: [], mainAgentPrompts: [], subagentOrchestrations: [] };
   expect(() => freezeSchedulingProfile({ coreKind: "claude", runtimeConfig: buildAcpThreadRuntimeConfig() }, settings, () => [], () => true)).toThrow();
   expect(() => freezeSchedulingProfile({ coreKind: "acp", runtimeConfig: buildAcpThreadRuntimeConfig() }, settings, () => [], () => true)).toThrow();
 });
 
-test("freezes Antigravity scheduled task profile without requiring cursorModelId and rejects invalid account ids", () => {
+test("freezes Antigravity scheduled task profile without requiring grokModelId and rejects invalid account ids", () => {
   const settings: ModelSettingsSnapshot = { providers: [], routeProfiles: [], agentTemplates: [], mainAgentConfigs: [], mainAgentPrompts: [], subagentOrchestrations: [] };
   const accountId = "agy_4a53da62-af42-423b-af22-52bdf61807e0";
   const saved = freezeSchedulingProfile(
@@ -33,7 +33,7 @@ test("freezes Antigravity scheduled task profile without requiring cursorModelId
       runtimeConfig: buildAcpThreadRuntimeConfig({
         antigravityAccountId: accountId,
         antigravityModelId: "gemini-3-pro",
-        cursorModelId: "stale-cursor-model",
+        grokModelId: "stale-grok-model",
       }),
     },
     settings,
@@ -43,7 +43,7 @@ test("freezes Antigravity scheduled task profile without requiring cursorModelId
   expect(saved.coreKind).toBe("acp");
   expect(saved.runtimeConfig.antigravityAccountId).toBe(accountId);
   expect(saved.runtimeConfig.antigravityModelId).toBe("gemini-3-pro");
-  expect(saved.runtimeConfig.cursorModelId).toBeUndefined();
+  expect(saved.runtimeConfig.grokModelId).toBeUndefined();
   expect(saved.runtimeConfig.sessionMode).toBe("agent");
 
   expect(() =>

@@ -1027,15 +1027,42 @@ function resolveSdkAgentStatusActivity(
     const maxRetries = typeof record.max_retries === "number" ? record.max_retries : undefined;
     const attemptLabel = attempt ?? "?";
     const maxLabel = maxRetries ?? "?";
+    const rawLimit =
+      record.usage_limit && typeof record.usage_limit === "object" && !Array.isArray(record.usage_limit)
+        ? (record.usage_limit as Record<string, unknown>)
+        : undefined;
+    const rateLimitType =
+      typeof rawLimit?.rate_limit_type === "string" && rawLimit.rate_limit_type.trim()
+        ? rawLimit.rate_limit_type.trim()
+        : undefined;
+    const resetsAt =
+      typeof rawLimit?.resets_at === "number" && Number.isFinite(rawLimit.resets_at)
+        ? rawLimit.resets_at
+        : undefined;
+    const usageLimit =
+      resetsAt !== undefined
+        ? { ...(rateLimitType ? { rateLimitType } : {}), resetsAt }
+        : undefined;
+    const limitSuffix =
+      usageLimit !== undefined
+        ? ` (${[usageLimit.rateLimitType ?? "usage_limit", `resets ${new Date(usageLimit.resetsAt * 1000).toISOString()}`].join(", ")})`
+        : "";
     return {
       type: "request.retry_scheduled",
-      message: `API retry ${attemptLabel}/${maxLabel}…`,
+      message: `API retry ${attemptLabel}/${maxLabel}${limitSuffix}…`,
       metadata: {
         activityOrigin: "sdk.api_retry",
         ...(attempt !== undefined &&
           maxRetries !== undefined && {
-            retry: { attempt, maxRetries },
+            retry: {
+              attempt,
+              maxRetries,
+              ...(usageLimit ? { usageLimit } : {}),
+            },
           }),
+        ...(usageLimit && (attempt === undefined || maxRetries === undefined) && {
+          usageLimit,
+        }),
       },
     };
   }

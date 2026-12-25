@@ -61,7 +61,7 @@ test("resolveAcprAutoRetry gates on unstarted retriable failures only", () => {
   expect(
     resolveAcprAutoRetry({
       ...base,
-      result: { ok: false, reason: "Cursor ACP session/new failed: boom", unstarted: true },
+      result: { ok: false, reason: "Grok ACP session/new failed: boom", unstarted: true },
     }),
   ).toBe(false);
   expect(
@@ -101,7 +101,7 @@ function terminalEvent(
 
 /** Fake ACP driver: replays the given terminals per run; records dispose calls. */
 function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
-  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]>, attachments: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["attachments"]> };
+  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]>, systemPromptAppends: [] as Array<string | undefined>, attachments: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["attachments"]> };
   const fake = {
     run(input: Parameters<AcpAgentDriver["run"]>[0]): AsyncGenerator<SdkRunEventLike, void, unknown> {
       const index = state.runs;
@@ -111,6 +111,7 @@ function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
       state.envs.push(input.env);
       state.proxyEndpoints.push(input.proxyEndpoint);
       state.mcpServers.push(input.mcpServers);
+      state.systemPromptAppends.push(input.systemPromptAppend);
       state.attachments.push(input.attachments);
       const payload: SdkRunEventLike["payload"] = input.signal?.aborted
         ? { status: "cancelled", reason: "cancelled by user" }
@@ -208,14 +209,14 @@ function makeInput(overrides: Partial<AcpThreadStartRunInput> = {}): AcpThreadSt
   };
 }
 
-test("ACP passes the conversation's Cursor key as ENV on initial run and retry", async () => {
+test("ACP passes the conversation's Grok key as ENV on initial run and retry", async () => {
   const driver = makeFakeDriver([
     { status: "failed", error: KEEPALIVE_ERROR, unstarted: true },
     { status: "completed" },
   ]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  deps.resolveAcpCursorProxy = async (threadId) => {
+  deps.resolveAcpGrokProxy = async (threadId) => {
     expect(threadId).toBe("t1");
     return { env: { CURSOR_API_KEY: "conversation-key" } };
   };
@@ -228,7 +229,7 @@ test("ACP injects the selected account's access token for each conversation", as
   const driver = makeFakeDriver([{ status: "completed" }, { status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  deps.resolveAcpCursorProxy = async (threadId, accountId) => {
+  deps.resolveAcpGrokProxy = async (threadId, accountId) => {
     expect(accountId).toBe(`account-${threadId}`);
     // The child env holds Mori's loopback forwarder; the report must carry the account's upstream.
     return {
@@ -237,7 +238,7 @@ test("ACP injects the selected account's access token for each conversation", as
     };
   };
   for (const id of ["t1", "t2"]) {
-    const runtimeConfig = { cursorAccountId: `account-${id}`, sessionMode: "agent", subagentEnabled: {}, bashReviewMode: "auto" } as const;
+    const runtimeConfig = { grokAccountId: `account-${id}`, sessionMode: "agent", subagentEnabled: {}, bashReviewMode: "auto" } as const;
     const thread = { ...makeInput().thread, id, runtimeConfig } as AcpThreadStartRunInput["thread"];
     await startAcpThreadRunWithDriver(makeInput({ thread }), deps, driver);
   }
@@ -250,7 +251,7 @@ test("ACP injects the selected account's access token for each conversation", as
   expect(routes.state.proxyEndpoints).toEqual(["socks5://proxy.example.test:1080", "socks5://proxy.example.test:1080"]);
 });
 
-test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and the directory before the resolved user prompt", async (acpAgentId) => {
+test.each(["grok", "antigravity"] as const)("%s ACP keeps MCP guidance out of the user prompt when needed", async (acpAgentId) => {
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
@@ -262,13 +263,18 @@ test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and t
   deps.resolveAcpPrompt = async () => ({ prompt: "resolved user prompt" });
   const input = makeInput();
   await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId } }, deps, driver);
-  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[]; mcpServers: unknown[] } }).state;
+  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[]; mcpServers: unknown[]; systemPromptAppends: Array<string | undefined> } }).state;
   expect(state.mcpServers).toEqual([[hub]]);
-  expect(state.prompts).toEqual(["External MCP: database — query records\n\nresolved user prompt"]);
+  expect(state.prompts).toEqual([
+    acpAgentId === "grok" ? "External MCP: database — query records\n\nresolved user prompt" : "resolved user prompt",
+  ]);
+  expect(state.systemPromptAppends).toEqual([
+    acpAgentId === "antigravity" ? "External MCP: database — query records" : undefined,
+  ]);
   expect(state.userPromptsForPlan).toEqual(["hello"]);
 });
 
-test("Cursor adds the bundled browser skill only to enabled threads and keeps one Hub protocol", async () => {
+test("Grok adds the bundled browser skill only to enabled threads and keeps one Hub protocol", async () => {
   const driver = makeFakeDriver([{ status: "completed" }, { status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
@@ -281,7 +287,7 @@ test("Cursor adds the bundled browser skill only to enabled threads and keeps on
   });
   const input = makeInput();
   for (const id of ["enabled", "disabled"]) {
-    await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, id, acpAgentId: "cursor" } }, deps, driver);
+    await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, id, acpAgentId: "grok" } }, deps, driver);
   }
   const { state } = driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[] } };
   const [enabled, disabled] = state.prompts;
@@ -304,13 +310,14 @@ test("Antigravity keeps its existing browser instructions and native Hub names",
   deps.resolveAcpMcpResources = async () => ({ mcpServers: [], promptAppend, browserSkillPath });
   const input = makeInput();
   await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId: "antigravity" } }, deps, driver);
-  const { state } = driver as unknown as { state: { prompts: string[] } };
-  expect(state.prompts).toEqual([
-    `${promptAppend}\n\nMori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.\n\nhello`,
+  const { state } = driver as unknown as { state: { prompts: string[]; systemPromptAppends: Array<string | undefined> } };
+  expect(state.prompts).toEqual(["hello"]);
+  expect(state.systemPromptAppends).toEqual([
+    `${promptAppend}\n\nMori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.`,
   ]);
 });
 
-test.each(["cursor", "antigravity"] as const)("%s ACP sends resolved image-only attachments again on retry", async acpAgentId => {
+test.each(["grok", "antigravity"] as const)("%s ACP sends resolved image-only attachments again on retry", async acpAgentId => {
   const driver = makeFakeDriver([
     { status: "failed", error: KEEPALIVE_ERROR, unstarted: true },
     { status: "completed" },
@@ -525,8 +532,8 @@ test.each([
 });
 
 test.each([
-  ["cursor", AGY_NOT_FOUND],
-  ["cursor", AGY_NETWORK_ISSUE],
+  ["grok", AGY_NOT_FOUND],
+  ["grok", AGY_NETWORK_ISSUE],
   ["antigravity", "NOT_FOUND (code 404): Another resource was not found."],
 ] as const)("ACP does not schedule AGY recovery for %s reporting %s", async (acpAgentId, error) => {
   const driver = makeFakeDriver([{ status: "failed", error }]);
@@ -570,7 +577,7 @@ test("exhausts retries then falls back to discardUnstartedTurn", async () => {
 
 test("does not retry non-retriable failures (original discard path)", async () => {
   const driver = makeFakeDriver([
-    { status: "failed", error: "Cursor ACP session/new failed: boom", unstarted: true },
+    { status: "failed", error: "Grok ACP session/new failed: boom", unstarted: true },
   ]);
   const calls: Calls = {
     runOnce: 0,
@@ -711,7 +718,7 @@ test("Antigravity ACP forwards onMidTurnReady callback with threadId to the driv
   expect(readyThreads).toEqual(["thr_agy_ready"]);
 });
 
-test("AGY elicitation returns selected schema values in the same ACP run and Cursor stays unchanged", async () => {
+test("AGY elicitation returns selected schema values in the same ACP run and Grok stays unchanged", async () => {
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
@@ -922,4 +929,63 @@ test("pre-progress exception still discards unstarted turn unless runtimeDispatc
     recordedUserActivityLineId: "user:unstarted-line",
   });
   expect(calls.markInterrupted).toEqual([]);
+});
+
+test("Antigravity /compact sends bare command and emits manual compaction started/completed status", async () => {
+  const seenPrompts: string[] = [];
+  const compactionEvents: Array<{ stage: string; trigger: string; detail?: string }> = [];
+  const driver = {
+    async *run(runInput: { prompt: string }) {
+      seenPrompts.push(runInput.prompt);
+      yield {
+        id: "ev-compact-done",
+        threadId: "thr_acp",
+        agentId: "agy-1",
+        role: "main",
+        type: "run.terminal",
+        timestamp: new Date().toISOString(),
+        payload: { status: "completed" },
+      };
+    },
+    cancel() {},
+    hasInFlightTurn: () => false,
+    isMidTurnAccepting: () => false,
+    listCancellableObservedSubagents: () => [],
+    claimsObservedAgyAlias: () => false,
+    listLiveObservedChildren: () => [],
+    cancelObservedSubagent: async () => false,
+  } as unknown as AcpAgentDriver;
+
+  const calls: Calls = {
+    runOnce: 0,
+    retryIndices: [],
+    notify: [],
+    markInterrupted: [],
+    discard: undefined,
+    decision: undefined,
+  };
+  const deps = makeDeps(calls, driver);
+  deps.resolveAcpMcpResources = async () => ({
+    mcpServers: [],
+    promptAppend: "SYSTEM HINT SHOULD NOT PREFIX /compact",
+  });
+  deps.onContextCompactionStatus = (_threadId, status) => {
+    compactionEvents.push(status);
+  };
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      continuation: true,
+      prompt: "/compact",
+      thread: { ...makeInput().thread, acpAgentId: "antigravity" },
+    }),
+    deps,
+    driver,
+  );
+
+  expect(seenPrompts).toEqual(["/compact"]);
+  expect(compactionEvents).toEqual([
+    { stage: "started", trigger: "manual" },
+    { stage: "completed", trigger: "manual" },
+  ]);
 });

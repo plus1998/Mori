@@ -28,8 +28,8 @@ import {
   type EcoApiCompat,
   type EcoPiModelSpec,
   mapApiCompatToPiAuthProvider,
-  mapEcoThinkingEffortToPiThinkingLevel,
   type PiThinkingLevel,
+  resolveEcoPiThinkingLevel,
   resolvePiPlannerRoute,
 } from "./pi-model-bridge.js";
 import { streamPiPromptEvents } from "./pi-prompt-event-stream.js";
@@ -681,7 +681,10 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
       }),
       ...(bridge.headers && { headers: bridge.headers }),
     } satisfies BuildEcoPiModelInput);
-    const thinkingLevel = mapEcoThinkingEffortToPiThinkingLevel(planner.thinkingEffort);
+    const thinkingLevel = resolveEcoPiThinkingLevel(
+      planner.thinkingEffort,
+      planner.upstreamModelId ?? planner.primary.modelId ?? bridge.bridgeModelId,
+    );
 
     const fullFingerprint = computePiRouteFingerprint({
       cwd,
@@ -1010,6 +1013,26 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
+  let sessionOwnedByDispose = false;
+  try {
+    return await createDefaultPiSessionWithRuntime(input, pi, modelRuntime, () => {
+      sessionOwnedByDispose = true;
+    });
+  } catch (error) {
+    if (!sessionOwnedByDispose && typeof modelRuntime.dispose === "function") {
+      await modelRuntime.dispose().catch(() => {});
+    }
+    throw error;
+  }
+}
+
+async function createDefaultPiSessionWithRuntime(
+  input: PiSessionFactoryInput,
+  pi: typeof import("@earendil-works/pi-coding-agent"),
+  modelRuntime: import("@earendil-works/pi-coding-agent").ModelRuntime,
+  markSessionOwned: () => void,
+): Promise<PiSessionHandle> {
+  const { createAgentSession, DefaultResourceLoader, loadSkills, SessionManager, SettingsManager } = pi;
   const authProvider = mapApiCompatToPiAuthProvider(input.apiCompat);
   await modelRuntime.setRuntimeApiKey(authProvider, input.apiKey);
 
@@ -1135,6 +1158,12 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
     (api) =>
       factory({
         ...api,
+        registerPendingNamespace: (namespace, ready) => {
+          if (name === "eco-pi-mcp" && !allowSelectedMcpTools) {
+            return;
+          }
+          api.registerPendingNamespace(namespace, ready);
+        },
         registerTool: (tool) => {
           const nativeMcpTool =
             name === "eco-pi-mcp" &&
@@ -1227,6 +1256,7 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
   // The native startup hook waits for direct tools. Its UI warnings are otherwise
   // swallowed in RPC mode; block the provider request if that startup failed or timed out.
   let disposed = false;
+  markSessionOwned();
   const disposeSession = () => {
     disposed = true;
     return disposePiSdkSession(session);

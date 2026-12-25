@@ -9,6 +9,7 @@ test("concurrent references share a probe, but later opens detect a changed path
   const first = probeWorkspacePath("/repo/item", api);
   const second = probeWorkspacePath("/repo/item", api);
   expect(inspectWorkspacePath).toHaveBeenCalledTimes(1);
+  expect(inspectWorkspacePath).toHaveBeenCalledWith({ path: "/repo/item", allowMissing: true });
   resolve({ path: "/repo/item", kind: "directory" });
   expect((await first).kind).toBe("directory");
   expect((await second).kind).toBe("directory");

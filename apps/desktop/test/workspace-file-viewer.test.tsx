@@ -4,7 +4,11 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WorkspaceFilePreview } from "../src/renderer/WorkspaceFilePreview";
-import { WorkspaceFileViewer } from "../src/renderer/WorkspaceFileViewer";
+import {
+  WorkspaceFileViewer,
+  WorkspaceFileViewerContextMenu,
+} from "../src/renderer/WorkspaceFileViewer";
+import { renderLocalized } from "./i18n-test";
 import "../src/renderer/i18n";
 
 test("renders a compact file viewer and defers its directory tree until requested", () => {
@@ -92,4 +96,21 @@ test("image previews offer a keyboard accessible zoom action", () => {
   expect(html).toContain('class="workspace-file-browser__zoom"');
   expect(html).toContain('aria-label="图片预览"');
   expect(html).toContain('alt="media_0.png"');
+});
+
+test("file viewer context menu renders Open containing folder in both languages", () => {
+  const zh = renderLocalized(
+    createElement(WorkspaceFileViewerContextMenu, { onOpenContainingFolder: () => undefined }),
+    "zh-CN",
+  );
+  expect(zh).toContain('role="menuitem"');
+  expect(zh).toContain("workspace-diff-context-menu-item");
+  expect(zh).toContain("打开所在文件夹");
+
+  const en = renderLocalized(
+    createElement(WorkspaceFileViewerContextMenu, { onOpenContainingFolder: () => undefined }),
+    "en-US",
+  );
+  expect(en).toContain('role="menuitem"');
+  expect(en).toContain("Open containing folder");
 });

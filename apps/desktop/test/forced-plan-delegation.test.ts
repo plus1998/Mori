@@ -78,7 +78,7 @@ test("supportsForcedPlanDelegation is limited to Claude, Codex, and PI", () => {
   expect(supportsForcedPlanDelegation("codex")).toBe(true);
   expect(supportsForcedPlanDelegation("pi")).toBe(true);
   expect(supportsForcedPlanDelegation("acp")).toBe(false);
-  expect(supportsForcedPlanDelegation("cursor")).toBe(false);
+  expect(supportsForcedPlanDelegation("grok")).toBe(false);
   expect(supportsForcedPlanDelegation(undefined)).toBe(false);
 });
 

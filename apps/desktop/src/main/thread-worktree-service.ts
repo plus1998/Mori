@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { CommandRunner, WorktreePlan } from "@eco/workspace";
 import type { ThreadSummary } from "../shared/ipc";
@@ -123,11 +124,52 @@ export class ThreadWorktreeService {
     if (result.exitCode !== 0) throw new Error(result.stderr || `无法读取 ${ref}`);
     return result.stdout.trim();
   }
+  private async tree(workspace: string, ref: string): Promise<string | undefined> {
+    const result = await this.runner.run(
+      ["git", "rev-parse", "--verify", "--quiet", `${ref}^{tree}`],
+      workspace,
+    );
+    if (result.exitCode === 1) return undefined;
+    if (result.exitCode !== 0) throw new Error(result.stderr || `无法读取 ${ref} 的目录树`);
+    return result.stdout.trim();
+  }
   private async ancestor(workspace: string, commit: string, target: string): Promise<boolean> {
     const result = await this.runner.run(["git", "merge-base", "--is-ancestor", commit, target], workspace);
     if (result.exitCode === 0) return true;
     if (result.exitCode === 1) return false;
     throw new Error(result.stderr || "无法核验提交包含关系。");
+  }
+  /**
+   * Byte-exact tree-equivalence check for squash / rebase / cherry-pick / patch merges.
+   * Uses a temporary GIT_OBJECT_DIRECTORY so the user's .git/objects is never mutated.
+   * Never falls back to whitespace-insensitive `git cherry`.
+   */
+  private async contentMerged(
+    workspace: string,
+    repositoryPath: string,
+    commit: string,
+    target: string,
+  ): Promise<boolean> {
+    const targetTree = await this.tree(workspace, target);
+    if (!targetTree) return false;
+    const tmpObjDir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-merge-tree-"));
+    try {
+      const result = await this.runner.run(
+        ["git", "merge-tree", "--write-tree", "--no-messages", target, commit],
+        workspace,
+        {
+          env: {
+            GIT_OBJECT_DIRECTORY: tmpObjDir,
+            GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(repositoryPath, "objects"),
+          },
+        },
+      );
+      if (result.exitCode !== 0) return false;
+      const mergedTree = result.stdout.trim().split(/\r?\n/, 1)[0]?.trim();
+      return Boolean(mergedTree && mergedTree === targetTree);
+    } finally {
+      await fs.rm(tmpObjDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   create(threadId: string): Promise<ThreadWorktreeStatus> {
@@ -472,6 +514,8 @@ export class ThreadWorktreeService {
       status.merged = "unmerged";
       if (branchCommit && targetCommit) {
         if (await this.ancestor(workspacePath, branchCommit, targetCommit)) status.merged = "git";
+        else if (await this.contentMerged(workspacePath, record.repositoryPath, branchCommit, targetCommit))
+          status.merged = "content";
         else if (record.confirmedCommit === branchCommit && record.confirmedTargetCommit &&
           await this.ancestor(workspacePath, record.confirmedTargetCommit, targetCommit)) status.merged = "confirmed";
       }
@@ -479,6 +523,8 @@ export class ThreadWorktreeService {
       // Only delete the branch Mori created. A user's current branch is never owned by this record.
       if (ownedCommit && branchCommit && targetCommit &&
         !await this.ancestor(workspacePath, ownedCommit, targetCommit) &&
+        !(ownedCommit === branchCommit && status.merged === "content") &&
+        !(ownedCommit !== branchCommit && await this.contentMerged(workspacePath, record.repositoryPath, ownedCommit, targetCommit)) &&
         !(status.merged === "confirmed" && await this.ancestor(workspacePath, ownedCommit, branchCommit)))
         reasons.push(`Mori 创建的分支仍有未并入的提交：${record.branchName}`);
       if (entries.some(e => e.path !== path.resolve(record.worktreePath) && e.branch === `refs/heads/${record.branchName}`))
@@ -486,12 +532,16 @@ export class ThreadWorktreeService {
       status.canReattach = !status.error && Boolean(branchCommit) && !entry?.locked && record.state !== "removed" &&
         (status.exists ? location.mode === "needs_choice" : status.merged === "unmerged");
       status.canClean = reasons.length === 0 && record.state !== "removed";
+      status.canDiscardMissing = !status.exists && !status.error && !entry?.locked && record.state !== "removed" &&
+        !status.canClean && !status.canForget && Boolean(branchCommit || entry) &&
+        !entries.some(e => e.path !== path.resolve(record.worktreePath) && e.branch === `refs/heads/${record.branchName}`);
     } catch (error) {
       status.error = error instanceof Error ? error.message : String(error);
       reasons.push(status.error);
       status.canClean = false;
       status.canForceDelete = false;
       status.canReattach = false;
+      status.canDiscardMissing = false;
       record.error = status.error;
     }
     if (JSON.stringify(location) !== before) {
@@ -552,6 +602,48 @@ export class ThreadWorktreeService {
       delete status.record.error;
       status.record.updatedAt = new Date().toISOString();
       this.persistManaged({ mode: "needs_choice", worktree: status.record, contextResetPending: true });
+      return this.managedStatusInner(request.worktreeId);
+    });
+  }
+
+  /**
+   * Discard a missing (prunable) worktree's stale Git registration and Mori-owned branch
+   * after explicit user confirmation. Never deletes an existing checkout or a user-owned branch.
+   */
+  discardMissingManaged(request: ThreadWorktreeActionRequest): Promise<ThreadWorktreeStatus> {
+    return this.exclusiveThread(request.threadId, async () => {
+      await this.options.assertIdle?.(request.worktreeId);
+      const status = await this.checked(request, true);
+      const { location } = status;
+      const record = location.worktree;
+      if (status.exists || !status.canDiscardMissing) {
+        throw new Error("工作树目录仍存在或当前状态不支持放弃残留记录，请刷新后重试。");
+      }
+      if (
+        request.expectedBranchCommit !== undefined &&
+        request.expectedBranchCommit !== status.branchCommit
+      ) {
+        throw new Error("分支提交已变化，请刷新状态后重新确认。");
+      }
+      if (await this.present(record.worktreePath)) {
+        throw new Error("工作树目录已恢复存在，不能按缺失记录清理，请刷新后重试。");
+      }
+      const entries = await this.registrations(record.workspacePath);
+      if (entries.some((e) => e.path !== path.resolve(record.worktreePath) && e.branch === `refs/heads/${record.branchName}`)) {
+        throw new Error("记录中的分支已在其他工作树使用，不能删除。");
+      }
+      if (entries.some((e) => e.path === path.resolve(record.worktreePath))) {
+        await this.git(record.workspacePath, ["worktree", "remove", record.worktreePath]);
+      }
+      if (status.ownedBranchCommit) {
+        await this.git(record.workspacePath, [
+          "update-ref",
+          "-d",
+          `refs/heads/${record.branchName}`,
+          status.ownedBranchCommit,
+        ]);
+      }
+      this.markRemoved(location);
       return this.managedStatusInner(request.worktreeId);
     });
   }

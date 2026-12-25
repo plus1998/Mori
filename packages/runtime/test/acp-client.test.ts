@@ -56,9 +56,9 @@ const INIT_RESULT = {
   },
   authMethods: [
     {
-      id: "cursor_login",
-      name: "Cursor Login",
-      description: "Authenticate using existing Cursor login credentials.",
+      id: "grok_login",
+      name: "Grok Login",
+      description: "Authenticate using existing Grok login credentials.",
     },
   ],
 };
@@ -169,7 +169,7 @@ test("loadSession calls session/load with mcpServers when capability present", a
   const pending = client.loadSession({ sessionId: "sess-1", cwd: "/tmp/ws" });
   const sent = parseWrites(io.writes).at(-1)!;
   expect(sent.method).toBe(ACP_METHODS.sessionLoad);
-  // Measured: Cursor requires mcpServers: array on session/load
+  // Measured: Grok requires mcpServers: array on session/load
   expect(sent.params).toEqual({
     sessionId: "sess-1",
     cwd: "/tmp/ws",
