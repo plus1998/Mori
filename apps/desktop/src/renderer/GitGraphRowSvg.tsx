@@ -52,7 +52,7 @@ export const GitGraphRowSvg = memo(function GitGraphRowSvg({
             fill="none"
             stroke={curve.color}
             strokeWidth={curve.strokeWidth}
-            strokeLinecap="round"
+            strokeLinecap="butt"
           />
           {curve.arrowPoints ? <polygon points={curve.arrowPoints} fill={curve.color} /> : null}
         </g>
@@ -62,11 +62,11 @@ export const GitGraphRowSvg = memo(function GitGraphRowSvg({
         <circle
           cx={geo.dot.cx}
           cy={geo.dot.cy}
-          r={geo.dot.r + 2.6}
+          r={geo.dot.r + 2.4}
           fill="none"
           stroke={geo.dot.fill}
           strokeOpacity={0.38}
-          strokeWidth={1.6}
+          strokeWidth={1.5}
         />
       ) : null}
 
@@ -75,7 +75,7 @@ export const GitGraphRowSvg = memo(function GitGraphRowSvg({
         cy={geo.dot.cy}
         r={geo.dot.r}
         fill={geo.dot.fill}
-        stroke={geo.dot.stroke}
+        stroke={geo.dot.strokeWidth > 0 ? geo.dot.stroke : undefined}
         strokeWidth={geo.dot.strokeWidth}
       />
 

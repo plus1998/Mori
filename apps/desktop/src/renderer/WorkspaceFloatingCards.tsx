@@ -314,8 +314,9 @@ export function WorkspacePanelSection({
           </h3>
         )}
         {summary ? <span className="workspace-panel-section-summary">{summary}</span> : null}
-        {headerAction ? <div className="workspace-panel-section-action">{headerAction}</div> : null}
-        {collapsible ? (
+        {headerAction ? (
+          <div className="workspace-panel-section-action">{headerAction}</div>
+        ) : collapsible ? (
           <button
             type="button"
             className="workspace-panel-section-chevron-btn"
@@ -1532,23 +1533,21 @@ export function WorkspaceFloatingCards({
                 <>
                   <GitGraph size={14} aria-hidden />
                   <span className="floating-workspace-card-bubble-detail">{branchLabel}</span>
+                  <button
+                    type="button"
+                    className="git-graph-expand-btn"
+                    title={t("workspaceGit.expandGraph")}
+                    aria-label={t("workspaceGit.expandGraph")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setGitGraphModalState({ open: true });
+                    }}
+                  >
+                    <Maximize2 size={12.5} aria-hidden />
+                  </button>
                 </>
               }
               maxBodyHeight={300}
-              headerAction={
-                <button
-                  type="button"
-                  className="git-graph-expand-btn"
-                  title={t("workspaceGit.expandGraph")}
-                  aria-label={t("workspaceGit.expandGraph")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setGitGraphModalState({ open: true });
-                  }}
-                >
-                  <Maximize2 size={13} aria-hidden />
-                </button>
-              }
             >
               <WorkspaceGitCommitGraph
                 workspacePath={workspacePath}

@@ -105,9 +105,9 @@ test("templates, density metrics, extend", () => {
   expect(GIT_GRAPH_TEMPLATES.metro.colors.length).toBeGreaterThanOrEqual(8);
 
   expect(resolveGitGraphMetrics("metro", "compact")).toMatchObject({
-    rowHeight: 28,
-    laneSpacing: 13,
-    dotRadius: 3.75,
+    rowHeight: 26,
+    laneSpacing: 12,
+    dotRadius: 3.5,
     lineWidth: 2,
   });
   expect(resolveGitGraphMetrics("metro", "standard")).toMatchObject({
@@ -157,7 +157,7 @@ test("geometry: bezier paths, aligned totalLanes width, maxVisibleLanes clamping
 
   const clamped = buildGitGraphRowGeometry(layout.rows[2]!, cfg, 1, layout.maxLanes);
   expect(clamped.cx).toBe(cfg.paddingLeft);
-  expect(clamped.width).toBe(cfg.paddingLeft * 2);
+  expect(clamped.width).toBe(resolveGitGraphRailWidth(1, cfg));
 });
 
 test("geometry: blackarrow uses neutral lines and arrowPoints", () => {

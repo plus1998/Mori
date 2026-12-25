@@ -80,7 +80,7 @@ const DENSITY_METRICS: Record<
   GitGraphDensity,
   Pick<GitGraphTemplateConfig, "rowHeight" | "laneSpacing" | "dotRadius" | "lineWidth" | "paddingLeft" | "mergeDotInnerRadius">
 > = {
-  compact: { rowHeight: 28, laneSpacing: 13, dotRadius: 3.75, lineWidth: 2, paddingLeft: 12, mergeDotInnerRadius: 1.9 },
+  compact: { rowHeight: 26, laneSpacing: 12, dotRadius: 3.5, lineWidth: 2, paddingLeft: 8, mergeDotInnerRadius: 1.8 },
   standard: { rowHeight: 38, laneSpacing: 18, dotRadius: 5, lineWidth: 2.5, paddingLeft: 16, mergeDotInnerRadius: 2.5 },
   relaxed: { rowHeight: 48, laneSpacing: 22, dotRadius: 6, lineWidth: 3, paddingLeft: 20, mergeDotInnerRadius: 3 },
 };
@@ -381,7 +381,8 @@ export function resolveGitGraphRailWidth(
     maxVisibleLanes !== undefined && maxVisibleLanes > 0
       ? Math.min(maxVisibleLanes, safeLanes)
       : safeLanes;
-  return config.paddingLeft * 2 + (visibleLaneCount - 1) * config.laneSpacing;
+  const paddingRight = Math.max(6, Math.ceil(config.dotRadius + 3));
+  return config.paddingLeft + (visibleLaneCount - 1) * config.laneSpacing + paddingRight;
 }
 
 export function buildGitGraphRowGeometry(
@@ -471,8 +472,8 @@ export function buildGitGraphRowGeometry(
     cy,
     r: config.dotRadius,
     fill: config.colors[row.colorIndex % config.colors.length] ?? "#888888",
-    stroke: config.useNeutralLines ? "currentColor" : "var(--bg-elevated, #ffffff)",
-    strokeWidth: config.useNeutralLines ? 1.8 : 1.5,
+    stroke: config.useNeutralLines ? "currentColor" : "none",
+    strokeWidth: config.useNeutralLines ? 1.8 : 0,
     isHead: row.isHead,
     isMerge: row.isMergeCommit,
   };
