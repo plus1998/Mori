@@ -438,6 +438,10 @@ import {
 import { buildComposerGlobalRuntimeConfig } from "./composer-global-runtime-config";
 import { buildEffectiveComposerRuntimeConfig } from "./composer-runtime-config";
 import {
+  canOpenComposerScheduledMessage,
+  resolveComposerScheduledMessageEditor,
+} from "./composer-scheduled-message";
+import {
   composerRequiresOrchestration,
   composerShowsRouteConfig,
   isBuiltInOpenAiProvider,
@@ -14993,15 +14997,30 @@ function App() {
         thread.id === scheduledMessageEditor.threadId && isCodexAuthThread(thread),
       ));
   function openComposerScheduledMessage() {
-    if (!window.eco || !composerContextKey || (!activeThread && (!currentProjectPath || !composerRuntimeConfig))) return;
-    setScheduledMessageEditor({
-      threadId: activeThread?.id ?? `thr_${crypto.randomUUID()}`,
-      ...(!activeThread ? { newThread: {
-        workspacePath: currentProjectPath!,
-        executionProfile: { coreKind: composerCoreKind, runtimeConfig: structuredClone(composerRuntimeConfig!) },
-      } } : {}),
-      draft: { contextKey: composerContextKey, prompt: composerPromptRef.current, attachments: [...composerAttachmentsRef.current] },
+    const result = resolveComposerScheduledMessageEditor({
+      hasEcoBridge: Boolean(window.eco),
+      contextKey: composerContextKey,
+      activeThreadId: activeThread?.id,
+      projectPath: currentProjectPath,
+      coreKind: composerCoreKind,
+      isAntigravity: composerAntigravity,
+      antigravityAccountId: composerAntigravityAccountId,
+      grokModelSendIssue,
+      resolveRuntimeConfigForSend: resolveComposerRuntimeConfigForSend,
+      createThreadId: () => `thr_${crypto.randomUUID()}`,
+      draftPrompt: composerPromptRef.current,
+      draftAttachments: composerAttachmentsRef.current,
+      messages: {
+        missingAntigravityAccount: t("workspaceCards.antigravityAgents.sessionBlocker.noAccount"),
+        missingAcpConfig: t("scheduling.configRequired"),
+        missingRuntimeConfig: t("app.configureOrchestration"),
+      },
     });
+    if (!result.ok) {
+      if (result.error) setError(result.error);
+      return;
+    }
+    setScheduledMessageEditor(result.editor);
   }
   const composerCompact = !showLanding;
   useLayoutEffect(() => {
@@ -15293,6 +15312,7 @@ function App() {
       throw new Error(composerHarnessBlocked ?? target?.unavailableReason ?? t("composer.harness.unavailable"));
     }
     antigravitySwitchRequestRef.current += 1;
+    setScheduledMessageEditor(undefined);
     if (!activeThread) {
       setDraftAntigravityAccountId(target.acpAgentId === "antigravity" ? preparedComposerAntigravityAccount?.id : undefined);
       setNewThreadCoreKind(target.coreKind);
@@ -15748,7 +15768,12 @@ function App() {
                         onSelectMode={(mode) => void selectComposerSessionMode(mode)}
                         onPickImage={() => composerImageInputRef.current?.click()}
                         onAddScheduledMessage={
-                          window.eco && !composerAntigravity && composerContextKey && (activeThread || (currentProjectPath && composerRuntimeConfig))
+                          canOpenComposerScheduledMessage({
+                            hasEcoBridge: Boolean(window.eco),
+                            contextKey: composerContextKey,
+                            hasActiveThread: Boolean(activeThread),
+                            projectPath: currentProjectPath,
+                          })
                             ? openComposerScheduledMessage
                             : undefined
                         }
