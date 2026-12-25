@@ -129,6 +129,7 @@ import {
   Unplug,
   Volume2,
   Workflow,
+  Shield,
   X,
 } from "lucide-react";
 import {
@@ -497,6 +498,7 @@ import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import {
   LazyActivityLogView,
   LazyBrowserSettingsPanel,
+  LazyCloakBrowserSettingsPanel,
   LazyBrowserWebviewLayer,
   LazyCodexQuotaPoolDialog,
   LazyComposerQuotaSuggestion,
@@ -841,6 +843,7 @@ type SettingsSectionId =
   | "storage"
   | "worktrees"
   | "browser"
+  | "cloakbrowser"
   | "computerUse"
   | "imageGeneration"
   | "voice"
@@ -1506,7 +1509,19 @@ function App() {
     };
     openLinkedSection();
     window.addEventListener("hashchange", openLinkedSection);
-    return () => window.removeEventListener("hashchange", openLinkedSection);
+    const openSettingsEvent = (event: Event) => {
+      const section = (event as CustomEvent<{ section?: unknown }>).detail?.section;
+      if (section === "cloakbrowser") {
+        setSettingsSection("cloakbrowser");
+        setSettingsSearch("");
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("mori:open-settings-section", openSettingsEvent);
+    return () => {
+      window.removeEventListener("hashchange", openLinkedSection);
+      window.removeEventListener("mori:open-settings-section", openSettingsEvent);
+    };
   }, [openAboutMori]);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => readStoredAppTheme());
   const [localePreference, setLocalePreference] = useState<AppLocalePreference>(initialLocalePreference);
@@ -1724,6 +1739,12 @@ function App() {
             label: t("settings.browser"),
             icon: Globe,
             keywords: [t("settings.browser.agentIntegration"), "browser", "cdp", "agent-browser", "浏览器"],
+          },
+          {
+            id: "cloakbrowser",
+            label: "CloakBrowser",
+            icon: Shield,
+            keywords: ["cloakbrowser", "cloak", "fingerprint", "stealth", "指纹浏览器", "本地版", "授权版"],
           },
           {
             id: "computerUse",
@@ -17658,8 +17679,14 @@ function App() {
                 {settingsSection === "usage" && <LazyUsageSettingsPanel />}
 
                 {settingsSection === "browser" && (
-                  <LazyBrowserSettingsPanel settings={browserSettings} onSave={saveBrowserSettingsSnapshot} />
+                  <LazyBrowserSettingsPanel
+                    settings={browserSettings}
+                    onSave={saveBrowserSettingsSnapshot}
+                    onOpenCloakBrowserSettings={() => setSettingsSection("cloakbrowser")}
+                  />
                 )}
+
+                {settingsSection === "cloakbrowser" && <LazyCloakBrowserSettingsPanel />}
 
                 {settingsSection === "computerUse" &&
                   (() => {

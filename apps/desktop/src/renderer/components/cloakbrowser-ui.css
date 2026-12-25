@@ -216,7 +216,7 @@
 
 .cloakbrowser-account-build-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
   margin: 0;
 }
@@ -224,6 +224,31 @@
 .cloakbrowser-account-build-tabs .models-settings-tab {
   justify-content: center;
   white-space: nowrap;
+}
+
+.cloakbrowser-effective-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cloakbrowser-dialog-footer {
+  justify-content: space-between;
+}
+
+.cloakbrowser-footer-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.cloakbrowser-path-code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
 }
 
 .cloakbrowser-version-alert {
