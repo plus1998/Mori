@@ -897,4 +897,152 @@ describe("CloakBrowserRuntime", () => {
 
     await runtime.closeAccount("codex", "oa_1");
   });
+
+  test("supports per-account local/licensed build selection without silent fallback", async () => {
+    const userDataDir = await makeTempDir("mori-cloak-builds-ud-");
+    const homeDir = await makeTempDir("mori-cloak-builds-home-");
+    const localBin = path.join(homeDir, "local-chromium");
+    const cacheDir = path.join(homeDir, ".cloakbrowser", "chromium-159.0.8154.58.4");
+    const licensedBin = path.join(cacheDir, "chrome");
+    await fsp.writeFile(localBin, "local");
+    await fsp.mkdir(cacheDir, { recursive: true });
+    await fsp.writeFile(licensedBin, "licensed");
+
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "linux",
+      arch: "x64",
+      secretCodec: testCodec,
+      probeBinary: async (bin) => ({
+        ok: true,
+        version: bin === localBin ? "145.0.7632.109" : "159.0.8154.58.4",
+      }),
+    });
+
+    await manager.setCustomBinaryPath(localBin);
+    const status = await manager.getStatus(true);
+    // Both builds are reported even when customBinaryPath is configured.
+    expect(status.localBuild).toMatchObject({ phase: "installed", source: "custom", version: "145.0.7632.109" });
+    expect(status.licensedBuild).toMatchObject({ phase: "installed", source: "cache", version: "159.0.8154.58.4" });
+
+    // Local build does not require or send a license key.
+    await manager.setAccountEngine("codex", "acc_local", "cloakbrowser");
+    await manager.setAccountBuild("codex", "acc_local", "local");
+    await manager.setAccountLicenseKey("codex", "acc_local", "cb_unused_for_local");
+    expect(await manager.resolveBinaryForAccount("codex", "acc_local")).toMatchObject({
+      build: "local",
+      binaryPath: localBin,
+      version: "145.0.7632.109",
+      licenseKey: undefined,
+    });
+
+    // Licensed build requires a key and ignores customBinaryPath.
+    await manager.setAccountBuild("codex", "acc_licensed", "licensed");
+    await expect(manager.resolveBinaryForAccount("codex", "acc_licensed")).rejects.toThrow("密钥");
+    await manager.setGlobalLicenseKey("cb_global_licensed");
+    expect(await manager.resolveBinaryForAccount("codex", "acc_licensed")).toMatchObject({
+      build: "licensed",
+      binaryPath: licensedBin,
+      version: "159.0.8154.58.4",
+      licenseKey: "cb_global_licensed",
+    });
+
+    // Removing customBinaryPath makes explicit "local" fail instead of falling back to licensed.
+    await manager.setCustomBinaryPath(undefined);
+    await expect(manager.resolveBinaryForAccount("codex", "acc_local")).rejects.toThrow("本地路径");
+
+    // Restoring customBinaryPath preserves per-account build choice across reads.
+    await manager.setCustomBinaryPath(localBin);
+    expect(manager.getAccountPreferences()["codex:acc_local"]?.build).toBe("local");
+    expect(manager.getAccountPreferences()["codex:acc_licensed"]?.build).toBe("licensed");
+  });
+
+  test("blocks cross-major profile launches and allows explicit backupAndResetProfile", async () => {
+    const userDataDir = await makeTempDir("mori-cloak-ver-ud-");
+    const homeDir = await makeTempDir("mori-cloak-ver-home-");
+    const localBin = path.join(homeDir, "local-chromium");
+    const cacheDir = path.join(homeDir, ".cloakbrowser", "chromium-159.0.8154.58.4");
+    const licensedBin = path.join(cacheDir, "chrome");
+    await fsp.writeFile(localBin, "local");
+    await fsp.mkdir(cacheDir, { recursive: true });
+    await fsp.writeFile(licensedBin, "licensed");
+
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "linux",
+      arch: "x64",
+      secretCodec: testCodec,
+      probeBinary: async (bin) => ({
+        ok: true,
+        version: bin === localBin ? "145.0.7632.109" : "159.0.8154.58.4",
+      }),
+    });
+    await manager.setCustomBinaryPath(localBin);
+    await manager.setGlobalLicenseKey("cb_key");
+    await manager.setAccountBuild("codex", "acc_1", "licensed");
+
+    const spawned: string[] = [];
+    const fakeSpawn = ((cmd: string) => {
+      spawned.push(cmd);
+      const child = new EventEmitter() as EventEmitter & {
+        stderr: PassThrough;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        kill: () => boolean;
+      };
+      child.stderr = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.kill = () => {
+        child.exitCode = 0;
+        queueMicrotask(() => child.emit("exit", 0, null));
+        return true;
+      };
+      queueMicrotask(() => {
+        child.stderr.write("DevTools listening on ws://127.0.0.1:43111/devtools/browser/fake\n");
+      });
+      return child;
+    }) as unknown as typeof import("node:child_process").spawn;
+
+    const runtime = new CloakBrowserRuntime({
+      userDataDir,
+      manager,
+      spawnProcess: fakeSpawn,
+    });
+    const ctx = { provider: "codex" as const, accountId: "acc_1", accountName: "Codex 1", proxyMode: "direct" };
+
+    // Seed an existing Chromium 145 profile.
+    const profileDir = runtime.profileDirFor("codex", "acc_1");
+    await fsp.mkdir(path.join(profileDir, "Default"), { recursive: true });
+    await fsp.writeFile(
+      path.join(profileDir, "Default", "Preferences"),
+      JSON.stringify({ extensions: { last_chrome_version: "145.0.7632.109" } }),
+    );
+    await fsp.writeFile(path.join(profileDir, "Default", "Cookies"), "dummy");
+
+    // Upgrade 145 -> 159 is blocked.
+    await expect(runtime.openHeaded(ctx, "https://chatgpt.com/")).rejects.toThrow("145");
+    expect(spawned).toHaveLength(0);
+
+    // Downgrade 159 -> 145 is blocked too.
+    await fsp.writeFile(
+      path.join(profileDir, "Default", "Preferences"),
+      JSON.stringify({ extensions: { last_chrome_version: "159.0.8154.58" } }),
+    );
+    await manager.setAccountBuild("codex", "acc_1", "local");
+    await expect(runtime.openHeaded(ctx, "https://chatgpt.com/")).rejects.toThrow("159");
+    expect(spawned).toHaveLength(0);
+
+    // Explicit backup & reset moves the old profile aside and permits launching v145 cleanly.
+    const reset = await runtime.backupAndResetProfile("codex", "acc_1");
+    expect(reset.backupPath).toBeTruthy();
+    expect(fs.existsSync(profileDir)).toBe(false);
+    expect(fs.existsSync(reset.backupPath!)).toBe(true);
+
+    await runtime.openHeaded(ctx, "https://chatgpt.com/");
+    expect(spawned).toEqual([localBin]);
+    await runtime.closeAccount("codex", "acc_1");
+  });
 });

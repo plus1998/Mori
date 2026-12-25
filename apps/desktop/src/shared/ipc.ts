@@ -511,6 +511,9 @@ export const IPC_CHANNELS = {
   accountWebBrowserGetPreferences: "account-web-browser:get-preferences",
   accountWebBrowserSetPreference: "account-web-browser:set-preference",
   accountWebBrowserSetAccountLicenseKey: "account-web-browser:set-account-license-key",
+  accountWebBrowserSetAccountBuild: "account-web-browser:set-account-build",
+  accountWebBrowserGetProfileVersion: "account-web-browser:get-profile-version",
+  accountWebBrowserBackupAndResetProfile: "account-web-browser:backup-and-reset-profile",
   computerUseSettingsGet: "computer-use-settings:get",
   computerUseSettingsSave: "computer-use-settings:save",
   computerUseDoctor: "computer-use:doctor",
@@ -1899,15 +1902,22 @@ export type {
   AccountWebBrowserPreference,
   AccountWebBrowserPreferencesMap,
   CloakBrowserActiveWindow,
+  CloakBrowserBuildSelection,
+  CloakBrowserBuildStatus,
   CloakBrowserInstallPhase,
   CloakBrowserInstallProgress,
+  CloakBrowserProfileVersionInfo,
   CloakBrowserStatus,
 } from "./cloakbrowser";
 export {
   ACCOUNT_WEB_BROWSER_ENGINES,
+  CLOAKBROWSER_BUILD_SELECTIONS,
   accountWebBrowserPreferenceKey,
   isAccountWebBrowserEngine,
+  isCloakBrowserBuildSelection,
   maskLicenseKey,
+  parseChromiumMajorVersion,
+  resolveEffectiveCloakBuild,
 } from "./cloakbrowser";
 export type { BrowserAgentPresenceEvent } from "./browser-agent-presence";
 export { BROWSER_AGENT_PRESENCE_IDLE_MS } from "./browser-agent-presence";

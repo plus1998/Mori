@@ -843,6 +843,7 @@ import {
   type AccountWebBrowserEngine,
   type CloakBrowserStatus,
   isAccountWebBrowserEngine,
+  isCloakBrowserBuildSelection,
 } from "../shared/cloakbrowser";
 import { isAccountBrowserProvider, type AccountBrowserProvider } from "../shared/ipc";
 import { CodexImageService } from "./codex-image-service";
@@ -13445,6 +13446,57 @@ async function registerIpcHandlers(): Promise<void> {
         throw new Error("账号 CloakBrowser 密钥参数无效。");
       }
       return cloakManager.setAccountLicenseKey(provider, accountId, licenseKey);
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.accountWebBrowserSetAccountBuild,
+    async (_event, provider: unknown, accountId: unknown, build: unknown) => {
+      if (
+        !isAccountBrowserProvider(provider) ||
+        typeof accountId !== "string" ||
+        !accountId.trim() ||
+        !isCloakBrowserBuildSelection(build)
+      ) {
+        throw new Error("账号 CloakBrowser 版本参数无效。");
+      }
+      return cloakManager.setAccountBuild(provider, accountId, build);
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.accountWebBrowserGetProfileVersion,
+    async (_event, provider: unknown, accountId: unknown) => {
+      if (
+        !isAccountBrowserProvider(provider) ||
+        typeof accountId !== "string" ||
+        !accountId.trim()
+      ) {
+        throw new Error("账号参数无效。");
+      }
+      return cloakRuntime.readProfileVersionInfo(provider, accountId);
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.accountWebBrowserBackupAndResetProfile,
+    async (_event, provider: unknown, accountId: unknown) => {
+      if (
+        !isAccountBrowserProvider(provider) ||
+        typeof accountId !== "string" ||
+        !accountId.trim()
+      ) {
+        throw new Error("账号参数无效。");
+      }
+      if (provider === "codex" && codexCloakLogins.has(accountId)) {
+        throw new Error("请先完成登录或关闭授权窗口。");
+      }
+      const result = await cloakRuntime.backupAndResetProfile(provider, accountId);
+      if (provider === "codex") {
+        requireAccountAssistant().closeAccount(accountId);
+        const svc = await getOpenAIAccountService();
+        if ((await codexBrowserEngine(accountId)) === "cloakbrowser") {
+          svc.saveWebAuth(accountId, undefined);
+        }
+      }
+      return result;
     },
   );
   const grokExternalLogins = new Map<string, {

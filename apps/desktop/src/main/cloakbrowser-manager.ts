@@ -12,11 +12,14 @@ import {
   type AccountWebBrowserPreference,
   type AccountWebBrowserPreferencesMap,
   type CloakBrowserActiveWindow,
+  type CloakBrowserBuildSelection,
+  type CloakBrowserBuildStatus,
   type CloakBrowserInstallProgress,
   type CloakBrowserPlatformTag,
   type CloakBrowserStatus,
   accountWebBrowserPreferenceKey,
   isAccountWebBrowserEngine,
+  isCloakBrowserBuildSelection,
   maskLicenseKey,
 } from "../shared/cloakbrowser";
 import type { AccountBrowserProvider } from "../shared/ipc";
@@ -43,6 +46,7 @@ interface ManagedManifest {
 
 interface StoredAccountEntry {
   engine: AccountWebBrowserEngine;
+  build?: CloakBrowserBuildSelection;
   encryptedLicenseKey?: string;
   licenseKeyPreview?: string;
 }
@@ -456,8 +460,12 @@ export class CloakBrowserManager {
         for (const [key, value] of Object.entries(parsed.accounts)) {
           if (!value || typeof value !== "object") continue;
           const engine = isAccountWebBrowserEngine(value.engine) ? value.engine : "builtin";
+          const build = isCloakBrowserBuildSelection(value.build) && value.build !== "default"
+            ? value.build
+            : undefined;
           accounts[key] = {
             engine,
+            ...(build ? { build } : {}),
             ...(typeof value.encryptedLicenseKey === "string" ? { encryptedLicenseKey: value.encryptedLicenseKey } : {}),
             ...(typeof value.licenseKeyPreview === "string" ? { licenseKeyPreview: value.licenseKeyPreview } : {}),
           };
@@ -513,17 +521,18 @@ export class CloakBrowserManager {
     await fsp.rename(tmp, this.manifestFilePath);
   }
 
-  private async findCandidates(config: StoredConfig): Promise<ResolvedBinaryCandidate[]> {
-    const candidates: ResolvedBinaryCandidate[] = [];
-
+  private findLocalCandidate(config: StoredConfig): ResolvedBinaryCandidate | undefined {
     const custom = config.customBinaryPath || process.env.CLOAKBROWSER_BINARY_PATH?.trim();
-    if (custom) {
-      const extension = path.extname(custom);
-      const binaryPath = this.platform === "darwin" && extension.toLowerCase() === ".app"
-        ? path.join(custom, "Contents", "MacOS", path.basename(custom, extension))
-        : custom;
-      return [{ binaryPath, source: "custom" }];
-    }
+    if (!custom) return undefined;
+    const extension = path.extname(custom);
+    const binaryPath = this.platform === "darwin" && extension.toLowerCase() === ".app"
+      ? path.join(custom, "Contents", "MacOS", path.basename(custom, extension))
+      : custom;
+    return { binaryPath, source: "custom" };
+  }
+
+  private async findLicensedCandidates(): Promise<ResolvedBinaryCandidate[]> {
+    const candidates: ResolvedBinaryCandidate[] = [];
 
     const manifest = this.readManifestSync();
     if (manifest) {
@@ -559,6 +568,96 @@ export class CloakBrowserManager {
     }
 
     return candidates;
+  }
+
+  private async probeCandidates(candidates: readonly ResolvedBinaryCandidate[]): Promise<CloakBrowserBuildStatus> {
+    let brokenCandidate: { candidate: ResolvedBinaryCandidate; reason?: string } | undefined;
+    for (const candidate of candidates) {
+      const verified = await this.verifyBinaryCached(candidate.binaryPath);
+      if (verified.ok) {
+        return {
+          phase: "installed",
+          binaryPath: candidate.binaryPath,
+          source: candidate.source,
+          ...(verified.version ?? candidate.manifestVersion
+            ? { version: verified.version ?? candidate.manifestVersion }
+            : {}),
+        };
+      }
+      brokenCandidate ??= { candidate, ...(verified.reason ? { reason: verified.reason } : {}) };
+    }
+    if (brokenCandidate) {
+      return {
+        phase: "broken",
+        binaryPath: brokenCandidate.candidate.binaryPath,
+        source: brokenCandidate.candidate.source,
+        error: brokenCandidate.reason ?? "CloakBrowser 安装文件已损坏，请重新安装。",
+      };
+    }
+    return { phase: "not_installed" };
+  }
+
+  async resolveBinaryForAccount(
+    provider: AccountBrowserProvider,
+    accountId: string,
+  ): Promise<{
+    build: "local" | "licensed";
+    binaryPath: string;
+    source: "custom" | "managed" | "cache";
+    version?: string | undefined;
+    licenseKey: string | undefined;
+  }> {
+    const config = this.readConfigSync();
+    const selection = this.getAccountBuild(provider, accountId);
+    const localCandidate = this.findLocalCandidate(config);
+    const effectiveBuild: "local" | "licensed" =
+      selection === "local" || selection === "licensed"
+        ? selection
+        : localCandidate
+          ? "local"
+          : "licensed";
+
+    if (effectiveBuild === "local") {
+      if (!localCandidate) {
+        throw new Error("该账号已指定使用 CloakBrowser 本地版，但尚未配置本地路径。");
+      }
+      const status = await this.probeCandidates([localCandidate]);
+      if (status.phase !== "installed" || !status.binaryPath) {
+        throw new Error(status.error ?? "CloakBrowser 本地版不可用，请检查自定义路径。");
+      }
+      // Explicit "local" is keyless and must not share the licensed seat queue.
+      // "default" preserves legacy behavior for users pointing customBinaryPath at a Pro build.
+      const licenseKey = selection === "default"
+        ? this.resolveAccountLicenseKey(provider, accountId)
+        : undefined;
+      return {
+        build: "local",
+        binaryPath: status.binaryPath,
+        source: "custom",
+        ...(status.version ? { version: status.version } : {}),
+        licenseKey,
+      };
+    }
+
+    if (this.activeInstallPhase) {
+      throw new Error("CloakBrowser 正在安装中，请等待安装完成后再打开。");
+    }
+    const candidates = await this.findLicensedCandidates();
+    const status = await this.probeCandidates(candidates);
+    if (status.phase !== "installed" || !status.binaryPath || !status.source || status.source === "custom") {
+      throw new Error(status.error ?? "CloakBrowser 授权版尚未安装，请先在设置中下载安装。");
+    }
+    const licenseKey = this.resolveAccountLicenseKey(provider, accountId);
+    if (!licenseKey) {
+      throw new Error("尚未配置 CloakBrowser 密钥，请先填写全局密钥或该账号专属密钥。");
+    }
+    return {
+      build: "licensed",
+      binaryPath: status.binaryPath,
+      source: status.source,
+      ...(status.version ? { version: status.version } : {}),
+      licenseKey,
+    };
   }
 
   private async verifyBinaryCached(binaryPath: string): Promise<{ ok: boolean; version?: string; reason?: string }> {
@@ -606,44 +705,55 @@ export class CloakBrowserManager {
       activeWindows,
     };
 
+    const localCandidate = this.findLocalCandidate(config);
+    const localBuild: CloakBrowserBuildStatus = localCandidate
+      ? await this.probeCandidates([localCandidate])
+      : { phase: "not_installed" };
+    const licensedBuild: CloakBrowserBuildStatus = this.activeInstallPhase
+      ? { phase: this.activeInstallPhase }
+      : await this.probeCandidates(await this.findLicensedCandidates());
+
     if (this.activeInstallPhase) {
       return {
         ...base,
         phase: this.activeInstallPhase,
+        localBuild,
+        licensedBuild,
         ...(this.activeProgress ? { progress: this.activeProgress } : {}),
       };
     }
 
-    const candidates = await this.findCandidates(config);
-    let brokenCandidate: { candidate: ResolvedBinaryCandidate; reason?: string } | undefined;
-    for (const candidate of candidates) {
-      const verified = await this.verifyBinaryCached(candidate.binaryPath);
-      if (verified.ok) {
-        return {
-          ...base,
-          phase: "installed",
-          binaryPath: candidate.binaryPath,
-          source: candidate.source,
-          version: verified.version ?? candidate.manifestVersion,
-          ...(this.lastInstallError ? { error: this.lastInstallError } : {}),
-        };
-      }
-      brokenCandidate ??= { candidate, ...(verified.reason ? { reason: verified.reason } : {}) };
+    const primary = localCandidate ? localBuild : licensedBuild;
+    if (primary.phase === "installed") {
+      return {
+        ...base,
+        phase: "installed",
+        binaryPath: primary.binaryPath,
+        source: primary.source,
+        version: primary.version,
+        localBuild,
+        licensedBuild,
+        ...(this.lastInstallError ? { error: this.lastInstallError } : {}),
+      };
     }
 
-    if (brokenCandidate) {
+    if (primary.phase === "broken") {
       return {
         ...base,
         phase: "broken",
-        binaryPath: brokenCandidate.candidate.binaryPath,
-        source: brokenCandidate.candidate.source,
-        error: this.lastInstallError ?? brokenCandidate.reason ?? "CloakBrowser 安装文件已损坏，请重新安装。",
+        binaryPath: primary.binaryPath,
+        source: primary.source,
+        localBuild,
+        licensedBuild,
+        error: this.lastInstallError ?? primary.error ?? "CloakBrowser 安装文件已损坏，请重新安装。",
       };
     }
 
     return {
       ...base,
       phase: "not_installed",
+      localBuild,
+      licensedBuild,
       ...(this.lastInstallError ? { error: this.lastInstallError } : {}),
     };
   }
@@ -959,15 +1069,20 @@ export class CloakBrowserManager {
     return this.resolveGlobalLicenseKey();
   }
 
+  private toPreference(entry: StoredAccountEntry | undefined): AccountWebBrowserPreference {
+    return {
+      engine: entry?.engine ?? "builtin",
+      ...(entry?.build ? { build: entry.build } : {}),
+      hasCustomLicenseKey: Boolean(entry?.encryptedLicenseKey),
+      ...(entry?.licenseKeyPreview ? { customLicenseKeyPreview: entry.licenseKeyPreview } : {}),
+    };
+  }
+
   getAccountPreferences(): AccountWebBrowserPreferencesMap {
     const config = this.readConfigSync();
     const result: AccountWebBrowserPreferencesMap = {};
     for (const [key, entry] of Object.entries(config.accounts)) {
-      result[key] = {
-        engine: entry.engine,
-        hasCustomLicenseKey: Boolean(entry.encryptedLicenseKey),
-        ...(entry.licenseKeyPreview ? { customLicenseKeyPreview: entry.licenseKeyPreview } : {}),
-      };
+      result[key] = this.toPreference(entry);
     }
     return result;
   }
@@ -976,6 +1091,12 @@ export class CloakBrowserManager {
     const config = this.readConfigSync();
     const key = accountWebBrowserPreferenceKey(provider, accountId);
     return config.accounts[key]?.engine ?? "builtin";
+  }
+
+  getAccountBuild(provider: AccountBrowserProvider, accountId: string): CloakBrowserBuildSelection {
+    const config = this.readConfigSync();
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    return config.accounts[key]?.build ?? "default";
   }
 
   async setAccountEngine(
@@ -992,11 +1113,26 @@ export class CloakBrowserManager {
     };
     config.accounts[key] = next;
     await this.writeConfig(config);
-    return {
-      engine: next.engine,
-      hasCustomLicenseKey: Boolean(next.encryptedLicenseKey),
-      ...(next.licenseKeyPreview ? { customLicenseKeyPreview: next.licenseKeyPreview } : {}),
+    return this.toPreference(next);
+  }
+
+  async setAccountBuild(
+    provider: AccountBrowserProvider,
+    accountId: string,
+    build: CloakBrowserBuildSelection,
+  ): Promise<AccountWebBrowserPreference> {
+    const config = this.readConfigSync();
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    const prev = config.accounts[key] ?? { engine: "builtin" as AccountWebBrowserEngine };
+    const next: StoredAccountEntry = {
+      engine: prev.engine,
+      ...(build !== "default" ? { build } : {}),
+      ...(prev.encryptedLicenseKey ? { encryptedLicenseKey: prev.encryptedLicenseKey } : {}),
+      ...(prev.licenseKeyPreview ? { licenseKeyPreview: prev.licenseKeyPreview } : {}),
     };
+    config.accounts[key] = next;
+    await this.writeConfig(config);
+    return this.toPreference(next);
   }
 
   async setAccountLicenseKey(
@@ -1008,18 +1144,17 @@ export class CloakBrowserManager {
     const key = accountWebBrowserPreferenceKey(provider, accountId);
     const prev = config.accounts[key] ?? { engine: "builtin" as AccountWebBrowserEngine };
     const trimmed = licenseKey.trim();
-    const next: StoredAccountEntry = { engine: prev.engine };
+    const next: StoredAccountEntry = {
+      engine: prev.engine,
+      ...(prev.build ? { build: prev.build } : {}),
+    };
     if (trimmed) {
       next.encryptedLicenseKey = this.deps.secretCodec.encrypt(trimmed);
       next.licenseKeyPreview = maskLicenseKey(trimmed);
     }
     config.accounts[key] = next;
     await this.writeConfig(config);
-    return {
-      engine: next.engine,
-      hasCustomLicenseKey: Boolean(next.encryptedLicenseKey),
-      ...(next.licenseKeyPreview ? { customLicenseKeyPreview: next.licenseKeyPreview } : {}),
-    };
+    return this.toPreference(next);
   }
 
   async removeAccountPreference(provider: AccountBrowserProvider, accountId: string): Promise<void> {

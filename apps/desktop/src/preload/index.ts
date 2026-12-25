@@ -1621,6 +1621,25 @@ const api = {
   ): Promise<import("../shared/ipc").AccountWebBrowserPreference> {
     return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserSetAccountLicenseKey, provider, accountId, licenseKey);
   },
+  setAccountCloakBrowserBuild(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+    build: import("../shared/ipc").CloakBrowserBuildSelection,
+  ): Promise<import("../shared/ipc").AccountWebBrowserPreference> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserSetAccountBuild, provider, accountId, build);
+  },
+  getAccountCloakBrowserProfileVersion(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+  ): Promise<import("../shared/ipc").CloakBrowserProfileVersionInfo> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserGetProfileVersion, provider, accountId);
+  },
+  backupAndResetAccountCloakBrowserProfile(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+  ): Promise<{ backupPath?: string | undefined }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserBackupAndResetProfile, provider, accountId);
+  },
   getComputerUseSettings(): Promise<import("../shared/computer-use").ComputerUseSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.computerUseSettingsGet);
   },

@@ -3,8 +3,11 @@ import {
   type AccountWebBrowserEngine,
   type AccountWebBrowserPreference,
   type AccountWebBrowserPreferencesMap,
+  type CloakBrowserBuildSelection,
+  type CloakBrowserBuildStatus,
   type CloakBrowserStatus,
   accountWebBrowserPreferenceKey,
+  resolveEffectiveCloakBuild,
 } from "../shared/cloakbrowser";
 import type { AccountBrowserProvider } from "../shared/ipc";
 
@@ -99,14 +102,39 @@ export function getAccountCloakPreference(
   );
 }
 
+export function getAccountBuildStatus(
+  status: CloakBrowserStatus | null,
+  preferences: AccountWebBrowserPreferencesMap,
+  provider: AccountBrowserProvider,
+  accountId: string,
+): {
+  selection: CloakBrowserBuildSelection;
+  effectiveBuild: "local" | "licensed";
+  buildStatus: CloakBrowserBuildStatus | undefined;
+} {
+  const pref = getAccountCloakPreference(preferences, provider, accountId);
+  const selection = pref.build ?? "default";
+  const effectiveBuild = resolveEffectiveCloakBuild(selection, status);
+  const buildStatus = effectiveBuild === "local" ? status?.localBuild : status?.licensedBuild;
+  return { selection, effectiveBuild, buildStatus };
+}
+
 export function isCloakBrowserReadyForAccount(
   status: CloakBrowserStatus | null,
   preferences: AccountWebBrowserPreferencesMap,
   provider: AccountBrowserProvider,
   accountId: string,
 ): boolean {
-  if (!status || status.phase !== "installed") return false;
+  if (!status) return false;
   const pref = getAccountCloakPreference(preferences, provider, accountId);
+  const effective = resolveEffectiveCloakBuild(pref.build, status);
+  const buildStatus = effective === "local" ? status.localBuild : status.licensedBuild;
+  if (buildStatus) {
+    if (buildStatus.phase !== "installed") return false;
+    if (effective === "local") return true;
+    return status.hasGlobalLicenseKey || pref.hasCustomLicenseKey;
+  }
+  if (status.phase !== "installed") return false;
   return status.source === "custom" || status.hasGlobalLicenseKey || pref.hasCustomLicenseKey;
 }
 
