@@ -7,6 +7,7 @@ import type { UpstreamProxyCallBilling } from "./upstream-proxy-log";
 import {
   type AntigravityApiRatesLookup,
   type CodexApiRatesLookup,
+  type GrokApiRatesLookup,
   resolveSingleUsageBillingArtifacts,
   type UsageBillingPricingLookup,
 } from "./usage-billing-artifacts";
@@ -42,6 +43,8 @@ export interface SingleUsageBillingRequest {
   providerId?: string;
   /** Aggregate usage has no individual request sizes for long-context tier selection. */
   codexUsageIsAggregate?: boolean;
+  /** Aggregate Grok turn usage (`modelCalls !== 1`) must use base rates instead of 200K+ tiers. */
+  grokUsageIsAggregate?: boolean;
   apiCompat?: UpstreamApiCompat;
   /** Gateway-measured time to first upstream response chunk (ms), new-api TTFT. */
   ttftMs?: number;
@@ -61,6 +64,7 @@ export interface ResolveSingleUsageBillingOrchestrationInput {
   lookupPricing: UsageBillingPricingLookup;
   lookupCodexApiRates?: CodexApiRatesLookup;
   lookupAntigravityApiRates?: AntigravityApiRatesLookup;
+  lookupGrokApiRates?: GrokApiRatesLookup;
   codexPlannerModelId?: string;
 }
 
@@ -101,6 +105,8 @@ export async function resolveSingleUsageBillingOrchestration(
     lookupPricing: input.lookupPricing,
     ...(input.lookupCodexApiRates && { lookupCodexApiRates: input.lookupCodexApiRates }),
     ...(input.lookupAntigravityApiRates && { lookupAntigravityApiRates: input.lookupAntigravityApiRates }),
+    ...(input.lookupGrokApiRates && { lookupGrokApiRates: input.lookupGrokApiRates }),
+    ...(request.grokUsageIsAggregate !== undefined && { grokUsageIsAggregate: request.grokUsageIsAggregate }),
     ...(input.codexPlannerModelId && { codexPlannerModelId: input.codexPlannerModelId }),
     ...(request.source && { source: request.source }),
     ...(request.observedAt !== undefined && { observedAt: request.observedAt }),

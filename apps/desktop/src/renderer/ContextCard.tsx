@@ -235,10 +235,12 @@ function SubagentContextRow({
 
 function ContextRoleBody({
   role,
+  occupancyUnknown = false,
   detailsOpen,
   agentDisplayNames,
 }: {
   role: ThreadRoleContextSnapshot;
+  occupancyUnknown?: boolean;
   detailsOpen: boolean;
   agentDisplayNames?: RuntimeAgentDisplayNames;
 }) {
@@ -251,21 +253,27 @@ function ContextRoleBody({
   const detailed = hasDetailedBreakdown(role);
   const roleLabel = formatRuntimeRoleModelLabel(role.role, role.modelId, agentDisplayNames);
 
-  const tone = occupancyTone(role.occupancyPct);
+  const tone = occupancyUnknown ? "ok" : occupancyTone(role.occupancyPct);
 
   return (
     <div className="context-card-role-body context-card-role-body-main">
       <div className="context-card-hero">
         <div className={`context-card-hero-figure context-card-hero-figure-${tone}`}>
-          <span className="context-card-hero-num">{role.occupancyPct}</span>
-          <span className="context-card-hero-sign">%</span>
+          {occupancyUnknown ? (
+            <span className="context-card-hero-num">—</span>
+          ) : (
+            <>
+              <span className="context-card-hero-num">{role.occupancyPct}</span>
+              <span className="context-card-hero-sign">%</span>
+            </>
+          )}
         </div>
         <div className="context-card-hero-copy">
-          <span className={`context-card-hero-status ${pctClass(role.occupancyPct)}`}>
-            {formatOccupancyStatus(role.occupancyPct)}
+          <span className={occupancyUnknown ? "context-card-hero-status context-card-pct" : `context-card-hero-status ${pctClass(role.occupancyPct)}`}>
+            {occupancyUnknown ? t("context.status.windowLimit") : formatOccupancyStatus(role.occupancyPct)}
           </span>
           <span className="context-card-tokens">
-            ~{formatContextK(occupied)} / {formatContextK(limit)}
+            {occupancyUnknown ? `— / ${formatContextK(limit)}` : `~${formatContextK(occupied)} / ${formatContextK(limit)}`}
           </span>
           <span className="context-card-main-model">{roleLabel}</span>
         </div>
@@ -274,14 +282,18 @@ function ContextRoleBody({
       <div
         className="context-card-bar"
         role="img"
-        aria-label={t("context.usageAria", {
-          agent: roleLabel,
-          percent: role.occupancyPct,
-          occupied: formatContextK(occupied),
-          limit: formatContextK(limit),
-        })}
+        aria-label={
+          occupancyUnknown
+            ? t("context.windowOnlyAria", { agent: roleLabel, limit: formatContextK(limit) })
+            : t("context.usageAria", {
+                agent: roleLabel,
+                percent: role.occupancyPct,
+                occupied: formatContextK(occupied),
+                limit: formatContextK(limit),
+              })
+        }
       >
-        {occupied > 0 ? (
+        {!occupancyUnknown && occupied > 0 ? (
           <span className="context-card-bar-occupied" style={{ flexGrow: occupied }}>
             {visibleSegments.map((segment) => (
               <span
@@ -301,8 +313,16 @@ function ContextRoleBody({
             ) : null}
           </span>
         ) : null}
-        {freeTokens > 0 ? <span className="context-card-bar-free" style={{ flexGrow: freeTokens }} /> : null}
+        {(occupancyUnknown ? limit : freeTokens) > 0 ? (
+          <span className="context-card-bar-free" style={{ flexGrow: occupancyUnknown ? limit : freeTokens }} />
+        ) : null}
       </div>
+
+      {occupancyUnknown ? (
+        <p className="context-card-footnote">
+          {t("context.windowOnlyFootnote")}
+        </p>
+      ) : null}
 
       {detailed && detailsOpen ? (
         <ul className="context-card-breakdown">
@@ -443,6 +463,7 @@ export function ContextCard({
       <section className="context-card-main" aria-label={t("context.mainAgent")}>
         <ContextRoleBody
           role={planner}
+          occupancyUnknown={context.occupancyUnknown === true}
           detailsOpen={plannerDetailsOpen}
           {...(agentDisplayNames && { agentDisplayNames })}
         />

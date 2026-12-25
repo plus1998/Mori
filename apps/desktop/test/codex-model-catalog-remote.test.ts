@@ -214,15 +214,17 @@ describe("CodexRemoteModelCatalogService", () => {
       now: () => 1000,
     });
     const before = await service.refresh();
+    const updatedModelsJson = MODELS_JSON.replaceAll("272000", "400000").replace(
+      "gpt-6.1-sol",
+      "gpt-6.2-new",
+    );
     for (const failedSource of [CODEX_MODELS_JSON_URL, OPENAI_API_PRICING_URL]) {
       const failing = new CodexRemoteModelCatalogService({
         cachePath,
         now: () => 2000,
         fetchImpl: (async (input) =>
           new Response(
-            String(input) === OPENAI_API_PRICING_URL
-              ? PRICING_MARKDOWN
-              : MODELS_JSON.replaceAll("272000", "400000"),
+            String(input) === OPENAI_API_PRICING_URL ? PRICING_MARKDOWN : updatedModelsJson,
             { status: String(input) === failedSource ? 503 : 200 },
           )) as typeof fetch,
       });
@@ -252,11 +254,50 @@ describe("CodexRemoteModelCatalogService", () => {
         new Response(
           String(input) === OPENAI_API_PRICING_URL
             ? "<html>denied</html>"
-            : MODELS_JSON.replaceAll("272000", "400000"),
+            : MODELS_JSON.replace("gpt-6.1-sol", "gpt-6.2-new"),
         )) as typeof fetch,
     });
     await expect(broken.refresh()).rejects.toThrow(/官方 API/);
     expect(await broken.listModels()).toEqual(before);
+  });
+
+  test("refreshing models skips pricing fetch when no new model appears and refetches once a new model is added", async () => {
+    const cachePath = await tempCachePath();
+    let modelsBody = MODELS_JSON;
+    const calls: string[] = [];
+    const service = new CodexRemoteModelCatalogService({
+      cachePath,
+      fetchImpl: (async (input) => {
+        const url = String(input);
+        calls.push(url);
+        return new Response(url === OPENAI_API_PRICING_URL ? PRICING_MARKDOWN : modelsBody);
+      }) as typeof fetch,
+      now: () => 1000,
+    });
+
+    await service.refresh();
+    expect(calls.filter((u) => u === OPENAI_API_PRICING_URL)).toHaveLength(1);
+
+    // Same model set: only models.json is fetched; pricing URL is skipped.
+    modelsBody = MODELS_JSON.replace("Flagship.", "Updated description.");
+    await service.refresh();
+    expect(calls.filter((u) => u === CODEX_MODELS_JSON_URL)).toHaveLength(2);
+    expect(calls.filter((u) => u === OPENAI_API_PRICING_URL)).toHaveLength(1);
+
+    // New model appears: pricing URL is fetched once, then skipped again on the next refresh.
+    const withNewModel = JSON.parse(MODELS_JSON) as { models: unknown[] };
+    withNewModel.models.push({
+      slug: "gpt-6.9-preview",
+      display_name: "GPT-6.9-Preview",
+      visibility: "list",
+    });
+    modelsBody = JSON.stringify(withNewModel);
+    await service.refresh();
+    expect(calls.filter((u) => u === OPENAI_API_PRICING_URL)).toHaveLength(2);
+
+    await service.refresh();
+    expect(calls.filter((u) => u === CODEX_MODELS_JSON_URL)).toHaveLength(4);
+    expect(calls.filter((u) => u === OPENAI_API_PRICING_URL)).toHaveLength(2);
   });
 
   test("v1 caches keep their models without inventing prices or fetching on migration", async () => {

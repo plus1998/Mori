@@ -9,6 +9,7 @@ import {
   fetchCachedGrokQuota,
   getCachedGrokQuota,
   resolveEffectiveGrokQuotaResult,
+  setCachedGrokQuota,
   subscribeCachedGrokQuota,
 } from "./quota-pool";
 
@@ -121,10 +122,18 @@ export function GrokQuotaControl({
   useEffect(() => {
     setResult(resolveEffectiveGrokQuotaResult(getCachedGrokQuota(accountId), initialQuota));
     setThrowError(undefined);
-    return subscribeCachedGrokQuota(() => {
+    const unsubscribeCache = subscribeCachedGrokQuota(() => {
       setResult(resolveEffectiveGrokQuotaResult(getCachedGrokQuota(accountId), initialQuota));
       setThrowError(undefined);
     });
+    const unsubscribePush = window.eco?.onGrokQuotaChanged?.((event) => {
+      if (event.accountId !== accountId) return;
+      setCachedGrokQuota(accountId, { ok: true, quota: event.quota });
+    });
+    return () => {
+      unsubscribeCache();
+      unsubscribePush?.();
+    };
   }, [accountId, initialQuota]);
 
   const refresh = useCallback(async () => {

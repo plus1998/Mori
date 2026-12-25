@@ -56,6 +56,7 @@
     "./acp-host-ui-features": "./src/acp-host-ui-features.ts",
     "./acp-provider-exhaustion": "./src/acp-provider-exhaustion.ts",
     "./grok-agent-models": "./src/grok-agent-models.ts",
+    "./grok-usage": "./src/grok-usage.ts",
     "./models-dev-limits": "./src/models-dev-limits.ts",
     "./models-dev-pricing": "./src/models-dev-pricing.ts",
     "./subagent-availability": "./src/subagent-availability.ts",

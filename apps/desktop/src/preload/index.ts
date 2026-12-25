@@ -818,6 +818,16 @@ const api = {
   queryGrokAccountQuota(id: string, reason: "manual" | "dispatch" = "manual"): Promise<GrokAccountQuotaResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.grokAccountQueryQuota, id, reason);
   },
+  onGrokQuotaChanged(
+    callback: (event: { accountId: string; quota: import("../shared/ipc").GrokAccountQuota }) => void,
+  ): () => void {
+    const listener = (
+      _event: unknown,
+      payload: { accountId: string; quota: import("../shared/ipc").GrokAccountQuota },
+    ) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.grokQuotaChanged, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.grokQuotaChanged, listener);
+  },
   openGrokAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.grokAccountOpenWeb, id, engine);
   },

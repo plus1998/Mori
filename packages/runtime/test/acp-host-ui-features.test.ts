@@ -6,10 +6,10 @@ import {
   resolveAcpHostUiFeatures,
 } from "../src/acp-host-ui-features.js";
 
-test("grok hides context usage and billing", () => {
+test("grok shows context usage and billing", () => {
   expect(resolveAcpHostUiFeatures({ coreKind: "acp", acpAgentId: "grok" })).toEqual({
-    contextUsage: "hide",
-    billing: "hide",
+    contextUsage: "show",
+    billing: "show",
   });
 });
 

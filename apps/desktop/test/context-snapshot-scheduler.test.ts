@@ -3,6 +3,32 @@ import { ContextSnapshotScheduler } from "../src/main/context-snapshot-scheduler
 import type { ContextMonitorSnapshot, ContextWindowMonitor } from "../src/main/context-window-monitor";
 import type { ThreadContextSnapshot } from "../src/shared/ipc";
 
+test("preserves the Grok context window limit with occupancyUnknown across updates and restore", () => {
+  const emitted: ThreadContextSnapshot[] = [];
+  const monitor = {} as ContextWindowMonitor;
+  const scheduler = new ContextSnapshotScheduler({
+    monitor,
+    emitContext: (_threadId, snapshot) => emitted.push(snapshot),
+  });
+  scheduler.applyGrokContextWindow("grok-1", 256_000, "grok-4.7");
+  scheduler.applyGrokContextWindow("grok-1", 256_000, "grok-4.7");
+  expect(emitted).toHaveLength(1);
+  const latest = emitted[0]!;
+  expect(latest).toMatchObject({
+    source: "grok",
+    occupancyUnknown: true,
+    occupied: 0,
+    limit: 256_000,
+    occupancyPct: 0,
+    limitsResolved: true,
+    modelId: "grok-4.7",
+  });
+  const restored = new ContextSnapshotScheduler({ monitor, emitContext: () => {} });
+  restored.restoreSnapshot("grok-1", latest);
+  restored.emitLiveFromMonitor("grok-1");
+  expect(restored.getDisplaySnapshot("grok-1")).toEqual(latest);
+});
+
 test("preserves the native Antigravity window across updates and restore", () => {
   const emitted: ThreadContextSnapshot[] = [];
   const monitor = {} as ContextWindowMonitor;

@@ -17,6 +17,7 @@ import {
   killTrackedGrokAcpProcesses,
 } from "@eco/runtime";
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
+import { isGrokQuotaExhaustedError } from "@eco/runtime/grok-usage";
 import { definedProps, isCompactCommand } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
 import { buildEcoAgentBrowserPromptAppend } from "../shared/browser";
@@ -161,6 +162,17 @@ export interface AcpRuntimeOrchestrationDeps {
   onAntigravityQuotaExhausted?: (input: {
     accountId: string;
     loginGeneration?: string;
+    reason: string;
+  }) => Promise<void> | void;
+  /** Called once a Grok ACP turn finishes so Mori can sync persisted `usage.json` and proactively refresh quota. */
+  onGrokTurnFinished?: (input: {
+    threadId: string;
+    accountId: string;
+    externalSessionId?: string;
+  }) => Promise<void> | void;
+  /** Proactive quota refresh when a live Grok ACP turn hits a rate-limit / usage-limit error. */
+  onGrokQuotaExhausted?: (input: {
+    accountId: string;
     reason: string;
   }) => Promise<void> | void;
   /** Emits context.compaction.started/completed/failed for manual Antigravity `/compact` runs. */
@@ -540,6 +552,18 @@ export async function startAcpThreadRunWithDriver(
           ...(loginGeneration ? { loginGeneration } : {}),
         });
       }
+      if (acpAgentId === "grok" && accountId && (observedTurnProgress || attemptResult.ok)) {
+        const session = deps.getThreadCoreSession(input.thread.id);
+        const externalSessionId =
+          session?.coreKind === "acp" && session.externalSessionId.trim()
+            ? session.externalSessionId.trim()
+            : undefined;
+        deps.onGrokTurnFinished?.({
+          threadId: input.thread.id,
+          accountId,
+          ...(externalSessionId ? { externalSessionId } : {}),
+        });
+      }
       return attemptResult;
     };
 
@@ -641,6 +665,16 @@ export async function startAcpThreadRunWithDriver(
       }
       deps.updateThread(input.thread.id, { status: "failed", message: result.reason });
       return;
+    }
+    if (
+      acpAgentId === "grok" &&
+      !result.ok &&
+      !isRequestAttemptAborted(result) &&
+      isGrokQuotaExhaustedError(result.reason)
+    ) {
+      if (accountId) {
+        await deps.onGrokQuotaExhausted?.({ accountId, reason: result.reason });
+      }
     }
     const hasPendingPlan = deps.hasStoredPendingPlan(input.thread.id);
     const decision = resolveAcpThreadRunDecision({ mode, result, hasPendingPlan });

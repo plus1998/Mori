@@ -67,6 +67,12 @@ export type AntigravityApiRatesLookup = (
   observedAt: number,
 ) => Promise<ModelCostRates | null>;
 
+export type GrokApiRatesLookup = (
+  modelId: string,
+  usage: ParsedUsage,
+  isAggregate: boolean,
+) => Promise<ModelCostRates | null>;
+
 export interface UsageBillingContextUpdate {
   role: RuntimeAgentRole;
   modelId: string;
@@ -99,6 +105,8 @@ export interface ResolveSingleUsageBillingArtifactsInput {
   lookupPricing: UsageBillingPricingLookup;
   lookupCodexApiRates?: CodexApiRatesLookup;
   lookupAntigravityApiRates?: AntigravityApiRatesLookup;
+  lookupGrokApiRates?: GrokApiRatesLookup;
+  grokUsageIsAggregate?: boolean;
   codexPlannerModelId?: string;
   source?: BillingUsageSource;
   observedAt?: number;
@@ -155,7 +163,8 @@ export async function resolveSingleUsageBillingArtifacts(
     billingRole = input.routeRole ? input.role : (usageRoute?.role ?? input.role);
   }
 
-  const actualLookup = source !== "antigravity" && usageRoute
+  const skipRoutePricing = source === "antigravity" || source === "grok";
+  const actualLookup = !skipRoutePricing && usageRoute
     ? await input.lookupPricing(
         usageRoute.provider.authMethod === "chatgpt_subscription"
           ? { ...usageRoute, modelId: resolvedModelId ?? usageRoute.modelId }
@@ -164,7 +173,7 @@ export async function resolveSingleUsageBillingArtifacts(
         source !== "proxy",
       )
     : null;
-  const plannerLookup = source !== "antigravity" && plannerRoute
+  const plannerLookup = !skipRoutePricing && plannerRoute
     ? await input.lookupPricing(plannerRoute, input.usage, source !== "proxy")
     : null;
   let actualRates = resolveUsageRates(actualLookup, usageRoute);
@@ -191,6 +200,18 @@ export async function resolveSingleUsageBillingArtifacts(
             resolvedModelId,
             input.usage,
             input.observedAt ?? Date.now(),
+          )
+        : null;
+    plannerRates = actualRates;
+  }
+  if (source === "grok") {
+    resolvedModelId = input.modelId;
+    actualRates =
+      resolvedModelId && input.lookupGrokApiRates
+        ? await input.lookupGrokApiRates(
+            resolvedModelId,
+            input.usage,
+            input.grokUsageIsAggregate === true,
           )
         : null;
     plannerRates = actualRates;

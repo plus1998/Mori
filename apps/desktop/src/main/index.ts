@@ -1371,6 +1371,8 @@ import {
 import { GrokOAuthCredentials, renewGrokOAuthToken } from "./grok-oauth-credentials";
 import { type AccountProxyRoute, GrokAccountProxy } from "./grok-account-proxy";
 import { queryGrokCliAccountQuota } from "./grok-account-quota";
+import { GrokPricingCache } from "./grok-pricing-cache";
+import { parseGrokSessionUsageJson } from "@eco/runtime/grok-usage";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
 import {
@@ -2050,6 +2052,14 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
       const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
       if (cliResult.ok) {
         grokApiKeyStore.saveQuota(id, cliResult.quota);
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (!window.isDestroyed()) {
+            window.webContents.send(IPC_CHANNELS.grokQuotaChanged, {
+              accountId: id,
+              quota: cliResult.quota,
+            });
+          }
+        }
         desktopEventCenter.publish({
           kind: "grok-quota.changed",
           payload: { accountId: id },
@@ -2408,6 +2418,7 @@ const sdkStreamBridge = new SdkStreamActivityBridge();
 let sdkStreamActivityIngestion: SdkStreamActivityIngestion;
 let threadRunEventLivePersister: ReturnType<typeof createThreadRunEventLivePersister>;
 let pricingCache: ModelsDevPricingCache;
+let grokPricingCache: GrokPricingCache;
 let pricingCatalogReady: Promise<void> = Promise.resolve();
 let codexModelCatalogService: CodexRemoteModelCatalogService | undefined;
 let chatGptModelCatalogService: ChatGptModelCatalogService | undefined;
@@ -4687,6 +4698,13 @@ app
       cachePath: path.join(app.getPath("userData"), "models-dev-pricing.json"),
       // Chromium net stack honors OS system proxy (Clash / PAC / etc.); Node fetch does not.
       fetchImpl: net.fetch.bind(net) as typeof fetch,
+    });
+    grokPricingCache = new GrokPricingCache({
+      cachePath: path.join(app.getPath("userData"), "grok-api-pricing.json"),
+      fetchImpl: net.fetch.bind(net) as typeof fetch,
+    });
+    void grokPricingCache.ensureLoaded().catch((error) => {
+      process.stderr.write(`[eco] grok official pricing cache unavailable: ${errorMessage(error)}\n`);
     });
     pricingCatalogReady = pricingCache.getCatalog().then(() => {
       const loadError = pricingCache.getLastLoadError();
@@ -9335,7 +9353,11 @@ async function registerIpcHandlers(): Promise<void> {
     const catalogs = await Promise.all(credentials.map(async credential =>
       listGrokAcpModels({ env: await grokCredentialEnv(credential) }),
     ));
-    return intersectGrokAcpModelLists(catalogs);
+    const models = intersectGrokAcpModelLists(catalogs);
+    if (models.length > 0) {
+      void grokPricingCache.syncForModels(models.map((model) => model.id)).catch(() => {});
+    }
+    return models;
   });
   registerDesktopCommand(IPC_CHANNELS.grokApiKeysList, () => grokApiKeyStore.list());
   registerDesktopCommand(IPC_CHANNELS.grokApiKeySave, async (payload: unknown) => {
@@ -19003,8 +19025,26 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
             return;
           }
           if (event.type === "context.usage.updated") {
-            const { used, size } = event.payload as { used: number; size: number };
-            contextScheduler.applyAntigravityContextUsage(threadId, used, size);
+            const payload = event.payload as {
+              source?: unknown;
+              used?: unknown;
+              size?: unknown;
+              limit?: unknown;
+              modelId?: unknown;
+            };
+            if (payload.source === "grok") {
+              if (typeof payload.limit === "number" && Number.isSafeInteger(payload.limit) && payload.limit > 0) {
+                contextScheduler.applyGrokContextWindow(
+                  threadId,
+                  payload.limit,
+                  typeof payload.modelId === "string" ? payload.modelId : undefined,
+                );
+              }
+              return;
+            }
+            if (typeof payload.used === "number" && typeof payload.size === "number") {
+              contextScheduler.applyAntigravityContextUsage(threadId, payload.used, payload.size);
+            }
             return;
           }
           if (event.type === "available_commands.updated" && isRecord(event.payload) && Array.isArray(event.payload.commands)) {
@@ -19082,6 +19122,23 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     },
     onAntigravityQuotaExhausted: ({ accountId, loginGeneration }) =>
       antigravityAccounts.invalidateQuotaAfterExhaustion(accountId, loginGeneration),
+    onGrokTurnFinished: ({ threadId, accountId, externalSessionId }) => {
+      if (externalSessionId) {
+        void syncGrokSessionUsage(threadId, accountId, externalSessionId).catch((error) => {
+          logEcoDiag("grok-usage.sync-failed", { threadId: shortThreadId(threadId), accountId, error: errorMessage(error) });
+        });
+      }
+      const account = grokApiKeyStore.list().find((item) => item.id === accountId);
+      if (account?.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt > 0) {
+        void queryGrokQuota(accountId, "manual").catch(() => {});
+      }
+    },
+    onGrokQuotaExhausted: ({ accountId }) => {
+      const account = grokApiKeyStore.list().find((item) => item.id === accountId);
+      if (account?.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt > 0) {
+        void queryGrokQuota(accountId, "manual").catch(() => {});
+      }
+    },
     onContextCompactionStatus: (threadId, input) => emitContextCompactionStatus(threadId, input),
     resolveAcpGrokProxy: (threadId, accountId) =>
       grokCredentialRoute(accountId ? grokApiKeyStore.credentialForAccount(accountId) : grokApiKeyStore.credentialForThread(threadId)),
@@ -19460,6 +19517,69 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
       return apiKey ? { settings, apiKey } : { settings };
     },
   };
+}
+
+async function syncGrokSessionUsage(
+  threadId: string,
+  accountId: string,
+  externalSessionId: string,
+): Promise<void> {
+  if (!externalSessionId.trim() || /[/\\]/.test(externalSessionId) || externalSessionId.includes("..")) {
+    return;
+  }
+  const usagePath = path.join(
+    resolveGrokAccountHome(app.getPath("userData"), accountId),
+    "agent-host",
+    "sessions",
+    externalSessionId,
+    "usage.json",
+  );
+  let rawText: string;
+  try {
+    rawText = await fs.readFile(usagePath, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawText);
+  } catch {
+    return;
+  }
+  const sessionUsage = parseGrokSessionUsageJson(parsedJson);
+  if (!sessionUsage || sessionUsage.turns.length === 0) return;
+  const observedModelIds = sessionUsage.turns.flatMap((turn) => turn.models.map((model) => model.modelId));
+  void grokPricingCache.syncForModels(observedModelIds).catch(() => {});
+  const runAttemptId = agentLifecycle.usageRunAttemptId(threadId);
+  const plannerAgentId = agentLifecycle.usagePlannerAgentId(threadId);
+  for (const turn of sessionUsage.turns) {
+    const turnKey = turn.turnId ?? `turn-${turn.turnNumber}`;
+    const observedAt = turn.endedAt ? Date.parse(turn.endedAt) : Date.now();
+    const validObservedAt = Number.isFinite(observedAt) ? observedAt : Date.now();
+    for (const model of turn.models) {
+      const sourceEventId = `grok:${sessionUsage.sessionId}:${turnKey}:${model.modelId}`;
+      usageLedgerCoordinator.trackUsageUpdate(
+        threadId,
+        processUsageBilling({
+          threadId,
+          role: "main",
+          source: "grok",
+          usage: model.usage,
+          observedAt: validObservedAt,
+          updateContext: false,
+          sourceEventId,
+          requestKey: sourceEventId,
+          modelId: model.modelId,
+          grokUsageIsAggregate: model.modelCalls !== 1,
+          ...(runAttemptId && { runAttemptId }),
+          ...(plannerAgentId && { plannerAgentId }),
+        }).then(() => undefined, (error) => {
+          process.stderr.write(`[eco] Grok usage billing failed: ${errorMessage(error)}\n`);
+        }),
+      );
+    }
+  }
 }
 
 function onAntigravityUsageRecordedEvent(threadId: string, event: AgentEventLike): void {
@@ -26695,10 +26815,11 @@ async function processUsageBilling(
   boundClaudeRoutes?: readonly RuntimeRoute[],
 ): Promise<UpstreamProxyCallBilling | null> {
   const isAntigravity = input.source === "antigravity";
-  const billingRuntime = isAntigravity || boundClaudeRoutes
-    ? { runtimeRoutes: boundClaudeRoutes ?? [], lookupPricing: lookupUsageBillingPricing }
+  const skipProviderPricing = isAntigravity || input.source === "grok";
+  const billingRuntime = skipProviderPricing || boundClaudeRoutes
+    ? { runtimeRoutes: boundClaudeRoutes ?? [], lookupPricing: input.source === "grok" ? async () => null : lookupUsageBillingPricing }
     : await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
-  const accountPlanner = isAntigravity ? undefined : resolveRoleRoutesForThread(input.threadId).find(
+  const accountPlanner = skipProviderPricing ? undefined : resolveRoleRoutesForThread(input.threadId).find(
     (route) => route.role === "main" && isBuiltInCodexCatalogProvider(route.providerId),
   );
 
@@ -26710,6 +26831,8 @@ async function processUsageBilling(
       getCodexModelCatalogService().resolveApiRates(modelId, usage, input.codexUsageIsAggregate),
     lookupAntigravityApiRates: (modelId, usage, observedAt) =>
       antigravityAccounts.resolveApiRates(modelId, usage, observedAt),
+    lookupGrokApiRates: (modelId, usage, isAggregate) =>
+      grokPricingCache.resolveApiRates(modelId, usage, isAggregate),
     ...(accountPlanner && { codexPlannerModelId: accountPlanner.modelId }),
   });
   if (!resolved) {

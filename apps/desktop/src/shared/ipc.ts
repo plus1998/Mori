@@ -140,6 +140,7 @@ export const IPC_CHANNELS = {
   grokApiKeysList: "grok-api-keys:list",
   grokQuotaSnapshot: "grok:quota-snapshot",
   grokAccountQueryQuota: "grok-account:query-quota",
+  grokQuotaChanged: "grok:quota-changed",
   grokAccountOpenWeb: "grok-account:open-web",
   accountBrowserClearCache: "account-browser:clear-cache",
   antigravityAccountsList: "antigravity:accounts-list",
@@ -3229,7 +3230,9 @@ export interface ThreadContextInstanceSnapshot {
 }
 
 export interface ThreadContextSnapshot {
-  source?: "antigravity";
+  source?: "antigravity" | "grok";
+  /** True when only the context window limit is known and live occupancy is unavailable. */
+  occupancyUnknown?: boolean;
   /** Context is unavailable; render this error instead of a window or percentage. */
   error?: string;
   occupied: number;
@@ -3267,7 +3270,7 @@ export interface ThreadModelUsageEntry {
   costBasis?: "list" | "managed" | "unknown";
 }
 
-export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi" | "antigravity";
+export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi" | "antigravity" | "grok";
 
 export interface TokenCostBreakdown {
   inputUsd: number;

@@ -57,6 +57,7 @@ import type {
 } from "./acp-types.js";
 import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import type { AcpAgentId } from "./core-runtime.js";
+import { parseGrokModelContextLimit } from "./grok-usage.js";
 import { spawnManagedProcess } from "./managed-process.js";
 import { ECO_MCP_HUB_MCP_SERVER } from "./mori-mcp-hub-tool.js";
 
@@ -697,12 +698,31 @@ export class AcpAgentDriver {
         }
       }
 
+      let grokContextLimitModelId: string | undefined;
       if (requestedModel && input.acpAgentId === "grok") {
         try {
           const wireModelId = resolveAcpWireModelId(requestedModel, availableModels);
           await connection.client.setModel({ sessionId, modelId: wireModelId });
+          grokContextLimitModelId = wireModelId;
         } catch (error) {
           throw acpStageError("session/set_model", error);
+        }
+      }
+      if (input.acpAgentId === "grok") {
+        const windowInfo = parseGrokModelContextLimit(connection.sessionConfig, grokContextLimitModelId);
+        if (windowInfo) {
+          yield createAgentEvent({
+            id: `${input.threadId}:acp:${sessionRunId}:context-window`,
+            threadId: input.threadId,
+            agentId: sessionRunId,
+            role: "main",
+            type: "context.usage.updated",
+            payload: {
+              source: "grok",
+              limit: windowInfo.limit,
+              ...(windowInfo.modelId ? { modelId: windowInfo.modelId } : {}),
+            },
+          });
         }
       }
       if (input.acpAgentId === "antigravity") {

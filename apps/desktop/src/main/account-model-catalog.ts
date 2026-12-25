@@ -32,6 +32,8 @@ interface AccountModelCatalogDocument {
   manual: CodexCatalogModelView[];
   pricing: Record<string, CodexApiPricing>;
   pricingFetchedAt?: number;
+  pricingLastError?: string;
+  knownModelIds?: string[];
   accountModels?: Record<string, CachedAccountModelList>;
 }
 
@@ -324,15 +326,27 @@ export class AccountModelCatalogService {
       const pricing = parseOpenAiApiPricing(pricingMarkdown);
       const fetchedAt = this.now();
       await this.serializePersist(async () => {
+        const knownSet = collectKnownModelIds(document);
+        for (const id of Object.keys(pricing)) knownSet.add(id);
         const refreshed: AccountModelCatalogDocument = {
           ...document,
           pricing,
           pricingFetchedAt: fetchedAt,
+          knownModelIds: [...knownSet],
         };
+        delete refreshed.pricingLastError;
         await this.persist(refreshed);
         Object.assign(document, refreshed);
+        delete document.pricingLastError;
       });
       return structuredClone(document.pricing);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.serializePersist(async () => {
+        document.pricingLastError = message;
+        await this.persist(document);
+      });
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -342,18 +356,33 @@ export class AccountModelCatalogService {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs);
+    let attemptingPricing = false;
     try {
       const read = async (url: string, accept: string, label: string) => {
         const response = await fetchImpl(url, { headers: { accept }, signal: controller.signal });
         if (!response.ok) throw new Error(`${label}获取失败：HTTP ${response.status}`);
         return response.text();
       };
-      const [remote, pricingMarkdown] = await Promise.all([
-        this.options.fetchModels(controller.signal, accountId),
-        read(this.pricingSourceUrl, "text/markdown", "官方 API 价格"),
-      ]);
-      const pricing = parseOpenAiApiPricing(pricingMarkdown);
+      const remote = await this.options.fetchModels(controller.signal, accountId);
+      const knownSet = collectKnownModelIds(document);
+      const hasNewModel = remote.some((model) => !knownSet.has(model.modelId));
+      const hasUnpricedModel = remote.some((model) => !document.pricing[model.modelId]);
+      const needsPricingFetch =
+        document.pricingFetchedAt === undefined ||
+        Object.keys(document.pricing).length === 0 ||
+        hasNewModel ||
+        (document.pricingLastError !== undefined && hasUnpricedModel);
+
+      let pricing = document.pricing;
+      let pricingFetchedAt = document.pricingFetchedAt;
       const fetchedAt = this.now();
+      if (needsPricingFetch) {
+        attemptingPricing = true;
+        const pricingMarkdown = await read(this.pricingSourceUrl, "text/markdown", "官方 API 价格");
+        pricing = parseOpenAiApiPricing(pricingMarkdown);
+        pricingFetchedAt = fetchedAt;
+      }
+
       let contextChanged = false;
       await this.serializePersist(async () => {
         const windows = (models: readonly CodexCatalogModelView[]) =>
@@ -365,18 +394,25 @@ export class AccountModelCatalogService {
               [accountId]: { models: remote, fetchedAt },
             }
           : document.accountModels;
+        for (const model of remote) knownSet.add(model.modelId);
+        if (needsPricingFetch) {
+          for (const id of Object.keys(pricing)) knownSet.add(id);
+        }
         const refreshed: AccountModelCatalogDocument = {
           ...document,
           remote,
           pricing,
           fetchedAt,
-          pricingFetchedAt: fetchedAt,
+          knownModelIds: [...knownSet],
+          ...(pricingFetchedAt !== undefined ? { pricingFetchedAt } : {}),
           ...(accountModels ? { accountModels } : {}),
         };
         delete refreshed.lastError;
+        if (needsPricingFetch) delete refreshed.pricingLastError;
         await this.persist(refreshed);
         Object.assign(document, refreshed);
         delete document.lastError;
+        if (needsPricingFetch) delete document.pricingLastError;
       });
       if (contextChanged) this.options.onContextWindowsChanged?.();
     } catch (error) {
@@ -384,6 +420,7 @@ export class AccountModelCatalogService {
       const message = error instanceof Error ? error.message : String(error);
       await this.serializePersist(async () => {
         document.lastError = message;
+        if (attemptingPricing) document.pricingLastError = message;
         await this.persist(document);
       });
       throw error;
@@ -439,6 +476,25 @@ function selectAccountModels(
   return combined;
 }
 
+function collectKnownModelIds(document: AccountModelCatalogDocument): Set<string> {
+  const known = new Set<string>();
+  for (const id of document.knownModelIds ?? []) {
+    if (id.trim()) known.add(id.trim());
+  }
+  for (const model of document.remote) {
+    if (model.modelId.trim()) known.add(model.modelId.trim());
+  }
+  for (const id of Object.keys(document.pricing)) {
+    if (id.trim()) known.add(id.trim());
+  }
+  for (const entry of Object.values(document.accountModels ?? {})) {
+    for (const model of entry.models) {
+      if (model.modelId.trim()) known.add(model.modelId.trim());
+    }
+  }
+  return known;
+}
+
 function normalizeCachedDocument(value: unknown, sourceUrl: string): AccountModelCatalogDocument {
   const document: AccountModelCatalogDocument = {
     version: ACCOUNT_MODEL_CATALOG_DOCUMENT_VERSION,
@@ -462,6 +518,18 @@ function normalizeCachedDocument(value: unknown, sourceUrl: string): AccountMode
   }
   const lastError = readTrimmedString(value.lastError);
   if (lastError) document.lastError = lastError;
+  const pricingLastError = readTrimmedString(value.pricingLastError);
+  if (pricingLastError) document.pricingLastError = pricingLastError;
+  if (Array.isArray(value.knownModelIds)) {
+    document.knownModelIds = [
+      ...new Set(
+        value.knownModelIds
+          .filter((id): id is string => typeof id === "string")
+          .map((id) => id.trim())
+          .filter(Boolean),
+      ),
+    ];
+  }
   if (Array.isArray(value.remote)) {
     document.remote = value.remote
       .filter(isRecord)

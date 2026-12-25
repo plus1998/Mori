@@ -1,6 +1,6 @@
 import type { ThreadRunProjectionRequestSpan } from "./conversation-v2-projection";
 
-export type RequestSpanLedgerUsageSource = "sdk" | "proxy" | "codex" | "pi" | "antigravity";
+export type RequestSpanLedgerUsageSource = "sdk" | "proxy" | "codex" | "pi" | "antigravity" | "grok";
 
 export interface RequestSpanLedgerUsageRow {
   outputTokens: number;
