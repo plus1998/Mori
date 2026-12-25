@@ -129,7 +129,6 @@ import {
   Unplug,
   Volume2,
   Workflow,
-  Shield,
   X,
 } from "lucide-react";
 import {
@@ -498,7 +497,6 @@ import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import {
   LazyActivityLogView,
   LazyBrowserSettingsPanel,
-  LazyCloakBrowserSettingsPanel,
   LazyBrowserWebviewLayer,
   LazyCodexQuotaPoolDialog,
   LazyComposerQuotaSuggestion,
@@ -846,7 +844,6 @@ type SettingsSectionId =
   | "storage"
   | "worktrees"
   | "browser"
-  | "cloakbrowser"
   | "computerUse"
   | "imageGeneration"
   | "voice"
@@ -1487,6 +1484,7 @@ function App() {
     requestId: number;
   }>();
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("preferences");
+  const [cloakBrowserFocusNonce, setCloakBrowserFocusNonce] = useState(0);
   const [voiceSettingsTab, setVoiceSettingsTab] = useState<VoiceSettingsTab>("input");
   const multiAgents = useMultiAgentsSnapshot();
   const multiAgentsSubThreadIds = useMemo(
@@ -1523,11 +1521,16 @@ function App() {
     openLinkedSection();
     window.addEventListener("hashchange", openLinkedSection);
     const openSettingsEvent = (event: Event) => {
-      const section = (event as CustomEvent<{ section?: unknown }>).detail?.section;
-      if (section === "cloakbrowser") {
-        setSettingsSection("cloakbrowser");
+      const detail = (event as CustomEvent<{ section?: unknown; anchor?: unknown }>).detail;
+      const section = detail?.section;
+      const anchor = detail?.anchor;
+      if (section === "browser" || section === "cloakbrowser") {
+        setSettingsSection("browser");
         setSettingsSearch("");
         setSettingsOpen(true);
+        if (section === "cloakbrowser" || anchor === "cloakbrowser") {
+          setCloakBrowserFocusNonce((count) => count + 1);
+        }
       }
     };
     window.addEventListener("mori:open-settings-section", openSettingsEvent);
@@ -1751,13 +1754,20 @@ function App() {
             id: "browser",
             label: t("settings.browser"),
             icon: Globe,
-            keywords: [t("settings.browser.agentIntegration"), "browser", "cdp", "agent-browser", "浏览器"],
-          },
-          {
-            id: "cloakbrowser",
-            label: "CloakBrowser",
-            icon: Shield,
-            keywords: ["cloakbrowser", "cloak", "fingerprint", "stealth", "指纹浏览器", "本地版", "授权版"],
+            keywords: [
+              t("settings.browser.agentIntegration"),
+              "browser",
+              "cdp",
+              "agent-browser",
+              "浏览器",
+              "cloakbrowser",
+              "cloak",
+              "fingerprint",
+              "stealth",
+              "指纹浏览器",
+              "本地版",
+              "授权版",
+            ],
           },
           {
             id: "computerUse",
@@ -17724,11 +17734,9 @@ function App() {
                   <LazyBrowserSettingsPanel
                     settings={browserSettings}
                     onSave={saveBrowserSettingsSnapshot}
-                    onOpenCloakBrowserSettings={() => setSettingsSection("cloakbrowser")}
+                    cloakBrowserFocusNonce={cloakBrowserFocusNonce}
                   />
                 )}
-
-                {settingsSection === "cloakbrowser" && <LazyCloakBrowserSettingsPanel />}
 
                 {settingsSection === "computerUse" &&
                   (() => {

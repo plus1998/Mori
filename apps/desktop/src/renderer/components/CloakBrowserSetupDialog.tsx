@@ -147,7 +147,9 @@ export function CloakBrowserSetupDialog({
   }
 
   function handleOpenGlobalSettings() {
-    window.dispatchEvent(new CustomEvent("mori:open-settings-section", { detail: { section: "cloakbrowser" } }));
+    window.dispatchEvent(
+      new CustomEvent("mori:open-settings-section", { detail: { section: "browser", anchor: "cloakbrowser" } }),
+    );
     onClose();
   }
 

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { BrowserOpenApprovalMode, BrowserSettingsSnapshot } from "../shared/browser";
 import { useBrowserIntegrationStatus } from "./browser-state-store";
+import { CloakBrowserSettingsSection } from "./CloakBrowserSettingsSection";
 import { SettingsSelect } from "./components/SettingsControls";
 import { SettingsPage, SettingsSection } from "./components/SettingsPage";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
@@ -11,7 +12,7 @@ import "./capability-settings.css";
 interface BrowserSettingsPanelProps {
   settings: BrowserSettingsSnapshot;
   onSave: (settings: BrowserSettingsSnapshot) => Promise<void>;
-  onOpenCloakBrowserSettings?: () => void;
+  cloakBrowserFocusNonce?: number | undefined;
 }
 
 const OPEN_APPROVAL_OPTIONS: BrowserOpenApprovalMode[] = ["always_allow", "always_ask"];
@@ -19,10 +20,9 @@ const OPEN_APPROVAL_OPTIONS: BrowserOpenApprovalMode[] = ["always_allow", "alway
 export function BrowserSettingsPanel({
   settings,
   onSave,
-  onOpenCloakBrowserSettings,
+  cloakBrowserFocusNonce,
 }: BrowserSettingsPanelProps) {
-  const { t, i18n } = useTranslation();
-  const zh = i18n.language.toLowerCase().startsWith("zh");
+  const { t } = useTranslation();
   const browserIntegration = useBrowserIntegrationStatus();
   const [busy, setBusy] = useState(false);
   const unavailable = settings.agentIntegrationEnabled && browserIntegration.available === false;
@@ -113,24 +113,7 @@ export function BrowserSettingsPanel({
         </SettingsSection>
       ) : null}
 
-      {onOpenCloakBrowserSettings ? (
-        <SettingsSection title="CloakBrowser">
-          <SettingsGroup>
-            <SettingsRow
-              label={zh ? "账号独立指纹浏览器" : "Account stealth browser"}
-              control={() => (
-                <button
-                  type="button"
-                  className="settings-modal-cancel"
-                  onClick={onOpenCloakBrowserSettings}
-                >
-                  {zh ? "前往设置" : "Open settings"}
-                </button>
-              )}
-            />
-          </SettingsGroup>
-        </SettingsSection>
-      ) : null}
+      <CloakBrowserSettingsSection focusNonce={cloakBrowserFocusNonce} />
     </SettingsPage>
   );
 }

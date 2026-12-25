@@ -21,10 +21,6 @@ export const LazyBrowserSettingsPanel = lazy(() =>
   import("./BrowserSettingsPanel").then((m) => ({ default: m.BrowserSettingsPanel })),
 );
 
-export const LazyCloakBrowserSettingsPanel = lazy(() =>
-  import("./CloakBrowserSettingsPanel").then((m) => ({ default: m.CloakBrowserSettingsPanel })),
-);
-
 export const LazyBrowserWebviewLayer = lazy(() =>
   import("./BrowserWebviewLayer").then((m) => ({ default: m.BrowserWebviewLayer })),
 );
