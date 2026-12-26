@@ -353,11 +353,18 @@ class _MarkdownTableViewState extends State<_MarkdownTableView> {
 
     if (!widget.scrollable) return tableWidget;
 
-    final horizontalScroll = SingleChildScrollView(
-      controller: _scrollController,
-      scrollDirection: Axis.horizontal,
-      clipBehavior: Clip.hardEdge,
-      child: tableWidget,
+    // The horizontal viewport removes width constraints from its child.
+    // Keep its width as a minimum without limiting wider tables.
+    final horizontalScroll = LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        controller: _scrollController,
+        scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.hardEdge,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: constraints.maxWidth),
+          child: tableWidget,
+        ),
+      ),
     );
 
     final tableColumn = Column(

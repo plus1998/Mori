@@ -1,10 +1,89 @@
 import 'package:eco_mobile/core/theme/eco_theme.dart';
 import 'package:eco_mobile/core/widgets/eco_markdown.dart';
+import 'package:eco_mobile/core/widgets/streaming_eco_markdown.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('chat table header and body reach the right edge of the card', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEcoLightTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const Scaffold(
+          body: SizedBox(
+            width: 374,
+            child: StreamingEcoMarkdown(
+              tailStyle: null,
+              text:
+                  '后端版本更新\n\n| 检查项目 | 结果 |\n| --- | --- |\n'
+                  '| 数据库及配置备份 | ✅ 完成 |\n| 数据库迁移 | ✅ 25/25 |\n\n验证通过。',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final table = find.byType(Table);
+    final card = find
+        .ancestor(of: table, matching: find.byType(ClipRRect))
+        .first;
+    final bounds = tester.getRect(card);
+    expect(bounds.width, 374 - 2); // One logical pixel per border.
+    for (final label in ['结果', '✅ 完成', '✅ 25/25']) {
+      final cell = find
+          .ancestor(of: find.text(label), matching: find.byType(Padding))
+          .first;
+      expect(tester.getRect(cell).right, bounds.right);
+    }
+  });
+
+  testWidgets('short tables fill the viewport and wide tables still scroll', (
+    tester,
+  ) async {
+    for (final wide in [false, true]) {
+      final result = wide ? 'completed' * 12 : 'OK';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEcoLightTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SizedBox(
+              width: 360,
+              child: EcoMarkdown(
+                text: '| Item | Result |\n| --- | --- |\n| A | $result |',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final table = find.byType(Table);
+      final viewport = find.ancestor(
+        of: table,
+        matching: find.byType(SingleChildScrollView),
+      );
+      final width = tester.getSize(viewport).width;
+      final controller = tester
+          .widget<SingleChildScrollView>(viewport)
+          .controller!;
+      if (wide) {
+        expect(tester.getSize(table).width, greaterThan(width));
+        await tester.drag(viewport, const Offset(-100, 0));
+        await tester.pumpAndSettle();
+        expect(controller.offset, greaterThan(0));
+      } else {
+        expect(tester.getSize(table).width, width);
+        expect(controller.position.maxScrollExtent, 0);
+      }
+    }
+  });
+
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     for (final padding in [
       EdgeInsets.zero,
