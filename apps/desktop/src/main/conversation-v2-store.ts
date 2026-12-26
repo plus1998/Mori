@@ -2284,7 +2284,9 @@ export class ConversationV2Store {
   private acceptedSendMessageHash(text: string, attachments: ReturnType<typeof sanitizeConversationV2Attachments>,
     origin: ReturnType<typeof parseMessageOrigin>, localIntentFingerprint?: string): string {
     return stableHash({
-      text, attachments, ...(origin ? { origin } : {}),
+      // Transport metadata is not part of the client command. A phone can retry
+      // an unacknowledged pre-upgrade send without changing its original receipt.
+      text, attachments, ...(origin && origin.kind !== "remote_message" ? { origin } : {}),
       ...(localIntentFingerprint ? { localIntentFingerprint } : {}),
     });
   }
@@ -4121,6 +4123,22 @@ export class ConversationV2Store {
       WHERE role='user' AND is_deleted=0 AND instr(body, '@todo{')>0
       ORDER BY occurred_at, message_id`).all() as unknown as MessageRow[];
     return rows.map(rowToMessage);
+  }
+
+  /** Only delivered user input can introduce a channel. Queues may drain out of acceptance order. */
+  hasDeliveredRemoteMessage(
+    conversationId: string,
+    source: Extract<ConversationMessageOrigin, { kind: "remote_message" }>["source"],
+    excludeMessageId?: string,
+  ): boolean {
+    this.ensureInitialized();
+    return Boolean(this.db.prepare(
+      `SELECT 1 FROM conversation_messages_v2
+       WHERE conversation_id = ? AND role = 'user' AND is_deleted = 0 AND status = 'final'
+         AND message_id <> ? AND json_extract(origin_json, '$.kind') = 'remote_message'
+         AND json_extract(origin_json, '$.source') = ? AND trim(body) <> '/compact'
+       LIMIT 1`,
+    ).get(conversationId, excludeMessageId ?? "", source));
   }
 
   /** Read the durable user-message projection without consulting the legacy tables. */
@@ -8868,6 +8886,7 @@ function parseMessageOrigin(value: unknown, field: string, stored = false): Conv
   if (!isConversationMessageOrigin(value)) {
     throw stored ? integrity(`Stored ${field} is invalid.`) : v2Invalid(`${field} must be a valid message origin`);
   }
+  if (value.kind === "remote_message") return { kind: value.kind, source: value.source };
   if (value.kind === "scheduled_message") {
     return { kind: value.kind, scheduleId: value.scheduleId, name: value.name };
   }

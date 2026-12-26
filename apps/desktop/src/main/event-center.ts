@@ -29,6 +29,7 @@ import {
   type ThreadSummary,
   type WorkspaceDiffChangedEvent,
 } from "../shared/ipc";
+import type { RemoteMessageOrigin } from "./message-delivery";
 import type { WorkspaceDiffResult } from "./git-operations";
 import {
   summarizeThreadListInitialResult,
@@ -36,7 +37,7 @@ import {
   summarizeThreadsForRemoteList,
 } from "./remote-thread-list";
 
-export type EventCenterCommandHandler = (args: readonly unknown[]) => unknown | Promise<unknown>;
+export type EventCenterCommandHandler = (args: readonly unknown[], origin?: RemoteMessageOrigin) => unknown | Promise<unknown>;
 
 export interface DesktopEventCenterSink {
   publish(envelope: EventCenterEnvelope, notification: EventCenterJsonRpcNotification): void;
@@ -185,7 +186,8 @@ export class DesktopEventCenter {
     });
   }
 
-  async handleJsonRpcMessage(message: unknown): Promise<EventCenterJsonRpcResponse | undefined> {
+  // Only the calling transport supplies provenance. Never take it from JSON-RPC params.
+  async handleJsonRpcMessage(message: unknown, origin?: RemoteMessageOrigin): Promise<EventCenterJsonRpcResponse | undefined> {
     const request = parseJsonRpcRequest(message);
     if (!request.ok) {
       return buildEventCenterJsonRpcFailure(null, request.code, request.message, request.data);
@@ -256,7 +258,7 @@ export class DesktopEventCenter {
     }
 
     try {
-      const result = await handler(request.value.params.args ?? []);
+      const result = await handler(request.value.params.args ?? [], origin);
       const transformed = transformRemoteInvokeResult(request.value.params.channel, result);
       return shouldRespond
         ? buildEventCenterJsonRpcSuccess<EventCenterInvokeResult>(id, {

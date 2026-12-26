@@ -17,7 +17,7 @@ import {
   type AssistantSessionHost,
   AssistantSteerError,
   UnsupportedIsolationError,
-  FEISHU_TURN_INSTRUCTIONS,
+  assistantChannelInstructions,
   assistantInstructions,
   assistantImageInstructions,
 } from "./mori-assistant-session";
@@ -198,7 +198,7 @@ export class AssistantAcpSession implements AssistantSession {
   async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = [], messageId?: string) {
     const required = requiredAssistantTools(this.host.tools, source);
     if (!this.gateway.toolsListed) checkAssistantTools("ACP", required, []);
-    const prompt = [text, paths.length && assistantImageInstructions(messageId)].filter(Boolean).join("\n");
+    const prompt = [assistantChannelInstructions(this.host, source, messageId), text, paths.length && assistantImageInstructions(messageId)].filter(Boolean).join("\n");
     const result = await this.driver.steer(this.key, prompt, { attachments: await images(paths) });
     if (!result.ok) throw new AssistantSteerError(result.reason, result.deliveryUnknown);
     // ACP acceptance has no per-message consumption echo.
@@ -219,10 +219,10 @@ export class AssistantAcpSession implements AssistantSession {
     const required = requiredAssistantTools(this.host.tools, source);
     const prompt = [
       this.instructions,
-      source === "feishu" ? FEISHU_TURN_INSTRUCTIONS : "",
+      assistantChannelInstructions(this.host, source, messageId),
       ...(paths.length ? [assistantImageInstructions(messageId)] : []),
       text,
-    ].join("\n");
+    ].filter(Boolean).join("\n");
     const access = this.access;
     const grok = "env" in access;
     for await (const event of this.driver.run({

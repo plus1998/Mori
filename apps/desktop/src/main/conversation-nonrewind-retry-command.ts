@@ -9,6 +9,7 @@ import {
   type PreparedConversationCommandDispatch,
   prepareConversationCommandDispatch,
 } from "./conversation-command-dispatch";
+import type { RemoteMessageOrigin } from "./message-delivery";
 import type { ConversationV2Store } from "./conversation-v2-store";
 
 /** A non-rewind retry uses local V2 identity even before the SDK binds its user item. */
@@ -38,6 +39,7 @@ export function resolveNonRewindRetryUserMessage(
 }
 
 export interface NonRewindRetryCommandInput {
+  deliveryOrigin?: RemoteMessageOrigin;
   principalId: string;
   clientCommandId: string;
   threadId: string;
@@ -57,6 +59,7 @@ export interface NonRewindRetryCommandDeps {
   getThread: (threadId: string) => ThreadSummary | undefined;
   ensureThreadRuntimeConfig: (thread: ThreadSummary) => ThreadSummary;
   start: (input: {
+    deliveryOrigin?: RemoteMessageOrigin;
     threadId: string;
     prompt: string;
     attachments: PromptImageAttachment[];
@@ -74,12 +77,14 @@ export async function executeNonRewindRetryCommand(
   input: NonRewindRetryCommandInput,
   deps: NonRewindRetryCommandDeps,
 ): Promise<ThreadContinueResult> {
+  const delivery = input.deliveryOrigin && !input.continueInterrupted ? { deliveryOrigin: input.deliveryOrigin } : {};
   const accepted = deps.v2.acceptCommand({
     principalId: input.principalId,
     conversationId: input.threadId,
     clientCommandId: input.clientCommandId,
     commandType: "history.retry",
     request: {
+      ...delivery,
       rewind: false,
       activityLineId: input.activityLineId,
       prompt: input.prompt,
@@ -118,6 +123,7 @@ export async function executeNonRewindRetryCommand(
       actionKind: "non_rewind_retry",
     });
     return await deps.start({
+      ...delivery,
       threadId: input.threadId,
       prompt: input.prompt,
       attachments: input.continueInterrupted ? [] : input.attachments,

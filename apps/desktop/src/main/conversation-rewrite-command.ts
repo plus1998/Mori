@@ -7,9 +7,11 @@ import type {
   ThreadSummary,
   ThreadUserMessageEditGetResult,
 } from "../shared/ipc";
+import type { RemoteMessageOrigin } from "./message-delivery";
 import type { ConversationV2Store } from "./conversation-v2-store";
 
 export interface ConversationRewriteContinuationInput {
+  deliveryOrigin?: RemoteMessageOrigin;
   threadId: string;
   prompt: string;
   attachments: PromptImageAttachment[];
@@ -38,6 +40,7 @@ export interface ConversationRewriteCommandDeps {
 }
 
 export interface ConversationRewriteCommandOptions {
+  deliveryOrigin?: RemoteMessageOrigin;
   commandType?: "history.rewrite" | "history.retry";
   durableRequestExtras?: Readonly<Record<string, unknown>>;
 }
@@ -73,6 +76,7 @@ export async function executeConversationRewriteCommand(
     commandType,
     request: {
       ...options.durableRequestExtras,
+      ...(options.deliveryOrigin ? { deliveryOrigin: options.deliveryOrigin } : {}),
       activityLineId,
       prompt,
       attachments,
@@ -115,6 +119,7 @@ export async function executeConversationRewriteCommand(
         : {}),
     };
     return await deps.startThreadContinuation({
+      ...(options.deliveryOrigin ? { deliveryOrigin: options.deliveryOrigin } : {}),
       threadId,
       prompt,
       attachments,

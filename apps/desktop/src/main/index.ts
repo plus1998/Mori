@@ -39,7 +39,8 @@ import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-
 import { shouldDeliverFeedEvent } from "./renderer-feed-subscription";
 import { AsrMcpGateway } from "./asr-mcp-gateway";
 import { ECO_ASR_MCP_SERVER, buildAsrPromptAppend } from "../shared/asr-tool";
-import { isCompactCommand } from "@eco/shared";
+import { isCompactCommand, isConversationMessageOrigin } from "@eco/shared";
+import { appendDeliveryInstructions, deliveryHint, type RemoteMessageOrigin } from "./message-delivery";
 import { resolveCandidateModelRequestRoute, resolveCandidateModelRequestRouteWithLimits } from "./candidate-model-request-route";
 import { buildThreadWorkLocationPrompt } from "./thread-work-location-context";
 import { ThreadWorktreeService } from "./thread-worktree-service";
@@ -2451,6 +2452,8 @@ let contextScheduler: ContextSnapshotScheduler;
 let contextLifecycle: ContextLifecycleService;
 
 interface ThreadCoreStartRunInput {
+  deliveryHint?: string;
+  deliveryOrigin?: RemoteMessageOrigin;
   projectSubagentUserText?: string;
   projectSubagentPickedRoleId?: string;
   projectSubagentPickedRoleIds?: readonly string[];
@@ -2518,7 +2521,7 @@ threadRuntimeCoordinator.register({
         restorePrompt: input.prompt,
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       }),
-      acpRuntimeOrchestrationDeps(),
+      acpRuntimeOrchestrationDeps(input.deliveryHint),
     ),
   continue: startAcpThreadContinuation,
   cancel: (threadId) => {
@@ -7812,7 +7815,7 @@ function readConversationFeedRequestIds(value: unknown): string[] {
 function registerDesktopCommand<Args extends unknown[], Result>(
   channel: IpcChannel,
   handler: (...args: Args) => Result | Promise<Result>,
-  remoteHandler?: (...args: Args) => Result | Promise<Result>,
+  remoteHandler?: (origin: RemoteMessageOrigin | undefined, ...args: Args) => Result | Promise<Result>,
 ): void {
   const invokeLocal = async (...args: Args): Promise<Result> => {
     try {
@@ -7821,16 +7824,15 @@ function registerDesktopCommand<Args extends unknown[], Result>(
       throw localizeExpectedIpcError(error);
     }
   };
-  const remote = remoteHandler ?? handler;
-  const invokeRemote = async (...args: Args): Promise<Result> => {
+  const invokeRemote = async (origin: RemoteMessageOrigin | undefined, ...args: Args): Promise<Result> => {
     try {
-      return await remote(...args);
+      return remoteHandler ? await remoteHandler(origin, ...args) : await handler(...args);
     } catch (error) {
       throw localizeExpectedIpcError(error);
     }
   };
   if (isRemoteCommandChannel(channel)) {
-    desktopEventCenter.registerCommand(channel, (args) => invokeRemote(...(args as Args)));
+    desktopEventCenter.registerCommand(channel, (args, origin) => invokeRemote(origin, ...(args as Args)));
   }
   ipcMain.handle(channel, async (_event, ...args: unknown[]) => invokeLocal(...(args as Args)));
 }
@@ -9127,7 +9129,7 @@ async function registerIpcHandlers(): Promise<void> {
       isRecord(options) && options.cacheOnly === true
         ? antigravityAccounts.readCachedHarnessModels(id, options.loginGeneration)
         : listAntigravityCatalog(id, modelId, force === true),
-    (id: unknown, modelId?: unknown) => listAntigravityCatalog(id, modelId, false),
+    (_origin, id: unknown, modelId?: unknown) => listAntigravityCatalog(id, modelId, false),
   );
   registerDesktopCommand(IPC_CHANNELS.antigravityModelsRefresh, async (id: unknown) => {
     await listAntigravityCatalog(id, undefined, true);
@@ -11347,7 +11349,7 @@ async function registerIpcHandlers(): Promise<void> {
     return conversationStore.conversationV2().getDetail(request.conversationId, request.itemId);
   });
 
-  const sendConversationMessage = async (payload: unknown, directComposer: boolean) => {
+  const sendConversationMessage = async (payload: unknown, directComposer: boolean, origin?: RemoteMessageOrigin) => {
     const request = parseConversationV2SendMessageRequest(payload);
     const canAuthorizeSubagent = directComposer && request.principalId === "desktop-local";
     requireConversationV2Thread(request.conversationId);
@@ -11466,6 +11468,7 @@ async function registerIpcHandlers(): Promise<void> {
       conversationId: request.conversationId,
       clientCommandId: request.clientCommandId,
       text: request.text,
+      ...(origin ? { origin } : {}),
       ...(turnId ? { turnId } : {}),
       ...(messageId ? { messageId } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
@@ -11501,7 +11504,7 @@ async function registerIpcHandlers(): Promise<void> {
   };
   registerDesktopCommand(IPC_CHANNELS.conversationSendMessage,
     (payload: unknown) => sendConversationMessage(payload, true),
-    (payload: unknown) => sendConversationMessage(payload, false));
+    (origin, payload: unknown) => sendConversationMessage(payload, false, origin));
 
   registerDesktopCommand(IPC_CHANNELS.threadDelete, async (payload: unknown) => {
     if (!isRecord(payload)) {
@@ -12065,7 +12068,7 @@ async function registerIpcHandlers(): Promise<void> {
     return result;
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadRewriteFromMessage, async (payload: unknown) => {
+  const rewriteConversationMessage = async (payload: unknown, deliveryOrigin?: RemoteMessageOrigin) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid user message rewrite request.");
     }
@@ -12114,10 +12117,14 @@ async function registerIpcHandlers(): Promise<void> {
         startThreadContinuation,
         errorMessage,
       },
+      deliveryOrigin ? { deliveryOrigin } : {},
     );
-  });
+  };
+  registerDesktopCommand(IPC_CHANNELS.threadRewriteFromMessage,
+    (payload: unknown) => rewriteConversationMessage(payload),
+    (origin, payload: unknown) => rewriteConversationMessage(payload, origin));
 
-  const handleThreadRetryFromMessage = async (payload: unknown, directDesktop: boolean) => {
+  const handleThreadRetryFromMessage = async (payload: unknown, directDesktop: boolean, deliveryOrigin?: RemoteMessageOrigin) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid retry request.");
     }
@@ -12140,6 +12147,7 @@ async function registerIpcHandlers(): Promise<void> {
       threadId,
       prompt,
       directDesktop,
+      ...(deliveryOrigin ? { deliveryOrigin } : {}),
       expectedHistoryRevision,
       hasImages: request.hasImages === true,
       continueInterrupted: request.continueInterrupted === true,
@@ -12150,7 +12158,7 @@ async function registerIpcHandlers(): Promise<void> {
   };
   registerDesktopCommand(IPC_CHANNELS.threadRetryFromMessage,
     (payload: unknown) => handleThreadRetryFromMessage(payload, true),
-    (payload: unknown) => handleThreadRetryFromMessage(payload, false));
+    (origin, payload: unknown) => handleThreadRetryFromMessage(payload, false, origin));
 
   registerDesktopCommand(IPC_CHANNELS.modelSettingsGet, async () => {
     ensureChatGptSubscriptionProvider();
@@ -12615,13 +12623,13 @@ async function registerIpcHandlers(): Promise<void> {
         }),
       };
     },
-    invoke: async (channel: string, args: unknown[]) => {
+    invoke: async (channel: string, args: unknown[], source?: "wechat") => {
       const response = await desktopEventCenter.handleJsonRpcMessage({
         jsonrpc: "2.0",
         id: randomUUID(),
         method: "eco.invoke",
         params: { channel, args },
-      });
+      }, source ? { kind: "remote_message", source } : undefined);
       if (!response) throw new Error("桌面命令没有返回结果。");
       if ("error" in response) throw new Error(response.error.message);
       const result = (response.result as { result: unknown }).result;
@@ -17050,7 +17058,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.threadStart,
     (payload: ThreadStartRequest) => startNewThread(payload, { fromInteractiveComposer: true, allowSubagentMention: true }),
-    (payload: ThreadStartRequest) => startNewThread(payload, { fromInteractiveComposer: true, allowDraftSubagents: true }));
+    (origin, payload: ThreadStartRequest) => startNewThread(payload, { fromInteractiveComposer: true, allowDraftSubagents: true, ...(origin ? { origin } : {}) }));
 
   registerDesktopCommand(IPC_CHANNELS.clarificationGetPending, async (threadId: unknown) => {
     if (typeof threadId !== "string" || !threadId.trim()) {
@@ -17311,8 +17319,9 @@ async function registerIpcHandlers(): Promise<void> {
     );
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadFollowUpEnqueue, async (payload: unknown) =>
-    enqueueThreadFollowUpCommand(parseThreadFollowUpEnqueueRequest(payload)),
+  registerDesktopCommand(IPC_CHANNELS.threadFollowUpEnqueue,
+    (payload: unknown) => enqueueThreadFollowUpCommand(parseThreadFollowUpEnqueueRequest(payload)),
+    (origin, payload: unknown) => enqueueThreadFollowUpCommand(parseThreadFollowUpEnqueueRequest(payload), origin),
   );
 
   registerRemainingDesktopCommands();
@@ -17327,6 +17336,7 @@ async function registerIpcHandlers(): Promise<void> {
  */
 function enqueueThreadFollowUpCommand(
   request: ThreadFollowUpEnqueueRequest,
+  origin?: RemoteMessageOrigin,
 ): Promise<ThreadFollowUpMutationResult> {
   return executeFollowUpMutationCommand(
     {
@@ -17366,6 +17376,7 @@ function enqueueThreadFollowUpCommand(
           conversationId: thread.id,
           clientCommandId: request.clientCommandId,
           text: request.prompt,
+          ...(origin ? { origin } : {}),
           ...(persistedAttachments?.length ? { attachments: persistedAttachments } : {}),
         });
         const isAsyncAnswer = conversationStore
@@ -18829,6 +18840,8 @@ function dispatchClaudeThreadStart(input: ThreadCoreStartRunInput): void {
       undefined,
       input.attachments,
       input.roleRoutes,
+      undefined,
+      input.deliveryHint,
     );
     return;
   }
@@ -18842,6 +18855,8 @@ function dispatchClaudeThreadStart(input: ThreadCoreStartRunInput): void {
       undefined,
       input.attachments,
       input.roleRoutes,
+      undefined,
+      input.deliveryHint,
     );
     return;
   }
@@ -18854,6 +18869,8 @@ function dispatchClaudeThreadStart(input: ThreadCoreStartRunInput): void {
     undefined,
     input.attachments,
     input.roleRoutes,
+    undefined,
+    input.deliveryHint,
   );
 }
 
@@ -18903,7 +18920,7 @@ async function startPreparedPiThreadRunFromCoordinator(
       ...(agentRegistry ? { agentRegistry } : {}),
       ...(gate ? { projectSubagentTurnGate: gate } : {}),
     },
-    piRuntimeOrchestrationDeps(),
+    piRuntimeOrchestrationDeps(input.deliveryHint),
   );
 }
 
@@ -18962,7 +18979,7 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
       input.displayPrompt?.trim() || prompt,
       input.attachments,
       input.v2AcceptedMessageIds,
-      { finalizeAcceptedMessages: false },
+      { finalizeAcceptedMessages: false, ...(input.deliveryOrigin ? { origin: input.deliveryOrigin } : {}) },
     );
     attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
       recorded.storedAttachments ?? input.attachments,
@@ -18997,7 +19014,7 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
       ...(gate ? { projectSubagentTurnGate: gate } : {}),
       ...(input.preparedRuntimeDispatch ? { runtimeDispatch: input.preparedRuntimeDispatch } : {}),
     },
-    piRuntimeOrchestrationDeps(),
+    piRuntimeOrchestrationDeps(input.deliveryHint),
   );
   if (input.preparedRuntimeDispatch) {
     observeConversationCommandRuntime({
@@ -19058,7 +19075,7 @@ async function startAcpThreadContinuation(
       input.displayPrompt?.trim() || prompt,
       attachmentsForPrompt ?? input.attachments,
       input.v2AcceptedMessageIds,
-      { finalizeAcceptedMessages: false },
+      { finalizeAcceptedMessages: false, ...(input.deliveryOrigin ? { origin: input.deliveryOrigin } : {}) },
     );
     recordedUserActivityLineId = recorded.line?.rewindTarget?.activityLineId ?? recorded.line?.id;
     attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
@@ -19092,7 +19109,7 @@ async function startAcpThreadContinuation(
       ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
       ...(input.preparedRuntimeDispatch ? { runtimeDispatch: input.preparedRuntimeDispatch } : {}),
     }),
-    acpRuntimeOrchestrationDeps(),
+    acpRuntimeOrchestrationDeps(input.deliveryHint),
   );
   if (input.preparedRuntimeDispatch) {
     observeConversationCommandRuntime({
@@ -19120,7 +19137,7 @@ async function startAcpThreadContinuation(
 
 const acpChildObservationRecorder = new AcpChildObservationRecorder();
 
-function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOrchestrationDeps {
+function acpRuntimeOrchestrationDeps(deliveryHint?: string): import("./acp-runtime-run").AcpRuntimeOrchestrationDeps {
   const captureSession = (threadId: string, sessionId: string, cwd: string): void => {
     const trimmedSessionId = sessionId.trim();
     conversationStore.saveThreadCoreSession({
@@ -19360,7 +19377,10 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       });
     },
     resolveAcpPlanContinuePrompt: ({ threadId }) => multiAgentsService.prompt(threadId),
-    resolveAcpPrompt: resolveAcpPromptForRuntime,
+    resolveAcpPrompt: async (input) => {
+      const resolved = await resolveAcpPromptForRuntime(input);
+      return { ...resolved, prompt: appendDeliveryInstructions(resolved.prompt, deliveryHint) };
+    },
     resolveAcpCreatePlanHandler: ({ threadId, workspacePath, userPrompt }) => {
       return async (request) => {
         const overview =
@@ -19512,7 +19532,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
   };
 }
 
-function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrchestrationDeps {
+function piRuntimeOrchestrationDeps(deliveryHint?: string): import("./pi-runtime-run").PiRuntimeOrchestrationDeps {
   return {
     ecoDataDir: app.getPath("userData"),
     requireThreadCore,
@@ -19531,7 +19551,8 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
     resolveRuntimeConfigForThreadId: (threadId: string) => resolveRuntimeConfigForThreadId(threadId),
     recordRouteFingerprint: recordThreadRouteFingerprint,
     startRuntimeProxy: (routes, attachments, context) => startRuntimeProxy(routes, attachments, context),
-    resolvePromptImagesForMainContext,
+    resolvePromptImagesForMainContext: async (input) =>
+      appendDeliveryInstructions(await resolvePromptImagesForMainContext(input), deliveryHint),
     getGlobalContextWindowLimit: () => workflowSettingsStore.get().contextWindowLimitTokens,
     consumeEvents: async (input: {
       events: AsyncIterable<AgentEvent>;
@@ -19996,6 +20017,7 @@ async function startCodexThreadContinuation(
       prompt,
       ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
       target: input.rewindTarget,
+      ...(input.deliveryOrigin ? { deliveryOrigin: input.deliveryOrigin } : {}),
       ...(input.displayPrompt?.trim() ? { displayPrompt: input.displayPrompt.trim() } : {}),
     });
     rewindCompletedEarly = rewindResult.completedEarly;
@@ -20009,7 +20031,7 @@ async function startCodexThreadContinuation(
       input.displayPrompt?.trim() || prompt,
       input.attachments,
       input.v2AcceptedMessageIds,
-      { finalizeAcceptedMessages: false },
+      { finalizeAcceptedMessages: false, ...(input.deliveryOrigin ? { origin: input.deliveryOrigin } : {}) },
     );
     attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
       recorded.storedAttachments ?? input.attachments,
@@ -20026,6 +20048,8 @@ async function startCodexThreadContinuation(
     workspace,
     runtimeConfig: { routes: runtime.routes },
     prompt: runPrompt,
+    ...(input.deliveryHint ? { deliveryHint: input.deliveryHint } : {}),
+    ...(input.deliveryOrigin ? { deliveryOrigin: input.deliveryOrigin } : {}),
     ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
     roleRoutes,
     continuation,
@@ -20074,6 +20098,7 @@ async function startCodexThreadContinuation(
  * thread is notLoaded / unreadable and must wait for prepareCodexRuntime in onPrepared.
  */
 async function tryPrepareCodexThreadRewindEarly(input: {
+  deliveryOrigin?: RemoteMessageOrigin;
   threadId: string;
   prompt: string;
   displayPrompt?: string;
@@ -20108,6 +20133,8 @@ async function tryPrepareCodexThreadRewindEarly(input: {
     input.threadId,
     input.displayPrompt?.trim() || input.prompt,
     input.attachments,
+    undefined,
+    input.deliveryOrigin ? { origin: input.deliveryOrigin } : undefined,
   );
   scheduleThreadRunProjectionUpdated(input.threadId, { streaming: false });
   return {
@@ -20276,7 +20303,7 @@ async function startCodexThreadRun(
           signal: controller.signal,
         });
         const executionPrompt = appendApprovedPlanExecutionContext(
-          mainPrompt,
+          appendDeliveryInstructions(mainPrompt, input.deliveryHint),
           input.turnContextAppend,
         );
         const namedRoles = projectGate?.authorizedRoleIds;
@@ -20506,6 +20533,8 @@ async function startCodexThreadRun(
                 input.thread.id,
                 input.displayPrompt?.trim() || input.prompt,
                 input.attachments,
+                undefined,
+                input.deliveryOrigin ? { origin: input.deliveryOrigin } : undefined,
               );
               // Turn sections sort by attempt.startedAt while user prompts sort by event.at.
               // Retime the attempt after the replacement prompt so the turn stays below it.
@@ -21127,6 +21156,7 @@ async function runAskThread(
   attachments?: PromptImageAttachment[],
   routesOverride?: readonly RuntimeRoleRouteConfig[],
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
+  deliveryHint?: string,
 ): Promise<void> {
   const controller = new AbortController();
   let cwd = workspace.path;
@@ -21179,7 +21209,7 @@ async function runAskThread(
                 events: driver.runAsk(
                   buildDesktopSdkRunInput({
                     threadId: thread.id,
-                    prompt: mainPrompt,
+                    prompt: appendDeliveryInstructions(mainPrompt, deliveryHint),
                     workspacePath: workspace.path,
                     worktreePath: cwd,
                     routes,
@@ -21253,6 +21283,7 @@ async function runPlanThread(
   attachments?: PromptImageAttachment[],
   routesOverride?: readonly RuntimeRoleRouteConfig[],
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
+  deliveryHint?: string,
 ): Promise<void> {
   const controller = new AbortController();
   const finishManagedPlanCleanup = beginManagedClaudePlanCleanup(thread);
@@ -21329,7 +21360,7 @@ async function runPlanThread(
                 events: driver.runPlan(
                   buildDesktopSdkRunInput({
                     threadId: thread.id,
-                    prompt: mainPrompt,
+                    prompt: appendDeliveryInstructions(mainPrompt, deliveryHint),
                     workspacePath: workspace.path,
                     worktreePath: effectiveCwd,
                     routes,
@@ -21472,6 +21503,7 @@ async function runCodingThreadAutonomous(
   attachments?: PromptImageAttachment[],
   routesOverride?: readonly RuntimeRoleRouteConfig[],
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
+  deliveryHint?: string,
 ): Promise<void> {
   const controller = new AbortController();
 
@@ -21548,7 +21580,7 @@ async function runCodingThreadAutonomous(
                 events: driver.run(
                   buildDesktopSdkRunInput({
                     threadId: thread.id,
-                    prompt: mainPrompt,
+                    prompt: appendDeliveryInstructions(mainPrompt, deliveryHint),
                     workspacePath: workspace.path,
                     worktreePath: cwd,
                     routes,
@@ -21640,6 +21672,7 @@ async function runCodingThreadExecution(
   runtimeConfig: RuntimeConfig,
   options?: {
     planUserEdited?: boolean;
+    deliveryHint?: string;
     routesOverride?: readonly RuntimeRoleRouteConfig[];
     followUp?: string;
     attachments?: PromptImageAttachment[];
@@ -21770,7 +21803,7 @@ async function runCodingThreadExecution(
                 events: driver.runContinuation(
                   buildDesktopSdkRunInput({
                     threadId,
-                    prompt: mainPrompt,
+                    prompt: appendDeliveryInstructions(mainPrompt, options?.deliveryHint),
                     workspacePath: pending.workspacePath,
                     worktreePath: executionCwd,
                     routes: attemptRoutes,
@@ -22304,7 +22337,7 @@ function createSchedulingService(dbPath: string): SchedulingService {
 
 async function startNewThread(
   payload: ThreadStartRequest,
-  options: { scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string; verifyAntigravityGeneration?: boolean; fromInteractiveComposer?: boolean; allowSubagentMention?: boolean; allowDraftSubagents?: boolean } = {},
+  options: { origin?: RemoteMessageOrigin; scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string; verifyAntigravityGeneration?: boolean; fromInteractiveComposer?: boolean; allowSubagentMention?: boolean; allowDraftSubagents?: boolean } = {},
 ): Promise<ThreadStartResult> {
   if (payload.developmentMode !== undefined && payload.developmentMode !== "direct" && payload.developmentMode !== "isolated") throw new Error("无效的开发方式。");
   if (payload.managedWorktreeId !== undefined &&
@@ -22488,6 +22521,7 @@ async function startNewThread(
     if (firstDispatchId && firstFingerprint && firstRosterRoleIds.length) {
       const accept = conversationStore.conversationV2().sendMessage({
         principalId: "desktop-local", conversationId: thread.id, clientCommandId: firstDispatchId,
+        ...(options.origin ? { origin: options.origin } : {}),
         text: prompt, ...(sealedInitialAttachments.length ? { attachments: sealedInitialAttachments } : {}),
       }, { inCurrentTransaction: true, localIntentFingerprint: firstFingerprint,
         onAccepted: (_db, reply) => {
@@ -22531,7 +22565,7 @@ async function startNewThread(
       prompt,
       firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff,
       firstMessageId ? [firstMessageId] : scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
-      { finalizeAcceptedMessages: !firstDispatchId },
+      { finalizeAcceptedMessages: !firstDispatchId, ...(options.origin ? { origin: options.origin } : {}) },
     );
     const attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
       recorded.storedAttachments ?? (firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff),
@@ -22561,6 +22595,7 @@ async function startNewThread(
       }
       void threadRuntimeCoordinator
         .start(coreKind, {
+          ...(options.origin ? { deliveryHint: deliveryHint(options.origin, false) } : {}),
           thread,
           workspace,
           runtimeConfig: { routes: resolvedRuntimeConfig.routes },
@@ -22598,7 +22633,16 @@ async function startNewThread(
   }
 }
 
+function threadDeliveryHint(threadId: string, messageId?: string, historyOrigin?: RemoteMessageOrigin) {
+  const v2 = conversationStore.conversationV2();
+  const origin = messageId ? v2.getMessage(threadId, messageId)?.origin : historyOrigin;
+  if (origin?.kind !== "remote_message") return undefined;
+  return deliveryHint(origin, v2.hasDeliveredRemoteMessage(threadId, origin.source, messageId));
+}
+
 interface StartThreadContinuationInput {
+  deliveryHint?: string;
+  deliveryOrigin?: RemoteMessageOrigin;
   /** Authorized user-composed text: a fresh send or the verified original
    * scheduled first message. Never recovery or machine-generated text. */
   projectSubagentUserText?: string;
@@ -22776,8 +22820,11 @@ async function startPreparedThreadContinuation(
       input = { ...input, ...(codex ? { liveCodexQueueRoster: codex }
         : { projectSubagentUserText: input.prompt }) };
     }
+    // Queue recovery and immediate dispatch both use the exact accepted message, never the latest thread source.
+    const hint = threadDeliveryHint(thread.id, input.v2AcceptedMessageIds?.[0], input.deliveryOrigin);
     return await threadRuntimeCoordinator.continue(thread.coreKind, {
       ...input,
+      ...(hint ? { deliveryHint: hint } : {}),
       ...(currentTarget ? { rewindTarget: currentTarget } : {}),
     });
   } catch (error) {
@@ -22923,7 +22970,7 @@ async function startClaudeThreadContinuation(
       input.displayPrompt?.trim() || prompt,
       input.attachments,
       input.v2AcceptedMessageIds,
-      { finalizeAcceptedMessages: false },
+      { finalizeAcceptedMessages: false, ...(input.deliveryOrigin ? { origin: input.deliveryOrigin } : {}) },
     );
     attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
       recorded.storedAttachments ?? input.attachments,
@@ -22968,6 +23015,7 @@ async function startClaudeThreadContinuation(
     workspace,
     runtimeConfig: runtime,
     agentPrompt,
+    ...(input.deliveryHint ? { deliveryHint: input.deliveryHint } : {}),
     cwd,
     existingWorktreePlan,
     ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
@@ -23371,6 +23419,9 @@ async function tryDeliverFollowUpViaMidTurn(
       if (resolved === undefined) return undefined;
       runtimePrompt = resolved;
     }
+    runtimePrompt = appendDeliveryInstructions(
+      runtimePrompt, threadDeliveryHint(thread.id, currentFollowUp.conversationMessageId),
+    );
     if (isCodex && currentFollowUp.conversationMessageId) {
       finalizeCodexPrompt = await prepareAcceptedV2Messages(thread.id, [currentFollowUp.conversationMessageId]);
     }
@@ -24030,7 +24081,16 @@ async function redispatchPreparedHistoryCommand(
     return;
   }
   const runtimeConfigInput = job.request.runtimeConfig as ThreadRuntimeConfigInput | undefined;
+  const deliveryOrigin = job.request.deliveryOrigin;
+  if (deliveryOrigin !== undefined && (!isConversationMessageOrigin(deliveryOrigin) || deliveryOrigin.kind !== "remote_message")) {
+    conversationStore.conversationV2().failCommand(job.principalId, job.conversationId, job.clientCommandId, {
+      code: CONVERSATION_V2_ERROR.integrityFailure,
+      reason: "Prepared history command has an invalid message origin.",
+    });
+    return;
+  }
   await startThreadContinuation({
+    ...(deliveryOrigin ? { deliveryOrigin } : {}),
     threadId: job.conversationId,
     prompt,
     ...(job.request.continueInterrupted === true ? { codexEmptyInput: true } : {}),
@@ -24368,6 +24428,7 @@ async function getThreadUserMessageEdit(
 }
 
 async function retryThreadFromFailedRequest(input: {
+  deliveryOrigin?: RemoteMessageOrigin;
   principalId: string;
   clientCommandId: string;
   threadId: string;
@@ -24513,6 +24574,7 @@ async function retryThreadFromFailedRequest(input: {
       },
       {
         commandType: "history.retry",
+        ...(input.deliveryOrigin ? { deliveryOrigin: input.deliveryOrigin } : {}),
         durableRequestExtras: {
           requestedPrompt: prompt,
           hasImages: input.hasImages,
@@ -24608,6 +24670,7 @@ async function retryThreadFromFailedRequest(input: {
   }
   return executeNonRewindRetryCommand(
     {
+      ...(input.deliveryOrigin ? { deliveryOrigin: input.deliveryOrigin } : {}),
       principalId: input.principalId,
       clientCommandId: input.clientCommandId,
       threadId: input.threadId,
@@ -25912,6 +25975,7 @@ async function resolvePlanningContextForThread(
 }
 
 async function dispatchThreadContinueAction(input: {
+  deliveryHint?: string;
   threadId: string;
   action: ThreadContinueAction;
   updated: ThreadSummary;
@@ -25950,6 +26014,7 @@ async function dispatchThreadContinueAction(input: {
     void runCodingThreadExecution(threadId, runtimeConfig, {
       routesOverride: roleRoutes,
       followUp: agentPrompt,
+      ...(input.deliveryHint ? { deliveryHint: input.deliveryHint } : {}),
       ...(attachments?.length ? { attachments } : {}),
       ...(resumeOverride && { resume: resumeOverride }),
       ...(runtimeDispatch && { runtimeDispatch }),
@@ -25978,6 +26043,7 @@ async function dispatchThreadContinueAction(input: {
         undefined,
         resume,
         runtimeDispatch,
+        input.deliveryHint,
       );
     } else {
       void runAskThread(
@@ -25990,6 +26056,7 @@ async function dispatchThreadContinueAction(input: {
         attachments,
         roleRoutes,
         runtimeDispatch,
+        input.deliveryHint,
       );
     }
     return;
@@ -26016,6 +26083,7 @@ async function dispatchThreadContinueAction(input: {
         planningContext,
         resumeOverride,
         runtimeDispatch,
+        input.deliveryHint,
       );
     })();
     return;
@@ -26035,6 +26103,7 @@ async function dispatchThreadContinueAction(input: {
       attachments,
       roleRoutes,
       runtimeDispatch,
+      input.deliveryHint,
     );
     return;
   }
@@ -26054,6 +26123,7 @@ async function dispatchThreadContinueAction(input: {
       attachments,
       roleRoutes,
       runtimeDispatch,
+      input.deliveryHint,
     );
   }
 }
@@ -26070,6 +26140,7 @@ async function runThreadContinuation(
   planningContext?: EcoPlanningContext,
   resumeOverride?: EcoSdkResumeOptions,
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
+  deliveryHint?: string,
 ): Promise<void> {
   const controller = new AbortController();
   const finishManagedPlanCleanup = mode === "planning" ? beginManagedClaudePlanCleanup(thread) : () => {};
@@ -26147,7 +26218,7 @@ async function runThreadContinuation(
                 events: driver.runContinuation(
                   buildDesktopSdkRunInput({
                     threadId: thread.id,
-                    prompt: mainPrompt,
+                    prompt: appendDeliveryInstructions(mainPrompt, deliveryHint),
                     workspacePath: workspace.path,
                     worktreePath: cwd,
                     routes,
@@ -28918,7 +28989,7 @@ async function recordUserPrompt(
   prompt: string,
   attachments?: readonly PromptImageAttachment[],
   v2AcceptedMessageIds?: readonly string[],
-  options?: { finalizeAcceptedMessages?: boolean },
+  options?: { finalizeAcceptedMessages?: boolean; origin?: RemoteMessageOrigin },
 ): Promise<RecordedUserPromptResult> {
   const resolvedForPreview = attachments?.length
     ? await loadPromptAttachmentsForRuntime(attachments)
@@ -29034,6 +29105,7 @@ async function recordUserPrompt(
           role: "user",
           channel: "answer",
           body: prompt,
+          ...(options?.origin ? { origin: options.origin } : {}),
           status: "final",
           ...(thread?.coreKind === "codex" ? {} : { historyTarget: { activityLineId } }),
           ...(durableAttachments.length ? { attachments: durableAttachments } : {}),

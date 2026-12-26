@@ -4,6 +4,7 @@ import path from "node:path";
 import { canDeleteSubtask, type SubtaskAction, type SubtaskView, type WorkerResource } from "../shared/assistant-subtask";
 import type { MoriAssistantSettings, MoriAssistantRequester, MoriAssistantImMessageMeta, MoriAssistantMessageSource } from "../shared/mori-assistant";
 import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action";
+import { appendDeliveryInstructions, deliveryHint } from "./message-delivery";
 import type { AssistantSession } from "./mori-assistant-session";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
 
@@ -537,11 +538,14 @@ export class AssistantSubtasks {
       if (!alive()) return;
       this.save(task);
       sending = true;
+      const taskPrompt = task.recovery
+        ? "原任务曾中断。先核对原生历史和已执行操作，避免重复副作用。只执行本次补充要求。\n" +
+            task.recovery.instruction
+        : task.prompt;
       await session.send(
-        task.recovery
-          ? "原任务曾中断。先核对原生历史和已执行操作，避免重复副作用。只执行本次补充要求。\n" +
-              task.recovery.instruction
-          : task.prompt,
+        task.origin.source === "wechat"
+          ? appendDeliveryInstructions(taskPrompt, deliveryHint({ kind: "remote_message", source: "wechat" }, !!existing))
+          : taskPrompt,
         settings,
         "task",
       );
@@ -733,7 +737,10 @@ export class AssistantSubtasks {
         throw new Error("目标轮次已不可插话，未排队。");
       }
       try {
-        await active.session.steer(text, "task", [], entry.id, entry.id);
+        const prompt = task.origin.source === "wechat"
+          ? appendDeliveryInstructions(text, deliveryHint({ kind: "remote_message", source: "wechat" }, true))
+          : text;
+        await active.session.steer(prompt, "task", [], entry.id, entry.id);
         if (entry.status === "submitted") entry.status = "accepted";
       } catch (error) {
         if (entry.status === "consumed") return;

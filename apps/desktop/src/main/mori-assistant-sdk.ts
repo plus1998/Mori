@@ -11,7 +11,7 @@ import {
   type AssistantSession,
   type AssistantSessionHost,
   AssistantSteerError,
-  FEISHU_TURN_INSTRUCTIONS,
+  assistantChannelInstructions,
   assistantInstructions,
 } from "./mori-assistant-session";
 import { checkAssistantTools, requiredAssistantTools, waitForAssistantTools } from "./mori-assistant-tool-readiness";
@@ -149,11 +149,11 @@ export class AssistantSdkSession implements AssistantSession {
     return Boolean(this.pi?.isStreaming);
   }
 
-  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = []) {
+  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = [], messageId?: string) {
     if (paths.length) throw new AssistantSteerError("当前 SDK 助理仅接入文字消息。", false);
     if (!this.pi?.isStreaming) throw new AssistantSteerError("当前 Agent 不支持本轮中途插话。", false);
     checkAssistantTools("Pi", requiredAssistantTools(this.host.tools, source), this.pi.getActiveToolNames());
-    await this.pi.steer(text);
+    await this.pi.steer([assistantChannelInstructions(this.host, source, messageId), text].filter(Boolean).join("\n"));
   }
 
   async send(
@@ -161,6 +161,7 @@ export class AssistantSdkSession implements AssistantSession {
     _settings: MoriAssistantSettings,
     source?: MoriAssistantMessageSource,
     paths: string[] = [],
+    messageId?: string,
   ) {
     const images = await Promise.all(paths.map(async file => {
       const bytes = await readFile(file);
@@ -169,7 +170,7 @@ export class AssistantSdkSession implements AssistantSession {
     this.host.restricted?.verify();
     this.abort.signal.throwIfAborted();
     const required = requiredAssistantTools(this.host.tools, source);
-    const prompt = source === "feishu" ? FEISHU_TURN_INSTRUCTIONS + "\n" + text : text;
+    const prompt = [assistantChannelInstructions(this.host, source, messageId), text].filter(Boolean).join("\n");
     const id = randomUUID();
     if (this.pi) {
       checkAssistantTools("Pi", required, this.pi.getActiveToolNames());

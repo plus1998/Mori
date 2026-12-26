@@ -51,7 +51,7 @@ export async function dispatchRemoteRequest(
     return buildEcoJsonRpcFailure(id, ECO_RPC_ERROR.forbidden, "Invoke target does not match this desktop device.");
   }
   try {
-    return await center.handleJsonRpcMessage(message);
+    return await center.handleJsonRpcMessage(message, { kind: "remote_message", source: "mobile" });
   } catch (error) {
     return buildEcoJsonRpcFailure(id, ECO_RPC_ERROR.internalError, error instanceof Error ? error.message : String(error));
   }

@@ -450,7 +450,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     inspect: occurrence => occurrence.definition.kind === "assistant_action" ? service.scheduledActions.inspect(occurrence) : { status: "running" },
     onChanged: () => {}, onError: error => { throw error; },
   });
-  const commands: Array<{ channel: string; args: unknown[] }> = [];
+  const commands: Array<{ channel: string; args: unknown[]; source?: "wechat" }> = [];
   const accountCalls: string[] = [];
   const tokenAccountIds: string[] = [];
   const accounts = {
@@ -515,8 +515,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     accounts: async () => accounts,
     executable: () => executable,
     resolveSystemProxy: async () => "DIRECT",
-    invoke: async (channel, args) => {
-      commands.push({ channel, args });
+    invoke: async (channel, args, source) => {
+      commands.push({ channel, args, ...(source ? { source } : {}) });
       if (channel === IPC_CHANNELS.schedulingList) return schedulingStore.snapshot();
       if (channel === IPC_CHANNELS.schedulingCreate) return scheduling.create(args[0] as Parameters<typeof scheduling.create>[0]);
       if (channel === IPC_CHANNELS.schedulingUpdate) return scheduling.update(args[0] as Parameters<typeof scheduling.update>[0]);
@@ -786,6 +786,11 @@ test("飞书助理对周期条件检查优先使用跟进清单，区分一次�
     const { input } = JSON.parse((await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8")).trim());
     expect(input.at(-1).text).toContain("未触发的事项只记日志");
     expect(input.at(-1).text).toContain("回复原飞书会话");
+    expect(input.at(-1).text).toContain("progressOnly=true");
+    expect(request.developerInstructions).not.toContain("回复原飞书会话");
+    await f.service.send("补充条件", "feishu");
+    const lines = (await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n");
+    expect(JSON.parse(lines.at(-1)!).input.at(-1).text).toBe("消息来自飞书");
   } finally {
     await f.service.close();
     f.db.close();
@@ -2606,6 +2611,31 @@ test("assistant process and conversations stay in the managed workspace when the
   }
 });
 
+test("桌面会话不预加载通道规则，微信首次使用按会话独立记忆并跨恢复保留", async () => {
+  const { service, db, root } = await fixture();
+  try {
+    await service.send("桌面消息");
+    const firstThread = service.store.state.currentThreadId!;
+    await service.send("首次", "wechat");
+    await service.send("切回桌面");
+    await service.newSession();
+    await service.send("新会话", "wechat");
+    await service.store.load();
+    await service.selectSession(firstThread);
+    await service.send("回来继续", "wechat");
+    const turns = (await fs.readFile(path.join(root, "runtime-inputs.jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line).input);
+    expect(turns[0]).toEqual([{ type: "text", text: "桌面消息" }]);
+    expect(turns[1][1].text).toContain("mori_send_wechat");
+    expect(turns[2][1].text).toBe("消息来自桌面端");
+    expect(turns[3][1].text).toContain("mori_send_wechat");
+    expect(turns[4][1].text).toBe("消息来自微信");
+  } finally {
+    await service.close();
+    db.close();
+  }
+});
+
 test("desktop and WeChat share one durable V2 conversation; redelivery does not run again", async () => {
   const { service, db, conversations } = await fixture();
   try {
@@ -2678,12 +2708,14 @@ test("微信原图作为本地图片交给 Mori，后续可以将原图转交新
     await runTool("mori_start_task", { projectPath: root, prompt: "照截图修复布局", wechatImageMessageId });
     const index = commands.findIndex((command) => command.channel === IPC_CHANNELS.threadStart);
     expect(index).toBeGreaterThanOrEqual(0);
+    expect(commands[index]?.source).toBe("wechat");
     expect(commands[index]?.args[0]).toMatchObject({ prompt: "照截图修复布局", attachments: [storedImage] });
 
     const workId = (await service.snapshot()).tasks[0]?.id;
     expect(workId).toBeDefined();
     await runTool("mori_send_to_task", { threadId: workId, wechatImageMessageId });
     const request = commands.find((command) => command.channel === "conversation:send-message");
+    expect(request?.source).toBe("wechat");
     expect(request?.args[0]).toMatchObject({ conversationId: workId, text: "", attachments: [storedImage] });
     expect(await imageStore.readAttachmentData(storedImage)).toBe(bytes.toString("base64"));
   } finally {
@@ -2733,6 +2765,8 @@ test("task completion keeps internal instructions in model context and shows onl
     const internalPrompt = v2.getMessage(threadId, triggerId)?.body;
     expect(internalPrompt).toContain("请向用户简要说明结果，不要再次执行任务");
     expect(internalPrompt).toContain("旋转问题已修复，检查通过。");
+    expect(internalPrompt).toContain("摘要将自动回传微信");
+    expect(internalPrompt).toContain("localhost");
     const inputs = (await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8"))
       .trim()
       .split("\n")
@@ -2904,6 +2938,10 @@ test("个人助理微信巡检使用绑定会话并向桌面提醒，普通微�
     await f.service.send(prompt, "wechat", "123");
     await f.service.send("quiet-scan", "desktop", "work-followup-scheduled-456");
     expect(sent).toEqual([undefined, "123"]);
+    const inputs = (await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line).input);
+    expect(inputs[0]).toEqual([{ type: "text", text: prompt }]);
+    expect(inputs[1][1].text).toContain("localhost");
     expect(notify).toEqual([[f.service.store.state.currentThreadId, expect.any(String), true]]);
     await f.service.send("你好");
     expect(notify.at(-1)).toEqual([f.service.store.state.currentThreadId, expect.stringContaining("你好"), false]);
@@ -2935,8 +2973,14 @@ test("微信来源可直接回复文字和图片，其他来源仍需当前用�
     expect(sent).toHaveLength(3);
     const inputs = (await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n")
       .map(line => JSON.parse(line) as { input: Array<{ text: string }> });
-    expect(inputs[0]?.input[1]?.text).toContain("当前请求来自微信");
-    expect(inputs[3]?.input[1]?.text).toContain("当前请求来源：desktop");
+    expect(inputs[0]?.input[1]?.text).toContain("消息来自微信");
+    expect(inputs[0]?.input[1]?.text).toContain("mori_send_wechat");
+    expect(inputs[0]?.input[1]?.text).toContain("localhost");
+    expect(inputs[0]?.input[1]?.text).toContain("publicUrl");
+    expect(inputs[1]?.input[1]?.text).toBe("消息来自微信");
+    expect(inputs[2]?.input[1]?.text).toBe("消息来自微信");
+    expect(inputs[3]?.input[1]?.text).toBe("消息来自桌面端");
+    expect(inputs[3]?.input[1]?.text).not.toContain("publish_html");
     for (const image of [{ imagePath: "/tmp/shot.png" }, { imageUrl: "https://example.test/shot.png" }]) {
       const commandId = randomUUID();
       await f.service.send(`mcp-tool:${JSON.stringify({ name: "mori_send_wechat", args: image })}\n请把截图发到微信`, "desktop", commandId);
@@ -3636,6 +3680,8 @@ test("微信对话进行中通过 Codex turn/steer 中途插入文字和图片�
     const parsed = JSON.parse(steerCall!);
     expect(parsed.expectedTurnId).toBe("turn-1");
     expect(parsed.clientUserMessageId).toBe("mori-user-wx-2");
+    expect(parsed.input).toContainEqual({ type: "text", text: "消息来自微信" });
+    expect(JSON.stringify(parsed.input)).not.toContain("localhost");
     expect(parsed.input).toContainEqual({ type: "localImage", path: persisted.path });
     expect(parsed.input.some((item: { text?: string }) => item.text?.includes("mori-user-wx-2"))).toBe(true);
 

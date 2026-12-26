@@ -1,3 +1,5 @@
+import { MORI_IM_INSTRUCTIONS } from "./mori-assistant-im-tools";
+import { messageSourceLabels, wechatTurnInstructions } from "./message-delivery";
 import { MORI_SCHEDULING_INSTRUCTIONS } from "./mori-assistant-scheduling";
 import { MORI_WORK_TRACKER_INSTRUCTIONS } from "./mori-assistant-work-tools";
 import { MORI_MEMORY_INSTRUCTIONS } from "./mori-assistant-memory-tools";
@@ -66,14 +68,29 @@ export interface AssistantSessionHost {
   onActivity(text: string): void;
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   onTurnReady?(turnId: string): void;
+  channelIntroduced?(source: "wechat" | "feishu"): boolean;
   onItemInterrupted?(itemId: string): void;
   onThinkingInterrupted?(itemId: string): void;
   onSteerConsumed?(clientUserMessageId: string): void;
 }
 
-export const FEISHU_TURN_INSTRUCTIONS =
-  "[Mori 本轮通道上下文] 跟进清单巡检按各事项的通知条件决定是否发回飞书，未触发的事项只记日志。" +
-  "直接收到飞书用户消息时，除非用户明确说明无需回复，否则必须主动调用 mori_im_send_message、mori_im_send_card、mori_im_send_image 或 mori_im_send_file 回复原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。桌面文字不会自动转发，只有工具返回成功后才能确认已发送。";
+export function isWorkFollowUp(commandId: string): boolean {
+  return commandId.startsWith("work-followup-");
+}
+
+export function assistantChannelInstructions(
+  host: AssistantSessionHost, source?: MoriAssistantMessageSource, messageId?: string,
+): string {
+  // Follow-ups carry their own notification rules and have no inbound user message.
+  if (messageId && isWorkFollowUp(messageId.replace(/^mori-user-/, ""))) return "";
+  if (source !== "wechat" && source !== "feishu") {
+    if (source === "desktop" && (host.channelIntroduced?.("wechat") || host.channelIntroduced?.("feishu")))
+      return "消息来自桌面端";
+    return "";
+  }
+  if (host.channelIntroduced?.(source)) return messageSourceLabels[source];
+  return source === "wechat" ? wechatTurnInstructions : messageSourceLabels.feishu + "。" + MORI_IM_INSTRUCTIONS;
+}
 
 export function assistantImageInstructions(messageId?: string) {
   if (!messageId) return "[Mori 图片] 本条消息的图片已附上。";

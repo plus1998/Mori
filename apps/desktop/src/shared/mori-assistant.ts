@@ -103,6 +103,7 @@ export interface MoriAssistantSession {
   title: string;
   createdAt: string;
   imPlatform?: "feishu" | "wechat";
+  introducedChannels?: ("wechat" | "feishu")[];
 }
 
 export type MoriAssistantMessageSource = "desktop" | "wechat" | "feishu" | "task" | "schedule";

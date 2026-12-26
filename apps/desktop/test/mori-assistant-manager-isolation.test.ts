@@ -727,8 +727,11 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     await receive("卡了吗");
     expect(received.map(entry => entry.required)).toEqual([true, true, false, true]);
     expect(received[2]?.prompt).not.toContain("progressOnly=true");
-    expect(received[3]?.prompt).toContain("状态未知就说尚未确认");
-    expect(received[3]?.prompt).toContain("progressOnly=true");
+    expect(received[2]?.prompt).toContain('"requireFeishuReply":false');
+    expect(received[3]?.prompt).toContain('"requireFeishuReply":true');
+    expect(received[3]?.prompt).toContain('"platformMessageId":"om_ping"');
+    expect(received[3]?.prompt).not.toContain("progressOnly=true");
+    expect(received[3]?.prompt).not.toContain("回复要求");
     expect(received[0]?.prompt).toContain("仅收到 @ 提及");
     expect(received[0]?.prompt).toContain("mori_im_acknowledge_messages");
     expect(received[0]?.candidates?.sort()).toEqual(["om_more", "om_prev"]);

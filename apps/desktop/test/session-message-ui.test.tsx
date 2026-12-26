@@ -190,6 +190,17 @@ test("UserPromptBlock renders session_message origin cleanly without raw XML tag
   expect(enQueue).not.toContain("<mori_session_message_batch");
 });
 
+test("UserPromptBlock labels mobile and WeChat requests without adding delivery instructions to the bubble", () => {
+  for (const [source, zh, en] of [["mobile", "来自手机端", "From mobile"], ["wechat", "来自微信", "From WeChat"]] as const) {
+    const block = createElement(UserPromptBlock, { text: "查看预览", origin: { kind: "remote_message", source } });
+    const html = renderLocalized(block, "zh-CN");
+    expect(html).toContain(zh);
+    expect(html).toContain("查看预览");
+    expect(html).not.toContain("publish_html");
+    expect(renderLocalized(block, "en-US")).toContain(en);
+  }
+});
+
 test("UserPromptBlock preserves scheduled_message rendering and plain user prompts", () => {
   const scheduled = renderLocalized(
     createElement(UserPromptBlock, {

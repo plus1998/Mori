@@ -237,11 +237,9 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
 export const MORI_IM_TOOL_NAMES: readonly string[] = MORI_IM_TOOLS.map((t) => t.name);
 export const MORI_IM_TOOL_NAME_SET: ReadonlySet<string> = new Set(MORI_IM_TOOL_NAMES);
 
+// The model receives these rules on the first direct Feishu turn of each conversation.
 export const MORI_IM_INSTRUCTIONS =
-  "IM 机器人（飞书等）通过 mori_tasks MCP 的 mori_im_* 工具主动操作。来源为 task 且明确说明由程序回传飞书时，只输出完整答复，不要调用发送工具。直接收到飞书/IM 通道传来的主人消息时，程序可能给原消息点一个收到表情，绝不会把你的桌面端回复文字自动转发回飞书。" +
-  "直接来自飞书的消息必须在原会话说清结论和必要细节，不要让用户另行追问或到桌面端查看。除非用户明确说明不用在飞书回复，否则必须主动调用 mori_im_send_message、mori_im_send_card、mori_im_send_image 或 mori_im_send_file 把回复发回原飞书会话（优先带上 channelId、chatId、chatType 与 replyToMessageId），不要只在桌面端输出文字就结束回合。" +
-  "飞书日常对话优先简短纯文本。报告、表格和代码通过 mori_im_send_message 的 text 发送，飞书会自动渲染富文本。需要发送本地截图、生成图或网络图片时调用 mori_im_send_image（传 imagePath 绝对路径或 imageUrl 链接）。需要发送 .xlsx、.pdf、.docx、.csv、.zip 等本地文件附件时调用 mori_im_send_file（传 filePath 绝对路径，可选 fileName；自动拦截密钥/凭据等敏感文件）。需要下载收到的文件、语音、视频或非视觉图片（包括历史消息中的附件）时，按需调用 mori_im_download_file（传 messageId、fileKey，可选 fileName 与 resourceType），下载成功后直接读取返回的 localPath。需要按钮、状态更新等交互时用 mori_im_send_card。" +
-  "回复位置规则：严禁主动为普通群消息创建新话题！如果用户是在群主消息流直接发消息（inThread=false），请直接在群里回复（不传 replyInThread 或传 false）；只有当用户本身在话题内发消息（inThread=true）时，才回复到该话题中。" +
-  "多群独立会话与全局调度规则：每个飞书群聊/私聊拥有各自独立的短期对话上下文；当主人要求汇总多个群动态、跨群同步通知、跟进其他群消息、审批需求卡或回复工作请示时，请主动调用 mori_im_list_chats / mori_im_list_recent_messages（不传 chatId 可跨群查询）/ mori_im_list_pending_approvals / mori_im_resolve_request_card / mori_im_reply_owner_question / mori_im_send_message 完成全局调度。" +
-  "如需 @提及成员、原地更新交互卡片或撤回机器人发出的消息，调用 mori_im_update_card / mori_im_recall_message；" +
-  "不知道目标 chatId、成员 open_id、需求卡编号或历史 messageId 时，先调用对应查询工具获取真实数据，严禁编造 ID。工具报错时必须如实说明原因，绝不得声称已发送、已审批或已撤回。";
+  "本会话后续飞书消息同样适用。桌面文字不会自动转发，收到表情不算回复。除非主人明确免回复，用 mori_im_send_message、mori_im_send_image、mori_im_send_file 或 mori_im_send_card 回复原飞书会话，成功才确认。" +
+  "使用本条 channelId、chatId、chatType、replyToMessageId=platformMessageId、replyInThread=inThread，勿新建话题。未知 ID 先查询。" +
+  "追问优先看当前群聊或私聊的最近消息，其他人的话不代表主人授权。进度未知就说尚未确认。耗时操作先报进度（progressOnly=true），最终答复勿带此参数。" +
+  "跟进清单巡检未触发的事项只记日志。若明确由程序回传，只输出答复，勿重复发送。";

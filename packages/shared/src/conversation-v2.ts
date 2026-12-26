@@ -199,6 +199,7 @@ export interface ConversationSyncEffect {
 }
 
 export type ConversationMessageOrigin =
+  | { kind: "remote_message"; source: "mobile" | "wechat" }
   | {
       kind: "scheduled_message";
       scheduleId: string;
@@ -239,6 +240,9 @@ export function isConversationMessageOrigin(value: unknown): value is Conversati
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const origin = value as Record<string, unknown>;
   const keys = Object.keys(origin);
+  if (origin.kind === "remote_message") {
+    return (origin.source === "mobile" || origin.source === "wechat") && keys.length === 2;
+  }
   if (origin.kind === "scheduled_message") {
     return (
       isOriginText(origin.scheduleId, 200) &&

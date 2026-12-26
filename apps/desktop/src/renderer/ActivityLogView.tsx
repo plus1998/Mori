@@ -7487,6 +7487,10 @@ export function UserPromptBlock({
   const asyncQuestionReplies = useMemo(() => parseCodexAsyncQuestionReplyText(text), [text]);
   const approvalFeedback = useMemo(() => parseApprovalFeedback(text), [text]);
   const sessionOrigin = origin?.kind === "session_message" ? origin : undefined;
+  const { t } = useTranslation();
+  const sourceLabel = origin?.kind === "remote_message"
+    ? t(origin.source === "mobile" ? "activity.mobileMessageOrigin" : "moriUi.moriAssistant.wechatMessageOrigin")
+    : origin?.kind === "scheduled_message" ? t("scheduling.messageOrigin") : undefined;
   const sessionMessageEnvelope = useMemo(
     () => (sessionOrigin ? parseSessionMessageEnvelope(text) : undefined),
     [sessionOrigin, text],
@@ -7861,13 +7865,13 @@ export function UserPromptBlock({
           {...(sessionMessageEnvelope ? { batchCount: sessionMessageEnvelope.items.length } : {})}
           {...(onOpenConversation ? { onOpenConversation } : {})}
         />
-      ) : !imInboundDisplay && !sessionOrigin && (origin?.kind === "scheduled_message" || originLabel) ? (
+      ) : !imInboundDisplay && !sessionOrigin && (sourceLabel || originLabel) ? (
         <span
           className="run-log-user-prompt-origin"
-          data-origin-kind={origin?.kind === "scheduled_message" ? "scheduled_message" : undefined}
+          data-origin-kind={origin?.kind}
         >
           {origin?.kind === "scheduled_message" ? <Clock3 size={12} aria-hidden /> : null}
-          {originLabel ?? i18n.t("scheduling.messageOrigin")}
+          {originLabel ?? sourceLabel}
         </span>
       ) : null}
       {editing ? (

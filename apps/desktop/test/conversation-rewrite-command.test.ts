@@ -200,6 +200,24 @@ describe("production conversation rewrite command", () => {
     harness.db.close();
   });
 
+  test("a mobile edit preserves its channel through dispatch and recovery without changing the text", async () => {
+    const { db, deps, request, thread, v2 } = createHarness();
+    const deliveryOrigin = { kind: "remote_message", source: "mobile" } as const;
+    try {
+      let dispatched: unknown;
+      deps.startThreadContinuation = async (input) => {
+        dispatched = input;
+        return { thread };
+      };
+      await executeConversationRewriteCommand(request, deps, { deliveryOrigin });
+      expect(dispatched).toMatchObject({ deliveryOrigin, prompt: request.prompt, displayPrompt: request.prompt });
+      expect(v2.getCommandJob(request.principalId, thread.id, request.clientCommandId)?.request)
+        .toMatchObject({ deliveryOrigin, prompt: request.prompt });
+    } finally {
+      db.close();
+    }
+  });
+
   test("uses the same durable rewind coordinator for history retry commands", async () => {
     const harness = createHarness();
     let dispatchedIdentity: unknown;

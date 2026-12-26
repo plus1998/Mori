@@ -125,6 +125,7 @@ describe("non-rewind retry command", () => {
     await executeNonRewindRetryCommand(
       {
         ...state.input,
+        deliveryOrigin: { kind: "remote_message", source: "mobile" },
         continueInterrupted: true,
         sourceAttemptId: "attempt_interrupted",
         attachments: [
@@ -147,6 +148,7 @@ describe("non-rewind retry command", () => {
       },
     );
     expect(dispatched).toMatchObject({ codexEmptyInput: true, attachments: [], skipRecordUserPrompt: true });
+    expect(dispatched?.deliveryOrigin).toBeUndefined();
     expect(
       state.v2.getCommandJob(state.input.principalId, state.input.threadId, state.input.clientCommandId)
         ?.request,
