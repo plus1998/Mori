@@ -31,7 +31,6 @@ import 'features/settings/settings_language_page.dart';
 import 'features/settings/settings_max_output_page.dart';
 import 'features/settings/settings_models_page.dart';
 import 'features/settings/settings_usage_page.dart';
-import 'features/settings/settings_orchestration_page.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/settings/settings_read_aloud_page.dart';
 import 'features/settings/settings_theme_page.dart';
@@ -208,6 +207,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 path: '/settings',
                 builder: (context, state) => const SettingsScreen(),
                 routes: [
+                  for (final category in SettingsCategory.values)
+                    GoRoute(
+                      path: 'group/${category.name}',
+                      parentNavigatorKey: _rootNavigatorKey,
+                      builder: (context, state) =>
+                          SettingsScreen(category: category),
+                    ),
                   GoRoute(
                     path: 'usage',
                     parentNavigatorKey: _rootNavigatorKey,
@@ -265,9 +271,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   ),
                   GoRoute(
                     path: 'orchestration',
-                    parentNavigatorKey: _rootNavigatorKey,
-                    builder: (context, state) =>
-                        const SettingsOrchestrationPage(),
+                    redirect: (_, _) => '/settings/models',
                   ),
                   GoRoute(
                     path: 'models',

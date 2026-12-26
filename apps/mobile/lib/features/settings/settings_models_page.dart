@@ -57,8 +57,14 @@ class _SettingsModelsPageState extends ConsumerState<SettingsModelsPage> {
 
   void _onChanged(ThreadRuntimeConfigInput config) {
     setState(() => _config = config);
-    _writer.queue(ref, context: context, config: config,
-      onSavingChanged: () { if (mounted) setState(() {}); });
+    _writer.queue(
+      ref,
+      context: context,
+      config: config,
+      onSavingChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
   }
 
   @override
@@ -72,8 +78,9 @@ class _SettingsModelsPageState extends ConsumerState<SettingsModelsPage> {
         ref.watch(mcpSettingsProvider).valueOrNull?.servers ?? const [];
     final config = _config;
     final isAcp = workflow?.defaultCoreKind == 'acp';
-    final providerError =
-        modelSettingsAsync.hasError ? modelSettingsAsync.error : null;
+    final providerError = modelSettingsAsync.hasError
+        ? modelSettingsAsync.error
+        : null;
     final error = _loadError ?? providerError;
 
     final Widget body;
@@ -87,85 +94,83 @@ class _SettingsModelsPageState extends ConsumerState<SettingsModelsPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                localizedAppError(error, l10n),
-                textAlign: TextAlign.center,
-              ),
+              Text(localizedAppError(error, l10n), textAlign: TextAlign.center),
               const SizedBox(height: 16),
               FilledButton(onPressed: _retry, child: Text(l10n.commonRetry)),
             ],
           ),
         ),
       );
-    } else if (modelSettings != null &&
-        !isAcp &&
-        config != null) {
+    } else if (config != null && (modelSettings != null || isAcp)) {
+      final editable = desktopConnected && !_writer.saving;
       body = ListView(
         padding: EdgeInsets.only(
           bottom: MediaQuery.paddingOf(context).bottom + 24,
         ),
         children: [
+          if (modelSettings != null)
+            EcoGroupedSection(
+              label: l10n.settingsRuntimeConfig,
+              caption: desktopConnected ? null : l10n.settingsConnectPcFirst,
+              child: OrchestrationCompositionSelectors(
+                settings: modelSettings,
+                runtimeConfig: config,
+                threadId: '',
+                canEdit: editable,
+                onChanged: _onChanged,
+                workspacePath: '',
+                mcpServers: mcpServers,
+                rememberedMcp: null,
+              ),
+            ),
           EcoGroupedSection(
+            label: l10n.settingsModels,
             caption: desktopConnected
                 ? l10n.settingsModelsCaption
                 : l10n.settingsConnectPcFirst,
-            topSpacing: 28,
-            child: OrchestrationCompositionSelectors(
-              settings: modelSettings,
-              runtimeConfig: config,
-              threadId: '',
-              canEdit: desktopConnected,
-              onChanged: _onChanged,
-              workspacePath: '',
-              mcpServers: mcpServers,
-              rememberedMcp: null,
-              showOrchestrationPickers: true,
-              showAuxiliaryModelPicker: true,
-              showApprovalModelPicker: true,
-              showVisionModelPicker: true,
-            ),
-          ),
-        ],
-      );
-    } else if (isAcp && config != null) {
-      body = ListView(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.paddingOf(context).bottom + 24,
-        ),
-        children: [
-          EcoGroupedSection(
-            caption: desktopConnected
-                ? l10n.settingsModelsCaption
-                : l10n.settingsConnectPcFirst,
-            topSpacing: 28,
-            child: Column(
-              children: [
-                ComposerAuxiliaryModelSection(
-                  runtimeConfig: config,
-                  threadId: '',
-                  canEdit: desktopConnected,
-                  onChanged: (next) => setState(() => _config = next),
-                  mainAgentConfigId: '',
-                  isAcp: true,
-                ),
-                ComposerApprovalModelSection(
-                  runtimeConfig: config,
-                  threadId: '',
-                  canEdit: desktopConnected,
-                  onChanged: (next) => setState(() => _config = next),
-                  mainAgentConfigId: '',
-                  isAcp: true,
-                ),
-                ComposerVisionModelSection(
-                  runtimeConfig: config,
-                  threadId: '',
-                  canEdit: desktopConnected,
-                  onChanged: (next) => setState(() => _config = next),
-                  mainAgentConfigId: '',
-                  isAcp: true,
-                ),
-              ],
-            ),
+            child: isAcp
+                ? Column(
+                    children: [
+                      ComposerAuxiliaryModelSection(
+                        runtimeConfig: config,
+                        threadId: '',
+                        canEdit: editable,
+                        onChanged: (next) => setState(() => _config = next),
+                        mainAgentConfigId: '',
+                        isAcp: true,
+                      ),
+                      ComposerApprovalModelSection(
+                        runtimeConfig: config,
+                        threadId: '',
+                        canEdit: editable,
+                        onChanged: (next) => setState(() => _config = next),
+                        mainAgentConfigId: '',
+                        isAcp: true,
+                      ),
+                      ComposerVisionModelSection(
+                        runtimeConfig: config,
+                        threadId: '',
+                        canEdit: editable,
+                        onChanged: (next) => setState(() => _config = next),
+                        mainAgentConfigId: '',
+                        isAcp: true,
+                      ),
+                    ],
+                  )
+                : OrchestrationCompositionSelectors(
+                    settings: modelSettings!,
+                    runtimeConfig: config,
+                    threadId: '',
+                    canEdit: editable,
+                    onChanged: _onChanged,
+                    workspacePath: '',
+                    mcpServers: mcpServers,
+                    rememberedMcp: null,
+                    showOrchestrationPickers: false,
+                    showAuxiliaryModelPicker: true,
+                    showApprovalModelPicker: true,
+                    showVisionModelPicker: true,
+                  ),
           ),
         ],
       );
@@ -183,7 +188,7 @@ class _SettingsModelsPageState extends ConsumerState<SettingsModelsPage> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.settingsModels)),
+      appBar: AppBar(title: Text(l10n.settingsModelConfig)),
       body: body,
     );
   }

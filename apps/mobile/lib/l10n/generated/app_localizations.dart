@@ -272,6 +272,78 @@ abstract class AppLocalizations {
   /// **'Connection lost'**
   String get connectionLostBanner;
 
+  /// No description provided for @settingsModelConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Model configuration'**
+  String get settingsModelConfig;
+
+  /// No description provided for @settingsSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search settings'**
+  String get settingsSearch;
+
+  /// No description provided for @settingsNoResults.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching settings'**
+  String get settingsNoResults;
+
+  /// No description provided for @settingsComputer.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer & connection'**
+  String get settingsComputer;
+
+  /// No description provided for @settingsLook.
+  ///
+  /// In en, this message translates to:
+  /// **'Appearance & language'**
+  String get settingsLook;
+
+  /// No description provided for @settingsLookHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Theme, language, thumbnail quality'**
+  String get settingsLookHint;
+
+  /// No description provided for @settingsChat.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat & read aloud'**
+  String get settingsChat;
+
+  /// No description provided for @settingsChatHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Thinking, input predictions, read aloud'**
+  String get settingsChatHint;
+
+  /// No description provided for @settingsNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Notifications & Live Activities'**
+  String get settingsNotifications;
+
+  /// No description provided for @settingsNotificationsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Task progress, reply previews'**
+  String get settingsNotificationsHint;
+
+  /// No description provided for @settingsRuntime.
+  ///
+  /// In en, this message translates to:
+  /// **'Models & runtime'**
+  String get settingsRuntime;
+
+  /// No description provided for @settingsRuntimeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Models, approvals, context and output'**
+  String get settingsRuntimeHint;
+
   /// No description provided for @settingsTitle.
   ///
   /// In en, this message translates to:

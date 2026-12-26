@@ -106,6 +106,42 @@ class AppLocalizationsEn extends AppLocalizations {
   String get connectionLostBanner => 'Connection lost';
 
   @override
+  String get settingsModelConfig => 'Model configuration';
+
+  @override
+  String get settingsSearch => 'Search settings';
+
+  @override
+  String get settingsNoResults => 'No matching settings';
+
+  @override
+  String get settingsComputer => 'Computer & connection';
+
+  @override
+  String get settingsLook => 'Appearance & language';
+
+  @override
+  String get settingsLookHint => 'Theme, language, thumbnail quality';
+
+  @override
+  String get settingsChat => 'Chat & read aloud';
+
+  @override
+  String get settingsChatHint => 'Thinking, input predictions, read aloud';
+
+  @override
+  String get settingsNotifications => 'Notifications & Live Activities';
+
+  @override
+  String get settingsNotificationsHint => 'Task progress, reply previews';
+
+  @override
+  String get settingsRuntime => 'Models & runtime';
+
+  @override
+  String get settingsRuntimeHint => 'Models, approvals, context and output';
+
+  @override
   String get settingsTitle => 'Settings';
 
   @override

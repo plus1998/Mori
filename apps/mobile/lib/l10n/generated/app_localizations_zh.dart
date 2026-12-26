@@ -98,6 +98,42 @@ class AppLocalizationsZh extends AppLocalizations {
   String get connectionLostBanner => '连接已断开';
 
   @override
+  String get settingsModelConfig => '模型配置';
+
+  @override
+  String get settingsSearch => '搜索设置';
+
+  @override
+  String get settingsNoResults => '没有匹配的设置';
+
+  @override
+  String get settingsComputer => '电脑与连接';
+
+  @override
+  String get settingsLook => '外观与语言';
+
+  @override
+  String get settingsLookHint => '主题、语言、缩略图清晰度';
+
+  @override
+  String get settingsChat => '对话与朗读';
+
+  @override
+  String get settingsChatHint => '思考过程、输入框预测、朗读';
+
+  @override
+  String get settingsNotifications => '通知与实时活动';
+
+  @override
+  String get settingsNotificationsHint => '任务进度、回复预览';
+
+  @override
+  String get settingsRuntime => '模型与运行';
+
+  @override
+  String get settingsRuntimeHint => '模型配置、审批模式、上下文与输出';
+
+  @override
   String get settingsTitle => '设置';
 
   @override
