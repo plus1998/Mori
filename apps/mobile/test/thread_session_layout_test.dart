@@ -1,9 +1,36 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eco_mobile/features/composer/composer_dock_shell.dart';
 import 'package:eco_mobile/features/threads/thread_session_layout.dart';
 
 void main() {
+  testWidgets('composer follows keyboard height on every frame', (
+    tester,
+  ) async {
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: ThreadSessionConversationLayout(
+            feedBuilder: (_, _, _) => const SizedBox.expand(),
+            composer: const ComposerKeyboardInset(child: TextField()),
+          ),
+        ),
+      ),
+    );
+    final input = find.byType(TextField);
+    final bottom = tester.getBottomLeft(input).dy;
+    for (final height in [120.0, 320.0, 360.0, 180.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: height * tester.view.devicePixelRatio,
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getBottomLeft(input).dy, bottom - height);
+    }
+  });
+
   testWidgets(
     'sync notices and banners preserve focus, selection and IME composition',
     (tester) async {

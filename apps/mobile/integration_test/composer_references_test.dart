@@ -231,7 +231,7 @@ class _ReferenceAppState extends State<_ReferenceApp> {
               hasActivity: false,
               workspacePath: '/project',
               coreKind: 'claude',
-              onPickImage: () {},
+              onPickImage: () async => false,
               onRemoveAttachment: (_) {},
               onSend: () {},
               onStop: () {},

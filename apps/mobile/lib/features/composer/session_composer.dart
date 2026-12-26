@@ -89,7 +89,7 @@ class SessionComposer extends ConsumerStatefulWidget {
   final bool sendBusy;
   final bool stopBusy;
   final bool hasActivity;
-  final VoidCallback onPickImage;
+  final Future<bool> Function() onPickImage;
   final Future<void> Function()? onPickFile;
   final void Function(int index) onRemoveAttachment;
   final VoidCallback onSend;
@@ -296,7 +296,20 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
           reportFailure: true,
         );
       case ComposerPlusMenuAction.image:
-        widget.onPickImage();
+        // A native picker can hide the IME while Flutter still holds focus.
+        final controller = widget.controller;
+        final wasFocused = _focusNode.hasFocus;
+        _focusNode.unfocus();
+        final added = await widget.onPickImage();
+        if (!added && !wasFocused) return;
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted ||
+            widget.controller != controller ||
+            _focusNode.context == null ||
+            ModalRoute.isCurrentOf(context) != true) {
+          return;
+        }
+        _focusNode.requestFocus();
       case ComposerPlusMenuAction.file:
         await widget.onPickFile?.call();
       case ComposerPlusMenuAction.reference:

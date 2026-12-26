@@ -16,6 +16,21 @@ double _composerBottomFrostTintAlpha(BuildContext context) {
       : composerBottomFrostTintOpacity + 0.18;
 }
 
+/// Follow each system keyboard frame without starting a second animation.
+class ComposerKeyboardInset extends StatelessWidget {
+  const ComposerKeyboardInset({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: child,
+    );
+  }
+}
+
 /// Frosted backdrop for the composer dock. Progressive blur dissolves toward
 /// the top; tint gradient softens content under the chrome.
 class ComposerDockShell extends StatelessWidget {

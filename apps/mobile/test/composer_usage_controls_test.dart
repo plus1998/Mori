@@ -514,7 +514,7 @@ void main() {
                   fail('Cancel must not create a thread'),
               isRunning: false,
               hasActivity: true,
-              onPickImage: () {},
+              onPickImage: () async => false,
               onRemoveAttachment: (i) => rebuild(() => images.removeAt(i)),
               onSend: () => sends++,
               onStop: () {},
@@ -578,7 +578,7 @@ void main() {
             coreKind: 'claude',
             isRunning: false,
             hasActivity: false,
-            onPickImage: () {},
+            onPickImage: () async => false,
             onRemoveAttachment: (_) {},
             onSend: () => sends++,
             onStop: () {},
@@ -627,7 +627,7 @@ void main() {
               followUpMode: true,
               sendBusy: busy,
               hasActivity: true,
-              onPickImage: () {},
+              onPickImage: () async => false,
               onRemoveAttachment: (_) {},
               onSend: () => defaultSends++,
               onSendWithMode: modes.add,
@@ -706,7 +706,7 @@ void main() {
                 threadId: 'thread-1',
                 isRunning: false,
                 hasActivity: true,
-                onPickImage: () {},
+                onPickImage: () async => false,
                 onRemoveAttachment: (_) {},
                 onSend: () {},
                 onStop: () {},
@@ -975,6 +975,7 @@ void main() {
     String? coreKind,
     String? acpAgentId,
     ComposerSubagentDraftScope? subagentDraft,
+    Future<bool> Function()? onPickImage,
     VoidCallback? onSend,
     ValueChanged<String>? onScheduledThreadCreated,
   }) => Align(
@@ -992,13 +993,49 @@ void main() {
       followUpMode: followUpMode,
       sendBusy: sendBusy,
       hasActivity: threadId.isNotEmpty,
-      onPickImage: () {},
+      onPickImage: onPickImage ?? () async => false,
       onRemoveAttachment: (_) {},
       onSend: onSend ?? () {},
       onStop: () {},
       onRuntimeConfigChanged: onChanged ?? (_) {},
       onScheduledThreadCreated: onScheduledThreadCreated,
     ),
+  );
+
+  testWidgets(
+    'image picker restores keyboard and draft caret after returning',
+    (tester) async {
+      final controller = TextEditingController(text: '继续输入');
+      addTearDown(controller.dispose);
+      const caret = TextSelection.collapsed(offset: 2);
+      controller.selection = caret;
+      late Completer<bool> result;
+      await tester.pumpWidget(
+        _TestApp(
+          modelSettings: modelSettings,
+          child: menuComposer(controller, onPickImage: () => result.future),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final focus = tester.widget<TextField>(find.byType(TextField)).focusNode!;
+      for (final added in [false, true, true, false]) {
+        final shouldFocus = added || focus.hasFocus;
+        result = Completer<bool>();
+        await tester.tap(find.byIcon(EcoIcons.add));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Image'));
+        await tester.tap(find.text('Image'));
+        await tester.pumpAndSettle();
+        expect(focus.hasFocus, isFalse);
+        expect(tester.testTextInput.isVisible, isFalse);
+        result.complete(added);
+        await tester.pumpAndSettle();
+        expect(focus.hasFocus, shouldFocus);
+        expect(tester.testTextInput.isVisible, shouldFocus);
+        expect(controller.selection, caret);
+        expect(controller.text, '继续输入');
+      }
+    },
   );
 
   testWidgets(
@@ -1986,7 +2023,7 @@ void main() {
               threadId: 'thread-1',
               isRunning: false,
               hasActivity: true,
-              onPickImage: () => pickedImage = true,
+              onPickImage: () async => pickedImage = true,
               onRemoveAttachment: (_) {},
               onSend: () {},
               onStop: () {},
@@ -2067,7 +2104,7 @@ void main() {
               occupancyPct: 20,
               limitsResolved: true,
             ),
-            onPickImage: () {},
+            onPickImage: () async => false,
             onRemoveAttachment: (_) {},
             onSend: () {},
             onStop: () {},
@@ -2248,7 +2285,7 @@ void main() {
                   picked.add((kind, agent));
                   return kind == 'acp' ? acpRuntimeConfig : modelRuntimeConfig;
                 },
-                onPickImage: () {},
+                onPickImage: () async => false,
                 onRemoveAttachment: (_) {},
                 onSend: () {},
                 onStop: () {},

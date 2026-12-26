@@ -258,7 +258,7 @@ void main() {
                 dismissed += 1;
                 setHostState(() => prediction = null);
               },
-              onPickImage: () {},
+              onPickImage: () async => false,
               onRemoveAttachment: (_) {},
               onSend: () {},
               onStop: () {},

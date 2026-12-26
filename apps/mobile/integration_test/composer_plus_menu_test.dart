@@ -294,7 +294,7 @@ class _ComposerAppState extends State<_ComposerApp> {
               return config;
             },
             hasActivity: false,
-            onPickImage: () {},
+            onPickImage: () async => false,
             onRemoveAttachment: (_) {},
             onSend: () {},
             onStop: () {},

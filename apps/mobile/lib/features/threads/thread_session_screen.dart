@@ -792,12 +792,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             ignoring: sessionContentBooting,
             child: Opacity(
               opacity: sessionContentBooting ? 0 : 1,
-              child: AnimatedPadding(
-                duration: const Duration(milliseconds: 100),
-                curve: Curves.easeOut,
-                padding: EdgeInsets.only(
-                  bottom: MediaQuery.viewInsetsOf(context).bottom,
-                ),
+              child: ComposerKeyboardInset(
                 child: ComposerDockShell(
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 280),
@@ -1269,12 +1264,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   left: 0,
                   right: 0,
                   bottom: 0,
-                  child: AnimatedPadding(
-                    duration: const Duration(milliseconds: 100),
-                    curve: Curves.easeOut,
-                    padding: EdgeInsets.only(
-                      bottom: MediaQuery.viewInsetsOf(context).bottom,
-                    ),
+                  child: ComposerKeyboardInset(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1711,11 +1701,11 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
   }
 
-  Future<void> _pickImage() async {
+  Future<bool> _pickImage() async {
     final file = await _picker.pickImage(source: ImageSource.gallery);
-    if (file == null) return;
+    if (file == null) return false;
     final picked = await promptImageAttachmentFromXFile(file);
-    if (!mounted) return;
+    if (!mounted) return false;
     final attachment = picked.attachment;
     if (attachment == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1727,11 +1717,12 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           ),
         ),
       );
-      return;
+      return false;
     }
     setState(() {
       _attachments.add(attachment);
     });
+    return true;
   }
 
   Future<void> _pickFile() async {
