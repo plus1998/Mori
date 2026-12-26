@@ -4,6 +4,7 @@ import 'package:adaptive_platform_ui/adaptive_platform_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/models/project_todo_models.dart';
@@ -411,65 +412,7 @@ class _ProjectTodosScreenState extends ConsumerState<ProjectTodosScreen>
                               ),
                             ),
                           const SizedBox(height: 14),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: ActionChip(
-                              avatar: const Icon(
-                                Icons.folder_outlined,
-                                size: 18,
-                              ),
-                              label: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth:
-                                      MediaQuery.sizeOf(context).width - 130,
-                                ),
-                                child: Text(
-                                  _project.isEmpty
-                                      ? l.todosAllProjects
-                                      : todoProjectName(projects, _project),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              onPressed: _busy
-                                  ? null
-                                  : () async {
-                                      final path = await pickTodoProject(
-                                        context,
-                                        projects,
-                                        includeAll: true,
-                                      );
-                                      if (path != null && mounted) {
-                                        _changeFilter(() => _project = path);
-                                      }
-                                    },
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final completed in [false, true])
-                                ChoiceChip(
-                                  key: ValueKey('todos-category-$completed'),
-                                  label: Text(
-                                    '${completed ? l.todosCompleted : l.todosPending}'
-                                    '${page == null ? '' : ' · ${completed ? page.completedCount : page.pendingCount}'}',
-                                  ),
-                                  selected: _completed == completed,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) {
-                                          if (_completed != completed) {
-                                            _changeFilter(
-                                              () => _completed = completed,
-                                            );
-                                          }
-                                        },
-                                ),
-                            ],
-                          ),
+                          _filters(projects, page),
                         ],
                       ),
                     ),
@@ -586,8 +529,110 @@ class _ProjectTodosScreenState extends ConsumerState<ProjectTodosScreen>
     );
   }
 
+  Widget _filters(Map<String, String> projects, ProjectTodoPage? page) {
+    final l = context.l10n;
+    final eco = ecoColors(context);
+    return Row(
+      children: [
+        Expanded(
+          flex: 36,
+          child: TextButton(
+            style: TextButton.styleFrom(
+              padding: EdgeInsets.zero,
+              foregroundColor: eco.textPrimary,
+            ),
+            onPressed: _busy
+                ? null
+                : () async {
+                    final path = await pickTodoProject(
+                      context,
+                      projects,
+                      includeAll: true,
+                    );
+                    if (path != null && mounted) {
+                      _changeFilter(() => _project = path);
+                    }
+                  },
+            child: Row(
+              children: [
+                const Icon(Icons.folder_outlined, size: 18),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    _project.isEmpty
+                        ? l.todosAllProjects
+                        : todoProjectName(projects, _project),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const Icon(Icons.expand_more, size: 18),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          flex: 64,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: eco.textMuted.withValues(alpha: .12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: Row(
+                children: [
+                  for (final completed in [false, true])
+                    Expanded(
+                      child: Semantics(
+                        selected: _completed == completed,
+                        child: TextButton(
+                          key: ValueKey('todos-category-$completed'),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 3),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                            backgroundColor: _completed == completed
+                                ? eco.cardSurface
+                                : null,
+                            foregroundColor: _completed == completed
+                                ? eco.accent
+                                : eco.textPrimary,
+                          ),
+                          onPressed: _busy
+                              ? null
+                              : () {
+                                  if (_completed != completed) {
+                                    _changeFilter(() => _completed = completed);
+                                  }
+                                },
+                          child: Text(
+                            '${completed ? l.todosCompleted : l.todosPending}'
+                            "${page == null ? '' : ' · ${completed ? page.completedCount : page.pendingCount}'}",
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _card(ProjectTodo todo, Map<String, String> projects) {
     final l = context.l10n;
+    final composedAt = todo.composedAt == null
+        ? null
+        : DateTime.parse(todo.composedAt!).toLocal();
     final eco = ecoColors(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -598,7 +643,7 @@ class _ProjectTodosScreenState extends ConsumerState<ProjectTodosScreen>
           onTap: _busy ? null : () => _edit(projects, todo),
           borderRadius: BorderRadius.circular(20),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(6, 12, 12, 12),
+            padding: const EdgeInsets.fromLTRB(6, 4, 12, 2),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -618,23 +663,56 @@ class _ProjectTodosScreenState extends ConsumerState<ProjectTodosScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const SizedBox(height: 10),
-                      if (todo.text.isNotEmpty)
-                        Text(
-                          todo.text,
-                          maxLines: 5,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodyLarge
-                              ?.copyWith(
-                                height: 1.5,
-                                color: todo.completed
-                                    ? eco.textMuted
-                                    : eco.textPrimary,
-                                decoration: todo.completed
-                                    ? TextDecoration.lineThrough
-                                    : null,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: Text(
+                                todo.text,
+                                maxLines: 5,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodyLarge
+                                    ?.copyWith(
+                                      height: 1.5,
+                                      color: todo.completed
+                                          ? eco.textMuted
+                                          : eco.textPrimary,
+                                      decoration: todo.completed
+                                          ? TextDecoration.lineThrough
+                                          : null,
+                                    ),
                               ),
-                        ),
+                            ),
+                          ),
+                          PopupMenuButton<String>(
+                            tooltip: l.todosMore,
+                            enabled: !_busy,
+                            icon: const Icon(Icons.more_horiz_rounded),
+                            onSelected: (action) {
+                              if (action == 'edit') {
+                                _edit(projects, todo);
+                              } else {
+                                _delete(todo);
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              PopupMenuItem(
+                                value: 'edit',
+                                child: Text(l.todosEdit),
+                              ),
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: Text(
+                                  l.commonDelete,
+                                  style: TextStyle(color: eco.danger),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                       if (todo.images.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         SingleChildScrollView(
@@ -655,70 +733,64 @@ class _ProjectTodosScreenState extends ConsumerState<ProjectTodosScreen>
                           ),
                         ),
                       ],
-                      const SizedBox(height: 10),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TodoStatusBadge(status: todo.status),
-                      ),
-                      if (todo.composedAt != null)
-                        Text(
-                          '${context.l10n.conversationTodoHistory}: ${DateTime.parse(todo.composedAt!).toLocal()}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      if (todo.handoffs.isNotEmpty)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: _busy ? null : () => _history(todo),
-                            icon: const Icon(Icons.history, size: 17),
-                            label: Text(context.l10n.conversationTodoHistory),
-                          ),
-                        ),
-                      const SizedBox(height: 8),
-                      Text(
-                        todoProjectName(projects, todo.projectPath),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(
-                          context,
-                        ).textTheme.bodySmall?.copyWith(color: eco.textMuted),
-                      ),
                       const SizedBox(height: 4),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: _busy ? null : () => _compose(todo),
-                          icon: const Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            size: 17,
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          TodoStatusBadge(status: todo.status),
+                          Text(
+                            todoProjectName(projects, todo.projectPath),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: eco.textMuted),
                           ),
-                          label: Text(l.todosCompose),
-                        ),
+                          if (composedAt != null)
+                            Tooltip(
+                              message:
+                                  '${l.conversationTodoHistory}: $composedAt',
+                              child: Text(
+                                DateFormat('MM/dd HH:mm').format(composedAt),
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(color: eco.textMuted),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Divider(
+                        height: 1,
+                        color: eco.textMuted.withValues(alpha: .15),
+                      ),
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        children: [
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                            ),
+                            onPressed: _busy ? null : () => _compose(todo),
+                            icon: const Icon(
+                              Icons.chat_bubble_outline_rounded,
+                              size: 17,
+                            ),
+                            label: Text(l.todosCompose),
+                          ),
+                          if (todo.handoffs.isNotEmpty)
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                              ),
+                              onPressed: _busy ? null : () => _history(todo),
+                              icon: const Icon(Icons.history, size: 17),
+                              label: Text(l.conversationTodoHistory),
+                            ),
+                        ],
                       ),
                     ],
                   ),
-                ),
-                PopupMenuButton<String>(
-                  tooltip: l.todosMore,
-                  enabled: !_busy,
-                  icon: const Icon(Icons.more_horiz_rounded),
-                  onSelected: (action) {
-                    if (action == 'edit') {
-                      _edit(projects, todo);
-                    } else {
-                      _delete(todo);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    PopupMenuItem(value: 'edit', child: Text(l.todosEdit)),
-                    PopupMenuItem(
-                      value: 'delete',
-                      child: Text(
-                        l.commonDelete,
-                        style: TextStyle(color: eco.danger),
-                      ),
-                    ),
-                  ],
                 ),
               ],
             ),
