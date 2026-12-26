@@ -45,6 +45,7 @@ test("hosted content, expiry controls and status pages use Mori branding", () =>
   });
   expect(html).toContain("<title>Report — Mori</title>");
   expect(html).toContain('aria-label="Mori"');
+  expect(html).toContain('href="https://github.com/plus1998/Mori" target="_blank" rel="noopener noreferrer"');
   expect(html).toContain("https://center.example.com/functions/v1/html-page-extend");
   expect(html).not.toContain("EcoCoding");
   const status = buildStatusPageHtml({ zh: "页面已过期。", en: "This page has expired." });

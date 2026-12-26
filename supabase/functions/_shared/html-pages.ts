@@ -245,6 +245,37 @@ function ecoChromeCss(): string {
     .eco-msg { color: var(--text-muted); font-size: 12px; }
     .eco-msg.is-error { color: var(--danger); }
     .eco-msg.is-ok { color: var(--success); }
+    .eco-more, .eco-github, .eco-local, .eco-dismiss { display: none; }
+    @media (max-width: 680px) {
+      .eco-share-bar { position: relative; flex-wrap: nowrap; padding: 0 6px 0 14px; gap: 8px; }
+      .eco-share-bar .eco-brand__name, .eco-meta, .eco-actions { display: none; }
+      .eco-more {
+        display: block; flex: none; width: 44px; height: 44px; position: relative;
+        background: none; border: none; color: var(--text-heading); font: bold 22px system-ui; cursor: pointer;
+      }
+      .eco-more[data-urgent]::after {
+        content: ""; position: absolute; top: 9px; right: 5px;
+        width: 7px; height: 7px; border-radius: 50%; background: #ff9500;
+      }
+      .eco-more[aria-expanded="true"] ~ .eco-dismiss {
+        display: block; position: fixed; inset: 45px 0 0; z-index: 1;
+      }
+      .eco-more[aria-expanded="true"] ~ .eco-actions {
+        display: flex; flex-direction: column; align-items: stretch;
+        position: absolute; right: 10px; top: 100%; z-index: 2;
+        width: min(240px, 90vw); padding: 16px; border-radius: 14px;
+        background: var(--bg-bar); border: 1px solid var(--border-chrome);
+        box-shadow: 0 6px 24px #0002; overflow-wrap: anywhere;
+      }
+      .eco-local { display: grid; gap: 4px; font-size: 13px; color: var(--text-muted); }
+      .eco-local strong { color: var(--text-heading); font-size: 15px; }
+      .eco-github {
+        display: flex; align-items: center; justify-content: space-between;
+        min-height: 44px; margin-bottom: -10px; border-top: 1px solid var(--border-chrome);
+        color: var(--text-primary); font-size: 14px; text-decoration: none;
+      }
+      .eco-btn { min-height: 40px; }
+    }
     .eco-frame-wrap { flex: 1; min-height: 0; background: var(--bg-main); }
     .eco-frame { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
     .eco-status {
@@ -322,22 +353,60 @@ ${ecoChromeCss()}
 </head>
 <body>
   <div class="eco-shell">
-    <header class="eco-bar">
+    <header class="eco-bar eco-share-bar">
       ${ecoBrandMarkup()}
       <div class="eco-title" title="${title}">${title}</div>
-      <div class="eco-actions">
+      <button type="button" class="eco-more" aria-label="更多分享选项" aria-expanded="false" aria-controls="eco-options">⋯</button>
+      <div class="eco-dismiss"></div>
+      <div class="eco-actions" id="eco-options">
+        <div class="eco-local"><strong></strong><time datetime="${new Date(input.expiresAt).toISOString()}"></time></div>
         <div class="eco-meta">过期 ${expiresLabel}</div>
         ${extendBlock}
+        <a class="eco-github" href="https://github.com/plus1998/Mori" target="_blank" rel="noopener noreferrer">Mori · GitHub<span aria-hidden="true">↗</span></a>
       </div>
     </header>
     <div class="eco-frame-wrap">
       <iframe class="eco-frame" title="${title}" sandbox="allow-scripts allow-forms allow-modals" srcdoc="${srcdoc}"></iframe>
     </div>
   </div>
+  <script>
+(function () {
+  var more = document.querySelector(".eco-more");
+  var options = document.getElementById("eco-options");
+  var time = options.querySelector("time");
+  var day = 86400000;
+  function closeMenu() {
+    more.setAttribute("aria-expanded", "false");
+  }
+  function updateExpiry() {
+    var expiry = new Date(time.dateTime);
+    var left = expiry.getTime() - Date.now();
+    var urgent = left < day;
+    more.toggleAttribute("data-urgent", urgent);
+    more.setAttribute("aria-label", "更多分享选项" + (left <= 0 ? "，已过期" : urgent ? "，即将过期" : ""));
+    options.querySelector("strong").textContent = left <= 0 ? "已过期" :
+      urgent ? "剩余不足 24 小时" : "有效期剩余 " + Math.ceil(left / day) + " 天";
+    time.textContent = expiry.toLocaleString("zh-CN", {
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"
+    }) + " 到期";
+  }
+  updateExpiry();
+  setInterval(updateExpiry, 60000);
+  more.addEventListener("click", function () {
+    updateExpiry();
+    more.setAttribute("aria-expanded", String(more.getAttribute("aria-expanded") !== "true"));
+  });
+  document.querySelector(".eco-dismiss").addEventListener("click", closeMenu);
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && more.getAttribute("aria-expanded") === "true") {
+      closeMenu();
+      more.focus();
+    }
+  });
+  matchMedia("(max-width: 680px)").addEventListener("change", closeMenu);
   ${
     input.canExtend
-      ? `<script>
-(function () {
+      ? `
   var btn = document.getElementById("eco-extend");
   var msg = document.getElementById("eco-extend-msg");
   if (!btn) return;
@@ -359,7 +428,10 @@ ${ecoChromeCss()}
           return;
         }
         msg.className = "eco-msg is-ok";
-        msg.textContent = "已延期至 " + (result.body.expiresAt || "").replace("T", " ").slice(0, 19) + " UTC";
+        time.dateTime = result.body.expiresAt;
+        updateExpiry();
+        options.querySelector(".eco-meta").textContent = "过期 " + new Date(time.dateTime).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+        msg.textContent = "已延期 7 天";
         btn.remove();
       }).catch(function (err) {
         msg.className = "eco-msg is-error";
@@ -367,10 +439,11 @@ ${ecoChromeCss()}
         btn.disabled = false;
       });
   });
-})();
-</script>`
+`
       : ""
   }
+})();
+</script>
 </body>
 </html>`;
 }
