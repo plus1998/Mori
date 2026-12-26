@@ -11461,8 +11461,7 @@ async function registerIpcHandlers(): Promise<void> {
     const fingerprint = codexRunIntent ? codexLoginIntentFingerprint([
       request.text, attachments, ["enabled-roster", codexRunIntent.roleIds, pickedIds ?? []], codexRunIntent.revision, codexRunIntent.mainBindingFingerprint,
     ]) : undefined;
-    let acceptedCodexDispatch = false;
-    const accepted = conversationStore.conversationV2().sendMessage({
+    const { receipt: accepted, newlyAccepted } = conversationStore.conversationV2().acceptMessageForDispatch({
       principalId: request.principalId,
       conversationId: request.conversationId,
       clientCommandId: request.clientCommandId,
@@ -11478,10 +11477,9 @@ async function registerIpcHandlers(): Promise<void> {
           roleId: codexRunIntent!.roleIds[0]!, roleIds: codexRunIntent!.roleIds, scope: "roster", messageId: result.messageId,
           mainBindingFingerprint: codexRunIntent!.mainBindingFingerprint,
         });
-        acceptedCodexDispatch = true;
       },
     } : undefined);
-    if (codexDispatchId && !acceptedCodexDispatch) return accepted;
+    if (!newlyAccepted) return accepted;
     void scheduleAcceptedConversationMessage({
       ...accepted,
       text: request.text,
@@ -18595,6 +18593,11 @@ async function drainPreparedNextQueuedThreadFollowUp(
     return;
   }
 
+  // Publish the delivered state before attachment preparation. Cancellation below
+  // publishes queued again so clients can restore only the affected rows.
+  for (const followUp of claimed) {
+    emitThreadFollowUpEvent(followUp, "thread.follow_up.updated", "");
+  }
   const liveRoster = codexLiveQueueRosters.take(threadId, claimed.map(row => row.id));
   const prompt = buildThreadFollowUpDrainPrompt(claimed);
   const displayPrompt = buildThreadFollowUpDisplayPrompt(claimed);

@@ -264,6 +264,11 @@ const CONVERSATION_COMMAND_JOB_TYPES = new Set<ConversationCommandJobType>([
   "runtime-config.mutate",
 ]);
 
+interface MessageDispatchScope {
+  localIntentFingerprint?: string;
+  onAccepted?: (db: DatabaseSyncType, result: ConversationSendMessageResult) => void;
+}
+
 export interface ConversationV2StoreOptions {
   now?: () => string;
   idFactory?: () => string;
@@ -2293,11 +2298,25 @@ export class ConversationV2Store {
     }
   }
 
-  sendMessage(input: ConversationSendMessageInput, scope?: {
+  /** A retried mobile command must return its receipt without starting or queuing another run. */
+  acceptMessageForDispatch(
+    input: ConversationSendMessageInput,
+    scope?: MessageDispatchScope,
+  ) {
+    let newlyAccepted = false;
+    const receipt = this.sendMessage(input, {
+      ...scope,
+      onAccepted: (db, result) => {
+        scope?.onAccepted?.(db, result);
+        newlyAccepted = true;
+      },
+    });
+    return { receipt, newlyAccepted };
+  }
+
+  sendMessage(input: ConversationSendMessageInput, scope?: MessageDispatchScope & {
     /** Only used while the enclosing new-thread SQLite write owns the transaction. */
     inCurrentTransaction?: true;
-    localIntentFingerprint?: string;
-    onAccepted?: (db: DatabaseSyncType, result: ConversationSendMessageResult) => void;
   }): ConversationSendMessageResult {
     this.ensureInitialized();
     const principalId = requireText(input.principalId, "principalId");

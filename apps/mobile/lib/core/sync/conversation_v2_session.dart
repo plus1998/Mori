@@ -214,6 +214,7 @@ class ConversationV2SessionController
   late final StreamSubscription<ConversationV2SyncState> _stateSubscription;
   bool _disposed = false;
   int _commandSequence = 0;
+  final _activeSendIds = <String>{};
   int _reloadGeneration = 0;
   Future<void>? _pushReloadInFlight;
   bool _pushReloadRequested = false;
@@ -592,16 +593,18 @@ class ConversationV2SessionController
     _commandSequence += 1;
     final commandId =
         'mobile_${DateTime.now().toUtc().microsecondsSinceEpoch}_$_commandSequence';
-    await _cache.addPendingCommand(
-      ConversationV2PendingCommand(
-        clientCommandId: commandId,
-        conversationId: conversationId,
-        text: text,
-        attachments: attachments,
-        createdAt: DateTime.now().toUtc().toIso8601String(),
-      ),
-    );
+    // Own this command until the receipt is synchronized and the retry row is gone.
+    _activeSendIds.add(commandId);
     try {
+      await _cache.addPendingCommand(
+        ConversationV2PendingCommand(
+          clientCommandId: commandId,
+          conversationId: conversationId,
+          text: text,
+          attachments: attachments,
+          createdAt: DateTime.now().toUtc().toIso8601String(),
+        ),
+      );
       final result = await _engine.sendMessage(
         principalId: principalId,
         conversationId: conversationId,
@@ -616,9 +619,8 @@ class ConversationV2SessionController
       await _cache.removePendingCommand(conversationId, commandId);
       await _reload();
       return result;
-    } catch (_) {
-      // Keep the command durable for a future retry/recovery pass.
-      rethrow;
+    } finally {
+      _activeSendIds.remove(commandId);
     }
   }
 
@@ -736,8 +738,14 @@ class ConversationV2SessionController
   }
 
   Future<void> _replayPendingCommands() async {
+    // A send may finish while this snapshot is read, or start after the read begins.
+    final sendingAtRead = {..._activeSendIds};
     for (final command in await _cache.pendingCommands(conversationId)) {
       if (_disposed) return;
+      if (sendingAtRead.contains(command.clientCommandId) ||
+          _activeSendIds.contains(command.clientCommandId)) {
+        continue;
+      }
       try {
         await _engine.sendMessage(
           principalId: _cache.commandPrincipal,

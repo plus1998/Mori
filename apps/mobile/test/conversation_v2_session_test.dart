@@ -70,6 +70,44 @@ void main() {
     });
   });
 
+  test(
+    'refresh during an active send does not replay its pending command',
+    () async {
+      await controller.start();
+      final gate = Completer<void>();
+      remote.sendGate = gate.future;
+      final sending = controller.sendMessage(
+        principalId: cache.commandPrincipal,
+        text: 'hello',
+      );
+      await remote.sending.future;
+      final refreshing = controller.refresh();
+      await Future<void>.delayed(Duration.zero);
+      gate.complete();
+      final receipt = await sending;
+      await refreshing;
+      expect(remote.sent, [receipt.clientCommandId]);
+      expect(await cache.pendingCommands('thread'), isEmpty);
+    },
+  );
+
+  test('a failed send is recovered with the original command id', () async {
+    await controller.start();
+    remote.failSend = true;
+    await expectLater(
+      controller.sendMessage(
+        principalId: cache.commandPrincipal,
+        text: 'hello',
+      ),
+      throwsStateError,
+    );
+    final pending = (await cache.pendingCommands('thread')).single;
+    remote.failSend = false;
+    await controller.refresh();
+    expect(remote.sent, [pending.clientCommandId, pending.clientCommandId]);
+    expect(await cache.pendingCommands('thread'), isEmpty);
+  });
+
   test('history failures preserve the cursor and can be retried', () async {
     remote.hasOlder = true;
     remote.historyError = StateError('history unavailable');
@@ -302,6 +340,34 @@ Map<String, dynamic> _envelope(int seq, Map<String, dynamic> effect) => {
 };
 
 class _Remote implements ConversationV2Remote {
+  final sent = <String>[];
+  final sending = Completer<void>();
+  Future<void>? sendGate;
+  bool failSend = false;
+
+  @override
+  Future<ConversationV2SendMessageResult> sendMessage({
+    required String principalId,
+    required String conversationId,
+    required String clientCommandId,
+    required String text,
+    List<dynamic>? attachments,
+  }) async {
+    sent.add(clientCommandId);
+    if (!sending.isCompleted) sending.complete();
+    await sendGate;
+    if (failSend) throw StateError('connection lost');
+    return ConversationV2SendMessageResult(
+      protocolVersion: 2,
+      conversationId: conversationId,
+      clientCommandId: clientCommandId,
+      messageId: 'message',
+      turnId: 'turn',
+      acceptedSeq: 1,
+      status: 'queued',
+    );
+  }
+
   List<ConversationV2Detail> bootstrapDetails = [];
   int snapshotSeq = 0;
   int syncCalls = 0;

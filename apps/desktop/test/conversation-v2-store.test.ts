@@ -1621,6 +1621,19 @@ describe("conversation storage V2", () => {
     db.close();
   });
 
+  test("mobile retries during dispatch cannot enqueue a second run for the same receipt", () => {
+    const { db, store } = createStore();
+    store.ensureConversation("thread_1");
+    const input = { principalId: "mobile", conversationId: "thread_1", clientCommandId: "mobile_1", text: "hello" };
+    const first = store.acceptMessageForDispatch(input);
+    expect(first.newlyAccepted).toBe(true);
+    expect(store.acceptMessageForDispatch(input)).toEqual({ receipt: first.receipt, newlyAccepted: false });
+    const next = store.acceptMessageForDispatch({ ...input, clientCommandId: "mobile_2" });
+    expect(next.newlyAccepted).toBe(true);
+    expect(next.receipt.messageId).not.toBe(first.receipt.messageId);
+    db.close();
+  });
+
   test("makes sendMessage retryable without duplicating the user message", () => {
     const { db, store } = createStore();
     const input = {
