@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { WebContents } from "electron";
 import type { AgentBrowserMcpToolResult } from "./agent-browser-cli-bridge";
-import { applyGuestPageReload, assertBrowserGuestWebContents } from "./browser-cdp-proxy";
+import { applyGuestPageReload, assertBrowserGuestWebContents, dispatchSingleGuestInput } from "./browser-cdp-proxy";
 import { agentBrowserTextResult } from "./browser-native-agent-tools";
 
 // These domains operate on the attached guest. Target is limited to child auto-attach;
@@ -11,7 +11,7 @@ import { agentBrowserTextResult } from "./browser-native-agent-tools";
 const PAGE_DOMAINS = new Set([
   "Accessibility", "Animation", "Audits", "CSS", "DOM", "DOMDebugger", "DOMSnapshot",
   "Debugger", "HeapProfiler", "LayerTree", "Log", "Network", "Overlay", "Page",
-  "Performance", "Profiler", "Runtime", "Security",
+  "Performance", "Profiler", "Runtime", "Security", "Input",
 ]);
 const EXCLUDED_METHODS = new Set([
   "DOM.focus", "Page.bringToFront", "Page.setDownloadBehavior",
@@ -45,6 +45,8 @@ export async function invokeGuestCdp(
     throw new Error("CDP params must be an object.");
   if (args.sessionId !== undefined && (typeof args.sessionId !== "string" || !args.sessionId.trim()))
     throw new Error("sessionId must be a non-empty child session ID from this guest's Target.attachedToTarget event.");
+  if (method.startsWith("Input.") && args.sessionId !== undefined)
+    throw new Error("CDP Input methods are only available on the main webpage session.");
   let params = args.params as Record<string, unknown> | undefined;
   if (method === "Target.setAutoAttach") {
     if (params && Object.keys(params).some(key => key !== "autoAttach"))
@@ -90,7 +92,9 @@ export async function invokeGuestCdp(
   try {
     // Raw top-level Page.reload may reload Electron's embedder instead of the guest.
     // Reuse the same guest-only path as the CLI proxy; child sessions keep CDP routing.
-    const command = method === "Page.reload" && !args.sessionId
+    const command = method.startsWith("Input.") && !args.sessionId
+      ? dispatchSingleGuestInput(guest, method, params ?? {})
+      : method === "Page.reload" && !args.sessionId
       ? Promise.resolve(applyGuestPageReload(guest, params))
       : args.sessionId
       ? dbg.sendCommand(method, params, args.sessionId as string)

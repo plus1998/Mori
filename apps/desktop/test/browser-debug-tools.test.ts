@@ -87,6 +87,33 @@ test("protocol failures propagate without refetching or fabricating resource dat
   expect(env.dbg.listenerCount("message")).toBe(0);
 });
 
+test("single-page CDP routes mouse movement through the isolated guest input path", async () => {
+  const env = setup(async () => ({}));
+  const params = { type: "mouseMoved", x: 123, y: 456, button: "none", buttons: 0 };
+  const result = payload(await invokeGuestCdp(env.guest, { method: "Input.dispatchMouseEvent", params }));
+  expect(result).toEqual({ method: "Input.dispatchMouseEvent", result: {} });
+  expect(env.commands).toEqual([
+    { method: "Emulation.setFocusEmulationEnabled", params: { enabled: true } },
+    { method: "Input.dispatchMouseEvent", params },
+  ]);
+});
+
+test("single-page CDP hover movement stays on the guest and does not use unsupported gesture synthesis", async () => {
+  const env = setup(async () => ({}));
+  await invokeGuestCdp(env.guest, {
+    method: "Input.dispatchMouseEvent",
+    params: { type: "mouseMoved", x: 20, y: 30, button: "none", buttons: 0 },
+  });
+  await expect(invokeGuestCdp(env.guest, {
+    method: "Input.synthesizeTapGesture",
+    params: { x: 20, y: 30 },
+  })).rejects.toThrow("Unsupported isolated Agent input method");
+  expect(env.commands).toEqual([
+    { method: "Emulation.setFocusEmulationEnabled", params: { enabled: true } },
+    { method: "Input.dispatchMouseEvent", params: { type: "mouseMoved", x: 20, y: 30, button: "none", buttons: 0 } },
+  ]);
+});
+
 test("top-level CDP reload uses only the guest API, including cache bypass and captured events", async () => {
   for (const ignoreCache of [false, true]) {
     const env = setup(async () => { throw new Error("Raw Page.reload must not reach Electron CDP"); });
@@ -147,6 +174,11 @@ test("child iframe/worker inspection uses only the attached guest's debugger ses
   env.guest.debugger.sendCommand = async (...args: unknown[]) => { calls.push(args); return {}; };
   await invokeGuestCdp(env.guest, { method: "Target.setAutoAttach", params: { autoAttach: true }, captureEvents: ["Target.attachedToTarget"] });
   await invokeGuestCdp(env.guest, { method: "DOM.getDocument", sessionId: "child-frame", params: { depth: -1 } });
+  await expect(invokeGuestCdp(env.guest, {
+    method: "Input.dispatchMouseEvent",
+    sessionId: "child-frame",
+    params: { type: "mouseMoved", x: 1, y: 2 },
+  })).rejects.toThrow("main webpage session");
   expect(calls).toEqual([
     ["Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: "iframe" }, { type: "worker" }, { exclude: true }] }],
     ["DOM.getDocument", { depth: -1 }, "child-frame"],

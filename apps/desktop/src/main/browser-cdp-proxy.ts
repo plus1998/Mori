@@ -507,6 +507,11 @@ interface CdpClientState {
   pendingDomFocusBySession: Map<string, Record<string, unknown>>;
 }
 
+type SingleGuestInputOptions = Pick<
+  MultiBrowserCdpProxyOptions,
+  "dispatchGuestPointer" | "isForbiddenWebContents"
+>;
+
 function sessionKey(clientSessionId: string | undefined, target: BrowserCdpTarget): string {
   return clientSessionId?.trim() ? clientSessionId : target.id;
 }
@@ -909,6 +914,28 @@ async function forwardGuestInput(
   }
   // Gesture synthesis has not been validated by the isolated pointer tests.
   throw new Error(`Unsupported isolated Agent input method: ${method}`);
+}
+
+/**
+ * Route input for the page-scoped CDP endpoint through the same guest-only
+ * isolation used by the multi-page proxy. Raw debugger Input.* commands can
+ * otherwise be delivered with the embedder's focus and reach Mori's main UI.
+ */
+export async function dispatchSingleGuestInput(
+  webContents: WebContents,
+  method: string,
+  params: Record<string, unknown>,
+  options: SingleGuestInputOptions = {},
+): Promise<unknown> {
+  assertBrowserGuestWebContents(webContents);
+  const target: BrowserCdpTarget = { id: "single-guest", webContents };
+  const clientState: CdpClientState = { pendingDomFocusBySession: new Map() };
+  const proxyOptions: MultiBrowserCdpProxyOptions = {
+    getTargets: () => [target],
+    ...options,
+  };
+  const dbg = ensureDebuggerAttached(webContents);
+  return forwardGuestInput(target, dbg, method, params, clientState, target.id, proxyOptions);
 }
 
 function resolveTarget(
