@@ -34,6 +34,8 @@ import type {
   MoriAssistantSnapshot,
 } from "../shared/mori-assistant";
 import { type AssistantKind, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
+import { desktopMoriSessions, isDesktopMoriSession, resolveTrayThreadId } from "../shared/mori-tray";
+import type { MoriAssistantSession } from "../shared/mori-assistant";
 import type { MoriScheduledFeishuTarget, MoriScheduledNotification } from "../shared/mori-scheduled-action";
 import {
   MORI_VAULT_MAX_BASH_KEYS,
@@ -500,6 +502,8 @@ interface AssistantSendOptions {
   displayBody?: string;
   imMeta?: MoriAssistantImMessageMeta;
   knowledgeRefs?: string[];
+  /** Tray sends must not clear the main window's draft. */
+  preserveDraft?: boolean;
   /** Runtime input only. These images belong to earlier messages. */
   contextImages?: readonly PersistedPromptImage[];
 }
@@ -561,6 +565,9 @@ export class MoriAssistantService {
   private readonly activeTools = new Map<string, string>();
   private pendingInput: MoriAssistantPendingInput | undefined;
   private pendingAnswer: { resolve(answer: string): void; reject(error: Error): void } | undefined;
+  /** Session-local final-answer counts per desktop thread, for tray unread detection without DB scans. */
+  private readonly finalAnswerCounts = new Map<string, number>();
+  private pendingInputRevisionCounter = 0;
   private pendingVaultSaveValue: { id: string; value: string } | undefined;
   private liveMessages = new Map<string, ConversationMessage>();
   private liveSeq = 0;
@@ -661,6 +668,49 @@ export class MoriAssistantService {
 
   get isWaitingForInput(): boolean {
     return Boolean(this.pendingInput);
+  }
+
+  /** Thread owning the current pending question/approval, if any. */
+  get pendingInputThreadId(): string | undefined {
+    return this.pendingInput ? this.activeThreadId : undefined;
+  }
+
+  get pendingInputRevision(): number {
+    return this.pendingInputRevisionCounter;
+  }
+
+  /** Cheap, session-local final-answer counts (no conversation-store scan). */
+  trayFinalAnswerCounts(): Record<string, number> {
+    return Object.fromEntries(this.finalAnswerCounts);
+  }
+
+  desktopSessions(): MoriAssistantSession[] {
+    return desktopMoriSessions(this.store.state.sessions, this.store.state.imSessionByKey);
+  }
+
+  isDesktopThread(threadId: string): boolean {
+    const session = this.store.state.sessions.find((item) => item.threadId === threadId);
+    return Boolean(
+      session &&
+        isDesktopMoriSession(session, this.store.state.imSessionByKey) &&
+        this.deps.conversations.getThread(threadId),
+    );
+  }
+
+  /** In-memory desktop-session check (no conversation-store query) for unread probes. */
+  isDesktopSession(threadId: string): boolean {
+    const session = this.store.state.sessions.find((item) => item.threadId === threadId);
+    return Boolean(session && isDesktopMoriSession(session, this.store.state.imSessionByKey));
+  }
+
+  /** Enter a blank desktop chat (no currentThreadId) without touching the draft.
+   *  `currentThreadId` is only UI selection; the active run uses `activeThreadId`,
+   *  so clearing it is safe even while an IM turn is running. */
+  async clearCurrentThreadForTray(): Promise<void> {
+    if (!this.store.state.currentThreadId) return;
+    delete this.store.state.currentThreadId;
+    await this.store.save();
+    this.emit();
   }
 
   constructor(private readonly deps: MoriAssistantDeps) {
@@ -858,7 +908,8 @@ export class MoriAssistantService {
         ].join("\n\n");
         const id = "mori-answer-subtask-" + task.runId;
         const v2 = this.deps.conversations.conversationV2();
-        if (!v2.getMessage(task.threadId, id))
+        if (!v2.getMessage(task.threadId, id)) {
+          this.finalAnswerCounts.set(task.threadId, (this.finalAnswerCounts.get(task.threadId) ?? 0) + 1);
           this.append(
             "message.created",
             task.threadId,
@@ -866,6 +917,7 @@ export class MoriAssistantService {
             { role: "assistant", body, status: "final", channel: "answer" },
             id,
           );
+        }
         if (task.origin.source === "wechat") {
           if (!this.onWechatReply) throw new SubtaskReportBlocked("微信回复渠道不可用。");
           await this.onWechatReply(body, wechatReplyMessageId(task.origin.commandId), id);
@@ -1072,8 +1124,33 @@ export class MoriAssistantService {
   }
 
   async snapshot(cursor?: string, includeFeed = false): Promise<MoriAssistantSnapshot> {
+    return this.snapshotForThread(this.store.state.currentThreadId, cursor, includeFeed, false);
+  }
+
+  /**
+   * Tray snapshot for one desktop thread. Read-only: never changes
+   * `currentThreadId` or the main-window draft, filters sessions to desktop
+   * only, and exposes `pendingInput` only for the thread actually waiting.
+   */
+  async traySnapshot(threadId?: string, cursor?: string): Promise<MoriAssistantSnapshot> {
+    if (threadId !== undefined && !this.isDesktopThread(threadId)) {
+      throw new Error("只能查看本助理的桌面对话。");
+    }
+    const resolved = resolveTrayThreadId({
+      ...(threadId !== undefined ? { requestedThreadId: threadId } : {}),
+      ...(this.store.state.currentThreadId ? { currentThreadId: this.store.state.currentThreadId } : {}),
+      desktopSessions: this.desktopSessions(),
+    });
+    return this.snapshotForThread(resolved, cursor, false, true);
+  }
+
+  private async snapshotForThread(
+    id: string | undefined,
+    cursor?: string,
+    includeFeed = false,
+    desktopOnly = false,
+  ): Promise<MoriAssistantSnapshot> {
     const state = this.store.state;
-    const id = state.currentThreadId;
     const page =
       id && this.deps.conversations.conversationV2().hasConversation(id)
         ? this.deps.conversations.conversationV2().messagesPage(id, cursor, 60)
@@ -1109,21 +1186,50 @@ export class MoriAssistantService {
     const customProviders = this.deps.customProviders();
     const threads = this.deps.conversations.listThreads();
     const scheduled = this.assistantKind === "work"
-      ? this.deps.schedules.assistantSnapshot(state.sessions.map(session => session.threadId))
+      ? this.deps.schedules.assistantSnapshot(
+          (desktopOnly ? this.desktopSessions() : state.sessions).map((session) => session.threadId),
+        )
       : id ? this.deps.schedules.assistantSnapshot(id) : { schedules: [], occurrences: [] };
     const platformByThreadId = new Map<string, "feishu" | "wechat">();
     for (const [chatKey, mappedThreadId] of Object.entries(state.imSessionByKey ?? {})) {
       const inferred = inferImPlatformFromChatKey(chatKey);
       if (inferred) platformByThreadId.set(mappedThreadId, inferred);
     }
-    const sessions = state.sessions.map((item) => {
+    const allSessions = state.sessions.map((item) => {
       const imPlatform = item.imPlatform ?? platformByThreadId.get(item.threadId);
       return imPlatform ? { ...item, imPlatform } : { ...item };
     });
+    const sessions = desktopOnly ? desktopMoriSessions(allSessions, state.imSessionByKey) : allSessions;
     const currentThread = id ? this.deps.conversations.getThread(id) : undefined;
     const pendingContextHandoff = currentThread?.pendingContextHandoff
       ? await this.handoffService.hydratePendingHandoff(currentThread.pendingContextHandoff)
       : undefined;
+    const visibleMessages = messages.filter(
+      (message) => message.role !== "user" || state.sourceByMessage[message.messageId] !== "task",
+    );
+    const visibleMessageIds = new Set(visibleMessages.map((message) => message.messageId));
+    const pickForVisible = <T,> (record: Record<string, T> | undefined) =>
+      desktopOnly && record
+        ? Object.fromEntries(Object.entries(record).filter(([key]) => visibleMessageIds.has(key))) as Record<string, T>
+        : record;
+    const filteredImMessageMeta = pickForVisible(state.imMessageMetaByMessage);
+    // Tray status/error/activity are per-thread. The live fields belong to the
+    // active run only; after a failure `activeThreadId` is cleared, so fall
+    // back to the target thread's persisted status/message instead of leaking
+    // (or dropping) another thread's state.
+    let trayStatus = this.status;
+    let trayError = this.error;
+    let trayActivity = this.activity;
+    if (desktopOnly && !(id !== undefined && this.activeThreadId === id)) {
+      if (id && currentThread?.status === "failed" && currentThread.message) {
+        trayStatus = "error";
+        trayError = currentThread.message;
+      } else {
+        trayStatus = "idle";
+      }
+      trayActivity = undefined;
+      if (trayStatus !== "error") trayError = undefined;
+    }
     return {
       assistantId: this.assistantId,
       assistantKind: this.assistantKind,
@@ -1135,20 +1241,19 @@ export class MoriAssistantService {
       settings: { ...state.settings },
       sessions,
       ...(id ? { currentThreadId: id } : {}),
-      draft: state.draft,
+      // Tray drafts live in the tray window's own localStorage; never leak the main draft.
+      draft: desktopOnly ? "" : state.draft,
       ...(feed ? { feed } : {}),
       ...(pendingContextHandoff ? { pendingContextHandoff } : {}),
       // Task wakeups carry model instructions and raw transcripts, not user input.
       // Keep them in V2/native context, but exclude them from every UI history page.
       // Cursors still refer to the unfiltered page so older messages stay reachable.
-      messages: messages.filter(
-        (message) => message.role !== "user" || state.sourceByMessage[message.messageId] !== "task",
-      ),
+      messages: visibleMessages,
       hasMoreMessages: Boolean(page?.nextCursor),
       ...(page?.nextCursor ? { messageCursor: page.nextCursor } : {}),
-      sourceByMessage: state.sourceByMessage,
-      ...(state.imMessageMetaByMessage ? { imMessageMetaByMessage: state.imMessageMetaByMessage } : {}),
-      status: this.status,
+      sourceByMessage: pickForVisible(state.sourceByMessage) ?? {},
+      ...(filteredImMessageMeta ? { imMessageMetaByMessage: filteredImMessageMeta } : {}),
+      status: trayStatus,
       hasRunningTasks:
         this.subtasks.hasRunning || threads.some((thread) => thread.status === "running"),
       hasPendingTasks:
@@ -1160,9 +1265,11 @@ export class MoriAssistantService {
       pendingFollowUps: this.pendingFollowUpsForThread(id),
       followUpQueuePaused: this.followUpQueuePaused,
       ...(this.runtimeAccount ? { accountId: this.runtimeAccount } : {}),
-      ...(this.error ? { error: this.error } : {}),
-      ...(this.activity ? { activity: this.activity } : {}),
-      ...(this.pendingInput ? { pendingInput: this.pendingInput } : {}),
+      ...(trayError ? { error: trayError } : {}),
+      ...(trayActivity ? { activity: trayActivity } : {}),
+      ...(this.pendingInput && (!desktopOnly || (id !== undefined && this.activeThreadId === id))
+        ? { pendingInput: this.pendingInput }
+        : {}),
       accounts,
       customProviders,
       models:
@@ -1351,6 +1458,7 @@ export class MoriAssistantService {
   private prepareQueue: Promise<void> = Promise.resolve();
 
   private async scheduledNotice(threadId: string, id: string, text: string): Promise<void> {
+    this.finalAnswerCounts.set(threadId, (this.finalAnswerCounts.get(threadId) ?? 0) + 1);
     this.deps.conversations.conversationV2().appendRuntime({
       conversationId: threadId, eventId: `evt_${id}`, sourceEventKey: `mori:notice:${id}`,
       type: "message.created", messageId: id, occurredAt: new Date().toISOString(),
@@ -1578,6 +1686,81 @@ export class MoriAssistantService {
     return { completion: accepted.completion, delivery: "queued" };
   }
 
+  /**
+   * Tray send: the target is explicit and validated as a desktop thread of
+   * this assistant. Never falls back to `currentThreadId` when it is an IM
+   * session, and creates a new desktop session only when no desktop session
+   * exists at all. Returns the actual target thread.
+   */
+  async sendTrayDesktop(
+    threadId: string | undefined,
+    value: unknown,
+    commandId: string,
+    images: readonly PersistedPromptImage[] = [],
+  ): Promise<{ threadId: string; completion: Promise<void>; delivery: "steered" | "queued" }> {
+    if (typeof value !== "string" || (!value.trim() && !images.length) || value.length > 100_000) {
+      throw new Error("请输入 1–100000 个字符。");
+    }
+    if (!this.settings.enabled) throw new Error("请先在助手设置中启用 Mori。");
+    if (this.closed || this.stopped) throw new Error("助手服务已停止。");
+    const target = await this.resolveTraySendTarget(threadId, value);
+    if (this.canSteerTarget(target)) {
+      const steered = await this.trySteer(value, "desktop", commandId, images, undefined, {
+        targetThreadId: target,
+        preserveDraft: true,
+      });
+      if (steered.status === "steered") return { threadId: target, completion: steered.completion, delivery: "steered" };
+      if (steered.status === "duplicate") return { threadId: target, completion: Promise.resolve(), delivery: "steered" };
+      if (steered.status === "delivery_unknown") {
+        throw new Error(`中途发送状态未确认，为避免重复执行未自动重试：${steered.reason}`);
+      }
+      // not_steerable: fall through to the queued path with the explicit target.
+    }
+    const accepted = await this.enqueue(value, "desktop", commandId, target, undefined, images, {
+      targetThreadId: target,
+      preserveDraft: true,
+    });
+    return { threadId: target, completion: accepted.completion, delivery: "queued" };
+  }
+
+  /** Serialised on prepareQueue so concurrent first sends re-check and share one new session. */
+  private resolveTraySendTarget(threadId: string | undefined, prompt: string): Promise<string> {
+    const work = this.prepareQueue.then(async () => {
+      if (threadId !== undefined) {
+        if (!this.isDesktopThread(threadId)) throw new Error("只能向本助理的桌面对话发送消息。");
+        return threadId;
+      }
+      const current = this.store.state.currentThreadId;
+      if (current && this.isDesktopThread(current)) return current;
+      const recent = this.desktopSessions().find((session) => this.isDesktopThread(session.threadId));
+      if (recent) return recent.threadId;
+      const now = new Date().toISOString();
+      const newThreadId = `thr_${randomUUID()}`;
+      const title = prompt.trim().slice(0, 48) || "新对话";
+      this.deps.conversations.saveThread({
+        id: newThreadId,
+        title,
+        prompt,
+        workspacePath: this.workspacePath,
+        status: "idle",
+        message: "",
+        createdAt: now,
+        updatedAt: now,
+        ...this.newSessionCore(),
+        coreLockedAt: now,
+      });
+      this.store.state.sessions.unshift({ threadId: newThreadId, title, createdAt: now });
+      await this.store.save();
+      this.emit();
+      return newThreadId;
+    });
+    this.prepareQueue = work.then(
+      () => {},
+      () => {},
+    );
+    return work;
+  }
+
   trySteerWechat(
     value: unknown,
     commandId: string,
@@ -1718,7 +1901,7 @@ export class MoriAssistantService {
       messageId = existing.messageId;
     } else {
       const prepare = this.prepareQueue.then(() =>
-        this.acceptMessage(im?.displayBody ?? prompt, source, commandId, targetThreadId, images, im?.imMeta),
+        this.acceptMessage(im?.displayBody ?? prompt, source, commandId, targetThreadId, images, im?.imMeta, im?.preserveDraft),
       );
       this.prepareQueue = prepare.then(
         () => {},
@@ -1891,7 +2074,7 @@ export class MoriAssistantService {
       prompt;
     this.pendingAccepts += 1;
     const prepare = this.prepareQueue.then(() =>
-      this.acceptMessage(displayText, source, commandId, targetThreadId, images, options?.imMeta),
+      this.acceptMessage(displayText, source, commandId, targetThreadId, images, options?.imMeta, options?.preserveDraft),
     );
     this.prepareQueue = prepare.then(
       () => {},
@@ -2106,6 +2289,7 @@ export class MoriAssistantService {
     targetThreadId: string | undefined,
     images: readonly PersistedPromptImage[],
     imMeta?: MoriAssistantImMessageMeta,
+    preserveDraft = false,
   ): Promise<{ threadId: string; duplicate: boolean }> {
     if (targetThreadId && (!this.store.state.sessions.some(item => item.threadId === targetThreadId) || !this.deps.conversations.getThread(targetThreadId))) throw new Error("目标 Mori 会话不存在或已删除。");
     let threadId = targetThreadId ?? this.store.state.currentThreadId;
@@ -2151,7 +2335,7 @@ export class MoriAssistantService {
       this.store.state.imMessageMetaByMessage ??= {};
       this.store.state.imMessageMetaByMessage[messageId] = imMeta;
     }
-    if (source !== "schedule") this.store.state.draft = "";
+    if (source !== "schedule" && !preserveDraft) this.store.state.draft = "";
     await this.store.save();
     this.emit();
     return { threadId, duplicate: false };
@@ -2523,6 +2707,7 @@ export class MoriAssistantService {
     };
     this.liveMessages.set(id, message);
     if (final && existing?.status !== "final") {
+      this.finalAnswerCounts.set(threadId, (this.finalAnswerCounts.get(threadId) ?? 0) + 1);
       this.append(
         "message.created",
         threadId,
@@ -5281,6 +5466,7 @@ export class MoriAssistantService {
     signal.throwIfAborted();
     if (this.pendingAnswer) throw new Error("Mori 正在等待另一项确认，请先完成当前问题。");
     this.pendingInput = input;
+    this.pendingInputRevisionCounter += 1;
     this.status = "waiting";
     const answer = new Promise<string>((resolve, reject) => {
       this.pendingAnswer = { resolve, reject };

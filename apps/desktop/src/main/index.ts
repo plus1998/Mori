@@ -275,6 +275,7 @@ import {
   screen,
   session,
   shell,
+  Tray,
 } from "electron";
 import { ClaudeMidTurnPortRegistry } from "./claude-mid-turn-port";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
@@ -837,7 +838,9 @@ import { createElectronSafeStorageMoriVaultCodec } from "./mori-vault-store";
 import { createAssistantWorkspaceMatcher } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
-import { isMoriAssistantWindow } from "./mori-assistant-windows";
+import { isMoriAssistantWindow, registerMoriAssistantWindow } from "./mori-assistant-windows";
+import { MoriTrayController, MORI_TRAY_HEIGHT, MORI_TRAY_WIDTH, type MoriTrayIconVariant } from "./mori-tray";
+import { MORI_TRAY_CHANNELS, type MoriTrayState } from "../shared/mori-tray";
 import { MORI_ASSISTANT_CHANNELS, type MoriAssistantNotice, type MoriAssistantNoticeKind } from "../shared/mori-assistant";
 import { MoriNotificationUncertainError } from "../shared/mori-scheduled-action";
 import { buildAcpThreadRuntimeConfig, buildThreadRuntimeConfigFromDefaults } from "../shared/thread-runtime-config";
@@ -1541,6 +1544,8 @@ let pendingEcoDeepLink: string | undefined;
 // True once the renderer reports ready (it then subscribes to deep-link events).
 let desktopRendererReady = false;
 let moriAssistantManager: MoriAssistantManager | undefined;
+let moriTrayController: MoriTrayController | undefined;
+let moriTrayHideHandlerRegistered = false;
 let unsubscribeOperatorThreads: (() => void) | undefined;
 let wechatMcpGateway: WechatMcpGateway | undefined;
 let moriAssistantReady = false;
@@ -1557,6 +1562,118 @@ function getMainWindow(): BrowserWindow | undefined {
   return BrowserWindow.getAllWindows().find(
     (window) => !window.isDestroyed() && !startupSplashWindows.has(window) && !isMoriAssistantWindow(window) && !isBrowserWindow(window) && !isOpenAIAccountBackgroundWindow(window),
   );
+}
+
+/** Load a monochrome macOS template icon (22px base + 44px @2x representation). */
+function loadMoriTrayIcon(variant: MoriTrayIconVariant): NativeImage {
+  const stem = variant === "unread" ? "mori-tray-unread" : "mori-tray";
+  const basePath = path.join(packagingDir, `${stem}.png`);
+  const retinaPath = path.join(packagingDir, `${stem}@2x.png`);
+  const image = nativeImage.createFromPath(basePath);
+  if (image.isEmpty()) throw new Error(`菜单栏图标不可用：${basePath}`);
+  if (!existsSync(retinaPath)) throw new Error(`菜单栏 Retina 图标不可用：${retinaPath}`);
+  image.addRepresentation({
+    scaleFactor: 2,
+    width: 44,
+    height: 44,
+    dataURL: `data:image/png;base64,${readFileSync(retinaPath).toString("base64")}`,
+  });
+  image.setTemplateImage(true);
+  return image;
+}
+
+async function presentMainWindowForTray(): Promise<BrowserWindow> {
+  const window = getMainWindow() ?? (await createMainWindow());
+  presentDesktopWindow(window);
+  if (window.webContents.isLoading()) {
+    await new Promise<void>((resolve) => window.webContents.once("did-finish-load", resolve));
+  }
+  return window;
+}
+
+function createMoriTrayController(): MoriTrayController {
+  return new MoriTrayController({
+    platform: process.platform,
+    loadIcon: loadMoriTrayIcon,
+    createTray: (icon) => new Tray(icon as NativeImage),
+    buildContextMenu: (handlers) =>
+      Menu.buildFromTemplate([
+        { label: "打开 Mori", click: () => void handlers.showMain().catch((error) => logEcoDiag("mori-tray.error", { error: errorMessage(error) })) },
+        { type: "separator" },
+        { label: "退出 Mori", click: () => handlers.quit() },
+      ]),
+    createWindow: async () => {
+      const window = new BrowserWindow({
+        width: MORI_TRAY_WIDTH,
+        height: MORI_TRAY_HEIGHT,
+        frame: false,
+        transparent: true,
+        backgroundColor: "#00000000",
+        hasShadow: true,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        show: false,
+        title: "Mori 助手",
+        ...(appIcon ? { icon: appIcon } : {}),
+        webPreferences: {
+          preload: path.join(__dirname, "../preload/index.cjs"),
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          // Default background throttling stays on: disabling it keeps
+          // document.visibilityState 'visible' while hidden, causing
+          // spurious reads/refreshes in the tray renderer.
+        },
+      });
+      registerMoriAssistantWindow(window);
+      if (process.platform === "darwin") window.excludedFromShownWindowsMenu = true;
+      window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      window.webContents.on("will-navigate", (event) => event.preventDefault());
+      try {
+        if (process.env.VITE_DEV_SERVER_URL) {
+          const url = new URL(process.env.VITE_DEV_SERVER_URL);
+          url.searchParams.set("mori", "tray");
+          await window.loadURL(url.href);
+        } else {
+          await window.loadFile(path.join(__dirname, "../renderer/index.html"), { query: { mori: "tray" } });
+        }
+      } catch (error) {
+        // Do not leave a half-loaded popover behind for the controller to bind.
+        if (!window.isDestroyed()) window.destroy();
+        throw error;
+      }
+      return window;
+    },
+    getDisplayForPoint: (point) => screen.getDisplayNearestPoint(point),
+    getCursorPoint: () => screen.getCursorScreenPoint(),
+    showMain: async () => { await presentMainWindowForTray(); },
+    quit: () => app.quit(),
+    reportError: (error) => logEcoDiag("mori-tray.error", { error: errorMessage(error) }),
+  });
+}
+
+function broadcastMoriTrayChanged(): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(MORI_TRAY_CHANNELS.changed);
+  }
+}
+
+async function openTrayChatInMainWindow(assistantId: string): Promise<void> {
+  moriTrayController?.hide();
+  const window = await presentMainWindowForTray();
+  window.webContents.send(MORI_TRAY_CHANNELS.openChat, assistantId);
+}
+
+function registerMoriTrayHideHandler(): void {
+  if (moriTrayHideHandlerRegistered) return;
+  moriTrayHideHandlerRegistered = true;
+  ipcMain.handle(MORI_TRAY_CHANNELS.hide, () => {
+    moriTrayController?.hide();
+  });
 }
 
 function getStartupSplashWindow(): BrowserWindow | undefined {
@@ -5937,6 +6054,12 @@ installApplicationShutdownHook(
       await stopGlobalCodexRuntimeLifecycle();
     },
     closeOpenAIAccountService: async () => {
+      // Confirmed-exit path only (application-shutdown asks first and may
+      // cancel). Destroy the tray popover here, before the manager closes,
+      // so its close handler cannot veto the quit; a cancelled quit leaves
+      // the tray untouched.
+      moriTrayController?.close();
+      moriTrayController = undefined;
       unsubscribeOperatorThreads?.();
       unsubscribeOperatorThreads = undefined;
       await moriAssistantManager?.close();
@@ -12708,6 +12831,17 @@ async function registerIpcHandlers(): Promise<void> {
       ),
   });
 
+  if (process.platform === "darwin") {
+    try {
+      moriTrayController = createMoriTrayController();
+    } catch (error) {
+      // A tray-shell failure must never block assistant initialization.
+      moriTrayController = undefined;
+      logEcoDiag("mori-tray.create.failed", { error: errorMessage(error) });
+    }
+    registerMoriTrayHideHandler();
+  }
+
   moriAssistantManager = new MoriAssistantManager({
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
@@ -13166,6 +13300,16 @@ async function registerIpcHandlers(): Promise<void> {
         }
       }
     },
+    onTrayStateChanged: (state: MoriTrayState) => {
+      try {
+        moriTrayController?.setState(state);
+      } catch (error) {
+        // Icon/tray failures are reported, never propagated into the manager.
+        logEcoDiag("mori-tray.state.failed", { error: errorMessage(error) });
+      }
+      broadcastMoriTrayChanged();
+    },
+    openTrayChat: (assistantId: string) => openTrayChatInMainWindow(assistantId),
     reportError: (error) => logEcoDiag("mori-assistant.error", { error: errorMessage(error) }),
   });
 
@@ -13204,6 +13348,15 @@ async function registerIpcHandlers(): Promise<void> {
     .then(
       () => {
         moriAssistantReady = true;
+        // Initial tray sync: onTrayStateChanged only fires on later changes.
+        if (moriAssistantManager && moriTrayController) {
+          try {
+            moriTrayController.setState(moriAssistantManager.trayState());
+          } catch (error) {
+            logEcoDiag("mori-tray.initial-sync.failed", { error: errorMessage(error) });
+          }
+          broadcastMoriTrayChanged();
+        }
       },
       (error) => logEcoDiag("mori-assistant.initialize.failed", { error: errorMessage(error) }),
     );

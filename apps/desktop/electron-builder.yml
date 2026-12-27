@@ -17,6 +17,8 @@ directories:
 files:
   - dist/**/*
   - package.json
+  # macOS menu-bar template icons loaded by path from packaging/ at runtime.
+  - "packaging/mori-tray*.png"
 
 asar: true
 asarUnpack:

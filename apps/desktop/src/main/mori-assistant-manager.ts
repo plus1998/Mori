@@ -1,8 +1,19 @@
 import { knowledgeLines } from "./operator-knowledge-service";
+import fs from "node:fs";
 import { formatFeishuFollowUpFailureNotice, requestsNoFeishuReply } from "./mori-feishu-reply";
 import { readFeishuRooms } from "./feishu-rooms";
 import { parseAssistantSettings } from "./mori-assistant-store";
 import { WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
+import {
+  MORI_TRAY_CHANNELS,
+  defaultMoriTrayPersistedState,
+  isMoriTraySupportedPlatform,
+  parseMoriTrayPersistedState,
+  resolveTrayThreadId,
+  unreadAssistantIdsFrom,
+  type MoriTrayPersistedState,
+  type MoriTrayState,
+} from "../shared/mori-tray";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
@@ -97,6 +108,13 @@ interface PeerHopState {
   lastWakeAtMs: number;
 }
 
+/** Tray threadId arguments are `undefined` (default) or a non-empty string; anything else is malformed. */
+function assertTrayThreadIdArg(threadId: unknown): asserts threadId is string | undefined {
+  if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
+    throw new Error("对话 ID 参数无效。");
+  }
+}
+
 export interface MoriAssistantManagerDeps {
   dataDir: string;
   personalWorkspaceDir: string;
@@ -171,6 +189,10 @@ export interface MoriAssistantManagerDeps {
   };
   broadcastAssistantChanged?: (event: AssistantChangedEvent) => void;
   broadcastOperatorChanged?: (assistantId: string) => void;
+  onTrayStateChanged?: (state: MoriTrayState) => void;
+  openTrayChat?: (assistantId: string) => Promise<void>;
+  /** Host platform for tray gating; defaults to `process.platform`. */
+  trayPlatform?: string;
   reportError?: (error: unknown) => void;
   idleReleaseMs?: number;
 }
@@ -191,6 +213,15 @@ export class MoriAssistantManager {
   private readonly registeredIpcChannels: string[] = [];
   private readyPromise: Promise<void> | undefined;
   private closed = false;
+  private readonly trayFilePath: string;
+  private trayPersisted: MoriTrayPersistedState = defaultMoriTrayPersistedState();
+  private trayLoaded = false;
+  private trayBaselineDone = false;
+  private readonly traySeenFinalCounts = new Map<string, number>();
+  private readonly traySeenPendingRevision = new Map<string, number>();
+  private readonly trayCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private lastEmittedTrayKey: string | undefined;
+  private lastEmittedEnabledKey: string | undefined;
 
   constructor(private readonly deps: MoriAssistantManagerDeps) {
     this.registry = new AssistantRegistry({
@@ -198,6 +229,7 @@ export class MoriAssistantManager {
       personalWorkspaceDir: deps.personalWorkspaceDir,
     });
     this.promptImageStore = new PromptImageFileStore(deps.dataDir);
+    this.trayFilePath = path.join(deps.dataDir, "mori-tray.json");
   }
 
   get personal(): ManagedAssistantInstance {
@@ -219,10 +251,13 @@ export class MoriAssistantManager {
 
   private async initializeOnce(): Promise<void> {
     this.registry.initialize();
+    this.loadTrayState();
     for (const profile of this.registry.list()) {
       await this.mountProfile(profile);
     }
+    this.baselineTraySeen();
     this.registerIpcHandlers();
+    this.emitTrayStateIfChanged();
   }
 
   private async mountProfile(
@@ -241,6 +276,7 @@ export class MoriAssistantManager {
     const notifyAssistantChanged = () => {
       if (this.closed) return;
       this.deps.broadcastAssistantChanged?.({ assistantId: profile.id, reason: "assistant" });
+      this.scheduleTrayCheck(profile.id);
     };
     const notifyOperatorChanged = () => {
       if (this.closed) return;
@@ -906,6 +942,243 @@ export class MoriAssistantManager {
     return this.requireInstance(PERSONAL_ASSISTANT_ID);
   }
 
+  // ---- Menu-bar tray (macOS only) ----
+
+  private get traySupported(): boolean {
+    return isMoriTraySupportedPlatform(this.deps.trayPlatform ?? process.platform);
+  }
+
+  private loadTrayState(): void {
+    if (!this.traySupported) {
+      // Non-macOS hosts never touch the tray file, so a stray/corrupt file
+      // cannot block assistant initialisation.
+      this.trayPersisted = defaultMoriTrayPersistedState();
+      this.trayLoaded = true;
+      return;
+    }
+    if (!fs.existsSync(this.trayFilePath)) {
+      this.trayPersisted = defaultMoriTrayPersistedState();
+      this.trayLoaded = true;
+      return;
+    }
+    try {
+      this.trayPersisted = parseMoriTrayPersistedState(JSON.parse(fs.readFileSync(this.trayFilePath, "utf8")));
+    } catch (error) {
+      // Isolate tray state from assistant startup: report clearly, keep the
+      // corrupt file untouched, and continue with defaults in memory.
+      this.trayPersisted = defaultMoriTrayPersistedState();
+      this.deps.reportError?.(
+        new Error(`菜单栏小窗状态文件损坏，已使用默认状态继续启动，原文件保留：${this.trayFilePath}（${error instanceof Error ? error.message : String(error)}）`),
+      );
+    }
+    this.trayLoaded = true;
+  }
+
+  private persistTray(): void {
+    if (!this.traySupported) return;
+    fs.mkdirSync(path.dirname(this.trayFilePath), { recursive: true });
+    const tmpPath = `${this.trayFilePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(this.trayPersisted, null, 2), "utf8");
+    fs.renameSync(tmpPath, this.trayFilePath);
+  }
+
+  /** Baseline seen counters at startup so history is never marked unread. */
+  private baselineTraySeen(): void {
+    if (this.trayBaselineDone) return;
+    this.trayBaselineDone = true;
+    if (!this.traySupported) return;
+    for (const inst of this.instances.values()) {
+      for (const [threadId, count] of Object.entries(inst.service.trayFinalAnswerCounts())) {
+        this.traySeenFinalCounts.set(threadId, count);
+      }
+      const pendingThreadId = inst.service.pendingInputThreadId;
+      if (pendingThreadId) this.traySeenPendingRevision.set(pendingThreadId, inst.service.pendingInputRevision);
+    }
+    const before = this.trayPersisted.unreadThreadIds.length;
+    this.trayPersisted.unreadThreadIds = this.trayPersisted.unreadThreadIds.filter((threadId) =>
+      [...this.instances.values()].some((inst) => inst.service.isDesktopThread(threadId)),
+    );
+    if (this.trayPersisted.unreadThreadIds.length !== before) this.persistTray();
+  }
+
+  trayState(): MoriTrayState {
+    if (!this.traySupported) {
+      return { enabled: false, assistants: [], unreadThreadIds: [], unreadAssistantIds: [] };
+    }
+    const assistants = this.listSummaries().filter((assistant) => assistant.enabled);
+    const enabledIds = new Set(assistants.map((assistant) => assistant.id));
+    const ownerByThreadId = new Map<string, string>();
+    for (const inst of this.instances.values()) {
+      if (!enabledIds.has(inst.id)) continue;
+      for (const session of inst.service.desktopSessions()) ownerByThreadId.set(session.threadId, inst.id);
+    }
+    const unreadThreadIds = this.trayPersisted.unreadThreadIds.filter((threadId) => ownerByThreadId.has(threadId));
+    return {
+      enabled: this.trayPersisted.enabled,
+      assistants,
+      unreadThreadIds,
+      unreadAssistantIds: unreadAssistantIdsFrom(unreadThreadIds, ownerByThreadId),
+    };
+  }
+
+  setTrayEnabled(enabled: boolean): void {
+    if (typeof enabled !== "boolean") throw new Error("菜单栏小窗开关参数无效。");
+    if (this.trayPersisted.enabled === enabled) return;
+    this.trayPersisted.enabled = enabled;
+    this.persistTray();
+    this.emitTrayStateIfChanged();
+  }
+
+  private emitTrayStateIfChanged(): void {
+    if (this.closed || !this.trayLoaded || !this.traySupported) return;
+    const state = this.trayState();
+    const key = JSON.stringify({
+      enabled: state.enabled,
+      assistants: state.assistants.map((a) => [a.id, a.enabled, a.status]),
+      unreadThreadIds: state.unreadThreadIds,
+    });
+    if (key === this.lastEmittedTrayKey) return;
+    this.lastEmittedTrayKey = key;
+    this.lastEmittedEnabledKey = this.trayEnabledKey();
+    this.deps.onTrayStateChanged?.(state);
+  }
+
+  private scheduleTrayCheck(assistantId: string): void {
+    if (this.closed || !this.trayLoaded || !this.trayBaselineDone || !this.traySupported) return;
+    const existing = this.trayCheckTimers.get(assistantId);
+    if (existing) clearTimeout(existing);
+    this.trayCheckTimers.set(
+      assistantId,
+      setTimeout(() => {
+        this.trayCheckTimers.delete(assistantId);
+        try {
+          this.runTrayCheck(assistantId);
+        } catch (error) {
+          this.deps.reportError?.(error);
+        }
+      }, 120),
+    );
+  }
+
+  /** Lightweight: only in-memory final counts + pending revision, never a DB scan. */
+  private runTrayCheck(assistantId: string): void {
+    if (this.closed || !this.traySupported) return;
+    const inst = this.instances.get(assistantId);
+    if (!inst) return;
+    let changed = false;
+    for (const [threadId, count] of Object.entries(inst.service.trayFinalAnswerCounts())) {
+      if (!inst.service.isDesktopSession(threadId)) continue;
+      const seen = this.traySeenFinalCounts.get(threadId) ?? 0;
+      if (count > seen) {
+        this.traySeenFinalCounts.set(threadId, count);
+        if (!this.trayPersisted.unreadThreadIds.includes(threadId)) {
+          this.trayPersisted.unreadThreadIds.push(threadId);
+          changed = true;
+        }
+      }
+    }
+    const pendingThreadId = inst.service.pendingInputThreadId;
+    if (pendingThreadId && inst.service.isDesktopSession(pendingThreadId)) {
+      // Seen revisions are per-thread: marking another thread read must not
+      // swallow a pending question/approval still inside the debounce window.
+      const seenRevision = this.traySeenPendingRevision.get(pendingThreadId) ?? 0;
+      if (inst.service.pendingInputRevision > seenRevision) {
+        this.traySeenPendingRevision.set(pendingThreadId, inst.service.pendingInputRevision);
+        if (!this.trayPersisted.unreadThreadIds.includes(pendingThreadId)) {
+          this.trayPersisted.unreadThreadIds.push(pendingThreadId);
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.persistTray();
+    // Avoid a full listSummaries() DB scan when nothing unread/enabled changed.
+    if (changed || this.trayEnabledKey() !== this.lastEmittedEnabledKey) {
+      this.emitTrayStateIfChanged();
+    }
+  }
+
+  private trayEnabledKey(): string {
+    return [...this.instances.values()]
+      .filter((inst) => inst.service.settings.enabled)
+      .map((inst) => inst.id)
+      .sort()
+      .join(",");
+  }
+
+  async traySnapshot(assistantId: string, threadId?: string, cursor?: string): Promise<import("../shared/mori-assistant").MoriAssistantSnapshot> {
+    assertTrayThreadIdArg(threadId);
+    const inst = this.requireInstance(assistantId);
+    return inst.service.traySnapshot(threadId, cursor);
+  }
+
+  async traySend(
+    assistantId: string,
+    threadId: string | undefined,
+    text: string,
+    commandId: string,
+    attachments: unknown,
+  ): Promise<{ threadId: string }> {
+    assertTrayThreadIdArg(threadId);
+    if (typeof text !== "string" || typeof commandId !== "string" || !commandId.trim()) {
+      throw new Error("助手消息参数无效。");
+    }
+    const inst = this.requireInstance(assistantId);
+    if (!inst.service.settings.enabled) throw new Error("请先在设置中启用该助理。");
+    if (!Array.isArray(attachments) || attachments.length > 5) throw new Error("最多可附加 5 张图片。");
+    const promptImages = new PromptImageFileStore(this.deps.dataDir);
+    const images = await Promise.all(
+      attachments.map((attachment) => {
+        if (
+          !isPromptImageAttachmentRecord(attachment) ||
+          !attachment.data ||
+          attachment.data.length > Math.ceil((5 * 1024 * 1024) / 3) * 4
+        ) {
+          throw new Error("图片格式无效或超过 5 MB。");
+        }
+        return promptImages.persistImageBytes(Buffer.from(attachment.data, "base64"), attachment.mediaType);
+      }),
+    );
+    const accepted = await inst.service.sendTrayDesktop(threadId, text, commandId, images);
+    void accepted.completion.catch((error) => {
+      if (!MoriAssistantService.isQueueCancelledError(error)) this.deps.reportError?.(error);
+    });
+    return { threadId: accepted.threadId };
+  }
+
+  markTrayRead(assistantId: string, threadId: string): void {
+    const inst = this.requireInstance(assistantId);
+    if (typeof threadId !== "string" || !threadId.trim() || !inst.service.isDesktopThread(threadId)) {
+      throw new Error("只能清除本助理桌面对话的未读状态。");
+    }
+    // Sync seen counters first so the next change probe does not re-add this final/pending.
+    this.traySeenFinalCounts.set(threadId, inst.service.trayFinalAnswerCounts()[threadId] ?? this.traySeenFinalCounts.get(threadId) ?? 0);
+    this.traySeenPendingRevision.set(threadId, inst.service.pendingInputRevision);
+    const index = this.trayPersisted.unreadThreadIds.indexOf(threadId);
+    if (index >= 0) {
+      this.trayPersisted.unreadThreadIds.splice(index, 1);
+      this.persistTray();
+      this.emitTrayStateIfChanged();
+    }
+  }
+
+  async trayOpenMain(assistantId: string, threadId?: string): Promise<void> {
+    assertTrayThreadIdArg(threadId);
+    const inst = this.requireInstance(assistantId);
+    let target: string | undefined;
+    if (threadId !== undefined) {
+      if (!inst.service.isDesktopThread(threadId)) throw new Error("只能打开本助理的桌面对话。");
+      target = threadId;
+    } else {
+      target = resolveTrayThreadId({
+        ...(inst.service.store.state.currentThreadId ? { currentThreadId: inst.service.store.state.currentThreadId } : {}),
+        desktopSessions: inst.service.desktopSessions(),
+      });
+    }
+    if (target) await inst.service.selectSession(target);
+    else await inst.service.clearCurrentThreadForTray();
+    await this.deps.openTrayChat?.(assistantId);
+  }
+
   /** Check each mounted assistant against its own stores, without exporting knowledge or memory data. */
   candidateReferences(id: string, providerId: string, modelId: string | undefined): string[] {
     const references: string[] = [];
@@ -989,6 +1262,7 @@ export class MoriAssistantManager {
     await inst.operator.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
     this.registry.setActiveAssistantId(record.id);
     this.deps.broadcastAssistantChanged?.({ assistantId: record.id, reason: "registry" });
+    this.emitTrayStateIfChanged();
     return this.listSummaries().find((item) => item.id === record.id)!;
   }
 
@@ -1033,6 +1307,12 @@ export class MoriAssistantManager {
     });
     const activeAssistantId = this.registry.getActiveAssistantId();
     this.deps.broadcastAssistantChanged?.({ assistantId: activeAssistantId, reason: "registry" });
+    const beforeUnread = this.trayPersisted.unreadThreadIds.length;
+    this.trayPersisted.unreadThreadIds = this.trayPersisted.unreadThreadIds.filter(
+      (threadId) => [...this.instances.values()].some((inst) => inst.service.isDesktopThread(threadId)),
+    );
+    if (this.trayPersisted.unreadThreadIds.length !== beforeUnread) this.persistTray();
+    this.emitTrayStateIfChanged();
     return { deleted, activeAssistantId };
   }
 
@@ -1270,6 +1550,8 @@ export class MoriAssistantManager {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    for (const timer of this.trayCheckTimers.values()) clearTimeout(timer);
+    this.trayCheckTimers.clear();
     for (const channel of this.registeredIpcChannels) {
       this.deps.ipcMain?.removeHandler(channel);
     }
@@ -1444,6 +1726,36 @@ export class MoriAssistantManager {
         input as import("../shared/mori-vault").MoriVaultSaveRespondInput,
       ),
     );
+
+    // Menu-bar tray (macOS only). `hide` and the `changed`/`openChat` broadcasts are
+    // owned by main/index.ts; the data routes below are owned here.
+    if (this.traySupported) {
+      const T = MORI_TRAY_CHANNELS;
+      this.handle(T.state, () => this.trayState());
+      this.handle(T.setEnabled, (enabled: unknown) => this.setTrayEnabled(enabled as boolean));
+      this.handle(T.snapshot, (assistantId: unknown, threadId: unknown, cursor: unknown) => {
+        if (typeof assistantId !== "string" || !assistantId.trim()) throw new Error("缺少助理 ID。");
+        assertTrayThreadIdArg(threadId);
+        if (cursor !== undefined && typeof cursor !== "string") throw new Error("分页参数无效。");
+        return this.traySnapshot(assistantId, threadId, cursor);
+      });
+      this.handle(T.send, (assistantId: unknown, threadId: unknown, text: unknown, commandId: unknown, attachments: unknown) => {
+        if (typeof assistantId !== "string" || !assistantId.trim()) throw new Error("缺少助理 ID。");
+        assertTrayThreadIdArg(threadId);
+        return this.traySend(assistantId, threadId, text as string, commandId as string, attachments);
+      });
+      this.handle(T.markRead, (assistantId: unknown, threadId: unknown) => {
+        if (typeof assistantId !== "string" || !assistantId.trim() || typeof threadId !== "string" || !threadId.trim()) {
+          throw new Error("未读清除参数无效。");
+        }
+        this.markTrayRead(assistantId, threadId);
+      });
+      this.handle(T.openMain, (assistantId: unknown, threadId: unknown) => {
+        if (typeof assistantId !== "string" || !assistantId.trim()) throw new Error("缺少助理 ID。");
+        assertTrayThreadIdArg(threadId);
+        return this.trayOpenMain(assistantId, threadId);
+      });
+    }
 
     // Personal-only desktop shell & WeChat channels
     this.handle(M.floating, (visible: unknown) =>

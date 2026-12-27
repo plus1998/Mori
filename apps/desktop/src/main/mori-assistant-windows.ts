@@ -27,6 +27,10 @@ const assistantWindows = new WeakSet<BrowserWindow>();
 export function isMoriAssistantWindow(window: BrowserWindow): boolean {
   return assistantWindows.has(window);
 }
+/** Register a window created outside MoriAssistantWindows (e.g. the macOS tray popover) as an assistant window. */
+export function registerMoriAssistantWindow(window: BrowserWindow): void {
+  assistantWindows.add(window);
+}
 
 export class MoriAssistantWindows {
   private ball: BrowserWindow | undefined;
@@ -82,7 +86,10 @@ export class MoriAssistantWindows {
       this.petDragging = false;
       this.clearNotices();
     }
-    if (settings.enabled && settings.backgroundEnabled && !this.tray) {
+    // On macOS the menu-bar entry is owned by MoriTrayController (see mori-tray.ts): it is
+    // independent of the pet and of backgroundEnabled, so creating a second Tray here would duplicate it.
+    // Windows/Linux keep the legacy background-only tray.
+    if (settings.enabled && settings.backgroundEnabled && process.platform !== "darwin" && !this.tray) {
       if (!this.options.icon) throw new Error("应用图标不可用，暂时无法启用后台运行。");
       this.tray = new Tray(this.options.icon.resize({ width: 18, height: 18 }));
       this.tray.setToolTip("Mori 助手");
@@ -107,7 +114,7 @@ export class MoriAssistantWindows {
       this.tray.on("click", () => {
         void this.showPanel().catch(this.options.reportError);
       });
-    } else if ((!settings.enabled || !settings.backgroundEnabled) && this.tray) {
+    } else if ((!settings.enabled || !settings.backgroundEnabled || process.platform === "darwin") && this.tray) {
       this.tray.destroy();
       this.tray = undefined;
     }

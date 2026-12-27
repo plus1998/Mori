@@ -1,0 +1,257 @@
+import type { ConversationMessage } from "@eco/shared";
+import type { PromptImageAttachment } from "../shared/ipc";
+import type { MoriAssistantSession, MoriAssistantSnapshot } from "../shared/mori-assistant";
+import type { AssistantProfileSummary } from "../shared/mori-assistants";
+import { desktopMoriSessions } from "../shared/mori-tray";
+
+/** localStorage keys owned exclusively by the tray window. Never reuse main-window draft keys. */
+export const MORI_TRAY_SELECTED_ASSISTANT_KEY = "mori-tray:selected-assistant";
+export const MORI_TRAY_LAST_THREAD_PREFIX = "mori-tray:last-thread:";
+export const MORI_TRAY_DRAFT_PREFIX = "mori-tray:draft:";
+
+export function readTraySelectedAssistant(storage: Pick<Storage, "getItem"> | undefined): string | undefined {
+  if (!storage) return undefined;
+  try {
+    const value = storage.getItem(MORI_TRAY_SELECTED_ASSISTANT_KEY);
+    return value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeTraySelectedAssistant(
+  storage: Pick<Storage, "setItem"> | undefined,
+  assistantId: string,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(MORI_TRAY_SELECTED_ASSISTANT_KEY, assistantId);
+  } catch {
+    // Best-effort memory only.
+  }
+}
+
+export function trayDraftKey(assistantId: string, threadId: string | undefined): string {
+  // `undefined` is the backend-resolved default thread (current/recent, or blank
+  // when there is none). There is no explicit "new conversation" entry point,
+  // so the default bucket is the only non-explicit draft key.
+  return `${assistantId}::${threadId ?? "default"}`;
+}
+
+export function trayDraftStorageKey(assistantId: string, threadId: string | undefined): string {
+  return `${MORI_TRAY_DRAFT_PREFIX}${trayDraftKey(assistantId, threadId)}`;
+}
+
+export function trayLastThreadStorageKey(assistantId: string): string {
+  return `${MORI_TRAY_LAST_THREAD_PREFIX}${assistantId}`;
+}
+
+/**
+ * Read the remembered thread for an assistant.
+ * `undefined` means no explicit memory: ask the backend for its current/recent
+ * desktop thread (or a blank, sendable snapshot when there is none).
+ */
+export function readTrayLastThread(
+  storage: Pick<Storage, "getItem"> | undefined,
+  assistantId: string,
+): string | undefined {
+  if (!storage) return undefined;
+  try {
+    const value = storage.getItem(trayLastThreadStorageKey(assistantId));
+    return value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeTrayLastThread(
+  storage: Pick<Storage, "setItem" | "removeItem"> | undefined,
+  assistantId: string,
+  threadId: string | undefined,
+): void {
+  if (!storage) return;
+  try {
+    if (threadId) storage.setItem(trayLastThreadStorageKey(assistantId), threadId);
+    else storage.removeItem(trayLastThreadStorageKey(assistantId));
+  } catch {
+    // Draft memory is best-effort; the in-memory selection still applies.
+  }
+}
+
+export function readTrayDraft(
+  storage: Pick<Storage, "getItem"> | undefined,
+  assistantId: string,
+  threadId: string | undefined,
+): string {
+  if (!storage) return "";
+  try {
+    return storage.getItem(trayDraftStorageKey(assistantId, threadId)) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeTrayDraft(
+  storage: Pick<Storage, "setItem" | "removeItem"> | undefined,
+  assistantId: string,
+  threadId: string | undefined,
+  text: string,
+): void {
+  if (!storage) return;
+  try {
+    if (text) storage.setItem(trayDraftStorageKey(assistantId, threadId), text);
+    else storage.removeItem(trayDraftStorageKey(assistantId, threadId));
+  } catch {
+    // See writeTrayLastThread.
+  }
+}
+
+export function selectTrayAssistant(
+  assistants: readonly AssistantProfileSummary[],
+  storedId: string | undefined,
+): string | undefined {
+  if (assistants.some((assistant) => assistant.id === storedId)) return storedId;
+  return assistants[0]?.id;
+}
+
+/** Tray history is desktop-only. The backend already filters; this is a second, explicit guard. */
+export function trayDesktopSessions(
+  snapshot: Pick<MoriAssistantSnapshot, "sessions"> | undefined,
+): MoriAssistantSession[] {
+  if (!snapshot) return [];
+  return desktopMoriSessions(snapshot.sessions);
+}
+
+export function mergeTrayMessages(
+  older: readonly ConversationMessage[],
+  current: readonly ConversationMessage[],
+): ConversationMessage[] {
+  const byId = new Map<string, ConversationMessage>();
+  for (const message of [...older, ...current]) {
+    if (!byId.has(message.messageId)) byId.set(message.messageId, message);
+  }
+  return [...byId.values()].sort((a, b) => a.createdSeq - b.createdSeq || a.versionSeq - b.versionSeq);
+}
+
+export type TrayVisibleMessageKind = "user" | "assistant" | "hidden";
+
+export function trayVisibleMessageKind(
+  message: Pick<ConversationMessage, "role" | "channel">,
+): TrayVisibleMessageKind {
+  if (message.role === "user") return "user";
+  if (message.role === "assistant" && (message.channel === "answer" || message.channel === "commentary")) {
+    return "assistant";
+  }
+  // Thinking, tool and system rows stay in the main window's feed; the tray
+  // shows the conversation itself plus a running/waiting status instead.
+  return "hidden";
+}
+
+export interface TrayMessageImage {
+  id: string;
+  mediaType: PromptImageAttachment["mediaType"];
+  data?: string;
+  contentRef?: string;
+  path?: string;
+  byteLength?: number;
+}
+
+function isTrayMediaType(value: unknown): value is PromptImageAttachment["mediaType"] {
+  return value === "image/jpeg" || value === "image/png" || value === "image/gif" || value === "image/webp";
+}
+
+export function trayMessageImages(message: Pick<ConversationMessage, "attachments">): TrayMessageImage[] {
+  if (!Array.isArray(message.attachments)) return [];
+  return message.attachments.flatMap((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const record = entry as Record<string, unknown>;
+    if (!isTrayMediaType(record.mediaType)) return [];
+    const data = typeof record.data === "string" && record.data.trim() ? record.data : undefined;
+    const contentRef =
+      typeof record.contentRef === "string" && /^sha256:[0-9a-f]{64}$/.test(record.contentRef.trim())
+        ? record.contentRef.trim()
+        : undefined;
+    const path = typeof record.path === "string" && record.path.trim() ? record.path.trim() : undefined;
+    if (!data && !contentRef && !path) return [];
+    return [
+      {
+        id: contentRef ? `prompt-image:${contentRef}` : `prompt-image:${index}`,
+        mediaType: record.mediaType,
+        ...(data ? { data } : {}),
+        ...(contentRef ? { contentRef } : {}),
+        ...(path ? { path } : {}),
+        ...(typeof record.byteLength === "number" ? { byteLength: record.byteLength } : {}),
+      },
+    ];
+  });
+}
+
+export function shouldMarkTrayRead(input: {
+  focused: boolean;
+  hasNode: boolean;
+  visible: boolean;
+  hasOverflow: boolean;
+  distanceFromBottom: number;
+}): boolean {
+  if (!input.focused || !input.hasNode || !input.visible) return false;
+  if (!input.hasOverflow) return true;
+  return input.distanceFromBottom <= 120;
+}
+
+/** A snapshot may only be rendered/marked/sent against when it belongs to the current selection. */
+export function traySnapshotMatchesSelection(
+  snapshot: Pick<MoriAssistantSnapshot, "assistantId" | "currentThreadId"> | undefined,
+  assistantId: string | undefined,
+  threadId: string | undefined,
+): boolean {
+  if (!snapshot || !assistantId || snapshot.assistantId !== assistantId) return false;
+  if (threadId !== undefined && snapshot.currentThreadId !== threadId) return false;
+  return true;
+}
+
+/**
+ * The thread a send/pagination/open-main must target: the explicit selection,
+ * or the thread the backend resolved for the default view. `undefined` only
+ * when the resolved view is a confirmed blank (no desktop history yet).
+ */
+export function traySendTargetId(
+  selectedThreadId: string | undefined,
+  snapshot: Pick<MoriAssistantSnapshot, "currentThreadId"> | undefined,
+): string | undefined {
+  return selectedThreadId ?? snapshot?.currentThreadId;
+}
+
+export function trayCurrentSessionTitle(
+  snapshot: Pick<MoriAssistantSnapshot, "sessions"> | undefined,
+  threadId: string | undefined,
+): string | undefined {
+  if (!threadId) return undefined;
+  return snapshot?.sessions.find((session) => session.threadId === threadId)?.title;
+}
+
+/** Compose a free-text answer from per-question option selections and custom text. */
+export function composeTrayQuestionAnswer(
+  questions: readonly { id: string; header: string; question: string }[],
+  selections: Readonly<Record<string, string>>,
+  customs: Readonly<Record<string, string>>,
+): string {
+  const lines: string[] = [];
+  for (const question of questions) {
+    const selected = selections[question.id]?.trim();
+    const custom = customs[question.id]?.trim();
+    if (selected && custom) lines.push(`${question.header}: ${selected}（${custom}）`);
+    else if (selected) lines.push(questions.length === 1 ? selected : `${question.header}: ${selected}`);
+    else if (custom) lines.push(questions.length === 1 ? custom : `${question.header}: ${custom}`);
+  }
+  return lines.join("\n");
+}
+
+export function trayUnreadForAssistant(
+  state: { unreadAssistantIds: readonly string[]; unreadThreadIds: readonly string[] } | undefined,
+  assistantId: string,
+  threadId: string | undefined,
+): boolean {
+  if (!state) return false;
+  if (state.unreadAssistantIds.includes(assistantId)) return true;
+  return Boolean(threadId && state.unreadThreadIds.includes(threadId));
+}

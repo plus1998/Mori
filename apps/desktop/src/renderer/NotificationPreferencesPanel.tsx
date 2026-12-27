@@ -1,7 +1,9 @@
 import { CustomSelect } from "./components/CustomSelect";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { isMoriTraySupportedPlatform } from "../shared/mori-tray";
+import { moriTrayText } from "./mori-tray-i18n";
 import { useTranslation } from "react-i18next";
 import { BASH_REVIEW_MODES, type BashReviewMode, isBashReviewMode } from "../shared/bash-review-ui";
 import type { FollowUpDeliveryMode } from "../shared/ipc";
@@ -38,6 +40,63 @@ interface NotificationPreferencesPanelProps {
 
 const LOCALE_OPTIONS: readonly AppLocalePreference[] = ["system", "zh-CN", "en-US"];
 const FOLLOW_UP_DELIVERY_OPTIONS: readonly FollowUpDeliveryMode[] = ["queue", "steer"];
+
+function MoriTraySetting() {
+  const { i18n } = useTranslation();
+  const [enabled, setEnabled] = useState<boolean>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const api = window.eco;
+    if (!api?.moriTrayState || !api.moriTraySetEnabled) {
+      setError(moriTrayText(i18n.language, "traySettingUnavailable"));
+      return;
+    }
+    let cancelled = false;
+    void api.moriTrayState().then(
+      (state) => {
+        if (!cancelled) setEnabled(state.enabled);
+      },
+      (reason) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [i18n.language]);
+
+  async function change(next: boolean) {
+    if (saving || enabled === undefined) return;
+    setSaving(true);
+    setError("");
+    try {
+      await window.eco!.moriTraySetEnabled(next);
+      setEnabled(next);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <SettingsRow
+      label={moriTrayText(i18n.language, "traySetting")}
+      description={
+        <>
+          {moriTrayText(i18n.language, "traySettingHint")}
+          {error && <div role="alert" className="mori-error">{error}</div>}
+        </>
+      }
+      control={(props) => (
+        <Switch {...props} checked={enabled ?? false} disabled={enabled === undefined || saving}
+          onCheckedChange={(next) => void change(next)} />
+      )}
+    />
+  );
+}
 
 export function NotificationPreferencesPanel({
   settings,
@@ -129,6 +188,10 @@ export function NotificationPreferencesPanel({
               </span>
             )}
           />
+
+          {typeof window !== "undefined" && isMoriTraySupportedPlatform(window.eco?.platform ?? "") && (
+            <MoriTraySetting />
+          )}
 
           <SettingsRow
             label={t("settings.followUpDelivery")}

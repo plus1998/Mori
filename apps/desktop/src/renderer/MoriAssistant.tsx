@@ -139,6 +139,7 @@ import { MoriScheduledCards } from "./MoriScheduledCards";
 import { MoriSkillsSettings } from "./MoriSkillsSettings";
 import { MoriVaultSavePromptCard, MoriVaultSettings } from "./MoriVaultSettings";
 import { MoriWorkHome } from "./MoriWorkHome";
+import { shouldMarkTrayRead } from "./mori-tray-api";
 import { assistantModelPatch } from "./mori-assistant-model";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { moriOperatorUiText } from "./mori-ui-copy";
@@ -1901,6 +1902,8 @@ export function MoriAssistantPanel({
   browserFullscreen = false,
   onBrowserEnabledChange,
   onWorkspaceChange,
+  chatRequest,
+  onChatRequestConsumed,
 }: {
   assistantId?: string;
   onActiveAssistantChange?: (assistantId: string) => void;
@@ -1917,6 +1920,9 @@ export function MoriAssistantPanel({
   browserFullscreen?: boolean;
   onBrowserEnabledChange?: (enabled: boolean) => void;
   onWorkspaceChange?: (workspace: { id: string; path: string }) => void;
+  /** Menu-bar tray open: jump straight to this assistant's chat page instead of its default home/groups page. */
+  chatRequest?: { assistantId: string; nonce: number };
+  onChatRequestConsumed?: (nonce: number) => void;
 }) {
   const { t } = useTranslation();
   useKeyboardShortcuts();
@@ -2160,6 +2166,61 @@ export function MoriAssistantPanel({
   useEffect(() => {
     if (pendingInput?.id) setAnswer("");
   }, [pendingInput?.id]);
+  // Menu-bar tray open: land on the chat page, not the work home/groups default.
+  // Consumed once per nonce so returning to the same assistant does not force chat.
+  const consumedChatRequestRef = useRef(0);
+  useEffect(() => {
+    if (!chatRequest || chatRequest.nonce === consumedChatRequestRef.current) return;
+    if (chatRequest.assistantId !== activeAssistantId) return;
+    consumedChatRequestRef.current = chatRequest.nonce;
+    setPageChoice({ id: activeAssistantId, page: "chat" });
+    onChatRequestConsumed?.(chatRequest.nonce);
+  }, [chatRequest, activeAssistantId, onChatRequestConsumed]);
+  // Mark a desktop thread read only when this chat is actually rendered and
+  // visible: macOS only, chat page (not home/groups/inbox), no settings or
+  // browser-fullscreen overlay, window focused, feed node present and in the
+  // viewport, snapshot matching this assistant/session, and scrolled to the end.
+  const lastTrayMarkedRef = useRef("");
+  const trayMarkStateRef = useRef({ snapshot, activeAssistantId, sessionId, workPage, groupsOpen, homeOpen, operatorConsoleOpen, embeddedSettingsOpen, settingsOpen, browserFullscreen });
+  trayMarkStateRef.current = { snapshot, activeAssistantId, sessionId, workPage, groupsOpen, homeOpen, operatorConsoleOpen, embeddedSettingsOpen, settingsOpen, browserFullscreen };
+  const maybeMarkTrayRead = useCallback(() => {
+    if (window.eco?.platform !== "darwin" || !window.eco.moriTrayMarkRead) return;
+    const state = trayMarkStateRef.current;
+    const { snapshot, activeAssistantId, sessionId } = state;
+    if (!snapshot?.currentThreadId || snapshot.currentThreadId !== sessionId) return;
+    if (snapshot.assistantId !== activeAssistantId) return;
+    if (snapshot.sessions.find((item) => item.threadId === sessionId)?.imPlatform) return;
+    if (state.groupsOpen || state.homeOpen || state.operatorConsoleOpen || state.embeddedSettingsOpen || state.settingsOpen || state.browserFullscreen) return;
+    if (!isPersonalAssistant && state.workPage !== "chat") return;
+    const node = feed.current;
+    if (!node || !document.hasFocus() || document.visibilityState !== "visible") return;
+    const rect = node.getBoundingClientRect();
+    const visible = rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+    const hasOverflow = node.scrollHeight > node.clientHeight + 1;
+    const distanceFromBottom = node.scrollHeight - node.scrollTop - node.clientHeight;
+    if (!shouldMarkTrayRead({ focused: true, hasNode: true, visible, hasOverflow, distanceFromBottom })) return;
+    const key = `${activeAssistantId}::${snapshot.currentThreadId}::${snapshot.messages.at(-1)?.messageId ?? ""}::${snapshot.pendingInput?.id ?? ""}::${snapshot.status}`;
+    if (lastTrayMarkedRef.current === key) return;
+    lastTrayMarkedRef.current = key;
+    void window.eco.moriTrayMarkRead(activeAssistantId, snapshot.currentThreadId).catch(() => {
+      lastTrayMarkedRef.current = "";
+    });
+  }, [isPersonalAssistant]);
+  useEffect(() => {
+    maybeMarkTrayRead();
+  }, [maybeMarkTrayRead, snapshot, feedContainer, workPage, settingsOpen, embeddedSettingsOpen, browserFullscreen]);
+  useEffect(() => {
+    const container = feedContainer;
+    if (!container) return;
+    const onScroll = () => maybeMarkTrayRead();
+    const onFocus = () => maybeMarkTrayRead();
+    container.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("focus", onFocus);
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [feedContainer, maybeMarkTrayRead]);
   useEffect(() => {
     if (groupsOpen || homeOpen || operatorConsoleOpen || embeddedSettingsOpen) {
       setFeedDetached(false);

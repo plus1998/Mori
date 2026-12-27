@@ -25,6 +25,7 @@ import {
   type AboutMoriLocation,
 } from "./settings-about-mori";
 import { MoriAssistantPanel, MoriAssistantSettingsPanel, type MoriAssistantSettingsTab, MoriAssistantSurface } from "./MoriAssistant";
+import { MoriTrayChat } from "./MoriTrayChat";
 import {
   loadSidebarTools,
   sidebarPinnedToolCount,
@@ -1402,6 +1403,10 @@ function ActivityUserMessageNavigator({
 function App() {
   const quotaPools = useQuotaPools(true);
   const [moriOpen, setMoriOpen] = useState(false);
+  const [moriChatRequest, setMoriChatRequest] = useState<{ assistantId: string; nonce: number } | null>(null);
+  // Monotonic nonce: never reset by clearing the request, so a second open
+  // for the same assistant always carries a fresh nonce.
+  const moriChatRequestNonceRef = useRef(0);
   const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
   const [moriWorkspace, setMoriWorkspace] = useState<{ id: string; path: string }>();
@@ -1430,7 +1435,15 @@ function App() {
     });
     const offTask = window.eco?.onThreadOpenRequested?.(() => setMoriOpen(false));
     const offProject = window.eco?.onMoriAssistantProjectOpenRequested?.(path => moriProjectOpenRef.current(path));
-    return () => { offOpen?.(); offTask?.(); offProject?.(); };
+    // Menu-bar tray: open the main window straight on that assistant's chat page.
+    const offTrayChat = window.eco?.onMoriTrayOpenChat?.((assistantId) => {
+      setActiveMoriAssistantId(assistantId);
+      setMoriChatRequest({ assistantId, nonce: ++moriChatRequestNonceRef.current });
+      setMoriOpen(true);
+      setSettingsOpen(false);
+      setSchedulingOpen(false);
+    });
+    return () => { offOpen?.(); offTask?.(); offProject?.(); offTrayChat?.(); };
   }, []);
   const { t, i18n: uiI18n } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1647,6 +1660,7 @@ function App() {
             keywords: [
               t("settings.preferences.general"),
               t("settings.language"),
+              ...(window.eco?.platform === "darwin" ? ["菜单栏聊天", "状态栏", "Menu bar chat", "Mori"] : []),
               t("settings.cacheBreakTips"),
               t("settings.showBilling"),
               t("settings.composerPredictions"),
@@ -17067,6 +17081,8 @@ function App() {
             {moriOpen ? (
               <MoriAssistantPanel
                 assistantId={activeMoriAssistantId}
+                {...(moriChatRequest ? { chatRequest: moriChatRequest } : {})}
+                onChatRequestConsumed={(nonce) => setMoriChatRequest((curr) => (curr?.nonce === nonce ? null : curr))}
                 onActiveAssistantChange={setActiveMoriAssistantId}
                 layout={conversationWorkspaceLayout}
                 cardsTarget={moriCardsTarget}
@@ -18434,6 +18450,6 @@ installVitePreloadRecovery();
 document.documentElement.lang = i18n.resolvedLanguage ?? "zh-CN";
 createRoot(document.getElementById("root") as HTMLElement).render(
   <I18nextProvider i18n={i18n}>
-    {new URLSearchParams(window.location.search).get("mori") === "ball" ? <MoriAssistantSurface mode="ball" /> : new URLSearchParams(window.location.search).get("mori") === "notice" ? <MoriAssistantSurface mode="notice" /> : new URLSearchParams(window.location.search).get("mori") === "panel" ? <MoriAssistantSurface mode="panel" /> : <App />}
+    {new URLSearchParams(window.location.search).get("mori") === "ball" ? <MoriAssistantSurface mode="ball" /> : new URLSearchParams(window.location.search).get("mori") === "notice" ? <MoriAssistantSurface mode="notice" /> : new URLSearchParams(window.location.search).get("mori") === "panel" ? <MoriAssistantSurface mode="panel" /> : new URLSearchParams(window.location.search).get("mori") === "tray" ? <MoriTrayChat /> : <App />}
   </I18nextProvider>,
 );

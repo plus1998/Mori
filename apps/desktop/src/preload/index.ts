@@ -22,6 +22,8 @@ import type {
   UpdateAssistantProfileInput,
 } from "../shared/mori-assistants";
 import { MORI_OPERATOR_CHANNELS as MORI_OPERATOR } from "../shared/im-operator";
+import { MORI_TRAY_CHANNELS as MORI_TRAY } from "../shared/mori-tray";
+import type { MoriTrayState } from "../shared/mori-tray";
 import type {
   AssistantWorkItemDetail,
   AssistantWorkItemLogRecord,
@@ -576,6 +578,29 @@ const api = {
     const listener = () => callback();
     ipcRenderer.on(MORI.openRequested, listener);
     return () => ipcRenderer.off(MORI.openRequested, listener);
+  },
+  moriTrayState(): Promise<MoriTrayState> { return ipcRenderer.invoke(MORI_TRAY.state); },
+  moriTraySetEnabled(enabled: boolean): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.setEnabled, enabled); },
+  onMoriTrayChanged(callback: () => void): () => void {
+    const listener = () => callback();
+    ipcRenderer.on(MORI_TRAY.changed, listener);
+    return () => ipcRenderer.off(MORI_TRAY.changed, listener);
+  },
+  moriTraySnapshot(assistantId: string, threadId?: string, cursor?: string): Promise<MoriAssistantSnapshot> {
+    return ipcRenderer.invoke(MORI_TRAY.snapshot, assistantId, threadId, cursor);
+  },
+  moriTraySend(assistantId: string, threadId: string | undefined, text: string, commandId: string, attachments: PromptImageAttachment[]): Promise<{ threadId: string }> {
+    return ipcRenderer.invoke(MORI_TRAY.send, assistantId, threadId, text, commandId, attachments);
+  },
+  moriTrayMarkRead(assistantId: string, threadId: string): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.markRead, assistantId, threadId); },
+  moriTrayHide(): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.hide); },
+  moriTrayOpenMain(assistantId: string, threadId?: string): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.openMain, assistantId, threadId); },
+  onMoriTrayOpenChat(callback: (assistantId: string) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, assistantId: unknown) => {
+      if (typeof assistantId === "string" && assistantId.trim()) callback(assistantId);
+    };
+    ipcRenderer.on(MORI_TRAY.openChat, listener);
+    return () => ipcRenderer.off(MORI_TRAY.openChat, listener);
   },
   platform: process.platform,
   getDisplayControlState(): Promise<import("../shared/display-control").DisplayControlState> {
