@@ -7088,6 +7088,7 @@ function App() {
     if (editId && options?.releaseAttachments !== false) {
       releaseFollowUpEditImages(editId);
       revokeComposerAttachmentPreviews(composerAttachmentsRef.current);
+      savedComposerBeforeFollowUpEditRef.current = undefined;
     }
     clearComposerDraft(composerDraftsByKeyRef.current, contextKey);
     if (!contextKey) {
@@ -13928,13 +13929,10 @@ function App() {
           contextKey: `thread:${editingThreadId}`, followUpId: editingFollowUpIdRef.current,
         });
         releaseFollowUpEditImages(editingFollowUpIdRef.current);
-        void releaseThreadFollowUpEditingLock(editingThreadId).catch((caught) =>
-          setError(errorMessage(caught)),
-        );
       }
-      editingFollowUpIdRef.current = undefined;
-      editingFollowUpThreadIdRef.current = undefined;
-      savedComposerBeforeFollowUpEditRef.current = undefined;
+      // Keep the old editor identity and saved ordinary draft until the context
+      // effect has actually saved it. A normal upload can complete during this
+      // transition and must merge into the saved draft, not the edited queue item.
       resetComposerDefaultConfig();
     } else {
       // On a context change the effect saves the outgoing composer before loading the landing draft.
@@ -14214,9 +14212,10 @@ function App() {
         }
         const merged: ComposerDraft = { ...(snapshot ?? { prompt: "" }), attachments: next };
         if (key) {
-          updateComposerDraftSnapshot(key, merged);
-          // Save immediately for inactive drafts too: no React effect runs for them.
+          // Validate the outbound snapshot before taking ownership of the
+          // staged path. Inactive drafts have no React autosave effect.
           saveComposerDraftInBackground(key, merged.prompt, merged.attachments, true);
+          updateComposerDraftSnapshot(key, merged);
         }
         if (target === "visible") {
           setComposerAttachments(next);
