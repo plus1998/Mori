@@ -2,7 +2,80 @@ import type { ConversationMessage } from "@eco/shared";
 import type { PromptImageAttachment } from "../shared/ipc";
 import type { MoriAssistantSession, MoriAssistantSnapshot } from "../shared/mori-assistant";
 import type { AssistantProfileSummary } from "../shared/mori-assistants";
-import { desktopMoriSessions } from "../shared/mori-tray";
+import { desktopMoriSessions, MORI_TRAY_COMPACT_HEIGHT } from "../shared/mori-tray";
+
+/** `glass=1` means the native layer mounted a real AppKit Liquid Glass surface. */
+export function isTrayGlassSearch(search: string): boolean {
+  try {
+    return new URLSearchParams(search).get("glass") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function isTrayExpandedHeight(height: number): boolean {
+  // Relative to the compact size so a work-area-clamped expanded window on a
+  // small display still counts; the IPC resolve (not this) gates unread.
+  return height > MORI_TRAY_COMPACT_HEIGHT + 24;
+}
+
+/** Normalise a wheel delta to CSS pixels (deltaMode 1 = lines, 2 = pages). */
+export function normalizeTrayWheelDelta(deltaY: number, deltaMode: number): number {
+  if (deltaMode === 1) return deltaY * 16;
+  if (deltaMode === 2) return deltaY * 400;
+  return deltaY;
+}
+
+/**
+ * Accumulates small upward wheel/trackpad deltas so a deliberate pull-up
+ * expands the tray while a stray flick does not. Positive (downward) deltas
+ * and idle gaps reset the accumulation. Returns true once the threshold is
+ * reached; the caller must ignore horizontal and pinch-zoom gestures first.
+ */
+export function createTrayWheelGesture(threshold = 60, idleResetMs = 300) {
+  let accumulated = 0;
+  let lastAt: number | undefined;
+  return {
+    push(deltaY: number, deltaMode: number, now: number): boolean {
+      if (lastAt === undefined || now - lastAt > idleResetMs) accumulated = 0;
+      lastAt = now;
+      const delta = normalizeTrayWheelDelta(deltaY, deltaMode);
+      if (delta >= 0) {
+        accumulated = 0;
+        return false;
+      }
+      accumulated += -delta;
+      if (accumulated >= threshold) {
+        accumulated = 0;
+        return true;
+      }
+      return false;
+    },
+    reset(): void {
+      accumulated = 0;
+      lastAt = undefined;
+    },
+  };
+}
+
+/** Upward pointer drag (startY above currentY) past the threshold expands. */
+export function trayDragShouldExpand(startY: number, currentY: number, threshold = 48): boolean {
+  return startY - currentY >= threshold;
+}
+
+/** Downward pointer drag past the threshold collapses an expanded tray. */
+export function trayDragShouldCollapse(startY: number, currentY: number, threshold = 48): boolean {
+  return currentY - startY >= threshold;
+}
+
+/** Scroll offset to restore: at the bottom follow the newest content, else the remembered offset. */
+export function trayRestoreScrollTop(input: {
+  followEnd: boolean;
+  saved: number | undefined;
+  scrollHeight: number;
+}): number {
+  return input.followEnd ? input.scrollHeight : (input.saved ?? 0);
+}
 
 /** localStorage keys owned exclusively by the tray window. Never reuse main-window draft keys. */
 export const MORI_TRAY_SELECTED_ASSISTANT_KEY = "mori-tray:selected-assistant";
@@ -192,7 +265,10 @@ export function shouldMarkTrayRead(input: {
   visible: boolean;
   hasOverflow: boolean;
   distanceFromBottom: number;
+  /** When provided, unread may only clear after the expand animation has settled. */
+  expanded?: boolean;
 }): boolean {
+  if (input.expanded === false) return false;
   if (!input.focused || !input.hasNode || !input.visible) return false;
   if (!input.hasOverflow) return true;
   return input.distanceFromBottom <= 120;

@@ -4,8 +4,13 @@ import path from "node:path";
 import { decodePngToRgba } from "../scripts/png-rgba.mjs";
 import { EventEmitter } from "node:events";
 import {
+  MORI_TRAY_COMPACT_HEIGHT,
+  MORI_TRAY_EXPANDED_HEIGHT,
+  MORI_TRAY_WIDTH,
+  assertMoriTrayExpandedArg,
   computeTrayPanelBounds,
   computeTrayPanelFallbackBounds,
+  interpolateTrayHeight,
   MoriTrayController,
   moriTrayIconVariant,
   shouldShowMoriTray,
@@ -27,12 +32,14 @@ function makeState(overrides: Partial<MoriTrayState> = {}): MoriTrayState {
 }
 
 class FakeWindow extends EventEmitter {
-  bounds: MoriTrayRect = { x: 0, y: 0, width: 360, height: 620 };
+  bounds: MoriTrayRect = { x: 0, y: 0, width: MORI_TRAY_WIDTH, height: MORI_TRAY_COMPACT_HEIGHT };
+  boundsHistory: MoriTrayRect[] = [];
   visible = false;
   destroyed = false;
   focused = false;
   focusCalls = 0;
   hideCalls = 0;
+  throwOnSetBounds = false;
   override emit(event: string | symbol, ...args: unknown[]): boolean {
     if (event === "focus") this.focused = true;
     if (event === "blur") this.focused = false;
@@ -45,7 +52,10 @@ class FakeWindow extends EventEmitter {
   hide() { this.visible = false; this.hideCalls++; this.emit("hide"); }
   focus() { this.focusCalls++; }
   destroy() { this.destroyed = true; this.visible = false; this.emit("closed"); }
-  setBounds(bounds: MoriTrayRect) { this.bounds = bounds; }
+  setBounds(bounds: MoriTrayRect) {
+    if (this.throwOnSetBounds) throw new Error("setBounds failed");
+    this.bounds = bounds; this.boundsHistory.push({ ...bounds });
+  }
   getBounds() { return this.bounds; }
 }
 
@@ -86,6 +96,8 @@ function setup(overrides: Partial<ConstructorParameters<typeof MoriTrayControlle
     quit: () => {},
     reportError: (error) => { throw error; },
     blurHideDelayMs: 20,
+    animationDurationMs: 40,
+    animationFrameMs: 10,
     ...overrides,
   });
   return { controller, trays, windows };
@@ -113,30 +125,57 @@ describe("tray template icons", () => {
 });
 
 describe("computeTrayPanelBounds", () => {
-  test("centres under the icon below the menu bar", () => {
+  test("opens compact, centred under the icon below the menu bar", () => {
     expect(computeTrayPanelBounds({ trayBounds: { x: 1200, y: 0, width: 22, height: 22 }, display }))
-      .toEqual({ x: 1031, y: 28, width: 360, height: 620 });
+      .toEqual({ x: 1041, y: 28, width: 340, height: 126 });
+  });
+  test("expanded keeps the same top and x, growing downward", () => {
+    expect(computeTrayPanelBounds({ trayBounds: { x: 1200, y: 0, width: 22, height: 22 }, display, height: MORI_TRAY_EXPANDED_HEIGHT }))
+      .toEqual({ x: 1041, y: 28, width: 340, height: 640 });
   });
   test("clamps at the right edge", () => {
-    expect(computeTrayPanelBounds({ trayBounds: { x: 1420, y: 0, width: 22, height: 22 }, display }).x).toBe(1080);
+    expect(computeTrayPanelBounds({ trayBounds: { x: 1420, y: 0, width: 22, height: 22 }, display }).x).toBe(1100);
   });
   test("handles negative-origin displays", () => {
     const left: MoriTrayDisplay = { workArea: { x: -1440, y: 25, width: 1440, height: 875 } };
     expect(computeTrayPanelBounds({ trayBounds: { x: -1440, y: 0, width: 22, height: 22 }, display: left }))
-      .toEqual({ x: -1440, y: 28, width: 360, height: 620 });
+      .toEqual({ x: -1440, y: 28, width: 340, height: 126 });
+    expect(computeTrayPanelBounds({ trayBounds: { x: -1440, y: 0, width: 22, height: 22 }, display: left, height: MORI_TRAY_EXPANDED_HEIGHT }))
+      .toEqual({ x: -1440, y: 28, width: 340, height: 640 });
   });
   test("shrinks when the work area is smaller than the panel", () => {
     const small: MoriTrayDisplay = { workArea: { x: 0, y: 25, width: 300, height: 400 } };
     expect(computeTrayPanelBounds({ trayBounds: { x: 10, y: 0, width: 22, height: 22 }, display: small }))
+      .toEqual({ x: 0, y: 28, width: 300, height: 126 });
+    expect(computeTrayPanelBounds({ trayBounds: { x: 10, y: 0, width: 22, height: 22 }, display: small, height: MORI_TRAY_EXPANDED_HEIGHT }))
       .toEqual({ x: 0, y: 25, width: 300, height: 400 });
   });
   test("fractional tray bounds are rounded to integer panel bounds", () => {
     const bounds = computeTrayPanelBounds({ trayBounds: { x: 1200.5, y: 0.4, width: 22.5, height: 22.4 }, display });
-    expect(bounds).toEqual({ x: 1032, y: 29, width: 360, height: 620 });
+    expect(bounds).toEqual({ x: 1042, y: 29, width: 340, height: 126 });
     expect(Number.isInteger(bounds.x) && Number.isInteger(bounds.y)).toBe(true);
   });
-  test("fallback is top-centre", () => {
-    expect(computeTrayPanelFallbackBounds(display)).toEqual({ x: 540, y: 25, width: 360, height: 620 });
+  test("fallback is top-centre, compact by default and expanded on request", () => {
+    expect(computeTrayPanelFallbackBounds(display)).toEqual({ x: 550, y: 25, width: 340, height: 126 });
+    expect(computeTrayPanelFallbackBounds(display, MORI_TRAY_EXPANDED_HEIGHT)).toEqual({ x: 550, y: 25, width: 340, height: 640 });
+  });
+});
+
+describe("tray height animation helpers", () => {
+  test("interpolateTrayHeight eases and clamps progress", () => {
+    expect(interpolateTrayHeight(126, 640, 0)).toBe(126);
+    expect(interpolateTrayHeight(126, 640, 1)).toBe(640);
+    expect(interpolateTrayHeight(126, 640, -1)).toBe(126);
+    expect(interpolateTrayHeight(126, 640, 2)).toBe(640);
+    expect(interpolateTrayHeight(640, 126, 0.5)).toBeLessThan(640);
+    expect(interpolateTrayHeight(640, 126, 0.5)).toBeGreaterThan(126);
+  });
+  test("assertMoriTrayExpandedArg accepts only booleans", () => {
+    expect(assertMoriTrayExpandedArg(true)).toBe(true);
+    expect(assertMoriTrayExpandedArg(false)).toBe(false);
+    expect(() => assertMoriTrayExpandedArg("true")).toThrow();
+    expect(() => assertMoriTrayExpandedArg(1)).toThrow();
+    expect(() => assertMoriTrayExpandedArg(undefined)).toThrow();
   });
 });
 
@@ -180,7 +219,7 @@ describe("MoriTrayController", () => {
     expect(windows).toHaveLength(1);
     expect(windows[0]?.visible).toBe(true);
     expect(windows[0]?.focusCalls).toBe(1);
-    expect(windows[0]?.bounds).toEqual({ x: 1031, y: 28, width: 360, height: 620 });
+    expect(windows[0]?.bounds).toEqual({ x: 1041, y: 28, width: 340, height: 126 });
     trays[0]?.emit("click");
     expect(windows[0]?.visible).toBe(false);
     controller.close();
@@ -371,6 +410,196 @@ describe("MoriTrayController", () => {
     controller.close();
     expect(trays[0]?.destroyed).toBe(true);
     expect(win.destroyed).toBe(true);
+  });
+
+  test("setExpanded animates downward with fixed top and x, then collapses", async () => {
+    const { controller, trays, windows } = setup();
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    const win = windows[0]!;
+    expect(win.bounds).toEqual({ x: 1041, y: 28, width: 340, height: 126 });
+    win.boundsHistory.length = 0;
+    await controller.setExpanded(true);
+    expect(win.bounds).toEqual({ x: 1041, y: 28, width: 340, height: 640 });
+    expect(controller.isPanelExpanded).toBe(true);
+    expect(win.boundsHistory.length).toBeGreaterThan(1);
+    expect(win.boundsHistory.every((b) => b.x === 1041 && b.y === 28 && b.width === 340)).toBe(true);
+    const heights = win.boundsHistory.map((b) => b.height);
+    expect(heights).toEqual([...heights].sort((a, b) => a - b));
+    await controller.setExpanded(false);
+    expect(win.bounds.height).toBe(126);
+    expect(controller.isPanelExpanded).toBe(false);
+    controller.close();
+  });
+
+  test("setExpanded is idempotent at the target height", async () => {
+    const { controller, trays, windows } = setup();
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    await controller.setExpanded(false);
+    expect(windows[0]?.bounds.height).toBe(126);
+    await controller.setExpanded(true);
+    const calls = windows[0]?.boundsHistory.length;
+    await controller.setExpanded(true);
+    expect(windows[0]?.boundsHistory.length).toBe(calls);
+    controller.close();
+  });
+
+  test("setExpanded rejects when hidden, before creation, or after close", async () => {
+    const { controller, trays, windows } = setup();
+    controller.setState(makeState());
+    await expect(controller.setExpanded(true)).rejects.toThrow();
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    controller.hide();
+    expect(windows[0]?.visible).toBe(false);
+    await expect(controller.setExpanded(true)).rejects.toThrow(/隐藏/);
+    controller.close();
+    await expect(controller.setExpanded(true)).rejects.toThrow();
+  });
+
+  test("quick switch cancels the in-flight animation and settles compact", async () => {
+    const { controller, trays, windows } = setup({ animationDurationMs: 200, animationFrameMs: 10 });
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    const win = windows[0]!;
+    const expanding = controller.setExpanded(true);
+    await Bun.sleep(30);
+    const collapsing = controller.setExpanded(false);
+    await expect(expanding).rejects.toThrow(/取消/);
+    await collapsing;
+    expect(win.bounds.height).toBe(126);
+    expect(controller.isPanelExpanded).toBe(false);
+    controller.close();
+  });
+
+  test("hide during animation cancels it, snaps compact, and reopening stays compact", async () => {
+    const { controller, trays, windows } = setup({ animationDurationMs: 200, animationFrameMs: 10 });
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    const win = windows[0]!;
+    const expanding = controller.setExpanded(true);
+    await Bun.sleep(30);
+    controller.hide();
+    await expect(expanding).rejects.toThrow(/隐藏/);
+    expect(win.visible).toBe(false);
+    expect(win.bounds.height).toBe(126);
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    expect(windows).toHaveLength(1);
+    expect(win.visible).toBe(true);
+    expect(win.bounds).toEqual({ x: 1041, y: 28, width: 340, height: 126 });
+    controller.close();
+  });
+
+  test("blur during animation only delays the hide; a file-picker return lets it complete", async () => {
+    const { controller, trays, windows } = setup({ animationDurationMs: 60, animationFrameMs: 10 });
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    const win = windows[0]!;
+    const expanding = controller.setExpanded(true);
+    await Bun.sleep(20);
+    win.emit("blur"); // picker steals focus mid-animation
+    win.emit("sheet-begin");
+    win.emit("focus"); // picker closes, focus returns
+    await expanding; // must resolve, not reject
+    expect(win.bounds.height).toBe(640);
+    expect(win.visible).toBe(true);
+    expect(controller.isPanelExpanded).toBe(true);
+    await Bun.sleep(40);
+    expect(win.visible).toBe(true);
+    controller.close();
+  });
+
+  test("blur during animation without focus return hides after the grace period and cancels", async () => {
+    const { controller, trays, windows } = setup({ animationDurationMs: 200, animationFrameMs: 10 });
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    const win = windows[0]!;
+    const expanding = controller.setExpanded(true);
+    await Bun.sleep(30);
+    win.emit("blur");
+    expect(win.visible).toBe(true); // grace period: still animating
+    const rejection = expect(expanding).rejects.toThrow(/隐藏/);
+    await Bun.sleep(40);
+    await rejection;
+    expect(win.visible).toBe(false);
+    expect(win.bounds.height).toBe(126);
+    controller.close();
+  });
+
+  test("a native setBounds failure rejects the animation and clears its timer", async () => {
+    const { controller, trays, windows } = setup({ animationDurationMs: 200, animationFrameMs: 10 });
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    const win = windows[0]!;
+    const expanding = controller.setExpanded(true);
+    await Bun.sleep(30);
+    win.throwOnSetBounds = true;
+    await expect(expanding).rejects.toThrow("setBounds failed");
+    const callsAfterFailure = win.boundsHistory.length;
+    await Bun.sleep(50);
+    expect(win.boundsHistory.length).toBe(callsAfterFailure); // timer cleared, no stray frames
+    win.throwOnSetBounds = false;
+    await controller.setExpanded(true); // controller recovers
+    expect(win.bounds.height).toBe(640);
+    controller.close();
+  });
+
+  test("a system hide event cancels the animation and reopens compact", async () => {
+    const { controller, trays, windows } = setup({ animationDurationMs: 200, animationFrameMs: 10 });
+    controller.setState(makeState());
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    const win = windows[0]!;
+    const expanding = controller.setExpanded(true);
+    await Bun.sleep(30);
+    win.hide(); // bypasses controller.hide(), as an OS hide would
+    await expect(expanding).rejects.toThrow(/隐藏/);
+    expect(win.visible).toBe(false);
+    expect(win.bounds.height).toBe(126);
+    expect(controller.isPanelExpanded).toBe(false);
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    expect(win.visible).toBe(true);
+    expect(win.bounds).toEqual({ x: 1041, y: 28, width: 340, height: 126 });
+    controller.close();
+  });
+
+  test("expanded height is clamped to the owning display on small screens", async () => {
+    const small: MoriTrayDisplay = { workArea: { x: 0, y: 25, width: 300, height: 400 } };
+    const { controller, windows } = setup({
+      getDisplayForPoint: () => small,
+      createTray: (icon) => {
+        const tray = new FakeTray({ x: 10, y: 0, width: 22, height: 22 });
+        tray.images.push(icon);
+        return tray;
+      },
+    });
+    controller.setState(makeState());
+    await controller.show();
+    expect(windows[0]?.bounds).toEqual({ x: 0, y: 28, width: 300, height: 126 });
+    await controller.setExpanded(true);
+    expect(windows[0]?.bounds).toEqual({ x: 0, y: 28, width: 300, height: 397 });
+    controller.close();
+  });
+
+  test("currentWindow identifies only the live popover for IPC admission", async () => {
+    const { controller, trays, windows } = setup();
+    controller.setState(makeState());
+    expect(controller.currentWindow).toBeUndefined();
+    trays[0]?.emit("click");
+    await Bun.sleep(10);
+    expect(controller.currentWindow).toBe(windows[0]);
+    controller.close();
+    expect(controller.currentWindow).toBeUndefined();
   });
 
   test("non-darwin never creates a tray", () => {

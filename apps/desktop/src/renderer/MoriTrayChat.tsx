@@ -1,10 +1,24 @@
 import type { ConversationMessage } from "@eco/shared";
-import { ArrowUp, History, LoaderCircle, Maximize2, Plus, Search, X } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowUp,
+  ChevronDown,
+  ChevronUp,
+  History,
+  LoaderCircle,
+  Maximize2,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 import {
   type ClipboardEvent,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +40,9 @@ import { MoriAvatar } from "./MoriAvatar";
 import { MoriVaultSavePromptCard } from "./MoriVaultSettings";
 import {
   composeTrayQuestionAnswer,
+  createTrayWheelGesture,
+  isTrayExpandedHeight,
+  isTrayGlassSearch,
   mergeTrayMessages,
   readTrayDraft,
   readTrayLastThread,
@@ -35,7 +52,10 @@ import {
   trayCurrentSessionTitle,
   trayDesktopSessions,
   trayDraftKey,
+  trayDragShouldCollapse,
+  trayDragShouldExpand,
   trayMessageImages,
+  trayRestoreScrollTop,
   traySendTargetId,
   traySnapshotMatchesSelection,
   trayUnreadForAssistant,
@@ -148,6 +168,21 @@ export function MoriTrayChat() {
   const [draftImages, setDraftImages] = useState<Record<string, ComposerImageAttachment[]>>({});
   const [lightboxImage, setLightboxImage] = useState<PromptImagePreview>();
   const [hydrated, setHydrated] = useState<Record<string, { src?: string; error?: string }>>({});
+  // Compact (340x126) by default on every open; the native window animates
+  // to 340x640 on expand. `expanded` is the requested intent, while
+  // `observedExpanded`/`expandedSettled` track the real window size.
+  const [glass] = useState(() => {
+    try {
+      return isTrayGlassSearch(window.location.search);
+    } catch {
+      return false;
+    }
+  });
+  const [expanded, setExpanded] = useState(false);
+  const [observedExpanded, setObservedExpanded] = useState(() =>
+    typeof window !== "undefined" ? isTrayExpandedHeight(window.innerHeight) : false,
+  );
+  const [expandedSettled, setExpandedSettled] = useState(false);
 
   const seqRef = useRef(0);
   const inFlightKeyRef = useRef<string | null>(null);
@@ -158,6 +193,9 @@ export function MoriTrayChat() {
   const followEndRef = useRef(true);
   const lastMarkedRef = useRef("");
   const scrollRef = useRef<HTMLElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLElement>(null);
+  const pendingRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
@@ -167,6 +205,11 @@ export function MoriTrayChat() {
   draftImagesRef.current = draftImages;
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
+  const wheelGestureRef = useRef(createTrayWheelGesture());
+  const dragRef = useRef<{ startY: number } | undefined>(undefined);
+  const scrollPositionsRef = useRef(new Map<string, number>());
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
 
   const assistants = trayState?.assistants ?? [];
   const activeAssistant = assistants.find((item) => item.id === selectedAssistantId);
@@ -241,7 +284,8 @@ export function MoriTrayChat() {
         seq !== seqRef.current ||
         selectionRef.current.assistantId !== assistantId ||
         selectionRef.current.threadId !== threadId
-      ) return;
+      )
+        return;
       if (!traySnapshotMatchesSelection(next, assistantId, threadId)) return;
       // Lock the backend-resolved default thread so sends, pagination and
       // drafts target this exact thread even if the main window moves on.
@@ -276,7 +320,8 @@ export function MoriTrayChat() {
         seq !== seqRef.current ||
         selectionRef.current.assistantId !== assistantId ||
         selectionRef.current.threadId !== threadId
-      ) return;
+      )
+        return;
       setSnapshotError(error instanceof Error ? error.message : String(error));
     } finally {
       if (seq === seqRef.current) {
@@ -288,6 +333,108 @@ export function MoriTrayChat() {
       }
     }
   }, []);
+
+  const expandSeqRef = useRef(0);
+  const pendingSettleRef = useRef(false);
+  const requestExpand = useCallback(() => {
+    if (expandedRef.current) return;
+    const seq = ++expandSeqRef.current;
+    setExpanded(true);
+    setExpandedSettled(false);
+    void trayApi()
+      .moriTraySetExpanded(true)
+      .then(() => {
+        if (expandSeqRef.current !== seq) return;
+        // Native resolves only once the expanded size is in place.
+        if (isTrayExpandedHeight(window.innerHeight)) setExpandedSettled(true);
+        else pendingSettleRef.current = true;
+      })
+      .catch((error: unknown) => {
+        if (expandSeqRef.current !== seq) return; // superseded by hide / a newer request
+        setExpanded(false);
+        setSnapshotError(error instanceof Error ? error.message : String(error));
+      });
+  }, []);
+
+  const requestCollapse = useCallback(() => {
+    if (!expandedRef.current) return;
+    const seq = ++expandSeqRef.current;
+    setExpanded(false);
+    setExpandedSettled(false);
+    pendingSettleRef.current = false;
+    restoredForRef.current = undefined;
+    setHistoryOpen(false);
+    setLightboxImage(undefined);
+    wheelGestureRef.current.reset();
+    dragRef.current = undefined;
+    void trayApi()
+      .moriTraySetExpanded(false)
+      .then(() => {
+        if (expandSeqRef.current === seq) setExpandedSettled(false);
+      })
+      .catch((error: unknown) => {
+        if (expandSeqRef.current !== seq) return;
+        setExpanded(true);
+        setSnapshotError(error instanceof Error ? error.message : String(error));
+      });
+  }, []);
+
+  // Observe the real window size: the native animation owns the geometry.
+  // Settled is driven by the moriTraySetExpanded resolve (size in place);
+  // resize only completes a pending settle if the size lands after resolve.
+  useEffect(() => {
+    const sync = () => {
+      const isExpanded = isTrayExpandedHeight(window.innerHeight);
+      setObservedExpanded(isExpanded);
+      if (pendingSettleRef.current && isExpanded) {
+        pendingSettleRef.current = false;
+        setExpandedSettled(true);
+      }
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, []);
+
+  // Every reopen starts compact and clears overlays; drafts and scroll
+  // positions are kept (text drafts persist, image drafts stay in memory).
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "hidden") return;
+      expandSeqRef.current++;
+      pendingSettleRef.current = false;
+      restoredForRef.current = undefined;
+      setExpanded(false);
+      setExpandedSettled(false);
+      setHistoryOpen(false);
+      setHistoryQuery("");
+      setLightboxImage(undefined);
+      wheelGestureRef.current.reset();
+      dragRef.current = undefined;
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+
+  // Restore once per (list DOM instance, conversation): the list is
+  // unmounted by history/collapse/hide, so a fresh node must restore again.
+  // Never mark restored before a real node and a matching snapshot render.
+  const restoredForRef = useRef<{ node: HTMLElement; key: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!expanded || historyOpen || !draftKey || loading || !snapshot) return;
+    if (!traySnapshotMatchesSelection(snapshot, selectedAssistantId, selectedThreadId)) return;
+    const node = scrollRef.current;
+    if (!node || (restoredForRef.current?.node === node && restoredForRef.current.key === draftKey)) return;
+    const saved = scrollPositionsRef.current.get(draftKey);
+    // No saved offset means the reader was following the newest message.
+    followEndRef.current = saved === undefined;
+    node.scrollTop = trayRestoreScrollTop({
+      followEnd: followEndRef.current,
+      saved,
+      scrollHeight: node.scrollHeight,
+    });
+    restoredForRef.current = { node, key: draftKey };
+  }, [expanded, historyOpen, draftKey, loading, snapshot, selectedAssistantId, selectedThreadId]);
 
   // Resolve the remembered assistant/thread once the tray state arrives.
   // selectedAssistantId starts undefined, so this runs before any snapshot
@@ -322,7 +469,8 @@ export function MoriTrayChat() {
     setAnswer("");
     setQuestionSelections({});
     setQuestionCustoms({});
-    followEndRef.current = true;
+    restoredForRef.current = undefined;
+    followEndRef.current = !scrollPositionsRef.current.has(trayDraftKey(selectedAssistantId, selectedThreadId));
     void refreshSnapshot({ resetOlder: true });
   }, [selectedAssistantId, selectedThreadId, refreshSnapshot]);
 
@@ -385,6 +533,12 @@ export function MoriTrayChat() {
   const maybeMarkRead = useCallback(() => {
     const { assistantId, threadId } = selectionRef.current;
     if (!assistantId || historyOpen || lightboxImage) return;
+    // Compact never clears unread; expanded requires the animation to have
+    // settled at the expanded size, with focus and the list at the bottom.
+    if (!expandedRef.current || !observedExpanded || !expandedSettled) return;
+    // Do not clear unread until this list instance has restored its position.
+    if (restoredForRef.current?.node !== scrollRef.current ||
+        restoredForRef.current?.key !== trayDraftKey(assistantId, threadId)) return;
     if (document.visibilityState !== "visible") return;
     if (!traySnapshotMatchesSelection(snapshot, assistantId, threadId)) return;
     const targetThreadId = traySendTargetId(threadId, snapshot);
@@ -402,6 +556,7 @@ export function MoriTrayChat() {
         visible,
         hasOverflow,
         distanceFromBottom,
+        expanded: expandedRef.current && observedExpanded && expandedSettled,
       })
     )
       return;
@@ -416,7 +571,15 @@ export function MoriTrayChat() {
         // Unread state is recomputed on the next change event; do not hide the chat.
         lastMarkedRef.current = "";
       });
-  }, [snapshot, visibleMessages, refreshTrayState, historyOpen, lightboxImage]);
+  }, [
+    snapshot,
+    visibleMessages,
+    refreshTrayState,
+    historyOpen,
+    lightboxImage,
+    observedExpanded,
+    expandedSettled,
+  ]);
 
   useEffect(() => {
     maybeMarkRead();
@@ -491,6 +654,8 @@ export function MoriTrayChat() {
   const addImages = useCallback(
     async (files: File[]) => {
       if (!selectedAssistantId || sending) return;
+      // Attaching an image needs the expanded composer (thumbnails + text).
+      if (!expandedRef.current) requestExpand();
       const current = draftImages[draftKey] ?? [];
       const next = [...current];
       for (const file of files) {
@@ -511,7 +676,7 @@ export function MoriTrayChat() {
         setSnapshotError("");
       }
     },
-    [selectedAssistantId, sending, draftKey, draftImages, t],
+    [selectedAssistantId, sending, draftKey, draftImages, t, requestExpand],
   );
 
   const removeImage = useCallback(
@@ -548,10 +713,7 @@ export function MoriTrayChat() {
       // Clear both the captured draft key and the returned thread's key: a
       // background lock may have migrated the default draft into the locked
       // key while this send was in flight, and it must not reappear.
-      const clearedKeys = new Set([
-        draftKey,
-        trayDraftKey(assistantId, result.threadId),
-      ]);
+      const clearedKeys = new Set([draftKey, trayDraftKey(assistantId, result.threadId)]);
       setDraftImages((state) => {
         const next = { ...state };
         for (const key of clearedKeys) delete next[key];
@@ -579,10 +741,14 @@ export function MoriTrayChat() {
       writeTrayLastThread(storage(), assistantId, result.threadId);
       setSelectedThreadId(result.threadId);
       followEndRef.current = true;
+      scrollPositionsRef.current.delete(draftKey);
       if (selectedThreadId === result.threadId) await refreshSnapshot();
       textareaRef.current?.focus();
     } catch (error) {
-      if (selectionRef.current.assistantId === assistantId && selectionRef.current.threadId === selectedThreadId) {
+      if (
+        selectionRef.current.assistantId === assistantId &&
+        selectionRef.current.threadId === selectedThreadId
+      ) {
         setSnapshotError(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -623,7 +789,10 @@ export function MoriTrayChat() {
         if (node) node.scrollTop = top + node.scrollHeight - height;
       });
     } catch (error) {
-      if (selectionRef.current.assistantId === assistantId && selectionRef.current.threadId === selectedThreadId) {
+      if (
+        selectionRef.current.assistantId === assistantId &&
+        selectionRef.current.threadId === selectedThreadId
+      ) {
         setSnapshotError(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -660,19 +829,31 @@ export function MoriTrayChat() {
     void trayApi()
       .moriTrayOpenMain(assistantId, traySendTargetId(selectedThreadId, snapshot))
       .catch((error) => {
-        if (selectionRef.current.assistantId === assistantId && selectionRef.current.threadId === selectedThreadId) {
+        if (
+          selectionRef.current.assistantId === assistantId &&
+          selectionRef.current.threadId === selectedThreadId
+        ) {
           setSnapshotError(error instanceof Error ? error.message : String(error));
         }
       });
   }, [selectedAssistantId, selectedThreadId, snapshot]);
 
   const hide = useCallback(() => {
+    expandSeqRef.current++; // invalidate any in-flight expand/collapse intent
+    pendingSettleRef.current = false;
+    restoredForRef.current = undefined;
+    setExpanded(false);
+    setHistoryOpen(false);
+    setLightboxImage(undefined);
+    wheelGestureRef.current.reset();
+    dragRef.current = undefined;
     void trayApi()
       .moriTrayHide()
       .catch((error) => setSnapshotError(error instanceof Error ? error.message : String(error)));
   }, []);
 
-  // Esc: close the local history menu first, then dismiss the tray window.
+  // Esc: close the local history menu first, then dismiss the tray window
+  // (original convention; collapse is via the expand/collapse button).
   // The image lightbox owns its own Esc handling while open.
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -691,6 +872,42 @@ export function MoriTrayChat() {
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [historyOpen, lightboxImage, hide]);
+
+  // Pull up to expand: accumulated upward wheel/trackpad deltas (horizontal
+  // and pinch-zoom gestures ignored), or an upward pointer drag on a
+  // non-interactive area. Downward drag collapses an expanded tray.
+  const onTrayWheel = (event: ReactWheelEvent) => {
+    if (expandedRef.current || event.ctrlKey) return;
+    if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    if (wheelGestureRef.current.push(event.deltaY, event.deltaMode, Date.now())) requestExpand();
+  };
+
+  // Drag only starts on the header / composer chrome, never on the message
+  // list, so selecting text there cannot collapse the tray.
+  const onTrayPointerDown = (event: ReactPointerEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest(".mori-tray-header, .mori-tray-composer")) return;
+    if (target.closest("button, input, textarea, select, a, [role='tab']")) return;
+    if (event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = { startY: event.clientY };
+  };
+
+  const onTrayPointerMove = (event: ReactPointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (!expandedRef.current && trayDragShouldExpand(drag.startY, event.clientY)) {
+      dragRef.current = undefined;
+      requestExpand();
+    } else if (expandedRef.current && trayDragShouldCollapse(drag.startY, event.clientY)) {
+      dragRef.current = undefined;
+      requestCollapse();
+    }
+  };
+
+  const endTrayDrag = () => {
+    dragRef.current = undefined;
+  };
 
   const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey) return;
@@ -719,7 +936,7 @@ export function MoriTrayChat() {
     node.style.height = `${Math.min(120, Math.max(24, node.scrollHeight))}px`;
   };
 
-  useEffect(autoGrow, [draft]);
+  useLayoutEffect(autoGrow, [draft, expanded, historyOpen]);
 
   const respondToPending = useCallback(
     async (pendingId: string, value: string) => {
@@ -728,13 +945,20 @@ export function MoriTrayChat() {
       setAnswering(true);
       try {
         await trayApi().moriAssistantRespond(pendingId, value, assistantId);
-        if (selectionRef.current.assistantId !== assistantId || selectionRef.current.threadId !== selectedThreadId) return;
+        if (
+          selectionRef.current.assistantId !== assistantId ||
+          selectionRef.current.threadId !== selectedThreadId
+        )
+          return;
         setAnswer("");
         setQuestionSelections({});
         setQuestionCustoms({});
         await refreshSnapshot();
       } catch (error) {
-        if (selectionRef.current.assistantId === assistantId && selectionRef.current.threadId === selectedThreadId) {
+        if (
+          selectionRef.current.assistantId === assistantId &&
+          selectionRef.current.threadId === selectedThreadId
+        ) {
           setSnapshotError(error instanceof Error ? error.message : String(error));
         }
       } finally {
@@ -770,6 +994,32 @@ export function MoriTrayChat() {
 
   const pendingInput = snapshot?.pendingInput;
   const disabled = !snapshot?.settings.enabled;
+
+  // Measure the floating composer / pending card and publish their heights
+  // as CSS variables so message padding and card placement adapt instead of
+  // relying on fixed offsets. Writing styles directly avoids re-renders
+  // (and any scroll reset) when the composer grows.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const sync = (node: HTMLElement | null, name: string) => {
+      root.style.setProperty(name, `${node?.offsetHeight ?? 0}px`);
+    };
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const target = entry.target as HTMLElement;
+        if (target === composerRef.current) sync(target, "--mori-tray-composer-height");
+        else if (target === pendingRef.current) sync(target, "--mori-tray-pending-height");
+      }
+      const list = scrollRef.current;
+      if (list && followEndRef.current) list.scrollTop = list.scrollHeight;
+    });
+    if (composerRef.current) observer.observe(composerRef.current, { box: "border-box" });
+    if (pendingRef.current) observer.observe(pendingRef.current, { box: "border-box" });
+    else sync(null, "--mori-tray-pending-height");
+    return () => observer.disconnect();
+  }, [expanded, pendingInput?.id, historyOpen]);
+
   const statusText = pendingInput
     ? pendingInput.kind === "approval"
       ? t("waitingApproval")
@@ -779,7 +1029,19 @@ export function MoriTrayChat() {
       : "";
 
   return (
-    <div className="mori-tray" role="dialog" aria-label={t("title")}>
+    <div
+      ref={rootRef}
+      className={`mori-tray${glass ? " is-glass" : ""}${expanded ? " is-expanded" : " is-compact"}`}
+      role="dialog"
+      aria-label={t("title")}
+      data-expanded={expanded}
+      data-glass={glass}
+      onWheel={onTrayWheel}
+      onPointerDown={onTrayPointerDown}
+      onPointerMove={onTrayPointerMove}
+      onPointerUp={endTrayDrag}
+      onPointerCancel={endTrayDrag}
+    >
       <header className="mori-tray-header">
         <div className="mori-tray-assistants" role="tablist" aria-label={t("switchAssistant")}>
           {assistants.map((assistant) => {
@@ -808,6 +1070,7 @@ export function MoriTrayChat() {
                     <WorkPortrait name={assistant.name} avatar={assistant.avatar} size={36} />
                   )}
                   {unread ? <span className="mori-tray-unread-dot" aria-hidden /> : null}
+                  {selected && pendingInput ? <span className="mori-tray-pending-dot" aria-hidden /> : null}
                 </span>
                 <span className="mori-tray-assistant-name">{assistant.name}</span>
               </button>
@@ -818,6 +1081,27 @@ export function MoriTrayChat() {
           ) : null}
         </div>
         <div className="mori-tray-header-actions">
+          {!expanded && pendingInput ? (
+            <button
+              type="button"
+              className="mori-tray-icon-button mori-tray-pending-button"
+              aria-label={pendingInput.kind === "approval" ? t("waitingApproval") : t("waitingAnswer")}
+              title={pendingInput.kind === "approval" ? t("waitingApproval") : t("waitingAnswer")}
+              onClick={requestExpand}
+            >
+              <AlertCircle size={18} aria-hidden />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="mori-tray-icon-button mori-tray-expand-button"
+            aria-label={expanded ? t("collapse") : t("expand")}
+            aria-expanded={expanded}
+            title={expanded ? t("collapse") : t("expand")}
+            onClick={() => (expanded ? requestCollapse() : requestExpand())}
+          >
+            {expanded ? <ChevronDown size={18} aria-hidden /> : <ChevronUp size={18} aria-hidden />}
+          </button>
           <button
             ref={historyTriggerRef}
             type="button"
@@ -825,7 +1109,11 @@ export function MoriTrayChat() {
             aria-label={t("history")}
             aria-expanded={historyOpen}
             disabled={!selectedAssistantId}
-            onClick={() => setHistoryOpen((open) => !open)}
+            onClick={() => {
+              restoredForRef.current = undefined; // list unmounts behind history
+              if (!expanded) requestExpand();
+              setHistoryOpen(true);
+            }}
           >
             <History size={17} aria-hidden />
           </button>
@@ -844,7 +1132,7 @@ export function MoriTrayChat() {
         </div>
       </header>
 
-      {activeAssistant ? (
+      {expanded && activeAssistant && !historyOpen ? (
         <p className="mori-tray-current">
           <strong>
             {trayCurrentSessionTitle(snapshot, effectiveThreadId) ??
@@ -854,7 +1142,7 @@ export function MoriTrayChat() {
         </p>
       ) : null}
 
-      {historyOpen ? (
+      {historyOpen && expanded ? (
         <section className="mori-tray-history" aria-label={t("history")}>
           <div className="mori-tray-history-head">
             <strong>{t("history")}</strong>
@@ -901,73 +1189,87 @@ export function MoriTrayChat() {
         </section>
       ) : (
         <>
-          <section
-            ref={scrollRef}
-            className="mori-tray-messages"
-            aria-label={t("title")}
-            onScroll={() => {
-              const node = scrollRef.current;
-              if (!node) return;
-              followEndRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80;
-              if (followEndRef.current) maybeMarkRead();
-            }}
-          >
-            {olderHasMore ? (
-              <button
-                type="button"
-                className="mori-tray-load-older"
-                disabled={olderLoading}
-                onClick={() => void loadOlder()}
-              >
-                {olderLoading ? <LoaderCircle size={14} className="spinning" aria-hidden /> : null}
-                {olderLoading ? t("loadingOlder") : t("loadOlder")}
-              </button>
-            ) : null}
-            {loading && !snapshot ? (
-              <p className="mori-tray-loading" role="status">
-                {t("loading")}
-              </p>
-            ) : null}
-            {!loading && !snapshot && !snapshotError ? (
-              <div className="mori-tray-empty">
-                <h2>{t("emptyTitle")}</h2>
-                <p>{t("emptyHint")}</p>
-              </div>
-            ) : null}
-            {snapshot && visibleMessages.length === 0 && !loading ? (
-              <div className="mori-tray-empty">
-                <h2>{t("emptyTitle")}</h2>
-                <p>{t("emptyHint")}</p>
-              </div>
-            ) : null}
-            <PromptImageContext.Provider
-              value={effectiveThreadId ? `thread:${effectiveThreadId}` : undefined}
+          {expanded ? (
+            <section
+              ref={scrollRef}
+              className="mori-tray-messages"
+              aria-label={t("title")}
+              onScroll={() => {
+                // During the expand animation the browser clamps scrollTop;
+                // never let that overwrite the remembered position.
+                if (!expandedSettled) return;
+                const node = scrollRef.current;
+                if (!node) return;
+                if (!draftKey || restoredForRef.current?.node !== node || restoredForRef.current.key !== draftKey) return;
+                followEndRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 8;
+                if (followEndRef.current) scrollPositionsRef.current.delete(draftKey);
+                else scrollPositionsRef.current.set(draftKey, node.scrollTop);
+                if (followEndRef.current) maybeMarkRead();
+              }}
             >
-              {visibleMessages.map((message) => (
-                <MoriTrayMessage
-                  key={message.messageId}
-                  message={message}
-                  hydrated={hydrated}
-                  onOpenImage={(image) => setLightboxImage(image)}
-                />
-              ))}
-            </PromptImageContext.Provider>
-            {snapshot?.status === "running" || snapshot?.status === "waiting" ? (
-              <p className="mori-tray-typing" role="status">
-                <span className="mori-tray-typing-dot" />
-                <span className="mori-tray-typing-dot" />
-                <span className="mori-tray-typing-dot" />
-              </p>
-            ) : null}
-            {trayError || snapshotError || snapshot?.error ? (
-              <p className="mori-tray-error" role="alert">
-                {trayError || snapshotError || snapshot?.error}
-              </p>
-            ) : null}
-          </section>
+              {olderHasMore ? (
+                <button
+                  type="button"
+                  className="mori-tray-load-older"
+                  disabled={olderLoading}
+                  onClick={() => void loadOlder()}
+                >
+                  {olderLoading ? <LoaderCircle size={14} className="spinning" aria-hidden /> : null}
+                  {olderLoading ? t("loadingOlder") : t("loadOlder")}
+                </button>
+              ) : null}
+              {loading && !snapshot ? (
+                <p className="mori-tray-loading" role="status">
+                  {t("loading")}
+                </p>
+              ) : null}
+              {!loading && !snapshot && !snapshotError ? (
+                <div className="mori-tray-empty">
+                  <h2>{t("emptyTitle")}</h2>
+                  <p>{t("emptyHint")}</p>
+                </div>
+              ) : null}
+              {snapshot && visibleMessages.length === 0 && !loading ? (
+                <div className="mori-tray-empty">
+                  <h2>{t("emptyTitle")}</h2>
+                  <p>{t("emptyHint")}</p>
+                </div>
+              ) : null}
+              <PromptImageContext.Provider
+                value={effectiveThreadId ? `thread:${effectiveThreadId}` : undefined}
+              >
+                {visibleMessages.map((message) => (
+                  <MoriTrayMessage
+                    key={message.messageId}
+                    message={message}
+                    hydrated={hydrated}
+                    onOpenImage={(image) => setLightboxImage(image)}
+                  />
+                ))}
+              </PromptImageContext.Provider>
+              {snapshot?.status === "running" || snapshot?.status === "waiting" ? (
+                <p className="mori-tray-typing" role="status">
+                  <span className="mori-tray-typing-dot" />
+                  <span className="mori-tray-typing-dot" />
+                  <span className="mori-tray-typing-dot" />
+                </p>
+              ) : null}
+              {trayError || snapshotError || snapshot?.error ? (
+                <p className="mori-tray-error" role="alert">
+                  {trayError || snapshotError || snapshot?.error}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
 
-          {pendingInput ? (
-            <div className="mori-tray-pending">
+          {!expanded && (trayError || snapshotError || snapshot?.error) ? (
+            <p className="mori-tray-compact-error" role="alert">
+              {trayError || snapshotError || snapshot?.error}
+            </p>
+          ) : null}
+
+          {pendingInput && expanded ? (
+            <div ref={pendingRef} className="mori-tray-pending">
               {pendingInput.kind === "vault_save" && pendingInput.vaultSave ? (
                 <MoriVaultSavePromptCard
                   pendingId={pendingInput.id}
@@ -1107,7 +1409,7 @@ export function MoriTrayChat() {
             </div>
           ) : null}
 
-          <footer className="mori-tray-composer">
+          <footer ref={composerRef} className="mori-tray-composer">
             {images.length > 0 ? (
               <div className="mori-tray-attachments">
                 {images.map((image) => (
@@ -1126,6 +1428,19 @@ export function MoriTrayChat() {
               </p>
             ) : null}
             <div className="mori-tray-input-row">
+              {!expanded && (images.length > 0 || draft.includes("\n")) ? (
+                <button
+                  type="button"
+                  className="mori-tray-draft-badge"
+                  onClick={requestExpand}
+                  aria-label={t("expand")}
+                  title={t("expand")}
+                >
+                  {images.length > 0 ? `${images.length} · ` : ""}
+                  {draft.includes("\n") ? "\u2026" : ""}
+                  {images.length > 0 ? t("addImage") : t("expand")}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="mori-tray-plus"
@@ -1178,7 +1493,7 @@ export function MoriTrayChat() {
         </>
       )}
 
-      {lightboxImage ? (
+      {expanded && lightboxImage ? (
         <PromptImageContext.Provider value={effectiveThreadId ? `thread:${effectiveThreadId}` : undefined}>
           <PromptImageLightbox
             image={lightboxImage}

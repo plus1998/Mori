@@ -839,7 +839,8 @@ import { createAssistantWorkspaceMatcher } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow, registerMoriAssistantWindow } from "./mori-assistant-windows";
-import { MoriTrayController, MORI_TRAY_HEIGHT, MORI_TRAY_WIDTH, type MoriTrayIconVariant } from "./mori-tray";
+import { MoriTrayController, MORI_TRAY_COMPACT_HEIGHT, MORI_TRAY_WIDTH, assertMoriTrayExpandedArg, type MoriTrayIconVariant } from "./mori-tray";
+import { installMoriTrayGlass } from "./mori-tray-glass";
 import { MORI_TRAY_CHANNELS, type MoriTrayState } from "../shared/mori-tray";
 import { MORI_ASSISTANT_CHANNELS, type MoriAssistantNotice, type MoriAssistantNoticeKind } from "../shared/mori-assistant";
 import { MoriNotificationUncertainError } from "../shared/mori-scheduled-action";
@@ -1545,7 +1546,7 @@ let pendingEcoDeepLink: string | undefined;
 let desktopRendererReady = false;
 let moriAssistantManager: MoriAssistantManager | undefined;
 let moriTrayController: MoriTrayController | undefined;
-let moriTrayHideHandlerRegistered = false;
+let moriTrayHandlersRegistered = false;
 let unsubscribeOperatorThreads: (() => void) | undefined;
 let wechatMcpGateway: WechatMcpGateway | undefined;
 let moriAssistantReady = false;
@@ -1605,7 +1606,7 @@ function createMoriTrayController(): MoriTrayController {
     createWindow: async () => {
       const window = new BrowserWindow({
         width: MORI_TRAY_WIDTH,
-        height: MORI_TRAY_HEIGHT,
+        height: MORI_TRAY_COMPACT_HEIGHT,
         frame: false,
         transparent: true,
         backgroundColor: "#00000000",
@@ -1633,13 +1634,28 @@ function createMoriTrayController(): MoriTrayController {
       if (process.platform === "darwin") window.excludedFromShownWindowsMenu = true;
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       window.webContents.on("will-navigate", (event) => event.preventDefault());
+      // macOS 26+ Liquid Glass: install before any content loads so the
+      // renderer can branch on `glass=1`. The window stays transparent
+      // (no vibrancy); <26 returns false and keeps the existing style.
+      let trayGlass = false;
+      if (process.platform === "darwin") {
+        try {
+          trayGlass = installMoriTrayGlass(window);
+        } catch (error) {
+          logEcoDiag("mori-tray.glass.failed", { error: errorMessage(error) });
+          trayGlass = false;
+        }
+      }
       try {
         if (process.env.VITE_DEV_SERVER_URL) {
           const url = new URL(process.env.VITE_DEV_SERVER_URL);
           url.searchParams.set("mori", "tray");
+          if (trayGlass) url.searchParams.set("glass", "1");
           await window.loadURL(url.href);
         } else {
-          await window.loadFile(path.join(__dirname, "../renderer/index.html"), { query: { mori: "tray" } });
+          await window.loadFile(path.join(__dirname, "../renderer/index.html"), {
+            query: { mori: "tray", ...(trayGlass ? { glass: "1" } : {}) },
+          });
         }
       } catch (error) {
         // Do not leave a half-loaded popover behind for the controller to bind.
@@ -1668,11 +1684,19 @@ async function openTrayChatInMainWindow(assistantId: string): Promise<void> {
   window.webContents.send(MORI_TRAY_CHANNELS.openChat, assistantId);
 }
 
-function registerMoriTrayHideHandler(): void {
-  if (moriTrayHideHandlerRegistered) return;
-  moriTrayHideHandlerRegistered = true;
+function registerMoriTrayHandlers(): void {
+  if (moriTrayHandlersRegistered) return;
+  moriTrayHandlersRegistered = true;
   ipcMain.handle(MORI_TRAY_CHANNELS.hide, () => {
     moriTrayController?.hide();
+  });
+  ipcMain.handle(MORI_TRAY_CHANNELS.setExpanded, (event, expanded: unknown) => {
+    const value = assertMoriTrayExpandedArg(expanded);
+    const senderWindow = BrowserWindow.fromWebContents(event.sender);
+    if (!senderWindow || senderWindow.isDestroyed() || senderWindow !== moriTrayController?.currentWindow) {
+      throw new Error("仅菜单栏小窗可切换展开状态。");
+    }
+    return moriTrayController.setExpanded(value);
   });
 }
 
@@ -12839,7 +12863,7 @@ async function registerIpcHandlers(): Promise<void> {
       moriTrayController = undefined;
       logEcoDiag("mori-tray.create.failed", { error: errorMessage(error) });
     }
-    registerMoriTrayHideHandler();
+    registerMoriTrayHandlers();
   }
 
   moriAssistantManager = new MoriAssistantManager({

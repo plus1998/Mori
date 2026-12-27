@@ -1,9 +1,9 @@
 /**
  * macOS menu-bar ("tray") popover for Mori assistants.
  *
- * This module owns only the native shell: the single Tray, the 360x620
- * popover window, its placement under the tray icon, and the
- * show/hide lifecycle. All conversation state lives behind the
+ * This module owns only the native shell: the single Tray, the compact
+ * (340x126) popover window that grows downward to 340x640 when expanded,
+ * its placement under the tray icon, and the show/hide lifecycle. All conversation state lives behind the
  * `mori-tray:*` IPC contract implemented by the assistant manager; the
  * renderer in `?mori=tray` mode talks to that contract directly.
  *
@@ -16,17 +16,37 @@
 
 import {
   MORI_TRAY_CHANNELS,
+  MORI_TRAY_WIDTH,
+  MORI_TRAY_COMPACT_HEIGHT,
+  MORI_TRAY_EXPANDED_HEIGHT,
   isMoriTraySupportedPlatform,
   type MoriTrayState,
 } from "../shared/mori-tray";
 
-export { MORI_TRAY_CHANNELS };
+export { MORI_TRAY_CHANNELS, MORI_TRAY_WIDTH, MORI_TRAY_COMPACT_HEIGHT, MORI_TRAY_EXPANDED_HEIGHT };
 
-/** Logical (CSS) size of the popover. */
-export const MORI_TRAY_WIDTH = 360;
-export const MORI_TRAY_HEIGHT = 620;
 /** Gap between the bottom of the menu-bar icon and the popover. */
 export const MORI_TRAY_GAP = 6;
+/** Height animation duration / frame interval for expand/collapse transitions. */
+export const MORI_TRAY_ANIMATION_DURATION_MS = 200;
+export const MORI_TRAY_ANIMATION_FRAME_MS = 16;
+
+export function trayHeightForExpanded(expanded: boolean): number {
+  return expanded ? MORI_TRAY_EXPANDED_HEIGHT : MORI_TRAY_COMPACT_HEIGHT;
+}
+
+/** Ease-out interpolation between two heights; progress is clamped to [0, 1]. */
+export function interpolateTrayHeight(fromHeight: number, toHeight: number, progress: number): number {
+  const clamped = Math.min(1, Math.max(0, progress));
+  const eased = 1 - Math.pow(1 - clamped, 3);
+  return Math.round(fromHeight + (toHeight - fromHeight) * eased);
+}
+
+/** Validate the `set-expanded` IPC argument. Only a real boolean is accepted. */
+export function assertMoriTrayExpandedArg(value: unknown): boolean {
+  if (typeof value !== "boolean") throw new Error("菜单栏小窗展开参数无效。");
+  return value;
+}
 
 export interface MoriTrayRect {
   x: number;
@@ -79,7 +99,7 @@ export function computeTrayPanelBounds(input: {
   const { trayBounds } = input;
   const area = input.display.workArea;
   const width = Math.min(input.width ?? MORI_TRAY_WIDTH, area.width);
-  const height = Math.min(input.height ?? MORI_TRAY_HEIGHT, area.height);
+  const height = Math.min(input.height ?? MORI_TRAY_COMPACT_HEIGHT, area.height);
   const centreX = trayBounds.x + trayBounds.width / 2;
   const x = Math.round(Math.max(area.x, Math.min(centreX - width / 2, area.x + area.width - width)));
   const y = Math.round(
@@ -89,15 +109,15 @@ export function computeTrayPanelBounds(input: {
 }
 
 /** Fallback placement when the tray icon bounds are unavailable: top-centre of the display. */
-export function computeTrayPanelFallbackBounds(display: MoriTrayDisplay): MoriTrayRect {
+export function computeTrayPanelFallbackBounds(display: MoriTrayDisplay, height: number = MORI_TRAY_COMPACT_HEIGHT): MoriTrayRect {
   const area = display.workArea;
   const width = Math.min(MORI_TRAY_WIDTH, area.width);
-  const height = Math.min(MORI_TRAY_HEIGHT, area.height);
+  const clampedHeight = Math.min(height, area.height);
   return {
     x: Math.round(area.x + (area.width - width) / 2),
     y: Math.round(area.y),
     width,
-    height,
+    height: clampedHeight,
   };
 }
 
@@ -142,6 +162,10 @@ export interface MoriTrayDeps {
   reportError(error: unknown): void;
   /** Grace period after blur (or sheet-end) before hiding, so focus returning with a closing sheet cancels the hide. */
   blurHideDelayMs?: number;
+  /** Expand/collapse animation duration in ms (0 = instant). Defaults to MORI_TRAY_ANIMATION_DURATION_MS. */
+  animationDurationMs?: number;
+  /** Expand/collapse animation frame interval in ms. Defaults to MORI_TRAY_ANIMATION_FRAME_MS. */
+  animationFrameMs?: number;
 }
 
 export class MoriTrayController {
@@ -157,8 +181,23 @@ export class MoriTrayController {
   private blurTimer: ReturnType<typeof setTimeout> | undefined;
   private destroying = false;
   private closed = false;
+  /** Target expanded state. Reset to compact on every hide/show so a reopen never flashes the large window. */
+  private expanded = false;
+  private animation: {
+    timer: ReturnType<typeof setInterval>;
+    reject(error: Error): void;
+  } | undefined;
 
   constructor(private readonly deps: MoriTrayDeps) {}
+
+  /** The live popover window, if any. Used by the IPC layer to admit only this window. */
+  get currentWindow(): MoriTrayWindowLike | undefined {
+    return this.window && !this.window.isDestroyed() ? this.window : undefined;
+  }
+
+  get isPanelExpanded(): boolean {
+    return this.expanded;
+  }
 
   /** Apply a fresh tray state: create/destroy the tray and refresh the unread icon. */
   setState(state: MoriTrayStateLike): void {
@@ -223,7 +262,9 @@ export class MoriTrayController {
   async show(): Promise<void> {
     if (this.closed || !this.isTrayVisible) return;
     if (this.window && !this.window.isDestroyed()) {
-      this.positionWindow();
+      this.cancelAnimation("菜单栏小窗已重新打开。");
+      this.expanded = false;
+      this.positionWindow(MORI_TRAY_COMPACT_HEIGHT);
       this.window.show();
       this.window.focus();
       return;
@@ -254,9 +295,68 @@ export class MoriTrayController {
     this.window = created;
     this.bindWindow(created);
     if (!this.showAfterCreation) return;
-    this.positionWindow();
+    this.expanded = false;
+    this.positionWindow(MORI_TRAY_COMPACT_HEIGHT);
     created.show();
     created.focus();
+  }
+
+  /**
+   * Animate the popover between the compact and expanded heights, keeping
+   * x, y and width fixed and growing downward. Resolves only once the final
+   * bounds are applied, so the renderer may mark the thread read against the
+   * settled size. A newer request, hide, close or destroy cancels the
+   * in-flight animation and rejects its promise; a bare blur only starts
+   * the delayed hide, so an animation that stays visible runs to completion.
+   */
+  async setExpanded(expanded: boolean): Promise<void> {
+    if (this.closed || this.destroying) throw new Error("菜单栏小窗已关闭。");
+    const win = this.window;
+    if (!win || win.isDestroyed()) throw new Error("菜单栏小窗不可用。");
+    if (!win.isVisible()) throw new Error("菜单栏小窗已隐藏。");
+    this.cancelAnimation("菜单栏小窗尺寸动画已取消。");
+    this.expanded = expanded;
+    const current = win.getBounds();
+    const target = this.targetHeightFor(win, expanded);
+    if (current.height === target) return;
+    const duration = this.deps.animationDurationMs ?? MORI_TRAY_ANIMATION_DURATION_MS;
+    if (duration <= 0) {
+      win.setBounds({ ...current, height: target });
+      return;
+    }
+    const anchor = { x: current.x, y: current.y, width: current.width };
+    const frameMs = Math.max(1, this.deps.animationFrameMs ?? MORI_TRAY_ANIMATION_FRAME_MS);
+    const startedAt = performance.now();
+    return new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error): void => {
+        if (this.animation?.timer !== timer) return;
+        this.animation = undefined;
+        clearInterval(timer);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timer = setInterval(() => {
+        if (this.animation?.timer !== timer || this.window !== win || win.isDestroyed()) {
+          // Superseded or gone: terminate the promise instead of hanging.
+          if (this.animation?.timer === timer) {
+            this.animation = undefined;
+            clearInterval(timer);
+            reject(new Error("菜单栏小窗尺寸动画已取消。"));
+          }
+          return;
+        }
+        try {
+          const progress = Math.min(1, (performance.now() - startedAt) / duration);
+          win.setBounds({ ...anchor, height: interpolateTrayHeight(current.height, target, progress) });
+          if (progress >= 1) finish();
+        } catch (error) {
+          // A native setBounds failure must not escape as an uncaught
+          // exception or leave the caller awaiting forever.
+          finish(error instanceof Error ? error : new Error(String(error)));
+        }
+      }, frameMs);
+      this.animation = { timer, reject };
+    });
   }
 
   hide(): void {
@@ -266,8 +366,13 @@ export class MoriTrayController {
       // resurrect it once creation finishes.
       this.showAfterCreation = false;
     }
-    if (this.window && !this.window.isDestroyed() && this.window.isVisible()) {
-      this.window.hide();
+    const win = this.window;
+    if (win && !win.isDestroyed()) {
+      this.cancelAnimation("菜单栏小窗已隐藏。");
+      this.expanded = false;
+      if (win.isVisible()) {
+        win.hide();
+      }
     }
   }
 
@@ -277,11 +382,39 @@ export class MoriTrayController {
     this.destroying = true;
     this.showAfterCreation = false;
     this.cancelBlurHide();
+    this.cancelAnimation("菜单栏小窗已关闭。");
+    this.expanded = false;
     if (this.tray && !this.tray.isDestroyed()) this.tray.destroy();
     this.tray = undefined;
     if (this.window && !this.window.isDestroyed()) this.window.destroy();
     this.window = undefined;
     this.creation = undefined;
+  }
+
+  private cancelAnimation(reason: string): void {
+    const animation = this.animation;
+    if (!animation) return;
+    this.animation = undefined;
+    clearInterval(animation.timer);
+    animation.reject(new Error(reason));
+  }
+
+  /** Height for `expanded`, clamped so the panel never extends past the owning display's work area. */
+  private targetHeightFor(win: MoriTrayWindowLike, expanded: boolean): number {
+    const bounds = win.getBounds();
+    const display = this.deps.getDisplayForPoint({
+      x: Math.round(bounds.x + bounds.width / 2),
+      y: Math.round(bounds.y + bounds.height / 2),
+    });
+    const area = display.workArea;
+    const available = area.y + area.height - bounds.y;
+    return Math.max(1, Math.min(trayHeightForExpanded(expanded), available));
+  }
+
+  /** Apply the height for `expanded` immediately, keeping the current x, y and width. */
+  private snapToHeight(win: MoriTrayWindowLike, expanded: boolean): void {
+    const bounds = win.getBounds();
+    win.setBounds({ ...bounds, height: this.targetHeightFor(win, expanded) });
   }
 
   private cancelBlurHide(): void {
@@ -298,6 +431,8 @@ export class MoriTrayController {
       // Focus may have returned before the timer fired (e.g. focus event
       // preceding sheet-end); never hide a focused window.
       if (this.window === window && !window.isDestroyed() && window.isVisible() && !this.sheetOpen && !window.isFocused()) {
+        this.cancelAnimation("菜单栏小窗已隐藏。");
+        this.expanded = false;
         window.hide();
       }
     }, this.deps.blurHideDelayMs ?? 100);
@@ -310,6 +445,9 @@ export class MoriTrayController {
       // native file picker is handled by sheet-begin/sheet-end below; the
       // grace period only covers focus theft without a sheet.
       if (this.window !== window || window.isDestroyed() || !window.isVisible() || this.sheetOpen) return;
+      // Blur only starts the delayed hide. If focus returns (e.g. a file
+      // picker sheet closes) the window stays visible and any in-flight
+      // resize runs to completion; only an actual hide cancels it.
       this.scheduleBlurHide(window);
     });
     window.on("focus", () => this.cancelBlurHide());
@@ -333,14 +471,34 @@ export class MoriTrayController {
       if (this.destroying) return;
       const closeEvent = event as { preventDefault?: () => void } | undefined;
       closeEvent?.preventDefault?.();
+      this.cancelAnimation("菜单栏小窗已关闭。");
+      this.expanded = false;
       window.hide();
     });
+    // A hide that bypasses the controller (system / OS) must still cancel
+    // any in-flight resize and reset to compact so a reopen never flashes
+    // the large window.
+    window.on("hide", () => {
+      if (this.window !== window || window.isDestroyed()) return;
+      this.cancelBlurHide();
+      this.cancelAnimation("菜单栏小窗已隐藏。");
+      this.expanded = false;
+      try {
+        this.snapToHeight(window, false);
+      } catch (error) {
+        this.deps.reportError(error);
+      }
+    });
     window.on("closed", () => {
-      if (this.window === window) this.window = undefined;
+      if (this.window === window) {
+        this.cancelAnimation("菜单栏小窗已销毁。");
+        this.expanded = false;
+        this.window = undefined;
+      }
     });
   }
 
-  private positionWindow(): void {
+  private positionWindow(height: number = MORI_TRAY_COMPACT_HEIGHT): void {
     if (!this.window || this.window.isDestroyed()) return;
     let trayBounds: MoriTrayRect | undefined;
     if (this.tray && !this.tray.isDestroyed()) {
@@ -357,10 +515,10 @@ export class MoriTrayController {
         x: Math.round(trayBounds.x + trayBounds.width / 2),
         y: Math.round(trayBounds.y + trayBounds.height / 2),
       });
-      this.window.setBounds(computeTrayPanelBounds({ trayBounds, display }));
+      this.window.setBounds(computeTrayPanelBounds({ trayBounds, display, height }));
     } else {
       const display = this.deps.getDisplayForPoint(this.deps.getCursorPoint());
-      this.window.setBounds(computeTrayPanelFallbackBounds(display));
+      this.window.setBounds(computeTrayPanelFallbackBounds(display, height));
     }
     this.window.setAlwaysOnTop?.(true, "floating", 1);
     this.window.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });

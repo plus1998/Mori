@@ -594,6 +594,7 @@ const api = {
   },
   moriTrayMarkRead(assistantId: string, threadId: string): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.markRead, assistantId, threadId); },
   moriTrayHide(): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.hide); },
+  moriTraySetExpanded(expanded: boolean): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.setExpanded, expanded); },
   moriTrayOpenMain(assistantId: string, threadId?: string): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.openMain, assistantId, threadId); },
   onMoriTrayOpenChat(callback: (assistantId: string) => void): () => void {
     const listener = (_event: Electron.IpcRendererEvent, assistantId: unknown) => {

@@ -1,6 +1,12 @@
 import type { AssistantProfileSummary } from "./mori-assistants";
 import type { MoriAssistantSession } from "./mori-assistant";
 
+/** Logical (CSS) size of the popover. The panel always opens compact and
+ * grows downward (top and x fixed) to the expanded height on user request. */
+export const MORI_TRAY_WIDTH = 340;
+export const MORI_TRAY_COMPACT_HEIGHT = 126;
+export const MORI_TRAY_EXPANDED_HEIGHT = 640;
+
 /** Global tray preference + per-thread unread state. `threadId` is globally unique across assistants. */
 export interface MoriTrayState {
   /** Global user preference, default `true`. Only honoured on macOS hosts. */
@@ -24,6 +30,7 @@ export const MORI_TRAY_CHANNELS = {
   send: "mori-tray:send",
   markRead: "mori-tray:mark-read",
   hide: "mori-tray:hide",
+  setExpanded: "mori-tray:set-expanded",
   openMain: "mori-tray:open-main",
   changed: "mori-tray:changed",
   openChat: "mori-tray:open-chat",

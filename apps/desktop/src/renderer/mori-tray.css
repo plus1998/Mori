@@ -10,9 +10,9 @@
 }
 
 .mori-tray {
+  --tray-frost: 249 250 252;
+  position: relative;
   box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
   width: 100%;
   height: 100%;
   overflow: hidden;
@@ -28,20 +28,79 @@
 }
 
 :root[data-theme="dark"] .mori-tray {
+  --tray-frost: 45 45 49;
   background: rgba(28, 28, 30, 0.92);
-  color: #f5f5f7;
+  color: #fff;
+}
+
+/* Real AppKit Liquid Glass is mounted natively: stay transparent and let
+   only the header / composer capsules carry a local translucent surface. */
+.mori-tray.is-glass {
+  border-radius: 28px;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .mori-tray.is-glass {
+  background: transparent;
+}
+
+/* Blur the scrolling messages progressively. Both masks reach zero
+   inside the chat, independently of the header and input box edges. */
+.mori-tray.is-expanded:has(.mori-tray-messages)::before,
+.mori-tray.is-expanded:has(.mori-tray-messages)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  --composer: var(--mori-tray-composer-height, 54px);
+  background: rgb(var(--tray-frost) / 24%);
+  --edge: calc(100% - var(--composer));
+}
+
+.mori-tray.is-expanded::before {
+  backdrop-filter: blur(6px) saturate(1.45);
+  mask-image: linear-gradient(
+    to bottom, black 64px, rgb(0 0 0 / 94%) 88px, rgb(0 0 0 / 36%) 104px, transparent 122px,
+    transparent calc(var(--edge) - 22px), black calc(var(--edge) + 14px)
+  );
+}
+
+.mori-tray.is-expanded::after {
+  backdrop-filter: blur(17px) saturate(1.25);
+  mask-image: linear-gradient(
+    to bottom, black 20px, rgb(0 0 0 / 82%) 50px, transparent 96px,
+    transparent var(--edge), black calc(var(--edge) + 46px)
+  );
+}
+
+.mori-tray.is-glass .mori-tray-input-row {
+  background: rgb(255 255 255 / 46%);
+  backdrop-filter: blur(20px) saturate(1.35);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 65%), 0 2px 12px rgb(0 0 0 / 5%);
+}
+
+:root[data-theme="dark"] .mori-tray.is-glass .mori-tray-input-row {
+  background: rgb(35 35 39 / 42%);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 12%), 0 2px 12px rgb(0 0 0 / 6%);
 }
 
 .mori-tray-header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 3;
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 12px 12px 8px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
-}
-
-:root[data-theme="dark"] .mori-tray-header {
-  border-bottom-color: rgba(255, 255, 255, 0.08);
+  padding: 9px 12px 4px;
+  border-radius: 28px 28px 0 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .mori-tray-assistants {
@@ -62,8 +121,9 @@
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  min-width: 52px;
-  padding: 4px 6px 6px;
+  flex: 0 0 52px;
+  min-width: 0;
+  padding: 4px 2px;
   border: 0;
   border-radius: 14px;
   background: transparent;
@@ -81,7 +141,7 @@
 }
 
 .mori-tray-assistant.is-selected {
-  background: rgba(0, 122, 255, 0.1);
+  background: transparent;
 }
 
 .mori-tray-assistant-avatar {
@@ -103,7 +163,7 @@
 }
 
 .mori-tray-assistant-name {
-  max-width: 56px;
+  max-width: 48px;
   overflow: hidden;
   font-size: 11px;
   line-height: 1.2;
@@ -139,6 +199,8 @@
 .mori-tray-header-actions {
   display: flex;
   flex: none;
+  align-items: center;
+  margin-top: 5px;
   gap: 2px;
 }
 
@@ -169,12 +231,34 @@
 }
 
 .mori-tray-current {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 56%);
+  backdrop-filter: blur(14px) saturate(1.4);
+  z-index: 3;
   display: flex;
   align-items: baseline;
   gap: 8px;
   margin: 0;
-  padding: 8px 16px 4px;
-  font-size: 13px;
+  padding: 3px 10px;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+:root[data-theme="dark"] .mori-tray-current {
+  background: rgb(36 36 40 / 45%);
+}
+
+.mori-tray-current strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mori-tray-current span {
@@ -183,11 +267,21 @@
 }
 
 .mori-tray-messages {
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   overflow-y: auto;
-  padding: 8px 14px 12px;
+  /* Bottom reserve follows the measured composer + pending heights. */
+  padding: 118px 14px calc(var(--mori-tray-composer-height, 56px) + var(--mori-tray-pending-height, 0px) + 16px);
   outline: none;
+  /* Messages pass behind the floating header and composer; fade the edges
+     so the first/last message is never hard-clipped by them. */
+  --tray-bottom-inset: calc(var(--mori-tray-composer-height, 56px) + var(--mori-tray-pending-height, 0px));
+  mask-image: linear-gradient(
+    to bottom, transparent, rgb(0 0 0 / 22%) 40px, rgb(0 0 0 / 64%) 86px, #000 118px,
+    #000 calc(100% - var(--tray-bottom-inset) - 14px),
+    rgb(0 0 0 / 24%) calc(100% - var(--tray-bottom-inset) + 26px), transparent 100%
+  );
 }
 
 .mori-tray-load-older {
@@ -254,8 +348,21 @@
   justify-content: flex-end;
 }
 
+/* Fade the source text itself as its row leaves the readable area.
+   A translucent Chromium surface can otherwise show a sharp second image
+   through a backdrop filter. Tall messages stay clear while being read. */
+@keyframes mori-tray-edge-focus {
+  0%, 100% { filter: blur(4px); }
+  8%, 92% { filter: none; }
+}
+
+.mori-tray-message {
+  animation: mori-tray-edge-focus linear both;
+  animation-timeline: view(block 80px 28px);
+}
+
 .mori-tray-bubble {
-  max-width: 78%;
+  max-width: 86%;
   padding: 10px 14px;
   border-radius: 20px;
   font-size: 15px;
@@ -264,23 +371,22 @@
 }
 
 .mori-tray-message.is-assistant .mori-tray-bubble {
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  background: #f2f2f7;
+  background: rgb(145 145 157 / 10%);
 }
 
 :root[data-theme="dark"] .mori-tray-message.is-assistant .mori-tray-bubble {
-  border-color: rgba(255, 255, 255, 0.1);
-  background: #2c2c2e;
+  background: rgb(28 28 30 / 54%);
 }
 
 .mori-tray-message.is-user .mori-tray-bubble {
-  background: #007aff;
+  background: #008eea;
   color: #fff;
 }
 
 .mori-tray-message-text {
   margin: 0;
   white-space: pre-wrap;
+  text-wrap: pretty;
 }
 
 .mori-tray-message-images {
@@ -355,11 +461,13 @@
 }
 
 .mori-tray-history {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
   display: flex;
-  flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 10px 12px 12px;
+  padding: 80px 12px 12px;
 }
 
 .mori-tray-history-head {
@@ -445,7 +553,50 @@
 }
 
 .mori-tray-pending {
-  padding: 0 12px 10px;
+  position: absolute;
+  right: 12px;
+  bottom: calc(var(--mori-tray-composer-height, 56px) + 8px);
+  left: 12px;
+  z-index: 3;
+  max-height: calc(100% - var(--mori-tray-composer-height, 56px) - 180px);
+  overflow-y: auto;
+}
+
+.mori-tray-pending-dot {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #ff9500;
+}
+
+:root[data-theme="dark"] .mori-tray-pending-dot {
+  border-color: #1c1c1e;
+}
+
+.mori-tray-pending-button {
+  color: #ff9500;
+}
+
+.mori-tray-compact-error {
+  position: absolute;
+  right: 12px;
+  bottom: calc(var(--mori-tray-composer-height, 46px) + 6px);
+  left: 12px;
+  z-index: 3;
+  margin: 0;
+  overflow: hidden;
+  color: #d70015;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-theme="dark"] .mori-tray-compact-error {
+  color: #ff6961;
 }
 
 .mori-tray-question {
@@ -573,12 +724,20 @@
 }
 
 .mori-tray-composer {
-  padding: 8px 12px 12px;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  padding: 8px 10px 10px;
+  border-radius: 0 0 28px 28px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-:root[data-theme="dark"] .mori-tray-composer {
-  border-top-color: rgba(255, 255, 255, 0.08);
+.mori-tray-composer textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .mori-tray-attachments {
@@ -627,24 +786,23 @@
 
 .mori-tray-input-row {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 6px;
-  padding: 6px 6px 6px 8px;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.03);
+  min-height: 36px;
+  padding: 3px 5px;
+  border-radius: 20px;
+  background: rgb(0 0 0 / 4%);
 }
 
 :root[data-theme="dark"] .mori-tray-input-row {
-  border-color: rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgb(255 255 255 / 9%);
 }
 
 .mori-tray-input-row textarea {
   flex: 1;
   min-width: 0;
   max-height: 120px;
-  padding: 6px 2px;
+  padding: 0;
   border: 0;
   outline: none;
   resize: none;
@@ -652,7 +810,12 @@
   color: inherit;
   font: inherit;
   font-size: 15px;
-  line-height: 1.4;
+  line-height: 22px;
+}
+
+.mori-tray-input-row textarea::placeholder {
+  color: currentColor;
+  opacity: 0.55;
 }
 
 .mori-tray-plus {
@@ -686,8 +849,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -699,6 +862,43 @@
 .mori-tray-send:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+.mori-tray.is-compact .mori-tray-composer {
+  bottom: 10px;
+  padding: 0 10px;
+}
+
+.mori-tray.is-compact .mori-tray-input-row textarea {
+  max-height: 22px;
+  overflow: hidden;
+}
+
+/* Compact keeps only a badge entry for image / multi-line drafts. */
+.mori-tray.is-compact .mori-tray-attachments,
+.mori-tray.is-compact .mori-tray-disabled {
+  display: none;
+}
+
+.mori-tray-draft-badge {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.04);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mori-tray-expand-button {
+  width: 34px;
+  height: 34px;
+  background: rgb(128 128 140 / 9%);
 }
 
 .spinning {

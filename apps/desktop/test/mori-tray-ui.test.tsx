@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
 import type { ConversationMessage } from "@eco/shared";
 import { createElement } from "react";
+import { MORI_TRAY_COMPACT_HEIGHT, MORI_TRAY_EXPANDED_HEIGHT } from "../src/shared/mori-tray";
 import { MoriTrayMessage } from "../src/renderer/MoriTrayChat";
 import {
   composeTrayQuestionAnswer,
+  createTrayWheelGesture,
+  isTrayExpandedHeight,
+  isTrayGlassSearch,
   mergeTrayMessages,
+  normalizeTrayWheelDelta,
   readTrayDraft,
   readTrayLastThread,
   readTraySelectedAssistant,
@@ -13,7 +18,10 @@ import {
   trayCurrentSessionTitle,
   trayDesktopSessions,
   trayDraftKey,
+  trayDragShouldCollapse,
+  trayDragShouldExpand,
   trayMessageImages,
+  trayRestoreScrollTop,
   traySendTargetId,
   traySnapshotMatchesSelection,
   trayUnreadForAssistant,
@@ -216,6 +224,62 @@ test("unread is derived from assistant ids and the current thread", () => {
   expect(trayUnreadForAssistant(state, "work_default", undefined)).toBe(true);
   expect(trayUnreadForAssistant(state, "personal", "thread-9")).toBe(true);
   expect(trayUnreadForAssistant(state, "personal", "thread-1")).toBe(false);
+});
+
+test("glass mode requires the explicit glass=1 URL parameter", () => {
+  expect(isTrayGlassSearch("?mori=tray&glass=1")).toBe(true);
+  expect(isTrayGlassSearch("?mori=tray")).toBe(false);
+  expect(isTrayGlassSearch("?mori=tray&glass=0")).toBe(false);
+  expect(isTrayGlassSearch("")).toBe(false);
+});
+
+test("expanded height is any real growth past the compact size (small-display safe)", () => {
+  expect(MORI_TRAY_COMPACT_HEIGHT).toBe(126);
+  expect(MORI_TRAY_EXPANDED_HEIGHT).toBe(640);
+  expect(isTrayExpandedHeight(126)).toBe(false);
+  expect(isTrayExpandedHeight(150)).toBe(false);
+  expect(isTrayExpandedHeight(151)).toBe(true);
+  expect(isTrayExpandedHeight(383)).toBe(true);
+  expect(isTrayExpandedHeight(640)).toBe(true);
+});
+
+test("wheel deltas normalise line and page modes to pixels", () => {
+  expect(normalizeTrayWheelDelta(-3, 0)).toBe(-3);
+  expect(normalizeTrayWheelDelta(-3, 1)).toBe(-48);
+  expect(normalizeTrayWheelDelta(-1, 2)).toBe(-400);
+});
+
+test("wheel gesture accumulates small upward deltas and resets on down or idle", () => {
+  const gesture = createTrayWheelGesture(60, 300);
+  expect(gesture.push(-20, 0, 0)).toBe(false);
+  expect(gesture.push(-20, 0, 50)).toBe(false);
+  expect(gesture.push(-20, 0, 100)).toBe(true);
+  // Downward scroll cancels a partial pull-up.
+  expect(gesture.push(-30, 0, 200)).toBe(false);
+  expect(gesture.push(10, 0, 250)).toBe(false);
+  expect(gesture.push(-30, 0, 300)).toBe(false);
+  // An idle gap discards stale accumulation.
+  expect(gesture.push(-30, 0, 1000)).toBe(false);
+  expect(gesture.push(-30, 0, 1050)).toBe(true);
+});
+
+test("drag thresholds expand upward and collapse downward", () => {
+  expect(trayDragShouldExpand(200, 152)).toBe(true);
+  expect(trayDragShouldExpand(200, 160)).toBe(false);
+  expect(trayDragShouldCollapse(100, 148)).toBe(true);
+  expect(trayDragShouldCollapse(100, 140)).toBe(false);
+});
+
+test("scroll restore follows the bottom, otherwise uses the remembered offset", () => {
+  expect(trayRestoreScrollTop({ followEnd: true, saved: 120, scrollHeight: 900 })).toBe(900);
+  expect(trayRestoreScrollTop({ followEnd: false, saved: 120, scrollHeight: 900 })).toBe(120);
+  expect(trayRestoreScrollTop({ followEnd: false, saved: undefined, scrollHeight: 900 })).toBe(0);
+});
+
+test("mark-read is blocked while compact or before the expand animation settles", () => {
+  const base = { focused: true, hasNode: true, visible: true, hasOverflow: false, distanceFromBottom: 0 };
+  expect(shouldMarkTrayRead({ ...base, expanded: false })).toBe(false);
+  expect(shouldMarkTrayRead({ ...base, expanded: true })).toBe(true);
 });
 
 test("tray text covers both locales for every key", () => {
