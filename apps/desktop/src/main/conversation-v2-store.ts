@@ -3497,22 +3497,34 @@ export class ConversationV2Store {
         handoff_seq: number;
         occurred_at: string | null;
       }>;
+      // A terminal result belongs to the sequence at which the tool actually
+      // settled, not its start. A delta may have seen the running call already;
+      // use its first terminal event so later metadata updates don't replay it.
       const toolRows = this.db
         .prepare(
-          `SELECT tool_call_id, run_id, name, status, input_json, output_json, created_seq, occurred_at
-           FROM conversation_tool_calls_v2
+          `SELECT tool_call_id, run_id, name, status, input_json, output_json, occurred_at,
+                  CASE WHEN status IN ('completed', 'failed', 'cancelled') AND version_seq > created_seq THEN
+                    COALESCE((
+                      SELECT e.seq FROM conversation_events_v2 e
+                      WHERE e.conversation_id = t.conversation_id AND e.tool_call_id = t.tool_call_id
+                        AND e.type IN ('tool.completed', 'tool.failed')
+                      ORDER BY e.seq LIMIT 1
+                    ), created_seq)
+                  ELSE created_seq END AS handoff_seq
+           FROM conversation_tool_calls_v2 t
            WHERE conversation_id = ?
-             AND created_seq > ?
-           ORDER BY created_seq ASC, tool_call_id ASC`,
+             AND version_seq > ?
+             AND handoff_seq > ?
+           ORDER BY handoff_seq ASC, tool_call_id ASC`,
         )
-        .all(conversationId, afterSeq) as Array<{
+        .all(conversationId, afterSeq, afterSeq) as Array<{
         tool_call_id: string;
         run_id: string;
         name: string;
         status: string;
         input_json: string | null;
         output_json: string | null;
-        created_seq: number;
+        handoff_seq: number;
         occurred_at: string | null;
       }>;
       return {
@@ -3535,7 +3547,7 @@ export class ConversationV2Store {
           status: row.status,
           ...(row.input_json ? { inputJson: row.input_json } : {}),
           ...(row.output_json ? { outputJson: row.output_json } : {}),
-          createdSeq: row.created_seq,
+          createdSeq: row.handoff_seq,
           ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
         })),
       };
