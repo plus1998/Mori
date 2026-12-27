@@ -8,7 +8,7 @@ import { prepareKnowledge } from "./knowledge-chunks";
 import type { ResolveEmbeddingProvider } from "./embedding-client";
 import { Mem0Index } from "./mem0-index";
 import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operator-memory-service";
-import { EXECUTION_LABELS, WORK_ACTIONS, WORK_EVENTS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
+import { EXECUTION_LABELS, WORK_ACTIONS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -2482,12 +2482,16 @@ export class OperatorStore {
   workRules(): WorkRules {
     const row = this.db.prepare("SELECT value_json FROM operator_meta WHERE key = 'work_rules'").get();
     const saved = row ? JSON.parse(String(row.value_json)) : {};
-    return Object.fromEntries(Object.keys(WORK_EVENTS).map(event => [event, saved[event] ?? "review"])) as WorkRules;
+    const defaults: WorkRules = {
+      completed: "auto", failed: "active", cancelled: "active", blocked: "review",
+      awaiting_plan: "review", waiting_owner: "review", awaiting_reply_review: "review",
+    };
+    return { ...defaults, ...saved };
   }
 
   setWorkRule(event: unknown, action: unknown): void {
     if (typeof event !== "string" || !isWorkEvent(event) ||
-        typeof action !== "string" || !Object.hasOwn(WORK_ACTIONS, action)) {
+        typeof action !== "string" || !Object.hasOwn(WORK_ACTIONS, action) || (action === "auto" && event !== "completed")) {
       throw new Error("无效的工作自动化规则。");
     }
     this.transaction(() => {
@@ -2495,6 +2499,33 @@ export class OperatorStore {
       this.db.prepare(`INSERT INTO operator_meta(key, value_json, updated_at) VALUES('work_rules', ?, ?)
         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
         .run(JSON.stringify(rules), nowIso());
+    });
+  }
+
+  pendingFeishuWork(threadId: string, channelId: string, chatId: string, owner: string) {
+    const rows = this.db.prepare(WORK_ITEM_SELECT_WITH_LOG_SUMMARY + `
+      WHERE w.status IN ('active', 'waiting_owner') AND w.next_follow_up_at IS NULL
+        AND json_extract(w.notify_target_json, '$.feishu.channelId') = ?
+        AND json_extract(w.notify_target_json, '$.feishu.chatId') = ?
+        AND json_extract(w.notify_target_json, '$.feishu.mentionPlatformUserId') = ?
+        AND (SELECT count(*) FROM assistant_executions e WHERE e.item_id = w.id) = 1
+        AND EXISTS (SELECT 1 FROM assistant_executions e WHERE e.item_id = w.id
+          AND json_extract(e.execution_json, '$.sourceThreadId') = ?
+          AND json_extract(e.execution_json, '$.standalone') = 1
+          AND json_extract(e.execution_json, '$.status') = 'completed')
+      ORDER BY w.updated_at DESC LIMIT 20`).all(channelId, chatId, owner, threadId) as unknown as WorkItemJoinedRow[];
+    return rows.map(row => this.mapWorkItemRow(row));
+  }
+
+  applyWorkUpdates(updates: import("./mori-feishu-work").WorkUpdate[], sourceRef: Record<string, unknown>) {
+    this.transaction(() => {
+      for (const { code, status, revision, summary, nextAction } of updates) {
+        this.appendWorkItemLog({
+          workItemId: code, expectedRevision: revision, actor: "assistant", eventType: "check_result",
+          status, summary, nextAction, sourceRef, waitingOnType: status === "waiting_owner" ? "owner" : "none",
+          waitingOnLabel: "", waitingOnPrincipalId: null,
+        });
+      }
     });
   }
 
@@ -2508,17 +2539,26 @@ export class OperatorStore {
 
   // Enrol only on explicit dispatch. Later thread notifications (including replays
   // after a restart) must never recreate deleted work or adopt unrelated threads.
-  syncExecution(update: WorkExecution, start?: { title: string; itemId?: string; feishu?: WorkItemNotifyTarget["feishu"] }) {
+  syncExecution(update: WorkExecution, start?: { title: string; itemId?: string; question?: string; feishu?: WorkItemNotifyTarget["feishu"] }) {
     const row = this.db.prepare("SELECT item_id, execution_json FROM assistant_executions WHERE execution_key = ?")
       .get(update.key);
     if (row ? !row.item_id : !start) return;
     const previous: WorkExecution | undefined = row ? JSON.parse(String(row.execution_json)) : undefined;
-    const execution = { ...previous, ...update };
+    // Automatic retries share the original item, including its deletion tombstone.
+    const original = !row && update.reworkOf
+      ? this.db.prepare("SELECT item_id, execution_json FROM assistant_executions WHERE execution_key = ?")
+          .get("subtask:" + update.reworkOf)
+      : undefined;
+    if (original && !original.item_id) return;
+    const standalone = original ? JSON.parse(String(original.execution_json)).standalone : !start?.itemId;
+    const execution = { ...(!row && standalone ? { standalone: true } : {}), ...previous, ...update };
+    if (!update.review) delete execution.review;
     const json = JSON.stringify(execution);
     if (row?.execution_json === json) return;
 
     return this.transaction(() => {
       const item = row ? this.getWorkItem(String(row.item_id))!
+        : original ? this.getWorkItem(String(original.item_id))!
         : start!.itemId ? this.requireDispatchItem(start!.itemId)
         : this.saveWorkItem({
           title: start!.title.trim().slice(0, 200) || "Agent 工作任务",
@@ -2529,25 +2569,43 @@ export class OperatorStore {
         VALUES (?, ?, ?) ON CONFLICT(execution_key) DO UPDATE SET execution_json = excluded.execution_json`)
         .run(update.key, item.id, json);
       const { status } = execution;
-      if (previous?.status === status) return this.getWorkItem(item.id);
+      // Loading legacy subtask metadata must not replace an archived item's closure note.
+      if ((previous?.status === status && previous.review === execution.review) ||
+          (previous && execution.subtaskId && WORK_ITEM_CLOSED_STATUSES.has(item.status))) {
+        return this.getWorkItem(item.id);
+      }
       const event = isWorkEvent(status) ? status : undefined;
       const running = status === "queued" || status === "running" || status === "starting";
       const rules = this.workRules();
       const action: WorkAction | "wait" = event ? rules[event] : running ? "wait" : "log";
       const protectedStatus = WORK_ITEM_CLOSED_STATUSES.has(item.status) ||
-        (previous && (item.status === "snoozed" || item.status === "waiting_others"));
+        item.status === "snoozed" || item.status === "waiting_others";
       // A sibling still executing must not clear an outstanding decision.
       const keepDecision = item.status === "waiting_owner" && item.executions?.some(other =>
         other.key !== execution.key && isWorkEvent(other.status) && rules[other.status] === "review");
-      const next = protectedStatus || keepDecision || action === "log" ? undefined
+      const independent = execution.standalone && !item.nextFollowUpAt && !item.executions?.some(other =>
+        other.key !== execution.key && other.review !== "rework" &&
+        !(execution.reworkOf && other.subtaskId === execution.reworkOf));
+      const accepted = action === "auto" && independent && (execution.review === "accepted" ||
+        (execution.dispatchJobId && previous?.status === "awaiting_reply_review"));
+      const next = protectedStatus || keepDecision || execution.review === "rework" || action === "log" ? undefined
+        : accepted ? "done"
         : action === "wait" ? "waiting_agent" : action === "review" ? "waiting_owner" : "active";
-      const label = EXECUTION_LABELS[status];
-      const outcome = next === "waiting_owner" && status === "completed" ? "等待验收"
-        : !next || action === "wait" ? "" : WORK_ACTIONS[action];
+      const label = execution.review === "rework" ? "已派发返工"
+        : execution.review === "failed" ? "分身验收失败"
+        : execution.review === "accepted" ? "助理已验收分身结果" : EXECUTION_LABELS[status];
+      const outcome = next === "done" ? "已完成"
+        : next === "waiting_owner" && status === "completed" ? "等待验收"
+        : !next || action === "wait" || action === "auto" ? "" : WORK_ACTIONS[action];
+      const nextAction = next === "waiting_owner" && event ? start?.question || OWNER_NEXT_ACTION[event]
+        : next === "active" && action === "auto" ? "助理核对任务目标与交付结果。"
+        : next === "active" && status === "failed" ? "助理核对失败原因及未完成内容。"
+        : "";
       return this.appendWorkItemLog({
         workItemId: item.id, actor: "agent", eventType: "status_change",
         summary: [label, outcome].filter(Boolean).join(" · "),
         sourceRef: { ...execution, action, applied: Boolean(next) },
+        ...(independent && next ? { nextAction } : {}),
         ...(next ? { status: next, waitingOnPrincipalId: null, waitingOnLabel: "",
           waitingOnType: next === "waiting_owner" ? "owner" : next === "waiting_agent" ? "agent" : "none" } : {}),
       }).item;
@@ -4345,6 +4403,15 @@ const WORK_ITEM_WAITING_STATUSES = new Set<WorkItemStatus>([
   "waiting_agent",
 ]);
 
+const OWNER_NEXT_ACTION: Record<keyof WorkRules, string> = {
+  awaiting_plan: "请审核工作会话中的执行计划。",
+  awaiting_reply_review: "请审核准备外发的回复草稿。",
+  blocked: "请查看工作会话中的阻塞原因，确认如何继续。",
+  waiting_owner: "请回复工作会话中的待确认问题。",
+  completed: "请按手动验收规则核对交付结果。",
+  failed: "请核对失败原因并决定是否重试。",
+  cancelled: "请确认是否重新派发已取消的任务。",
+};
 const WORK_ITEM_CLOSED_STATUSES = new Set<WorkItemStatus>(["done", "cancelled"]);
 
 const WORK_ITEM_SELECT_WITH_LOG_SUMMARY = `

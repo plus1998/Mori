@@ -254,9 +254,11 @@ const callMcp=async(server,name,args,quotaAfter=false)=>{
 };
 const complete=()=>{
  const report=text.startsWith('工作会话 ')&&text.includes('直接发回原飞书会话')?JSON.parse(text.split('\\n').at(-1)):null;
- const answer=text==='quiet-scan'?'本次巡检无需提醒。':report?(report.pendingPlan?"建议先让少量用户试用，确认正常后再全部切换。可以这样做吗？":
+ let answer=text==='quiet-scan'?'本次巡检无需提醒。':report?(report.pendingPlan?"建议先让少量用户试用，确认正常后再全部切换。可以这样做吗？":
   report.currentError?.message||report.messages.at(-1).body.split("验证记录。").at(-1)):
   text.startsWith('MORI_REVIEW')?JSON.stringify({decision:"accept",text:JSON.parse(text.slice("MORI_REVIEW".length)).map(item=>item.result).join(" + ")}):text.startsWith('工作会话 ')?'任务已完成，已修复 loading 图标旋转。':'收到：'+text;
+ if(report && text.includes('仅 text 会发往飞书') && answer.trim())
+   answer=JSON.stringify({text:answer,status:'waiting_owner',nextAction:'确认是否切换域名'});
  send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'answer-'+epoch+'-'+thread+'-'+turn,delta:answer}});
  send({method:'item/completed',params:{threadId:thread,item:{id:'answer-'+epoch+'-'+thread+'-'+turn,type:'agentMessage',text:answer}}});
  send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'completed'}}});
@@ -4754,6 +4756,9 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
   try {
     service.workTracking = {
       validate: (id) => store.requireDispatchItem(id).id,
+      autoReview: () => store.workRules().completed === "auto",
+      pending: (...args) => store.pendingFeishuWork(...args),
+      apply: (updates, ref) => store.applyWorkUpdates(updates, ref),
       sync: (execution, start) => store.syncExecution(execution, start),
       recordNotification: (workItemId, summary) => { store.appendWorkItemLog({ workItemId, summary }); },
     };
@@ -4791,8 +4796,29 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
     };
     await run("first", "旧域名已停用，尚未切换。");
     expect(sent[0]?.body).toBe("旧域名已停用，尚未切换。");
+    expect(store.getWorkItem("W-001")).toMatchObject({ status: "waiting_owner", nextAction: "确认是否切换域名" });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.target).toMatchObject({ replyToMessageId: "om_first" });
+    const pending = store.getWorkItem("W-001")!;
+    const ownerReply = { channelId, chatId, replyToMessageId: "om_accept" };
+    const outbound: unknown[] = [];
+    service.onImToolCall = async (_name, input) => {
+      outbound.push(input);
+      return { ...ownerReply, sent: true, messageId: "om_receipt" };
+    };
+    const replyArgs = { ...ownerReply, text: "收到，继续核对。" };
+    await service.send("mcp-tool:" + JSON.stringify({
+      name: "mori_im_send_message", args: { ...replyArgs, workUpdates: [{
+        code: pending.code, revision: pending.revision, summary: "主人已同意切换，等待执行",
+        status: "active", nextAction: "助理核对切换结果",
+      }] },
+    }), "feishu", "owner-accept", [], {
+      targetThreadId, displayBody: "同意切换",
+      imMeta: { platform: "feishu", channelId, chatId, chatType: "group", platformMessageId: "om_accept",
+        inThread: true, senderPlatformId: "ou_owner", senderIsOwner: true, requireFeishuReply: true },
+    });
+    expect(outbound).toEqual([replyArgs]);
+    expect(store.getWorkItem("W-001")).toMatchObject({ status: "active", nextAction: "助理核对切换结果" });
     // Older auto-created items have desktop-only due reminders. A new Feishu
     // follow-up must reply to its own message without rewriting that setting.
     store.saveWorkItem({ id: "W-001", notifyChannel: "desktop" });
@@ -4852,7 +4878,7 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
     await dispatch("mori_send_to_task", { threadId: id, text: "再核对一次" }, "om_last");
     service.sendSubtaskReport = async () => { throw new Error("通道不可用"); };
     await expect(run("third")).rejects.toThrow("通道不可用");
-    expect(store.getWorkItem("W-001")?.status).toBe("waiting_owner");
+    expect(store.getWorkItem("W-001")?.status).toBe("active");
     expect(store.getWorkItemDetail("W-001")?.logs.some((entry) => entry.summary.includes("通道不可用"))).toBe(true);
     await dispatch("mori_send_to_task", { threadId: id, text: "重新检查" }, "om_unbound");
     delete service.store.state.imSessionByKey![channelId + "::" + chatId];

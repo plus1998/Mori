@@ -1,4 +1,6 @@
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
+import type { AssistantWorkItemRecord } from "../shared/im-operator";
+import { parseWorkUpdates, workUpdatePrompt, type WorkUpdate } from "./mori-feishu-work";
 import { redactThreadError } from "./mori-thread-errors";
 
 const MAX_FEISHU_FAILURE_REASON_CHARS = 300;
@@ -64,6 +66,11 @@ type Destination = {
   replyInThread: boolean;
 };
 
+interface WorkReview {
+  items: AssistantWorkItemRecord[];
+  apply(updates: WorkUpdate[], sourceRef: Record<string, unknown>): void;
+}
+
 /** A receipt belongs to one owner request, not every message sent by this bot during the turn. */
 export class FeishuReplyDelivery {
   private uncertainAttempt = false;
@@ -73,15 +80,19 @@ export class FeishuReplyDelivery {
   private failure?: string;
   private preDispatchFailure?: string;
 
-  private constructor(private readonly destination: Destination) {}
+  private constructor(private readonly destination: Destination, private readonly work?: WorkReview) {}
 
-  static forMessage(meta?: MoriAssistantImMessageMeta) {
+  get workPrompt() {
+    return this.work?.items.length ? `\n\n${workUpdatePrompt(this.work.items)}` : "";
+  }
+
+  static forMessage(meta?: MoriAssistantImMessageMeta, work?: WorkReview) {
     if (!meta?.requireFeishuReply || meta.platform !== "feishu" || !meta.senderIsOwner) return;
     if (!meta.channelId || !meta.chatId || !meta.platformMessageId) throw new Error("缺少原飞书消息的回复地址。");
     return new FeishuReplyDelivery({
       channelId: meta.channelId, chatId: meta.chatId, chatType: meta.chatType,
       replyToMessageId: meta.platformMessageId, replyInThread: meta.inThread === true,
-    });
+    }, work);
   }
 
   private matches(args: Record<string, unknown>) {
@@ -105,6 +116,9 @@ export class FeishuReplyDelivery {
       name !== "mori_im_send_file"
     ) return invoke(args);
     const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
+    // Review fields are local bookkeeping and must never reach an IM adapter.
+    const { workUpdates, ...outbound } = args;
+    args = outbound;
     if (this.completing) {
       if (!this.matches(args) || (args.chatId && args.chatId !== this.destination.chatId) || args.platformUserId)
         throw new Error("飞书回复目标与原消息不一致。");
@@ -115,12 +129,22 @@ export class FeishuReplyDelivery {
     // A reply may specify only the parent ID. Keep the chat on its outbound audit record too.
     if (args.replyToMessageId && !args.chatId)
       args = { ...args, chatId: this.destination.chatId, chatType: this.destination.chatType };
+    const updates = this.work?.items.length && !progressOnly && name === "mori_im_send_message"
+      ? parseWorkUpdates(workUpdates, this.work.items) : [];
     try {
       const result = await invoke(args);
       const receipt = result as Record<string, unknown> | undefined;
       if (receipt?.sent === true && receipt.channelId === this.destination.channelId &&
           typeof receipt.messageId === "string" && receipt.messageId.trim() && this.matches(receipt)) {
         if (!progressOnly) this.delivered = true;
+        if (updates.length) {
+          try {
+            this.work!.apply(updates, { ...this.destination, messageId: receipt.messageId });
+          } catch (error) {
+            throw new Error("飞书已发送，禁止重发。跟进清单未更新，请核对最新版本：" +
+              (error instanceof Error ? error.message : String(error)));
+          }
+        }
       } else {
         this.uncertainAttempt = true;
       }
@@ -151,7 +175,7 @@ export class FeishuReplyDelivery {
         `[飞书回复待完成] 原飞书消息尚未收到最终答复${failureHint}。`,
         "现在只调用一次 mori_im_send_message。根据上轮结论单独撰写适合原会话的简短答复（如遇权限或参数受阻请直接说明原因），勿复制内部日志、服务器地址、凭据或本地路径。不要重新查询或执行任务。",
         "使用以下目标参数并添加 text，拿到 messageId 后结束。",
-        JSON.stringify(this.destination),
+        JSON.stringify(this.destination) + this.workPrompt,
       ].join("\n"));
     }
     if (!this.delivered)

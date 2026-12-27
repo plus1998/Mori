@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { parseWorkReport } from "../src/main/mori-feishu-work";
 import {
   FeishuReplyDelivery,
   formatFeishuAssistantFailureNotice,
@@ -147,4 +148,38 @@ test.each([true, false])("progress receipt still requires a final reply (explici
     await sendFinal();
   });
   expect(asked).toBe(!explicit);
+});
+
+test("只在原消息最终回复确认送达后回写验收，进度、无关答复和未知回执不关单", async () => {
+  const applied: unknown[] = [];
+  const entry = { code: "W-001", revision: 2, status: "done", summary: "已推送", nextAction: "" };
+  const guard = FeishuReplyDelivery.forMessage(meta, {
+    items: [{ code: entry.code, revision: 2, title: "订单修复" } as import("../src/shared/im-operator").AssistantWorkItemRecord],
+    apply: (updates, ref) => applied.push({ updates, ref }),
+  })!;
+  expect(guard.workPrompt).toContain("订单修复");
+  const send = (workUpdates: unknown, args: Record<string, unknown> = {}, sent = true) =>
+    guard.call("mori_im_send_message", { ...target, workUpdates, ...args }, async input => {
+      expect(input).not.toHaveProperty("workUpdates");
+      return { ...receipt, sent };
+    });
+  await expect(send(undefined)).rejects.toThrow("workUpdates");
+  await expect(send([{ ...entry, status: "waiting_owner" }])).rejects.toThrow("下一步");
+  await expect(send([{ ...entry, code: "W-009" }])).rejects.toThrow("范围");
+  await expect(send([entry, entry])).rejects.toThrow("重复");
+  await send([entry], { progressOnly: true });
+  await send([entry], { replyToMessageId: "other" });
+  await send([entry], {}, false);
+  await send([]);
+  expect(applied).toEqual([]);
+  await send([entry]);
+  expect(applied).toEqual([{ updates: [entry], ref: expect.objectContaining({ messageId: "om_sent" }) }]);
+});
+
+test("飞书完工报告必须给出明确验收结论，不能将普通回复、缺少下一步或矛盾报告当成完成", () => {
+  const done = { text: "已合并并验证远端提交。", status: "done", nextAction: "" };
+  expect(parseWorkReport(JSON.stringify(done))).toEqual(done);
+  expect(() => parseWorkReport("已完成")).toThrow("格式错误");
+  expect(() => parseWorkReport(JSON.stringify({ ...done, nextAction: "真机测试" }))).toThrow("格式错误");
+  expect(() => parseWorkReport(JSON.stringify({ ...done, status: "waiting_owner" }))).toThrow("格式错误");
 });

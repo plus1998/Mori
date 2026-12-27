@@ -640,7 +640,7 @@ test("work task dispatch binds to the selected item, obeys project scope and rec
     conversations.updateThread("work-test", { status: "completed", message: "" });
     await manager.onThreadChanged("work-test");
     await manager.onThreadChanged("work-test");
-    expect(operator.listWorkItems()[0]).toMatchObject({ status: "waiting_owner", logCount: 3,
+    expect(operator.listWorkItems()[0]).toMatchObject({ status: "active", logCount: 3,
       executions: [{ threadId: "work-test", status: "completed" }] });
     expect(manager.requireInstance("personal").operator.listWorkItems()).toHaveLength(0);
   } finally {

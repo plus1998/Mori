@@ -19,6 +19,7 @@ export const EXECUTION_LABELS = {
 } satisfies Record<DispatchJobStatus | ThreadStatus, string>;
 
 export const WORK_ACTIONS = {
+  auto: "由助理验收",
   review: "转为等我处理",
   active: "转为推进中",
   log: "只记日志",
@@ -30,7 +31,11 @@ export interface WorkExecution {
   key: string;
   status: DispatchJobStatus | ThreadStatus;
   projectPath?: string;
+  // Only an item created for this execution can be settled automatically.
+  standalone?: boolean;
   subtaskId?: string;
+  review?: "accepted" | "rework" | "failed";
+  reworkOf?: string;
   threadId?: string;
   sourceThreadId?: string;
   dispatchJobId?: string;

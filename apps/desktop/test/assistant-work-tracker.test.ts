@@ -723,3 +723,66 @@ test("parallel runs preserve pending reviews and manual pauses; duplicate events
     store.close();
   }
 });
+
+test("独立分身返工共用一条记录，本体验收后关闭，关联事项和手动规则不被覆盖", () => {
+  const store = new OperatorStore(":memory:", createTestSecretCodec(), true);
+  try {
+    const task = { key: "subtask:a", subtaskId: "a", status: "running" as const };
+    const retry = { ...task, key: "subtask:b", subtaskId: "b", reworkOf: "a" };
+    const item = store.syncExecution(task, { title: "核查" })!;
+    expect(store.syncExecution(retry, { title: "返工" })?.id).toBe(item.id);
+    store.syncExecution({ ...task, status: "cancelled", review: "rework" });
+    expect(store.listWorkItems().map(i => i.status)).toEqual(["waiting_agent"]);
+    store.syncExecution({ ...retry, status: "failed", review: "failed" });
+    expect(store.getWorkItem(item.id)?.status).toBe("active");
+    const accepted = { ...retry, status: "completed" as const, review: "accepted" as const };
+    const done = store.syncExecution(accepted)!;
+    expect(done).toMatchObject({ status: "done", waitingOnType: "none" });
+    expect(store.syncExecution(accepted)).toBeUndefined();
+    expect(store.getWorkItem(item.id)?.revision).toBe(done.revision);
+    expect(store.listWorkItems({ status: "open" })).toHaveLength(0);
+    const parent = store.saveWorkItem({ title: "持续跟进" });
+    const linked = { ...task, key: "subtask:c", subtaskId: "c" };
+    store.syncExecution(linked, { title: "其中一步", itemId: parent.id });
+    expect(store.syncExecution({ ...linked, status: "completed", review: "accepted" })?.status).toBe("active");
+    store.setWorkRule("completed", "review");
+    expect(store.syncExecution({ key: "subtask:d", subtaskId: "d", status: "completed", review: "accepted" },
+      { title: "手动验收" })?.status).toBe("waiting_owner");
+    expect(() => store.setWorkRule("failed", "auto")).toThrow();
+    store.deleteWorkItem({ id: item.id });
+    expect(store.syncExecution({ ...retry, key: "subtask:e", subtaskId: "e" }, { title: "迟到的返工" })).toBeUndefined();
+  } finally {
+    store.close();
+  }
+});
+
+test("飞书同会话主人可按回执批量更新，旧版本、暂停、其他会话与未完成执行不被误关", () => {
+  const store = new OperatorStore(":memory:", createTestSecretCodec(), true);
+  try {
+    const feishu = { channelId: "fs", chatId: "group", chatType: "group" as const, mentionPlatformUserId: "owner" };
+    const create = (id: string, status: "running" | "completed" = "completed") =>
+      store.syncExecution({ key: "thread:" + id, threadId: id, sourceThreadId: "source", status }, { title: id, feishu })!;
+    const first = create("first");
+    const second = create("second");
+    create("running", "running");
+    store.saveWorkItem({ id: create("paused").id, status: "snoozed" });
+    expect(first.status).toBe("active");
+    const pending = () => store.pendingFeishuWork("source", "fs", "group", "owner");
+    expect(pending().map(i => i.title).sort()).toEqual(["first", "second"]);
+    expect(store.pendingFeishuWork("other", "fs", "group", "owner")).toEqual([]);
+    expect(store.pendingFeishuWork("source", "fs", "other", "owner")).toEqual([]);
+    expect(store.pendingFeishuWork("source", "fs", "group", "other")).toEqual([]);
+    const updates = [first, second].map(({ code, revision }) =>
+      ({ code, revision, status: "done" as const, nextAction: "", summary: "已按要求合并推送" }));
+    store.saveWorkItem({ id: second.id, status: "snoozed" });
+    expect(() => store.applyWorkUpdates(updates, {})).toThrow(/revision/);
+    expect(store.getWorkItem(first.id)?.revision).toBe(first.revision);
+    store.applyWorkUpdates([updates[0]!], { messageId: "receipt" });
+    expect(store.getWorkItemDetail(first.id)?.logs[0]?.sourceRef).toMatchObject({ messageId: "receipt" });
+    expect(store.getWorkItem(first.id)?.status).toBe("done");
+    expect(store.getWorkItem(second.id)?.status).toBe("snoozed");
+    expect(pending()).toHaveLength(0);
+  } finally {
+    store.close();
+  }
+});

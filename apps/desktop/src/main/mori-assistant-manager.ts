@@ -819,6 +819,12 @@ export class MoriAssistantManager {
     if (profile.kind === "work") {
       service.workTracking = {
         validate: id => operator.store.requireDispatchItem(id).id,
+        autoReview: () => operator.store.workRules().completed === "auto",
+        pending: (...args) => operator.store.pendingFeishuWork(...args),
+        apply: (updates, sourceRef) => {
+          operator.store.applyWorkUpdates(updates, sourceRef);
+          operator.notifyChanged();
+        },
         recordNotification: (workItemId, summary) => {
           operator.store.appendWorkItemLog({ workItemId, actor: "assistant", eventType: "note", summary });
           operator.notifyChanged();

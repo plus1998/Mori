@@ -156,7 +156,7 @@ export function MoriWorkHome({
             <Workflow size={16} />
             {moriOperatorUiText("事件自动化")}
           </h3>
-          <p>{moriOperatorUiText("仅作用于当前助理关联的事项。修改后从下一次事件生效，执行记录见事项时间线。不会自动关闭事项。")}</p>
+          <p>{moriOperatorUiText("规则从下一次事件生效。助理验收通过后可关闭独立事项，关联到已有事项的任务只更新进展。")}</p>
           <div className="work-rules">
             {(Object.keys(WORK_EVENTS) as WorkEvent[]).map((event) => (
               <label key={event}>
@@ -166,7 +166,7 @@ export function MoriWorkHome({
                   disabled={saving}
                   onChange={(e) => void changeRule(event, e.target.value as WorkAction)}
                 >
-                  {Object.entries(WORK_ACTIONS).map(([value, label]) => (
+                  {Object.entries(WORK_ACTIONS).filter(([value]) => value !== "auto" || event === "completed").map(([value, label]) => (
                     <option key={value} value={value}>
                       {moriOperatorUiText(label)}
                     </option>
