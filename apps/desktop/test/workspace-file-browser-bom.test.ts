@@ -175,3 +175,26 @@ test("concurrent offset reads preserve page-start U+FEFF and distinguish BOM met
     );
   }
 });
+
+test("BOM-aware conditional saves use the persisted bytes and never save over a stale encoding revision", async () => {
+  const filePath = path.join(workspacePath, "encoding-change.txt");
+  await fs.writeFile(filePath, Buffer.concat([BOM, Buffer.from("abc")]));
+  const base = await readWorkspaceFile({ workspacePath, filePath });
+  if (!base.revision) throw new Error("Missing file revision");
+  // Preserve the byte length and restore mtime, but replace the encoding signature.
+  const before = await fs.stat(filePath);
+  const external = Buffer.from("abcdef");
+  await fs.writeFile(filePath, external);
+  await fs.utimes(filePath, before.atime, before.mtime);
+  await expect(writeWorkspaceFile({ workspacePath, filePath, content: "draft", revision: base.revision }))
+    .rejects.toThrow("WORKSPACE_FILE_REVISION_CONFLICT");
+  expect(await fs.readFile(filePath)).toEqual(external);
+
+  await fs.writeFile(filePath, Buffer.concat([BOM, Buffer.from("abc")]));
+  const first = await saveText(filePath, "😀".repeat(17000));
+  expect(first.revision).toBe((await readWorkspaceFile({ workspacePath, filePath })).revision);
+  expect(first.size).toBe(BOM.length + 17000 * 4);
+  const second = await writeWorkspaceFile({ workspacePath, filePath, content: "再次保存", revision: first.revision });
+  expect(await fs.readFile(filePath)).toEqual(Buffer.concat([BOM, Buffer.from("再次保存")]));
+  expect(second.revision).toBe((await readWorkspaceFile({ workspacePath, filePath })).revision);
+});
