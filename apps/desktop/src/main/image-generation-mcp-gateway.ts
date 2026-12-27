@@ -8,7 +8,12 @@ import {
   ECO_IMAGE_GENERATION_MCP_SERVER,
   ECO_IMAGE_GENERATION_TOOL,
   IMAGE_GENERATION_CODEX_TOOL_TIMEOUT_SEC,
+  IMAGE_GENERATION_GIF_MAX_DURATION_MS,
+  IMAGE_GENERATION_GIF_MAX_FRAMES,
+  IMAGE_GENERATION_GIF_MIN_DURATION_MS,
+  IMAGE_GENERATION_GIF_MIN_FRAMES,
   IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS,
+  IMAGE_GENERATION_OUTPUT_FORMATS,
   type ImageGenerationArtifact,
   type ImageGenerationCapability,
   ImageGenerationError,
@@ -21,6 +26,7 @@ import { BrowserMcpToolClaimRouter } from "./browser-mcp-router";
 import { generateImagesToWorkspace, normalizeImageGenerationToolInput, type ImagePayload } from "./image-generation-client";
 import type { ImageLibraryStore } from "./image-library-store";
 import type { ImageGenerationClientConfig, ImageGenerationStore } from "./image-generation-store";
+import { detectSupportedImageMimeType } from "./image-view-reader";
 import { buildEcoHttpCodexServer, buildEcoHttpInjection } from "./mcp-http-descriptor";
 import { handleMcpStreamableHttpRequest, type McpToolDefinition } from "./mcp-streamable-http";
 
@@ -40,7 +46,10 @@ export interface ImageGenerationApprovalInput {
   context: GenerationExecutionContext;
   capability: ImageGenerationCapability;
   target: Pick<ImageGenerationClientConfig, "profileName" | "provider" | "endpoint" | "model" | "chatModel" | "apiCompat">;
-  input: Pick<ImageGenerationToolInput, "prompt" | "count" | "size" | "input_images">;
+  input: Pick<
+    ImageGenerationToolInput,
+    "prompt" | "count" | "size" | "input_images" | "output_format" | "frame_count" | "frame_duration_ms"
+  >;
   signal?: AbortSignal;
 }
 
@@ -106,11 +115,27 @@ export class ImageGenerationMcpGateway {
       generationRoot,
     });
     try {
+      const detectedMime = detectSupportedImageMimeType(bytes);
+      const mimeType =
+        detectedMime === "image/png" ||
+        detectedMime === "image/jpeg" ||
+        detectedMime === "image/webp" ||
+        detectedMime === "image/gif"
+          ? detectedMime
+          : "image/png";
+      const ext =
+        mimeType === "image/gif"
+          ? "gif"
+          : mimeType === "image/jpeg"
+            ? "jpg"
+            : mimeType === "image/webp"
+              ? "webp"
+              : "png";
       const image = await this.deps.library?.saveGeneratedImage(
         artifact,
-        { bytes, mimeType: "image/png" },
+        { bytes, mimeType },
         0,
-        `${artifact.id}.png`,
+        `${artifact.id}.${ext}`,
       );
       const completed = this.deps.store.completeArtifact(artifact.id, image ? [image] : []);
       this.deps.onArtifactChanged(completed);
@@ -505,6 +530,24 @@ function imageGenerationToolDefinition(): McpToolDefinition {
           type: "string",
           enum: ["auto", "low", "medium", "high"],
           description: "OpenAI-style providers only.",
+        },
+        output_format: {
+          type: "string",
+          enum: [...IMAGE_GENERATION_OUTPUT_FORMATS],
+          description:
+            "Output format (png, jpeg, webp, gif). Use 'gif' for native animated GIFs on supported text-to-image profiles (GPT-Image-2.6 / ChatGPT Web); cannot be combined with input_images.",
+        },
+        frame_count: {
+          type: "integer",
+          minimum: IMAGE_GENERATION_GIF_MIN_FRAMES,
+          maximum: IMAGE_GENERATION_GIF_MAX_FRAMES,
+          description: "Animated GIF frame count (2..16, default 9). Only valid when output_format='gif'.",
+        },
+        frame_duration_ms: {
+          type: "integer",
+          minimum: IMAGE_GENERATION_GIF_MIN_DURATION_MS,
+          maximum: IMAGE_GENERATION_GIF_MAX_DURATION_MS,
+          description: "Animated GIF frame delay in milliseconds (20..2000, default 200). Only valid when output_format='gif'.",
         },
         count: { type: "integer", minimum: 1, maximum: 4, default: 1 },
         output_name: {

@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   IMAGE_GENERATION_REQUEST_TIMEOUT_MS,
   ImageGenerationError,
+  type ImageGenerationOutputFormat,
   type ImageGenerationToolInput,
 } from "../shared/image-generation";
 import { canUseOpenAIAccountCredentials, canUseOpenAIAccountWebCredentials, type OpenAIAccount, type OpenAIAccountDetails, type OpenAIAccountImageQuota } from "../shared/openai-account";
 import { generateChatGptWebImage } from "./chatgpt-web-image-client";
 import type { CodexImageGenerationOptions, ImagePayload, LoadedInputImage } from "./image-generation-client";
 import { CHATGPT_WEB_IMAGE_MODELS_PATH } from "./chatgpt-web-image-model-catalog";
+import { detectSupportedImageMimeType } from "./image-view-reader";
 
 export interface CodexImageAccountPort {
   listAccounts(): Promise<OpenAIAccount[]>;
@@ -219,7 +221,38 @@ export class CodexImageService {
               account: identity,
             });
             generatedWeb = true;
+          } else if (input.output_format === "gif") {
+            if (images.length > 0) {
+              throw new ImageGenerationError(
+                "unsupported_parameter",
+                "GIF 动图仅支持文生图，不能与参考图编辑（input_images）同时使用。",
+              );
+            }
+            const path = "/backend-api/codex/images/generations";
+            const response = await connection.fetch(path, {
+              method: "POST",
+              headers: headers(token, path, connection.userAgent),
+              signal: requestSignal,
+              body: JSON.stringify({
+                model: imageModel,
+                prompt: input.prompt,
+                output_format: "gif",
+                size: input.size ?? "auto",
+                quality: input.quality ?? "auto",
+                ...(input.frame_count !== undefined ? { frame_count: input.frame_count } : {}),
+                ...(input.frame_duration_ms !== undefined
+                  ? { frame_duration_ms: input.frame_duration_ms }
+                  : {}),
+              }),
+            });
+            await requireOk(response);
+            result.push({
+              account: identity,
+              bytes: await readCodexDirectGifResponse(response),
+              mimeType: "image/gif",
+            });
           } else {
+            const outputFormat = input.output_format ?? "png";
             const path = "/backend-api/codex/responses";
             const response = await connection.fetch(path, {
               method: "POST",
@@ -250,17 +283,19 @@ export class CodexImageService {
                     action: images.length ? "edit" : "generate",
                     size: input.size ?? "1024x1024",
                     quality: input.quality ?? "auto",
-                    output_format: "png",
+                    output_format: outputFormat,
                   },
                 ],
                 tool_choice: { type: "image_generation" },
               }),
             });
             await requireOk(response);
+            const bytes = await readCodexImageResponse(response, requestSignal, outputFormat);
+            const mimeType = detectSupportedImageMimeType(bytes) ?? "image/png";
             result.push({
               account: identity,
-              bytes: await readCodexImageResponse(response, requestSignal),
-              mimeType: "image/png",
+              bytes,
+              mimeType,
             });
           }
         } catch (error) {
@@ -362,10 +397,55 @@ export class CodexImageService {
   }
 }
 
-export async function readCodexImageResponse(response: Response, signal?: AbortSignal): Promise<Buffer> {
+export async function readCodexDirectGifResponse(response: Response): Promise<Buffer> {
+  const text = await response.text();
+  if (text.length > 100_000_000) {
+    throw new ImageGenerationError("image_too_large", "Codex 返回的 GIF 响应超过大小限制。");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ImageGenerationError("invalid_response", "Codex GIF 接口返回了非 JSON 响应。");
+  }
+  const data =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray((parsed as { data?: unknown }).data)
+      ? ((parsed as { data: unknown[] }).data)
+      : undefined;
+  const first = data?.[0];
+  const encoded =
+    first && typeof first === "object" && !Array.isArray(first) && typeof (first as { b64_json?: unknown }).b64_json === "string"
+      ? (first as { b64_json: string }).b64_json
+      : undefined;
+  if (!encoded) {
+    throw new ImageGenerationError("incomplete_response", "Codex GIF 接口未返回图片数据。");
+  }
+  if (encoded.length > 90_000_000) {
+    throw new ImageGenerationError("image_too_large", "Codex 返回图片超过 64 MB 限制。");
+  }
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.length === 0 || bytes.length > 64 * 1024 * 1024 || detectSupportedImageMimeType(bytes) !== "image/gif") {
+    throw new ImageGenerationError("invalid_image", "Codex 未返回有效的 GIF 动图。");
+  }
+  return bytes;
+}
+
+export async function readCodexImageResponse(
+  response: Response,
+  signal?: AbortSignal,
+  expectedFormat: ImageGenerationOutputFormat = "png",
+): Promise<Buffer> {
   if (!response.body) throw new ImageGenerationError("invalid_response", "Codex 返回了空响应。");
   let image: Buffer | undefined;
   let completed = false;
+  const expectedMime =
+    expectedFormat === "jpeg"
+      ? "image/jpeg"
+      : expectedFormat === "webp"
+        ? "image/webp"
+        : expectedFormat === "gif"
+          ? "image/gif"
+          : "image/png";
   const consume = (value: unknown) => {
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new ImageGenerationError("invalid_response", "Codex 返回了无效的事件。");
@@ -394,11 +474,12 @@ export async function readCodexImageResponse(response: Response, signal?: AbortS
         if (encoded.length > 90_000_000)
           throw new ImageGenerationError("image_too_large", "Codex 返回图片超过 64 MB 限制。");
         const bytes = Buffer.from(encoded, "base64");
-        if (
-          bytes.length > 64 * 1024 * 1024 ||
-          !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-        ) {
-          throw new ImageGenerationError("invalid_image", "Codex 返回了无效或过大的 PNG 图片。");
+        const detected = detectSupportedImageMimeType(bytes);
+        if (bytes.length > 64 * 1024 * 1024 || detected !== expectedMime) {
+          throw new ImageGenerationError(
+            "invalid_image",
+            `Codex 返回了无效或过大的 ${expectedFormat.toUpperCase()} 图片。`,
+          );
         }
         image = bytes;
       }

@@ -201,12 +201,18 @@ export async function generateChatGptWebImage(
     "OpenAI-Sentinel-Chat-Requirements-Token": String(finalized.token),
     ...(proof ? { "OpenAI-Sentinel-Proof-Token": proof } : {}),
   };
-  // The reference project expresses size/quality as prompt instructions on this route.
-  const prompt =
-    input.prompt.trim() +
-    (input.size || input.quality
-      ? `\n\n${input.size ? `输出图片尺寸为 ${input.size}。` : ""}${input.quality ? `输出图片质量为 ${input.quality}。` : ""}`
-      : "");
+  const wantsGif = input.output_format === "gif";
+  const promptHints: string[] = [];
+  if (wantsGif) {
+    promptHints.push("请直接生成并返回循环播放的 GIF 动图（animated GIF）。");
+    if (input.frame_count !== undefined) promptHints.push(`动图帧数为 ${input.frame_count} 帧。`);
+    if (input.frame_duration_ms !== undefined)
+      promptHints.push(`每帧播放间隔约 ${input.frame_duration_ms} 毫秒。`);
+  }
+  if (input.size) promptHints.push(`输出图片尺寸为 ${input.size}。`);
+  if (input.quality) promptHints.push(`输出图片质量为 ${input.quality}。`);
+  // The reference project expresses size/quality/format as prompt instructions on this route.
+  const prompt = input.prompt.trim() + (promptHints.length ? `\n\n${promptHints.join("")}` : "");
   const common = {
     action: "next",
     model: chatModel,
@@ -296,11 +302,18 @@ export async function generateChatGptWebImage(
     },
   );
   let conversationId = "";
-  const files = new Set<string>();
-  const sediments = new Set<string>();
+  const files = new Map<string, string | undefined>();
+  const sediments = new Map<string, string | undefined>();
   const inputFileIds = new Set(references.map((ref) => ref.file_id));
-  function addOutputFile(id: string): void {
-    if (id !== "file_upload" && !inputFileIds.has(id)) files.add(id);
+  function recordAsset(target: Map<string, string | undefined>, id: string, mime?: string): void {
+    if (!id) return;
+    const normalized = typeof mime === "string" && mime.trim() ? mime.split(";")[0]?.trim().toLowerCase() : undefined;
+    if (!target.has(id) || (normalized && !target.get(id))) {
+      target.set(id, normalized);
+    }
+  }
+  function addOutputFile(id: string, mime?: string): void {
+    if (id !== "file_upload" && !inputFileIds.has(id)) recordAsset(files, id, mime);
   }
   function scan(value: unknown, fromUser = false): void {
     if (!value || typeof value !== "object") return;
@@ -318,15 +331,21 @@ export async function generateChatGptWebImage(
       );
     if (typeof entry.asset_pointer === "string" && !fromUser) {
       const pointer = entry.asset_pointer;
-      if (pointer.startsWith("file-service://")) addOutputFile(pointer.slice(15));
-      if (pointer.startsWith("sediment://")) sediments.add(pointer.slice(11));
+      const mime =
+        typeof entry.mime_type === "string"
+          ? entry.mime_type
+          : typeof entry.metadata?.mime_type === "string"
+            ? entry.metadata.mime_type
+            : undefined;
+      if (pointer.startsWith("file-service://")) addOutputFile(pointer.slice(15), mime);
+      if (pointer.startsWith("sediment://")) recordAsset(sediments, pointer.slice(11), mime);
     }
     const raw = JSON.stringify(entry);
     // v1 patch events may contain asset pointers only inside a replacement string.
     if (entry.o === "patch" || entry.o === "append") {
       for (const match of raw.matchAll(/file-service:\/\/(file[_-][A-Za-z0-9_-]+)/g))
         addOutputFile(match[1]!);
-      for (const match of raw.matchAll(/sediment:\/\/([A-Za-z0-9_-]+)/g)) sediments.add(match[1]!);
+      for (const match of raw.matchAll(/sediment:\/\/([A-Za-z0-9_-]+)/g)) recordAsset(sediments, match[1]!);
     }
     for (const item of Object.values(entry)) scan(item, fromUser);
   }
@@ -371,37 +390,90 @@ export async function generateChatGptWebImage(
     scan(await (await request(`/backend-api/conversation/${encodeURIComponent(conversationId)}`)).json());
     if (!files.size && !sediments.size) await delay(2000, undefined, { signal });
   }
-  const urls: string[] = [];
-  for (const file of files) {
-    const path = `/backend-api/files/${encodeURIComponent(file)}/download`;
-    const meta = (await (await request(path)).json()) as Json;
-    if (typeof (meta.download_url ?? meta.url) === "string") urls.push(meta.download_url ?? meta.url);
+  interface DownloadCandidate {
+    url: string;
+    mimeHint?: string;
+    fileName?: string;
   }
-  for (const sediment of files.size ? [] : sediments) {
-    const path = `/backend-api/conversation/${encodeURIComponent(conversationId)}/attachment/${encodeURIComponent(sediment)}/download`;
-    const meta = (await (await request(path)).json()) as Json;
-    if (typeof (meta.download_url ?? meta.url) === "string") urls.push(meta.download_url ?? meta.url);
+  const rawTargets: Array<{ path: string; mimeHint?: string }> = [];
+  for (const [file, mimeHint] of files) {
+    rawTargets.push({ path: `/backend-api/files/${encodeURIComponent(file)}/download`, ...(mimeHint ? { mimeHint } : {}) });
   }
-  if (!urls.length) throw new ImageGenerationError("image_download_failed", "网页生图未返回图片下载地址。");
-  const imageUrl = new URL(urls[0]!);
-  const sameOrigin = imageUrl.origin === "https://chatgpt.com";
-  const downloaded = await connection.fetch(
-    sameOrigin ? imageUrl.pathname + imageUrl.search : imageUrl.toString(),
-    {
-      method: "GET",
-      signal,
-      headers: sameOrigin ? { ...baseHeaders, Accept: "image/*" } : { Accept: "image/*" },
-    },
-  );
-  if (!downloaded.ok)
-    throw new ImageGenerationError("image_download_failed", `网页图片下载失败：HTTP ${downloaded.status}`);
-  if (Number(downloaded.headers.get("content-length")) > 64 * 1024 * 1024)
-    throw new ImageGenerationError("image_too_large", "网页图片超过 64 MB。");
-  const bytes = Buffer.from(await downloaded.arrayBuffer());
-  if (
-    bytes.length > 64 * 1024 * 1024 ||
-    !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  )
-    throw new ImageGenerationError("invalid_image", "网页生图返回了无效 PNG。");
-  return { bytes, mimeType: "image/png" };
+  if (wantsGif || !files.size) {
+    for (const [sediment, mimeHint] of sediments) {
+      rawTargets.push({
+        path: `/backend-api/conversation/${encodeURIComponent(conversationId)}/attachment/${encodeURIComponent(sediment)}/download`,
+        ...(mimeHint ? { mimeHint } : {}),
+      });
+    }
+  }
+  const priorityForGif = (mime?: string, fileName?: string): number => {
+    const m = mime?.toLowerCase() ?? "";
+    const n = fileName?.toLowerCase() ?? "";
+    if (m === "image/gif" || n.endsWith(".gif")) return 0;
+    if (!m && !n) return 1;
+    if (!m && !/\.(png|jpe?g|webp)$/i.test(n)) return 1;
+    return 2;
+  };
+  if (wantsGif) {
+    rawTargets.sort((a, b) => priorityForGif(a.mimeHint) - priorityForGif(b.mimeHint));
+  }
+  const candidates: DownloadCandidate[] = [];
+  for (const target of rawTargets) {
+    const meta = (await (await request(target.path)).json()) as Json;
+    const downloadUrl = meta.download_url ?? meta.url;
+    if (typeof downloadUrl === "string") {
+      candidates.push({
+        url: downloadUrl,
+        ...(typeof meta.mime_type === "string"
+          ? { mimeHint: meta.mime_type }
+          : target.mimeHint
+            ? { mimeHint: target.mimeHint }
+            : {}),
+        ...(typeof meta.file_name === "string" ? { fileName: meta.file_name } : {}),
+      });
+    }
+  }
+  if (!candidates.length)
+    throw new ImageGenerationError("image_download_failed", "网页生图未返回图片下载地址。");
+  if (wantsGif) {
+    // ChatGPT Web returns both the final animated GIF and the underlying PNG sprite sheet; prefer GIF.
+    candidates.sort(
+      (a, b) => priorityForGif(a.mimeHint, a.fileName) - priorityForGif(b.mimeHint, b.fileName),
+    );
+  }
+  const downloadBytes = async (candidateUrl: string): Promise<Buffer> => {
+    const imageUrl = new URL(candidateUrl);
+    const sameOrigin = imageUrl.origin === "https://chatgpt.com";
+    const downloaded = await connection.fetch(
+      sameOrigin ? imageUrl.pathname + imageUrl.search : imageUrl.toString(),
+      {
+        method: "GET",
+        signal,
+        headers: sameOrigin ? { ...baseHeaders, Accept: "image/*" } : { Accept: "image/*" },
+      },
+    );
+    if (!downloaded.ok)
+      throw new ImageGenerationError("image_download_failed", `网页图片下载失败：HTTP ${downloaded.status}`);
+    if (Number(downloaded.headers.get("content-length")) > 64 * 1024 * 1024)
+      throw new ImageGenerationError("image_too_large", "网页图片超过 64 MB。");
+    const bytes = Buffer.from(await downloaded.arrayBuffer());
+    if (bytes.length > 64 * 1024 * 1024)
+      throw new ImageGenerationError("image_too_large", "网页图片超过 64 MB。");
+    return bytes;
+  };
+  if (wantsGif) {
+    for (const candidate of candidates) {
+      const bytes = await downloadBytes(candidate.url);
+      if (detectSupportedImageMimeType(bytes) === "image/gif") {
+        return { bytes, mimeType: "image/gif" };
+      }
+    }
+    throw new ImageGenerationError("invalid_image", "网页生图未返回有效的 GIF 动图（仅返回了静态图片）。");
+  }
+  const bytes = await downloadBytes(candidates[0]!.url);
+  const detected = detectSupportedImageMimeType(bytes);
+  if (detected !== "image/png" && detected !== "image/jpeg" && detected !== "image/webp")
+    throw new ImageGenerationError("invalid_image", "网页生图返回了无效图片。");
+  return { bytes, mimeType: detected };
 }

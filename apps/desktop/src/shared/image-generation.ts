@@ -150,6 +150,29 @@ export interface ImageGenerationSettingsSaveInput {
   approvalMode?: ImageGenerationApprovalMode;
 }
 
+export const IMAGE_GENERATION_OUTPUT_FORMATS = ["png", "jpeg", "webp", "gif"] as const;
+export type ImageGenerationOutputFormat = (typeof IMAGE_GENERATION_OUTPUT_FORMATS)[number];
+export const IMAGE_GENERATION_GIF_MIN_FRAMES = 2;
+export const IMAGE_GENERATION_GIF_MAX_FRAMES = 16;
+export const IMAGE_GENERATION_GIF_MIN_DURATION_MS = 20;
+export const IMAGE_GENERATION_GIF_MAX_DURATION_MS = 2000;
+
+export function isImageGenerationOutputFormat(value: unknown): value is ImageGenerationOutputFormat {
+  return (
+    typeof value === "string" &&
+    (IMAGE_GENERATION_OUTPUT_FORMATS as readonly string[]).includes(value)
+  );
+}
+
+/** Whether the configured provider and model support native animated GIF output (text-to-image only). */
+export function supportsAnimatedGifOutput(provider: ImageGenerationProvider, model: string): boolean {
+  if (provider === "chatgpt_web" || provider === "openai_compatible") return true;
+  if (provider === "codex" || provider === "openai") {
+    return /^gpt-image-2\.6(?:[.-]|$)/i.test(model.trim());
+  }
+  return false;
+}
+
 export interface ImageGenerationToolInput {
   prompt: string;
   /** Local absolute paths or paths relative to the workspace for image-to-image. */
@@ -157,6 +180,9 @@ export interface ImageGenerationToolInput {
   size?: string;
   aspect_ratio?: string;
   quality?: "auto" | "low" | "medium" | "high";
+  output_format?: ImageGenerationOutputFormat;
+  frame_count?: number;
+  frame_duration_ms?: number;
   count?: number;
   output_name?: string;
 }
@@ -290,6 +316,11 @@ export function buildImageGenerationPromptAppend(input: {
       ? "Image-to-image is enabled: pass input_images (1..3 local absolute or workspace-relative PNG/JPEG/WebP paths, including outside the workspace) with the edit prompt."
       : "Image-to-image is enabled: pass input_images (1..16 local absolute or workspace-relative PNG/JPEG/WebP paths, including outside the workspace) with the edit prompt."
     : "Image-to-image is disabled on this profile; do not pass input_images.";
+  const gifSupport = supportsAnimatedGifOutput(input.provider, input.model)
+    ? input.provider === "chatgpt_web"
+      ? "Animated GIF output is supported for text-to-image (not with input_images): pass output_format=\"gif\" with optional frame_count (2..16) and frame_duration_ms (20..2000) (guided via prompt on the Web route)."
+      : "Animated GIF output is supported for text-to-image (not with input_images): pass output_format=\"gif\" with optional frame_count (2..16, default 9) and frame_duration_ms (20..2000, default 200)."
+    : undefined;
   return [
     "Built-in Creative Drawing (Mori): generate illustrations and visual assets; edit reference images when the active profile supports image-to-image. Use this integration for image generation and editing.",
     buildEcoMcpHubToolUsage({ server: ECO_IMAGE_GENERATION_MCP_SERVER }),
@@ -297,6 +328,7 @@ export function buildImageGenerationPromptAppend(input: {
       ? `Active profile: ${input.profileName}; provider=${input.provider}; chat model=${input.chatModel ?? ""}; image model=${input.model || "server-selected"}.`
       : `Active profile: ${input.profileName}; provider=${input.provider}; model=${input.model}.`,
     parameters(input.provider),
+    ...(gifSupport ? [gifSupport] : []),
     ...(input.supportsImageToImage && input.editProvider
       ? [
           `For edits with input_images: provider=${editProvider}; model=${input.editModel}. ${parameters(editProvider)}`,

@@ -377,3 +377,26 @@ test("standalone project generations do not masquerade as deleted conversations"
   expect(store.list().items[0]?.sourceKind).toBe("project");
   expect(store.list().threads).toEqual([]);
 });
+
+test("GIF originals are persisted with .gif extension and bypass static PNG thumbnailing", async () => {
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  const { store, libraryRoot } = await fixture();
+  const saved = await store.saveGeneratedImage(
+    { ...artifact, id: "artifact-gif", parameters: { output_format: "gif", frame_count: 6 } },
+    { bytes: gif, mimeType: "image/gif" },
+    0,
+    "bounce-1.gif",
+  );
+  const id = saved.libraryImageId!;
+  const originalPath = store.resolveOriginal(id);
+  expect(originalPath).toBe(path.join(libraryRoot, "originals", `${id}.gif`));
+  expect(await fs.readFile(originalPath)).toEqual(gif);
+
+  let thumbnailCalls = 0;
+  const thumb = await store.read(id, true, () => {
+    thumbnailCalls += 1;
+    throw new Error("GIF should not invoke static PNG thumbnailing");
+  });
+  expect(thumbnailCalls).toBe(0);
+  expect(thumb).toEqual({ dataBase64: gif.toString("base64"), mimeType: "image/gif" });
+});

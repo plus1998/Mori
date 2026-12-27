@@ -308,3 +308,95 @@ test("invalid image bytes are returned as an Agent-visible stable error", async 
     expect((error as ImageGenerationError).code).toBe("invalid_image");
   }
 });
+
+const gifBytes = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+const gifBase64 = gifBytes.toString("base64");
+
+test("OpenAI GPT-Image-2.6 GIF generation sends animation parameters and writes a .gif file", async () => {
+  let requestedBody: Record<string, unknown> = {};
+  globalThis.fetch = (async (_url, init) => {
+    requestedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(JSON.stringify({ data: [{ b64_json: gifBase64 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const root = await generationRoot();
+  const images = await generateImagesToWorkspace({
+    config: config("openai", { model: "gpt-image-2.6-flare" }),
+    toolInput: {
+      prompt: "Bouncing ball",
+      output_format: "gif",
+      frame_count: 6,
+      frame_duration_ms: 150,
+      size: "auto",
+      quality: "low",
+      output_name: "bounce",
+    },
+    generationRoot: root,
+    threadDirectory: "thread-gif",
+    workspacePath: root,
+  });
+
+  expect(requestedBody).toEqual({
+    model: "gpt-image-2.6-flare",
+    prompt: "Bouncing ball",
+    n: 1,
+    size: "auto",
+    quality: "low",
+    output_format: "gif",
+    frame_count: 6,
+    frame_duration_ms: 150,
+  });
+  expect(images[0]?.mimeType).toBe("image/gif");
+  expect(images[0]?.relativePath).toEndWith(".gif");
+  expect(await fs.readFile(images[0]!.absolutePath)).toEqual(gifBytes);
+});
+
+test("requesting GIF rejects a static PNG response instead of silently saving PNG", async () => {
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ data: [{ b64_json: pngBase64 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+  const root = await generationRoot();
+  await expect(
+    generateImagesToWorkspace({
+      config: config("openai", { model: "gpt-image-2.6-flare" }),
+      toolInput: { prompt: "Bouncing ball", output_format: "gif" },
+      generationRoot: root,
+      threadDirectory: "thread-gif-mismatch",
+      workspacePath: root,
+    }),
+  ).rejects.toMatchObject({ code: "invalid_image" });
+});
+
+test("GIF parameter validation enforces model support, bounds and text-to-image exclusivity", () => {
+  const invalidCases: Array<[ImageGenerationClientConfig, Parameters<typeof normalizeImageGenerationToolInput>[0]]> = [
+    [config("openai", { model: "gpt-image-2.6-flare" }), { prompt: "x", output_format: "gif", input_images: ["a.png"] }],
+    [config("codex", { model: "gpt-image-2.5-flare" }), { prompt: "x", output_format: "gif" }],
+    [config("gemini"), { prompt: "x", output_format: "gif" }],
+    [config("openai", { model: "gpt-image-2.6-flare" }), { prompt: "x", frame_count: 6 }],
+    [config("openai", { model: "gpt-image-2.6-flare" }), { prompt: "x", frame_duration_ms: 200 }],
+    [config("openai", { model: "gpt-image-2.6-flare" }), { prompt: "x", output_format: "gif", frame_count: 1 }],
+    [config("openai", { model: "gpt-image-2.6-flare" }), { prompt: "x", output_format: "gif", frame_count: 17 }],
+    [config("openai", { model: "gpt-image-2.6-flare" }), { prompt: "x", output_format: "gif", frame_duration_ms: 10 }],
+    [config("openai", { model: "gpt-image-2.6-flare" }), { prompt: "x", output_format: "gif", frame_duration_ms: 2500 }],
+  ];
+  for (const [cfg, input] of invalidCases) {
+    try {
+      normalizeImageGenerationToolInput(input, cfg);
+      throw new Error(`expected validation failure for ${JSON.stringify(input)}`);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImageGenerationError);
+      expect((error as ImageGenerationError).code).toBe("unsupported_parameter");
+    }
+  }
+  expect(
+    normalizeImageGenerationToolInput(
+      { prompt: "x", output_format: "gif", frame_count: 8, frame_duration_ms: 120 },
+      config("chatgpt_web", { model: "" }),
+    ),
+  ).toMatchObject({ output_format: "gif", frame_count: 8, frame_duration_ms: 120 });
+});

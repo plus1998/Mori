@@ -104,7 +104,14 @@ export class ImageLibraryStore {
   }
 
   private originalPath(row: Row) {
-    const ext = row.mime_type === "image/png" ? "png" : row.mime_type === "image/jpeg" ? "jpg" : "webp";
+    const ext =
+      row.mime_type === "image/png"
+        ? "png"
+        : row.mime_type === "image/jpeg"
+          ? "jpg"
+          : row.mime_type === "image/gif"
+            ? "gif"
+            : "webp";
     return path.join(this.rootDir, "originals", `${row.id}.${ext}`);
   }
 
@@ -322,8 +329,9 @@ export class ImageLibraryStore {
       if ((await fs.stat(original)).size > 64 * 1024 * 1024) throw new Error("图片文件超过 64 MB 限制。");
       return fs.readFile(original);
     };
-    if (!thumbnail)
-      return { dataBase64: (await readOriginal()).toString("base64"), mimeType: this.row(id).mime_type };
+    const mimeType = this.row(id).mime_type;
+    if (!thumbnail || mimeType === "image/gif")
+      return { dataBase64: (await readOriginal()).toString("base64"), mimeType };
     // Limit original decoding to one thumbnail at a time, and serialize it with purge.
     return this.serialize(async () => {
       this.resolveOriginal(id, true);

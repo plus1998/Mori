@@ -3,13 +3,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   type GeneratedImageFile,
+  IMAGE_GENERATION_GIF_MAX_DURATION_MS,
+  IMAGE_GENERATION_GIF_MAX_FRAMES,
+  IMAGE_GENERATION_GIF_MIN_DURATION_MS,
+  IMAGE_GENERATION_GIF_MIN_FRAMES,
   IMAGE_GENERATION_REQUEST_TIMEOUT_MS,
   type ImageGenerationAccount,
   type ImageGenerationCapability,
   ImageGenerationError,
+  type ImageGenerationOutputFormat,
   type ImageGenerationProvider,
   type ImageGenerationToolInput,
   imageProviderForProtocol,
+  isImageGenerationOutputFormat,
+  supportsAnimatedGifOutput,
 } from "../shared/image-generation";
 import { isValidCustomImageSize, supportsCustomImageDimensions } from "../shared/image-generation-presets";
 import { CodexImageBatchError } from "./codex-image-service";
@@ -82,6 +89,7 @@ export async function generateImagesToWorkspace(input: {
     input.config.provider,
     input.config.supportsImageToImage,
     supportsCustomImageDimensions(input.config.model),
+    input.config.model,
   );
   const inputImages =
     args.input_images && args.input_images.length > 0
@@ -137,13 +145,14 @@ export function normalizeImageGenerationToolInput(
   providerOrConfig: ImageGenerationClientConfig | ImageGenerationClientConfig["provider"],
 ): ImageGenerationToolInput {
   if (typeof providerOrConfig === "string") {
-    return normalizeToolInput(input, providerOrConfig, true, false);
+    return normalizeToolInput(input, providerOrConfig, true, false, "");
   }
   return normalizeToolInput(
     input,
     providerOrConfig.provider,
     providerOrConfig.supportsImageToImage,
     supportsCustomImageDimensions(providerOrConfig.model),
+    providerOrConfig.model,
   );
 }
 
@@ -152,6 +161,7 @@ function normalizeToolInput(
   provider: ImageGenerationProvider,
   supportsImageToImage: boolean,
   customDimensions = false,
+  model = "",
 ): NormalizedToolInput {
   const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
   if (!prompt) throw new ImageGenerationError("invalid_prompt", "prompt 不能为空。");
@@ -165,11 +175,71 @@ function normalizeToolInput(
   const size = input.size?.trim();
   const aspectRatio = input.aspect_ratio?.trim();
   const inputImages = normalizeInputImagePaths(input.input_images);
+  const rawOutputFormat = typeof input.output_format === "string" ? input.output_format.trim().toLowerCase() : undefined;
+  let outputFormat: ImageGenerationOutputFormat | undefined;
+  if (rawOutputFormat !== undefined && rawOutputFormat !== "") {
+    if (!isImageGenerationOutputFormat(rawOutputFormat)) {
+      throw new ImageGenerationError(
+        "unsupported_parameter",
+        `不支持的输出格式：${input.output_format}。仅支持 png、jpeg、webp 或 gif。`,
+      );
+    }
+    outputFormat = rawOutputFormat;
+  }
+  const frameCount = input.frame_count;
+  const frameDurationMs = input.frame_duration_ms;
+  if (frameCount !== undefined && outputFormat !== "gif") {
+    throw new ImageGenerationError("unsupported_parameter", "frame_count 仅在 output_format='gif' 时可用。");
+  }
+  if (frameDurationMs !== undefined && outputFormat !== "gif") {
+    throw new ImageGenerationError(
+      "unsupported_parameter",
+      "frame_duration_ms 仅在 output_format='gif' 时可用。",
+    );
+  }
+  if (
+    frameCount !== undefined &&
+    (!Number.isInteger(frameCount) ||
+      frameCount < IMAGE_GENERATION_GIF_MIN_FRAMES ||
+      frameCount > IMAGE_GENERATION_GIF_MAX_FRAMES)
+  ) {
+    throw new ImageGenerationError(
+      "unsupported_parameter",
+      `frame_count 必须是 ${IMAGE_GENERATION_GIF_MIN_FRAMES} 到 ${IMAGE_GENERATION_GIF_MAX_FRAMES} 的整数。`,
+    );
+  }
+  if (
+    frameDurationMs !== undefined &&
+    (!Number.isInteger(frameDurationMs) ||
+      frameDurationMs < IMAGE_GENERATION_GIF_MIN_DURATION_MS ||
+      frameDurationMs > IMAGE_GENERATION_GIF_MAX_DURATION_MS)
+  ) {
+    throw new ImageGenerationError(
+      "unsupported_parameter",
+      `frame_duration_ms 必须是 ${IMAGE_GENERATION_GIF_MIN_DURATION_MS} 到 ${IMAGE_GENERATION_GIF_MAX_DURATION_MS} 之间的整数（毫秒）。`,
+    );
+  }
   if (inputImages.length > 0 && !supportsImageToImage) {
     throw new ImageGenerationError(
       "unsupported_parameter",
       "当前创意绘画 Profile 未开启图片编辑，不能传入 input_images。",
     );
+  }
+  if (outputFormat === "gif") {
+    if (inputImages.length > 0) {
+      throw new ImageGenerationError(
+        "unsupported_parameter",
+        "GIF 动图仅支持文生图，不能与参考图编辑（input_images）同时使用。",
+      );
+    }
+    if (!supportsAnimatedGifOutput(provider, model)) {
+      throw new ImageGenerationError(
+        "unsupported_parameter",
+        provider === "openai" || provider === "codex"
+          ? "当前模型不支持 GIF 动图输出，请切换到 GPT-Image-2.6 系列模型。"
+          : "当前渠道不支持 GIF 动图输出。",
+      );
+    }
   }
   if (provider === "gemini") {
     if (count !== 1) {
@@ -186,6 +256,9 @@ function normalizeToolInput(
     }
     if (input.quality !== undefined) {
       throw new ImageGenerationError("unsupported_parameter", "Gemini 渠道不支持 quality 参数。");
+    }
+    if (outputFormat !== undefined) {
+      throw new ImageGenerationError("unsupported_parameter", "Gemini 渠道不支持指定 output_format 参数。");
     }
   } else {
     if (
@@ -218,6 +291,9 @@ function normalizeToolInput(
     ...(size ? { size: provider === "gemini" ? size.toUpperCase() : size } : {}),
     ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
     ...(input.quality ? { quality: input.quality } : {}),
+    ...(outputFormat ? { output_format: outputFormat } : {}),
+    ...(frameCount !== undefined ? { frame_count: frameCount } : {}),
+    ...(frameDurationMs !== undefined ? { frame_duration_ms: frameDurationMs } : {}),
     ...(outputName ? { output_name: outputName } : {}),
     ...(inputImages.length > 0 ? { input_images: inputImages } : {}),
   };
@@ -275,7 +351,7 @@ async function loadInputImages(
       throw new ImageGenerationError("image_too_large", `参考图超过 50 MB 限制：${rawPath}`);
     }
     const mimeType = detectImageMime(bytes);
-    if (!mimeType) {
+    if (mimeType !== "image/png" && mimeType !== "image/jpeg" && mimeType !== "image/webp") {
       throw new ImageGenerationError("invalid_image", `参考图必须是 PNG、JPEG 或 WebP：${rawPath}`);
     }
     loaded.push({
@@ -385,6 +461,7 @@ async function generateOpenAi(
     form.append("n", String(args.count));
     if (args.size) form.append("size", args.size);
     if (args.quality) form.append("quality", args.quality);
+    if (args.output_format) form.append("output_format", args.output_format);
     for (const image of inputImages) {
       form.append(
         "image[]",
@@ -399,7 +476,7 @@ async function generateOpenAi(
       },
       body: form,
     });
-    return readOpenAiImagePayloads(response, args.count, request);
+    return readOpenAiImagePayloads(response, args.count, request, args.output_format);
   }
 
   const endpoint = `${base}/images/generations`;
@@ -409,6 +486,9 @@ async function generateOpenAi(
     n: args.count,
     ...(args.size ? { size: args.size } : {}),
     ...(args.quality ? { quality: args.quality } : {}),
+    ...(args.output_format ? { output_format: args.output_format } : {}),
+    ...(args.frame_count !== undefined ? { frame_count: args.frame_count } : {}),
+    ...(args.frame_duration_ms !== undefined ? { frame_duration_ms: args.frame_duration_ms } : {}),
   };
   const response = await request(endpoint, {
     method: "POST",
@@ -418,13 +498,14 @@ async function generateOpenAi(
     },
     body: JSON.stringify(body),
   });
-  return readOpenAiImagePayloads(response, args.count, request);
+  return readOpenAiImagePayloads(response, args.count, request, args.output_format);
 }
 
 async function readOpenAiImagePayloads(
   response: Response,
   expectedCount: number,
   request: ImageRequest,
+  expectedFormat?: ImageGenerationOutputFormat,
 ): Promise<ImagePayload[]> {
   const json = await readProviderJson(response);
   if (!response.ok) throw providerHttpError(response, json);
@@ -434,11 +515,11 @@ async function readOpenAiImagePayloads(
   for (const entry of data) {
     if (!isRecord(entry)) continue;
     if (typeof entry.b64_json === "string" && entry.b64_json) {
-      images.push(validateImagePayload(Buffer.from(entry.b64_json, "base64"), undefined));
+      images.push(validateImagePayload(Buffer.from(entry.b64_json, "base64"), undefined, expectedFormat));
       continue;
     }
     if (typeof entry.url === "string" && entry.url) {
-      images.push(await fetchProviderImage(entry.url, request));
+      images.push(await fetchProviderImage(entry.url, request, expectedFormat));
     }
   }
   if (images.length !== expectedCount) {
@@ -551,7 +632,11 @@ function providerHttpError(response: Response, json: Record<string, unknown>): I
   return new ImageGenerationError(code, message, response.status, requestId);
 }
 
-async function fetchProviderImage(url: string, request: ImageRequest): Promise<ImagePayload> {
+async function fetchProviderImage(
+  url: string,
+  request: ImageRequest,
+  expectedFormat?: ImageGenerationOutputFormat,
+): Promise<ImagePayload> {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -570,16 +655,23 @@ async function fetchProviderImage(url: string, request: ImageRequest): Promise<I
     throw new ImageGenerationError("image_too_large", "供应商图片超过 64 MB 限制。");
   }
   const bytes = Buffer.from(await response.arrayBuffer());
-  return validateImagePayload(bytes, response.headers.get("content-type") ?? undefined);
+  return validateImagePayload(bytes, response.headers.get("content-type") ?? undefined, expectedFormat);
 }
 
-function validateImagePayload(bytes: Buffer, declaredMime?: string): ImagePayload {
+function validateImagePayload(
+  bytes: Buffer,
+  declaredMime?: string,
+  expectedFormat?: ImageGenerationOutputFormat,
+): ImagePayload {
   if (bytes.length === 0) throw new ImageGenerationError("invalid_response", "供应商返回了空图片。");
   if (bytes.length > MAX_IMAGE_BYTES)
     throw new ImageGenerationError("image_too_large", "供应商图片超过 64 MB 限制。");
   const detected = detectImageMime(bytes);
   if (!detected)
-    throw new ImageGenerationError("invalid_image", "供应商返回的数据不是受支持的 PNG、JPEG 或 WebP 图片。");
+    throw new ImageGenerationError("invalid_image", "供应商返回的数据不是受支持的 PNG、JPEG、WebP 或 GIF 图片。");
+  if (expectedFormat === "gif" && detected !== "image/gif") {
+    throw new ImageGenerationError("invalid_image", "请求生成 GIF 动图，但供应商未返回有效的 GIF 文件。");
+  }
   if (
     declaredMime &&
     declaredMime.split(";")[0]?.trim() &&
@@ -613,7 +705,13 @@ async function writeImages(
   try {
     for (const [index, payload] of payloads.entries()) {
       const ext =
-        payload.mimeType === "image/png" ? "png" : payload.mimeType === "image/jpeg" ? "jpg" : "webp";
+        payload.mimeType === "image/png"
+          ? "png"
+          : payload.mimeType === "image/jpeg"
+            ? "jpg"
+            : payload.mimeType === "image/gif"
+              ? "gif"
+              : "webp";
       const prefix = input.outputName ?? `image-${Date.now()}`;
       const name = `${prefix}-${index + 1}-${randomUUID().slice(0, 8)}.${ext}`;
       if (input.persistImage) {
@@ -648,6 +746,10 @@ function detectImageMime(bytes: Buffer): string | undefined {
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
     return "image/png";
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 6) {
+    const gifHeader = bytes.subarray(0, 6).toString("ascii");
+    if (gifHeader === "GIF87a" || gifHeader === "GIF89a") return "image/gif";
+  }
   if (
     bytes.length >= 12 &&
     bytes.toString("ascii", 0, 4) === "RIFF" &&

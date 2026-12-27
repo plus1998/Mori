@@ -424,3 +424,58 @@ test("chatgpt_web closes generation transport before querying quota and propagat
   expect(seenUserAgents.length).toBeGreaterThan(0);
   expect(seenUserAgents.every((ua) => ua === "CloakChrome/145.0.0.0")).toBe(true);
 });
+
+const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+
+test("Codex GIF generation uses /backend-api/codex/images/generations and validates GIF bytes", async () => {
+  const h = harness();
+  const paths: string[] = [];
+  h.setResponse(async (path) => {
+    paths.push(path);
+    return Response.json({
+      output_format: "gif",
+      data: [{ b64_json: gif.toString("base64") }],
+    });
+  });
+
+  const images = await h.service.generate(
+    {
+      prompt: "bouncing ball",
+      output_format: "gif",
+      frame_count: 6,
+      frame_duration_ms: 150,
+      quality: "low",
+      size: "auto",
+    },
+    [],
+    codex(),
+  );
+
+  expect(paths).toEqual(["/backend-api/codex/images/generations"]);
+  expect(h.bodies[0]).toEqual({
+    model: "gpt-image-2.6-flare",
+    prompt: "bouncing ball",
+    output_format: "gif",
+    size: "auto",
+    quality: "low",
+    frame_count: 6,
+    frame_duration_ms: 150,
+  });
+  expect(images).toHaveLength(1);
+  expect(images[0]?.mimeType).toBe("image/gif");
+  expect(images[0]?.bytes).toEqual(gif);
+});
+
+test("Codex GIF generation rejects non-GIF bytes returned by /backend-api/codex/images/generations", async () => {
+  const h = harness();
+  h.setResponse(async () =>
+    Response.json({
+      output_format: "png",
+      data: [{ b64_json: png.toString("base64") }],
+    }),
+  );
+
+  await expect(
+    h.service.generate({ prompt: "bouncing ball", output_format: "gif" }, [], codex()),
+  ).rejects.toMatchObject({ code: "invalid_image" });
+});

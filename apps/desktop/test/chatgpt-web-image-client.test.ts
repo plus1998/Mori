@@ -222,3 +222,97 @@ test("verification VM executes nested instruction queues used by Chromium challe
     Buffer.from(solveWebImageVerification(Buffer.from(xor).toString("base64"), p), "base64").toString(),
   ).toBe("nested");
 });
+
+const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+
+test("web GIF generation selects the image/gif sediment over the accompanying PNG sprite sheet", async () => {
+  const downloadedUrls: string[] = [];
+  let sentPrompt = "";
+  const result = await generateChatGptWebImage(
+    {
+      close: () => {},
+      fetch: async (path, init) => {
+        if (path === "/") return new Response('<script src="/c/build123/_/app.js"></script>');
+        if (path.endsWith("chat-requirements/prepare")) return Response.json({ prepare_token: "prepared" });
+        if (path.endsWith("chat-requirements/finalize")) return Response.json({ token: "requirements" });
+        if (path.endsWith("conversation/prepare")) return Response.json({ conduit_token: "conduit" });
+        if (path.endsWith("/f/conversation")) {
+          sentPrompt = JSON.parse(init.body as string).messages[0].content.parts[0];
+          const sse =
+            `data: ${JSON.stringify({
+              conversation_id: "conv-gif",
+              message: {
+                author: { role: "tool" },
+                content: {
+                  parts: [
+                    { asset_pointer: "sediment://sheet_png", mime_type: "image/png" },
+                    { asset_pointer: "sediment://final_gif", mime_type: "image/gif" },
+                  ],
+                },
+              },
+            })}\n\n` + "data: [DONE]\n\n";
+          return new Response(sse);
+        }
+        if (path === "/backend-api/conversation/conv-gif/attachment/sheet_png/download") {
+          return Response.json({
+            download_url: "https://files.oaiusercontent.com/sheet.png",
+            file_name: "sheet.png",
+          });
+        }
+        if (path === "/backend-api/conversation/conv-gif/attachment/final_gif/download") {
+          return Response.json({
+            download_url: "https://files.oaiusercontent.com/anim.gif",
+            file_name: "anim.gif",
+          });
+        }
+        downloadedUrls.push(path);
+        if (path === "https://files.oaiusercontent.com/anim.gif") {
+          return new Response(gif, { headers: { "content-type": "image/gif" } });
+        }
+        if (path === "https://files.oaiusercontent.com/sheet.png") {
+          return new Response(png, { headers: { "content-type": "image/png" } });
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      },
+    },
+    { Authorization: "Bearer test", "User-Agent": "test" },
+    { prompt: "bouncing ball", output_format: "gif", frame_count: 6, frame_duration_ms: 150 },
+    AbortSignal.timeout(5000),
+    "gpt-6-t-mini",
+  );
+  expect(sentPrompt).toContain("GIF");
+  expect(sentPrompt).toContain("6");
+  expect(sentPrompt).toContain("150");
+  expect(result.mimeType).toBe("image/gif");
+  expect(result.bytes).toEqual(gif);
+  expect(downloadedUrls).toEqual(["https://files.oaiusercontent.com/anim.gif"]);
+});
+
+test("web GIF generation fails with invalid_image when upstream only returns a static PNG", async () => {
+  await expect(
+    generateChatGptWebImage(
+      {
+        close: () => {},
+        fetch: async (path) => {
+          if (path === "/") return new Response('<script src="/c/build123/_/app.js"></script>');
+          if (path.endsWith("chat-requirements/prepare")) return Response.json({ prepare_token: "prepared" });
+          if (path.endsWith("chat-requirements/finalize")) return Response.json({ token: "requirements" });
+          if (path.endsWith("conversation/prepare")) return Response.json({ conduit_token: "conduit" });
+          if (path.endsWith("/f/conversation")) {
+            return new Response(
+              'data: {"conversation_id":"conv-png","message":{"author":{"role":"tool"},"content":{"parts":[{"asset_pointer":"sediment://only_png","mime_type":"image/png"}]}}}\n\ndata: [DONE]\n\n',
+            );
+          }
+          if (path.endsWith("/download")) {
+            return Response.json({ download_url: "https://files.oaiusercontent.com/only.png", file_name: "only.png" });
+          }
+          return new Response(png, { headers: { "content-type": "image/png" } });
+        },
+      },
+      { Authorization: "Bearer test", "User-Agent": "test" },
+      { prompt: "bouncing ball", output_format: "gif" },
+      AbortSignal.timeout(5000),
+      "gpt-6-t-mini",
+    ),
+  ).rejects.toMatchObject({ code: "invalid_image" });
+});

@@ -6,10 +6,15 @@ import {
   type GenerationToolRequest,
   generationToolScopeId,
 } from "../shared/generation-tools";
-import type {
-  ImageGenerationArtifact,
-  ImageGenerationSettingsSnapshot,
-  ImageGenerationToolInput,
+import {
+  IMAGE_GENERATION_GIF_MAX_DURATION_MS,
+  IMAGE_GENERATION_GIF_MAX_FRAMES,
+  IMAGE_GENERATION_GIF_MIN_DURATION_MS,
+  IMAGE_GENERATION_GIF_MIN_FRAMES,
+  type ImageGenerationArtifact,
+  type ImageGenerationSettingsSnapshot,
+  type ImageGenerationToolInput,
+  supportsAnimatedGifOutput,
 } from "../shared/image-generation";
 import {
   IMAGE_ASPECT_PRESETS,
@@ -194,11 +199,28 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
   const submission = useRef<Promise<void> | undefined>(undefined);
   const [size, setSize] = useState("");
   const [quality, setQuality] = useState<NonNullable<ImageGenerationToolInput["quality"]>>("auto");
+  const [outputFormat, setOutputFormat] = useState<"" | "gif">("");
+  const [frameCount, setFrameCount] = useState("");
+  const [frameDurationMs, setFrameDurationMs] = useState("");
   const [aspectRatio, setAspectRatio] = useState("");
   const [count, setCount] = useState(1);
   const [pickError, setPickError] = useState<string>();
   const [picking, setPicking] = useState(false);
   const gemini = profile?.provider === "gemini";
+  const supportsGif = Boolean(profile && supportsAnimatedGifOutput(profile.provider, profile.model));
+  const wantsGif = supportsGif && outputFormat === "gif" && inputImages.length === 0;
+  const parsedFrameCount = frameCount.trim() ? Number(frameCount.trim()) : undefined;
+  const parsedFrameDurationMs = frameDurationMs.trim() ? Number(frameDurationMs.trim()) : undefined;
+  const invalidGifOptions =
+    wantsGif &&
+    ((parsedFrameCount !== undefined &&
+      (!Number.isInteger(parsedFrameCount) ||
+        parsedFrameCount < IMAGE_GENERATION_GIF_MIN_FRAMES ||
+        parsedFrameCount > IMAGE_GENERATION_GIF_MAX_FRAMES)) ||
+      (parsedFrameDurationMs !== undefined &&
+        (!Number.isInteger(parsedFrameDurationMs) ||
+          parsedFrameDurationMs < IMAGE_GENERATION_GIF_MIN_DURATION_MS ||
+          parsedFrameDurationMs > IMAGE_GENERATION_GIF_MAX_DURATION_MS)));
   const customDimensions =
     !!profile &&
     (gemini ||
@@ -228,6 +250,9 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
   useEffect(() => {
     setSize("");
     setQuality("auto");
+    setOutputFormat("");
+    setFrameCount("");
+    setFrameDurationMs("");
     setAspectRatio("");
     setCount(1);
     setResolution("");
@@ -252,7 +277,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
   // Focus refreshes keep the current form usable; disabling here would swallow the activating click.
   const disabled = tool.running || !tool.settings?.enabled || !profile || !!profile.candidateUnavailable || !context.workspacePath;
   async function addReferences(files?: File[]) {
-    if (disabled || picking || !profile?.supportsImageToImage) return;
+    if (disabled || picking || !profile?.supportsImageToImage || wantsGif) return;
     const operation = ++referenceOperation.current;
     const currentOperation = () => operation === referenceOperation.current;
     const additions: typeof inputImages = [];
@@ -316,7 +341,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
     }
   }
   function pasteImages(event: ClipboardEvent<HTMLElement>) {
-    if (!active || disabled || !profile?.supportsImageToImage) return;
+    if (!active || disabled || !profile?.supportsImageToImage || wantsGif) return;
     const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
     if (!files.length) return;
     event.preventDefault();
@@ -361,11 +386,20 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
         className="generation-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (disabled || !prompt.trim() || picking || invalidPreset) return;
+          if (disabled || !prompt.trim() || picking || invalidPreset || invalidGifOptions) return;
           submission.current = tool.submit({
             prompt,
             ...(preset ?? (size ? { size } : {})),
             ...(gemini ? (aspectRatio ? { aspect_ratio: aspectRatio } : {}) : { quality }),
+            ...(wantsGif
+              ? {
+                  output_format: "gif" as const,
+                  ...(parsedFrameCount !== undefined ? { frame_count: parsedFrameCount } : {}),
+                  ...(parsedFrameDurationMs !== undefined
+                    ? { frame_duration_ms: parsedFrameDurationMs }
+                    : {}),
+                }
+              : {}),
             count: gemini ? 1 : count,
             ...(inputImages.length ? { input_images: inputImages.map((image) => image.path) } : {}),
           });
@@ -512,36 +546,89 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
                     ))}
                   </CustomSelect>
                 </label>
+                {supportsGif ? (
+                  <label htmlFor={`${id}-format`}>
+                    {t("generation.outputFormat")}
+                    <CustomSelect
+                      id={`${id}-format`}
+                      value={wantsGif ? "gif" : ""}
+                      disabled={inputImages.length > 0}
+                      onChange={(event) => setOutputFormat(event.target.value as "" | "gif")}
+                    >
+                      <option value="">{t("generation.format.image")}</option>
+                      <option value="gif">{t("generation.format.gif")}</option>
+                    </CustomSelect>
+                  </label>
+                ) : null}
+                {wantsGif ? (
+                  <>
+                    <label htmlFor={`${id}-frames`}>
+                      {t("generation.frameCount")}
+                      <input
+                        id={`${id}-frames`}
+                        type="number"
+                        min={IMAGE_GENERATION_GIF_MIN_FRAMES}
+                        max={IMAGE_GENERATION_GIF_MAX_FRAMES}
+                        step={1}
+                        value={frameCount}
+                        onChange={(event) => setFrameCount(event.target.value)}
+                        placeholder="9 (2–16)"
+                      />
+                    </label>
+                    <label htmlFor={`${id}-frame-duration`}>
+                      {t("generation.frameDurationMs")}
+                      <input
+                        id={`${id}-frame-duration`}
+                        type="number"
+                        min={IMAGE_GENERATION_GIF_MIN_DURATION_MS}
+                        max={IMAGE_GENERATION_GIF_MAX_DURATION_MS}
+                        step={10}
+                        value={frameDurationMs}
+                        onChange={(event) => setFrameDurationMs(event.target.value)}
+                        placeholder="200 (20–2000)"
+                      />
+                    </label>
+                  </>
+                ) : null}
               </>
             ) : null}
           </div>
+          {invalidGifOptions ? (
+            <p className="generation-error" role="alert">
+              {t("generation.invalidGifOptions")}
+            </p>
+          ) : null}
           {profile?.supportsImageToImage ? (
-            <div className="generation-references">
-              <button
-                type="button"
-                className="settings-secondary-button"
-                disabled={picking}
-                onClick={() => void addReferences()}
-              >
-                <ImagePlus size={14} aria-hidden />
-                {t("generation.references")}
-              </button>
-              <p className="generation-reference-hint">{t("generation.pasteHint")}</p>
-              {inputImages.map(({ path, name, previewUrl }) => (
-                <span className="generation-reference" key={path} title={path}>
-                  {previewUrl ? <img src={previewUrl} alt={name} /> : null}
-                  <span>{name}</span>
-                  <button
-                    type="button"
-                    aria-label={t("generation.removeReference", { name })}
-                    disabled={picking}
-                    onClick={() => removeReference(path)}
-                  >
-                    <X size={12} aria-hidden />
-                  </button>
-                </span>
-              ))}
-            </div>
+            wantsGif ? (
+              <p className="generation-reference-hint">{t("generation.gifNoReferences")}</p>
+            ) : (
+              <div className="generation-references">
+                <button
+                  type="button"
+                  className="settings-secondary-button"
+                  disabled={picking}
+                  onClick={() => void addReferences()}
+                >
+                  <ImagePlus size={14} aria-hidden />
+                  {t("generation.references")}
+                </button>
+                <p className="generation-reference-hint">{t("generation.pasteHint")}</p>
+                {inputImages.map(({ path, name, previewUrl }) => (
+                  <span className="generation-reference" key={path} title={path}>
+                    {previewUrl ? <img src={previewUrl} alt={name} /> : null}
+                    <span>{name}</span>
+                    <button
+                      type="button"
+                      aria-label={t("generation.removeReference", { name })}
+                      disabled={picking}
+                      onClick={() => removeReference(path)}
+                    >
+                      <X size={12} aria-hidden />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )
           ) : null}
         </fieldset>
         {tool.error || pickError ? (
@@ -552,7 +639,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
         <button
           className="settings-primary-button generation-submit"
           type="submit"
-          disabled={disabled || !prompt.trim() || picking || invalidPreset}
+          disabled={disabled || !prompt.trim() || picking || invalidPreset || invalidGifOptions}
         >
           {tool.running ? (
             <LoaderCircle size={15} className="generation-spinner" aria-hidden />

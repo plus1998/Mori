@@ -303,7 +303,12 @@ import {
 import { getAntigravityVersionAsync, getClaudeVersionAsync, getGrokVersionAsync } from "./core-version";
 import { applyDesktopActivationPolicy, applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
-import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
+import {
+  detectSupportedImageMimeType,
+  ImageViewReadError,
+  readImageDimensions,
+  readImageViewFile,
+} from "./image-view-reader";
 import { buildApplicationMenuTemplate } from "./native-menu";
 import { isReloadShortcutInput } from "./packaged-window-shortcuts";
 import {
@@ -3680,6 +3685,9 @@ app
     });
     imageGenerationStore = await createImageGenerationStore(dbPath, providerCodec, mediaCatalog);
     imageLibraryStore = await createImageLibraryStore(dbPath, path.join(app.getPath("userData"), "image-library"), bytes => {
+      const mime = detectSupportedImageMimeType(bytes);
+      const parsed = mime ? readImageDimensions(bytes, mime) : undefined;
+      if (parsed) return parsed;
       const image = nativeImage.createFromBuffer(bytes);
       if (image.isEmpty()) throw new Error("无法解码生成图片。");
       return image.getSize();
