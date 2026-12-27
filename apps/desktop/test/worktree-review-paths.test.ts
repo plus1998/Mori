@@ -70,7 +70,8 @@ test.skipIf(process.platform === "win32")("preview reports real directory and sy
       async run(command, cwd) {
         expect(cwd).toBe(worktree);
         if (command[1] === "status") return { exitCode: 0, stdout: "?? current-link\0", stderr: "" };
-        if (command[1] === "ls-files") return { exitCode: 0, stdout: "cache/\0", stderr: "" };
+        if (command[1] === "ls-files" && command.includes("--stage")) return { exitCode: 0, stdout: "", stderr: "" };
+        if (command[1] === "ls-files" && command.includes("--ignored")) return { exitCode: 0, stdout: "cache/\0", stderr: "" };
         throw Error("Unexpected filesystem request");
       },
     };
