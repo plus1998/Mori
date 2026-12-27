@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { buildSshArgv, buildSshSessionDescriptor } from "../src/main/ssh-connect";
-import type { SshBookmarkPublic } from "../src/shared/ssh-bookmarks";
+import { type SshBookmarkPublic, sshBookmarkConnectionCommand } from "../src/shared/ssh-bookmarks";
 
 test("buildSshArgv includes identity file, port, and target", () => {
   const bookmark: SshBookmarkPublic = {
@@ -74,4 +74,18 @@ test("buildSshSessionDescriptor omits the default port from the endpoint", () =>
     label: "root@host.local",
     endpoint: "root@host.local",
   });
+});
+
+test("copied SSH commands include extra options and quote shell metacharacters", () => {
+  const target = { username: "ubuntu", host: "example.com", port: 2222 };
+  const command = "ssh ubuntu@example.com -p 2222";
+  expect(sshBookmarkConnectionCommand(target)).toBe(command);
+  expect(sshBookmarkConnectionCommand({ ...target, extraArgs: "   " })).toBe(command);
+  expect(sshBookmarkConnectionCommand({ ...target, extraArgs: " -J jump  -o ServerAliveInterval=30 " })).toBe(
+    `${command} -J jump -o ServerAliveInterval=30`,
+  );
+  expect(sshBookmarkConnectionCommand({ ...target, extraArgs: "-o SetEnv=NAME=$USER;echo" })).toBe(
+    `${command} -o 'SetEnv=NAME=$USER;echo'`,
+  );
+  expect(sshBookmarkConnectionCommand({ ...target, extraArgs: "-v\x1b" })).toBeUndefined();
 });

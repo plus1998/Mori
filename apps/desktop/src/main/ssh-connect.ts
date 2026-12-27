@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import type { SshBookmarkPublic } from "../shared/ssh-bookmarks";
-import { SSH_DEFAULT_PORT, sshBookmarkEndpointLabel } from "../shared/ssh-bookmarks";
+import { SSH_DEFAULT_PORT, splitSshExtraArgs, sshBookmarkEndpointLabel } from "../shared/ssh-bookmarks";
 import type { InteractiveTerminalManager, TerminalSessionDescriptor } from "./interactive-terminal-manager";
 import { resolveCommandExecutable } from "./resolve-command-executable";
 
@@ -40,13 +40,6 @@ export function buildSshSessionDescriptor(
   };
 }
 
-function splitExtraArgs(extraArgs: string | undefined): string[] {
-  if (!extraArgs?.trim()) {
-    return [];
-  }
-  return extraArgs.trim().split(/\s+/).filter(Boolean);
-}
-
 export function buildSshArgv(bookmark: SshBookmarkPublic, identityFilePath?: string): string[] {
   const ssh = resolveCommandExecutable(process.platform === "win32" ? "ssh.exe" : "ssh");
   const args = [
@@ -59,7 +52,7 @@ export function buildSshArgv(bookmark: SshBookmarkPublic, identityFilePath?: str
   if (identityFilePath) {
     args.push("-i", identityFilePath);
   }
-  args.push(...splitExtraArgs(bookmark.extraArgs));
+  args.push(...splitSshExtraArgs(bookmark.extraArgs));
   args.push(`${bookmark.username}@${bookmark.host}`);
   return args;
 }

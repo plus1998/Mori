@@ -294,8 +294,19 @@ export function sshBookmarkEndpointLabel(
   return `${bookmark.username}@${bookmark.host}${portSuffix}`;
 }
 
+export function splitSshExtraArgs(extraArgs: string | undefined): string[] {
+  if (!extraArgs?.trim()) {
+    return [];
+  }
+  return extraArgs.trim().split(/\s+/).filter(Boolean);
+}
+
+function quoteSshArgument(value: string): string {
+  return /^[A-Za-z0-9_.@:%=+,/-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 export function sshBookmarkConnectionCommand(
-  bookmark: Pick<SshBookmarkSaveInput, "username" | "host" | "port">,
+  bookmark: Pick<SshBookmarkSaveInput, "username" | "host" | "port" | "extraArgs">,
 ): string | undefined {
   const username = normalizeUsername(bookmark.username);
   const host = normalizeHost(bookmark.host);
@@ -304,14 +315,12 @@ export function sshBookmarkConnectionCommand(
     return undefined;
   }
   const destination = `${username}@${host}`;
+  const extraArgs = splitSshExtraArgs(bookmark.extraArgs);
   // biome-ignore lint/suspicious/noControlCharactersInRegex: Keep terminal controls out of copied commands.
-  if (/[\x00-\x1f\x7f]/u.test(destination)) {
+  if (/[\x00-\x1f\x7f]/u.test([destination, ...extraArgs].join(" "))) {
     return undefined;
   }
-  const argument = /^[A-Za-z0-9_.@:%-]+$/.test(destination)
-    ? destination
-    : `'${destination.replaceAll("'", "'\\''")}'`;
-  return `ssh ${argument} -p ${port}`;
+  return ["ssh", quoteSshArgument(destination), "-p", port, ...extraArgs.map(quoteSshArgument)].join(" ");
 }
 
 export type SshBookmarkValidationReason =
