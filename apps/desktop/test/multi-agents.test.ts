@@ -817,3 +817,131 @@ test("identifies Multi-Agents member sub-threads without matching source or ordi
   expect(isMultiAgentsMemberThread(runs, "plain-child")).toBe(false);
   expect([...collectMultiAgentsMemberThreadIds(runs)]).toEqual([spawned.threadId]);
 });
+
+test("multi_agents_update setting status='running' does not suppress lifecycle sync or idle_unreported notifications", async () => {
+  const db = new DatabaseSync(":memory:");
+  const threads = new Map<string, ThreadSummary>([["main", thread("main")]]);
+  const busyThreads = new Set<string>();
+  const attempts = new Map<string, { attemptId: string; status: string }>();
+  const reported = new Set<string>();
+  const notifications: Array<{
+    runId: string;
+    sourceThreadId: string;
+    memberThreadId: string;
+    content: string;
+    meta: Record<string, unknown>;
+  }> = [];
+
+  const service = new MultiAgentsService(db, {
+    resolveRecommended: async () => ({
+      provider: "antigravity",
+      modelId: "gemini-pro",
+      skipped: [],
+      accountId: "agy_default",
+      generation: "gen-1",
+    }),
+    nativeAgentKeys: () => [],
+    thread: (id) => threads.get(id),
+    busy: (id) => busyThreads.has(id),
+    latestAttempt: (id) => attempts.get(id),
+    cancel: async () => {},
+    cancelNotifications: () => {},
+    changed: () => {},
+    validateMember: () => {},
+    hasMemberReported: (memberThreadId) => reported.has(memberThreadId),
+    notifySourceThread: async (input) => {
+      notifications.push(input);
+      return { status: "started_turn" };
+    },
+  });
+  services.push(service);
+  service.saveConfig(config());
+
+  const ref = service.resolveReference("main", "pair", "并行实现");
+  const started = (await service.tool("main", "multi_agents_start", {
+    configId: ref.configId,
+    requestId: ref.requestId,
+  })) as { run: { id: string } };
+
+  const worker = await service.prepareMemberSpawn("main", {
+    memberId: "a",
+    title: "原生窗口",
+    prompt: "实现菜单栏窗口",
+  });
+  threads.set(worker.threadId, { ...thread(worker.threadId), status: "running", title: worker.title });
+  busyThreads.add(worker.threadId);
+  attempts.set(worker.threadId, { attemptId: "att_1", status: "running" });
+  await service.memberAttemptStarted(worker.threadId, "att_1");
+
+  // Main agent explicitly updates task progress with status="running" while worker is running.
+  await service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    tasks: [{ conversationId: worker.threadId, status: "running", title: "原生 · 菜单栏窗口" }],
+  });
+
+  // Worker stops silently without calling send_conversation_message.
+  busyThreads.delete(worker.threadId);
+  attempts.set(worker.threadId, { attemptId: "att_1", status: "completed" });
+  threads.get(worker.threadId)!.status = "completed";
+
+  await service.tick();
+
+  expect(notifications).toHaveLength(1);
+  expect(notifications[0]?.memberThreadId).toBe(worker.threadId);
+  expect(notifications[0]?.meta).toMatchObject({ outcome: "idle_unreported" });
+  const afterFirstStop = (await service.tool("main", "multi_agents_status", {
+    runId: started.run.id,
+  })) as { tasks: Array<{ threadId?: string; status: string; attempt: number }> };
+  expect(afterFirstStop.tasks[0]?.status).toBe("succeeded");
+  expect(afterFirstStop.tasks[0]?.attempt).toBe(1);
+
+  // Main agent revives worker and marks it status="running" BEFORE memberAttemptStarted fires.
+  await service.tool("main", "multi_agents_update", {
+    runId: started.run.id,
+    tasks: [{ conversationId: worker.threadId, status: "running" }],
+  });
+  busyThreads.add(worker.threadId);
+  threads.get(worker.threadId)!.status = "running";
+  attempts.set(worker.threadId, { attemptId: "att_2", status: "running" });
+  await service.memberAttemptStarted(worker.threadId, "att_2");
+
+  // Worker stops silently a second time; attempt must have incremented and notification must fire again.
+  busyThreads.delete(worker.threadId);
+  attempts.set(worker.threadId, { attemptId: "att_2", status: "completed" });
+  threads.get(worker.threadId)!.status = "completed";
+  await service.tick();
+
+  expect(notifications).toHaveLength(2);
+  expect(notifications[1]?.meta).toMatchObject({ outcome: "idle_unreported" });
+  const afterSecondStop = (await service.tool("main", "multi_agents_status", {
+    runId: started.run.id,
+  })) as { tasks: Array<{ threadId?: string; status: string; attempt: number }> };
+  expect(afterSecondStop.tasks[0]?.status).toBe("succeeded");
+  expect(afterSecondStop.tasks[0]?.attempt).toBe(2);
+
+  // Pre-existing persisted task with status="running" AND stale agentStatusAttempt self-heals on tick.
+  const rawRow = db
+    .prepare("SELECT value_json FROM multi_agents_runs WHERE id = ?")
+    .get(started.run.id) as { value_json: string };
+  const persisted = JSON.parse(rawRow.value_json) as {
+    tasks: Array<Record<string, unknown>>;
+  };
+  persisted.tasks[0]!.status = "running";
+  persisted.tasks[0]!.runtimeAttemptId = "att_legacy_3";
+  persisted.tasks[0]!.agentStatusAttempt = "att_legacy_3";
+  delete persisted.tasks[0]!.notifiedTerminalKey;
+  db.prepare("UPDATE multi_agents_runs SET value_json = ? WHERE id = ?").run(
+    JSON.stringify(persisted),
+    started.run.id,
+  );
+  attempts.set(worker.threadId, { attemptId: "att_legacy_3", status: "completed" });
+  await service.tick();
+
+  expect(notifications).toHaveLength(3);
+  expect(notifications[2]?.meta).toMatchObject({ outcome: "idle_unreported" });
+  const afterLegacyHeal = (await service.tool("main", "multi_agents_status", {
+    runId: started.run.id,
+  })) as { tasks: Array<{ status: string; agentStatusAttempt?: string }> };
+  expect(afterLegacyHeal.tasks[0]?.status).toBe("succeeded");
+  expect(afterLegacyHeal.tasks[0]?.agentStatusAttempt).toBeUndefined();
+});

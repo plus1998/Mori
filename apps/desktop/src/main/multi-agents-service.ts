@@ -502,15 +502,17 @@ export class MultiAgentsService {
       const run = this.runs().find((value) => value.id === initial.id);
       const task = run?.tasks.find((value) => value.threadId === threadId);
       if (!run || !task || !trackingStatuses.has(run.status) || task.runtimeAttemptId === attemptId) return;
-      if (task.status !== "running") {
+      const isSubsequentAttempt =
+        task.status !== "running" || task.runtimeAttemptId !== undefined;
+      if (isSubsequentAttempt) {
         task.status = "running";
         task.attempt++;
         task.attemptStartedAt = Date.now();
-        delete task.agentStatusAttempt;
-        delete task.notifiedTerminalKey;
       } else if (task.attemptStartedAt === undefined) {
         task.attemptStartedAt = task.dispatchedAt ?? Date.now();
       }
+      delete task.agentStatusAttempt;
+      delete task.notifiedTerminalKey;
       task.runtimeAttemptId = attemptId;
       delete task.error;
       const config = this.host.thread(threadId)?.runtimeConfig;
@@ -963,8 +965,17 @@ export class MultiAgentsService {
         if (patch.status !== undefined) {
           const nextStatus = patch.status as MultiAgentsTaskStatus;
           task.status = nextStatus;
-          task.agentStatusAttempt = taskAttemptKey(task);
-          if ((nextStatus === "cancelled" || nextStatus === "succeeded") && patch.error === undefined) {
+          if (nextStatus === "running") {
+            // Marking a task "running" must not lock out host lifecycle sync or
+            // idle_unreported detection when the member thread later finishes or fails.
+            delete task.agentStatusAttempt;
+          } else {
+            task.agentStatusAttempt = taskAttemptKey(task);
+          }
+          if (
+            (nextStatus === "cancelled" || nextStatus === "succeeded" || nextStatus === "running") &&
+            patch.error === undefined
+          ) {
             delete task.error;
           }
         }
@@ -1255,7 +1266,7 @@ export class MultiAgentsService {
         task.runtimeAttemptId = attempt.attemptId;
         changed = true;
       }
-      if (isAgentManagedTaskStatus(task)) continue;
+      if (isAgentManagedTaskStatus(task) && task.status !== "running") continue;
       if (thread.status === "awaiting_plan") {
         const error = thread.message || "成员等待用户处理计划或审批，请打开成员会话。";
         if (task.error !== error || task.status !== "running") {
@@ -1276,14 +1287,20 @@ export class MultiAgentsService {
       }
       if (thread.status === "failed" || thread.status === "blocked") {
         const nextError = thread.message || "成员会话执行失败或已阻塞。";
-        if (task.status !== "failed" || task.error !== nextError) {
+        if (
+          task.status !== "failed" ||
+          task.error !== nextError ||
+          task.agentStatusAttempt !== undefined
+        ) {
           task.status = "failed";
           task.error = nextError;
+          delete task.agentStatusAttempt;
           changed = true;
         }
       } else if (task.status === "running") {
         task.status = "succeeded";
         delete task.error;
+        delete task.agentStatusAttempt;
         changed = true;
       }
     }
@@ -1337,7 +1354,10 @@ export class MultiAgentsService {
       } else if (!this.isThreadActive(task.threadId)) {
         if (thread.status === "failed" || thread.status === "blocked") {
           outcome = thread.status;
-        } else if (task.status === "succeeded" && this.host.hasMemberReported) {
+        } else if (
+          (task.status === "succeeded" || task.status === "running") &&
+          this.host.hasMemberReported
+        ) {
           const dispatchedAt = task.dispatchedAt ?? 0;
           const latestSourceWakeupAt = this.host.latestSourceWakeupAt?.(
             task.threadId,
