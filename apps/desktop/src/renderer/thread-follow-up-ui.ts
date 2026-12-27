@@ -131,16 +131,8 @@ export function formatThreadFollowUpPreview(followUp: ThreadPendingFollowUp, max
       : sessionEnvelope
         ? formatSessionMessageEnvelopePreview(sessionEnvelope)
         : followUp.prompt.trim();
-  const imageCount = followUp.attachments?.length ?? 0;
-  const clipped = prompt.length > maxLength ? `${prompt.slice(0, maxLength - 3)}...` : prompt;
-  const imageLabel = i18n.t("thread.followUpImages", { count: imageCount });
-  if (clipped && imageCount > 0) {
-    return `${clipped} (${imageLabel})`;
-  }
-  if (clipped) {
-    return clipped;
-  }
-  return imageCount > 0 ? imageLabel : i18n.t("thread.followUpEmpty");
+  if (!prompt && !followUp.attachments?.length) return i18n.t("thread.followUpEmpty");
+  return prompt.length > maxLength ? `${prompt.slice(0, maxLength - 3)}...` : prompt;
 }
 
 function compareThreadFollowUps(left: ThreadPendingFollowUp, right: ThreadPendingFollowUp): number {

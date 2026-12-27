@@ -189,7 +189,7 @@ test("a rejected streaming push can requeue its row, but cannot overwrite an app
 // seven unrelated Feed assertions fail only in a full run.
 withTestLanguage("en-US");
 
-test("formatThreadFollowUpPreview localizes image and empty defaults", () => {
+test("formatThreadFollowUpPreview leaves images to the thumbnail strip and labels empty messages", () => {
   const preview = formatThreadFollowUpPreview(
     followUp("with-image", {
       prompt: "a".repeat(140),
@@ -197,7 +197,7 @@ test("formatThreadFollowUpPreview localizes image and empty defaults", () => {
     }),
   );
 
-  expect(preview).toEndWith("... (1 image(s))");
+  expect(preview).toEndWith("...");
   expect(preview.length).toBeLessThan(140);
   expect(
     formatThreadFollowUpPreview(
@@ -206,7 +206,7 @@ test("formatThreadFollowUpPreview localizes image and empty defaults", () => {
         attachments: [{ mediaType: "image/png", data: "abc" }],
       }),
     ),
-  ).toBe("1 image(s)");
+  ).toBe("");
   expect(formatThreadFollowUpPreview(followUp("empty", { prompt: "" }))).toBe("Empty follow-up message");
 });
 

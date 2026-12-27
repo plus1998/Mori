@@ -199,7 +199,8 @@ export function FollowUpQueuePanel({
         className={`follow-up-queue${variant === "floating" ? " is-floating" : ""}${isElevated ? " is-elevated" : ""}${isExpanded ? " is-expanded" : ""}`}
         aria-label={t("app.queuedGuidance")}
         onKeyDown={(event) => {
-          if (isExpanded && event.key === "Escape") {
+          // A portaled image viewer handles Escape independently of the expanded queue.
+          if (isExpanded && event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
             event.preventDefault();
             event.stopPropagation();
             collapseQueue();
@@ -282,25 +283,7 @@ export function FollowUpQueuePanel({
                 setDraggedId(undefined);
               }}
             >
-              <div
-                className="follow-up-card-main follow-up-card-main-editable"
-                role="button"
-                tabIndex={actionBusy ? -1 : 0}
-                aria-label={isEditing ? t("thread.followUpEditing") : t("thread.editFollowUpAria")}
-                title={isEditing ? t("thread.followUpEditing") : t("thread.editFollowUp")}
-                onClick={() => {
-                  if (!actionBusy) {
-                    onEdit(followUp);
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (actionBusy || (event.key !== "Enter" && event.key !== " ")) {
-                    return;
-                  }
-                  event.preventDefault();
-                  onEdit(followUp);
-                }}
-              >
+              <div className="follow-up-card-main">
                 <span
                   className="follow-up-card-drag-handle"
                   draggable={!actionBusy && !isEditing}
@@ -308,7 +291,6 @@ export function FollowUpQueuePanel({
                   tabIndex={actionBusy || isEditing ? -1 : 0}
                   aria-label={t("thread.reorderFollowUpAria")}
                   title={t("thread.reorderFollowUp")}
-                  onClick={(event) => event.stopPropagation()}
                   onDragStart={(event) => {
                     if (isEditing) {
                       event.preventDefault();
@@ -322,7 +304,12 @@ export function FollowUpQueuePanel({
                 >
                   {variant === "floating" ? <CornerDownRight size={14} aria-hidden /> : <GripVertical size={14} aria-hidden />}
                 </span>
-                <FollowUpPromptPreview followUp={followUp} />
+                <FollowUpPromptPreview
+                  followUp={followUp}
+                  isEditing={isEditing}
+                  editDisabled={actionBusy}
+                  onEdit={onEdit}
+                />
               </div>
               <div className="follow-up-card-actions">
                 {isEditing ? (

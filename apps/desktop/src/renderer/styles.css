@@ -5448,11 +5448,6 @@ button.sidebar-settings-meta {
   color: var(--follow-up-card-text);
 }
 
-.follow-up-card-main-editable {
-  cursor: pointer;
-  border-radius: 8px;
-}
-
 .follow-up-card-leading-icon,
 .follow-up-card-drag-handle {
   flex: 0 0 14px;
@@ -5595,22 +5590,84 @@ button.sidebar-settings-meta {
   opacity: 0.5;
 }
 
-.follow-up-card-main-editable:hover {
+button.follow-up-card-text:not(:disabled):hover {
   color: var(--follow-up-card-action-hover-text);
 }
 
-.follow-up-card-main-editable:focus-visible {
+button.follow-up-card-text:focus-visible,
+.follow-up-thumbnail:focus-visible {
   outline: 2px solid var(--focus-ring, rgba(59, 130, 246, 0.55));
   outline-offset: 2px;
 }
 
 .follow-up-card-text {
+  padding: 0;
+  text-align: start;
   min-width: 0;
   overflow: hidden;
   font-size: 13px;
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.follow-up-thumbnails {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 30px);
+}
+
+.follow-up-thumbnail:not(:disabled) {
+  cursor: zoom-in;
+}
+
+.follow-up-thumbnail {
+  padding: 0;
+  anchor-scope: --follow-up-image;
+  anchor-name: --follow-up-image;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  min-width: 0;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  outline: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  outline-offset: -1px;
+}
+
+.follow-up-thumbnail img:not([popover]) {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: cover;
+}
+
+.follow-up-thumbnail-preview {
+  position: fixed;
+  position-anchor: --follow-up-image;
+  position-area: top span-all;
+  justify-self: anchor-center;
+  position-try-fallbacks: flip-block;
+  position-visibility: anchors-visible;
+  inset: auto;
+  margin: 8px;
+  width: auto;
+  height: auto;
+  min-width: min(144px, 100vw - 24px);
+  max-width: min(360px, 100vw - 24px);
+  max-height: min(300px, 50vh - 32px);
+  object-fit: contain;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
+  pointer-events: none;
 }
 
 .follow-up-card-text .markdown-file-ref {

@@ -201,7 +201,8 @@ import {
 } from "./activity-log";
 import { dispatchBrowserLinkOpen, isHttpishHref, openPublishedHtmlInBrowser } from "./browser-link";
 import { copyTextToClipboard } from "./clipboard";
-import { COMPOSER_MAX_IMAGES, readImageFileAsAttachment, readPromptImageData } from "./composer-attachments";
+import { COMPOSER_MAX_IMAGES, readImageFileAsAttachment } from "./composer-attachments";
+import { usePromptImageData } from "./use-prompt-image-data";
 import {
   advanceComposerAgentSilenceClock,
   COMPOSER_FLOATING_LOADING_DELAY_MS,
@@ -7415,30 +7416,14 @@ function UserPromptImage({ image, index, contextKey, onOpen }: {
   onOpen: (image: PromptImagePreview, alt: string, label: string) => void;
 }) {
   const { t } = useTranslation();
-  const { contentRef, mediaType } = image;
-  const [loaded, setLoaded] = useState<{ contentRef: string; data?: string }>();
-  useEffect(() => {
-    const readChunk = window.eco?.readPromptImageChunk;
-    if (image.data || !contentRef) return;
-    if (!contextKey || !readChunk) {
-      setLoaded({ contentRef });
-      return;
-    }
-    let current = true;
-    void readPromptImageData({ contentRef, mediaType, contextKey, readChunk }).then(
-      ({ data }) => { if (current) setLoaded({ contentRef, data }); },
-      () => { if (current) setLoaded({ contentRef }); },
-    );
-    return () => { current = false; };
-  }, [contentRef, contextKey, image.data, mediaType]);
-  const data = image.data ?? (loaded?.contentRef === contentRef ? loaded?.data : undefined);
+  const { data, loading } = usePromptImageData(image, contextKey);
   const alt = t("activity.userImageAlt", { count: index + 1 });
   const label = t("activity.userImageOpen", { count: index + 1 });
   return (
     <button type="button" className="run-log-user-prompt-image" disabled={!data}
       onClick={() => { if (data) onOpen({ ...image, data }, alt, label); }} aria-label={label}>
-      {data ? <img src={`data:${mediaType};base64,${data}`} alt={alt} loading="lazy" />
-        : <span>{t(loaded?.contentRef === contentRef ? "app.imagePreviewUnavailable" : "common.loading")}</span>}
+      {data ? <img src={`data:${image.mediaType};base64,${data}`} alt={alt} loading="lazy" />
+        : <span>{t(loading ? "common.loading" : "app.imagePreviewUnavailable")}</span>}
     </button>
   );
 }

@@ -142,3 +142,36 @@ test("scheduled messages share the queue row style and expose the next execution
   expect(markup).toContain("follow-up-scheduled-time");
   expect(markup).toContain("lucide-clock3");
 });
+
+test("queued text edits the message and thumbnails open separate image dialogs", () => {
+  const attachments = [
+    { mediaType: "image/png", data: "AQ==" },
+    { mediaType: "image/jpeg", data: "Ag==" },
+  ] as const;
+  const item = { ...followUp, prompt: "这些都改了吗", attachments: [...attachments] };
+  const html = renderLocalized(<FollowUpQueuePanel {...props} followUps={[item]} />, "zh-CN");
+  expect(html).toContain('<div class="follow-up-card-main">');
+  expect(html).toMatch(/<button[^>]*class="follow-up-card-text"[^>]*aria-label="重新编辑引导消息"[^>]*>这些都改了吗<\/button>/);
+  expect(html).not.toContain("(2 张图片)");
+  expect(html).toContain('aria-label="2 张图片"');
+  const strip = html.slice(html.indexOf('class="follow-up-thumbnails"'), html.indexOf('class="follow-up-card-actions"'));
+  expect(strip).toContain('src="data:image/png;base64,AQ=="');
+  expect(strip).toContain('src="data:image/jpeg;base64,Ag=="');
+  expect(strip.match(/draggable="false"/g)).toHaveLength(2);
+  expect(strip.match(/<button[^>]*class="follow-up-thumbnail"[^>]*aria-haspopup="dialog"/g)).toHaveLength(2);
+  expect(strip).toContain('aria-label="放大查看图片 1"');
+  expect(strip).toContain('aria-label="放大查看图片 2"');
+  expect(strip).not.toContain("重新编辑引导消息");
+});
+
+test("image-only floating rows reserve space for referenced images without an empty prompt", () => {
+  const item: ThreadPendingFollowUp = {
+    ...followUp, prompt: "", attachments: [{ mediaType: "image/png", contentRef: `sha256:${"a".repeat(64)}` }],
+  };
+  const html = renderLocalized(<FollowUpQueuePanel {...props} variant="floating" followUps={[item]} />, "zh-CN");
+  expect(html).toContain('class="follow-up-thumbnail"');
+  expect(html).not.toContain('class="follow-up-card-text"');
+  expect(html).toContain('aria-label="放大查看图片 1"');
+  expect(html).not.toContain('aria-label="重新编辑引导消息"');
+  expect(html).not.toContain("sha256:");
+});
