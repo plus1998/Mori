@@ -1268,6 +1268,69 @@ test("archive excludes rebuildable outputs, keeps a detached commit and rejects 
   expect(await fs.readFile(path.join(wt, "experiment"), "utf8")).toBe("changed\n");
 }, 15000);
 
+test("deleteArchivedManaged deletes the snapshot ref, removes the record, keeps branches and handles missing snapshots", async () => {
+  const f = await fixture();
+  let trashSeq = 0;
+  const { service } = fixtureTrash(f, async src => {
+    await fs.rename(src, path.join(f.root, `trash-${++trashSeq}`));
+  });
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  await commitEdit(wt, "feature.txt");
+  const head = await git(wt, "rev-parse", "HEAD");
+  await service.createBranch({ threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: head }, "feature/keep-me");
+  await fs.writeFile(path.join(wt, "draft.txt"), "discardable draft");
+
+  const archived = await service.archiveManaged({
+    threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: head,
+  });
+  const snapshot = archived.location!.worktree!.snapshot!;
+  expect(archived.canRestore).toBe(true);
+  expect(archived.canDeleteArchived).toBe(true);
+
+  const deleteReq = { threadId: f.thread.id, worktreeId: record.id, expectedSnapshot: snapshot.commit };
+  await expect(service.deleteArchivedManaged({ ...deleteReq, expectedSnapshot: "stale" })).rejects.toThrow("快照已变化");
+
+  // Refuse deletion when checkout path is occupied.
+  await fs.mkdir(wt);
+  await expect(service.deleteArchivedManaged(deleteReq)).rejects.toThrow("占用");
+  await fs.rmdir(wt);
+
+  // Refuse deletion if snapshot ref was tampered to another commit.
+  await git(f.repo, "update-ref", snapshot.ref, head);
+  await expect(service.deleteArchivedManaged(deleteReq)).rejects.toThrow("快照已变化");
+  await git(f.repo, "update-ref", snapshot.ref, snapshot.commit);
+
+  // Successful archive deletion removes snapshot ref and managed entry while keeping the user branch and thread.
+  const deleted = await service.deleteArchivedManaged(deleteReq);
+  expect(deleted.location?.worktree?.state).toBe("removed");
+  expect(deleted.location?.worktree?.snapshot).toBeUndefined();
+  expect(deleted.canRestore).toBeFalsy();
+  expect(deleted.canDeleteArchived).toBeFalsy();
+  expect(await git(f.repo, "for-each-ref", "refs/mori/snapshots/")).toBe("");
+  expect(await git(f.repo, "rev-parse", "feature/keep-me")).toBe(head);
+  expect((await service.listManaged()).map(item => item.record.id)).not.toContain(record.id);
+  expect(f.store.getThread(f.thread.id)?.workLocation?.mode).toBe("needs_choice");
+
+  // Also allow deleting an archived record whose snapshot ref was already removed externally.
+  const second = (await service.selectLocation({
+    threadId: f.thread.id, choice: "new_worktree", worktreeId: record.id,
+  })).location!.worktree!;
+  const secondArchived = await service.archiveManaged({
+    threadId: f.thread.id, worktreeId: second.id, expectedBranchCommit: second.baseCommit,
+  });
+  const secondSnapshot = secondArchived.location!.worktree!.snapshot!;
+  await git(f.repo, "update-ref", "-d", secondSnapshot.ref, secondSnapshot.commit);
+  const broken = (await service.listManaged()).find(item => item.record.id === second.id)!;
+  expect(broken.canRestore).toBeFalsy();
+  expect(broken.canDeleteArchived).toBe(true);
+  expect(broken.error).toContain("恢复快照已不存在");
+  await service.deleteArchivedManaged({
+    threadId: f.thread.id, worktreeId: second.id, expectedSnapshot: secondSnapshot.commit,
+  });
+  expect((await service.listManaged()).map(item => item.record.id)).not.toContain(second.id);
+}, 15000);
+
 test("lossy Git attributes cannot silently change untracked work during archive", async () => {
   const f = await fixture();
   const { service } = fixtureTrash(f);

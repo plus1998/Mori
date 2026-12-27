@@ -57,6 +57,7 @@ export interface ThreadWorktreeStatus {
   buildOutputs?: string[];
   canArchive?: boolean;
   canRestore?: boolean;
+  canDeleteArchived?: boolean;
   canCleanArtifacts?: boolean;
   shared?: boolean;
   canForceDelete?: boolean;

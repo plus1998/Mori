@@ -362,6 +362,7 @@ export const IPC_CHANNELS = {
   worktreeManagedList: "worktree:managed-list",
   worktreeManagedArchive: "worktree:managed-archive",
   worktreeManagedRestore: "worktree:managed-restore",
+  worktreeManagedDeleteArchived: "worktree:managed-delete-archived",
   worktreeManagedCleanArtifacts: "worktree:managed-clean-artifacts",
   worktreeManagedCleanup: "worktree:managed-cleanup",
   worktreeManagedForceReview: "worktree:managed-force-review",

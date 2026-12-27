@@ -16883,6 +16883,7 @@ async function registerIpcHandlers(): Promise<void> {
     [IPC_CHANNELS.worktreeManagedForceDelete, "force"],
     [IPC_CHANNELS.worktreeManagedArchive, "archive"],
     [IPC_CHANNELS.worktreeManagedRestore, "restore"],
+    [IPC_CHANNELS.worktreeManagedDeleteArchived, "delete_archived"],
     [IPC_CHANNELS.worktreeManagedCleanArtifacts, "artifacts"],
     [IPC_CHANNELS.worktreeManagedCleanup, "cleanup"],
     [IPC_CHANNELS.worktreeManagedForget, "forget"],
@@ -16902,6 +16903,7 @@ async function registerIpcHandlers(): Promise<void> {
           }
           return action === "force" ? await threadWorktrees.forceDeleteManaged(request)
             : action === "archive" ? await threadWorktrees.archiveManaged(request)
+            : action === "delete_archived" ? await threadWorktrees.deleteArchivedManaged(request)
             : action === "artifacts" ? await threadWorktrees.cleanManagedArtifacts(request)
             : action === "cleanup" ? await threadWorktrees.cleanupManaged(request)
             : action === "forget" ? await threadWorktrees.forgetManaged(request)

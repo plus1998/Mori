@@ -281,12 +281,17 @@ try {
     state.eco.archiveManagedWorktree = async (request: any) => {
       state.calls.push(request);
       const row = state.rows.find((r: any) => r.record.id === request.worktreeId);
-      Object.assign(row, { canRestore: true, canClean: false, canForceDelete: false, canArchive: false, exists: false });
+      Object.assign(row, { canRestore: true, canDeleteArchived: true, canClean: false, canForceDelete: false, canArchive: false, exists: false });
       row.record.snapshot = { commit: "saved", createdAt: new Date().toISOString() };
       return {};
     };
     state.eco.restoreManagedWorktree = async (request: any) => {
       state.calls.push(request);
+      return {};
+    };
+    state.eco.deleteArchivedManagedWorktree = async (request: any) => {
+      state.calls.push({ ...request, action: "delete_archived" });
+      state.rows = state.rows.filter((r: any) => r.record.id !== request.worktreeId);
       return {};
     };
   });
@@ -307,6 +312,13 @@ try {
   await expect(bulk).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => (window as any).calls.map((c: any) => c.worktreeId)),
     ["first", "second", "second", "second"]);
+  assert.equal(await page.evaluate(() => (window as any).calls.at(-1).expectedSnapshot), "saved");
+  await page.getByRole("button", { name: "删除归档…" }).click();
+  const deleteArchivedDialog = page.getByRole("alertdialog");
+  await deleteArchivedDialog.getByRole("button", { name: "确认删除归档" }).click();
+  await expect(deleteArchivedDialog).toHaveCount(0);
+  await expect(page.getByText("已归档", { exact: true })).toHaveCount(0);
+  assert.equal(await page.evaluate(() => (window as any).calls.at(-1).action), "delete_archived");
   assert.equal(await page.evaluate(() => (window as any).calls.at(-1).expectedSnapshot), "saved");
   await page.evaluate(() => {
     const state = window as any;

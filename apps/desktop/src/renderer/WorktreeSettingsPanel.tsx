@@ -20,7 +20,7 @@ interface Props {
 }
 
 type BulkAction = "cleanup" | "archive" | "artifacts";
-type Action = BulkAction | "restore" | "confirm" | "forget" | "force" | "discard_missing";
+type Action = BulkAction | "restore" | "delete_archived" | "confirm" | "forget" | "force" | "discard_missing";
 type Confirmation = {
   item: ManagedWorktree;
   action: Action;
@@ -40,6 +40,7 @@ type BulkCleanupState = {
 const actionText = {
   archive: { title: "worktrees.archive", hint: "worktrees.archiveHint", accept: "worktrees.archive", done: "worktrees.archiveDone" },
   restore: { title: "worktrees.restore", hint: "worktrees.restoreHint", accept: "worktrees.restore", done: "worktrees.restoreDone" },
+  delete_archived: { title: "worktrees.deleteArchivedTitle", hint: "worktrees.deleteArchivedHint", accept: "worktrees.deleteArchivedAction", done: "worktrees.deleteArchivedDone" },
   artifacts: { title: "worktrees.artifacts", hint: "worktrees.artifactsHint", accept: "worktrees.artifacts", done: "worktrees.artifactsDone" },
   cleanup: { title: "worktrees.cleanup", hint: "worktrees.cleanupHint", accept: "worktrees.cleanupAction", done: "worktrees.cleanupDone" },
   confirm: { title: "worktrees.confirmMerged", hint: "worktrees.confirmHint", accept: "worktrees.confirmAction", done: "worktrees.confirmDone" },
@@ -104,10 +105,11 @@ function errorHelp(message: string): string {
   return "worktrees.helpRefresh";
 }
 
-function deleteAction(item: ManagedWorktree): "force" | "cleanup" | "forget" | "discard_missing" | undefined {
+function deleteAction(item: ManagedWorktree): "force" | "cleanup" | "forget" | "discard_missing" | "delete_archived" | undefined {
   if (item.busy) return undefined;
   if (item.canForget) return "forget";
   if (item.canDiscardMissing) return "discard_missing";
+  if (item.canDeleteArchived) return "delete_archived";
   if (item.error) return undefined;
   if (item.canClean) return "cleanup";
   return item.canForceDelete ? "force" : undefined;
@@ -176,7 +178,7 @@ function WorktreeConfirmationDialog({ state, onCancel, onAccept, onRetry }: {
   }, [phase]);
 
   return createPortal(
-    <dialog ref={dialog} className="worktrees-dialog" role={action === "force" || action === "discard_missing" ? "alertdialog" : undefined}
+    <dialog ref={dialog} className="worktrees-dialog" role={action === "force" || action === "discard_missing" || action === "delete_archived" ? "alertdialog" : undefined}
       aria-labelledby={titleId} aria-describedby={descriptionId}
       onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
       onCancel={event => { event.preventDefault(); if (phase !== "submitting") onCancel(); }}>
@@ -229,7 +231,7 @@ function WorktreeConfirmationDialog({ state, onCancel, onAccept, onRetry }: {
         {phase === "unavailable" || (phase === "error" && action !== "force") ? null : phase === "error" && action === "force" ? (
           <button type="button" className="settings-secondary-button" onClick={onRetry}>{t("worktrees.reviewAgain")}</button>
         ) : (
-          <button type="button" className={action === "force" || action === "discard_missing" ? "worktrees-dialog-accept is-danger" : "worktrees-dialog-accept"}
+          <button type="button" className={action === "force" || action === "discard_missing" || action === "delete_archived" ? "worktrees-dialog-accept is-danger" : "worktrees-dialog-accept"}
             disabled={phase !== "ready"} onClick={onAccept}>{t(texts.accept)}</button>
         )}
       </footer>
@@ -548,6 +550,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
       const result = action === "force" ? await api.forceDeleteManagedWorktree(request)
         : action === "archive" ? await api.archiveManagedWorktree(request)
         : action === "restore" ? await api.restoreManagedWorktree(request)
+        : action === "delete_archived" ? await api.deleteArchivedManagedWorktree(request)
         : action === "artifacts" ? await api.cleanManagedWorktreeArtifacts(request)
         : action === "cleanup" ? await api.cleanupManagedWorktree(request)
         : action === "forget" ? await api.forgetManagedWorktree(request)
@@ -751,6 +754,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
                 const rowActionLabel = rowAction === "force" ? "worktrees.forceDelete"
                   : rowAction === "forget" ? "worktrees.forget"
                   : rowAction === "discard_missing" ? "worktrees.discardMissing"
+                  : rowAction === "delete_archived" ? "worktrees.deleteArchived"
                   : "worktrees.rowClean";
                 const detailsRegion = "mori-worktree-details-" + record.id;
                 return (
@@ -786,7 +790,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
                           <Ellipsis size={17} aria-hidden />
                         </RowIconButton>
                         {rowAction ? (
-                          <RowIconButton label={t(rowActionLabel)} danger={rowAction === "force" || rowAction === "discard_missing"}
+                          <RowIconButton label={t(rowActionLabel)} danger={rowAction === "force" || rowAction === "discard_missing" || rowAction === "delete_archived"}
                             disabled={busy || item.busy} onClick={event => requestConfirmation(item, rowAction, event.currentTarget)}>
                             <Trash2 size={16} aria-hidden />
                           </RowIconButton>

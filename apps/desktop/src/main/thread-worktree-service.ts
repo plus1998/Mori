@@ -455,8 +455,16 @@ export class ThreadWorktreeService {
         location.mode = "needs_choice";
         if (!record.snapshot) throw new Error("工作树缺少恢复快照。");
         if (status.exists || entry) throw new Error("归档工作树路径或 Git 登记已被占用，不能覆盖。");
+        const snapshotCommit = await this.commit(workspacePath, record.snapshot.ref);
+        if (!snapshotCommit) {
+          status.canDeleteArchived = true;
+          throw new Error("恢复快照已不存在，无法恢复，可删除此归档记录。");
+        }
+        if (snapshotCommit !== record.snapshot.commit)
+          throw new Error("恢复快照已变化，不能继续。");
         await verifySnapshotRef(this.runner, workspacePath, record.id, record.snapshot);
         status.canRestore = true;
+        status.canDeleteArchived = true;
         delete record.error;
         return status;
       }
@@ -648,7 +656,7 @@ export class ThreadWorktreeService {
   discardMissingManaged(request: ThreadWorktreeActionRequest): Promise<ThreadWorktreeStatus> {
     return this.exclusiveThread(request.threadId, async () => {
       await this.options.assertIdle?.(request.worktreeId);
-      const status = await this.checked(request, true, true);
+      const status = await this.checked(request, true, "discard_missing");
       const { location } = status;
       const record = location.worktree;
       if (status.exists || !status.canDiscardMissing) {
@@ -901,6 +909,35 @@ export class ThreadWorktreeService {
     });
   }
 
+  deleteArchivedManaged(request: ThreadWorktreeActionRequest): Promise<ThreadWorktreeStatus> {
+    return this.exclusiveThread(request.threadId, async () => {
+      await this.options.assertIdle?.(request.worktreeId);
+      const status = await this.checked(request, true, "delete_archived");
+      const { location } = status;
+      const record = location.worktree;
+      const snapshot = record.snapshot;
+      if (record.state !== "archived" || !status.canDeleteArchived || !snapshot ||
+          snapshot.commit !== request.expectedSnapshot)
+        throw new Error("归档快照已变化，请刷新后再试。");
+      if (await this.present(record.worktreePath))
+        throw new Error("归档工作树路径已被占用，不能删除归档记录。");
+      const entry = (await this.registrations(record.workspacePath))
+        .find(item => item.path === path.resolve(record.worktreePath));
+      if (entry)
+        throw new Error("归档工作树 Git 登记已被占用，不能删除归档记录。");
+      const snapshotCommit = await this.commit(record.workspacePath, snapshot.ref);
+      if (snapshotCommit) {
+        if (snapshotCommit !== snapshot.commit)
+          throw new Error("恢复快照已变化，不能继续。");
+        await verifySnapshotRef(this.runner, record.workspacePath, record.id, snapshot);
+        await this.git(record.workspacePath, ["update-ref", "--no-deref", "-d", snapshot.ref, snapshot.commit]);
+      }
+      delete record.snapshot;
+      this.markRemoved(location);
+      return this.managedStatusInner(record.id);
+    });
+  }
+
   forceDeleteManaged(request: ThreadWorktreeActionRequest): Promise<ThreadWorktreeStatus> {
     return this.exclusiveThread(request.threadId, async () => {
       await this.options.assertIdle?.(request.worktreeId);
@@ -947,7 +984,7 @@ export class ThreadWorktreeService {
   private async checked(
     request: ThreadWorktreeActionRequest,
     managed = false,
-    allowDiscardableMissing = false,
+    allowError?: "discard_missing" | "delete_archived",
   ): Promise<ThreadWorktreeStatus & { location: ThreadWorkLocation & { worktree: ThreadWorktreeRecord } }> {
     if (managed) {
       const record = this.store.getWorktree(request.worktreeId);
@@ -961,7 +998,9 @@ export class ThreadWorktreeService {
     if (this.store.listWorktreeThreads(request.worktreeId).some(thread =>
       ["running", "queued", "awaiting_plan"].includes(thread.status)))
       throw new Error("请先结束当前运行或待批准的计划，再操作工作树。");
-    if (status.error && !(allowDiscardableMissing && status.canDiscardMissing)) throw new Error(status.error);
+    const errorAllowed = (allowError === "discard_missing" && status.canDiscardMissing) ||
+      (allowError === "delete_archived" && status.canDeleteArchived);
+    if (status.error && !errorAllowed) throw new Error(status.error);
     if (request.bulk && status.shared) throw new Error("其他对话正在使用这个工作树，已跳过。");
     if (request.expectedArtifacts && JSON.stringify(request.expectedArtifacts) !==
         JSON.stringify([...(status.dependencyDirs ?? []), ...(status.buildOutputs ?? [])]))
