@@ -5,9 +5,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { CommandRunner } from "@eco/workspace";
+import { GitWorktreeService, type CommandRunner } from "@eco/workspace";
 import { ConversationStore } from "../src/main/conversation-store";
 import { ThreadWorktreeService } from "../src/main/thread-worktree-service";
+import { WorktreeRetention } from "../src/main/worktree-retention";
+import { WorktreeSettingsStore } from "../src/main/worktree-settings-store";
 import {
   antigravityExportName, exportAntigravityAgentFile, listAntigravityAgentFiles, mutateAntigravityAgentFile,
 } from "../src/main/antigravity-agent-files";
@@ -100,6 +102,17 @@ async function fixture(
   const worktreeOptions = { rootPath: () => path.join(root, "managed-worktrees") };
   return { root, repo, store, db, thread, dbPath, worktreeOptions, service: new ThreadWorktreeService(store, runner, worktreeOptions) };
 }
+// Simulate a pre-detached Mori checkout for legacy branch ownership and migration tests.
+async function legacyCheckout(f: Awaited<ReturnType<typeof fixture>>, service = f.service) {
+  const status = await service.create(f.thread.id);
+  const record = status.location!.worktree!;
+  record.branchName = "mori/legacy/" + record.id;
+  await git(record.worktreePath, "switch", "-c", record.branchName);
+  record.checkoutBranch = record.branchName;
+  f.store.saveThreadWorkLocation(f.thread.id, status.location!);
+  return service.status(f.thread.id);
+}
+
 async function commitEdit(cwd: string, name = "change.txt") {
   await fs.writeFile(path.join(cwd, name), "changed\n");
   await git(cwd, "add", name);
@@ -115,6 +128,10 @@ test("isolated creation starts at project HEAD without dirty files; records surv
   expect(status.exists).toBe(true);
   const record = status.location!.worktree!;
   expect(record.targetBranch).toBe("main");
+  expect(record.branchName).toBe("");
+  expect(record.checkoutBranch).toBe("");
+  expect(await git(record.worktreePath, "branch", "--show-current")).toBe("");
+  expect(await git(f.repo, "branch", "--list", "mori/*")).toBe("");
   expect(await fs.readFile(path.join(record.worktreePath, "file.txt"), "utf8")).toBe("base\n");
   expect(await fs.exists(path.join(record.worktreePath, "untracked.txt"))).toBe(false);
   expect(await git(record.worktreePath, "rev-parse", "HEAD")).toBe(record.baseCommit);
@@ -141,7 +158,7 @@ test("opening a repository subdirectory uses the centralized worktree root", asy
 
 test("normal merge is proven against pinned target branch and cleanup keeps conversation", async () => {
   const f = await fixture();
-  const created = await f.service.create(f.thread.id);
+  const created = await legacyCheckout(f);
   const record = created.location!.worktree!;
   await commitEdit(record.worktreePath);
   expect((await f.service.status(f.thread.id)).merged).toBe("unmerged");
@@ -167,7 +184,7 @@ test("normal merge is proven against pinned target branch and cleanup keeps conv
 
 test("unproven diverged squash requires explicit confirmation; new branch commits revoke it", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await commitEdit(record.worktreePath);
   await git(f.repo, "merge", "--squash", record.branchName);
   await fs.writeFile(path.join(f.repo, "change.txt"), "changed + follow-up edit on main\n");
@@ -220,7 +237,7 @@ test("tracked, untracked and ignored files block cleanup without staging or chan
 
 test("ignored files block cleanup even after the branch is merged", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await fs.writeFile(path.join(record.worktreePath, ".gitignore"), "node_modules/\n");
   await fs.mkdir(path.join(record.worktreePath, "node_modules", "dependency"), { recursive: true });
   await fs.writeFile(path.join(record.worktreePath, "node_modules", "dependency", "index.js"), "module\n");
@@ -237,7 +254,7 @@ test("ignored files block cleanup even after the branch is merged", async () => 
 
 test("Agent removal requires explicit location choice, can reattach unmerged branch, then create another generation", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await commitEdit(record.worktreePath);
   await git(f.repo, "worktree", "remove", record.worktreePath);
   const missing = await f.service.status(f.thread.id);
@@ -353,7 +370,7 @@ test("missing directory with matching Git registration can reattach without prun
 
 test("missing branch cannot be treated as cleanable or merged", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await git(f.repo, "worktree", "remove", record.worktreePath);
   await git(f.repo, "branch", "-D", record.branchName);
   const status = await f.service.status(f.thread.id);
@@ -366,7 +383,7 @@ test("missing branch cannot be treated as cleanable or merged", async () => {
 
 test("cleanup command failure preserves exact record, branch, files and diagnostic", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   const failing = new ThreadWorktreeService(f.store, {
     run: (args, cwd, options) =>
       args[1] === "worktree" && args[2] === "remove"
@@ -414,7 +431,7 @@ test("global registry retains the latest chat title and allows cleanup after cha
 
 test("deleted chat worktrees retain unmerged commits, require exact confirmation, and reject stale cleanup", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await commitEdit(record.worktreePath);
   await git(f.repo, "merge", "--squash", record.branchName);
   await fs.writeFile(path.join(f.repo, "change.txt"), "changed + follow-up edit on main\n");
@@ -436,7 +453,7 @@ test("deleted chat worktrees retain unmerged commits, require exact confirmation
 
 test("global cleanup of an older generation does not change the current chat worktree", async () => {
   const f = await fixture();
-  const first = (await f.service.create(f.thread.id)).location!.worktree!;
+  const first = (await legacyCheckout(f)).location!.worktree!;
   await commitEdit(first.worktreePath);
   await fs.rm(first.worktreePath, { recursive: true });
   await f.service.status(f.thread.id);
@@ -531,7 +548,7 @@ test("unavailable worktrees and mismatched projects cannot silently become direc
 
 test("switching branches preserves Git identity and cleanup deletes only Mori's owned branch", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await git(record.worktreePath, "checkout", "-b", "user-feature");
   await commitEdit(record.worktreePath);
   await git(f.repo, "merge", "--no-ff", "user-feature", "-m", "merge feature");
@@ -546,7 +563,7 @@ test("switching branches preserves Git identity and cleanup deletes only Mori's 
 
 test("restoring a shared worktree reactivates every linked chat", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   const second = { ...f.thread, id: "thr_shared" };
   f.store.saveThread(second);
   await f.service.attach(second.id, record.id);
@@ -562,7 +579,7 @@ test("restoring a shared worktree reactivates every linked chat", async () => {
 
 test("stale records can be forgotten only after their directory, registration and branches are gone", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await expect(f.service.forgetManaged({ threadId: f.thread.id, worktreeId: record.id })).rejects.toThrow("不能移除");
   await git(f.repo, "worktree", "remove", record.worktreePath);
   await expect(f.service.forgetManaged({ threadId: f.thread.id, worktreeId: record.id })).rejects.toThrow("不能移除");
@@ -597,7 +614,7 @@ test("draft worktree binding survives reopen, empty text and legacy saves until 
 
 test("recreating a registered checkout at the same path cannot inherit its former identity", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await git(f.repo, "worktree", "remove", record.worktreePath);
   await git(f.repo, "worktree", "add", record.worktreePath, record.branchName);
   const status = await f.service.status(f.thread.id);
@@ -608,7 +625,7 @@ test("recreating a registered checkout at the same path cannot inherit its forme
 
 test("a switched checkout cannot discard unmerged commits on the Mori-owned branch", async () => {
   const f = await fixture();
-  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f)).location!.worktree!;
   await commitEdit(record.worktreePath);
   await git(record.worktreePath, "checkout", "-b", "already-merged", "main");
   const status = await f.service.status(f.thread.id);
@@ -661,7 +678,7 @@ test("only actual project node_modules pass; manual recheck sees the last ignore
 test("force requires a fresh complete review, retains a detached commit and preserves local files in Trash", async () => {
   const f = await fixture();
   const { service, trashed } = fixtureTrash(f);
-  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f, service)).location!.worktree!;
   const wt = record.worktreePath;
   await git(wt, "checkout", "--detach");
   await commitEdit(wt, "detached.txt");
@@ -726,7 +743,7 @@ test("a directory symlink named node_modules remains a protected ignored entry",
 test("a worktree that becomes normally deletable rejects an old force review", async () => {
   const f = await fixture();
   const { service, trashed } = fixtureTrash(f);
-  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const record = (await legacyCheckout(f, service)).location!.worktree!;
   await commitEdit(record.worktreePath, "merged-later.txt");
   const request = { threadId: f.thread.id, worktreeId: record.id };
   const review = await service.prepareManagedForceDelete(request);
@@ -907,7 +924,7 @@ async function listGitLooseObjects(repo: string): Promise<string[]> {
 
 test("squash merge is recognized as content-merged without writing to .git/objects and enables clean removal", async () => {
   const f = await fixture();
-  const created = await f.service.create(f.thread.id);
+  const created = await legacyCheckout(f);
   const record = created.location!.worktree!;
 
   await fs.writeFile(path.join(record.worktreePath, "feature.txt"), "hello world\n");
@@ -958,7 +975,7 @@ test("content merge check is byte-exact and never misclassifies whitespace-only 
 
 test("missing worktree with unmerged Mori branch exposes canDiscardMissing and cleans registration + branch safely", async () => {
   const f = await fixture();
-  const created = await f.service.create(f.thread.id);
+  const created = await legacyCheckout(f);
   const record = created.location!.worktree!;
   await commitEdit(record.worktreePath, "unmerged.txt");
 
@@ -981,4 +998,271 @@ test("missing worktree with unmerged Mori branch exposes canDiscardMissing and c
   expect(await runner.run(["git", "rev-parse", "--verify", `refs/heads/${record.branchName}`], f.repo)).toMatchObject({
     exitCode: 128,
   });
+});
+
+test("archive survives restart and restores staged, unstaged and untracked work without merging", async () => {
+  const f = await fixture();
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await legacyCheckout(f, service)).location!.worktree!;
+  const wt = record.worktreePath;
+  await commitEdit(wt);
+  await fs.writeFile(path.join(wt, "file.txt"), "staged");
+  await git(wt, "add", "file.txt");
+  await fs.writeFile(path.join(wt, "file.txt"), "unstaged");
+  await fs.unlink(path.join(wt, "change.txt"));
+  await fs.writeFile(path.join(wt, "new file-测试"), Buffer.from([0, 1, 255]));
+  const before = await git(wt, "status", "--porcelain=v1", "-z");
+  const head = await git(wt, "rev-parse", "HEAD");
+  const request = { threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: head };
+  const archived = await service.archiveManaged(request);
+  expect(archived.canRestore).toBe(true);
+  expect(archived.location?.mode).toBe("needs_choice");
+  expect(await fs.exists(wt)).toBe(false);
+  expect(await git(f.repo, "rev-parse", record.branchName)).toBe(head);
+  expect(await git(f.repo, "rev-parse", "HEAD")).toBe(record.baseCommit);
+  await fs.rm(trashed, { recursive: true });
+  const { store } = await openStore(f.dbPath);
+  const restarted = new ThreadWorktreeService(store, runner, f.worktreeOptions);
+  const snapshot = (await restarted.listManaged())[0]!.record.snapshot!;
+  expect(await git(f.repo, "rev-parse", snapshot.ref)).toBe(snapshot.commit);
+  const restored = await restarted.restoreManaged({ ...request, expectedSnapshot: snapshot.commit });
+  expect(restored.location?.mode).toBe("isolated");
+  expect((await restarted.resolve(f.thread.id)).cwd).toBe(wt);
+  expect(await git(wt, "status", "--porcelain=v1", "-z")).toBe(before);
+  expect(await git(wt, "show", ":file.txt")).toBe("staged");
+  expect(await fs.readFile(path.join(wt, "file.txt"), "utf8")).toBe("unstaged");
+  expect(await fs.readFile(path.join(wt, "new file-测试"))).toEqual(Buffer.from([0, 1, 255]));
+  expect(await git(wt, "branch", "--show-current")).toBe(record.branchName);
+});
+
+test("artifact cleanup only removes verified output and preserves dirty and ignored user files", async () => {
+  const f = await fixture();
+  for (const name of ["package.json", "bun.lock", "pubspec.yaml"]) await fs.writeFile(path.join(f.repo, name), "{}");
+  await fs.writeFile(path.join(f.repo, ".gitignore"), "node_modules/\ndist/\nbuild/\n.dart_tool/\n.env\n*.tsbuildinfo\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "artifacts");
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  for (const dir of ["node_modules", "dist", "build", ".dart_tool", "unknown/dist"]) {
+    await fs.mkdir(path.join(wt, dir), { recursive: true });
+    await fs.writeFile(path.join(wt, dir, "generated"), "test");
+  }
+  for (const file of [".env", "build/.env", "tsconfig.tsbuildinfo", "draft"]) await fs.writeFile(path.join(wt, file), "test");
+  const status = await service.status(f.thread.id);
+  expect(status.canCleanArtifacts).toBe(true);
+  expect(status.canArchive).toBe(false);
+  expect(status.buildOutputs).toEqual([".dart_tool/", "dist/", "tsconfig.tsbuildinfo"]);
+  const request = { threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: record.baseCommit };
+  await expect(service.archiveManaged(request)).rejects.toThrow("无法归档");
+  await expect(service.cleanManagedArtifacts({ ...request, expectedArtifacts: ["../"] })).rejects.toThrow("变化");
+  const next = await service.cleanManagedArtifacts({ ...request, expectedArtifacts: [...status.dependencyDirs!, ...status.buildOutputs!] });
+  expect(next.canCleanArtifacts).toBe(false);
+  expect(await fs.exists(path.join(trashed, "node_modules/generated"))).toBe(true);
+  for (const file of [".env", "build/.env", "draft", "unknown/dist/generated"])
+    expect(await fs.readFile(path.join(wt, file), "utf8")).toBe("test");
+});
+
+test("archive protects shared, busy, locked and stale worktrees and rolls back a Trash failure", async () => {
+  const f = await fixture();
+  const { service } = fixtureTrash(f, async () => { throw new Error("trash refused"); });
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const request = { threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: record.baseCommit };
+  await fs.writeFile(path.join(record.worktreePath, "draft"), "keep");
+  await expect(service.archiveManaged({ ...request, expectedBranchCommit: "old" })).rejects.toThrow("无法归档");
+  await git(f.repo, "worktree", "lock", record.worktreePath);
+  await expect(service.archiveManaged(request)).rejects.toThrow("无法归档");
+  await git(f.repo, "worktree", "unlock", record.worktreePath);
+  await expect(service.archiveManaged(request)).rejects.toThrow("trash refused");
+  expect(f.store.getWorktree(record.id)?.state).toBe("active");
+  expect(await git(f.repo, "for-each-ref", "refs/mori/snapshots/")).toBe("");
+  f.store.saveThread({ ...f.thread, id: "other" });
+  await service.attach("other", record.id);
+  await expect(service.archiveManaged(request)).rejects.toThrow("无法归档");
+  f.store.saveThread({ ...f.store.getThread("other")!, status: "running" });
+  await expect(service.archiveManaged(request)).rejects.toThrow("结束当前运行");
+  expect(await fs.readFile(path.join(record.worktreePath, "draft"), "utf8")).toBe("keep");
+}, 15000);
+
+test("restore refuses collisions and never rewinds a branch advanced after archive", async () => {
+  const f = await fixture();
+  const { service } = fixtureTrash(f);
+  const record = (await legacyCheckout(f, service)).location!.worktree!;
+  const request = { threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: record.baseCommit };
+  await fs.writeFile(path.join(record.worktreePath, "draft"), "restore me");
+  const snapshot = (await service.archiveManaged(request)).location!.worktree!.snapshot!;
+  const restore = { ...request, expectedSnapshot: snapshot.commit };
+  await expect(service.restoreManaged({ ...restore, expectedSnapshot: "old" })).rejects.toThrow("快照已变化");
+  await fs.mkdir(record.worktreePath);
+  await expect(service.restoreManaged(restore)).rejects.toThrow("占用");
+  await fs.rmdir(record.worktreePath);
+  await commitEdit(f.repo);
+  const advanced = await git(f.repo, "rev-parse", "HEAD");
+  await git(f.repo, "update-ref", "refs/heads/" + record.branchName, advanced);
+  const result = await service.restoreManaged(restore);
+  expect(result.location?.worktree?.checkoutBranch).toBe("");
+  expect(await git(f.repo, "rev-parse", record.branchName)).toBe(advanced);
+  expect(await git(record.worktreePath, "rev-parse", "HEAD")).toBe(record.baseCommit);
+  expect(await fs.readFile(path.join(record.worktreePath, "draft"), "utf8")).toBe("restore me");
+}, 15000);
+
+test("merged builds can be cleaned, failed artifact removal restores outputs and embedded repositories stay protected", async () => {
+  const f = await fixture();
+  for (const name of ["package.json", "bun.lock"]) await fs.writeFile(path.join(f.repo, name), "{}");
+  await fs.writeFile(path.join(f.repo, ".gitignore"), "dist/\n*.tsbuildinfo\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "build settings");
+  const { service } = fixtureTrash(f, async () => { throw new Error("trash refused"); });
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const dir = path.join(record.worktreePath, "dist");
+  await fs.mkdir(dir);
+  await fs.writeFile(path.join(dir, "bundle.js"), "output");
+  const request = { threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: record.baseCommit };
+  expect((await service.status(f.thread.id)).canClean).toBe(true);
+  await expect(service.cleanManagedArtifacts({ ...request, expectedArtifacts: ["dist/"] })).rejects.toThrow("trash refused");
+  expect(await fs.readFile(path.join(dir, "bundle.js"), "utf8")).toBe("output");
+  await fs.mkdir(path.join(dir, ".git"));
+  expect((await service.status(f.thread.id)).canClean).toBe(false);
+  await fs.rmdir(path.join(dir, ".git"));
+  const retry = fixtureTrash(f);
+  await retry.service.cleanupManaged(request);
+  expect(await fs.exists(record.worktreePath)).toBe(false);
+  expect(await fs.readFile(path.join(retry.trashed, "dist/bundle.js"), "utf8")).toBe("output");
+}, 15000);
+
+test("archive excludes rebuildable outputs, keeps a detached commit and rejects a missing snapshot", async () => {
+  const f = await fixture();
+  for (const name of ["package.json", "bun.lock"]) await fs.writeFile(path.join(f.repo, name), "{}");
+  await fs.writeFile(path.join(f.repo, ".gitignore"), "dist/\nnode_modules/\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "project");
+  const { service } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  await git(wt, "checkout", "--detach");
+  await commitEdit(wt, "experiment");
+  const head = await git(wt, "rev-parse", "HEAD");
+  for (const dir of ["dist", "node_modules"]) {
+    await fs.mkdir(path.join(wt, dir));
+    await fs.writeFile(path.join(wt, dir, "output"), "generated");
+  }
+  const request = { threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: head };
+  const snapshot = (await service.archiveManaged(request)).location!.worktree!.snapshot!;
+  expect(await git(f.repo, "ls-tree", "-r", "--name-only", snapshot.ref)).not.toContain("output");
+  await git(f.repo, "update-ref", "-d", snapshot.ref, snapshot.commit);
+  const restore = { ...request, expectedSnapshot: snapshot.commit };
+  await expect(service.restoreManaged(restore)).rejects.toThrow();
+  expect(await fs.exists(wt)).toBe(false);
+  await git(f.repo, "update-ref", snapshot.ref, snapshot.commit);
+  expect((await service.restoreManaged(restore)).branchCommit).toBe(head);
+  expect(await fs.exists(path.join(wt, "node_modules"))).toBe(false);
+  expect(await fs.readFile(path.join(wt, "experiment"), "utf8")).toBe("changed\n");
+}, 15000);
+
+test("lossy Git attributes cannot silently change untracked work during archive", async () => {
+  const f = await fixture();
+  const { service } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  await fs.writeFile(path.join(wt, ".gitattributes"), "*.txt text eol=lf\n");
+  await fs.writeFile(path.join(wt, "important.txt"), "one\r\ntwo\r\n");
+  await expect(service.archiveManaged({
+    threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: record.baseCommit,
+  })).rejects.toThrow("无法原样恢复");
+  expect(await fs.readFile(path.join(wt, "important.txt"), "utf8")).toBe("one\r\ntwo\r\n");
+  expect(await git(f.repo, "for-each-ref", "refs/mori/snapshots/")).toBe("");
+});
+
+test("creating a branch on demand keeps detached commits, unstaged changes and the user's branch after cleanup", async () => {
+  const f = await fixture();
+  const { worktreePath: wt, location } = await f.service.create(f.thread.id);
+  await commitEdit(wt);
+  const head = await git(wt, "rev-parse", "HEAD");
+  const request = { threadId: f.thread.id, worktreeId: location!.worktree!.id, expectedBranchCommit: head };
+  await fs.writeFile(path.join(wt, "file.txt"), "pending");
+  await expect(f.service.createBranch({ ...request, expectedBranchCommit: "stale" }, "topic")).rejects.toThrow("变化");
+  await expect(f.service.createBranch(request, "main")).rejects.toThrow();
+  const next = await f.service.createBranch(request, "feature/topic");
+  expect(next.location?.worktree?.checkoutBranch).toBe("feature/topic");
+  expect(next.location?.worktree?.branchName).toBe("");
+  expect(await git(wt, "rev-parse", "HEAD")).toBe(head);
+  expect(next.changedFiles).toEqual(["file.txt"]);
+  await git(wt, "restore", "file.txt");
+  await git(f.repo, "merge", "--ff-only", "feature/topic");
+  await f.service.cleanupManaged(request);
+  expect(await git(f.repo, "rev-parse", "feature/topic")).toBe(head);
+}, 15000);
+
+test("pinning after the Git move rolls back automatic archive, then unpinning creates a recoverable snapshot", async () => {
+  const f = await fixture();
+  const settings = new WorktreeSettingsStore(f.db, f.worktreeOptions.rootPath());
+  settings.initialize();
+  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  const trash = path.join(f.root, "trash");
+  const local = path.join(wt, "uncommitted.txt");
+  await fs.writeFile(local, "local work");
+  let pinDuringMove = true;
+  const service = new ThreadWorktreeService(f.store, runner, {
+    ...f.worktreeOptions,
+    trashItem: src => fs.rename(src, trash),
+    assertIdle: async () => {
+      if (pinDuringMove && !await fs.exists(wt)) settings.setThreadFlag(f.thread.id, "pinned", true);
+    },
+  });
+  const retention = new WorktreeRetention({
+    settings: () => settings.get(), sidebar: () => settings.sidebar(),
+    records: () => f.store.listWorktreesForRetention(),
+    archive: async (item, guard) => {
+      await service.archiveManaged({ threadId: item.threadId, worktreeId: item.id }, guard);
+    },
+  });
+  settings.migrateSidebar([f.thread.id]);
+  settings.setThreadFlag(f.thread.id, "archived", true);
+  await retention.request();
+  expect(retention.failures.size).toBe(0);
+  expect(await fs.exists(wt)).toBe(true);
+  settings.setThreadFlag(f.thread.id, "pinned", false);
+  const draft = "landing:" + f.repo;
+  f.store.saveComposerDraft(draft, "", [], undefined, record.id);
+  await retention.request();
+  expect(retention.failures.size).toBe(0);
+  expect(settings.sidebar()?.pinned).toEqual([]);
+  expect(f.store.listWorktreesForRetention()).toEqual([]);
+  f.store.deleteComposerDraft(draft);
+  await retention.request();
+  expect(retention.failures.get(record.id)).toContain("保留条件已变化");
+  expect(await fs.readFile(local, "utf8")).toBe("local work");
+  expect(await git(f.repo, "for-each-ref", "refs/mori/snapshots")).toBe("");
+  expect(f.store.getWorktree(record.id)?.state).toBe("active");
+  expect(await fs.exists(trash)).toBe(false);
+
+  pinDuringMove = false;
+  settings.setThreadFlag(f.thread.id, "pinned", false);
+  await retention.request();
+  expect([...retention.failures.values()]).toEqual([]);
+  expect(await fs.exists(wt)).toBe(false);
+  const archived = f.store.getThread(f.thread.id)!;
+  expect(archived.title).toBe(f.thread.title);
+  expect(archived.workLocation?.mode).toBe("needs_choice");
+  expect((await service.status(f.thread.id)).canRestore).toBe(true);
+  const snapshot = f.store.getWorktree(record.id)!.snapshot!;
+  await service.restoreManaged({ threadId: f.thread.id, worktreeId: record.id, expectedSnapshot: snapshot.commit });
+  settings.setThreadFlag(f.thread.id, "archived", false);
+  f.store.markThreadReopened(f.thread.id);
+  await retention.request();
+  expect(await fs.readFile(local, "utf8")).toBe("local work");
+  expect(await git(wt, "branch", "--show-current")).toBe("");
+}, 20000);
+
+test("review scope includes detached commits and local files when the project branch advances", async () => {
+  const f = await fixture();
+  const { worktreePath } = await f.service.create(f.thread.id);
+  const { worktreePlan } = await f.service.resolve(f.thread.id);
+  await commitEdit(worktreePath, "detached.txt");
+  await commitEdit(f.repo, "only-in-project.txt");
+  await fs.writeFile(path.join(worktreePath, "untracked.txt"), "pending");
+  const review = new GitWorktreeService(runner);
+  expect((await review.changedFiles(worktreePlan)).sort()).toEqual(["detached.txt", "untracked.txt"]);
+  expect(await git(worktreePath, "status", "--porcelain")).toBe("?? untracked.txt");
 });

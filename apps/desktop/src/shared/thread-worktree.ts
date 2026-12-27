@@ -1,13 +1,25 @@
 export type ThreadDevelopmentMode = "direct" | "isolated";
-export type ThreadWorktreeLifecycle = "creating" | "active" | "missing" | "removed" | "error";
+export type ThreadWorktreeLifecycle = "creating" | "active" | "archived" | "missing" | "removed" | "error";
+
+export interface WorktreeSnapshot {
+  ref: string;
+  commit: string;
+  head: string;
+  indexTree: string;
+  workTree: string;
+  createdAt: string;
+}
 
 export interface ThreadWorktreeRecord {
+  snapshot?: WorktreeSnapshot;
   id: string;
   threadId: string;
   workspacePath: string;
   repositoryPath: string;
   worktreePath: string;
+  /** Only legacy automatically created branches belong to Mori. Empty for new checkouts. */
   branchName: string;
+  lastUsedAt?: string;
   targetBranch: string;
   baseCommit: string;
   state: ThreadWorktreeLifecycle;
@@ -42,6 +54,11 @@ export interface ThreadWorktreeStatus {
   ignoredFiles?: string[];
   protectedIgnoredFiles?: string[];
   dependencyDirs?: string[];
+  buildOutputs?: string[];
+  canArchive?: boolean;
+  canRestore?: boolean;
+  canCleanArtifacts?: boolean;
+  shared?: boolean;
   canForceDelete?: boolean;
   location?: ThreadWorkLocation;
   branchExists?: boolean;
@@ -64,6 +81,9 @@ export interface ThreadWorktreeActionRequest {
   expectedBranchCommit?: string;
   expectedTargetCommit?: string;
   expectedForceReview?: string;
+  expectedSnapshot?: string;
+  expectedArtifacts?: string[];
+  bulk?: boolean;
 }
 
 export interface ManagedWorktreeForceReview {
@@ -87,18 +107,37 @@ export interface ThreadWorkLocationRequest {
   worktreeId?: string;
 }
 
+export const defaultWorktreeKeepCount = 15;
+
+export interface ThreadSidebarState {
+  pinned: string[];
+  archived: string[];
+}
+
+export interface SidebarUpdate {
+  state: ThreadSidebarState;
+  changedThreadId?: string;
+  location?: ThreadWorkLocation;
+}
+
 export interface WorktreeSettings {
+  autoCleanup?: boolean;
+  keepCount?: number;
   /** Empty selects the platform-specific Mori data directory. */
   rootPath: string;
 }
 
 export interface WorktreeSettingsSnapshot extends WorktreeSettings {
+  autoCleanup: boolean;
+  keepCount: number;
   defaultRootPath: string;
 }
 
 export interface ManagedWorktree extends ThreadWorktreeStatus {
   record: ThreadWorktreeRecord;
   threadTitle: string;
+  pinned?: boolean;
+  autoCleanupError?: string;
   threadExists: boolean;
   attached: boolean;
   busy: boolean;

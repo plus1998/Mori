@@ -12,7 +12,7 @@ import "./feed-history-scroll.css";
 import { appendFeedEffect } from "./feed-effect-buffer";
 import { WORKSPACE_FILE_DRAG_MIME, readWorkspaceFileDrag } from "./workspace-file-drag";
 import { ThreadWorktreeControl } from "./ThreadWorktreeControl";
-import type { ThreadDevelopmentMode, ThreadWorkLocation, ThreadWorktreeRecord } from "../shared/thread-worktree";
+import type { ThreadDevelopmentMode, ThreadWorkLocation, ThreadWorktreeRecord, ThreadSidebarState } from "../shared/thread-worktree";
 import { formatAccelerator } from "../shared/keyboard-shortcuts";
 import { useKeyboardShortcuts, shortcutMatches } from "./keyboard-shortcuts";
 import { MoriAssistantAvatar } from "./MoriAvatar";
@@ -1843,6 +1843,7 @@ function App() {
   );
   const [hiddenProjectPaths, setHiddenProjectPaths] = useState<Set<string>>(() => new Set());
   const [pinnedProjectPaths, setPinnedProjectPaths] = useState<Set<string>>(() => new Set());
+  const [archivedThreadIds, setArchivedThreadIds] = useState<Set<string>>(() => new Set());
   const [pinnedThreadIds, setPinnedThreadIds] = useState<Set<string>>(() => new Set());
   const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
   const sidebarAttentionDismissals = useSidebarAttentionDismissals();
@@ -4223,17 +4224,32 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(pinnedThreadsStorageKey);
-    if (!saved) return;
-    try {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
-        setPinnedThreadIds(new Set(parsed));
+    const api = window.eco;
+    if (!api) return;
+    let disposed = false;
+    const apply = (state: ThreadSidebarState) => {
+      setPinnedThreadIds(new Set(state.pinned));
+      setArchivedThreadIds(new Set(state.archived));
+    };
+    const unsubscribe = api.onThreadSidebarChanged(({ state, changedThreadId, location }) => {
+      apply(state);
+      if (changedThreadId && location) {
+        setThreads(current => current.map(thread => thread.id === changedThreadId &&
+          thread.workLocation?.worktree?.id === location.worktree?.id ? { ...thread, workLocation: location } : thread));
       }
-    } catch {
+    });
+    void (async () => {
+      const saved = window.localStorage.getItem(pinnedThreadsStorageKey);
+      const pins = saved === null ? [] : JSON.parse(saved);
+      if (!Array.isArray(pins) || !pins.every(id => typeof id === "string"))
+        throw new Error(t("worktrees.invalidPins"));
+      const state = await api.initializeThreadSidebar(pins);
+      if (disposed) return;
+      apply(state);
       window.localStorage.removeItem(pinnedThreadsStorageKey);
-    }
-  }, []);
+    })().catch(error => { if (!disposed) setError(errorMessage(error)); });
+    return () => { disposed = true; unsubscribe(); };
+  }, [t]);
 
   useEffect(() => {
     const saved = window.localStorage.getItem(unreadThreadsStorageKey);
@@ -4393,9 +4409,12 @@ function App() {
     projectOrderInitializedRef.current = true;
   }, [mergedProjects]);
 
+  const archivedThreads = useMemo(() => threads.filter(thread => archivedThreadIds.has(thread.id)),
+    [threads, archivedThreadIds]);
   const threadsByProject = useMemo(() => {
     const grouped = new Map<string, ThreadSummary[]>();
     for (const thread of threads) {
+      if (archivedThreadIds.has(thread.id)) continue;
       const projectPathKey = normalizeProjectPath(thread.workspacePath);
       const bucket = grouped.get(projectPathKey) ?? [];
       bucket.push(thread);
@@ -4405,7 +4424,7 @@ function App() {
       grouped.set(path, sortThreadsForSidebar(projectThreads, pinnedThreadIds));
     }
     return grouped;
-  }, [pinnedThreadIds, threads]);
+  }, [pinnedThreadIds, archivedThreadIds, threads]);
 
   useRevealSelectedThread(
     selectedThreadId,
@@ -13522,28 +13541,17 @@ function App() {
     });
   }
 
-  function pinThread(threadId: string) {
-    setPinnedThreadIds((current) => {
-      if (current.has(threadId)) {
-        return current;
-      }
-      const next = new Set(current);
-      next.add(threadId);
-      window.localStorage.setItem(pinnedThreadsStorageKey, JSON.stringify([...next]));
-      return next;
-    });
+  async function setThreadArchived(thread: ThreadSummary, archived: boolean) {
+    if (!window.eco) return;
+    try {
+      await window.eco.setThreadSidebarFlag(thread.id, "archived", archived);
+      if (!archived) selectSearchThread(thread);
+      else if (thread.id === selectedThreadIdRef.current) switchProject(thread.workspacePath);
+    } catch (caught) { setError(errorMessage(caught)); }
   }
 
-  function unpinThread(threadId: string) {
-    setPinnedThreadIds((current) => {
-      if (!current.has(threadId)) {
-        return current;
-      }
-      const next = new Set(current);
-      next.delete(threadId);
-      window.localStorage.setItem(pinnedThreadsStorageKey, JSON.stringify([...next]));
-      return next;
-    });
+  function setThreadPinned(threadId: string, pinned: boolean) {
+    void window.eco?.setThreadSidebarFlag(threadId, "pinned", pinned).catch(caught => setError(errorMessage(caught)));
   }
 
   function removeProject(projectPath: string) {
@@ -13761,7 +13769,6 @@ function App() {
         }
         const next = new Set(current);
         next.delete(thread.id);
-        window.localStorage.setItem(pinnedThreadsStorageKey, JSON.stringify([...next]));
         return next;
       });
     } catch (caught) {
@@ -16732,8 +16739,10 @@ function App() {
                 onResetProjectName={(path) => setCustomProjectName(path, undefined)}
                 onOpenTerminalSettings={(path, name) => setTerminalSettingsProject({ path, name })}
                 customProjectNames={customProjectNames}
-                onPinThread={pinThread}
-                onUnpinThread={unpinThread}
+                onPinThread={id => setThreadPinned(id, true)}
+                onUnpinThread={id => setThreadPinned(id, false)}
+                archivedThreads={archivedThreads}
+                onArchiveThread={(thread, archived) => void setThreadArchived(thread, archived)}
                 deletingThreadId={deletingThreadId}
                 onDeleteThread={(thread) => void deleteThread(thread)}
                 pendingBashApprovalThreadIds={pendingBashApprovalThreadIds}

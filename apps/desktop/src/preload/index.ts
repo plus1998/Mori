@@ -2399,6 +2399,20 @@ const api = {
   getWorktreeStatus(threadId: string): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeGetStatus, threadId);
   },
+  initializeThreadSidebar(pinned: string[]): Promise<import("../shared/thread-worktree").ThreadSidebarState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.threadSidebarInitialize, pinned);
+  },
+  setThreadSidebarFlag(threadId: string, key: "pinned" | "archived", enabled: boolean): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.threadSidebarSet, { threadId, key, enabled });
+  },
+  onThreadSidebarChanged(callback: (update: import("../shared/thread-worktree").SidebarUpdate) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, update: import("../shared/thread-worktree").SidebarUpdate) => callback(update);
+    ipcRenderer.on(IPC_CHANNELS.threadSidebarChanged, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.threadSidebarChanged, listener);
+  },
+  createManagedWorktreeBranch(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest, branch: string): Promise<WorktreeStatusResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeBranchCreate, { ...request, branch });
+  },
   getWorktreeSettings(): Promise<import("../shared/thread-worktree").WorktreeSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeSettingsGet);
   },
@@ -2419,6 +2433,15 @@ const api = {
   },
   forceDeleteManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedForceDelete, request);
+  },
+  archiveManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedArchive, request);
+  },
+  restoreManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedRestore, request);
+  },
+  cleanManagedWorktreeArtifacts(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedCleanArtifacts, request);
   },
   cleanupManagedWorktree(request: import("../shared/thread-worktree").ThreadWorktreeActionRequest): Promise<WorktreeStatusResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.worktreeManagedCleanup, request);

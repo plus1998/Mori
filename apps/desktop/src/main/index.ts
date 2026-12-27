@@ -46,7 +46,8 @@ import { resolveCandidateModelRequestRoute, resolveCandidateModelRequestRouteWit
 import { buildThreadWorkLocationPrompt } from "./thread-work-location-context";
 import { ThreadWorktreeService } from "./thread-worktree-service";
 import { createWorktreeSettingsStore, type WorktreeSettingsStore } from "./worktree-settings-store";
-import type { ThreadWorktreeActionRequest, ThreadWorkLocationRequest } from "../shared/thread-worktree";
+import { WorktreeRetention } from "./worktree-retention";
+import type { ThreadWorktreeActionRequest, ThreadWorkLocationRequest, SidebarUpdate } from "../shared/thread-worktree";
 import { APP_MENU_COMMANDS } from "../shared/ipc";
 import { KeyboardShortcutsStore } from "./keyboard-shortcuts-store";
 import { checkGlobalShortcutConflicts } from "./global-shortcut-binding";
@@ -1806,6 +1807,46 @@ const threadWorktrees = new ThreadWorktreeService({
   assertIdle: (worktreeId) => assertWorktreeIdle(worktreeId),
 });
 let worktreeSettingsStore: WorktreeSettingsStore;
+function broadcastThreadSidebar(update: SidebarUpdate) {
+  for (const window of BrowserWindow.getAllWindows())
+    sendToLiveRenderer(window, IPC_CHANNELS.threadSidebarChanged, update);
+}
+function forgetDeletedThreadFlags(threadId: string) {
+  const state = worktreeSettingsStore?.forgetThread(threadId);
+  if (state) broadcastThreadSidebar({ state });
+}
+function unarchiveWorktreeThread(threadId: string) {
+  if (!worktreeSettingsStore.sidebar()?.archived.includes(threadId)) return;
+  const state = worktreeSettingsStore.setThreadFlag(threadId, "archived", false);
+  broadcastThreadSidebar({ state });
+}
+const worktreeRetention = new WorktreeRetention({
+  settings: () => worktreeSettingsStore.get(),
+  sidebar: () => worktreeSettingsStore.sidebar(),
+  records: () => conversationStore.listWorktreesForRetention(),
+  onChanged: () => {
+    const state = worktreeSettingsStore.sidebar();
+    if (state) broadcastThreadSidebar({ state });
+  },
+  archive: (record, assertEligible) => withThreadWorkLocationMutation(record.threadId, async () => {
+    try {
+      const result = await threadWorktrees.archiveManaged({ threadId: record.threadId, worktreeId: record.id }, assertEligible);
+      const thread = conversationStore.getThread(record.threadId);
+      if (thread?.workLocation?.worktree?.id === record.id && thread.workLocation.mode === "needs_choice" && result.location)
+        broadcastThreadSidebar({ state: worktreeSettingsStore.sidebar()!, changedThreadId: record.threadId, location: result.location });
+    } finally {
+      await resetCleanedWorktreeRuntimes(record.id);
+    }
+  }),
+});
+let retentionTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleWorktreeRetention() {
+  if (retentionTimer) return;
+  retentionTimer = setTimeout(() => {
+    retentionTimer = undefined;
+    void worktreeRetention.request().catch(error => console.error("[worktree-retention]", error));
+  }, 500);
+}
 let currentWorkspace: WorkspaceInfo | undefined;
 let providerStore: ProviderStore;
 let mediaCatalog: MediaCandidateCatalog;
@@ -3414,6 +3455,7 @@ app
         // The receipt is completed here, unlike archive or pending delete.
         // Only the private, conversation-owned subtree can be cleaned.
         finishLocalCodexDeletion(threadId);
+        forgetDeletedThreadFlags(threadId);
         clearThreadRuntimeMemory(threadId);
         if (!options?.deferPostDeleteHousekeeping) {
           // Coalesce prompt-image CAS GC so rapid or bulk deletions never pile up
@@ -5018,8 +5060,8 @@ app
               memberId: prepared.member.id,
               memberName: prepared.member.name,
               ...(worktree?.worktreePath ? { worktreePath: worktree.worktreePath } : {}),
-              ...(worktree?.checkoutBranch || worktree?.branchName
-                ? { branchName: worktree.checkoutBranch || worktree.branchName }
+              ...((worktree?.checkoutBranch ?? worktree?.branchName)
+                ? { branchName: worktree.checkoutBranch ?? worktree.branchName }
                 : {}),
             };
           } catch (error) {
@@ -5099,8 +5141,8 @@ app
           ...(startedMessageId ? { startedMessageId } : {}),
           updatedAt: created.thread.updatedAt,
           ...(worktree?.worktreePath ? { worktreePath: worktree.worktreePath } : {}),
-          ...(worktree?.checkoutBranch || worktree?.branchName
-            ? { branchName: worktree.checkoutBranch || worktree.branchName }
+          ...((worktree?.checkoutBranch ?? worktree?.branchName)
+            ? { branchName: worktree.checkoutBranch ?? worktree.branchName }
             : {}),
         };
       },
@@ -16500,6 +16542,7 @@ async function registerIpcHandlers(): Promise<void> {
                 new ProjectSubagentSettingsStore(db).deleteScheduledDraftLaunch(threadId);
               });
               finishLocalCodexDeletion(threadId);
+              forgetDeletedThreadFlags(threadId);
               schedulingService?.threadDeleted(threadId);
               clearThreadRuntimeMemory(threadId);
               emitThreadEvent(
@@ -16765,13 +16808,55 @@ async function registerIpcHandlers(): Promise<void> {
   });
 
   registerDesktopCommand(IPC_CHANNELS.worktreeSettingsGet, async () => worktreeSettingsStore.get());
-  registerDesktopCommand(IPC_CHANNELS.worktreeSettingsSave, async (payload: unknown) => worktreeSettingsStore.save(payload));
+  registerDesktopCommand(IPC_CHANNELS.worktreeSettingsSave, async (payload: unknown) => {
+    const settings = await worktreeSettingsStore.save(payload);
+    scheduleWorktreeRetention();
+    return settings;
+  });
+  registerDesktopCommand(IPC_CHANNELS.threadSidebarInitialize, async (pinned: unknown) => {
+    if (!Array.isArray(pinned) || !pinned.every(id => typeof id === "string")) throw new Error("置顶记录无效。");
+    const state = worktreeSettingsStore.migrateSidebar(pinned);
+    scheduleWorktreeRetention();
+    return state;
+  });
+  registerDesktopCommand(IPC_CHANNELS.threadSidebarSet, async (payload: unknown) => {
+    if (!isRecord(payload) || (payload.key !== "pinned" && payload.key !== "archived") ||
+        typeof payload.enabled !== "boolean" || typeof payload.threadId !== "string" ||
+        !conversationStore.getProjectThread(payload.threadId)) throw new Error("对话不存在或设置无效。");
+    if (payload.key === "archived" && payload.enabled) assertThreadWorkLocationIdle(payload.threadId);
+    const state = worktreeSettingsStore.setThreadFlag(payload.threadId, payload.key, payload.enabled);
+    if (payload.key === "archived" && !payload.enabled) conversationStore.markThreadReopened(payload.threadId);
+    broadcastThreadSidebar({ state });
+    scheduleWorktreeRetention();
+  });
+  // Revisit previously busy candidates even if no more worktrees are created.
+  const retentionInterval = setInterval(scheduleWorktreeRetention, 5 * 60_000);
+  retentionInterval.unref();
+  app.once("will-quit", () => {
+    clearInterval(retentionInterval);
+    clearTimeout(retentionTimer);
+    worktreeRetention.stop();
+  });
+  registerDesktopCommand(IPC_CHANNELS.worktreeBranchCreate, async (payload: unknown) => {
+    const request = parseWorktreeActionRequest(payload);
+    if (!isRecord(payload) || typeof payload.branch !== "string") throw new Error("缺少分支名称。");
+    const branch = payload.branch;
+    return withThreadWorkLocationMutation(request.threadId, async () => {
+      const status = await threadWorktrees.createBranch(request, branch);
+      scheduleWorkspaceGitStatusPublish(status.worktreePath);
+      return status;
+    });
+  });
   registerDesktopCommand(IPC_CHANNELS.worktreeManagedList, async () => {
     const items = await threadWorktrees.listManaged();
     const codexTerminals = items.length ? await getCodexBackgroundTerminalService().list() : [];
+    const pinned = new Set(worktreeSettingsStore.sidebar()?.pinned);
     return items.map(item => {
       const occupancy = worktreeOccupancyReasons(item.record.worktreePath, codexTerminals);
-      return { ...item, canClean: item.canClean && occupancy.length === 0,
+      const failure = worktreeRetention.failures.get(item.record.id);
+      return { ...item, pinned: pinned.has(item.record.threadId),
+        ...(failure && item.exists ? { autoCleanupError: failure } : {}),
+        canClean: item.canClean && occupancy.length === 0,
         blockingReasons: [...(item.blockingReasons ?? []), ...occupancy],
         busy: item.busy || occupancy.length > 0 || threadWorkLocationMutations.has(item.record.threadId) ||
           conversationStore.listWorktreeThreads(item.record.id).some(thread =>
@@ -16783,6 +16868,9 @@ async function registerIpcHandlers(): Promise<void> {
     threadWorktrees.prepareManagedForceDelete(parseWorktreeActionRequest(payload)));
   for (const [channel, action] of [
     [IPC_CHANNELS.worktreeManagedForceDelete, "force"],
+    [IPC_CHANNELS.worktreeManagedArchive, "archive"],
+    [IPC_CHANNELS.worktreeManagedRestore, "restore"],
+    [IPC_CHANNELS.worktreeManagedCleanArtifacts, "artifacts"],
     [IPC_CHANNELS.worktreeManagedCleanup, "cleanup"],
     [IPC_CHANNELS.worktreeManagedForget, "forget"],
     [IPC_CHANNELS.worktreeManagedDiscardMissing, "discard_missing"],
@@ -16793,13 +16881,21 @@ async function registerIpcHandlers(): Promise<void> {
       return withThreadWorkLocationMutation(request.threadId, async () => {
         await assertWorktreeIdle(request.worktreeId);
         try {
+          if (action === "restore") {
+            const result = await threadWorktrees.restoreManaged(request);
+            unarchiveWorktreeThread(request.threadId);
+            scheduleWorktreeRetention();
+            return result;
+          }
           return action === "force" ? await threadWorktrees.forceDeleteManaged(request)
+            : action === "archive" ? await threadWorktrees.archiveManaged(request)
+            : action === "artifacts" ? await threadWorktrees.cleanManagedArtifacts(request)
             : action === "cleanup" ? await threadWorktrees.cleanupManaged(request)
             : action === "forget" ? await threadWorktrees.forgetManaged(request)
             : action === "discard_missing" ? await threadWorktrees.discardMissingManaged(request)
             : await threadWorktrees.confirmManagedMerged(request);
         } finally {
-          if (action !== "confirm") await resetCleanedWorktreeRuntimes(request.worktreeId);
+          if (action !== "confirm" && action !== "artifacts") await resetCleanedWorktreeRuntimes(request.worktreeId);
         }
       });
     });
@@ -16837,6 +16933,8 @@ async function registerIpcHandlers(): Promise<void> {
     return withThreadWorkLocationMutation(request.threadId, async () => {
       assertThreadWorkLocationIdle(request.threadId);
       const result = await threadWorktrees.selectLocation(request);
+      if (!result.error) unarchiveWorktreeThread(request.threadId);
+      if (result.exists) scheduleWorktreeRetention();
       await resetThreadRuntimeForWorkLocation(request.threadId);
       return result;
     });
@@ -17872,6 +17970,10 @@ function parseWorktreeActionRequest(payload: unknown): ThreadWorktreeActionReque
     worktreeId: readRequiredString(payload.worktreeId, "Worktree id is required."),
     ...(typeof payload.expectedBranchCommit === "string" ? { expectedBranchCommit: payload.expectedBranchCommit } : {}),
     ...(typeof payload.expectedTargetCommit === "string" ? { expectedTargetCommit: payload.expectedTargetCommit } : {}),
+    ...(payload.bulk === true ? { bulk: true } : {}),
+    ...(typeof payload.expectedSnapshot === "string" ? { expectedSnapshot: payload.expectedSnapshot } : {}),
+    ...(Array.isArray(payload.expectedArtifacts) && payload.expectedArtifacts.every(item => typeof item === "string")
+      ? { expectedArtifacts: payload.expectedArtifacts } : {}),
     ...(typeof payload.expectedForceReview === "string" ? { expectedForceReview: payload.expectedForceReview } : {}),
   };
 }
@@ -22548,6 +22650,7 @@ async function startNewThread(
         ? await threadWorktrees.attach(thread.id, payload.managedWorktreeId)
         : await threadWorktrees.create(thread.id);
       thread.workLocation = result.location!;
+      if (result.exists) scheduleWorktreeRetention();
       if (result.location?.mode !== "isolated" || !result.exists || result.error) {
         worktreeCreationFailed = true;
         thread.status = "blocked";
@@ -24257,7 +24360,7 @@ async function dismissPendingPlan(threadId: string, message: string): Promise<vo
 function resolveWorktreePlan(workspacePath: string, threadId: string, _worktreePath?: string): WorktreePlan {
   const location = conversationStore.getThread(threadId)?.workLocation;
   if (location?.mode === "isolated" && location.worktree) return {
-    workspacePath, worktreePath: location.worktree.worktreePath, branchName: location.worktree.branchName,
+    workspacePath, worktreePath: location.worktree.worktreePath, branchName: location.worktree.checkoutBranch ?? location.worktree.branchName,
   };
   return createSessionPlan(workspacePath, threadId);
 }

@@ -1,4 +1,6 @@
 import {
+  Archive,
+  ArchiveRestore,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -78,6 +80,8 @@ interface ProjectSidebarTreeProps {
   onPinThread: (threadId: string) => void;
   onUnpinThread: (threadId: string) => void;
   deletingThreadId?: string | undefined;
+  archivedThreads?: ThreadSummary[];
+  onArchiveThread?: (thread: ThreadSummary, archived: boolean) => void;
   onDeleteThread: (thread: ThreadSummary) => void;
   pendingBashApprovalThreadIds?: ReadonlySet<string>;
   pendingPlanThreadIds?: ReadonlySet<string>;
@@ -126,6 +130,7 @@ export function ProjectSidebarTree(props: ProjectSidebarTreeProps) {
       latest.current.onOpenTerminalSettings?.(path, name),
     onPinThread: (id: string) => latest.current.onPinThread(id),
     onUnpinThread: (id: string) => latest.current.onUnpinThread(id),
+    onArchiveThread: (thread: ThreadSummary, archived: boolean) => latest.current.onArchiveThread?.(thread, archived),
     onDeleteThread: (thread: ThreadSummary) => latest.current.onDeleteThread(thread),
   }), []);
   return (
@@ -167,6 +172,8 @@ function ProjectSidebarTreeView({
   onPinThread,
   onUnpinThread,
   deletingThreadId,
+  archivedThreads,
+  onArchiveThread,
   onDeleteThread,
   pendingBashApprovalThreadIds,
   pendingPlanThreadIds,
@@ -869,6 +876,21 @@ function ProjectSidebarTreeView({
         <p className="project-tree-empty-drop">{t("projectTree.dropFolder")}</p>
       ) : null}
       {renderProjectSection(t("nav.projects"), displayProjectTree)}
+      {archivedThreads?.length ? (
+        <details className="sidebar-archived-threads">
+          <summary className="sidebar-action muted">
+            <Archive size={ICON_SIZE.sm} aria-hidden />{t("worktrees.archivedChats", { count: archivedThreads.length })}
+          </summary>
+          {archivedThreads.map(thread => (
+            <button type="button" key={thread.id} className="sidebar-action"
+              title={thread.workspacePath} aria-label={t("worktrees.unarchiveChat", { name: thread.title })}
+              onClick={() => onArchiveThread?.(thread, false)}>
+              <ArchiveRestore size={ICON_SIZE.sm} aria-hidden />
+              <span>{thread.title}</span>
+            </button>
+          ))}
+        </details>
+      ) : null}
       {threadContextMenu ? (
         <ThreadContextMenu
           thread={threadContextMenu.thread}
@@ -888,6 +910,11 @@ function ProjectSidebarTreeView({
             } else {
               onPinThread(thread.id);
             }
+          }}
+          onArchive={() => {
+            const thread = threadContextMenu.thread;
+            setThreadContextMenu(undefined);
+            onArchiveThread?.(thread, true);
           }}
           onDelete={() => {
             const thread = threadContextMenu.thread;
@@ -928,6 +955,7 @@ interface ThreadContextMenuProps {
   busy: boolean;
   onShare: () => void;
   onTogglePin: () => void;
+  onArchive: () => void;
   onDelete: () => void;
 }
 
@@ -939,6 +967,7 @@ function ThreadContextMenu({
   busy,
   onShare,
   onTogglePin,
+  onArchive,
   onDelete,
 }: ThreadContextMenuProps) {
   const { t } = useTranslation();
@@ -993,6 +1022,11 @@ function ThreadContextMenu({
       <button type="button" className="project-menu-item" role="menuitem" onClick={onTogglePin}>
         {pinned ? <PinOff size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden /> : <Pin size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />}
         <span>{pinned ? t("projectTree.unpin") : t("projectTree.pin")}</span>
+      </button>
+      <button type="button" className="project-menu-item" role="menuitem"
+        disabled={busy || thread.status === "awaiting_plan"} onClick={onArchive}>
+        <Archive size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+        <span>{t("worktrees.archiveChat")}</span>
       </button>
       <button
         type="button"

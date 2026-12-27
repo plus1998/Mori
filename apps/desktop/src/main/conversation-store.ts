@@ -3469,6 +3469,27 @@ export class ConversationStore {
       .all(worktreeId) as unknown as ThreadRow[]).map(rowToThread);
   }
 
+  listWorktreesForRetention() {
+    const rows = this.db.prepare(`SELECT w.record_json, t.updated_at, t.status
+      FROM thread_worktrees w LEFT JOIN threads t ON t.id = w.thread_id
+      WHERE json_extract(w.record_json, '$.state') = 'active'
+        AND w.id NOT IN (SELECT managed_worktree_id FROM composer_drafts WHERE managed_worktree_id IS NOT NULL)
+      ORDER BY w.rowid DESC`).all() as Array<{
+      record_json: string;
+      updated_at: string | null;
+      status: ThreadSummary["status"] | null;
+    }>;
+    return rows.map(row => ({
+      record: JSON.parse(row.record_json) as ThreadWorktreeRecord,
+      threadUpdatedAt: row.updated_at,
+      status: row.status,
+    }));
+  }
+
+  markThreadReopened(threadId: string): void {
+    this.db.prepare("UPDATE threads SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), threadId);
+  }
+
   listWorktrees(): ThreadWorktreeRecord[] {
     return (this.db.prepare(`SELECT record_json FROM thread_worktrees ORDER BY rowid DESC`).all() as
       Array<{ record_json: string }>).map(row => JSON.parse(row.record_json) as ThreadWorktreeRecord);

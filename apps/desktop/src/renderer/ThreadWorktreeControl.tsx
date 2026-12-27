@@ -63,6 +63,7 @@ export function ThreadWorktreeControl({
   const [status, setStatus] = useState<WorktreeStatusResult>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
+  const [branchName, setBranchName] = useState("");
   const [confirming, setConfirming] = useState<{ branchCommit: string; targetCommit: string }>();
   const onChangeRef = useRef(onLocationChange);
   onChangeRef.current = onLocationChange;
@@ -73,6 +74,7 @@ export function ThreadWorktreeControl({
   const recordId = thread?.workLocation?.worktree?.id;
 
   useEffect(() => {
+    setBranchName("");
     setStatus(undefined);
     setError(undefined);
     setConfirming(undefined);
@@ -105,9 +107,9 @@ export function ThreadWorktreeControl({
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
     };
-  }, [threadId, recordId, t]);
+  }, [threadId, recordId, thread?.workLocation?.worktree?.state, t]);
 
-  async function act(action: "refresh" | "confirm" | "cleanup" | "project" | "new_worktree" | "reattach") {
+  async function act(action: "branch" | "refresh" | "restore" | "confirm" | "cleanup" | "project" | "new_worktree" | "reattach") {
     if (!threadId || operationRef.current) return;
     operationRef.current = true;
     setPending(true);
@@ -117,7 +119,21 @@ export function ThreadWorktreeControl({
       if (!api) throw new Error(t("worktreeControl.apiUnavailable"));
       let next: WorktreeStatusResult;
       if (action === "refresh") next = await api.getWorktreeStatus(threadId);
-      else if (action === "confirm" || action === "cleanup") {
+      else if (action === "branch") {
+        const checkout = status?.location?.worktree;
+        if (!checkout || !status?.branchCommit || checkout.id !== recordId)
+          throw new Error(t("worktreeControl.missingRecord"));
+        next = await api.createManagedWorktreeBranch({
+          threadId: checkout.threadId, worktreeId: checkout.id, expectedBranchCommit: status.branchCommit,
+        }, branchName);
+        if (activeThreadRef.current === threadId) setBranchName("");
+      } else if (action === "restore") {
+        const archived = status?.location?.worktree;
+        if (!archived?.snapshot || archived.id !== recordId) throw new Error(t("worktreeControl.missingRecord"));
+        next = await api.restoreManagedWorktree({
+          threadId: archived.threadId, worktreeId: archived.id, expectedSnapshot: archived.snapshot.commit,
+        });
+      } else if (action === "confirm" || action === "cleanup") {
         if (!recordId) throw new Error(t("worktreeControl.missingRecord"));
         const request = {
           threadId,
@@ -271,6 +287,12 @@ export function ThreadWorktreeControl({
           {t("worktreeControl.newChatInProject")}
         </button>
       ) : null}
+      {record && isolated && status?.exists ? (
+        <div className="thread-worktree-row thread-worktree-metadata">
+          <span className="thread-worktree-field-label">{t("worktreeControl.branch")}</span>
+          <code className="thread-worktree-value">{(record.checkoutBranch ?? record.branchName) || "detached HEAD"}</code>
+        </div>
+      ) : null}
       {record && isolated && status?.merged ? (
         <div className="thread-worktree-row thread-worktree-metadata">
           <span className="thread-worktree-field-label">
@@ -325,7 +347,12 @@ export function ThreadWorktreeControl({
       ) : null}
       {choosing ? (
         <div className="thread-worktree-actions">
-          <p>{t("worktreeControl.chooseHint")}</p>
+          <p>{t(status?.canRestore ? "worktrees.restoreHint" : "worktreeControl.chooseHint")}</p>
+          {status?.canRestore ? (
+            <button type="button" disabled={locked} onClick={() => void act("restore")}>
+              {t("worktrees.restore")}
+            </button>
+          ) : null}
           <button type="button" disabled={locked || status?.exists} onClick={() => void act("project")}>
             {t("worktreeControl.continueInProject")}
           </button>
@@ -339,8 +366,26 @@ export function ThreadWorktreeControl({
           ) : null}
         </div>
       ) : null}
-      {thread && record && location?.mode !== "direct" && record.state !== "removed" ? (
+      {thread && record && location?.mode !== "direct" && record.state !== "removed" && record.state !== "archived" ? (
         <div className="thread-worktree-actions">
+          {status?.exists && record.checkoutBranch === "" && !status.error ? (
+            <fieldset className="thread-worktree-branch">
+              <legend>{t("worktreeControl.branchHere")}</legend>
+              <input value={branchName} disabled={locked} aria-label={t("worktreeControl.branchName")}
+                placeholder={t("worktreeControl.branchName")} spellCheck={false}
+                onChange={event => setBranchName(event.target.value)}
+                onKeyDown={event => {
+                  event.stopPropagation();
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    if (branchName.trim()) void act("branch");
+                  }
+                }} />
+              <button type="button" disabled={locked || !branchName.trim()} onClick={() => void act("branch")}>
+                {t("worktreeControl.createBranch")}
+              </button>
+            </fieldset>
+          ) : null}
           {status?.merged === "unmerged" && status.branchExists ? (
             <button
               type="button"

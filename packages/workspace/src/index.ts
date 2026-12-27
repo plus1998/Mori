@@ -77,6 +77,7 @@ export function evaluateFileWrite(request: FileWriteRequest): PolicyDecision {
 export interface WorktreePlan {
   workspacePath: string;
   worktreePath: string;
+  /** Empty for an isolated checkout with a detached HEAD. */
   branchName: string;
 }
 
@@ -223,8 +224,18 @@ export class GitWorktreeService {
     }
   }
 
-  /** Diff base: merge point between workspace HEAD and the isolated branch (includes commits + dirty files). */
+  /** Include both isolated commits and uncommitted changes in the review. */
   private async resolveDiffBase(plan: WorktreePlan): Promise<string> {
+    if (!plan.branchName && !isDirectWorkspacePlan(plan)) {
+      // HEAD is checkout-specific. Resolve it in the linked checkout before comparing with the project.
+      const head = await this.runner.run(["git", "rev-parse", "--verify", "HEAD^{commit}"], plan.worktreePath);
+      if (head.exitCode !== 0 || !head.stdout.trim())
+        throw new Error(formatGitCommandFailure("Failed to resolve detached worktree HEAD", head));
+      const base = await this.runner.run(["git", "merge-base", "HEAD", head.stdout.trim()], plan.workspacePath);
+      if (base.exitCode !== 0 || !base.stdout.trim())
+        throw new Error(formatGitCommandFailure("Failed to compare detached worktree with project", base));
+      return base.stdout.trim();
+    }
     const attempts: Array<{ cwd: string; args: string[] }> = [
       { cwd: plan.workspacePath, args: ["git", "merge-base", "HEAD", plan.branchName] },
       { cwd: plan.worktreePath, args: ["git", "merge-base", "HEAD", plan.branchName] },

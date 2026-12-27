@@ -25,7 +25,7 @@ async function fixture() {
 
 test("defaults to Mori data directory, persists a custom root, and supports clearing it", async () => {
   const f = await fixture();
-  expect(f.store.get()).toEqual({ rootPath: "", defaultRootPath: f.defaultRootPath });
+  expect(f.store.get()).toEqual({ rootPath: "", autoCleanup: true, keepCount: 15, defaultRootPath: f.defaultRootPath });
   const custom = path.join(f.root, "custom-worktrees");
   await f.store.save({ rootPath: ` ${custom} ` });
   expect(f.store.resolvedRootPath()).toBe(custom);
@@ -49,4 +49,23 @@ test("invalid or inaccessible roots are reported without replacing the saved roo
   expect(() => f.store.get()).toThrow("设置无效");
   await f.store.save({ rootPath: "" });
   expect(f.store.resolvedRootPath()).toBe(f.defaultRootPath);
+});
+
+test("migrates legacy pins once, preserves disabled cleanup on root changes and forgets deleted threads", async () => {
+  const f = await fixture();
+  f.db.prepare("INSERT INTO worktree_settings (key, value_json) VALUES ('snapshot', ?)").run('{"rootPath":""}');
+  expect(f.store.get().keepCount).toBe(15);
+  expect(f.store.sidebar()).toBeUndefined();
+  f.store.migrateSidebar(["old", "old"]);
+  f.store.setThreadFlag("old", "archived", true);
+  f.store.setThreadFlag("new", "pinned", true);
+  await f.store.save({ rootPath: "", keepCount: 7, autoCleanup: false });
+  const reopened = new WorktreeSettingsStore(f.db, f.defaultRootPath);
+  expect(reopened.migrateSidebar(["stale"])).toEqual({ pinned: ["old", "new"], archived: ["old"] });
+  expect(reopened.forgetThread("old")).toEqual({ pinned: ["new"], archived: [] });
+  expect(f.store.sidebar()).toEqual({ pinned: ["new"], archived: [] });
+  for (const keepCount of [-1, 0, 1.1, NaN, "5"]) {
+    await expect(reopened.save({ rootPath: "", keepCount })).rejects.toThrow("正整数");
+  }
+  expect(await reopened.save({ rootPath: f.root })).toMatchObject({ keepCount: 7, autoCleanup: false });
 });

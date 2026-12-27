@@ -3,6 +3,7 @@
 import { strict as assert } from "node:assert";
 import fs from "node:fs/promises";
 import os from "node:os";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 
@@ -17,15 +18,23 @@ try {
     'import { createRoot } from ' + resolve("react-dom/client") + ';',
     'import i18n from ' + resolve("i18next") + ';',
     'import { initReactI18next } from ' + resolve("react-i18next") + ';',
+    'import { ThreadWorktreeControl } from ' + JSON.stringify(path.join(desktop, "src/renderer/ThreadWorktreeControl.tsx")) + ';',
+    'import { ProjectSidebarTree } from ' + JSON.stringify(path.join(desktop, "src/renderer/ProjectSidebarTree.tsx")) + ';',
     'import { WorktreeSettingsPanel } from ' + JSON.stringify(path.join(desktop, "src/renderer/WorktreeSettingsPanel.tsx")) + ';',
     'import { worktreeTranslations } from ' + JSON.stringify(path.join(desktop, "src/shared/worktree-i18n.ts")) + ';',
     'void i18n.use(initReactI18next).init({ lng: "zh-CN", keySeparator: false, resources: { "zh-CN": { translation: {',
     '...worktreeTranslations["zh-CN"], "common.cancel": "取消", "common.save": "保存" } } } }).then(() => {',
-    'createRoot(document.querySelector("#app")!).render(jsx(WorktreeSettingsPanel, {',
+    'const root = createRoot(document.querySelector("#app")!);',
+    'window.testControl = thread => root.render(jsx(ThreadWorktreeControl, { thread, busy: false, mode: "isolated", onLocationChange() {} }));',
+    'window.testSidebar = (thread, archived) => root.render(jsx(ProjectSidebarTree, {',
+    'projectTree: [{ project: { path: "/fixtures", name: "Fixtures" }, projectThreads: [thread], visibleThreads: [thread] }],',
+    'pinnedThreadIds: new Set(), unreadThreadIds: new Set(), archivedThreads: [archived],',
+    'onArchiveThread: (thread, value) => window.sidebarCalls.push([thread.id, value]) }));',
+    'root.render(jsx(WorktreeSettingsPanel, {',
     'onOpenThread() {}, async onNewThread() {}, onLocationChange() {} })); });',
   ].join("\n");
   await fs.writeFile(entry, source);
-  const result = await Bun.build({ entrypoints: [entry], outdir: path.join(tmp, "bundle"), format: "iife",
+  const result = await Bun.build({ entrypoints: [entry], outdir: path.join(tmp, "bundle"), format: "esm",
     target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
   assert.equal(result.success, true);
   const chrome = process.env.MORI_WORKTREE_TEST_CHROME ??
@@ -35,7 +44,10 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ viewport: { width: 900, height: 690 } });
-  await page.setContent('<html lang="zh-CN" data-theme="light"><body><main class="settings-content"><div id="app"></div></main></body></html>');
+  page.on("pageerror", error => console.error(error.message, error.stack));
+  const html = path.join(tmp, "fixture.html");
+  await fs.writeFile(html, '<html lang="zh-CN" data-theme="light"><body><main class="settings-content"><div id="app"></div></main></body></html>');
+  await page.goto(pathToFileURL(html).href);
   await page.addStyleTag({ content: await fs.readFile(path.join(desktop, "src/renderer/themes.css"), "utf8") });
   await page.addStyleTag({ content: "body { margin:0; background:var(--bg-main); color:var(--text-primary); font:13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; } .settings-content { box-sizing:border-box; padding-top:32px; margin:auto; } *, *::before, *::after { box-sizing:border-box; }" });
   await page.evaluate(() => {
@@ -64,7 +76,11 @@ try {
     state.forceCalls = [];
     state.resolveReview = state.rejectReview = null;
     state.eco = {
-      async getWorktreeSettings() { return { rootPath: "", defaultRootPath: "/fixtures" }; },
+      async getWorktreeSettings() { return { rootPath: "", defaultRootPath: "/fixtures", autoCleanup: true, keepCount: 15 }; },
+      async saveWorktreeSettings(settings: any) {
+        (window as any).lastPolicy = settings;
+        return { ...settings, defaultRootPath: "/fixtures" };
+      },
       async listManagedWorktrees() { return structuredClone(state.rows); },
       async prepareManagedWorktreeForceDelete() {
         return await new Promise((resolve, reject) => {
@@ -98,10 +114,10 @@ try {
           ["checkout-ui", "order-list", "notification-retry", "component-docs"][index],
       } };
     });
-    state.eco.getWorktreeSettings = async () => ({ rootPath: "", defaultRootPath: "/Users/demo/Library/Application Support/Mori/worktrees" });
+    state.eco.getWorktreeSettings = async () => ({ rootPath: "", autoCleanup: true, keepCount: 15, defaultRootPath: "/Users/demo/Library/Application Support/Mori/worktrees" });
     return originalRows;
   }) : undefined;
-  await page.addScriptTag({ content: await js.text() });
+  await page.addScriptTag({ type: "module", content: await js.text() });
   if (screenshotDir) {
     await fs.mkdir(screenshotDir, { recursive: true });
     await expect(page.getByRole("heading", { name: "托管的工作树" })).toBeVisible();
@@ -119,7 +135,21 @@ try {
   await expect(page.getByRole("heading", { name: "创建与清理" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "工作树根目录" })).toBeVisible();
   await expect(page.getByText("始终询问", { exact: true })).toBeVisible();
-  await expect(page.getByRole("switch")).toHaveCount(0);
+  const toggle = page.getByRole("switch", { name: "自动归档工作树" });
+  const count = page.getByRole("spinbutton", { name: "最近保留数量" });
+  await expect(toggle).toBeChecked();
+  await expect(count).toHaveValue("15");
+  await count.fill("0");
+  await expect(page.getByRole("button", { name: "保存" })).toBeDisabled();
+  await count.fill("6");
+  await page.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByText("自动归档设置已保存。")).toBeVisible();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(count).toBeDisabled();
+  assert.deepEqual(await page.evaluate(() => (window as any).lastPolicy), { rootPath: "", autoCleanup: false, keepCount: 6 });
+  await toggle.click();
+  await expect(toggle).toBeChecked();
   await expect(page.getByText("自动删除旧工作树", { exact: true })).toHaveCount(0);
   const clean = page.locator("article", { hasText: "可安全删除示例" });
   const dirty = page.locator("article", { hasText: "待审阅工作树" });
@@ -235,7 +265,88 @@ try {
   await expect(dialog).toHaveCount(0);
   const submitted = await page.evaluate(() => (window as any).forceCalls);
   assert.deepEqual(submitted.map((request: any) => request.expectedForceReview), ["reviewed-fresh-token"]);
-  console.log("WorktreeSettingsPanel browser: compact/secondary details, exclusive delete actions, modal loading/Esc/focus, retry and full lists, normal/hard-block recheck, one mock confirmation passed.");
+  await page.evaluate(() => {
+    const state = window as any;
+    const clean = state.rows[0];
+    state.rows = ["first", "second", "busy"].map(id => ({
+      ...clean, threadTitle: id, record: { ...clean.record, id }, branchCommit: "abc", busy: id === "busy",
+      canArchive: true, canCleanArtifacts: true, buildOutputs: ["dist/"], dependencyDirs: ["node_modules/"],
+    }));
+    state.calls = [];
+    state.eco.cleanManagedWorktreeArtifacts = async (request: any) => {
+      state.calls.push(request);
+      if (request.worktreeId === "first") throw new Error("changed after preview");
+      return {};
+    };
+    state.eco.archiveManagedWorktree = async (request: any) => {
+      state.calls.push(request);
+      const row = state.rows.find((r: any) => r.record.id === request.worktreeId);
+      Object.assign(row, { canRestore: true, canClean: false, canForceDelete: false, canArchive: false, exists: false });
+      row.record.snapshot = { commit: "saved", createdAt: new Date().toISOString() };
+      return {};
+    };
+    state.eco.restoreManagedWorktree = async (request: any) => {
+      state.calls.push(request);
+      return {};
+    };
+  });
+  await page.getByRole("button", { name: "刷新工作树" }).click();
+  await page.getByRole("button", { name: "清理产物（2）" }).click();
+  const bulk = page.getByRole("dialog");
+  await expect(bulk.getByRole("checkbox")).toHaveCount(2);
+  await bulk.getByRole("button", { name: "确认清理 2 项" }).click();
+  await expect(page.getByRole("alert")).toContainText("changed after preview");
+  assert.deepEqual(await page.evaluate(() => (window as any).calls.map((c: any) => [c.worktreeId, c.expectedArtifacts])),
+    [["first", ["node_modules/", "dist/"]], ["second", ["node_modules/", "dist/"]]]);
+  await page.getByRole("button", { name: "批量归档（2）" }).click();
+  await bulk.getByRole("checkbox", { name: "first" }).uncheck();
+  await bulk.getByRole("button", { name: "批量归档（1）" }).click();
+  await expect(page.getByText("已归档", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "恢复快照" }).click();
+  await bulk.getByRole("button", { name: "恢复快照" }).click();
+  await expect(bulk).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => (window as any).calls.map((c: any) => c.worktreeId)),
+    ["first", "second", "second", "second"]);
+  assert.equal(await page.evaluate(() => (window as any).calls.at(-1).expectedSnapshot), "saved");
+  await page.evaluate(() => {
+    const state = window as any;
+    const worktree = { ...state.rows[0].record, checkoutBranch: "", branchName: "" };
+    const location = { mode: "isolated", worktree };
+    state.eco.getWorktreeStatus = async () => ({ exists: true, branchCommit: "commit", changedFiles: [], location });
+    state.eco.createManagedWorktreeBranch = async (request: any, branch: string) => {
+      if (branch === "bad name") throw new Error("分支名称无效");
+      state.branchRequest = { ...request, branch };
+      return { ...await state.eco.getWorktreeStatus(), location: { ...location, worktree: { ...worktree, checkoutBranch: branch } } };
+    };
+    state.testThread = { id: worktree.threadId, title: "示例对话", workspacePath: "/fixtures", status: "idle",
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), workLocation: location };
+    state.testControl(state.testThread);
+  });
+  await expect(page.getByText("detached HEAD", { exact: true })).toBeVisible();
+  const branch = page.getByRole("textbox", { name: "新分支名称" });
+  await branch.fill("bad name");
+  await branch.press("Enter");
+  await expect(page.getByText("分支名称无效")).toBeVisible();
+  await branch.fill("feature/test");
+  await page.getByRole("button", { name: "创建分支", exact: true }).click();
+  await expect(page.getByText("feature/test", { exact: true })).toBeVisible();
+  await expect(branch).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => (window as any).branchRequest), {
+    threadId: "thread-clean", worktreeId: "first", expectedBranchCommit: "commit", branch: "feature/test",
+  });
+  await page.evaluate(() => {
+    const state = window as any;
+    state.sidebarCalls = [];
+    state.eco.onThreadEvent = () => () => {};
+    state.testSidebar(state.testThread, { ...state.testThread, id: "archived", title: "之前的对话" });
+  });
+  await page.locator('[data-thread-id="thread-clean"]').click({ button: "right", timeout: 5000 });
+  await page.getByRole("menuitem", { name: "归档对话" }).click({ timeout: 5000 });
+  await page.getByText("已归档对话（1）").click();
+  await page.getByRole("button", { name: "取消归档并打开 之前的对话" }).click();
+  assert.deepEqual(await page.evaluate(() => (window as any).sidebarCalls), [["thread-clean", true], ["archived", false]]);
+  console.log("Worktree browser smoke passed: policy, bulk cleanup, force review, snapshot restore, branch creation and chat archive.");
+
 } finally {
   await browser?.close();
   await fs.rm(tmp, { recursive: true, force: true });

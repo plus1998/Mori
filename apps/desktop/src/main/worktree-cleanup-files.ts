@@ -8,6 +8,7 @@ export interface CleanupFiles {
   changedFiles: string[];
   ignoredFiles: string[];
   dependencyDirs: string[];
+  buildOutputs: string[];
   protectedIgnoredFiles: string[];
   porcelain: string;
 }
@@ -30,7 +31,7 @@ export async function hasWorktreeSubmodules(runner: CommandRunner, cwd: string):
   return entries(await gitList(runner, cwd, ["ls-files", "--stage", "-z"])).some(item => item.startsWith("160000 "));
 }
 
-export async function readCleanupFiles(runner: CommandRunner, cwd: string, classifyDependencies = true): Promise<CleanupFiles> {
+export async function readCleanupFiles(runner: CommandRunner, cwd: string, classifyArtifacts = true): Promise<CleanupFiles> {
   const porcelain = await gitList(runner, cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
   const changed = entries(porcelain);
   const changedFiles: string[] = [];
@@ -47,51 +48,83 @@ export async function readCleanupFiles(runner: CommandRunner, cwd: string, class
   const ignoredFiles = entries(await gitList(runner, cwd,
     ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]));
   const dependencyDirs: string[] = [];
+  const buildOutputs: string[] = [];
   const protectedIgnoredFiles: string[] = [];
+  // One index read per checkout, even for monorepos with dozens of package outputs.
+  const tracked = classifyArtifacts && ignoredFiles.length
+    ? new Set(entries(await gitList(runner, cwd, ["ls-files", "-z"]))) : undefined;
   for (const entry of ignoredFiles) {
-    if (classifyDependencies && await isDependencyDirectory(runner, cwd, entry, ignoredFiles)) dependencyDirs.push(entry);
-    else protectedIgnoredFiles.push(entry);
+    if (tracked && await isBuildArtifact(runner, cwd, entry, ignoredFiles, tracked)) {
+      (entry.endsWith("node_modules/") ? dependencyDirs : buildOutputs).push(entry);
+    } else protectedIgnoredFiles.push(entry);
   }
-  return { changedFiles, ignoredFiles, dependencyDirs, protectedIgnoredFiles, porcelain };
+  return { changedFiles, ignoredFiles, dependencyDirs, buildOutputs, protectedIgnoredFiles, porcelain };
 }
 
-async function isDependencyDirectory(
-  runner: CommandRunner, cwd: string, entry: string, allIgnored: string[],
+const nodeOutputs = new Set(["node_modules", "dist", "build", ".turbo", ".vite", "coverage"]);
+const dartOutputs = new Set([".dart_tool", "build", "coverage", ".flutter-plugins-dependencies"]);
+
+async function isBuildArtifact(
+  runner: CommandRunner, cwd: string, entry: string, allIgnored: string[], tracked: Set<string>,
 ): Promise<boolean> {
-  if (!entry.endsWith("/") || allIgnored.some(other => other !== entry && other.endsWith("/") && entry.startsWith(other))) return false;
-  const relative = entry.slice(0, -1);
+  const directory = entry.endsWith("/");
+  const relative = directory ? entry.slice(0, -1) : entry;
   if (!validRelative(relative)) return false;
   const parts = relative.split("/");
-  if (parts.at(-1) !== "node_modules" || parts.slice(0, -1).includes("node_modules")) return false;
+  const name = parts.at(-1)!;
+  const node = directory ? nodeOutputs.has(name) : name.endsWith(".tsbuildinfo");
+  const dart = dartOutputs.has(name) && directory === (name !== ".flutter-plugins-dependencies");
+  if ((!node && !dart) || parts.slice(0, -1).includes("node_modules") ||
+    allIgnored.some(other => other !== entry && other.endsWith("/") && entry.startsWith(other))) return false;
   const parents = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
   const device = (await fs.lstat(cwd)).dev;
   try {
     for (const candidate of [...parents, relative]) {
       const stat = await fs.lstat(path.join(cwd, candidate));
-      if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== device) return false;
+      if (stat.dev !== device || (candidate === relative && !directory ? !stat.isFile() : !stat.isDirectory())) return false;
     }
-    // Do not mistake a directory inside some other ignored tree for self-contained dependencies.
+    // ls-files --directory can also emit an unignored parent of ignored descendants.
+    const ignored = await runner.run(["git", "check-ignore", "--quiet", "--no-index", "--", relative], cwd);
+    if (ignored.exitCode !== 0) return false;
     if (parents.length) {
       const match = await runner.run(["git", "check-ignore", "--no-index", "--", ...parents], cwd);
       if (match.exitCode !== 1) return false;
     }
-    const manifest = [...parts.slice(0, -1), "package.json"].join("/");
+    const sibling = (file: string) => [...parts.slice(0, -1), file].join("/");
     const locks = ["", ...parents].flatMap(dir =>
       ["bun.lock", "bun.lockb", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"]
         .map(lock => dir ? dir + "/" + lock : lock),
     );
-    const installed = await gitList(runner, cwd, ["ls-files", "-z", "--", manifest, relative, ...locks]);
-    const tracked = entries(installed);
-    if (!tracked.includes(manifest) || tracked.some(name => name.startsWith(entry))) return false;
-    const manifestFile = await fs.lstat(path.join(cwd, manifest));
-    if (!manifestFile.isFile() || manifestFile.isSymbolicLink()) return false;
-    if (!tracked.some(name => locks.includes(name))) return false;
-    // Never traverse symlinks in package trees or allow an embedded repository/mounted subtree.
-    await walkMetadata(cwd, [relative], 200_000, false);
-    return true;
+    if (tracked.has(relative)) return false;
+    if (directory) {
+      for (const file of tracked) if (file.startsWith(entry)) return false;
+    }
+    const manifest = node && locks.some(file => tracked.has(file)) && tracked.has(sibling("package.json"))
+      ? sibling("package.json") : dart ? sibling("pubspec.yaml") : undefined;
+    if (!manifest || !tracked.has(manifest) || !(await fs.lstat(path.join(cwd, manifest))).isFile()) return false;
+    return !directory || await inspectOutputDirectory(path.join(cwd, relative), device);
   } catch {
-    return false; // An unverified dependency directory stays protected.
+    return false; // Unverified paths remain protected and are listed in the UI.
   }
+}
+
+// Dirents avoid one lstat per dependency file. Never descend into symlinks.
+async function inspectOutputDirectory(root: string, device: number): Promise<boolean> {
+  const todo = [root];
+  while (todo.length) {
+    const dir = todo.pop()!;
+    const stat = await fs.lstat(dir);
+    if (!stat.isDirectory() || stat.dev !== device) return false;
+    const children = await fs.readdir(dir, { withFileTypes: true });
+    if (children.some(child => child.name === "HEAD") && children.some(child => child.name === "objects")) return false;
+    for (const child of children) {
+      if (/^(?:\.git|\.env(?:\..*)?|local\.properties)$|\.(?:sqlite(?:-wal|-shm)?|db|p12|pfx|key|pem)$/i.test(child.name))
+        return false;
+      if (child.isDirectory()) todo.push(path.join(dir, child.name));
+      else if (!child.isFile() && !child.isSymbolicLink()) return false;
+    }
+  }
+  return true;
 }
 
 /** Metadata only: never read user file contents or follow links. */
@@ -159,4 +192,59 @@ export async function forceReviewFiles(runner: CommandRunner, cwd: string) {
     },
     digest: createHash("sha256").update(JSON.stringify([files.porcelain, [...changed], [...ignored]])).digest("hex"),
   };
+}
+
+export async function trashBuildArtifacts(
+  runner: CommandRunner, cwd: string, expected: string[], trash: (target: string) => Promise<void>,
+  assertIdle: () => Promise<void>,
+) {
+  const files = await readCleanupFiles(runner, cwd);
+  const targets = [...files.dependencyDirs, ...files.buildOutputs];
+  if (!targets.length || JSON.stringify(targets) !== JSON.stringify(expected))
+    throw new Error("可清理产物已变化，请刷新后再试。");
+  const staging = await fs.mkdtemp(path.join(path.dirname(cwd), ".mori-artifacts-"));
+  const moved: Array<[string, string]> = [];
+  try {
+    await assertIdle();
+    for (const entry of targets) {
+      const relative = entry.replace(/\/$/, "");
+      const source = path.join(cwd, relative);
+      const dest = path.join(staging, relative);
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      if (await fs.realpath(source) !== source) throw new Error("产物路径已变化：" + source);
+      const stat = await fs.lstat(source);
+      await fs.rename(source, dest);
+      moved.push([source, dest]);
+      const actual = await fs.lstat(dest);
+      if (actual.dev !== stat.dev || actual.ino !== stat.ino ||
+          (entry.endsWith("/") ? !await inspectOutputDirectory(dest, stat.dev) : !actual.isFile()))
+        throw new Error("无法安全核验产物：" + source);
+    }
+    await assertIdle();
+    await trash(staging);
+    await fs.lstat(staging).then(() => { throw new Error("系统废纸篓未移走产物。"); }, error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  } catch (error) {
+    const failed: string[] = [];
+    for (const [source, dest] of moved.reverse()) {
+      try {
+        const exists = await fs.lstat(source).then(() => true, reason => {
+          if (reason.code !== "ENOENT") throw reason;
+          return false;
+        });
+        if (exists || await fs.realpath(path.dirname(source)) !== path.dirname(source)) failed.push(dest);
+        else await fs.rename(dest, source);
+      } catch { failed.push(dest); }
+    }
+    if (failed.length) throw new Error("部分产物未能还原，请检查 " + staging + "。 " + String(error));
+    throw error;
+  } finally {
+    // Only remove empty directories. A failed rollback must never discard files.
+    const parents = new Set<string>([staging]);
+    for (const entry of targets) {
+      for (let dir = path.dirname(path.join(staging, entry)); dir !== staging; dir = path.dirname(dir)) parents.add(dir);
+    }
+    for (const dir of [...parents].sort((a, b) => b.length - a.length)) await fs.rmdir(dir).catch(() => undefined);
+  }
 }

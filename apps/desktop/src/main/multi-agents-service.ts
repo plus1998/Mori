@@ -835,8 +835,8 @@ export class MultiAgentsService {
           ...(task.threadId ? { conversationId: task.threadId } : {}),
           busyState: thread?.status === "awaiting_plan" ? "awaiting_user" : active ? "running" : "idle",
           ...(worktree?.worktreePath ? { worktreePath: worktree.worktreePath } : {}),
-          ...(worktree?.checkoutBranch || worktree?.branchName
-            ? { branchName: worktree.checkoutBranch || worktree.branchName }
+          ...((worktree?.checkoutBranch ?? worktree?.branchName)
+            ? { branchName: worktree.checkoutBranch ?? worktree.branchName }
             : {}),
           ...(worktree?.targetBranch ? { targetBranch: worktree.targetBranch } : {}),
         };
@@ -1363,7 +1363,7 @@ export class MultiAgentsService {
       const member = run.config.members.find((item) => item.id === task.memberId);
       const memberName = member?.name ?? task.memberId;
       const branchName =
-        thread.workLocation?.worktree?.checkoutBranch ||
+        thread.workLocation?.worktree?.checkoutBranch ??
         thread.workLocation?.worktree?.branchName;
       const branchSuffix = branchName ? `，分支 ${branchName}` : "";
       const errorText = (task.error || thread.message || "").trim();

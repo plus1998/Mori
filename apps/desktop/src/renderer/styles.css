@@ -47574,3 +47574,31 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
   font-size: 12px;
   color: var(--danger, #ef4444);
 }
+
+.thread-worktree-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.thread-worktree-branch > input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px;
+  color: inherit;
+  background: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  font: inherit;
+}
+.sidebar-archived-threads .sidebar-action span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-archived-threads > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.sidebar-archived-threads > button {
+  padding-inline-start: 22px;
+}
