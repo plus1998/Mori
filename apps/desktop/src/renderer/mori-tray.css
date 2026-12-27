@@ -64,18 +64,18 @@
 }
 
 .mori-tray.is-expanded::before {
-  backdrop-filter: blur(6px) saturate(1.45);
+  backdrop-filter: blur(8px) saturate(1.45);
   mask-image: linear-gradient(
-    to bottom, black 64px, rgb(0 0 0 / 94%) 88px, rgb(0 0 0 / 36%) 104px, transparent 122px,
-    transparent calc(var(--edge) - 22px), black calc(var(--edge) + 14px)
+    to bottom, black 48px, rgb(0 0 0 / 88%) 72px, rgb(0 0 0 / 55%) 92px, rgb(0 0 0 / 22%) 108px, transparent 120px,
+    transparent calc(var(--edge) - 20px), rgb(0 0 0 / 30%) calc(var(--edge) - 2px), rgb(0 0 0 / 70%) calc(var(--edge) + 14px), black calc(var(--edge) + 28px)
   );
 }
 
 .mori-tray.is-expanded::after {
-  backdrop-filter: blur(17px) saturate(1.25);
+  backdrop-filter: blur(20px) saturate(1.25);
   mask-image: linear-gradient(
-    to bottom, black 20px, rgb(0 0 0 / 82%) 50px, transparent 96px,
-    transparent var(--edge), black calc(var(--edge) + 46px)
+    to bottom, black 12px, rgb(0 0 0 / 78%) 36px, rgb(0 0 0 / 42%) 62px, rgb(0 0 0 / 14%) 84px, transparent 104px,
+    transparent calc(var(--edge) - 6px), rgb(0 0 0 / 26%) calc(var(--edge) + 12px), rgb(0 0 0 / 62%) calc(var(--edge) + 30px), black calc(var(--edge) + 48px)
   );
 }
 
