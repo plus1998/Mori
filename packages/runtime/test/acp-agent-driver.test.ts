@@ -3276,3 +3276,19 @@ test("antigravity buffers early available_commands_update emitted during session
     driver.dispose("thr_agy_early_commands");
   }
 });
+
+test("ACP stdin failure rejects initialization and retires the broken process", async () => {
+  const fake = createFakeAcpChild();
+  const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+  const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+  const events = Array.fromAsync(driver.run({
+    threadId: "thr_epipe", prompt: "hi", workspacePath: "/tmp/ws", acpAgentId: "grok",
+  }));
+  await waitFor(() => fake.parseWritten().some(request => request.method === "initialize"));
+  fake.child.stdin!.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  const terminal = (await events).find(event => event.type === "run.terminal");
+  expect(terminal?.payload).toMatchObject({ status: "failed" });
+  expect(JSON.stringify(terminal?.payload)).toContain("acp.session.grok stdin: write EPIPE");
+  expect(fake.child.killed).toBe(true);
+  expect(driver.listProcesses()).toHaveLength(0);
+});

@@ -109,6 +109,8 @@ export async function startCodexBrowserLogin(input: {
     stop(value);
   };
   const client = CodexAppServerClient.attachToProcess(child, {
+    stdinSource: "codex.login",
+    onStdinError: error => settle({ success: false, message: error.message }),
     timeoutMs: 30_000,
     onNotification: (method, raw) => {
       if (method !== "account/login/completed" || finished || authenticating) return;

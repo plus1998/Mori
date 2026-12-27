@@ -201,13 +201,12 @@ export class AcpJsonRpcPeer {
     };
   }
 
-  dispose(): void {
+  dispose(error = new Error("AcpJsonRpcPeer disposed")): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
     this.inboundInFlight = 0;
-    const error = new Error("AcpJsonRpcPeer disposed");
     this.rejectPending(error);
     this.abortIncomingRequests(error);
     this.notificationHandlers.clear();

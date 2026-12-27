@@ -1,3 +1,4 @@
+import { watchChildStdin } from "@eco/runtime/child-stdin";
 import { canReuseDispatchQuota } from "./dispatch-quota-refresh";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1705,7 +1706,7 @@ export class AntigravityAccounts {
     });
     const cancel = () => peer.dispose();
     signal?.addEventListener("abort", cancel, { once: true });
-    child.stdin!.on("error", cancel);
+    watchChildStdin(child.stdin!, "acp.antigravity.probe", child.pid, error => peer.dispose(error));
     child.once("error", cancel);
     child.once("exit", cancel);
     const client = new AcpClient({
@@ -1981,7 +1982,7 @@ export class AntigravityAccounts {
         };
         browserSignal.addEventListener("abort", onAbort, { once: true });
         child.once("error", () => fail(new Error("Google browser authorization did not complete.")));
-        child.stdin!.on("error", () => fail(new Error("Google browser authorization did not complete.")));
+        watchChildStdin(child.stdin!, "antigravity.browser-login", child.pid, () => fail(new Error("Google browser authorization did not complete.")));
         child.once("close", code => {
           browserSignal.removeEventListener("abort", onAbort);
           clearTimeout(urlTimer);
@@ -2110,7 +2111,7 @@ export class AntigravityAccounts {
         const cancel = () => { fail(); };
         signal.addEventListener("abort", cancel, { once: true });
         child.once("error", fail);
-        child.stdin!.on("error", fail);
+        watchChildStdin(child.stdin!, "antigravity.login", child.pid, fail);
         let opened = false;
         const inspect = (stream: NodeJS.ReadableStream) => {
           let output = "";

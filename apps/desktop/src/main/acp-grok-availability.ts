@@ -1,3 +1,4 @@
+import { watchChildStdin } from "@eco/runtime/child-stdin";
 import { isLegacyGrokCore } from "../shared/upgrade-legacy-grok-core";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -164,6 +165,7 @@ async function withInitializedGrokAcp<T>(
       },
     });
     closeReadline = () => rl.close();
+    watchChildStdin(child.stdin, "acp.availability", child.pid, error => peer?.dispose(error));
     child.once("exit", () => {
       peer?.dispose();
       closeReadline?.();

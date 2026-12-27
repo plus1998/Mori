@@ -232,6 +232,12 @@ export class MoriAssistantRuntime implements AssistantSession {
     });
     child.on("error", (error) => this.completion?.reject(error));
     const client = CodexAppServerClient.attachToProcess(child, {
+      stdinSource: "codex.assistant",
+      onStdinError: error => {
+        if (this.child !== child) return;
+        this.completion?.reject(error);
+        if (!child.killed) child.kill("SIGTERM");
+      },
       onNotification: (method, params) => this.notify(method, params),
       onServerRequest: async (method, params) => {
         if (method === "account/chatgptAuthTokens/refresh") {

@@ -345,3 +345,23 @@ test("CodexAppServerClient invokes onRequestId after writing the request and ski
   ).rejects.toThrow("stdin is not writable");
   expect(seenId).toBeUndefined();
 });
+
+test("stdin errors reject all Codex requests and guard late server responses", async () => {
+  const { stdin, stdout } = createMockTransport();
+  let finish!: (value: unknown) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const client = new CodexAppServerClient(stdin, stdout, {
+    stdinSource: "codex.quota",
+    onServerRequest: () => pending,
+  });
+  const results = Promise.allSettled([client.request("first"), client.request("second")]);
+  writeResponse(stdout, { id: 99, method: "refresh", params: {} });
+  stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  finish({});
+  for (const result of await results) {
+    expect(result.status).toBe("rejected");
+    if (result.status === "rejected") expect(result.reason.message).toContain("codex.quota stdin: write EPIPE");
+  }
+  await expect(client.request("late")).rejects.toThrow("not writable");
+  expect(await readWrittenMessages(stdin)).toHaveLength(2);
+});

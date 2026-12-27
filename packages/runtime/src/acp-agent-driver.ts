@@ -1,3 +1,4 @@
+import { watchChildStdin } from "./child-stdin";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -1989,6 +1990,13 @@ export class AcpAgentDriver {
     connectionHolder.current = connection;
     this.connections.set(input.threadId, connection);
 
+    watchChildStdin(child.stdin, `acp.session.${input.acpAgentId}`, child.pid, error => {
+      peer.dispose(error);
+      // Let the normal failure path report a failed turn, not a user cancellation.
+      if (!connection.disposing && this.connections.get(input.threadId) === connection) {
+        killChildProcessTree(child);
+      }
+    });
     child.once("exit", () => {
       if (connection.disposing) return;
       connection.childObservation?.dispose();

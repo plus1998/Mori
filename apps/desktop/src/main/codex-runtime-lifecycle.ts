@@ -302,6 +302,9 @@ export class CodexRuntimeLifecycle {
         return this.options.clientOptions?.onServerRequest?.(method, params);
       } } : {}),
       diagnosticGeneration: nextDiagnosticGeneration++,
+      onStdinError: () => {
+        if (this.child === child && !child.killed) child.kill("SIGTERM");
+      },
       onNotification: (method: string, params: unknown) => {
         if (generation !== this.generation || this.client !== client) return;
         if (method === "account/rateLimits/updated" && boundAuth) {
@@ -315,7 +318,6 @@ export class CodexRuntimeLifecycle {
     const spawnFailure = new Promise<never>((_resolve, reject) => {
       child.once("error", reject);
     });
-    child.stdin.on("error", () => client.close());
 
     child.on("exit", () => {
       for (const observer of runtimeExitObservers) {

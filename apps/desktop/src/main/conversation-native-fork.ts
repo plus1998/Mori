@@ -1,3 +1,4 @@
+import { watchChildStdin } from "@eco/runtime/child-stdin";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -103,7 +104,7 @@ export async function forkNativeConversation(
       },
     });
     const cancel = () => peer.dispose();
-    child.stdin!.on("error", cancel);
+    watchChildStdin(child.stdin!, "acp.fork", child.pid, error => peer.dispose(error));
     child.once("error", cancel);
     child.once("exit", cancel);
     const client = new AcpClient({ peer, clientInfo: { name: "Mori", version: "1" } });
@@ -362,7 +363,7 @@ export async function forkNativeConversation(
   child.stderr.on("data", (chunk) => {
     stderr = `${stderr}${chunk}`.slice(-4096);
   });
-  const client = CodexAppServerClient.attachToProcess(child, { timeoutMs: 30_000 });
+  const client = CodexAppServerClient.attachToProcess(child, { stdinSource: "codex.fork", timeoutMs: 30_000 });
   child.on("error", () => client.close());
   try {
     await client.initialize({ clientInfo: moriCodexClientInfo(), capabilities: { experimentalApi: true } });

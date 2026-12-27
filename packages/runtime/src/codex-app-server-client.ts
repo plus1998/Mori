@@ -1,3 +1,4 @@
+import { watchChildStdin } from "./child-stdin";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 export type CodexJsonRpcId = string | number;
@@ -49,6 +50,8 @@ export class CodexAppServerRequestError extends Error {
 }
 
 export interface CodexAppServerClientOptions {
+  stdinSource?: string;
+  onStdinError?: (error: Error) => void;
   /**
    * Default JSON-RPC request timeout.
    * Local / slow models often need several minutes before the first token.
@@ -145,7 +148,13 @@ export class CodexAppServerClient {
     private readonly writable: NodeJS.WritableStream,
     readable: NodeJS.ReadableStream,
     options: CodexAppServerClientOptions = {},
+    pid?: number,
   ) {
+    watchChildStdin(writable, options.stdinSource ?? "codex.app-server", pid, error => {
+      this.closed = true;
+      this.rejectAll(error);
+      options.onStdinError?.(error);
+    });
     this.timeoutMs = options.timeoutMs ?? resolveCodexRpcTimeoutMs();
     this.onServerRequest = options.onServerRequest;
     this.diagnosticGeneration = options.diagnosticGeneration ?? 0;
@@ -169,7 +178,7 @@ export class CodexAppServerClient {
     child: ChildProcessWithoutNullStreams,
     options: CodexAppServerClientOptions = {},
   ): CodexAppServerClient {
-    return new CodexAppServerClient(child.stdin, child.stdout, options);
+    return new CodexAppServerClient(child.stdin, child.stdout, options, child.pid);
   }
 
   addNotificationHandler(handler: CodexAppServerNotificationHandler): () => void {
@@ -356,8 +365,9 @@ export class CodexAppServerClient {
       if (result === undefined) {
         throw serverRequestMethodNotFound(request.method);
       }
-      this.writeMessage({ id: request.id, result });
+      if (!this.closed && this.writable.writable) this.writeMessage({ id: request.id, result });
     } catch (error) {
+      if (this.closed || !this.writable.writable) return;
       const rpcError =
         error instanceof CodexAppServerRequestError
           ? error

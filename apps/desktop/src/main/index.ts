@@ -1,3 +1,4 @@
+import { sendGitInput } from "./git-stdin";
 import { QuotaPoolStore } from "./quota-pool-store";
 import type { QuotaPoolsState } from "../shared/quota-pool";
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
@@ -1393,7 +1394,8 @@ import {
   summarizeThreadTitle,
 } from "./thread-title";
 import { type SerializedThreadUsageState, ThreadUsageAccumulator } from "./thread-usage-accumulator";
-import { getUpstreamLogFilePath, logUpstream } from "./upstream-log";
+import { setChildStdinLogger } from "@eco/runtime/child-stdin";
+import { appendUpstreamLogLine, getUpstreamLogFilePath, logUpstream } from "./upstream-log";
 import type { UpstreamProxyCallBilling } from "./upstream-proxy-log";
 import { buildDefaultUpstreamUserAgent, setDefaultUpstreamUserAgent } from "./upstream-request-headers";
 import type { UsageBillingPricingLookup } from "./usage-billing-artifacts";
@@ -1446,6 +1448,8 @@ import {
   verifyApprovedPlanArtifact,
   writeApprovedPlanSnapshot,
 } from "./worktree-lifecycle";
+
+setChildStdinLogger(appendUpstreamLogLine);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = process.env.VITE_DEV_SERVER_URL !== undefined;
@@ -27950,12 +27954,13 @@ async function runGitCommand(
           ...(options?.signal ? { signal: options.signal } : {}),
         },
         (error, stdout, stderr) => {
-          if (error) {
-            const failed = error as NodeJS.ErrnoException & { code?: number };
+          const failure = error ?? inputFailure();
+          if (failure) {
+            const failed = failure as NodeJS.ErrnoException & { code?: number };
             resolve({
               exitCode: typeof failed.code === "number" ? failed.code : 1,
               stdout: String(stdout ?? ""),
-              stderr: String(stderr ?? errorMessage(error)),
+              stderr: String(stderr || inputFailure()?.message || errorMessage(failure)),
             });
             return;
           }
@@ -27966,11 +27971,7 @@ async function runGitCommand(
           });
         },
       );
-      if (options?.stdin !== undefined) {
-        child.stdin?.end(options.stdin);
-      } else {
-        child.stdin?.end();
-      }
+      const inputFailure = sendGitInput(child, options?.stdin, options?.stdin !== undefined ? "git.apply" : "git.command");
     });
   } finally {
     activeGitOperations -= 1;

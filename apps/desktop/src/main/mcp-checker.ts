@@ -1,3 +1,4 @@
+import { watchChildStdin } from "@eco/runtime/child-stdin";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -409,6 +410,10 @@ class StdioMcpClient implements McpClientLike {
       onStderrLines?: (lines: string[]) => void;
     } = {},
   ) {
+    watchChildStdin(child.stdin, "mcp.check", child.pid, error => {
+      this.rejectAll(error);
+      if (!this.closed && !child.killed) child.kill("SIGTERM");
+    });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
@@ -551,7 +556,7 @@ class StdioMcpClient implements McpClientLike {
     }
 
     if (isJsonRpcServerRequest(message)) {
-      this.respondToServerRequest(message);
+      if (!this.closed && this.child.stdin.writable) this.respondToServerRequest(message);
     }
   }
 

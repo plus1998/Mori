@@ -139,6 +139,7 @@ export async function withIsolatedCodexAccountClient<T>(input: {
   });
   child.stderr.resume();
   const client = CodexAppServerClient.attachToProcess(child, {
+    stdinSource: "codex.quota",
     timeoutMs: 30_000,
     ...(input.onServerRequest ? { onServerRequest: input.onServerRequest } : {}),
   });

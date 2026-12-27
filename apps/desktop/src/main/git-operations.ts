@@ -1,3 +1,4 @@
+import { sendGitInput } from "./git-stdin";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, open, readFile, readlink, stat } from "node:fs/promises";
@@ -253,15 +254,15 @@ export async function defaultGitRunner(
         ...(options?.signal ? { signal: options.signal } : {}),
       },
       (error, stdout, stderr) => {
-        const failed = error as (NodeJS.ErrnoException & { code?: number }) | null;
+        const failed = (error ?? inputFailure()) as (NodeJS.ErrnoException & { code?: number }) | undefined;
         resolve({
           exitCode: failed ? (typeof failed.code === "number" ? failed.code : 1) : 0,
           stdout: String(stdout ?? ""),
-          stderr: String(stderr || failed?.message || ""),
+          stderr: String(stderr || inputFailure()?.message || failed?.message || ""),
         });
       },
     );
-    child.stdin?.end(options?.stdin);
+    const inputFailure = sendGitInput(child, options?.stdin, "git.operations");
   });
 }
 

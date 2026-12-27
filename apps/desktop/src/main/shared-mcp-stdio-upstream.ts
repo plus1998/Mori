@@ -1,3 +1,4 @@
+import { watchChildStdin } from "@eco/runtime/child-stdin";
 /**
  * Single shared MCP stdio upstream (one child process) for Eco gateways that
  * still wrap an external stdio MCP binary (e.g. open-computer-use).
@@ -53,7 +54,15 @@ export class SharedMcpStdioUpstream {
     child.stderr?.on("data", (chunk: Buffer) => {
       process.stderr.write(`[eco-shared-mcp-upstream] ${chunk.toString("utf8")}`);
     });
+    const fail = (error: Error) => {
+      if (this.child !== child) return;
+      this.failAll(error);
+      void this.close();
+    };
+    watchChildStdin(child.stdin, "mcp.shared", child.pid, fail);
+    child.on("error", fail);
     child.on("exit", () => {
+      if (this.child !== child) return;
       this.failAll(new Error("shared MCP upstream exited"));
       this.child = undefined;
       this.readline = undefined;

@@ -1,3 +1,4 @@
+import { ChildStdinError, watchChildStdin } from "./child-stdin";
 import { lstat, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -155,6 +156,7 @@ async function defaultTryProtocolDelete(
       readlineClosed = true;
       rl.close();
     };
+    watchChildStdin(child.stdin, "acp.delete", child.pid, error => peer?.dispose(error));
     child.once("exit", () => {
       peer?.dispose();
       closeRl();
@@ -190,7 +192,7 @@ async function defaultTryProtocolDelete(
     if (isAcpSessionDeleteMethodNotFound(error)) {
       return "unsupported";
     }
-    if (error instanceof Error && error.message.startsWith(ACP_SESSION_DELETE_FAILED_PREFIX)) {
+    if (error instanceof ChildStdinError || (error instanceof Error && error.message.startsWith(ACP_SESSION_DELETE_FAILED_PREFIX))) {
       throw error;
     }
     return "unsupported";
@@ -299,6 +301,7 @@ export async function deleteGrokAcpSessionsBatch(input: {
       readlineClosed = true;
       rl.close();
     };
+    watchChildStdin(child.stdin, "acp.delete", child.pid, error => peer?.dispose(error));
     child.once("exit", () => {
       peer?.dispose();
       closeRl();
@@ -334,7 +337,7 @@ export async function deleteGrokAcpSessionsBatch(input: {
       }
     }
   } catch (error) {
-    if (isAcpSessionDeleteMethodNotFound(error) || !protocolSupported) {
+    if (!(error instanceof ChildStdinError) && (isAcpSessionDeleteMethodNotFound(error) || !protocolSupported)) {
       fallbackIds = [...validIds];
     } else {
       const message = error instanceof Error ? error.message : String(error);

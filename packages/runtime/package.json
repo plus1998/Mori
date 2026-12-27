@@ -16,6 +16,7 @@
     "zod": "^4.4.3"
   },
   "exports": {
+    "./child-stdin": "./src/child-stdin.ts",
     ".": "./src/index.ts",
     "./sdk": "./src/claude-agent-sdk.ts",
     "./anthropic-content-normalize": "./src/anthropic-content-normalize.ts",

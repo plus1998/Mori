@@ -161,3 +161,18 @@ async function waitForEvent(filePath: string, method: string): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+test("shared MCP stdin error rejects pending initialize and allows a fresh upstream", async () => {
+  const upstream = new SharedMcpStdioUpstream();
+  upstreams.push(upstream);
+  await upstream.ensure(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  const oldChild = (upstream as unknown as { child: import("node:child_process").ChildProcess }).child;
+  const pending = upstream.initialize();
+  await new Promise(resolve => setImmediate(resolve));
+  oldChild.stdin!.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  await expect(pending).rejects.toThrow("mcp.shared stdin: write EPIPE");
+  expect(upstream.alive).toBe(false);
+  await upstream.ensure(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  oldChild.emit("exit", 1, null);
+  expect(upstream.alive).toBe(true);
+});
