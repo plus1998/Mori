@@ -107,9 +107,9 @@ function errorHelp(message: string): string {
 function deleteAction(item: ManagedWorktree): "force" | "cleanup" | "forget" | "discard_missing" | undefined {
   if (item.busy) return undefined;
   if (item.canForget) return "forget";
+  if (item.canDiscardMissing) return "discard_missing";
   if (item.error) return undefined;
   if (item.canClean) return "cleanup";
-  if (item.canDiscardMissing) return "discard_missing";
   return item.canForceDelete ? "force" : undefined;
 }
 
@@ -142,7 +142,7 @@ function bulkItemReasonKey(item: ManagedWorktree): string {
 function rowStatus(item: ManagedWorktree): { key: string; tone: "good" | "neutral" | "warn" } {
   if (item.busy) return { key: "worktrees.rowBusy", tone: "neutral" };
   if (item.canRestore) return { key: "worktrees.state.archived", tone: "neutral" };
-  if (item.canForget) return { key: "worktrees.rowMissing", tone: "neutral" };
+  if (item.canForget || item.canDiscardMissing) return { key: "worktrees.rowMissing", tone: "neutral" };
   if (item.error || !item.exists) return { key: "worktrees.rowNeedsAttention", tone: "warn" };
   if (item.canClean) return { key: "worktrees.rowReady", tone: "good" };
   if (item.merged === "unmerged") return { key: "worktrees.rowUnmerged", tone: "neutral" };

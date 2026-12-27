@@ -558,8 +558,15 @@ export class ThreadWorktreeService {
       status.canReattach = !status.error && Boolean(branchCommit) && !entry?.locked && record.state !== "removed" &&
         (status.exists ? location.mode === "needs_choice" : status.merged === "unmerged");
       status.canClean = reasons.length === 0 && record.state !== "removed";
-      status.canDiscardMissing = !status.exists && !status.error && !entry?.locked && record.state !== "removed" &&
-        !status.canClean && !status.canForget && Boolean(branchCommit || entry) &&
+      // A user-selected checkout branch may have been deleted while Mori's
+      // owned branch is still the only recoverable reference. The checkout is
+      // already gone, so an explicit discard can safely remove that owned
+      // branch as well.
+      const missingCheckoutBranch = Boolean(
+        status.error?.startsWith("记录中的工作树分支不存在：") && record.checkoutBranch && !branchCommit && ownedCommit,
+      );
+      status.canDiscardMissing = !status.exists && (!status.error || missingCheckoutBranch) && !entry?.locked &&
+        record.state !== "removed" && !status.canClean && !status.canForget && Boolean(branchCommit || entry || ownedCommit) &&
         !entries.some(e => e.path !== path.resolve(record.worktreePath) && e.branch === `refs/heads/${record.branchName}`);
     } catch (error) {
       status.error = error instanceof Error ? error.message : String(error);
@@ -641,7 +648,7 @@ export class ThreadWorktreeService {
   discardMissingManaged(request: ThreadWorktreeActionRequest): Promise<ThreadWorktreeStatus> {
     return this.exclusiveThread(request.threadId, async () => {
       await this.options.assertIdle?.(request.worktreeId);
-      const status = await this.checked(request, true);
+      const status = await this.checked(request, true, true);
       const { location } = status;
       const record = location.worktree;
       if (status.exists || !status.canDiscardMissing) {
@@ -940,6 +947,7 @@ export class ThreadWorktreeService {
   private async checked(
     request: ThreadWorktreeActionRequest,
     managed = false,
+    allowDiscardableMissing = false,
   ): Promise<ThreadWorktreeStatus & { location: ThreadWorkLocation & { worktree: ThreadWorktreeRecord } }> {
     if (managed) {
       const record = this.store.getWorktree(request.worktreeId);
@@ -953,7 +961,7 @@ export class ThreadWorktreeService {
     if (this.store.listWorktreeThreads(request.worktreeId).some(thread =>
       ["running", "queued", "awaiting_plan"].includes(thread.status)))
       throw new Error("请先结束当前运行或待批准的计划，再操作工作树。");
-    if (status.error) throw new Error(status.error);
+    if (status.error && !(allowDiscardableMissing && status.canDiscardMissing)) throw new Error(status.error);
     if (request.bulk && status.shared) throw new Error("其他对话正在使用这个工作树，已跳过。");
     if (request.expectedArtifacts && JSON.stringify(request.expectedArtifacts) !==
         JSON.stringify([...(status.dependencyDirs ?? []), ...(status.buildOutputs ?? [])]))

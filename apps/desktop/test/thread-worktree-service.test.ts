@@ -465,6 +465,31 @@ test("missing branch cannot be treated as cleanable or merged", async () => {
   await expect(f.service.cleanup({ threadId: f.thread.id, worktreeId: record.id })).rejects.toThrow("分支不存在");
 });
 
+test("missing selected branch can discard the remaining Mori branch after the checkout is gone", async () => {
+  const f = await fixture();
+  const created = await legacyCheckout(f);
+  const record = created.location!.worktree!;
+  const ownedBranch = record.branchName;
+  record.checkoutBranch = "user/branch-that-was-deleted";
+  f.store.saveThreadWorkLocation(f.thread.id, created.location!);
+  await git(f.repo, "worktree", "remove", record.worktreePath);
+
+  const status = await f.service.status(f.thread.id);
+  expect(status.error).toContain("分支不存在");
+  expect(status.canForget).toBe(false);
+  expect(status.canDiscardMissing).toBe(true);
+
+  const discarded = await f.service.discardMissingManaged({
+    threadId: f.thread.id,
+    worktreeId: record.id,
+    expectedBranchCommit: status.branchCommit,
+  });
+  expect(discarded.location?.worktree?.state).toBe("removed");
+  expect(await runner.run(["git", "rev-parse", "--verify", `refs/heads/${ownedBranch}`], f.repo)).toMatchObject({
+    exitCode: 128,
+  });
+});
+
 test("cleanup command failure preserves exact record, branch, files and diagnostic", async () => {
   const f = await fixture();
   const record = (await legacyCheckout(f)).location!.worktree!;
