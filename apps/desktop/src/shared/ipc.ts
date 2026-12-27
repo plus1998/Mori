@@ -1195,16 +1195,22 @@ export interface FilePreviewChunk {
   unsupportedReason?: "too_large";
 }
 
+/** Stable marker: Electron serializes invoked handler errors as messages. */
+export const WORKSPACE_FILE_REVISION_CONFLICT = "WORKSPACE_FILE_REVISION_CONFLICT";
+
 export interface WorkspaceFileWriteRequest {
   workspacePath: string;
   filePath: string;
   content: string;
+  /** Revision returned by read or the preceding successful save. Omission is a legacy unconditional write. */
+  revision?: string;
 }
 
 export interface WorkspaceFileWriteResult {
   path: string;
   name: string;
   size: number;
+  revision: string;
 }
 
 export interface WorkspaceDeletePathRequest {

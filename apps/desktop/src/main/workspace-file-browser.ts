@@ -1,7 +1,8 @@
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
+import { WORKSPACE_FILE_REVISION_CONFLICT } from "../shared/ipc";
 import type {
   WorkspaceFileBrowserRequest,
   WorkspaceFileEntry,
@@ -68,19 +69,30 @@ function sameFile(left: { dev: number; ino: number }, right: { dev: number; ino:
   return left.dev === right.dev && left.ino === right.ino;
 }
 
+// ctime also detects edits that preserve/restore the original modification time.
+function fileRevision(stat: Stats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+}
+
+function revisionConflict(): Error {
+  return new Error(`${WORKSPACE_FILE_REVISION_CONFLICT}: File changed on disk. Reopen it before saving.`);
+}
+
+// Exclude overlapping workspace API writes by file identity, including aliases through hard links.
+const activeFileWrites = new Set<string>();
+
 function openReadFlags(): number {
   const noFollow = (fsConstants as typeof fsConstants & { O_NOFOLLOW?: number }).O_NOFOLLOW;
   return fsConstants.O_RDONLY | (typeof noFollow === "number" ? noFollow : 0);
 }
 
 /**
- * 只用 `O_WRONLY`（POSIX 上再叠加 `O_NOFOLLOW`）打开：截断交给校验通过后的
- * `handle.truncate(0)` —— Windows 的 open 会拒绝 `O_WRONLY|O_TRUNC`（EINVAL），先校验再截断也避免
- * 竞态下截断到别的文件。
+ * 以 `O_RDWR`（POSIX 上再叠加 `O_NOFOLLOW`）打开，读取和写入始终使用同一已验证文件描述符。
+ * 不使用 O_TRUNC：截断交给版本和路径校验通过后的 handle.truncate(0)，避免提前破坏内容。
  */
 function openWriteFlags(): number {
   const noFollow = (fsConstants as typeof fsConstants & { O_NOFOLLOW?: number }).O_NOFOLLOW;
-  return fsConstants.O_WRONLY | (typeof noFollow === "number" ? noFollow : 0);
+  return fsConstants.O_RDWR | (typeof noFollow === "number" ? noFollow : 0);
 }
 
 async function readHandleBytes(handle: fs.FileHandle, length: number, start = 0): Promise<Buffer> {
@@ -341,7 +353,7 @@ async function openPreviewFile(requestedPath: string, realPath: string, expected
     if (!sameFile(fileStat, pathStat)) {
       throw new Error("File changed while it was being opened.");
     }
-    const revision = `${fileStat.dev}:${fileStat.ino}:${fileStat.size}:${fileStat.mtimeMs}`;
+    const revision = fileRevision(fileStat);
     if (expectedRevision !== undefined && expectedRevision !== revision)
       throw new Error("File changed. Reopen it before loading more content.");
     return { handle, size: fileStat.size, revision };
@@ -370,7 +382,7 @@ export async function readFilePreviewChunk(request: {
     }
     const data = await readHandleBytes(handle, Math.min(size - offset, REMOTE_FILE_PREVIEW_CHUNK_BYTES), offset);
     const after = await handle.stat();
-    if (`${after.dev}:${after.ino}:${after.size}:${after.mtimeMs}` !== revision) {
+    if (fileRevision(after) !== revision) {
       throw new Error("File changed while it was being read. Reopen it to load the current content.");
     }
     return { ...metadata, nextOffset: offset + data.length, data: data.toString("base64") };
@@ -458,6 +470,11 @@ export async function readWorkspaceFile(request: WorkspaceFileReadRequest): Prom
       Math.min(remainingSize, MAX_TEXT_BYTES + TEXT_PROBE_BYTES),
       offset,
     );
+    const pathStat = await fs.stat(requestedPath);
+    const after = await handle.stat();
+    if (fileRevision(after) !== revision || fileRevision(pathStat) !== revision) {
+      throw new Error("File changed while it was being read. Reopen it to load the current content.");
+    }
     const text = readTextSample(textBuffer, remainingSize, textBuffer.length);
     if (!text) {
       return unsupportedResult(requestedPath, name, size, "File is not valid UTF-8 text.");
@@ -487,6 +504,19 @@ export async function writeWorkspaceFile(
   if (typeof request.content !== "string") {
     throw new Error("Content must be a string.");
   }
+  if (request.revision !== undefined && (typeof request.revision !== "string" || !request.revision)) {
+    throw new Error("Invalid file revision.");
+  }
+  try {
+    return await writeExistingWorkspaceFile(request);
+  } catch (error) {
+    // Deletion/replacement can also happen before opening the file. Never recreate it from a draft.
+    if (request.revision !== undefined && isMissingPathError(error)) throw revisionConflict();
+    throw error;
+  }
+}
+
+async function writeExistingWorkspaceFile(request: WorkspaceFileWriteRequest): Promise<WorkspaceFileWriteResult> {
   const { requestedPath } = await resolveContainedTarget(request.workspacePath, request.filePath);
   const name = path.basename(requestedPath);
   const linkStat = await fs.lstat(requestedPath);
@@ -496,35 +526,67 @@ export async function writeWorkspaceFile(
   if (!linkStat.isFile()) {
     throw new Error("File path must be a regular file.");
   }
-  const handle = await fs.open(requestedPath, openWriteFlags());
+  const fileKey = `${linkStat.dev}:${linkStat.ino}`;
+  if (activeFileWrites.has(fileKey)) throw revisionConflict();
+  activeFileWrites.add(fileKey);
   try {
-    const fileStat = await handle.stat();
-    if (!fileStat.isFile()) {
-      throw new Error("File path must be a regular file.");
+    const handle = await fs.open(requestedPath, openWriteFlags());
+    try {
+      const fileStat = await handle.stat();
+      if (!fileStat.isFile()) {
+        throw new Error("File path must be a regular file.");
+      }
+      if (!sameFile(linkStat, fileStat)) {
+        throw revisionConflict();
+      }
+      const refreshedWorkspacePath = await resolveWorkspace(request.workspacePath);
+      const refreshedFilePath = await fs.realpath(requestedPath);
+      if (!isContained(refreshedWorkspacePath, refreshedFilePath)) {
+        throw new Error("Path must be inside the workspace.");
+      }
+      const buffer = Buffer.from(request.content, "utf8");
+      // Check on the opened descriptor, as late as possible before the destructive operation.
+      // The path must still name this regular file, not a replacement or a symlink.
+      const pathStat = await fs.lstat(requestedPath);
+      const currentStat = await handle.stat();
+      if (!pathStat.isFile() || fileRevision(pathStat) !== fileRevision(currentStat) ||
+        (request.revision !== undefined && request.revision !== fileRevision(currentStat))) {
+        throw revisionConflict();
+      }
+
+      await handle.truncate(0);
+      await handle.writeFile(buffer);
+      const writtenStat = await handle.stat();
+      if (request.revision !== undefined) {
+        // The revision returned to the editor must describe its saved content, not an
+        // intervening Agent write that happened just after writeFile. Read back in bounded chunks.
+        if (writtenStat.size !== buffer.length) throw revisionConflict();
+        for (let offset = 0; offset < buffer.length; offset += 64 * 1024) {
+          const end = Math.min(buffer.length, offset + 64 * 1024);
+          const actual = await readHandleBytes(handle, end - offset, offset);
+          if (!actual.equals(buffer.subarray(offset, end))) throw revisionConflict();
+        }
+        if (fileRevision(await handle.stat()) !== fileRevision(writtenStat)) throw revisionConflict();
+      }
+      const finalWorkspacePath = await resolveWorkspace(request.workspacePath);
+      const finalFilePath = await fs.realpath(requestedPath);
+      if (!isContained(finalWorkspacePath, finalFilePath)) {
+        throw new Error("Path must be inside the workspace.");
+      }
+      const finalStat = await fs.lstat(requestedPath);
+      if (!finalStat.isFile() || fileRevision(finalStat) !== fileRevision(writtenStat)) {
+        throw revisionConflict();
+      }
+      return {
+        path: requestedPath,
+        name,
+        size: writtenStat.size,
+        revision: fileRevision(writtenStat),
+      };
+    } finally {
+      await handle.close();
     }
-    if (!sameFile(linkStat, fileStat)) {
-      throw new Error("File changed while it was being opened.");
-    }
-    const refreshedWorkspacePath = await resolveWorkspace(request.workspacePath);
-    const refreshedFilePath = await fs.realpath(requestedPath);
-    if (!isContained(refreshedWorkspacePath, refreshedFilePath)) {
-      throw new Error("Path must be inside the workspace.");
-    }
-    const buffer = Buffer.from(request.content, "utf8");
-    await handle.truncate(0);
-    await handle.writeFile(buffer);
-    const writtenStat = await handle.stat();
-    const finalWorkspacePath = await resolveWorkspace(request.workspacePath);
-    const finalFilePath = await fs.realpath(requestedPath);
-    if (!isContained(finalWorkspacePath, finalFilePath)) {
-      throw new Error("Path must be inside the workspace.");
-    }
-    return {
-      path: requestedPath,
-      name,
-      size: writtenStat.size,
-    };
   } finally {
-    await handle.close();
+    activeFileWrites.delete(fileKey);
   }
 }

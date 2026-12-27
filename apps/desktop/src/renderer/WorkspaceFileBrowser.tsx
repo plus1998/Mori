@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { WorkspaceFileWriteRequest, WorkspaceFileWriteResult } from "../shared/ipc";
 import { useTranslation } from "react-i18next";
 import { type ContextMenuBox, contextMenuBoxForPoint } from "./context-menu-layout";
 import { MaterialFileIcon } from "./MaterialFileIcon";
@@ -37,11 +38,7 @@ interface WorkspaceApi {
   readWorkspaceFile(input: { workspacePath: string; filePath: string }): Promise<WorkspaceFile>;
   openContainingFolder(filePath: string): Promise<void>;
   deleteWorkspacePath(input: { workspacePath: string; path: string }): Promise<void>;
-  writeWorkspaceFile(input: {
-    workspacePath: string;
-    filePath: string;
-    content: string;
-  }): Promise<{ path: string; name: string; size: number }>;
+  writeWorkspaceFile(input: WorkspaceFileWriteRequest): Promise<WorkspaceFileWriteResult>;
 }
 
 export interface WorkspaceFileBrowserProps {
@@ -512,6 +509,7 @@ export function WorkspaceFileBrowser({ workspacePath, threadId, target }: Worksp
             file={file}
             workspacePath={workspacePath}
             onDirtyChange={setDirty}
+            onReload={retryActiveFile}
             {...(activeTarget && { target: activeTarget })}
           />
         ) : (

@@ -10209,6 +10209,7 @@ async function registerIpcHandlers(): Promise<void> {
       workspacePath?: unknown;
       filePath?: unknown;
       content?: unknown;
+      revision?: unknown;
     };
     if (typeof request.workspacePath !== "string" || typeof request.filePath !== "string") {
       throw new Error("Workspace path and file path are required.");
@@ -10216,10 +10217,14 @@ async function registerIpcHandlers(): Promise<void> {
     if (typeof request.content !== "string") {
       throw new Error("Content must be a string.");
     }
+    if (request.revision !== undefined && (typeof request.revision !== "string" || !request.revision)) {
+      throw new Error("Invalid file revision.");
+    }
     return writeWorkspaceFile({
       workspacePath: request.workspacePath,
       filePath: request.filePath,
       content: request.content,
+      ...(request.revision === undefined ? {} : { revision: request.revision }),
     });
   });
 

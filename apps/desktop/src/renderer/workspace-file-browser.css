@@ -1108,6 +1108,19 @@
   color: var(--danger, #b65f68);
 }
 
+.workspace-file-browser__save-conflict {
+  left: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  background: var(--terminal-bg, var(--bg-main, Canvas));
+  border: 1px solid var(--wfb-border);
+  border-radius: 6px;
+}
+
 @media (max-width: 560px) {
   .workspace-file-browser {
     grid-template-columns: 1fr;

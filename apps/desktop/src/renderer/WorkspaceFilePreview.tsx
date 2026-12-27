@@ -4,7 +4,12 @@ import type { EditorView } from "@codemirror/view";
 import { AudioLines, Check, Eye, Pencil, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { WorkspaceFileReadResult } from "../shared/ipc";
+import {
+  WORKSPACE_FILE_REVISION_CONFLICT,
+  type WorkspaceFileReadResult,
+  type WorkspaceFileWriteRequest,
+  type WorkspaceFileWriteResult,
+} from "../shared/ipc";
 import { ImageLightbox } from "./image-lightbox";
 import { MarkdownContent } from "./MarkdownContent";
 import { useImageCopyMenu } from "./use-image-copy-menu";
@@ -25,11 +30,7 @@ export interface WorkspaceFilePreviewTarget {
 }
 
 interface WorkspaceWriteApi {
-  writeWorkspaceFile(input: {
-    workspacePath: string;
-    filePath: string;
-    content: string;
-  }): Promise<{ path: string; name: string; size: number }>;
+  writeWorkspaceFile(input: WorkspaceFileWriteRequest): Promise<WorkspaceFileWriteResult>;
 }
 
 /**
@@ -351,22 +352,24 @@ export function WorkspaceFilePreview({
   target,
   workspacePath,
   onDirtyChange,
+  onReload,
 }: {
   file: WorkspaceFile;
   target?: WorkspaceFilePreviewTarget;
   workspacePath?: string;
   onDirtyChange?: (dirty: boolean) => void;
+  onReload?: () => void;
 }) {
   const { t } = useTranslation();
   const editable = file.kind === "text" && !file.truncated && !file.readOnly && Boolean(workspacePath);
   const [viewMode, setViewMode] = useState<"edit" | "preview">("preview");
   const baselineRef = useRef(file.content ?? "");
+  const revisionRef = useRef(file.revision);
   const [draft, setDraft] = useState(file.content ?? "");
   const [dirty, setDirty] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "error">("idle");
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "error" | "conflict">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const draftRef = useRef(draft);
-  draftRef.current = draft;
   const savingRef = useRef(false);
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
@@ -407,6 +410,9 @@ export function WorkspaceFilePreview({
     setPageError(undefined);
     const next = file.content ?? "";
     baselineRef.current = next;
+    revisionRef.current = file.revision;
+    draftRef.current = next;
+    savingRef.current = false;
     setDraft(next);
     setDirty(false);
     setSaveStatus("idle");
@@ -415,7 +421,7 @@ export function WorkspaceFilePreview({
     return () => {
       pageGeneration.current += 1;
     };
-  }, [file.content, file.path, file.nextOffset, target?.requestId]);
+  }, [file.content, file.path, file.revision, file.nextOffset, target?.requestId, workspacePath]);
 
   const updateDirty = useCallback((nextDraft: string) => {
     const nextDirty = nextDraft !== baselineRef.current;
@@ -425,6 +431,7 @@ export function WorkspaceFilePreview({
 
   const handleChange = useCallback(
     (value: string) => {
+      draftRef.current = value;
       setDraft(value);
       updateDirty(value);
       if (saveStatus === "error") {
@@ -438,6 +445,11 @@ export function WorkspaceFilePreview({
   const handleSave = useCallback(async () => {
     if (!editable || !workspacePath || savingRef.current) return;
     if (draftRef.current === baselineRef.current) return;
+    const revision = revisionRef.current;
+    if (!revision) {
+      setSaveStatus("conflict");
+      return;
+    }
     const api = window.eco as unknown as WorkspaceWriteApi | undefined;
     if (!api?.writeWorkspaceFile) {
       setSaveStatus("error");
@@ -448,23 +460,29 @@ export function WorkspaceFilePreview({
     setSaveStatus("saving");
     setSaveError(null);
     const contentToSave = draftRef.current;
+    const generation = pageGeneration.current;
     try {
-      await api.writeWorkspaceFile({
+      const result = await api.writeWorkspaceFile({
         workspacePath,
         filePath: file.path,
         content: contentToSave,
+        revision,
       });
+      if (generation !== pageGeneration.current) return;
       baselineRef.current = contentToSave;
-      setDirty(false);
-      onDirtyChangeRef.current?.(false);
+      revisionRef.current = result.revision;
+      // Edits typed while saving remain unsaved against the new baseline.
+      updateDirty(draftRef.current);
       setSaveStatus("idle");
     } catch (error) {
-      setSaveStatus("error");
-      setSaveError(error instanceof Error ? error.message : t("fileBrowser.unknownError"));
+      if (generation !== pageGeneration.current) return;
+      const message = error instanceof Error ? error.message : t("fileBrowser.unknownError");
+      setSaveStatus(message.includes(WORKSPACE_FILE_REVISION_CONFLICT) ? "conflict" : "error");
+      setSaveError(message);
     } finally {
-      savingRef.current = false;
+      if (generation === pageGeneration.current) savingRef.current = false;
     }
-  }, [editable, file.path, t, workspacePath]);
+  }, [editable, file.path, t, updateDirty, workspacePath]);
 
   async function loadMore() {
     if (nextOffset === undefined || !workspacePath || loadingMore) return;
@@ -550,11 +568,13 @@ export function WorkspaceFilePreview({
   const statusMessage =
     saveStatus === "saving"
       ? t("fileBrowser.saving")
-      : saveStatus === "error"
-        ? `${t("fileBrowser.saveFailed")}: ${saveError || t("fileBrowser.unknownError")}`
-        : dirty
-          ? t("fileBrowser.unsaved")
-          : null;
+      : saveStatus === "conflict"
+        ? t("fileBrowser.saveConflict")
+        : saveStatus === "error"
+          ? `${t("fileBrowser.saveFailed")}: ${saveError || t("fileBrowser.unknownError")}`
+          : dirty
+            ? t("fileBrowser.unsaved")
+            : null;
 
   // 渲染预览内容
   const renderPreviewContent = () => {
@@ -660,14 +680,20 @@ export function WorkspaceFilePreview({
         <div
           className={[
             "workspace-file-browser__status",
-            saveStatus === "error" ? "is-error" : "",
-            dirty && saveStatus !== "error" ? "is-dirty" : "",
+            saveStatus === "error" || saveStatus === "conflict" ? "is-error" : "",
+            saveStatus === "conflict" ? "workspace-file-browser__save-conflict" : "",
+            dirty && saveStatus !== "error" && saveStatus !== "conflict" ? "is-dirty" : "",
           ]
             .filter(Boolean)
             .join(" ")}
           role="status"
         >
-          {statusMessage}
+          <span>{statusMessage}</span>
+          {saveStatus === "conflict" && onReload ? (
+            <button type="button" className="workspace-file-browser__mode-btn" onClick={onReload}>
+              {t("fileBrowser.reloadDisk")}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

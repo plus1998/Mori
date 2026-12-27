@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, ExternalLink, FolderOpen, RotateCcw, X } fro
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import type { WorkspacePathInfo } from "../shared/ipc";
+import type { WorkspaceFileWriteRequest, WorkspaceFileWriteResult, WorkspacePathInfo } from "../shared/ipc";
 import { type ContextMenuBox, contextMenuBoxForPoint } from "./context-menu-layout";
 import { MaterialFileIcon } from "./MaterialFileIcon";
 import { WorkspaceFileOpenActions } from "./WorkspaceFileOpenActions";
@@ -27,11 +27,7 @@ interface WorkspaceApi {
   listWorkspaceEntries(input: { workspacePath: string; directoryPath: string }): Promise<WorkspaceEntry[]>;
   readWorkspaceFile(input: { workspacePath: string; filePath: string }): Promise<WorkspaceFile>;
   openContainingFolder(filePath: string): Promise<void>;
-  writeWorkspaceFile(input: {
-    workspacePath: string;
-    filePath: string;
-    content: string;
-  }): Promise<{ path: string; name: string; size: number }>;
+  writeWorkspaceFile(input: WorkspaceFileWriteRequest): Promise<WorkspaceFileWriteResult>;
 }
 
 type FileViewerTarget = WorkspaceFileReference & {
@@ -647,6 +643,7 @@ export function WorkspaceFileViewer({
             file={readOnly ? { ...file, readOnly: true } : file}
             workspacePath={workspacePath}
             onDirtyChange={setDirty}
+            onReload={retry}
             {...(previewTarget ? { target: previewTarget } : {})}
           />
         ) : (

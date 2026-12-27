@@ -12,6 +12,7 @@ import {
   writeWorkspaceFile,
 } from "../src/main/workspace-file-browser";
 import { DOCX_MIME_TYPE, DOCX_PREVIEW_MAX_BYTES } from "../src/shared/docx-preview";
+import { WORKSPACE_FILE_REVISION_CONFLICT } from "../src/shared/ipc";
 import { SPREADSHEET_PREVIEW_MAX_BYTES } from "../src/shared/spreadsheet-preview";
 
 let workspacePath = "";
@@ -267,8 +268,86 @@ test("writes UTF-8 text into an existing workspace file", async () => {
     path: filePath,
     name: "notes.txt",
     size: Buffer.byteLength("你好\nworld", "utf8"),
+    revision: expect.any(String),
   });
+  expect(result.revision).toBe((await readWorkspaceFile({ workspacePath, filePath })).revision);
   expect(await fs.readFile(filePath, "utf8")).toBe("你好\nworld");
+});
+
+test("legacy writes without a revision remain unconditional for existing files", async () => {
+  const filePath = path.join(workspacePath, "legacy.txt");
+  await fs.writeFile(filePath, "base");
+  await readWorkspaceFile({ workspacePath, filePath });
+  await fs.writeFile(filePath, "agent update");
+  const saved = await writeWorkspaceFile({ workspacePath, filePath, content: "legacy caller" });
+  expect(await fs.readFile(filePath, "utf8")).toBe("legacy caller");
+  expect(saved.revision).toBe((await readWorkspaceFile({ workspacePath, filePath })).revision);
+});
+
+test("a stale editor draft cannot overwrite an agent's in-place update", async () => {
+  const filePath = path.join(workspacePath, "notes.txt");
+  await fs.writeFile(filePath, "base");
+  const base = await readWorkspaceFile({ workspacePath, filePath });
+  const before = await fs.stat(filePath);
+  // Same length and restored mtime must not bypass the revision check.
+  await fs.writeFile(filePath, "new!");
+  await fs.utimes(filePath, before.atime, before.mtime);
+  expect((await readWorkspaceFile({ workspacePath, filePath })).revision).not.toBe(base.revision);
+  await expect(writeWorkspaceFile({ workspacePath, filePath, content: "old draft", revision: base.revision! }))
+    .rejects.toThrow(WORKSPACE_FILE_REVISION_CONFLICT);
+  expect(await fs.readFile(filePath, "utf8")).toBe("new!");
+});
+
+test("a stale draft cannot overwrite a replacement file or recreate a deleted file", async () => {
+  const filePath = path.join(workspacePath, "notes.txt");
+  await fs.writeFile(filePath, "base");
+  const base = await readWorkspaceFile({ workspacePath, filePath });
+  const oldPath = path.join(workspacePath, "old.txt");
+  await fs.rename(filePath, oldPath);
+  await fs.writeFile(filePath, "replacement");
+  const request = { workspacePath, filePath, content: "draft", revision: base.revision! };
+  await expect(writeWorkspaceFile(request)).rejects.toThrow(WORKSPACE_FILE_REVISION_CONFLICT);
+  expect(await fs.readFile(filePath, "utf8")).toBe("replacement");
+  expect(await fs.readFile(oldPath, "utf8")).toBe("base");
+  await fs.unlink(filePath);
+  await expect(writeWorkspaceFile(request)).rejects.toThrow(WORKSPACE_FILE_REVISION_CONFLICT);
+  await expect(fs.stat(filePath)).rejects.toThrow("ENOENT");
+});
+
+test("successive conditional editor saves use the returned current revision", async () => {
+  const filePath = path.join(workspacePath, "notes.txt");
+  await fs.writeFile(filePath, "base");
+  const base = await readWorkspaceFile({ workspacePath, filePath });
+  const first = await writeWorkspaceFile({ workspacePath, filePath, content: "first save", revision: base.revision! });
+  expect(first.revision).not.toBe(base.revision);
+  const second = await writeWorkspaceFile({ workspacePath, filePath, content: "second save", revision: first.revision });
+  expect(second.revision).toBe((await readWorkspaceFile({ workspacePath, filePath })).revision);
+  expect(await fs.readFile(filePath, "utf8")).toBe("second save");
+});
+
+test("racing saves from two editor tabs cannot both commit the same revision", async () => {
+  const filePath = path.join(workspacePath, "notes.txt");
+  await fs.writeFile(filePath, "base");
+  const base = await readWorkspaceFile({ workspacePath, filePath });
+  const attempts = ["draft of editor A", "draft of editor B"];
+  const results = await Promise.allSettled(attempts.map(content =>
+    writeWorkspaceFile({ workspacePath, filePath, content, revision: base.revision! })));
+  const committed = results.findIndex(result => result.status === "fulfilled");
+  expect(committed).toBeGreaterThanOrEqual(0);
+  expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  const conflict = results.find(result => result.status === "rejected");
+  expect(conflict?.reason.message).toContain(WORKSPACE_FILE_REVISION_CONFLICT);
+  expect(await fs.readFile(filePath, "utf8")).toBe(attempts[committed]!);
+});
+
+test("invalid revision values never fall back to an unconditional write", async () => {
+  const filePath = path.join(workspacePath, "notes.txt");
+  await fs.writeFile(filePath, "base");
+  for (const revision of ["", 123, null]) {
+    await expect(writeWorkspaceFile({ workspacePath, filePath, content: "draft", revision: revision as string }))
+      .rejects.toThrow("Invalid file revision");
+  }
+  expect(await fs.readFile(filePath, "utf8")).toBe("base");
 });
 
 test("rejects writing directories, workspace escapes, and symlinks", async () => {
