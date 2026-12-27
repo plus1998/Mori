@@ -37,6 +37,51 @@ import {
 } from "./git-graph-layout";
 
 export const MODAL_PAGE_SIZE = 80;
+export const MODAL_PREFETCH_THRESHOLD_ROWS = 24;
+
+export function appendUniqueGitCommits(
+  current: readonly GitCommitRecord[],
+  incoming: readonly GitCommitRecord[],
+): GitCommitRecord[] {
+  if (incoming.length === 0) return current as GitCommitRecord[];
+  const seen = new Set(current.map((commit) => commit.sha));
+  const uniqueIncoming = incoming.filter((commit) => {
+    if (seen.has(commit.sha)) return false;
+    seen.add(commit.sha);
+    return true;
+  });
+  if (uniqueIncoming.length === 0) return current as GitCommitRecord[];
+  return [...current, ...uniqueIncoming];
+}
+
+export interface CommitPrefetchCheck {
+  lastVirtualIndex: number;
+  rowCount: number;
+  hasMore: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  hasLoadMoreError: boolean;
+  isFiltering: boolean;
+  scrollTop: number;
+  thresholdRows?: number;
+}
+
+export function shouldPrefetchNextCommitPage({
+  lastVirtualIndex,
+  rowCount,
+  hasMore,
+  loading,
+  loadingMore,
+  hasLoadMoreError,
+  isFiltering,
+  scrollTop,
+  thresholdRows = MODAL_PREFETCH_THRESHOLD_ROWS,
+}: CommitPrefetchCheck): boolean {
+  if (!hasMore || loading || loadingMore || hasLoadMoreError) return false;
+  if (rowCount <= 0 || lastVirtualIndex < 0) return false;
+  if (isFiltering && scrollTop <= 0) return false;
+  return lastVirtualIndex >= rowCount - thresholdRows;
+}
 
 export interface WorkspaceGitGraphModalProps {
   open: boolean;
@@ -163,6 +208,7 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [loadMoreError, setLoadMoreError] = useState<string | undefined>(undefined);
   const [selectedSha, setSelectedSha] = useState<string | undefined>(undefined);
   const [copiedSha, setCopiedSha] = useState<string | undefined>(undefined);
   const [detail, setDetail] = useState<GitCommitDetailResult | undefined>(undefined);
@@ -173,9 +219,11 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const requestIdRef = useRef(0);
   const loadingMoreRef = useRef(false);
+  const fetchedCountRef = useRef(0);
   const detailCacheRef = useRef(new Map<string, GitCommitDetailResult>());
   const wasOpenRef = useRef(false);
   const initialSelectedAppliedRef = useRef(false);
+  const initialScrolledRef = useRef(false);
 
   const templateConfig = useMemo(
     () => resolveGitGraphMetrics(templateId, density),
@@ -203,15 +251,20 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
       if (!window.eco?.listGitCommits) return;
       if (replace) {
         const requestId = ++requestIdRef.current;
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+        setLoadMoreError(undefined);
         setLoading(true);
         setError(undefined);
         try {
           const result = await window.eco.listGitCommits({ workspacePath, skip, limit: MODAL_PAGE_SIZE, all });
           if (requestId !== requestIdRef.current) return;
+          fetchedCountRef.current = result.commits.length;
           setCommits(result.commits);
-          setHasMore(result.hasMore);
+          setHasMore(result.hasMore && result.commits.length > 0);
         } catch {
           if (requestId !== requestIdRef.current) return;
+          fetchedCountRef.current = 0;
           setError(t("workspaceGit.historyLoadFailed"));
           setCommits([]);
           setHasMore(false);
@@ -222,18 +275,22 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
         if (loadingMoreRef.current) return;
         loadingMoreRef.current = true;
         setLoadingMore(true);
+        setLoadMoreError(undefined);
         const requestId = requestIdRef.current;
         try {
           const result = await window.eco.listGitCommits({ workspacePath, skip, limit: MODAL_PAGE_SIZE, all });
           if (requestId !== requestIdRef.current) return;
-          setCommits((current) => [...current, ...result.commits]);
-          setHasMore(result.hasMore);
+          fetchedCountRef.current = skip + result.commits.length;
+          setCommits((current) => appendUniqueGitCommits(current, result.commits));
+          setHasMore(result.hasMore && result.commits.length > 0);
         } catch {
           if (requestId !== requestIdRef.current) return;
-          setError(t("workspaceGit.historyLoadFailed"));
+          setLoadMoreError(t("workspaceGit.historyLoadFailed"));
         } finally {
-          loadingMoreRef.current = false;
-          setLoadingMore(false);
+          if (requestId === requestIdRef.current) {
+            loadingMoreRef.current = false;
+            setLoadingMore(false);
+          }
         }
       }
     },
@@ -262,6 +319,7 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
   useEffect(() => {
     if (!open) {
       initialSelectedAppliedRef.current = false;
+      initialScrolledRef.current = false;
       return;
     }
     if (initialSelectedAppliedRef.current || !initialSelectedSha) return;
@@ -270,9 +328,11 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
   }, [open, initialSelectedSha]);
 
   useEffect(() => {
-    if (!open || !initialSelectedSha) return;
+    if (!open || !initialSelectedSha || initialScrolledRef.current) return;
+    if (!scrollRef.current) return;
     const idx = layout.shaToRowIndex.get(initialSelectedSha);
     if (idx !== undefined) {
+      initialScrolledRef.current = true;
       virtualizer.scrollToIndex(idx, { align: "center" });
     }
   }, [open, initialSelectedSha, layout.shaToRowIndex, virtualizer]);
@@ -308,15 +368,44 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, selectedSha, layout, onClose, virtualizer]);
 
-  // Auto-load next page near the bottom.
+  // Seamlessly prefetch the next page before the user reaches the end.
   const virtualItems = virtualizer.getVirtualItems();
-  useEffect(() => {
-    const last = virtualItems[virtualItems.length - 1];
-    if (!last || !hasMore || loading || loadingMoreRef.current) return;
-    if (last.index >= layout.rows.length - 12) {
-      void loadPage(commits.length, false, scope === "all");
+  const lastVirtualIndex = virtualItems[virtualItems.length - 1]?.index ?? -1;
+  const isFiltering = searchQuery.trim() !== "";
+
+  const maybePrefetchNextPage = useCallback(() => {
+    const scrollTop = scrollRef.current?.scrollTop ?? 0;
+    if (
+      shouldPrefetchNextCommitPage({
+        lastVirtualIndex,
+        rowCount: layout.rows.length,
+        hasMore,
+        loading,
+        loadingMore: loadingMore || loadingMoreRef.current,
+        hasLoadMoreError: loadMoreError !== undefined,
+        isFiltering,
+        scrollTop,
+      })
+    ) {
+      const nextSkip = fetchedCountRef.current > 0 ? fetchedCountRef.current : commits.length;
+      void loadPage(nextSkip, false, scope === "all");
     }
-  }, [virtualItems, hasMore, loading, layout.rows.length, commits.length, loadPage, scope]);
+  }, [
+    commits.length,
+    hasMore,
+    isFiltering,
+    lastVirtualIndex,
+    layout.rows.length,
+    loadMoreError,
+    loadPage,
+    loading,
+    loadingMore,
+    scope,
+  ]);
+
+  useEffect(() => {
+    maybePrefetchNextPage();
+  }, [maybePrefetchNextPage]);
 
   // Detail lazy load with session cache.
   useEffect(() => {
@@ -375,10 +464,10 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
 
   if (!open) return null;
 
-  const isFiltering = searchQuery.trim() !== "";
   const countLabel = isFiltering
     ? t("workspaceGit.commitCountFiltered", { matched: visibleCommits.length, count: commits.length })
     : t("workspaceGit.commitCount", { count: commits.length });
+  const tailStatusHeight = loadingMore || loadMoreError ? 36 : 0;
 
   const segmented = (
     options: readonly { value: string; label: string }[],
@@ -426,7 +515,13 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
                 { value: "current", label: t("workspaceGit.scopeCurrent") },
               ],
               scope,
-              (value) => setScope(value as Scope),
+              (value) => {
+                const nextScope = value as Scope;
+                if (nextScope !== scope && scrollRef.current) {
+                  scrollRef.current.scrollTop = 0;
+                }
+                setScope(nextScope);
+              },
               t("workspaceGit.graphModalTitle"),
             )}
             {segmented(
@@ -506,10 +601,15 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
                 ref={scrollRef}
                 className="git-graph-modal-scroll"
                 style={{ height: "100%", overflowY: "auto" }}
+                onScroll={maybePrefetchNextPage}
               >
                 <div
                   className="git-graph-modal-virtual"
-                  style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}
+                  style={{
+                    height: virtualizer.getTotalSize() + tailStatusHeight,
+                    position: "relative",
+                    width: "100%",
+                  }}
                 >
                   {virtualItems.map((virtualRow) => {
                     const row = layout.rows[virtualRow.index];
@@ -558,20 +658,41 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
                       </div>
                     );
                   })}
+                  {loadingMore ? (
+                    <div
+                      className="git-graph-modal-tail-status"
+                      style={{
+                        height: tailStatusHeight,
+                        transform: `translateY(${virtualizer.getTotalSize()}px)`,
+                      }}
+                    >
+                      <Loader2 size={13} className="is-spinning" aria-hidden />
+                      <span>{t("common.loading")}</span>
+                    </div>
+                  ) : loadMoreError ? (
+                    <div
+                      className="git-graph-modal-tail-status is-error"
+                      style={{
+                        height: tailStatusHeight,
+                        transform: `translateY(${virtualizer.getTotalSize()}px)`,
+                      }}
+                    >
+                      <span>{loadMoreError}</span>
+                      <button
+                        type="button"
+                        className="git-graph-modal-retry-btn"
+                        onClick={() => {
+                          const nextSkip = fetchedCountRef.current > 0 ? fetchedCountRef.current : commits.length;
+                          void loadPage(nextSkip, false, scope === "all");
+                        }}
+                      >
+                        {t("common.retry")}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             )}
-            {hasMore && visibleCommits.length > 0 ? (
-              <button
-                type="button"
-                className="git-graph-modal-load-more"
-                disabled={loadingMore}
-                onClick={() => void loadPage(commits.length, false, scope === "all")}
-              >
-                {loadingMore ? <Loader2 size={13} className="is-spinning" aria-hidden /> : null}
-                {t("workspaceGit.loadMore")}
-              </button>
-            ) : null}
           </div>
 
           {selectedSha ? (

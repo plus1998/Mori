@@ -21117,6 +21117,7 @@ a.run-log-web-search-detail-result-url:focus-visible {
   min-height: 0;
   overflow-y: auto;
   overflow-x: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
@@ -21224,30 +21225,35 @@ a.run-log-web-search-detail-result-url:focus-visible {
   white-space: nowrap;
 }
 
-.git-graph-modal-load-more {
+.git-graph-modal-tail-status {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  width: 100%;
-  padding: 8px 12px;
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-secondary);
+  gap: 8px;
+  color: var(--text-muted);
   font-size: 12px;
-  font-weight: 500;
+}
+
+.git-graph-modal-tail-status.is-error {
+  color: var(--danger, #c0392b);
+}
+
+.git-graph-modal-retry-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
   cursor: pointer;
 }
 
-.git-graph-modal-load-more:hover:not(:disabled) {
+.git-graph-modal-retry-btn:hover {
   background: var(--nav-hover-solid);
-  color: var(--text-primary);
-}
-
-.git-graph-modal-load-more:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 .git-graph-modal-empty,
