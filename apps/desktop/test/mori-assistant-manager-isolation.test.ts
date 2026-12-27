@@ -586,6 +586,31 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
   });
 });
 
+test("work assistant must choose whether to isolate each new task", async () => {
+  const dataDir = makeTempDir("mori-work-mode-");
+  const { manager, conversations } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "构建助理", roleTitle: "研发" });
+    const { operator, service } = manager.requireInstance(id);
+    const projectPath = "/tmp/proj-dev";
+    operator.saveProjectProfile({ projectPath, displayName: "Dev", enabledForOperator: true, useWorktreeForIm: true });
+    const schema = service["assistantTools"]().tools.find(t => t.name === "mori_start_task")?.inputSchema;
+    expect(schema?.required).toContain("useWorktree");
+    const start = (args: Record<string, unknown>) => service["callTool"]("mori_start_task", {
+      projectPath, prompt: "检查当前改动", ...args,
+    }, "call-mode", new AbortController().signal);
+    await expect(start({})).rejects.toThrow(/useWorktree/);
+    await expect(start({ useWorktree: "false" })).rejects.toThrow(/useWorktree/);
+    expect(conversations.getThread("work-test")).toBeFalsy();
+    expect(await start({ useWorktree: false })).toMatchObject({ worktreeMode: "direct" });
+    expect(conversations.getThread("work-test")?.workLocation?.mode).toBe("direct");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("work task dispatch binds to the selected item, obeys project scope and receives Agent events", async () => {
   const dataDir = makeTempDir("mori-work-events-");
   const { manager, conversations } = createTestManager(dataDir, new Map(), {});
@@ -595,10 +620,10 @@ test("work task dispatch binds to the selected item, obeys project scope and rec
     const { operator, service } = manager.requireInstance(id);
     const item = operator.saveWorkItem({ title: "核实构建" });
     const start = (workItemId: string) => service["callTool"]("mori_start_task", {
-      projectPath: "/tmp/proj-dev", prompt: "检查构建", workItemId,
+      projectPath: "/tmp/proj-dev", prompt: "检查构建", workItemId, useWorktree: true,
     }, "call-1", new AbortController().signal);
     await expect(start(item.code)).rejects.toThrow(/未授权/);
-    operator.saveProjectProfile({ projectPath: "/tmp/proj-dev", displayName: "Dev", enabledForOperator: true });
+    operator.saveProjectProfile({ projectPath: "/tmp/proj-dev", displayName: "Dev", enabledForOperator: true, useWorktreeForIm: false });
     await expect(start("W-999")).rejects.toThrow(/跟进事项/);
     expect(conversations.getThread("work-test")).toBeFalsy();
     const result = await start(item.code);

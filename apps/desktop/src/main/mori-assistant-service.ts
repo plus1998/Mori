@@ -204,6 +204,35 @@ interface WorkerToolContext {
   accountId?: string;
 }
 
+function startTaskTool(workAssistant: boolean): AssistantTool {
+  return tool(
+    "mori_start_task",
+    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Grok 可传 antigravityAccountId 或 grokAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
+    {
+      ...(workAssistant ? {
+        useWorktree: {
+          type: "boolean",
+          description: "按任务自主决定是否创建独立 Git 工作树，优先遵循用户明确要求。只读排查、代码审查、依赖当前未提交改动或非 Git 项目选 false（直接使用项目目录）。独立开发、重构、并行修改或需要隔离的实验选 true。待办也按实际任务判断，必要时先读取待办或检查项目状态。",
+        },
+      } : {}),
+      todoId: text,
+      workItemId: text,
+      projectPath: text,
+      prompt: text,
+      wechatImageMessageId: text,
+      coreKind: { type: "string", enum: ["claude", "codex", "pi", "acp"] },
+      modelId: { type: "string" },
+      providerId: { type: "string" },
+      accountId: text,
+      antigravityAccountId: text,
+      grokAccountId: text,
+      bashReviewMode: { type: "string", enum: ["allow_all", "auto", "always"] },
+      notifyWechat: { type: "boolean" },
+    },
+    workAssistant ? ["useWorktree"] : [],
+  );
+}
+
 export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   tool(
     "mori_start_subtask",
@@ -319,26 +348,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
     { threadId: text },
     ["threadId"],
   ),
-  tool(
-    "mori_start_task",
-    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Grok 可传 antigravityAccountId 或 grokAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
-    {
-      todoId: text,
-      workItemId: text,
-      projectPath: text,
-      prompt: text,
-      wechatImageMessageId: text,
-      coreKind: { type: "string", enum: ["claude", "codex", "pi", "acp"] },
-      modelId: { type: "string" },
-      providerId: { type: "string" },
-      accountId: text,
-      antigravityAccountId: text,
-      grokAccountId: text,
-      bashReviewMode: { type: "string", enum: ["allow_all", "auto", "always"] },
-      notifyWechat: { type: "boolean" },
-    },
-    [],
-  ),
+  startTaskTool(false),
   tool(
     "mori_send_wechat",
     "当前请求来自微信时，可直接向用户回复文字或图片，无需用户再说‘通过微信发给我’；其他来源须用户明确要求微信通知。图片使用绝对本机路径或 HTTP(S) URL；只在工具成功后确认已发送。",
@@ -385,6 +395,10 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
     reasoningEffort: { type: "string", enum: ["off", "low", "medium", "high", "xhigh", "max"] },
   }),
 ];
+
+const WORK_ASSISTANT_TOOLS = MORI_ASSISTANT_TOOLS.map(item =>
+  item.name === "mori_start_task" ? startTaskTool(true) : item,
+);
 
 export interface MoriAssistantDeps {
   /** Assistant instance identity ("personal" or "work_<id>"). Defaults to "personal". */
@@ -632,7 +646,6 @@ export class MoriAssistantService {
   workTracking?: {
     validate(id: string): string;
     recordNotification(itemId: string, summary: string): void;
-    isolate(projectPath: string): boolean;
     sync(
       execution: import("../shared/work-automation").WorkExecution,
       start?: { title: string; itemId?: string; feishu?: MoriScheduledFeishuTarget },
@@ -752,7 +765,7 @@ export class MoriAssistantService {
           events,
           inherited: !!binding.assistantTools,
           browser: binding.assistantTools ? inherited.filter(t => t.name.startsWith("agent_browser_")) : MORI_BROWSER_TOOLS,
-          tools: binding.assistantTools ? inherited : MORI_ASSISTANT_TOOLS,
+          tools: binding.assistantTools ? inherited : this.toolCatalog,
           viewScreenshot: (path, prompt, signal) =>
             this.viewComputerScreenshot(path, prompt, signal, { key: task.runId, threadId: task.threadId }),
         });
@@ -2992,6 +3005,10 @@ export class MoriAssistantService {
     }
   }
 
+  private get toolCatalog() {
+    return this.assistantKind === "work" ? WORK_ASSISTANT_TOOLS : MORI_ASSISTANT_TOOLS;
+  }
+
   private assistantTools() {
     const browserEnabled = this.settings.builtInBrowserEnabled && Boolean(this.deps.callBrowserTool) &&
       this.deps.browserSettings?.().agentIntegrationEnabled !== false;
@@ -2999,7 +3016,7 @@ export class MoriAssistantService {
     const operatorEnabled = this.isOperatorActivated ? this.isOperatorActivated() : true;
     const knowledgeEnabled = Boolean(this.onKnowledgeToolCall);
     const workTrackerEnabled = Boolean(this.onWorkToolCall);
-    const baseTools = MORI_ASSISTANT_TOOLS.filter((tool) => {
+    const baseTools = this.toolCatalog.filter((tool) => {
       if (
         !this.settings.subtasksEnabled &&
         (tool.name === "mori_start_subtask" || tool.name === "mori_resume_subtask")
@@ -3948,7 +3965,7 @@ export class MoriAssistantService {
         () => this.deps.callBrowserTool!(name, resolveArgs(), signal, runSignal, this.browserScopeId),
       );
     }
-    const definition = MORI_ASSISTANT_TOOLS.find((item) => item.name === name);
+    const definition = this.toolCatalog.find((item) => item.name === name);
     if (!definition) throw new Error("未知的 Mori 桌面工具。");
     if (name.includes("_subtask")) return this.handleSubtask(name, args, callId);
     if (name === MORI_ACCOUNT_LIST_TOOL) {
@@ -4422,7 +4439,7 @@ export class MoriAssistantService {
       const result = (await this.deps.invoke("thread:start", [
         {
           workspacePath: projectPath,
-          ...(this.workTracking ? { developmentMode: this.workTracking.isolate(projectPath) ? "isolated" : "direct" } : {}),
+          ...(this.assistantKind === "work" ? { developmentMode: args.useWorktree ? "isolated" : "direct" } : {}),
           prompt: todo?.prompt ?? str("prompt"),
           ...(attachments.length ? { attachments } : {}),
           coreKind,
@@ -4456,6 +4473,7 @@ export class MoriAssistantService {
       });
       return {
         threadId: result.thread.id,
+        ...(current.workLocation ? { worktreeMode: current.workLocation.mode } : {}),
         ...(workItem ? { workItemCode: workItem.code } : {}),
         title: result.thread.title,
         status: current.status,

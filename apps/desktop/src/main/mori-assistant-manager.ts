@@ -823,7 +823,6 @@ export class MoriAssistantManager {
           operator.store.appendWorkItemLog({ workItemId, actor: "assistant", eventType: "note", summary });
           operator.notifyChanged();
         },
-        isolate: project => operator.store.getProjectProfile(project)?.useWorktreeForIm ?? true,
         sync: (execution, start) => {
           const item = operator.store.syncExecution(execution, start);
           if (item) operator.notifyChanged();

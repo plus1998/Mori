@@ -4753,7 +4753,6 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
   }, true);
   try {
     service.workTracking = {
-      isolate: () => false,
       validate: (id) => store.requireDispatchItem(id).id,
       sync: (execution, start) => store.syncExecution(execution, start),
       recordNotification: (workItemId, summary) => { store.appendWorkItemLog({ workItemId, summary }); },
@@ -4769,7 +4768,7 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
         imMeta: { platform: "feishu", channelId, chatId, chatType: "group", platformMessageId,
           inThread: true, senderPlatformId: "ou_owner", senderIsOwner: true },
       });
-    await dispatch("mori_start_task", { projectPath: "/test/project", prompt: "排查问题" }, "om_first");
+    await dispatch("mori_start_task", { projectPath: "/test/project", prompt: "排查问题", useWorktree: false }, "om_first");
     const id = service.store.state.taskIds[0]!;
     expect(id).toBeDefined();
     expect(store.requireDispatchItem("W-001")).toMatchObject({

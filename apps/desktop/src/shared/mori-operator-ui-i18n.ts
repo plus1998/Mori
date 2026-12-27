@@ -422,8 +422,8 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["工作伙伴名称", "Work assistant name"],
   ["工作伙伴角色与模型（必配）", "Work assistant role and model (required)"],
   [
-    "工作助理新派发的 Agent 与 IM 写任务开启 Git Worktree 隔离（保留工作 Agent 全权限）",
-    "Isolate newly dispatched Agents and IM write tasks in Git worktrees (work Agents retain full permissions)",
+    "IM 任务卡写入任务使用 Git Worktree 隔离（工作助理自行判断是否隔离）",
+    "Isolate write tasks from IM cards in Git worktrees (work assistants decide per task)",
   ],
   ["工作助理未启用。可在对话页完成配置。", "The work assistant is disabled. Configure it on the chat page."],
   ["工作助理视图", "Work assistant view"],
