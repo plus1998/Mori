@@ -10579,7 +10579,9 @@ export class ConversationStore {
     const deleted = Number(result.changes) > 0;
     // Send handoff sets releaseAttachments:false so spool files stay until persistMessageAttachments moves them.
     if (deleted && options?.releaseAttachments !== false) {
-      void this.promptImageFileStore?.deleteSpoolContext(key);
+      // A context key may be reused instantly, and another image write may
+      // still be in flight. Delete only paths owned by the draft being removed;
+      // the originating staging batch releases its own abandoned paths.
       void this.promptImageFileStore?.releasePaths(
         this.promptImageFileStore.collectAttachmentPaths(existing?.attachments),
       );

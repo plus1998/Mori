@@ -424,12 +424,12 @@ import {
   type ComposerImageAttachment,
   fromPromptImageAttachments,
   hydrateComposerImageAttachments,
-  readImageFileAsAttachment,
   revokeComposerAttachmentPreview,
   revokeComposerAttachmentPreviews,
   toPromptImageAttachments,
 } from "./composer-attachments";
 import { readDroppedWebImage, readDroppedWebImageSource } from "./composer-image-drop";
+import { appendStagedComposerImage, composerImageDestination, ComposerDraftWrites, ComposerImageStaging, type ComposerImageScope } from "./composer-image-staging";
 import {
   type ComposerFollowUpEditSnapshot,
   captureComposerBeforeFollowUpEdit,
@@ -2009,7 +2009,16 @@ function App() {
   const [skillsLinkResult, setSkillsLinkResult] = useState<LinkAgentsSkillsResult>();
   const [prompt, setPrompt] = useState("");
   const [composerRewindTarget, setComposerRewindTarget] = useState<ComposerRewindTarget>();
-  const [composerAttachments, setComposerAttachments] = useState<ComposerImageAttachment[]>([]);
+  const [composerAttachments, setComposerAttachmentsState] = useState<ComposerImageAttachment[]>([]);
+  // Staging completion, removal, and context switching can all happen before React
+  // commits another render. The visible draft's attachment snapshot is synchronous.
+  const composerAttachmentsRef = useRef(composerAttachments);
+  const setComposerAttachments = useCallback((value: ComposerImageAttachment[] |
+    ((current: ComposerImageAttachment[]) => ComposerImageAttachment[])) => {
+    const next = typeof value === "function" ? value(composerAttachmentsRef.current) : value;
+    composerAttachmentsRef.current = next;
+    setComposerAttachmentsState(next);
+  }, []);
   const [plannerCapability, setPlannerCapability] = useState<RouteCapabilityHint>();
   const [composerImageNotice, setComposerImageNotice] = useState<string>();
   const [subagentSendProblem, setSubagentSendProblem] = useState<{ contextKey?: string | undefined; message: string }>();
@@ -2059,6 +2068,8 @@ function App() {
   const editingFollowUpIdRef = useRef<string | undefined>(undefined);
   const editingFollowUpThreadIdRef = useRef<string | undefined>(undefined);
   const savedComposerBeforeFollowUpEditRef = useRef<ComposerFollowUpEditSnapshot | undefined>(undefined);
+  const stagedFollowUpImagePathsRef = useRef(new Map<string, Set<string>>());
+  const transferringFollowUpImagesRef = useRef(new Set<string>());
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const {
     showError: showAppMessageError,
@@ -5126,6 +5137,20 @@ function App() {
     [activeThread?.id, currentProjectPath],
   );
   const composerDraftsByKeyRef = useRef<Record<string, ComposerDraft>>({});
+  const knownComposerDraftKeysRef = useRef(new Set<string>());
+  const composerDraftWritesRef = useRef(new ComposerDraftWrites());
+  const [, setComposerStageRevision] = useState(0);
+  const composerImageStagingRef = useRef<ComposerImageStaging | undefined>(undefined);
+  if (!composerImageStagingRef.current) {
+    composerImageStagingRef.current = new ComposerImageStaging(
+      () => setComposerStageRevision(revision => revision + 1),
+    );
+  }
+  const composerImageStaging = composerImageStagingRef.current;
+  const currentComposerImageScope = (): ComposerImageScope => ({
+    contextKey: composerContextKeyRef.current,
+    followUpId: editingFollowUpIdRef.current,
+  });
   const draftWorktreeBindingsRef = useRef<Record<string, string | null>>({});
   const [draftWorktreeReadyKey, setDraftWorktreeReadyKey] = useState<string>();
   const [draftWorktreeError, setDraftWorktreeError] = useState<string>();
@@ -5148,16 +5173,15 @@ function App() {
     editorKey: typeof composerEditorKey;
   }>();
   const pendingImageDropRef = useRef(pendingImageDrop);
-  const composerImageDropPending = pendingImageDrop !== undefined &&
-    pendingImageDrop.contextKey === composerContextKey && pendingImageDrop.editorKey === composerEditorKey;
+  const composerImageDropPending = (pendingImageDrop !== undefined &&
+    pendingImageDrop.contextKey === composerContextKey && pendingImageDrop.editorKey === composerEditorKey) ||
+    (!answerRequest && composerImageStaging.hasPending({ contextKey: composerContextKey, followUpId: editingFollowUpId }));
   const composerPromptRef = useRef(prompt);
-  const composerAttachmentsRef = useRef(composerAttachments);
   const composerRewindTargetRef = useRef(composerRewindTarget);
   const composerDraftLoadRequestRef = useRef(0);
   const composerDraftSaveTimerRef = useRef<{ key: string; timer: number } | undefined>(undefined);
   composerContextKeyRef.current = composerContextKey;
   composerPromptRef.current = prompt;
-  composerAttachmentsRef.current = composerAttachments;
   composerRewindTargetRef.current = composerRewindTarget;
   const setAnswerText = clarificationComposer.setText;
   const setComposerEditorText = useCallback((value: string) => {
@@ -7005,6 +7029,7 @@ function App() {
   }
 
   function updateComposerDraftSnapshot(contextKey: string, snapshot: ComposerDraft): void {
+    knownComposerDraftKeysRef.current.add(contextKey);
     persistComposerDraftSnapshot(composerDraftsByKeyRef.current, contextKey, snapshot);
     updateComposerDraftPresence(contextKey, Boolean(snapshot.prompt.trim() || snapshot.attachments.length));
   }
@@ -7013,42 +7038,72 @@ function App() {
     contextKey: string,
     value: string,
     attachments: readonly ComposerImageAttachment[],
+    allowUnknownBinding = false,
   ): void {
-    if (typeof window.eco?.saveComposerDraft !== "function" ||
-      (contextKey.startsWith("landing:") && !(contextKey in draftWorktreeBindingsRef.current))) {
+    const api = window.eco;
+    if (typeof api?.saveComposerDraft !== "function" ||
+      (!allowUnknownBinding && contextKey.startsWith("landing:") && !(contextKey in draftWorktreeBindingsRef.current))) {
       return;
     }
-    void window.eco
-      .saveComposerDraft({
-        contextKey,
-        ...(contextKey.startsWith("landing:") && contextKey in draftWorktreeBindingsRef.current
-          ? { managedWorktreeId: draftWorktreeBindingsRef.current[contextKey] } : {}),
-        prompt: value,
-        ...(attachments.length > 0 ? { attachments: toPromptImageAttachments(attachments) } : {}),
-      })
+    const payload = {
+      contextKey,
+      ...(contextKey.startsWith("landing:") && contextKey in draftWorktreeBindingsRef.current
+        ? { managedWorktreeId: draftWorktreeBindingsRef.current[contextKey] } : {}),
+      prompt: value,
+      ...(attachments.length > 0 ? { attachments: toPromptImageAttachments(attachments) } : {}),
+    };
+    void composerDraftWritesRef.current.enqueue(contextKey, () => api.saveComposerDraft(payload))
       .catch((caught) => {
         console.error("[eco] composer draft save failed", caught);
       });
+  }
+
+  function releaseFollowUpEditImages(editId: string | undefined, accepted = false): void {
+    if (!editId || (!accepted && transferringFollowUpImagesRef.current.has(editId))) return;
+    const paths = [...(stagedFollowUpImagePathsRef.current.get(editId) ?? [])];
+    stagedFollowUpImagePathsRef.current.delete(editId);
+    if (!accepted && paths.length) void window.eco?.releasePromptImages({ paths }).catch(caught =>
+      console.error("[eco] prompt image release failed", caught));
   }
 
   function removeComposerDraft(
     contextKey: string | undefined,
     options?: { releaseAttachments?: boolean },
   ): void {
+    composerImageStaging.cancelContext(contextKey);
     if (contextKey) {
+      knownComposerDraftKeysRef.current.add(contextKey);
       draftWorktreeBindingsRef.current[contextKey] = null;
       if (options?.releaseAttachments !== false) {
         window.localStorage.removeItem(`plan-handoff:${contextKey}`);
         window.localStorage.removeItem(`codex-login-pending-intent:${contextKey}`);
       }
     }
+    const activeOwner = contextKey && prevComposerContextKeyRef.current === contextKey;
+    const editId = activeOwner ? editingFollowUpIdRef.current : undefined;
+    const saved = editId ? savedComposerBeforeFollowUpEditRef.current : undefined;
+    const removedAttachments = activeOwner
+      ? saved ? saved.attachments as ComposerImageAttachment[] : composerAttachmentsRef.current
+      : contextKey ? composerDraftsByKeyRef.current[contextKey]?.attachments ?? [] : [];
+    if (editId && options?.releaseAttachments !== false) {
+      releaseFollowUpEditImages(editId);
+      revokeComposerAttachmentPreviews(composerAttachmentsRef.current);
+    }
     clearComposerDraft(composerDraftsByKeyRef.current, contextKey);
     if (!contextKey) {
       return;
     }
     updateComposerDraftPresence(contextKey, false);
-    if (composerContextKeyRef.current === contextKey) {
+    if (prevComposerContextKeyRef.current === contextKey) {
       composerPromptRef.current = "";
+      if (options?.releaseAttachments !== false) {
+        setPrompt("");
+        revokeComposerAttachmentPreviews(removedAttachments);
+        setComposerAttachments([]);
+        setComposerRewindTarget(undefined);
+      }
+    } else if (options?.releaseAttachments !== false) {
+      revokeComposerAttachmentPreviews(removedAttachments);
     }
     const pending = composerDraftSaveTimerRef.current;
     if (pending?.key === contextKey) {
@@ -7060,9 +7115,18 @@ function App() {
     }
     // Send handoff must keep spool files until main persists them into message storage.
     const releaseAttachments = options?.releaseAttachments !== false;
-    void window.eco
-      .deleteComposerDraft(releaseAttachments ? contextKey : { contextKey, releaseAttachments: false })
-      .catch((caught) => {
+    const api = window.eco;
+    if (!api) return;
+    if (composerContextKeyRef.current === contextKey) ++composerDraftLoadRequestRef.current;
+    void composerDraftWritesRef.current.enqueue(contextKey, async () => {
+      // Main releases exactly the deleted draft's owned paths. Include local
+      // attachments not yet persisted, without ever removing the whole spool.
+      await api.deleteComposerDraft(releaseAttachments ? contextKey : { contextKey, releaseAttachments: false });
+      if (releaseAttachments) {
+        const paths = [...new Set(removedAttachments.flatMap(image => image.path ? [image.path] : []))];
+        if (paths.length) await api.releasePromptImages?.({ paths });
+      }
+    }).catch((caught) => {
         console.error("[eco] composer draft delete failed", caught);
       });
   }
@@ -7169,9 +7233,11 @@ function App() {
     const key = composerContextKeyRef.current;
     if (key) {
       draftWorktreeBindingsRef.current[key] = null;
-      void window.eco?.saveComposerDraft({ contextKey: key, prompt: composerPromptRef.current,
-        attachments: toPromptImageAttachments(composerAttachmentsRef.current), managedWorktreeId: null,
-      }).catch(caught => setDraftWorktreeError(errorMessage(caught)));
+      const api = window.eco;
+      const payload = { contextKey: key, prompt: composerPromptRef.current,
+        attachments: toPromptImageAttachments(composerAttachmentsRef.current), managedWorktreeId: null };
+      if (api) void composerDraftWritesRef.current.enqueue(key, () => api.saveComposerDraft(payload))
+        .catch(caught => setDraftWorktreeError(errorMessage(caught)));
       setDraftWorktreeReadyKey(key);
     }
     setDraftWorktreeError(undefined);
@@ -7182,12 +7248,25 @@ function App() {
   useEffect(() => {
     const prevKey = prevComposerContextKeyRef.current;
     if (prevKey !== undefined && prevKey !== composerContextKey) {
-      updateComposerDraftSnapshot(prevKey, {
-        prompt: composerPromptRef.current,
-        attachments: composerAttachmentsRef.current,
-        ...(composerRewindTargetRef.current ? { rewindTarget: composerRewindTargetRef.current } : {}),
-      });
-      saveComposerDraftInBackground(prevKey, composerPromptRef.current, composerAttachmentsRef.current);
+      const editId = editingFollowUpIdRef.current;
+      if (editId) {
+        composerImageStaging.cancelEdit({ contextKey: prevKey, followUpId: editId });
+        releaseFollowUpEditImages(editId);
+      }
+      const saved = editId ? savedComposerBeforeFollowUpEditRef.current : undefined;
+      const outgoing: ComposerDraft = {
+        prompt: saved?.prompt ?? composerPromptRef.current,
+        attachments: saved ? [...saved.attachments] as ComposerImageAttachment[] : composerAttachmentsRef.current,
+        ...(saved?.rewindTarget
+          ? { rewindTarget: saved.rewindTarget as ComposerRewindTarget }
+          : !saved && composerRewindTargetRef.current ? { rewindTarget: composerRewindTargetRef.current } : {}),
+      };
+      // A placeholder for a not-yet-loaded draft is not an intentional empty draft.
+      if (!composerDraftInFlightRef.current.has(prevKey) || knownComposerDraftKeysRef.current.has(prevKey) ||
+        outgoing.prompt || outgoing.attachments.length) {
+        updateComposerDraftSnapshot(prevKey, outgoing);
+        saveComposerDraftInBackground(prevKey, outgoing.prompt, outgoing.attachments);
+      }
     }
 
     if (prevKey !== composerContextKey) {
@@ -7219,7 +7298,7 @@ function App() {
       const requestId = ++composerDraftLoadRequestRef.current;
       if (
         draft === undefined &&
-        composerContextKey &&
+        composerContextKey && !knownComposerDraftKeysRef.current.has(composerContextKey) &&
         typeof window.eco?.getComposerDraft === "function"
       ) {
         void fetchComposerDraftDeduped(composerContextKey)
@@ -7228,6 +7307,7 @@ function App() {
               requestId !== composerDraftLoadRequestRef.current ||
               composerContextKeyRef.current !== composerContextKey ||
               composerPromptRef.current !== nextPrompt ||
+              knownComposerDraftKeysRef.current.has(composerContextKey) ||
               !persisted
             ) {
               return;
@@ -7309,7 +7389,10 @@ function App() {
     }
     // While a send is in flight the composer is cleared for UX; do not autosave that empty
     // state (empty save deletes the draft and would release still-needed spool images).
-    if (isStarting || followUpBusy) {
+    if (isStarting || followUpBusy || editingFollowUpIdRef.current ||
+      (composerDraftInFlightRef.current.has(composerContextKey) &&
+        !knownComposerDraftKeysRef.current.has(composerContextKey) &&
+        !prompt && composerAttachmentsRef.current.length === 0)) {
       const pending = composerDraftSaveTimerRef.current;
       if (pending) {
         window.clearTimeout(pending.timer);
@@ -7328,7 +7411,10 @@ function App() {
     }
     const timer = window.setTimeout(() => {
       composerDraftSaveTimerRef.current = undefined;
-      saveComposerDraftInBackground(composerContextKey, prompt, composerAttachmentsRef.current);
+      if (prevComposerContextKeyRef.current === composerContextKey && composerContextKeyRef.current === composerContextKey &&
+        !editingFollowUpIdRef.current) {
+        saveComposerDraftInBackground(composerContextKey, composerPromptRef.current, composerAttachmentsRef.current);
+      }
     }, COMPOSER_DRAFT_SAVE_DEBOUNCE_MS);
     composerDraftSaveTimerRef.current = { key: composerContextKey, timer };
     return () => window.clearTimeout(timer);
@@ -7336,20 +7422,29 @@ function App() {
 
   useEffect(() => {
     const flushComposerDraft = () => {
-      const contextKey = composerContextKeyRef.current;
+      const contextKey = prevComposerContextKeyRef.current;
       if (contextKey) {
-        saveComposerDraftInBackground(contextKey, composerPromptRef.current, composerAttachmentsRef.current);
+        const saved = editingFollowUpIdRef.current ? savedComposerBeforeFollowUpEditRef.current : undefined;
+        if (composerDraftInFlightRef.current.has(contextKey) && !knownComposerDraftKeysRef.current.has(contextKey) &&
+          !composerPromptRef.current && !composerAttachmentsRef.current.length) return;
+        saveComposerDraftInBackground(contextKey, saved?.prompt ?? composerPromptRef.current,
+          saved ? saved.attachments as ComposerImageAttachment[] : composerAttachmentsRef.current);
       }
+    };
+    const beforeUnload = () => {
+      composerImageStaging.cancelAll();
+      flushComposerDraft();
     };
     const flushHiddenComposerDraft = () => {
       if (document.visibilityState === "hidden") {
         flushComposerDraft();
       }
     };
-    window.addEventListener("beforeunload", flushComposerDraft);
+    window.addEventListener("beforeunload", beforeUnload);
     document.addEventListener("visibilitychange", flushHiddenComposerDraft);
     return () => {
-      window.removeEventListener("beforeunload", flushComposerDraft);
+      window.removeEventListener("beforeunload", beforeUnload);
+      composerImageStaging.cancelAll();
       document.removeEventListener("visibilitychange", flushHiddenComposerDraft);
     };
   }, []);
@@ -10776,6 +10871,10 @@ function App() {
       if (savedDraft) {
         savedComposerBeforeFollowUpEditRef.current = savedDraft;
       }
+      if (editingFollowUpIdRef.current && editingFollowUpIdRef.current !== followUp.id) {
+        composerImageStaging.cancelEdit({ contextKey: composerContextKeyRef.current, followUpId: editingFollowUpIdRef.current });
+        releaseFollowUpEditImages(editingFollowUpIdRef.current);
+      }
       editingFollowUpIdRef.current = followUp.id;
       editingFollowUpThreadIdRef.current = followUp.threadId;
       setEditingFollowUpId(followUp.id);
@@ -10791,7 +10890,7 @@ function App() {
     }
   }
 
-  async function cancelEditingFollowUp() {
+  async function cancelEditingFollowUp(accepted = false) {
     const expectedFollowUpId = editingFollowUpIdRef.current;
     const threadId = editingFollowUpThreadIdRef.current ?? selectedThreadIdRef.current;
     if (editingFollowUpIdRef.current && threadId) {
@@ -10803,6 +10902,8 @@ function App() {
       editingFollowUpThreadIdRef.current !== threadId
     )
       return;
+    composerImageStaging.cancelEdit({ contextKey: composerContextKeyRef.current, followUpId: expectedFollowUpId });
+    releaseFollowUpEditImages(expectedFollowUpId, accepted);
     editingFollowUpIdRef.current = undefined;
     editingFollowUpThreadIdRef.current = undefined;
     setEditingFollowUpId(undefined);
@@ -10864,7 +10965,8 @@ function App() {
   }
 
   async function sendComposerMessage(followUpDeliveryMode?: FollowUpDeliveryMode): Promise<boolean> {
-    if (composerImageDropPending || composerWorktreeCheckPendingRef.current) return false;
+    if (composerImageDropPending || composerImageStaging.hasPending(currentComposerImageScope()) ||
+      composerWorktreeCheckPendingRef.current) return false;
     if (composerNeedsProjectSubagentState) {
       if (projectSubagents.hasPendingMutation() || !projectSubagents.view || projectSubagents.error) {
         setError(projectSubagents.error ?? (zhProjectSubagents
@@ -10939,7 +11041,8 @@ function App() {
         composerDraftLoadRequestRef.current !== draftLoadRequest ||
         editingFollowUpIdRef.current !== editingFollowUpId ||
         composerEditorKeyRef.current !== composerEditorKey ||
-        (pendingImageDropRef.current && pendingImageDropRef.current.contextKey === composerContextKey)
+        (pendingImageDropRef.current && pendingImageDropRef.current.contextKey === composerContextKey) ||
+        composerImageStaging.hasPending(currentComposerImageScope())
       ) return false;
     }
     if (isStarting || followUpBusy) {
@@ -11003,6 +11106,7 @@ function App() {
           return false;
         }
         setFollowUpBusy(true);
+        transferringFollowUpImagesRef.current.add(editingFollowUpId);
         let updated = false;
         try {
           const result = await window.eco.updateThreadFollowUp(
@@ -11016,11 +11120,14 @@ function App() {
             ...current,
             [activeThread.id]: mergeThreadFollowUps(current[activeThread.id] ?? [], result.followUps),
           }));
-          await cancelEditingFollowUp();
+          releaseFollowUpEditImages(editingFollowUpId, true);
+          if (editingFollowUpIdRef.current === editingFollowUpId) await cancelEditingFollowUp(true);
           updated = true;
         } catch (caught) {
           setError(errorMessage(caught));
         } finally {
+          transferringFollowUpImagesRef.current.delete(editingFollowUpId);
+          if (!updated && editingFollowUpIdRef.current !== editingFollowUpId) releaseFollowUpEditImages(editingFollowUpId);
           setFollowUpBusy(false);
         }
         return updated;
@@ -11110,6 +11217,7 @@ function App() {
       if (dispatchKey && composerContextKey) {
         // Keep the original draft including any @ chips and image references until local acceptance.
         // Hash canonical content identity, not a staging path that can change on reload.
+        await composerDraftWritesRef.current.wait(composerContextKey);
         const durableDraft = await window.eco.saveComposerDraft({
           contextKey: composerContextKey, prompt: rawDraft,
           ...(attachments?.length ? { attachments } : {}),
@@ -13816,6 +13924,10 @@ function App() {
     // Only reset when leaving an existing thread into a new landing surface.
     if (leavingThread) {
       if (editingFollowUpIdRef.current && editingThreadId) {
+        composerImageStaging.cancelEdit({
+          contextKey: `thread:${editingThreadId}`, followUpId: editingFollowUpIdRef.current,
+        });
+        releaseFollowUpEditImages(editingFollowUpIdRef.current);
         void releaseThreadFollowUpEditingLock(editingThreadId).catch((caught) =>
           setError(errorMessage(caught)),
         );
@@ -13853,6 +13965,8 @@ function App() {
       registerImportedProject(todo.projectPath);
     }
     const contextKey = composerContextKeyFromParts(threadId, todo.projectPath)!;
+    if (composerImageStaging.hasPending({ contextKey, followUpId: undefined })) throw new Error(t("todos.composerBusy"));
+    await composerDraftWritesRef.current.wait(contextKey);
     // Persist the target draft before appending an atomic reference; retain its
     // existing text and images in the same composer.
     if (composerDraftSaveTimerRef.current?.key === contextKey) {
@@ -13936,6 +14050,8 @@ function App() {
       composerDraftSaveTimerRef.current = undefined;
     }
     const sameContext = composerContextKeyRef.current === contextKey;
+    if (composerImageStaging.hasPending({ contextKey, followUpId: undefined })) throw new Error(t("todos.composerBusy"));
+    await composerDraftWritesRef.current.wait(contextKey);
     const memory = sameContext
       ? { prompt: composerPromptRef.current, attachments: composerAttachmentsRef.current }
       : composerDraftsByKeyRef.current[contextKey];
@@ -13986,6 +14102,8 @@ function App() {
         throw new Error(t("planExecution.planChanged"));
       }
       const contextKey = composerContextKeyFromParts(undefined, current.workspacePath)!;
+      if (composerImageStaging.hasPending({ contextKey, followUpId: undefined })) throw new Error(t("todos.composerBusy"));
+      await composerDraftWritesRef.current.wait(contextKey);
       if (composerDraftSaveTimerRef.current?.key === contextKey) {
         window.clearTimeout(composerDraftSaveTimerRef.current.timer);
         composerDraftSaveTimerRef.current = undefined;
@@ -14027,60 +14145,91 @@ function App() {
     }
   }
 
-  async function addComposerImageFiles(files: FileList | File[]) {
-    const contextKey = composerContextKey;
-    const editorKey = composerEditorKey;
+  async function addComposerImageFiles(files: FileList | File[] | (() => Promise<File[]>)) {
     if (answerRequest) {
-      if (!clarificationBusyRef.current) await clarificationComposer.addImages(Array.from(files));
+      if (!clarificationBusyRef.current) await clarificationComposer.addImages(
+        typeof files === "function" ? await files() : Array.from(files),
+      );
       return;
     }
+    if (isStarting || followUpBusy) return;
+    const scope = currentComposerImageScope();
+    const key = scope.contextKey;
+    const api = window.eco;
     if (plannerCapability && !plannerCapability.capabilitiesResolved) {
       setComposerImageNotice(t("app.imageCapabilityUnknown"));
     } else {
       setComposerImageNotice(undefined);
     }
-
-    const additions: ComposerImageAttachment[] = [];
-    for (const file of files) {
-      if (composerAttachments.length + additions.length >= COMPOSER_MAX_IMAGES) {
-        break;
+    const destination = () => composerImageDestination(scope, {
+      contextKey: prevComposerContextKeyRef.current, followUpId: editingFollowUpIdRef.current,
+    });
+    const editorSnapshot = (): ComposerDraft | undefined => {
+      if (destination() === "visible") {
+        return { prompt: composerPromptRef.current, attachments: composerAttachmentsRef.current,
+          ...(composerRewindTargetRef.current ? { rewindTarget: composerRewindTargetRef.current } : {}) };
       }
-      const attachment = await readImageFileAsAttachment(file);
-      if (!attachment) {
-        continue;
+      if (destination() === "discard") return undefined;
+      if (destination() === "saved-draft") {
+        const saved = savedComposerBeforeFollowUpEditRef.current;
+        if (saved) return { prompt: saved.prompt, attachments: [...saved.attachments] as ComposerImageAttachment[],
+          ...(saved.rewindTarget ? { rewindTarget: saved.rewindTarget as ComposerRewindTarget } : {}) };
       }
-      if (composerContextKey && attachment.data && typeof window.eco?.stagePromptImage === "function") {
-        try {
-          const staged = await window.eco.stagePromptImage({
-            contextKey: composerContextKey,
-            imageId: attachment.id,
-            mediaType: attachment.mediaType,
-            data: attachment.data,
-          });
-          if (!staged.path?.trim() && !staged.contentRef?.trim()) throw new Error("Image staging returned no file reference.");
-          additions.push({
-            id: attachment.id,
-            mediaType: attachment.mediaType,
-            path: staged.path,
-            contentRef: staged.contentRef,
-            byteLength: staged.byteLength,
-            previewUrl: attachment.previewUrl,
-          });
-          continue;
-        } catch (caught) {
-          console.error("[eco] prompt image stage failed", caught);
+      return key ? composerDraftsByKeyRef.current[key] : undefined;
+    };
+    const load = key ? composerDraftInFlightRef.current.get(key) : undefined;
+    await composerImageStaging.add({
+      scope,
+      files: typeof files === "function" ? files : Array.from(files),
+      ...(load ? { ready: load } : {}),
+      getCount: () => editorSnapshot()?.attachments.length ?? 0,
+      ...(typeof api?.stagePromptImage === "function" ? { stage: (request: Parameters<typeof api.stagePromptImage>[0]) => api.stagePromptImage(request) } : {}),
+      ...(typeof api?.releasePromptImages === "function" ? { release: (path: string) => api.releasePromptImages({ paths: [path] }) } : {}),
+      onError: caught => console.error("[eco] prompt image stage failed", caught),
+      commit: (attachment, loaded) => {
+        // Follow-up editors are transient; ordinary drafts survive a switch.
+        const target = destination();
+        if (target === "discard") return false;
+        let snapshot = editorSnapshot();
+        if (!snapshot && key && !knownComposerDraftKeysRef.current.has(key) && loaded && typeof loaded === "object") {
+          const persisted = loaded as Awaited<ReturnType<NonNullable<typeof window.eco>["getComposerDraft"]>>;
+          if (persisted) snapshot = {
+            prompt: persisted.prompt,
+            attachments: fromPromptImageAttachments(persisted.attachments ?? []),
+          };
         }
-      }
-      additions.push(attachment);
-    }
-    if (!additions.length) return;
-    if (composerContextKeyRef.current !== contextKey || composerEditorKeyRef.current !== editorKey) {
-      revokeComposerAttachmentPreviews(additions);
-      const paths = additions.flatMap(attachment => attachment.path ? [attachment.path] : []);
-      if (paths.length) await window.eco?.releasePromptImages({ paths });
-      return;
-    }
-    setComposerAttachments((current) => [...current, ...additions].slice(0, COMPOSER_MAX_IMAGES));
+        const next = appendStagedComposerImage(snapshot?.attachments ?? [], attachment);
+        if (!next) {
+          if (snapshot && !editorSnapshot()) revokeComposerAttachmentPreviews(snapshot.attachments);
+          return false;
+        }
+        if (scope.followUpId) {
+          if (attachment.path) {
+            const paths = stagedFollowUpImagePathsRef.current.get(scope.followUpId) ?? new Set<string>();
+            paths.add(attachment.path);
+            stagedFollowUpImagePathsRef.current.set(scope.followUpId, paths);
+          }
+          setComposerAttachments(next);
+          return true;
+        }
+        const merged: ComposerDraft = { ...(snapshot ?? { prompt: "" }), attachments: next };
+        if (key) {
+          updateComposerDraftSnapshot(key, merged);
+          // Save immediately for inactive drafts too: no React effect runs for them.
+          saveComposerDraftInBackground(key, merged.prompt, merged.attachments, true);
+        }
+        if (target === "visible") {
+          setComposerAttachments(next);
+        } else if (target === "saved-draft") {
+          savedComposerBeforeFollowUpEditRef.current = {
+            ...savedComposerBeforeFollowUpEditRef.current,
+            prompt: merged.prompt, attachments: next,
+            ...(merged.rewindTarget ? { rewindTarget: merged.rewindTarget } : {}),
+          };
+        }
+        return true;
+      },
+    });
   }
 
   function handleComposerPaste(event: ClipboardEvent<HTMLDivElement>) {
@@ -14116,6 +14265,28 @@ function App() {
   }
 
   async function addDroppedComposerImages(files: File[], source?: string) {
+    if (!answerRequest) {
+      if (composerEditorImages.length >= COMPOSER_MAX_IMAGES) {
+        setComposerImageNotice(t("app.imageDropLimit", { count: COMPOSER_MAX_IMAGES }));
+        return;
+      }
+      const scope = currentComposerImageScope();
+      try {
+        await addComposerImageFiles(async () => {
+          const images = source === undefined ? files : [await readDroppedWebImage(source)];
+          const valid = images.filter(file =>
+            isAllowedImageMediaType(file.type) && file.size > 0 && file.size <= COMPOSER_MAX_IMAGE_BYTES);
+          if (!valid.length) throw new Error("No supported image data in drop.");
+          if (valid.length < images.length && composerContextKeyRef.current === scope.contextKey &&
+            editingFollowUpIdRef.current === scope.followUpId) setComposerImageNotice(t("app.imageDropUnsupported"));
+          return valid;
+        });
+      } catch {
+        if (composerContextKeyRef.current === scope.contextKey && editingFollowUpIdRef.current === scope.followUpId)
+          setComposerImageNotice(t("app.imageDropUnsupported"));
+      }
+      return;
+    }
     const setNotice = answerRequest ? clarificationComposer.setNotice : setComposerImageNotice;
     const isCurrentEditor = () => composerContextKeyRef.current === composerContextKey &&
       composerEditorKeyRef.current === composerEditorKey;
@@ -14229,19 +14400,27 @@ function App() {
       if (!clarificationBusyRef.current) clarificationComposer.removeImage(id);
       return;
     }
-    setComposerAttachments((current) => {
-      const target = current.find((attachment) => attachment.id === id);
-      if (target) {
-        revokeComposerAttachmentPreview(target);
-      }
-      const path = target?.path?.trim();
-      if (path && typeof window.eco?.releasePromptImages === "function") {
-        void window.eco.releasePromptImages({ paths: [path] }).catch((caught) => {
-          console.error("[eco] prompt image release failed", caught);
-        });
-      }
-      return current.filter((attachment) => attachment.id !== id);
-    });
+    const current = composerAttachmentsRef.current;
+    const target = current.find(attachment => attachment.id === id);
+    const next = current.filter(attachment => attachment.id !== id);
+    if (target) revokeComposerAttachmentPreview(target);
+    setComposerAttachments(next);
+    const key = prevComposerContextKeyRef.current;
+    if (key && !editingFollowUpIdRef.current) {
+      updateComposerDraftSnapshot(key, { prompt: composerPromptRef.current, attachments: next,
+        ...(composerRewindTargetRef.current ? { rewindTarget: composerRewindTargetRef.current } : {}) });
+      saveComposerDraftInBackground(key, composerPromptRef.current, next, true);
+    }
+    const path = target?.path?.trim();
+    const editPaths = editingFollowUpIdRef.current
+      ? stagedFollowUpImagePathsRef.current.get(editingFollowUpIdRef.current) : undefined;
+    const ownsPath = !editingFollowUpIdRef.current || (path && editPaths?.delete(path));
+    const api = window.eco;
+    if (path && ownsPath && typeof api?.releasePromptImages === "function") {
+      const release = () => api.releasePromptImages({ paths: [path] });
+      void (key ? composerDraftWritesRef.current.enqueue(key, release) : release()).catch(caught =>
+        console.error("[eco] prompt image release failed", caught));
+    }
   }
 
   function insertComposerNewline() {
