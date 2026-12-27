@@ -22,6 +22,7 @@ import '../../core/utils/model_id.dart';
 import '../../core/locale/app_error_localizations.dart';
 import '../../core/widgets/adaptive_nav_bar.dart';
 import '../../core/widgets/eco_grouped_list.dart';
+import '../../core/widgets/ios26_native_search_field.dart';
 import '../../core/widgets/shell_toolbar_actions.dart';
 import '../threads/thread_providers.dart';
 import '../threads/thread_live_activity.dart';
@@ -508,30 +509,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       bottom: listBottomPad + 20,
                     ),
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: TextField(
-                          controller: _search,
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            hintText: l10n.settingsSearch,
-                            prefixIcon: const Icon(Icons.search),
-                            filled: true,
-                            fillColor: ecoColors(context).composerPillBg,
-                            isDense: true,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide.none,
+                      if (IOS26NativeSearchField.isSupported)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: IOS26NativeSearchField(
+                            placeholder: l10n.settingsSearch,
+                            onChanged: (text) =>
+                                setState(() => _search.text = text),
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: TextField(
+                            controller: _search,
+                            onChanged: (_) => setState(() {}),
+                            decoration: InputDecoration(
+                              hintText: l10n.settingsSearch,
+                              prefixIcon: const Icon(Icons.search),
+                              filled: true,
+                              fillColor: ecoColors(context).composerPillBg,
+                              isDense: true,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide.none,
+                              ),
+                              suffixIcon: _search.text.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      icon: const Icon(Icons.cancel_outlined),
+                                      onPressed: () => setState(_search.clear),
+                                    ),
                             ),
-                            suffixIcon: _search.text.isEmpty
-                                ? null
-                                : IconButton(
-                                    icon: const Icon(Icons.cancel_outlined),
-                                    onPressed: () => setState(_search.clear),
-                                  ),
                           ),
                         ),
-                      ),
                       if (query.isNotEmpty) ...[
                         if (results.isEmpty)
                           Padding(

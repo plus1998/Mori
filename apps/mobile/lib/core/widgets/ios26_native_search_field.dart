@@ -33,7 +33,12 @@ class IOS26NativeSearchField extends StatefulWidget {
   State<IOS26NativeSearchField> createState() => _IOS26NativeSearchFieldState();
 }
 
-class _IOS26NativeSearchFieldState extends State<IOS26NativeSearchField> {
+class _IOS26NativeSearchFieldState extends State<IOS26NativeSearchField>
+    with AutomaticKeepAliveClientMixin {
+  // UISearchBar owns its text, so keep it when a list scrolls it offscreen.
+  @override
+  bool get wantKeepAlive => true;
+
   static int _nextId = 0;
 
   late final int _id;
@@ -115,6 +120,7 @@ class _IOS26NativeSearchFieldState extends State<IOS26NativeSearchField> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     if (!IOS26NativeSearchField.isSupported) {
       return SizedBox(
         height: widget.height,
