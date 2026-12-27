@@ -29,6 +29,8 @@
 
 :root[data-theme="dark"] .mori-tray {
   --tray-frost: 45 45 49;
+  --tab-selected-edge: transparent;
+  --tab-selected-bg: rgb(100 180 255 / 22%);
   background: rgba(28, 28, 30, 0.92);
   color: #fff;
 }
@@ -80,12 +82,12 @@
 .mori-tray.is-glass .mori-tray-input-row {
   background: rgb(255 255 255 / 46%);
   backdrop-filter: blur(20px) saturate(1.35);
-  box-shadow: inset 0 1px 1px rgb(255 255 255 / 65%), 0 2px 12px rgb(0 0 0 / 5%);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 5%);
 }
 
 :root[data-theme="dark"] .mori-tray.is-glass .mori-tray-input-row {
   background: rgb(35 35 39 / 42%);
-  box-shadow: inset 0 1px 1px rgb(255 255 255 / 12%), 0 2px 12px rgb(0 0 0 / 6%);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 6%);
 }
 
 .mori-tray-header {
@@ -141,7 +143,11 @@
 }
 
 .mori-tray-assistant.is-selected {
-  background: transparent;
+  background: rgb(0 122 255 / 11%);
+}
+
+:root[data-theme="dark"] .mori-tray-assistant.is-selected {
+  background: var(--tab-selected-bg);
 }
 
 .mori-tray-assistant-avatar {
@@ -149,12 +155,6 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  outline: 2px solid transparent;
-  outline-offset: 2px;
-}
-
-.mori-tray-assistant.is-selected .mori-tray-assistant-avatar {
-  outline-color: #007aff;
 }
 
 .mori-tray-assistant-avatar .work-portrait,
@@ -179,15 +179,10 @@
   position: absolute;
   top: 1px;
   right: 1px;
-  width: 9px;
-  height: 9px;
-  border: 2px solid #fff;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: #ff3b30;
-}
-
-:root[data-theme="dark"] .mori-tray-unread-dot {
-  border-color: #1c1c1e;
 }
 
 .mori-tray-history-item .mori-tray-unread-dot {
@@ -292,17 +287,13 @@
   width: 100%;
   margin: 0 0 12px;
   padding: 7px 10px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 0;
   border-radius: 999px;
-  background: transparent;
+  background: rgb(128 128 140 / 12%);
   color: #007aff;
   font: inherit;
   font-size: 13px;
   cursor: pointer;
-}
-
-:root[data-theme="dark"] .mori-tray-load-older {
-  border-color: rgba(255, 255, 255, 0.12);
 }
 
 .mori-tray-loading,
@@ -566,15 +557,10 @@
   position: absolute;
   top: 1px;
   left: 1px;
-  width: 9px;
-  height: 9px;
-  border: 2px solid #fff;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: #ff9500;
-}
-
-:root[data-theme="dark"] .mori-tray-pending-dot {
-  border-color: #1c1c1e;
 }
 
 .mori-tray-pending-button {
@@ -599,19 +585,23 @@
   color: #ff6961;
 }
 
+.mori-tray-pending .mori-vault-prompt,
+.mori-tray-pending .mori-vault-prompt :is(button, input, select, textarea) {
+  border: 0;
+}
+
 .mori-tray-question {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 0;
   border-radius: 16px;
   background: rgba(0, 0, 0, 0.03);
   font-size: 14px;
 }
 
 :root[data-theme="dark"] .mori-tray-question {
-  border-color: rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
 }
 
@@ -625,9 +615,9 @@
 
 .mori-tray-question input {
   padding: 9px 12px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  border: 0;
   border-radius: 999px;
-  background: transparent;
+  background: rgb(128 128 140 / 12%);
   color: inherit;
   font: inherit;
 }
@@ -666,9 +656,9 @@
   align-items: flex-start;
   gap: 2px;
   padding: 8px 11px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  border: 0;
   border-radius: 12px;
-  background: transparent;
+  background: rgb(128 128 140 / 12%);
   color: inherit;
   font: inherit;
   font-size: 13px;
@@ -682,17 +672,7 @@
 }
 
 .mori-tray-question-option.is-selected {
-  border-color: #007aff;
   background: rgba(0, 122, 255, 0.1);
-}
-
-.mori-tray-question-item input {
-  padding: 9px 12px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
 }
 
 .mori-tray-approval-actions {
@@ -703,9 +683,9 @@
 .mori-tray-approval-button {
   flex: 1;
   padding: 9px 12px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  border: 0;
   border-radius: 999px;
-  background: transparent;
+  background: rgb(128 128 140 / 12%);
   color: inherit;
   font: inherit;
   font-size: 14px;
@@ -713,7 +693,6 @@
 }
 
 .mori-tray-approval-button.is-allow {
-  border-color: #007aff;
   background: #007aff;
   color: #fff;
 }
@@ -886,7 +865,7 @@
   place-items: center;
   height: 24px;
   padding: 0 8px;
-  border: 1px solid rgba(0, 0, 0, 0.1);
+  border: 0;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.04);
   color: inherit;
