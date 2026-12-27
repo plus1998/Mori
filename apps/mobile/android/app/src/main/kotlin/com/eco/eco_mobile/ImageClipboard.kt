@@ -11,6 +11,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -28,6 +29,24 @@ internal class ImageClipboard(context: Context, messenger: BinaryMessenger) {
 
     init {
         channel.setMethodCallHandler { call, result ->
+            if (call.method == "hasImage" || call.method == "readImage") {
+                try {
+                    val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val hasImage = clipboard.primaryClipDescription?.hasMimeType("image/*") == true
+                    if (call.method == "hasImage") {
+                        result.success(hasImage)
+                    } else if (!hasImage) {
+                        result.success(null)
+                    } else {
+                        val uri = clipboard.primaryClip?.getItemAt(0)?.uri
+                        require(uri != null && uri.scheme == "content") { "Missing image content URI." }
+                        readImage(uri, requireNotNull(call.argument<Int>("maxBytes")), result)
+                    }
+                } catch (error: Exception) {
+                    result.error("read_failed", error.message, null)
+                }
+                return@setMethodCallHandler
+            }
             if (call.method != "copyImage") {
                 result.notImplemented()
                 return@setMethodCallHandler
@@ -62,6 +81,31 @@ internal class ImageClipboard(context: Context, messenger: BinaryMessenger) {
                 } catch (error: Exception) {
                     main.post { result.error("copy_failed", error.message, null) }
                 }
+            }
+        }
+    }
+
+    private fun readImage(uri: Uri, limit: Int, result: MethodChannel.Result) {
+        worker.execute {
+            try {
+                val stream = app.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open image.")
+                val output = ByteArrayOutputStream()
+                stream.use {
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val count = it.read(buffer)
+                        if (count < 0) break
+                        if (output.size() + count > limit) {
+                            main.post { result.error("too_large", "Image exceeds size limit.", null) }
+                            return@execute
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                }
+                val data = output.toByteArray()
+                main.post { result.success(data) }
+            } catch (error: Exception) {
+                main.post { result.error("read_failed", error.message, null) }
             }
         }
     }

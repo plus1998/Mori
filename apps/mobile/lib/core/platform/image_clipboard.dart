@@ -17,6 +17,12 @@ class ImageClipboard {
   const ImageClipboard();
   static const channel = MethodChannel('eco_mobile/image_clipboard');
 
+  Future<bool> hasImage() async =>
+      await channel.invokeMethod<bool>('hasImage') == true;
+
+  Future<Uint8List?> readImage({required int maxBytes}) =>
+      channel.invokeMethod<Uint8List>('readImage', {'maxBytes': maxBytes});
+
   Future<void> copy(Uint8List bytes) async {
     if (bytes.isEmpty) {
       throw const ImageClipboardException(

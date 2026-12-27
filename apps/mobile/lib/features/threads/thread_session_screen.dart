@@ -1075,6 +1075,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                 thread?.hostUiFeatures ??
                                 AcpHostUiFeatures.showAll,
                             onPickImage: _pickImage,
+                            onPasteImage: _addImage,
                             onPickFile: _pickFile,
                             onRemoveAttachment: (index) =>
                                 setState(() => _attachments.removeAt(index)),
@@ -1299,6 +1300,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
                             onHarnessChanged: _handleLandingHarnessChanged,
                             onPickImage: _pickImage,
+                            onPasteImage: _addImage,
                             onPickFile: _pickFile,
                             onRemoveAttachment: (index) =>
                                 setState(() => _attachments.removeAt(index)),
@@ -1704,7 +1706,10 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   Future<bool> _pickImage() async {
     final file = await _picker.pickImage(source: ImageSource.gallery);
     if (file == null) return false;
-    final picked = await promptImageAttachmentFromXFile(file);
+    return _addImage(await promptImageAttachmentFromXFile(file));
+  }
+
+  bool _addImage(PromptImagePickResult picked) {
     if (!mounted) return false;
     final attachment = picked.attachment;
     if (attachment == null) {

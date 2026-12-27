@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
@@ -26,8 +27,23 @@ Future<PromptImagePickResult> promptImageAttachmentFromXFile(XFile file) async {
     );
   }
 
-  final bytes = await file.readAsBytes();
-  if (bytes.isEmpty) {
+  return _fromBytes(await file.readAsBytes(), mediaType);
+}
+
+PromptImagePickResult promptImageAttachmentFromBytes(Uint8List bytes) {
+  // Clipboard and keyboard images have no reliable filename or MIME type.
+  final type = switch (bytes) {
+    [0xff, 0xd8, 0xff, ...] => 'image/jpeg',
+    [137, 80, 78, 71, 13, 10, 26, 10, ...] => 'image/png',
+    [71, 73, 70, 56, 55 || 57, 97, ...] => 'image/gif',
+    [82, 73, 70, 70, _, _, _, _, 87, 69, 66, 80, ...] => 'image/webp',
+    _ => null,
+  };
+  return _fromBytes(bytes, type);
+}
+
+PromptImagePickResult _fromBytes(Uint8List bytes, String? mediaType) {
+  if (bytes.isEmpty || mediaType == null) {
     return const PromptImagePickResult.fail(
       PromptImagePickFailure.unsupportedType,
     );

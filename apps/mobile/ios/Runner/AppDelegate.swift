@@ -37,6 +37,37 @@ import os.signpost
     performanceChannel = performance
     let clipboard = FlutterMethodChannel(name: "eco_mobile/image_clipboard", binaryMessenger: messenger)
     clipboard.setMethodCallHandler { call, result in
+      if call.method == "hasImage" {
+        result(UIPasteboard.general.hasImages)
+        return
+      }
+      if call.method == "readImage" {
+        let board = UIPasteboard.general
+        guard board.hasImages else { result(nil); return }
+        guard let args = call.arguments as? [String: Any], let limit = args["maxBytes"] as? Int else {
+          result(FlutterError(code: "invalid_limit", message: "Missing size limit.", details: nil))
+          return
+        }
+        // Prefer the original representation, including animated data.
+        let types = ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"]
+        for type in types where board.contains(pasteboardTypes: [type]) {
+          if let data = board.data(forPasteboardType: type) {
+            EcoImageClipboard.deliver(data, limit: limit, result: result)
+            return
+          }
+        }
+        guard let image = board.image else {
+          result(FlutterError(code: "read_failed", message: "Cannot read clipboard image.", details: nil))
+          return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+          let data = image.pngData()
+          DispatchQueue.main.async {
+            EcoImageClipboard.deliver(data, limit: limit, result: result)
+          }
+        }
+        return
+      }
       guard call.method == "copyImage" else {
         result(FlutterMethodNotImplemented)
         return
@@ -123,6 +154,18 @@ import os.signpost
 /// transcode JPEG/HEIC/GIF and discard original metadata or animation.
 enum EcoImageClipboard {
   enum Failure: Error { case invalidImage, writeFailed }
+
+  static func deliver(_ data: Data?, limit: Int, result: FlutterResult) {
+    guard let data = data else {
+      result(FlutterError(code: "read_failed", message: "Cannot encode image.", details: nil))
+      return
+    }
+    guard data.count <= limit else {
+      result(FlutterError(code: "too_large", message: "Image exceeds size limit.", details: nil))
+      return
+    }
+    result(FlutterStandardTypedData(bytes: data))
+  }
 
   static func copy(_ data: Data, to pasteboard: UIPasteboard = .general) throws {
     guard !data.isEmpty,

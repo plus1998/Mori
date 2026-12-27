@@ -18,7 +18,9 @@ import '../../core/models/thread_subagent_settings.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_usage_models.dart';
+import '../../core/platform/image_clipboard.dart';
 import '../../core/platform/mobile_asr_service.dart';
+import '../../core/utils/prompt_image_attachment.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
 import '../../core/utils/speech_text.dart';
@@ -55,6 +57,7 @@ class SessionComposer extends ConsumerStatefulWidget {
     this.stopBusy = false,
     required this.hasActivity,
     required this.onPickImage,
+    this.onPasteImage,
     this.onPickFile,
     required this.onRemoveAttachment,
     required this.onSend,
@@ -90,6 +93,7 @@ class SessionComposer extends ConsumerStatefulWidget {
   final bool stopBusy;
   final bool hasActivity;
   final Future<bool> Function() onPickImage;
+  final ValueChanged<PromptImagePickResult>? onPasteImage;
   final Future<void> Function()? onPickFile;
   final void Function(int index) onRemoveAttachment;
   final VoidCallback onSend;
@@ -119,6 +123,75 @@ class SessionComposer extends ConsumerStatefulWidget {
 
 class _SessionComposerState extends ConsumerState<SessionComposer> {
   final _focusNode = FocusNode();
+  static const _clipboard = ImageClipboard();
+
+  Future<void> _pasteImage() async {
+    final threadId = widget.threadId;
+    final controller = widget.controller;
+    bool current() =>
+        widget.threadId == threadId && widget.controller == controller;
+    try {
+      final bytes = await _clipboard.readImage(
+        maxBytes: kPromptImageUploadMaxBytes,
+      );
+      if (!mounted || !current()) return;
+      if (bytes != null) {
+        widget.onPasteImage?.call(promptImageAttachmentFromBytes(bytes));
+        return;
+      }
+    } on PlatformException catch (error) {
+      if (!mounted || !current()) return;
+      if (error.code == 'too_large') {
+        widget.onPasteImage?.call(
+          const PromptImagePickResult.fail(PromptImagePickFailure.tooLarge),
+        );
+        return;
+      }
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(context.l10n.activityImageViewErrorReadFailed)),
+    );
+  }
+
+  Widget _buildContextMenu(BuildContext context, EditableTextState editable) {
+    return FutureBuilder<bool>(
+      future: _clipboard.hasImage(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const SizedBox.shrink();
+        }
+        if (snapshot.data != true) {
+          if (SystemContextMenu.isSupportedByField(editable)) {
+            return SystemContextMenu.editableText(editableTextState: editable);
+          }
+          return AdaptiveTextSelectionToolbar.editableText(
+            editableTextState: editable,
+          );
+        }
+        final items = [...editable.contextMenuButtonItems];
+        final index = items.indexWhere(
+          (item) => item.type == ContextMenuButtonType.paste,
+        );
+        final paste = ContextMenuButtonItem(
+          type: ContextMenuButtonType.paste,
+          onPressed: () {
+            editable.hideToolbar();
+            unawaited(_pasteImage());
+          },
+        );
+        if (index < 0) {
+          items.insert(0, paste);
+        } else {
+          items[index] = paste;
+        }
+        return AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: editable.contextMenuAnchors,
+          buttonItems: items,
+        );
+      },
+    );
+  }
+
   final _composerCardKey = GlobalKey();
   ComposerPlusMenuRoute? _plusMenuRoute;
   bool _speechBusy = false;
@@ -151,7 +224,10 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
 
   void _handleControllerChanged() {
     final hasText = widget.controller.text.isNotEmpty;
-    if (hasText && !_lastHasText && !_acceptingPrediction && widget.prediction != null) {
+    if (hasText &&
+        !_lastHasText &&
+        !_acceptingPrediction &&
+        widget.prediction != null) {
       widget.onDismissPrediction?.call();
     }
     _lastHasText = hasText;
@@ -180,7 +256,8 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
     final prediction = widget.prediction?.trim();
     if (prediction == null || prediction.isEmpty) return false;
     final value = widget.controller.value;
-    final composing = value.isComposingRangeValid && !value.composing.isCollapsed;
+    final composing =
+        value.isComposingRangeValid && !value.composing.isCollapsed;
     return value.text.isEmpty &&
         widget.attachments.isEmpty &&
         !widget.isRunning &&
@@ -718,6 +795,23 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                       child: TextField(
                         controller: widget.controller,
                         focusNode: _focusNode,
+                        contextMenuBuilder: _buildContextMenu,
+                        contentInsertionConfiguration:
+                            ContentInsertionConfiguration(
+                              allowedMimeTypes: const [
+                                'image/png',
+                                'image/jpeg',
+                                'image/gif',
+                                'image/webp',
+                              ],
+                              onContentInserted: (content) {
+                                widget.onPasteImage?.call(
+                                  promptImageAttachmentFromBytes(
+                                    content.data ?? Uint8List(0),
+                                  ),
+                                );
+                              },
+                            ),
                         minLines: 1,
                         maxLines: 6,
                         textInputAction: TextInputAction.send,
