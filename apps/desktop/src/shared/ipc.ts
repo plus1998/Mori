@@ -1235,6 +1235,8 @@ export interface WorkspaceFileReadResult {
   kind: WorkspaceFileKind;
   mimeType?: string;
   content?: string;
+  /** True for UTF-8 text with an original leading BOM; omitted for non-text previews. */
+  utf8Bom?: boolean;
   base64?: string;
   url?: string;
   nextOffset?: number;

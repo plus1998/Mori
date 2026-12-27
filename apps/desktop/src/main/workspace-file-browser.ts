@@ -19,6 +19,7 @@ import { WorkspaceFileStreams } from "./workspace-file-stream";
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const TEXT_PROBE_BYTES = 4;
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 const MEDIA_SIGNATURE_BYTES = 64;
 export const REMOTE_FILE_PREVIEW_MAX_BYTES = 32 * 1024 * 1024;
 export const REMOTE_FILE_PREVIEW_CHUNK_BYTES = 64 * 1024;
@@ -87,8 +88,9 @@ function openReadFlags(): number {
 }
 
 /**
- * 以 `O_RDWR`（POSIX 上再叠加 `O_NOFOLLOW`）打开，读取和写入始终使用同一已验证文件描述符。
- * 不使用 O_TRUNC：截断交给版本和路径校验通过后的 handle.truncate(0)，避免提前破坏内容。
+ * 以 `O_RDWR`（POSIX 上再叠加 `O_NOFOLLOW`）打开，读取原 UTF-8 BOM、核验版本和
+ * 写入始终使用同一已验证文件描述符。不使用 O_TRUNC：截断交给版本和路径校验通过后的
+ * handle.truncate(0)，避免提前破坏内容。
  */
 function openWriteFlags(): number {
   const noFollow = (fsConstants as typeof fsConstants & { O_NOFOLLOW?: number }).O_NOFOLLOW;
@@ -306,13 +308,19 @@ function findUtf8Boundary(buffer: Buffer, allowIncompleteAtEnd: boolean): number
   return index;
 }
 
+function hasUtf8Bom(buffer: Buffer): boolean {
+  return buffer.length >= UTF8_BOM.length && buffer.subarray(0, UTF8_BOM.length).equals(UTF8_BOM);
+}
+
 function readTextSample(
   sample: Buffer,
   size: number,
   bytesRead: number,
+  stripUtf8Bom: boolean,
 ):
   | {
       content: string;
+      bytesConsumed: number;
       truncated: boolean;
     }
   | undefined {
@@ -321,11 +329,14 @@ function readTextSample(
 
   const outputBytes = Math.min(boundary, MAX_TEXT_BYTES);
   const outputBoundary = findUtf8Boundary(sample.subarray(0, outputBytes), true);
-  if (outputBoundary === undefined) return undefined;
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  if (outputBoundary === undefined || (size > 0 && outputBoundary === 0)) return undefined;
+  // Only the initial encoding signature is omitted from displayed text.
+  // ignoreBOM preserves real U+FEFF characters, including at subsequent page starts.
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   return {
-    content: decoder.decode(sample.subarray(0, outputBoundary)),
-    truncated: size > MAX_TEXT_BYTES || bytesRead > MAX_TEXT_BYTES,
+    content: decoder.decode(sample.subarray(stripUtf8Bom ? UTF8_BOM.length : 0, outputBoundary)),
+    bytesConsumed: outputBoundary,
+    truncated: size > outputBoundary,
   };
 }
 
@@ -470,12 +481,15 @@ export async function readWorkspaceFile(request: WorkspaceFileReadRequest): Prom
       Math.min(remainingSize, MAX_TEXT_BYTES + TEXT_PROBE_BYTES),
       offset,
     );
+    const utf8Bom = hasUtf8Bom(
+      offset === 0 ? textBuffer : await readHandleBytes(handle, UTF8_BOM.length),
+    );
     const pathStat = await fs.stat(requestedPath);
     const after = await handle.stat();
     if (fileRevision(after) !== revision || fileRevision(pathStat) !== revision) {
       throw new Error("File changed while it was being read. Reopen it to load the current content.");
     }
-    const text = readTextSample(textBuffer, remainingSize, textBuffer.length);
+    const text = readTextSample(textBuffer, remainingSize, textBuffer.length, offset === 0 && utf8Bom);
     if (!text) {
       return unsupportedResult(requestedPath, name, size, "File is not valid UTF-8 text.");
     }
@@ -488,10 +502,9 @@ export async function readWorkspaceFile(request: WorkspaceFileReadRequest): Prom
       url: workspaceFileStreams.urlForFile(streamRoot, realPath),
       readOnly: !isContained(workspaceRealPath, realPath) || (await fs.lstat(requestedPath)).isSymbolicLink(),
       content: text.content,
+      utf8Bom,
       revision,
-      ...(text.truncated
-        ? { truncated: true, nextOffset: offset + Buffer.byteLength(text.content, "utf8") }
-        : {}),
+      ...(text.truncated ? { truncated: true, nextOffset: offset + text.bytesConsumed } : {}),
     };
   } finally {
     await handle.close();
@@ -544,7 +557,9 @@ async function writeExistingWorkspaceFile(request: WorkspaceFileWriteRequest): P
       if (!isContained(refreshedWorkspacePath, refreshedFilePath)) {
         throw new Error("Path must be inside the workspace.");
       }
-      const buffer = Buffer.from(request.content, "utf8");
+      const utf8Bom = hasUtf8Bom(await readHandleBytes(handle, UTF8_BOM.length));
+      const content = Buffer.from(request.content, "utf8");
+      const buffer = utf8Bom ? Buffer.concat([UTF8_BOM, content]) : content;
       // Check on the opened descriptor, as late as possible before the destructive operation.
       // The path must still name this regular file, not a replacement or a symlink.
       const pathStat = await fs.lstat(requestedPath);
