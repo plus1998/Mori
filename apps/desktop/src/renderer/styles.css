@@ -38924,31 +38924,29 @@ html[data-platform="win32"] .workspace-panel--floating-cards {
 }
 
 .workspace-panel-section-header {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto) 24px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   align-items: center;
   gap: 8px;
   width: 100%;
   min-height: 28px;
-  padding: 0 14px 0 20px;
+  padding: 0 20px;
   -webkit-app-region: no-drag;
   transition:
     background-color 0.14s cubic-bezier(0.32, 0.72, 0, 1),
     transform 0.1s ease-out;
 }
 
-.workspace-panel-section-header:hover {
-  background: transparent;
-}
-
-.workspace-panel-section-header:active {
-  background: transparent;
+.workspace-panel-section-header:has(.workspace-panel-section-action) {
+  padding-right: 14px;
 }
 
 .workspace-panel-section-toggle {
   grid-column: 1;
   display: flex;
   align-items: center;
+  gap: 4px;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -38961,21 +38959,19 @@ html[data-platform="win32"] .workspace-panel--floating-cards {
   border-radius: 4px;
 }
 
-.workspace-panel-section-chevron-btn {
-  grid-column: 3;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-  opacity: 0;
-  transition: opacity 0.14s ease;
+/* Extend the toggle over the summary, keeping its own actions independently clickable. */
+.workspace-panel-section-toggle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.workspace-panel-section-summary > button {
+  position: relative;
+}
+
+.workspace-panel-section-toggle .workspace-panel-section-title {
+  width: auto;
 }
 
 @supports (corner-shape: superellipse(1.5)) {
@@ -39000,7 +38996,7 @@ html[data-platform="win32"] .workspace-panel--floating-cards {
 }
 
 .workspace-panel-section-action {
-  grid-column: 3;
+  position: relative;
   display: flex;
   justify-content: center;
 }
@@ -39079,15 +39075,15 @@ html[data-platform="win32"] .workspace-panel--floating-cards {
 
 .workspace-panel-section-chevron {
   display: block;
+  flex: none;
   color: var(--text-muted);
-  opacity: 0.72;
+  opacity: 0;
   transition:
     transform 0.34s cubic-bezier(0.32, 0.72, 0, 1),
     opacity 0.16s ease;
 }
 
-.workspace-panel-section-header:hover .workspace-panel-section-chevron-btn,
-.workspace-panel-section-header:focus-within .workspace-panel-section-chevron-btn {
+.workspace-panel-section-toggle:is(:hover, :focus-visible) .workspace-panel-section-chevron {
   opacity: 1;
 }
 
@@ -39097,13 +39093,9 @@ html[data-platform="win32"] .workspace-panel--floating-cards {
 }
 
 @media (hover: none), (pointer: coarse) {
-  .workspace-panel-section-chevron-btn {
-    opacity: 1;
+  .workspace-panel-section-chevron {
+    opacity: 0.72;
   }
-}
-
-.workspace-panel-section-header:hover .workspace-panel-section-chevron {
-  opacity: 1;
 }
 
 .workspace-panel-section.is-expanded .workspace-panel-section-chevron {

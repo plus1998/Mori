@@ -307,6 +307,7 @@ export function WorkspacePanelSection({
             aria-controls={bodyId}
           >
             <OverflowFadeText className="workspace-panel-section-title">{title}</OverflowFadeText>
+            <ChevronDown size={14} className="workspace-panel-section-chevron" aria-hidden />
           </button>
         ) : (
           <h3 className="workspace-panel-section-heading">
@@ -316,16 +317,6 @@ export function WorkspacePanelSection({
         {summary ? <span className="workspace-panel-section-summary">{summary}</span> : null}
         {headerAction ? (
           <div className="workspace-panel-section-action">{headerAction}</div>
-        ) : collapsible ? (
-          <button
-            type="button"
-            className="workspace-panel-section-chevron-btn"
-            onClick={toggleExpanded}
-            aria-hidden="true"
-            tabIndex={-1}
-          >
-            <ChevronDown size={14} className="workspace-panel-section-chevron" aria-hidden />
-          </button>
         ) : null}
       </div>
       {expanded ? (
