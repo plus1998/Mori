@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { constants, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { CommandRunner } from "@eco/workspace";
@@ -23,12 +24,90 @@ function entries(raw: string): string[] {
   return raw.split("\0").filter(Boolean);
 }
 async function gitList(runner: CommandRunner, cwd: string, args: string[]): Promise<string> {
-  const result = await runner.run(["git", ...args], cwd);
+  const result = await runner.run(["git", ...args], cwd, { env: { GIT_OPTIONAL_LOCKS: "0" } });
   if (result.exitCode !== 0) throw new Error(result.stderr || "无法完整读取 Git 工作树清单。");
   return result.stdout;
 }
 export async function hasWorktreeSubmodules(runner: CommandRunner, cwd: string): Promise<boolean> {
   return entries(await gitList(runner, cwd, ["ls-files", "--stage", "-z"])).some(item => item.startsWith("160000 "));
+}
+
+// Git status omits tracked work with assume-unchanged or skip-worktree flags. Compare
+// those entries against their index blobs without refreshing or clearing either flag.
+// Compare raw checkout bytes: filters (including line-ending conversion) can lose local
+// changes, so an unverifiable byte/mode match is deliberately treated as dirty.
+function sameFileRevision(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode &&
+    a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+async function matchesHiddenIndexBlob(cwd: string, file: string, mode: string, oid: string): Promise<boolean> {
+  if (!validRelative(file)) throw new Error("无法安全核验 Git 隐藏改动路径。");
+  const parts = file.split("/");
+  const root = await fs.lstat(cwd, { bigint: true });
+  let candidate = cwd;
+  try {
+    for (const part of parts.slice(0, -1)) {
+      candidate = path.join(candidate, part);
+      const parent = await fs.lstat(candidate, { bigint: true });
+      if (!parent.isDirectory() || parent.dev !== root.dev) return false;
+    }
+    const actual = path.join(candidate, parts.at(-1)!);
+    const before = await fs.lstat(actual, { bigint: true });
+    if (before.dev !== root.dev) return false;
+    const hash = createHash(oid.length === 64 ? "sha256" : "sha1");
+    if (mode === "120000" && before.isSymbolicLink()) {
+      const link = await fs.readlink(actual, { encoding: "buffer" });
+      hash.update(`blob ${link.length}\0`).update(link);
+    } else if ((mode === "100644" || mode === "100755") && before.isFile()) {
+      if (process.platform !== "win32" && Boolean(before.mode & 0o100n) !== (mode === "100755"))
+        return false;
+      const handle = await fs.open(actual, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        if (!sameFileRevision(before, await handle.stat({ bigint: true }))) return false;
+        hash.update(`blob ${before.size}\0`);
+        let bytes = 0n;
+        for await (const chunk of handle.createReadStream({ autoClose: false })) {
+          // Do not read beyond the observed size if the file is growing.
+          bytes += BigInt(chunk.length);
+          if (bytes > before.size) return false;
+          hash.update(chunk);
+        }
+        if (bytes !== before.size || !sameFileRevision(before, await handle.stat({ bigint: true }))) return false;
+      } finally {
+        await handle.close();
+      }
+    } else {
+      // Missing checkout files, changed file types and submodule entries cannot be
+      // established clean through a blob comparison.
+      return false;
+    }
+    return sameFileRevision(before, await fs.lstat(actual, { bigint: true })) &&
+      hash.digest("hex") === oid;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR")
+      return false;
+    throw error; // A failed inspection must not authorize deletion.
+  }
+}
+
+async function readTrackedFilesAndHiddenChanges(runner: CommandRunner, cwd: string, changedFiles: string[]): Promise<Set<string>> {
+  const index = entries(await gitList(runner, cwd, ["ls-files", "-v", "--stage", "-z"]));
+  const tracked = new Set<string>();
+  const changed = new Set(changedFiles);
+  for (const row of index) {
+    const match = /^([A-Za-z]) ([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])\t([\s\S]+)$/u.exec(row);
+    if (!match) throw new Error("无法核验 Git 索引与隐藏改动清单。");
+    const flag = match[1]!, mode = match[2]!, oid = match[3]!, stage = match[4]!, file = match[5]!;
+    tracked.add(file);
+    if (flag !== "S" && flag !== flag.toLowerCase()) continue;
+    if (file.includes("\uFFFD")) throw new Error("Git 隐藏改动路径编码无法核验。");
+    if (changed.has(file)) continue;
+    if (stage !== "0" || !await matchesHiddenIndexBlob(cwd, file, mode, oid)) {
+      changed.add(file);
+      changedFiles.push(file);
+    }
+  }
+  return tracked;
 }
 
 export async function readCleanupFiles(runner: CommandRunner, cwd: string, classifyArtifacts = true): Promise<CleanupFiles> {
@@ -45,14 +124,14 @@ export async function readCleanupFiles(runner: CommandRunner, cwd: string, class
       changedFiles.push(original);
     }
   }
+  const trackedFiles = await readTrackedFilesAndHiddenChanges(runner, cwd, changedFiles);
   const ignoredFiles = entries(await gitList(runner, cwd,
     ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]));
   const dependencyDirs: string[] = [];
   const buildOutputs: string[] = [];
   const protectedIgnoredFiles: string[] = [];
   // One index read per checkout, even for monorepos with dozens of package outputs.
-  const tracked = classifyArtifacts && ignoredFiles.length
-    ? new Set(entries(await gitList(runner, cwd, ["ls-files", "-z"]))) : undefined;
+  const tracked = classifyArtifacts && ignoredFiles.length ? trackedFiles : undefined;
   for (const entry of ignoredFiles) {
     if (tracked && await isBuildArtifact(runner, cwd, entry, ignoredFiles, tracked)) {
       (entry.endsWith("node_modules/") ? dependencyDirs : buildOutputs).push(entry);

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { GitWorktreeService, type CommandRunner } from "@eco/workspace";
 import { ConversationStore } from "../src/main/conversation-store";
 import { ThreadWorktreeService } from "../src/main/thread-worktree-service";
+import { readCleanupFiles, forceReviewFiles } from "../src/main/worktree-cleanup-files";
 import { WorktreeRetention } from "../src/main/worktree-retention";
 import { WorktreeSettingsStore } from "../src/main/worktree-settings-store";
 import {
@@ -233,6 +234,89 @@ test("tracked, untracked and ignored files block cleanup without staging or chan
   expect(await fs.readFile(path.join(record.worktreePath, "file.txt"), "utf8")).toBe("dirty");
   expect(await git(record.worktreePath, "diff", "--cached")).toBe(before);
   expect(f.store.getThread(f.thread.id)?.workLocation?.worktree?.error).toContain("loose.txt");
+});
+
+test("hidden index changes block normal cleanup without changing the index or checkout", async () => {
+  const f = await fixture();
+  const names = ["local settings.txt", "日本語 config.txt", "unchanged.txt"];
+  for (const name of names) await fs.writeFile(path.join(f.repo, name), "original\n");
+  await git(f.repo, "add", ".");
+  await git(f.repo, "commit", "-m", "tracked local settings");
+  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const wt = record.worktreePath;
+  await git(wt, "update-index", "--assume-unchanged", "--", names[0]!, names[2]!);
+  await git(wt, "update-index", "--skip-worktree", "--", names[1]!);
+
+  // The flags alone are not dirty when an ordinary checkout matches the index.
+  expect((await readCleanupFiles(runner, wt)).changedFiles).toEqual([]);
+  expect((await f.service.status(f.thread.id)).canClean).toBe(true);
+  await fs.writeFile(path.join(wt, names[0]!), "my local values\n");
+  await fs.writeFile(path.join(wt, names[1]!), "another local value\n");
+  expect(await git(wt, "status", "--porcelain=v1")).toBe("");
+  const flags = await git(wt, "ls-files", "-v", "-z");
+  const indexPath = path.join(record.gitDirectory!, "index");
+  const before = await fs.readFile(indexPath);
+
+  const status = await f.service.status(f.thread.id);
+  expect(status.canClean).toBe(false);
+  expect(new Set(status.changedFiles)).toEqual(new Set(names.slice(0, 2)));
+  const review = await forceReviewFiles(runner, wt);
+  expect(new Set(review.changedFiles)).toEqual(new Set(names.slice(0, 2)));
+
+  const start = calls.length;
+  await expect(f.service.cleanup({ threadId: f.thread.id, worktreeId: record.id })).rejects.toThrow("local settings.txt");
+  expect(calls.slice(start).some(args => args[1] === "worktree" && args[2] === "remove")).toBe(false);
+  expect(await fs.readFile(path.join(wt, names[0]!), "utf8")).toBe("my local values\n");
+  expect(await fs.readFile(path.join(wt, names[1]!), "utf8")).toBe("another local value\n");
+  expect(await fs.readFile(indexPath)).toEqual(before);
+  expect(await git(wt, "ls-files", "-v", "-z")).toBe(flags);
+
+  // A hidden path may also have been removed, rather than edited.
+  await fs.unlink(path.join(wt, names[0]!));
+  expect((await readCleanupFiles(runner, wt)).changedFiles).toContain(names[0]!);
+});
+
+test("a failed or incomplete hidden-index inspection never approves cleanup", async () => {
+  const f = await fixture();
+  const record = (await f.service.create(f.thread.id)).location!.worktree!;
+  const request = { threadId: f.thread.id, worktreeId: record.id };
+  for (const response of [
+    { stdout: "", stderr: "injected list error", exitCode: 128 },
+    { stdout: "h 100644 bad 0\tfile.txt\0", stderr: "", exitCode: 0 },
+    { stdout: "H incomplete", stderr: "", exitCode: 0 },
+  ]) {
+    const failingRunner: CommandRunner = {
+      run(args, cwd, options) {
+        return args[1] === "ls-files" && args.includes("-v") && args.includes("--stage")
+          ? Promise.resolve(response)
+          : runner.run(args, cwd, options);
+      },
+    };
+    const service = new ThreadWorktreeService(f.store, failingRunner, f.worktreeOptions);
+    const status = await service.status(f.thread.id);
+    expect(status.canClean).toBe(false);
+    expect(status.error).toBeTruthy();
+    await expect(service.cleanup(request)).rejects.toThrow();
+    expect(await fs.readFile(path.join(record.worktreePath, "file.txt"), "utf8")).toBe("base\n");
+  }
+});
+
+test("archive still refuses both hidden-index flags without moving a checkout", async () => {
+  const f = await fixture();
+  const { service, trashed } = fixtureTrash(f);
+  const record = (await service.create(f.thread.id)).location!.worktree!;
+  const request = { threadId: f.thread.id, worktreeId: record.id, expectedBranchCommit: record.baseCommit };
+  for (const [setFlag, unsetFlag] of [
+    ["--assume-unchanged", "--no-assume-unchanged"],
+    ["--skip-worktree", "--no-skip-worktree"],
+  ]) {
+    await git(record.worktreePath, "update-index", setFlag!, "--", "file.txt");
+    expect((await readCleanupFiles(runner, record.worktreePath)).changedFiles).toEqual([]);
+    await expect(service.archiveManaged(request)).rejects.toThrow("隐藏改动");
+    expect(await fs.exists(trashed)).toBe(false);
+    expect(await fs.readFile(path.join(record.worktreePath, "file.txt"), "utf8")).toBe("base\n");
+    await git(record.worktreePath, "update-index", unsetFlag!, "--", "file.txt");
+  }
 });
 
 test("ignored files block cleanup even after the branch is merged", async () => {
