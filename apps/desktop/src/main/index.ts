@@ -9178,11 +9178,11 @@ async function saveManagedCandidateModel(payload: unknown) {
   return result;
 }
 
-async function deleteManagedCandidateModel(id: unknown) {
+async function deleteManagedCandidateModel(id: unknown, confirmedInUse = false) {
   if (typeof id !== "string" || !id.trim()) {
     throw new Error("Candidate model id is required.");
   }
-  assertCandidateUnbound(listCandidateReferences(id.trim()));
+  if (confirmedInUse !== true) assertCandidateUnbound(listCandidateReferences(id.trim()));
   providerStore.deleteCandidateModel(id.trim());
   moriAssistantManager?.notifyAllOperatorsChanged();
   emitSettingsUpdated();

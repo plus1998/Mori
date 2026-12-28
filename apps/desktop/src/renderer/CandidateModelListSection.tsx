@@ -212,12 +212,13 @@ export function CandidateModelPanel({
     setSaving(true);
     try {
       const references = await window.eco!.listCandidateReferences(candidate.id);
-      if (references.length > 0) {
-        setError(t("candidateModels.inUse", { references: referenceList(references, t) }));
-        return;
-      }
-      if (!window.confirm(t("candidateModels.confirmDelete", { model: candidate.modelId, endpoint: label }))) return;
-      await window.eco!.deleteCandidateModel(candidate.id);
+      const inUse = references.length > 0;
+      const prompt = t("candidateModels.confirmDelete", { model: candidate.modelId, endpoint: label });
+      const warning = inUse
+        ? "\n\n" + t("candidateModels.deleteWarning", { references: referenceList(references, t) })
+        : "";
+      if (!window.confirm(prompt + warning)) return;
+      await window.eco!.deleteCandidateModel(candidate.id, inUse);
       onCandidatesChanged();
       await loadCandidates();
       onCandidateDeleted?.(candidate.id);

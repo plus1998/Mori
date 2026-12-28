@@ -1404,8 +1404,8 @@ const api = {
   saveCandidateModel(input: CandidateModelInput): Promise<CandidateModelView> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelSave, input);
   },
-  deleteCandidateModel(id: string): Promise<{ ok: true }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelDelete, id);
+  deleteCandidateModel(id: string, confirmedInUse = false): Promise<{ ok: true }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.candidateModelDelete, id, confirmedInUse);
   },
   reorderCandidateModels(providerId: string, orderedIds: string[]): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.candidateModelReorder, providerId, orderedIds);
