@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/ipc";
 import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
 import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
-import { formatComposerModelName } from "./ComposerModelLabel";
+import { formatComposerModelName, formatComposerThinkingEffortLabel } from "./ComposerModelLabel";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { SettingsInput, SettingsSelect } from "./components/SettingsControls";
 import { assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
@@ -13,15 +13,28 @@ import { recommendedPolicySummary } from "../shared/recommended-accounts";
 export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSettings }) {
   const { t } = useTranslation();
   if (settings.accountMode === "recommended") {
-    const first = settings.recommendedAccounts.providers[0]?.provider ?? "codex";
+    const firstRule = settings.recommendedAccounts.providers[0];
+    const first = firstRule?.provider ?? "codex";
     const core = first === "grok" || first === "antigravity" ? "acp" : first;
     const acp = first === "antigravity" ? first : undefined;
+    const harness = coreDisplayName(core, acp);
     const summary = recommendedPolicySummary(settings.recommendedAccounts);
     const recommendedLabel = t("moriUi.assistant.recommendedLabel");
+    const modelName = firstRule?.modelId
+      ? formatComposerModelName(firstRule.modelId)
+      : t("common.default");
+    const rawEffort =
+      first === "codex"
+        ? firstRule?.reasoningEffort
+        : first === "antigravity"
+          ? firstRule?.thinkingLevel
+          : undefined;
+    const effortLabel = rawEffort ? formatComposerThinkingEffortLabel(rawEffort) : "";
     return (
       <span className="mori-harness-model" title={`${recommendedLabel} · ${summary}`}>
-        <img src={coreIconSrc(core, acp)} alt={recommendedLabel} width={16} height={16} />
-        <span>{`${t("moriUi.assistant.recommendedPrefix")} · ${summary}`}</span>
+        <img src={coreIconSrc(core, acp)} alt={harness} width={16} height={16} />
+        <span className="mori-harness-model-name">{modelName}</span>
+        {effortLabel ? <span className="mori-harness-model-effort">{effortLabel}</span> : null}
       </span>
     );
   }
@@ -31,10 +44,16 @@ export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSet
   const model = agent === "grok" ? settings.grokModel
     : agent === "antigravity" ? settings.agyModel : settings.model;
   const harness = coreDisplayName(core, acp);
+  const modelName = model ? formatComposerModelName(model) : t("common.default");
+  const effortLabel =
+    agent === "codex" && settings.reasoningEffort
+      ? formatComposerThinkingEffortLabel(settings.reasoningEffort)
+      : "";
   return (
-    <span className="mori-harness-model" title={`${harness} · ${model}`}>
+    <span className="mori-harness-model" title={[harness, model || t("common.default"), effortLabel].filter(Boolean).join(" · ")}>
       <img src={coreIconSrc(core, acp)} alt={harness} width={16} height={16} />
-      <span>{formatComposerModelName(model)}</span>
+      <span className="mori-harness-model-name">{modelName}</span>
+      {effortLabel ? <span className="mori-harness-model-effort">{effortLabel}</span> : null}
     </span>
   );
 }

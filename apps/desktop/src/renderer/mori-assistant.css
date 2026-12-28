@@ -3874,6 +3874,8 @@
   min-width: 0;
   max-width: 100%;
   vertical-align: middle;
+  font-size: 13px;
+  line-height: 1.25;
 }
 
 .mori-harness-model img {
@@ -3881,10 +3883,16 @@
   object-fit: contain;
 }
 
-.mori-harness-model > span {
+.mori-harness-model > .mori-harness-model-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mori-harness-model > .mori-harness-model-effort {
+  flex: none;
+  white-space: nowrap;
+  color: var(--composer-toolbar-icon, var(--text-secondary));
 }
 
 /* Dispatch preset & recommended account priority editor */

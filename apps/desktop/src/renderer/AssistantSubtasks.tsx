@@ -36,6 +36,8 @@ type Props = {
   onTarget: (task: SubtaskView) => void;
   targetRunId: string | undefined;
   enabled: boolean;
+  defaultOpen?: boolean;
+  onClose?: () => void;
 };
 
 function status(task: SubtaskView) {
@@ -76,6 +78,10 @@ function group(task: SubtaskView) {
   )
     return "active";
   return "history";
+}
+
+export function hasCurrentSubtasks(tasks: readonly SubtaskView[]): boolean {
+  return tasks.some((task) => group(task) !== "history");
 }
 
 export function canDirect(task: SubtaskView) {
@@ -356,9 +362,9 @@ function Task({
   );
 }
 
-export function AssistantSubtasks({ tasks, onTarget, ...rest }: Props) {
+export function AssistantSubtasks({ tasks, onTarget, defaultOpen = false, onClose, ...rest }: Props) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [history, setHistory] = useState(false);
   const [historyLimit, setHistoryLimit] = useState(10);
   const panelId = useId();
@@ -388,6 +394,10 @@ export function AssistantSubtasks({ tasks, onTarget, ...rest }: Props) {
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => {
+            if (!current && open && onClose) {
+              onClose();
+              return;
+            }
             setOpen(!open);
             if (!open) setHistory(false);
           }}

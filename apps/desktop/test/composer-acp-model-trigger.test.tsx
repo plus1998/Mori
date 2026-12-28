@@ -158,3 +158,37 @@ test("assistant uses the Antigravity icon and a human-readable Gemini model name
   expect(markup).toContain('alt="Antigravity"');
   expect(markup).toContain(">Gemini 4 Hydrogen</span>");
 });
+
+test("recommended assistant harness model shows icon with model and thinking effort only", () => {
+  const markup = renderLocalized(createElement(AssistantHarnessModel, {
+    settings: {
+      ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+      accountMode: "recommended",
+      recommendedAccounts: {
+        providers: [
+          { provider: "antigravity", modelId: "gemini-helium", thinkingLevel: "high" },
+          { provider: "codex" },
+        ],
+      },
+    },
+  }), "zh-CN");
+  expect(markup).toContain('src="./agent-icons/gemini.png"');
+  expect(markup).toContain(">Gemini Helium</span>");
+  expect(markup).toContain(">高</span>");
+  expect(markup).not.toContain(">推荐");
+  expect(markup).not.toContain(">Antigravity");
+
+  const defaultMarkup = renderLocalized(createElement(AssistantHarnessModel, {
+    settings: {
+      ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+      accountMode: "recommended",
+      recommendedAccounts: {
+        providers: [{ provider: "codex" }],
+      },
+    },
+  }), "zh-CN");
+  expect(defaultMarkup).toContain('src="./agent-icons/codex.ico"');
+  expect(defaultMarkup).toContain(">默认</span>");
+  expect(defaultMarkup).not.toContain(">推荐");
+  expect(defaultMarkup).not.toContain(">Codex");
+});

@@ -130,6 +130,10 @@ fieldset.mori-op-wizard-field:has(.ma-config) {
     padding: 12px;
   }
 }
+.codex-main:not(.codex-main-landing) .codex-chat-shell > .codex-composer-wrap:has(> .ma-panel, > .ma-target) {
+  margin-top: 0;
+  padding-top: 6px;
+}
 .ma-panel,
 .ma-target {
   margin: 0 6px 6px;
@@ -137,9 +141,13 @@ fieldset.mori-op-wizard-field:has(.ma-config) {
   font-size: 13px;
   container-type: inline-size;
 }
-.ma-panel:has(.ma-panel-toggle[aria-expanded="true"]) {
+.ma-panel {
   border: 1px solid var(--ma-line);
   background: var(--card-surface-bg, var(--bg-elevated));
+}
+.ma-history-trigger[aria-pressed="true"] {
+  background: var(--composer-toolbar-hover-bg);
+  color: var(--composer-toolbar-hover-text, var(--text-primary));
 }
 .ma-panel [hidden] {
   display: none;

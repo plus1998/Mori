@@ -76,7 +76,7 @@ import { type MoriPetReaction, moriPetAction, moriPetActionState } from "../shar
 import { evaluateOperatorSetupReadiness } from "../shared/operator-setup-readiness";
 import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
 import { AssistantHarnessModel, AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
-import { AssistantSubtasks, canDirect, latestDelivery } from "./AssistantSubtasks";
+import { AssistantSubtasks, canDirect, hasCurrentSubtasks, latestDelivery } from "./AssistantSubtasks";
 import { BROWSER_SELECTION_INSERT_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import { ComposerFloatingLoading } from "./ComposerFloatingLoading";
@@ -2092,12 +2092,17 @@ export function MoriAssistantPanel({
   }>();
   const [workerDrafts, setWorkerDrafts] = useState<Record<string, string>>({});
   const [sendingToWorkers, setSendingToWorkers] = useState<string[]>([]);
+  const [subtaskHistoryOpen, setSubtaskHistoryOpen] = useState(false);
+  const subtasks = snapshot?.subtasks ?? [];
+  const activeSubtasksPresent = hasCurrentSubtasks(subtasks);
+  const showSubtasksPanel = subtasks.length > 0 && (activeSubtasksPresent || subtaskHistoryOpen);
+  const showSubtaskHistoryTrigger = subtasks.length > 0 && !activeSubtasksPresent;
   const directed =
     workerTarget && workerTarget.assistantId === activeAssistantId && workerTarget.threadId === sessionId
       ? workerTarget
       : undefined;
   const directedTask = directed
-    ? snapshot?.subtasks?.find((t) => t.taskId === directed.taskId && t.runId === directed.runId)
+    ? subtasks.find((t) => t.taskId === directed.taskId && t.runId === directed.runId)
     : undefined;
   const targetUnavailable = Boolean(directed && (!directedTask || !canDirect(directedTask)));
   const delivery = directedTask && latestDelivery(directedTask);
@@ -2105,7 +2110,11 @@ export function MoriAssistantPanel({
   const workerDraft = directed ? (workerDrafts[directed.runId] ?? "") : "";
   useEffect(() => {
     setWorkerTarget(undefined);
+    setSubtaskHistoryOpen(false);
   }, [activeAssistantId, sessionId]);
+  useEffect(() => {
+    if (!subtasks.length) setSubtaskHistoryOpen(false);
+  }, [subtasks.length]);
   const previousSession = useRef<string | undefined>(undefined);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -3006,9 +3015,10 @@ export function MoriAssistantPanel({
   );
   /* The floating window is only 360-430px wide: the model picker moves into the
    * same above-input popover the maximized task panel uses, keeping the draft wide. */
-  const harnessModel = settings && settings.agent !== "codex" ? (
-    <AssistantHarnessModel settings={settings} />
-  ) : null;
+  const harnessModel =
+    settings && (settings.accountMode === "recommended" || settings.agent !== "codex") ? (
+      <AssistantHarnessModel settings={settings} />
+    ) : null;
   const mainModelPicker = harnessModel ?? (
     <AssistantModelPicker
       anchorRef={composer}
@@ -3162,12 +3172,14 @@ export function MoriAssistantPanel({
             if (!event.currentTarget.contains(event.relatedTarget)) editorFocused.current = false;
           }}
         >
-          {!!snapshot?.subtasks?.length && (
+          {showSubtasksPanel && (
             <AssistantSubtasks
-              key={activeAssistantId + ":" + sessionId}
-              tasks={snapshot.subtasks}
-              enabled={snapshot.settings.subtasksEnabled}
+              key={`${activeAssistantId}:${sessionId ?? ""}:${activeSubtasksPresent ? "live" : "history"}`}
+              tasks={subtasks}
+              enabled={Boolean(snapshot?.settings.subtasksEnabled)}
               targetRunId={directed?.runId}
+              defaultOpen={!activeSubtasksPresent}
+              {...(!activeSubtasksPresent ? { onClose: () => setSubtaskHistoryOpen(false) } : {})}
               onTarget={(task) => {
                 if (editingFollowUpId) {
                   setError("请先保存或取消正在编辑的排队消息。");
@@ -3332,6 +3344,18 @@ export function MoriAssistantPanel({
                         event.target.value = "";
                       }}
                     />
+                    {showSubtaskHistoryTrigger ? (
+                      <button
+                        type="button"
+                        className="composer-plus-trigger ma-history-trigger"
+                        aria-pressed={subtaskHistoryOpen}
+                        title={`${t("moriUi.assistant.background")} · ${subtasks.length} ${t("moriUi.assistant.records")}`}
+                        aria-label={`${t("moriUi.assistant.background")} · ${subtasks.length} ${t("moriUi.assistant.records")}`}
+                        onClick={() => setSubtaskHistoryOpen((open) => !open)}
+                      >
+                        <Users size={16} strokeWidth={ICON_STROKE} aria-hidden />
+                      </button>
+                    ) : null}
                   </div>
                   <div className="composer-footer-spacer" aria-hidden />
                   <div className="composer-footer-actions">

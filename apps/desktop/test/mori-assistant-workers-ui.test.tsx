@@ -5,7 +5,12 @@ import {
   defaultWorkerDraft,
   useAssistantAgentSettings,
 } from "../src/renderer/AssistantAgentSettings";
-import { AssistantSubtasks, canDirect, latestDelivery } from "../src/renderer/AssistantSubtasks";
+import {
+  AssistantSubtasks,
+  canDirect,
+  hasCurrentSubtasks,
+  latestDelivery,
+} from "../src/renderer/AssistantSubtasks";
 import type { SubtaskView } from "../src/shared/assistant-subtask";
 import { OperatorDispatchEditor } from "../src/renderer/OperatorDispatchEditor";
 import { RecommendedAccountsEditor } from "../src/renderer/RecommendedAccountsEditor";
@@ -72,11 +77,28 @@ test("分身消息区分实时插话、待执行补充、未确认读取和送�
   expect(latestDelivery(task("2", { inputs: [{ ...input, status: "unknown" }] }))).toContain("状态未知");
 });
 test("已完成任务按最近顺序显示，长历史按需展开", () => {
-  const html = panel(Array.from({ length: 15 }, (_, i) => task("任务-" + i + "-", { status: "completed" })));
+  const historyTasks = Array.from({ length: 15 }, (_, i) => task("任务-" + i + "-", { status: "completed" }));
+  expect(hasCurrentSubtasks(historyTasks)).toBe(false);
+  expect(hasCurrentSubtasks([...historyTasks, task("运行中")])).toBe(true);
+  expect(hasCurrentSubtasks([...historyTasks, task("待审批", { status: "question", approvalDetail: "x" })])).toBe(true);
+  expect(hasCurrentSubtasks([...historyTasks, task("等待验收", { status: "completed", review: "pending" })])).toBe(true);
+  const html = panel(historyTasks);
   expect(html).toContain("15 条记录");
   expect(html).toContain("查看更多记录");
   expect(html).toContain("任务-14-");
   expect(html).not.toContain("任务-0-");
+  const expandedHtml = renderLocalized(
+    <AssistantSubtasks
+      tasks={historyTasks}
+      targetRunId={undefined}
+      onTarget={() => {}}
+      control={async () => {}}
+      enabled
+      defaultOpen
+    />,
+    "zh-CN",
+  );
+  expect(expandedHtml).toContain('aria-expanded="true"');
 });
 function Settings() {
   const settings = { ...createDefaultWorkAssistantSettings(), accountMode: "manual" as const };
