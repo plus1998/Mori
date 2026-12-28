@@ -34,6 +34,7 @@ import type {
   MoriAssistantSnapshot,
 } from "../shared/mori-assistant";
 import { type AssistantKind, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
+import { isBuiltinMascotKey } from "../shared/mori-avatar";
 import { desktopMoriSessions, isDesktopMoriSession, resolveTrayThreadId } from "../shared/mori-tray";
 import type { MoriAssistantSession } from "../shared/mori-assistant";
 import type { MoriScheduledFeishuTarget, MoriScheduledNotification } from "../shared/mori-scheduled-action";
@@ -1320,7 +1321,7 @@ export class MoriAssistantService {
 
   private async applySettings(value: unknown): Promise<void> {
     const settings = parseAssistantSettings(value, this.deps.defaultSettings);
-    if (this.assistantKind !== "work" && typeof settings.avatar === "string")
+    if (this.assistantKind !== "work" && typeof settings.avatar === "string" && !isBuiltinMascotKey(settings.avatar))
       throw new Error("只有工作助理可以上传头像。");
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");

@@ -684,6 +684,12 @@ test("work portrait uploads stay with the selected assistant across edits, resta
     expect(portrait(b.id)).toBe(second);
     const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID).service;
     await expect(personal.saveSettings({ ...personal.settings, avatar: first })).rejects.toThrow(/头像/);
+    await personal.saveSettings({ ...personal.settings, accountMode: "manual", avatar: "builtin:shroom" });
+    expect(portrait(PERSONAL_ASSISTANT_ID)).toBe("builtin:shroom");
+    await personal.saveSettings({ ...personal.settings, accountMode: "manual", avatar: "builtin:bud" });
+    expect(portrait(PERSONAL_ASSISTANT_ID)).toBe("builtin:bud");
+    await personal.saveSettings({ ...personal.settings, accountMode: "manual", avatar: null });
+    expect(portrait(PERSONAL_ASSISTANT_ID)).toBeNull();
     const change = async (id: string, avatar: string | null) => {
       const { service } = manager.requireInstance(id);
       return service.saveSettings({ ...service.settings, accountMode: "manual", avatar });
