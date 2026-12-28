@@ -6,10 +6,14 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import {
   AcpAgentDriver,
   acpPermissionCancelled,
+  isAntigravityIndividualQuotaError,
   resolveAcpPermissionSelection,
+  splitAcpProviderExhaustion,
+  splitAntigravityErrorMessage,
   type AcpMcpServer,
   type AcpProcessLaunch,
 } from "@eco/runtime";
+import { isGrokQuotaExhaustedError } from "@eco/runtime/grok-usage";
 import type { AntigravityAccountQuota, GrokAccountQuota } from "../shared/ipc";
 import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../shared/mori-assistant";
 import {
@@ -66,6 +70,7 @@ export interface AssistantGrokAccess {
   accountLabel?(accountId: string): string | undefined;
   listAccounts?(): AssistantGrokAccountChoice[];
   queryQuota?(accountId: string, source: "live" | "cache"): Promise<AssistantGrokQuotaResult>;
+  onQuotaExhausted?(input: { accountId: string; reason: string }): Promise<void> | void;
 }
 export interface AssistantAgyAccess {
   validate(binding: AssistantAgyBinding): Promise<void>;
@@ -73,6 +78,7 @@ export interface AssistantAgyAccess {
   accountLabel?(accountId: string): Promise<string | undefined>;
   listAccounts?(): Promise<AssistantAgyAccountChoice[]>;
   queryQuota?(accountId: string, source: "live" | "cache"): Promise<AssistantAgyQuotaResult>;
+  onQuotaExhausted?(input: { accountId: string; loginGeneration?: string; reason: string }): Promise<void> | void;
 }
 
 async function images(paths: string[]) {
@@ -273,7 +279,34 @@ export class AssistantAcpSession implements AssistantSession {
         output += p.text;
         this.host.onText(id, output, false);
       } else if (event.type === "run.terminal") {
-        if (p.status !== "completed") throw new Error(String(p.error ?? p.reason ?? p.status));
+        if (p.status !== "completed") {
+          const errorText = String(p.error ?? p.reason ?? p.status);
+          if (output) {
+            const split = grok ? splitAcpProviderExhaustion(output) : splitAntigravityErrorMessage(output);
+            if (split) {
+              output = split.body;
+              this.host.onText(id, output, false);
+            }
+            this.host.onItemInterrupted?.(id);
+          }
+          if (!grok && isAntigravityIndividualQuotaError(errorText)) {
+            try {
+              await access.onQuotaExhausted?.({
+                accountId: this.binding.accountId,
+                ...(this.binding.loginGeneration ? { loginGeneration: this.binding.loginGeneration } : {}),
+                reason: errorText,
+              });
+            } catch {}
+          } else if (grok && isGrokQuotaExhaustedError(errorText)) {
+            try {
+              await access.onQuotaExhausted?.({
+                accountId: this.binding.accountId,
+                reason: errorText,
+              });
+            } catch {}
+          }
+          throw new Error(errorText);
+        }
         done = true;
       }
     }

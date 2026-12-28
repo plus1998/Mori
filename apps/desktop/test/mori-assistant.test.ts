@@ -15,7 +15,7 @@ import { ConversationStore } from "../src/main/conversation-store";
 import { ProviderStore } from "../src/main/provider-store";
 import { testProviderCodec } from "./helpers/provider-secret-codec";
 import { ModelManagementService } from "../src/main/model-management-service";
-import { MORI_ASSISTANT_TOOLS, MoriAssistantService, type MoriAssistantDeps } from "../src/main/mori-assistant-service";
+import { isAssistantQuotaExhaustedError, MORI_ASSISTANT_TOOLS, MoriAssistantService, type MoriAssistantDeps } from "../src/main/mori-assistant-service";
 import { MORI_TOOL_ACTIVITIES, MORI_COMPUTER_ACTIVITIES, moriToolActivity } from "../src/main/mori-assistant-activity";
 import { ECO_COMPUTER_USE_TOOLS } from "../src/shared/computer-use";
 import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
@@ -1296,13 +1296,32 @@ test("assistant stops after all selected accounts exhaust their quota", async ()
   } finally { await f.service.close(); f.db.close(); }
 });
 
-test("assistant never retries a quota failure after producing output or invoking a tool", async () => {
+test("assistant seamlessly rotates to the next account on mid-turn quota exhaustion after partial output or tool calls", async () => {
   for (const prompt of ["quota-after-output", "quota-after-tool"]) {
     const f = await accountSelectionFixture();
     try {
       await f.service.saveSettings({ ...f.service.settings, accountIds: ["a", "b"], autoSwitchAccounts: true });
-      await expect(f.service.send(prompt, "desktop", prompt)).rejects.toThrow("usage_limit_reached");
-      expect(f.tokenAccountIds).toEqual(["a"]);
+      await f.service.send(prompt, "desktop", prompt);
+      expect(f.tokenAccountIds).toEqual(["a", "b"]);
+      const snapshot = await f.service.snapshot();
+      expect(snapshot.accountId).toBe("b");
+      expect(snapshot.error).toBeUndefined();
+      const answer = f.service.getRunAnswerText(prompt);
+      expect(answer).toContain("[系统接力提示]");
+      expect(answer).toContain(prompt);
+      const inputs = (await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { text: string });
+      expect(inputs).toHaveLength(2);
+      expect(inputs[0]?.text).toBe(prompt);
+      expect(inputs[1]?.text).toContain("[系统接力提示]");
+      expect(inputs[1]?.text).toContain(prompt);
+      if (prompt === "quota-after-tool") {
+        const threadId = snapshot.currentThreadId!;
+        const v2Tools = f.conversations.conversationV2().readHandoffSourceItems(threadId, 0).tools;
+        expect(v2Tools.some((item) => item.name === "mori_list_accounts" && item.status === "completed")).toBe(true);
+      }
     } finally { await f.service.close(); f.db.close(); }
   }
 });
@@ -5434,3 +5453,260 @@ test("mori_set_thread_account 支持跨 Harness 原地切换 AGY / Grok / Codex 
     f.db.close();
   }
 });
+
+test("isAssistantQuotaExhaustedError 识别 Antigravity / Grok / Codex 额度耗尽且不误伤鉴权错误", () => {
+  expect(
+    isAssistantQuotaExhaustedError(
+      "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h33m46s.",
+    ),
+  ).toBe(true);
+  expect(isAssistantQuotaExhaustedError("usage_limit_reached")).toBe(true);
+  expect(isAssistantQuotaExhaustedError("You've hit your usage limit: resets at 12:00")).toBe(true);
+  expect(isAssistantQuotaExhaustedError("JSON-RPC -32003: Rate limited")).toBe(true);
+  expect(isAssistantQuotaExhaustedError("rate_limited_changeable")).toBe(true);
+  expect(isAssistantQuotaExhaustedError("insufficient_quota")).toBe(true);
+  expect(isAssistantQuotaExhaustedError("当前账号额度已用完")).toBe(true);
+  expect(isAssistantQuotaExhaustedError("authentication failed")).toBe(false);
+  expect(isAssistantQuotaExhaustedError("INVALID_ARGUMENT (code 400): bad request")).toBe(false);
+  expect(isAssistantQuotaExhaustedError("")).toBe(false);
+});
+
+test("推荐账号模式 Antigravity 中途执行工具后触发 Individual quota reached 时自动换号接力不中断", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-quota-failover-"));
+  const logPath = path.join(dir, "agy-prompts.jsonl");
+  const cli = path.join(dir, "fake-agy-quota-acp.cjs");
+  await fs.writeFile(
+    cli,
+    `
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const send = x => console.log(JSON.stringify({jsonrpc:"2.0", ...x}));
+const configOptions = [{id:"model",category:"model",type:"select",currentValue:"test",options:[{value:"test",name:"Test"}]}];
+const sessionId = crypto.randomUUID();
+const account = process.env.TEST_AGY_ACCOUNT;
+const logPath = ${JSON.stringify(logPath)};
+let mcpServer = null;
+let mcpHeaders = null;
+require("node:readline").createInterface({input:process.stdin}).on("line", async line => {
+  const {id, method, params} = JSON.parse(line);
+  let result = {};
+  if (method === "initialize") {
+    result = {protocolVersion:1, agentCapabilities:{loadSession:true, mcpCapabilities:{http:true}}, authMethods:[]};
+  } else if (method === "session/new" || method === "session/load") {
+    mcpServer = params.mcpServers[0];
+    mcpHeaders = {"content-type":"application/json", accept:"application/json, text/event-stream", ...Object.fromEntries(mcpServer.headers.map(h => [h.name, h.value]))};
+    const init = await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", id:"init", method:"initialize", params:{protocolVersion:"2025-03-26", capabilities:{}, clientInfo:{name:"test", version:"1"}}})});
+    mcpHeaders["Mcp-Session-Id"] = init.headers.get("mcp-session-id");
+    await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
+    await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", id:"list", method:"tools/list"})});
+    result = {sessionId: params.sessionId || sessionId, configOptions};
+  } else if (method === "session/set_config_option") {
+    result = {configOptions};
+  } else if (method === "session/prompt") {
+    const prompt = params.prompt[0].text;
+    fs.appendFileSync(logPath, JSON.stringify({account, sessionId: params.sessionId, prompt}) + "\\n");
+    if (account === "agy-1") {
+      // Simulate executing 2 tools before hitting Antigravity individual quota exhaustion mid-turn
+      await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", id:"call-1", method:"tools/call", params:{name:"mori_list_projects", arguments:{}}})});
+      await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", id:"call-2", method:"tools/call", params:{name:"mori_list_projects", arguments:{}}})});
+      send({method:"session/update", params:{sessionId: params.sessionId, update:{sessionUpdate:"agent_message_chunk", content:{type:"text", text:"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h33m46s."}}}});
+      result = {stopReason:"end_turn"};
+    } else {
+      send({method:"session/update", params:{sessionId: params.sessionId, update:{sessionUpdate:"agent_message_chunk", content:{type:"text", text:"今日工作总结已完成（由 " + account + " 接力完成）"}}}});
+      result = {stopReason:"end_turn"};
+    }
+  }
+  if (id !== undefined) send({id, result});
+});
+`,
+  );
+
+  const exhaustedCalls: Array<{ accountId: string; loginGeneration?: string; reason: string }> = [];
+  const agyNames: Record<string, string> = {
+    "agy-1": "pool-agy-1",
+    "agy-2": "pool-agy-2",
+  };
+  const f = await fixture({
+    assistantKind: "work",
+    assistantAgy: {
+      validate: async () => {},
+      launch: async (binding) => ({
+        executable: "node",
+        args: [cli],
+        env: { ...process.env, TEST_AGY_ACCOUNT: binding.accountId },
+        verifyStorage: async () => {},
+      }),
+      accountLabel: async (accountId) => agyNames[accountId],
+      onQuotaExhausted: (input) => {
+        exhaustedCalls.push(input);
+      },
+    },
+    resolveRecommendedAccount: async (_policy, excluded) => {
+      if (!excluded?.has("antigravity:agy-1")) {
+        return { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" };
+      }
+      if (!excluded?.has("antigravity:agy-2")) {
+        return { provider: "antigravity", accountId: "agy-2", generation: "gen-2", modelId: "test" };
+      }
+      throw new Error("无可用推荐账号，请检查额度池和模型设置 · antigravity · 额度池内无可用已登录账号");
+    },
+  });
+  try {
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "recommended",
+      recommendedAccounts: {
+        providers: [{ provider: "antigravity", modelId: "test" }],
+      },
+    });
+    const threadId = await f.service.resolveOrCreateImSession("feishu:default::oc_quota_midturn", "测试群", "feishu");
+
+    await f.service.send("做一下今天的工作总结", "feishu", "quota-midturn-1", [], { targetThreadId: threadId });
+
+    expect(exhaustedCalls).toHaveLength(1);
+    expect(exhaustedCalls[0]).toMatchObject({
+      accountId: "agy-1",
+      loginGeneration: "gen-1",
+    });
+    expect(exhaustedCalls[0]?.reason).toContain("Individual quota reached.");
+
+    expect(f.service.getRunAnswerText("quota-midturn-1")).toBe("今日工作总结已完成（由 agy-2 接力完成）");
+    expect(f.conversations.getThread(threadId)?.status).toBe("completed");
+    expect(f.conversations.getThreadCoreSession(threadId)?.metadata?.antigravityAccountId).toBe("agy-2");
+
+    // Raw warning text must not be persisted as an assistant answer bubble
+    const v2 = f.conversations.conversationV2().readHandoffSourceItems(threadId, 0);
+    expect(v2.tools.filter((item) => item.name === "mori_list_projects" && item.status === "completed")).toHaveLength(2);
+    expect(v2.messages.some((msg) => msg.body.includes("Individual quota reached"))).toBe(false);
+
+    // Account 2 receives context handoff with the 2 completed tools + continuation notice + original prompt
+    const prompts = (await fs.readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { account: string; prompt: string });
+    expect(prompts.map((p) => p.account)).toEqual(["agy-1", "agy-2"]);
+    expect(prompts[1]?.prompt).toContain("<mori_context_handoff>");
+    expect(prompts[1]?.prompt).toContain("From: Antigravity (pool-agy-1) -> To: Antigravity (pool-agy-2)");
+    expect(prompts[1]?.prompt).toContain("Tool result (mori_list_projects)");
+    expect(prompts[1]?.prompt).toContain("[系统接力提示]");
+    expect(prompts[1]?.prompt).toContain("做一下今天的工作总结");
+  } finally {
+    await f.service.close();
+    f.db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("推荐账号模式 Antigravity 中途切回曾执行过的 Codex 时保留本轮工具交接，池耗尽时保留原始额度错误", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-to-codex-failover-"));
+  const cli = path.join(dir, "fake-agy-fail-acp.cjs");
+  await fs.writeFile(
+    cli,
+    `
+const crypto = require("node:crypto");
+const send = x => console.log(JSON.stringify({jsonrpc:"2.0", ...x}));
+const configOptions = [{id:"model",category:"model",type:"select",currentValue:"test",options:[{value:"test",name:"Test"}]}];
+const sessionId = crypto.randomUUID();
+let mcpServer = null;
+let mcpHeaders = null;
+require("node:readline").createInterface({input:process.stdin}).on("line", async line => {
+  const {id, method, params} = JSON.parse(line);
+  let result = {};
+  if (method === "initialize") {
+    result = {protocolVersion:1, agentCapabilities:{loadSession:true, mcpCapabilities:{http:true}}, authMethods:[]};
+  } else if (method === "session/new" || method === "session/load") {
+    mcpServer = params.mcpServers[0];
+    mcpHeaders = {"content-type":"application/json", accept:"application/json, text/event-stream", ...Object.fromEntries(mcpServer.headers.map(h => [h.name, h.value]))};
+    const init = await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", id:"init", method:"initialize", params:{protocolVersion:"2025-03-26", capabilities:{}, clientInfo:{name:"test", version:"1"}}})});
+    mcpHeaders["Mcp-Session-Id"] = init.headers.get("mcp-session-id");
+    await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
+    await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", id:"list", method:"tools/list"})});
+    result = {sessionId: params.sessionId || sessionId, configOptions};
+  } else if (method === "session/set_config_option") {
+    result = {configOptions};
+  } else if (method === "session/prompt") {
+    await fetch(mcpServer.url, {method:"POST", headers:mcpHeaders, body:JSON.stringify({jsonrpc:"2.0", id:"call-1", method:"tools/call", params:{name:"mori_list_projects", arguments:{}}})});
+    send({method:"session/update", params:{sessionId: params.sessionId, update:{sessionUpdate:"agent_message_chunk", content:{type:"text", text:"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h."}}}});
+    result = {stopReason:"end_turn"};
+  }
+  if (id !== undefined) send({id, result});
+});
+`,
+  );
+
+  let turnPhase: "codex-first" | "agy-then-codex" | "agy-only-exhausted" = "codex-first";
+  const f = await fixture({
+    assistantKind: "work",
+    assistantAgy: {
+      validate: async () => {},
+      launch: async () => ({
+        executable: "node",
+        args: [cli],
+        env: { ...process.env },
+        verifyStorage: async () => {},
+      }),
+      accountLabel: async () => "agy-pool-1",
+    },
+    resolveRecommendedAccount: async (_policy, excluded) => {
+      if (turnPhase === "codex-first") {
+        return { provider: "codex", accountId: "a", modelId: "gpt-6-luna" };
+      }
+      if (turnPhase === "agy-then-codex") {
+        if (!excluded?.has("antigravity:agy-1")) {
+          return { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" };
+        }
+        return { provider: "codex", accountId: "a", modelId: "gpt-6-luna" };
+      }
+      if (!excluded?.has("antigravity:agy-1")) {
+        return { provider: "antigravity", accountId: "agy-1", generation: "gen-1", modelId: "test" };
+      }
+      throw new Error("无可用推荐账号，请检查额度池和模型设置");
+    },
+  });
+  try {
+    await f.service.saveSettings({
+      ...f.service.settings,
+      accountMode: "recommended",
+      recommendedAccounts: {
+        providers: [
+          { provider: "antigravity", modelId: "test" },
+          { provider: "codex", modelId: "gpt-6-luna" },
+        ],
+      },
+    });
+    const threadId = await f.service.resolveOrCreateImSession("feishu:default::oc_cross_failover", "测试群", "feishu");
+
+    // Turn 1 establishes codex:login as a previously executed binding
+    await f.service.send("第一轮 Codex 任务", "feishu", "cross-1", [], { targetThreadId: threadId });
+    expect(f.conversations.getThreadCoreSession(threadId)?.coreKind).toBe("codex");
+
+    // Turn 2 starts on agy-1, executes a tool, hits Individual quota reached, and falls back to codex:login
+    turnPhase = "agy-then-codex";
+    await f.service.send("第二轮跨核心接力", "feishu", "cross-2", [], { targetThreadId: threadId });
+    expect(f.conversations.getThreadCoreSession(threadId)?.coreKind).toBe("codex");
+    expect(f.service.getRunAnswerText("cross-2")).toContain("[系统接力提示]");
+    expect(f.service.getRunAnswerText("cross-2")).toContain("第二轮跨核心接力");
+
+    // Confirm a delta handoff from agy-1 -> codex:login was recorded & delivered (not skipped!)
+    const handoffs = f.conversations.listContextHandoffs(threadId);
+    expect(
+      handoffs.some(
+        (h) =>
+          h.from.bindingKey === "acp:antigravity:agy-1:gen-1" &&
+          h.to.bindingKey === "codex:login" &&
+          h.strategy === "delta" &&
+          (h.deliveryStatus === "injected" || h.deliveryStatus === "inline"),
+      ),
+    ).toBe(true);
+
+    // Turn 3: when all pool accounts are exhausted, preserve both the quota reason and pool exhaustion detail
+    turnPhase = "agy-only-exhausted";
+    await expect(
+      f.service.send("第三轮额度全耗尽", "feishu", "cross-3", [], { targetThreadId: threadId }),
+    ).rejects.toThrow(/Individual quota reached.*已尝试自动切换账号.*无可用推荐账号/);
+  } finally {
+    await f.service.close();
+    f.db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}, 15000);

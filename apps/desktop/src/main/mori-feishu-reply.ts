@@ -86,6 +86,14 @@ export class FeishuReplyDelivery {
     return this.work?.items.length ? `\n\n${workUpdatePrompt(this.work.items)}` : "";
   }
 
+  get isDelivered() {
+    return this.delivered;
+  }
+
+  get hasUncertainAttempt() {
+    return this.uncertainAttempt;
+  }
+
   static forMessage(meta?: MoriAssistantImMessageMeta, work?: WorkReview) {
     if (!meta?.requireFeishuReply || meta.platform !== "feishu" || !meta.senderIsOwner) return;
     if (!meta.channelId || !meta.chatId || !meta.platformMessageId) throw new Error("缺少原飞书消息的回复地址。");
@@ -166,17 +174,21 @@ export class FeishuReplyDelivery {
     // Never retry a send whose delivery is uncertain, or copy a desktop answer to a group.
     // Pre-dispatch failures (such as image upload permission errors) never reached the message send API,
     // so allow a single text-only follow-up reply to explain the result to the original Feishu chat.
-    if (!this.uncertainAttempt) {
+    if (!this.uncertainAttempt && !this.completingAttempted) {
       this.completing = true;
-      const failureHint = this.preDispatchFailure
-        ? `（此前调用发送工具在发出消息前已失败：${sanitizeFeishuFailureReason(this.preDispatchFailure)}）`
-        : "";
-      await ask([
-        `[飞书回复待完成] 原飞书消息尚未收到最终答复${failureHint}。`,
-        "现在只调用一次 mori_im_send_message。根据上轮结论单独撰写适合原会话的简短答复（如遇权限或参数受阻请直接说明原因），勿复制内部日志、服务器地址、凭据或本地路径。不要重新查询或执行任务。",
-        "使用以下目标参数并添加 text，拿到 messageId 后结束。",
-        JSON.stringify(this.destination) + this.workPrompt,
-      ].join("\n"));
+      try {
+        const failureHint = this.preDispatchFailure
+          ? `（此前调用发送工具在发出消息前已失败：${sanitizeFeishuFailureReason(this.preDispatchFailure)}）`
+          : "";
+        await ask([
+          `[飞书回复待完成] 原飞书消息尚未收到最终答复${failureHint}。`,
+          "现在只调用一次 mori_im_send_message。根据上轮结论单独撰写适合原会话的简短答复（如遇权限或参数受阻请直接说明原因），勿复制内部日志、服务器地址、凭据或本地路径。不要重新查询或执行任务。",
+          "使用以下目标参数并添加 text，拿到 messageId 后结束。",
+          JSON.stringify(this.destination) + this.workPrompt,
+        ].join("\n"));
+      } finally {
+        this.completing = false;
+      }
     }
     if (!this.delivered)
       throw new Error(this.uncertainAttempt
