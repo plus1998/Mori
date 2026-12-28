@@ -1,5 +1,6 @@
 import '../models/thread_models.dart';
 import 'composer_references.dart';
+import 'thread_follow_up_merge.dart';
 import '../../l10n/generated/app_localizations.dart';
 
 bool isFollowUpThreadLiveEvent({
@@ -109,6 +110,14 @@ String formatThreadFollowUpPreview(
   ThreadPendingFollowUp followUp,
   AppLocalizations l10n,
 ) {
+  final merged = parseMergedFollowUpEnvelope(followUp.prompt);
+  if (merged != null) {
+    final summary = formatMergedFollowUpSummary(merged);
+    final label = summary.isNotEmpty
+        ? '${l10n.followUpMergeBadge(merged.items.length)} · $summary'
+        : l10n.followUpMergeBadge(merged.items.length);
+    return label.length > 120 ? '${label.substring(0, 117)}...' : label;
+  }
   final prompt = composerPromptDisplayText(followUp.prompt).trim();
   final imageCount = followUp.attachments.length;
   final imageLabel = l10n.followUpImages(imageCount);

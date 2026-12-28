@@ -299,6 +299,7 @@ import {
   type SkillLayout,
 } from "../shared/skills";
 import { parseSessionMessageEnvelope, type SessionMessageControlState } from "../shared/session-messaging";
+import { formatMergedFollowUpSummary, parseMergedFollowUpEnvelope } from "../shared/thread-follow-up-merge";
 import type { SshBookmarkView } from "../shared/ssh-bookmarks";
 import { appendSupabaseSelfHostDraft } from "./supabase-self-host-draft";
 import { isContinuableThreadStatus } from "../shared/thread-continuation";
@@ -1159,11 +1160,15 @@ function buildActivityUserMessageNavItem(
   text: string,
   index: number,
 ): ActivityUserMessageNavItemDraft {
-  const sessionEnvelope = parseSessionMessageEnvelope(text);
+  const mergedFollowUp = parseMergedFollowUpEnvelope(text);
+  const sessionEnvelope = mergedFollowUp ? undefined : parseSessionMessageEnvelope(text);
   const unwrappedText = sessionEnvelope ? sessionEnvelope.displayBody : text;
-  const multiAgentsHost = parseMultiAgentsHostNotification(unwrappedText);
-  const multiAgentsTask = multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(unwrappedText);
-  const summary = multiAgentsHost
+  const multiAgentsHost = mergedFollowUp ? undefined : parseMultiAgentsHostNotification(unwrappedText);
+  const multiAgentsTask = mergedFollowUp || multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(unwrappedText);
+  const summary = mergedFollowUp
+    ? formatMergedFollowUpSummary(mergedFollowUp) ||
+      i18n.t("thread.followUpMergeBubbleTitle", { count: mergedFollowUp.items.length })
+    : multiAgentsHost
     ? `${i18n.t("activity.multiAgentsNotification.badge")} · ${i18n.t(
         multiAgentsHost.kind === "results"
           ? "activity.multiAgentsNotification.resultsTitle"
@@ -2075,6 +2080,8 @@ function App() {
   const [followUpBusy, setFollowUpBusy] = useState(false);
   const [followUpCancelBusyId, setFollowUpCancelBusyId] = useState<string>();
   const [followUpToTodoBusyId, setFollowUpToTodoBusyId] = useState<string>();
+  const [followUpMergeBusy, setFollowUpMergeBusy] = useState(false);
+  const [followUpSplitBusyId, setFollowUpSplitBusyId] = useState<string>();
   const [followUpEscalateBusyId, setFollowUpEscalateBusyId] = useState<string>();
   const [followUpQueuePauseBusy, setFollowUpQueuePauseBusy] = useState(false);
   const followUpQueuePauseRevisionRef = useRef<Record<string, number>>({});
@@ -11415,6 +11422,80 @@ function App() {
     }
   }
 
+  async function setFollowUpMergeSelecting(threadId: string, selecting: boolean) {
+    if (typeof window.eco?.setThreadFollowUpEditing !== "function") return;
+    try {
+      await window.eco.setThreadFollowUpEditing(
+        await buildV2CommandEnvelope(threadId, selecting ? "merge-hold" : "merge-release", {
+          holdQueue: selecting,
+        }),
+      );
+    } catch {
+      // Non-fatal: server TTL and lock protect against races even if hold RPC fails.
+    }
+  }
+
+  async function mergeQueuedFollowUps(input: {
+    followUpIds: string[];
+    note?: string;
+    escalate: boolean;
+  }): Promise<boolean> {
+    if (!activeThread || typeof window.eco?.mergeQueuedThreadFollowUps !== "function") {
+      setError(t("app.preload.followUpMerge"));
+      return false;
+    }
+    const threadId = activeThread.id;
+    setError(undefined);
+    setFollowUpMergeBusy(true);
+    try {
+      const result = await window.eco.mergeQueuedThreadFollowUps(
+        await buildV2CommandEnvelope(threadId, "merge", {
+          followUpIds: input.followUpIds,
+          ...(input.note ? { note: input.note } : {}),
+          ...(input.escalate ? { escalate: true } : {}),
+        }),
+      );
+      setFollowUpsByThread((current) => ({
+        ...current,
+        [threadId]: mergeThreadFollowUps(current[threadId] ?? [], result.followUps),
+      }));
+      if (editingFollowUpId && input.followUpIds.includes(editingFollowUpId)) {
+        await cancelEditingFollowUp();
+      }
+      return true;
+    } catch (caught) {
+      await refreshFollowUpsAfterMutationError(threadId, caught);
+      return false;
+    } finally {
+      setFollowUpMergeBusy(false);
+    }
+  }
+
+  async function splitQueuedFollowUp(followUp: ThreadPendingFollowUp, removeItemId?: string) {
+    if (typeof window.eco?.splitQueuedThreadFollowUp !== "function") {
+      setError(t("app.preload.followUpMerge"));
+      return;
+    }
+    setError(undefined);
+    setFollowUpSplitBusyId(followUp.id);
+    try {
+      const result = await window.eco.splitQueuedThreadFollowUp(
+        await buildV2CommandEnvelope(followUp.threadId, "split", {
+          followUpId: followUp.id,
+          ...(removeItemId ? { removeItemId } : {}),
+        }),
+      );
+      setFollowUpsByThread((current) => ({
+        ...current,
+        [followUp.threadId]: mergeThreadFollowUps(current[followUp.threadId] ?? [], result.followUps),
+      }));
+    } catch (caught) {
+      await refreshFollowUpsAfterMutationError(followUp.threadId, caught);
+    } finally {
+      setFollowUpSplitBusyId(undefined);
+    }
+  }
+
   async function toggleFollowUpQueuePaused(paused: boolean) {
     if (!activeThread || typeof window.eco?.setThreadFollowUpQueuePaused !== "function") {
       setError(t("app.preload.followUpQueuePause"));
@@ -15840,7 +15921,14 @@ function App() {
                 pauseBusy={followUpQueuePauseBusy}
                 cancelBusyId={followUpCancelBusyId}
                 moveToTodoBusyId={followUpToTodoBusyId}
+                mergeBusy={followUpMergeBusy}
+                splitBusyId={followUpSplitBusyId}
                 onMoveToTodo={(followUp) => void moveQueuedFollowUpToTodo(followUp)}
+                onMerge={(input) => mergeQueuedFollowUps(input)}
+                onSplit={(followUp, removeItemId) => void splitQueuedFollowUp(followUp, removeItemId)}
+                onMergeSelectingChange={(selecting) => {
+                  if (activeThread) void setFollowUpMergeSelecting(activeThread.id, selecting);
+                }}
                 escalateBusyId={followUpEscalateBusyId}
                 allowEscalate={
                   activeThread ? coreSupportsFollowUpEscalate(activeThread.coreKind, activeThread.acpAgentId) : false

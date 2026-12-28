@@ -5,6 +5,7 @@ import {
 } from "../shared/codex-async-questions";
 import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
 import { parseSessionMessageEnvelope, type ParsedSessionMessageEnvelope } from "../shared/session-messaging";
+import { formatMergedFollowUpSummary, parseMergedFollowUpEnvelope } from "../shared/thread-follow-up-merge";
 import { i18n } from "./i18n";
 
 export function isLiveFollowUpThreadStatus(status?: ThreadStatus): boolean {
@@ -116,6 +117,12 @@ export function formatSessionMessageEnvelopePreview(
 }
 
 export function formatThreadFollowUpPreview(followUp: ThreadPendingFollowUp, maxLength = 120): string {
+  const mergedEnvelope = parseMergedFollowUpEnvelope(followUp.prompt);
+  if (mergedEnvelope) {
+    const summary = formatMergedFollowUpSummary(mergedEnvelope);
+    const label = summary || i18n.t("thread.followUpMergeBadge", { count: mergedEnvelope.items.length });
+    return label.length > maxLength ? `${label.slice(0, maxLength - 3)}...` : label;
+  }
   const replies = parseCodexAsyncQuestionReplyText(followUp.prompt);
   const sessionEnvelope = replies ? undefined : parseSessionMessageEnvelope(followUp.prompt);
   const unwrappedPrompt = sessionEnvelope ? sessionEnvelope.displayBody : followUp.prompt;

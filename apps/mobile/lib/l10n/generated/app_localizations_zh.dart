@@ -2822,6 +2822,39 @@ class AppLocalizationsZh extends AppLocalizations {
   String get followUpMovedToTodo => '已迁到待办，并移出发送队列。';
 
   @override
+  String get followUpMerge => '合并';
+
+  @override
+  String get followUpMergeQueue => '排队';
+
+  @override
+  String get followUpMergeSplit => '拆分';
+
+  @override
+  String get followUpMergeSplitFull => '拆回独立排队';
+
+  @override
+  String get followUpMergeRemoveItem => '移出合并包';
+
+  @override
+  String followUpMergeSelected(int selected, int total) {
+    return '已选 $selected/$total 条';
+  }
+
+  @override
+  String get followUpMergeNotePlaceholder => '可选：补充一句总说明，留空直接合并';
+
+  @override
+  String followUpMergeBadge(int count) {
+    return '合并 $count 条';
+  }
+
+  @override
+  String followUpMergeBubbleTitle(int count) {
+    return '合并 · $count 条';
+  }
+
+  @override
   String get followUpEdit => '修改';
 
   @override

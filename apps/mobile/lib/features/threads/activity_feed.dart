@@ -20,6 +20,7 @@ import '../../core/theme/eco_theme.dart';
 import '../../core/utils/activity_display.dart';
 import '../../core/utils/approval_feedback.dart';
 import '../../core/utils/composer_references.dart';
+import '../../core/utils/thread_follow_up_merge.dart';
 import '../../core/utils/feed_action_kind.dart';
 import '../../core/utils/file_change.dart';
 import '../../core/utils/feed_text.dart';
@@ -2542,7 +2543,11 @@ class _UserPromptTileState extends State<_UserPromptTile> {
 
   late var _expanded = widget.initiallyExpanded;
   late var _approvalFeedback = parseApprovalFeedback(widget.text);
-  String get _displayText => _approvalFeedback?.feedback ?? widget.text;
+  late var _mergedFollowUp = parseMergedFollowUpEnvelope(widget.text);
+  String get _displayText => _approvalFeedback?.feedback ??
+      (_mergedFollowUp != null
+          ? formatMergedFollowUpCopyText(_mergedFollowUp!)
+          : widget.text);
   late var _promptSegments = parseComposerPrompt(_displayText);
   final _editController = ComposerPromptEditingController();
   final _picker = ImagePicker();
@@ -2556,6 +2561,7 @@ class _UserPromptTileState extends State<_UserPromptTile> {
   bool _forkBusy = false;
   String? _forkCommandId;
   bool get _canEdit =>
+      _mergedFollowUp == null &&
       widget.rewindTarget != null &&
       widget.onLoadUserMessageEdit != null &&
       widget.onRewriteUserMessage != null;
@@ -2573,6 +2579,7 @@ class _UserPromptTileState extends State<_UserPromptTile> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.text != widget.text) {
       _approvalFeedback = parseApprovalFeedback(widget.text);
+      _mergedFollowUp = parseMergedFollowUpEnvelope(widget.text);
       _promptSegments = parseComposerPrompt(_displayText);
     }
     if (oldWidget.text != widget.text ||
@@ -2901,7 +2908,148 @@ class _UserPromptTileState extends State<_UserPromptTile> {
     );
   }
 
+  Widget _buildMergedFollowUpBubble(
+    BuildContext context,
+    MergedFollowUpEnvelope merged,
+  ) {
+    final eco = ecoColors(context);
+    final textStyle = activityFeedBodyStyle(
+      context,
+      height: 1.45,
+      color: eco.textPrimary,
+    );
+    final slices = sliceMergedFollowUpAttachments(
+      merged.items,
+      widget.attachments,
+    );
+    var globalImageOffset = 0;
+    final itemImageOffsets = <int>[];
+    for (final slice in slices) {
+      itemImageOffsets.add(globalImageOffset);
+      globalImageOffset += slice.length;
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(0, 6, 0, 16),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: eco.userBubble,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.layers_outlined, size: 13, color: eco.textMuted),
+              const SizedBox(width: 5),
+              Text(
+                context.l10n.followUpMergeBubbleTitle(merged.items.length),
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: eco.textMuted,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          if (merged.note != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              composerPromptDisplayText(merged.note!),
+              style: textStyle,
+            ),
+          ],
+          const SizedBox(height: 7),
+          for (var i = 0; i < merged.items.length; i++) ...[
+            if (i > 0) const SizedBox(height: 5),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              decoration: BoxDecoration(
+                color: eco.textPrimary.withValues(alpha: 0.04),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  width: 0.5,
+                  color: eco.textPrimary.withValues(alpha: 0.08),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 18,
+                    height: 18,
+                    margin: const EdgeInsets.only(top: 1),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: eco.textPrimary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      '${i + 1}',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: eco.textMuted,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (merged.items[i].prompt.trim().isNotEmpty)
+                          Text(
+                            composerPromptDisplayText(merged.items[i].prompt),
+                            style: textStyle?.copyWith(fontSize: 13),
+                          ),
+                        if (slices[i].isNotEmpty) ...[
+                          if (merged.items[i].prompt.trim().isNotEmpty)
+                            const SizedBox(height: 6),
+                          SizedBox(
+                            height: 72,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: slices[i].length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 6),
+                              itemBuilder: (context, imgIdx) {
+                                final globalIdx =
+                                    itemImageOffsets[i] + imgIdx;
+                                return ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: SizedBox.square(
+                                    dimension: 72,
+                                    child: _buildImage(
+                                      slices[i][imgIdx],
+                                      size: 72,
+                                      onTap: () =>
+                                          _openAttachmentLightbox(globalIdx),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildReadOnlyBubble(BuildContext context, double maxBubbleWidth) {
+    if (_mergedFollowUp case final merged?) {
+      return _buildMergedFollowUpBubble(context, merged);
+    }
     final eco = ecoColors(context);
     const horizontalPadding = 28.0;
     final textStyle = activityFeedBodyStyle(

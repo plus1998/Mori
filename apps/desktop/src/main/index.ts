@@ -67,6 +67,7 @@ import { ChatGptModelCatalogService, resolveChatGptModelCatalogCachePath } from 
 import { ChatGptSubscriptionAuthorization } from "./chatgpt-subscription-authorization";
 import { ProjectTodoStore } from "./project-todo-store";
 import { moveQueuedFollowUpToTodo } from "./thread-follow-up-todo";
+import { materializeMergedFollowUpPromptForAgent } from "./thread-follow-up-merge";
 import { ProjectTodoAgentService } from "./project-todo-agent-service";
 import { resolveProjectTodoUploads } from "./project-todo-uploads";
 import { appendProjectTodoReference, type ProjectTodoCompose, type ProjectTodoSave, type ProjectTodoTrash } from "../shared/project-todos";
@@ -515,7 +516,10 @@ import {
   type ThreadFollowUpMutationResult,
   type ThreadFollowUpQueuePausedRequest,
   type ThreadFollowUpQueuePausedResult,
+  type ThreadFollowUpMergeRequest,
   type ThreadFollowUpReorderRequest,
+  type ThreadFollowUpSplitRequest,
+  type ThreadFollowUpSplitResult,
   type ThreadFollowUpRunPhase,
   type ThreadFollowUpUpdateRequest,
   type ThreadLiveEvent,
@@ -2561,7 +2565,38 @@ const threadFollowUpQueueControl = new ThreadFollowUpQueueControl();
 const threadRunPreparations = new ThreadRunPreparationRegistry();
 const titleGeneratingThreadIds = new Set<string>();
 const editingThreadFollowUpByThread = new Map<string, string>();
+const FOLLOW_UP_MERGE_HOLD_TTL_MS = 120_000;
+const mergeHoldByThread = new Map<string, Map<string, number>>();
 const threadFollowUpOperationLocks = new Map<string, Promise<void>>();
+
+function pruneExpiredFollowUpMergeHolds(threadId: string, now = Date.now()): void {
+  const holders = mergeHoldByThread.get(threadId);
+  if (!holders) return;
+  for (const [principalId, expiresAt] of holders) {
+    if (expiresAt <= now) holders.delete(principalId);
+  }
+  if (holders.size === 0) mergeHoldByThread.delete(threadId);
+}
+
+function hasThreadFollowUpInteractionHold(threadId: string): boolean {
+  pruneExpiredFollowUpMergeHolds(threadId);
+  return editingThreadFollowUpByThread.has(threadId) || (mergeHoldByThread.get(threadId)?.size ?? 0) > 0;
+}
+
+function setThreadFollowUpMergeHold(threadId: string, principalId: string, active: boolean): boolean {
+  pruneExpiredFollowUpMergeHolds(threadId);
+  if (active) {
+    const holders = mergeHoldByThread.get(threadId) ?? new Map<string, number>();
+    holders.set(principalId, Date.now() + FOLLOW_UP_MERGE_HOLD_TTL_MS);
+    mergeHoldByThread.set(threadId, holders);
+    return true;
+  }
+  const holders = mergeHoldByThread.get(threadId);
+  if (!holders) return false;
+  const removed = holders.delete(principalId);
+  if (holders.size === 0) mergeHoldByThread.delete(threadId);
+  return removed;
+}
 
 async function withThreadFollowUpLock<T>(threadId: string, fn: () => Promise<T> | T): Promise<T> {
   const previous = threadFollowUpOperationLocks.get(threadId) ?? Promise.resolve();
@@ -12710,6 +12745,12 @@ async function registerIpcHandlers(): Promise<void> {
           return { status: "error" as const, source: null, error: errorMessage(error) };
         }
       },
+      onQuotaExhausted: ({ accountId }) => {
+        const account = grokApiKeyStore.list().find((item) => item.id === accountId);
+        if (account?.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt > 0) {
+          void queryGrokQuota(accountId, "manual").catch(() => {});
+        }
+      },
     } satisfies import("./mori-assistant-acp").AssistantGrokAccess,
     assistantAgy: {
       validate: async ({ accountId, loginGeneration, model, thinkingLevel }) => {
@@ -12749,6 +12790,8 @@ async function registerIpcHandlers(): Promise<void> {
           return { status: "error" as const, source: null, error: errorMessage(error) };
         }
       },
+      onQuotaExhausted: ({ accountId, loginGeneration }) =>
+        antigravityAccounts.invalidateQuotaAfterExhaustion(accountId, loginGeneration),
     } satisfies import("./mori-assistant-acp").AssistantAgyAccess,
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
@@ -17860,13 +17903,36 @@ function registerRemainingDesktopCommands(): void {
         conversationId: request.threadId,
         expectedHistoryRevision: request.expectedHistoryRevision,
         operation: "editing",
-        request: { ...(request.followUpId ? { followUpId: request.followUpId } : {}) },
+        request: {
+          ...(request.followUpId ? { followUpId: request.followUpId } : {}),
+          ...(typeof request.holdQueue === "boolean" ? { holdQueue: request.holdQueue } : {}),
+        },
       },
       {
         v2: conversationStore.conversationV2(),
         errorMessage,
         execute: async () =>
           withThreadFollowUpLock(request.threadId, async () => {
+            if (typeof request.holdQueue === "boolean") {
+              if (request.holdQueue) {
+                setThreadFollowUpMergeHold(request.threadId, request.principalId, true);
+                const hasPreparingIndependentMessage = conversationStore
+                  .listThreadFollowUps(request.threadId, { statuses: ["delivered"] })
+                  .some(
+                    (row) => pendingMidTurnFollowUpGuides.get(request.threadId) === row.id ||
+                      isAsyncClarificationAnswerFollowUp(row) || isScheduledMessageFollowUp(row, conversationStore),
+                  );
+                if (threadFollowUpDrainScheduler.isDraining(request.threadId) && !hasPreparingIndependentMessage) {
+                  threadRunPreparations.cancel(request.threadId);
+                }
+                return { editing: true } satisfies ThreadFollowUpEditingResult;
+              }
+              const released = setThreadFollowUpMergeHold(request.threadId, request.principalId, false);
+              if (released && !hasThreadFollowUpInteractionHold(request.threadId)) {
+                void drainQueuedThreadFollowUpsAfterRun(request.threadId);
+              }
+              return { editing: hasThreadFollowUpInteractionHold(request.threadId) } satisfies ThreadFollowUpEditingResult;
+            }
             if (request.followUpId) {
               const followUp = conversationStore.getThreadFollowUp(request.threadId, request.followUpId);
               if (!followUp || followUp.status !== "queued") {
@@ -17876,10 +17942,10 @@ function registerRemainingDesktopCommands(): void {
               return { editing: true } satisfies ThreadFollowUpEditingResult;
             }
             const released = editingThreadFollowUpByThread.delete(request.threadId);
-            if (released) {
+            if (released && !hasThreadFollowUpInteractionHold(request.threadId)) {
               void drainQueuedThreadFollowUpsAfterRun(request.threadId);
             }
-            return { editing: false } satisfies ThreadFollowUpEditingResult;
+            return { editing: hasThreadFollowUpInteractionHold(request.threadId) } satisfies ThreadFollowUpEditingResult;
           }),
       },
     );
@@ -18022,6 +18088,129 @@ function registerRemainingDesktopCommands(): void {
             followUps: conversationStore.listThreadFollowUps(request.threadId),
           };
         },
+      },
+    );
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.threadFollowUpMerge, async (payload: unknown) => {
+    const request = parseThreadFollowUpMergeRequest(payload);
+    return executeFollowUpMutationCommand(
+      {
+        principalId: request.principalId,
+        clientCommandId: request.clientCommandId,
+        conversationId: request.threadId,
+        expectedHistoryRevision: request.expectedHistoryRevision,
+        operation: "merge",
+        request: {
+          followUpIds: request.followUpIds,
+          ...(request.note ? { note: request.note } : {}),
+          ...(request.escalate ? { escalate: true } : {}),
+        },
+      },
+      {
+        v2: conversationStore.conversationV2(),
+        errorMessage,
+        execute: async () => {
+          const mergedState = await withThreadFollowUpLock(request.threadId, async () => {
+            const thread = conversationStore.getThread(request.threadId);
+            if (!thread) throw new Error("Thread was not found.");
+            const metadata = resolveThreadFollowUpEnqueueMetadata(thread.id);
+            const result = conversationStore.mergeQueuedThreadFollowUps({
+              threadId: request.threadId,
+              followUpIds: request.followUpIds,
+              ...(request.note ? { note: request.note } : {}),
+              ...metadata,
+            });
+            const cancelledIds = new Set(result.cancelled.map((row) => row.id));
+            const editingId = editingThreadFollowUpByThread.get(request.threadId);
+            if (editingId && cancelledIds.has(editingId)) {
+              editingThreadFollowUpByThread.delete(request.threadId);
+            }
+            const guidedId = pendingMidTurnFollowUpGuides.get(request.threadId);
+            if (guidedId && cancelledIds.has(guidedId)) {
+              pendingMidTurnFollowUpGuides.delete(request.threadId);
+            }
+            for (const row of result.cancelled) {
+              codexLiveQueueRosters.forget(row.id);
+              emitThreadFollowUpEvent(row, "thread.follow_up.cancelled", "");
+            }
+            setThreadFollowUpMergeHold(request.threadId, request.principalId, false);
+            if (request.escalate) {
+              const escalated =
+                conversationStore.escalateThreadFollowUp(request.threadId, result.merged.id) ?? result.merged;
+              emitThreadFollowUpEvent(escalated, "thread.follow_up.escalated", "");
+              discardAbandonedAcceptedPrompts(conversationStore.conversationV2(), {
+                conversationId: request.threadId,
+                messageIds: conversationStore
+                  .listThreadFollowUps(request.threadId, { statuses: ["superseded"] })
+                  .map((superseded) => superseded.conversationMessageId ?? ""),
+                reason: "follow-up-superseded",
+              });
+              return { thread, followUp: escalated, escalate: true as const };
+            }
+            emitThreadFollowUpEvent(result.merged, "thread.follow_up.queued", "");
+            return { thread, followUp: result.merged, escalate: false as const };
+          });
+
+          if (mergedState.escalate) {
+            const current = await deliverEscalatedThreadFollowUp(mergedState.thread, mergedState.followUp);
+            return buildThreadFollowUpMutationResult(current);
+          }
+          if (!hasThreadFollowUpInteractionHold(request.threadId)) {
+            void drainQueuedThreadFollowUpsAfterRun(request.threadId);
+          }
+          return buildThreadFollowUpMutationResult(mergedState.followUp);
+        },
+      },
+    );
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.threadFollowUpSplit, async (payload: unknown) => {
+    const request = parseThreadFollowUpSplitRequest(payload);
+    return executeFollowUpMutationCommand(
+      {
+        principalId: request.principalId,
+        clientCommandId: request.clientCommandId,
+        conversationId: request.threadId,
+        expectedHistoryRevision: request.expectedHistoryRevision,
+        operation: "split",
+        request: {
+          followUpId: request.followUpId,
+          ...(request.removeItemId ? { removeItemId: request.removeItemId } : {}),
+        },
+      },
+      {
+        v2: conversationStore.conversationV2(),
+        errorMessage,
+        execute: () =>
+          withThreadFollowUpLock(request.threadId, async () => {
+            const result = conversationStore.splitQueuedThreadFollowUp({
+              threadId: request.threadId,
+              followUpId: request.followUpId,
+              ...(request.removeItemId ? { removeItemId: request.removeItemId } : {}),
+            });
+            if (result.cancelled) {
+              if (editingThreadFollowUpByThread.get(request.threadId) === result.cancelled.id) {
+                editingThreadFollowUpByThread.delete(request.threadId);
+              }
+              if (pendingMidTurnFollowUpGuides.get(request.threadId) === result.cancelled.id) {
+                pendingMidTurnFollowUpGuides.delete(request.threadId);
+              }
+              codexLiveQueueRosters.forget(result.cancelled.id);
+              emitThreadFollowUpEvent(result.cancelled, "thread.follow_up.cancelled", "");
+            }
+            if (result.updated) {
+              emitThreadFollowUpEvent(result.updated, "thread.follow_up.updated", "");
+            }
+            for (const row of result.restored) {
+              emitThreadFollowUpEvent(row, "thread.follow_up.queued", "");
+            }
+            return {
+              restored: result.restored,
+              ...(result.updated ? { updated: result.updated } : {}),
+              followUps: result.followUps,
+            } satisfies ThreadFollowUpSplitResult;
+          }),
       },
     );
   });
@@ -18893,7 +19082,7 @@ async function drainPreparedNextQueuedThreadFollowUp(
         // may answer the question much later (or never).
         hasPendingClarification: hasPendingBlockingClarificationForThread(threadId),
         hasPendingBashApproval: Boolean(getPendingBashApprovalForThread(threadId)),
-        hasEditingFollowUp: editingThreadFollowUpByThread.has(threadId),
+        hasEditingFollowUp: hasThreadFollowUpInteractionHold(threadId),
         hasFollowUpQueuePaused: Boolean(thread?.followUpQueuePaused) && !forceEscalatedDrain && !guidedFollowUpId,
         isAsyncClarificationAnswer: target.isAsyncClarificationAnswer,
         ...(target.isScheduledMessage ? { isScheduledMessage: true } : {}),
@@ -22601,7 +22790,7 @@ function createSchedulingService(dbPath: string): SchedulingService {
         return !contextMonitor.isCompactInFlight(thread.id) &&
           (!activeRunRuntimeState.hasRun(thread.id) || Boolean(getPendingPlanApprovalForThread(thread.id))) &&
           !getPendingBashApprovalForThread(thread.id) &&
-          !hasPendingBlockingClarificationForThread(thread.id) && !editingThreadFollowUpByThread.has(thread.id);
+          !hasPendingBlockingClarificationForThread(thread.id) && !hasThreadFollowUpInteractionHold(thread.id);
       }
       return canDispatchScheduledMessage({
         thread,
@@ -22613,7 +22802,7 @@ function createSchedulingService(dbPath: string): SchedulingService {
           hasPendingBlockingClarificationForThread(thread.id) ||
           conversationStore.getPendingPlan(thread.id),
         ),
-        hasEditingFollowUp: editingThreadFollowUpByThread.has(thread.id),
+        hasEditingFollowUp: hasThreadFollowUpInteractionHold(thread.id),
       });
     },
     dispatch: async (occurrence) => {
@@ -23436,11 +23625,15 @@ function parseThreadFollowUpEditingRequest(payload: unknown): ThreadFollowUpEdit
   }
   const expectedHistoryRevision = readExpectedHistoryRevision(payload.expectedHistoryRevision);
   const followUpId = readOptionalString(payload.followUpId);
+  if (payload.holdQueue !== undefined && typeof payload.holdQueue !== "boolean") {
+    throw new Error("Invalid follow-up queue hold flag.");
+  }
   return {
     principalId: readRequiredString(payload.principalId, "Principal id is required."),
     clientCommandId: readRequiredString(payload.clientCommandId, "Client command id is required."),
     threadId: readRequiredString(payload.threadId, "Thread id is required."),
     ...(followUpId ? { followUpId } : {}),
+    ...(typeof payload.holdQueue === "boolean" ? { holdQueue: payload.holdQueue } : {}),
     expectedHistoryRevision,
   };
 }
@@ -23478,6 +23671,48 @@ function parseThreadFollowUpReorderRequest(payload: unknown): ThreadFollowUpReor
     clientCommandId: readRequiredString(payload.clientCommandId, "Client command id is required."),
     threadId: readRequiredString(payload.threadId, "Thread id is required."),
     followUpIds,
+    expectedHistoryRevision,
+  };
+}
+
+function parseThreadFollowUpMergeRequest(payload: unknown): ThreadFollowUpMergeRequest {
+  if (!isRecord(payload)) {
+    throw new Error("Invalid follow-up merge payload.");
+  }
+  const expectedHistoryRevision = readExpectedHistoryRevision(payload.expectedHistoryRevision);
+  const followUpIds = Array.isArray(payload.followUpIds)
+    ? payload.followUpIds.map((id) => readRequiredString(id, "Follow-up id is required."))
+    : [];
+  if (followUpIds.length < 2) {
+    throw new Error("At least two follow-up messages are required to merge.");
+  }
+  const note = readOptionalString(payload.note);
+  if (payload.escalate !== undefined && typeof payload.escalate !== "boolean") {
+    throw new Error("Invalid follow-up merge escalate flag.");
+  }
+  return {
+    principalId: readRequiredString(payload.principalId, "Principal id is required."),
+    clientCommandId: readRequiredString(payload.clientCommandId, "Client command id is required."),
+    threadId: readRequiredString(payload.threadId, "Thread id is required."),
+    followUpIds,
+    ...(note ? { note } : {}),
+    ...(payload.escalate === true ? { escalate: true } : {}),
+    expectedHistoryRevision,
+  };
+}
+
+function parseThreadFollowUpSplitRequest(payload: unknown): ThreadFollowUpSplitRequest {
+  if (!isRecord(payload)) {
+    throw new Error("Invalid follow-up split payload.");
+  }
+  const expectedHistoryRevision = readExpectedHistoryRevision(payload.expectedHistoryRevision);
+  const removeItemId = readOptionalString(payload.removeItemId);
+  return {
+    principalId: readRequiredString(payload.principalId, "Principal id is required."),
+    clientCommandId: readRequiredString(payload.clientCommandId, "Client command id is required."),
+    threadId: readRequiredString(payload.threadId, "Thread id is required."),
+    followUpId: readRequiredString(payload.followUpId, "Follow-up id is required."),
+    ...(removeItemId ? { removeItemId } : {}),
     expectedHistoryRevision,
   };
 }
@@ -23638,7 +23873,7 @@ function threadAcceptsLiveFollowUp(
     status,
     contextCompactionInFlight: contextMonitor.isCompactInFlight(threadId),
     isAsyncClarificationAnswer,
-    hasEditingFollowUp: editingThreadFollowUpByThread.has(threadId),
+    hasEditingFollowUp: hasThreadFollowUpInteractionHold(threadId),
     followUpQueuePaused: Boolean(conversationStore.getThread(threadId)?.followUpQueuePaused),
     hasPendingBridgeApproval: Boolean(getPendingPlanApprovalForThread(threadId)),
     // Any pending question, blocking or not: this is the acceptance gate that lets a
@@ -23705,7 +23940,7 @@ async function tryDeliverFollowUpViaMidTurn(
         hasPendingClarification: hasPendingBlockingClarificationForThread(thread.id),
         // Antigravity ACP withdraws open permission prompts when a steering prompt takes over.
         ...(isAntigravityAcp ? { hasPendingBashApproval: Boolean(getPendingBashApprovalForThread(thread.id)) } : {}),
-        hasEditingFollowUp: editingThreadFollowUpByThread.has(thread.id),
+        hasEditingFollowUp: hasThreadFollowUpInteractionHold(thread.id),
         hasFollowUpQueuePaused: Boolean(currentThread.followUpQueuePaused) &&
           pendingMidTurnFollowUpGuides.get(thread.id) !== currentFollowUp.id,
         isAsyncClarificationAnswer: isAsyncClarificationAnswerFollowUp(currentFollowUp),
@@ -25787,6 +26022,7 @@ function clearThreadRuntimeMemory(threadId: string): void {
   codexComposerPredictions.clearThread(threadId);
   threadFollowUpQueueControl.clear(threadId);
   editingThreadFollowUpByThread.delete(threadId);
+  mergeHoldByThread.delete(threadId);
   pendingEscalatedFollowUpDrain.delete(threadId);
   pendingMidTurnFollowUpGuides.delete(threadId);
   activeRunBillingState.clearRun(threadId);
@@ -29664,9 +29900,28 @@ async function resolveAcpPromptForRuntime(input: {
     return { prompt: "/compact" };
   }
   const thread = conversationStore.getThread(input.threadId);
+  const materialized = thread
+    ? await materializeMergedFollowUpPromptForAgent(
+        {
+          workspacePath: thread.workspacePath,
+          prompt: input.prompt,
+          ...(input.attachments ? { attachments: input.attachments } : {}),
+        },
+        {
+          todos: projectTodoStore,
+          readAttachment: (attachment) => promptImageFileStore.readAttachmentData(attachment),
+          thumbnail: createProjectTodoThumbnail,
+        },
+      )
+    : {
+        prompt: input.prompt,
+        ...(input.attachments ? { attachments: input.attachments } : {}),
+        materialized: false,
+      };
+  input.signal?.throwIfAborted();
   const [resolvedPrompt, attachments] = await Promise.all([
-    composerReferenceService.resolvePrompt(input.threadId, withThreadWorkLocationPrompt(thread, input.prompt)),
-    loadPromptAttachmentsForRuntime(input.attachments),
+    composerReferenceService.resolvePrompt(input.threadId, withThreadWorkLocationPrompt(thread, materialized.prompt)),
+    loadPromptAttachmentsForRuntime(materialized.attachments),
   ]);
   input.signal?.throwIfAborted();
   const armedHandoff = threadContextHandoffService?.getArmedHandoff(input.threadId);
@@ -29690,18 +29945,37 @@ async function resolvePromptImagesForMainContext(input: {
     return "/compact";
   }
   const thread = conversationStore.getThread(input.threadId);
+  const materialized = thread
+    ? await materializeMergedFollowUpPromptForAgent(
+        {
+          workspacePath: thread.workspacePath,
+          prompt: input.prompt,
+          ...(input.attachments ? { attachments: input.attachments } : {}),
+        },
+        {
+          todos: projectTodoStore,
+          readAttachment: (attachment) => promptImageFileStore.readAttachmentData(attachment),
+          thumbnail: createProjectTodoThumbnail,
+        },
+      )
+    : {
+        prompt: input.prompt,
+        ...(input.attachments ? { attachments: input.attachments } : {}),
+        materialized: false,
+      };
+  input.signal?.throwIfAborted();
   const imageMode = resolveImageInputMode(thread, input.routesOverride?.find(route => route.role === "main")?.providerId);
-  if (imageMode === "mori") imageViewGateway.noteThreadPrompt(input.threadId, input.prompt);
+  if (imageMode === "mori") imageViewGateway.noteThreadPrompt(input.threadId, materialized.prompt);
   const loginImages = imageMode === "codex";
-  const attachments = loginImages && input.attachments?.length
-    ? await promptImageFileStore.resolveAttachmentsForRuntime(input.attachments)
-    : input.attachments;
+  const attachments = loginImages && materialized.attachments?.length
+    ? await promptImageFileStore.resolveAttachmentsForRuntime(materialized.attachments)
+    : materialized.attachments;
   const withWorkLocation = (prompt: string) => withThreadWorkLocationPrompt(thread, prompt);
   const resolveReferences = (prompt: string) => composerReferenceService.resolvePrompt(input.threadId, prompt);
-  const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments, loginImages);
+  const answerPrompt = await resolveCodexAsyncAnswerPrompt(materialized.prompt, resolveReferences, withWorkLocation, attachments, loginImages);
   if (answerPrompt !== undefined) return answerPrompt;
   const built = buildPromptWithImageReferences({
-    prompt: await resolveReferences(withWorkLocation(input.prompt)),
+    prompt: await resolveReferences(withWorkLocation(materialized.prompt)),
     codexNative: loginImages,
     ...(attachments ? { attachments } : {}),
   });

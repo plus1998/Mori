@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { FollowUpQueuePanel } from "../src/renderer/FollowUpQueuePanel";
 import type { ThreadPendingFollowUp } from "../src/shared/ipc";
 import type { ScheduleDefinition } from "../src/shared/scheduling";
+import { encodeMergedFollowUpEnvelope } from "../src/shared/thread-follow-up-merge";
 import { renderLocalized } from "./i18n-test";
 
 const followUp: ThreadPendingFollowUp = {
@@ -174,4 +175,37 @@ test("image-only floating rows reserve space for referenced images without an em
   expect(html).toContain('aria-label="放大查看图片 1"');
   expect(html).not.toContain('aria-label="重新编辑引导消息"');
   expect(html).not.toContain("sha256:");
+});
+
+test("merge button appears when >=2 messages are queued and merged bundles render split controls", () => {
+  const oneItem = renderLocalized(<FollowUpQueuePanel {...props} onMerge={() => true} followUps={[followUp]} />, "zh-CN");
+  expect(oneItem).not.toContain("follow-up-queue-merge-toggle");
+
+  const twoItems = renderLocalized(
+    <FollowUpQueuePanel {...props} onMerge={() => true} followUps={makeFollowUps(2)} />,
+    "zh-CN",
+  );
+  expect(twoItems).toContain('class="follow-up-queue-merge-toggle"');
+  expect(twoItems).toContain(">合并<");
+
+  const bundleFollowUp: ThreadPendingFollowUp = {
+    ...followUp,
+    id: "bundle-1",
+    prompt: encodeMergedFollowUpEnvelope({
+      note: "打包处理",
+      items: [
+        { id: "c1", prompt: "第一条修改", imageCount: 0 },
+        { id: "c2", prompt: "第二条带图修改", imageCount: 1 },
+      ],
+    }),
+    attachments: [{ mediaType: "image/png", data: "AQ==" }],
+  };
+  const bundleHtml = renderLocalized(
+    <FollowUpQueuePanel {...props} onSplit={() => {}} followUps={[bundleFollowUp]} />,
+    "zh-CN",
+  );
+  expect(bundleHtml).toContain("follow-up-bundle");
+  expect(bundleHtml).toContain("合并 2 条 · 1图");
+  expect(bundleHtml).toContain("拆分");
+  expect(bundleHtml).not.toContain("<mori_merged_followups>");
 });

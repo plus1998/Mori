@@ -345,7 +345,10 @@ import {
   type ThreadFollowUpMutationResult,
   type ThreadFollowUpQueuePausedRequest,
   type ThreadFollowUpQueuePausedResult,
+  type ThreadFollowUpMergeRequest,
   type ThreadFollowUpReorderRequest,
+  type ThreadFollowUpSplitRequest,
+  type ThreadFollowUpSplitResult,
   type ThreadFollowUpUpdateRequest,
   type ThreadPendingPlan,
   type ThreadRetryFromMessageRequest,
@@ -2361,6 +2364,12 @@ const api = {
   },
   reorderThreadFollowUps(request: ThreadFollowUpReorderRequest): Promise<ThreadFollowUpListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.threadFollowUpReorder, request);
+  },
+  mergeQueuedThreadFollowUps(request: ThreadFollowUpMergeRequest): Promise<ThreadFollowUpMutationResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.threadFollowUpMerge, request);
+  },
+  splitQueuedThreadFollowUp(request: ThreadFollowUpSplitRequest): Promise<ThreadFollowUpSplitResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.threadFollowUpSplit, request);
   },
   cancelThread(request: ThreadCancelRequest): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.threadCancel, request);

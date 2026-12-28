@@ -53,6 +53,54 @@ function FollowUpThumbnail({ image, threadId, index, onOpen }: {
   );
 }
 
+export function FollowUpThumbnailStrip({
+  images,
+  threadId,
+  scopeId,
+}: {
+  images: readonly PromptImageAttachment[];
+  threadId: string;
+  scopeId: string;
+}) {
+  const { t } = useTranslation();
+  const [lightboxIndex, setLightboxIndex] = useState(-1);
+  const selected = images[lightboxIndex];
+  if (!images.length) return null;
+  return (
+    <>
+      <span className="follow-up-thumbnails" role="group" aria-label={t("thread.followUpImages", { count: images.length })}>
+        {images.map((image, index) => (
+          <FollowUpThumbnail
+            key={`${image.contentRef ?? "inline"}:${index}`}
+            image={image}
+            threadId={threadId}
+            index={index}
+            onOpen={setLightboxIndex}
+          />
+        ))}
+      </span>
+      {selected ? (
+        <PromptImageContext.Provider value={`thread:${threadId}`}>
+          <PromptImageLightbox
+            image={{ ...selected, id: `${scopeId}:${lightboxIndex}` }}
+            alt={t("activity.userImageAlt", { count: lightboxIndex + 1 })}
+            label={t("activity.userImageOpen", { count: lightboxIndex + 1 })}
+            {...(images.length > 1 ? {
+              navigation: {
+                index: lightboxIndex,
+                count: images.length,
+                onPrevious: () => setLightboxIndex(lightboxIndex - 1),
+                onNext: () => setLightboxIndex(lightboxIndex + 1),
+              },
+            } : {})}
+            onClose={() => setLightboxIndex(-1)}
+          />
+        </PromptImageContext.Provider>
+      ) : null}
+    </>
+  );
+}
+
 export function FollowUpPromptPreview({ followUp, isEditing, editDisabled, onEdit }: {
   followUp: ThreadPendingFollowUp;
   isEditing: boolean;

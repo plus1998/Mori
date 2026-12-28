@@ -5210,6 +5210,60 @@ abstract class AppLocalizations {
   /// **'Moved to todos and removed from the send queue.'**
   String get followUpMovedToTodo;
 
+  /// No description provided for @followUpMerge.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge'**
+  String get followUpMerge;
+
+  /// No description provided for @followUpMergeQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue'**
+  String get followUpMergeQueue;
+
+  /// No description provided for @followUpMergeSplit.
+  ///
+  /// In en, this message translates to:
+  /// **'Split'**
+  String get followUpMergeSplit;
+
+  /// No description provided for @followUpMergeSplitFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Split back to queue'**
+  String get followUpMergeSplitFull;
+
+  /// No description provided for @followUpMergeRemoveItem.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from bundle'**
+  String get followUpMergeRemoveItem;
+
+  /// No description provided for @followUpMergeSelected.
+  ///
+  /// In en, this message translates to:
+  /// **'{selected}/{total} selected'**
+  String followUpMergeSelected(int selected, int total);
+
+  /// No description provided for @followUpMergeNotePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional note before merged items'**
+  String get followUpMergeNotePlaceholder;
+
+  /// No description provided for @followUpMergeBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Merged {count}'**
+  String followUpMergeBadge(int count);
+
+  /// No description provided for @followUpMergeBubbleTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Merged · {count} items'**
+  String followUpMergeBubbleTitle(int count);
+
   /// No description provided for @followUpEdit.
   ///
   /// In en, this message translates to:

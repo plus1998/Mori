@@ -2,6 +2,7 @@ import { composerReferences, composerReferenceToken } from "./composer-reference
 import type { PromptImageAttachment } from "./ipc";
 
 export const TODO_MAX_IMAGES = 5;
+export const TODO_EPHEMERAL_MAX_IMAGES = 20;
 export const TODO_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const PROJECT_TODO_STATUSES = ["pending", "in_progress", "completed"] as const;
 export type ProjectTodoStatus = (typeof PROJECT_TODO_STATUSES)[number];
@@ -31,6 +32,8 @@ export interface ProjectTodo {
   /** Last successful transfer into a conversation composer. */
   composedAt?: string;
   handoffs?: ProjectTodoHandoff[];
+  /** Hidden read-only snapshot created for a merged queued follow-up item. */
+  ephemeral?: boolean;
 }
 export interface ProjectTodoCursor {
   createdAt: string;
@@ -63,6 +66,8 @@ export interface ProjectTodoSave {
   completed: boolean;
   /** Older clients use completed; omitting status preserves an in-progress todo. */
   status?: ProjectTodoStatus;
+  /** Internal read-only snapshot hidden from project todo lists. */
+  ephemeral?: boolean;
 }
 export interface ProjectTodoStatusUpdate {
   id: string;

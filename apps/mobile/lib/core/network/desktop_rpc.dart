@@ -2300,15 +2300,77 @@ class DesktopRpc implements ReadAloudRemote {
     await _client.invoke(desktopDeviceId, 'thread:follow-up-update', [request]);
   }
 
-  Future<bool> followUpSetEditing({
+  Future<List<ThreadPendingFollowUp>> followUpMerge({
     required String threadId,
-    String? followUpId,
+    required List<String> followUpIds,
+    String? note,
+    bool escalate = false,
+  }) async {
+    final trimmedNote = note?.trim();
+    final request = await _v2CommandEnvelope(
+      threadId: threadId,
+      operation: 'merge',
+      payload: {
+        'followUpIds': followUpIds,
+        if (trimmedNote != null && trimmedNote.isNotEmpty) 'note': trimmedNote,
+        if (escalate) 'escalate': true,
+      },
+    );
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:follow-up-merge',
+      [request],
+    );
+    final followUps = result['followUps'] as List<dynamic>? ?? [];
+    return followUps
+        .map(
+          (entry) =>
+              ThreadPendingFollowUp.fromJson(entry as Map<String, dynamic>),
+        )
+        .toList();
+  }
+
+  Future<List<ThreadPendingFollowUp>> followUpSplit({
+    required String threadId,
+    required String followUpId,
+    String? removeItemId,
   }) async {
     final request = await _v2CommandEnvelope(
       threadId: threadId,
-      operation: followUpId == null ? 'editing-release' : 'editing-acquire',
+      operation: 'split',
+      payload: {
+        'followUpId': followUpId,
+        if (removeItemId != null && removeItemId.isNotEmpty)
+          'removeItemId': removeItemId,
+      },
+    );
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:follow-up-split',
+      [request],
+    );
+    final followUps = result['followUps'] as List<dynamic>? ?? [];
+    return followUps
+        .map(
+          (entry) =>
+              ThreadPendingFollowUp.fromJson(entry as Map<String, dynamic>),
+        )
+        .toList();
+  }
+
+  Future<bool> followUpSetEditing({
+    required String threadId,
+    String? followUpId,
+    bool? holdQueue,
+  }) async {
+    final request = await _v2CommandEnvelope(
+      threadId: threadId,
+      operation: holdQueue != null
+          ? (holdQueue ? 'merge-hold' : 'merge-release')
+          : (followUpId == null ? 'editing-release' : 'editing-acquire'),
       payload: {
         ...?followUpId == null ? null : {'followUpId': followUpId},
+        ...?holdQueue == null ? null : {'holdQueue': holdQueue},
       },
     );
     final result = await _client.invoke<Map<String, dynamic>>(

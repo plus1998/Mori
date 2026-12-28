@@ -39,3 +39,39 @@ test("moving a queued message to todos requires the complete V2 mutation envelop
     expect(validateRemoteCommandArgs(channel, [incomplete]).ok).toBe(false);
   }
 });
+
+test("merging and splitting queued follow-ups require the complete V2 mutation envelope", () => {
+  const mergeChannel = "thread:follow-up-merge";
+  expect(getRemoteCommandDefinition(mergeChannel)?.requiredCapabilities).toEqual(["rpc:invoke"]);
+  expect(getRemoteCommandDefinition(mergeChannel)?.risk).toBe("write_safe");
+  const mergeReq = {
+    principalId: "mobile-1",
+    clientCommandId: "merge-1",
+    threadId: "thread",
+    followUpIds: ["f1", "f2"],
+    expectedHistoryRevision: 0,
+  };
+  expect(validateRemoteCommandArgs(mergeChannel, [mergeReq]).ok).toBe(true);
+  for (const field of Object.keys(mergeReq)) {
+    const incomplete = { ...mergeReq };
+    delete incomplete[field as keyof typeof incomplete];
+    expect(validateRemoteCommandArgs(mergeChannel, [incomplete]).ok).toBe(false);
+  }
+
+  const splitChannel = "thread:follow-up-split";
+  expect(getRemoteCommandDefinition(splitChannel)?.requiredCapabilities).toEqual(["rpc:invoke"]);
+  expect(getRemoteCommandDefinition(splitChannel)?.risk).toBe("write_safe");
+  const splitReq = {
+    principalId: "mobile-1",
+    clientCommandId: "split-1",
+    threadId: "thread",
+    followUpId: "bundle-1",
+    expectedHistoryRevision: 0,
+  };
+  expect(validateRemoteCommandArgs(splitChannel, [splitReq]).ok).toBe(true);
+  for (const field of Object.keys(splitReq)) {
+    const incomplete = { ...splitReq };
+    delete incomplete[field as keyof typeof incomplete];
+    expect(validateRemoteCommandArgs(splitChannel, [incomplete]).ok).toBe(false);
+  }
+});

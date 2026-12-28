@@ -335,6 +335,8 @@ export const IPC_CHANNELS = {
   threadFollowUpList: "thread:follow-up-list",
   threadFollowUpCancel: "thread:follow-up-cancel",
   threadFollowUpToTodo: "thread:follow-up-to-todo",
+  threadFollowUpMerge: "thread:follow-up-merge",
+  threadFollowUpSplit: "thread:follow-up-split",
   threadGetPendingPlan: "thread:get-pending-plan",
   threadGetApprovedPlan: "thread:get-approved-plan",
   clarificationGetPending: "clarification:get-pending",
@@ -2893,6 +2895,8 @@ export interface ThreadFollowUpEditingRequest {
   clientCommandId: string;
   threadId: string;
   followUpId?: string;
+  /** Hold queue auto-drain while a client is selecting items to merge. */
+  holdQueue?: boolean;
   expectedHistoryRevision: number;
 }
 
@@ -2929,6 +2933,32 @@ export interface ThreadFollowUpReorderRequest {
   threadId: string;
   followUpIds: string[];
   expectedHistoryRevision: number;
+}
+
+export interface ThreadFollowUpMergeRequest {
+  principalId: string;
+  clientCommandId: string;
+  threadId: string;
+  followUpIds: string[];
+  note?: string;
+  /** When true, immediately escalate/guide the newly merged follow-up. */
+  escalate?: boolean;
+  expectedHistoryRevision: number;
+}
+
+export interface ThreadFollowUpSplitRequest {
+  principalId: string;
+  clientCommandId: string;
+  threadId: string;
+  followUpId: string;
+  /** When provided, eject only this item from the bundle instead of splitting all. */
+  removeItemId?: string;
+  expectedHistoryRevision: number;
+}
+
+export interface ThreadFollowUpSplitResult extends ThreadFollowUpListResult {
+  restored: ThreadPendingFollowUp[];
+  updated?: ThreadPendingFollowUp;
 }
 
 export interface ThreadFollowUpListResult {

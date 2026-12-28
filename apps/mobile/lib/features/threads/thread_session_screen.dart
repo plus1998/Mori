@@ -118,6 +118,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   String? _editingFollowUpId;
   String? _followUpCancelBusyId;
   String? _followUpToTodoBusyId;
+  bool _followUpMergeBusy = false;
+  String? _followUpSplitBusyId;
   String? _followUpEscalateBusyId;
   bool _followUpQueuePauseBusy = false;
   double _lastKeyboardInset = 0;
@@ -614,7 +616,12 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   pauseBusy: _followUpQueuePauseBusy,
                   cancelBusyId: _followUpCancelBusyId,
                   moveToTodoBusyId: _followUpToTodoBusyId,
+                  mergeBusy: _followUpMergeBusy,
+                  splitBusyId: _followUpSplitBusyId,
                   onMoveToTodo: _moveFollowUpToTodo,
+                  onMerge: _mergeFollowUps,
+                  onSplit: _splitFollowUp,
+                  onMergeSelectingChange: _setFollowUpMergeSelecting,
                   escalateBusyId: _followUpEscalateBusyId,
                   onEscalate: (followUp) => _escalateFollowUp(followUp),
                   onEdit: _startEditingFollowUp,
@@ -1945,6 +1952,79 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       }
     } finally {
       if (mounted) setState(() => _followUpToTodoBusyId = null);
+    }
+  }
+
+  Future<void> _setFollowUpMergeSelecting(bool selecting) async {
+    final rpc = ref.read(desktopRpcProvider);
+    if (rpc == null) return;
+    try {
+      await rpc.followUpSetEditing(
+        threadId: widget.threadId,
+        holdQueue: selecting,
+      );
+    } catch (_) {
+      // Non-fatal: desktop server TTL and lock guard against races.
+    }
+  }
+
+  Future<bool> _mergeFollowUps({
+    required List<String> followUpIds,
+    String? note,
+    required bool escalate,
+  }) async {
+    final rpc = ref.read(desktopRpcProvider);
+    if (rpc == null || _followUpMergeBusy) return false;
+    setState(() => _followUpMergeBusy = true);
+    try {
+      await rpc.followUpMerge(
+        threadId: widget.threadId,
+        followUpIds: followUpIds,
+        note: note,
+        escalate: escalate,
+      );
+      if (_editingFollowUpId != null &&
+          followUpIds.contains(_editingFollowUpId)) {
+        await _cancelEditingFollowUp();
+      }
+      await _refreshFollowUps();
+      return true;
+    } catch (error) {
+      await _refreshFollowUps();
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _followUpMergeBusy = false);
+    }
+  }
+
+  Future<void> _splitFollowUp(
+    ThreadPendingFollowUp followUp, {
+    String? removeItemId,
+  }) async {
+    final rpc = ref.read(desktopRpcProvider);
+    if (rpc == null || _followUpSplitBusyId != null) return;
+    setState(() => _followUpSplitBusyId = followUp.id);
+    try {
+      await rpc.followUpSplit(
+        threadId: followUp.threadId,
+        followUpId: followUp.id,
+        removeItemId: removeItemId,
+      );
+      await _refreshFollowUps();
+    } catch (error) {
+      await _refreshFollowUps();
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _followUpSplitBusyId = null);
     }
   }
 

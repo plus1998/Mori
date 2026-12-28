@@ -16,6 +16,11 @@ import { MultiAgentsTaskPromptCard } from "./MultiAgentsTaskPromptCard";
 import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
 import { MultiAgentsHostNotificationCard } from "./MultiAgentsHostNotificationCard";
 import { resolveImInboundMessageDisplay } from "../shared/im-inbound-message-display";
+import {
+  formatMergedFollowUpCopyText,
+  parseMergedFollowUpEnvelope,
+  sliceMergedFollowUpAttachments,
+} from "../shared/thread-follow-up-merge";
 import { FeishuInboundMessageCard } from "./FeishuInboundMessageCard";
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import {
@@ -68,6 +73,7 @@ import {
   ExternalLink,
   FileText,
   Gauge,
+  Layers,
   GitFork,
   Globe2,
   Image as ImageIcon,
@@ -7470,6 +7476,11 @@ export function UserPromptBlock({
 }) {
   const asyncQuestionReplies = useMemo(() => parseCodexAsyncQuestionReplyText(text), [text]);
   const approvalFeedback = useMemo(() => parseApprovalFeedback(text), [text]);
+  const mergedFollowUpEnvelope = useMemo(() => parseMergedFollowUpEnvelope(text), [text]);
+  const mergedFollowUpImages = useMemo(
+    () => (mergedFollowUpEnvelope ? sliceMergedFollowUpAttachments(mergedFollowUpEnvelope.items, images) : []),
+    [mergedFollowUpEnvelope, images],
+  );
   const sessionOrigin = origin?.kind === "session_message" ? origin : undefined;
   const { t } = useTranslation();
   const sourceLabel = origin?.kind === "remote_message"
@@ -7497,7 +7508,10 @@ export function UserPromptBlock({
   const imInboundDisplay = useMemo(() => resolveImInboundMessageDisplay(text, imMeta), [text, imMeta]);
   // 询问回答是结构化记录，只保留时间，不提供普通消息操作。
   const rewindTarget = asyncQuestionReplies ? undefined : messageRewindTarget;
-  const copyText = imInboundDisplay?.body ?? approvalFeedback?.feedback ?? displayText;
+  const copyText =
+    imInboundDisplay?.body ??
+    approvalFeedback?.feedback ??
+    (mergedFollowUpEnvelope ? formatMergedFollowUpCopyText(mergedFollowUpEnvelope) : displayText);
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editRequestRef = useRef(0);
@@ -7543,6 +7557,7 @@ export function UserPromptBlock({
       : undefined;
   const canEdit = Boolean(
     !sessionOrigin &&
+      !mergedFollowUpEnvelope &&
       allowUserMessageRewrite &&
       rewindTarget &&
       onLoadUserMessageEdit &&
@@ -8057,45 +8072,91 @@ export function UserPromptBlock({
         </section>
       ) : (
         <div className={contentClassName}>
-          <div className="run-log-user-prompt-bubble">
+          <div className={`run-log-user-prompt-bubble${mergedFollowUpEnvelope ? " run-log-user-prompt-bubble--merged" : ""}`}>
             {deliveryFailed ? (
               <div className="run-log-user-prompt-delivery-failed" role="status">
                 <CircleAlert size={14} aria-hidden />
                 {i18n.t("activity.userPromptNotDelivered")}
               </div>
             ) : null}
-            {images.length > 0 ? (
-              <div className="run-log-user-prompt-images">
-                {images.map((image, index) => (
-                  <UserPromptImage
-                    key={image.id}
-                    image={image}
-                    index={index}
-                    contextKey={imageContextKey}
-                    onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
-                  />
-                ))}
+            {mergedFollowUpEnvelope ? (
+              <div className="run-log-merged-followups">
+                <div className="run-log-merged-followups-header">
+                  <Layers size={12} aria-hidden />
+                  <span>{t("thread.followUpMergeBubbleTitle", { count: mergedFollowUpEnvelope.items.length })}</span>
+                </div>
+                {mergedFollowUpEnvelope.note ? (
+                  <div className="run-log-merged-followups-note">
+                    <UserPromptBodyContent text={mergedFollowUpEnvelope.note} />
+                  </div>
+                ) : null}
+                <div className="run-log-merged-followups-list">
+                  {mergedFollowUpEnvelope.items.map((item, itemIndex) => {
+                    const itemImages = mergedFollowUpImages[itemIndex] ?? [];
+                    return (
+                      <div key={item.id} className="run-log-merged-followups-item">
+                        <span className="run-log-merged-followups-num">{itemIndex + 1}</span>
+                        <div className="run-log-merged-followups-item-body">
+                          {item.prompt.trim() ? (
+                            <div className="run-log-merged-followups-item-text">
+                              <UserPromptBodyContent text={item.prompt} />
+                            </div>
+                          ) : null}
+                          {itemImages.length > 0 ? (
+                            <div className="run-log-user-prompt-images run-log-merged-followups-images">
+                              {itemImages.map((image, imgIdx) => (
+                                <UserPromptImage
+                                  key={image.id}
+                                  image={image}
+                                  index={imgIdx}
+                                  contextKey={imageContextKey}
+                                  onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
+                                />
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            ) : null}
-            <div className={["run-log-user-prompt-body-wrap", expanded ? "expanded" : "collapsed"].join(" ")}>
-              <div
-                ref={bodyRef}
-                className={["run-log-user-prompt-body", expanded ? "expanded" : "collapsed"].join(" ")}
-              >
-                {promptBodyContent}
-              </div>
-              {canToggle && !expanded ? <div className="run-log-user-prompt-fade" aria-hidden /> : null}
-            </div>
-            {canToggle ? (
-              <button
-                type="button"
-                className="run-log-user-prompt-expand"
-                onClick={() => setExpanded((value) => !value)}
-                aria-expanded={expanded}
-              >
-                {expanded ? i18n.t("activity.collapse") : i18n.t("activity.expandFull")}
-              </button>
-            ) : null}
+            ) : (
+              <>
+                {images.length > 0 ? (
+                  <div className="run-log-user-prompt-images">
+                    {images.map((image, index) => (
+                      <UserPromptImage
+                        key={image.id}
+                        image={image}
+                        index={index}
+                        contextKey={imageContextKey}
+                        onOpen={(loaded) => setLightboxTarget({ id: loaded.id, source: "images" })}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+                <div className={["run-log-user-prompt-body-wrap", expanded ? "expanded" : "collapsed"].join(" ")}>
+                  <div
+                    ref={bodyRef}
+                    className={["run-log-user-prompt-body", expanded ? "expanded" : "collapsed"].join(" ")}
+                  >
+                    {promptBodyContent}
+                  </div>
+                  {canToggle && !expanded ? <div className="run-log-user-prompt-fade" aria-hidden /> : null}
+                </div>
+                {canToggle ? (
+                  <button
+                    type="button"
+                    className="run-log-user-prompt-expand"
+                    onClick={() => setExpanded((value) => !value)}
+                    aria-expanded={expanded}
+                  >
+                    {expanded ? i18n.t("activity.collapse") : i18n.t("activity.expandFull")}
+                  </button>
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       )}

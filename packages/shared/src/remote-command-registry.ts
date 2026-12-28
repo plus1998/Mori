@@ -215,6 +215,12 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("thread:follow-up-reorder", "Reorder follow-ups", "write_safe", RPC_INVOKE, [
     objectArg(["principalId", "clientCommandId", "threadId", "followUpIds", "expectedHistoryRevision"]),
   ]),
+  command("thread:follow-up-merge", "Merge queued follow-ups into one bundled message", "write_safe", RPC_INVOKE, [
+    objectArg(["principalId", "clientCommandId", "threadId", "followUpIds", "expectedHistoryRevision"]),
+  ]),
+  command("thread:follow-up-split", "Split a merged queued follow-up back into items", "write_safe", RPC_INVOKE, [
+    objectArg(["principalId", "clientCommandId", "threadId", "followUpId", "expectedHistoryRevision"]),
+  ]),
   command("thread:update-runtime-config", "Update thread runtime config", "write_safe", RPC_INVOKE, [
     objectArg(["principalId", "clientCommandId", "threadId", "runtimeConfig", "expectedHistoryRevision"]),
   ]),

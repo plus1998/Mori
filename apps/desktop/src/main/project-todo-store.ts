@@ -14,6 +14,7 @@ import {
   type ProjectTodoStatus,
   type ProjectTodoStatusUpdate,
   type ProjectTodoTrash,
+  TODO_EPHEMERAL_MAX_IMAGES,
   TODO_MAX_IMAGE_BYTES,
   TODO_MAX_IMAGES,
 } from "../shared/project-todos";
@@ -28,6 +29,7 @@ type Row = {
   created_at: string;
   updated_at: string;
   composed_at: string | null;
+  ephemeral: number;
 };
 type ImageRow = { id: string; media_type: ProjectTodoImage["mediaType"]; thumbnail: string; data?: string };
 const MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -43,7 +45,8 @@ export class ProjectTodoStore {
         id TEXT PRIMARY KEY, revision INTEGER NOT NULL, project_path TEXT NOT NULL,
         text TEXT NOT NULL, completed INTEGER NOT NULL, created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL, deleted_at TEXT, composed_at TEXT,
-        status TEXT NOT NULL DEFAULT 'pending'
+        status TEXT NOT NULL DEFAULT 'pending',
+        ephemeral INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS project_todo_images (
         todo_id TEXT NOT NULL REFERENCES project_todos(id) ON DELETE CASCADE,
@@ -70,19 +73,24 @@ export class ProjectTodoStore {
         throw error;
       }
     }
+    if (!columns.some((column) => column.name === "ephemeral")) {
+      db.exec("ALTER TABLE project_todos ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0");
+    }
     db.exec(`
       CREATE INDEX IF NOT EXISTS project_todos_active_page
         ON project_todos(completed, created_at DESC, id) WHERE deleted_at IS NULL;
       CREATE INDEX IF NOT EXISTS project_todos_project_page
         ON project_todos(project_path, completed, created_at DESC, id) WHERE deleted_at IS NULL;
     `);
-    db.prepare("DELETE FROM project_todos WHERE deleted_at < ?").run(
-      new Date(Date.now() - 30 * 86400_000).toISOString(),
+    const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString();
+    db.prepare("DELETE FROM project_todos WHERE deleted_at < ? OR (ephemeral = 1 AND created_at < ?)").run(
+      cutoff,
+      cutoff,
     );
   }
   list(): ProjectTodo[] {
     const rows = this.db
-      .prepare("SELECT * FROM project_todos WHERE deleted_at IS NULL ORDER BY created_at DESC, id")
+      .prepare("SELECT * FROM project_todos WHERE deleted_at IS NULL AND ephemeral = 0 ORDER BY created_at DESC, id")
       .all() as Row[];
     return rows.map((row) => this.record(row, false));
   }
@@ -111,7 +119,7 @@ export class ProjectTodoStore {
     ) {
       throw new Error("Invalid todo query.");
     }
-    const where = ["deleted_at IS NULL"];
+    const where = ["deleted_at IS NULL", "ephemeral = 0"];
     const params: Array<string | number> = [];
     if (input.projectPath) {
       where.push("project_path = ?");
@@ -155,7 +163,7 @@ export class ProjectTodoStore {
       projectPaths: (
         this.db
           .prepare(
-            "SELECT DISTINCT project_path FROM project_todos WHERE deleted_at IS NULL ORDER BY project_path",
+            "SELECT DISTINCT project_path FROM project_todos WHERE deleted_at IS NULL AND ephemeral = 0 ORDER BY project_path",
           )
           .all() as { project_path: string }[]
       ).map((row) => row.project_path),
@@ -201,6 +209,7 @@ export class ProjectTodoStore {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       ...(row.composed_at ? { composedAt: row.composed_at } : {}),
+      ...(row.ephemeral ? { ephemeral: true } : {}),
       handoffs: (db.prepare(`SELECT context_key, thread_id, message_id, composed_at
         FROM project_todo_handoffs WHERE todo_id=? ORDER BY composed_at DESC, context_key, message_id`)
         .all(row.id) as { context_key: string; thread_id: string | null; message_id: string; composed_at: string }[])
@@ -225,6 +234,8 @@ export class ProjectTodoStore {
     return this.write(input, db, true);
   }
   private write(input: ProjectTodoSave, db: DatabaseSync, inTransaction: boolean): ProjectTodo {
+    const ephemeral = Boolean(input?.ephemeral);
+    const maxImages = ephemeral ? TODO_EPHEMERAL_MAX_IMAGES : TODO_MAX_IMAGES;
     if (
       !input ||
       typeof input.projectPath !== "string" ||
@@ -233,7 +244,7 @@ export class ProjectTodoStore {
       input.text.length > 100_000 ||
       typeof input.completed !== "boolean" ||
       !Array.isArray(input.images) ||
-      input.images.length > TODO_MAX_IMAGES
+      input.images.length > maxImages
     )
       throw new Error("Invalid todo.");
     if (!input.text.trim() && !input.images.length) throw new Error("A todo needs text or an image.");
@@ -288,7 +299,7 @@ export class ProjectTodoStore {
     if (!inTransaction) db.exec("BEGIN IMMEDIATE");
     try {
       db
-        .prepare(`INSERT INTO project_todos (id, revision, project_path, text, completed, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        .prepare(`INSERT INTO project_todos (id, revision, project_path, text, completed, created_at, updated_at, status, ephemeral) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, project_path=excluded.project_path, text=excluded.text, completed=excluded.completed, updated_at=excluded.updated_at, status=excluded.status`)
         .run(
           id,
@@ -299,6 +310,7 @@ export class ProjectTodoStore {
           existing?.createdAt ?? now,
           now,
           status,
+          Number(existing?.ephemeral ?? ephemeral),
         );
       db.prepare("DELETE FROM project_todo_images WHERE todo_id=?").run(id);
       const insert = db.prepare("INSERT INTO project_todo_images VALUES (?, ?, ?, ?, ?, ?)");
@@ -316,8 +328,11 @@ export class ProjectTodoStore {
   updateStatus(input: ProjectTodoStatusUpdate): ProjectTodo {
     if (!input || typeof input.id !== "string" || !input.id || !Number.isSafeInteger(input.revision) ||
       !PROJECT_TODO_STATUSES.includes(input.status)) throw new Error("Invalid todo status update.");
+    const existing = this.db.prepare("SELECT ephemeral FROM project_todos WHERE id=? AND deleted_at IS NULL")
+      .get(input.id) as { ephemeral: number } | undefined;
+    if (existing?.ephemeral) throw new Error("Temporary merged items are read-only.");
     const result = this.db.prepare(
-      "UPDATE project_todos SET status=?, completed=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND deleted_at IS NULL",
+      "UPDATE project_todos SET status=?, completed=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND deleted_at IS NULL AND ephemeral = 0",
     ).run(input.status, Number(input.status === "completed"), new Date().toISOString(), input.id, input.revision);
     if (!result.changes) throw new Error("Todo changed or no longer exists. Read it again before updating.");
     return this.get(input.id, false);

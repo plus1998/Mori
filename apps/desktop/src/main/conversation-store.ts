@@ -56,6 +56,12 @@ import {
   attachSpanTimingToLedgerEventViews,
 } from "../shared/ledger-event-timing";
 import { coreUsesInterruptForSteer } from "../shared/thread-follow-up-core";
+import {
+  encodeMergedFollowUpEnvelope,
+  flattenQueuedFollowUpsForMerge,
+  parseMergedFollowUpEnvelope,
+  sliceMergedFollowUpAttachments,
+} from "../shared/thread-follow-up-merge";
 import { readPromptImagePreviews } from "../shared/prompt-image-metadata";
 import {
   mergeThreadRunImageViewMetadata,
@@ -4976,6 +4982,428 @@ export class ConversationStore {
     }
     this.v2.publishCommitted(results);
     return this.getThreadFollowUp(threadId, followUpId);
+  }
+
+  mergeQueuedThreadFollowUps(input: {
+    threadId: string;
+    followUpIds: readonly string[];
+    note?: string;
+    priority?: ThreadFollowUpPriority;
+    deliveryMode?: ThreadFollowUpDeliveryMode;
+    sourceRunAttemptId?: string;
+    queuedDuringPhase?: ThreadFollowUpRunPhase;
+  }): {
+    merged: ThreadPendingFollowUp;
+    cancelled: ThreadPendingFollowUp[];
+    followUps: ThreadPendingFollowUp[];
+  } {
+    const requestedIds = [...new Set(input.followUpIds.map((id) => id.trim()).filter(Boolean))];
+    if (requestedIds.length < 2) {
+      throw new Error("请至少选择 2 条排队消息进行合并。");
+    }
+    const queued = this.listThreadFollowUps(input.threadId, { statuses: ["queued"] });
+    const requestedSet = new Set(requestedIds);
+    const selected = queued.filter((row) => requestedSet.has(row.id));
+    if (selected.length !== requestedIds.length) {
+      throw new Error("部分排队消息已发送或不存在，请刷新后重试。");
+    }
+    const firstSelectedIndex = queued.findIndex((row) => requestedSet.has(row.id));
+    for (const row of selected) {
+      const message = row.conversationMessageId
+        ? this.v2.getMessage(input.threadId, row.conversationMessageId)
+        : undefined;
+      if (row.conversationMessageId && (!message || message.isDeleted || message.status !== "queued")) {
+        throw new Error("排队消息状态已变更，无法合并。");
+      }
+    }
+    if (selected.some((row) => row.conversationMessageId)) {
+      this.v2.validateIntegrity(input.threadId);
+    }
+
+    const { items, inheritedNotes } = flattenQueuedFollowUpsForMerge(selected);
+    const note = input.note?.trim() || inheritedNotes.join("\n").trim() || undefined;
+    const encodedPrompt = encodeMergedFollowUpEnvelope({
+      ...(note ? { note } : {}),
+      items: items.map((item) => ({
+        id: item.id,
+        prompt: item.prompt,
+        imageCount: item.attachments.length,
+      })),
+    });
+    const combinedAttachments = normalizeFollowUpAttachmentsForStorage(
+      items.flatMap((item) => item.attachments),
+      this.isV2OnlyStorage(),
+    );
+
+    const now = new Date().toISOString();
+    const mergedId = `tfu_${crypto.randomUUID()}`;
+    const mergedMessageId = `message_${crypto.randomUUID()}`;
+    const mergedTurnId = `turn_${crypto.randomUUID()}`;
+    const results: ConversationAppendResult[] = [];
+
+    const remainingIds = queued.filter((row) => !requestedSet.has(row.id)).map((row) => row.id);
+    const nextOrder = [...remainingIds];
+    nextOrder.splice(Math.max(0, firstSelectedIndex), 0, mergedId);
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const row of selected) {
+        if (row.conversationMessageId) {
+          const sourceEventKey = `desktop:user:follow-up-merged:${input.threadId}:${row.conversationMessageId}:${mergedId}`;
+          results.push(
+            this.v2.appendInCurrentTransaction({
+              conversationId: input.threadId,
+              eventId: `desktop_v2_follow_up_merged_${stableHash(sourceEventKey)}`,
+              sourceEventKey,
+              type: "history.deleted",
+              occurredAt: now,
+              messageId: row.conversationMessageId,
+              payload: { reason: "follow-up-merged", affectedMessageIds: [row.conversationMessageId] },
+            }),
+          );
+        }
+        this.updateThreadFollowUpStatus(input.threadId, row.id, { status: "cancelled" });
+      }
+
+      const v2Attachments = (combinedAttachments ?? []).map(({ mediaType, contentRef, byteLength, data }) => ({
+        mediaType,
+        ...(contentRef ? { contentRef } : {}),
+        ...(!contentRef && data ? { data } : {}),
+        ...(byteLength !== undefined ? { byteLength } : {}),
+      }));
+      const acceptEventKey = `desktop:user:follow-up-merge-accept:${input.threadId}:${mergedId}`;
+      results.push(
+        this.v2.appendInCurrentTransaction({
+          conversationId: input.threadId,
+          eventId: `desktop_v2_follow_up_merge_accept_${stableHash(acceptEventKey)}`,
+          sourceEventKey: acceptEventKey,
+          type: "message.accepted",
+          occurredAt: now,
+          turnId: mergedTurnId,
+          messageId: mergedMessageId,
+          payload: {
+            role: "user",
+            channel: "answer",
+            body: encodedPrompt,
+            status: "queued",
+            ...(v2Attachments.length ? { attachments: v2Attachments } : {}),
+          },
+        }),
+      );
+
+      this.db
+        .prepare(
+          `INSERT INTO ${this.pendingFollowupsTable()} (
+             id, thread_id, prompt, attachments_json, priority, status, delivery_mode,
+             source_run_attempt_id, target_run_attempt_id, queued_during_phase, delivery_boundary, error,
+             queue_position, created_at, updated_at, delivered_at, applied_at, conversation_message_id
+           ) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, NULL, ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?)`,
+        )
+        .run(
+          mergedId,
+          input.threadId,
+          encodedPrompt,
+          combinedAttachments?.length ? JSON.stringify(combinedAttachments) : null,
+          input.priority ?? "normal",
+          input.deliveryMode ?? "queued",
+          input.sourceRunAttemptId?.trim() || selected[0]?.sourceRunAttemptId || null,
+          input.queuedDuringPhase ?? selected[0]?.queuedDuringPhase ?? null,
+          Math.max(0, firstSelectedIndex),
+          now,
+          now,
+          mergedMessageId,
+        );
+
+      const reorderStmt = this.db.prepare(
+        `UPDATE ${this.pendingFollowupsTable()}
+         SET queue_position = ?, updated_at = ?
+         WHERE thread_id = ? AND id = ? AND status = 'queued'`,
+      );
+      nextOrder.forEach((id, index) => {
+        reorderStmt.run(index, now, input.threadId, id);
+      });
+      this.db.prepare(`UPDATE threads SET updated_at = ? WHERE id = ?`).run(now, input.threadId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+
+    this.v2.publishCommitted(results);
+    const merged = this.getThreadFollowUp(input.threadId, mergedId);
+    if (!merged) {
+      throw new Error("Merged follow-up record could not be loaded.");
+    }
+    const cancelled = selected
+      .map((row) => this.getThreadFollowUp(input.threadId, row.id))
+      .filter((row): row is ThreadPendingFollowUp => Boolean(row));
+    return {
+      merged,
+      cancelled,
+      followUps: this.listThreadFollowUps(input.threadId),
+    };
+  }
+
+  splitQueuedThreadFollowUp(input: {
+    threadId: string;
+    followUpId: string;
+    removeItemId?: string;
+  }): {
+    restored: ThreadPendingFollowUp[];
+    updated?: ThreadPendingFollowUp;
+    cancelled?: ThreadPendingFollowUp;
+    followUps: ThreadPendingFollowUp[];
+  } {
+    const queued = this.listThreadFollowUps(input.threadId, { statuses: ["queued"] });
+    const index = queued.findIndex((row) => row.id === input.followUpId);
+    if (index < 0) {
+      throw new Error("合并消息已发送或不存在，无法拆分。");
+    }
+    const source = queued[index]!;
+    const envelope = parseMergedFollowUpEnvelope(source.prompt);
+    if (!envelope) {
+      throw new Error("该排队消息不是合并消息。");
+    }
+    const sourceMessage = source.conversationMessageId
+      ? this.v2.getMessage(input.threadId, source.conversationMessageId)
+      : undefined;
+    if (source.conversationMessageId && (!sourceMessage || sourceMessage.isDeleted || sourceMessage.status !== "queued")) {
+      throw new Error("合并消息状态已变更，无法拆分。");
+    }
+    if (sourceMessage) {
+      this.v2.validateIntegrity(input.threadId);
+    }
+
+    const slices = sliceMergedFollowUpAttachments(envelope.items, source.attachments);
+    const children = envelope.items.map((item, idx) => ({
+      id: item.id,
+      prompt: item.prompt,
+      attachments: normalizeFollowUpAttachmentsForStorage(slices[idx] ?? [], this.isV2OnlyStorage()),
+    }));
+
+    const removeItemId = input.removeItemId?.trim();
+    const now = new Date().toISOString();
+    const results: ConversationAppendResult[] = [];
+    const insertRowStmt = this.db.prepare(
+      `INSERT INTO ${this.pendingFollowupsTable()} (
+         id, thread_id, prompt, attachments_json, priority, status, delivery_mode,
+         source_run_attempt_id, target_run_attempt_id, queued_during_phase, delivery_boundary, error,
+         queue_position, created_at, updated_at, delivered_at, applied_at, conversation_message_id
+       ) VALUES (?, ?, ?, ?, 'normal', 'queued', 'queued', ?, NULL, ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?)`,
+    );
+    const toV2Attachments = (attachments?: readonly PromptImageAttachment[]) =>
+      (attachments ?? []).map(({ mediaType, contentRef, byteLength, data }) => ({
+        mediaType,
+        ...(contentRef ? { contentRef } : {}),
+        ...(!contentRef && data ? { data } : {}),
+        ...(byteLength !== undefined ? { byteLength } : {}),
+      }));
+
+    // Partial removal when >= 2 children remain inside the bundle.
+    if (removeItemId) {
+      const removeIdx = children.findIndex((child) => child.id === removeItemId);
+      if (removeIdx < 0) {
+        throw new Error("合并包中找不到要移出的条目。");
+      }
+      if (children.length > 2) {
+        const removed = children[removeIdx]!;
+        const remainingChildren = children.filter((_, idx) => idx !== removeIdx);
+        const updatedPrompt = encodeMergedFollowUpEnvelope({
+          ...(envelope.note ? { note: envelope.note } : {}),
+          items: remainingChildren.map((child) => ({
+            id: child.id,
+            prompt: child.prompt,
+            imageCount: child.attachments?.length ?? 0,
+          })),
+        });
+        const updatedAttachments = normalizeFollowUpAttachmentsForStorage(
+          remainingChildren.flatMap((child) => child.attachments ?? []),
+          this.isV2OnlyStorage(),
+        );
+        const restoredId = `tfu_${crypto.randomUUID()}`;
+        const restoredMsgId = `message_${crypto.randomUUID()}`;
+        const restoredTurnId = `turn_${crypto.randomUUID()}`;
+        const nextOrder = queued.map((row) => row.id);
+        nextOrder.splice(index + 1, 0, restoredId);
+
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          if (sourceMessage) {
+            const editKey = `desktop:user:follow-up-merge-remove:${input.threadId}:${source.id}:${sourceMessage.contentVersion + 1}`;
+            results.push(
+              this.v2.appendInCurrentTransaction({
+                conversationId: input.threadId,
+                eventId: `desktop_v2_follow_up_merge_remove_${stableHash(editKey)}`,
+                sourceEventKey: editKey,
+                type: "message.replaced",
+                occurredAt: now,
+                messageId: sourceMessage.messageId,
+                payload: {
+                  body: updatedPrompt,
+                  baseContentVersion: sourceMessage.contentVersion,
+                  nextContentVersion: sourceMessage.contentVersion + 1,
+                  attachments: toV2Attachments(updatedAttachments),
+                },
+              }),
+            );
+          }
+          this.db
+            .prepare(
+              `UPDATE ${this.pendingFollowupsTable()}
+               SET prompt = ?, attachments_json = ?, updated_at = ?
+               WHERE thread_id = ? AND id = ?`,
+            )
+            .run(
+              updatedPrompt,
+              updatedAttachments?.length ? JSON.stringify(updatedAttachments) : null,
+              now,
+              input.threadId,
+              source.id,
+            );
+
+          const acceptKey = `desktop:user:follow-up-unmerge-item:${input.threadId}:${restoredId}`;
+          const removedV2Attachments = toV2Attachments(removed.attachments);
+          results.push(
+            this.v2.appendInCurrentTransaction({
+              conversationId: input.threadId,
+              eventId: `desktop_v2_follow_up_unmerge_item_${stableHash(acceptKey)}`,
+              sourceEventKey: acceptKey,
+              type: "message.accepted",
+              occurredAt: now,
+              turnId: restoredTurnId,
+              messageId: restoredMsgId,
+              payload: {
+                role: "user",
+                channel: "answer",
+                body: removed.prompt,
+                status: "queued",
+                ...(removedV2Attachments.length ? { attachments: removedV2Attachments } : {}),
+              },
+            }),
+          );
+          insertRowStmt.run(
+            restoredId,
+            input.threadId,
+            removed.prompt,
+            removed.attachments?.length ? JSON.stringify(removed.attachments) : null,
+            source.sourceRunAttemptId ?? null,
+            source.queuedDuringPhase ?? null,
+            index + 1,
+            now,
+            now,
+            restoredMsgId,
+          );
+          const reorderStmt = this.db.prepare(
+            `UPDATE ${this.pendingFollowupsTable()}
+             SET queue_position = ?, updated_at = ?
+             WHERE thread_id = ? AND id = ? AND status = 'queued'`,
+          );
+          nextOrder.forEach((id, pos) => reorderStmt.run(pos, now, input.threadId, id));
+          this.db.prepare(`UPDATE threads SET updated_at = ? WHERE id = ?`).run(now, input.threadId);
+          this.db.exec("COMMIT");
+        } catch (error) {
+          rollbackConversationTransaction(this.db);
+          throw error;
+        }
+        this.v2.publishCommitted(results);
+        const restored = this.getThreadFollowUp(input.threadId, restoredId);
+        const updated = this.getThreadFollowUp(input.threadId, source.id);
+        return {
+          restored: restored ? [restored] : [],
+          ...(updated ? { updated } : {}),
+          followUps: this.listThreadFollowUps(input.threadId),
+        };
+      }
+      // If removing from a 2-item bundle, dissolve the bundle and put the removed item after the remaining one.
+      const remaining = children.filter((_, idx) => idx !== removeIdx);
+      const removed = children[removeIdx]!;
+      children.splice(0, children.length, ...remaining, removed);
+    }
+
+    // Full split into independent queued follow-ups in place.
+    const restoredIds: string[] = [];
+    const nextOrder = queued.map((row) => row.id);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (sourceMessage) {
+        const deleteKey = `desktop:user:follow-up-split:${input.threadId}:${sourceMessage.messageId}`;
+        results.push(
+          this.v2.appendInCurrentTransaction({
+            conversationId: input.threadId,
+            eventId: `desktop_v2_follow_up_split_${stableHash(deleteKey)}`,
+            sourceEventKey: deleteKey,
+            type: "history.deleted",
+            occurredAt: now,
+            messageId: sourceMessage.messageId,
+            payload: { reason: "follow-up-split", affectedMessageIds: [sourceMessage.messageId] },
+          }),
+        );
+      }
+      this.updateThreadFollowUpStatus(input.threadId, source.id, { status: "cancelled" });
+
+      children.forEach((child, offset) => {
+        const restoredId = `tfu_${crypto.randomUUID()}`;
+        const restoredMsgId = `message_${crypto.randomUUID()}`;
+        const restoredTurnId = `turn_${crypto.randomUUID()}`;
+        restoredIds.push(restoredId);
+        const childV2Attachments = toV2Attachments(child.attachments);
+        const acceptKey = `desktop:user:follow-up-split-accept:${input.threadId}:${restoredId}`;
+        results.push(
+          this.v2.appendInCurrentTransaction({
+            conversationId: input.threadId,
+            eventId: `desktop_v2_follow_up_split_accept_${stableHash(acceptKey)}`,
+            sourceEventKey: acceptKey,
+            type: "message.accepted",
+            occurredAt: now,
+            turnId: restoredTurnId,
+            messageId: restoredMsgId,
+            payload: {
+              role: "user",
+              channel: "answer",
+              body: child.prompt,
+              status: "queued",
+              ...(childV2Attachments.length ? { attachments: childV2Attachments } : {}),
+            },
+          }),
+        );
+        insertRowStmt.run(
+          restoredId,
+          input.threadId,
+          child.prompt,
+          child.attachments?.length ? JSON.stringify(child.attachments) : null,
+          source.sourceRunAttemptId ?? null,
+          source.queuedDuringPhase ?? null,
+          index + offset,
+          now,
+          now,
+          restoredMsgId,
+        );
+      });
+
+      nextOrder.splice(index, 1, ...restoredIds);
+      const reorderStmt = this.db.prepare(
+        `UPDATE ${this.pendingFollowupsTable()}
+         SET queue_position = ?, updated_at = ?
+         WHERE thread_id = ? AND id = ? AND status = 'queued'`,
+      );
+      nextOrder.forEach((id, pos) => reorderStmt.run(pos, now, input.threadId, id));
+      this.db.prepare(`UPDATE threads SET updated_at = ? WHERE id = ?`).run(now, input.threadId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+
+    this.v2.publishCommitted(results);
+    const restored = restoredIds
+      .map((id) => this.getThreadFollowUp(input.threadId, id))
+      .filter((row): row is ThreadPendingFollowUp => Boolean(row));
+    const cancelled = this.getThreadFollowUp(input.threadId, source.id);
+    return {
+      restored,
+      ...(cancelled ? { cancelled } : {}),
+      followUps: this.listThreadFollowUps(input.threadId),
+    };
   }
 
   escalateThreadFollowUp(threadId: string, followUpId: string): ThreadPendingFollowUp | undefined {

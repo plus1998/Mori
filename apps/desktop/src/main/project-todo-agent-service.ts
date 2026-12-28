@@ -39,11 +39,22 @@ export class ProjectTodoAgentService {
 
   resolveReference(threadId: string, id: string) {
     const todo = this.deps.store.get(id, false);
-    this.deps.store.markComposed({ id: todo.id, revision: todo.revision });
-    this.deps.changed();
     const grants = this.grants.get(threadId) ?? new Set<string>();
     grants.add(id);
     this.grants.set(threadId, grants);
+    if (todo.ephemeral) {
+      return {
+        type: "todo",
+        todoId: todo.id,
+        ephemeral: true,
+        text: todo.text.slice(0, 300),
+        ...(todo.text.length > 300 ? { textTruncated: true } : {}),
+        imageCount: todo.images.length,
+        readTool: "mori_context.read_todo",
+      };
+    }
+    this.deps.store.markComposed({ id: todo.id, revision: todo.revision });
+    this.deps.changed();
     return {
       type: "todo",
       ...this.summary(todo),
@@ -71,6 +82,12 @@ export class ProjectTodoAgentService {
   private scopedTodo(threadId: string, id: unknown, images = false) {
     if (typeof id !== "string" || !id.trim()) throw new Error("todoId 必须是非空字符串。");
     const todo = this.deps.store.get(id, images);
+    if (todo.ephemeral) {
+      if (!this.grants.get(threadId)?.has(id)) {
+        throw new Error("只能读取当前会话中引用的临时合并条目。");
+      }
+      return todo;
+    }
     if (todo.projectPath !== this.deps.workspacePath(threadId) && !this.grants.get(threadId)?.has(id))
       throw new Error("只能操作当前项目的待办，或用户在当前会话中通过 @待办 明确引用的条目。");
     return todo;
@@ -166,14 +183,25 @@ export class ProjectTodoAgentService {
               path: this.exportTodoImage(image),
             }))
           : todo.images.map((image) => ({ imageId: image.id, mediaType: image.mediaType }));
-      result = {
-        ...this.summary(todo),
-        text: characters.slice(offset, end).join(""),
-        textTruncated: end < characters.length,
-        totalCharacters: characters.length,
-        ...(end < characters.length ? { nextOffset: end } : {}),
-        images,
-      };
+      result = todo.ephemeral
+        ? {
+            todoId: todo.id,
+            ephemeral: true,
+            text: characters.slice(offset, end).join(""),
+            textTruncated: end < characters.length,
+            totalCharacters: characters.length,
+            ...(end < characters.length ? { nextOffset: end } : {}),
+            imageCount: todo.images.length,
+            images,
+          }
+        : {
+            ...this.summary(todo),
+            text: characters.slice(offset, end).join(""),
+            textTruncated: end < characters.length,
+            totalCharacters: characters.length,
+            ...(end < characters.length ? { nextOffset: end } : {}),
+            images,
+          };
       const content: McpToolCallResult["content"] = [{ type: "text", text: JSON.stringify(result) }];
       if (args.includeImages === true && imageMode === "inline") {
         for (const image of todo.images) {
@@ -203,6 +231,9 @@ export class ProjectTodoAgentService {
       result = this.summary(todo);
     } else if (name === "update_todo_status") {
       const todo = this.scopedTodo(threadId, args.todoId);
+      if (todo.ephemeral) {
+        throw new Error("这是合并消息生成的只读临时条目，无需更新状态。");
+      }
       if (!Number.isSafeInteger(args.revision) || Number(args.revision) < 1)
         throw new Error("请提供读取待办时返回的 revision。");
       const updated = this.deps.store.updateStatus({

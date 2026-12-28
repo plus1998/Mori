@@ -2992,6 +2992,40 @@ class AppLocalizationsEn extends AppLocalizations {
       'Moved to todos and removed from the send queue.';
 
   @override
+  String get followUpMerge => 'Merge';
+
+  @override
+  String get followUpMergeQueue => 'Queue';
+
+  @override
+  String get followUpMergeSplit => 'Split';
+
+  @override
+  String get followUpMergeSplitFull => 'Split back to queue';
+
+  @override
+  String get followUpMergeRemoveItem => 'Remove from bundle';
+
+  @override
+  String followUpMergeSelected(int selected, int total) {
+    return '$selected/$total selected';
+  }
+
+  @override
+  String get followUpMergeNotePlaceholder =>
+      'Optional note before merged items';
+
+  @override
+  String followUpMergeBadge(int count) {
+    return 'Merged $count';
+  }
+
+  @override
+  String followUpMergeBubbleTitle(int count) {
+    return 'Merged · $count items';
+  }
+
+  @override
   String get followUpEdit => 'Edit';
 
   @override
