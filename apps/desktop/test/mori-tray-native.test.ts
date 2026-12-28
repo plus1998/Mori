@@ -40,6 +40,10 @@ class FakeWindow extends EventEmitter {
   focusCalls = 0;
   hideCalls = 0;
   throwOnSetBounds = false;
+  workspaceVisibilityCalls: Array<{ value: boolean; options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean } }> = [];
+  setVisibleOnAllWorkspaces(value: boolean, options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean }) {
+    this.workspaceVisibilityCalls.push({ value, ...(options ? { options } : {}) });
+  }
   override emit(event: string | symbol, ...args: unknown[]): boolean {
     if (event === "focus") this.focused = true;
     if (event === "blur") this.focused = false;
@@ -222,6 +226,18 @@ describe("MoriTrayController", () => {
     expect(windows[0]?.bounds).toEqual({ x: 1041, y: 28, width: 340, height: 126 });
     trays[0]?.emit("click");
     expect(windows[0]?.visible).toBe(false);
+    controller.close();
+  });
+
+  test("opening and repositioning the tray never transforms the app process type", async () => {
+    const { controller, windows } = setup();
+    controller.setState(makeState());
+    await controller.show();
+    controller.hide();
+    await controller.show();
+    const expected = { value: true, options: { visibleOnFullScreen: true, skipTransformProcessType: true } };
+    expect(windows).toHaveLength(1);
+    expect(windows[0]!.workspaceVisibilityCalls).toEqual([expected, expected]);
     controller.close();
   });
 

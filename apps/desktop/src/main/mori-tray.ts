@@ -133,7 +133,7 @@ export interface MoriTrayWindowLike {
   setBounds(bounds: MoriTrayRect): void;
   getBounds(): MoriTrayRect;
   setAlwaysOnTop?(value: boolean, level?: string, relativeLevel?: number): void;
-  setVisibleOnAllWorkspaces?(value: boolean, options?: { visibleOnFullScreen?: boolean }): void;
+  setVisibleOnAllWorkspaces?(value: boolean, options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean }): void;
 }
 
 export interface MoriTrayLike {
@@ -521,6 +521,8 @@ export class MoriTrayController {
       this.window.setBounds(computeTrayPanelFallbackBounds(display, height));
     }
     this.window.setAlwaysOnTop?.(true, "floating", 1);
-    this.window.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+    // Electron on macOS otherwise hides the entire application Dock tile when
+    // a fullscreen auxiliary window is positioned. Preserve the app activation policy.
+    this.window.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   }
 }

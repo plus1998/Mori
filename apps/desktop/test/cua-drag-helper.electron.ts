@@ -65,11 +65,17 @@ async function verify() {
   fs.writeFileSync(preloadPath, "");
   // Load the actual helper in an invisible fixture; do not start an OS drag or request permissions.
   BrowserWindow.prototype.show = () => {};
+  // Match the installed client's regular activation policy, while keeping the
+  // test window hidden. Creating the helper must not hide the entire Dock tile.
+  app.setActivationPolicy("regular");
+  assert.equal(app.dock?.isVisible(), true);
   assert.deepEqual(await openCuaDragHelperWindow({ preloadPath }), {
     opened: true,
     appBundlePath: fallback.bundle,
   });
   const helper = BrowserWindow.getAllWindows()[0]!;
+  assert.equal(helper.isVisibleOnAllWorkspaces(), true);
+  assert.equal(app.dock?.isVisible(), true);
   assert.ok(
     await helper.webContents.executeJavaScript("Boolean(document.querySelector('.app-icon')?.naturalWidth)"),
   );
@@ -85,7 +91,9 @@ async function verify() {
   );
   assert.deepEqual(drags, [fallback.bundle]);
   assert.deepEqual(requestedSizes, ["normal", "normal"]);
-  console.log("macOS CuaDriver settings and drag icon OK");
+  closeCuaDragHelperWindow();
+  assert.equal(app.dock?.isVisible(), true);
+  console.log("macOS CuaDriver settings, drag icon and Dock policy OK");
 }
 
 void verify().then(
