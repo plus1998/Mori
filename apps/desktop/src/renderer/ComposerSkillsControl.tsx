@@ -1,6 +1,7 @@
+import { groupSkillsByPrefix } from "./mori-skills-groups";
 import { Switch } from "./components/Switch";
 import { Sparkles } from "lucide-react";
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { SkillsEnabledSettings } from "../shared/composer-skills-settings";
@@ -18,7 +19,7 @@ interface ComposerSkillsControlProps {
   saving?: boolean;
   compact?: boolean;
   onToggleSkill: (settingsKey: string, enabled: boolean) => void;
-  onToggleAllSkills?: (enabled: boolean) => void;
+  onToggleSkills?: (skills: readonly SkillInfo[], enabled: boolean) => void;
 }
 
 interface ComposerSkillsRowsProps {
@@ -27,7 +28,7 @@ interface ComposerSkillsRowsProps {
   canEdit: boolean;
   saving?: boolean;
   onToggleSkill?: (settingsKey: string, enabled: boolean) => void;
-  onToggleAllSkills?: (enabled: boolean) => void;
+  onToggleSkills?: (skills: readonly SkillInfo[], enabled: boolean) => void;
 }
 
 function ComposerSkillsRows({
@@ -36,6 +37,7 @@ function ComposerSkillsRows({
   canEdit,
   saving,
   onToggleSkill,
+  onToggleSkills,
 }: ComposerSkillsRowsProps) {
   const { t } = useTranslation();
   return (
@@ -43,34 +45,60 @@ function ComposerSkillsRows({
       {(["project", "user"] as const).map((source) => {
         const scoped = skills.filter((skill) => skill.source === source);
         if (scoped.length === 0) return null;
+        const groups = groupSkillsByPrefix(scoped);
+        const hasGroups = groups.some(group => group.prefix !== "");
         return (
           <section key={source} className="composer-skills-scope">
             <h3>
               {source === "project" ? t("settings.models.editor.project") : t("settings.models.editor.user")}
             </h3>
             <div className="composer-agents-list">
-              {scoped.map((skill) => {
-                const key = skill.settingsKey ?? skill.skillFilePath;
-                const enabled = enabledSettings[key] ?? false;
+              {groups.map(({ prefix, items }) => {
+                const label = prefix || t("moriUi.moriAssistant.skillsOther");
+                const count = items.filter(skill => enabledSettings[skill.settingsKey ?? skill.skillFilePath]).length;
+                const checked = count === items.length;
+                const action = t(checked ? "composer.skills.disableAll" : "composer.skills.enableAll");
                 return (
-                  <div key={key} className="composer-mcp-row">
-                    <div className="composer-mcp-row-main">
-                      <span className="composer-mcp-row-name">{skill.name}</span>
-                      <span className="composer-mcp-row-transport">{skill.layout}</span>
-                    </div>
-                    <Switch
-                      size="sm"
-                      title={t(enabled ? "composer.enabledNamed" : "composer.disabledNamed", {
-                        name: skill.name,
-                      })}
-                      checked={enabled}
-                      disabled={!canEdit || saving || !onToggleSkill}
-                      aria-label={t(enabled ? "composer.enabledAria" : "composer.disabledAria", {
-                        name: skill.name,
-                      })}
-                      onCheckedChange={() => onToggleSkill?.(key, !enabled)}
-                    />
-                  </div>
+                  <Fragment key={prefix}>
+                    {hasGroups && (
+                      <div className="composer-skills-group-header">
+                        <span title={label}>{label}</span>
+                        <span>{count}/{items.length}</span>
+                        <Switch
+                          size="sm"
+                          checked={checked}
+                          disabled={!canEdit || saving || !onToggleSkills}
+                          title={`${label} · ${action}`}
+                          aria-label={`${label} · ${action}`}
+                          onCheckedChange={next => onToggleSkills?.(items, next)}
+                        />
+                      </div>
+                    )}
+                    {items.map((skill) => {
+                      const key = skill.settingsKey ?? skill.skillFilePath;
+                      const enabled = enabledSettings[key] ?? false;
+                      return (
+                        <div key={key} className="composer-mcp-row">
+                          <div className="composer-mcp-row-main">
+                            <span className="composer-mcp-row-name">{skill.name}</span>
+                            <span className="composer-mcp-row-transport">{skill.layout}</span>
+                          </div>
+                          <Switch
+                            size="sm"
+                            title={t(enabled ? "composer.enabledNamed" : "composer.disabledNamed", {
+                              name: skill.name,
+                            })}
+                            checked={enabled}
+                            disabled={!canEdit || saving || !onToggleSkill}
+                            aria-label={t(enabled ? "composer.enabledAria" : "composer.disabledAria", {
+                              name: skill.name,
+                            })}
+                            onCheckedChange={() => onToggleSkill?.(key, !enabled)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </Fragment>
                 );
               })}
             </div>
@@ -93,13 +121,13 @@ export function ComposerSkillsCardBody(props: ComposerSkillsRowsProps) {
 
   return (
     <div className="composer-skills-card-body is-embedded">
-      {props.onToggleAllSkills ? (
+      {props.onToggleSkills ? (
         <div className="composer-skills-card-actions">
           <button
             type="button"
             className="composer-skills-toggle-all-btn"
             disabled={!props.canEdit || props.saving}
-            onClick={() => props.onToggleAllSkills?.(!allEnabled)}
+            onClick={() => props.onToggleSkills?.(props.skills, !allEnabled)}
           >
             {t(allEnabled ? "composer.skills.disableAll" : "composer.skills.enableAll")}
           </button>
@@ -117,7 +145,7 @@ export function ComposerSkillsControl({
   saving,
   compact,
   onToggleSkill,
-  onToggleAllSkills,
+  onToggleSkills,
 }: ComposerSkillsControlProps) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -187,12 +215,12 @@ export function ComposerSkillsControl({
           <div className="composer-agents-popover-header">
             <span>{t("composer.skills.title")}</span>
             <div className="composer-skills-popover-header-actions">
-              {onToggleAllSkills ? (
+              {onToggleSkills ? (
                 <button
                   type="button"
                   className="composer-skills-toggle-all-btn"
                   disabled={!canEdit || saving}
-                  onClick={() => onToggleAllSkills(!allEnabled)}
+                  onClick={() => onToggleSkills(skills, !allEnabled)}
                 >
                   {t(allEnabled ? "composer.skills.disableAll" : "composer.skills.enableAll")}
                 </button>
@@ -207,6 +235,7 @@ export function ComposerSkillsControl({
               canEdit={canEdit}
               {...(saving !== undefined && { saving })}
               onToggleSkill={onToggleSkill}
+              {...(onToggleSkills && { onToggleSkills })}
             />
           </div>
         </div>,

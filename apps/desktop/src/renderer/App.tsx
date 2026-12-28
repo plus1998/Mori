@@ -13039,10 +13039,10 @@ function App() {
     await updateComposerSkillsEnabled({ ...composerSkillsEnabled, [settingsKey]: enabled });
   }
 
-  async function toggleAllComposerSkills(enabled: boolean) {
-    if (composerAvailableSkills.length === 0) return;
+  async function toggleComposerSkills(skills: readonly SkillInfo[], enabled: boolean) {
+    if (skills.length === 0) return;
     await updateComposerSkillsEnabled(
-      setAllSkillsEnabled(composerAvailableSkills, composerSkillsEnabled, enabled),
+      setAllSkillsEnabled(skills, composerSkillsEnabled, enabled),
     );
   }
 
@@ -15550,7 +15550,7 @@ function App() {
         saving={isSavingSettings}
         compact={composerCompact}
         onToggleSkill={(settingsKey, enabled) => void toggleComposerSkill(settingsKey, enabled)}
-        onToggleAllSkills={(enabled) => void toggleAllComposerSkills(enabled)}
+        onToggleSkills={toggleComposerSkills}
       />
     </div>
   );
@@ -17587,7 +17587,7 @@ function App() {
                   onToggleComposerSkill={(settingsKey, enabled) =>
                     void toggleComposerSkill(settingsKey, enabled)
                   }
-                  onToggleAllComposerSkills={(enabled) => void toggleAllComposerSkills(enabled)}
+                  onToggleComposerSkills={toggleComposerSkills}
                   {...(approvedPlan && { approvedPlan })}
                   onOpenPlan={openPlanTaskDrawer}
                   onOpenBrowser={(browserId) => openBrowserTaskPanel(browserId)}

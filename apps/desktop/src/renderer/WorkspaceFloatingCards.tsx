@@ -170,7 +170,7 @@ export interface WorkspaceFloatingCardsProps {
   onToggleComposerMcpServer?: (serverKey: string, enabled: boolean) => void | Promise<void>;
   onToggleComposerIntegration?: (id: IntegrationId, enabled: boolean) => void | Promise<void>;
   onToggleComposerSkill?: (settingsKey: string, enabled: boolean) => void | Promise<void>;
-  onToggleAllComposerSkills?: (enabled: boolean) => void | Promise<void>;
+  onToggleComposerSkills?: (skills: readonly SkillInfo[], enabled: boolean) => void | Promise<void>;
   approvedPlan?: ThreadPendingPlan;
   onOpenPlan?: () => void;
   browserInstances?: readonly WorkspaceBrowserInstance[];
@@ -866,7 +866,7 @@ export function WorkspaceFloatingCards({
   onToggleComposerMcpServer,
   onToggleComposerIntegration,
   onToggleComposerSkill,
-  onToggleAllComposerSkills,
+  onToggleComposerSkills,
   approvedPlan,
   onOpenPlan,
   browserInstances = [],
@@ -1508,7 +1508,7 @@ export function WorkspaceFloatingCards({
               canEdit={composerConfigEditableInWorkspace}
               {...(isSavingSettings !== undefined && { saving: isSavingSettings })}
               {...(onToggleComposerSkill && { onToggleSkill: onToggleComposerSkill })}
-              {...(onToggleAllComposerSkills && { onToggleAllSkills: onToggleAllComposerSkills })}
+              {...(onToggleComposerSkills && { onToggleSkills: onToggleComposerSkills })}
             />
           </WorkspacePanelSection>
         ) : null}

@@ -46,3 +46,26 @@ test("Claude shows an Agents Skill as needing a link", () => {
   expect(markup).toContain("1 个技能需链至 .claude");
   expect(markup).toContain("创建链接");
 });
+
+test("composer groups shared prefixes within each scope and shows partial selection", async () => {
+  const { ComposerSkillsCardBody } = await import("../src/renderer/ComposerSkillsControl");
+  const skills = [
+    projectSkill("mori-local", "agents"),
+    ...["mori-release", "mori_browser", "solo"].map(name => ({
+      ...projectSkill(name, "agents"), source: "user" as const, settingsKey: name,
+    })),
+  ];
+  const render = (enabledSettings: Record<string, boolean>) => renderToStaticMarkup(
+    createElement(ComposerSkillsCardBody, {
+      skills, enabledSettings, canEdit: true, onToggleSkills: () => {},
+    }),
+  );
+  const partial = render({ "mori-release": true });
+  const [project, user] = partial.split("</section>");
+  expect(project).not.toContain("composer-skills-group-header");
+  expect(user?.match(/composer-skills-group-header/g)).toHaveLength(2);
+  expect(user).toContain('title="mori"');
+  expect(user).toContain(">1/2<");
+  expect(user).toContain(">0/1<");
+  expect(render({ "mori-release": true, mori_browser: true })).toContain(">2/2<");
+});

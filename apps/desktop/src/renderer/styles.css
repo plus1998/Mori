@@ -23977,6 +23977,24 @@ a.run-log-web-search-detail-result-url:focus-visible {
   color: var(--popover-muted, #a3a3a3);
 }
 
+.composer-skills-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-skills-group-header > span:first-child {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
 .composer-mcp-row-name {
   flex: 0 1 auto;
   max-width: 42%;
