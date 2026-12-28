@@ -13,6 +13,7 @@ import {
   readTrayDraft,
   readTrayLastThread,
   readTraySelectedAssistant,
+  resolveTrayFileReferencePath,
   selectTrayAssistant,
   shouldMarkTrayRead,
   trayCurrentSessionTitle,
@@ -339,4 +340,86 @@ test("tray bubbles render inline data images", () => {
     "zh-CN",
   );
   expect(markup).toContain("data:image/png;base64,AAAA");
+});
+
+test("tray assistant messages render markdown and fenced code blocks with unified structure", () => {
+  const markup = renderLocalized(
+    createElement(MoriTrayMessage, {
+      message: message({
+        role: "assistant",
+        channel: "answer",
+        body: [
+          "### 检查结果",
+          "",
+          "请运行 `bun test` 并查看 **日志**：",
+          "",
+          "```ts",
+          "const answer = 42;",
+          "```",
+          "",
+          "| 项 | 状态 |",
+          "| --- | --- |",
+          "| 测试 | 通过 |",
+        ].join("\n"),
+      }),
+      hydrated: {},
+      onOpenImage: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(markup).toContain("markdown-content");
+  expect(markup).toContain("<h3>检查结果</h3>");
+  expect(markup).toContain('<code class="markdown-inline-code">bun test</code>');
+  expect(markup).toContain("<strong>日志</strong>");
+  expect(markup).toContain("markdown-code-block");
+  expect(markup).toContain('<span class="markdown-code-block__language">ts</span>');
+  expect(markup).toContain('<code class="language-ts">const answer = 42;</code>');
+  expect(markup).toContain('<table class="markdown-table">');
+});
+
+test("tray streaming assistant messages hold open code fences via streaming markdown", () => {
+  const markup = renderLocalized(
+    createElement(MoriTrayMessage, {
+      message: message({
+        role: "assistant",
+        channel: "answer",
+        status: "streaming",
+        body: "开始输出：\n\n```python\nprint(1)",
+      }),
+      hydrated: {},
+      onOpenImage: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(markup).toContain("markdown-content--streaming-wrap");
+  expect(markup).toContain("markdown-content--streaming-plain");
+  expect(markup).toContain("print(1)");
+});
+
+test("tray user messages render markdown code and preserve line breaks", () => {
+  const markup = renderLocalized(
+    createElement(MoriTrayMessage, {
+      message: message({
+        role: "user",
+        body: "第一行\n第二行 `npm run build`\n\n```sh\necho hi\n```",
+      }),
+      hydrated: {},
+      onOpenImage: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(markup).toContain("is-user");
+  expect(markup).toContain("markdown-content");
+  expect(markup).toContain("<br/>");
+  expect(markup).toContain('<code class="markdown-inline-code">npm run build</code>');
+  expect(markup).toContain("markdown-code-block");
+  expect(markup).toContain('<code class="language-sh">echo hi</code>');
+});
+
+test("resolveTrayFileReferencePath resolves relative and absolute paths", () => {
+  expect(resolveTrayFileReferencePath("/tmp/a.ts", "/workspace")).toBe("/tmp/a.ts");
+  expect(resolveTrayFileReferencePath("src/app.ts", "/workspace/")).toBe("/workspace/src/app.ts");
+  expect(resolveTrayFileReferencePath("./src/app.ts", "/workspace")).toBe("/workspace/src/app.ts");
+  expect(resolveTrayFileReferencePath("src/app.ts", undefined)).toBeUndefined();
+  expect(resolveTrayFileReferencePath("   ", "/workspace")).toBeUndefined();
 });

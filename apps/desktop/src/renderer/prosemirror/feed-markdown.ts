@@ -950,7 +950,7 @@ function createActionButton(label: string, iconHtml: string): HTMLButtonElement 
   return btn;
 }
 
-function dismissMarkdownLightbox(root?: Element | null): void {
+export function dismissMarkdownLightbox(root?: Element | null): void {
   const el = root ?? document.querySelector(".markdown-lightbox");
   if (!el) return;
   const cleanup = (el as HTMLElement & { __ecoLightboxCleanup?: () => void }).__ecoLightboxCleanup;
@@ -1697,7 +1697,7 @@ function createMermaidCodeBlockNodeView(node: PMNode): {
       return;
     }
 
-    const root = wrap.closest<HTMLElement>(".activity-messages");
+    const root = wrap.closest<HTMLElement>(".activity-messages, .mori-tray-messages");
     // Two margins, not one: a single boundary makes a diagram mount and release
     // again whenever the user wobbles around it. Render only once the diagram is
     // about to enter the viewport, but keep it mounted until it is a screen or

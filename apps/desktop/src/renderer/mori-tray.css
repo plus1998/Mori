@@ -19,7 +19,7 @@
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.92);
   color: #1d1d1f;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   backdrop-filter: blur(24px) saturate(1.4);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   box-shadow:
@@ -353,31 +353,236 @@
 }
 
 .mori-tray-bubble {
+  box-sizing: border-box;
+  min-width: 0;
   max-width: 86%;
   padding: 10px 14px;
   border-radius: 20px;
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.55;
   overflow-wrap: anywhere;
+}
+
+.mori-tray-bubble:has(.markdown-code-block, .markdown-table-block, pre, table) {
+  width: 100%;
+  max-width: 94%;
 }
 
 .mori-tray-message.is-assistant .mori-tray-bubble {
   background: rgb(145 145 157 / 10%);
+  --markdown-code-bg: rgba(0, 0, 0, 0.045);
 }
 
 :root[data-theme="dark"] .mori-tray-message.is-assistant .mori-tray-bubble {
   background: rgb(28 28 30 / 54%);
+  --markdown-code-bg: rgba(255, 255, 255, 0.06);
 }
 
 .mori-tray-message.is-user .mori-tray-bubble {
   background: #008eea;
   color: #fff;
+  --markdown-text: #ffffff;
+  --markdown-heading: #ffffff;
+  --markdown-muted: rgba(255, 255, 255, 0.78);
+  --markdown-border: rgba(255, 255, 255, 0.24);
+  --markdown-quote-border: rgba(255, 255, 255, 0.45);
+  --markdown-quote-text: rgba(255, 255, 255, 0.9);
+  --markdown-link: #ffffff;
+  --markdown-link-decoration: rgba(255, 255, 255, 0.72);
+  --markdown-inline-code-bg: rgba(0, 0, 0, 0.18);
+  --markdown-inline-code-text: #ffffff;
+  --markdown-code-bg: rgba(0, 0, 0, 0.22);
+  --markdown-table-heading-bg: rgba(255, 255, 255, 0.14);
+  --markdown-table-border: rgba(255, 255, 255, 0.24);
+  --markdown-table-row-border: rgba(255, 255, 255, 0.16);
 }
 
-.mori-tray-message-text {
-  margin: 0;
-  white-space: pre-wrap;
-  text-wrap: pretty;
+.mori-tray-bubble .mori-tray-markdown,
+.mori-tray-bubble .markdown-content {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.mori-tray-bubble .markdown-content p,
+.mori-tray-bubble .markdown-content ul,
+.mori-tray-bubble .markdown-content ol,
+.mori-tray-bubble .markdown-content blockquote,
+.mori-tray-bubble .markdown-content pre,
+.mori-tray-bubble .markdown-content .markdown-code-block,
+.mori-tray-bubble .markdown-content table,
+.mori-tray-bubble .markdown-content .markdown-table,
+.mori-tray-bubble .markdown-content .markdown-table-block {
+  margin: 0.5em 0;
+}
+
+.mori-tray-bubble .markdown-content .ProseMirror > :first-child {
+  margin-top: 0;
+}
+
+.mori-tray-bubble .markdown-content .ProseMirror > :last-child {
+  margin-bottom: 0;
+}
+
+.mori-tray-bubble .markdown-content h1,
+.mori-tray-bubble .markdown-content h2,
+.mori-tray-bubble .markdown-content h3,
+.mori-tray-bubble .markdown-content h4 {
+  margin: 0.7em 0 0.35em;
+  line-height: 1.35;
+}
+
+.mori-tray-bubble .markdown-content h1 {
+  font-size: 1.22em;
+}
+
+.mori-tray-bubble .markdown-content h2 {
+  font-size: 1.14em;
+}
+
+.mori-tray-bubble .markdown-content h3 {
+  font-size: 1.06em;
+}
+
+.mori-tray-bubble .markdown-content h4 {
+  font-size: 1em;
+}
+
+.mori-tray-bubble .markdown-content ul,
+.mori-tray-bubble .markdown-content ol {
+  padding-left: 1.25em;
+}
+
+.mori-tray-bubble .markdown-content li + li {
+  margin-top: 0.2em;
+}
+
+.mori-tray-bubble .markdown-content blockquote {
+  padding: 1px 0 1px 10px;
+}
+
+.mori-tray-bubble .markdown-content hr {
+  margin: 0.8em 0;
+}
+
+.mori-tray-bubble .markdown-content img {
+  border-radius: 10px;
+}
+
+.mori-tray-bubble .markdown-inline-code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 0.88em;
+}
+
+.mori-tray-bubble .markdown-code-block {
+  border: 1px solid color-mix(in srgb, var(--markdown-text) 8%, transparent);
+  border-radius: 10px;
+}
+
+.mori-tray-message.is-user .mori-tray-bubble .markdown-code-block {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.mori-tray-bubble .markdown-code-block__toolbar {
+  min-height: 26px;
+  padding: 6px 6px 0 11px;
+  gap: 8px;
+}
+
+.mori-tray-bubble .markdown-code-block__language {
+  font-size: 11px;
+}
+
+.mori-tray-bubble .markdown-code-block__action {
+  width: 24px;
+  height: 24px;
+}
+
+.mori-tray-bubble .markdown-content .markdown-code-block .markdown-pre,
+.mori-tray-bubble .markdown-code-block .markdown-pre {
+  max-height: 240px;
+  padding: 6px 11px 10px;
+}
+
+.mori-tray-bubble .markdown-pre code {
+  font-family: var(--font-mono);
+}
+
+.mori-tray-bubble .markdown-content .ProseMirror > pre {
+  padding: 8px 11px;
+  border: 1px solid color-mix(in srgb, var(--markdown-text) 8%, transparent);
+  border-radius: 10px;
+}
+
+.mori-tray-bubble .markdown-content .markdown-table-block {
+  border-radius: 10px;
+}
+
+.mori-tray-bubble .markdown-content th,
+.mori-tray-bubble .markdown-content td {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.mori-tray-bubble .markdown-content .markdown-table-actions {
+  top: 4px;
+  right: 4px;
+}
+
+.mori-tray-message.is-user .mori-tray-bubble .markdown-content .markdown-table-action {
+  background: rgba(0, 0, 0, 0.36);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.mori-tray-message.is-user .mori-tray-bubble .markdown-content .markdown-table-action:hover,
+.mori-tray-message.is-user .mori-tray-bubble .markdown-content .markdown-table-action:focus-visible {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.mori-tray-bubble .markdown-code-block--mermaid {
+  border-radius: 10px;
+}
+
+.mori-tray-bubble .markdown-code-block--mermaid .markdown-mermaid {
+  padding: 4px 10px 10px;
+}
+
+.mori-tray-bubble .markdown-code-block--mermaid .markdown-mermaid__paint,
+.mori-tray-bubble .markdown-code-block--mermaid .markdown-mermaid__paint svg {
+  max-height: 260px;
+}
+
+.mori-tray-bubble .markdown-code-block--mermaid .markdown-mermaid__deferred,
+.mori-tray-bubble .markdown-code-block--mermaid .markdown-mermaid__reserved {
+  min-height: 140px;
+}
+
+.mori-tray-bubble .markdown-code-block--html {
+  border-radius: 10px;
+}
+
+.mori-tray-bubble .markdown-html-card {
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 10px;
+}
+
+.mori-tray-bubble .markdown-html-card__icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+:root[data-mori-surface="tray"] .markdown-lightbox {
+  --eco-modal-inset-top: 10px;
+  --eco-modal-inset-right: 10px;
+  --eco-modal-inset-bottom: 10px;
+  --eco-modal-inset-left: 10px;
+}
+
+:root[data-mori-surface="tray"] .markdown-lightbox__content {
+  border-radius: 16px;
 }
 
 .mori-tray-message-images {
@@ -387,8 +592,8 @@
   margin-bottom: 6px;
 }
 
-.mori-tray-message-images:has(+ .mori-tray-message-text) {
-  margin-bottom: 6px;
+.mori-tray-message-images:last-child {
+  margin-bottom: 0;
 }
 
 .mori-tray-message-image {

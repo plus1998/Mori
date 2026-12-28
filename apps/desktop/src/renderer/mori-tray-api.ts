@@ -331,3 +331,17 @@ export function trayUnreadForAssistant(
   if (state.unreadAssistantIds.includes(assistantId)) return true;
   return Boolean(threadId && state.unreadThreadIds.includes(threadId));
 }
+
+/** Resolve a markdown file reference against the assistant's workspace path. */
+export function resolveTrayFileReferencePath(
+  referencePath: string,
+  workspacePath: string | undefined,
+): string | undefined {
+  const trimmed = referencePath.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(trimmed)) return trimmed;
+  const base = workspacePath?.trim().replace(/[\\/]+$/, "");
+  if (!base) return undefined;
+  const relative = trimmed.replace(/^\.[\\/]/, "");
+  return relative ? `${base}/${relative}` : base;
+}

@@ -28,6 +28,8 @@ import type { MoriAssistantSnapshot } from "../shared/mori-assistant";
 import { petAvatar } from "../shared/mori-avatar";
 import type { MoriTrayState } from "../shared/mori-tray";
 import type { PromptImagePreview } from "../shared/prompt-image-metadata";
+import { ActivityFeedLayoutContext } from "./activity-feed-layout-context";
+import { BROWSER_HTML_OPEN_EVENT, BROWSER_LINK_OPEN_EVENT, isHttpishHref } from "./browser-link";
 import {
   COMPOSER_MAX_IMAGES,
   type ComposerImageAttachment,
@@ -36,6 +38,7 @@ import {
   revokeComposerAttachmentPreviews,
   toPromptImageAttachments,
 } from "./composer-attachments";
+import { MarkdownContent } from "./MarkdownContent";
 import { MoriAvatar } from "./MoriAvatar";
 import { MoriVaultSavePromptCard } from "./MoriVaultSettings";
 import {
@@ -47,6 +50,7 @@ import {
   readTrayDraft,
   readTrayLastThread,
   readTraySelectedAssistant,
+  resolveTrayFileReferencePath,
   selectTrayAssistant,
   shouldMarkTrayRead,
   trayCurrentSessionTitle,
@@ -65,9 +69,12 @@ import {
   writeTraySelectedAssistant,
 } from "./mori-tray-api";
 import { type MoriTrayTextKey, moriTrayText } from "./mori-tray-i18n";
+import { dismissMarkdownLightbox } from "./prosemirror/feed-markdown";
 import { PromptImageContext, PromptImageLightbox } from "./prompt-image-lightbox";
+import { StreamingMarkdownContent } from "./StreamingMarkdownContent";
 import { APP_THEME_STORAGE_KEY, readStoredAppTheme, resolveAppTheme, subscribeToSystemTheme } from "./theme";
 import { WorkPortrait } from "./WorkPortrait";
+import { WORKSPACE_FILE_REFERENCE_EVENT, type WorkspaceFileReference } from "./workspace-file-reference";
 import "./mori-tray.css";
 
 function trayApi() {
@@ -132,7 +139,17 @@ export function MoriTrayMessage({
             })}
           </div>
         ) : null}
-        {message.body.trim() ? <p className="mori-tray-message-text">{message.body}</p> : null}
+        {message.body.trim() ? (
+          kind === "assistant" ? (
+            <StreamingMarkdownContent
+              text={message.body}
+              streaming={message.status === "streaming"}
+              className="mori-tray-markdown"
+            />
+          ) : (
+            <MarkdownContent text={message.body} userPrompt className="mori-tray-markdown" />
+          )
+        ) : null}
       </div>
     </div>
   );
@@ -365,6 +382,7 @@ export function MoriTrayChat() {
     restoredForRef.current = undefined;
     setHistoryOpen(false);
     setLightboxImage(undefined);
+    dismissMarkdownLightbox();
     wheelGestureRef.current.reset();
     dragRef.current = undefined;
     void trayApi()
@@ -409,6 +427,7 @@ export function MoriTrayChat() {
       setHistoryOpen(false);
       setHistoryQuery("");
       setLightboxImage(undefined);
+      dismissMarkdownLightbox();
       wheelGestureRef.current.reset();
       dragRef.current = undefined;
     };
@@ -532,7 +551,7 @@ export function MoriTrayChat() {
 
   const maybeMarkRead = useCallback(() => {
     const { assistantId, threadId } = selectionRef.current;
-    if (!assistantId || historyOpen || lightboxImage) return;
+    if (!assistantId || historyOpen || lightboxImage || document.querySelector(".markdown-lightbox")) return;
     // Compact never clears unread; expanded requires the animation to have
     // settled at the expanded size, with focus and the list at the bottom.
     if (!expandedRef.current || !observedExpanded || !expandedSettled) return;
@@ -845,6 +864,7 @@ export function MoriTrayChat() {
     setExpanded(false);
     setHistoryOpen(false);
     setLightboxImage(undefined);
+    dismissMarkdownLightbox();
     wheelGestureRef.current.reset();
     dragRef.current = undefined;
     void trayApi()
@@ -858,7 +878,7 @@ export function MoriTrayChat() {
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      if (lightboxImage) return;
+      if (lightboxImage || document.querySelector(".markdown-lightbox")) return;
       if (historyOpen) {
         event.preventDefault();
         event.stopPropagation();
@@ -872,6 +892,47 @@ export function MoriTrayChat() {
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [historyOpen, lightboxImage, hide]);
+
+  useEffect(() => {
+    const onBrowserLink = (event: Event) => {
+      const url = (event as CustomEvent<string>).detail;
+      if (typeof url !== "string" || !url.trim()) return;
+      if (isHttpishHref(url)) {
+        window.open(url, "_blank", "noopener,noreferrer");
+        return;
+      }
+      openMain();
+    };
+    const onBrowserHtml = () => {
+      openMain();
+    };
+    const onWorkspaceFile = (event: Event) => {
+      const reference = (event as CustomEvent<WorkspaceFileReference>).detail;
+      if (!reference?.path) return;
+      const targetPath = resolveTrayFileReferencePath(reference.path, snapshot?.workspacePath);
+      if (targetPath && window.eco?.openFileExternally) {
+        void window.eco.openFileExternally(targetPath).catch((error) => {
+          setSnapshotError(error instanceof Error ? error.message : String(error));
+        });
+        return;
+      }
+      openMain();
+    };
+    window.addEventListener(BROWSER_LINK_OPEN_EVENT, onBrowserLink);
+    window.addEventListener(BROWSER_HTML_OPEN_EVENT, onBrowserHtml);
+    window.addEventListener(WORKSPACE_FILE_REFERENCE_EVENT, onWorkspaceFile);
+    return () => {
+      window.removeEventListener(BROWSER_LINK_OPEN_EVENT, onBrowserLink);
+      window.removeEventListener(BROWSER_HTML_OPEN_EVENT, onBrowserHtml);
+      window.removeEventListener(WORKSPACE_FILE_REFERENCE_EVENT, onWorkspaceFile);
+    };
+  }, [openMain, snapshot?.workspacePath]);
+
+  const handleFeedLayoutChange = useCallback(() => {
+    if (!followEndRef.current) return;
+    const node = scrollRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, []);
 
   // Pull up to expand: accumulated upward wheel/trackpad deltas (horizontal
   // and pinch-zoom gestures ignored), or an upward pointer drag on a
@@ -1235,18 +1296,20 @@ export function MoriTrayChat() {
                   <p>{t("emptyHint")}</p>
                 </div>
               ) : null}
-              <PromptImageContext.Provider
-                value={effectiveThreadId ? `thread:${effectiveThreadId}` : undefined}
-              >
-                {visibleMessages.map((message) => (
-                  <MoriTrayMessage
-                    key={message.messageId}
-                    message={message}
-                    hydrated={hydrated}
-                    onOpenImage={(image) => setLightboxImage(image)}
-                  />
-                ))}
-              </PromptImageContext.Provider>
+              <ActivityFeedLayoutContext.Provider value={handleFeedLayoutChange}>
+                <PromptImageContext.Provider
+                  value={effectiveThreadId ? `thread:${effectiveThreadId}` : undefined}
+                >
+                  {visibleMessages.map((message) => (
+                    <MoriTrayMessage
+                      key={message.messageId}
+                      message={message}
+                      hydrated={hydrated}
+                      onOpenImage={(image) => setLightboxImage(image)}
+                    />
+                  ))}
+                </PromptImageContext.Provider>
+              </ActivityFeedLayoutContext.Provider>
               {snapshot?.status === "running" || snapshot?.status === "waiting" ? (
                 <p className="mori-tray-typing" role="status">
                   <span className="mori-tray-typing-dot" />

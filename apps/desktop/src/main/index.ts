@@ -1632,7 +1632,12 @@ function createMoriTrayController(): MoriTrayController {
       });
       registerMoriAssistantWindow(window);
       if (process.platform === "darwin") window.excludedFromShownWindowsMenu = true;
-      window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      window.webContents.setWindowOpenHandler(({ url }) => {
+        if (isExternalHttpUrl(url)) {
+          void shell.openExternal(url);
+        }
+        return { action: "deny" };
+      });
       window.webContents.on("will-navigate", (event) => event.preventDefault());
       // macOS 26+ Liquid Glass: install before any content loads so the
       // renderer can branch on `glass=1`. The window stays transparent
