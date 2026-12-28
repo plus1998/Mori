@@ -1,3 +1,4 @@
+import { antigravitySessionHome, prepareAntigravitySessionHome, type AntigravitySkillSession } from "./antigravity-session-skills";
 import { watchChildStdin } from "@eco/runtime/child-stdin";
 import { canReuseDispatchQuota } from "./dispatch-quota-refresh";
 import { execFile } from "node:child_process";
@@ -103,6 +104,12 @@ export function buildAntigravityQuotaArgs(logPath: string, cliVersion?: string):
     return ["--log-file", logPath, "usage", "--json"];
   }
   return ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--sandbox", "--log-file", logPath];
+}
+
+interface AntigravityLaunchOptions {
+  processPerSession?: boolean;
+  colleagueHome?: string;
+  skillSession?: AntigravitySkillSession;
 }
 
 const ACCOUNT_ID = /^agy_[0-9a-f-]{36}$/u;
@@ -918,7 +925,11 @@ export class AntigravityAccounts {
     return account;
   }
 
-  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false, colleagueHome = "" } = {}) {
+  async removeSessionHome(id: string, threadId: string) {
+    await fs.rm(antigravitySessionHome(this.accountDir(id), threadId), { recursive: true, force: true });
+  }
+
+  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false, colleagueHome = "", skillSession }: AntigravityLaunchOptions = {}) {
     const executable = await findAntigravityExecutableAsync();
     if (!executable) throw new Error(INSTALL_AGY_ERROR);
     const dir = colleagueHome || this.accountDir(id);
@@ -950,11 +961,12 @@ export class AntigravityAccounts {
     const logFile = path.join(logs, logName);
     await fs.writeFile(logFile, "", { flag: "wx", mode: 0o600 });
     void this.pruneOldLogs(logs, logName);
-    const args = ["acp", "--gemini-dir", dir, "--app-data-dir", "antigravity-cli",
+    const home = skillSession ? await prepareAntigravitySessionHome(dir, skillSession) : dir;
+    const args = ["acp", "--gemini-dir", home, "--app-data-dir", path.relative(home, cliDir),
       "--sandbox", "--disable-telemetry", "--log-file", logFile];
     if (colleagueHome) args.push("--include-default-customizations=false");
     if (processPerSession) args.push("--process-per-session");
-    const env = this.processEnv(dir, proxyEnv);
+    const env = this.processEnv(home, proxyEnv);
     const verifyStorage = async (peer?: AcpJsonRpcPeer) => {
       // agy initializes credential storage on its first authenticated RPC.
       // A read-only list request emits the marker even for an unsigned-in account.
@@ -1044,7 +1056,7 @@ export class AntigravityAccounts {
     }
   }
 
-  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, options?: { processPerSession?: boolean; colleagueHome?: string }) {
+  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, options?: AntigravityLaunchOptions) {
     await this.assertThreadReady(id, generation);
     const launch = await this.launch(id, proxyEnv, options);
     await this.assertThreadReady(id, generation);

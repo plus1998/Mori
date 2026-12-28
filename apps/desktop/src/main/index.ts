@@ -1218,7 +1218,7 @@ import {
   type SingleUsageBillingRequest,
 } from "./single-usage-billing-orchestration";
 import { installCatalogSkill, listSkillsLeaderboard, searchSkillsCatalog } from "./skills-catalog";
-import { listDiscoveredSkills } from "./skills-discovery";
+import { listAntigravitySkills, listDiscoveredSkills } from "./skills-discovery";
 import { linkAgentsSkillsToClaude } from "./skills-symlink";
 import { uninstallDiscoveredSkill } from "./skills-uninstall";
 import { createSshBookmarkStore, type SshBookmarkStore } from "./ssh-bookmark-store";
@@ -15204,7 +15204,8 @@ async function registerIpcHandlers(): Promise<void> {
       typeof workspacePath === "string" && workspacePath.trim()
         ? workspacePath.trim()
         : currentWorkspace?.path;
-    return listDiscoveredSkills(pathToScan);
+    const skills = await listDiscoveredSkills(pathToScan);
+    return { ...skills, antigravitySkills: await listAntigravitySkills(skills.userSkills) };
   });
 
   registerDesktopCommand(IPC_CHANNELS.grokAgentsList, async (workspacePath: unknown) => {
@@ -19620,8 +19621,8 @@ function acpRuntimeOrchestrationDeps(deliveryHint?: string): import("./acp-runti
     captureSession,
     getThreadCoreSession: (threadId) => conversationStore.getThreadCoreSession(threadId),
     resolveAntigravityProxy: id => antigravityAccounts.proxyRoute(id),
-    prepareAntigravity: (id, proxyEnv, generation) =>
-      antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true }),
+    prepareAntigravity: (id, proxyEnv, generation, skillSession) =>
+      antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true, skillSession }),
     onAntigravityUsageTurnFinished: ({ accountId, loginGeneration }) => {
       void antigravityAccounts.refreshQuotaAfterUsage(accountId, loginGeneration).catch(() => {});
     },
@@ -25648,6 +25649,13 @@ async function cleanupThreadExternalState(
   const allBindings = conversationStore.listThreadHarnessBindings(threadId);
   const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
   disposeAcpThread(threadId);
+  const agyAccounts = new Set([thread?.runtimeConfig?.antigravityAccountId,
+    ...allBindings.map(binding => binding.metadata?.antigravityAccountId)]);
+  for (const id of agyAccounts) {
+    if (typeof id === "string" && antigravityAccounts.resolveAccountDir(id)) {
+      await antigravityAccounts.removeSessionHome(id, threadId);
+    }
+  }
   const deletedAntigravitySessions = new Set<string>();
   const deleteOneAntigravity = async (accountId: string, loginGeneration: string | undefined, sessionId: string) => {
     const key = `${accountId}:${loginGeneration ?? ""}:${sessionId}`;

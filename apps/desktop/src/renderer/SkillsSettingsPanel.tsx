@@ -56,6 +56,7 @@ export function SkillsSettingsPanel({
   const skillsByLayout: Record<SkillLayout, SkillInfo[]> = {
     agents: [],
     pi: [],
+    gemini: [],
     codex: [],
     claude: [],
   };

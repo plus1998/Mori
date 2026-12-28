@@ -1155,6 +1155,46 @@ describe("AcpAgentDriver", () => {
     expect(events.some((e) => e.type === "tool.started")).toBe(true);
   });
 
+  test("AGY reloads the same session only when its global Skill selection changes", async () => {
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const children: ReturnType<typeof createFakeAcpChild>[] = [];
+    const driver = new AcpAgentDriver({ spawnFn: () => {
+      const fake = createFakeAcpChild();
+      children.push(fake);
+      return fake.child;
+    } });
+    const threadId = "agy-skills";
+    try {
+      for (const turn of [0, 1, 2]) {
+        const run = Array.fromAsync(driver.run({
+          threadId, workspacePath: "/tmp/ws", prompt: "hello", acpAgentId: "antigravity",
+          antigravitySkillKeys: turn === 2 ? [] : ["agy:a"],
+          ...(turn ? { resumeSessionId: "existing" } : {}),
+          prepareAntigravity: async () => ({ executable: "agy", args: ["acp"], env: {}, verifyStorage: async () => {} }),
+        }));
+        await waitFor(() => children.length === (turn === 2 ? 2 : 1));
+        const fake = children.at(-1)!;
+        const respond = async (method: string, result: object, index = 0) => {
+          const requests = () => fake.parseWritten().filter(item => item.method === method);
+          await waitFor(() => requests().length > index);
+          const request = requests()[index]!;
+          fake.emitLine({ jsonrpc: "2.0", id: request.id, result });
+          return request;
+        };
+        if (turn !== 1) {
+          await respond("initialize", INIT_RESULT);
+          if (!turn) await respond("session/new", { sessionId: "existing" });
+          else expect((await respond("session/load", {})).params).toMatchObject({ sessionId: "existing" });
+        }
+        await respond("session/prompt", { stopReason: "end_turn" }, turn === 1 ? 1 : 0);
+        await run;
+      }
+      expect(children[0]!.child.killed).toBe(true);
+    } finally {
+      driver.dispose(threadId);
+    }
+  });
+
   test("reuses the same process across turns without re-initialize or session/new", async () => {
     const fake = createFakeAcpChild();
     const spawnFn = mock(() => fake.child);

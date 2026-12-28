@@ -89,7 +89,7 @@ export interface AcpRuntimeOrchestrationDeps {
     threadId: string,
   ) => { coreKind: string; externalSessionId: string; cwd: string } | undefined;
   resolveAntigravityProxy?: (id: string) => Promise<AccountProxyRoute>;
-  prepareAntigravity?: (id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined) => Promise<import("@eco/runtime").AcpProcessLaunch>;
+  prepareAntigravity?: (id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, skillSession: import("./antigravity-session-skills").AntigravitySkillSession) => Promise<import("@eco/runtime").AcpProcessLaunch>;
   /** Env (incl. `{ CURSOR_API_KEY }`) plus the resolved outbound route for the Grok ACP child. */
   resolveAcpGrokProxy?: (threadId: string, accountId?: string) => Promise<AccountProxyRoute | undefined>;
   resolveAcpMcpResources?: (input: {
@@ -482,6 +482,9 @@ export async function startAcpThreadRunWithDriver(
       if (retrySessionId && controller.signal.aborted) {
         return { ok: false, aborted: true, reason: resolveAbortReason(controller.signal.reason) };
       }
+      const skillKeys = Object.entries(input.thread.runtimeConfig?.skillsEnabled ?? {})
+        .filter(([key, enabled]) => enabled && key.startsWith("agy:"))
+        .map(([key]) => key).sort();
       const rawEvents = acpDriver.run({
         threadId: input.thread.id,
         prompt: retrySessionId
@@ -508,7 +511,9 @@ export async function startAcpThreadRunWithDriver(
         ...(acpAgentId === "antigravity" && prepareAntigravity && proxyEnv
           ? {
               env: proxyEnv,
-              prepareAntigravity: () => prepareAntigravity(accountId, proxyEnv, input.thread.runtimeConfig?.antigravityLoginGeneration),
+              antigravitySkillKeys: skillKeys,
+              prepareAntigravity: () => prepareAntigravity(accountId, proxyEnv,
+                input.thread.runtimeConfig?.antigravityLoginGeneration, { threadId: input.thread.id, keys: skillKeys }),
             }
           : {}),
         ...(antigravityProxy?.endpoint ? { proxyEndpoint: antigravityProxy.endpoint } : {}),

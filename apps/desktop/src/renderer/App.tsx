@@ -6397,6 +6397,7 @@ function App() {
     ? workflowSettings.acpGrokModelId
     : projectModelSettings.grokModelId ?? undefined;
   const composerAvailableSkills = useMemo(() => {
+    if (composerAntigravity) return skillsSnapshot?.antigravitySkills ?? [];
     const projectSkills = skillsSnapshot?.projectSkills ?? [];
     const userSkills = skillsSnapshot?.userSkills ?? [];
     const candidates =
@@ -6413,18 +6414,19 @@ function App() {
     return [
       ...new Map(candidates.map((skill) => [skill.settingsKey ?? skill.skillFilePath, skill])).values(),
     ];
-  }, [composerCoreKind, skillsSnapshot?.projectSkills, skillsSnapshot?.userSkills]);
+  }, [composerAntigravity, composerCoreKind, skillsSnapshot?.antigravitySkills, skillsSnapshot?.projectSkills, skillsSnapshot?.userSkills]);
   const composerSkillsEnabled = useMemo(
     () =>
       deriveSkillsEnabled(composerAvailableSkills, {
-        ...(activeThread && composerRuntimeConfig?.skillsEnabled
+        ...((activeThread || composerAntigravity) && composerRuntimeConfig?.skillsEnabled
           ? { existing: composerRuntimeConfig.skillsEnabled }
           : {}),
-        ...(projectSkillsSettings?.enabledByPath ? { remembered: projectSkillsSettings.enabledByPath } : {}),
+        ...(!composerAntigravity && projectSkillsSettings?.enabledByPath ? { remembered: projectSkillsSettings.enabledByPath } : {}),
       }),
     [
       activeThread?.id,
       composerAvailableSkills,
+      composerAntigravity,
       composerRuntimeConfig?.skillsEnabled,
       projectSkillsSettings?.enabledByPath,
     ],
@@ -6471,8 +6473,11 @@ function App() {
     if (!composerSkillSlash || activeAcpCommands.length === 0) {
       return [];
     }
-    return filterAcpCommandsForSlash(composerSkillSlash.query, activeAcpCommands);
-  }, [composerSkillSlash, activeAcpCommands]);
+    const matches = filterAcpCommandsForSlash(composerSkillSlash.query, activeAcpCommands);
+    if (!composerAntigravity) return matches;
+    const globalNames = new Set(slashPickerSkills.map(skill => skill.name));
+    return matches.filter(command => !globalNames.has(command.name));
+  }, [composerSkillSlash, activeAcpCommands, composerAntigravity, slashPickerSkills]);
   const composerSlashTotalMatches = composerSkillMatches.length + composerAcpCommandMatches.length;
   const composerSkillPopoverOpen =
     !answerRequest &&
@@ -13005,6 +13010,19 @@ function App() {
       { persistWhileRunning: true },
     );
     if (!persisted) return;
+    if (composerAntigravity) {
+      if (activeThread) {
+        const disabled = new Set(composerAvailableSkills.filter(skill => {
+          const key = skill.settingsKey ?? skill.skillFilePath;
+          return composerSkillsEnabled[key] && !nextSkillsEnabled[key];
+        }).map(skill => skill.name));
+        setAcpAvailableCommandsByThread(current => ({
+          ...current,
+          [activeThread.id]: (current[activeThread.id] ?? []).filter(command => !disabled.has(command.name)),
+        }));
+      }
+      return;
+    }
     if (!window.eco) return;
     try {
       const saved = await window.eco.saveProjectSkillsSettings({
@@ -14458,7 +14476,8 @@ function App() {
       return;
     }
     const selectionEnd = composer.getSelectionEnd();
-    const { next, cursor } = applySlashSkillSelection(
+    const insertSkill = composerAntigravity ? applySlashCommandSelection : applySlashSkillSelection;
+    const { next, cursor } = insertSkill(
       prompt,
       { start: composerSkillSlash.start, end: selectionEnd },
       skill.name,

@@ -88,6 +88,7 @@ export type AcpAgentRunInput = {
   loginGeneration?: string;
   resumeSessionId?: string;
   prepareAntigravity?: () => Promise<AcpProcessLaunch>;
+  antigravitySkillKeys?: readonly string[];
   model?: string;
   thinkingLevel?: string;
   sessionMode?: AcpSessionModeId;
@@ -1600,7 +1601,7 @@ export class AcpAgentDriver {
   private async ensureConnection(input: AcpAgentRunInput, executable: string): Promise<AcpConnection> {
     const env = { ...this.options.env, ...input.env };
     const envFingerprint = fingerprintEnv(env);
-    const processKey = `${input.acpAgentId}:${executable}`;
+    const processKey = JSON.stringify([input.acpAgentId, executable, input.accountId, input.antigravitySkillKeys]);
     const eagerMcpServers = resolveAntigravityEagerMcpServers(
       input.acpAgentId,
       input.mcpServers,

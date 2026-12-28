@@ -15,6 +15,20 @@ import {
   USER_SKILL_ROOTS,
 } from "../shared/skills";
 
+export async function listAntigravitySkills(userSkills: SkillInfo[], home = os.homedir()): Promise<SkillInfo[]> {
+  const native = await Promise.all(["config/skills", "antigravity-cli/skills", "skills"].map(
+    rel => scanSkillsDirectory(path.join(home, ".gemini", rel), "user", "gemini", home),
+  ));
+  // Keep the native definition first when multiple tools install the same skill.
+  const result = new Map<string, SkillInfo>();
+  for (const skill of [...native.flat(), ...userSkills.filter(s => s.layout === "agents"), ...userSkills]) {
+    if (!result.has(skill.name)) {
+      result.set(skill.name, { ...skill, settingsKey: `agy:${skill.skillFilePath}` });
+    }
+  }
+  return [...result.values()];
+}
+
 export async function listDiscoveredSkills(
   workspacePath?: string,
   options: { homedir?: string } = {},
@@ -230,7 +244,7 @@ async function readCatalogSkillLock(
   layout: SkillLayout,
 ): Promise<Map<string, CatalogSkillIdentity>> {
   const layoutDirectory =
-    layout === "agents" ? ".agents" : layout === "codex" ? ".codex" : layout === "pi" ? ".pi" : ".claude";
+    layout === "gemini" ? ".gemini" : layout === "agents" ? ".agents" : layout === "codex" ? ".codex" : layout === "pi" ? ".pi" : ".claude";
   return readCatalogSkillLockFile(path.join(baseDir, layoutDirectory, ".skill-lock.json"));
 }
 

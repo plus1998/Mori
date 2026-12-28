@@ -1,7 +1,7 @@
 import type { ResolvedOrchestrationSnapshot } from "./agent-orchestration";
 
 export type SkillSource = "user" | "project";
-export type SkillLayout = "claude" | "agents" | "codex" | "pi";
+export type SkillLayout = "claude" | "agents" | "codex" | "pi" | "gemini";
 
 export const CLAUDE_SKILLS_REL = ".claude/skills" as const;
 export const AGENTS_SKILLS_REL = ".agents/skills" as const;
@@ -40,6 +40,7 @@ export interface SkillInfo {
 export interface SkillsListResult {
   workspacePath?: string;
   userSkills: SkillInfo[];
+  antigravitySkills?: SkillInfo[];
   projectSkills: SkillInfo[];
   agentsOnlySkills: SkillInfo[];
   scannedAt: string;
