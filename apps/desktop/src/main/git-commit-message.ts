@@ -7,10 +7,6 @@ import { GitCommitMessageError } from "./git-commit-generation";
 const COMMIT_MESSAGE_TIMEOUT_MS = 90_000;
 const COMMIT_MESSAGE_MAX_CHARS = 2_000;
 
-const COMMIT_REFUSAL_PATTERN = /^(?:对不起|抱歉|很遗憾|(?:我|我们)\s*(?:无法|不能)|(?:无法|不能)\s*(?:生成|提供|完成|协助|帮)|sorry\b|I\s*(?:can['’]t|cannot|am\s+unable)|I['’]m\s+unable|unable\s+to)/iu;
-const COMMIT_FENCE = /^`{3,}(?:text|plaintext|git|commit|markdown|md)?[ \t]*\n([\s\S]*?)\n`{3,}[ \t]*$/iu;
-const MESSAGE_LABEL = /^(?:提交信息|Commit message)\s*[:：][ \t]*(?:\n[ \t]*)?/iu;
-
 type Fetcher = typeof fetch;
 
 export function buildCommitMessageUserMessage(context: CommitDiffContext, instructions?: string): string {
@@ -127,13 +123,9 @@ export async function summarizeCommitMessage(
 
     const visible = removeLeadingReasoning(result.text ?? "");
     if (visible.reasoning && !visible.text) throw new GitCommitMessageError("reasoning_only");
-    const normalized = normalizeCommitMessage(visible.text);
-    if (normalized.length > COMMIT_MESSAGE_MAX_CHARS) throw new GitCommitMessageError("output_truncated");
-    const sanitized = sanitizeCommitMessage(normalized);
-    if (!sanitized) throw new GitCommitMessageError("invalid_message");
-    // Never put an unverified partial/model error response in a commit draft.
-    onTextDelta?.(sanitized);
-    return sanitized;
+    if (!visible.text.trim()) throw new GitCommitMessageError("no_text");
+    onTextDelta?.(visible.text);
+    return visible.text;
   } finally {
     clearTimeout(timer);
   }
@@ -148,27 +140,7 @@ function removeLeadingReasoning(message: string): { text: string; reasoning: boo
     if (!closed) return { text: "", reasoning };
     text = text.slice(closed[0].length);
   }
-  return { text, reasoning };
-}
-
-function normalizeCommitMessage(message: string | undefined): string {
-  const normalized = (message ?? "").replace(/\r\n?/g, "\n").trim().replace(MESSAGE_LABEL, "").trim();
-  return (COMMIT_FENCE.exec(normalized)?.[1] ?? normalized).trim();
-}
-
-export function sanitizeCommitMessage(message: string | undefined): string | undefined {
-  const normalized = normalizeCommitMessage(message);
-  const subject = normalized.split("\n", 1)[0] ?? "";
-  if (
-    !normalized || normalized.length > COMMIT_MESSAGE_MAX_CHARS || subject.length > 256
-    || !/[\p{L}\p{N}]/u.test(subject)
-    || COMMIT_REFUSAL_PATTERN.test(subject)
-    || /^\s*(?:here(?:['’]s| is)\b|以下是(?:建议的)?提交|\{\s*"|\[\s*\{|#+[ \t]|[-*][ \t])/iu.test(subject)
-    || /`{3}|^diff --git |^@@ |^(?:\+\+\+ |--- )[^\n]+$/mu.test(normalized)
-    || /\b(?:https?|socks5h?):\/\/[^\s/:]+:[^\s/@]+@/iu.test(normalized)
-    || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(normalized)
-  ) return undefined;
-  return normalized;
+  return { text: reasoning ? text : message, reasoning };
 }
 
 export function extractCommitMessageText(body: unknown): string | undefined {

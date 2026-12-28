@@ -8,7 +8,6 @@ import {
   buildCommitMessageRequestBody,
   buildCommitMessageUserMessage,
   extractCommitMessageText,
-  sanitizeCommitMessage,
   summarizeCommitMessage,
 } from "../src/main/git-commit-message";
 import type { CommitDiffContext } from "../src/main/git-operations";
@@ -86,21 +85,6 @@ test("buildCommitMessageRequestBody includes custom instructions in system promp
   expect(userContent).toContain("使用中文");
 });
 
-test("sanitizeCommitMessage rejects refusal-like output", () => {
-  expect(sanitizeCommitMessage("抱歉，我无法生成提交信息")).toBeUndefined();
-});
-
-test("sanitizeCommitMessage keeps valid conventional commit text", () => {
-  expect(sanitizeCommitMessage("feat(git): add commit dialog\n\n- stage diff")).toBe(
-    "feat(git): add commit dialog\n\n- stage diff",
-  );
-});
-
-test("sanitizeCommitMessage never silently clips overly long output", () => {
-  const long = "feat(ui): long message\n\n" + "x".repeat(3000);
-  expect(sanitizeCommitMessage(long)).toBeUndefined();
-});
-
 test("buildCommitMessageRequestBody disables thinking", () => {
   const body = buildCommitMessageRequestBody(route, context);
   expect(body.disableThinking).toBe(true);
@@ -162,14 +146,22 @@ test("summarizeCommitMessage streams accumulated text through onTextDelta", asyn
   expect(streamed).toEqual(["feat(git): stream commit text"]);
 });
 
-test("commit format accepts one wrapping fence and valid problem-related words", () => {
-  const fence = String.fromCharCode(96).repeat(3);
-  const draft = "fix(cli): handle cannot read failure\n\n- 支持过滤无法解析的路径";
-  expect(sanitizeCommitMessage("提交信息：\n" + fence + "text\n" + draft + "\n" + fence)).toBe(draft);
-  expect(sanitizeCommitMessage("Here is a commit message:")).toBeUndefined();
-  expect(sanitizeCommitMessage("diff --git a/example b/example")).toBeUndefined();
-  expect(sanitizeCommitMessage("fix: render https://demo:pretend-pass@example.test")).toBeUndefined();
-  expect(sanitizeCommitMessage("更新设置")).toBe("更新设置");
+test("generation preserves model replies for editing regardless of commit format or length", async () => {
+  const chat = { ...route, apiCompat: "openai_chat_completions" as const };
+  for (const content of [
+    "## commit: 设置页搜索框改用 iOS 26 原生搜索栏\n\ntype(feat)\n\n### 说明\n更新搜索框",
+    "提交信息：\n```text\nfix: 更新设置\n```",
+    "抱歉，我无法生成提交信息",
+    '{"title":"更新设置"}',
+    "长".repeat(2001),
+  ]) {
+    const preview: string[] = [];
+    const fetcher = (async () => Response.json({
+      choices: [{ finish_reason: "stop", message: { content } }],
+    })) as typeof fetch;
+    expect(await summarizeCommitMessage(chat, context, fetcher, undefined, text => preview.push(text))).toBe(content);
+    expect(preview).toEqual([content]);
+  }
 });
 
 function eventStream(events: unknown[]): Response {
@@ -199,7 +191,6 @@ test("generation distinguishes visible text, only reasoning, context rejection a
     [chat, Response.json({ error: { message: "please slow down" } }, { status: 429 }), "rate_limited"],
     [chat, Response.json({ error: { message: "mock gateway timeout" } }, { status: 504 }), "timeout"],
     [chat, Response.json({ error: { code: "bound_model_changed" } }, { status: 409 }), "model_not_ready"],
-    [chat, Response.json({ choices: [{ finish_reason: "stop", message: { content: "抱歉，我无法生成提交信息" } }] }), "invalid_message"],
   ] as const;
   for (const [model, response, code] of reasons) {
     const preview: string[] = [];

@@ -5,6 +5,65 @@ import 'package:eco_mobile/features/composer/composer_dock_shell.dart';
 import 'package:eco_mobile/features/threads/thread_session_layout.dart';
 
 void main() {
+  testWidgets(
+    'new thread prompt clears the changes pill as keyboard and input grow',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 874);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      const prompt = '我们应该在 Mori 中构建什么？';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            extendBodyBehindAppBar: true,
+            appBar: AppBar(),
+            resizeToAvoidBottomInset: false,
+            body: const ThreadSessionLandingLayout(
+              prompt: prompt,
+              composer: ComposerKeyboardInset(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(height: 48, child: Text('12 个文件已更改')),
+                    TextField(maxLines: null),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final hero = find.text(prompt);
+      final pill = find.text('12 个文件已更改');
+      final input = find.byType(TextField);
+      final initial = tester.getCenter(hero).dy;
+      for (final height in [180.0, 358.0, 400.0, 0.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: height);
+        await tester.pump();
+        expect(tester.getCenter(hero).dy, closeTo(initial - height / 2, 1));
+        expect(
+          tester.getBottomLeft(hero).dy,
+          lessThan(tester.getTopLeft(pill).dy),
+        );
+        expect(tester.getBottomLeft(input).dy, 874 - height);
+        if (height == 358) {
+          final before = tester.getCenter(hero).dy;
+          await tester.enterText(input, '第一行\n第二行\n第三行');
+          await tester.pump();
+          expect(tester.getCenter(hero).dy, lessThan(before));
+          expect(
+            tester.getBottomLeft(hero).dy,
+            lessThan(tester.getTopLeft(pill).dy),
+          );
+          await tester.enterText(input, '');
+          await tester.pump();
+        }
+      }
+    },
+  );
+
   testWidgets('composer follows keyboard height on every frame', (
     tester,
   ) async {

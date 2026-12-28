@@ -19,6 +19,62 @@ typedef ThreadSessionFeedBuilder =
 typedef ThreadSessionOverlayBuilder =
     Widget Function(double controlsBottomInset);
 
+/// Lay out the prompt and dock together so every keyboard frame and draft
+/// height change leaves the prompt exactly the remaining space.
+class ThreadSessionLandingLayout extends StatelessWidget {
+  const ThreadSessionLandingLayout({
+    super.key,
+    required this.prompt,
+    required this.composer,
+  });
+
+  final String prompt;
+  final Widget composer;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  32,
+                  sessionContentTopPadding(context),
+                  32,
+                  threadSessionComposerGap,
+                ),
+                child: Center(
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: Text(
+                      prompt,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w600, height: 1.35),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: sessionToolbarFrostHeight(context),
+                child: const IgnorePointer(child: SessionTopFrostGradient()),
+              ),
+            ],
+          ),
+        ),
+        composer,
+      ],
+    );
+  }
+}
+
 /// Overlay shell: feed fills the viewport; only the main composer is measured as
 /// hard occlusion. Satellites above it remain transparent floating content.
 ///

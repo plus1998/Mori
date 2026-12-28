@@ -1230,120 +1230,88 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       ),
       body: ref.watch(runtimeConfigProvider) == null
           ? const Center(child: CircularProgressIndicator())
-          : Stack(
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    32,
-                    sessionContentTopPadding(context),
-                    32,
-                    180,
-                  ),
-                  child: Align(
-                    alignment: Alignment.center,
-                    child: Text(
-                      landingHeroText(
-                        workspacePath: workspacePath,
-                        isHomeProject: project?.isHome ?? false,
-                        projectName: project?.name,
-                        l10n: context.l10n,
-                      ),
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.w600, height: 1.35),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: sessionToolbarFrostHeight(context),
-                  child: const IgnorePointer(child: SessionTopFrostGradient()),
-                ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: ComposerKeyboardInset(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        WorkspaceChangesPill(
-                          summary: workspaceChanges,
-                          busy: changesLoading,
-                          onTap: workspacePath.isNotEmpty
-                              ? () {
-                                  refreshWorkspaceChanges(ref, workspacePath);
-                                  showWorkspaceDiffReviewSheet(
-                                    context: context,
-                                    ref: ref,
-                                    workspacePath: workspacePath,
-                                  );
-                                }
-                              : null,
-                        ),
-                        ComposerDockShell(
-                          child: SessionComposer(
-                            controller: _promptController,
-                            attachments: _attachments,
-                            runtimeConfig: runtimeConfig,
-                            threadId: '',
-                            subagentDraft: subagentDraft,
-                            isRunning: false,
-                            sendBusy: _starting,
-                            hasActivity: false,
-                            inputHint: composerLandingPlaceholder(context.l10n),
-                            workspacePath: workspacePath,
-                            coreKind: _coreKind,
-                            acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
-                            onHarnessChanged: _handleLandingHarnessChanged,
-                            onPickImage: _pickImage,
-                            onPasteImage: _addImage,
-                            onPickFile: _pickFile,
-                            onRemoveAttachment: (index) =>
-                                setState(() => _attachments.removeAt(index)),
-                            onSend: _startNewThread,
-                            onScheduledThreadCreated: (threadId) {
-                              _clearSubagentDraft();
-                              unawaited(
-                                ref.read(threadListProvider.notifier).refresh(),
+          : ThreadSessionLandingLayout(
+              prompt: landingHeroText(
+                workspacePath: workspacePath,
+                isHomeProject: project?.isHome ?? false,
+                projectName: project?.name,
+                l10n: context.l10n,
+              ),
+              composer: ComposerKeyboardInset(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    WorkspaceChangesPill(
+                      summary: workspaceChanges,
+                      busy: changesLoading,
+                      onTap: workspacePath.isNotEmpty
+                          ? () {
+                              refreshWorkspaceChanges(ref, workspacePath);
+                              showWorkspaceDiffReviewSheet(
+                                context: context,
+                                ref: ref,
+                                workspacePath: workspacePath,
                               );
-                              ref.invalidate(projectWorkspaceContextProvider);
-                              context.go('/threads/$threadId');
-                            },
-                            onStop: () {},
-                            onRuntimeConfigChanged: (config) {
-                              final previous = ref.read(runtimeConfigProvider);
-                              ref.read(runtimeConfigProvider.notifier).state =
-                                  config;
-                              if (_coreKind == 'acp' &&
-                                  _acpAgentId == 'antigravity' &&
-                                  config.antigravityAccountId !=
-                                      previous?.antigravityAccountId &&
-                                  config.antigravityAccountId
-                                          ?.trim()
-                                          .isNotEmpty ==
-                                      true) {
-                                unawaited(
-                                  _saveDefaultHarness(
-                                    'acp',
-                                    acpAgentId: 'antigravity',
-                                    antigravityAccountId: config
-                                        .antigravityAccountId!
-                                        .trim(),
-                                  ),
-                                );
-                              }
-                            },
-                          ),
-                        ),
-                      ],
+                            }
+                          : null,
                     ),
-                  ),
+                    ComposerDockShell(
+                      child: SessionComposer(
+                        controller: _promptController,
+                        attachments: _attachments,
+                        runtimeConfig: runtimeConfig,
+                        threadId: '',
+                        subagentDraft: subagentDraft,
+                        isRunning: false,
+                        sendBusy: _starting,
+                        hasActivity: false,
+                        inputHint: composerLandingPlaceholder(context.l10n),
+                        workspacePath: workspacePath,
+                        coreKind: _coreKind,
+                        acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
+                        onHarnessChanged: _handleLandingHarnessChanged,
+                        onPickImage: _pickImage,
+                        onPasteImage: _addImage,
+                        onPickFile: _pickFile,
+                        onRemoveAttachment: (index) =>
+                            setState(() => _attachments.removeAt(index)),
+                        onSend: _startNewThread,
+                        onScheduledThreadCreated: (threadId) {
+                          _clearSubagentDraft();
+                          unawaited(
+                            ref.read(threadListProvider.notifier).refresh(),
+                          );
+                          ref.invalidate(projectWorkspaceContextProvider);
+                          context.go('/threads/$threadId');
+                        },
+                        onStop: () {},
+                        onRuntimeConfigChanged: (config) {
+                          final previous = ref.read(runtimeConfigProvider);
+                          ref.read(runtimeConfigProvider.notifier).state =
+                              config;
+                          if (_coreKind == 'acp' &&
+                              _acpAgentId == 'antigravity' &&
+                              config.antigravityAccountId !=
+                                  previous?.antigravityAccountId &&
+                              config.antigravityAccountId?.trim().isNotEmpty ==
+                                  true) {
+                            unawaited(
+                              _saveDefaultHarness(
+                                'acp',
+                                acpAgentId: 'antigravity',
+                                antigravityAccountId: config
+                                    .antigravityAccountId!
+                                    .trim(),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
     );
   }

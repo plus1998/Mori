@@ -113,7 +113,6 @@ import {
   type ToolActionLifecycle,
 } from "../shared/activity-display";
 import {
-  formatCodexAsyncQuestionReplySummary,
   parseCodexAsyncQuestionReplyText,
 } from "../shared/codex-async-questions";
 import {
@@ -7440,7 +7439,7 @@ export function UserPromptBlock({
   className,
   anchorId,
   createdAt,
-  rewindTarget,
+  rewindTarget: messageRewindTarget,
   onRestorePrompt,
   historyRevision = 0,
   onLoadUserMessageEdit,
@@ -7496,12 +7495,9 @@ export function UserPromptBlock({
     [displayText],
   );
   const imInboundDisplay = useMemo(() => resolveImInboundMessageDisplay(text, imMeta), [text, imMeta]);
-  const copyText =
-    imInboundDisplay?.body ??
-    approvalFeedback?.feedback ??
-    (asyncQuestionReplies
-      ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies)
-      : displayText);
+  // 询问回答是结构化记录，只保留时间，不提供普通消息操作。
+  const rewindTarget = asyncQuestionReplies ? undefined : messageRewindTarget;
+  const copyText = imInboundDisplay?.body ?? approvalFeedback?.feedback ?? displayText;
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editRequestRef = useRef(0);
@@ -8108,7 +8104,7 @@ export function UserPromptBlock({
       <RunLogMessageMeta
         align={isSessionPeerCard ? "start" : "end"}
         sticky={Boolean(onForkMessage && rewindTarget && !editing)}
-        copyText={copyText}
+        {...(!asyncQuestionReplies && { copyText })}
         {...(createdAt ? { createdAt } : {})}
         {...(allowUserMessageRewrite &&
           onRestorePrompt &&

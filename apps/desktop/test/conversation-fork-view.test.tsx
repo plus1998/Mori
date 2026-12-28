@@ -2,8 +2,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { ConversationBootstrap } from "@eco/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ActivityLogView, buildConversationV2OnlyProjection } from "../src/renderer/ActivityLogView";
+import { ActivityLogView, buildConversationV2OnlyProjection, UserPromptBlock } from "../src/renderer/ActivityLogView";
 import { installConversationV2Bootstrap } from "../src/renderer/conversation-v2-renderer-state";
+import { buildCodexAsyncQuestionReplyText } from "../src/shared/codex-async-questions";
 import { i18n } from "../src/renderer/i18n";
 
 let previousLanguage: string;
@@ -207,3 +208,26 @@ for (const coreKind of ["claude", "codex", "pi"] as const)
     expect(agent).toMatch(/aria-label="复制消息"[^>]*>[\s\S]*?<\/button><button[^>]*run-log-fork-button/);
     expect(agent).not.toContain(">分叉</span>");
   });
+
+test("async question replies keep the timestamp without user message actions", () => {
+  const render = (text: string) => renderToStaticMarkup(
+    createElement(UserPromptBlock, {
+      text,
+      createdAt: "2026-10-15T00:00:00Z",
+      rewindTarget: { activityLineId: "local-user" },
+      allowUserMessageRewrite: true,
+      onRestorePrompt: () => {},
+      onLoadUserMessageEdit: async () => { throw new Error("must not run"); },
+      onRewriteUserMessage: async () => { throw new Error("must not run"); },
+      onForkMessage: async () => {},
+    }),
+  );
+  expect(render("原始消息").match(/class="run-log-message-meta-button/g)).toHaveLength(3);
+  const html = render(buildCodexAsyncQuestionReplyText([
+    { questionItemId: "q1", question: "何时执行？", answer: "下周" },
+  ]));
+  expect(html).toContain("clarification-answer-card--user");
+  expect(html).toContain("run-log-message-meta-time");
+  expect(html).not.toContain("run-log-message-meta-button");
+  expect(html).not.toContain("run-log-fork-button");
+});
