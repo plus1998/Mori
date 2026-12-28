@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
@@ -201,7 +202,7 @@ export function MoriAssistantDock({
   onOpenSidebar: () => void;
 }) {
   return (
-    <nav className="mori-assistant-dock" aria-label="切换助理或打开侧边栏">
+    <nav className="mori-assistant-dock" aria-label={i18n.t("moriSidebar.switch")}>
       <div className="mori-assistant-dock-track">
         {assistants.map((item) => {
           const active = item.id === activeAssistantId;
@@ -256,7 +257,7 @@ export function MoriHeaderAssistantSwitcher({
   if (others.length === 0) return null;
 
   return (
-    <nav className="mori-header-switcher" aria-label="切换其他助理">
+    <nav className="mori-header-switcher" aria-label={i18n.t("moriSidebar.other")}>
       {others.map((item) => (
         <button
           key={item.id}
@@ -357,7 +358,7 @@ export function MoriAssistantSidebar({
   const pendingApprovals = assistant.pendingApprovalCount ?? 0;
 
   return (
-    <section className="mori-codex-sidebar" aria-label="助理侧边栏">
+    <section className="mori-codex-sidebar" aria-label={i18n.t("moriSidebar.sidebar")}>
       <div
         className="mori-sidebar-hero"
         title={onCollapseSidebar ? "点击收起侧边栏" : undefined}
@@ -375,8 +376,8 @@ export function MoriAssistantSidebar({
           <button
             type="button"
             className="mori-sidebar-hero-edit"
-            title="编辑形象与名称"
-            aria-label="编辑形象与名称"
+            title={i18n.t("moriSidebar.edit")}
+            aria-label={i18n.t("moriSidebar.edit")}
             onClick={(event) => {
               event.stopPropagation();
               onCustomize();
@@ -390,7 +391,7 @@ export function MoriAssistantSidebar({
         </span>
       </div>
 
-      <div className="mori-sidebar-tabs" role="tablist" aria-label="助理功能导航">
+      <div className="mori-sidebar-tabs" role="tablist" aria-label={i18n.t("moriSidebar.nav")}>
         {SIDEBAR_TABS.map((tab) => {
           const selected = activeTab === tab.id;
           const badge = tab.id === "approvals" && pendingApprovals > 0 ? pendingApprovals : 0;
@@ -415,7 +416,7 @@ export function MoriAssistantSidebar({
           <div className="mori-sidebar-activity">
             {inProgressTasks.length > 0 ? (
               <div className="mori-sidebar-group">
-                <div className="mori-sidebar-group-title">进行中</div>
+                <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.running")}</div>
                 <ul className="mori-sidebar-feed">
                   {inProgressTasks.map((task) => (
                     <li key={task.id}>
@@ -438,7 +439,7 @@ export function MoriAssistantSidebar({
 
             {completedTasks.length > 0 ? (
               <div className="mori-sidebar-group">
-                <div className="mori-sidebar-group-title">已完成</div>
+                <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.done")}</div>
                 <ul className="mori-sidebar-feed">
                   {completedTasks.slice(0, 20).map((task) => (
                     <li key={task.id}>
@@ -460,12 +461,12 @@ export function MoriAssistantSidebar({
             ) : null}
 
             {inProgressTasks.length === 0 && completedTasks.length === 0 ? (
-              <p className="mori-sidebar-empty">暂无进行中或已完成的活动记录</p>
+              <p className="mori-sidebar-empty">{i18n.t("moriSidebar.empty")}</p>
             ) : null}
           </div>
         ) : activeTab === "home" ? (
           <div className="mori-sidebar-group">
-            <div className="mori-sidebar-group-title">快捷入口</div>
+            <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.shortcuts")}</div>
             <div className="mori-sidebar-links">
               <button type="button" className="mori-sidebar-link" onClick={onOpenSettings}>
                 <Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -473,7 +474,7 @@ export function MoriAssistantSidebar({
               </button>
               <button type="button" className="mori-sidebar-link" onClick={onOpenTracker}>
                 <ListChecks size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>跟进清单</span>
+                <span>{i18n.t("moriSidebar.follow")}</span>
               </button>
               <button type="button" className="mori-sidebar-link" onClick={onOpenKnowledge}>
                 <BookOpen size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -490,14 +491,14 @@ export function MoriAssistantSidebar({
               onClick={onNewSession}
             >
               <Plus size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-              <span>新建对话</span>
+              <span>{i18n.t("moriSidebar.newChat")}</span>
             </button>
             <label className="mori-sidebar-search">
               <Search size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
               <input
                 type="text"
-                placeholder="搜索历史对话…"
-                aria-label="搜索历史对话"
+                placeholder={i18n.t("moriSidebar.searchHint")}
+                aria-label={i18n.t("moriSidebar.search")}
                 value={historyQuery}
                 onChange={(event) => onHistoryQueryChange(event.target.value)}
               />
@@ -518,7 +519,7 @@ export function MoriAssistantSidebar({
                           <img
                             className="mori-session-platform-icon"
                             src="./platform-icons/feishu.png"
-                            alt="飞书"
+                            alt={i18n.t("moriSidebar.feishu")}
                             width={14}
                             height={14}
                           />
@@ -545,7 +546,7 @@ export function MoriAssistantSidebar({
             />
           ) : (
             <div className="mori-sidebar-group">
-              <div className="mori-sidebar-group-title">飞书群聊</div>
+              <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.groups")}</div>
               {feishuSessions.length > 0 ? (
                 <ul className="mori-sidebar-feed">
                   {feishuSessions.map((item) => (
@@ -559,7 +560,7 @@ export function MoriAssistantSidebar({
                         <img
                           className="mori-session-platform-icon"
                           src="./platform-icons/feishu.png"
-                          alt="飞书"
+                          alt={i18n.t("moriSidebar.feishu")}
                           width={14}
                           height={14}
                         />
@@ -569,11 +570,11 @@ export function MoriAssistantSidebar({
                   ))}
                 </ul>
               ) : (
-                <p className="mori-sidebar-empty">暂无飞书群聊记录</p>
+                <p className="mori-sidebar-empty">{i18n.t("moriSidebar.noGroups")}</p>
               )}
               <button type="button" className="mori-sidebar-link" onClick={onOpenFeishuSettings}>
                 <Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>飞书与渠道设置</span>
+                <span>{i18n.t("moriSidebar.channels")}</span>
               </button>
             </div>
           )
@@ -652,12 +653,12 @@ export function MoriIdentityModal({
   const commitName = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
-      setError("助理名称不能为空。");
+      setError(i18n.t("moriSidebar.blank"));
       setName(assistant.name);
       return;
     }
     if (trimmed.length > 60) {
-      setError("助理名称不能超过 60 个字符。");
+      setError(i18n.t("moriSidebar.longName"));
       return;
     }
     if (trimmed === assistant.name) return;
@@ -708,12 +709,12 @@ export function MoriIdentityModal({
         className="mori-identity-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="自定义助理形象与名称"
+        aria-label={i18n.t("moriSidebar.customize")}
       >
         <button
           type="button"
           className="mori-identity-close"
-          aria-label="关闭"
+          aria-label={i18n.t("moriSidebar.close")}
           onClick={onClose}
         >
           <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -734,7 +735,7 @@ export function MoriIdentityModal({
               ref={nameInputRef}
               type="text"
               className="mori-identity-name-input"
-              aria-label="助理名称"
+              aria-label={i18n.t("moriSidebar.name")}
               value={name}
               maxLength={60}
               disabled={busy}
@@ -753,8 +754,8 @@ export function MoriIdentityModal({
         </div>
 
         <div className="mori-identity-section">
-          <div className="mori-identity-section-title">森系精灵</div>
-          <div className="mori-identity-grid" role="group" aria-label="森系精灵形象">
+          <div className="mori-identity-section-title">{i18n.t("moriSidebar.forest")}</div>
+          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.forestAvatars")}>
             {FOREST_MASCOT_KEYS.map((key) => {
               const def = BUILTIN_MASCOTS[key];
               const selected = effectiveBuiltin === key;
@@ -777,8 +778,8 @@ export function MoriIdentityModal({
         </div>
 
         <div className="mori-identity-section">
-          <div className="mori-identity-section-title">海洋系列</div>
-          <div className="mori-identity-grid" role="group" aria-label="海洋系列形象">
+          <div className="mori-identity-section-title">{i18n.t("moriSidebar.ocean")}</div>
+          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.oceanAvatars")}>
             {OCEAN_MASCOT_KEYS.map((key) => {
               const def = BUILTIN_MASCOTS[key];
               const selected = effectiveBuiltin === key;
@@ -801,14 +802,14 @@ export function MoriIdentityModal({
         </div>
 
         <div className="mori-identity-section">
-          <div className="mori-identity-section-title">自定义（Pets）</div>
-          <div className="mori-identity-grid" role="group" aria-label="桌宠形象">
+          <div className="mori-identity-section-title">{i18n.t("moriSidebar.pets")}</div>
+          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.avatars")}>
             <button
               type="button"
               className="mori-identity-tile is-import"
               disabled={busy}
-              title="导入桌宠形象"
-              aria-label="导入桌宠形象"
+              title={i18n.t("moriSidebar.import")}
+              aria-label={i18n.t("moriSidebar.import")}
               onClick={() => void importPet()}
             >
               <Plus size={22} strokeWidth={1.6} aria-hidden="true" />

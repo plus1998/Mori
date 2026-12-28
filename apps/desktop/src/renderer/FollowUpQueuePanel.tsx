@@ -352,7 +352,7 @@ export function FollowUpQueuePanel({
                     ? t("thread.followUpMergeSelectedWithImages", {
                         selected: selectedOrderedFollowUps.length,
                         total: followUps.length,
-                        images: selectedImageCount,
+                        count: selectedImageCount,
                       })
                     : t("thread.followUpMergeSelected", {
                         selected: selectedOrderedFollowUps.length,

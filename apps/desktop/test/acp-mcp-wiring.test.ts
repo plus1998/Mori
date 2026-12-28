@@ -29,7 +29,7 @@ test("ACP runtime injects only the thread's Mori MCP Hub into Antigravity", () =
   expect(resources).toContain("prepared.mcpServers[MORI_MCP_HUB_SERVER]");
   expect(resources).toContain("toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub })");
   expect(resources).toContain("toAcpMcpServers(prepared.mcpServers)");
-  expect(body).toContain("antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true })");
+  expect(body).toContain("antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true, skillSession })");
 });
 
 test("shared PI/ACP session resource builder and ACP permission handler do not expose Mori integrated web search", () => {

@@ -36,10 +36,11 @@ test("assistant chats, preferences and both setup wizards share the main chat pi
 test("Mori session controls and its browser entry share the workspace cards", () => {
   const mori = source("MoriAssistant.tsx");
   const app = source("App.tsx");
-  expect(mori).toContain('className="mori-card-history"');
-  expect(mori).toMatch(/id="mori-conversation-history"[\s\S]*?defaultExpanded=\{false\}/);
-  expect(mori).toContain('id="mori-work-tasks"');
-  expect(mori).toContain('className="mori-card-tasks"');
+  const sidebar = source("MoriAssistantDock.tsx");
+  expect(mori).toMatch(/cardsTarget &&\s*createPortal\(\s*<MoriAssistantSidebar[\s\S]*?cardsTarget,/);
+  expect(sidebar).toContain("onClick={() => onSwitchSession(item.threadId)}");
+  expect(sidebar).toContain("onClick={() => onOpenTask(task.id)}");
+  expect(app).toContain("sessionControlsRef: setMoriCardsTarget");
   expect(mori).not.toContain('className="mori-tasks"');
   expect(app).toContain('cardsTarget={moriCardsTarget}');
   expect(app).not.toContain('ref={setMoriCardsTarget}');

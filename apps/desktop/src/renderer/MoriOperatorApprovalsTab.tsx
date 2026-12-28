@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { CheckCircle2, ClipboardCheck, LoaderCircle, RefreshCw, Send, XCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -104,19 +105,19 @@ export function MoriApprovalsSidebarList({
   return (
     <div className="mori-approvals-sidebar">
       <header className="mori-approvals-sidebar-head">
-        <strong>审批列表</strong>
+        <strong>{i18n.t("moriSidebar.approvals")}</strong>
         <small>{drafts.length + cards.length}</small>
         <button
           type="button"
           className={`mori-approvals-filter-pill${pendingOnly ? " is-active" : ""}`}
           onClick={() => setPendingOnly((v) => !v)}
         >
-          仅待审批
+          {i18n.t("moriSidebar.pending")}
         </button>
         <button
           type="button"
           className="mori-approvals-refresh-btn"
-          title="刷新审批列表"
+          title={i18n.t("moriSidebar.refresh")}
           disabled={loading}
           onClick={() => void reload()}
         >
@@ -132,7 +133,7 @@ export function MoriApprovalsSidebarList({
 
       {drafts.length > 0 ? (
         <div className="mori-sidebar-group">
-          <div className="mori-sidebar-group-title">待审核回复草稿（{drafts.length}）</div>
+          <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.drafts", { count: drafts.length })}</div>
           <ul className="mori-sidebar-feed">
             {drafts.map((job) => {
               const isSelected = active?.kind === "draft" && active.id === job.id;
@@ -144,8 +145,8 @@ export function MoriApprovalsSidebarList({
                     onClick={() => onSelect({ kind: "draft", id: job.id })}
                   >
                     <div className="mori-approval-list-top">
-                      <strong>草稿 · {job.id}</strong>
-                      <span className="mori-approval-badge is-pending">待外发</span>
+                      <strong>{i18n.t("moriSidebar.draft")} {job.id}</strong>
+                      <span className="mori-approval-badge is-pending">{i18n.t("moriSidebar.outgoing")}</span>
                     </div>
                     <span className="mori-approval-list-preview">
                       {job.resultSummary || job.projectPath}
@@ -159,7 +160,7 @@ export function MoriApprovalsSidebarList({
       ) : null}
 
       <div className="mori-sidebar-group">
-        <div className="mori-sidebar-group-title">需求审批卡（{cards.length}）</div>
+        <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.requests", { count: cards.length })}</div>
         {cards.length > 0 ? (
           <ul className="mori-sidebar-feed">
             {cards.map((card) => {
@@ -283,7 +284,7 @@ export function MoriApprovalDetailView({
     return (
       <div className="mori-approval-detail-empty">
         <LoaderCircle size={22} className="spinning" />
-        <span>正在加载审批详情…</span>
+        <span>{i18n.t("moriSidebar.loading")}</span>
       </div>
     );
   }
@@ -292,9 +293,9 @@ export function MoriApprovalDetailView({
     return (
       <div className="mori-approval-detail-empty">
         <ClipboardCheck size={28} strokeWidth={1.6} />
-        <strong>暂无待处理的审批</strong>
+        <strong>{i18n.t("moriSidebar.noPending")}</strong>
         <p className="mori-muted">
-          当收到外部排查/修改代码请求或待审核的外发草稿时，可在右侧审批列表中点选查看并处理。
+          {i18n.t("moriSidebar.help")}
         </p>
       </div>
     );
@@ -322,16 +323,16 @@ export function MoriApprovalDetailView({
           <header className="mori-approval-detail-head">
             <div className="mori-approval-detail-title">
               <ClipboardCheck size={16} />
-              <strong>待审核回复草稿 · {activeDraft.id}</strong>
-              <span className="mori-approval-badge is-pending">待外发</span>
+              <strong>{i18n.t("moriSidebar.review")} {activeDraft.id}</strong>
+              <span className="mori-approval-badge is-pending">{i18n.t("moriSidebar.outgoing")}</span>
             </div>
             <small className="mori-muted">
-              目标：{activeDraft.originChannelId} / {activeDraft.originAddress.chatId}
+              {i18n.t("moriSidebar.target")}{activeDraft.originChannelId} / {activeDraft.originAddress.chatId}
               {activeDraft.requestCardId ? ` · 需求卡 ${activeDraft.requestCardId}` : ""}
             </small>
           </header>
           <div className="mori-approval-detail-meta">
-            <span>项目：<code>{activeDraft.projectPath}</code></span>
+            <span>{i18n.t("moriSidebar.project")}<code>{activeDraft.projectPath}</code></span>
           </div>
           <SettingsTextarea
             rows={8}
@@ -354,7 +355,7 @@ export function MoriApprovalDetailView({
               }
             >
               <XCircle size={13} />
-              <span>放弃外发</span>
+              <span>{i18n.t("moriSidebar.discard")}</span>
             </SettingsButton>
             <SettingsButton
               variant="primary"
@@ -372,7 +373,7 @@ export function MoriApprovalDetailView({
               }
             >
               {busyId === activeDraft.id ? <LoaderCircle size={13} className="spinning" /> : <Send size={13} />}
-              <span>确认发送给请求方</span>
+              <span>{i18n.t("moriSidebar.send")}</span>
             </SettingsButton>
           </div>
         </div>
@@ -408,10 +409,10 @@ export function MoriApprovalDetailView({
             <div className="mori-approval-detail-message">{activeCard.rawMessage}</div>
 
             <div className="mori-approval-detail-meta">
-              <span>来源：{activeCard.channelId} / {activeCard.originAddress.chatId}</span>
-              {activeCard.todoId ? <span>联动待办：<code>{activeCard.todoId}</code></span> : null}
-              {activeCard.dispatchJobId ? <span>调度任务：<code>{activeCard.dispatchJobId}</code></span> : null}
-              {activeCard.resolutionNote ? <span>处理说明：{activeCard.resolutionNote}</span> : null}
+              <span>{i18n.t("moriSidebar.source")}{activeCard.channelId} / {activeCard.originAddress.chatId}</span>
+              {activeCard.todoId ? <span>{i18n.t("moriSidebar.todo")}<code>{activeCard.todoId}</code></span> : null}
+              {activeCard.dispatchJobId ? <span>{i18n.t("moriSidebar.job")}<code>{activeCard.dispatchJobId}</code></span> : null}
+              {activeCard.resolutionNote ? <span>{i18n.t("moriSidebar.note")}{activeCard.resolutionNote}</span> : null}
             </div>
 
             {isPending ? (
@@ -423,7 +424,7 @@ export function MoriApprovalDetailView({
                       setProjectOverrideByCard((prev) => ({ ...prev, [activeCard.id]: e.target.value }))
                     }
                   >
-                    <option value="">-- 请选择目标本地项目 --</option>
+                    <option value="">{i18n.t("moriSidebar.choose")}</option>
                     {(snapshot?.projects ?? []).map((p) => (
                       <option key={p.projectPath} value={p.projectPath}>
                         {p.displayName} ({p.projectPath})
@@ -432,7 +433,7 @@ export function MoriApprovalDetailView({
                   </SettingsSelect>
                   <SettingsInput
                     value={noteByCard[activeCard.id] ?? ""}
-                    placeholder="可选备注或拒绝理由"
+                    placeholder={i18n.t("moriSidebar.reason")}
                     onChange={(e) =>
                       setNoteByCard((prev) => ({ ...prev, [activeCard.id]: e.target.value }))
                     }
@@ -446,7 +447,7 @@ export function MoriApprovalDetailView({
                     onClick={() => void handleResolveCard(activeCard.id, "reject")}
                   >
                     <XCircle size={13} />
-                    <span>拒绝</span>
+                    <span>{i18n.t("moriSidebar.reject")}</span>
                   </SettingsButton>
                   <SettingsButton
                     variant="secondary"
@@ -454,7 +455,7 @@ export function MoriApprovalDetailView({
                     disabled={isBusy || !selectedProject}
                     onClick={() => void handleResolveCard(activeCard.id, "approve_review")}
                   >
-                    <span>同意（完成后审草稿）</span>
+                    <span>{i18n.t("moriSidebar.approve")}</span>
                   </SettingsButton>
                   <SettingsButton
                     variant="primary"
@@ -463,7 +464,7 @@ export function MoriApprovalDetailView({
                     onClick={() => void handleResolveCard(activeCard.id, "approve_direct")}
                   >
                     {isBusy ? <LoaderCircle size={13} className="spinning" /> : <CheckCircle2 size={13} />}
-                    <span>同意并直发结果</span>
+                    <span>{i18n.t("moriSidebar.direct")}</span>
                   </SettingsButton>
                 </div>
               </div>
