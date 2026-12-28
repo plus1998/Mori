@@ -9,6 +9,7 @@ export interface ConversationWorkspaceLayoutOptions {
 export function ConversationWorkspaceLayout({
   layout,
   header,
+  overlay,
   topbar,
   children,
   belowConversation,
@@ -20,6 +21,7 @@ export function ConversationWorkspaceLayout({
 }: {
   layout: ConversationWorkspaceLayoutOptions;
   header: ReactNode;
+  overlay?: ReactNode;
   topbar?: "solid" | "clear" | undefined;
   children: ReactNode;
   belowConversation?: ReactNode;
@@ -46,6 +48,7 @@ export function ConversationWorkspaceLayout({
       ].filter(Boolean).join(" ")}
     >
       {header}
+      {overlay}
       <div className="codex-main-left-column">
         <div ref={scrollBodyRef} className="codex-main-scroll-body">{children}</div>
         {belowConversation}

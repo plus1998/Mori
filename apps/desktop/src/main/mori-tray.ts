@@ -77,9 +77,18 @@ export function shouldShowMoriTray(input: {
   );
 }
 
+export function moriTrayUnreadCount(state: MoriTrayStateLike | undefined): number {
+  if (!state) return 0;
+  return state.unreadThreadIds.length || state.unreadAssistantIds.length;
+}
+
 export function moriTrayIconVariant(state: MoriTrayStateLike | undefined): MoriTrayIconVariant {
-  if (!state) return "idle";
-  return state.unreadThreadIds.length > 0 || state.unreadAssistantIds.length > 0 ? "unread" : "idle";
+  return moriTrayUnreadCount(state) > 0 ? "unread" : "idle";
+}
+
+function moriTrayIconKey(variant: MoriTrayIconVariant, unreadCount: number): string {
+  if (variant === "idle" || unreadCount <= 0) return "idle";
+  return `unread:${Math.min(unreadCount, 10)}`;
 }
 
 /**
@@ -149,7 +158,7 @@ export interface MoriTrayLike {
 export interface MoriTrayDeps {
   platform: string;
   /** Opaque icon token produced by `loadIcon` (a NativeImage in production). */
-  loadIcon(variant: MoriTrayIconVariant): unknown;
+  loadIcon(variant: MoriTrayIconVariant, unreadCount: number): unknown;
   createTray(icon: unknown): MoriTrayLike;
   /** Build the right-click menu on demand. Never use Tray.setContextMenu on macOS: it intercepts left clicks (electron/electron#2830). */
   buildContextMenu(handlers: { showMain(): Promise<void>; quit(): void }): unknown;
@@ -175,7 +184,7 @@ export class MoriTrayController {
   /** Desired visibility while a window creation is in flight. */
   private showAfterCreation = false;
   private state: MoriTrayStateLike | undefined;
-  private iconVariant: MoriTrayIconVariant | undefined;
+  private iconKey: string | undefined;
   private lastTrayBounds: MoriTrayRect | undefined;
   private sheetOpen = false;
   private blurTimer: ReturnType<typeof setTimeout> | undefined;
@@ -203,21 +212,23 @@ export class MoriTrayController {
   setState(state: MoriTrayStateLike): void {
     if (this.closed) return;
     this.state = state;
+    const unreadCount = moriTrayUnreadCount(state);
     const variant = moriTrayIconVariant(state);
+    const nextIconKey = moriTrayIconKey(variant, unreadCount);
     if (!shouldShowMoriTray({ platform: this.deps.platform, state })) {
       if (this.tray && !this.tray.isDestroyed()) {
         this.tray.destroy();
       }
       this.tray = undefined;
-      this.iconVariant = undefined;
+      this.iconKey = undefined;
       this.hide();
       return;
     }
     if (!this.tray || this.tray.isDestroyed()) {
-      const icon = this.deps.loadIcon(variant);
+      const icon = this.deps.loadIcon(variant, unreadCount);
       const tray = this.deps.createTray(icon);
       this.tray = tray;
-      this.iconVariant = variant;
+      this.iconKey = nextIconKey;
       tray.setToolTip("Mori 助手");
       tray.on("click", () => {
         void this.toggle().catch(this.deps.reportError);
@@ -233,10 +244,19 @@ export class MoriTrayController {
       });
       return;
     }
-    if (variant !== this.iconVariant) {
-      this.iconVariant = variant;
-      this.tray.setImage(this.deps.loadIcon(variant));
+    if (nextIconKey !== this.iconKey) {
+      this.iconKey = nextIconKey;
+      this.tray.setImage(this.deps.loadIcon(variant, unreadCount));
     }
+  }
+
+  /** Re-render the current tray icon (e.g. when macOS switches between light and dark mode). */
+  refreshIcon(): void {
+    if (this.closed || !this.tray || this.tray.isDestroyed() || !this.state) return;
+    const unreadCount = moriTrayUnreadCount(this.state);
+    const variant = moriTrayIconVariant(this.state);
+    this.iconKey = moriTrayIconKey(variant, unreadCount);
+    this.tray.setImage(this.deps.loadIcon(variant, unreadCount));
   }
 
   get isTrayVisible(): boolean {

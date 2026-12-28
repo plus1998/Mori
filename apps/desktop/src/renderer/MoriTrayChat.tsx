@@ -25,7 +25,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type { MoriAssistantSnapshot } from "../shared/mori-assistant";
-import { petAvatar } from "../shared/mori-avatar";
+import { builtinMascotAvatar, petAvatar } from "../shared/mori-avatar";
 import type { MoriTrayState } from "../shared/mori-tray";
 import type { PromptImagePreview } from "../shared/prompt-image-metadata";
 import { ActivityFeedLayoutContext } from "./activity-feed-layout-context";
@@ -1126,9 +1126,9 @@ export function MoriTrayChat() {
               >
                 <span className="mori-tray-assistant-avatar">
                   {assistant.kind === "personal" ? (
-                    <MoriAvatar avatar={petAvatar(assistant.avatar)} size={36} />
+                    <MoriAvatar avatar={builtinMascotAvatar(assistant.avatar) ?? petAvatar(assistant.avatar)} size={36} />
                   ) : (
-                    <WorkPortrait name={assistant.name} avatar={assistant.avatar} size={36} />
+                    <WorkPortrait name={assistant.name} avatar={assistant.avatar} size={36} defaultToMascot />
                   )}
                   {unread ? <span className="mori-tray-unread-dot" aria-hidden /> : null}
                   {selected && pendingInput ? <span className="mori-tray-pending-dot" aria-hidden /> : null}

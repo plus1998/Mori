@@ -13,10 +13,16 @@ import {
   interpolateTrayHeight,
   MoriTrayController,
   moriTrayIconVariant,
+  moriTrayUnreadCount,
   shouldShowMoriTray,
   type MoriTrayDisplay,
   type MoriTrayRect,
 } from "../src/main/mori-tray";
+import {
+  MORI_TRAY_BADGE_RGB,
+  formatMoriTrayBadgeLabel,
+  renderMoriTrayIconRgba,
+} from "../src/main/mori-tray-icon";
 import type { MoriTrayState } from "../src/shared/mori-tray";
 
 const display: MoriTrayDisplay = { workArea: { x: 0, y: 25, width: 1440, height: 875 } };
@@ -109,7 +115,7 @@ function setup(overrides: Partial<ConstructorParameters<typeof MoriTrayControlle
 
 describe("tray template icons", () => {
   const packaging = path.resolve(import.meta.dir, "../packaging");
-  test("all four variants exist, are monochrome black, and unread adds a top-right dot", () => {
+  test("all four variants exist, are monochrome black, and unread adds a top-right numeric badge", () => {
     const load = (name: string) => decodePngToRgba(fs.readFileSync(path.join(packaging, name)));
     const idle = load("mori-tray@2x.png");
     const unread = load("mori-tray-unread@2x.png");
@@ -122,9 +128,43 @@ describe("tray template icons", () => {
       }
     }
     const alphaAt = (img: typeof idle, x: number, y: number) => img.data[(y * img.width + x) * 4 + 3]!;
-    expect(alphaAt(idle, 36, 7)).toBe(0);
-    expect(alphaAt(unread, 36, 7)).toBe(255);
-    expect(alphaAt(unread, 22, 30)).toBeGreaterThan(10); // stem
+    // Top-right badge ring area is empty on idle and filled on unread (cutout numeral sits in the center)
+    expect(alphaAt(idle, 39, 10)).toBe(0);
+    expect(alphaAt(unread, 39, 10)).toBe(255);
+    // Solid left sprout leaf is present on both idle and unread
+    expect(alphaAt(idle, 16, 12)).toBe(255);
+    expect(alphaAt(unread, 16, 12)).toBe(255);
+    // Fine Bud body outline is present along the lower-left quadrant
+    let bodyPixels = 0;
+    for (let y = 26; y < 42; y++) {
+      for (let x = 6; x < 24; x++) {
+        if (alphaAt(idle, x, y) > 128) bodyPixels++;
+      }
+    }
+    expect(bodyPixels).toBeGreaterThan(20);
+  });
+
+  test("dynamic unread icon renders mint-teal badge and white numeral for dark/light appearances", () => {
+    expect(formatMoriTrayBadgeLabel(0)).toBe("");
+    expect(formatMoriTrayBadgeLabel(1)).toBe("1");
+    expect(formatMoriTrayBadgeLabel(9)).toBe("9");
+    expect(formatMoriTrayBadgeLabel(10)).toBe("9+");
+
+    const darkOne = renderMoriTrayIconRgba({ size: 44, unreadCount: 1, appearance: "dark" });
+    const lightNinePlus = renderMoriTrayIconRgba({ size: 44, unreadCount: 12, appearance: "light" });
+    const pixelAt = (img: typeof darkOne, x: number, y: number) => {
+      const o = (y * img.width + x) * 4;
+      return [img.data[o]!, img.data[o + 1]!, img.data[o + 2]!, img.data[o + 3]!] as const;
+    };
+    // Mint-teal (#26CFA0) bubble fill near the right edge of the badge
+    const [mr, mg, mb, ma] = pixelAt(darkOne, 39, 10);
+    expect([mr, mg, mb, ma]).toEqual([...MORI_TRAY_BADGE_RGB, 255]);
+    // White numeral stroke in the center of the "1" badge
+    const [wr, wg, wb, wa] = pixelAt(darkOne, 34, 10);
+    expect([wr, wg, wb, wa]).toEqual([255, 255, 255, 255]);
+    // Wide 9+ pill badge is also mint-teal in light mode
+    const [lr, lg, lb, la] = pixelAt(lightNinePlus, 40, 10);
+    expect([lr, lg, lb, la]).toEqual([...MORI_TRAY_BADGE_RGB, 255]);
   });
 });
 
@@ -195,6 +235,9 @@ describe("shouldShowMoriTray / icon variant", () => {
     expect(moriTrayIconVariant(makeState())).toBe("idle");
     expect(moriTrayIconVariant(makeState({ unreadThreadIds: ["t1"] }))).toBe("unread");
     expect(moriTrayIconVariant(makeState({ unreadAssistantIds: ["personal"] }))).toBe("unread");
+    expect(moriTrayUnreadCount(makeState())).toBe(0);
+    expect(moriTrayUnreadCount(makeState({ unreadThreadIds: ["t1", "t2"] }))).toBe(2);
+    expect(moriTrayUnreadCount(makeState({ unreadAssistantIds: ["personal"] }))).toBe(1);
   });
 });
 
@@ -209,6 +252,28 @@ describe("MoriTrayController", () => {
     expect(trays[0]?.images).toEqual(["icon:idle", "icon:unread"]);
     controller.setState(makeState({ enabled: false }));
     expect(trays[0]?.destroyed).toBe(true);
+    controller.close();
+  });
+
+  test("refreshes icon when unread count changes, caps redraws at 9+, and supports theme refresh", () => {
+    let theme = "dark";
+    const { controller, trays } = setup({
+      loadIcon: (variant, unreadCount) => `${variant}:${unreadCount}:${theme}`,
+    });
+    controller.setState(makeState());
+    controller.setState(makeState({ unreadThreadIds: ["t1"] }));
+    controller.setState(makeState({ unreadThreadIds: ["t1", "t2"] }));
+    controller.setState(makeState({ unreadThreadIds: Array.from({ length: 10 }, (_, i) => `t${i}`) }));
+    controller.setState(makeState({ unreadThreadIds: Array.from({ length: 11 }, (_, i) => `t${i}`) }));
+    expect(trays[0]?.images).toEqual([
+      "idle:0:dark",
+      "unread:1:dark",
+      "unread:2:dark",
+      "unread:10:dark",
+    ]);
+    theme = "light";
+    controller.refreshIcon();
+    expect(trays[0]?.images.at(-1)).toBe("unread:11:light");
     controller.close();
   });
 

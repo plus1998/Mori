@@ -840,6 +840,7 @@ import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow, registerMoriAssistantWindow } from "./mori-assistant-windows";
 import { MoriTrayController, MORI_TRAY_COMPACT_HEIGHT, MORI_TRAY_WIDTH, assertMoriTrayExpandedArg, type MoriTrayIconVariant } from "./mori-tray";
+import { renderMoriTrayIconPng } from "./mori-tray-icon";
 import { installMoriTrayGlass } from "./mori-tray-glass";
 import { MORI_TRAY_CHANNELS, type MoriTrayState } from "../shared/mori-tray";
 import { MORI_ASSISTANT_CHANNELS, type MoriAssistantNotice, type MoriAssistantNoticeKind } from "../shared/mori-assistant";
@@ -1565,11 +1566,36 @@ function getMainWindow(): BrowserWindow | undefined {
   );
 }
 
-/** Load a monochrome macOS template icon (22px base + 44px @2x representation). */
-function loadMoriTrayIcon(variant: MoriTrayIconVariant): NativeImage {
-  const stem = variant === "unread" ? "mori-tray-unread" : "mori-tray";
-  const basePath = path.join(packagingDir, `${stem}.png`);
-  const retinaPath = path.join(packagingDir, `${stem}@2x.png`);
+const moriTrayUnreadIconCache = new Map<string, NativeImage>();
+
+/**
+ * Load the macOS menu-bar icon for Mori Bud (-10° fine outline + solid twin sprout).
+ * Idle uses a monochrome template image (auto-tinted by macOS); unread composites
+ * the mint-teal (#26CFA0) numeric bubble dynamically for the active system appearance.
+ */
+function loadMoriTrayIcon(variant: MoriTrayIconVariant, unreadCount = 0): NativeImage {
+  if (variant === "unread" && unreadCount > 0) {
+    const appearance = nativeTheme.shouldUseDarkColors ? "dark" : "light";
+    const capped = Math.min(Math.floor(unreadCount), 10);
+    const cacheKey = `${appearance}:${capped}`;
+    const cached = moriTrayUnreadIconCache.get(cacheKey);
+    if (cached) return cached;
+    const basePng = renderMoriTrayIconPng({ size: 22, unreadCount: capped, appearance });
+    const retinaPng = renderMoriTrayIconPng({ size: 44, unreadCount: capped, appearance });
+    const image = nativeImage.createFromBuffer(Buffer.from(basePng), { width: 22, height: 22, scaleFactor: 1 });
+    image.addRepresentation({
+      scaleFactor: 2,
+      width: 44,
+      height: 44,
+      buffer: Buffer.from(retinaPng),
+    });
+    image.setTemplateImage(false);
+    moriTrayUnreadIconCache.set(cacheKey, image);
+    return image;
+  }
+
+  const basePath = path.join(packagingDir, "mori-tray.png");
+  const retinaPath = path.join(packagingDir, "mori-tray@2x.png");
   const image = nativeImage.createFromPath(basePath);
   if (image.isEmpty()) throw new Error(`菜单栏图标不可用：${basePath}`);
   if (!existsSync(retinaPath)) throw new Error(`菜单栏 Retina 图标不可用：${retinaPath}`);
@@ -1692,6 +1718,9 @@ async function openTrayChatInMainWindow(assistantId: string): Promise<void> {
 function registerMoriTrayHandlers(): void {
   if (moriTrayHandlersRegistered) return;
   moriTrayHandlersRegistered = true;
+  nativeTheme.on("updated", () => {
+    moriTrayController?.refreshIcon();
+  });
   ipcMain.handle(MORI_TRAY_CHANNELS.hide, () => {
     moriTrayController?.hide();
   });

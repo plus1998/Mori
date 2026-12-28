@@ -4912,7 +4912,7 @@ function App() {
     }
   }, [imageGalleryOpen, imageGalleryQueue.length]);
   const workspacePanelResponsiveDefaultOpen = Boolean(
-    (moriOpen || activeThread) && shouldAutoOpenWorkspacePanel(activityWorkspaceLayoutMode),
+    !moriOpen && activeThread && shouldAutoOpenWorkspacePanel(activityWorkspaceLayoutMode),
   );
   const workspacePanelResolvedOpen = workspacePanelOpenByScope[browserScopeId] ?? workspacePanelResponsiveDefaultOpen;
   useLayoutEffect(() => {
@@ -17105,6 +17105,13 @@ function App() {
                 onActiveAssistantChange={setActiveMoriAssistantId}
                 layout={conversationWorkspaceLayout}
                 cardsTarget={moriCardsTarget}
+                cardsOpen={workspaceCardsPanelOpen}
+                onOpenCards={() =>
+                  setWorkspacePanelOpenByScope((current) => ({ ...current, [browserScopeId]: true }))
+                }
+                onCloseCards={() =>
+                  setWorkspacePanelOpenByScope((current) => ({ ...current, [browserScopeId]: false }))
+                }
                 browserFullscreen={taskPanelFullscreenOpen}
                 onBrowserEnabledChange={setMoriBrowserEnabled}
                 onWorkspaceChange={setMoriWorkspace}

@@ -1,9 +1,15 @@
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState } from "react";
 import { MORI_PET_ANIMATIONS, type MoriPetAnimation, type MoriPetList } from "../shared/mori-pet";
-import type { MoriAvatarSettings as AvatarSettings } from "../shared/mori-avatar";
+import {
+  BUILTIN_MASCOT_KEYS,
+  isBuiltinMascotKey,
+  type BuiltinMascotKey,
+  type MoriAvatarSettings as AvatarSettings,
+} from "../shared/mori-avatar";
 import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
 import { MoriAvatar } from "./MoriAvatar";
+import { BUILTIN_MASCOTS, MoriMascot } from "./MoriMascot";
 
 function poses(t: (key: string) => string): Record<MoriPetAnimation, string> {
   return {
@@ -26,8 +32,8 @@ export function MoriAvatarSettings({
   petList,
   onRefreshPets,
 }: {
-  value: AvatarSettings | null;
-  onChange(value: AvatarSettings | null): void;
+  value: AvatarSettings | BuiltinMascotKey | null;
+  onChange(value: AvatarSettings | BuiltinMascotKey | null): void;
   petList?: MoriPetList | undefined;
   onRefreshPets?: (() => Promise<void>) | undefined;
 }) {
@@ -70,15 +76,26 @@ export function MoriAvatarSettings({
     <div className="mori-avatar-settings">
       <p className="mori-settings-hint">{t("moriAvatar.intro")}</p>
       <div className="mori-avatar-options" role="group" aria-label={t("moriAvatar.chooseAssistantAvatar")}>
-        <button type="button" aria-pressed={!value} onClick={() => onChange(null)}>
-          <MoriAvatar size={48} />
-          <span>{t("moriAvatar.defaultMori")}</span>
-        </button>
+        {BUILTIN_MASCOT_KEYS.map((key) => {
+          const def = BUILTIN_MASCOTS[key];
+          const selected = value === key || (key === "builtin:bud" && !value);
+          return (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={selected}
+              onClick={() => onChange(key)}
+            >
+              <MoriMascot mascot={key} size={48} gazeTracking />
+              <span>{def.label}</span>
+            </button>
+          );
+        })}
         {list?.pets.map((pet) => (
           <button
             type="button"
             key={pet.key}
-            aria-pressed={value?.petKey === pet.key}
+            aria-pressed={typeof value === "object" && value?.petKey === pet.key}
             onClick={() => onChange(firstFrame(pet.key))}
           >
             <MoriAvatar avatar={firstFrame(pet.key)} size={48} />
@@ -94,7 +111,7 @@ export function MoriAvatarSettings({
           {t("moriAvatar.refreshList")}
         </SettingsButton>
       </div>
-      {value ? (
+      {value && !isBuiltinMascotKey(value) ? (
         <div className="mori-avatar-editor">
           <div className="mori-avatar-previews" aria-label={t("moriAvatar.avatarPreview")}>
             <MoriAvatar avatar={value} size={60} />
@@ -142,6 +159,7 @@ export function MoriAvatarSettings({
         </div>
       ) : null}
       {value &&
+      !isBuiltinMascotKey(value) &&
       list &&
       value.petKey !== "builtin:mori" &&
       !list.pets.some((pet) => pet.key === value.petKey) ? (

@@ -2,6 +2,7 @@ import { knowledgeLines } from "./operator-knowledge-service";
 import fs from "node:fs";
 import { formatFeishuFollowUpFailureNotice, requestsNoFeishuReply } from "./mori-feishu-reply";
 import { readFeishuRooms } from "./feishu-rooms";
+import { pickNextBuiltinMascot } from "../shared/mori-avatar";
 import { parseAssistantSettings } from "./mori-assistant-store";
 import { WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
 import {
@@ -1244,7 +1245,15 @@ export class MoriAssistantManager {
     const description = input.description?.trim() ?? template.description;
     const instructions = input.instructions?.trim() || template.instructions;
 
-    const { avatar } = parseAssistantSettings({ avatar: input.avatar ?? null, instructions });
+    const resolvedAvatar =
+      input.avatar ??
+      pickNextBuiltinMascot(
+        this.listSummaries().map((item) => ({
+          kind: item.kind,
+          avatar: item.avatar ?? null,
+        })),
+      );
+    const { avatar } = parseAssistantSettings({ avatar: resolvedAvatar, instructions });
     const record = this.registry.createWorkAssistant({
       name: input.name,
       roleTitle,

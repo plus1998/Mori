@@ -7,14 +7,97 @@ export interface MoriAvatarSettings {
   zoom: number;
 }
 
+export const FOREST_MASCOT_KEYS = [
+  "builtin:bud",
+  "builtin:shroom",
+  "builtin:chestnut",
+  "builtin:bamboo",
+  "builtin:clover",
+] as const;
+
+export const OCEAN_MASCOT_KEYS = [
+  "builtin:shell",
+  "builtin:jelly",
+  "builtin:star",
+  "builtin:whale",
+  "builtin:ray",
+] as const;
+
+export const BUILTIN_MASCOT_KEYS = [
+  ...FOREST_MASCOT_KEYS,
+  ...OCEAN_MASCOT_KEYS,
+] as const;
+
+export type BuiltinMascotKey = (typeof BUILTIN_MASCOT_KEYS)[number];
+const BUILTIN_MASCOT_KEY_SET: ReadonlySet<string> = new Set(BUILTIN_MASCOT_KEYS);
+
 /** Work assistants store a small, local square thumbnail, never a path or the original file. */
 export const WORK_AVATAR_SIZE = 128;
 export const WORK_AVATAR_PREFIX = "data:image/png;base64,";
 export type WorkAvatarImage = `${typeof WORK_AVATAR_PREFIX}${string}`;
-export type AssistantPortrait = MoriAvatarSettings | WorkAvatarImage;
+export type AssistantPortrait = MoriAvatarSettings | BuiltinMascotKey | WorkAvatarImage;
+
+export function isBuiltinMascotKey(value: unknown): value is BuiltinMascotKey {
+  return typeof value === "string" && BUILTIN_MASCOT_KEY_SET.has(value);
+}
+
+export function builtinMascotAvatar(avatar?: AssistantPortrait | null): BuiltinMascotKey | null {
+  return isBuiltinMascotKey(avatar) ? avatar : null;
+}
 
 export function petAvatar(avatar?: AssistantPortrait | null): MoriAvatarSettings | null {
   return typeof avatar === "string" ? null : avatar ?? null;
+}
+
+export const WORK_MASCOT_PICK_ORDER: readonly BuiltinMascotKey[] = [
+  "builtin:shell",
+  "builtin:shroom",
+  "builtin:whale",
+  "builtin:chestnut",
+  "builtin:jelly",
+  "builtin:clover",
+  "builtin:star",
+  "builtin:bamboo",
+  "builtin:ray",
+  "builtin:bud",
+];
+
+export function defaultBuiltinMascotForAssistant(kind: "personal" | "work"): BuiltinMascotKey {
+  return kind === "personal" ? "builtin:bud" : "builtin:shell";
+}
+
+/**
+ * Pick the next distinct built-in mascot for a newly created assistant.
+ * Existing assistants with `avatar == null` count as using their kind's default mascot
+ * (personal -> Bud, work -> Shell). When all 10 mascots are in use, picks the least-used one.
+ */
+export function pickNextBuiltinMascot(
+  existing: Iterable<{ kind: "personal" | "work"; avatar?: AssistantPortrait | null | undefined }>,
+  order: readonly BuiltinMascotKey[] = WORK_MASCOT_PICK_ORDER,
+): BuiltinMascotKey {
+  const counts = new Map<BuiltinMascotKey, number>();
+  for (const key of order) counts.set(key, 0);
+  for (const item of existing) {
+    const effective = isBuiltinMascotKey(item.avatar)
+      ? item.avatar
+      : item.avatar == null
+        ? defaultBuiltinMascotForAssistant(item.kind)
+        : null;
+    if (effective && counts.has(effective)) {
+      counts.set(effective, (counts.get(effective) ?? 0) + 1);
+    }
+  }
+  let bestKey = order[0] ?? "builtin:shell";
+  let bestCount = Number.POSITIVE_INFINITY;
+  for (const key of order) {
+    const count = counts.get(key) ?? 0;
+    if (count < bestCount) {
+      bestCount = count;
+      bestKey = key;
+      if (count === 0) break;
+    }
+  }
+  return bestKey;
 }
 
 /** Measure only the chosen cell: other poses must not shrink a portrait. */

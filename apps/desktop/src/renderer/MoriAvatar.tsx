@@ -1,8 +1,14 @@
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { moriAvatarCrop, type MoriAvatarSettings } from "../shared/mori-avatar";
+import {
+  isBuiltinMascotKey,
+  moriAvatarCrop,
+  type BuiltinMascotKey,
+  type MoriAvatarSettings,
+} from "../shared/mori-avatar";
 import { MORI_PET_CELL_HEIGHT, MORI_PET_CELL_WIDTH } from "../shared/mori-pet";
 import { MoriIcon, type MoriIconMood } from "./MoriIcon";
+import { MoriMascot } from "./MoriMascot";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { getMoriAvatarSnapshot, subscribeMoriAvatar } from "./mori-avatar-store";
 import "./mori-avatar.css";
@@ -44,19 +50,28 @@ function loadAtlas(key: string) {
   return pending;
 }
 
-export function MoriAvatar({ avatar, size = 34, mood = "idle", animated = false, fallback }: {
+export function MoriAvatar({
+  avatar,
+  size = 34,
+  mood = "idle",
+  animated = false,
+  gazeTracking = false,
+  fallback,
+}: {
   fallback?: ReactNode;
-  avatar?: MoriAvatarSettings | null | undefined;
+  avatar?: MoriAvatarSettings | BuiltinMascotKey | null | undefined;
   size?: number;
   mood?: MoriIconMood;
   animated?: boolean;
+  gazeTracking?: boolean;
 }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<{ key: string; image?: string; error?: string }>();
-  const petKey = avatar?.petKey;
-  const animation = avatar?.animation ?? "idle";
-  const frame = avatar?.frame ?? 0;
-  const zoom = avatar?.zoom ?? 1;
+  const petSettings = avatar && typeof avatar === "object" ? avatar : null;
+  const petKey = petSettings?.petKey;
+  const animation = petSettings?.animation ?? "idle";
+  const frame = petSettings?.frame ?? 0;
+  const zoom = petSettings?.zoom ?? 1;
   const key = JSON.stringify([petKey, animation, frame, zoom]);
   useEffect(() => {
     if (!petKey) return;
@@ -77,7 +92,24 @@ export function MoriAvatar({ avatar, size = 34, mood = "idle", animated = false,
     });
     return () => { active = false; };
   }, [petKey, animation, frame, zoom, key]);
-  if (!avatar) return <MoriIcon size={size} mood={mood} animated={animated} />;
+  if (isBuiltinMascotKey(avatar)) {
+    return (
+      <MoriMascot
+        mascot={avatar}
+        size={size}
+        mood={mood}
+        animated={animated}
+        gazeTracking={gazeTracking}
+      />
+    );
+  }
+  if (!avatar) {
+    return gazeTracking ? (
+      <MoriMascot mascot="builtin:bud" size={size} mood={mood} animated={animated} gazeTracking />
+    ) : (
+      <MoriIcon size={size} mood={mood} animated={animated} />
+    );
+  }
   const current = result?.key === key ? result : undefined;
   if (current?.error && fallback) return fallback;
   return (

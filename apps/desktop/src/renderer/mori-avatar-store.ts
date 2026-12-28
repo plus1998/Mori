@@ -1,6 +1,8 @@
-import { petAvatar, type MoriAvatarSettings } from "../shared/mori-avatar";
+import { builtinMascotAvatar, petAvatar, type BuiltinMascotKey, type MoriAvatarSettings } from "../shared/mori-avatar";
 
-let snapshot: { avatar: MoriAvatarSettings | null; error: string } = { avatar: null, error: "" };
+export type NavMoriAvatar = MoriAvatarSettings | BuiltinMascotKey | null;
+
+let snapshot: { avatar: NavMoriAvatar; error: string } = { avatar: null, error: "" };
 const listeners = new Set<() => void>();
 let disconnect: (() => void) | undefined;
 let loading = false;
@@ -22,7 +24,7 @@ async function refresh() {
       requested = false;
       if (!window.eco) throw new Error("桌面连接尚未就绪。");
       const next = await window.eco.moriAssistantSnapshot();
-      publish({ avatar: petAvatar(next.settings.avatar), error: "" });
+      publish({ avatar: builtinMascotAvatar(next.settings.avatar) ?? petAvatar(next.settings.avatar), error: "" });
     } while (requested && listeners.size);
   } catch (error) {
     publish({ ...snapshot, error: error instanceof Error ? error.message : String(error) });

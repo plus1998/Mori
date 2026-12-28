@@ -16,7 +16,7 @@ import {
   type MoriAssistantState,
 } from "../shared/mori-assistant";
 import { normalizeGroupPeerCollaborationSettings } from "../shared/mori-assistants";
-import { WORK_AVATAR_PREFIX, WORK_AVATAR_SIZE } from "../shared/mori-avatar";
+import { isBuiltinMascotKey, WORK_AVATAR_PREFIX, WORK_AVATAR_SIZE } from "../shared/mori-avatar";
 import { detectSupportedImageMimeType, readImageDimensions } from "./image-view-reader";
 import { MORI_PET_ANIMATIONS } from "../shared/mori-pet";
 import { DEFAULT_MORI_PET_ACTIONS } from "../shared/mori-pet-actions";
@@ -144,17 +144,21 @@ export function parseAssistantSettings(
   if (result.petKey && !/^(codex|codex-home|mori):[^/\\]+$/.test(result.petKey))
     throw new Error("宠物标识无效。");
   if (typeof result.avatar === "string") {
-    // Only the fixed-size canvas PNG produced by the work avatar picker is allowed over IPC.
-    if (result.avatar.length > 100_000 || !result.avatar.startsWith(WORK_AVATAR_PREFIX))
-      throw new Error("助手头像设置无效。");
-    const encoded = result.avatar.slice(WORK_AVATAR_PREFIX.length);
-    const bytes = Buffer.from(encoded, "base64");
-    const dimensions = readImageDimensions(bytes, "image/png");
-    if (encoded !== bytes.toString("base64") || detectSupportedImageMimeType(bytes) !== "image/png" ||
-      dimensions?.width !== WORK_AVATAR_SIZE || dimensions.height !== WORK_AVATAR_SIZE ||
-      bytes.toString("ascii", 12, 16) !== "IHDR" || !bytes.includes("IDAT") ||
-      !bytes.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex")))
-      throw new Error("助手头像设置无效。");
+    if (isBuiltinMascotKey(result.avatar)) {
+      // Built-in gaze-tracking mascot ("builtin:bud" | "builtin:acorn")
+    } else {
+      // Only the fixed-size canvas PNG produced by the work avatar picker is allowed over IPC.
+      if (result.avatar.length > 100_000 || !result.avatar.startsWith(WORK_AVATAR_PREFIX))
+        throw new Error("助手头像设置无效。");
+      const encoded = result.avatar.slice(WORK_AVATAR_PREFIX.length);
+      const bytes = Buffer.from(encoded, "base64");
+      const dimensions = readImageDimensions(bytes, "image/png");
+      if (encoded !== bytes.toString("base64") || detectSupportedImageMimeType(bytes) !== "image/png" ||
+        dimensions?.width !== WORK_AVATAR_SIZE || dimensions.height !== WORK_AVATAR_SIZE ||
+        bytes.toString("ascii", 12, 16) !== "IHDR" || !bytes.includes("IDAT") ||
+        !bytes.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex")))
+        throw new Error("助手头像设置无效。");
+    }
   } else if (result.avatar !== null) {
     const avatar = result.avatar;
     if (!avatar || typeof avatar !== "object" || Array.isArray(avatar) ||

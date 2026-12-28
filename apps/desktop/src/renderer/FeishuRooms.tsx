@@ -29,28 +29,13 @@ function day(iso: string) {
   return new Date(iso).toLocaleDateString("zh-CN", { month: "long", day: "numeric", year: "numeric" });
 }
 
-export function FeishuRooms({
-  id,
-  profiles,
-  onSetup,
-  onChat,
-}: {
-  id: string;
-  profiles: AssistantProfileSummary[];
-  onSetup(): void;
-  onChat(id: string): void;
-}) {
+function useFeishuRoomsData(id: string, requested?: string) {
   const [view, setView] = useState<FeishuRoomView>();
-  const [requested, choose] = useState<string>();
-  const [query, search] = useState("");
-  const [focused, focus] = useState(false);
-  const [filter, filterBy] = useState("");
   const [error, setError] = useState("");
   const [syncing, sync] = useState(false);
   const [revision, bump] = useState(0);
-  const scroll = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
   const currentId = useRef<string | undefined>(undefined);
+
   useEffect(() => {
     const api = window.eco;
     if (!api) {
@@ -65,7 +50,6 @@ export function FeishuRooms({
       try {
         const next = await api.moriFeishuRooms(id, requested ?? currentId.current);
         if (!disposed && seq === sequence) {
-          if (currentId.current !== next.selectedId) filterBy("");
           currentId.current = next.selectedId;
           setView(next);
           setError("");
@@ -91,6 +75,140 @@ export function FeishuRooms({
       window.clearTimeout(timer);
     };
   }, [id, requested, revision]);
+
+  async function refresh() {
+    sync(true);
+    try {
+      if (view?.connected && window.eco) await window.eco.moriOperatorListChats({}, id);
+      bump((v) => v + 1);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      sync(false);
+    }
+  }
+
+  return { view, error, syncing, refresh };
+}
+
+export function FeishuRoomsSidebarList({
+  id,
+  selectedChatId,
+  onSelectChatId,
+  onSetup,
+}: {
+  id: string;
+  selectedChatId?: string | undefined;
+  onSelectChatId(chatId: string): void;
+  onSetup(): void;
+}) {
+  const { view, error, syncing, refresh } = useFeishuRoomsData(id, selectedChatId);
+  const [query, search] = useState("");
+  const activeChatId = selectedChatId ?? view?.selectedId;
+  const groups =
+    view?.groups.filter((g) =>
+      (g.name + " " + g.preview).toLowerCase().includes(query.trim().toLowerCase()),
+    ) ?? [];
+
+  return (
+    <div className="feishu-rooms-sidebar">
+      <header className="feishu-rooms-sidebar-head">
+        <strong>{moriOperatorUiText("飞书群聊")}</strong>
+        <small>{groups.length}</small>
+        <button
+          type="button"
+          title={view?.connected ? "同步飞书群列表" : "刷新本地记录"}
+          onClick={() => void refresh()}
+          disabled={syncing}
+        >
+          <RefreshCw size={13} className={syncing ? "spinning" : ""} />
+        </button>
+        <button type="button" title={moriOperatorUiText("飞书设置")} onClick={onSetup}>
+          <Settings2 size={14} />
+        </button>
+      </header>
+      <label className="feishu-rooms-sidebar-search">
+        <Search size={13} />
+        <input
+          value={query}
+          onChange={(e) => search(e.target.value)}
+          placeholder={moriOperatorUiText("搜索群名或最近消息")}
+        />
+      </label>
+      <div className="room-list feishu-rooms-sidebar-list">
+        {groups.map((group) => (
+          <button
+            type="button"
+            key={group.chatId}
+            aria-current={group.chatId === activeChatId ? "page" : undefined}
+            onClick={() => onSelectChatId(group.chatId)}
+          >
+            <WorkPortrait name={group.name} size={32} />
+            <span>
+              <strong>{group.name}</strong>
+              <small title={group.preview}>
+                {group.previewOwner && <OwnerBadge />}
+                {group.preview || "暂无本地消息"}
+              </small>
+            </span>
+            {group.at && (
+              <time>
+                {day(group.at) === day(new Date().toISOString())
+                  ? clock(group.at)
+                  : new Date(group.at).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })}
+              </time>
+            )}
+          </button>
+        ))}
+        {!groups.length && view && (
+          <p className="mori-sidebar-empty">{query ? "没有匹配的群聊" : "暂无已接入的群聊"}</p>
+        )}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      <footer className="feishu-rooms-sidebar-foot">
+        <span className={view?.connected ? "online" : ""} />
+        {view?.connected ? "飞书已连接" : "飞书未连接"} {moriOperatorUiText("· 仅本地收发记录")}
+      </footer>
+    </div>
+  );
+}
+
+export function FeishuRooms({
+  id,
+  profiles,
+  onSetup,
+  onChat,
+  hideSidebar = false,
+  selectedChatId,
+  onSelectChatId,
+}: {
+  id: string;
+  profiles: AssistantProfileSummary[];
+  onSetup(): void;
+  onChat(id: string): void;
+  hideSidebar?: boolean;
+  selectedChatId?: string | undefined;
+  onSelectChatId?: (chatId: string) => void;
+}) {
+  const [localRequested, chooseLocal] = useState<string>();
+  const requested = selectedChatId ?? localRequested;
+  const choose = (chatId: string) => {
+    chooseLocal(chatId);
+    onSelectChatId?.(chatId);
+  };
+  const { view, error, syncing, refresh } = useFeishuRoomsData(id, requested);
+  const [query, search] = useState("");
+  const [focused, focus] = useState(false);
+  const [filter, filterBy] = useState("");
+  const scroll = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const prevSelectedId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (prevSelectedId.current !== view?.selectedId) {
+      prevSelectedId.current = view?.selectedId;
+      filterBy("");
+    }
+  }, [view?.selectedId]);
 
   const room = view?.groups.find((group) => group.chatId === view.selectedId);
   const people = new Map(profiles.filter((p) => p.kind === "work").map((p) => [p.id, p]));
@@ -123,20 +241,10 @@ export function FeishuRooms({
   useLayoutEffect(() => {
     if (scroll.current && pinned.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [view]);
-  async function refresh() {
-    sync(true);
-    try {
-      if (view?.connected && window.eco) await window.eco.moriOperatorListChats({}, id);
-      bump((v) => v + 1);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      sync(false);
-    }
-  }
 
   return (
-    <div className={"feishu-rooms" + (focused ? " is-focused" : "")}>
+    <div className={"feishu-rooms" + (focused ? " is-focused" : "") + (hideSidebar ? " is-chat-only" : "")}>
+      {!hideSidebar ? (
       <aside>
         <header>
           <strong>{moriOperatorUiText("飞书群聊")}</strong>
@@ -193,6 +301,7 @@ export function FeishuRooms({
           {view?.connected ? "飞书已连接" : "飞书未连接"} {moriOperatorUiText("· 仅本地收发记录")}
         </footer>
       </aside>
+      ) : null}
       <section>
         {room && (
           <header>
