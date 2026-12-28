@@ -23984,13 +23984,7 @@ a.run-log-web-search-detail-result-url:focus-visible {
   gap: 10px;
   margin: 5px 0 2px;
   padding: 0 4px 0 0;
-  border-radius: 8px;
   color: var(--popover-text, var(--text-primary));
-  background: color-mix(in srgb, currentColor 7%, transparent);
-}
-
-.composer-skills-group-header:hover {
-  background: color-mix(in srgb, currentColor 11%, transparent);
 }
 
 .composer-skills-group-disclosure {
@@ -24000,17 +23994,31 @@ a.run-log-web-search-detail-result-url:focus-visible {
   min-width: 0;
   min-height: 34px;
   gap: 6px;
-  padding: 0 0 0 7px;
+  padding: 0 0 0 2px;
   border: 0;
-  border-radius: inherit;
   background: transparent;
   color: inherit;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
 }
 
+.composer-skills-group-disclosure::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  margin: 0 4px;
+  background: currentColor;
+  opacity: 0.12;
+}
+
+.composer-skills-group-disclosure:hover span[title] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .composer-skills-group-disclosure svg {
+  color: var(--popover-muted, var(--text-muted));
   flex: none;
 }
 
@@ -24026,10 +24034,8 @@ a.run-log-web-search-detail-result-url:focus-visible {
 
 .composer-skills-group-count {
   flex: none;
-  margin-left: auto;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, currentColor 8%, transparent);
+  order: 1;
+  color: var(--popover-muted, var(--text-muted));
   font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
