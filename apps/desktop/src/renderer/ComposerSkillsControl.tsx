@@ -1,6 +1,6 @@
 import { groupSkillsByPrefix } from "./mori-skills-groups";
 import { Switch } from "./components/Switch";
-import { Sparkles } from "lucide-react";
+import { ChevronRight, Sparkles } from "lucide-react";
 import { Fragment, type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -40,6 +40,15 @@ function ComposerSkillsRows({
   onToggleSkills,
 }: ComposerSkillsRowsProps) {
   const { t } = useTranslation();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  function toggleGroup(id: string) {
+    setCollapsed(current => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
   return (
     <>
       {(["project", "user"] as const).map((source) => {
@@ -54,6 +63,8 @@ function ComposerSkillsRows({
             </h3>
             <div className="composer-agents-list">
               {groups.map(({ prefix, items }) => {
+                const groupId = `${source}:${prefix}`;
+                const expanded = !hasGroups || !collapsed.has(groupId);
                 const label = prefix || t("moriUi.moriAssistant.skillsOther");
                 const count = items.filter(skill => enabledSettings[skill.settingsKey ?? skill.skillFilePath]).length;
                 const checked = count === items.length;
@@ -62,8 +73,16 @@ function ComposerSkillsRows({
                   <Fragment key={prefix}>
                     {hasGroups && (
                       <div className="composer-skills-group-header">
-                        <span title={label}>{label}</span>
-                        <span>{count}/{items.length}</span>
+                        <button
+                          type="button"
+                          className="composer-skills-group-disclosure"
+                          aria-expanded={expanded}
+                          onClick={() => toggleGroup(groupId)}
+                        >
+                          <ChevronRight size={15} strokeWidth={2.4} aria-hidden />
+                          <span title={label}>{label}</span>
+                          <span className="composer-skills-group-count">{count}/{items.length}</span>
+                        </button>
                         <Switch
                           size="sm"
                           checked={checked}
@@ -74,7 +93,7 @@ function ComposerSkillsRows({
                         />
                       </div>
                     )}
-                    {items.map((skill) => {
+                    {expanded && items.map((skill) => {
                       const key = skill.settingsKey ?? skill.skillFilePath;
                       const enabled = enabledSettings[key] ?? false;
                       return (

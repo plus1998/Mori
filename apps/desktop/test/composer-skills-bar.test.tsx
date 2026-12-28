@@ -64,6 +64,8 @@ test("composer groups shared prefixes within each scope and shows partial select
   const [project, user] = partial.split("</section>");
   expect(project).not.toContain("composer-skills-group-header");
   expect(user?.match(/composer-skills-group-header/g)).toHaveLength(2);
+  expect(user?.match(/aria-expanded="true"/g)).toHaveLength(2);
+  expect(user).toMatch(/<button[^>]*composer-skills-group-disclosure[^>]*>.*?title="mori".*?<\/button><button[^>]*role="switch"/);
   expect(user).toContain('title="mori"');
   expect(user).toContain(">1/2<");
   expect(user).toContain(">0/1<");
