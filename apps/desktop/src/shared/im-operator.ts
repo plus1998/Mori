@@ -350,6 +350,8 @@ export const DEFAULT_FEISHU_CHANNEL_CONFIG: FeishuChannelConfig = {
 };
 
 export type InboundEventIngestStatus =
+  | "received"
+  | "ignored_duplicate"
   | "accepted"
   | "ignored_chat_not_allowed"
   | "ignored_dm_not_allowed"
@@ -497,12 +499,15 @@ export interface DispatchJobRecord {
 }
 
 export type OutboxOpType = "reaction" | "send_message" | "send_card" | "patch_card";
-export type OutboxStatus = "pending" | "sending" | "sent" | "failed";
+export type OutboxStatus = "pending" | "sending" | "sent" | "failed" | "unknown";
 
 export interface OutboxRecord {
   id: string;
   channelId: string;
   coalesceKey?: string;
+  intentKey?: string;
+  messageId?: string;
+  firstAttemptAt?: string;
   opType: OutboxOpType;
   payload: Record<string, unknown>;
   status: OutboxStatus;

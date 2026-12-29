@@ -1545,7 +1545,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         const senderTenantKey = typeof sender?.tenant_key === "string" ? sender.tenant_key : undefined;
         const rawSenderType = typeof sender?.sender_type === "string" ? sender.sender_type : "";
         const senderType: NormalizedInboundMessage["senderType"] =
-          rawSenderType === "user" ? "user" : rawSenderType === "app" ? "app" : "unknown";
+          rawSenderType === "user" ? "user" : rawSenderType === "app" || rawSenderType === "bot" ? "app" : "unknown";
 
         const normalized: NormalizedInboundMessage = {
           channelId: this.id,
@@ -1576,6 +1576,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             messageType,
             inThread,
             senderType,
+            senderTypeRaw: rawSenderType,
             ...(chatType === "group" && groupDisplayText !== cleanedText ? { groupDisplayText } : {}),
             ...(threadId ? { threadId } : {}),
             ...(rootId ? { rootId } : {}),
@@ -1584,10 +1585,22 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           },
         };
 
-        // Fire-and-forget so Feishu WSClient ACKs immediately (< 3s limit).
-        void handlers.onMessage(normalized).catch((error) => {
-          this.config.onDiagLog?.("error", `onMessage handler failed: ${formatFeishuApiError(error, [this.config.appSecret])}`);
-        });
+        // The registry callback resolves after durable acceptance, not model work.
+        // Propagate storage failure to the SDK instead of ACKing a lost message.
+        await handlers.onMessage(normalized);
+      },
+
+      "im.message.recalled_v1": async (raw: Record<string, unknown>) => {
+        // SDK only supplies events for subscriptions actually granted by Feishu.
+        const messageId = typeof raw.message_id === "string" ? raw.message_id : "";
+        const chatId = typeof raw.chat_id === "string" ? raw.chat_id : "";
+        if (!messageId || !chatId || !handlers.onRecall) return;
+        const type = String(raw.recall_type ?? "");
+        const recallType = type === "message_owner" || type === "group_owner" ||
+          type === "group_manager" || type === "enterprise_manager" ? type : "unknown";
+        const ms = Number(raw.recall_time);
+        await handlers.onRecall({ channelId: this.id, platform: "feishu", platformMessageId: messageId,
+          chatId, occurredAt: Number.isFinite(ms) && ms>0 ? new Date(ms).toISOString() : new Date().toISOString(), recallType });
       },
 
       "card.action.trigger": async (raw: Record<string, unknown>) => {

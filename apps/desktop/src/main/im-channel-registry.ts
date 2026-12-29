@@ -11,6 +11,7 @@ import type {
   MemberSyncResult,
   NormalizedCardAction,
   NormalizedInboundMessage,
+  NormalizedInboundRecall,
   OutboundCardSpec,
   OutboundFileSource,
   OutboundImageSource,
@@ -55,6 +56,7 @@ export interface OutboundAuditEvent {
 
 export interface IMChannelRegistryCallbacks {
   onMessage(message: NormalizedInboundMessage): Promise<void>;
+  onRecall?(recall: NormalizedInboundRecall): Promise<void>;
   onCardAction(action: NormalizedCardAction): Promise<CardActionResponse>;
   onStatusChanged(status: ChannelRuntimeStatus): void;
   onOutboundAudit?(event: OutboundAuditEvent): void;
@@ -103,6 +105,7 @@ export class IMChannelRegistry {
     if (this.started.has(channelId)) return;
     const handlers: IMChannelHandlers = {
       onMessage: (message) => this.callbacks.onMessage(message),
+      ...(this.callbacks.onRecall ? { onRecall: (recall) => this.callbacks.onRecall!(recall) } : {}),
       onCardAction: (action) => this.callbacks.onCardAction(action),
       onStatusChanged: (status) => this.callbacks.onStatusChanged(status),
     };

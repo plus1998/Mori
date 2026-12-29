@@ -1,0 +1,221 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+
+/** A receipt is an immutable command identity, not a physical runtime turn.
+ * Message contents continue to live at sourceRef (IM event or ConversationV2).
+ */
+export type InboxState = "pending" | "claimed" | "accepted" | "consumed" | "unknown" | "cancelled" | "rejected";
+export type InboxIdentity = {
+  platform: string;
+  channelId: string;
+  tenantKey?: string;
+  targetId: string;
+  sourceId: string;
+};
+export type InboxAcceptInput = InboxIdentity & {
+  scopeId: string;
+  principalId: string;
+  sourceRef: string;
+  priority?: number;
+  receivedAt?: number;
+  contentVersion?: number;
+  disposition?: "pending" | "rejected";
+};
+export interface InboxReceipt {
+  key: string;
+  identity: InboxIdentity;
+  scopeId: string;
+  principalId: string;
+  sourceRef: string;
+  contentVersion: number;
+  priority: number;
+  state: InboxState;
+  receivedAt: number;
+  updatedAt: number;
+  attemptId?: string;
+  attemptCount: number;
+  generation?: number;
+  turnId?: string;
+  reason?: string;
+  receipt?: string;
+  recalledAt?: number;
+}
+
+type Row = Record<string, string | number | null>;
+
+function requireField(value: string, name: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`Inbox requires ${name}`);
+  return value;
+}
+export function inboxKey(identity: InboxIdentity): string {
+  return createHash("sha256").update(JSON.stringify([
+    requireField(identity.platform, "platform"), identity.tenantKey ?? "",
+    requireField(identity.channelId, "channelId"),
+    requireField(identity.targetId, "targetId"),
+    requireField(identity.sourceId, "sourceId"),
+  ])).digest("hex");
+}
+function map(row: Row): InboxReceipt {
+  const opt = (key: string): string | undefined => row[key] === null ? undefined : String(row[key]);
+  return {
+    key: String(row.inbox_key),
+    identity: { platform: String(row.platform), channelId: String(row.channel_id), targetId: String(row.target_id),
+      sourceId: String(row.source_id), ...(row.tenant_key ? { tenantKey: String(row.tenant_key) } : {}) },
+    scopeId: String(row.scope_id), principalId: String(row.principal_id), sourceRef: String(row.source_ref),
+    contentVersion: Number(row.content_version), priority: Number(row.priority), state: String(row.state) as InboxState,
+    receivedAt: Number(row.received_at), updatedAt: Number(row.updated_at), attemptCount: Number(row.attempt_count),
+    ...(row.attempt_id ? { attemptId: opt("attempt_id")! } : {}),
+    ...(row.generation !== null ? { generation: Number(row.generation) } : {}),
+    ...(row.turn_id ? { turnId: opt("turn_id")! } : {}),
+    ...(row.reason ? { reason: opt("reason")! } : {}),
+    ...(row.receipt ? { receipt: opt("receipt")! } : {}),
+    ...(row.recalled_at !== null ? { recalledAt: Number(row.recalled_at) } : {}),
+  };
+}
+
+/** Persistent consumption ledger in the assistant's OperatorStore DB.
+ * CAS fencing is tied to attemptId. A crash during uncertain delivery must not
+ * auto-repeat a command. Pending (not attempted) and explicitly rejected
+ * transport attempts may re-enter the same command safely.
+ */
+export class MoriAssistantInbox {
+  constructor(private readonly db: DatabaseSync, private readonly now = Date.now) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS assistant_inbox (
+        inbox_key TEXT PRIMARY KEY, platform TEXT NOT NULL, tenant_key TEXT NOT NULL,
+        channel_id TEXT NOT NULL, target_id TEXT NOT NULL, source_id TEXT NOT NULL,
+        scope_id TEXT NOT NULL, principal_id TEXT NOT NULL, source_ref TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 3,
+        content_version INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL, received_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        attempt_id TEXT, attempt_count INTEGER NOT NULL DEFAULT 0, generation INTEGER,
+        turn_id TEXT, reason TEXT, receipt TEXT, recalled_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_assistant_inbox_scope ON assistant_inbox(state,scope_id,received_at);
+      CREATE INDEX IF NOT EXISTS idx_assistant_inbox_source ON assistant_inbox(platform,channel_id,source_id,target_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_assistant_inbox_source_ref ON assistant_inbox(source_ref);
+      CREATE TABLE IF NOT EXISTS assistant_inbox_retractions (
+        platform TEXT NOT NULL, channel_id TEXT NOT NULL, target_id TEXT NOT NULL, source_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY(platform,channel_id,target_id,source_id)
+      );
+      CREATE TABLE IF NOT EXISTS assistant_inbox_attempts (
+        inbox_key TEXT NOT NULL, attempt_id TEXT PRIMARY KEY, content_version INTEGER NOT NULL,
+        generation INTEGER, turn_id TEXT, started_at INTEGER NOT NULL, finished_at INTEGER,
+        state TEXT NOT NULL, receipt TEXT, reason TEXT
+      );
+    `);
+  }
+  get(key: string): InboxReceipt | undefined {
+    const row = this.db.prepare("SELECT * FROM assistant_inbox WHERE inbox_key=?").get(key) as Row | undefined;
+    return row && map(row);
+  }
+  getBySourceRef(sourceRef: string): InboxReceipt | undefined {
+    const row = this.db.prepare("SELECT * FROM assistant_inbox WHERE source_ref=?").get(sourceRef) as Row | undefined;
+    return row && map(row);
+  }
+  accept(input: InboxAcceptInput): { inserted: boolean; record: InboxReceipt } {
+    const key = inboxKey(input);
+    const existing = this.get(key);
+    if (existing) {
+      // Transport retries may have different event references, not different author or scope.
+      if (existing.principalId !== input.principalId || existing.scopeId !== input.scopeId)
+        throw new Error("同一收件身份的请求人/范围不一致，拒绝重复执行。");
+      return { inserted: false, record: existing };
+    }
+    const now = this.now();
+    const recalled = this.db.prepare(
+      "SELECT received_at FROM assistant_inbox_retractions WHERE platform=? AND channel_id=? AND target_id=? AND source_id=?"
+    ).get(input.platform,input.channelId,input.targetId,input.sourceId) as {received_at:number}|undefined;
+    const state = recalled ? "cancelled" : input.disposition ?? "pending";
+    const result = this.db.prepare(`
+      INSERT OR IGNORE INTO assistant_inbox(
+        inbox_key,platform,tenant_key,channel_id,target_id,source_id,scope_id,principal_id,source_ref,
+        priority,content_version,state,received_at,updated_at,recalled_at,reason
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(key,input.platform,input.tenantKey??"",input.channelId,input.targetId,input.sourceId,
+      requireField(input.scopeId,"scopeId"),requireField(input.principalId,"principalId"),
+      requireField(input.sourceRef,"sourceRef"),input.priority??3,input.contentVersion??1,state,
+      input.receivedAt??now,now,recalled?.received_at??null,recalled?"原消息已撤回":null);
+    const record=this.get(key);
+    if (!record) throw new Error("收件来源引用冲突");
+    return {inserted:Number(result.changes)>0,record};
+  }
+  /** Only pre-consumption edits can change pending command content. New content is
+   * stored by the caller at sourceRef first; consumed/unknown edits are amendments.
+   */
+  edit(key: string, expectedContentVersion: number, sourceRef: string): InboxReceipt | undefined {
+    const n=this.db.prepare("UPDATE assistant_inbox SET content_version=content_version+1,source_ref=?,updated_at=? WHERE inbox_key=? AND state='pending' AND content_version=? AND recalled_at IS NULL")
+      .run(requireField(sourceRef,"sourceRef"),this.now(),key,expectedContentVersion);
+    return n.changes ? this.get(key) : undefined;
+  }
+  claim(key: string, opts: { contentVersion?:number; generation?: number; turnId?: string } = {}): InboxReceipt | undefined {
+    const attemptId=randomUUID(), now=this.now();
+    // The state change itself is the durable claim. Attempts are diagnostic;
+    // a crash between these writes is still conservatively recovered as unknown.
+    const n=this.db.prepare(`
+      UPDATE assistant_inbox SET state='claimed',attempt_id=?,attempt_count=attempt_count+1,
+        generation=?,turn_id=?,updated_at=?,reason=NULL,receipt=NULL
+      WHERE inbox_key=? AND state='pending' AND recalled_at IS NULL AND (? IS NULL OR content_version=?)
+    `).run(attemptId,opts.generation??null,opts.turnId??null,now,key,opts.contentVersion??null,opts.contentVersion??null);
+    if (!n.changes) return undefined;
+    const row=this.get(key)!;
+    this.db.prepare(`INSERT INTO assistant_inbox_attempts(inbox_key,attempt_id,content_version,generation,turn_id,started_at,state) VALUES(?,?,?,?,?,?,'claimed')`)
+      .run(key,attemptId,row.contentVersion,opts.generation??null,opts.turnId??null,now);
+    return row;
+  }
+  settle(key:string,attemptId:string,result:{state:Exclude<InboxState,"claimed">;receipt?:string;reason?:string}): InboxReceipt | undefined {
+    const now=this.now();
+    const before=this.get(key);
+    if (!before || before.attemptId!==attemptId || !["claimed","accepted","unknown"].includes(before.state)) return undefined;
+    // A recalled request cannot be re-queued even when a late refusal arrives.
+    const state=result.state==="pending" && before.recalledAt!==undefined ? "cancelled" : result.state;
+    const n=this.db.prepare(`
+      UPDATE assistant_inbox SET state=?,updated_at=?,receipt=?,reason=?
+      WHERE inbox_key=? AND attempt_id=? AND state IN ('claimed','accepted','unknown')
+    `).run(state,now,result.receipt??null,result.reason??null,key,attemptId);
+    if(!n.changes)return undefined;
+    this.db.prepare("UPDATE assistant_inbox_attempts SET state=?,receipt=?,reason=?,finished_at=? WHERE attempt_id=?").run(
+      state,result.receipt??null,result.reason??null,state==="accepted"?null:now,attemptId);
+    return this.get(key);
+  }
+  recoverInterrupted(): number {
+    const now=this.now();
+    const n=this.db.prepare(`UPDATE assistant_inbox SET state='unknown',updated_at=?,reason='重启后待核对实际消费' WHERE state IN ('claimed','accepted')`).run(now);
+    this.db.prepare("UPDATE assistant_inbox_attempts SET state='unknown',reason='重启后待核对实际消费',finished_at=? WHERE state IN ('claimed','accepted')").run(now);
+    return Number(n.changes);
+  }
+  listPending(limit=100): InboxReceipt[] {
+    // First each scope's oldest pending command; explicit priority wins unless a
+    // normal command aged beyond the bounded waiting window.
+    const rows=this.db.prepare(`
+      WITH pending AS (
+        SELECT *, ROW_NUMBER() OVER(PARTITION BY scope_id ORDER BY received_at,inbox_key) AS rank_in_scope
+        FROM assistant_inbox WHERE state='pending' AND recalled_at IS NULL
+      )
+      SELECT * FROM pending ORDER BY CASE WHEN received_at<=? THEN -1 ELSE priority END,
+        rank_in_scope, received_at, inbox_key LIMIT ?
+    `).all(this.now()-30_000,Math.max(1,Math.min(1000,limit))) as Row[];
+    return rows.map(map);
+  }
+  /** Trusted platform retraction, not business cancellation permission.
+   * The associated original scope/chat must be verified by the caller.
+   */
+  recall(identity: Omit<InboxIdentity,"tenantKey">, chatId:string, scopeIds?:readonly string[]): number {
+    const now=this.now();
+    this.db.prepare(`
+      INSERT OR IGNORE INTO assistant_inbox_retractions(platform,channel_id,target_id,source_id,chat_id,received_at)
+      VALUES(?,?,?,?,?,?)`).run(identity.platform,identity.channelId,identity.targetId,identity.sourceId,chatId,now);
+    const rows=this.db.prepare("SELECT * FROM assistant_inbox WHERE platform=? AND channel_id=? AND target_id=? AND source_id=?")
+      .all(identity.platform,identity.channelId,identity.targetId,identity.sourceId) as Row[];
+    let count=0;
+    for (const row of rows.map(map)) {
+      if (scopeIds && !scopeIds.includes(row.scopeId)) continue;
+      if (row.recalledAt!==undefined) continue;
+      const state=row.state==="pending"?"cancelled":row.state==="claimed"||row.state==="accepted"?"unknown":row.state;
+      const n=this.db.prepare("UPDATE assistant_inbox SET state=?,recalled_at=?,updated_at=?,reason=? WHERE inbox_key=? AND recalled_at IS NULL")
+        .run(state,now,now,"原消息已撤回；不自动撤销已执行工作",row.key);
+      count+=Number(n.changes);
+    }
+    return count;
+  }
+}

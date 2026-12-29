@@ -1,3 +1,4 @@
+import { MoriAssistantInbox, inboxKey, type InboxAcceptInput } from "./mori-assistant-inbox";
 import {
   validateRecommendedAccountPolicy,
   type RecommendedAccountPolicy,
@@ -469,6 +470,7 @@ export interface ExternalSessionCheckpoint {
 }
 
 export class OperatorStore {
+  readonly inbox: MoriAssistantInbox;
   readonly mem0: Mem0Index;
   readonly topics: MoriTopicStore;
   readonly knowledgeIndex: KnowledgeIndex;
@@ -496,9 +498,9 @@ export class OperatorStore {
     try {
       if(typeof dbOrPath==="string"&&dbOrPath!==":memory:")backupBeforeTopicUpgrade(this.db,dbOrPath);
       this.initializeSchema();
+      this.inbox = new MoriAssistantInbox(this.db);
       this.topics = new MoriTopicStore(this.db,(id)=>this.syncWorkItemFts(id));
     } catch(error) {
-      // Failed upgrades retain the pre-upgrade snapshot and never leave an owned SQLite writer open.
       if(this.ownsDb)this.db.close();
       throw error;
     }
@@ -2020,6 +2022,44 @@ export class OperatorStore {
 
   // ---------- Inbound Events, Batches, Triage Runs & Decision Trace ----------
 
+  /** The adapter can ACK after this transaction, before enrichment/models. */
+  stageInbound(message: NormalizedInboundMessage, info: Omit<InboxAcceptInput, "sourceRef">): {
+    record: InboundEventRecord; key: string; inserted: boolean; eligible: boolean;
+  } {
+    return this.transaction(() => {
+      const key = inboxKey(info);
+      const existing = this.inbox.get(key);
+      // Distinct transport event IDs remain an audit trail; no target can consume another target's key.
+      if (existing) {
+        const duplicate = this.recordInboundEvent(message, "ignored_duplicate", { principalId: info.principalId });
+        return { record: duplicate.record, key, inserted: false, eligible: false };
+      }
+      const source = this.recordInboundEvent(message, "received", { principalId: info.principalId });
+      if (!source.inserted && source.record.ingestStatus !== "received") {
+        return { record: source.record, key, inserted: false, eligible: false };
+      }
+      const accepted = this.inbox.accept({ ...info, sourceRef: source.record.id });
+      return { record: source.record, key, inserted: accepted.inserted, eligible: accepted.record.state === "pending" };
+    });
+  }
+  inboundEvent(id: string): InboundEventRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM im_inbound_events WHERE id=?").get(id) as unknown as InboundEventRow | undefined;
+    return row ? this.mapInboundRow(row) : undefined;
+  }
+  /** Update enrichment of the same received event; never create another business unit. */
+  finalizeInboundEvent(message: NormalizedInboundMessage, status: InboundEventIngestStatus, options?: { principalId?: string; batchId?: string }) {
+    const row = this.db.prepare("SELECT * FROM im_inbound_events WHERE channel_id=? AND platform_event_id=?")
+      .get(message.channelId,message.platformEventId) as unknown as InboundEventRow | undefined;
+    if (!row) return this.recordInboundEvent(message,status,options);
+    const inbox = this.inbox.getBySourceRef(row.id);
+    if (!inbox || inbox.state !== "pending") return { inserted:false, record:this.mapInboundRow(row) };
+    this.db.prepare(
+      "UPDATE im_inbound_events SET ingest_status=?,principal_id=?,batch_id=?,text_content=?,attachments_json=?,raw_meta_json=? WHERE id=?"
+    ).run(status,options?.principalId??row.principal_id,options?.batchId??row.batch_id,message.text,
+      JSON.stringify(message.attachments),JSON.stringify({ ...message.rawMeta, senderType: message.senderType ?? "user", senderTenantKey: message.senderTenantKey, occurredAt: message.occurredAt, inThread: message.address.inThread === true, platformThreadId: message.address.platformThreadId }),row.id);
+    return { inserted:true,record:this.inboundEvent(row.id)! };
+  }
+
   recordInboundEvent(
     message: NormalizedInboundMessage,
     ingestStatus: InboundEventIngestStatus,
@@ -2049,7 +2089,7 @@ export class OperatorStore {
         Number(message.mentionedBot),
         message.text,
         JSON.stringify(message.attachments),
-        JSON.stringify(message.rawMeta),
+        JSON.stringify({ ...message.rawMeta, senderType: message.senderType ?? "user", senderTenantKey: message.senderTenantKey, occurredAt: message.occurredAt, inThread: message.address.inThread === true, platformThreadId: message.address.platformThreadId }),
         ingestStatus,
         options?.batchId ?? null,
         receivedAt,

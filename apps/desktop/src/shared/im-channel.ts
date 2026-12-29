@@ -27,6 +27,8 @@ export type OutboundMention =
 export interface OutboundSendOptions {
   replyInThread?: boolean;
   mentions?: OutboundMention[];
+  /** Stable platform UUID for retries of the same outbox delivery intent. */
+  deliveryUuid?: string;
 }
 
 export interface ChannelAddress {
@@ -90,6 +92,15 @@ export interface NormalizedInboundMessage {
   attachments: NormalizedInboundAttachment[];
   occurredAt: string;
   rawMeta: Record<string, unknown>;
+}
+
+export interface NormalizedInboundRecall {
+  channelId: string;
+  platform: IMPlatform;
+  platformMessageId: string;
+  chatId: string;
+  occurredAt: string;
+  recallType: "message_owner" | "group_owner" | "group_manager" | "enterprise_manager" | "unknown";
 }
 
 export interface NormalizedCardAction {
@@ -190,6 +201,7 @@ export type ReactionEmoji = "get" | "eyes" | "ok" | "done";
 
 export interface IMChannelHandlers {
   onMessage(message: NormalizedInboundMessage): Promise<void>;
+  onRecall?(recall: NormalizedInboundRecall): Promise<void>;
   onCardAction?(action: NormalizedCardAction): Promise<CardActionResponse>;
   onStatusChanged(status: ChannelRuntimeStatus): void;
 }
