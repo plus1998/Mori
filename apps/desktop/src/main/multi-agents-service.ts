@@ -192,6 +192,7 @@ export class MultiAgentsService {
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS multi_agents_configs (id TEXT PRIMARY KEY, value_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS multi_agents_runs (id TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_multi_agents_run_status ON multi_agents_runs(json_extract(value_json,'$.status')) WHERE json_valid(value_json);
       CREATE TABLE IF NOT EXISTS multi_agents_stop_receipts(thread_id TEXT NOT NULL,attempt_id TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(thread_id,attempt_id));
       CREATE TABLE IF NOT EXISTS spawned_conversation_links (
         parent_thread_id TEXT NOT NULL,
@@ -491,11 +492,11 @@ export class MultiAgentsService {
     // A new shell/account/turn must not be allowed to turn local absence into a stop proof.
     const unknown=this.db.prepare(`SELECT json_extract(t.value,'$.runtimeAttemptId') a FROM multi_agents_runs r, json_each(r.value_json,'$.tasks') t
       WHERE json_extract(t.value,'$.threadId')=? AND json_extract(t.value,'$.executionState')='unknown'
-      AND json_extract(t.value,'$.runtimeAttemptId') IS NOT NULL AND json_extract(r.value_json,'$.status') NOT IN ('cancelled','completed') LIMIT 1`).get(threadId);
+      AND json_extract(t.value,'$.runtimeAttemptId') IS NOT NULL AND json_valid(r.value_json) AND json_extract(r.value_json,'$.status') IN ('running','stopping','interrupted','awaiting_review','planning','paused') LIMIT 1`).get(threadId);
     if(typeof unknown?.a==="string" && this.host.stopEvidence?.(threadId,unknown.a)?.state!=="confirmed")
       throw new Error("原工作尝试的停止尚未核实；保留原资源等待核对。");
     // Do not materialize every stored run just to determine whether a stop covers this thread.
-    const rows=this.db.prepare("SELECT value_json FROM multi_agents_runs WHERE json_extract(value_json,'$.status')='stopping'").all();
+    const rows=this.db.prepare("SELECT value_json FROM multi_agents_runs WHERE json_valid(value_json) AND json_extract(value_json,'$.status')='stopping'").all();
     for(const row of rows){
       const run:MultiAgentsRun=JSON.parse(String(row.value_json));
       const targets=run.stop?.targets;

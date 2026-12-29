@@ -405,3 +405,22 @@ test("100 pending recipient commands survive reopen and two competing drainers, 
     expect(h.db.prepare("SELECT count(*) n FROM session_messages").get()?.n).toBe(100);
   }finally{other.close();h.close();}
 }));
+
+
+test("an old durable queue consumes today's target wake budget on actual dispatch, including a lost receipt",()=>fixture(async path=>{
+  const db=new DatabaseSync(path),store=new SessionMessageStore(db);
+  let now=0,busy=true,attempted=0;
+  const bus=new SessionMessageBus(store,host,{now:()=>now,throttleSoftLimit:2,throttleWindowMs:5000,throttleCoalesceMs:1000,circuitMaxExchanges:50});
+  bus.registerEndpointAdapter("bud",endpoint({probe:()=>({busy,canSteer:false,awaitingUser:false}),deliver:async()=>{
+    attempted++;return attempted===1?{state:"unknown"}:{state:"consumed"};
+  }}));
+  try{
+    const cmds=Array.from({length:5},(_,i)=>command("append","single","budget:"+i));
+    await Promise.all(cmds.map(c=>bus.dispatchEndpoint(c)));expect(attempted).toBe(0);
+    busy=false;now=20000;await bus.drainEndpoints("bud");expect(attempted).toBe(2);
+    now+=2000;await bus.drainEndpoints("bud");expect(attempted).toBe(2);
+    now+=4000;await bus.drainEndpoints("bud");expect(attempted).toBe(4);
+    now+=6000;await bus.drainEndpoints("bud");expect(attempted).toBe(5);
+    expect((await bus.dispatchEndpoint(cmds[0]!)).state).toBe("unknown");
+  }finally{bus.dispose();db.close();}
+}));

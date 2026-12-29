@@ -86,13 +86,14 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
         {
           listThreads: () => [],
           getThread: (id) => ({ conversationId: id, title: id, workspacePath: "/fixture", updatedAt: "" }),
-          getThreadLiveState: () => ({ busy: false, awaitingUser: false }),
+          getThreadLiveState: () => ({ busy: true, awaitingUser: false }),
           spawnThread: async () => {
             throw Error("no work replay");
           },
-          deliverToThread: async () => {
+          deliverToThread: async req => {
+            expect(req.meta?.kind==="multi_agents.member_lifecycle" || req.meta?.kind==="multi_agents.goal_revision").toBe(true);
             delivered++;
-            return { status: "started_turn", v2MessageId: "native-accepted" };
+            return { status: "steered", v2MessageId: "native-accepted" };
           },
           notifyChanged: () => {},
         },
@@ -114,7 +115,7 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
         notifySourceThread: async ({ sourceThreadId, memberThreadId, clientCommandId, content, meta }) => {
           const r = await bus.sendLifecycleNotice(
             "eco-multi-agents",
-            { toConversationId: sourceThreadId, clientCommandId, content, delivery: "queue", meta },
+            { toConversationId: sourceThreadId, clientCommandId, content, delivery: "steer", meta },
             memberThreadId,
           );
           return { status: r.status, busMessageId: r.busMessageId };

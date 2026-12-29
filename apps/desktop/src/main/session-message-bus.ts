@@ -799,6 +799,8 @@ export class SessionMessageBus {
         : undefined;
     const { metaJson, metaKind } = validateMeta(args.meta);
     if (metaKind==="multi_agents.goal_revision" && !lifecycleMember) throw new Error("目标修订只能从经校验的主会话动作提交。");
+    if (metaKind==="multi_agents.member_lifecycle" && !lifecycleMember && !(sender.deliverable===false && sender.conversationId==="eco-multi-agents"))
+      throw new Error("成员状态通知只能从经校验的协作生命周期提交。");
 
     if (delivery !== "log_only" && recipient.deliverable === false) {
       throw new Error(`目标会话 ${toConversationId} 为只读虚拟通道，仅支持 log_only，不支持 ${delivery} 唤醒。`);
@@ -1028,12 +1030,13 @@ export class SessionMessageBus {
           };
         }
 
-        // A bound revision must carry its exact metadata into the last native authorization
-        // check; do not hide it inside a mixed free-conversation batch.
-        if(lifecycleMember && metaKind==="multi_agents.goal_revision") {
+        // Persist the exact typed command at the receiver. Never hide a business goal/result
+        // in a mixed in-memory steer batch: a crash cannot later attribute batch consumption
+        // to the exact revision, and the synthetic sender must not obscure a member's mute.
+        if(lifecycleMember) {
           const accepted=this.store.createMessage({...baseInput,status:"accepted",targetBusyState,countsForWake:true});
           this.emitMessage(accepted);
-          return {kind:"deliver_immediate",accepted,delivery:throttled?"queue":"steer",targetBusyState,...(args.meta?{meta:args.meta}:{})};
+          return {kind:"deliver_immediate",accepted,delivery:throttled || this.pendingBatches.has(toConversationId) || this.immediateDeliveries.has(toConversationId)?"queue":"steer",targetBusyState,...(args.meta?{meta:args.meta}:{})};
         }
         // delivery === "steer"
         const existingBatch = this.pendingBatches.get(toConversationId);

@@ -391,11 +391,13 @@ export class SessionMessageStore {
       endpoint_request: "TEXT", endpoint_receipt: "TEXT", endpoint_state: "TEXT",
       endpoint_epoch: "INTEGER NOT NULL DEFAULT 0", endpoint_attempts: "INTEGER NOT NULL DEFAULT 0",
       endpoint_next_turn: "INTEGER NOT NULL DEFAULT 0", endpoint_hold: "INTEGER NOT NULL DEFAULT 0",
-      endpoint_after_ms: "INTEGER NOT NULL DEFAULT 0", native_input_state:"TEXT", native_input_attempt:"TEXT", native_input_ref:"TEXT",
+      endpoint_after_ms: "INTEGER NOT NULL DEFAULT 0", native_input_state:"TEXT", native_input_attempt:"TEXT", native_input_ref:"TEXT", wake_at_ms:"INTEGER",
     })) if (!existingColumns.has(column)) this.db.exec(`ALTER TABLE session_messages ADD COLUMN ${column} ${type}`);
     this.db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_session_endpoint_action
         ON session_messages(endpoint_owner,endpoint_scope,endpoint_source,endpoint_action) WHERE endpoint_owner IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_session_delivery_wake_target ON session_messages(to_thread_id,coalesce(wake_at_ms,created_at_ms)) WHERE counts_for_wake=1;
+      CREATE INDEX IF NOT EXISTS idx_session_delivery_wake_pair ON session_messages(pair_key,coalesce(wake_at_ms,created_at_ms)) WHERE counts_for_wake=1;
       CREATE INDEX IF NOT EXISTS idx_session_endpoint_ready
         ON session_messages(endpoint_owner,endpoint_state,endpoint_after_ms) WHERE endpoint_owner IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_session_messages_from_client_cmd
@@ -544,10 +546,10 @@ export class SessionMessageStore {
     options: {attempt?:boolean; nextTurn?:boolean; hold?:boolean; afterMs?:number; countsForWake?:boolean} = {}): EndpointRecord & {applied:boolean} {
     const status = r.state === "deferred" ? "logged_only" : r.state;
     const changed = this.db.prepare(`UPDATE session_messages SET endpoint_state=?,endpoint_receipt=?,status=?,status_reason=?,endpoint_epoch=endpoint_epoch+1,
-      endpoint_attempts=endpoint_attempts+?,endpoint_next_turn=?,endpoint_hold=?,endpoint_after_ms=?,counts_for_wake=?,updated_at=?,updated_at_ms=?
+      endpoint_attempts=endpoint_attempts+?,endpoint_next_turn=?,endpoint_hold=?,endpoint_after_ms=?,counts_for_wake=?,wake_at_ms=CASE WHEN ? THEN ? ELSE wake_at_ms END,updated_at=?,updated_at_ms=?
       WHERE bus_message_id=? AND endpoint_owner=? AND endpoint_epoch=?`).run(r.state,JSON.stringify(r),status,r.detail ?? null,
       options.attempt ? 1:0, (options.nextTurn ?? old.nextTurn) ? 1:0,(options.hold ?? old.held) ? 1:0,options.afterMs ?? 0,
-      options.countsForWake || ["consumed","accepted","stopped"].includes(r.state) ? 1:0,
+      options.countsForWake || (r.state==="unknown" && old.attempts>0) || ["consumed","accepted","stopped"].includes(r.state) ? 1:0,options.attempt?1:0,now,
       toIso(now),now,r.busMessageId,old.command.assistantId,old.epoch);
     return {...this.getEndpoint(old.command.assistantId,r.busMessageId)!,applied:changed.changes===1};
   }
@@ -568,7 +570,7 @@ export class SessionMessageStore {
   }
 
   claimUndeliveredNotice(id:string,now:number): boolean {
-    return this.db.prepare("UPDATE session_messages SET status='unknown',updated_at_ms=?,updated_at=? WHERE bus_message_id=? AND endpoint_owner IS NULL AND status IN ('blocked_muted','blocked_circuit_open','not_delivered')").run(now,toIso(now),id).changes===1;
+    return this.db.prepare("UPDATE session_messages SET status='unknown',updated_at_ms=?,updated_at=?,wake_at_ms=? WHERE bus_message_id=? AND endpoint_owner IS NULL AND status IN ('blocked_muted','blocked_circuit_open','not_delivered')").run(now,toIso(now),now,id).changes===1;
   }
 
   findByClientCommandId(
@@ -760,7 +762,7 @@ export class SessionMessageStore {
         `SELECT COUNT(*) AS count
          FROM session_messages
          WHERE to_thread_id = ?
-           AND created_at_ms >= ?
+           AND coalesce(wake_at_ms,created_at_ms) >= ?
            AND counts_for_wake = 1`,
       )
       .get(toThreadId, sinceMs) as unknown as { count: number };
@@ -774,7 +776,7 @@ export class SessionMessageStore {
         `SELECT COUNT(*) AS count
          FROM session_messages
          WHERE pair_key = ?
-           AND created_at_ms >= ?
+           AND coalesce(wake_at_ms,created_at_ms) >= ?
            AND counts_for_wake = 1`,
       )
       .get(pairKey, sinceMs) as unknown as { count: number };
