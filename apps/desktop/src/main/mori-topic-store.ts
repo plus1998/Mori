@@ -428,10 +428,11 @@ export class MoriTopicStore {
         }
         mapped.set(session.threadId, { topicId, auth });
       }
-      const linked = this.rows("SELECT id FROM assistant_work_items WHERE topic_id IS NULL");
+      const allItems = this.rows("SELECT id,parent_id,topic_id FROM assistant_work_items");
+      const linked = allItems.filter((item) => !item.topic_id);
+      const candidates = new Map<string, { topicId: string; auth: TopicAuthority }>();
       for (const item of linked) {
-        const previous = this.legacyMapping("work_item", item.id);
-        if (previous) continue;
+        if (this.legacyMapping("work_item", item.id)) continue;
         const executions = this.rows(
           "SELECT execution_json FROM assistant_executions WHERE item_id=?",
           item.id,
@@ -448,7 +449,31 @@ export class MoriTopicStore {
           }
         }
         const only = ids.size === 1 && !invalid ? mapped.get([...ids][0]!) : undefined;
-        if (!only) {
+        if (only) candidates.set(item.id, only);
+      }
+      // Existing parent/child relationships are business history. Never split an ambiguous hierarchy
+      // across authorization scopes or expose its old aggregate through a newly mapped child.
+      const byId = new Map(allItems.map((item) => [item.id, item]));
+      for (const item of linked) {
+        if (this.legacyMapping("work_item", item.id)) continue;
+        const only = candidates.get(item.id);
+        const visited = new Set<string>(),
+          stack = [item.id];
+        let compatible = Boolean(only);
+        while (stack.length) {
+          const id = stack.pop()!;
+          if (visited.has(id)) continue;
+          visited.add(id);
+          const row = byId.get(id);
+          if (!row) {
+            compatible = false;
+            continue;
+          }
+          if ((row.topic_id ?? candidates.get(id)?.topicId) !== only?.topicId) compatible = false;
+          if (row.parent_id) stack.push(row.parent_id);
+          for (const child of allItems) if (child.parent_id === id) stack.push(child.id);
+        }
+        if (!only || !compatible) {
           this.recordLegacyMapping("work_item", item.id, undefined, "quarantined");
           quarantined++;
           continue;
