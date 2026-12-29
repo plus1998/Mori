@@ -134,6 +134,12 @@ export class MoriTopicStore {
           principal_id TEXT NOT NULL, authority_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL, UNIQUE(item_id,request_ref,scope_id,principal_id)
         );
+        CREATE TABLE IF NOT EXISTS assistant_topic_group_reference_revocations (
+          source_key TEXT PRIMARY KEY,revoked_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS assistant_topic_share_approval_revocations (
+          approval_ref TEXT PRIMARY KEY,revoked_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS assistant_topic_group_grants (
           topic_id TEXT NOT NULL REFERENCES assistant_topics(id),
           source_key TEXT NOT NULL,origin_principal_id TEXT NOT NULL,origin_authority_version TEXT NOT NULL,
@@ -601,6 +607,8 @@ export class MoriTopicStore {
   grantTopicForGroupReference(sourceKey: string, targetAuth: TopicAuthority): TopicRecord | undefined {
     return this.transaction(() => {
       this.verify(targetAuth, targetAuth.scopeId);
+      if (this.row("SELECT 1 FROM assistant_topic_group_reference_revocations WHERE source_key=?", sourceKey))
+        return;
       const scope = this.getScope(targetAuth.scopeId);
       if (scope?.chatType !== "group" || scope.platform !== "feishu") return;
       const rows = this.rows(
@@ -654,13 +662,21 @@ export class MoriTopicStore {
    * and all work/effects created by the other authorized participant. */
   revokeTopicGroupReference(sourceKey: string): number {
     if (!sourceKey) return 0;
-    return Number(
+    return this.transaction(() => {
+      const now = stamp();
       this.run(
-        "UPDATE assistant_topic_group_grants SET revoked_at=COALESCE(revoked_at,?) WHERE source_key=? AND revoked_at IS NULL",
-        stamp(),
+        "INSERT OR IGNORE INTO assistant_topic_group_reference_revocations(source_key,revoked_at) VALUES(?,?)",
         sourceKey,
-      ).changes,
-    );
+        now,
+      );
+      return Number(
+        this.run(
+          "UPDATE assistant_topic_group_grants SET revoked_at=COALESCE(revoked_at,?) WHERE source_key=? AND revoked_at IS NULL",
+          now,
+          sourceKey,
+        ).changes,
+      );
+    });
   }
   private topicRow(id: string, auth: TopicAuthority): Row {
     const row = this.row("SELECT * FROM assistant_topics WHERE id=?", id);
@@ -1710,6 +1726,14 @@ export class MoriTopicStore {
         "缺少双范围明确批准",
       );
       assert(
+        !this.row(
+          "SELECT 1 FROM assistant_topic_share_approval_revocations WHERE approval_ref IN (?,?)",
+          input.sourceApprovalRef,
+          input.targetApprovalRef,
+        ),
+        "原批准已经撤回",
+      );
+      assert(
         input.approvedSummary.trim().length > 0 && input.approvedSummary.length <= 12000,
         "批准分享的具体摘要为空或过长",
       );
@@ -1844,16 +1868,23 @@ export class MoriTopicStore {
    * exact original approval. Preserve any factual sent/unknown receipt. */
   revokeTopicSharesByApprovalRef(ref: string): number {
     if (!ref) return 0;
-    const now = stamp();
-    return Number(
+    return this.transaction(() => {
+      const now = stamp();
       this.run(
-        "UPDATE assistant_topic_share_grants SET revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE revoked_at IS NULL AND (source_approval_ref=? OR target_approval_ref=?)",
-        now,
-        now,
+        "INSERT OR IGNORE INTO assistant_topic_share_approval_revocations(approval_ref,revoked_at) VALUES(?,?)",
         ref,
-        ref,
-      ).changes,
-    );
+        now,
+      );
+      return Number(
+        this.run(
+          "UPDATE assistant_topic_share_grants SET revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE revoked_at IS NULL AND (source_approval_ref=? OR target_approval_ref=?)",
+          now,
+          now,
+          ref,
+          ref,
+        ).changes,
+      );
+    });
   }
   revokeTopicShare(id: string, actor: TopicAuthority): void {
     const g = this.candidateTopicShare(id);
