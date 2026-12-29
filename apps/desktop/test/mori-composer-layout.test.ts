@@ -88,7 +88,8 @@ test("Mori settings locks page shell and scrolls only the active tab content", (
   expect(app).toContain('settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"');
   expect(app).toContain('"settings-content is-wide is-fixed-shell"');
   expect(mori).toContain('className="mori-toggle mori-header-enable"');
-  expect(mori).toContain('className="mori-settings-layout"');
+  expect(mori).toContain('className={modalTab ? "mori-settings-layout is-customization" : "mori-settings-layout"}');
+  expect(css).toMatch(/\.mori-settings-layout\.is-customization\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);[^}]*grid-template-rows:\s*minmax\(0, 1fr\);/s);
   expect(mori).toContain('className="mori-settings-pane"');
   expect(mori).toContain('className="mori-settings-pane-scroll"');
   expect(styles).toMatch(/\.settings-main\.is-fixed-shell\s*\{[^}]*overflow:\s*hidden;/s);
