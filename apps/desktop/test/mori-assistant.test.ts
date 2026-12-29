@@ -379,6 +379,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      text='已请求停止 Pi，已补充 Codex 的 Dot 调查，并另外安排安全更新调查。';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('继续上次的部署')){
+   (async()=>{
+     const catalog=await callMcp(tasks,'mori_topic_catalog',{query:'部署'},false,true);
+     const same=catalog.filter(x=>x.topic.title==='部署');
+     if(same.length!==2)throw new Error('Expected two genuine ambiguous topics');
+     text='我找到了两项名称相同但目标不同的部署：'+same.flatMap(x=>x.items.map(i=>i.objective)).join('；')+'。你指的是哪一个？';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('记录直接完成的检查')){
    (async()=>{
      const topic=await callMcp(tasks,'mori_topic_select',{title:'直接检查',actionKey:'direct-topic'},false,true);
@@ -5668,3 +5676,20 @@ test("v3 original desktop project and assistant card revise one authorized goal 
     await expect(reviseBoundProjectGoal(operator,f.service,native,{...shared,bindingKey:seen.bindingKey,commandId:randomUUID()})).rejects.toThrow("事项关联已改变");
   } finally {await f.service.close();bus.dispose();operator.close();f.db.close();}
 },25000);
+
+test("v3 same-name ambiguity returns both actual objectives and does not mutate either item",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    for(const [idx,objective] of ["测试环境部署","生产环境部署"].entries()){
+      const topic=f.operator.topics.createTopic({scopeId:f.auth.scopeId,title:"部署",summary:objective,auth:f.auth});
+      f.operator.createTopicWorkItem({topicId:topic.id,title:"执行部署",objective,sourceKey:"ambiguous-"+idx,actionKey:"item",auth:f.auth});
+    }
+    await f.service.send("继续上次的部署","desktop","ambiguous-query");
+    const answer=f.service.getRunAnswerText("ambiguous-query");
+    expect(answer).toContain("测试环境部署");expect(answer).toContain("生产环境部署");expect(answer).toContain("哪一个");
+    const topics=f.operator.topics.catalog(f.auth.scopeId,f.auth).filter(t=>t.topic.title==="部署");
+    expect(topics).toHaveLength(2);
+    expect(topics.flatMap(t=>t.items).every(i=>i.specRevision===1&&i.businessState==="open")).toBe(true);
+    expect(f.service["subtasks"].list()).toHaveLength(0);
+  }finally{await f.close();}
+},35000);

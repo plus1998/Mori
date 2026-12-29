@@ -999,7 +999,8 @@ export class MoriAssistantService {
         const available = () => this.assistantTools().tools.filter(
           ({ name }) => allowed.has(name) && !name.includes("_subtask") &&
             !MORI_TOPIC_TOOL_NAMES.has(name) && !MORI_IM_TOOL_NAME_SET.has(name) && !MORI_WORK_TOOL_NAME_SET.has(name) &&
-            !["mori_start_task","mori_send_to_task","mori_cancel_task","mori_set_thread_account","mori_update_thread_model","mori_send_wechat"].includes(name),
+            !["mori_start_task","mori_send_to_task","mori_cancel_task","mori_set_thread_account","mori_update_thread_model","mori_send_wechat","mori_update_settings","mori_save_skill","mori_delete_skill"].includes(name) &&
+            !isMoriModelTool(name)&&!isMoriSchedulingTool(name)&&name!==MORI_VAULT_REQUEST_SAVE_TOOL,
         );
         const inherited = available();
         const access = workerToolAccess({
@@ -2640,7 +2641,10 @@ export class MoriAssistantService {
     const excluded = new Set<string>();
     let runError: Error | undefined;
     const lane=this.lane;
+    const budgetMs=this.deps.foregroundTimeoutMs??300000;
+    let lastTick=Date.now(),activeMs=0;
     const timeout=this.topicStore?setInterval(()=>{
+      const now=Date.now(),elapsed=now-lastTick;lastTick=now;
       if(lane.runAbort?.signal.aborted)return;
       if(lane.pendingInput){
         for(const [id,lease] of lane.topicLeases)if(lease.expiresAt-Date.now()<60000){
@@ -2649,12 +2653,12 @@ export class MoriAssistantService {
         }
         return;
       }
-      if(Date.now()-startedAt>=(this.deps.foregroundTimeoutMs??300000)){
-        lane.runAbort?.abort(new Error("本体本轮已达运行时限；已保存进度，未确认的操作不重复执行。"));
+      activeMs+=elapsed;
+      if(activeMs>=budgetMs){
+        lane.runAbort?.abort(new Error("这轮处理达到运行时限，已保存进度；未确认的操作不会重复执行。"));
         void lane.runtime?.cancel().catch(()=>{});
       }
-    },500):undefined;
-    const startedAt=Date.now();
+    },Math.max(20,Math.min(500,budgetMs/4))):undefined;
     timeout?.unref?.();
     try {
       if (knowledgeRefs.length) {
@@ -2745,17 +2749,18 @@ export class MoriAssistantService {
           this.activity = "正在思考";
           this.emit();
           const runtime = this.runtime;
+          this.runAbort?.signal.throwIfAborted();
           if (!runtime) throw new Error("助手运行实例已断开。");
           this.turnChannels.clear();
           const resumingFeishuReplyOnly = mainTurnCompleted;
           if (!mainTurnCompleted) {
-            await runtime.send(
+            await awaitScopedRun(runtime.send(
               ensured.effectivePrompt ?? attemptPrompt,
               effectiveSettings,
               source,
               images.map((image) => image.path),
               userId,
-            );
+            ),this.topicStore?this.runAbort?.signal:undefined);
             if (this.stopped || this.closed) throw new Error("助手已停止。");
             this.noteChannel(source, commandId);
             await this.saveTurnChannels(threadId);
@@ -2770,7 +2775,7 @@ export class MoriAssistantService {
               resumingFeishuReplyOnly && ensured?.handoff
                 ? ensured.handoff.inlinePrompt(replyPrompt)
                 : replyPrompt;
-            await runtime.send(effectiveReplyPrompt, effectiveSettings, "feishu");
+            await awaitScopedRun(runtime.send(effectiveReplyPrompt, effectiveSettings, "feishu"),this.topicStore?this.runAbort?.signal:undefined);
             if (this.stopped || this.closed) throw new Error("助手已停止。");
             if (resumingFeishuReplyOnly) ensured?.handoff?.markDelivered({ mode: "inline_prompt" });
           });
@@ -6781,6 +6786,17 @@ export class MoriAssistantService {
     await this.store.save();
   }
 
+}
+
+async function awaitScopedRun<T>(operation:Promise<T>,signal?:AbortSignal):Promise<T>{
+  if(!signal)return operation;
+  let onAbort:()=>void=()=>{};
+  const cancelled=new Promise<never>((_,reject)=>{
+    onAbort=()=>reject(signal.reason??new Error("执行已停止。"));
+    if(signal.aborted)onAbort();else signal.addEventListener("abort",onAbort,{once:true});
+  });
+  try{return await Promise.race([operation,cancelled]);}
+  finally{signal.removeEventListener("abort",onAbort);}
 }
 
 function inferImPlatformFromChatKey(chatKey: string): "feishu" | "wechat" | undefined {
