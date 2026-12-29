@@ -1,5 +1,6 @@
 import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
+import {listMoriFollowUps,actOnMoriFollowUp} from "./mori-follow-ups";
 import {loadActivityApprovals,resolveActivityApproval} from "./mori-activity-pending";
 import {validateTopicActivityCommand} from "../shared/assistant-topic-activity";
 import { actOnTopicItem, listTopicActivity, reviseBoundProjectGoal } from "./mori-topic-activity";
@@ -1756,6 +1757,16 @@ export class MoriAssistantManager {
       const t=activeSidebarTarget(id,command.threadId,command.topicId,command.itemId,true);
       await actOnTopicItem(t.inst.operator.store,t.inst.service,command,true);
       t.inst.operator.notifyChanged();
+    },true);
+    this.handle(M.followUps,(id)=>{
+      if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId())throw Error("当前助理已改变，请重新打开。");
+      const {service,operator}=this.requireInstance(id);
+      return listMoriFollowUps(service,operator,id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
+    },true);
+    this.handle(M.actOnFollowUp,async(id,value)=>{
+      if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId())throw Error("当前助理已改变，请重新打开。");
+      const {service,operator}=this.requireInstance(id);
+      await actOnMoriFollowUp(service,operator,value,id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
     },true);
     this.handle(M.pendingActivityApprovals,(id)=>{
       if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId())throw Error("当前助理已改变，请重新打开。");

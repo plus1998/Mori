@@ -267,6 +267,8 @@ export const MORI_ASSISTANT_CHANNELS = {
   followUpPause: "mori-assistant:follow-up-pause",
   topicActivity: "mori-assistant:topic-activity",
   topicSidebar: "mori-assistant:topic-sidebar",
+  followUps:"mori-assistant:follow-ups",
+  actOnFollowUp:"mori-assistant:act-on-follow-up",
   sidebarTopicActivity: "mori-assistant:sidebar-topic-activity",
   actOnSidebarTopicItem: "mori-assistant:act-on-sidebar-topic-item",
   pendingActivityApprovals: "mori-assistant:pending-activity-approvals",

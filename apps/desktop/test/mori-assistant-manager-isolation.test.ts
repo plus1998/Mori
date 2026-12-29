@@ -1879,3 +1879,70 @@ test("owner activity pending IPC opens and processes an exact non-selected deskt
     expect(service.store.state.currentThreadId).toBe(b.threadId);
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
+
+test("owner follow-up IPC lists only persisted original-scope work, updates future schedules and preserves main selection",async()=>{
+  const dir=makeTempDir("mori-follow-ups-ipc-"),owner={owner:true};
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  const {manager,schedules}=createTestManager(dir,new Map(),{},false,{isOwnerDesktopFrame:e=>e===owner,
+    ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}});
+  try{
+    await manager.initialize();
+    const inst=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=inst.service,store=inst.operator.store,topics=store.topics;
+    const channels=(await import("../src/shared/mori-assistant")).MORI_ASSISTANT_CHANNELS;
+    const list=handlers.get(channels.followUps)!,act=handlers.get(channels.actOnFollowUp)!;
+    type Row=import("../src/shared/mori-follow-ups").MoriFollowUpRow;
+    const make=(title:string)=>{
+      const threadId="thr_"+crypto.randomUUID(),now=new Date().toISOString();
+      service["deps"].conversations.saveThread({id:threadId,title,prompt:"",workspacePath:dir,status:"idle",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+      service.store.state.sessions.unshift({threadId,title,createdAt:now});
+      const auth=service.resolveDesktopTopicAuthorityForMigration(threadId)!;
+      const topic=topics.createTopic({scopeId:auth.scopeId,title,auth});topics.bindSession({topicId:topic.id,threadId,auth});
+      const item=store.createTopicWorkItem({topicId:topic.id,title,objective:"实际安排",auth,sourceKey:threadId,actionKey:"create"});
+      return {threadId,auth,topic,item};
+    };
+    const follow=make("真实跟进"),ambient=make("普通活动"),stale=make("撤权跟进");
+    await service.selectSession(ambient.threadId);
+    const future=new Date(Date.now()+3600000).toISOString(),later=new Date(Date.now()+7200000).toISOString();
+    for(const seed of [follow,stale])topics.updateWorkFollowUp({itemId:seed.item.id,topicId:seed.topic.id,expectedRevision:seed.item.revision,expectedSpecRevision:seed.item.specRevision,auth:seed.auth,sourceKey:"schedule-"+seed.threadId,actionKey:"time",nextFollowUpAt:future});
+    topics.revokeScopePrincipal(stale.auth.scopeId,stale.auth.principalId);
+    const legacy=store.saveWorkItem({title:"合法旧跟进",objective:"旧事项",nextFollowUpAt:future,visibilityScope:"owner_only"});
+    store.saveWorkItem({title:"未知旧群跟进",objective:"不应借本机读",notifyChannel:"feishu",visibilityScope:"owner_only"});
+    const {SchedulingService}=await import("../src/main/scheduling-service");
+    const svc=new SchedulingService(schedules,{inheritProfile:()=>({workspacePath:dir,executionProfile:{coreKind:"codex",runtimeConfig:{} as never}}),
+      validateProfile:()=>{},assertThread:()=>{},assertAssistantAction:()=>{},canDispatch:()=>false,dispatch:async()=>{throw Error("no external dispatch in fixture")},
+      inspect:()=>({status:"pending"}),onChanged:()=>{},onError:()=>{}});
+    // Use the actual scheduling service with fake native command endpoint only.
+    const invoke=service["deps"].invoke;
+    service["deps"].invoke=async(channel,args)=>{
+      if(channel==="scheduling:update")return svc.update(args[0] as import("../src/shared/scheduling").ScheduleUpdateInput);
+      if(channel==="scheduling:delete"){svc.remove(args[0] as string,{source:"user"},args[1] as number);return;}
+      return invoke(channel,args);
+    };
+    const scheduled=svc.create({kind:"assistant_action",name:"原定时提醒",prompt:"检查提醒",requestId:"synthetic-schedule",
+      threadId:follow.threadId,action:{type:"reminder"},notification:{channel:"desktop"},trigger:{type:"at",at:future}});
+    let rows=await list(owner,inst.id) as Row[];
+    expect(rows.map(r=>r.title).sort()).toEqual(["原定时提醒","合法旧跟进","真实跟进"].sort());
+    const get=(id:string)=>rows.find(r=>r.id===id)!;
+    const cmd=(r:Row,action:string)=>({kind:r.kind,id:r.id,revision:r.revision,...(r.specRevision!==undefined?{specRevision:r.specRevision}:{}),commandId:crypto.randomUUID(),action});
+    expect(get(follow.item.id)).toMatchObject({kind:"topic",group:"waiting",nextAt:future,canCancel:true,canReschedule:true});
+    await expect(Promise.resolve(list({},inst.id))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(act({},inst.id,cmd(get(follow.item.id),"cancel")))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(act(owner,"other",cmd(get(follow.item.id),"cancel")))).rejects.toThrow("当前助理");
+    await expect(Promise.resolve(act(owner,inst.id,{...cmd(get(follow.item.id),"reschedule"),nextAt:later,recipient:"forged"}))).rejects.toThrow("参数无效");
+    await act(owner,inst.id,{...cmd(get(follow.item.id),"reschedule"),nextAt:later});
+    expect(store.getWorkItem(follow.item.id)?.nextFollowUpAt).toBe(later);
+    await expect(Promise.resolve(act(owner,inst.id,cmd(get(follow.item.id),"cancel")))).rejects.toThrow("跟进状态");
+    rows=await list(owner,inst.id) as Row[];
+    await act(owner,inst.id,cmd(get(follow.item.id),"cancel"));
+    expect(store.getWorkItem(follow.item.id)?.nextFollowUpAt).toBeUndefined();
+    await act(owner,inst.id,{...cmd(get(legacy.id),"edit_legacy"),title:"已编辑旧跟进",objective:"原事项更新"});
+    expect(store.getWorkItem(legacy.id)?.title).toBe("已编辑旧跟进");
+    await act(owner,inst.id,{...cmd(get(scheduled.id),"reschedule"),nextAt:later});
+    expect(schedules.get(scheduled.id)?.nextRunAt).toBe(later);
+    rows=await list(owner,inst.id) as Row[];
+    expect(get(follow.item.id)).toMatchObject({group:"history",canCancel:false,canReschedule:false});
+    await act(owner,inst.id,cmd(get(scheduled.id),"cancel"));
+    expect(schedules.get(scheduled.id)).toBeUndefined();
+    expect(service.store.state.currentThreadId).toBe(ambient.threadId);
+  }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

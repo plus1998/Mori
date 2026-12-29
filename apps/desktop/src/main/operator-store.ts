@@ -3919,6 +3919,14 @@ export class OperatorStore {
     };
   }
 
+  /** Historical tracker records with no current Topic and no external target.
+   * Never filter the normal bounded 200-row catalogue after reading it. */
+  listLegacyLocalFollowUps():AssistantWorkItemRecord[]{
+    return (this.db.prepare(`${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
+      WHERE w.topic_id IS NULL AND w.notify_channel='desktop' AND w.notify_target_json IS NULL
+        AND w.visibility_scope='owner_only' ORDER BY w.updated_at DESC`).all() as unknown as WorkItemJoinedRow[]).map(row=>this.mapWorkItemRow(row));
+  }
+
   listWorkItems(input?: OperatorListWorkItemsInput): AssistantWorkItemRecord[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];

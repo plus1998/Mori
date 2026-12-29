@@ -4686,6 +4686,19 @@ export class MoriAssistantService {
     return {session,messages,historyRevision:page.historyRevision,...(page.nextCursor?{olderCursor:page.nextCursor}:{})};
   }
 
+  /** Host-only scope projection; never mint a grant or borrow desktop authority for an IM origin. */
+  followUpAuthority(threadId:string,pairedWechat?:string):TopicAuthority|undefined {
+    return this.isDesktopThread(threadId)?this.existingDesktopTopicAuthority(threadId):
+      this.externalOwnerSidebarAuthority(threadId,pairedWechat);
+  }
+  followUpSchedules(threadIds:string[]){
+    return this.deps.schedules.assistantSnapshot(threadIds);
+  }
+  async modifyFollowUpSchedule(id:string,revision:number,action:"cancel"|"reschedule",nextAt?:string){
+    return action==="cancel"?this.deps.invoke("scheduling:delete",[id,revision]):
+      this.deps.invoke("scheduling:update",[{id,expectedRevision:revision,enabled:true,trigger:{type:"at",at:nextAt}}]);
+  }
+
   private assertTopicAuthority(auth: TopicAuthority): void {
     const scope=this.topicStore?.getScope(auth.scopeId);
     const local=scope?.platform==="desktop"||scope?.platform==="wechat";

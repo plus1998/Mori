@@ -465,6 +465,12 @@ const api = {
   moriAssistantOpenTopicSidebarSession(assistantId:string,threadId:string,kind:"project"):Promise<void>{
     return ipcRenderer.invoke(MORI.openTopicSidebarSession,assistantId,threadId,kind);
   },
+  moriAssistantFollowUps(assistantId:string):Promise<import("../shared/mori-follow-ups").MoriFollowUpRow[]>{
+    return ipcRenderer.invoke(MORI.followUps,assistantId);
+  },
+  moriAssistantActOnFollowUp(assistantId:string,input:import("../shared/mori-follow-ups").MoriFollowUpCommand):Promise<void>{
+    return ipcRenderer.invoke(MORI.actOnFollowUp,assistantId,input);
+  },
   moriAssistantSidebarTopicActivity(assistantId:string,threadId:string,topicId:string,itemId:string):Promise<import("../shared/assistant-topic-activity").TopicActivityView>{
     return ipcRenderer.invoke(MORI.sidebarTopicActivity,assistantId,threadId,topicId,itemId);
   },

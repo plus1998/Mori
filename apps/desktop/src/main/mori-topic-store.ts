@@ -1275,6 +1275,13 @@ export class MoriTopicStore {
         ? evidence.review
         : undefined;
   }
+  /** True only for a committed follow-up action belonging to this exact visible item. */
+  hasFollowUpHistory(itemId:string,topicId:string,auth:TopicAuthority):boolean {
+    if(!this.canReadWorkItemEvidence(itemId,topicId,auth))return false;
+    return Boolean(this.row("SELECT 1 FROM assistant_message_bindings WHERE scope_id=? AND item_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='committed' AND intent IN ('schedule_follow_up','cancel_follow_up') LIMIT 1",
+      auth.scopeId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint));
+  }
+
   updateWorkFollowUp(input: {
     itemId: string;
     topicId: string;
