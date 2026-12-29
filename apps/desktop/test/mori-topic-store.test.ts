@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { backupBeforeTopicUpgrade } from "../src/main/mori-topic-migration";
 import { OperatorStore } from "../src/main/operator-store";
 import type { TopicAuthority, TopicScopeInput } from "../src/shared/mori-topic";
 
@@ -18,7 +22,9 @@ function fixture(db = new DatabaseSync(":memory:")) {
 describe("persistent Topic catalog",()=>{
   test("three concurrent items, independent topic turns, multi-action retry and update CAS",()=>{
     const {o,s,scope}=fixture(); const {sc,auth}=scope();
-    const t=s.createTopic({scopeId:sc.id,title:"AI Coding update",auth});
+    const create={scopeId:sc.id,title:"AI Coding update",auth,sourceKey:"first",actionKey:"topic"};
+    const t=s.createTopic(create);
+    expect(s.createTopic(create).id).toEqual(t.id);expect(()=>s.createTopic({...create,title:"changed"})).toThrow();
     const t2=s.createTopic({scopeId:sc.id,title:"Another topic",auth});
     const items=["Codex","Claude","Pi"].map((title,i)=>o.createTopicWorkItem({topicId:t.id,title,objective:"Check recent changes",auth,sourceKey:"first",actionKey:"create-"+i}));
     expect(s.catalog(sc.id,auth).find(e=>e.topic.id===t.id)?.items).toHaveLength(3);
@@ -89,4 +95,18 @@ describe("persistent Topic catalog",()=>{
     expect(s.applyLegacyMetadata(meta,"owner").topics).toBe(0);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
+  test("legacy SQLite snapshot restores exact pre-upgrade schema and rejects newer version",()=>{
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"mori-migrate-unit-"));
+    const filename=path.join(dir,"old.sqlite");const d=new DatabaseSync(filename);
+    try{
+      d.exec("CREATE TABLE assistant_work_items(id TEXT PRIMARY KEY, title TEXT); INSERT INTO assistant_work_items VALUES('legacy','test')");
+      const backup=backupBeforeTopicUpgrade(d,filename)!;
+      const preserved=new DatabaseSync(backup,{readOnly:true});
+      try{expect(preserved.prepare("SELECT id FROM assistant_work_items").get()?.id).toBe("legacy");expect(preserved.prepare("SELECT 1 FROM sqlite_master WHERE name='assistant_topic_schema'").get()).toBeUndefined();}finally{preserved.close();}
+      d.exec("CREATE TABLE assistant_topic_schema(singleton INTEGER,version INTEGER); INSERT INTO assistant_topic_schema VALUES(1,99)");
+      expect(()=>backupBeforeTopicUpgrade(d,filename)).toThrow();
+      expect(d.prepare("SELECT version FROM assistant_topic_schema").get()?.version).toBe(99);
+    }finally{d.close();fs.rmSync(dir,{recursive:true,force:true});}
+  });
+
 });
