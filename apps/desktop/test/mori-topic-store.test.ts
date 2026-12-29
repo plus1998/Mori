@@ -309,4 +309,88 @@ describe("persistent Topic catalog", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+  test("scoped schedule/progress and reply source binding replay; legacy tools cannot mutate topic item", () => {
+    const { o, s, scope } = fixture();
+    const { sc, auth } = scope();
+    const topic = s.createTopic({
+      scopeId: sc.id,
+      title: "Periodic check",
+      auth,
+      sourceKey: "msg-a",
+      actionKey: "new-topic",
+    });
+    const reply = {
+      requestRef: "msg-a",
+      address: {
+        platform: "feishu" as const,
+        channelId: sc.channelId,
+        chatId: sc.chatId,
+        threadKey: sc.threadKey,
+        replyToMessageId: "original",
+      },
+    };
+    const args = {
+      topicId: topic.id,
+      title: "Check balance",
+      objective: "Check each day at 17:00",
+      auth,
+      sourceKey: "msg-a",
+      actionKey: "new-item",
+      reply,
+    };
+    const item = o.createTopicWorkItem(args);
+    const session = s.bindSession({ topicId: topic.id, threadId: "native", auth });
+    expect(s.resolveTopicForSource("msg-a", auth)).toEqual(session);
+    expect(s.getReplySubscription(s.candidateReplySubscriptions(item.id)[0]!.id, auth).address).toEqual(
+      reply.address,
+    );
+    expect(o.createTopicWorkItem(args).id).toBe(item.id);
+    expect(() =>
+      o.createTopicWorkItem({
+        ...args,
+        reply: { ...reply, address: { ...reply.address, replyToMessageId: "different" } },
+      }),
+    ).toThrow();
+    const command = {
+      itemId: item.id,
+      topicId: topic.id,
+      expectedRevision: item.revision,
+      expectedSpecRevision: item.specRevision,
+      nextFollowUpAt: "2030-01-01T17:00:00.000Z",
+      sourceKey: "msg-a",
+      actionKey: "schedule",
+      auth,
+    };
+    const scheduled = s.updateWorkFollowUp(command);
+    expect(s.updateWorkFollowUp(command).revision).toBe(scheduled.revision);
+    expect(o.getWorkItem(item.id)?.nextFollowUpAt).toBe(command.nextFollowUpAt);
+    expect(() => o.saveWorkItem({ id: item.id, objective: "unscoped" })).toThrow();
+    expect(() =>
+      o.appendWorkItemLog({ workItemId: item.id, summary: "old scheduler", nextFollowUpAt: null }),
+    ).toThrow();
+    const progress = s.recordWorkProgress({
+      itemId: item.id,
+      topicId: topic.id,
+      expectedRevision: scheduled.revision,
+      expectedSpecRevision: item.specRevision,
+      summary: "Initial account checked",
+      sourceKey: "occurrence-a",
+      actionKey: "progress",
+      auth,
+    });
+    expect(progress.revision).toBe(scheduled.revision + 1);
+    expect(
+      o.getWorkItemDetail(item.id)?.logs.some((log) => log.summary === "Initial account checked"),
+    ).toBeTrue();
+    s.cancelFutureFollowUp({
+      itemId: item.id,
+      topicId: topic.id,
+      expectedRevision: progress.revision,
+      expectedSpecRevision: item.specRevision,
+      sourceKey: "cancel-a",
+      actionKey: "cancel",
+      auth,
+    });
+    expect(o.getWorkItem(item.id)?.nextFollowUpAt).toBeUndefined();
+  });
 });
