@@ -1,42 +1,89 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { TopicScopeInput, TopicScope, TopicAuthority, TopicRecord, TopicLifecycle, TopicSession, TopicLease, TopicWorkItem, TopicBusinessState, TopicExecutionState, TopicActionInput, TopicAction, TopicActionState, TopicReplyAddress, TopicReplySubscription, TopicCatalogEntry } from "../shared/mori-topic";
+import type {
+  TopicScopeInput,
+  TopicScope,
+  TopicAuthority,
+  TopicRecord,
+  TopicLifecycle,
+  TopicSession,
+  TopicLease,
+  TopicWorkItem,
+  TopicBusinessState,
+  TopicExecutionState,
+  TopicActionInput,
+  TopicAction,
+  TopicActionState,
+  TopicReplyAddress,
+  TopicReplySubscription,
+  TopicCatalogEntry,
+} from "../shared/mori-topic";
 
 import type { WorkExecution } from "../shared/work-automation";
 
 type Row = Record<string, any>;
 const stamp = () => new Date().toISOString();
 const key = (kind: string) => `${kind}_${randomUUID()}`;
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value) ?? "undefined").digest("hex");
-function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message); }
+const hash = (value: unknown) =>
+  createHash("sha256")
+    .update(JSON.stringify(value) ?? "undefined")
+    .digest("hex");
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)]));
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonical(v)]),
+    );
   return value;
 }
 const canonicalHash = (value: unknown) => hash(canonical(value));
 
 /** Uses the existing per-assistant OperatorStore DB; no independent workspace or native runtime. */
 export class MoriTopicStore {
-  constructor(private readonly db: DatabaseSync,private readonly refreshWorkSearch?:(itemId:string)=>void) { this.initialize(); }
-  private row(sql: string, ...args: any[]): Row | undefined { return this.db.prepare(sql).get(...args) as Row | undefined; }
-  private rows(sql: string, ...args: any[]): Row[] { return this.db.prepare(sql).all(...args) as Row[]; }
-  private run(sql: string, ...args: any[]) { return this.db.prepare(sql).run(...args); }
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly refreshWorkSearch?: (itemId: string) => void,
+  ) {
+    this.initialize();
+  }
+  private row(sql: string, ...args: any[]): Row | undefined {
+    return this.db.prepare(sql).get(...args) as Row | undefined;
+  }
+  private rows(sql: string, ...args: any[]): Row[] {
+    return this.db.prepare(sql).all(...args) as Row[];
+  }
+  private run(sql: string, ...args: any[]) {
+    return this.db.prepare(sql).run(...args);
+  }
   private transaction<T>(fn: () => T): T {
     // Savepoints also work under OperatorStore's existing outer transactions.
     const name = `topic_${randomUUID().replaceAll("-", "")}`;
     this.db.exec(`SAVEPOINT ${name}`);
-    try { const result = fn(); this.db.exec(`RELEASE ${name}`); return result; }
-    catch (err) { this.db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`); throw err; }
+    try {
+      const result = fn();
+      this.db.exec(`RELEASE ${name}`);
+      return result;
+    } catch (err) {
+      this.db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
+      throw err;
+    }
   }
-  private addColumn(table:string, column:string, definition:string) {
-    if (!this.rows(`PRAGMA table_info(${table})`).some(r=>r.name===column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  private addColumn(table: string, column: string, definition: string) {
+    if (!this.rows(`PRAGMA table_info(${table})`).some((r) => r.name === column))
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
   private initialize() {
     this.transaction(() => {
-      this.db.exec("CREATE TABLE IF NOT EXISTS assistant_topic_schema (singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL,updated_at TEXT NOT NULL)");
-      const version=this.row("SELECT version FROM assistant_topic_schema WHERE singleton=1")?.version;
-      assert(version===undefined||version===1,"话题数据库版本超出支持范围，请先升级应用");
+      this.db.exec(
+        "CREATE TABLE IF NOT EXISTS assistant_topic_schema (singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL,updated_at TEXT NOT NULL)",
+      );
+      const version = this.row("SELECT version FROM assistant_topic_schema WHERE singleton=1")?.version;
+      assert(version === undefined || version === 1, "话题数据库版本超出支持范围，请先升级应用");
 
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS assistant_conversation_scopes (
@@ -105,346 +152,1424 @@ export class MoriTopicStore {
       this.addColumn("assistant_executions", "topic_execution_state", "TEXT");
       this.addColumn("assistant_executions", "topic_receipt_json", "TEXT");
       this.db.exec("CREATE INDEX IF NOT EXISTS assistant_work_item_topic ON assistant_work_items(topic_id)");
-      this.run("INSERT OR IGNORE INTO assistant_topic_schema(singleton,version,updated_at) VALUES(1,1,?)",stamp());
+      this.run(
+        "INSERT OR IGNORE INTO assistant_topic_schema(singleton,version,updated_at) VALUES(1,1,?)",
+        stamp(),
+      );
     });
   }
   resolveScope(input: TopicScopeInput): TopicScope {
-    assert(["desktop","feishu","wechat","legacy"].includes(input.platform) && ["direct","group","local","legacy"].includes(input.chatType),"无效对话范围");
-    assert(input.channelId && input.chatId && input.threadKey && input.principalId && input.authorityVersion,"对话身份、来源或授权版本缺失");
-    const identity = canonicalHash([input.platform,input.tenantKey??null,input.channelId,input.chatId,input.threadKey,input.chatType, input.chatType==="group" ? null : input.principalId]);
+    assert(
+      ["desktop", "feishu", "wechat", "legacy"].includes(input.platform) &&
+        ["direct", "group", "local", "legacy"].includes(input.chatType),
+      "无效对话范围",
+    );
+    assert(
+      input.channelId && input.chatId && input.threadKey && input.principalId && input.authorityVersion,
+      "对话身份、来源或授权版本缺失",
+    );
+    const identity = canonicalHash([
+      input.platform,
+      input.tenantKey ?? null,
+      input.channelId,
+      input.chatId,
+      input.threadKey,
+      input.chatType,
+      input.chatType === "group" ? null : input.principalId,
+    ]);
     return this.transaction(() => {
-      this.run(`INSERT OR IGNORE INTO assistant_conversation_scopes(id,identity_key,platform,channel_id,chat_id,thread_key,tenant_key,chat_type,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,key("scope"),identity,input.platform,input.channelId,input.chatId,input.threadKey,input.tenantKey??null,input.chatType,stamp());
-      const scope=this.row("SELECT * FROM assistant_conversation_scopes WHERE identity_key=?",identity)!;
-      this.run(`INSERT INTO assistant_scope_principals(scope_id,principal_id,authority_version,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope_id,principal_id) DO UPDATE SET authority_version=excluded.authority_version,updated_at=excluded.updated_at`,scope.id,input.principalId,input.authorityVersion,stamp());
-      return {id:scope.id,platform:scope.platform,channelId:scope.channel_id,chatId:scope.chat_id,threadKey:scope.thread_key,...(scope.tenant_key?{tenantKey:scope.tenant_key}:{}),chatType:scope.chat_type};
+      this.run(
+        `INSERT OR IGNORE INTO assistant_conversation_scopes(id,identity_key,platform,channel_id,chat_id,thread_key,tenant_key,chat_type,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+        key("scope"),
+        identity,
+        input.platform,
+        input.channelId,
+        input.chatId,
+        input.threadKey,
+        input.tenantKey ?? null,
+        input.chatType,
+        stamp(),
+      );
+      const scope = this.row("SELECT * FROM assistant_conversation_scopes WHERE identity_key=?", identity)!;
+      this.run(
+        `INSERT INTO assistant_scope_principals(scope_id,principal_id,authority_version,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope_id,principal_id) DO UPDATE SET authority_version=excluded.authority_version,updated_at=excluded.updated_at`,
+        scope.id,
+        input.principalId,
+        input.authorityVersion,
+        stamp(),
+      );
+      return {
+        id: scope.id,
+        platform: scope.platform,
+        channelId: scope.channel_id,
+        chatId: scope.chat_id,
+        threadKey: scope.thread_key,
+        ...(scope.tenant_key ? { tenantKey: scope.tenant_key } : {}),
+        chatType: scope.chat_type,
+      };
     });
   }
-  getScope(id:string):TopicScope|undefined {
-    const r=this.row("SELECT * FROM assistant_conversation_scopes WHERE id=?",id);
-    return r?{id:r.id,platform:r.platform,channelId:r.channel_id,chatId:r.chat_id,threadKey:r.thread_key,...(r.tenant_key?{tenantKey:r.tenant_key}:{}),chatType:r.chat_type}:undefined;
+  getScope(id: string): TopicScope | undefined {
+    const r = this.row("SELECT * FROM assistant_conversation_scopes WHERE id=?", id);
+    return r
+      ? {
+          id: r.id,
+          platform: r.platform,
+          channelId: r.channel_id,
+          chatId: r.chat_id,
+          threadKey: r.thread_key,
+          ...(r.tenant_key ? { tenantKey: r.tenant_key } : {}),
+          chatType: r.chat_type,
+        }
+      : undefined;
   }
-  scopeById(id:string):TopicScope|undefined {return this.getScope(id);}
-  verifyAuthority(auth:TopicAuthority):boolean {try{this.verify(auth,auth.scopeId);return true;}catch{return false;}}
+  scopeById(id: string): TopicScope | undefined {
+    return this.getScope(id);
+  }
+  verifyAuthority(auth: TopicAuthority): boolean {
+    try {
+      this.verify(auth, auth.scopeId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   /** Host-only lookup for deriving authority from a trusted native thread binding. No topic contents are exposed. */
-  topicSessionByThread(threadId:string):TopicSession|undefined {
-    const r=this.row("SELECT * FROM assistant_topic_sessions WHERE thread_id=? ORDER BY generation DESC LIMIT 1",threadId);
-    return r?this.mapSession(r):undefined;
+  topicSessionByThread(threadId: string): TopicSession | undefined {
+    const r = this.row(
+      "SELECT * FROM assistant_topic_sessions WHERE thread_id=? ORDER BY generation DESC LIMIT 1",
+      threadId,
+    );
+    return r ? this.mapSession(r) : undefined;
   }
-  getTopicScopeForThread(threadId:string):TopicScope|undefined {
-    const r=this.row(`SELECT t.scope_id FROM assistant_topic_sessions s JOIN assistant_topics t ON t.id=s.topic_id WHERE s.thread_id=? ORDER BY s.generation DESC LIMIT 1`,threadId);
-    return r?this.getScope(r.scope_id):undefined;
+  getTopicScopeForThread(threadId: string): TopicScope | undefined {
+    const r = this.row(
+      `SELECT t.scope_id FROM assistant_topic_sessions s JOIN assistant_topics t ON t.id=s.topic_id WHERE s.thread_id=? ORDER BY s.generation DESC LIMIT 1`,
+      threadId,
+    );
+    return r ? this.getScope(r.scope_id) : undefined;
   }
-  revokeScopePrincipal(scopeId:string, principalId:string) { this.run("DELETE FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",scopeId,principalId); }
+  revokeScopePrincipal(scopeId: string, principalId: string) {
+    this.run(
+      "DELETE FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",
+      scopeId,
+      principalId,
+    );
+  }
   /** Metadata-only dry runs must never initialize/modify the operator database. */
-  legacyMapping(kind:string,id:string):{mappedId?:string;disposition:string}|undefined {
-    const r=this.row("SELECT * FROM assistant_topic_migration_map WHERE legacy_kind=? AND legacy_id=?",kind,id);return r?{...(r.mapped_id?{mappedId:r.mapped_id}:{}),disposition:r.disposition}:undefined;
+  legacyMapping(kind: string, id: string): { mappedId?: string; disposition: string } | undefined {
+    const r = this.row(
+      "SELECT * FROM assistant_topic_migration_map WHERE legacy_kind=? AND legacy_id=?",
+      kind,
+      id,
+    );
+    return r ? { ...(r.mapped_id ? { mappedId: r.mapped_id } : {}), disposition: r.disposition } : undefined;
   }
-  recordLegacyMapping(kind:string,id:string,mappedId:string|undefined,disposition:string){
-    const old=this.legacyMapping(kind,id);if(old){assert(old.mappedId===mappedId&&old.disposition===disposition,"迁移映射冲突");return;}
-    this.run("INSERT INTO assistant_topic_migration_map VALUES(?,?,?,?,?)",kind,id,mappedId??null,disposition,stamp());
+  recordLegacyMapping(kind: string, id: string, mappedId: string | undefined, disposition: string) {
+    const old = this.legacyMapping(kind, id);
+    if (old) {
+      assert(old.mappedId === mappedId && old.disposition === disposition, "迁移映射冲突");
+      return;
+    }
+    this.run(
+      "INSERT INTO assistant_topic_migration_map VALUES(?,?,?,?,?)",
+      kind,
+      id,
+      mappedId ?? null,
+      disposition,
+      stamp(),
+    );
   }
   /** Startup marker is written only after all mappings have committed. Failed runs roll back fully. */
-  hasCompletedLegacyMigration():boolean {return Boolean(this.row("SELECT 1 FROM assistant_topic_migration_runs WHERE version=1"));}
-  migrateLegacyOnce(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string;introducedChannels?:readonly string[]}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string,resolveDesktopAuthority?:(threadId:string)=>TopicAuthority|undefined):{topics:number;items:number;quarantined:number} {
-    return this.transaction(()=>{
-      const prior=this.row("SELECT receipt_json FROM assistant_topic_migration_runs WHERE version=1");
-      if(prior)return JSON.parse(prior.receipt_json);
-      const result=this.applyLegacyMetadata(input,ownerPrincipalId,resolveDesktopAuthority);
-      this.run("INSERT INTO assistant_topic_migration_runs(version,receipt_json,created_at) VALUES(1,?,?)",JSON.stringify(result),stamp());
+  hasCompletedLegacyMigration(): boolean {
+    return Boolean(this.row("SELECT 1 FROM assistant_topic_migration_runs WHERE version=1"));
+  }
+  migrateLegacyOnce(
+    input: {
+      sessions: Array<{
+        threadId: string;
+        title: string;
+        imPlatform?: string;
+        introducedChannels?: readonly string[];
+      }>;
+      imSessionByKey?: Record<string, string>;
+    },
+    ownerPrincipalId: string,
+    resolveDesktopAuthority?: (threadId: string) => TopicAuthority | undefined,
+  ): { topics: number; items: number; quarantined: number } {
+    return this.transaction(() => {
+      const prior = this.row("SELECT receipt_json FROM assistant_topic_migration_runs WHERE version=1");
+      if (prior) return JSON.parse(prior.receipt_json);
+      const result = this.applyLegacyMetadata(input, ownerPrincipalId, resolveDesktopAuthority);
+      this.run(
+        "INSERT INTO assistant_topic_migration_runs(version,receipt_json,created_at) VALUES(1,?,?)",
+        JSON.stringify(result),
+        stamp(),
+      );
       return result;
     });
   }
-  applyLegacyMetadata(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string;introducedChannels?:readonly string[]}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string,resolveDesktopAuthority?:(threadId:string)=>TopicAuthority|undefined):{topics:number;items:number;quarantined:number} {
-    return this.transaction(()=>{
-      let topics=0,items=0,quarantined=0;const mapped=new Map<string,{topicId:string;auth:TopicAuthority}>();
-      for(const session of input.sessions){
-        const keys=Object.entries(input.imSessionByKey??{}).filter(([,id])=>id===session.threadId).map(([k])=>k);
+  applyLegacyMetadata(
+    input: {
+      sessions: Array<{
+        threadId: string;
+        title: string;
+        imPlatform?: string;
+        introducedChannels?: readonly string[];
+      }>;
+      imSessionByKey?: Record<string, string>;
+    },
+    ownerPrincipalId: string,
+    resolveDesktopAuthority?: (threadId: string) => TopicAuthority | undefined,
+  ): { topics: number; items: number; quarantined: number } {
+    return this.transaction(() => {
+      let topics = 0,
+        items = 0,
+        quarantined = 0;
+      const mapped = new Map<string, { topicId: string; auth: TopicAuthority }>();
+      for (const session of input.sessions) {
+        const keys = Object.entries(input.imSessionByKey ?? {})
+          .filter(([, id]) => id === session.threadId)
+          .map(([k]) => k);
         // Historical IM mappings alone are not fresh authorization. Keep as quarantine pending trusted identity reconciliation.
-        const old=this.legacyMapping("session",session.threadId);if(old?.disposition==="quarantined"){quarantined++;continue;}
-        // An existing mapping is a durable decision. Never overwrite newer authorization on startup.
-        if(old?.mappedId){
-          const legacy=this.row("SELECT * FROM assistant_topics WHERE id=?",old.mappedId);
-          if(legacy){const scope=this.getScope(legacy.scope_id);const principal=this.row("SELECT authority_version FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",legacy.scope_id,ownerPrincipalId);
-            if(scope&&principal?.authority_version==="legacy-desktop-v1")mapped.set(session.threadId,{topicId:legacy.id,auth:{scopeId:scope.id,principalId:ownerPrincipalId,authorityVersion:principal.authority_version,contextFingerprint:legacy.summary_fingerprint,isOwner:true}});}
+        const old = this.legacyMapping("session", session.threadId);
+        if (old?.disposition === "quarantined") {
+          quarantined++;
           continue;
         }
-        if(session.imPlatform||session.introducedChannels?.length||keys.length){this.recordLegacyMapping("session",session.threadId,undefined,"quarantined");quarantined++;continue;}
-        const verified=resolveDesktopAuthority?.(session.threadId);
-        if(resolveDesktopAuthority&&!verified){this.recordLegacyMapping("session",session.threadId,undefined,"quarantined");quarantined++;continue;}
-        const scope=verified?this.getScope(verified.scopeId):this.resolveScope({platform:"desktop",channelId:"desktop",chatId:session.threadId,threadKey:session.threadId,chatType:"local",principalId:ownerPrincipalId,authorityVersion:"legacy-desktop-v1"});
-        assert(scope&&scope.platform==="desktop"&&scope.chatType==="local","旧会话范围不是已验证的桌面对话");
-        const auth:TopicAuthority=verified??{scopeId:scope.id,principalId:ownerPrincipalId,authorityVersion:"legacy-desktop-v1",contextFingerprint:canonicalHash(["legacy-desktop",ownerPrincipalId,session.threadId]),isOwner:true};
-        assert(auth.principalId===ownerPrincipalId&&auth.isOwner&&this.verifyAuthority(auth),"旧桌面会话授权无效");
-        let topicId=old?.mappedId;
-        if(!topicId){const t=this.createTopic({scopeId:scope.id,title:session.title||"历史对话",auth,legacyThreadId:session.threadId,needsClassification:true});topicId=t.id;this.recordLegacyMapping("session",session.threadId,topicId,"mapped");topics++;}
-        // Original native thread is linked as an interrupted generation, not a grant to resume private context.
-        if(!this.row("SELECT 1 FROM assistant_topic_sessions WHERE topic_id=?",topicId)){
-          const now=stamp();this.run("INSERT INTO assistant_topic_sessions(topic_id,thread_id,generation,state,principal_id,authority_version,context_fingerprint,created_at,updated_at) VALUES(?,?,1,'interrupted',?,?,?,?,?)",topicId,session.threadId,ownerPrincipalId,auth.authorityVersion,"legacy-native-unverified:"+auth.contextFingerprint,now,now);
+        // An existing mapping is a durable decision. Never overwrite newer authorization on startup.
+        if (old?.mappedId) {
+          const legacy = this.row("SELECT * FROM assistant_topics WHERE id=?", old.mappedId);
+          if (legacy) {
+            const scope = this.getScope(legacy.scope_id);
+            const principal = this.row(
+              "SELECT authority_version FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",
+              legacy.scope_id,
+              ownerPrincipalId,
+            );
+            if (scope && principal?.authority_version === "legacy-desktop-v1")
+              mapped.set(session.threadId, {
+                topicId: legacy.id,
+                auth: {
+                  scopeId: scope.id,
+                  principalId: ownerPrincipalId,
+                  authorityVersion: principal.authority_version,
+                  contextFingerprint: legacy.summary_fingerprint,
+                  isOwner: true,
+                },
+              });
+          }
+          continue;
         }
-        mapped.set(session.threadId,{topicId,auth});
+        if (session.imPlatform || session.introducedChannels?.length || keys.length) {
+          this.recordLegacyMapping("session", session.threadId, undefined, "quarantined");
+          quarantined++;
+          continue;
+        }
+        const verified = resolveDesktopAuthority?.(session.threadId);
+        if (resolveDesktopAuthority && !verified) {
+          this.recordLegacyMapping("session", session.threadId, undefined, "quarantined");
+          quarantined++;
+          continue;
+        }
+        const scope = verified
+          ? this.getScope(verified.scopeId)
+          : this.resolveScope({
+              platform: "desktop",
+              channelId: "desktop",
+              chatId: session.threadId,
+              threadKey: session.threadId,
+              chatType: "local",
+              principalId: ownerPrincipalId,
+              authorityVersion: "legacy-desktop-v1",
+            });
+        assert(
+          scope && scope.platform === "desktop" && scope.chatType === "local",
+          "旧会话范围不是已验证的桌面对话",
+        );
+        const auth: TopicAuthority = verified ?? {
+          scopeId: scope.id,
+          principalId: ownerPrincipalId,
+          authorityVersion: "legacy-desktop-v1",
+          contextFingerprint: canonicalHash(["legacy-desktop", ownerPrincipalId, session.threadId]),
+          isOwner: true,
+        };
+        assert(
+          auth.principalId === ownerPrincipalId && auth.isOwner && this.verifyAuthority(auth),
+          "旧桌面会话授权无效",
+        );
+        let topicId = old?.mappedId;
+        if (!topicId) {
+          const t = this.createTopic({
+            scopeId: scope.id,
+            title: session.title || "历史对话",
+            auth,
+            legacyThreadId: session.threadId,
+            needsClassification: true,
+          });
+          topicId = t.id;
+          this.recordLegacyMapping("session", session.threadId, topicId, "mapped");
+          topics++;
+        }
+        // Original native thread is linked as an interrupted generation, not a grant to resume private context.
+        if (!this.row("SELECT 1 FROM assistant_topic_sessions WHERE topic_id=?", topicId)) {
+          const now = stamp();
+          this.run(
+            "INSERT INTO assistant_topic_sessions(topic_id,thread_id,generation,state,principal_id,authority_version,context_fingerprint,created_at,updated_at) VALUES(?,?,1,'interrupted',?,?,?,?,?)",
+            topicId,
+            session.threadId,
+            ownerPrincipalId,
+            auth.authorityVersion,
+            "legacy-native-unverified:" + auth.contextFingerprint,
+            now,
+            now,
+          );
+        }
+        mapped.set(session.threadId, { topicId, auth });
       }
-      const linked=this.rows("SELECT id FROM assistant_work_items WHERE topic_id IS NULL");
-      for(const item of linked){const previous=this.legacyMapping("work_item",item.id);if(previous)continue;
-        const executions=this.rows("SELECT execution_json FROM assistant_executions WHERE item_id=?",item.id);
-        const ids=new Set<string>();let invalid=false;for(const e of executions){try{const ex=JSON.parse(e.execution_json);if(typeof ex.sourceThreadId==="string"&&ex.sourceThreadId)ids.add(ex.sourceThreadId);else invalid=true;}catch{invalid=true;}}
-        const only=ids.size===1&&!invalid?mapped.get([...ids][0]!):undefined;
-        if(!only){this.recordLegacyMapping("work_item",item.id,undefined,"quarantined");quarantined++;continue;}
-        this.bindWorkItem({topicId:only.topicId,itemId:item.id,auth:only.auth});
-        this.run("UPDATE assistant_work_items SET topic_business_state='legacy_closed' WHERE id=? AND status IN ('done','cancelled')",item.id);
-        this.run("UPDATE assistant_executions SET topic_spec_revision=1,topic_execution_state='unknown' WHERE item_id=? AND topic_spec_revision IS NULL",item.id);
-        this.recordLegacyMapping("work_item",item.id,item.id,"mapped");items++;
+      const linked = this.rows("SELECT id FROM assistant_work_items WHERE topic_id IS NULL");
+      for (const item of linked) {
+        const previous = this.legacyMapping("work_item", item.id);
+        if (previous) continue;
+        const executions = this.rows(
+          "SELECT execution_json FROM assistant_executions WHERE item_id=?",
+          item.id,
+        );
+        const ids = new Set<string>();
+        let invalid = false;
+        for (const e of executions) {
+          try {
+            const ex = JSON.parse(e.execution_json);
+            if (typeof ex.sourceThreadId === "string" && ex.sourceThreadId) ids.add(ex.sourceThreadId);
+            else invalid = true;
+          } catch {
+            invalid = true;
+          }
+        }
+        const only = ids.size === 1 && !invalid ? mapped.get([...ids][0]!) : undefined;
+        if (!only) {
+          this.recordLegacyMapping("work_item", item.id, undefined, "quarantined");
+          quarantined++;
+          continue;
+        }
+        this.bindWorkItem({ topicId: only.topicId, itemId: item.id, auth: only.auth });
+        this.run(
+          "UPDATE assistant_work_items SET topic_business_state='legacy_closed' WHERE id=? AND status IN ('done','cancelled')",
+          item.id,
+        );
+        this.run(
+          "UPDATE assistant_executions SET topic_spec_revision=1,topic_execution_state='unknown' WHERE item_id=? AND topic_spec_revision IS NULL",
+          item.id,
+        );
+        this.recordLegacyMapping("work_item", item.id, item.id, "mapped");
+        items++;
       }
-      return {topics,items,quarantined};
+      return { topics, items, quarantined };
     });
   }
-  private verify(auth:TopicAuthority,scopeId:string) {
-    assert(auth.scopeId===scopeId && auth.contextFingerprint,"跨对话或缺少权限上下文");
-    const p=this.row("SELECT * FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",scopeId,auth.principalId);
-    assert(p && p.authority_version===auth.authorityVersion,"授权已失效或版本变化");
+  private verify(auth: TopicAuthority, scopeId: string) {
+    assert(auth.scopeId === scopeId && auth.contextFingerprint, "跨对话或缺少权限上下文");
+    const p = this.row(
+      "SELECT * FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",
+      scopeId,
+      auth.principalId,
+    );
+    assert(p && p.authority_version === auth.authorityVersion, "授权已失效或版本变化");
   }
-  private topicRow(id:string,auth:TopicAuthority):Row {
-    const row=this.row("SELECT * FROM assistant_topics WHERE id=?",id);assert(row,"话题不存在");this.verify(auth,row.scope_id);
-    assert(row.creator_principal_id===auth.principalId || auth.allowedTopicIds?.includes(id) || auth.isOwner,"无权限查看话题");return row;
+  private topicRow(id: string, auth: TopicAuthority): Row {
+    const row = this.row("SELECT * FROM assistant_topics WHERE id=?", id);
+    assert(row, "话题不存在");
+    this.verify(auth, row.scope_id);
+    assert(
+      row.creator_principal_id === auth.principalId || auth.allowedTopicIds?.includes(id) || auth.isOwner,
+      "无权限查看话题",
+    );
+    return row;
   }
-  private mapTopic(row:Row,auth:TopicAuthority):TopicRecord {
+  private mapTopic(row: Row, auth: TopicAuthority): TopicRecord {
     // Summary/title can be derived from private resources; only disclose under the exact original context.
-    const sameContext=row.creator_principal_id===auth.principalId && row.summary_fingerprint===auth.contextFingerprint;
-    return {id:row.id,scopeId:row.scope_id,title:sameContext?row.title:"已关联话题",summary:sameContext?row.summary:"",creatorPrincipalId:row.creator_principal_id,lifecycle:row.lifecycle,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at,...(row.legacy_thread_id?{legacyThreadId:row.legacy_thread_id}:{}),needsClassification:Boolean(row.needs_classification)||!sameContext};
+    const sameContext =
+      row.creator_principal_id === auth.principalId && row.summary_fingerprint === auth.contextFingerprint;
+    return {
+      id: row.id,
+      scopeId: row.scope_id,
+      title: sameContext ? row.title : "已关联话题",
+      summary: sameContext ? row.summary : "",
+      creatorPrincipalId: row.creator_principal_id,
+      lifecycle: row.lifecycle,
+      revision: row.revision,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      ...(row.legacy_thread_id ? { legacyThreadId: row.legacy_thread_id } : {}),
+      needsClassification: Boolean(row.needs_classification) || !sameContext,
+    };
   }
-  listTopics(scopeId:string,auth:TopicAuthority):TopicRecord[] {
-    this.verify(auth,scopeId); return this.rows("SELECT * FROM assistant_topics WHERE scope_id=? ORDER BY updated_at DESC,id",scopeId).filter(r=>r.creator_principal_id===auth.principalId || auth.allowedTopicIds?.includes(r.id) || auth.isOwner).map(r=>this.mapTopic(r,auth));
+  listTopics(scopeId: string, auth: TopicAuthority): TopicRecord[] {
+    this.verify(auth, scopeId);
+    return this.rows("SELECT * FROM assistant_topics WHERE scope_id=? ORDER BY updated_at DESC,id", scopeId)
+      .filter(
+        (r) =>
+          r.creator_principal_id === auth.principalId || auth.allowedTopicIds?.includes(r.id) || auth.isOwner,
+      )
+      .map((r) => this.mapTopic(r, auth));
   }
-  getTopic(id:string,auth:TopicAuthority):TopicRecord { return this.mapTopic(this.topicRow(id,auth),auth); }
-  topicForThread(threadId:string,auth:TopicAuthority):TopicRecord|undefined {
-    this.verify(auth,auth.scopeId);
-    const r=this.row(`SELECT t.* FROM assistant_topic_sessions s JOIN assistant_topics t ON t.id=s.topic_id WHERE s.thread_id=? AND t.scope_id=? ORDER BY s.generation DESC LIMIT 1`,threadId,auth.scopeId);
-    if (!r || !(r.creator_principal_id===auth.principalId||auth.allowedTopicIds?.includes(r.id)||auth.isOwner)) return undefined;
-    return this.mapTopic(r,auth);
+  getTopic(id: string, auth: TopicAuthority): TopicRecord {
+    return this.mapTopic(this.topicRow(id, auth), auth);
+  }
+  topicForThread(threadId: string, auth: TopicAuthority): TopicRecord | undefined {
+    this.verify(auth, auth.scopeId);
+    const r = this.row(
+      `SELECT t.* FROM assistant_topic_sessions s JOIN assistant_topics t ON t.id=s.topic_id WHERE s.thread_id=? AND t.scope_id=? ORDER BY s.generation DESC LIMIT 1`,
+      threadId,
+      auth.scopeId,
+    );
+    if (
+      !r ||
+      !(r.creator_principal_id === auth.principalId || auth.allowedTopicIds?.includes(r.id) || auth.isOwner)
+    )
+      return undefined;
+    return this.mapTopic(r, auth);
   }
   /** An exact verified original message reference may identify one Topic. Ambiguous or
    * revoked references return undefined and require the scoped semantic decision turn. */
-  resolveTopicForSource(sourceKey:string,auth:TopicAuthority):TopicSession|undefined {
-    try{
-      this.verify(auth,auth.scopeId);
-      const rows=this.rows("SELECT topic_id,item_id,receipt_json FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='committed'",auth.scopeId,sourceKey,auth.principalId,auth.authorityVersion,auth.contextFingerprint);
-      const ids=new Set<string>();
-      for(const r of rows){
-        const itemId=r.item_id??(r.receipt_json?JSON.parse(r.receipt_json)?.itemId:undefined);
-        const item=itemId?this.row("SELECT topic_id FROM assistant_work_items WHERE id=?",itemId):undefined;
-        const t=item?.topic_id??r.topic_id;
-        if(itemId)this.workRow(itemId,t,auth);else this.topicRow(t,auth);
+  resolveTopicForSource(sourceKey: string, auth: TopicAuthority): TopicSession | undefined {
+    try {
+      this.verify(auth, auth.scopeId);
+      const rows = this.rows(
+        "SELECT topic_id,item_id,receipt_json FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='committed'",
+        auth.scopeId,
+        sourceKey,
+        auth.principalId,
+        auth.authorityVersion,
+        auth.contextFingerprint,
+      );
+      const ids = new Set<string>();
+      for (const r of rows) {
+        const itemId = r.item_id ?? (r.receipt_json ? JSON.parse(r.receipt_json)?.itemId : undefined);
+        const item = itemId
+          ? this.row("SELECT topic_id FROM assistant_work_items WHERE id=?", itemId)
+          : undefined;
+        const t = item?.topic_id ?? r.topic_id;
+        if (itemId) this.workRow(itemId, t, auth);
+        else this.topicRow(t, auth);
         ids.add(t);
       }
-      return ids.size===1?this.currentSession([...ids][0]!,auth):undefined;
-    }catch{return undefined;}
+      return ids.size === 1 ? this.currentSession([...ids][0]!, auth) : undefined;
+    } catch {
+      return undefined;
+    }
   }
-  createTopic(input:{scopeId:string;title:string;summary?:string;auth:TopicAuthority;legacyThreadId?:string;needsClassification?:boolean;sourceKey?:string;actionKey?:string}):TopicRecord {
-    return this.transaction(()=>{
-      this.verify(input.auth,input.scopeId);assert(input.title.trim(),"话题名称不能为空");
-      assert(Boolean(input.sourceKey)===Boolean(input.actionKey),"逻辑来源和动作键必须同时提供");
-      const payload={title:input.title.trim(),summary:input.summary??"",needsClassification:Boolean(input.needsClassification)};
-      if(input.sourceKey&&input.actionKey){
-        const prior=this.row("SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",input.scopeId,input.sourceKey,input.actionKey);
-        if(prior){assert(prior.intent==="create_topic"&&prior.payload_hash===canonicalHash(payload)&&prior.principal_id===input.auth.principalId&&prior.authority_version===input.auth.authorityVersion&&prior.context_fingerprint===input.auth.contextFingerprint&&prior.status==="committed","逻辑话题动作冲突或未确认");return this.getTopic(prior.topic_id,input.auth);}
+  createTopic(input: {
+    scopeId: string;
+    title: string;
+    summary?: string;
+    auth: TopicAuthority;
+    legacyThreadId?: string;
+    needsClassification?: boolean;
+    sourceKey?: string;
+    actionKey?: string;
+  }): TopicRecord {
+    return this.transaction(() => {
+      this.verify(input.auth, input.scopeId);
+      assert(input.title.trim(), "话题名称不能为空");
+      assert(Boolean(input.sourceKey) === Boolean(input.actionKey), "逻辑来源和动作键必须同时提供");
+      const payload = {
+        title: input.title.trim(),
+        summary: input.summary ?? "",
+        needsClassification: Boolean(input.needsClassification),
+      };
+      if (input.sourceKey && input.actionKey) {
+        const prior = this.row(
+          "SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",
+          input.scopeId,
+          input.sourceKey,
+          input.actionKey,
+        );
+        if (prior) {
+          assert(
+            prior.intent === "create_topic" &&
+              prior.payload_hash === canonicalHash(payload) &&
+              prior.principal_id === input.auth.principalId &&
+              prior.authority_version === input.auth.authorityVersion &&
+              prior.context_fingerprint === input.auth.contextFingerprint &&
+              prior.status === "committed",
+            "逻辑话题动作冲突或未确认",
+          );
+          return this.getTopic(prior.topic_id, input.auth);
+        }
       }
-      const id=key("topic"); const now=stamp();
-      this.run(`INSERT INTO assistant_topics(id,scope_id,title,summary,creator_principal_id,summary_fingerprint,created_at,updated_at,legacy_thread_id,needs_classification) VALUES(?,?,?,?,?,?,?,?,?,?)`,id,input.scopeId,payload.title,payload.summary,input.auth.principalId,input.auth.contextFingerprint,now,now,input.legacyThreadId??null,input.needsClassification?1:0);
-      if(input.sourceKey&&input.actionKey){
-        const action=this.commitAction({scopeId:input.scopeId,topicId:id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"create_topic",targetRef:id,payload,auth:input.auth});
-        this.settleAction(action.id,"committed",{topicId:id});
+      const id = key("topic");
+      const now = stamp();
+      this.run(
+        `INSERT INTO assistant_topics(id,scope_id,title,summary,creator_principal_id,summary_fingerprint,created_at,updated_at,legacy_thread_id,needs_classification) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+        id,
+        input.scopeId,
+        payload.title,
+        payload.summary,
+        input.auth.principalId,
+        input.auth.contextFingerprint,
+        now,
+        now,
+        input.legacyThreadId ?? null,
+        input.needsClassification ? 1 : 0,
+      );
+      if (input.sourceKey && input.actionKey) {
+        const action = this.commitAction({
+          scopeId: input.scopeId,
+          topicId: id,
+          sourceKey: input.sourceKey,
+          actionKey: input.actionKey,
+          intent: "create_topic",
+          targetRef: id,
+          payload,
+          auth: input.auth,
+        });
+        this.settleAction(action.id, "committed", { topicId: id });
       }
-      return this.getTopic(id,input.auth);
+      return this.getTopic(id, input.auth);
     });
   }
-  updateTopic(id:string,expectedRevision:number,patch:{title?:string;summary?:string;lifecycle?:TopicLifecycle;needsClassification?:boolean},auth:TopicAuthority,actionKeys?:{sourceKey:string;actionKey:string}):TopicRecord {
-    return this.transaction(()=>{
-      const t=this.topicRow(id,auth);
-      const a=actionKeys?this.commitAction({...actionKeys,scopeId:auth.scopeId,topicId:id,intent:"update_topic",targetRef:id,payload:{expectedRevision,patch},auth}):undefined;
-      if(a?.status==="committed")return this.getTopic(id,auth);
-      assert(!a||a.status==="prepared","话题更新动作未确认");
-      assert(t.revision===expectedRevision,"话题已更新，请重新读取"); assert(t.creator_principal_id===auth.principalId || auth.isOwner,"无权改变话题资料");
-      if(patch.lifecycle && patch.lifecycle!=="open") assert(!this.row("SELECT 1 FROM assistant_work_items WHERE topic_id=? AND status NOT IN ('done','cancelled')",id),"仍有未完成事项，不得归档话题");
-      assert((patch.title??t.title).trim(),"话题标题不能为空");
+  updateTopic(
+    id: string,
+    expectedRevision: number,
+    patch: { title?: string; summary?: string; lifecycle?: TopicLifecycle; needsClassification?: boolean },
+    auth: TopicAuthority,
+    actionKeys?: { sourceKey: string; actionKey: string },
+  ): TopicRecord {
+    return this.transaction(() => {
+      const t = this.topicRow(id, auth);
+      const a = actionKeys
+        ? this.commitAction({
+            ...actionKeys,
+            scopeId: auth.scopeId,
+            topicId: id,
+            intent: "update_topic",
+            targetRef: id,
+            payload: { expectedRevision, patch },
+            auth,
+          })
+        : undefined;
+      if (a?.status === "committed") return this.getTopic(id, auth);
+      assert(!a || a.status === "prepared", "话题更新动作未确认");
+      assert(t.revision === expectedRevision, "话题已更新，请重新读取");
+      assert(t.creator_principal_id === auth.principalId || auth.isOwner, "无权改变话题资料");
+      if (patch.lifecycle && patch.lifecycle !== "open")
+        assert(
+          !this.row(
+            "SELECT 1 FROM assistant_work_items WHERE topic_id=? AND status NOT IN ('done','cancelled')",
+            id,
+          ),
+          "仍有未完成事项，不得归档话题",
+        );
+      assert((patch.title ?? t.title).trim(), "话题标题不能为空");
       // Don't re-label a prior private summary under a different authority fingerprint.
-      const same=t.summary_fingerprint===auth.contextFingerprint;
-      this.run(`UPDATE assistant_topics SET title=?,summary=?,summary_fingerprint=?,lifecycle=?,needs_classification=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`,patch.title??(same?t.title:"已关联话题"),patch.summary??(same?t.summary:""),auth.contextFingerprint,patch.lifecycle??t.lifecycle,patch.needsClassification===undefined?t.needs_classification:Number(patch.needsClassification),stamp(),id,expectedRevision);
-      if(a)this.settleAction(a.id,"committed",{revision:expectedRevision+1});
-      return this.getTopic(id,auth);
+      const same = t.summary_fingerprint === auth.contextFingerprint;
+      this.run(
+        `UPDATE assistant_topics SET title=?,summary=?,summary_fingerprint=?,lifecycle=?,needs_classification=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`,
+        patch.title ?? (same ? t.title : "已关联话题"),
+        patch.summary ?? (same ? t.summary : ""),
+        auth.contextFingerprint,
+        patch.lifecycle ?? t.lifecycle,
+        patch.needsClassification === undefined ? t.needs_classification : Number(patch.needsClassification),
+        stamp(),
+        id,
+        expectedRevision,
+      );
+      if (a) this.settleAction(a.id, "committed", { revision: expectedRevision + 1 });
+      return this.getTopic(id, auth);
     });
   }
-  private mapSession(r:Row):TopicSession {return {topicId:r.topic_id,threadId:r.thread_id,generation:r.generation,state:r.state,principalId:r.principal_id,authorityVersion:r.authority_version,contextFingerprint:r.context_fingerprint,lastConsumedSeq:r.last_consumed_seq};}
-  currentSession(topicId:string,auth:TopicAuthority):TopicSession|undefined {
-    this.topicRow(topicId,auth);const r=this.row("SELECT * FROM assistant_topic_sessions WHERE topic_id=? AND state='current'",topicId);
-    return r&&r.principal_id===auth.principalId&&r.authority_version===auth.authorityVersion&&r.context_fingerprint===auth.contextFingerprint?this.mapSession(r):undefined;
+  private mapSession(r: Row): TopicSession {
+    return {
+      topicId: r.topic_id,
+      threadId: r.thread_id,
+      generation: r.generation,
+      state: r.state,
+      principalId: r.principal_id,
+      authorityVersion: r.authority_version,
+      contextFingerprint: r.context_fingerprint,
+      lastConsumedSeq: r.last_consumed_seq,
+    };
   }
-  bindSession(input:{topicId:string;threadId:string;auth:TopicAuthority}):TopicSession {
-    return this.transaction(()=>{
-      const {topicId,threadId,auth}=input;const t=this.topicRow(topicId,auth);assert(t.lifecycle==="open","话题未打开");assert(threadId,"缺少原会话");
-      const current=this.currentSession(topicId,auth);if(current?.threadId===threadId)return current;
-      assert(!this.row("SELECT 1 FROM assistant_topic_leases WHERE topic_id=?",topicId),"旧回合尚未释放或确认停止");
-      const prior=this.row("SELECT * FROM assistant_topic_sessions WHERE thread_id=? ORDER BY generation DESC LIMIT 1",threadId);
-      assert(!prior || (prior.topic_id===topicId && prior.principal_id===auth.principalId && prior.authority_version===auth.authorityVersion && prior.context_fingerprint===auth.contextFingerprint),"旧会话授权上下文不兼容，请创建新会话");
-      const generation=Number(this.row("SELECT COALESCE(MAX(generation),0)+1 AS n FROM assistant_topic_sessions WHERE topic_id=?",topicId)!.n);const now=stamp();
-      this.run("UPDATE assistant_topic_sessions SET state='retired',updated_at=? WHERE topic_id=? AND state='current'",now,topicId);
-      this.run("INSERT INTO assistant_topic_sessions(topic_id,thread_id,generation,state,principal_id,authority_version,context_fingerprint,created_at,updated_at) VALUES(?,?,?,'current',?,?,?,?,?)",topicId,threadId,generation,auth.principalId,auth.authorityVersion,auth.contextFingerprint,now,now);
-      return this.currentSession(topicId,auth)!;
+  currentSession(topicId: string, auth: TopicAuthority): TopicSession | undefined {
+    this.topicRow(topicId, auth);
+    const r = this.row(
+      "SELECT * FROM assistant_topic_sessions WHERE topic_id=? AND state='current'",
+      topicId,
+    );
+    return r &&
+      r.principal_id === auth.principalId &&
+      r.authority_version === auth.authorityVersion &&
+      r.context_fingerprint === auth.contextFingerprint
+      ? this.mapSession(r)
+      : undefined;
+  }
+  bindSession(input: { topicId: string; threadId: string; auth: TopicAuthority }): TopicSession {
+    return this.transaction(() => {
+      const { topicId, threadId, auth } = input;
+      const t = this.topicRow(topicId, auth);
+      assert(t.lifecycle === "open", "话题未打开");
+      assert(threadId, "缺少原会话");
+      const current = this.currentSession(topicId, auth);
+      if (current?.threadId === threadId) return current;
+      assert(
+        !this.row("SELECT 1 FROM assistant_topic_leases WHERE topic_id=?", topicId),
+        "旧回合尚未释放或确认停止",
+      );
+      const prior = this.row(
+        "SELECT * FROM assistant_topic_sessions WHERE thread_id=? ORDER BY generation DESC LIMIT 1",
+        threadId,
+      );
+      assert(
+        !prior ||
+          (prior.topic_id === topicId &&
+            prior.principal_id === auth.principalId &&
+            prior.authority_version === auth.authorityVersion &&
+            prior.context_fingerprint === auth.contextFingerprint),
+        "旧会话授权上下文不兼容，请创建新会话",
+      );
+      const generation = Number(
+        this.row(
+          "SELECT COALESCE(MAX(generation),0)+1 AS n FROM assistant_topic_sessions WHERE topic_id=?",
+          topicId,
+        )!.n,
+      );
+      const now = stamp();
+      this.run(
+        "UPDATE assistant_topic_sessions SET state='retired',updated_at=? WHERE topic_id=? AND state='current'",
+        now,
+        topicId,
+      );
+      this.run(
+        "INSERT INTO assistant_topic_sessions(topic_id,thread_id,generation,state,principal_id,authority_version,context_fingerprint,created_at,updated_at) VALUES(?,?,?,'current',?,?,?,?,?)",
+        topicId,
+        threadId,
+        generation,
+        auth.principalId,
+        auth.authorityVersion,
+        auth.contextFingerprint,
+        now,
+        now,
+      );
+      return this.currentSession(topicId, auth)!;
     });
   }
-  acquireTurn(topicId:string,auth:TopicAuthority,threadId:string,owner:string,now=Date.now(),ttlMs=300_000):TopicLease|undefined {
-    return this.transaction(()=>{
-      const s=this.currentSession(topicId,auth);assert(s&&s.threadId===threadId,"当前会话绑定不匹配");
+  acquireTurn(
+    topicId: string,
+    auth: TopicAuthority,
+    threadId: string,
+    owner: string,
+    now = Date.now(),
+    ttlMs = 300_000,
+  ): TopicLease | undefined {
+    return this.transaction(() => {
+      const s = this.currentSession(topicId, auth);
+      assert(s && s.threadId === threadId, "当前会话绑定不匹配");
       // Expiry is not proof that a remote worker stopped; explicit reconciliation/release is required.
-      if(this.row("SELECT 1 FROM assistant_topic_leases WHERE topic_id=?",topicId))return undefined;
-      const token=key("lease"),expiresAt=now+Math.max(1,ttlMs);
-      this.run("INSERT INTO assistant_topic_leases VALUES(?,?,?,?,?,?,?,?,?)",topicId,threadId,s.generation,token,owner,expiresAt,auth.principalId,auth.authorityVersion,auth.contextFingerprint);
-      return {topicId,threadId,generation:s.generation,token,owner,expiresAt,principalId:auth.principalId,authorityVersion:auth.authorityVersion,contextFingerprint:auth.contextFingerprint};
+      if (this.row("SELECT 1 FROM assistant_topic_leases WHERE topic_id=?", topicId)) return undefined;
+      const token = key("lease"),
+        expiresAt = now + Math.max(1, ttlMs);
+      this.run(
+        "INSERT INTO assistant_topic_leases VALUES(?,?,?,?,?,?,?,?,?)",
+        topicId,
+        threadId,
+        s.generation,
+        token,
+        owner,
+        expiresAt,
+        auth.principalId,
+        auth.authorityVersion,
+        auth.contextFingerprint,
+      );
+      return {
+        topicId,
+        threadId,
+        generation: s.generation,
+        token,
+        owner,
+        expiresAt,
+        principalId: auth.principalId,
+        authorityVersion: auth.authorityVersion,
+        contextFingerprint: auth.contextFingerprint,
+      };
     });
   }
-  validateLease(lease:TopicLease,now=Date.now()):boolean {
-    const r=this.row(`SELECT l.*,t.scope_id,s.state FROM assistant_topic_leases l JOIN assistant_topics t ON t.id=l.topic_id JOIN assistant_topic_sessions s ON s.topic_id=l.topic_id AND s.generation=l.generation WHERE l.topic_id=? AND l.token=?`,lease.topicId,lease.token);
-    return Boolean(r&&r.state==="current"&&r.expires_at>now&&r.generation===lease.generation&&r.thread_id===lease.threadId&&r.owner===lease.owner&&r.principal_id===lease.principalId&&r.authority_version===lease.authorityVersion&&r.context_fingerprint===lease.contextFingerprint&&this.row("SELECT 1 FROM assistant_scope_principals WHERE scope_id=? AND principal_id=? AND authority_version=?",r.scope_id,r.principal_id,r.authority_version));
+  validateLease(lease: TopicLease, now = Date.now()): boolean {
+    const r = this.row(
+      `SELECT l.*,t.scope_id,s.state FROM assistant_topic_leases l JOIN assistant_topics t ON t.id=l.topic_id JOIN assistant_topic_sessions s ON s.topic_id=l.topic_id AND s.generation=l.generation WHERE l.topic_id=? AND l.token=?`,
+      lease.topicId,
+      lease.token,
+    );
+    return Boolean(
+      r &&
+        r.state === "current" &&
+        r.expires_at > now &&
+        r.generation === lease.generation &&
+        r.thread_id === lease.threadId &&
+        r.owner === lease.owner &&
+        r.principal_id === lease.principalId &&
+        r.authority_version === lease.authorityVersion &&
+        r.context_fingerprint === lease.contextFingerprint &&
+        this.row(
+          "SELECT 1 FROM assistant_scope_principals WHERE scope_id=? AND principal_id=? AND authority_version=?",
+          r.scope_id,
+          r.principal_id,
+          r.authority_version,
+        ),
+    );
   }
-  releaseTurn(lease:TopicLease):boolean {return this.run("DELETE FROM assistant_topic_leases WHERE topic_id=? AND token=? AND generation=?",lease.topicId,lease.token,lease.generation).changes>0;}
-  markSessionInterrupted(topicId:string,generation:number,confirmedStopped:boolean) {assert(confirmedStopped,"旧资源停止未确认");return this.transaction(()=>{this.run("DELETE FROM assistant_topic_leases WHERE topic_id=? AND generation=?",topicId,generation);this.run("UPDATE assistant_topic_sessions SET state='interrupted',updated_at=? WHERE topic_id=? AND generation=?",stamp(),topicId,generation);});}
-  private workRow(itemId:string,topicId:string,auth:TopicAuthority):Row {
-    const topic=this.topicRow(topicId,auth);const r=this.row("SELECT * FROM assistant_work_items WHERE id=? AND topic_id=?",itemId,topicId); assert(r,"事项未归属该话题");
-    assert((r.topic_principal_id===auth.principalId && r.topic_context_fingerprint===auth.contextFingerprint && r.topic_authority_version===auth.authorityVersion) || (r.visibility_scope!=="owner_only" && auth.allowedTopicIds?.includes(topicId) && r.topic_context_fingerprint===auth.contextFingerprint),"事项不在当前授权上下文");return r;
+  releaseTurn(lease: TopicLease): boolean {
+    return (
+      this.run(
+        "DELETE FROM assistant_topic_leases WHERE topic_id=? AND token=? AND generation=?",
+        lease.topicId,
+        lease.token,
+        lease.generation,
+      ).changes > 0
+    );
   }
-  private mapWork(r:Row):TopicWorkItem {return{id:r.id,topicId:r.topic_id,title:r.title,objective:r.objective,status:r.status,revision:r.revision,specRevision:r.spec_revision,businessState:r.topic_business_state};}
-  bindWorkItem(input:{topicId:string;itemId:string;auth:TopicAuthority}):TopicWorkItem {
-    return this.transaction(()=>{const {topicId,itemId,auth}=input;const t=this.topicRow(topicId,auth);assert(t.lifecycle==="open","话题未打开");const r=this.row("SELECT * FROM assistant_work_items WHERE id=?",itemId);assert(r,"事项不存在"); assert(!r.topic_id||r.topic_id===topicId,"事项已归属其他话题");assert(auth.isOwner||t.creator_principal_id===auth.principalId,"无权绑定事项");assert(auth.isOwner||r.visibility_scope!=="owner_only","无权绑定私人事项");if(!r.topic_id)this.run("UPDATE assistant_work_items SET topic_id=?,topic_principal_id=?,topic_context_fingerprint=?,topic_authority_version=? WHERE id=? AND topic_id IS NULL",topicId,auth.principalId,auth.contextFingerprint,auth.authorityVersion,itemId);return this.mapWork(this.workRow(itemId,topicId,auth));});
-  }
-  listWorkItems(topicId:string,auth:TopicAuthority):TopicWorkItem[] {this.topicRow(topicId,auth);return this.rows("SELECT * FROM assistant_work_items WHERE topic_id=? ORDER BY updated_at DESC,id",topicId).flatMap(r=>{try{return[this.mapWork(this.workRow(r.id,topicId,auth))];}catch{return[];}});}
-  canReadWorkItemEvidence(itemId:string,topicId:string,auth:TopicAuthority):boolean {
-    try{const r=this.workRow(itemId,topicId,auth);return r.topic_principal_id===auth.principalId&&r.topic_context_fingerprint===auth.contextFingerprint&&r.topic_authority_version===auth.authorityVersion;}catch{return false;}
-  }
-  readExecutionFacts(itemId:string,topicId:string,auth:TopicAuthority):Array<{state:TopicExecutionState;specRevision:number;attempt?:string;executionKey:string;receipt?:unknown}> {
-    this.workRow(itemId,topicId,auth);
-    if(!this.canReadWorkItemEvidence(itemId,topicId,auth))return[];
-    return this.rows("SELECT * FROM assistant_executions WHERE item_id=?",itemId).map(r=>({state:r.topic_execution_state??"unknown",specRevision:r.topic_spec_revision??0,executionKey:r.execution_key,...(r.topic_attempt?{attempt:r.topic_attempt}:{}),...(r.topic_receipt_json?{receipt:JSON.parse(r.topic_receipt_json)}:{})}));
-  }
-  listTopicWorkExecutions(itemId:string,topicId:string,auth:TopicAuthority) {return this.readExecutionFacts(itemId,topicId,auth);}
-  readReviewResult(itemId:string,topicId:string,auth:TopicAuthority):string|undefined {
-    if(!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
-    const row=this.workRow(itemId,topicId,auth);
-    if(!row.topic_review_evidence)return;
-    const evidence=JSON.parse(row.topic_review_evidence);
-    if(typeof evidence==="string")return evidence;
-    return typeof evidence?.summary==="string"?evidence.summary:undefined;
-  }
-  updateWorkFollowUp(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;nextFollowUpAt:string|null;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
-    return this.transaction(()=>{
-      const r=this.workRow(input.itemId,input.topicId,input.auth);assert(this.canReadWorkItemEvidence(r.id,input.topicId,input.auth),"无权设置事项后续安排");
-      assert(!["done","cancelled"].includes(r.status),"已结束事项不能新设跟进");
-      const next=input.nextFollowUpAt===null?null:new Date(input.nextFollowUpAt).toISOString();
-      const action=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:r.id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"schedule_follow_up",targetRef:r.id,payload:{expectedRevision:input.expectedRevision,nextFollowUpAt:next},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
-      if(action.status==="committed")return this.mapWork(r);
-      assert(action.status==="prepared"&&r.revision===input.expectedRevision&&r.spec_revision===input.expectedSpecRevision,"事项已更新，请重新确认");
-      this.run("UPDATE assistant_work_items SET next_follow_up_at=?,revision=revision+1,updated_at=? WHERE id=?",next,stamp(),r.id);
-      this.settleAction(action.id,"committed",{nextFollowUpAt:next});return this.mapWork(this.workRow(r.id,input.topicId,input.auth));
+  markSessionInterrupted(topicId: string, generation: number, confirmedStopped: boolean) {
+    assert(confirmedStopped, "旧资源停止未确认");
+    return this.transaction(() => {
+      this.run("DELETE FROM assistant_topic_leases WHERE topic_id=? AND generation=?", topicId, generation);
+      this.run(
+        "UPDATE assistant_topic_sessions SET state='interrupted',updated_at=? WHERE topic_id=? AND generation=?",
+        stamp(),
+        topicId,
+        generation,
+      );
     });
   }
-  recordWorkProgress(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;summary:string;nextAction?:string;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
-    return this.transaction(()=>{
-      const r=this.workRow(input.itemId,input.topicId,input.auth);assert(this.canReadWorkItemEvidence(r.id,input.topicId,input.auth),"无权记录事项进展");
-      assert(input.summary.trim().length>0&&input.summary.length<=2000,"进展摘要为空或过长");
-      const a=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:r.id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"record_progress",targetRef:r.id,payload:{expectedRevision:input.expectedRevision,summary:input.summary,nextAction:input.nextAction??null},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
-      if(a.status==="committed")return this.mapWork(r);
-      assert(a.status==="prepared"&&r.revision===input.expectedRevision&&r.spec_revision===input.expectedSpecRevision,"事项已更新，请重新确认");
-      const now=stamp(),logId=key("wlog");
-      this.run("INSERT INTO assistant_work_item_logs(id,work_item_id,actor,event_type,summary,source_ref_json,created_at) VALUES(?,?,'assistant','progress',?,?,?)",logId,r.id,input.summary.trim(),JSON.stringify({actionId:a.id}),now);
-      this.run("UPDATE assistant_work_items SET next_action=?,revision=revision+1,updated_at=? WHERE id=?",input.nextAction?.slice(0,1000)??r.next_action,now,r.id);
+  private workRow(itemId: string, topicId: string, auth: TopicAuthority): Row {
+    const topic = this.topicRow(topicId, auth);
+    const r = this.row("SELECT * FROM assistant_work_items WHERE id=? AND topic_id=?", itemId, topicId);
+    assert(r, "事项未归属该话题");
+    assert(
+      (r.topic_principal_id === auth.principalId &&
+        r.topic_context_fingerprint === auth.contextFingerprint &&
+        r.topic_authority_version === auth.authorityVersion) ||
+        (r.visibility_scope !== "owner_only" &&
+          auth.allowedTopicIds?.includes(topicId) &&
+          r.topic_context_fingerprint === auth.contextFingerprint),
+      "事项不在当前授权上下文",
+    );
+    return r;
+  }
+  private mapWork(r: Row): TopicWorkItem {
+    return {
+      id: r.id,
+      topicId: r.topic_id,
+      title: r.title,
+      objective: r.objective,
+      status: r.status,
+      revision: r.revision,
+      specRevision: r.spec_revision,
+      businessState: r.topic_business_state,
+    };
+  }
+  bindWorkItem(input: { topicId: string; itemId: string; auth: TopicAuthority }): TopicWorkItem {
+    return this.transaction(() => {
+      const { topicId, itemId, auth } = input;
+      const t = this.topicRow(topicId, auth);
+      assert(t.lifecycle === "open", "话题未打开");
+      const r = this.row("SELECT * FROM assistant_work_items WHERE id=?", itemId);
+      assert(r, "事项不存在");
+      assert(!r.topic_id || r.topic_id === topicId, "事项已归属其他话题");
+      assert(auth.isOwner || t.creator_principal_id === auth.principalId, "无权绑定事项");
+      assert(auth.isOwner || r.visibility_scope !== "owner_only", "无权绑定私人事项");
+      if (!r.topic_id)
+        this.run(
+          "UPDATE assistant_work_items SET topic_id=?,topic_principal_id=?,topic_context_fingerprint=?,topic_authority_version=? WHERE id=? AND topic_id IS NULL",
+          topicId,
+          auth.principalId,
+          auth.contextFingerprint,
+          auth.authorityVersion,
+          itemId,
+        );
+      return this.mapWork(this.workRow(itemId, topicId, auth));
+    });
+  }
+  listWorkItems(topicId: string, auth: TopicAuthority): TopicWorkItem[] {
+    this.topicRow(topicId, auth);
+    return this.rows(
+      "SELECT * FROM assistant_work_items WHERE topic_id=? ORDER BY updated_at DESC,id",
+      topicId,
+    ).flatMap((r) => {
+      try {
+        return [this.mapWork(this.workRow(r.id, topicId, auth))];
+      } catch {
+        return [];
+      }
+    });
+  }
+  canReadWorkItemEvidence(itemId: string, topicId: string, auth: TopicAuthority): boolean {
+    try {
+      const r = this.workRow(itemId, topicId, auth);
+      return (
+        r.topic_principal_id === auth.principalId &&
+        r.topic_context_fingerprint === auth.contextFingerprint &&
+        r.topic_authority_version === auth.authorityVersion
+      );
+    } catch {
+      return false;
+    }
+  }
+  readExecutionFacts(
+    itemId: string,
+    topicId: string,
+    auth: TopicAuthority,
+  ): Array<{
+    state: TopicExecutionState;
+    specRevision: number;
+    attempt?: string;
+    executionKey: string;
+    receipt?: unknown;
+  }> {
+    this.workRow(itemId, topicId, auth);
+    if (!this.canReadWorkItemEvidence(itemId, topicId, auth)) return [];
+    return this.rows("SELECT * FROM assistant_executions WHERE item_id=?", itemId).map((r) => ({
+      state: r.topic_execution_state ?? "unknown",
+      specRevision: r.topic_spec_revision ?? 0,
+      executionKey: r.execution_key,
+      ...(r.topic_attempt ? { attempt: r.topic_attempt } : {}),
+      ...(r.topic_receipt_json ? { receipt: JSON.parse(r.topic_receipt_json) } : {}),
+    }));
+  }
+  listTopicWorkExecutions(itemId: string, topicId: string, auth: TopicAuthority) {
+    return this.readExecutionFacts(itemId, topicId, auth);
+  }
+  readReviewResult(itemId: string, topicId: string, auth: TopicAuthority): string | undefined {
+    if (!this.canReadWorkItemEvidence(itemId, topicId, auth)) return;
+    const row = this.workRow(itemId, topicId, auth);
+    if (!row.topic_review_evidence) return;
+    const evidence = JSON.parse(row.topic_review_evidence);
+    if (typeof evidence === "string") return evidence;
+    return typeof evidence?.summary === "string" ? evidence.summary : undefined;
+  }
+  updateWorkFollowUp(input: {
+    itemId: string;
+    topicId: string;
+    expectedRevision: number;
+    expectedSpecRevision: number;
+    nextFollowUpAt: string | null;
+    sourceKey: string;
+    actionKey: string;
+    auth: TopicAuthority;
+  }): TopicWorkItem {
+    return this.transaction(() => {
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      assert(this.canReadWorkItemEvidence(r.id, input.topicId, input.auth), "无权设置事项后续安排");
+      assert(!["done", "cancelled"].includes(r.status), "已结束事项不能新设跟进");
+      const next = input.nextFollowUpAt === null ? null : new Date(input.nextFollowUpAt).toISOString();
+      const action = this.commitAction({
+        scopeId: input.auth.scopeId,
+        topicId: input.topicId,
+        itemId: r.id,
+        sourceKey: input.sourceKey,
+        actionKey: input.actionKey,
+        intent: "schedule_follow_up",
+        targetRef: r.id,
+        payload: { expectedRevision: input.expectedRevision, nextFollowUpAt: next },
+        expectedSpecRevision: input.expectedSpecRevision,
+        auth: input.auth,
+      });
+      if (action.status === "committed") return this.mapWork(r);
+      assert(
+        action.status === "prepared" &&
+          r.revision === input.expectedRevision &&
+          r.spec_revision === input.expectedSpecRevision,
+        "事项已更新，请重新确认",
+      );
+      this.run(
+        "UPDATE assistant_work_items SET next_follow_up_at=?,revision=revision+1,updated_at=? WHERE id=?",
+        next,
+        stamp(),
+        r.id,
+      );
+      this.settleAction(action.id, "committed", { nextFollowUpAt: next });
+      return this.mapWork(this.workRow(r.id, input.topicId, input.auth));
+    });
+  }
+  recordWorkProgress(input: {
+    itemId: string;
+    topicId: string;
+    expectedRevision: number;
+    expectedSpecRevision: number;
+    summary: string;
+    nextAction?: string;
+    sourceKey: string;
+    actionKey: string;
+    auth: TopicAuthority;
+  }): TopicWorkItem {
+    return this.transaction(() => {
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      assert(this.canReadWorkItemEvidence(r.id, input.topicId, input.auth), "无权记录事项进展");
+      assert(input.summary.trim().length > 0 && input.summary.length <= 2000, "进展摘要为空或过长");
+      const a = this.commitAction({
+        scopeId: input.auth.scopeId,
+        topicId: input.topicId,
+        itemId: r.id,
+        sourceKey: input.sourceKey,
+        actionKey: input.actionKey,
+        intent: "record_progress",
+        targetRef: r.id,
+        payload: {
+          expectedRevision: input.expectedRevision,
+          summary: input.summary,
+          nextAction: input.nextAction ?? null,
+        },
+        expectedSpecRevision: input.expectedSpecRevision,
+        auth: input.auth,
+      });
+      if (a.status === "committed") return this.mapWork(r);
+      assert(
+        a.status === "prepared" &&
+          r.revision === input.expectedRevision &&
+          r.spec_revision === input.expectedSpecRevision,
+        "事项已更新，请重新确认",
+      );
+      const now = stamp(),
+        logId = key("wlog");
+      this.run(
+        "INSERT INTO assistant_work_item_logs(id,work_item_id,actor,event_type,summary,source_ref_json,created_at) VALUES(?,?,'assistant','progress',?,?,?)",
+        logId,
+        r.id,
+        input.summary.trim(),
+        JSON.stringify({ actionId: a.id }),
+        now,
+      );
+      this.run(
+        "UPDATE assistant_work_items SET next_action=?,revision=revision+1,updated_at=? WHERE id=?",
+        input.nextAction?.slice(0, 1000) ?? r.next_action,
+        now,
+        r.id,
+      );
       this.refreshWorkSearch?.(r.id);
-      this.settleAction(a.id,"committed",{logId});return this.mapWork(this.workRow(r.id,input.topicId,input.auth));
+      this.settleAction(a.id, "committed", { logId });
+      return this.mapWork(this.workRow(r.id, input.topicId, input.auth));
     });
   }
-  cancelFutureFollowUp(input:{topicId:string;itemId:string;expectedRevision:number;expectedSpecRevision:number;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
-    return this.transaction(()=>{
-      const r=this.workRow(input.itemId,input.topicId,input.auth);
-      const action=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:input.itemId,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"cancel_follow_up",targetRef:input.itemId,payload:{expectedRevision:input.expectedRevision},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
-      if(action.status==="committed")return this.mapWork(r);
-      assert(action.status==="prepared"&&r.revision===input.expectedRevision&&r.spec_revision===input.expectedSpecRevision,"事项已更新，请重新确认");
-      this.run("UPDATE assistant_work_items SET next_follow_up_at=NULL,revision=revision+1,updated_at=? WHERE id=?",stamp(),r.id);
-      this.settleAction(action.id,"committed",{cancelled:true});return this.mapWork(this.workRow(r.id,input.topicId,input.auth));
+  cancelFutureFollowUp(input: {
+    topicId: string;
+    itemId: string;
+    expectedRevision: number;
+    expectedSpecRevision: number;
+    sourceKey: string;
+    actionKey: string;
+    auth: TopicAuthority;
+  }): TopicWorkItem {
+    return this.transaction(() => {
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      const action = this.commitAction({
+        scopeId: input.auth.scopeId,
+        topicId: input.topicId,
+        itemId: input.itemId,
+        sourceKey: input.sourceKey,
+        actionKey: input.actionKey,
+        intent: "cancel_follow_up",
+        targetRef: input.itemId,
+        payload: { expectedRevision: input.expectedRevision },
+        expectedSpecRevision: input.expectedSpecRevision,
+        auth: input.auth,
+      });
+      if (action.status === "committed") return this.mapWork(r);
+      assert(
+        action.status === "prepared" &&
+          r.revision === input.expectedRevision &&
+          r.spec_revision === input.expectedSpecRevision,
+        "事项已更新，请重新确认",
+      );
+      this.run(
+        "UPDATE assistant_work_items SET next_follow_up_at=NULL,revision=revision+1,updated_at=? WHERE id=?",
+        stamp(),
+        r.id,
+      );
+      this.settleAction(action.id, "committed", { cancelled: true });
+      return this.mapWork(this.workRow(r.id, input.topicId, input.auth));
     });
   }
-  moveWorkItem(input:{itemId:string;topicId:string;toTopicId:string;expectedSpecRevision:number;expectedRevision?:number;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
-    return this.transaction(()=>{
-      const destination=this.topicRow(input.toTopicId,input.auth); assert(destination.lifecycle==="open"&&destination.scope_id===input.auth.scopeId&&destination.creator_principal_id===input.auth.principalId&&destination.summary_fingerprint===input.auth.contextFingerprint,"目标话题无权或未打开");
-      const existing=this.row("SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",input.auth.scopeId,input.sourceKey,input.actionKey);
-      if(existing?.status==="committed") {assert(existing.intent==="move_work"&&existing.item_id===input.itemId&&existing.target_ref===input.toTopicId&&existing.topic_id===input.topicId&&existing.expected_spec_revision===input.expectedSpecRevision&&existing.principal_id===input.auth.principalId&&existing.authority_version===input.auth.authorityVersion&&existing.context_fingerprint===input.auth.contextFingerprint,"动作冲突"); return this.mapWork(this.workRow(input.itemId,input.toTopicId,input.auth));}
-      const r=this.workRow(input.itemId,input.topicId,input.auth);assert(r.spec_revision===input.expectedSpecRevision&&(input.expectedRevision===undefined||r.revision===input.expectedRevision),"事项目标已更新");
-      assert(!r.parent_id&&!this.row("SELECT id FROM assistant_work_items WHERE parent_id=?",r.id),"有父子关联的事项需要明确处理关联后才能移动");
-      const action=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:input.itemId,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"move_work",targetRef:input.toTopicId,payload:{toTopicId:input.toTopicId},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});assert(action.status==="prepared","动作未确认");
-      this.run("UPDATE assistant_work_items SET topic_id=?,revision=revision+1,updated_at=? WHERE id=?",input.toTopicId,stamp(),r.id);
-      this.settleAction(action.id,"committed",{topicId:input.toTopicId});return this.mapWork(this.workRow(input.itemId,input.toTopicId,input.auth));
+  moveWorkItem(input: {
+    itemId: string;
+    topicId: string;
+    toTopicId: string;
+    expectedSpecRevision: number;
+    expectedRevision?: number;
+    sourceKey: string;
+    actionKey: string;
+    auth: TopicAuthority;
+  }): TopicWorkItem {
+    return this.transaction(() => {
+      const destination = this.topicRow(input.toTopicId, input.auth);
+      assert(
+        destination.lifecycle === "open" &&
+          destination.scope_id === input.auth.scopeId &&
+          destination.creator_principal_id === input.auth.principalId &&
+          destination.summary_fingerprint === input.auth.contextFingerprint,
+        "目标话题无权或未打开",
+      );
+      const existing = this.row(
+        "SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",
+        input.auth.scopeId,
+        input.sourceKey,
+        input.actionKey,
+      );
+      if (existing?.status === "committed") {
+        assert(
+          existing.intent === "move_work" &&
+            existing.item_id === input.itemId &&
+            existing.target_ref === input.toTopicId &&
+            existing.topic_id === input.topicId &&
+            existing.expected_spec_revision === input.expectedSpecRevision &&
+            existing.principal_id === input.auth.principalId &&
+            existing.authority_version === input.auth.authorityVersion &&
+            existing.context_fingerprint === input.auth.contextFingerprint,
+          "动作冲突",
+        );
+        return this.mapWork(this.workRow(input.itemId, input.toTopicId, input.auth));
+      }
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      assert(
+        r.spec_revision === input.expectedSpecRevision &&
+          (input.expectedRevision === undefined || r.revision === input.expectedRevision),
+        "事项目标已更新",
+      );
+      assert(
+        !r.parent_id && !this.row("SELECT id FROM assistant_work_items WHERE parent_id=?", r.id),
+        "有父子关联的事项需要明确处理关联后才能移动",
+      );
+      const action = this.commitAction({
+        scopeId: input.auth.scopeId,
+        topicId: input.topicId,
+        itemId: input.itemId,
+        sourceKey: input.sourceKey,
+        actionKey: input.actionKey,
+        intent: "move_work",
+        targetRef: input.toTopicId,
+        payload: { toTopicId: input.toTopicId },
+        expectedSpecRevision: input.expectedSpecRevision,
+        auth: input.auth,
+      });
+      assert(action.status === "prepared", "动作未确认");
+      this.run(
+        "UPDATE assistant_work_items SET topic_id=?,revision=revision+1,updated_at=? WHERE id=?",
+        input.toTopicId,
+        stamp(),
+        r.id,
+      );
+      this.settleAction(action.id, "committed", { topicId: input.toTopicId });
+      return this.mapWork(this.workRow(input.itemId, input.toTopicId, input.auth));
     });
   }
-  catalog(scopeId:string,auth:TopicAuthority):TopicCatalogEntry[] {return this.listTopics(scopeId,auth).map(topic=>({topic,items:this.listWorkItems(topic.id,auth)}));}
-  mutateWorkItem(input:{itemId:string;topicId:string;expectedSpecRevision:number;objective:string;auth:TopicAuthority;sourceKey:string;actionKey:string}):TopicWorkItem {
-    return this.transaction(()=>{const r=this.workRow(input.itemId,input.topicId,input.auth);const a=this.commitAction({...input,scopeId:input.auth.scopeId,intent:"revise_work",targetRef:input.itemId,payload:input.objective});if(a.status==="committed")return this.mapWork(r);assert(a.status==="prepared","动作未确认");assert(r.spec_revision===input.expectedSpecRevision,"事项目标已更新，请重新确认");this.run("UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,revision=revision+1,updated_at=?,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=CASE WHEN status='done' THEN NULL ELSE completed_at END WHERE id=? AND spec_revision=?",input.objective,stamp(),input.itemId,input.expectedSpecRevision);this.refreshWorkSearch?.(input.itemId);this.settleAction(a.id,"committed",{specRevision: input.expectedSpecRevision+1});return this.mapWork(this.workRow(input.itemId,input.topicId,input.auth));});
+  catalog(scopeId: string, auth: TopicAuthority): TopicCatalogEntry[] {
+    return this.listTopics(scopeId, auth).map((topic) => ({
+      topic,
+      items: this.listWorkItems(topic.id, auth),
+    }));
   }
-  private mapAction(r:Row):TopicAction {return {id:r.id,sourceKey:r.source_key,actionKey:r.action_key,topicId:r.topic_id,...(r.item_id?{itemId:r.item_id}:{}),intent:r.intent,targetRef:r.target_ref,status:r.status,payloadHash:r.payload_hash,...(r.expected_spec_revision!==null?{expectedSpecRevision:r.expected_spec_revision}:{}),...(r.receipt_json?{receipt:JSON.parse(r.receipt_json)}:{})};}
-  commitAction(input:TopicActionInput):TopicAction {
-    return this.transaction(()=>{const t=this.topicRow(input.topicId,input.auth);assert(t.scope_id===input.scopeId,"跨范围动作");if(input.itemId)this.workRow(input.itemId,input.topicId,input.auth);const payloadHash=canonicalHash(input.payload);const old=this.row("SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",input.scopeId,input.sourceKey,input.actionKey);if(old){assert(old.topic_id===input.topicId&&old.item_id===(input.itemId??null)&&old.intent===input.intent&&old.target_ref===input.targetRef&&old.payload_hash===payloadHash&&old.principal_id===input.auth.principalId&&old.authority_version===input.auth.authorityVersion&&old.context_fingerprint===input.auth.contextFingerprint&&old.expected_spec_revision===(input.expectedSpecRevision??null),"逻辑动作标识冲突，需重新核对目标");return this.mapAction(old);}const id=key("action"),now=stamp();this.run("INSERT INTO assistant_message_bindings(id,scope_id,topic_id,item_id,source_key,action_key,intent,target_ref,payload_hash,principal_id,authority_version,context_fingerprint,expected_spec_revision,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'prepared',?,?)",id,input.scopeId,input.topicId,input.itemId??null,input.sourceKey,input.actionKey,input.intent,input.targetRef,payloadHash,input.auth.principalId,input.auth.authorityVersion,input.auth.contextFingerprint,input.expectedSpecRevision??null,now,now);return this.mapAction(this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id)!);});
+  mutateWorkItem(input: {
+    itemId: string;
+    topicId: string;
+    expectedSpecRevision: number;
+    objective: string;
+    auth: TopicAuthority;
+    sourceKey: string;
+    actionKey: string;
+  }): TopicWorkItem {
+    return this.transaction(() => {
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      const a = this.commitAction({
+        ...input,
+        scopeId: input.auth.scopeId,
+        intent: "revise_work",
+        targetRef: input.itemId,
+        payload: input.objective,
+      });
+      if (a.status === "committed") return this.mapWork(r);
+      assert(a.status === "prepared", "动作未确认");
+      assert(r.spec_revision === input.expectedSpecRevision, "事项目标已更新，请重新确认");
+      this.run(
+        "UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,revision=revision+1,updated_at=?,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=CASE WHEN status='done' THEN NULL ELSE completed_at END WHERE id=? AND spec_revision=?",
+        input.objective,
+        stamp(),
+        input.itemId,
+        input.expectedSpecRevision,
+      );
+      this.refreshWorkSearch?.(input.itemId);
+      this.settleAction(a.id, "committed", { specRevision: input.expectedSpecRevision + 1 });
+      return this.mapWork(this.workRow(input.itemId, input.topicId, input.auth));
+    });
   }
-  isActionAuthorized(id:string,auth:TopicAuthority):boolean {
-    try {const r=this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id);if(!r||r.scope_id!==auth.scopeId||r.principal_id!==auth.principalId||r.authority_version!==auth.authorityVersion||r.context_fingerprint!==auth.contextFingerprint||r.status!=="prepared")return false;this.topicRow(r.topic_id,auth);if(r.item_id){const w=this.workRow(r.item_id,r.topic_id,auth);if(r.expected_spec_revision!==null&&w.spec_revision!==r.expected_spec_revision)return false;}return true;} catch {return false;}
+  private mapAction(r: Row): TopicAction {
+    return {
+      id: r.id,
+      sourceKey: r.source_key,
+      actionKey: r.action_key,
+      topicId: r.topic_id,
+      ...(r.item_id ? { itemId: r.item_id } : {}),
+      intent: r.intent,
+      targetRef: r.target_ref,
+      status: r.status,
+      payloadHash: r.payload_hash,
+      ...(r.expected_spec_revision !== null ? { expectedSpecRevision: r.expected_spec_revision } : {}),
+      ...(r.receipt_json ? { receipt: JSON.parse(r.receipt_json) } : {}),
+    };
   }
-  settleAction(id:string,status:Exclude<TopicActionState,"prepared">,receipt:unknown):TopicAction {return this.transaction(()=>{const old=this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id);assert(old,"动作不存在");const serialized=JSON.stringify(receipt??null);if(old.status==="committed"||old.status==="cancelled"||old.status==="rejected"){assert(old.status===status&&canonicalHash(JSON.parse(old.receipt_json??"null"))===canonicalHash(receipt??null),"终态动作回执冲突");return this.mapAction(old);}this.run("UPDATE assistant_message_bindings SET status=?,receipt_json=?,updated_at=? WHERE id=?",status,serialized,stamp(),id);return this.mapAction(this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id)!);});}
-  subscribeReply(input:{topicId:string;itemId:string;requestRef:string;address:TopicReplyAddress;auth:TopicAuthority}):TopicReplySubscription {
-    return this.transaction(()=>{this.workRow(input.itemId,input.topicId,input.auth);const scope=this.row("SELECT * FROM assistant_conversation_scopes WHERE id=?",input.auth.scopeId)!;assert(scope.platform===input.address.platform&&scope.channel_id===input.address.channelId&&scope.chat_id===input.address.chatId&&scope.thread_key===input.address.threadKey,"回报地址越过原授权范围");const existing=this.row("SELECT * FROM assistant_reply_subscriptions WHERE item_id=? AND request_ref=? AND scope_id=? AND principal_id=?",input.itemId,input.requestRef,input.auth.scopeId,input.auth.principalId);if(existing){assert(existing.topic_id===input.topicId&&canonicalHash(JSON.parse(existing.address_json))===canonicalHash(input.address)&&existing.authority_version===input.auth.authorityVersion&&existing.context_fingerprint===input.auth.contextFingerprint,"原回报订阅冲突");return this.mapReply(existing);}const id=key("reply");this.run("INSERT INTO assistant_reply_subscriptions(id,topic_id,item_id,request_ref,scope_id,address_json,principal_id,authority_version,context_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",id,input.topicId,input.itemId,input.requestRef,input.auth.scopeId,JSON.stringify(input.address),input.auth.principalId,input.auth.authorityVersion,input.auth.contextFingerprint,stamp());return this.mapReply(this.row("SELECT * FROM assistant_reply_subscriptions WHERE id=?",id)!);});
+  commitAction(input: TopicActionInput): TopicAction {
+    return this.transaction(() => {
+      const t = this.topicRow(input.topicId, input.auth);
+      assert(t.scope_id === input.scopeId, "跨范围动作");
+      if (input.itemId) this.workRow(input.itemId, input.topicId, input.auth);
+      const payloadHash = canonicalHash(input.payload);
+      const old = this.row(
+        "SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",
+        input.scopeId,
+        input.sourceKey,
+        input.actionKey,
+      );
+      if (old) {
+        assert(
+          old.topic_id === input.topicId &&
+            old.item_id === (input.itemId ?? null) &&
+            old.intent === input.intent &&
+            old.target_ref === input.targetRef &&
+            old.payload_hash === payloadHash &&
+            old.principal_id === input.auth.principalId &&
+            old.authority_version === input.auth.authorityVersion &&
+            old.context_fingerprint === input.auth.contextFingerprint &&
+            old.expected_spec_revision === (input.expectedSpecRevision ?? null),
+          "逻辑动作标识冲突，需重新核对目标",
+        );
+        return this.mapAction(old);
+      }
+      const id = key("action"),
+        now = stamp();
+      this.run(
+        "INSERT INTO assistant_message_bindings(id,scope_id,topic_id,item_id,source_key,action_key,intent,target_ref,payload_hash,principal_id,authority_version,context_fingerprint,expected_spec_revision,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'prepared',?,?)",
+        id,
+        input.scopeId,
+        input.topicId,
+        input.itemId ?? null,
+        input.sourceKey,
+        input.actionKey,
+        input.intent,
+        input.targetRef,
+        payloadHash,
+        input.auth.principalId,
+        input.auth.authorityVersion,
+        input.auth.contextFingerprint,
+        input.expectedSpecRevision ?? null,
+        now,
+        now,
+      );
+      return this.mapAction(this.row("SELECT * FROM assistant_message_bindings WHERE id=?", id)!);
+    });
   }
-  private mapReply(r:Row):TopicReplySubscription {return{id:r.id,topicId:r.topic_id,itemId:r.item_id,requestRef:r.request_ref,scopeId:r.scope_id,address:JSON.parse(r.address_json),principalId:r.principal_id,authorityVersion:r.authority_version,contextFingerprint:r.context_fingerprint,status:r.status,createdAt:r.created_at};}
-  listReplySubscriptions(itemId:string,topicId:string,auth:TopicAuthority):TopicReplySubscription[] {this.workRow(itemId,topicId,auth);return this.rows("SELECT * FROM assistant_reply_subscriptions WHERE item_id=? AND scope_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='active'",itemId,auth.scopeId,auth.principalId,auth.authorityVersion,auth.contextFingerprint).map(r=>this.mapReply(r));}
-  getReplySubscription(id:string,auth:TopicAuthority):TopicReplySubscription {const r=this.row("SELECT * FROM assistant_reply_subscriptions WHERE id=?",id);assert(r&&r.status==="active"&&r.scope_id===auth.scopeId&&r.principal_id===auth.principalId&&r.authority_version===auth.authorityVersion&&r.context_fingerprint===auth.contextFingerprint,"回报订阅授权失效");this.topicRow(r.topic_id,auth);const item=this.row("SELECT topic_id FROM assistant_work_items WHERE id=?",r.item_id);assert(item?.topic_id,"原事项不存在");this.workRow(r.item_id,item.topic_id,auth);return this.mapReply(r);}
-  registerExecution(input:{executionKey:string;itemId:string;topicId:string;specRevision:number;attempt:string;auth:TopicAuthority;execution:WorkExecution}) {
-    return this.transaction(()=>{
-      const r=this.workRow(input.itemId,input.topicId,input.auth);
-      assert(r.spec_revision===input.specRevision&&input.execution.key===input.executionKey&&input.attempt,"执行身份或目标版本无效");
-      const previous=this.row("SELECT * FROM assistant_executions WHERE execution_key=?",input.executionKey);
-      if(previous){
-        assert(previous.item_id===input.itemId&&previous.topic_attempt===input.attempt&&previous.topic_spec_revision===input.specRevision,"冲突的原生执行身份");
+  isActionAuthorized(id: string, auth: TopicAuthority): boolean {
+    try {
+      const r = this.row("SELECT * FROM assistant_message_bindings WHERE id=?", id);
+      if (
+        !r ||
+        r.scope_id !== auth.scopeId ||
+        r.principal_id !== auth.principalId ||
+        r.authority_version !== auth.authorityVersion ||
+        r.context_fingerprint !== auth.contextFingerprint ||
+        r.status !== "prepared"
+      )
+        return false;
+      this.topicRow(r.topic_id, auth);
+      if (r.item_id) {
+        const w = this.workRow(r.item_id, r.topic_id, auth);
+        if (r.expected_spec_revision !== null && w.spec_revision !== r.expected_spec_revision) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  settleAction(id: string, status: Exclude<TopicActionState, "prepared">, receipt: unknown): TopicAction {
+    return this.transaction(() => {
+      const old = this.row("SELECT * FROM assistant_message_bindings WHERE id=?", id);
+      assert(old, "动作不存在");
+      const serialized = JSON.stringify(receipt ?? null);
+      if (old.status === "committed" || old.status === "cancelled" || old.status === "rejected") {
+        assert(
+          old.status === status &&
+            canonicalHash(JSON.parse(old.receipt_json ?? "null")) === canonicalHash(receipt ?? null),
+          "终态动作回执冲突",
+        );
+        return this.mapAction(old);
+      }
+      this.run(
+        "UPDATE assistant_message_bindings SET status=?,receipt_json=?,updated_at=? WHERE id=?",
+        status,
+        serialized,
+        stamp(),
+        id,
+      );
+      return this.mapAction(this.row("SELECT * FROM assistant_message_bindings WHERE id=?", id)!);
+    });
+  }
+  subscribeReply(input: {
+    topicId: string;
+    itemId: string;
+    requestRef: string;
+    address: TopicReplyAddress;
+    auth: TopicAuthority;
+  }): TopicReplySubscription {
+    return this.transaction(() => {
+      this.workRow(input.itemId, input.topicId, input.auth);
+      const scope = this.row("SELECT * FROM assistant_conversation_scopes WHERE id=?", input.auth.scopeId)!;
+      assert(
+        scope.platform === input.address.platform &&
+          scope.channel_id === input.address.channelId &&
+          scope.chat_id === input.address.chatId &&
+          scope.thread_key === input.address.threadKey,
+        "回报地址越过原授权范围",
+      );
+      const existing = this.row(
+        "SELECT * FROM assistant_reply_subscriptions WHERE item_id=? AND request_ref=? AND scope_id=? AND principal_id=?",
+        input.itemId,
+        input.requestRef,
+        input.auth.scopeId,
+        input.auth.principalId,
+      );
+      if (existing) {
+        assert(
+          existing.topic_id === input.topicId &&
+            canonicalHash(JSON.parse(existing.address_json)) === canonicalHash(input.address) &&
+            existing.authority_version === input.auth.authorityVersion &&
+            existing.context_fingerprint === input.auth.contextFingerprint,
+          "原回报订阅冲突",
+        );
+        return this.mapReply(existing);
+      }
+      const id = key("reply");
+      this.run(
+        "INSERT INTO assistant_reply_subscriptions(id,topic_id,item_id,request_ref,scope_id,address_json,principal_id,authority_version,context_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        id,
+        input.topicId,
+        input.itemId,
+        input.requestRef,
+        input.auth.scopeId,
+        JSON.stringify(input.address),
+        input.auth.principalId,
+        input.auth.authorityVersion,
+        input.auth.contextFingerprint,
+        stamp(),
+      );
+      return this.mapReply(this.row("SELECT * FROM assistant_reply_subscriptions WHERE id=?", id)!);
+    });
+  }
+  private mapReply(r: Row): TopicReplySubscription {
+    return {
+      id: r.id,
+      topicId: r.topic_id,
+      itemId: r.item_id,
+      requestRef: r.request_ref,
+      scopeId: r.scope_id,
+      address: JSON.parse(r.address_json),
+      principalId: r.principal_id,
+      authorityVersion: r.authority_version,
+      contextFingerprint: r.context_fingerprint,
+      status: r.status,
+      createdAt: r.created_at,
+    };
+  }
+  listReplySubscriptions(itemId: string, topicId: string, auth: TopicAuthority): TopicReplySubscription[] {
+    this.workRow(itemId, topicId, auth);
+    return this.rows(
+      "SELECT * FROM assistant_reply_subscriptions WHERE item_id=? AND scope_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='active'",
+      itemId,
+      auth.scopeId,
+      auth.principalId,
+      auth.authorityVersion,
+      auth.contextFingerprint,
+    ).map((r) => this.mapReply(r));
+  }
+  getReplySubscription(id: string, auth: TopicAuthority): TopicReplySubscription {
+    const r = this.row("SELECT * FROM assistant_reply_subscriptions WHERE id=?", id);
+    assert(
+      r &&
+        r.status === "active" &&
+        r.scope_id === auth.scopeId &&
+        r.principal_id === auth.principalId &&
+        r.authority_version === auth.authorityVersion &&
+        r.context_fingerprint === auth.contextFingerprint,
+      "回报订阅授权失效",
+    );
+    this.topicRow(r.topic_id, auth);
+    const item = this.row("SELECT topic_id FROM assistant_work_items WHERE id=?", r.item_id);
+    assert(item?.topic_id, "原事项不存在");
+    this.workRow(r.item_id, item.topic_id, auth);
+    return this.mapReply(r);
+  }
+  registerExecution(input: {
+    executionKey: string;
+    itemId: string;
+    topicId: string;
+    specRevision: number;
+    attempt: string;
+    auth: TopicAuthority;
+    execution: WorkExecution;
+  }) {
+    return this.transaction(() => {
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      assert(
+        r.spec_revision === input.specRevision && input.execution.key === input.executionKey && input.attempt,
+        "执行身份或目标版本无效",
+      );
+      const previous = this.row(
+        "SELECT * FROM assistant_executions WHERE execution_key=?",
+        input.executionKey,
+      );
+      if (previous) {
+        assert(
+          previous.item_id === input.itemId &&
+            previous.topic_attempt === input.attempt &&
+            previous.topic_spec_revision === input.specRevision,
+          "冲突的原生执行身份",
+        );
         return;
       }
-      const execution={...input.execution,topicSpecRevision:input.specRevision,topicAttempt:input.attempt};
-      this.run("INSERT INTO assistant_executions(execution_key,item_id,execution_json,topic_spec_revision,topic_attempt,topic_execution_state) VALUES(?,?,?,?,?,'queued')",input.executionKey,input.itemId,JSON.stringify(execution),input.specRevision,input.attempt);
+      const execution = {
+        ...input.execution,
+        topicSpecRevision: input.specRevision,
+        topicAttempt: input.attempt,
+      };
+      this.run(
+        "INSERT INTO assistant_executions(execution_key,item_id,execution_json,topic_spec_revision,topic_attempt,topic_execution_state) VALUES(?,?,?,?,?,'queued')",
+        input.executionKey,
+        input.itemId,
+        JSON.stringify(execution),
+        input.specRevision,
+        input.attempt,
+      );
     });
   }
-  recordExecution(input:{executionKey:string;itemId:string;topicId:string;specRevision:number;attempt:string;state:TopicExecutionState;receipt?:unknown;auth:TopicAuthority}) {
-    return this.transaction(()=>{
-      const r=this.workRow(input.itemId,input.topicId,input.auth);
-      const execution=this.row("SELECT * FROM assistant_executions WHERE execution_key=?",input.executionKey);
-      assert(execution&&execution.item_id===input.itemId,"执行记录或绑定不存在");
-      assert(execution.topic_spec_revision===input.specRevision&&execution.topic_attempt===input.attempt,"旧执行版本或尝试不可覆盖");
-      const terminal=["succeeded","failed","cancelled"];
-      if (terminal.includes(execution.topic_execution_state)) {assert(execution.topic_execution_state===input.state,"终态执行不可回退或覆盖");return;}
-      if (input.state==="succeeded") assert(input.receipt!==undefined && input.receipt!==null,"完成执行需要真实回执");
-      this.run("UPDATE assistant_executions SET topic_execution_state=?,topic_receipt_json=? WHERE execution_key=?",input.state,JSON.stringify(input.receipt??null),input.executionKey);
-      if(input.specRevision===r.spec_revision&&input.state==="succeeded"&&r.topic_business_state!=="accepted")this.run("UPDATE assistant_work_items SET topic_business_state='awaiting_review',revision=revision+1,updated_at=? WHERE id=?",stamp(),input.itemId);
+  recordExecution(input: {
+    executionKey: string;
+    itemId: string;
+    topicId: string;
+    specRevision: number;
+    attempt: string;
+    state: TopicExecutionState;
+    receipt?: unknown;
+    auth: TopicAuthority;
+  }) {
+    return this.transaction(() => {
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      const execution = this.row(
+        "SELECT * FROM assistant_executions WHERE execution_key=?",
+        input.executionKey,
+      );
+      assert(execution && execution.item_id === input.itemId, "执行记录或绑定不存在");
+      assert(
+        execution.topic_spec_revision === input.specRevision && execution.topic_attempt === input.attempt,
+        "旧执行版本或尝试不可覆盖",
+      );
+      const terminal = ["succeeded", "failed", "cancelled"];
+      if (terminal.includes(execution.topic_execution_state)) {
+        assert(execution.topic_execution_state === input.state, "终态执行不可回退或覆盖");
+        return;
+      }
+      if (input.state === "succeeded")
+        assert(input.receipt !== undefined && input.receipt !== null, "完成执行需要真实回执");
+      this.run(
+        "UPDATE assistant_executions SET topic_execution_state=?,topic_receipt_json=? WHERE execution_key=?",
+        input.state,
+        JSON.stringify(input.receipt ?? null),
+        input.executionKey,
+      );
+      if (
+        input.specRevision === r.spec_revision &&
+        input.state === "succeeded" &&
+        r.topic_business_state !== "accepted"
+      )
+        this.run(
+          "UPDATE assistant_work_items SET topic_business_state='awaiting_review',revision=revision+1,updated_at=? WHERE id=?",
+          stamp(),
+          input.itemId,
+        );
     });
   }
-  reviewWorkItem(input:{itemId:string;topicId:string;expectedSpecRevision:number;state:"accepted"|"changes_requested"|"cancelled";evidence:unknown;auth:TopicAuthority;sourceKey?:string;actionKey?:string}):TopicWorkItem {
-    return this.transaction(()=>{
-      const r=this.workRow(input.itemId,input.topicId,input.auth);
-      assert(this.canReadWorkItemEvidence(r.id,input.topicId,input.auth),"验收授权已失效");
-      assert(Boolean(input.sourceKey)===Boolean(input.actionKey),"验收逻辑来源和动作键必须同时提供");
-      const action=input.sourceKey&&input.actionKey?this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:r.id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"review_work",targetRef:r.id,payload:{state:input.state,evidence:input.evidence},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth}):undefined;
-      if(action?.status==="committed")return this.mapWork(r);
-      assert(!action||action.status==="prepared","验收动作未确认");
-      assert(r.spec_revision===input.expectedSpecRevision,"验收的目标版本已过时");
-      assert(input.evidence!==undefined&&input.evidence!==null&&input.evidence!=="","验收必须附带真实证据或返工理由");
-      const executions=this.rows("SELECT topic_execution_state,topic_spec_revision FROM assistant_executions WHERE item_id=?",input.itemId);
-      if(input.state==="accepted"){
-        assert(executions.length>0&&executions.some(e=>e.topic_spec_revision===r.spec_revision&&e.topic_execution_state==="succeeded")&&!executions.some(e=>e.topic_spec_revision===r.spec_revision&&e.topic_execution_state!=="succeeded"&&e.topic_execution_state!=="cancelled"),"最新目标并未完成执行，不能验收");
+  reviewWorkItem(input: {
+    itemId: string;
+    topicId: string;
+    expectedSpecRevision: number;
+    state: "accepted" | "changes_requested" | "cancelled";
+    evidence: unknown;
+    auth: TopicAuthority;
+    sourceKey?: string;
+    actionKey?: string;
+  }): TopicWorkItem {
+    return this.transaction(() => {
+      const r = this.workRow(input.itemId, input.topicId, input.auth);
+      assert(this.canReadWorkItemEvidence(r.id, input.topicId, input.auth), "验收授权已失效");
+      assert(Boolean(input.sourceKey) === Boolean(input.actionKey), "验收逻辑来源和动作键必须同时提供");
+      const action =
+        input.sourceKey && input.actionKey
+          ? this.commitAction({
+              scopeId: input.auth.scopeId,
+              topicId: input.topicId,
+              itemId: r.id,
+              sourceKey: input.sourceKey,
+              actionKey: input.actionKey,
+              intent: "review_work",
+              targetRef: r.id,
+              payload: { state: input.state, evidence: input.evidence },
+              expectedSpecRevision: input.expectedSpecRevision,
+              auth: input.auth,
+            })
+          : undefined;
+      if (action?.status === "committed") return this.mapWork(r);
+      assert(!action || action.status === "prepared", "验收动作未确认");
+      assert(r.spec_revision === input.expectedSpecRevision, "验收的目标版本已过时");
+      assert(
+        input.evidence !== undefined && input.evidence !== null && input.evidence !== "",
+        "验收必须附带真实证据或返工理由",
+      );
+      const executions = this.rows(
+        "SELECT topic_execution_state,topic_spec_revision FROM assistant_executions WHERE item_id=?",
+        input.itemId,
+      );
+      if (input.state === "accepted") {
+        assert(
+          executions.length > 0 &&
+            executions.some(
+              (e) => e.topic_spec_revision === r.spec_revision && e.topic_execution_state === "succeeded",
+            ) &&
+            !executions.some(
+              (e) =>
+                e.topic_spec_revision === r.spec_revision &&
+                e.topic_execution_state !== "succeeded" &&
+                e.topic_execution_state !== "cancelled",
+            ),
+          "最新目标并未完成执行，不能验收",
+        );
       }
-      if(input.state==="cancelled"){
-        assert(!executions.some(e=>["running","queued","blocked","unknown","interrupted",null].includes(e.topic_execution_state)),"存在尚未确认停止或核对的执行，不能标记已取消");
+      if (input.state === "cancelled") {
+        assert(
+          !executions.some((e) =>
+            ["running", "queued", "blocked", "unknown", "interrupted", null].includes(
+              e.topic_execution_state,
+            ),
+          ),
+          "存在尚未确认停止或核对的执行，不能标记已取消",
+        );
       }
-      const now=stamp();
-      this.run("UPDATE assistant_work_items SET topic_business_state=?,topic_review_evidence=?,status=?,completed_at=?,revision=revision+1,updated_at=? WHERE id=?",input.state,JSON.stringify(input.evidence),input.state==="accepted"?"done":input.state==="cancelled"?"cancelled":"active",input.state==="changes_requested"?null:now,now,input.itemId);
-      if(action)this.settleAction(action.id,"committed",{state:input.state,specRevision:r.spec_revision});
-      return this.mapWork(this.workRow(input.itemId,input.topicId,input.auth));
+      const now = stamp();
+      this.run(
+        "UPDATE assistant_work_items SET topic_business_state=?,topic_review_evidence=?,status=?,completed_at=?,revision=revision+1,updated_at=? WHERE id=?",
+        input.state,
+        JSON.stringify(input.evidence),
+        input.state === "accepted" ? "done" : input.state === "cancelled" ? "cancelled" : "active",
+        input.state === "changes_requested" ? null : now,
+        now,
+        input.itemId,
+      );
+      if (action)
+        this.settleAction(action.id, "committed", { state: input.state, specRevision: r.spec_revision });
+      return this.mapWork(this.workRow(input.itemId, input.topicId, input.auth));
     });
   }
 }

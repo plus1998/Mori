@@ -12,7 +12,9 @@ export interface TopicScopeInput {
   principalId: string;
   authorityVersion: string;
 }
-export interface TopicScope extends Omit<TopicScopeInput, "principalId" | "authorityVersion"> { id: string }
+export interface TopicScope extends Omit<TopicScopeInput, "principalId" | "authorityVersion"> {
+  id: string;
+}
 /** Must be constructed by the authenticated host, never from untrusted model arguments. */
 export interface TopicAuthority {
   scopeId: string;
@@ -58,22 +60,57 @@ export interface TopicLease {
   authorityVersion: string;
   contextFingerprint: string;
 }
-export type TopicBusinessState = "open" | "awaiting_review" | "changes_requested" | "accepted" | "cancelled" | "legacy_closed";
-export type TopicExecutionState = "queued" | "running" | "succeeded" | "failed" | "blocked" | "cancelled" | "interrupted" | "unknown";
+export type TopicBusinessState =
+  | "open"
+  | "awaiting_review"
+  | "changes_requested"
+  | "accepted"
+  | "cancelled"
+  | "legacy_closed";
+export type TopicExecutionState =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "blocked"
+  | "cancelled"
+  | "interrupted"
+  | "unknown";
 export interface TopicWorkItem {
-  id: string; topicId: string; title: string; objective: string; status: string;
-  revision: number; specRevision: number; businessState: TopicBusinessState;
+  id: string;
+  topicId: string;
+  title: string;
+  objective: string;
+  status: string;
+  revision: number;
+  specRevision: number;
+  businessState: TopicBusinessState;
 }
 export type TopicActionState = "prepared" | "committed" | "unknown" | "cancelled" | "rejected";
 export interface TopicActionInput {
-  sourceKey: string; actionKey: string; scopeId: string; topicId: string;
-  itemId?: string; intent: string; targetRef: string; payload: unknown;
-  expectedSpecRevision?: number; auth: TopicAuthority;
+  sourceKey: string;
+  actionKey: string;
+  scopeId: string;
+  topicId: string;
+  itemId?: string;
+  intent: string;
+  targetRef: string;
+  payload: unknown;
+  expectedSpecRevision?: number;
+  auth: TopicAuthority;
 }
 export interface TopicAction {
-  id: string; sourceKey: string; actionKey: string; topicId: string; itemId?: string;
-  intent: string; targetRef: string; status: TopicActionState; payloadHash: string;
-  expectedSpecRevision?: number; receipt?: unknown;
+  id: string;
+  sourceKey: string;
+  actionKey: string;
+  topicId: string;
+  itemId?: string;
+  intent: string;
+  targetRef: string;
+  status: TopicActionState;
+  payloadHash: string;
+  expectedSpecRevision?: number;
+  receipt?: unknown;
 }
 export interface TopicReplyAddress {
   platform: TopicPlatform;
@@ -85,8 +122,19 @@ export interface TopicReplyAddress {
   replyInThread?: boolean;
 }
 export interface TopicReplySubscription {
-  id: string; topicId: string; itemId: string; requestRef: string; scopeId: string;
-  address: TopicReplyAddress; principalId: string; authorityVersion: string;
-  contextFingerprint: string; status: "active" | "revoked"; createdAt: string;
+  id: string;
+  topicId: string;
+  itemId: string;
+  requestRef: string;
+  scopeId: string;
+  address: TopicReplyAddress;
+  principalId: string;
+  authorityVersion: string;
+  contextFingerprint: string;
+  status: "active" | "revoked";
+  createdAt: string;
 }
-export interface TopicCatalogEntry { topic: TopicRecord; items: TopicWorkItem[] }
+export interface TopicCatalogEntry {
+  topic: TopicRecord;
+  items: TopicWorkItem[];
+}
