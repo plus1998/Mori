@@ -65,7 +65,7 @@ function activityItem(
     ids
       .reduce((text, id) => text.replaceAll(id, ""), s)
       .replace(
-        /\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|lease|smsg)_[a-f\d-]{12,})\b/gi,
+        /\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|share|lease|smsg)_[a-f\d-]{12,})\b/gi,
         "",
       )
       .replace(/等待本体验收/g, "等待验收")

@@ -2976,7 +2976,7 @@ export class MoriAssistantService {
     if (!threadId || !this.runId) return;
     const id = itemId.startsWith("mori-answer-") ? itemId : `mori-answer-${itemId}`;
     if (final) {
-      if(this.topicStore)body=body.replace(/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|smsg)_[a-f\d-]{12,})\b/gi,"").replace(/[（(]\s*[）)]/g,"");
+      if(this.topicStore)body=body.replace(/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|share|lease|smsg|worker|execution|attempt)_[a-f\d-]{12,})\b/gi,"").replace(/[（(]\s*[）)]/g,"");
       body = body.replace(/【知识[:：]([^】]*)】/gu, (_, token: string) => {
         const ref = token.trim();
         if (this.activeSource !== "desktop" || this.activeImMeta) return "";
