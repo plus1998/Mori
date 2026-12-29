@@ -654,6 +654,34 @@ describe("AcpAgentDriver", () => {
     expect(fake.child.killed).toBe(true);
   });
 
+  test("local cancel settles promptly but stop is confirmed only by the exact late ACP session/prompt terminal",async()=>{
+    const fake=createFakeAcpChild();
+    const {AcpAgentDriver}=await import("../src/acp-agent-driver.js");
+    const driver=new AcpAgentDriver({spawnFn:()=>fake.child});
+    const observe:string[]=[];
+    const id="thr_native_stop";
+    try {
+      const events=Array.fromAsync(driver.run({threadId:id,prompt:"fixture",workspacePath:"/tmp/ws",acpAgentId:"grok"}));
+      await waitFor(()=>fake.parseWritten().some(m=>m.method==="initialize"));
+      fake.emitLine({jsonrpc:"2.0",id:fake.parseWritten().find(m=>m.method==="initialize")!.id,result:INIT_RESULT});
+      await waitFor(()=>fake.parseWritten().some(m=>m.method==="session/new"));
+      fake.emitLine({jsonrpc:"2.0",id:fake.parseWritten().find(m=>m.method==="session/new")!.id,result:{sessionId:"old-session"}});
+      await answerSetMode(fake,"old-session");
+      await waitFor(()=>fake.parseWritten().some(m=>m.method==="session/prompt"));
+      const pid=fake.parseWritten().find(m=>m.method==="session/prompt")!.id;
+      expect(driver.observeStopReceipt(id,ref=>observe.push(ref))).toBe(true);
+      driver.cancel(id);
+      expect((await events).some(e=>e.type==="run.terminal" && e.payload.status==="cancelled")).toBe(true);
+      expect(observe).toEqual([]);
+      fake.emitLine({jsonrpc:"2.0",id:Number(pid)+99,result:{stopReason:"cancelled"}});
+      expect(observe).toEqual([]);
+      fake.emitLine({jsonrpc:"2.0",id:pid,result:{stopReason:"cancelled"}});
+      await waitFor(()=>observe.length===1);
+      fake.emitLine({jsonrpc:"2.0",id:pid,result:{stopReason:"cancelled"}});
+      expect(observe).toHaveLength(1);expect(observe[0]).toContain("old-session");
+    } finally {driver.dispose(id);}
+  });
+
   test("AbortSignal abort yields run.terminal cancelled", async () => {
     const fake = createFakeAcpChild();
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");

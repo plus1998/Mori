@@ -7,6 +7,8 @@ export type SessionMessageStatus =
   | "started_turn"
   | "queued"
   | "logged_only"
+  | "unknown"
+  | "not_delivered"
   | "blocked_muted"
   | "blocked_circuit_open"
   | "failed";

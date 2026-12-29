@@ -1517,6 +1517,25 @@ export class AcpAgentDriver {
    * Also rejects pending JSON-RPC requests so Eco can finish the turn as cancelled without
    * waiting on a hung agent (Zed-style cancel + local abort of the prompt await).
    */
+  observeStopReceipt(threadId:string,confirmed:(reference:string)=>void):boolean {
+    const c=this.connections.get(threadId);
+    const turn=c?.turn;
+    if (!c || !turn || !c.sessionId || !c.busy || c.disposing || c.initializing ||
+        turn.openToolCallIds.size || turn.openAnonymousToolCalls || turn.observedSubagents.size) return false;
+    const sessionId=c.sessionId,run=turn.sessionRunId;
+    let remaining=0, uncertain=false;
+    // Only positive terminal responses for ALL in-flight session/prompt segments are proof.
+    // The cancel notification, rejection of local waiters, timeout, pipe close and a new
+    // account becoming available are deliberately not proofs.
+    const watch=c.peer.observePendingResults("session/prompt",result=>{
+      const reason=readAcpStopReason(result);
+      if (!reason || !["cancelled","end_turn","max_tokens","max_turn_requests","refusal"].includes(reason)) uncertain=true;
+      if (--remaining===0 && !uncertain) confirmed(`acp:${sessionId}:${run}:native-prompt-ended`);
+    });
+    remaining=watch.count;
+    return remaining>0;
+  }
+
   cancel(threadId: string): boolean {
     const connection = this.connections.get(threadId);
     if (!connection) return false;

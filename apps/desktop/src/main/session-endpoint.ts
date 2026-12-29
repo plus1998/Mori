@@ -44,9 +44,18 @@ export interface SessionEndpointAdapter {
   /** Rebind and check actual authorization/resource fencing at the native effect boundary. */
   deliver(command: SessionEndpointCommand, attempt: SessionEndpointAttempt): Promise<SessionEndpointAck>;
   /** Optional read-only lookup of real receipts for an interrupted dispatch. Never starts work. */
-  reconcile?(command: SessionEndpointCommand, attempt: {busMessageId: string}): Promise<SessionEndpointAck | undefined>;
+  reconcile?(
+    command: SessionEndpointCommand,
+    attempt: { busMessageId: string },
+  ): Promise<SessionEndpointAck | undefined>;
   onReceipt?(command: SessionEndpointCommand, receipt: SessionEndpointReceipt): void;
 }
-export type SessionEndpointBus = Pick<import("./session-message-bus").SessionMessageBus,
-  "registerEndpointAdapter" | "dispatchEndpoint" | "drainEndpoints" | "recordEndpointReceipt" | "continueEndpoint" | "executionResources">;
-
+export type SessionEndpointBus = Pick<
+  import("./session-message-bus").SessionMessageBus,
+  | "registerEndpointAdapter"
+  | "dispatchEndpoint"
+  | "drainEndpoints"
+  | "recordEndpointReceipt"
+  | "continueEndpoint"
+  | "executionResources"
+>;

@@ -486,7 +486,7 @@ export class SessionMessageStore {
     return created;
   }
 
-  reserveEndpoint(command: SessionEndpointCommand, busMessageId: string, now: number): EndpointRecord {
+  reserveEndpoint(command: SessionEndpointCommand, busMessageId: string, now: number): EndpointRecord & {fresh:boolean} {
     const {body, ...metadata} = command;
     const encoded = stableEndpointJson(metadata);
     if (Buffer.byteLength(encoded) > 64 * 1024) throw new Error("会话动作元数据过长。");
@@ -496,7 +496,7 @@ export class SessionMessageStore {
         .get(command.assistantId,command.scopeId,command.sourceKey,command.actionKey);
       if (old) {
         if (old.endpoint_request !== encoded || old.body !== body) throw new Error("同一逻辑动作的目标、版本、权限或内容冲突，须重新核对。");
-        return this.getEndpoint(command.assistantId,String(old.bus_message_id))!;
+        return {...this.getEndpoint(command.assistantId,String(old.bus_message_id))!,fresh:false};
       }
       this.createMessage({
         busMessageId, fromConversationId:sessionEndpointControlId(command,command.from),fromTitle:command.from.kind,
@@ -508,7 +508,7 @@ export class SessionMessageStore {
       this.db.prepare(`UPDATE session_messages SET endpoint_owner=?,endpoint_scope=?,endpoint_source=?,endpoint_action=?,
         endpoint_request=?,endpoint_receipt=?,endpoint_state=? WHERE bus_message_id=?`)
         .run(command.assistantId,command.scopeId,command.sourceKey,command.actionKey,encoded,JSON.stringify(receipt),receipt.state,busMessageId);
-      return this.getEndpoint(command.assistantId,busMessageId)!;
+      return {...this.getEndpoint(command.assistantId,busMessageId)!,fresh:true};
     });
   }
 
@@ -520,6 +520,12 @@ export class SessionMessageStore {
       epoch:Number(row.endpoint_epoch),attempts:Number(row.endpoint_attempts),nextTurn:!!row.endpoint_next_turn,held:!!row.endpoint_hold};
   }
 
+  resumeEndpointWakes(owner:string,to?:string):void {
+    // Explicit log_only stays held for an intentional continue, never a background poll.
+    this.db.prepare(`UPDATE session_messages SET endpoint_hold=0,endpoint_after_ms=0,endpoint_attempts=0
+      WHERE endpoint_owner=? AND endpoint_state IN ('queued','deferred') AND delivery!='log_only' ${to?"AND to_thread_id=?":""}`)
+      .run(owner,...(to?[to]:[]));
+  }
   readyEndpointIds(owner: string, now: number, reconcile: boolean): string[] {
     return this.db.prepare(`SELECT bus_message_id FROM session_messages WHERE endpoint_owner=? AND endpoint_hold=0 AND endpoint_after_ms<=?
       AND endpoint_state IN ('queued','deferred'${reconcile ? ",'unknown','accepted'" : ""})
@@ -538,6 +544,10 @@ export class SessionMessageStore {
       options.countsForWake || ["consumed","accepted","stopped"].includes(r.state) ? 1:0,
       toIso(now),now,r.busMessageId,old.command.assistantId,old.epoch);
     return {...this.getEndpoint(old.command.assistantId,r.busMessageId)!,applied:changed.changes===1};
+  }
+
+  claimUndeliveredNotice(id:string,now:number): boolean {
+    return this.db.prepare("UPDATE session_messages SET status='unknown',updated_at_ms=?,updated_at=? WHERE bus_message_id=? AND endpoint_owner IS NULL AND status IN ('blocked_muted','blocked_circuit_open','not_delivered')").run(now,toIso(now),id).changes===1;
   }
 
   findByClientCommandId(

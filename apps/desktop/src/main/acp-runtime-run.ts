@@ -779,6 +779,10 @@ export async function startAcpThreadRunWithDriver(
   }
 }
 
+/** Observe the old session before cancelling local waiters. The callback is never inferred from idle state. */
+export function observeAcpStopReceipt(threadId:string,confirmed:(reference:string)=>void):boolean {
+  return activeDriver.observeStopReceipt(threadId,confirmed);
+}
 export function cancelAcpThread(threadId: string): void {
   antigravityAutoRetries.get(threadId)?.abort("cancelled by user");
   activeDriver.cancel(threadId);

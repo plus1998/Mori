@@ -507,6 +507,17 @@ export class PiSessionRegistry {
       );
   }
 
+  async abortWithNativeReceipt(threadId:string):Promise<string[]|undefined> {
+    const handles=this.keysForThread(threadId).map(key=>this.sessions.get(key));
+    if (!handles.length || handles.some(h=>!h)) return;
+    // AgentSession.abort waits for the agent loop to become idle. It is not evidence
+    // that an external side effect succeeded/failed: that has a separate ledger.
+    const present=handles.filter((h):h is PiSessionHandle=>!!h);
+    await Promise.all(present.map(h=>h.abort()));
+    if (present.some(h=>h.isStreaming())) return;
+    return present.map(h=>h.sessionId);
+  }
+
   async abort(threadId: string): Promise<void> {
     await Promise.all(
       this.keysForThread(threadId).map(async (key) => {

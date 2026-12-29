@@ -690,7 +690,7 @@ import {
   type AcpRuntimePrompt,
   acpThreadHasInFlightTurn,
   cancelAcpObservedSubagent,
-  cancelAcpThread,
+  cancelAcpThread, observeAcpStopReceipt,
   listCancellableAcpSubagents,
   listLiveAcpObservedChildren,
   currentAcpConnectionClaimsAgyAlias,
@@ -1132,7 +1132,7 @@ import {
 } from "./personalization-settings-store";
 import { buildPiMcpSessionConfig, mergePiAppendSystemPrompt } from "./pi-mcp-session";
 import {
-  abortPiThread,
+  abortPiThread, abortPiThreadWithReceipt,
   disposeAllPiSessions,
   disposePiThreadSession,
   removePiThreadAgentDir,
@@ -5387,7 +5387,7 @@ app
       deliverToThread: async (request) => {
         const thread = conversationStore.getThread(request.conversationId);
         if (!thread) {
-          return { status: "failed", reason: `目标会话不存在：${request.conversationId}` };
+          return { status: "not_delivered", reason: `目标会话不存在：${request.conversationId}` };
         }
 
         const liveState = getSessionThreadLiveState(thread.id);
@@ -5414,7 +5414,7 @@ app
             });
             if (scheduled.state === "unknown") {
               return {
-                status: "failed",
+                status: "unknown",
                 reason: scheduled.message ?? "跨会话消息投递未确认。",
                 v2MessageId: accepted.messageId,
                 turnId: accepted.turnId,
@@ -5439,7 +5439,7 @@ app
             };
           } catch (error) {
             return {
-              status: "failed",
+              status: "unknown",
               reason: errorMessage(error),
               v2MessageId: accepted.messageId,
               turnId: accepted.turnId,
@@ -5449,7 +5449,7 @@ app
 
         if (!threadAcceptsLiveFollowUp(thread.id, thread.status)) {
           return {
-            status: "failed",
+            status: "not_delivered",
             reason: "目标会话当前不接受排队或注入消息。",
           };
         }
@@ -5480,7 +5480,7 @@ app
             existingFollowUp.status === "superseded"
           ) {
             return {
-              status: "failed",
+              status: existingFollowUp.status==="failed" ? "unknown":"failed",
               reason:
                 existingFollowUp.error ?? `跨会话消息未投递（${existingFollowUp.status}）。`,
               v2MessageId: accepted.messageId,
@@ -5606,7 +5606,7 @@ app
         const reason = settled.error ?? `跨会话消息未投递（${settled.status}）。`;
         failAcceptedV2Messages(thread.id, [accepted.messageId], reason);
         return {
-          status: "failed",
+          status: settled.deliveryMode==="streaming_push" ? "unknown":"failed",
           reason,
           v2MessageId: accepted.messageId,
           turnId: accepted.turnId,
@@ -5637,12 +5637,36 @@ app
       latestAttempt: id => (conversationStore.getThread(id) ? conversationStore.listRunAttempts(id).at(-1) : undefined),
       cancel: async id => {
         const thread = conversationStore.getThread(id);
-        if (!thread) return;
+        if (!thread) return {state:"unknown",evidence:"找不到原执行会话。"};
+        const attempt=conversationStore.listRunAttempts(id).at(-1);
+        const stopPid=thread.coreKind==="pi" ? abortPiThreadWithReceipt(id):undefined;
+        if (thread.coreKind==="acp" && attempt)
+          observeAcpStopReceipt(id,reference=>multiAgentsService.observedStop(id,attempt.attemptId,reference));
         threadFollowUpQueueControl.stopped(id);
         threadRunPreparations.cancel(id);
         activeRunRuntimeState.abortRun(id, "Multi-Agents stopped by user");
         if (thread.coreKind) await threadRuntimeCoordinator.cancel(thread.coreKind, id);
         cancelPlanApprovalsForThreadKeepPending(id, "Multi-Agents stopped by user");
+        const pi=await stopPid;
+        if (pi?.length && attempt) {
+          const evidence="pi:native-agent-idle:"+pi.join(",");
+          multiAgentsService.observedStop(id,attempt.attemptId,evidence);
+          return {state:"confirmed",evidence};
+        }
+        if (attempt?.status==="completed" && !activeRunRuntimeState.hasRun(id) && thread.status!=="running" && thread.status!=="queued")
+          return {state:"confirmed",evidence:"completed:"+attempt.attemptId};
+        return {state:"requested"};
+      },
+      stopEvidence:(id,attemptId)=>{
+        if (!attemptId || !conversationStore.getThread(id)) return {state:"unknown"};
+        // Only a native terminal observation on the precise main attempt, not Mori's local
+        // finally/abort state or an event from one of its subagents. Query no conversation body.
+        const row=sessionMessageDb.prepare(`SELECT id FROM thread_run_events WHERE thread_id=? AND run_attempt_id=?
+          AND scope IN ('main','both') AND event_type IN ('run.attempt.completed','run.attempt.failed','run.attempt.cancelled')
+          AND json_extract(metadata_json,'$.codexMethod')='turn/completed'
+          AND json_extract(metadata_json,'$.status') IN ('interrupted','completed','failed')
+          AND coalesce(json_extract(metadata_json,'$.subagentChildTurn'),0)=0 LIMIT 1`).get(id,attemptId);
+        return row ? {state:"confirmed",evidence:String(row.id)}:{state:"unknown"};
       },
       cancelNotifications: (threadId, runId) => {
         if (!conversationStore.getThread(threadId)) return;
@@ -5698,6 +5722,38 @@ app
         releaseFollowUpQueuePauseWhenEmpty(threadId);
       },
       changed: threadId => desktopEventCenter.publishThreadLiveEvent({ threadId, type: MULTI_AGENTS_CHANGED, message: "", role: "system", stream: false }),
+      memberReport:(memberThreadId,sourceThreadId,sinceMs)=>{
+        const latest=sessionMessageBus.listMessages(sourceThreadId,{direction:"inbox",peerConversationId:memberThreadId,limit:1}).items[0];
+        return latest && latest.createdAtMs>=sinceMs ? {busMessageId:latest.busMessageId,content:latest.body,status:latest.status}:undefined;
+      },
+      findNotification:(sourceId,commandId)=>{
+        const record=sessionMessageStore.findByClientCommandId("eco-multi-agents",commandId);
+        return record?.toConversationId===sourceId && record.metaKind==="multi_agents.member_lifecycle"?record.busMessageId:undefined;
+      },
+      notificationEvidence:(id)=>{
+        const m=sessionMessageStore.getMessage(id);
+        if (!m || !conversationStore.getThread(m.toConversationId)) return {state:"unknown",reason:"找不到原回投信息。"};
+        if (["blocked_muted","blocked_circuit_open","not_delivered","logged_only"].includes(m.status)) return {state:"not_delivered"};
+        const to=m.toConversationId, thread=conversationStore.getThread(to)!;
+        // The V2 receiver may have committed its receipt before the Bus writer crashed.
+        // Exact principal, conversation and original command only; never search by body or time.
+        const original=m.batchId && (m.coalescedCount??0)>1 ? m.batchId:m.clientCommandId??m.busMessageId;
+        const accepted=m.v2MessageId || sessionMessageDb.prepare(`SELECT json_extract(result_json,'$.messageId') AS id FROM conversation_command_receipts_v2
+          WHERE principal_id='eco-session-bus' AND conversation_id=? AND client_command_id=?`).get(to,original)?.id;
+        const messageId=typeof accepted==="string"?accepted:undefined;
+        const f=m.followUpId?conversationStore.getThreadFollowUp(to,m.followUpId):messageId?conversationStore.listThreadFollowUps(to).find(x=>x.conversationMessageId===messageId):undefined;
+        if(f && (f.status==="failed"||f.status==="cancelled"||f.status==="superseded")) return {state:"unknown",reason:"原通知终态需要核对。"};
+        const msg=messageId?conversationStore.conversationV2().getMessage(to,messageId):undefined;
+        if (!msg && (m.status==="unknown" || m.status==="failed" || m.status==="accepted" || m.status==="coalescing"))
+          return {state:"unknown",reason:"尚无可核对的原生消费凭据。"};
+        // Codex V2 finalized a streamed push on the matching user item, whereas Pi,
+        // Claude and ACP may finalize on native QUEUE ACCEPTANCE, not consumption.
+        if (f?.deliveryMode==="streaming_push")
+          return f.status==="applied" && thread.coreKind==="codex" && msg?.status==="final" ? {state:"consumed"}:{state:"accepted"};
+        const run=msg?.runId?conversationStore.conversationV2().getRun(to,msg.runId):msg?.turnId?conversationStore.conversationV2().getRunForTurn(to,msg.turnId):undefined;
+        if(msg?.role==="user" && msg.status==="final" && run?.status==="completed")return {state:"consumed"};
+        return (m.status==="unknown" || m.status==="failed") ? {state:"unknown"}:{state:"accepted"};
+      },
       hasMemberReported: (memberThreadId, sourceThreadId, sinceMs) => {
         const page = sessionMessageBus.listMessages(sourceThreadId, {
           direction: "inbox",
@@ -5707,9 +5763,7 @@ app
         return page.items.some(
           (item) =>
             item.createdAtMs >= sinceMs &&
-            item.status !== "failed" &&
-            item.status !== "blocked_muted" &&
-            item.status !== "blocked_circuit_open",
+            ["steered","queued","started_turn"].includes(item.status),
         );
       },
       latestSourceWakeupAt: (memberThreadId, sourceThreadId) => {
@@ -5721,13 +5775,11 @@ app
         const latestWake = page.items.find(
           (item) =>
             item.delivery !== "log_only" &&
-            item.status !== "failed" &&
-            item.status !== "blocked_muted" &&
-            item.status !== "blocked_circuit_open",
+            ["steered","queued","started_turn"].includes(item.status),
         );
         return latestWake?.createdAtMs;
       },
-      notifySourceThread: async ({ sourceThreadId, clientCommandId, content, meta }) => {
+      notifySourceThread: async ({ sourceThreadId, memberThreadId, clientCommandId, content, meta }) => {
         const sourceThread = conversationStore.getThread(sourceThreadId);
         const liveState = getSessionThreadLiveState(sourceThreadId);
         const delivery = resolveMultiAgentsSourceNotificationDelivery({
@@ -5735,15 +5787,12 @@ app
           acpAgentId: sourceThread?.acpAgentId,
           awaitingUser: liveState.awaitingUser,
         });
-        const result = await sessionMessageBus.sendMessage("eco-multi-agents", {
-          toConversationId: sourceThreadId,
-          content,
-          delivery,
-          clientCommandId,
-          meta,
-        });
+        const result = await sessionMessageBus.sendLifecycleNotice("eco-multi-agents", {
+          toConversationId: sourceThreadId,content,delivery,clientCommandId,meta,
+        },memberThreadId);
         return {
           status: result.status,
+          busMessageId:result.busMessageId,
           ...(result.statusReason || result.error
             ? { reason: result.statusReason || result.error }
             : {}),
@@ -5824,13 +5873,16 @@ app
       if (typeof muted !== "boolean") {
         throw new Error("muted 必须是布尔值。");
       }
+      if(!muted) void multiAgentsService.resumeNotifications(threadId===GLOBAL_SESSION_MESSAGE_CONTROL_ID?undefined:threadId);
       return threadId === GLOBAL_SESSION_MESSAGE_CONTROL_ID
         ? sessionMessageBus.setGlobalPaused(muted)
         : sessionMessageBus.setMuted(threadId, muted);
     });
     ipcMain.handle(IPC_CHANNELS.sessionMessagingResetCircuit, (event, payload) => {
       assertMainOrAssistantSender(event);
-      return sessionMessageBus.resetCircuit(readSessionMessagingThreadId(payload));
+      const id=readSessionMessagingThreadId(payload);
+      void multiAgentsService.resumeNotifications(id);
+      return sessionMessageBus.resetCircuit(id);
     });
     ipcMain.handle(IPC_CHANNELS.sessionMessagingListForThread, (event, payload) => {
       assertMainOrAssistantSender(event);
@@ -18828,10 +18880,12 @@ function runThreadRequestOnce(
       : {}),
     ...(signal && { signal }),
   }).then((outcome) => {
+    if (planAttemptId) void multiAgentsService?.memberAttemptFinished(threadId,planAttemptId).catch(e=>console.warn("[multi-agents] observe terminal",errorMessage(e)));
     if (planAttemptId) conversationStore.settlePlanExecution(threadId, planAttemptId, outcome.ok ? "" : outcome.reason);
     publishPlanExecutionChanges(threadId);
     return outcome;
   }, (error: unknown) => {
+    if (planAttemptId) void multiAgentsService?.memberAttemptFinished(threadId,planAttemptId).catch(e=>console.warn("[multi-agents] observe terminal",errorMessage(e)));
     if (planAttemptId) conversationStore.settlePlanExecution(threadId, planAttemptId, errorMessage(error));
     publishPlanExecutionChanges(threadId);
     throw error;

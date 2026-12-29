@@ -562,8 +562,8 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
   });
   busy.delete(workerApi.conversationId);
   busy.delete(workerRender.conversationId);
-  threads.get(workerApi.conversationId)!.status = "idle";
-  threads.get(workerRender.conversationId)!.status = "idle";
+  threads.get(workerApi.conversationId)!.status = "completed";
+  threads.get(workerRender.conversationId)!.status = "completed";
   await multiAgents.tick();
 
   const hostNoticesBeforePeer = delivered.filter((d) => d.origin.fromConversationId === "eco-multi-agents");
@@ -583,7 +583,7 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
   await multiAgents.tick();
 
   busy.delete(workerApi.conversationId);
-  threads.get(workerApi.conversationId)!.status = "idle";
+  threads.get(workerApi.conversationId)!.status = "completed";
   await multiAgents.tick();
 
   // Must NOT trigger false idle_unreported because main did not assign new work after workerApi's report.
@@ -602,7 +602,7 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
   await multiAgents.tick();
 
   busy.delete(workerApi.conversationId);
-  threads.get(workerApi.conversationId)!.status = "idle";
+  threads.get(workerApi.conversationId)!.status = "completed";
   await multiAgents.tick();
 
   // Must fire idle_unreported AND deliver via steer into the running Codex main thread.

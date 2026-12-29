@@ -10,6 +10,7 @@ import {
   type MultiAgentsConfig,
   type MultiAgentsMember,
   type MultiAgentsRun,
+
   type MultiAgentsTask,
   type MultiAgentsTaskStatus,
 } from "../shared/multi-agents";
@@ -24,7 +25,12 @@ interface Host {
   thread(id: string): ThreadSummary | undefined;
   busy(id: string): boolean;
   latestAttempt(id: string): { attemptId: string; status: string } | undefined;
-  cancel(threadId: string): Promise<void>;
+  cancel(threadId: string): Promise<void | {state:"confirmed"|"requested"|"unknown"; evidence?:string}>;
+  /** Read-only reconciliation of the precise old turn; local abort/idle is not proof. */
+  stopEvidence?(threadId:string, attemptId?:string): {state:"confirmed"|"unknown";evidence?:string};
+  findNotification?(sourceThreadId:string,commandId:string): string | undefined;
+  notificationEvidence?(busMessageId:string): {state:"consumed"|"accepted"|"unknown"|"not_delivered";reason?:string};
+  memberReport?(memberThreadId:string,sourceThreadId:string,sinceMs:number): {busMessageId:string;content:string;status:string} | undefined;
   cancelNotifications(threadId: string, runId: string): void;
   changed(threadId: string): void;
   validateMember(config: MultiAgentsConfig): void;
@@ -38,7 +44,7 @@ interface Host {
     clientCommandId: string;
     content: string;
     meta: Record<string, unknown>;
-  }): Promise<{ status: string; reason?: string }>;
+  }): Promise<{ status: string; reason?: string; busMessageId?:string }>;
 }
 
 /**
@@ -90,14 +96,6 @@ const isAgentManagedTaskStatus = (task: MultiAgentsTask) =>
   task.agentStatusAttempt !== undefined &&
   (task.agentStatusAttempt === taskAttemptKey(task) ||
     task.agentStatusAttempt === `attempt:${task.attempt}`);
-const notifiedTerminalStatuses = new Set([
-  "started_turn",
-  "queued",
-  "steered",
-  "logged_only",
-  "blocked_muted",
-  "blocked_circuit_open",
-]);
 const MAX_NOTIFICATION_ATTEMPTS = 3;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const isQuotaExhaustedMessage = (error: string) =>
@@ -162,13 +160,14 @@ function taskModel(runtime: ThreadRuntimeConfig): MultiAgentsTask["model"] {
 export class MultiAgentsService {
   private timer?: ReturnType<typeof setInterval>;
   private ticking = false;
+  private firstTick = true;
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly stopRequests = new Map<
     string,
     { scope: { includeSource: boolean }; result: Promise<MultiAgentsRun> }
   >();
   private readonly referenceGrants = new Map<string, Map<string, { configId: string; prompt: string }>>();
-  private readonly notifyFailures = new Map<string, number>();
+
 
   private async exclusive<T>(id: string, task: () => Promise<T>): Promise<T> {
     const previous = this.pending.get(id) ?? Promise.resolve();
@@ -187,6 +186,7 @@ export class MultiAgentsService {
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS multi_agents_configs (id TEXT PRIMARY KEY, value_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS multi_agents_runs (id TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS multi_agents_stop_receipts(thread_id TEXT NOT NULL,attempt_id TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(thread_id,attempt_id));
       CREATE TABLE IF NOT EXISTS spawned_conversation_links (
         parent_thread_id TEXT NOT NULL,
         child_thread_id TEXT NOT NULL,
@@ -194,25 +194,9 @@ export class MultiAgentsService {
         PRIMARY KEY (parent_thread_id, child_thread_id)
       );`);
     migrateGrokMultiAgents(db);
-    for (const run of this.runs()) {
-      if (run.status === "stopping" && !run.stop?.requestsIssued) {
-        run.message = "应用重启时停止请求尚未确认，请重试停止。";
-        this.save(run);
-      } else if (run.status === "running" || run.status === "planning") {
-        let changed = false;
-        for (const task of run.tasks) {
-          if (task.status === "running") {
-            task.status = "succeeded";
-            task.notifiedTerminalKey ??= "recovered_on_restart";
-            changed = true;
-          } else if (!task.notifiedTerminalKey) {
-            task.notifiedTerminalKey = "preexisting";
-            changed = true;
-          }
-        }
-        if (changed) this.save(run);
-      }
-    }
+    // Opening the store is read-only with respect to existing runs. In particular a lost
+    // process is not a completion, a business acceptance, or proof that a notification was read.
+
   }
 
   start() {
@@ -476,8 +460,11 @@ export class MultiAgentsService {
   }
 
   private update(run: MultiAgentsRun) {
+    const old=run.revision;
     run.revision++;
-    this.save(run);
+    if (this.db.prepare("UPDATE multi_agents_runs SET value_json=? WHERE id=? AND json_extract(value_json,'$.revision')=?")
+        .run(JSON.stringify(run),run.id,old).changes!==1) throw new Error("协作状态已变更，请按最新目标重读。");
+    this.host.changed(run.sourceThreadId);
   }
 
   forThread(id: string) {
@@ -514,11 +501,33 @@ export class MultiAgentsService {
       delete task.agentStatusAttempt;
       delete task.notifiedTerminalKey;
       task.runtimeAttemptId = attemptId;
+      task.attemptSpecRevision = task.specRevision ?? 1;
+      task.executionState = "running";
       delete task.error;
       const config = this.host.thread(threadId)?.runtimeConfig;
       const model = config && taskModel(config);
       if (model) task.model = model;
       this.update(run);
+    });
+  }
+
+  /** The actual runtime calls here *after* persisting its terminal attempt, before a subsequent turn
+   * can replace the worker context. No outbound calls inside the run mutation lock. */
+  async memberAttemptFinished(threadId:string,attemptId:string):Promise<void>{
+    const r=this.forThread(threadId).find(x=>trackingStatuses.has(x.status) && x.tasks.some(t=>t.threadId===threadId));
+    if (!r) return;
+    await this.exclusive(r.id,async()=>{
+      const run=this.runs().find(x=>x.id===r.id);
+      const task=run?.tasks.find(t=>t.threadId===threadId);
+      if(!run || !task || task.runtimeAttemptId!==attemptId || !trackingStatuses.has(run.status))return;
+      const attempt=this.host.latestAttempt(threadId);
+      if(attempt?.attemptId!==attemptId || !["completed","failed"].includes(attempt.status))return;
+      // The thread's main UI can still be winding down. Preserve objective facts;
+      // do not treat a local cancelled return/cleanup as native stop confirmation.
+      task.executionState=attempt.status==="completed"?"completed":"failed";
+      if(!isAgentManagedTaskStatus(task) && task.status!=="cancelled")task.status=attempt.status==="completed"?"succeeded":"failed";
+      this.update(run);
+      this.collectPendingLifecycleNotifications(run, {threadId,attemptId,status:attempt.status as "completed"|"failed"});
     });
   }
 
@@ -561,8 +570,7 @@ export class MultiAgentsService {
       if (hasBusyMember) {
         throw new Error("当前主会话已有正在运行的 Multi-Agents 成员会话，请先等待结束或停止。");
       }
-      activeSameSource.status = "completed";
-      this.update(activeSameSource);
+      throw new Error("当前协作仍待主会话验收或取消，不能以启动另一协作代为结单。");
     }
     const config = this.configs().find((value) => value.id === configId);
     if (!config) throw new Error("Multi-Agents 配置已删除，请重新选择。");
@@ -626,7 +634,7 @@ export class MultiAgentsService {
         : run.config.agentKeys;
     return `\n<Multi-Agents runId="${run.id}">\n用户选择了团队配置「${run.config.name}」。由你自主决定如何拆分任务、哪些并行、哪些串联、以及如何沟通和验收。可用成员：${JSON.stringify(members)}\n并发上限 ${run.config.maxConcurrency}（同一 memberId 可以同时派生多个独立会话，只要当前运行中的成员会话总数不超过 ${run.config.maxConcurrency}）。补充要求：${run.additionalMessage}\n${this.requestContext(run)}\n${
       run.config.mode === "sessions"
-        ? `使用 mori_context.spawn_conversation 派生成员会话（传入 memberId 指定上述成员名片，由宿主套用其 Harness、模型和账号；并发写代码时传 useWorktree: true 创建标准 Git 工作树，只读调研/评审可传 useWorktree: false 避免多余工作树）。成员之间以及你与成员之间均可通过 mori_context.send_conversation_message 自由沟通与实时纠偏（steer/queue/log_only）；需要成员互相配合时把对方的 conversationId 告知彼此。成员在独立工作树分支开发完成后应自行测试并 git commit，将分支名、commit 和摘要发给你，由你自行审查并用标准 Git（如 git merge / git cherry-pick）整合到当前分支。等待成员回复时直接结束本轮，不要轮询；若成员因账号额度耗尽、失败、阻塞或未回报即结束，宿主会自动向你发通知（遇到额度耗尽时可重新调用 spawn_conversation 派生新会话，自动选择模式会避开已耗尽账号）。协作状态与各任务状态由你主动维护：通过 multi_agents_status 查看实时会话与工作树分支；通过 multi_agents_update 更新任务状态（例如某成员失败后你重新派发了新会话，将旧失败任务标为 cancelled；验收后记录 result / integratedCommit）以及更新整体状态（全部合并验收完成后调用 multi_agents_update({ runId, status: "completed", review: "..." }) 结单，切勿用 multi_agents_stop 结束已完成的协作；multi_agents_stop 仅用于中途强行中止协作）。`
+        ? `使用 mori_context.spawn_conversation 派生成员会话（传入 memberId 指定上述成员名片，由宿主套用其 Harness、模型和账号；并发写代码时传 useWorktree: true 创建标准 Git 工作树，只读调研/评审可传 useWorktree: false 避免多余工作树）。成员之间以及你与成员之间均可通过 mori_context.send_conversation_message 自由沟通与实时纠偏（steer/queue/log_only）；需要成员互相配合时把对方的 conversationId 告知彼此。成员在独立工作树分支开发完成后应自行测试并 git commit，将分支名、commit 和摘要发给你，由你自行审查并用标准 Git（如 git merge / git cherry-pick）整合到当前分支。等待成员回复时直接结束本轮，不要轮询；若成员因账号额度耗尽、失败、阻塞或未回报即结束，宿主记录结果并按原会话的通讯控制通知你。遇到额度耗尽先核实兼容账号、检查点、真实停止及外部效果，未确认时不要重新派发。协作状态与各任务状态由你主动维护：通过 multi_agents_status 查看实时会话与工作树分支；通过 multi_agents_update 更新任务状态（例如某成员失败后你重新派发了新会话，将旧失败任务标为 cancelled；验收后记录 result / integratedCommit）以及更新整体状态（全部合并验收完成后调用 multi_agents_update({ runId, status: "completed", review: "..." }) 结单，切勿用 multi_agents_stop 结束已完成的协作；multi_agents_stop 仅用于中途强行中止协作）。`
         : `使用当前 Harness 原生子代理工具，将任务拆给选中的 ${run.config.agentKeys.join(", ")}，最多 ${run.config.maxConcurrency} 个并行。由你自主决定并发与串联节奏，等待真实结果后统一检查代码和测试再交付给用户。`
     }\n</Multi-Agents>`;
   }
@@ -783,6 +791,7 @@ export class MultiAgentsService {
         scope: [],
         dependsOn: [],
         acceptance: "",
+        specRevision: 1, attemptSpecRevision: 1, executionState:"running",
         status: "running",
         attempt: 1,
         dispatchedAt: now,
@@ -887,7 +896,7 @@ export class MultiAgentsService {
       "result",
       "error",
       "resultCommit",
-      "integratedCommit",
+      "integratedCommit","expectedSpecRevision","objective","resultKey","decision","evidence",
     ]);
     const taskPatches: Array<Record<string, unknown>> = [];
     if (Array.isArray(args.tasks)) {
@@ -933,6 +942,7 @@ export class MultiAgentsService {
     const updated = await this.exclusive(target.id, async () => {
       const run = this.runs().find((value) => value.id === target.id);
       if (!run) throw new Error("Multi-Agents 执行不存在。");
+      const before=JSON.stringify(run);
       if (run.status === "stopping" || this.stopRequests.has(run.id)) {
         throw new Error("协作正在停止，暂不可更新状态。");
       }
@@ -956,6 +966,29 @@ export class MultiAgentsService {
           );
         }
 
+        const revision=task.specRevision ?? 1;
+        if (patch.expectedSpecRevision!==undefined && patch.expectedSpecRevision!==revision)
+          throw new Error("目标已修订，请核对最新版本。");
+        if (patch.objective!==undefined) {
+          if (typeof patch.objective!=="string" || !patch.objective.trim() || patch.expectedSpecRevision!==revision ||
+              patch.decision || patch.status==="succeeded") throw new Error("修订要求原目标版本，不能同时验收旧结果。");
+          task.instructions=patch.objective.trim();
+          task.specRevision=revision+1;
+          delete task.agentStatusAttempt;
+          if (task.status==="succeeded") task.status="queued";
+        }
+        if (patch.decision!==undefined) {
+          if (!["accepted","changes_requested"].includes(String(patch.decision)) || typeof patch.resultKey!=="string" ||
+            typeof patch.evidence!=="string" || !patch.evidence.trim() || patch.expectedSpecRevision!==revision) throw new Error("验收需要原结果键、当前目标版本和依据。");
+          const observation=task.results?.find(r=>r.key===patch.resultKey);
+          if (!observation || observation.specRevision!==revision || observation.attemptKey!==taskAttemptKey(task)) throw new Error("旧尝试结果不能验收新目标。");
+          if (observation.review!=="pending" && (observation.review!==patch.decision || observation.decision!==patch.evidence.trim())) throw new Error("原结果已验收，决定冲突。");
+          observation.review=patch.decision as "accepted"|"changes_requested";
+          observation.decision=patch.evidence.trim();
+          observation.wake="consumed";
+          if (observation.review==="changes_requested") {task.status="queued"; delete task.agentStatusAttempt;}
+        }
+
         if (task.threadId) {
           const latestAttempt = this.host.latestAttempt(task.threadId);
           if (latestAttempt && task.runtimeAttemptId !== latestAttempt.attemptId) {
@@ -964,6 +997,10 @@ export class MultiAgentsService {
         }
         if (patch.status !== undefined) {
           const nextStatus = patch.status as MultiAgentsTaskStatus;
+          if (nextStatus==="succeeded" && revision>1 && patch.decision!=="accepted")
+            throw new Error("已修订事项需验收对应版本的实际结果。");
+          if (nextStatus==="cancelled" && task.threadId && this.isThreadActive(task.threadId))
+            throw new Error("不能用业务状态代替原生停止；请先请求并核实停止。");
           task.status = nextStatus;
           if (nextStatus === "running") {
             // Marking a task "running" must not lock out host lifecycle sync or
@@ -1021,6 +1058,18 @@ export class MultiAgentsService {
               `仍有运行中的成员会话（${activeMembers.map((task) => `${task.title}(${task.threadId})`).join("、")}），请等待结束或先停止后再标记为 completed。`,
             );
           }
+          if (run.tasks.some(t=>t.status!=="cancelled" && (t.specRevision ?? 1)>1 &&
+              !t.results?.some(r=>r.review==="accepted" && r.specRevision===t.specRevision && r.attemptKey===taskAttemptKey(t))))
+            throw new Error("仍有已修订目标的结果未验收。");
+          if (!run.review?.trim() && run.tasks.length) throw new Error("完成协作需要主会话提交验收依据。");
+          if (run.tasks.some(t=>t.status!=="cancelled" && (t.status!=="succeeded" || t.results?.some(r=>
+               r.attemptKey===taskAttemptKey(t) && r.specRevision===(t.specRevision??1) && r.review==="changes_requested"))))
+            throw new Error("仍有未核实或待返工的工作，不能完成。");
+          for (const t of run.tasks.filter(t=>t.status==="succeeded")) {
+            for (const r of t.results ?? []) if (r.attemptKey===taskAttemptKey(t) && r.specRevision===(t.specRevision??1) && r.review==="pending") {
+              r.review="accepted"; r.decision=run.review!; r.wake="consumed";
+            }
+          }
           run.status = "completed";
           shouldCancelQueuedNotifications = true;
           if (!hasMessage) delete run.message;
@@ -1040,7 +1089,8 @@ export class MultiAgentsService {
         }
       }
 
-      this.update(run);
+      if(before!==JSON.stringify(run)) this.update(run);
+      else shouldCancelQueuedNotifications=false;
       return run;
     });
 
@@ -1098,8 +1148,7 @@ export class MultiAgentsService {
   }
 
   async control(id: string, action: "pause" | "resume" | "stop") {
-    if (action === "stop" && this.runs().find((run) => run.id === id)?.config.mode === "sessions")
-      return this.stopSessions(id, true);
+    if (action === "stop") return this.stopSessions(id, true);
     return this.exclusive(id, () => this.executeControl(id, action));
   }
 
@@ -1128,80 +1177,79 @@ export class MultiAgentsService {
     if (!activeStatuses.has(run.status) || (run.stop?.includeSource && !scope.includeSource))
       return run;
 
-    const stop: NonNullable<MultiAgentsRun["stop"]> = {
-      includeSource: scope.includeSource,
-      requestsIssued: false,
-      failures: [],
+    if (run.stop && !run.stop.targets) {
+      run.message="历史停止请求的目标或原生回执未确认，未重新发起操作。";this.update(run);return run;
+    }
+    const stop:NonNullable<MultiAgentsRun["stop"]>=run.stop ?? {includeSource:false,requestsIssued:false,failures:[],targets:[]};
+    const already=new Set(stop.targets?.map(t=>t.threadId));
+    const newTargets=run.tasks.flatMap(task=>task.threadId && (task.status==="running" || task.executionState==="unknown" || this.isThreadActive(task.threadId))
+      && !already.has(task.threadId)?[task.threadId]:[]);
+    if(scope.includeSource && !already.has(run.sourceThreadId)) newTargets.push(run.sourceThreadId);
+    const add=(threadId:string)=>{
+      const attemptId=this.host.thread(threadId) ? this.host.latestAttempt(threadId)?.attemptId : run.tasks.find(t=>t.threadId===threadId)?.runtimeAttemptId;
+      (stop.targets??=[]).push({threadId,state:"requested",...(attemptId?{attemptId}:{})});
     };
-    run.stop = stop;
-    run.status = "stopping";
-    run.message = "正在停止协作，等待会话退出。";
-    delete run.pendingNotification;
-    for (const task of run.tasks) if (task.status === "queued") task.status = "cancelled";
-    this.update(run);
-
+    const fresh=[...new Set(newTargets)];
+    for (const threadId of fresh) add(threadId);
+    stop.includeSource||=scope.includeSource;run.stop=stop;run.status="stopping";
+    run.message="正在停止协作，等待原生回执。";delete run.pendingNotification;
+    // Only a never-dispatched queue item can become cancelled without a native receipt.
+    for(const task of run.tasks)if(task.status==="queued" && !task.threadId) task.status="cancelled";
+    this.update(run); // Proven target/attempt set and stop fence precede *every* native request.
     try {
-      this.host.cancelNotifications(run.sourceThreadId, id);
-    } catch (error) {
-      stop.failures.push({
-        threadId: run.sourceThreadId,
-        message: `撤销协作通知失败：${message(error)}`,
-      });
-    }
-    const cancel = async (threadId: string) => {
-      try {
-        await this.host.cancel(threadId);
-      } catch (error) {
-        stop.failures.push({ threadId, message: message(error) });
-      }
+      this.host.cancelNotifications(run.sourceThreadId,id);
+    } catch (error) {stop.failures.push({threadId:run.sourceThreadId,message:message(error)});}
+    const cancel=async(threadId:string)=>{
+      const target=stop.targets!.find(t=>t.threadId===threadId)!;
+      try{
+        const receipt=await this.host.cancel(threadId);
+        target.state=receipt?.state==="confirmed" && receipt.evidence?"confirmed":receipt?.state==="requested"?"requested":"unknown";
+        if(receipt?.evidence)target.evidence=receipt.evidence;
+      }catch(error){target.state="unknown";stop.failures.push({threadId,message:message(error)});}
     };
-    const targets = [
-      ...new Set(
-        run.tasks.flatMap((task) =>
-          task.threadId && (task.status === "running" || this.isThreadActive(task.threadId))
-            ? [task.threadId]
-            : [],
-        ),
-      ),
-    ];
-    if (stop.includeSource) targets.push(run.sourceThreadId);
-    await Promise.all(targets.map(cancel));
-    if (scope.includeSource && !stop.includeSource) {
-      stop.includeSource = true;
-      this.update(run);
-      await cancel(run.sourceThreadId);
+    await Promise.all(fresh.map(cancel));
+    if(scope.includeSource && !stop.includeSource) {
+      stop.includeSource=true;add(run.sourceThreadId);this.update(run);await cancel(run.sourceThreadId);
     }
-    stop.requestsIssued = true;
-    if (stop.failures.length)
-      run.message = `部分停止操作失败，可以重试：${stop.failures
-        .map(({ threadId, message: errMsg }) => `${threadId}: ${errMsg}`)
-        .join("；")}`;
+    stop.requestsIssued=true;
+    if(stop.failures.length)run.message="部分原生停止回执不明，等待核对。";
     this.reconcileStop(run);
     this.update(run);
     return run;
   }
 
+  /** Native callback can outlive local turn teardown. Persist the exact (thread,attempt) receipt;
+   * the active stopper may still hold its run lock, so retain the receipt in the same transaction domain. */
+  observedStop(threadId:string,attemptId:string,reference:string):void {
+    if (!threadId || !attemptId || !reference) return;
+    this.db.prepare("INSERT OR IGNORE INTO multi_agents_stop_receipts(thread_id,attempt_id,evidence) VALUES(?,?,?)")
+      .run(threadId,attemptId,reference);
+  }
   private reconcileStop(run: MultiAgentsRun): boolean {
     const stop = run.stop;
-    if (!stop?.requestsIssued) return false;
+    if (!stop) return false;
     let changed = false;
-    for (const task of run.tasks) {
-      if (task.status !== "running") continue;
-      if (
-        task.threadId &&
-        (this.isThreadActive(task.threadId) ||
-          stop.failures.some(({ threadId }) => threadId === task.threadId))
-      )
-        continue;
-      task.status = "cancelled";
-      changed = true;
+    if (!stop.targets) { // Older stop did not persist native evidence; do not infer from idleness.
+      run.message="原停止请求没有可核实回执；保留资源等待核对。";
+      return false;
     }
-    if (
-      stop.failures.length ||
-      run.tasks.some((task) => task.status === "running") ||
-      (stop.includeSource && this.isThreadActive(run.sourceThreadId))
-    )
+    for (const t of stop.targets) {
+      if (t.state==="confirmed") continue;
+      const saved=t.attemptId ? this.db.prepare("SELECT evidence FROM multi_agents_stop_receipts WHERE thread_id=? AND attempt_id=?").get(t.threadId,t.attemptId) : undefined;
+      const observed=saved ? {state:"confirmed",evidence:String(saved.evidence)} : this.host.stopEvidence?.(t.threadId,t.attemptId);
+      if (observed?.state==="confirmed" && observed.evidence) {t.state="confirmed";t.evidence=observed.evidence;changed=true;}
+    }
+    for (const task of run.tasks) {
+      if (task.status!=="running" || !stop.targets.some(t=>t.threadId===task.threadId && t.state==="confirmed")) continue;
+      task.status="cancelled";task.executionState="cancelled";changed=true;
+    }
+    const failures=stop.failures.filter(f=>!stop.targets?.some(t=>t.threadId===f.threadId && t.state==="confirmed"));
+    if(failures.length!==stop.failures.length){stop.failures=failures;changed=true;}
+    if (stop.failures.length || stop.targets.some(t=>t.state!=="confirmed") || run.tasks.some(t=>t.status==="running")) {
+      const note=stop.failures.length ? run.message : "已请求停止；原执行器尚未确认不再工作。";
+      if (note && run.message!==note) {run.message=note;changed=true;}
       return changed;
+    }
     run.status = "cancelled";
     delete run.stop;
     delete run.message;
@@ -1211,34 +1259,6 @@ export class MultiAgentsService {
   private async executeControl(id: string, action: "pause" | "resume" | "stop") {
     const run = this.runs().find((value) => value.id === id);
     if (!run || !activeStatuses.has(run.status)) throw new Error("执行已结束。");
-    if (action === "stop") {
-      run.status = "cancelled";
-      this.update(run);
-      const ids = [
-        ...run.tasks
-          .filter((task) => task.status === "running" && task.threadId)
-          .map((task) => task.threadId!),
-        run.sourceThreadId,
-      ];
-      const outcomes = await Promise.allSettled(ids.map((threadId) => this.host.cancel(threadId)));
-      const failed = new Set(
-        outcomes.flatMap((outcome, index) => (outcome.status === "rejected" ? [ids[index]!] : [])),
-      );
-      const latest = this.runs().find((value) => value.id === id)!;
-      for (const task of latest.tasks)
-        if (["running", "queued"].includes(task.status) && !failed.has(task.threadId ?? ""))
-          task.status = "cancelled";
-      if (failed.size) {
-        latest.status = "interrupted";
-        latest.message = `部分会话停止失败，请检查后重试：${outcomes
-          .flatMap((outcome, index) =>
-            outcome.status === "rejected" ? [`${ids[index]}: ${message(outcome.reason)}`] : [],
-          )
-          .join("；")}`;
-      }
-      this.update(latest);
-      return latest;
-    }
     if (run.status === "stopping" || this.stopRequests.has(id)) throw new Error("协作正在停止。");
     if (action === "pause") {
       run.status = "paused";
@@ -1250,17 +1270,38 @@ export class MultiAgentsService {
       throw new Error("计划审批尚未完成，请停止这次执行，再从计划卡片重新批准。");
     run.status = "running";
     delete run.message;
+    this.resumeDeferred(run);
     this.update(run);
     return run;
   }
 
+  private resumeDeferred(run:MultiAgentsRun):boolean {
+    let changed=false;
+    for (const t of run.tasks) for (const r of t.results ?? []) if (r.wake==="deferred" && r.review==="pending") {
+      delete r.held;delete r.retryAfterMs;r.wakeAttempts=0;changed=true;
+    }
+    return changed;
+  }
+
+  /** Called only on an actual resume/unmute/circuit reset. It does not dispatch or replay work. */
+  async resumeNotifications(source?:string):Promise<void> {
+    for (const r of this.runs()) if (trackingStatuses.has(r.status) && (!source || r.sourceThreadId===source)) {
+      await this.exclusive(r.id,async()=>{
+        const current=this.runs().find(x=>x.id===r.id);
+        if (current && this.resumeDeferred(current)) this.update(current);
+      });
+    }
+  }
   private syncLiveTasks(run: MultiAgentsRun): boolean {
     let changed = false;
     for (const task of run.tasks) {
       if (this.stopRequests.has(run.id)) return changed;
       if (!task.threadId || task.status === "cancelled") continue;
       const thread = this.host.thread(task.threadId);
-      if (!thread) continue;
+      if (!thread) {
+        if (task.executionState!=="unknown") {task.executionState="unknown";changed=true;}
+        continue;
+      }
       const attempt = this.host.latestAttempt(task.threadId);
       if (attempt && task.runtimeAttemptId !== attempt.attemptId) {
         task.runtimeAttemptId = attempt.attemptId;
@@ -1277,6 +1318,11 @@ export class MultiAgentsService {
         continue;
       }
       const active = this.isThreadActive(task.threadId);
+      const fact = active ? "running" : (thread.status==="blocked" ? "blocked" :
+        (thread.status==="failed" || attempt?.status==="failed") ? "failed" :
+        attempt?.status==="cancelled" ? "unknown" :
+        (attempt?.status==="completed" || thread.status==="completed") ? "completed" : "unknown");
+      if (task.executionState!==fact) {task.executionState=fact;changed=true;}
       if (active) {
         if (task.status !== "running" || task.error) {
           task.status = "running";
@@ -1297,7 +1343,12 @@ export class MultiAgentsService {
           delete task.agentStatusAttempt;
           changed = true;
         }
-      } else if (task.status === "running") {
+      } else if (fact==="unknown" && (task.status==="running" || task.notifiedTerminalKey==="recovered_on_restart")) {
+        if(task.status!=="blocked" || task.error!=="原生执行终态待核对。") {
+          task.status="blocked";task.error="原生执行终态待核对。";changed=true;
+        }
+      } else if ((task.status === "running" || task.error==="原生执行终态待核对。") && fact === "completed") {
+        // Legacy UI calls the *execution* status succeeded; only Main sets a review decision.
         task.status = "succeeded";
         delete task.error;
         delete task.agentStatusAttempt;
@@ -1307,7 +1358,7 @@ export class MultiAgentsService {
     return changed;
   }
 
-  private collectPendingLifecycleNotifications(run: MultiAgentsRun): Array<{
+  private collectPendingLifecycleNotifications(run: MultiAgentsRun, terminal?:{threadId:string;attemptId:string;status:"completed"|"failed"}): Array<{
     taskId: string;
     memberThreadId: string;
     attemptKey: string;
@@ -1322,9 +1373,10 @@ export class MultiAgentsService {
       meta: Record<string, unknown>;
     };
   }> {
-    if (run.status !== "running" || !this.host.notifySourceThread) return [];
+    if (!this.host.notifySourceThread && !this.host.memberReport) return [];
     const sourceThread = this.host.thread(run.sourceThreadId);
-    if (!sourceThread || sourceThread.status === "awaiting_plan") return [];
+    if (!sourceThread) return [];
+    let modified=false;
 
     const pending: Array<{
       taskId: string;
@@ -1348,15 +1400,17 @@ export class MultiAgentsService {
       const thread = this.host.thread(task.threadId);
       if (!thread) continue;
 
-      let outcome: "failed" | "blocked" | "awaiting_plan" | "idle_unreported" | undefined;
-      if (thread.status === "awaiting_plan") {
+      let outcome: "reported" | "failed" | "blocked" | "awaiting_plan" | "idle_unreported" | undefined;
+      let explicit:ReturnType<NonNullable<Host["memberReport"]>>;
+      const native=terminal?.threadId===task.threadId && terminal.attemptId===task.runtimeAttemptId ? terminal.status:undefined;
+      if (thread.status === "awaiting_plan" && !native) {
         outcome = "awaiting_plan";
-      } else if (!this.isThreadActive(task.threadId)) {
-        if (thread.status === "failed" || thread.status === "blocked") {
-          outcome = thread.status;
+      } else if (native || !this.isThreadActive(task.threadId)) {
+        if (native==="failed" || thread.status === "failed" || thread.status === "blocked") {
+          outcome = native==="failed" ? "failed" : thread.status==="blocked"?"blocked":"failed";
         } else if (
-          (task.status === "succeeded" || task.status === "running") &&
-          this.host.hasMemberReported
+          task.executionState==="completed" &&
+          (this.host.hasMemberReported || this.host.memberReport)
         ) {
           const dispatchedAt = task.dispatchedAt ?? 0;
           const latestSourceWakeupAt = this.host.latestSourceWakeupAt?.(
@@ -1369,16 +1423,18 @@ export class MultiAgentsService {
               : this.host.latestSourceWakeupAt
                 ? Math.max(0, dispatchedAt - 1000)
                 : Math.max(0, (task.attemptStartedAt ?? dispatchedAt) - 1000);
-          if (!this.host.hasMemberReported(task.threadId, run.sourceThreadId, reportSinceMs)) {
-            outcome = "idle_unreported";
-          }
+          explicit=this.host.memberReport?.(task.threadId,run.sourceThreadId,reportSinceMs);
+          if (explicit) outcome="reported";
+          else if (!this.host.hasMemberReported?.(task.threadId, run.sourceThreadId, reportSinceMs)) outcome = "idle_unreported";
         }
       }
       if (!outcome) continue;
 
       const attemptKey = taskAttemptKey(task);
-      const terminalKey = `${attemptKey}:${outcome}`;
-      if (task.notifiedTerminalKey === terminalKey) continue;
+      const specRevision=task.attemptSpecRevision ?? 1;
+      // Keep the pre-migration transport key for the original goal; do not duplicate its wake.
+      const terminalKey = `${attemptKey}:${outcome}${specRevision===1?"":":r"+specRevision}`;
+      let observed = task.results?.find(r=>r.key===terminalKey);
 
       const member = run.config.members.find((item) => item.id === task.memberId);
       const memberName = member?.name ?? task.memberId;
@@ -1391,13 +1447,15 @@ export class MultiAgentsService {
         (outcome === "failed" || outcome === "blocked") && isQuotaExhaustedMessage(errorText);
 
       let content: string;
-      if (outcome === "failed" || outcome === "blocked") {
+      if (outcome==="reported" && explicit) {
+        content=explicit.content;
+      } else if (outcome === "failed" || outcome === "blocked") {
         const reason = errorText || "成员会话执行失败或已阻塞。";
         content = quotaExhausted
           ? [
               `【Multi-Agents 成员异常通知】成员「${memberName}」任务「${task.title}」（会话 ${task.threadId}${branchSuffix}）因账号额度耗尽而失败，未能自行回报：`,
               `错误详情：${reason}`,
-              `原会话绑定的账号当前已无可用额度，请勿向原会话继续发送消息；可先检查该会话/分支已有改动，再直接调用 mori_context.spawn_conversation（传入 memberId: "${task.memberId}"）派生新成员会话接管（自动选择模式会避开已耗尽账号），并用 multi_agents_update 将该失败任务（taskId: "${task.id}"）标为 cancelled 以保持进度准确。`,
+              `请检查原会话和分支的实际结果、停止状态及外部回执；原写入或效果不明时不要接管或重做。仅在原会话不能安全续接、用户所选配置及账号池允许且已有兼容检查点时，才可用 mori_context.spawn_conversation（memberId: "${task.memberId}"）处理尚未完成部分；不得替换指定模型或推理设置。`,
             ].join("\n")
           : [
               `【Multi-Agents 成员异常通知】成员「${memberName}」任务「${task.title}」（会话 ${task.threadId}${branchSuffix}）执行${outcome === "blocked" ? "阻塞" : "失败"}，未能自行回报：`,
@@ -1416,30 +1474,65 @@ export class MultiAgentsService {
         ].join("\n");
       }
 
+      if (!observed) {
+        observed={key:terminalKey,attemptKey,specRevision,outcome,content,observedAt:new Date().toISOString(),
+          memberThreadId:task.threadId,...(quotaExhausted?{quotaExhausted:true}:{}),review:"pending",wake:"pending",wakeAttempts:0};
+        if (explicit) {
+          observed.busMessageId=explicit.busMessageId;
+          if (explicit.status==="logged_only") {observed.wake="deferred";observed.held=true;observed.detail="仅记录，等待主会话继续。";}
+          else if (["unknown","accepted","started_turn","queued","steered","coalescing"].includes(explicit.status)) {
+            observed.wake=explicit.status==="unknown"?"unknown":"accepted";
+          }
+        }
+        (task.results??=[]).push(observed); modified=true;
+      }
+    }
+    // Delivery and review are driven by durable results, not by the current worker's liveness.
+    // A parked result survives deletion/turnover of the physical member session.
+    for (const task of run.tasks) for (const observed of task.results??[]) {
+      const memberThreadId=observed.memberThreadId??task.threadId;
+      if (!memberThreadId) continue;
+      const {attemptKey,key:terminalKey,outcome,quotaExhausted}=observed;
+      if (observed.review!=="pending" || observed.wake==="consumed") continue;
+      if (observed.wake==="accepted" || observed.wake==="unknown") {
+        if (!observed.busMessageId) {
+          const old=this.host.findNotification?.(run.sourceThreadId,`${run.id}:results:${task.id}:${terminalKey}`);
+          if(old){observed.busMessageId=old;modified=true;}
+        }
+        const e=observed.busMessageId ? this.host.notificationEvidence?.(observed.busMessageId) : undefined;
+        if (e) {
+          if (e.state==="not_delivered") {observed.wake="deferred";modified=true;}
+          else if (e.state!==observed.wake) {observed.wake=e.state;modified=true;}
+          if (e.reason && e.reason!==observed.detail) {observed.detail=e.reason;modified=true;}
+        }
+        if (observed.wake!=="deferred") continue;
+      }
+      if (observed.held || (observed.retryAfterMs ?? 0)>Date.now() || run.status!=="running" || !this.host.notifySourceThread) continue;
       pending.push({
         taskId: task.id,
-        memberThreadId: task.threadId,
+        memberThreadId,
         attemptKey,
         terminalKey,
         failKey: `${run.id}:${task.id}:${terminalKey}`,
         payload: {
           runId: run.id,
           sourceThreadId: run.sourceThreadId,
-          memberThreadId: task.threadId,
+          memberThreadId,
           clientCommandId: `${run.id}:results:${task.id}:${terminalKey}`,
-          content,
+          content: observed.content,
           meta: {
             kind: "multi_agents.member_lifecycle",
             runId: run.id,
             taskId: task.id,
             memberId: task.memberId,
-            memberConversationId: task.threadId,
+            memberConversationId: memberThreadId,
             outcome,
             ...(quotaExhausted ? { quotaExhausted: true } : {}),
           },
         },
       });
     }
+    if (modified) this.update(run);
     return pending;
   }
 
@@ -1449,59 +1542,37 @@ export class MultiAgentsService {
   ): Promise<void> {
     if (pending.length === 0 || !this.host.notifySourceThread) return;
     const notifySourceThread = this.host.notifySourceThread;
-    const settled = await Promise.all(
-      pending.map(async (item) => {
-        try {
-          const delivery = await notifySourceThread(item.payload);
-          return { item, ok: notifiedTerminalStatuses.has(delivery.status), delivery };
-        } catch (error) {
-          return { item, ok: false, error };
-        }
-      }),
-    );
-
-    await this.exclusive(runId, async () => {
-      const run = this.runs().find((value) => value.id === runId);
+    const settled = await Promise.all(pending.map(async item=>{
+      try {return {item,receipt:await notifySourceThread(item.payload)};}
+      catch {return {item,receipt:{status:"unknown",reason:"通知调用未获得回执，待核对。"}};}
+    }));
+    await this.exclusive(runId,async()=>{
+      const run=this.runs().find(v=>v.id===runId);
       if (!run) return;
-      let changed = false;
-      for (const result of settled) {
-        const { item } = result;
-        const task = run.tasks.find((value) => value.id === item.taskId);
-        if (result.ok) {
-          this.notifyFailures.delete(item.failKey);
-          if (task && taskAttemptKey(task) === item.attemptKey && task.notifiedTerminalKey !== item.terminalKey) {
-            task.notifiedTerminalKey = item.terminalKey;
-            changed = true;
-          }
-          continue;
-        }
-        const attempts = (this.notifyFailures.get(item.failKey) ?? 0) + 1;
-        this.notifyFailures.set(item.failKey, attempts);
-        if (result.error !== undefined) {
-          console.error(
-            `[multi-agents] error notifying source thread ${item.payload.sourceThreadId} for ${item.memberThreadId}:`,
-            result.error,
-          );
-        } else {
-          console.warn(
-            `[multi-agents] failed to notify source thread ${item.payload.sourceThreadId} for ${item.memberThreadId} (${result.delivery?.status ?? "unknown"}): ${result.delivery?.reason ?? "unknown"}`,
-          );
-        }
-        if (attempts >= MAX_NOTIFICATION_ATTEMPTS) {
-          this.notifyFailures.delete(item.failKey);
-          if (task && taskAttemptKey(task) === item.attemptKey && task.notifiedTerminalKey !== item.terminalKey) {
-            task.notifiedTerminalKey = item.terminalKey;
-            changed = true;
-          }
-        }
+      let changed=false;
+      for (const {item,receipt:r} of settled) {
+        const result=run.tasks.find(t=>t.id===item.taskId)?.results?.find(v=>v.key===item.terminalKey);
+        if (!result || result.review!=="pending" || result.wake==="consumed") continue;
+        if (r.busMessageId) result.busMessageId=r.busMessageId;
+        if (r.reason) result.detail=r.reason;
+        if (r.status==="consumed") result.wake="consumed";
+        else if (["started_turn","queued","steered","accepted","coalescing"].includes(r.status)) result.wake="accepted";
+        else if (["blocked_muted","blocked_circuit_open","logged_only","not_delivered","failed"].includes(r.status)) {
+          result.wake="deferred";
+          if (r.status==="failed" || r.status==="not_delivered") result.wakeAttempts++;
+          result.held=r.status==="logged_only" || result.wakeAttempts>=MAX_NOTIFICATION_ATTEMPTS;
+          result.retryAfterMs=Date.now()+Math.min(30_000,1000*(result.wakeAttempts+1));
+        } else result.wake="unknown";
+        changed=true;
       }
-      if (changed) this.update(run);
+      if(changed) this.update(run);
     });
   }
 
   async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
+    const restart=this.firstTick;this.firstTick=false;
     try {
       for (const initial of this.runs()) {
         if (initial.status === "stopping") {
@@ -1516,12 +1587,16 @@ export class MultiAgentsService {
           const run = this.runs().find((value) => value.id === initial.id);
           if (!run || !trackingStatuses.has(run.status) || this.stopRequests.has(run.id)) return [];
           if (!this.host.thread(run.sourceThreadId)) {
-            run.status = "cancelled";
-            run.message = "来源主会话已删除，协作已结束。";
+            run.status = "interrupted";
+            run.message = "找不到原主会话，保留工作及回报等待核对。";
             this.update(run);
             return [];
           }
-          const synced = this.syncLiveTasks(run);
+          let renewed=false;
+          if(restart) for(const t of run.tasks) for(const r of t.results??[]) if(r.wake==="deferred" && r.held && r.wakeAttempts>=MAX_NOTIFICATION_ATTEMPTS){
+            delete r.held;delete r.retryAfterMs;r.wakeAttempts=0;renewed=true;
+          }
+          const synced = this.syncLiveTasks(run)||renewed;
           if (synced) this.update(run);
           return this.collectPendingLifecycleNotifications(run);
         });

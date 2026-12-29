@@ -36,7 +36,30 @@ export interface MultiAgentsTaskInput {
 export type MultiAgentsTaskStatus = "queued" | "running" | "succeeded" | "failed" | "blocked" | "cancelled";
 export type MultiAgentsTaskBusyState = "running" | "awaiting_user" | "idle";
 export type MultiAgentsTaskDisplayStatus = MultiAgentsRun["status"] | MultiAgentsTaskStatus | "awaiting_plan";
+export interface MultiAgentsResult {
+  /** Immutable observation of one attempt for one target revision; never a business decision. */
+  key: string;
+  attemptKey: string;
+  specRevision: number;
+  outcome: string;
+  content: string;
+  observedAt: string;
+  memberThreadId?:string;
+  quotaExhausted?:boolean;
+  review: "pending" | "accepted" | "changes_requested";
+  decision?: string;
+  wake: "pending" | "deferred" | "accepted" | "consumed" | "unknown";
+  wakeAttempts: number;
+  retryAfterMs?: number;
+  held?: boolean;
+  detail?: string;
+  busMessageId?: string;
+}
 export interface MultiAgentsTask extends MultiAgentsTaskInput {
+  specRevision?: number;
+  attemptSpecRevision?: number;
+  executionState?: "running" | "completed" | "failed" | "blocked" | "cancelled" | "unknown";
+  results?: MultiAgentsResult[];
   status: MultiAgentsTaskStatus;
   attempt: number;
   dispatchedAt?: number;
@@ -93,6 +116,8 @@ export interface MultiAgentsRun {
   stop?: {
     includeSource: boolean;
     requestsIssued: boolean;
+    /** Persisted before sending stop. No acknowledgment is inferred from a dropped runtime. */
+    targets?: {threadId:string; attemptId?:string; state:"requested"|"confirmed"|"unknown"; evidence?:string}[];
     failures: { threadId: string; message: string }[];
   };
   createdAt: string;
