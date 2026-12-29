@@ -18,7 +18,7 @@ const canonicalHash = (value: unknown) => hash(canonical(value));
 
 /** Uses the existing per-assistant OperatorStore DB; no independent workspace or native runtime. */
 export class MoriTopicStore {
-  constructor(private readonly db: DatabaseSync) { this.initialize(); }
+  constructor(private readonly db: DatabaseSync,private readonly refreshWorkSearch?:(itemId:string)=>void) { this.initialize(); }
   private row(sql: string, ...args: any[]): Row | undefined { return this.db.prepare(sql).get(...args) as Row | undefined; }
   private rows(sql: string, ...args: any[]): Row[] { return this.db.prepare(sql).all(...args) as Row[]; }
   private run(sql: string, ...args: any[]) { return this.db.prepare(sql).run(...args); }
@@ -304,7 +304,7 @@ export class MoriTopicStore {
   }
   catalog(scopeId:string,auth:TopicAuthority):TopicCatalogEntry[] {return this.listTopics(scopeId,auth).map(topic=>({topic,items:this.listWorkItems(topic.id,auth)}));}
   mutateWorkItem(input:{itemId:string;topicId:string;expectedSpecRevision:number;objective:string;auth:TopicAuthority;sourceKey:string;actionKey:string}):TopicWorkItem {
-    return this.transaction(()=>{const r=this.workRow(input.itemId,input.topicId,input.auth);const a=this.commitAction({...input,scopeId:input.auth.scopeId,intent:"revise_work",targetRef:input.itemId,payload:input.objective});if(a.status==="committed")return this.mapWork(r);assert(a.status==="prepared","动作未确认");assert(r.spec_revision===input.expectedSpecRevision,"事项目标已更新，请重新确认");this.run("UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,revision=revision+1,updated_at=?,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=CASE WHEN status='done' THEN NULL ELSE completed_at END WHERE id=? AND spec_revision=?",input.objective,stamp(),input.itemId,input.expectedSpecRevision);this.settleAction(a.id,"committed",{specRevision: input.expectedSpecRevision+1});return this.mapWork(this.workRow(input.itemId,input.topicId,input.auth));});
+    return this.transaction(()=>{const r=this.workRow(input.itemId,input.topicId,input.auth);const a=this.commitAction({...input,scopeId:input.auth.scopeId,intent:"revise_work",targetRef:input.itemId,payload:input.objective});if(a.status==="committed")return this.mapWork(r);assert(a.status==="prepared","动作未确认");assert(r.spec_revision===input.expectedSpecRevision,"事项目标已更新，请重新确认");this.run("UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,revision=revision+1,updated_at=?,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=CASE WHEN status='done' THEN NULL ELSE completed_at END WHERE id=? AND spec_revision=?",input.objective,stamp(),input.itemId,input.expectedSpecRevision);this.refreshWorkSearch?.(input.itemId);this.settleAction(a.id,"committed",{specRevision: input.expectedSpecRevision+1});return this.mapWork(this.workRow(input.itemId,input.topicId,input.auth));});
   }
   private mapAction(r:Row):TopicAction {return {id:r.id,sourceKey:r.source_key,actionKey:r.action_key,topicId:r.topic_id,...(r.item_id?{itemId:r.item_id}:{}),intent:r.intent,targetRef:r.target_ref,status:r.status,payloadHash:r.payload_hash,...(r.expected_spec_revision!==null?{expectedSpecRevision:r.expected_spec_revision}:{}),...(r.receipt_json?{receipt:JSON.parse(r.receipt_json)}:{})};}
   commitAction(input:TopicActionInput):TopicAction {

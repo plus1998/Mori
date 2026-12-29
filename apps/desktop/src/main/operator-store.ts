@@ -495,7 +495,7 @@ export class OperatorStore {
     }
     if(typeof dbOrPath==="string"&&dbOrPath!==":memory:")backupBeforeTopicUpgrade(this.db,dbOrPath);
     this.initializeSchema();
-    this.topics = new MoriTopicStore(this.db);
+    this.topics = new MoriTopicStore(this.db,(id)=>this.syncWorkItemFts(id));
     this.ensureDefaults();
     // Preserve stable IDs, visibility, proposal status and project/person links.
     for (const table of ["operator_memories", "operator_memory_proposals"]) {
