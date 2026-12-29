@@ -92,7 +92,7 @@ export class MoriAssistantInbox {
         content_version INTEGER NOT NULL DEFAULT 1,
         state TEXT NOT NULL, received_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
         attempt_id TEXT, attempt_count INTEGER NOT NULL DEFAULT 0, generation INTEGER,
-        turn_id TEXT, reason TEXT, receipt TEXT, recalled_at INTEGER
+        turn_id TEXT, reason TEXT, receipt TEXT, recalled_at INTEGER, classification TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_assistant_inbox_scope ON assistant_inbox(state,scope_id,received_at);
       CREATE INDEX IF NOT EXISTS idx_assistant_inbox_source ON assistant_inbox(platform,channel_id,source_id,target_id);
@@ -100,6 +100,11 @@ export class MoriAssistantInbox {
       CREATE TABLE IF NOT EXISTS assistant_inbox_retractions (
         platform TEXT NOT NULL, channel_id TEXT NOT NULL, target_id TEXT NOT NULL, source_id TEXT NOT NULL,
         chat_id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY(platform,channel_id,target_id,source_id)
+      );
+      CREATE TABLE IF NOT EXISTS assistant_collaboration_grants (
+        id TEXT PRIMARY KEY,source_key TEXT NOT NULL,action_key TEXT NOT NULL,target_id TEXT NOT NULL,
+        state TEXT NOT NULL,expires_at INTEGER NOT NULL,payload_json TEXT NOT NULL,result TEXT,
+        UNIQUE(source_key,action_key,target_id)
       );
       CREATE TABLE IF NOT EXISTS assistant_inbox_attempts (
         inbox_key TEXT NOT NULL, attempt_id TEXT PRIMARY KEY, content_version INTEGER NOT NULL,
@@ -109,10 +114,41 @@ export class MoriAssistantInbox {
     `);
     if(!new Set(db.prepare("PRAGMA table_info(assistant_inbox)").all().map(row=>String(row.name))).has("authority_version"))
       db.exec("ALTER TABLE assistant_inbox ADD COLUMN authority_version TEXT");
+    if(!new Set(db.prepare("PRAGMA table_info(assistant_inbox)").all().map(r=>String(r.name))).has("classification"))
+      db.exec("ALTER TABLE assistant_inbox ADD COLUMN classification TEXT");
+  }
+  getCollaboration<T>(id:string):CollaborationGrant<T>|undefined{
+    const row=this.db.prepare("SELECT * FROM assistant_collaboration_grants WHERE id=?").get(id) as Row|undefined;
+    return row?{id:String(row.id),sourceKey:String(row.source_key),actionKey:String(row.action_key),targetId:String(row.target_id),
+      state:String(row.state) as CollaborationState,expiresAt:Number(row.expires_at),
+      payload:JSON.parse(String(row.payload_json)) as T,...(row.result?{result:String(row.result)}:{})}:undefined;
+  }
+  reserveCollaboration<T>(input:{sourceKey:string;actionKey:string;targetId:string;payload:T;budget:number;expiresAt:number}):CollaborationGrant<T>{
+    const id=createHash("sha256").update(JSON.stringify([input.sourceKey,input.actionKey,input.targetId])).digest("hex");
+    const json=JSON.stringify(input.payload),existing=this.getCollaboration<T>(id);
+    if(existing){if(JSON.stringify(existing.payload)!==json)throw new Error("协作动作重复但授权内容不一致");return existing;}
+    this.db.prepare(`INSERT OR IGNORE INTO assistant_collaboration_grants(id,source_key,action_key,target_id,state,expires_at,payload_json)
+      SELECT ?,?,?,?,'prepared',?,? WHERE (SELECT COUNT(*) FROM assistant_collaboration_grants WHERE source_key=?) < ?`)
+      .run(id,input.sourceKey,input.actionKey,input.targetId,input.expiresAt,json,input.sourceKey,Math.max(1,Math.min(5,input.budget)));
+    const grant=this.getCollaboration<T>(id);
+    if(!grant)throw new Error("当前根请求协作预算已用尽");
+    return grant;
+  }
+  setCollaborationState(id:string,expected:readonly CollaborationState[],state:CollaborationState,result?:string):boolean{
+    if(!expected.length)return false;
+    return Number(this.db.prepare(`UPDATE assistant_collaboration_grants SET state=?,result=COALESCE(?,result) WHERE id=? AND state IN (${expected.map(()=>"?").join(",")})`)
+      .run(state,result??null,id,...expected).changes)>0;
+  }
+  listCollaborationResults<T>():CollaborationGrant<T>[] {
+    return this.db.prepare("SELECT id FROM assistant_collaboration_grants WHERE state='result_ready'")
+      .all().map(r=>this.getCollaboration<T>(String(r.id))!).filter(Boolean);
   }
   get(key: string): InboxReceipt | undefined {
     const row = this.db.prepare("SELECT * FROM assistant_inbox WHERE inbox_key=?").get(key) as Row | undefined;
     return row && map(row);
+  }
+  classifySource(sourceRef:string,disposition:"ambient_quiet"|"ambient_pending"|"related"|"urgent"):void {
+    this.db.prepare("UPDATE assistant_inbox SET classification=? WHERE source_ref=?").run(disposition,sourceRef);
   }
   getBySourceRef(sourceRef: string): InboxReceipt | undefined {
     const row = this.db.prepare("SELECT * FROM assistant_inbox WHERE source_ref=?").get(sourceRef) as Row | undefined;
@@ -187,6 +223,7 @@ export class MoriAssistantInbox {
     const now=this.now();
     const n=this.db.prepare(`UPDATE assistant_inbox SET state='unknown',updated_at=?,reason='重启后待核对实际消费' WHERE state IN ('claimed','accepted')`).run(now);
     this.db.prepare("UPDATE assistant_inbox_attempts SET state='unknown',reason='重启后待核对实际消费',finished_at=? WHERE state IN ('claimed','accepted')").run(now);
+    this.db.prepare("UPDATE assistant_collaboration_grants SET state='unknown' WHERE state='accepted'").run();
     return Number(n.changes);
   }
   listPending(limit=100): InboxReceipt[] {
@@ -223,4 +260,12 @@ export class MoriAssistantInbox {
     }
     return count;
   }
+}
+
+/** Only host-verified, narrow collaboration grants are durable here. Delivery is
+ * always the shared SessionMessageBus, not another queue. */
+export type CollaborationState="prepared"|"accepted"|"result_ready"|"returned"|"unknown"|"blocked";
+export interface CollaborationGrant<T=unknown>{
+  id:string; sourceKey:string; actionKey:string; targetId:string; state:CollaborationState;
+  expiresAt:number; payload:T; result?:string;
 }

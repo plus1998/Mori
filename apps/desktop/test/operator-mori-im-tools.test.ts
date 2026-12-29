@@ -430,20 +430,22 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       expect(mockAdapter.patchedCards.length).toBe(1);
       expect(mockAdapter.patchedCards[0]!.card.tone).toBe("green");
 
+      const chartPath=path.join(dataDir,"release-chart.png"), filePath=path.join(dataDir,"q4-summary.xlsx"), reportPath=path.join(dataDir,"report.csv");
+      fs.writeFileSync(chartPath,"fake png bytes");fs.writeFileSync(filePath,"fake xlsx bytes");fs.writeFileSync(reportPath,"fake CSV bytes");
       // Send image to group reply (inherits topic flag from inbound message) and direct DM
       const imgRes = (await host.executeMoriImTool("mori_im_send_image", {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         chatId: "oc_dev_group",
         chatType: "group",
         replyToMessageId: "om_topic_msg_1",
-        imagePath: "/tmp/release-chart.png",
+        imagePath: chartPath,
       })) as { sent: boolean; messageId: string; imageKey?: string };
       expect(imgRes.sent).toBe(true);
       expect(imgRes.messageId).toBe("om_bot_img_4");
       expect(imgRes.imageKey).toBe("img_v3_4");
       expect(mockAdapter.sentImages[0]).toMatchObject({
         address: { chatId: "oc_dev_group", replyToMessageId: "om_topic_msg_1" },
-        image: { path: "/tmp/release-chart.png" },
+        image: { path: chartPath },
         opts: { replyInThread: true },
       });
 
@@ -454,7 +456,7 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       })) as { sent: boolean; messageId: string; imageKey?: string };
       expect(dmImgRes.sent).toBe(true);
       expect(dmImgRes.imageKey).toBe("img_v3_dm_5");
-      expect(mockAdapter.sentDirects[0]).toEqual({
+      expect(mockAdapter.sentDirects[0]).toMatchObject({
         platformUserId: "ou_alice",
         payload: { image: { url: "https://example.com/report.png" } },
       });
@@ -474,7 +476,7 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
         chatId: "oc_dev_group",
         chatType: "group",
         replyToMessageId: "om_topic_msg_1",
-        filePath: "/tmp/q4-summary.xlsx",
+        filePath: filePath,
         fileName: "Q4汇总表.xlsx",
       })) as { sent: boolean; messageId: string; fileKey?: string; fileName?: string };
       expect(fileRes.sent).toBe(true);
@@ -483,21 +485,21 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       expect(fileRes.fileName).toBe("Q4汇总表.xlsx");
       expect(mockAdapter.sentFiles[0]).toMatchObject({
         address: { chatId: "oc_dev_group", replyToMessageId: "om_topic_msg_1" },
-        file: { path: "/tmp/q4-summary.xlsx", fileName: "Q4汇总表.xlsx" },
+        file: { path: filePath, fileName: "Q4汇总表.xlsx" },
         opts: { replyInThread: true },
       });
 
       const dmFileRes = (await host.executeMoriImTool("mori_im_send_file", {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         platformUserId: "ou_alice",
-        filePath: "/tmp/report.csv",
+        filePath: reportPath,
       })) as { sent: boolean; messageId: string; fileKey?: string; fileName?: string };
       expect(dmFileRes.sent).toBe(true);
       expect(dmFileRes.fileKey).toBe("file_v3_dm_7");
       expect(dmFileRes.fileName).toBe("report.csv");
-      expect(mockAdapter.sentDirects[1]).toEqual({
+      expect(mockAdapter.sentDirects[1]).toMatchObject({
         platformUserId: "ou_alice",
-        payload: { file: { path: "/tmp/report.csv" } },
+        payload: { file: { path: reportPath } },
       });
 
       await expect(

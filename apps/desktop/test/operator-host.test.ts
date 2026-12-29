@@ -234,6 +234,7 @@ describe("OperatorHost", () => {
         if (!String(_url).includes("/v1/messages")) return Response.json({
           model: "jev-latest",
           answers: {
+            related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.03},correction:{type:"noul",noul:0.05},risk:{type:"noul",noul:0.01},
             work_scope: choice("operator_direct", TRIAGE_WORK_SCOPES),
             target_project: choice("none", ["ambiguous", "none"]),
             target_thread: choice("none", ["new_thread", "none"]),
@@ -345,6 +346,7 @@ describe("OperatorHost", () => {
       triageFetcher: (async () => Response.json({
         model: "jev-latest",
         answers: {
+          related:{type:"noul",noul:scope==="operator_direct"||confidence<0.65?0.96:0.02},urgent:{type:"noul",noul:0.01},correction:{type:"noul",noul:0.02},risk:{type:"noul",noul:0.01},
           work_scope: { ...choice(scope, TRIAGE_WORK_SCOPES), confidence },
           target_project: choice("none", ["ambiguous", "none"]),
           target_thread: choice("none", ["new_thread", "none"]),
@@ -398,7 +400,7 @@ describe("OperatorHost", () => {
       expect(adapter.sentTexts).toEqual([]);
       expect(owner).toEqual([]);
       expect(external).toEqual([]);
-      expect(host.store.listRecentTriageRuns(5).map(run => run.gateOutcome)).toEqual(["drop_ignore", "drop_ignore"]);
+      expect(host.store.listRecentTriageRuns(5)).toHaveLength(0); // JEV is not a new business triage run
       expect(searches).toEqual([]);
       await receive("ping", "", true);
       expect(owner).toEqual([""]);
@@ -431,14 +433,8 @@ describe("OperatorHost", () => {
       const batch = await receive("proposal", proposal, false);
       expect(owner.at(-1)).toBe(proposal);
       expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
-      const run = host.store.getTriageRun(batch.triageRunId!)!;
-      expect(run.gateOutcome).toBe("to_operator");
-      expect(run.gateReason).toContain("64%");
+      expect(batch.triageRunId).toBeUndefined();
       expect(label("proposal")).toBe("未回复");
-      // A historical skip must not be presented as a confident decision.
-      host.store.saveTriageRun({ ...run, id: "old_skip", gateOutcome: "drop_ignore" });
-      host.store.saveMessageBatch({ ...batch, triageRunId: "old_skip" });
-      expect(label("proposal")).toBe("低置信度忽略");
       confidence = 0.65;
       await receive("chatter", "早上好", false);
       expect(label("chatter")).toBe("无需处理");
@@ -459,16 +455,13 @@ describe("OperatorHost", () => {
         platformMessageId: "om_nudge", senderIsOwner: true, senderPlatformId: "ou_owner_001", mentionCandidateIds,
       };
       const tool = "mori_im_acknowledge_messages";
-      const args = { messageIds: ["om_proposal", "om_missed"] };
+      const args = { messageIds: ["om_missed"] };
       await expect(host.executeMoriImTool(tool, args)).rejects.toThrow("主人");
       await expect(host.executeMoriImTool(tool, args, { ...meta, chatId: "other" })).rejects.toThrow("不符合");
       await expect(host.executeMoriImTool(tool, { messageIds: ["om_missed", "om_help"] }, meta)).rejects.toThrow("候选");
       expect(adapter.reactions.at(-1)?.messageId).toBe("om_nudge");
       await host.executeMoriImTool(tool, args, meta);
-      expect(adapter.reactions.slice(-2)).toEqual([
-        { messageId: "om_proposal", emoji: "get" },
-        { messageId: "om_missed", emoji: "get" },
-      ]);
+      expect(adapter.reactions.at(-1)).toEqual({messageId:"om_missed",emoji:"get"});
       expect(adapter.reactions.some(r => r.messageId === "om_chatter")).toBe(false);
       await host.executeMoriImTool(tool, args, meta);
       expect(adapter.reactions.filter(r => r.messageId === "om_missed")).toHaveLength(1);
@@ -547,7 +540,7 @@ describe("OperatorHost", () => {
       expect(fakeAdapter?.started).toBe(true);
 
       // 1. Message from non-allowlisted production group -> MUST be blocked with ignored_chat_not_allowed
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_prod_1",
           address: {
@@ -564,7 +557,7 @@ describe("OperatorHost", () => {
       );
 
       // 2. Message from allowlisted group without @mention -> ignored_no_mention
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_test_nomention",
           mentionedBot: false,
@@ -580,13 +573,13 @@ describe("OperatorHost", () => {
         rawMeta: { messageType: "interactive" },
       });
       await Promise.all([
-        fakeAdapter!.handlers!.onMessage(allowedCard),
-        fakeAdapter!.handlers!.onMessage(allowedCard),
+        host.handleInboundMessage(allowedCard),
+        host.handleInboundMessage(allowedCard),
       ]);
-      await fakeAdapter!.handlers!.onMessage(allowedCard);
+      await host.handleInboundMessage(allowedCard);
 
       // 4. Direct message from non-owner -> ignored_dm_not_allowed
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_dm_stranger",
           senderPlatformId: "ou_ext_002",
@@ -607,7 +600,7 @@ describe("OperatorHost", () => {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         platformUserId: "ou_owner_001",
       });
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_dm_owner",
           senderPlatformId: "ou_owner_001",
@@ -700,7 +693,7 @@ describe("OperatorHost", () => {
       await host.toggleChannel({ channelId: DEFAULT_FEISHU_CHANNEL_ID, enabled: true });
       expect(fakeAdapter?.started).toBe(true);
 
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_active_1",
           text: "帮我查一下支付回调超时原因",
@@ -797,124 +790,23 @@ describe("OperatorHost", () => {
     }
   });
 
-  test("executes Dry-Run and Replay Diff through OperatorHost while enforcing project visibility isolation", async () => {
-    const fakeFetch = (async () =>
-      new Response(
-        JSON.stringify({
-          model: "jev-latest",
-          answers: {
-            work_scope: {
-              type: "choice",
-              choice: "project_agent_readonly",
-              confidence: 0.92,
-              probabilities: {
-                operator_direct: 0.03,
-                project_agent_readonly: 0.92,
-                project_agent_mutate: 0.03,
-                mori_personal_tool: 0.01,
-                doc_ingest: 0.0,
-                ignore: 0.01,
-              },
-            },
-            target_project: {
-              type: "choice",
-              choice: "proj_0",
-              confidence: 0.92,
-              probabilities: {
-                proj_0: 0.92,
-                ambiguous: 0.05,
-                none: 0.03,
-              },
-            },
-            target_thread: {
-              type: "choice",
-              choice: "new_thread",
-              confidence: 0.9,
-              probabilities: {
-                new_thread: 0.9,
-                none: 0.1,
-              },
-            },
-            local_knowledge_sufficient: { type: "noul", noul: 0.1 },
-            needs_clarification: { type: "noul", noul: 0.1 },
-            injection_risk: { type: "noul", noul: 0.02 },
-          },
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      )) as unknown as typeof fetch;
-
-    const host = new OperatorHost({
-      dataDir: "/tmp",
-      dbPath: ":memory:",
-      secretCodec: createTestSecretCodec(true),
-      desktopProjects: () => [
-        { path: "/work/public-api", name: "Public API" },
-        { path: "/work/private-finance", name: "Private Finance" },
-      ],
-      broadcastChanged: () => {},
-      resolveTriageModelRoute: testJevRoute,
-      triageFetcher: fakeFetch,
+  test("uses only bounded JEV hints for manual diagnostics and never sends historical private context", async () => {
+    let supplied:Record<string,unknown>|undefined;
+    const host=new OperatorHost({dataDir:"/tmp",dbPath:":memory:",secretCodec:createTestSecretCodec(),
+      desktopProjects:()=>[{path:"/work/private-finance",name:"Private Finance"}],
+      resolveTriageModelRoute:testJevRoute,triageFetcher:(async(_url,init)=>{
+        supplied=JSON.parse(String(init?.body));
+        return Response.json({answers:{related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.91},correction:{type:"noul",noul:0.8},risk:{type:"noul",noul:0.01}}});
+      }) as typeof fetch,
     });
-
-    try {
+    try{
       await host.initialize();
-
-      // Create an external colleague who is ONLY allowed to see /work/public-api
-      host.saveProjectProfile({ projectPath: "/work/public-api", displayName: "Public API", enabledForOperator: true });
-      host.saveProjectProfile({ projectPath: "/work/private-finance", displayName: "Private Finance", enabledForOperator: true });
-      const [colleague] = host.store.upsertSyncedMembers(DEFAULT_FEISHU_CHANNEL_ID, "feishu", [
-        {
-          platformUserId: "ou_colleague_1",
-          isExternalTenant: true,
-          rawName: "外部协作者",
-          sourceChatIds: ["oc_test"],
-        },
-      ]);
-      host.updatePrincipal({
-        id: colleague!.id,
-        role: "colleague",
-        allowedProjects: ["/work/public-api"],
-      });
-
-      const bundleWithModel = {
-        ...DEFAULT_OPERATOR_POLICY_BUNDLE,
-        triageModel: {
-          providerId: "prov_jev",
-          modelId: "jev-latest",
-          candidateModelId: "cand_jev",
-        },
-      };
-      host.publishPolicy({ bundle: bundleWithModel, requireTriageModel: true });
-
-      const dryRun = await host.dryRunTriage({
-        text: "帮我看看接口报错",
-        principalId: colleague!.id,
-      });
-
-      await expect(host.dryRunTriage({ text: "模拟检索", principalId: "missing" })).rejects.toThrow("找不到模拟分诊的成员身份");
-      // External colleague's TriageState MUST NOT contain /work/private-finance!
-      expect(dryRun.state.projects.map((p) => p.projectPath)).toEqual(["/work/public-api"]);
-      expect(dryRun.gateOutcome).toBe("to_operator");
-      expect(dryRun.decision?.targetProjectPath).toBe("/work/public-api");
-
-      // Replay Diff with stricter projectRouteMinConfidence=0.98 flips to_operator -> clarify
-      const diff = await host.replayTriageDiff({
-        bundleOverride: {
-          ...bundleWithModel,
-          thresholds: {
-            ...bundleWithModel.thresholds,
-            projectRouteMinConfidence: 0.98,
-            fastDispatchMinConfidence: 0.99,
-          },
-        },
-      });
-      expect(diff.total).toBe(1);
-      expect(diff.changedCount).toBe(1);
-      expect(diff.items[0]?.oldOutcome).toBe("to_operator");
-      expect(diff.items[0]?.newOutcome).toBe("clarify");
-    } finally {
-      await host.close();
-    }
+      host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,triageModel:{providerId:"prov_jev",modelId:"jev-latest",candidateModelId:"cand_jev"}},requireTriageModel:true});
+      expect(await host.classifyInboundJev("先不要发布")).toEqual({status:"classified",related:0.97,urgent:0.91,correction:0.8,risk:0.01});
+      expect(JSON.stringify(supplied)).not.toContain("/work/private-finance");
+      expect(Object.keys(supplied?.questions as object).sort()).toEqual(["correction","related","risk","urgent"]);
+      expect(host.store.listRecentTriageRuns(10)).toHaveLength(0);
+    }finally{await host.close();}
   });
 
   test("defaults Operator to inactive on a fresh store, gates IM tools until activated, and supports clean deactivation", async () => {
@@ -1422,14 +1314,14 @@ describe("OperatorHost", () => {
         new Error("飞书应用缺少消息权限（im:message）"),
       );
 
-      await fakeAdapter!.handlers!.onMessage(makeInbound({
+      await host.handleInboundMessage(makeInbound({
         platformEventId: "ev_photo", platformMessageId: "om_parent_photo", mentionedBot: false,
         text: "", attachments: [{ kind: "image", platformFileKey: "img_v3_quoted_1" }],
       }));
       expect(fakeAdapter!.reactions).toEqual([]);
 
       // 1. Quoted reply to an image message inherits the parent's image attachment with parent's messageId
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_quote_ok",
           platformMessageId: "om_reply_with_mention",
@@ -1440,7 +1332,7 @@ describe("OperatorHost", () => {
       );
 
       // 2. Quoted reply to a file message inherits the parent's file attachment and counts quotedFileCount
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_quote_file",
           platformMessageId: "om_reply_file",
@@ -1451,7 +1343,7 @@ describe("OperatorHost", () => {
       );
 
       // 3. Quote lookup failure is recorded honestly in rawMeta instead of silently dropped
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_quote_fail",
           platformMessageId: "om_reply_quote_fail",
@@ -1592,7 +1484,7 @@ describe("OperatorHost", () => {
       );
 
       // 1. Disallowed group merge_forward MUST NOT trigger readInboundMessage
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_mf_disallowed",
           platformMessageId: "om_mf_disallowed",
@@ -1627,8 +1519,8 @@ describe("OperatorHost", () => {
         rawMeta: { messageType: "merge_forward" },
       });
       await Promise.all([
-        fakeAdapter!.handlers!.onMessage(dmMerge),
-        fakeAdapter!.handlers!.onMessage(dmMerge),
+        host.handleInboundMessage(dmMerge),
+        host.handleInboundMessage(dmMerge),
       ]);
       expect(dispatched[0]?.text).toBe(longForwardText);
       expect(dispatched[0]?.attachments).toEqual([forwardedImageDm]);
@@ -1636,7 +1528,7 @@ describe("OperatorHost", () => {
       // 3. Allowlisted group merge_forward without @mention (Feishu cannot @ inside merge_forward)
       //    is expanded and stored so subsequent @mention can see the full forwarded transcript (> 800 chars)
       //    and follow-up image queries can download the forwarded images via the outer container ID.
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_mf_group_ambient",
           platformMessageId: "om_mf_group_ambient",
@@ -1659,7 +1551,7 @@ describe("OperatorHost", () => {
       expect(recentCtx.images).toEqual([forwardedImageGroup]);
 
       // 4. Quoting a merge_forward message preserves full text beyond 600 chars and inherits forwarded image attachments
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_mf_quote",
           platformMessageId: "om_reply_to_mf",
@@ -1675,7 +1567,7 @@ describe("OperatorHost", () => {
       expect(dispatched[1]?.attachments).toEqual([forwardedImageQuoted]);
 
       // 5. Read failure is recorded honestly as unsupported attachment
-      await fakeAdapter!.handlers!.onMessage(
+      await host.handleInboundMessage(
         makeInbound({
           platformEventId: "ev_mf_fail",
           platformMessageId: "om_mf_fail",
@@ -1793,7 +1685,8 @@ describe("OperatorHost", () => {
       expect(adapter.sentTexts[0]!.text).toContain("Bad Gateway");
       expect(adapter.sentTexts[0]!.text).toContain("[URL_REDACTED]");
       expect(adapter.sentTexts[0]!.text).not.toContain("daily-cloudcode-pa.googleapis.com");
-      expect(adapter.sentTexts[0]!.text).toContain("继续触发");
+      expect(adapter.sentTexts[0]!.text).toContain("无需重复发送");
+      for(let i=0;i<100&&!host.store.listTraceSteps(batch1.id).some(t=>t.stage==="gate2_operator"&&t.status==="error");i++)await Bun.sleep(5);
       const trace1 = host.store.listTraceSteps(batch1.id).at(-1);
       expect(trace1).toMatchObject({
         stage: "gate2_operator",
@@ -1820,11 +1713,9 @@ describe("OperatorHost", () => {
       );
       const batch2 = await waitBatch("owner_shared_error");
       expect(batch2.status).toBe("failed");
-      expect(adapter.sentTexts).toHaveLength(1);
-      expect(host.store.listTraceSteps(batch2.id).at(-1)?.detail).toMatchObject({
-        errorReplySent: false,
-        errorReplyDeduplicated: true,
-      });
+      for(let i=0;i<100&&adapter.sentTexts.length<2;i++)await Bun.sleep(5);
+      expect(adapter.sentTexts).toHaveLength(2);
+      expect(adapter.sentTexts[1]?.address.replyToMessageId).toBe("om_owner_shared_error");
 
       // 3. Explicit no-reply instruction in group suppresses group failure reply, while DM still notifies owner
       nextError = new Error("上游超时 token=secret_abc_123");
@@ -1846,7 +1737,7 @@ describe("OperatorHost", () => {
       );
       const batch3 = await waitBatch("owner_group_silent");
       expect(batch3.status).toBe("failed");
-      expect(adapter.sentTexts).toHaveLength(1);
+      expect(adapter.sentTexts).toHaveLength(2);
 
       nextError = new Error("上游超时 token=secret_abc_123");
       await host.handleInboundMessage(
@@ -1867,8 +1758,8 @@ describe("OperatorHost", () => {
       );
       const batch4 = await waitBatch("owner_dm_fail");
       expect(batch4.status).toBe("failed");
-      expect(adapter.sentTexts).toHaveLength(2);
-      expect(adapter.sentTexts[1]!.text).toContain("上游超时");
+      expect(adapter.sentTexts).toHaveLength(3);
+      expect(adapter.sentTexts[2]!.text).toContain("上游超时");
       expect(adapter.sentTexts[1]!.text).toContain("[REDACTED]");
       expect(adapter.sentTexts[1]!.text).not.toContain("secret_abc_123");
 
@@ -1902,7 +1793,7 @@ describe("OperatorHost", () => {
     }
   });
 
-  test("经第一关分诊进入主人助理处理失败时，同样自动回复原飞书会话", async () => {
+  test("轻分类判相关交给主人助理而处理失败时，同样自动回复原飞书会话", async () => {
     let adapter!: FakeFeishuAdapter;
     const host = new OperatorHost({
       dataDir: "/tmp",
@@ -1917,6 +1808,7 @@ describe("OperatorHost", () => {
         Response.json({
           model: "jev-latest",
           answers: {
+            related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.01},correction:{type:"noul",noul:0.01},risk:{type:"noul",noul:0.01},
             work_scope: { ...choice("operator_direct", TRIAGE_WORK_SCOPES), confidence: 0.95 },
             target_project: choice("none", ["ambiguous", "none"]),
             target_thread: choice("none", ["new_thread", "none"]),
@@ -2093,7 +1985,8 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
       await host.handleInboundMessage(makeInbound({ senderPlatformId: "ou_li", platformEventId: "extra", text: "补充现象" }));
     };
     await ask("question", "ou_li", "这是怎么回事");
-    expect(adapter.sentTexts).toHaveLength(sent + 1);
+    for(let i=0;i<1000&&adapter.sentTexts.length<sent+2;i++)await Bun.sleep(10);
+    expect(adapter.sentTexts).toHaveLength(sent+2);
     expect(JSON.stringify(requests.at(-1)!.messages.at(-1))).toContain("补充现象");
     const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
     (adapter as IMChannelAdapter).downloadInboundImage = async () => ({ bytes });
@@ -2182,7 +2075,7 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
       const principal = host.store.findPrincipalByIdentity(channelId, "ou_li")!;
       host.store.updatePrincipal({ id: principal.id, role: "trusted" });
     };
-    await expect(ask("revoke", "ou_li", "权限变更")).rejects.toThrow("权限已变更");
+    await expect(ask("revoke", "ou_li", "权限变更")).rejects.toThrow("授权已失效");
     expect(adapter.sentTexts.at(-1)?.text).not.toContain("模型回复");
     const beforeDisable = adapter.sentTexts.length;
     duringModel = async () => { await host.toggleChannel({ channelId, enabled: false }); };

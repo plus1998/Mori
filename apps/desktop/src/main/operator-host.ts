@@ -62,7 +62,6 @@ import {
   type OperatorDispatchCandidate,
   type OperatorDispatchAccountOption,
   type OperatorDispatchModelOption,
-  type OperatorDryRunTriageInput,
   type OperatorIngestKnowledgeUrlInput,
   type OperatorListChatsInput,
   type OperatorListWorkItemsInput,
@@ -74,8 +73,6 @@ import {
   type OperatorPolicyRevisionRecord,
   type OperatorPolicyState,
   type OperatorProjectView,
-  type OperatorReplayTriageDiffInput,
-  type OperatorReplayTriageDiffResult,
   type OperatorResolveDraftReplyInput,
   type OperatorResolveDocWriteRequestInput,
   type OperatorResolveMemoryProposalInput,
@@ -182,8 +179,6 @@ import {
 import { OperatorOutboxWorker } from "./operator-outbox-worker";
 import { OperatorStore, type OperatorSecretCodec } from "./operator-store";
 import {
-  replayTriageRunsWithPolicy,
-  runTriageOnce,
 } from "./operator-triage-engine";
 import type { SessionMessageBus } from "./session-message-bus";
 
@@ -243,7 +238,7 @@ export interface OperatorHostDeps {
   defaultFeishuChannelId?: string;
   /** Project visibility mode: "all" (personal default) vs "allowlist" (work default). */
   projectScopeMode?: AssistantProjectScopeMode | (() => AssistantProjectScopeMode);
-  /** Inbound routing strategy for owner messages ("direct" bypasses Gate 1 triage; "triage" runs Gate 1). */
+  /** @deprecated Compatibility with previous host constructors; no longer used for routing. */
   getRoutingMode?: () => AssistantRoutingMode;
   /** Per-assistant peer-bot group collaboration settings. */
   getGroupPeerCollaboration?: () => AssistantGroupPeerCollaborationSettings;
@@ -466,6 +461,8 @@ export class OperatorHost {
   private unsubscribeSessionMessageBus: (() => void) | null = null;
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
   private readonly rehydratingInbound = new Set<string>();
+  private readonly inboundPreparation = new Map<string,Promise<void>>();
+  private readonly enqueuedInbound = new Set<string>();
   private readonly readingInboundCards = new Set<string>();
   private readonly readingInboundMergeForwards = new Set<string>();
   private readonly readingInboundQuotes = new Set<string>();
@@ -593,6 +590,7 @@ export class OperatorHost {
         const run = async () => {
           const attempts = batch.eventIds.flatMap(id => {
             const entry = this.store.inbox.getBySourceRef(id);
+            if(entry)this.enqueuedInbound.delete(entry.key);
             const claimed = entry && this.store.inbox.claim(entry.key,{contentVersion:entry.contentVersion});
             return claimed ? [claimed] : [];
           });
@@ -613,15 +611,22 @@ export class OperatorHost {
               return;
             }
             await this.executeReadyBatch(batch,message,live);
+            if(this.closed)return;
             const actual=this.store.getMessageBatch(batch.id);
             for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{
               state:actual?.status==="failed" ? "unknown" : "consumed",
               receipt:batch.id, ...(actual?.error ? {reason:actual.error} : {}),
             });
           } catch(error) {
+            if(this.closed)return;
             for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"unknown",reason:String(error)});
             throw error;
-          } finally {this.pendingMentionGets.delete(batch.id);}
+          } finally {
+            const keys=[batch.id,...batch.eventIds];
+            const pending=new Set(keys.flatMap(id=>[...(this.pendingMentionGets.get(id)??[])]));
+            for(const key of keys)this.pendingMentionGets.delete(key);
+            if(!this.closed)for(const id of pending)void this.addMentionGet(batch.channelId,id).catch(error=>this.deps.reportError?.(error));
+          }
         };
         if (!deps.colleagueHome || principal.role === "owner") return run();
         const key = colleagueScope(message, principal);
@@ -1561,7 +1566,7 @@ export class OperatorHost {
     const inbound = this.store.listRecentInboundEventsForChat(channelId, chatId, options.topicId ? 100 : limit + 4).reverse();
     for (const ev of inbound) {
       const missed = options.groupMention && ev.chatType === "group" &&
-        ev.ingestStatus === "ignored_no_mention" && ev.rawMeta.senderType !== "app";
+        (ev.ingestStatus === "ignored_no_mention"||ev.ingestStatus==="received") && ev.rawMeta.senderType !== "app" && ev.rawMeta.senderType!=="unknown";
       if (ev.ingestStatus !== "accepted" && !missed) continue;
       if (options.before && ev.receivedAt > options.before) continue;
       if (options.topicId && ev.threadKey !== options.topicId && ev.platformMessageId !== options.topicId) continue;
@@ -2007,13 +2012,6 @@ export class OperatorHost {
     return undefined;
   }
 
-  private getRoutingMode(): AssistantRoutingMode {
-    return this.deps.getRoutingMode?.() ?? "triage";
-  }
-
-  private getGroupPeerCollaboration(): AssistantGroupPeerCollaborationSettings {
-    return this.deps.getGroupPeerCollaboration?.() ?? DEFAULT_GROUP_PEER_COLLABORATION;
-  }
 
   recallDynamicKnowledgeForOwner(query: string) {
     return this.knowledge.recallForTriage(OWNER_PRINCIPAL_ID, query);
@@ -4208,10 +4206,6 @@ export class OperatorHost {
   }
 
   private resolveStatelessChatRoute(policy: OperatorPolicyBundle): AnthropicProxyRoute {
-    if (!this.deps.colleagueHome && this.getRoutingMode() === "triage" && policy.triageModel && this.deps.resolveTriageModelRoute) {
-      const route = this.deps.resolveTriageModelRoute(policy.triageModel);
-      if (!("kind" in route && route.kind === "system_one")) return route as AnthropicProxyRoute;
-    }
     const chat = this.deps.resolveAuxiliaryChatRoute?.(policy);
     if (!chat) throw new Error("未配置同事接待模型，请在工作流设置中选择默认辅助模型。");
     return chat;
@@ -4228,144 +4222,6 @@ export class OperatorHost {
 
   async searchMemories(input: OperatorSearchMemoriesInput): Promise<OperatorMemoryRecord[]> {
     return this.memory.search(input.principalId ?? OWNER_PRINCIPAL_ID, input.query, input);
-  }
-
-  private resolveValidatedPolicyAndRoute(bundleOverride?: unknown): {
-    policy: OperatorPolicyBundle;
-    policyRevision: number;
-    route: TriageModelRoute;
-    providerId: string;
-    modelId: string;
-  } {
-    if (!this.deps.resolveTriageModelRoute) {
-      throw new Error("第一关分诊模型路由尚未配置（resolveTriageModelRoute 未注入）。");
-    }
-    const published = this.store.getPublishedPolicy();
-    const candidateBundle = bundleOverride ?? published.bundle;
-    const validation = validateOperatorPolicyBundle(candidateBundle, {
-      requireTriageModel: true,
-    });
-    if (!validation.ok || !validation.normalized || !validation.normalized.triageModel) {
-      const msg = validation.issues.map((i) => `${i.field}: ${i.message}`).join("；");
-      throw new Error(`策略校验未通过，无法执行分诊：${msg || "请先配置第一关分诊模型。"}`);
-    }
-    const selection = validation.normalized.triageModel;
-    const route = this.deps.resolveTriageModelRoute(selection);
-    return {
-      policy: validation.normalized,
-      policyRevision: published.revision,
-      route,
-      providerId: selection.providerId,
-      modelId: selection.modelId,
-    };
-  }
-
-  async dryRunTriage(input: OperatorDryRunTriageInput): Promise<TriageRunRecord> {
-    const text = typeof input.text === "string" ? input.text.trim() : "";
-    if (!text) {
-      throw new Error("请输入用于 Dry-Run 模拟分诊的测试消息内容。");
-    }
-
-    const { policy, policyRevision, route, providerId, modelId } =
-      this.resolveValidatedPolicyAndRoute(input.bundleOverride);
-
-    let principal = input.principalId !== undefined ? this.store.getPrincipal(input.principalId) : undefined;
-    if (input.principalId !== undefined && !principal) throw new Error("找不到模拟分诊的成员身份。");
-    const publicPreview = !principal && input.senderRole !== undefined && input.senderRole !== "owner";
-    if (!principal) {
-      const fallbackRole: PrincipalRole = input.senderRole ?? "owner";
-      const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-      if (fallbackRole === "owner" && owner) {
-        principal = owner;
-      } else {
-        principal = {
-          id: input.principalId ?? `sim_${fallbackRole}`,
-          role: fallbackRole,
-          displayName: input.senderDisplayName?.trim() || `模拟用户(${fallbackRole})`,
-          note: "",
-          allowedProjects:
-            fallbackRole === "owner" ? this.listEnabledProjects().map((p) => p.projectPath) : [],
-          allowedDocScopes: [],
-          autoDeliverReply: false,
-          createdAt: nowIso(),
-          updatedAt: nowIso(),
-          identities: [],
-        };
-      }
-    }
-
-    const state = await this.assembleTriageState({
-      memoryCaller: publicPreview ? PUBLIC_MEMORY_PREVIEW : principal.id,
-      policyRevision,
-      platform: "feishu",
-      chatType: input.chatType ?? "group",
-      chatId: input.chatId?.trim() || "oc_dry_run_sim",
-      threadKey: `dry_${randomUUID().slice(0, 8)}`,
-      principal,
-      batchId: `dry_batch_${randomUUID().slice(0, 8)}`,
-      combinedText: text,
-      attachmentSummary: [],
-    });
-
-    const run = await runTriageOnce({
-      route,
-      providerId,
-      modelId,
-      state,
-      policy,
-      policyRevision,
-      isDryRun: true,
-      ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
-    });
-
-    this.store.saveTriageRun(run);
-    this.notifyChanged();
-    return run;
-  }
-
-  async replayTriageDiff(
-    input: OperatorReplayTriageDiffInput = {},
-  ): Promise<OperatorReplayTriageDiffResult> {
-    const targetBundle = input.bundleOverride ?? this.store.getDraftPolicy()?.bundle;
-    const { policy, policyRevision, route, providerId, modelId } =
-      this.resolveValidatedPolicyAndRoute(targetBundle);
-
-    const limit = Math.min(30, Math.max(1, input.limit ?? 10));
-    let sourceRuns: TriageRunRecord[];
-    if (input.triageRunIds && input.triageRunIds.length > 0) {
-      sourceRuns = input.triageRunIds
-        .map((id) => this.store.getTriageRun(id))
-        .filter((run): run is TriageRunRecord => Boolean(run));
-    } else {
-      sourceRuns = this.store.listRecentTriageRuns(limit, { includeDryRuns: false });
-      if (sourceRuns.length === 0) {
-        // Fallback to recent dry-run history (excluding prior replays) so user can diff draft changes immediately.
-        sourceRuns = this.store
-          .listRecentTriageRuns(limit * 2, { includeDryRuns: true })
-          .filter((run) => !run.replayOfTriageId)
-          .slice(0, limit);
-      }
-    }
-
-    if (sourceRuns.length === 0) {
-      throw new Error("暂无可供重放的历史分诊样本，请先执行一次 Dry-Run 测试或接收一条消息。");
-    }
-
-    const result = await replayTriageRunsWithPolicy({
-      runs: sourceRuns,
-      route,
-      providerId,
-      modelId,
-      policy,
-      policyRevision,
-      ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
-    });
-
-    for (const item of result.items) {
-      this.store.saveTriageRun(item.newRun);
-    }
-    this.notifyChanged();
-    return result;
   }
 
   private resolveFeishuSenderName(channelId: string, platformUserId: string): string | undefined {
@@ -4443,17 +4299,33 @@ export class OperatorHost {
       receivedAt:Date.now(),
     });
     if(!receipt.eligible || !receipt.inserted)return false;
-    return true;
+    return {key:receipt.key,scopeId:auth.scopeId};
   }
   /** Channel ACK is returned only after persistent receipt, never while awaiting a model. */
   private async acceptIncomingReceipt(message: NormalizedInboundMessage): Promise<void> {
     if (this.closed) throw new Error("助理已关闭，未接收入站请求。");
-    if (!this.stageIncoming(message)) return;
-    void this.processReceivedMessage(message).catch(error=>this.deps.reportError?.(error));
+    const staged=this.stageIncoming(message);
+    if(!staged)return;
+    void this.prepareInboxMessage(staged.key,staged.scopeId,message).catch(error=>this.deps.reportError?.(error));
   }
   async handleInboundMessage(message: NormalizedInboundMessage): Promise<void> {
     if (this.closed) return;
-    if (this.stageIncoming(message)) await this.processReceivedMessage(message);
+    const staged=this.stageIncoming(message);
+    if(staged)await this.prepareInboxMessage(staged.key,staged.scopeId,message);
+  }
+  private async prepareInboxMessage(key:string,scopeId:string,message:NormalizedInboundMessage):Promise<void>{
+    if(this.enqueuedInbound.has(key)||this.rehydratingInbound.has(key))return;
+    this.rehydratingInbound.add(key);
+    // Scope order during enrichment is independent of the model-turn scheduler.
+    // Cross-scope messages prepare concurrently; explicit card controls do not
+    // wait for preparation. The durable receipt precedes all this work.
+    const previous=this.inboundPreparation.get(scopeId)??Promise.resolve();
+    const work=previous.catch(()=>{}).then(()=>this.processReceivedMessage(message));
+    this.inboundPreparation.set(scopeId,work);
+    try{await work;}finally{
+      this.rehydratingInbound.delete(key);
+      if(this.inboundPreparation.get(scopeId)===work)this.inboundPreparation.delete(scopeId);
+    }
   }
   async handleInboundRecall(recall:NormalizedInboundRecall):Promise<void> {
     // A recall is a platform visibility event, not authority to cancel a business item.
@@ -4467,9 +4339,9 @@ export class OperatorHost {
   private recoverPendingInbound():void {
     if(this.closed)return;
     for(const pending of this.store.inbox.listPending(1000)){
-      if(this.rehydratingInbound.has(pending.key) || pending.identity.platform!=="feishu")continue;
+      if(this.rehydratingInbound.has(pending.key)||this.enqueuedInbound.has(pending.key)||pending.identity.platform!=="feishu")continue;
       const row=this.store.inboundEvent(pending.sourceRef);
-      if(!row || !this.registry.get(row.channelId))continue;
+      if(!row||this.registry.get(row.channelId)?.getStatus().state!=="connected")continue;
       const senderType=row.rawMeta.senderType==="app"?"app":row.rawMeta.senderType==="unknown"?"unknown":"user";
       if(senderType!=="user")continue;
       const message:NormalizedInboundMessage={channelId:row.channelId,platform:"feishu",platformEventId:row.platformEventId,
@@ -4480,8 +4352,7 @@ export class OperatorHost {
           ...(row.replyToMessageId?{replyToMessageId:row.replyToMessageId}:{}),inThread:row.rawMeta.inThread===true,
           ...(typeof row.rawMeta.platformThreadId==="string"?{platformThreadId:row.rawMeta.platformThreadId}:{}),
         }};
-      this.rehydratingInbound.add(pending.key);
-      void this.processReceivedMessage(message).catch(error=>this.deps.reportError?.(error)).finally(()=>this.rehydratingInbound.delete(pending.key));
+      void this.prepareInboxMessage(pending.key,pending.scopeId,message).catch(error=>this.deps.reportError?.(error));
     }
   }
 
@@ -4877,6 +4748,7 @@ export class OperatorHost {
       : undefined;
     const urgent=hint?.status==="classified"&&(hint.urgent>=0.8||hint.correction>=0.85)&&hint.risk<0.9;
     if(this.store.inbox.get(inbox.key)?.state!=="pending")return;
+    this.enqueuedInbound.add(inbox.key);
     const { batch, coalesced } = this.coordinator.submit({
       eventId: recorded.record.id,
       message,
@@ -4962,8 +4834,7 @@ export class OperatorHost {
   }
 
   private acknowledgeInbound(message: NormalizedInboundMessage, principal: PrincipalRecord, text: string) {
-    void this.registry.addReactionIfSupported(message.channelId, message.platformMessageId, "get")
-      .catch(error => this.deps.reportError?.(error));
+    void this.addMentionGet(message.channelId,message.platformMessageId).catch(error=>this.deps.reportError?.(error));
     if (principal.role === "trusted" || principal.role === "colleague") {
       const urls = extractFeishuDocUrlsFromText(text);
       if (urls.length) void this.notifyOwnerExternalDocLinks(urls, principal, message)
@@ -5141,6 +5012,7 @@ export class OperatorHost {
       const signal=await this.classifyInboundJev(batch.combinedText);
       if(signal.status!=="classified" || signal.related<0.80 || signal.risk>=0.90){
         this.store.saveMessageBatch({...batch,status:"ignored",updatedAt:nowIso()});
+        for(const id of batch.eventIds)this.store.inbox.classifySource(id,signal.status==="classified"&&signal.related<=0.2?"ambient_quiet":"ambient_pending");
         this.store.appendTraceStep({batchId:batch.id,stage:"gate1_triage",status:"skipped",summary:"未明确指向的群消息：轻分类未确认相关，保持静默。",detail:{classification:signal.status}});
         this.store.appendTraceStep({batchId:batch.id,stage:"gate2_operator",status:"skipped",summary:"群消息未交助理处理",detail:{}});
         this.notifyChanged();return;
@@ -6094,6 +5966,7 @@ export class OperatorHost {
     principal: PrincipalRecord;
     reason: string;
   }): void {
+    if(this.heldBacklogItems.some(old=>old.eventId===item.eventId))return;
     this.heldBacklogItems.push(item);
     if (this.heldBacklogItems.length > 50) {
       this.heldBacklogItems.splice(0, this.heldBacklogItems.length - 50);
@@ -6538,6 +6411,11 @@ export class OperatorHost {
       }
       const items = this.heldBacklogItems.splice(0, this.heldBacklogItems.length);
       if (decision === "ignore") {
+        for(const item of items){
+          const entry=this.store.inbox.getBySourceRef(item.eventId);
+          const claim=entry&&this.store.inbox.claim(entry.key);
+          if(claim)this.store.inbox.settle(claim.key,claim.attemptId!,{state:"cancelled",reason:"主人确认忽略原离线请求"});
+        }
         await patchActionCard({
           title: "已忽略离线积压消息",
           tone: "grey",
@@ -6860,6 +6738,7 @@ export class OperatorHost {
     });
     if (status.state === "connected") {
       this.outboxWorker.triggerSoon(150);
+      this.recoverPendingInbound();
     }
     this.notifyChanged();
   }

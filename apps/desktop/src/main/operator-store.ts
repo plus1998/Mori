@@ -2138,7 +2138,8 @@ export class OperatorStore {
       SELECT e.*, COALESCE(NULLIF(TRIM(i.raw_name), ''),
         CASE WHEN p.role != 'owner' OR p.display_name != '主人' THEN NULLIF(TRIM(p.display_name), '') END
       ) AS sender, p.role AS sender_role, b.status AS batch_status,
-        t.gate_outcome, json_extract(t.decision_json, '$.workScopeConfidence') AS scope_confidence
+        CASE WHEN ixb.classification IN ('ambient_quiet','ambient_pending') THEN 'drop_ignore' ELSE t.gate_outcome END AS gate_outcome,
+        CASE WHEN ixb.classification='ambient_quiet' THEN 1.0 WHEN ixb.classification='ambient_pending' THEN 0.0 ELSE json_extract(t.decision_json,'$.workScopeConfidence') END AS scope_confidence
       FROM json_each(?) AS g JOIN im_inbound_events AS e ON e.rowid IN (
         SELECT rowid FROM im_inbound_events
         WHERE channel_id=? AND chat_id=g.value AND chat_type='group'
@@ -2149,6 +2150,7 @@ export class OperatorStore {
       LEFT JOIN principals p ON p.id=COALESCE(i.principal_id,e.principal_id)
       LEFT JOIN im_message_batches b ON b.id=e.batch_id
       LEFT JOIN triage_runs t ON t.id=b.triage_run_id AND b.status='ignored'
+      LEFT JOIN assistant_inbox ixb ON ixb.source_ref=e.id
     `).all(ids,channelId,recent ? 100 : 1) as unknown as (InboundEventRow & {
       sender: string | null; sender_role: string | null; batch_status: MessageBatchRecord["status"] | null;
       gate_outcome: TriageRunRecord["gateOutcome"] | null; scope_confidence: number | null;
@@ -2172,15 +2174,15 @@ export class OperatorStore {
     if (!ids.length) return [];
     return this.db.prepare(`
       SELECT DISTINCT e.platform_message_id AS messageId,
-        CASE WHEN b.status IN ('debouncing','queued','triaging') THEN b.id END AS pendingBatchId
+        CASE WHEN e.ingest_status='received' THEN e.id WHEN b.status IN ('debouncing','queued','triaging') THEN b.id END AS pendingBatchId
       FROM im_inbound_events e
       LEFT JOIN im_message_batches b ON b.id=e.batch_id
       LEFT JOIN triage_runs t ON t.id=b.triage_run_id
       WHERE e.channel_id=? AND e.chat_id=? AND e.chat_type='group'
         AND e.platform_message_id IN (SELECT value FROM json_each(?))
         AND e.mentioned_bot=0 AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'app'
-        AND (e.ingest_status='ignored_no_mention' OR (e.ingest_status='accepted' AND
-          (b.status IN ('debouncing','queued','triaging') OR (b.status='ignored' AND t.gate_outcome='drop_ignore'))))
+        AND (e.ingest_status IN ('ignored_no_mention','received') OR (e.ingest_status='accepted' AND
+          (b.status IN ('debouncing','queued','triaging') OR (b.status='ignored' AND (t.gate_outcome='drop_ignore' OR EXISTS (SELECT 1 FROM assistant_inbox ixb WHERE ixb.source_ref=e.id AND ixb.classification IN ('ambient_quiet','ambient_pending')))))))
       ORDER BY e.received_at ASC
     `).all(channelId, chatId, JSON.stringify(ids)) as unknown as { messageId: string; pendingBatchId: string | null }[];
   }
@@ -3725,6 +3727,20 @@ export class OperatorStore {
       .run(now, now, channelId, platformMessageId);
   }
 
+  /** Resolve a verified quoted platform message to the original persisted
+   * business request, never by textual identifiers or title similarity. */
+  inboxSourceForReply(channelId:string,chatId:string,parentId:string):string|undefined {
+    const row=this.db.prepare("SELECT platform_message_id FROM im_inbound_events WHERE channel_id=? AND chat_id=? AND platform_message_id=? ORDER BY received_at DESC LIMIT 1")
+      .get(channelId,chatId,parentId) as {platform_message_id:string}|undefined;
+    const sent=!row?this.db.prepare("SELECT reply_to_message_id FROM im_outbound_messages WHERE channel_id=? AND chat_id=? AND platform_message_id=? AND recalled_at IS NULL LIMIT 1")
+      .get(channelId,chatId,parentId) as {reply_to_message_id:string|null}|undefined:undefined;
+    const ref=row?.platform_message_id??sent?.reply_to_message_id;
+    if(!ref)return;
+    const receipt=this.db.prepare(`SELECT i.inbox_key FROM assistant_inbox i
+      JOIN im_inbound_events e ON e.id=i.source_ref WHERE e.channel_id=? AND e.chat_id=? AND e.platform_message_id=? AND i.recalled_at IS NULL LIMIT 1`)
+      .get(channelId,chatId,ref) as {inbox_key:string}|undefined;
+    return receipt?.inbox_key;
+  }
   isChatReplyTarget(channelId: string, chatId: string, id: string) {
     return Boolean(this.db.prepare(`SELECT 1 FROM im_outbound_messages
       WHERE channel_id = ? AND chat_id = ? AND platform_message_id = ? AND recalled_at IS NULL`)
