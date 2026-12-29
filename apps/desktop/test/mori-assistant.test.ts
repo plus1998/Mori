@@ -5710,3 +5710,64 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     await fs.rm(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("v3 body executes a different topic while an earlier topic remains busy, same lane stays serialized",async()=>{
+  const f=await fixture();
+  try{
+    const a=await f.service.resolveOrCreateImSession("feishu:test::a","独立话题甲");
+    const b=await f.service.resolveOrCreateImSession("feishu:test::b","独立话题乙");
+    const first=f.service.send("wait","feishu","v3-wait",[],{targetThreadId:a});
+    void first.catch(()=>{});
+    const v2=f.conversations.conversationV2();
+    for(let n=0;n<300 && v2.getRun(a,"mori-run-v3-wait")?.status!=="running";n++)await Bun.sleep(10);
+    expect(v2.getRun(a,"mori-run-v3-wait")?.status).toBe("running");
+    const queued=await f.service.enqueue("同一个话题的补充","feishu","v3-same",a);
+    const independent=f.service.send("独立问题","feishu","v3-other",[],{targetThreadId:b});
+    await independent;
+    expect(f.service.getRunAnswerText("v3-other")).toContain("独立问题");
+    expect(v2.getRun(a,"mori-run-v3-same")).toBeUndefined();
+    expect(v2.getRun(a,"mori-run-v3-wait")?.status).toBe("running");
+    await f.service.close();
+    await Promise.allSettled([first,queued.completion]);
+  }finally{await f.service.close();f.db.close();}
+},25000);
+
+test("v3 body dispatches real background work via scoped durable bus; result awaits explicit body review",async()=>{
+  const f=await fixture({assistantKind:"work"});
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const bus=new SessionMessageBus(new SessionMessageStore(f.db),{
+    listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+    spawnThread:async()=>{throw new Error("Unexpected project spawn");},deliverToThread:async()=>{throw new Error("Unexpected project delivery");},notifyChanged:()=>{}
+  });
+  try{
+    f.service.topicStore=operator.topics;
+    f.service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);
+    f.service.verifyTopicAuthority=()=>true;
+    f.service.attachSessionBus(bus);
+    const thread=await f.service.resolveOrCreateImSession("feishu:test::chat","调查");
+    const scope=operator.topics.resolveScope({platform:"feishu",channelId:"feishu:test",chatId:"chat",threadKey:"chat",chatType:"direct",principalId:"owner",authorityVersion:"test-grant"});
+    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"test-grant",contextFingerprint:"fixture-only",isOwner:true};
+    const topic=operator.topics.createTopic({scopeId:scope.id,title:"调查三种执行工具",auth});
+    operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const item=operator.createTopicWorkItem({topicId:topic.id,title:"调查 Codex",objective:"调查 Codex CLI 能力",sourceKey:"user-source",actionKey:"codex",auth});
+    const args={title:"调查 Codex",prompt:"独立调查 Codex CLI",key:"once",workItemId:item.id};
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args}),"feishu","v3-start",[],{
+      targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey:"user-source",
+      imMeta:{platform:"feishu",channelId:"feishu:test",chatId:"chat",chatType:"direct",senderPlatformId:"owner",senderIsOwner:true,platformMessageId:"original"}
+    });
+    for(let n=0;n<600;n++){
+      if(operator.topics.readExecutionFacts(item.id,topic.id,auth).some(e=>e.state==="succeeded"))break;
+      await Bun.sleep(10);
+    }
+    const facts=operator.topics.readExecutionFacts(item.id,topic.id,auth);
+    expect(facts).toHaveLength(1);
+    expect(facts[0]?.state).toBe("succeeded");
+    const pending=operator.topics.listWorkItems(topic.id,auth).find(i=>i.id===item.id);
+    expect(pending?.businessState).toBe("awaiting_review");
+    expect(operator.topics.listReplySubscriptions(item.id,topic.id,auth)).toHaveLength(1);
+    for(let n=0;n<600&&f.service.isRunning;n++)await Bun.sleep(10);
+    expect(operator.topics.listWorkItems(topic.id,auth).find(i=>i.id===item.id)?.businessState).not.toBe("accepted");
+  }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
+},30000);

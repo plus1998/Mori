@@ -150,6 +150,17 @@ export interface MoriAssistantState {
   >;
   wechatCompletionReceipts?: Record<string, string>;
   sourceByMessage: Record<string, MoriAssistantMessageSource>;
+  /** Exact permitted native-context fingerprint, never used as a grant on its own. */
+  topicContextsByThread?: Record<string,string>;
+  topicDecisionThreadBySource?: Record<string,string>;
+  topicProjectExecutions?: Record<string, {
+    origin: import("../main/mori-assistant-subtasks").SubtaskOrigin;
+    executionKey:string;
+    attempt:string;
+    requestId?:string;
+    stopBusId?:string;
+    lease?:import("../main/session-execution-resources").SessionExecutionLease;
+  }>;
   imMessageMetaByMessage?: Record<string, MoriAssistantImMessageMeta>;
   /** Maps an IM chat key (`channelId::chatId`) to its dedicated assistant conversation threadId. */
   imSessionByKey?: Record<string, string>;

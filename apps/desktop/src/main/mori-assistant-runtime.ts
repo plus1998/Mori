@@ -31,6 +31,7 @@ import { buildCodexAppServerEnv } from "./codex-runtime-lifecycle";
 import { MORI_IM_TOOL_NAMES } from "./mori-assistant-im-tools";
 import { MORI_KNOWLEDGE_INSTRUCTIONS, MORI_KNOWLEDGE_TOOL_NAMES } from "./mori-assistant-knowledge-tools";
 import { MORI_MEMORY_INSTRUCTIONS, MORI_MEMORY_TOOL_NAMES } from "./mori-assistant-memory-tools";
+import { MORI_TOPIC_TOOL_NAMES } from "./mori-assistant-topic-tools";
 import { MORI_WORK_TOOL_NAMES, MORI_WORK_TRACKER_INSTRUCTIONS } from "./mori-assistant-work-tools";
 import { MORI_SKILLS_INSTRUCTIONS, MORI_SKILL_TOOL_NAMES } from "./mori-assistant-skills";
 import { MORI_VAULT_INSTRUCTIONS, MORI_VAULT_TOOL_NAMES } from "./mori-vault";
@@ -51,7 +52,7 @@ import { type OpenAIAccountService, startSocksToHttpBridge } from "./openai-acco
 
 const WORK_REPLY_INSTRUCTIONS =
   "像一起干活的同事一样说话。桌面回复、群聊、私聊、卡片和后续通知都用对方的说法，反馈问题时通常一两句就够，别复述整段需求或罗列处理步骤。" +
-  "除非对方明确问起内部流程，否则省略 Mori、Agent、工具名、内部项目名、会话编号和派发排队等细节。保留用户控制后台任务所需的任务编号。把内部结果转述成对方关心的变化。" +
+  "除非对方明确问起内部流程，否则省略 Mori、Agent、工具名、内部项目名、会话编号和派发排队等细节。用户通过真实事项内容继续工作，不展示任务、话题、会话或事项内部编号。把内部结果转述成对方关心的变化。" +
   "按实际进度自然回应：刚接到可以说「我来看看」，补充反馈可以说「这个我一起看」，开始修了再说「正在改」。" +
   "工作会话结束时先看实际结果，确认修好再说「改好了，小屏上也能看到全部选项了」。只改了还没验证就说清楚。遇到阻碍，直说卡在哪、需要对方补充什么。";
 
@@ -73,7 +74,7 @@ export interface AssistantCustomProviderRoute {
 
 function isTaskTool(tool: AssistantTool): boolean {
   return (
-    tool.name === "mori_write_subtask_file" || tool.name.endsWith("_subtask") || tool.name === "mori_list_subtasks" ||
+    MORI_TOPIC_TOOL_NAMES.has(tool.name) || tool.name === "mori_write_subtask_file" || tool.name.endsWith("_subtask") || tool.name === "mori_list_subtasks" ||
     MORI_TODO_TOOLS.some((todoTool) => todoTool.name === tool.name) ||
     ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat",
       "mori_list_projects", "mori_list_ssh_bookmarks", "mori_run_project_bash", "mori_set_thread_account",

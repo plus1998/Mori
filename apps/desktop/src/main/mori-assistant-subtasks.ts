@@ -11,7 +11,16 @@ import { steerDeliveryUnknown } from "./mori-assistant-session";
 /** Preflight failed before any outbound attempt. Transport errors remain unknown. */
 export class SubtaskReportBlocked extends Error {}
 
+export interface SubtaskTopicWork {
+  auth: import("../shared/mori-topic").TopicAuthority;
+  topicId: string;
+  itemId: string;
+  specRevision: number;
+  subscriptionId: string;
+  sourceKey: string;
+}
 export interface SubtaskOrigin {
+  topicWork?: SubtaskTopicWork;
   requester?: MoriAssistantRequester;
   source?: MoriAssistantMessageSource;
   commandId?: string;
@@ -48,6 +57,7 @@ export interface WorkerTask extends SubtaskView {
   summaryFor?: string[];
   previous?: string;
   order: number;
+  pendingSpecRevisions?: Record<string, number>;
 }
 
 type Task = WorkerTask;
@@ -90,6 +100,11 @@ function reason(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 function inScope(task: Task, origin: SubtaskOrigin) {
+  if (task.origin.topicWork || origin.topicWork) {
+    const a=task.origin.topicWork,b=origin.topicWork;
+    return !!a&&!!b&&a.auth.scopeId===b.auth.scopeId&&a.auth.principalId===b.auth.principalId&&
+      a.auth.authorityVersion===b.auth.authorityVersion&&a.auth.contextFingerprint===b.auth.contextFingerprint&&a.topicId===b.topicId;
+  }
   return (
     task.threadId === origin.threadId &&
     task.origin.feishu?.channelId === origin.feishu?.channelId &&
@@ -111,6 +126,7 @@ function view(task: Task, desktop = false): SubtaskView {
     revision,
     summaryFor,
     approvalDetail,
+    pendingSpecRevisions,
     files,
     ...publicFields
   } = task;
@@ -491,6 +507,10 @@ export class AssistantSubtasks {
         const entry = task.inputs.find((item) => item.id === id);
         if (entry && this.active.get(task.taskId) === active) {
           entry.status = "consumed";
+          if (task.origin.topicWork && task.pendingSpecRevisions?.[id]) {
+            task.origin.topicWork.specRevision = task.pendingSpecRevisions[id]!;
+            delete task.pendingSpecRevisions[id];
+          }
           this.save(task);
         }
       },
@@ -564,8 +584,8 @@ export class AssistantSubtasks {
       }
     } finally {
       if (task.status === "stopping") {
-        task.status = "cancelled";
-        task.progress = "已停止";
+        task.status = "interrupted";
+        task.progress = "停止已请求，原生执行终止待核对";
       } else if (unfinished.has(task.status)) {
         task.status = "interrupted";
         task.progress = "应用退出，执行结果待核对";
@@ -578,7 +598,7 @@ export class AssistantSubtasks {
       if (task.status === "completed" && this.host.review) {
         task.review = "pending";
         task.progress = "等待本体验收";
-      } else if (task.status === "completed" || task.status === "failed") task.report = "pending";
+      } else if (task.status === "completed" || task.status === "failed" || task.status === "interrupted") task.report = "pending";
       try {
         this.save(task);
         await active.chain;
@@ -592,7 +612,17 @@ export class AssistantSubtasks {
     }
   }
 
-  async control(input: SubtaskAction, origin?: SubtaskOrigin) {
+  getWorker(taskId:string): Readonly<WorkerTask> | undefined { return this.tasks.get(taskId); }
+  workersForItem(itemId:string): ReadonlyArray<Readonly<WorkerTask>> {
+    return [...this.tasks.values()].filter(t=>t.origin.topicWork?.itemId===itemId).sort((a,b)=>b.order-a.order);
+  }
+  findByKey(key:string): Readonly<WorkerTask> | undefined { return [...this.tasks.values()].find(t=>t.key===key); }
+  probeWorker(taskId:string) {
+    const task=this.tasks.get(taskId), active=this.active.get(taskId);
+    return {busy:!!active||task?.status==="waiting",awaitingUser:task?.status==="question",canSteer:task?.status==="waiting"||(task?.status==="running"&&!!active?.session?.canSteer)};
+  }
+
+  async control(input: SubtaskAction, origin?: SubtaskOrigin, revision?:number) {
     const task = this.tasks.get(input.taskId);
     if (!task || (origin && !inScope(task, origin)) || this.closed) throw new Error("当前会话无此分身。");
     if (task.runId !== input.runId || !input.commandId?.trim()) throw new Error("分身轮次不匹配。");
@@ -685,7 +715,7 @@ export class AssistantSubtasks {
       if (active || task.status === "waiting" || task.review === "pending" || task.review === "reviewing")
         throw new Error("任务仍在执行。");
       return this.start(
-        task.origin,
+        revision&&task.origin.topicWork?{...task.origin,topicWork:{...task.origin.topicWork,specRevision:revision}}:task.origin,
         input.commandId,
         task.title,
         [
@@ -721,6 +751,7 @@ export class AssistantSubtasks {
       if ((task.prompt + text).length > 59998) throw new Error("追加内容超出分身任务长度限制。");
       if (task.recovery) task.recovery.instruction += "\n" + text;
       else task.prompt += "\n" + text;
+      if(revision&&task.origin.topicWork)task.origin.topicWork.specRevision=revision;
       task.inputs.push({ id: input.commandId, text, status: "accepted" });
       this.save(task);
       return view(task);
@@ -728,6 +759,7 @@ export class AssistantSubtasks {
     if (!active || task.status !== "running" || !active.session?.canSteer)
       throw new Error("目标没有可插话的活跃轮次，未排队。");
     const entry: SubtaskView["inputs"][number] = { id: input.commandId, text, status: "submitted" };
+    if(revision&&task.origin.topicWork){task.pendingSpecRevisions??={};task.pendingSpecRevisions[input.commandId]=revision;}
     task.inputs.push(entry);
     this.save(task);
     const work = active.chain.then(async () => {
