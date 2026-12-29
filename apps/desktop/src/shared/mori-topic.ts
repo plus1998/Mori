@@ -169,3 +169,17 @@ export interface TopicShareApproval {
   approvedSummary: string;
   targetAddress: TopicReplyAddress;
 }
+
+/** Durable direct-work intent, bound to the actual native Main run before
+ * that run's final result is available. It never authorizes a retry. */
+export interface TopicDirectWorkIntent {
+  actionId: string;
+  itemId: string;
+  topicId: string;
+  specRevision: number;
+  auth: TopicAuthority;
+  threadId: string;
+  runId: string;
+  evidence: string;
+  review?: { sourceKey: string; actionKey: string; evidence: string };
+}

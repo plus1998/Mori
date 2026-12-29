@@ -19,6 +19,7 @@ import type {
   TopicCatalogEntry,
   TopicShareGrant,
   TopicShareApproval,
+  TopicDirectWorkIntent,
 } from "../shared/mori-topic";
 
 import type { WorkExecution } from "../shared/work-automation";
@@ -171,6 +172,7 @@ export class MoriTopicStore {
           created_at TEXT NOT NULL, PRIMARY KEY(legacy_kind,legacy_id)
         );`);
       this.addColumn("assistant_message_bindings", "context_fingerprint", "TEXT");
+      this.addColumn("assistant_message_bindings", "prepared_context_json", "TEXT");
       this.addColumn("assistant_topic_group_grants", "revoked_at", "TEXT");
       this.addColumn("assistant_work_items", "topic_id", "TEXT REFERENCES assistant_topics(id)");
       this.addColumn("assistant_work_items", "spec_revision", "INTEGER NOT NULL DEFAULT 1");
@@ -1711,6 +1713,119 @@ export class MoriTopicStore {
     assert(item?.topic_id, "原事项不存在");
     this.workRow(r.item_id, item.topic_id, auth);
     return this.mapReply(r);
+  }
+  /** Durable before the native result. Replaying a logical direct effect must
+   * never silently bind it to another physical run or change its review. */
+  prepareDirectWork(input: TopicDirectWorkIntent): void {
+    return this.transaction(() => {
+      assert(this.isActionAuthorized(input.actionId, input.auth), "直接工作授权或目标版本变更");
+      const row = this.row("SELECT * FROM assistant_message_bindings WHERE id=?", input.actionId)!;
+      assert(
+        row.intent === "direct_completion" &&
+          row.item_id === input.itemId &&
+          row.topic_id === input.topicId &&
+          row.expected_spec_revision === input.specRevision &&
+          input.runId &&
+          input.threadId,
+        "直接工作原生绑定不匹配",
+      );
+      if (row.prepared_context_json) {
+        const prior = JSON.parse(row.prepared_context_json) as TopicDirectWorkIntent;
+        const original = { ...prior, review: undefined },
+          proposed = { ...input, review: undefined };
+        assert(
+          canonicalHash(original) === canonicalHash(proposed),
+          "旧直接工作已经绑定原生回合，先核对原结果",
+        );
+        if (prior.review)
+          assert(
+            !input.review || canonicalHash(prior.review) === canonicalHash(input.review),
+            "原验收意图冲突",
+          );
+        if (!input.review || prior.review) return;
+      }
+      this.run(
+        "UPDATE assistant_message_bindings SET prepared_context_json=?,updated_at=? WHERE id=? AND status='prepared'",
+        JSON.stringify(input),
+        stamp(),
+        input.actionId,
+      );
+    });
+  }
+  pendingDirectWork(): TopicDirectWorkIntent[] {
+    return this.rows(
+      "SELECT prepared_context_json FROM assistant_message_bindings WHERE intent='direct_completion' AND status='prepared' AND prepared_context_json IS NOT NULL",
+    ).map((r) => JSON.parse(r.prepared_context_json));
+  }
+  /** Host confirms exact durable native Main run and final answer IDs. One transaction
+   * records fact, action receipt and optional original explicit review. No inference from text alone. */
+  finishDirectWork(
+    actionId: string,
+    proof: { threadId: string; runId: string; answerIds: string[] },
+    auth: TopicAuthority,
+  ): TopicWorkItem {
+    return this.transaction(() => {
+      const row = this.row("SELECT * FROM assistant_message_bindings WHERE id=?", actionId);
+      assert(row && row.intent === "direct_completion", "直接工作意图不存在");
+      if (row.status === "committed") {
+        const received = JSON.parse(row.receipt_json ?? "null");
+        assert(
+          received?.threadId === proof.threadId &&
+            received?.runId === proof.runId &&
+            canonicalHash(received.answerIds) === canonicalHash(proof.answerIds),
+          "真实回执与已提交结果冲突",
+        );
+        const current = this.getCurrentWorkItem(row.item_id, auth);
+        assert(current, "事项授权已变更");
+        return current;
+      }
+      assert(this.isActionAuthorized(actionId, auth) && row.prepared_context_json, "直接工作仍待核对");
+      const direct = JSON.parse(row.prepared_context_json) as TopicDirectWorkIntent;
+      assert(
+        direct.threadId === proof.threadId &&
+          direct.runId === proof.runId &&
+          proof.answerIds.length > 0 &&
+          direct.auth.contextFingerprint === auth.contextFingerprint,
+        "无法核验本体原生实际结果",
+      );
+      const current = this.getCurrentWorkItem(direct.itemId, auth);
+      assert(current && current.specRevision === direct.specRevision, "直接工作目标已变更");
+      const key = "direct:" + current.id + ":" + direct.runId;
+      const executed = { ...proof, evidence: direct.evidence };
+      this.registerExecution({
+        executionKey: key,
+        itemId: current.id,
+        topicId: current.topicId,
+        specRevision: current.specRevision,
+        attempt: direct.runId,
+        auth,
+        execution: { key, status: "completed", sourceThreadId: direct.threadId },
+      });
+      this.recordExecution({
+        executionKey: key,
+        itemId: current.id,
+        topicId: current.topicId,
+        specRevision: current.specRevision,
+        attempt: direct.runId,
+        auth,
+        state: "succeeded",
+        receipt: executed,
+      });
+      this.settleAction(actionId, "committed", executed);
+      if (direct.review)
+        this.reviewWorkItem({
+          itemId: current.id,
+          topicId: current.topicId,
+          expectedSpecRevision: current.specRevision,
+          state: "accepted",
+          evidence: { review: direct.review.evidence, execution: executed },
+          auth,
+          sourceKey: direct.review.sourceKey,
+          actionKey: direct.review.actionKey,
+        });
+      this.run("UPDATE assistant_message_bindings SET prepared_context_json=NULL WHERE id=?", actionId);
+      return this.getCurrentWorkItem(current.id, auth)!;
+    });
   }
   private mapShare(r: Row): TopicShareGrant {
     return {
