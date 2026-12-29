@@ -137,3 +137,34 @@ export interface TopicCatalogEntry {
   topic: TopicRecord;
   items: TopicWorkItem[];
 }
+
+/** A host-confirmed, material-limited cross-scope publication. Never grants raw
+ * history, execution tools or permission to move the source WorkItem. */
+export interface TopicShareGrant {
+  id: string;
+  sourceTopicId: string;
+  targetTopicId: string;
+  itemId: string;
+  specRevision: number;
+  sourceAuthority: TopicAuthority;
+  targetAuthority: TopicAuthority;
+  sourceApprovalRef: string;
+  targetApprovalRef: string;
+  approvedSummary: string;
+  targetAddress: TopicReplyAddress;
+  state: "approved" | "sent" | "unknown" | "revoked";
+  receipt?: unknown;
+}
+export interface TopicShareApproval {
+  actionKey: string;
+  sourceTopicId: string;
+  targetTopicId: string;
+  itemId: string;
+  expectedSpecRevision: number;
+  sourceAuthority: TopicAuthority;
+  targetAuthority: TopicAuthority;
+  sourceApprovalRef: string;
+  targetApprovalRef: string;
+  approvedSummary: string;
+  targetAddress: TopicReplyAddress;
+}

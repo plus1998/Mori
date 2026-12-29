@@ -3978,7 +3978,7 @@ export class OperatorStore {
       }
       if(action.status!=="prepared")throw new Error("事项创建意图未确认");
       const item=this.saveWorkItem({title:input.title,objective:input.objective,visibilityScope:input.auth.isOwner?"owner_only":"external_safe"});
-      const scoped=this.topics.bindWorkItem({topicId:input.topicId,itemId:item.id,auth:input.auth});
+      const scoped=this.topics.bindWorkItem({topicId:input.topicId,itemId:item.id,auth:input.auth,createdInCurrentTransaction:true});
       if(input.reply)this.topics.subscribeReply({topicId:input.topicId,itemId:item.id,requestRef:input.reply.requestRef,address:input.reply.address,auth:input.auth});
       this.topics.settleAction(action.id,"committed",{itemId:item.id});
       return scoped;

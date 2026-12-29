@@ -17,6 +17,8 @@ import type {
   TopicReplyAddress,
   TopicReplySubscription,
   TopicCatalogEntry,
+  TopicShareGrant,
+  TopicShareApproval,
 } from "../shared/mori-topic";
 
 import type { WorkExecution } from "../shared/work-automation";
@@ -132,6 +134,26 @@ export class MoriTopicStore {
           principal_id TEXT NOT NULL, authority_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL, UNIQUE(item_id,request_ref,scope_id,principal_id)
         );
+        CREATE TABLE IF NOT EXISTS assistant_topic_group_grants (
+          topic_id TEXT NOT NULL REFERENCES assistant_topics(id),
+          source_key TEXT NOT NULL,origin_principal_id TEXT NOT NULL,origin_authority_version TEXT NOT NULL,
+          target_principal_id TEXT NOT NULL,target_authority_version TEXT NOT NULL,target_context_fingerprint TEXT NOT NULL,
+          created_at TEXT NOT NULL,PRIMARY KEY(topic_id,source_key,target_principal_id)
+        );
+        CREATE TABLE IF NOT EXISTS assistant_topic_share_grants (
+          id TEXT PRIMARY KEY,source_scope_id TEXT NOT NULL REFERENCES assistant_conversation_scopes(id),
+          target_scope_id TEXT NOT NULL REFERENCES assistant_conversation_scopes(id),
+          source_topic_id TEXT NOT NULL REFERENCES assistant_topics(id),
+          target_topic_id TEXT NOT NULL REFERENCES assistant_topics(id),
+          item_id TEXT NOT NULL REFERENCES assistant_work_items(id),
+          spec_revision INTEGER NOT NULL,action_key TEXT NOT NULL,payload_hash TEXT NOT NULL,
+          source_authority_json TEXT NOT NULL,target_authority_json TEXT NOT NULL,
+          source_approval_ref TEXT NOT NULL,target_approval_ref TEXT NOT NULL,
+          approved_summary TEXT NOT NULL,target_address_json TEXT NOT NULL,state TEXT NOT NULL,
+          receipt_json TEXT,revoked_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+          UNIQUE(source_scope_id,action_key)
+        );
+        CREATE INDEX IF NOT EXISTS assistant_shared_summary_target ON assistant_topic_share_grants(target_scope_id,target_topic_id,state);
         CREATE TABLE IF NOT EXISTS assistant_topic_migration_runs (
           version INTEGER PRIMARY KEY, receipt_json TEXT NOT NULL, created_at TEXT NOT NULL
         );
@@ -542,14 +564,84 @@ export class MoriTopicStore {
     );
     assert(p && p.authority_version === auth.authorityVersion, "授权已失效或版本变化");
   }
+  private hasTopicMembership(row: Row, auth: TopicAuthority): boolean {
+    if (
+      row.creator_principal_id === auth.principalId ||
+      auth.allowedTopicIds?.includes(row.id) ||
+      auth.isOwner
+    )
+      return true;
+    if (
+      this.row(
+        "SELECT 1 FROM assistant_work_items WHERE topic_id=? AND topic_principal_id=? AND topic_authority_version=? AND topic_context_fingerprint=?",
+        row.id,
+        auth.principalId,
+        auth.authorityVersion,
+        auth.contextFingerprint,
+      )
+    )
+      return true;
+    return Boolean(
+      this.row(
+        `SELECT 1 FROM assistant_topic_group_grants g JOIN assistant_scope_principals origin ON origin.scope_id=? AND origin.principal_id=g.origin_principal_id AND origin.authority_version=g.origin_authority_version WHERE g.topic_id=? AND g.target_principal_id=? AND g.target_authority_version=? AND g.target_context_fingerprint=?`,
+        row.scope_id,
+        row.id,
+        auth.principalId,
+        auth.authorityVersion,
+        auth.contextFingerprint,
+      ),
+    );
+  }
+  /** Host must authenticate an actual same-group quoted original message, not a
+   * model-supplied key. Membership shares only Topic association, not other participants' evidence. */
+  grantTopicForGroupReference(sourceKey: string, targetAuth: TopicAuthority): TopicRecord | undefined {
+    return this.transaction(() => {
+      this.verify(targetAuth, targetAuth.scopeId);
+      const scope = this.getScope(targetAuth.scopeId);
+      if (scope?.chatType !== "group" || scope.platform !== "feishu") return;
+      const rows = this.rows(
+        `SELECT b.* FROM assistant_message_bindings b JOIN assistant_scope_principals p ON p.scope_id=b.scope_id AND p.principal_id=b.principal_id AND p.authority_version=b.authority_version WHERE b.scope_id=? AND b.source_key=? AND b.status='committed'`,
+        targetAuth.scopeId,
+        sourceKey,
+      );
+      const choices = new Map<string, Row>();
+      const principals = new Set<string>();
+      for (const r of rows) {
+        const itemId = r.item_id ?? (r.receipt_json ? JSON.parse(r.receipt_json)?.itemId : undefined);
+        const item = itemId
+          ? this.row("SELECT topic_id FROM assistant_work_items WHERE id=?", itemId)
+          : undefined;
+        choices.set(item?.topic_id ?? r.topic_id, r);
+        principals.add(r.principal_id);
+      }
+      if (choices.size !== 1 || principals.size !== 1) return;
+      const [topicId, origin] = [...choices.entries()][0]!;
+      const topic = this.row(
+        "SELECT * FROM assistant_topics WHERE id=? AND scope_id=?",
+        topicId,
+        targetAuth.scopeId,
+      );
+      if (!topic || topic.lifecycle !== "open") return;
+      if (origin.principal_id !== targetAuth.principalId)
+        this.run(
+          `INSERT INTO assistant_topic_group_grants(topic_id,source_key,origin_principal_id,origin_authority_version,target_principal_id,target_authority_version,target_context_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(topic_id,source_key,target_principal_id) DO UPDATE SET origin_authority_version=excluded.origin_authority_version,target_authority_version=excluded.target_authority_version,target_context_fingerprint=excluded.target_context_fingerprint`,
+          topicId,
+          sourceKey,
+          origin.principal_id,
+          origin.authority_version,
+          targetAuth.principalId,
+          targetAuth.authorityVersion,
+          targetAuth.contextFingerprint,
+          stamp(),
+        );
+      return this.getTopic(topicId, targetAuth);
+    });
+  }
   private topicRow(id: string, auth: TopicAuthority): Row {
     const row = this.row("SELECT * FROM assistant_topics WHERE id=?", id);
     assert(row, "话题不存在");
     this.verify(auth, row.scope_id);
-    assert(
-      row.creator_principal_id === auth.principalId || auth.allowedTopicIds?.includes(id) || auth.isOwner,
-      "无权限查看话题",
-    );
+    assert(this.hasTopicMembership(row, auth), "无权限查看话题");
     return row;
   }
   private mapTopic(row: Row, auth: TopicAuthority): TopicRecord {
@@ -573,10 +665,7 @@ export class MoriTopicStore {
   listTopics(scopeId: string, auth: TopicAuthority): TopicRecord[] {
     this.verify(auth, scopeId);
     return this.rows("SELECT * FROM assistant_topics WHERE scope_id=? ORDER BY updated_at DESC,id", scopeId)
-      .filter(
-        (r) =>
-          r.creator_principal_id === auth.principalId || auth.allowedTopicIds?.includes(r.id) || auth.isOwner,
-      )
+      .filter((r) => this.hasTopicMembership(r, auth))
       .map((r) => this.mapTopic(r, auth));
   }
   getTopic(id: string, auth: TopicAuthority): TopicRecord {
@@ -589,11 +678,7 @@ export class MoriTopicStore {
       threadId,
       auth.scopeId,
     );
-    if (
-      !r ||
-      !(r.creator_principal_id === auth.principalId || auth.allowedTopicIds?.includes(r.id) || auth.isOwner)
-    )
-      return undefined;
+    if (!r || !this.hasTopicMembership(r, auth)) return undefined;
     return this.mapTopic(r, auth);
   }
   /** An exact verified original message reference may identify one Topic. Ambiguous or
@@ -972,7 +1057,12 @@ export class MoriTopicStore {
       businessState: r.topic_business_state,
     };
   }
-  bindWorkItem(input: { topicId: string; itemId: string; auth: TopicAuthority }): TopicWorkItem {
+  bindWorkItem(input: {
+    topicId: string;
+    itemId: string;
+    auth: TopicAuthority;
+    createdInCurrentTransaction?: boolean;
+  }): TopicWorkItem {
     return this.transaction(() => {
       const { topicId, itemId, auth } = input;
       const t = this.topicRow(topicId, auth);
@@ -980,7 +1070,12 @@ export class MoriTopicStore {
       const r = this.row("SELECT * FROM assistant_work_items WHERE id=?", itemId);
       assert(r, "事项不存在");
       assert(!r.topic_id || r.topic_id === topicId, "事项已归属其他话题");
-      assert(auth.isOwner || t.creator_principal_id === auth.principalId, "无权绑定事项");
+      assert(
+        auth.isOwner ||
+          t.creator_principal_id === auth.principalId ||
+          (input.createdInCurrentTransaction && this.hasTopicMembership(t, auth)),
+        "无权绑定事项",
+      );
       assert(auth.isOwner || r.visibility_scope !== "owner_only", "无权绑定私人事项");
       if (!r.topic_id)
         this.run(
@@ -1529,6 +1624,183 @@ export class MoriTopicStore {
     assert(item?.topic_id, "原事项不存在");
     this.workRow(r.item_id, item.topic_id, auth);
     return this.mapReply(r);
+  }
+  private mapShare(r: Row): TopicShareGrant {
+    return {
+      id: r.id,
+      sourceTopicId: r.source_topic_id,
+      targetTopicId: r.target_topic_id,
+      itemId: r.item_id,
+      specRevision: r.spec_revision,
+      sourceAuthority: JSON.parse(r.source_authority_json),
+      targetAuthority: JSON.parse(r.target_authority_json),
+      sourceApprovalRef: r.source_approval_ref,
+      targetApprovalRef: r.target_approval_ref,
+      approvedSummary: r.approved_summary,
+      targetAddress: JSON.parse(r.target_address_json),
+      state: r.revoked_at ? "revoked" : r.state,
+      ...(r.receipt_json ? { receipt: JSON.parse(r.receipt_json) } : {}),
+    };
+  }
+  /** Both approval references must have been verified by the authenticated host.
+   * This is a material-limited projection, not a grant to the other scope's WorkItem/history. */
+  approveTopicShare(input: TopicShareApproval): TopicShareGrant {
+    return this.transaction(() => {
+      const a = input.sourceAuthority,
+        b = input.targetAuthority;
+      assert(a.scopeId !== b.scopeId, "跨范围分享必须使用不同授权范围");
+      assert(
+        input.actionKey &&
+          input.sourceApprovalRef &&
+          input.targetApprovalRef &&
+          input.sourceApprovalRef !== input.targetApprovalRef,
+        "缺少双范围明确批准",
+      );
+      assert(
+        input.approvedSummary.trim().length > 0 && input.approvedSummary.length <= 12000,
+        "批准分享的具体摘要为空或过长",
+      );
+      const item = this.workRow(input.itemId, input.sourceTopicId, a);
+      assert(
+        this.canReadWorkItemEvidence(item.id, input.sourceTopicId, a) &&
+          item.spec_revision === input.expectedSpecRevision,
+        "原事项权限或目标版本变化",
+      );
+      this.topicRow(input.targetTopicId, b);
+      const scope = this.getScope(b.scopeId);
+      assert(
+        scope &&
+          scope.platform === input.targetAddress.platform &&
+          scope.channelId === input.targetAddress.channelId &&
+          scope.chatId === input.targetAddress.chatId &&
+          scope.threadKey === input.targetAddress.threadKey &&
+          Boolean(input.targetAddress.replyToMessageId),
+        "分享回报地址必须是目标原授权请求",
+      );
+      const ph = canonicalHash(input);
+      const old = this.row(
+        "SELECT * FROM assistant_topic_share_grants WHERE source_scope_id=? AND action_key=?",
+        a.scopeId,
+        input.actionKey,
+      );
+      if (old) {
+        assert(old.payload_hash === ph && !old.revoked_at, "分享动作、批准材料或授权冲突");
+        return this.getTopicShare(old.id, a, b);
+      }
+      const id = key("share"),
+        now = stamp();
+      this.run(
+        `INSERT INTO assistant_topic_share_grants(id,source_scope_id,target_scope_id,source_topic_id,target_topic_id,item_id,spec_revision,action_key,payload_hash,source_authority_json,target_authority_json,source_approval_ref,target_approval_ref,approved_summary,target_address_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'approved',?,?)`,
+        id,
+        a.scopeId,
+        b.scopeId,
+        input.sourceTopicId,
+        input.targetTopicId,
+        item.id,
+        item.spec_revision,
+        input.actionKey,
+        ph,
+        JSON.stringify(a),
+        JSON.stringify(b),
+        input.sourceApprovalRef,
+        input.targetApprovalRef,
+        input.approvedSummary,
+        JSON.stringify(input.targetAddress),
+        now,
+        now,
+      );
+      return this.getTopicShare(id, a, b);
+    });
+  }
+  candidateTopicShare(id: string): TopicShareGrant | undefined {
+    const r = this.row("SELECT * FROM assistant_topic_share_grants WHERE id=?", id);
+    return r ? this.mapShare(r) : undefined;
+  }
+  getTopicShare(id: string, sourceAuth: TopicAuthority, targetAuth: TopicAuthority): TopicShareGrant {
+    const share = this.candidateTopicShare(id);
+    assert(share && share.state !== "revoked", "分享授权已撤回");
+    const same = (x: TopicAuthority, y: TopicAuthority) =>
+      x.scopeId === y.scopeId &&
+      x.principalId === y.principalId &&
+      x.authorityVersion === y.authorityVersion &&
+      x.contextFingerprint === y.contextFingerprint;
+    assert(
+      same(share.sourceAuthority, sourceAuth) && same(share.targetAuthority, targetAuth),
+      "分享双范围授权不匹配",
+    );
+    const item = this.getCurrentWorkItem(share.itemId, sourceAuth);
+    assert(
+      item &&
+        this.canReadWorkItemEvidence(item.id, item.topicId, sourceAuth) &&
+        item.specRevision === share.specRevision,
+      "原事项目标或分享授权已变化",
+    );
+    this.topicRow(share.targetTopicId, targetAuth);
+    return share;
+  }
+  listTopicSharedSummaries(
+    targetTopicId: string,
+    targetAuth: TopicAuthority,
+    verifyLive: (auth: TopicAuthority) => boolean,
+  ): Array<{ shareId: string; summary: string; state: TopicShareGrant["state"] }> {
+    this.topicRow(targetTopicId, targetAuth);
+    if (!verifyLive(targetAuth)) return [];
+    return this.rows(
+      "SELECT * FROM assistant_topic_share_grants WHERE target_topic_id=? AND target_scope_id=? AND revoked_at IS NULL",
+      targetTopicId,
+      targetAuth.scopeId,
+    ).flatMap((r) => {
+      try {
+        const x = this.mapShare(r);
+        if (!verifyLive(x.sourceAuthority)) return [];
+        const approved = this.getTopicShare(x.id, x.sourceAuthority, targetAuth);
+        return [{ shareId: approved.id, summary: approved.approvedSummary, state: approved.state }];
+      } catch {
+        return [];
+      }
+    });
+  }
+  revokeTopicShare(id: string, actor: TopicAuthority): void {
+    const g = this.candidateTopicShare(id);
+    assert(g, "分享不存在");
+    this.verify(actor, actor.scopeId);
+    assert(
+      [g.sourceAuthority, g.targetAuthority].some(
+        (a) =>
+          a.scopeId === actor.scopeId &&
+          a.principalId === actor.principalId &&
+          a.authorityVersion === actor.authorityVersion &&
+          a.contextFingerprint === actor.contextFingerprint,
+      ),
+      "无权撤回此分享",
+    );
+    this.run(
+      "UPDATE assistant_topic_share_grants SET revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE id=?",
+      stamp(),
+      stamp(),
+      id,
+    );
+  }
+  recordTopicShareDelivery(id: string, state: "sent" | "unknown", receipt: unknown): TopicShareGrant {
+    return this.transaction(() => {
+      const r = this.row("SELECT * FROM assistant_topic_share_grants WHERE id=?", id);
+      assert(r && receipt !== undefined && receipt !== null, "分享回执缺失");
+      if (r.state === "sent") {
+        assert(
+          state === "sent" && canonicalHash(JSON.parse(r.receipt_json)) === canonicalHash(receipt),
+          "分享终态回执冲突",
+        );
+        return this.mapShare(r);
+      }
+      this.run(
+        "UPDATE assistant_topic_share_grants SET state=?,receipt_json=?,updated_at=? WHERE id=?",
+        state,
+        JSON.stringify(receipt),
+        stamp(),
+        id,
+      );
+      return this.mapShare(this.row("SELECT * FROM assistant_topic_share_grants WHERE id=?", id)!);
+    });
   }
   registerExecution(input: {
     executionKey: string;
