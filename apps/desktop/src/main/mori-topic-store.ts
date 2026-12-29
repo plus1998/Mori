@@ -883,6 +883,46 @@ export class MoriTopicStore {
         ),
     );
   }
+  /** A program-confirmed live holder may renew its own exact token even after a
+   * long human approval wait. Expiry never transfers ownership or releases a lease. */
+  renewTurn(lease: TopicLease, now = Date.now(), ttlMs = 300_000): TopicLease | undefined {
+    return this.transaction(() => {
+      const r = this.row(
+        `SELECT l.*,t.scope_id,s.state FROM assistant_topic_leases l
+        JOIN assistant_topics t ON t.id=l.topic_id
+        JOIN assistant_topic_sessions s ON s.topic_id=l.topic_id AND s.generation=l.generation
+        WHERE l.topic_id=? AND l.token=?`,
+        lease.topicId,
+        lease.token,
+      );
+      if (
+        !r ||
+        r.state !== "current" ||
+        r.thread_id !== lease.threadId ||
+        r.generation !== lease.generation ||
+        r.owner !== lease.owner ||
+        r.principal_id !== lease.principalId ||
+        r.authority_version !== lease.authorityVersion ||
+        r.context_fingerprint !== lease.contextFingerprint ||
+        !this.row(
+          "SELECT 1 FROM assistant_scope_principals WHERE scope_id=? AND principal_id=? AND authority_version=?",
+          r.scope_id,
+          r.principal_id,
+          r.authority_version,
+        )
+      )
+        return;
+      const expiresAt = now + Math.max(1, ttlMs);
+      this.run(
+        "UPDATE assistant_topic_leases SET expires_at=? WHERE topic_id=? AND token=? AND generation=?",
+        expiresAt,
+        lease.topicId,
+        lease.token,
+        lease.generation,
+      );
+      return { ...lease, expiresAt };
+    });
+  }
   releaseTurn(lease: TopicLease): boolean {
     return (
       this.run(

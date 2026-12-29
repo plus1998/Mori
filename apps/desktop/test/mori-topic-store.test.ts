@@ -95,6 +95,9 @@ describe("persistent Topic catalog", () => {
     expect(s.acquireTurn(t2.id, auth, "t2", "other", 1)).toBeDefined();
     expect(s.validateLease(l, 2)).toBeTrue();
     expect(s.validateLease(l, 102)).toBeFalse();
+    const renewed = s.renewTurn(l, 105, 100)!;
+    expect(s.validateLease(renewed, 106)).toBeTrue();
+    expect(s.renewTurn({ ...l, owner: "foreign" }, 107)).toBeUndefined();
     expect(() => s.bindSession({ topicId: t.id, threadId: "new", auth })).toThrow();
     s.markSessionInterrupted(t.id, s1.generation, true);
     expect(s.bindSession({ topicId: t.id, threadId: "new", auth }).generation).toBe(2);
