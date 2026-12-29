@@ -31,11 +31,15 @@ export const BUILTIN_MASCOT_KEYS = [
 export type BuiltinMascotKey = (typeof BUILTIN_MASCOT_KEYS)[number];
 const BUILTIN_MASCOT_KEY_SET: ReadonlySet<string> = new Set(BUILTIN_MASCOT_KEYS);
 
-/** Work assistants store a small, local square thumbnail, never a path or the original file. */
+/** Custom assistant images store a small, local square thumbnail, never a path or the original file. */
 export const WORK_AVATAR_SIZE = 128;
 export const WORK_AVATAR_PREFIX = "data:image/png;base64,";
 export type WorkAvatarImage = `${typeof WORK_AVATAR_PREFIX}${string}`;
 export type AssistantPortrait = MoriAvatarSettings | BuiltinMascotKey | WorkAvatarImage;
+
+export function isCustomAvatarImage(value: unknown): value is WorkAvatarImage {
+  return typeof value === "string" && value.startsWith(WORK_AVATAR_PREFIX);
+}
 
 export function isBuiltinMascotKey(value: unknown): value is BuiltinMascotKey {
   return typeof value === "string" && BUILTIN_MASCOT_KEY_SET.has(value);

@@ -1,6 +1,7 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import path from "node:path";
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { assistantCustomizationGroups } from "../src/renderer/mori-assistant-customizations";
 import { moriOperatorUiKey, moriOperatorUiTranslations } from "../src/shared/mori-operator-ui-i18n";
 
@@ -20,6 +21,50 @@ const localized = (text:string, lang:"zh-CN"|"en-US") => moriOperatorUiTranslati
 
 export async function runCustomizationScenario(page: Page, root: string, threadId: string) {
   const sidebar = page.locator(".mori-codex-sidebar");
+  const picker=(dialog:Locator)=>dialog.locator(".mori-avatar-settings");
+  const forest=(dialog:Locator)=>picker(dialog).getByRole("tab",{name:"森系精灵",exact:true});
+  const ocean=(dialog:Locator)=>picker(dialog).getByRole("tab",{name:"海洋系列",exact:true});
+  const customAvatar=(dialog:Locator)=>picker(dialog).getByRole("tab",{name:"自定义（Pets）",exact:true});
+  const choice=(dialog:Locator,name:string)=>picker(dialog).getByRole("button",{name,exact:true});
+  const chosen=(dialog:Locator)=>picker(dialog).locator(".mori-avatar-options button[aria-pressed='true']");
+  async function uploadImage(dialog:Locator,color:string):Promise<string>{
+    await customAvatar(dialog).click();
+    const png=await page.evaluate(color=>{
+      const canvas=document.createElement("canvas");canvas.width=24;canvas.height=20;
+      const ctx=canvas.getContext("2d")!;ctx.fillStyle=color;ctx.fillRect(0,0,24,20);
+      ctx.fillStyle="#fff";ctx.fillRect(5,4,6,5);
+      return canvas.toDataURL("image/png").split(",")[1]!;
+    },color);
+    const upload=picker(dialog).locator(".mori-avatar-upload-option");
+    const chooser=page.waitForEvent("filechooser");
+    await upload.click();
+    await (await chooser).setFiles({name:"synthetic-avatar.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+    await expect(upload).toHaveAttribute("aria-pressed","true");
+    await expect(chosen(dialog)).toHaveCount(1);
+    const preview=upload.locator("img");
+    await expect(preview).toBeVisible();
+    expect(await preview.evaluate(e=>({width:(e as HTMLImageElement).naturalWidth,height:(e as HTMLImageElement).naturalHeight}))).toEqual({width:128,height:128});
+    const src=await preview.getAttribute("src");
+    expect(src).toMatch(/^data:image\/png;base64,/);
+    return src!;
+  }
+  async function assertSeries(dialog:Locator){
+    await expect(forest(dialog)).toBeVisible();
+    await expect(ocean(dialog)).toBeVisible();
+    await expect(customAvatar(dialog)).toBeVisible();
+    await forest(dialog).click();
+    await expect(picker(dialog).locator(".mori-avatar-options button")).toHaveCount(5);
+    await expect(picker(dialog).locator(".mori-avatar-options .mori-mascot-body")).toHaveCount(5);
+    await expect.poll(()=>picker(dialog).locator(".mori-avatar-options .mori-mascot-body").evaluateAll(nodes=>nodes.every(n=>(n as HTMLImageElement).naturalWidth>0))).toBe(true);
+    await ocean(dialog).click();
+    await expect(picker(dialog).locator(".mori-avatar-options button")).toHaveCount(5);
+    await expect(picker(dialog).locator(".mori-avatar-options .mori-mascot-body")).toHaveCount(5);
+    await expect.poll(()=>picker(dialog).locator(".mori-avatar-options .mori-mascot-body").evaluateAll(nodes=>nodes.every(n=>(n as HTMLImageElement).naturalWidth>0))).toBe(true);
+    await customAvatar(dialog).click();
+    await expect(choice(dialog,"隔离桌宠")).toBeVisible();
+    await expect(picker(dialog).getByRole("button",{name:"导入宠物",exact:true})).toBeVisible();
+  }
+
   if (!await sidebar.isVisible()) await page.getByRole("button", { name: "打开工作区卡片" }).click();
   const custom = sidebar.getByRole("tab", { name: "自定义", exact: true });
   const tabs=sidebar.getByRole("tab");
@@ -182,10 +227,43 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
 
   // Role save and reopen; never modify execution route.
   dialog = await open("角色与指令");
+  // Editing the personal assistant uses the same three series and exclusive draft value.
+  await assertSeries(dialog);
+  await choice(dialog,"隔离桌宠").click();
+  await expect(chosen(dialog)).toHaveCount(1);
+  await expect(picker(dialog).locator(".mori-avatar-editor")).toBeVisible();
+  await page.screenshot({path:path.join(root,"avatar-personal-pets.png")});
+  // Personal images remain subject to the existing work-only upload rule.
+  await expect(picker(dialog).locator(".mori-avatar-upload-option")).toHaveCount(0);
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>{
+    const value=(await snap()).settings.avatar;
+    return typeof value==="object"&&value?.petKey?.startsWith("mori:");
+  }).toBe(true);
+  const originalPet=(await snap()).settings.avatar;
+  await close(dialog);
+  await expect(sidebar.locator(".mori-sidebar-hero-avatar .mori-pet-sprite canvas")).toBeVisible();
+  await expect(sidebar.locator(".mori-sidebar-hero-avatar .mori-mascot")).toHaveCount(0);
+  await page.screenshot({path:path.join(root,"avatar-personal-pet-saved.png")});
+  dialog=await open("角色与指令");
+  await expect(customAvatar(dialog)).toHaveAttribute("aria-selected","true");
+  await expect(choice(dialog,"隔离桌宠")).toHaveAttribute("aria-pressed","true");
+  await ocean(dialog).click();
+  await choice(dialog,"海星小星").click();
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await dialog.getByRole("button",{name:"放弃更改",exact:true}).click();
+  expect((await snap()).settings.avatar).toEqual(originalPet);
+  dialog=await open("角色与指令");
+  await forest(dialog).click();
+  await choice(dialog,"小伞蘑菇").click();
+  await customAvatar(dialog).click();
+  await expect(chosen(dialog)).toHaveCount(0);
+  await forest(dialog).click();
+  await expect(choice(dialog,"小伞蘑菇")).toHaveAttribute("aria-pressed","true");
+  await page.screenshot({path:path.join(root,"avatar-personal-forest.png")});
   const instruction = dialog.locator("textarea");
   const nameField=dialog.locator("input[maxlength='60']").first();
   await nameField.fill("隔离助理新名称");
-  await dialog.getByRole("button",{name:"Shroom",exact:true}).click();
   await instruction.fill("仅合成测试：回复清楚。");
   await dialog.getByRole("button", { name: "保存设置", exact: true }).click();
   await expect.poll(async () => (await snap()).settings.instructions).toBe("仅合成测试：回复清楚。");
@@ -290,22 +368,73 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await expect(page.locator("html")).toHaveAttribute("lang","zh-CN");
   await nav.getByRole("button",{name:"返回",exact:true}).click();
   await custom.click();
-  // Both avatar switchers expose the same actual creation flow.
+  // Both avatar switchers expose the same actual avatar-first creation flow.
+  const registryBefore=await page.evaluate(()=>window.eco!.moriAssistantsList());
   await page.locator(".mori-header-switcher").getByRole("button",{name:"新建工作助理",exact:true}).click();
   const create=page.locator("dialog.work-create[open]");
   await expect(create).toBeVisible();
+  await expect(create.getByText("第 1 步 · 选择形象",{exact:true})).toBeVisible();
+  await expect(create.getByRole("textbox",{name:"昵称",exact:true})).toHaveCount(0);
+  await expect(create.getByRole("button",{name:"下一步",exact:true})).toBeDisabled();
+  await expect(picker(create).locator(".mori-avatar-options button")).toHaveCount(5);
+  await page.screenshot({path:path.join(root,"avatar-create-first-step.png")});
+  await choice(create,"小芽").click();
+  await expect(chosen(create)).toHaveCount(1);
+  await forest(create).focus();await forest(create).press("ArrowRight");
+  await expect(ocean(create)).toHaveAttribute("aria-selected","true");
+  await expect(chosen(create)).toHaveCount(0);
+  await choice(create,"小鲸胖胖").click();
+  await expect(chosen(create)).toHaveCount(1);
+  await page.screenshot({path:path.join(root,"avatar-create-ocean.png")});
+  await assertSeries(create);
+  await choice(create,"隔离桌宠").click();
+  await expect(picker(create).locator(".mori-avatar-editor")).toBeVisible();
+  // Reject an unsupported synthetic file without changing the previously selected pet.
+  const invalidChooser=page.waitForEvent("filechooser");
+  await choice(create,"上传自定义图片").click();
+  await (await invalidChooser).setFiles({name:"not-an-image.txt",mimeType:"text/plain",buffer:Buffer.from("not a photo")});
+  await expect(picker(create).getByRole("alert")).toContainText("请选择不超过 5 MB");
+  await expect(choice(create,"隔离桌宠")).toHaveAttribute("aria-pressed","true");
+  const uploaded=await uploadImage(create,"#b45309");
+  await expect(picker(create).locator(".mori-avatar-editor")).toHaveCount(0);
+  await ocean(create).click();
+  await expect(chosen(create)).toHaveCount(0);
+  await customAvatar(create).click();
+  await expect(choice(create,"更换自定义图片")).toHaveAttribute("aria-pressed","true");
+  await create.getByRole("button",{name:"下一步",exact:true}).click();
+  await expect(create.getByText("第 2 步 · 填写信息",{exact:true})).toBeVisible();
+  await create.getByRole("textbox",{name:"昵称",exact:true}).fill("不应创建的取消样本");
+  await expect(create.locator(".work-create-selected-avatar img")).toHaveAttribute("src",uploaded);
+  await create.getByRole("button",{name:"上一步",exact:true}).click();
+  await expect(customAvatar(create)).toHaveAttribute("aria-selected","true");
+  await expect(choice(create,"更换自定义图片").locator("img")).toHaveAttribute("src",uploaded);
   await create.getByRole("button",{name:"取消",exact:true}).click();
   await expect(create).toHaveCount(0);
+  expect((await page.evaluate(()=>window.eco!.moriAssistantsList())).map(a=>a.id)).toEqual(registryBefore.map(a=>a.id));
   await page.getByRole("button",{name:"收起工作区卡片"}).click();
   const dockAdd=page.locator(".mori-assistant-dock").getByRole("button",{name:"新建工作助理",exact:true});
   await expect(dockAdd).toBeVisible();
   await expect(sidebar).not.toBeVisible();
   await page.screenshot({path:path.join(root,"customization-add-assistant-dock.png")});
   await dockAdd.focus();await dockAdd.press("Enter");
+  await expect(create.getByRole("button",{name:"下一步",exact:true})).toBeDisabled();
+  await ocean(create).click();await choice(create,"小鲸胖胖").click();
+  await create.getByRole("button",{name:"下一步",exact:true}).click();
+  await expect(create.getByRole("textbox",{name:"昵称",exact:true})).toBeFocused();
   await create.getByRole("textbox",{name:"昵称",exact:true}).fill("隔离新工作助理");
   await create.getByRole("textbox",{name:"角色",exact:true}).fill("样本研究员");
-  await create.getByRole("button",{name:/创建|新建/}).last().click();
-  await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsList()).then(list=>list.some(a=>a.name==="隔离新工作助理"))).toBe(true);
+  await create.getByRole("textbox",{name:"主要职责",exact:true}).fill("隔离创建测试");
+  await create.getByRole("button",{name:"上一步",exact:true}).click();
+  await expect(choice(create,"小鲸胖胖")).toHaveAttribute("aria-pressed","true");
+  await forest(create).click();await choice(create,"小芽").click();
+  await ocean(create).click();await choice(create,"小鲸胖胖").click();
+  await create.getByRole("button",{name:"下一步",exact:true}).click();
+  await expect(create.getByRole("textbox",{name:"昵称",exact:true})).toHaveValue("隔离新工作助理");
+  await expect(create.getByRole("textbox",{name:"角色",exact:true})).toHaveValue("样本研究员");
+  await expect(create.getByRole("textbox",{name:"主要职责",exact:true})).toHaveValue("隔离创建测试");
+  await page.screenshot({path:path.join(root,"avatar-create-second-step.png")});
+  await create.getByRole("button",{name:"创建并配置",exact:true}).click();
+  await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsList()).then(list=>list.find(a=>a.name==="隔离新工作助理")?.avatar)).toBe("builtin:whale");
   await expect(page.locator("dialog.mori-customization-dialog[open]")).toBeVisible({timeout:15000});
   const setupDialog=page.locator("dialog.mori-customization-dialog[open]");
   await expect(setupDialog).toHaveAccessibleName("快速引导");
@@ -337,6 +466,42 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   }
   const workId=await page.evaluate(()=>window.eco!.moriAssistantsActiveGet());
   const workSettings=()=>page.evaluate(async id=>(await window.eco!.moriAssistantSnapshot(undefined,false,id)).settings,workId);
+  // The same picker edits the created assistant; save an image, discard a
+  // replacement, then save a builtin and verify only one live source is rendered.
+  dialog=await open("角色与指令");
+  await expect(ocean(dialog)).toHaveAttribute("aria-selected","true");
+  await expect(choice(dialog,"小鲸胖胖")).toHaveAttribute("aria-pressed","true");
+  await forest(dialog).click();await choice(dialog,"栗子团子").click();
+  await customAvatar(dialog).click();
+  const workImage=await uploadImage(dialog,"#7c3aed");
+  await expect(chosen(dialog)).toHaveCount(1);
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await workSettings()).avatar).toBe(workImage);
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(sidebar.locator(".mori-sidebar-hero-avatar .work-portrait")).toHaveAttribute("src",workImage);
+  await expect(sidebar.locator(".mori-sidebar-hero-avatar .mori-mascot")).toHaveCount(0);
+  await page.screenshot({path:path.join(root,"avatar-work-custom-saved.png")});
+  dialog=await open("角色与指令");
+  await expect(choice(dialog,"更换自定义图片")).toHaveAttribute("aria-pressed","true");
+  await forest(dialog).click();await choice(dialog,"竹笋胖胖").click();
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await dialog.getByRole("button",{name:"放弃更改",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await workSettings()).avatar).toBe(workImage);
+  dialog=await open("角色与指令");
+  await ocean(dialog).click();await choice(dialog,"水母小游").click();
+  await customAvatar(dialog).click();
+  await expect(chosen(dialog)).toHaveCount(0);
+  await ocean(dialog).click();
+  await expect(choice(dialog,"水母小游")).toHaveAttribute("aria-pressed","true");
+  await page.screenshot({path:path.join(root,"avatar-work-ocean-edit.png")});
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await workSettings()).avatar).toBe("builtin:jelly");
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(sidebar.locator(".mori-sidebar-hero-avatar .mori-mascot-body")).toHaveAttribute("src",/jelly-body/);
+  await expect(sidebar.locator(".mori-sidebar-hero-avatar .work-portrait")).toHaveCount(0);
   dialog=await open("任务规则");
   const rules=()=>page.evaluate(async id=>(await window.eco!.moriOperatorSnapshot(id)).workRules,workId);
   const beforeRules=await rules();
@@ -383,12 +548,30 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe("personal");
   expect((await snap()).currentThreadId).toBe(threadId);
   await expectActivityDefault();
+  await page.locator(".mori-header-switcher").getByRole("button",{name:"新建工作助理",exact:true}).click();
+  const customCreatedImage=await uploadImage(create,"#2563eb");
+  await create.getByRole("button",{name:"下一步",exact:true}).click();
+  await expect(create.locator(".work-create-selected-avatar img")).toHaveAttribute("src",customCreatedImage);
+  await create.getByRole("textbox",{name:"昵称",exact:true}).fill("隔离自定义图片助理");
+  await create.getByRole("textbox",{name:"角色",exact:true}).fill("样本审阅员");
+  await create.getByRole("button",{name:"创建并配置",exact:true}).click();
+  await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsList()).then(list=>list.find(a=>a.name==="隔离自定义图片助理")?.avatar)).toBe(customCreatedImage);
+  await expect(setupDialog).toBeVisible({timeout:15000});
+  await setupDialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await setupDialog.getByRole("button",{name:"放弃更改",exact:true}).click();
+  await expect(setupDialog).toHaveCount(0);
+  await expect(sidebar.locator(".mori-sidebar-hero-avatar .work-portrait")).toHaveAttribute("src",customCreatedImage);
+  await page.screenshot({path:path.join(root,"avatar-custom-created.png")});
+  await page.locator(".mori-header-switcher").getByRole("button",{name:"切换到 隔离助理新名称",exact:true}).click();
+  await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe("personal");
+  await expectActivityDefault();
+  expect((await snap()).settings.avatar).toBe("builtin:shroom");
   await page.screenshot({path:path.join(root,"activity-return-personal.png")});
   await fs.writeFile(path.join(root, "customization-reconciliation.json"), JSON.stringify({
     personalEntries:17,workEntries:17,personalDialogsOpened:17,workDialogsOpened:17,
     personalGeometry,workGeometry,englishGeometry,configuredGeometry,allLabelsLocalized:true,
     threeTabsOnly:true,personalDefaultActivity:true,primaryFeedAndComposerUnchanged:true,workFeedUnchanged:true,switchBackDefaultsActivity:true,workEventRulesSavedAndRestored:true,
-    avatarAndIdentitySaved:true,workspaceRemoteAndProjectScopeSaved:true,computerPermissionSaved:true,backgroundSavedAndRestored:true,workCollaborationSaved:true,globalAssistantPageAbsent:true,creationAndSwitch:true,creationFromCollapsedDock:true,personalRemovalDisabled:true,removeCurrentOnlyCancelled:true,
+    avatarAndIdentitySaved:true,avatarFirstCreation:true,backPreservesIdentityDraft:true,cancelRestoresOriginalRegistry:true,threeOriginalAvatarCollections:true,actualImportedPetSelected:true,customImageAndBuiltinMutuallyExclusive:true,personalPetSavedAndDiscardPreserved:true,personalUploadExistingRestrictionRetained:true,workCustomAvatarSavedAndReverted:true,customImageCreationPersisted:true,customImageSha256:createHash("sha256").update(customCreatedImage).digest("hex"),workspaceRemoteAndProjectScopeSaved:true,computerPermissionSaved:true,backgroundSavedAndRestored:true,workCollaborationSaved:true,globalAssistantPageAbsent:true,creationAndSwitch:true,creationFromCollapsedDock:true,personalRemovalDisabled:true,removeCurrentOnlyCancelled:true,
     assistantId: final.assistantId,
     sameThread: final.currentThreadId === original.currentThreadId,
     routeUnchanged: true, feishuSavedDisabled: true,

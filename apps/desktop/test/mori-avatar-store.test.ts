@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import type { MoriAvatarSettings } from "../src/shared/mori-avatar";
+import type { AssistantPortrait, MoriAvatarSettings } from "../src/shared/mori-avatar";
 import { getMoriAvatarSnapshot, subscribeMoriAvatar } from "../src/renderer/mori-avatar-store";
 
 test("navigation avatars share a subscription and refresh independently of the chat panel", async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const avatar: MoriAvatarSettings = { petKey: "codex:doro", animation: "idle", frame: 0, zoom: 1.3 };
-  let saved: MoriAvatarSettings | null = avatar;
+  let saved: AssistantPortrait | null = avatar;
   let changed: (() => void) | undefined;
   let reads = 0, connections = 0, disconnected = 0, updates = 0;
   let release: (() => void) | undefined;
@@ -51,8 +51,19 @@ test("navigation avatars share a subscription and refresh independently of the c
     changed?.();
     release?.();
     await settle();
-    expect(getMoriAvatarSnapshot().avatar?.zoom).toBe(1.6);
+    expect(getMoriAvatarSnapshot().avatar).toMatchObject({zoom:1.6});
     expect(reads).toBe(4);
+
+    // The navigation store must forward the single persisted image instead of
+    // dropping it or reverting to a mascot. Validate the real thumbnail in the Electron test.
+    saved = "data:image/png;base64,c3ludGhldGlj";
+    changed?.();
+    await settle();
+    expect(getMoriAvatarSnapshot().avatar).toBe(saved);
+    saved = "builtin:whale";
+    changed?.();
+    await settle();
+    expect(getMoriAvatarSnapshot().avatar).toBe(saved);
 
     saved = null;
     for (const focus of focusListeners) focus();

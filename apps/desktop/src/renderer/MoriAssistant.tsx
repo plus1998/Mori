@@ -110,7 +110,7 @@ import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { shortcutMatches, useKeyboardShortcuts } from "./keyboard-shortcuts";
 import { LazyActivityLogView, LazyOpenAIAccountsPanel } from "./lazy-app-panels";
-import { builtinMascotAvatar, petAvatar, defaultBuiltinMascotForAssistant } from "../shared/mori-avatar";
+import { defaultBuiltinMascotForAssistant } from "../shared/mori-avatar";
 import { MoriAssistantAvatar, MoriAvatar } from "./MoriAvatar";
 import {
   MoriAssistantDock,
@@ -121,7 +121,6 @@ import {
   type MoriSidebarTab,
 } from "./MoriAssistantDock";
 import type { MoriIconMood } from "./MoriIcon";
-import { WorkAvatarSettings } from "./WorkAvatarSettings";
 import { MoriAvatarSettings } from "./MoriAvatarSettings";
 import { type FeishuSettingsHandle, MoriOperatorFeishuSettings } from "./MoriOperatorFeishuSettings";
 import { MoriTopicHistoryDialog } from "./MoriTopicHistoryDialog";
@@ -989,12 +988,11 @@ function MoriAssistantSettingsPanel({
               {tab === "instructions" ? (
                 <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.nameAndInstructions")}>
                     <div className="mori-customization-role-fields">
-                      <MoriAvatarSettings value={builtinMascotAvatar(settings.avatar) ?? petAvatar(settings.avatar)}
+                      <MoriAvatarSettings value={settings.avatar}
                         defaultMascot={defaultBuiltinMascotForAssistant(isPersonal?"personal":"work")}
-                        customImageSelected={!!settings.avatar&&!builtinMascotAvatar(settings.avatar)&&!petAvatar(settings.avatar)}
+                        allowCustomImage={!isPersonal}
+                        disabled={locked} onBusyChange={setAvatarBusy}
                         onChange={value=>patch("avatar",value)}/>
-                      {!isPersonal?<WorkAvatarSettings name={settings.name} value={settings.avatar} disabled={locked}
-                        onBusyChange={setAvatarBusy} onChange={value=>patch("avatar",value)}/>:null}
                       <div className="mori-settings-grid">
                         <label>
                           {t("moriUi.moriAssistant.name")}
@@ -3022,7 +3020,7 @@ export function MoriAssistantPanel({
                 {!isPersonalAssistant
                   ? <WorkPortrait name={snapshot?.settings.name ?? activeAssistantProfile?.name ?? ""} avatar={snapshot?.settings.avatar} size={22} />
                   : <MoriAvatar
-                  avatar={petAvatar(snapshot?.settings.avatar)}
+                  avatar={snapshot?.settings.avatar ?? defaultBuiltinMascotForAssistant("personal")}
                   size={22}
                   animated
                   mood={

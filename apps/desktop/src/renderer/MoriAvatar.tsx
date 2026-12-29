@@ -2,9 +2,10 @@ import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react
 import { useTranslation } from "react-i18next";
 import {
   isBuiltinMascotKey,
+  isCustomAvatarImage,
+  defaultBuiltinMascotForAssistant,
   moriAvatarCrop,
-  type BuiltinMascotKey,
-  type MoriAvatarSettings,
+  type AssistantPortrait,
 } from "../shared/mori-avatar";
 import { MORI_PET_CELL_HEIGHT, MORI_PET_CELL_WIDTH } from "../shared/mori-pet";
 import { MoriIcon, type MoriIconMood } from "./MoriIcon";
@@ -25,7 +26,7 @@ export function MoriAssistantAvatar({ size }: { size: number }) {
       <MoriIcon size={size} />
     </span>
   );
-  return <MoriAvatar avatar={avatar} size={size} />;
+  return <MoriAvatar avatar={avatar ?? defaultBuiltinMascotForAssistant("personal")} size={size} />;
 }
 
 function loadAtlas(key: string) {
@@ -59,7 +60,7 @@ export function MoriAvatar({
   fallback,
 }: {
   fallback?: ReactNode;
-  avatar?: MoriAvatarSettings | BuiltinMascotKey | null | undefined;
+  avatar?: AssistantPortrait | null | undefined;
   size?: number;
   mood?: MoriIconMood;
   animated?: boolean;
@@ -67,6 +68,7 @@ export function MoriAvatar({
 }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<{ key: string; image?: string; error?: string }>();
+  const [failedImage,setFailedImage]=useState<string>();
   const petSettings = avatar && typeof avatar === "object" ? avatar : null;
   const petKey = petSettings?.petKey;
   const animation = petSettings?.animation ?? "idle";
@@ -102,6 +104,13 @@ export function MoriAvatar({
         gazeTracking={gazeTracking}
       />
     );
+  }
+  if (isCustomAvatarImage(avatar)) {
+    if (failedImage === avatar && fallback) return fallback;
+    return <span className="mori-avatar" style={{width:size,height:size}} role="img" aria-label={t("moriUi.moriAssistant.assistantAvatar")}>
+      {failedImage === avatar ? <MoriIcon size={size} mood={mood}/> :
+        <img src={avatar} alt="" onError={()=>setFailedImage(avatar)}/>}
+    </span>;
   }
   if (!avatar) {
     return gazeTracking ? (

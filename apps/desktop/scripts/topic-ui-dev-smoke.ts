@@ -19,6 +19,7 @@ import { _electron as electron, expect } from "@playwright/test";
 import { MoriAssistantStore } from "../src/main/mori-assistant-store";
 import { ConversationStore } from "../src/main/conversation-store";
 import { OperatorStore } from "../src/main/operator-store";
+import { MoriPets } from "../src/main/mori-pets";
 import type { TopicAuthority } from "../src/shared/mori-topic";
 
 if (process.platform !== "darwin") throw new Error("This smoke test requires the macOS dev desktop.");
@@ -245,6 +246,15 @@ async function seedCards() {
   return { selected, target, source, subscription, sqlite,pendingReview,oldActive,legacy };
 }
 const cards = nativeRounds ? undefined : await seedCards();
+if(process.argv.includes("--customization")){
+  // Import the real existing repository atlas through the real pet store, in this
+  // disposable profile only. Never discover/read the user's own pet catalogue.
+  const source=path.join(root,"avatar-pet-fixture");
+  await fs.mkdir(source,{recursive:true});
+  await fs.copyFile(path.join(desktop,"src/renderer/assets/mori-pet/spritesheet.png"),path.join(source,"spritesheet.png"));
+  await fs.writeFile(path.join(source,"pet.json"),JSON.stringify({displayName:"隔离桌宠",spriteVersionNumber:2,spritesheetPath:"spritesheet.png"}));
+  await new MoriPets(profile).import(source);
+}
 const groupFixture=workGroupMode?await seedWorkGroupFixture(profile,home):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
 if (nativeRounds) {
@@ -428,10 +438,22 @@ try {
     await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);
     await expect(reopened.locator(".mori-messages")).toBeVisible();
     expect((await reopened.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).currentThreadId).toBe(threadId);
+    const persistedAvatars=await reopened.evaluate(async ()=>{
+      const list=await window.eco!.moriAssistantsList();
+      const work=list.find(a=>a.name==="隔离新工作助理"),image=list.find(a=>a.name==="隔离自定义图片助理");
+      return {personal:(await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).settings.avatar,
+        work:work?.avatar,image:image?.avatar};
+    });
+    expect(persistedAvatars.personal).toBe("builtin:shroom");
+    expect(persistedAvatars.work).toBe("builtin:jelly");
+    expect(typeof persistedAvatars.image==="string"&&persistedAvatars.image.startsWith("data:image/png;base64,")).toBe(true);
+    await expect(sidebar.locator(".mori-sidebar-hero-avatar .mori-mascot-body")).toHaveAttribute("src",/shroom-body/);
     await reopened.screenshot({path:path.join(root,"activity-after-restart.png")});
     const reportPath=path.join(root,"customization-reconciliation.json");
     const report=JSON.parse(await fs.readFile(reportPath,"utf8"));
-    await fs.writeFile(reportPath,JSON.stringify({...report,restartDefaultActivity:true},null,2));
+    const persistedImageSha256=createHash("sha256").update(persistedAvatars.image as string).digest("hex");
+    expect(persistedImageSha256).toBe(report.customImageSha256);
+    await fs.writeFile(reportPath,JSON.stringify({...report,restartDefaultActivity:true,avatarPersistenceAfterRestart:{personal:persistedAvatars.personal,work:persistedAvatars.work,customImageSha256:persistedImageSha256}},null,2));
     out("PASS real Electron restart defaults to Activity and preserves the original conversation.");
   } else if(dockOverlap){
     await page.evaluate(()=>localStorage.setItem("eco.app-theme","light"));

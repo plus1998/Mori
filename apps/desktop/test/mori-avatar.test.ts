@@ -11,11 +11,14 @@ import {
   builtinMascotAvatar,
   defaultBuiltinMascotForAssistant,
   isBuiltinMascotKey,
+  isCustomAvatarImage,
+  petAvatar,
   moriAvatarCrop,
   pickNextBuiltinMascot,
   type MoriAvatarSettings,
 } from "../src/shared/mori-avatar";
 import { computeNormalizedGaze, computePetGazeDirection } from "../src/renderer/MoriMascot";
+import { encodeRgbaToPng } from "../scripts/png-rgba.mjs";
 
 const avatar: MoriAvatarSettings = { petKey: "codex:doro", animation: "idle", frame: 0, zoom: 1.3 };
 
@@ -135,4 +138,35 @@ test("gaze helpers track pointer direction and reset cleanly when absent", () =>
   expect(computePetGazeDirection({ x: 100, y: 100 }, { x: 100, y: 200 })).toBe(4); // South
   expect(computePetGazeDirection({ x: 100, y: 100 }, { x: 0, y: 100 })).toBe(8);   // West
   expect(computePetGazeDirection({ x: 100, y: 100 }, { x: 100, y: 0 })).toBe(12);  // North
+});
+
+test("one persisted avatar replaces every previous visual source without changing the independent floating pet", async () => {
+  const width=128,height=128;
+  const data=new Uint8Array(width*height*4).fill(255);
+  const png=encodeRgbaToPng({width,height,data});
+  const image="data:image/png;base64,"+Buffer.from(png).toString("base64");
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),"mori-avatar-exclusive-"));
+  try{
+    const store=new MoriAssistantStore(path.join(dir,"assistant.json"));
+    const reload=async()=>{const restored=new MoriAssistantStore(store.filePath);await restored.load();return restored.state.settings;};
+    store.state.settings=parseAssistantSettings({avatar:"builtin:whale",petKey:"codex:clawd"});
+    await store.save();
+    store.state.settings=parseAssistantSettings({...await reload(),avatar:image});
+    await store.save();
+    const custom=await reload();
+    expect(custom.avatar).toBe(image);
+    expect(isCustomAvatarImage(custom.avatar)).toBe(true);
+    expect(builtinMascotAvatar(custom.avatar)).toBeNull();
+    expect(petAvatar(custom.avatar)).toBeNull();
+    expect(custom.petKey).toBe("codex:clawd");
+    store.state.settings=parseAssistantSettings({...custom,avatar});
+    await store.save();
+    expect((await reload()).avatar).toEqual(avatar);
+    store.state.settings=parseAssistantSettings({...await reload(),avatar:"builtin:jelly"});
+    await store.save();
+    const builtin=await reload();
+    expect(builtin.avatar).toBe("builtin:jelly");
+    expect(isCustomAvatarImage(builtin.avatar)).toBe(false);
+    expect(builtin.petKey).toBe("codex:clawd");
+  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });

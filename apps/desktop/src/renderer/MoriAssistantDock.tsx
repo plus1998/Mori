@@ -95,7 +95,7 @@ function GazePetOrImage({
   }, [petKey]);
 
   useEffect(() => {
-    if (!gazeTracking || petAsset?.version !== 2) {
+    if (!gazeTracking || !petAsset || petAsset.key !== petKey || petAsset.version !== 2) {
       setDirection(null);
       return;
     }
@@ -116,7 +116,7 @@ function GazePetOrImage({
     });
   }, [gazeTracking, petAsset?.version]);
 
-  if (petAsset && petAsset.version === 2 && gazeTracking) {
+  if (petAsset?.key === petKey && petAsset?.version === 2 && gazeTracking) {
     return (
       <span ref={ref} className="mori-gaze-pet" style={{ width: size, height: size }}>
         <MoriPetSprite pet={petAsset} animation="idle" direction={direction} size={size} />
