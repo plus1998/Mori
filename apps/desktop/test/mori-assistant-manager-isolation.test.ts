@@ -1003,7 +1003,12 @@ test("一次巡检按事项执行，同群不同平台话题隔离，每个原�
       operator.store.topics.bindSession({topicId:t.id,threadId:thread,auth:origin.auth});
       const item=operator.store.createTopicWorkItem({topicId:t.id,title,objective:"核实实际状态",auth:origin.auth,
         sourceKey:origin.receipt.key,actionKey:"item",reply:{requestRef:origin.receipt.key,address:origin.address}});
-      if(secondary)operator.store.topics.subscribeReply({topicId:t.id,itemId:item.id,requestRef:secondary.receipt.key,address:secondary.address,auth:secondary.auth});
+      if(secondary){
+        // Stable primary is the earliest actual subscription; avoid an artificial
+        // same-ms test collision where SQLite sorts random IDs for exact ties.
+        await new Promise(r=>setTimeout(r,3));
+        operator.store.topics.subscribeReply({topicId:t.id,itemId:item.id,requestRef:secondary.receipt.key,address:secondary.address,auth:secondary.auth});
+      }
       operator.store.topics.updateWorkFollowUp({topicId:t.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,
         nextFollowUpAt:due,sourceKey:origin.receipt.key,actionKey:"initial-schedule",auth:origin.auth});
       return {item,topic:t,thread,auth:origin.auth};
