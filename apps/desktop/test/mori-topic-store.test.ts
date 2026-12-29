@@ -1,0 +1,92 @@
+import { describe, expect, test } from "bun:test";
+import { DatabaseSync } from "node:sqlite";
+import { OperatorStore } from "../src/main/operator-store";
+import type { TopicAuthority, TopicScopeInput } from "../src/shared/mori-topic";
+
+function fixture(db = new DatabaseSync(":memory:")) {
+  const o = new OperatorStore(db, { isAvailable: () => false, encrypt: () => { throw new Error("test"); }, decrypt: () => { throw new Error("test"); } });
+  const s=o.topics;
+  function scope(input:Partial<TopicScopeInput>={}){
+    const params:TopicScopeInput={platform:"feishu",channelId:"bot-a",chatId:"chat-a",threadKey:"root-a",tenantKey:"tenant",chatType:"group",principalId:"alice",authorityVersion:"v1",...input};
+    const sc=s.resolveScope(params);
+    const auth:TopicAuthority={scopeId:sc.id,principalId:params.principalId,authorityVersion:params.authorityVersion,contextFingerprint:"fingerprint:"+params.principalId};
+    return {sc,auth};
+  }
+  return {o,s,scope,db};
+}
+
+describe("persistent Topic catalog",()=>{
+  test("three concurrent items, independent topic turns, multi-action retry and update CAS",()=>{
+    const {o,s,scope}=fixture(); const {sc,auth}=scope();
+    const t=s.createTopic({scopeId:sc.id,title:"AI Coding update",auth});
+    const t2=s.createTopic({scopeId:sc.id,title:"Another topic",auth});
+    const items=["Codex","Claude","Pi"].map((title,i)=>o.createTopicWorkItem({topicId:t.id,title,objective:"Check recent changes",auth,sourceKey:"first",actionKey:"create-"+i}));
+    expect(s.catalog(sc.id,auth).find(e=>e.topic.id===t.id)?.items).toHaveLength(3);
+    expect(o.createTopicWorkItem({topicId:t.id,title:"Codex",objective:"Check recent changes",auth,sourceKey:"first",actionKey:"create-0"}).id).toBe(items[0]!.id);
+    expect(()=>o.createTopicWorkItem({topicId:t.id,title:"Changed",objective:"Check recent changes",auth,sourceKey:"first",actionKey:"create-0"})).toThrow();
+    const s1=s.bindSession({topicId:t.id,threadId:"t1",auth});s.bindSession({topicId:t2.id,threadId:"t2",auth});
+    const l=s.acquireTurn(t.id,auth,"t1","main",1,100)!; expect(s.acquireTurn(t.id,auth,"t1","other",500)).toBeUndefined();
+    expect(s.acquireTurn(t2.id,auth,"t2","other",1)).toBeDefined();
+    expect(s.validateLease(l,2)).toBeTrue(); expect(s.validateLease(l,102)).toBeFalse();
+    expect(()=>s.bindSession({topicId:t.id,threadId:"new",auth})).toThrow();
+    s.markSessionInterrupted(t.id,s1.generation,true);
+    expect(s.bindSession({topicId:t.id,threadId:"new",auth}).generation).toBe(2);
+    const command={itemId:items[0]!.id,topicId:t.id,expectedSpecRevision:1,objective:"Check update and whether Codex CLI supports Dot",auth,sourceKey:"follow-up",actionKey:"revise"};
+    expect(s.mutateWorkItem(command).specRevision).toBe(2);
+    expect(s.mutateWorkItem(command).specRevision).toBe(2);
+    expect(()=>s.mutateWorkItem({...command,actionKey:"stale"})).toThrow();
+    expect(s.listWorkItems(t.id,auth).filter(i=>i.specRevision===1)).toHaveLength(2);
+  });
+  test("completion is a fact not business acceptance, stale spec cannot settle revised goal",()=>{
+    const {o,s,scope}=fixture();const {sc,auth}=scope();const t=s.createTopic({scopeId:sc.id,title:"Research",auth});
+    const item=o.createTopicWorkItem({topicId:t.id,title:"Codex",objective:"Investigate",auth,sourceKey:"source",actionKey:"create"});
+    const args={executionKey:"subtask:native-a",itemId:item.id,topicId:t.id,specRevision:1,attempt:"a",auth};
+    s.registerExecution({...args,execution:{key:args.executionKey,status:"queued",subtaskId:"native-a"}});
+    expect(()=>s.reviewWorkItem({itemId:item.id,topicId:t.id,expectedSpecRevision:1,state:"accepted",evidence:{proof:"unverified"},auth})).toThrow();
+    s.mutateWorkItem({itemId:item.id,topicId:t.id,expectedSpecRevision:1,objective:"Investigate Dot",auth,sourceKey:"next",actionKey:"revise"});
+    s.recordExecution({...args,state:"succeeded",receipt:{result:"old goal"}});
+    expect(o.getWorkItem(item.id)?.topicBusinessState).toBe("open");
+    expect(()=>s.reviewWorkItem({itemId:item.id,topicId:t.id,expectedSpecRevision:2,state:"accepted",evidence:"old goal",auth})).toThrow();
+    const args2={...args,executionKey:"subtask:native-b",attempt:"b",specRevision:2};
+    s.registerExecution({...args2,execution:{key:args2.executionKey,status:"queued",subtaskId:"native-b"}});
+    o.syncExecution({key:args2.executionKey,status:"completed",topicSpecRevision:2,topicAttempt:"b"});
+    expect(o.getWorkItem(item.id)?.topicBusinessState).toBe("awaiting_review");expect(o.getWorkItem(item.id)?.status).not.toBe("done");
+    expect(()=>o.appendWorkItemLog({workItemId:item.id,status:"done",summary:"Old close"})).toThrow();
+    s.reviewWorkItem({itemId:item.id,topicId:t.id,expectedSpecRevision:2,state:"accepted",evidence:"result meets revised goal",auth});
+    expect(o.getWorkItem(item.id)?.status).toBe("done");
+    o.syncExecution({key:args2.executionKey,status:"running",topicAttempt:"b",topicSpecRevision:2});
+    expect(s.readExecutionFacts(item.id,t.id,auth).find(e=>e.executionKey===args2.executionKey)?.state).toBe("succeeded");
+  });
+  test("scope, principal, authority revocation and original reply address cannot be widened",()=>{
+    const {o,s,scope}=fixture();const a=scope(),b=scope({principalId:"bob"}),c=scope({channelId:"bot-b"});
+    expect(a.sc.id).toBe(b.sc.id);expect(a.sc.id).not.toBe(c.sc.id);
+    const t=s.createTopic({scopeId:a.sc.id,title:"Secret",summary:"resource A",auth:a.auth}),t2=s.createTopic({scopeId:a.sc.id,title:"Other",auth:a.auth});
+    const item=o.createTopicWorkItem({topicId:t.id,title:"Codex",objective:"private fact",auth:a.auth,sourceKey:"s1",actionKey:"create"});
+    const grant={...b.auth,allowedTopicIds:[t.id]};
+    expect(s.listTopics(a.sc.id,grant).find(e=>e.id===t.id)?.summary).toBe("");
+    expect(s.listWorkItems(t.id,grant)).toHaveLength(0);
+    expect(s.canReadWorkItemEvidence(item.id,t.id,grant)).toBeFalse();
+    expect(()=>s.getTopic(t.id,c.auth)).toThrow();
+    const addr={platform:"feishu" as const,channelId:a.sc.channelId,chatId:a.sc.chatId,threadKey:a.sc.threadKey,replyToMessageId:"om-original"};
+    const sub=s.subscribeReply({topicId:t.id,itemId:item.id,requestRef:"s1",address:addr,auth:a.auth});
+    expect(()=>s.subscribeReply({topicId:t.id,itemId:item.id,requestRef:"s1",address:{...addr,threadKey:"other"},auth:a.auth})).toThrow();
+    s.moveWorkItem({itemId:item.id,topicId:t.id,toTopicId:t2.id,expectedSpecRevision:1,sourceKey:"move",actionKey:"move",auth:a.auth});
+    expect(s.getReplySubscription(sub.id,a.auth).address).toEqual(addr);
+    s.revokeScopePrincipal(a.sc.id,a.auth.principalId);
+    expect(()=>s.getReplySubscription(sub.id,a.auth)).toThrow();
+    expect(s.verifyAuthority(a.auth)).toBeFalse();
+  });
+  test("metadata migration maps trusted desktop and quarantines external/ambiguous items idempotently",()=>{
+    const {o,s,db}=fixture();
+    const local=o.saveWorkItem({title:"local task",objective:"retain"}),unknown=o.saveWorkItem({title:"unbound",objective:"retain"});
+    o.syncExecution({key:"subtask:local",status:"running",sourceThreadId:"desktop-1",subtaskId:"local"},{title:"local task",itemId:local.id});
+    const meta={sessions:[{threadId:"desktop-1",title:"old"},{threadId:"im-1",title:"old external",imPlatform:"feishu"}],imSessionByKey:{"bot-a::chat-a":"im-1"}};
+    expect(s.applyLegacyMetadata(meta,"owner")).toEqual({topics:1,items:1,quarantined:2});
+    expect(s.legacyMapping("work_item",local.id)?.mappedId).toBe(local.id);
+    expect(s.legacyMapping("work_item",unknown.id)?.disposition).toBe("quarantined");
+    expect(s.legacyMapping("session","im-1")?.disposition).toBe("quarantined");
+    const saved=o.getWorkItem(local.id);expect(saved?.title).toBe(local.title);expect(saved?.executions?.[0]?.status).toBe("running");
+    expect(s.applyLegacyMetadata(meta,"owner").topics).toBe(0);
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+});

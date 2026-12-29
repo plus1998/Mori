@@ -34,6 +34,10 @@ export class MoriTopicStore {
   }
   private initialize() {
     this.transaction(() => {
+      this.db.exec("CREATE TABLE IF NOT EXISTS assistant_topic_schema (singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL,updated_at TEXT NOT NULL)");
+      const version=this.row("SELECT version FROM assistant_topic_schema WHERE singleton=1")?.version;
+      assert(version===undefined||version===1,"话题数据库版本超出支持范围，请先升级应用");
+
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS assistant_conversation_scopes (
           id TEXT PRIMARY KEY, identity_key TEXT NOT NULL UNIQUE, platform TEXT NOT NULL,
@@ -97,6 +101,7 @@ export class MoriTopicStore {
       this.addColumn("assistant_executions", "topic_execution_state", "TEXT");
       this.addColumn("assistant_executions", "topic_receipt_json", "TEXT");
       this.db.exec("CREATE INDEX IF NOT EXISTS assistant_work_item_topic ON assistant_work_items(topic_id)");
+      this.run("INSERT OR IGNORE INTO assistant_topic_schema(singleton,version,updated_at) VALUES(1,1,?)",stamp());
     });
   }
   resolveScope(input: TopicScopeInput): TopicScope {
@@ -141,6 +146,13 @@ export class MoriTopicStore {
         const keys=Object.entries(input.imSessionByKey??{}).filter(([,id])=>id===session.threadId).map(([k])=>k);
         // Historical IM mappings alone are not fresh authorization. Keep as quarantine pending trusted identity reconciliation.
         const old=this.legacyMapping("session",session.threadId);if(old?.disposition==="quarantined"){quarantined++;continue;}
+        // An existing mapping is a durable decision. Never overwrite newer authorization on startup.
+        if(old?.mappedId){
+          const legacy=this.row("SELECT * FROM assistant_topics WHERE id=?",old.mappedId);
+          if(legacy){const scope=this.getScope(legacy.scope_id);const principal=this.row("SELECT authority_version FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",legacy.scope_id,ownerPrincipalId);
+            if(scope&&principal?.authority_version==="legacy-desktop-v1")mapped.set(session.threadId,{topicId:legacy.id,auth:{scopeId:scope.id,principalId:ownerPrincipalId,authorityVersion:principal.authority_version,contextFingerprint:legacy.summary_fingerprint,isOwner:true}});}
+          continue;
+        }
         if(session.imPlatform||keys.length){this.recordLegacyMapping("session",session.threadId,undefined,"quarantined");quarantined++;continue;}
         const scope=this.resolveScope({platform:"desktop",channelId:"desktop",chatId:session.threadId,threadKey:session.threadId,chatType:"local",principalId:ownerPrincipalId,authorityVersion:"legacy-desktop-v1"});
         const auth:TopicAuthority={scopeId:scope.id,principalId:ownerPrincipalId,authorityVersion:"legacy-desktop-v1",contextFingerprint:canonicalHash(["legacy-desktop",ownerPrincipalId,session.threadId]),isOwner:true};

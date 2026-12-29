@@ -11,6 +11,7 @@ import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operat
 import { EXECUTION_LABELS, WORK_ACTIONS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
 import { MoriTopicStore } from "./mori-topic-store";
+import { backupBeforeTopicUpgrade } from "./mori-topic-migration";
 import type { TopicAuthority, TopicWorkItem } from "../shared/mori-topic";
 import fs from "node:fs";
 import path from "node:path";
@@ -492,6 +493,7 @@ export class OperatorStore {
       this.db = dbOrPath;
       this.ownsDb = false;
     }
+    if(typeof dbOrPath==="string"&&dbOrPath!==":memory:")backupBeforeTopicUpgrade(this.db,dbOrPath);
     this.initializeSchema();
     this.topics = new MoriTopicStore(this.db);
     this.ensureDefaults();
