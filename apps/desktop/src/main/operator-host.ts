@@ -139,11 +139,8 @@ import {
   requestsNoFeishuReply,
 } from "./mori-feishu-reply";
 import {
-  type AssistantGroupPeerCollaborationSettings,
   type AssistantKind,
   type AssistantProjectScopeMode,
-  type AssistantRoutingMode,
-  DEFAULT_GROUP_PEER_COLLABORATION,
   PERSONAL_ASSISTANT_ID,
 } from "../shared/mori-assistants";
 import type {
@@ -178,8 +175,6 @@ import {
 } from "./operator-memory-service";
 import { OperatorOutboxWorker } from "./operator-outbox-worker";
 import { OperatorStore, type OperatorSecretCodec } from "./operator-store";
-import {
-} from "./operator-triage-engine";
 import type { SessionMessageBus } from "./session-message-bus";
 
 export const DEFAULT_FEISHU_CHANNEL_ID = "feishu:default";
@@ -238,26 +233,8 @@ export interface OperatorHostDeps {
   defaultFeishuChannelId?: string;
   /** Project visibility mode: "all" (personal default) vs "allowlist" (work default). */
   projectScopeMode?: AssistantProjectScopeMode | (() => AssistantProjectScopeMode);
-  /** @deprecated Compatibility with previous host constructors; no longer used for routing. */
-  getRoutingMode?: () => AssistantRoutingMode;
-  /** Per-assistant peer-bot group collaboration settings. */
-  getGroupPeerCollaboration?: () => AssistantGroupPeerCollaborationSettings;
   /** Global Feishu AppID conflict validator across all assistant instances. */
   assertFeishuAppIdAvailable?: (appId: string, assistantId: string) => void;
-  /** Callback when a Feishu adapter connects and discovers its botOpenId (feeds PeerBotDirectory). */
-  onFeishuBotIdentityChanged?: (input: { assistantId: string; channelId: string; botOpenId?: string; botName?: string }) => void;
-  /** Cross-assistant peer-bot registry & loop circuit-breaker for multi-bot Feishu group collaboration. */
-  peerCollaboration?: {
-    resolvePeerBot(botOpenId: string): { assistantId: string; name: string; roleTitle: string; description: string } | undefined;
-    tryConsumeHop(input: {
-      chatId: string;
-      threadKey: string;
-      targetAssistantId: string;
-      maxHops: number;
-      cooldownSeconds: number;
-    }): { allowed: true; hopCount: number } | { allowed: false; reason: string };
-    resetHops(chatId: string, threadKey: string): void;
-  };
   dataDir: string;
   /** Optional explicit SQLite path (e.g. ":memory:" in unit tests). */
   dbPath?: string;
@@ -354,13 +331,6 @@ export interface OperatorHostDeps {
     principal: PrincipalRecord;
     policy: OperatorPolicyBundle;
   }) => Promise<string | ReceptionResult>;
-  /** Optional custom hook overriding default Gate 1 outcome handling. */
-  onGate1Decision?: (
-    batch: MessageBatchRecord,
-    triageRun: TriageRunRecord,
-    message: NormalizedInboundMessage,
-    principal: PrincipalRecord,
-  ) => Promise<void>;
   /** Returns whether this assistant instance is enabled and allowed to run proactive work-tracker follow-ups. */
   isAssistantEnabledForFollowUp?: () => boolean;
   /** Runs a focused assistant follow-up turn for due or manually triggered work-tracker items. */
@@ -952,7 +922,6 @@ export class OperatorHost {
       this.assertChannelCanEnable(cfg);
       await this.registry.startChannel(channelId);
       if (this.closed) return;
-      this.notifyBotIdentity(channelId);
       void this.warmChatNamesForChannel(channelId);
       this.notifyChanged();
     } catch (error) {
@@ -1266,13 +1235,7 @@ export class OperatorHost {
         this.registerFeishuAdapterFromStore(channelId, nextConfig);
         if (wasEnabled) {
           await this.registry.startChannel(channelId);
-          const identity = this.registry.get(channelId)?.getBotIdentity?.();
-          this.deps.onFeishuBotIdentityChanged?.({
-            assistantId: this.assistantId,
-            channelId,
-            ...(identity?.openId ? { botOpenId: identity.openId } : {}),
-            ...(identity?.name ? { botName: identity.name } : {}),
-          });
+
         }
       }
       void this.warmChatNamesForChannel(channelId);
@@ -1726,11 +1689,9 @@ export class OperatorHost {
           this.registerFeishuAdapterFromStore(channel.id, cfg);
         }
         await this.registry.startChannel(channel.id);
-        this.notifyBotIdentity(channel.id);
         void this.warmChatNamesForChannel(channel.id);
       } else {
         await this.registry.stopChannel(channel.id);
-        this.deps.onFeishuBotIdentityChanged?.({ assistantId: this.assistantId, channelId: channel.id });
         this.store.updateChannelRuntimeStatus(channel.id, "disconnected", { error: null });
       }
     } else if (input.enabled) {
@@ -2015,19 +1976,6 @@ export class OperatorHost {
     }
     return undefined;
   }
-
-  getConnectedBotIdentity(): { channelId: string; openId?: string; name?: string } | undefined {
-    for (const channel of this.store.listChannelsPublic()) {
-      if (channel.platform !== "feishu") continue;
-      const adapter = this.registry.get(channel.id);
-      const identity = adapter?.getBotIdentity?.();
-      if (identity?.openId || identity?.name) {
-        return { channelId: channel.id, ...identity };
-      }
-    }
-    return undefined;
-  }
-
 
   recallDynamicKnowledgeForOwner(query: string) {
     return this.knowledge.recallForTriage(OWNER_PRINCIPAL_ID, query);
@@ -5147,7 +5095,7 @@ export class OperatorHost {
           stage: "gate1_triage",
           status: "skipped",
           summary: "主人消息直接进入主 Agent（不经第一关分诊或快捷拦截）。",
-          detail: { routingMode: "direct" },
+          detail: { reception: "authorized_main" },
         });
         const desktopSummary = await this.deps.runOwnerOperator({
           batch,
@@ -5212,7 +5160,7 @@ export class OperatorHost {
       return;
     }
 
-    // Non-owner direct isolated reception when no optional triage model is configured (or routingMode === "direct"):
+    // Non-owner direct isolated reception with the same configured assistant runtime:
     // strictly enforces SQL visibility isolation and never touches Owner's privileged runtime.
     if (principal.role !== "owner") {
       try {
@@ -6808,16 +6756,6 @@ export class OperatorHost {
         "自动处理运行时尚未就绪，当前仅支持「仅观察模式」用于消息采集验证。",
       );
     }
-  }
-
-  private notifyBotIdentity(channelId: string): void {
-    const identity = this.registry.get(channelId)?.getBotIdentity?.();
-    this.deps.onFeishuBotIdentityChanged?.({
-      assistantId: this.assistantId,
-      channelId,
-      ...(identity?.openId ? { botOpenId: identity.openId } : {}),
-      ...(identity?.name ? { botName: identity.name } : {}),
-    });
   }
 
   private createFeishuAdapter(config: FeishuAdapterConfig): IMChannelAdapter {

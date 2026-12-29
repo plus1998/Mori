@@ -1,13 +1,17 @@
+/** Historical offline fixture: v2 full triage/fast-pick parser and policy comparison.
+ * Not part of the production runtime; no caller in src. Tests exercise only
+ * historical compatibility with synthetic inputs and injected fake fetchers.
+ */
 import { randomUUID } from "node:crypto";
-import type { TriageModelRoute } from "./operator-triage-model-route";
-import type { AnthropicProxyRoute } from "./anthropic-proxy";
-import { postAuxiliaryBridgeRequest, resolveRouteApiCompat } from "./bridge-auxiliary-request";
+import type { TriageModelRoute } from "../../src/main/operator-triage-model-route";
+import type { AnthropicProxyRoute } from "../../src/main/anthropic-proxy";
+import { postAuxiliaryBridgeRequest, resolveRouteApiCompat } from "../../src/main/bridge-auxiliary-request";
 import {
   parseSystemOneChoiceAnswer,
   parseSystemOneNoulAnswer,
   postSystemOneRequestDetailed,
   type SystemOneQuestion,
-} from "./system-one-request";
+} from "../../src/main/system-one-request";
 import {
   DEFAULT_OPERATOR_POLICY_BUNDLE,
   DEFAULT_TRIAGE_SCOPE_RULE,
@@ -22,7 +26,7 @@ import {
   type TriageRunRecord,
   type TriageState,
   type TriageWorkScope,
-} from "../shared/im-operator";
+} from "../../src/shared/im-operator";
 
 const DEFAULT_TRIAGE_TIMEOUT_MS = 25_000;
 

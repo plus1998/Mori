@@ -107,11 +107,6 @@ export interface ManagedAssistantInstance {
   readonly personalHost?: MoriAssistantHost;
 }
 
-interface PeerHopState {
-  hopCount: number;
-  lastWakeAtMs: number;
-}
-
 /** Tray threadId arguments are `undefined` (default) or a non-empty string; anything else is malformed. */
 function assertTrayThreadIdArg(threadId: unknown): asserts threadId is string | undefined {
   if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
@@ -168,11 +163,7 @@ export interface MoriAssistantManagerDeps {
     | "assistantKind"
     | "defaultFeishuChannelId"
     | "projectScopeMode"
-    | "getRoutingMode"
-    | "getGroupPeerCollaboration"
     | "assertFeishuAppIdAvailable"
-    | "onFeishuBotIdentityChanged"
-    | "peerCollaboration"
     | "dataDir"
     | "dbPath"
     | "knowledgeDir"
@@ -206,15 +197,13 @@ export interface MoriAssistantManagerDeps {
  * - 1 built-in personal assistant (exclusive owner of pet/floating/WeChat)
  * - N independently isolated work assistants (separate processes, workspaces, MCP gateways, skills, vaults, browser sessions, memory, knowledge, and Feishu bots)
  * - Global Feishu AppID uniqueness enforcement
- * - PeerBotDirectory & loop circuit-breaker for multi-bot Feishu group collaboration
+ * - Scoped structured collaboration grants and cross-assistant Bus adapters
  */
 export class MoriAssistantManager {
   readonly registry: AssistantRegistry;
   private readonly instances = new Map<string, ManagedAssistantInstance>();
   private collaboration?:MoriCollaborationCoordinator;
   private readonly promptImageStore: PromptImageFileStore;
-  private readonly peerBotByOpenId = new Map<string, { assistantId: string; channelId: string; botName?: string }>();
-  private readonly peerHopState = new Map<string, PeerHopState>();
   private readonly registeredIpcChannels: string[] = [];
   private readyPromise: Promise<void> | undefined;
   private closed = false;
@@ -386,7 +375,6 @@ export class MoriAssistantManager {
       inboundFilesDir: path.join(paths.workspaceDir, "inbound-files"),
       projectScopeMode: () => service.settings.projectScopeMode,
       assertFeishuAppIdAvailable: (appId, requesterId) => this.assertFeishuAppIdAvailable(appId, requesterId),
-      onFeishuBotIdentityChanged: (evt) => this.updatePeerBotRegistration(evt),
       ...(baseSearchHistory
         ? {
             searchConversationHistory: (input) => {
@@ -956,15 +944,6 @@ export class MoriAssistantManager {
     }
     await operator.initialize();
     service.startBackgroundWork();
-    const liveBot = operator.getConnectedBotIdentity();
-    if (liveBot?.openId) {
-      this.updatePeerBotRegistration({
-        assistantId: profile.id,
-        channelId: liveBot.channelId,
-        botOpenId: liveBot.openId,
-        ...(liveBot.name ? { botName: liveBot.name } : {}),
-      });
-    }
     return managed;
   }
 
@@ -1370,9 +1349,6 @@ export class MoriAssistantManager {
     const inst = this.instances.get(id);
     if (inst) {
       this.instances.delete(id);
-      for (const [openId, reg] of this.peerBotByOpenId.entries()) {
-        if (reg.assistantId === id) this.peerBotByOpenId.delete(openId);
-      }
       await inst.operator.close();
       await inst.service.close();
     }
@@ -1403,67 +1379,6 @@ export class MoriAssistantManager {
         );
       }
     }
-  }
-
-  private updatePeerBotRegistration(input: {
-    assistantId: string;
-    channelId: string;
-    botOpenId?: string;
-    botName?: string;
-  }): void {
-    for (const [openId, entry] of this.peerBotByOpenId.entries()) {
-      if (entry.assistantId === input.assistantId && entry.channelId === input.channelId) {
-        this.peerBotByOpenId.delete(openId);
-      }
-    }
-    if (input.botOpenId?.trim()) {
-      this.peerBotByOpenId.set(input.botOpenId.trim(), {
-        assistantId: input.assistantId,
-        channelId: input.channelId,
-        ...(input.botName ? { botName: input.botName } : {}),
-      });
-    }
-  }
-
-  private resolvePeerBotFor(
-    receiverAssistantId: string,
-    senderBotOpenId: string,
-  ): { assistantId: string; name: string; roleTitle: string; description: string } | undefined {
-    const reg = this.peerBotByOpenId.get(senderBotOpenId);
-    if (!reg || reg.assistantId === receiverAssistantId) return undefined;
-    const profile = this.registry.get(reg.assistantId);
-    if (!profile || profile.kind !== "work") return undefined;
-    return {
-      assistantId: profile.id,
-      name: profile.name,
-      roleTitle: profile.roleTitle,
-      description: profile.description,
-    };
-  }
-
-  private tryConsumePeerHop(input: {
-    chatId: string;
-    threadKey: string;
-    targetAssistantId: string;
-    maxHops: number;
-    cooldownSeconds: number;
-  }): { allowed: true; hopCount: number } | { allowed: false; reason: string } {
-    const key = `${input.chatId}:${input.threadKey}`;
-    const now = Date.now();
-    const state = this.peerHopState.get(key) ?? { hopCount: 0, lastWakeAtMs: 0 };
-    if (input.cooldownSeconds > 0 && state.lastWakeAtMs > 0 && now - state.lastWakeAtMs < input.cooldownSeconds * 1000) {
-      return { allowed: false, reason: "peer_bot_cooldown" };
-    }
-    if (state.hopCount >= input.maxHops) {
-      return { allowed: false, reason: "peer_bot_hop_limit" };
-    }
-    const next: PeerHopState = { hopCount: state.hopCount + 1, lastWakeAtMs: now };
-    this.peerHopState.set(key, next);
-    return { allowed: true, hopCount: next.hopCount };
-  }
-
-  private resetPeerHops(chatId: string, threadKey: string): void {
-    this.peerHopState.delete(`${chatId}:${threadKey}`);
   }
 
   private collectOtherAssistantSessionIds(selfAssistantId: string): Set<string> {
@@ -1640,8 +1555,6 @@ export class MoriAssistantManager {
       }
     }
     this.instances.clear();
-    this.peerBotByOpenId.clear();
-    this.peerHopState.clear();
   }
 
   private handle(channel: string, listener: (...args: unknown[]) => unknown): void {

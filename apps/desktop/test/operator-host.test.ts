@@ -226,7 +226,6 @@ describe("OperatorHost", () => {
       dataDir: "/tmp", dbPath: ":memory:", secretCodec: createTestSecretCodec(),
       desktopProjects: () => [], broadcastChanged: () => {},
       createFeishuAdapter: cfg => (adapter = new FakeFeishuAdapter(cfg)),
-      getRoutingMode: () => "triage",
       resolveTriageModelRoute: testJevRoute,
       resolveAuxiliaryChatRoute: route,
       runOwnerOperator: async () => { ownerRuns++; return ""; },
@@ -341,7 +340,6 @@ describe("OperatorHost", () => {
       dataDir: "/tmp", dbPath: ":memory:", secretCodec: createTestSecretCodec(true),
       desktopProjects: () => [], broadcastChanged: () => {},
       createFeishuAdapter: cfg => (adapter = new FakeFeishuAdapter(cfg)),
-      getRoutingMode: () => "triage",
       resolveTriageModelRoute: testJevRoute,
       triageFetcher: (async () => Response.json({
         model: "jev-latest",
@@ -1613,7 +1611,6 @@ describe("OperatorHost", () => {
       desktopProjects: () => [],
       broadcastChanged: () => {},
       createFeishuAdapter: (cfg) => (adapter = new FakeFeishuAdapter(cfg)),
-      getRoutingMode: () => "direct",
       resolveTriageModelRoute: testJevRoute,
       runOwnerOperator: async () => {
         throw nextError;
@@ -1802,7 +1799,6 @@ describe("OperatorHost", () => {
       desktopProjects: () => [],
       broadcastChanged: () => {},
       createFeishuAdapter: (cfg) => (adapter = new FakeFeishuAdapter(cfg)),
-      getRoutingMode: () => "triage",
       resolveTriageModelRoute: testJevRoute,
       triageFetcher: (async () =>
         Response.json({
@@ -1937,7 +1933,7 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
         getThreadSnapshot: () => undefined,
       },
       createFeishuAdapter: cfg => (adapter = new FakeFeishuAdapter(cfg)),
-      getRoutingMode: () => "direct", resolveTriageModelRoute: testJevRoute,
+      resolveTriageModelRoute: testJevRoute,
     });
     await host.initialize();
     host.saveProjectProfile({ projectPath: root, displayName: "Test", enabledForOperator: true });

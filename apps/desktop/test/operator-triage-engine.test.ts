@@ -12,7 +12,7 @@ import {
   parseLlmTriageDecision,
   replayTriageRunsWithPolicy,
   runTriageOnce,
-} from "../src/main/operator-triage-engine";
+} from "./fixtures/legacy-operator-triage-engine";
 import { parseSystemOneNoulAnswer } from "../src/main/system-one-request";
 
 function sampleState(overrides: Partial<TriageState> = {}): TriageState {
