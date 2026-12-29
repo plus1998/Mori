@@ -5426,6 +5426,12 @@ abstract class AppLocalizations {
   /// **'Browser'**
   String get composerBrowser;
 
+  /// No description provided for @composerVideoGeneration.
+  ///
+  /// In en, this message translates to:
+  /// **'Video Generation'**
+  String get composerVideoGeneration;
+
   /// No description provided for @composerImageGeneration.
   ///
   /// In en, this message translates to:

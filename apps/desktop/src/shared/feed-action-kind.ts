@@ -1,4 +1,5 @@
 import { normalizeStoredMoriMcpName } from "@eco/shared";
+import { isVideoTool } from "./video-generation";
 import { isEcoTtsToolName } from "./tts";
 import { ecoAgentBrowserToolSuffix, hasNamedAgentBrowserLabel, isEcoAgentBrowserToolName } from "./browser";
 import { isEcoComputerUseToolName } from "./computer-use";
@@ -14,6 +15,7 @@ export type ActivityActionIcon =
   | "read"
   | "image"
   | "images"
+  | "video"
   | "audio"
   | "browser"
   | "edit"
@@ -43,6 +45,7 @@ export type ActionKind =
   | "imageDisplay"
   | "htmlHost"
   | "imageCreate"
+  | "videoCreate"
   | "speechCreate"
   | "browser"
   | "computerUse"
@@ -62,6 +65,7 @@ export type ActionGroupBucket =
   | "skills"
   | "mcpTools"
   | "images"
+  | "videos"
   | "speech"
   | "browser"
   | "computerUse"
@@ -154,6 +158,7 @@ const KIND_ICON: Record<ActionKind, ActivityActionIcon> = {
   imageDisplay: "images",
   htmlHost: "browser",
   imageCreate: "image",
+  videoCreate: "video",
   speechCreate: "audio",
   browser: "browser",
   computerUse: "computer",
@@ -179,6 +184,7 @@ const KIND_BUCKET: Record<ActionKind, ActionGroupBucket> = {
   imageDisplay: "images",
   htmlHost: "browser",
   imageCreate: "images",
+  videoCreate: "videos",
   speechCreate: "speech",
   browser: "browser",
   computerUse: "computerUse",
@@ -256,6 +262,7 @@ export function resolveActionKind(input: { toolName?: string; payload?: ActionKi
   if (isEcoComputerUseToolName(toolName)) {
     return resolved("computerUse");
   }
+  if (isVideoTool(toolName)) return resolved("videoCreate");
   if (isEcoTtsToolName(toolName)) return resolved("speechCreate");
   if (isEcoImageGenerationToolName(toolName)) {
     return resolved("imageCreate");
@@ -304,6 +311,7 @@ export const ACTION_GROUP_ICON_PRIORITY: readonly ActivityActionIcon[] = [
   "computer",
   "images",
   "image",
+  "video",
   "audio",
   "agent",
   "tool",
@@ -323,6 +331,7 @@ const SUMMARY_BUCKET_ORDER: readonly ActionGroupBucket[] = [
   "skills",
   "mcpTools",
   "images",
+  "videos",
   "speech",
   "browser",
   "computerUse",
@@ -342,6 +351,7 @@ const SUMMARY_I18N_KEY: Record<ActionGroupBucket, string> = {
   skills: "activity.summary.skills",
   mcpTools: "activity.summary.mcpTools",
   images: "activity.summary.images",
+  videos: "activity.summary.videos",
   speech: "activity.summary.speech",
   browser: "activity.summary.browser",
   computerUse: "activity.summary.computerUse",
@@ -362,6 +372,7 @@ const RUNNING_SUMMARY_I18N_KEY: Record<ActionGroupBucket, string> = {
   skills: "activity.runningSummary.skills",
   mcpTools: "activity.runningSummary.mcpTools",
   images: "activity.runningSummary.images",
+  videos: "activity.runningSummary.videos",
   speech: "activity.runningSummary.speech",
   browser: "activity.runningSummary.browser",
   computerUse: "activity.runningSummary.computerUse",
@@ -467,6 +478,7 @@ export function formatActionLine(
   if (kind === "htmlHost") {
     return t(phase === "running" ? "activity.htmlHost.publishing" : "activity.htmlHost.published");
   }
+  if (kind === "videoCreate") return t(phase === "running" ? "activity.running.videoCreate" : "activity.done.videoCreate");
   if (kind === "speechCreate") return t(phase === "running" ? "activity.running.speechCreate" : "activity.done.speechCreate");
   if (kind === "imageCreate") {
     return t(phase === "running" ? "activity.running.imageCreate" : "activity.done.imageCreate");

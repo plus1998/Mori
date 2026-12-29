@@ -296,6 +296,8 @@ class _ComposerReferencePickerState
                         final label = item.kind == 'integration'
                             ? switch (item.id) {
                                 'browser' => l10n.composerBrowser,
+                                'videoGeneration' =>
+                                  l10n.composerVideoGeneration,
                                 'imageGeneration' =>
                                   l10n.composerImageGeneration,
                                 'computerUse' => l10n.composerComputerUse,
@@ -436,6 +438,7 @@ IconData _referenceIcon(ComposerReference reference) =>
       'conversation' => EcoIcons.sessions,
       'integration' => switch (reference.id) {
         'browser' => EcoIcons.browser,
+        'videoGeneration' => Icons.videocam_outlined,
         'imageGeneration' => EcoIcons.image,
         'computerUse' => EcoIcons.computer,
         'asr' => EcoIcons.mic,

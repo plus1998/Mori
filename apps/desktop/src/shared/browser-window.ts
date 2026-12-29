@@ -1,6 +1,6 @@
 import type { BrowserSelection } from "./browser-selection";
 
-export const BROWSER_WINDOW_TOOLS = ["review", "terminal", "files", "sshBookmarks", "imageGeneration", "speechGeneration", "startupScripts"] as const;
+export const BROWSER_WINDOW_TOOLS = ["review", "terminal", "files", "sshBookmarks", "imageGeneration", "videoGeneration", "speechGeneration", "startupScripts"] as const;
 
 export type BrowserWindowAction =
   | { kind: "selection"; selection: BrowserSelection }

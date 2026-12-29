@@ -114,6 +114,7 @@ import {
   Minimize2,
   Monitor,
   Palette,
+  Video,
   PanelBottom,
   PanelLeft,
   PanelRight,
@@ -511,6 +512,7 @@ import {
   LazyGitSettingsPanel,
   LazyImageGalleryFloat,
   LazyImageGenerationSettingsPanel,
+  LazyVideoSettingsPanel,
   LazyIntegratedWebSearchSettingsPanel,
   LazyMcpSettingsPanel,
   LazyModelsSettingsPanel,
@@ -614,6 +616,7 @@ import {
   TASK_PANEL_HOME_TAB_ID,
   TASK_PANEL_IMAGE_GENERATION_TAB_ID,
   TASK_PANEL_SPEECH_GENERATION_TAB_ID,
+  TASK_PANEL_VIDEO_GENERATION_TAB_ID,
   TASK_PANEL_PLAN_TAB_ID,
   TASK_PANEL_REVIEW_TAB_ID,
   TASK_PANEL_SSH_BOOKMARKS_TAB_ID,
@@ -848,6 +851,7 @@ type SettingsSectionId =
   | "browser"
   | "computerUse"
   | "imageGeneration"
+  | "videoGeneration"
   | "voice"
   | "integratedWebSearch"
   | "providers"
@@ -903,6 +907,7 @@ const emptyIntegrationAvailability: IntegrationAvailabilitySnapshot = {
   integrations: [
     { id: "browser", enabled: false, available: false },
     { id: "imageGeneration", enabled: false, available: false },
+    { id: "videoGeneration", enabled: false, available: false },
     { id: "tts", enabled: false, available: false },
     { id: "asr", enabled: true, available: false },
     { id: "computerUse", enabled: false, available: false },
@@ -1811,6 +1816,12 @@ function App() {
               "Gemini",
               "创意绘画",
             ],
+          },
+          {
+            id: "videoGeneration",
+            label: t("settings.video.title"),
+            icon: Video,
+            keywords: ["Seedance", "火山方舟", "视频生成", "video generation"],
           },
           {
             id: "voice",
@@ -8083,6 +8094,7 @@ function App() {
           tabId === TASK_PANEL_SSH_BOOKMARKS_TAB_ID ||
           tabId === TASK_PANEL_STARTUP_SCRIPTS_TAB_ID ||
           tabId === TASK_PANEL_IMAGE_GENERATION_TAB_ID ||
+          tabId === TASK_PANEL_VIDEO_GENERATION_TAB_ID ||
           tabId === TASK_PANEL_SPEECH_GENERATION_TAB_ID ||
           isNewTaskPanelTabId(tabId) ||
           activeSubagentCards.some((card) => card.key === tabId)
@@ -9213,6 +9225,7 @@ function App() {
         integrationLabels: {
           browser: t("settings.browser"),
           imageGeneration: t("settings.imageGeneration.title"),
+          videoGeneration: t("settings.video.title"),
           tts: t("settings.tts.title"),
           asr: t("asr.integrationTitle"),
           computerUse: t("settings.computerUse"),
@@ -12462,6 +12475,7 @@ function App() {
             sshBookmarks: TASK_PANEL_SSH_BOOKMARKS_TAB_ID,
             startupScripts: TASK_PANEL_STARTUP_SCRIPTS_TAB_ID,
             imageGeneration: TASK_PANEL_IMAGE_GENERATION_TAB_ID,
+            videoGeneration: TASK_PANEL_VIDEO_GENERATION_TAB_ID,
             speechGeneration: TASK_PANEL_SPEECH_GENERATION_TAB_ID,
           }[tool];
           setOpenTaskPanelTabIds((current) => replaceOpenTaskPanelTab(current, sourceTabId, tabId));
@@ -15067,8 +15081,8 @@ function App() {
             }}
             generationToolsActive={!settingsOpen}
             onOpenGenerationSettings={(kind) => {
-              if (kind === "image") {
-                setSettingsSection("imageGeneration");
+              if (kind === "image" || kind === "video") {
+                setSettingsSection(kind === "image" ? "imageGeneration" : "videoGeneration");
                 setSettingsOpen(true);
               } else {
                 openVoiceSettings("tts");
@@ -18099,6 +18113,11 @@ function App() {
                   />
                 )}
 
+                {settingsSection === "videoGeneration" && (
+                  <LazyVideoSettingsPanel onChange={() => {
+                    void window.eco?.getIntegrationAvailability().then(setIntegrationAvailability);
+                  }} />
+                )}
                 {settingsSection === "imageGeneration" && (
                   <LazyImageGenerationSettingsPanel
                     settings={imageGenerationSettings}

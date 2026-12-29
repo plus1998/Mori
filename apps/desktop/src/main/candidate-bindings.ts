@@ -8,6 +8,7 @@ import type {
 import { candidateEndpoints } from "../shared/provider-endpoints";
 
 const mediaTables = [
+  ["video_generation_settings", "candidate_model_id", "视频生成", null],
   ["asr_profiles", "candidate_model_id", "语音输入", "asr"],
   ["tts_profiles", "candidate_model_id", "语音合成", "tts"],
   ["tts_read_aloud_settings", "candidate_model_id", "在线朗读", null],
@@ -48,7 +49,7 @@ export function mediaBindings(db: DatabaseSync, candidateId: string): string[] {
   const labels = new Set<string>();
   for (const [table, column, label] of mediaTables) {
     if (!hasColumn(db, table, column)) continue;
-    const name = table === "tts_read_aloud_settings" ? "''" : "name";
+    const name = table === "video_generation_settings" || table === "tts_read_aloud_settings" ? "''" : "name";
     const settings =
       table === "asr_profiles"
         ? "asr_global_settings"

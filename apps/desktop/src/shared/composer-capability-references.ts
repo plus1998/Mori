@@ -9,6 +9,7 @@ import type {
   IntegrationsEnabledSettings,
 } from "./integrations";
 import { sanitizeMcpServerName, type McpServerConfigView } from "./mcp";
+import { VIDEO_SERVER } from "./video-generation";
 import { ECO_TTS_MCP_SERVER } from "./tts";
 
 export interface ComposerCapabilityReference extends ComposerReference {
@@ -25,6 +26,7 @@ const INTEGRATIONS: Record<IntegrationId, { label: string; server: string; alias
     aliases: "imageGeneration image drawing 创意绘画 绘图 图片生成",
   },
   asr: { label: "语音识别", server: ECO_ASR_MCP_SERVER, aliases: "asr transcribe audio 语音识别 音频转写" },
+  videoGeneration: { label: "视频生成", server: VIDEO_SERVER, aliases: "video Seedance 视频生成 文生视频 图生视频" },
   tts: { label: "语音生成", server: ECO_TTS_MCP_SERVER, aliases: "tts speech voice 语音生成" },
   computerUse: {
     label: "电脑操控",

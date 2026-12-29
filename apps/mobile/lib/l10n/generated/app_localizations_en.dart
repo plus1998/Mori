@@ -3121,6 +3121,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerBrowser => 'Browser';
 
   @override
+  String get composerVideoGeneration => 'Video Generation';
+
+  @override
   String get composerImageGeneration => 'Creative Drawing';
 
   @override

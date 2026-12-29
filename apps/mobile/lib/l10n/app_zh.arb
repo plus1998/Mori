@@ -964,6 +964,7 @@
   "composerIntegrationsLoadFailed": "无法从 Desktop 加载集成",
   "composerNoIntegrations": "Desktop 没有可用的集成",
   "composerBrowser": "浏览器",
+  "composerVideoGeneration": "视频生成",
   "composerImageGeneration": "创意绘画",
   "composerComputerUse": "电脑操作",
   "composerSkills": "Skills",

@@ -6,6 +6,7 @@ const FETCH_TIMEOUT_MS = 30_000;
 export async function fetchImageDisplayUrl(
   url: string,
   signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<{ data: Buffer; mimeType?: string }> {
   const parsed = new URL(url);
   if (parsed.protocol !== "https:") {
@@ -19,7 +20,7 @@ export async function fetchImageDisplayUrl(
     controller.abort(signal.reason);
   }
   try {
-    const response = await fetch(url, {
+    const response = await fetchImpl(url, {
       method: "GET",
       redirect: "follow",
       signal: controller.signal,

@@ -12,9 +12,10 @@ export const TASK_PANEL_PLAN_TAB_ID = "__plan__";
 export const TASK_PANEL_BROWSER_TAB_ID = "__browser__";
 
 export const TASK_PANEL_IMAGE_GENERATION_TAB_ID = "__image_generation_tool__";
+export const TASK_PANEL_VIDEO_GENERATION_TAB_ID = "__video_generation_tool__";
 export const TASK_PANEL_SPEECH_GENERATION_TAB_ID = "__speech_generation_tool__";
 
-export type TaskPanelHomeTool = "review" | "files" | "terminal" | "sshBookmarks" | "startupScripts" | "imageGeneration" | "speechGeneration";
+export type TaskPanelHomeTool = "review" | "files" | "terminal" | "sshBookmarks" | "startupScripts" | "imageGeneration" | "speechGeneration" | "videoGeneration";
 
 const NEW_TASK_PANEL_TAB_PREFIX = "new-tab:";
 const TERMINAL_TASK_PANEL_TAB_PREFIX = "terminal:";

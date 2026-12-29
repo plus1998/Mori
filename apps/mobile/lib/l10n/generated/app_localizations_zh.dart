@@ -2944,6 +2944,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerBrowser => '浏览器';
 
   @override
+  String get composerVideoGeneration => '视频生成';
+
+  @override
   String get composerImageGeneration => '创意绘画';
 
   @override

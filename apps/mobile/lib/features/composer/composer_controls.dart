@@ -989,6 +989,8 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                                     false;
                                 final title = switch (integration.id) {
                                   'browser' => context.l10n.composerBrowser,
+                                  'videoGeneration' =>
+                                    context.l10n.composerVideoGeneration,
                                   'imageGeneration' =>
                                     context.l10n.composerImageGeneration,
                                   'computerUse' =>

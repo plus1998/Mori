@@ -779,7 +779,7 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
   );
 }
 
-function ToolHeader({
+export function ToolHeader({
   title,
   profile,
   context,

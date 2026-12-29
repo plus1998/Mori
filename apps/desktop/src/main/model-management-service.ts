@@ -18,7 +18,7 @@ import type { McpToolDefinition } from "./mcp-streamable-http";
 
 const id = z.string().trim().min(1);
 const apiCompat = z.enum(Object.keys(API_COMPAT_THEME) as UpstreamApiCompat[]);
-const capability = z.enum(["chat", "triage", "embedding", "asr", "tts", "image_generation", "image_edit"]);
+const capability = z.enum(["chat", "triage", "embedding", "asr", "tts", "image_generation", "image_edit", "video_generation"]);
 const manualSpec = z.strictObject({
   contextTokens: z.number().int().positive().nullable().optional(),
   maxOutputTokens: z.number().int().positive().nullable().optional(),

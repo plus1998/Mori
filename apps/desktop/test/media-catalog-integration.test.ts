@@ -383,7 +383,7 @@ test("billing confirmation and endpoint origin checks precede any media traffic,
   ).toThrow("授权");
 });
 
-test("all 13 media protocol roots preserve gateway paths, avoid duplicate versions and never append v1 to Doubao", () => {
+test("all 14 media protocol roots preserve gateway paths, avoid duplicate versions and never append v1 to Doubao", () => {
   const protocols = Object.keys(MEDIA_PROTOCOLS) as MediaApiCompat[];
   const endpoints = candidateEndpoints(
     { baseUrl: "https://service.invalid/gateway", apiCompat: "anthropic" },
@@ -399,7 +399,7 @@ test("all 13 media protocol roots preserve gateway paths, avoid duplicate versio
     );
     expect(mediaEndpointRoot({ ...endpoint, versionPolicy: "none" })).toBe("https://service.invalid/gateway");
   }
-  expect(protocols).toHaveLength(13);
+  expect(protocols).toHaveLength(14);
 });
 
 test("interrupted migration resumes by profile ID with distinct authentication scopes and no duplicate rows", async () => {
@@ -908,4 +908,20 @@ test("account push never writes local drawing or ASR profile data and preserves 
   expect(providersOnly.p_payload.asrPrompt).toBe(previous.asrPrompt);
   expect(providersOnly.p_payload.imageGeneration).toEqual(previous.imageGeneration);
   expect(providersOnly.p_secrets).toContainEqual(legacySecret);
+});
+
+test("Ark Seedance uses the video endpoint and never appears among image or chat models", async () => {
+  const {store, catalog} = await desktop();
+  const provider = store.saveProvider({
+    name: "Ark", baseUrl: "https://ark.cn-beijing.volces.com", enabled:true,
+    apiKey:"ark-test-key", defaultModel:"", apiCompat:"openai_chat_completions",
+  });
+  const video = store.saveCandidateModel({
+    providerId:provider.id, modelId:"doubao-seedance-2-6-flash-261215", endpointId:"protocol:ark_seedance",
+  });
+  expect(video.capabilities).toEqual(["video_generation"]);
+  expect(catalog.list("video_generation").map(row=>row.candidateModelId)).toContain(video.id);
+  expect(catalog.resolve(video.id,"video_generation").endpoint).toBe("https://ark.cn-beijing.volces.com/api/v3");
+  expect(()=>catalog.resolve(video.id,"image_generation")).toThrow();
+  expect(JSON.stringify(catalog.list("video_generation"))).not.toContain("ark-test-key");
 });

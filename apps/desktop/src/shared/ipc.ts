@@ -596,6 +596,11 @@ export const IPC_CHANNELS = {
   ttsReadAloudSegment: "tts-read-aloud:segment",
   ttsReadAloudRead: "tts-read-aloud:read",
   ttsReadAloudCancel: "tts-read-aloud:cancel",
+  videoSettingsGet: "video-settings:get",
+  videoSettingsSave: "video-settings:save",
+  videoCreate: "video-generation:create",
+  videoResume: "video-generation:resume",
+  videoPending: "video-generation:pending",
   ttsSettingsGet: "tts-settings:get",
   ttsSettingsSave: "tts-settings:save",
   ttsProfileSave: "tts-profile:save",
@@ -3174,6 +3179,7 @@ export type BashApprovalKind =
   | "human_command"
   | "file_change"
   | "network"
+  | "video_generation"
   | "image_generation"
   | "mcp";
 

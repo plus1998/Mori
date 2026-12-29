@@ -201,7 +201,7 @@ export class ImageDisplayStore {
     let deleted = 0;
     const orphanThreadIds = new Set<string>();
     for (const row of rows) {
-      if (row.thread_id.startsWith("personal:") || activeThreadIds.has(row.thread_id)) {
+      if (row.thread_id.startsWith("personal:") || row.thread_id.startsWith("generation-workspace:") || activeThreadIds.has(row.thread_id)) {
         continue;
       }
       this.thumbnailCache.delete(row.id);

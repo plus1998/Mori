@@ -14,7 +14,7 @@ import type {
 } from "../shared/ipc";
 import { candidateEndpoints, mediaEndpointRoot } from "../shared/provider-endpoints";
 
-export const endpointGroups = ["chat", "triage", "asr", "tts", "image_generation"] as const;
+export const endpointGroups = ["chat", "triage", "asr", "tts", "image_generation", "video_generation"] as const;
 
 export function endpointLabel(endpoint: ProviderEndpoint): string {
   const protocol = API_COMPAT_THEME[endpoint.apiCompat]?.label ?? endpoint.apiCompat;

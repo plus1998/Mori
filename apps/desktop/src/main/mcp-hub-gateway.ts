@@ -145,7 +145,7 @@ export class McpHubGateway {
   clearServers(): void {
     this.threadPromptAppends.clear();
     for (const state of this.servers.values()) {
-      if (state.threadProxy) continue;
+      if (state.threadProxy || isBuiltinHubServerName(state.name)) continue;
       this.hub.unregisterServer(state.name);
       void state.close?.();
       this.servers.delete(state.name);
@@ -237,7 +237,7 @@ export class McpHubGateway {
       unsupported.push(name);
     }
     for (const name of [...this.servers.keys()]) {
-      if (this.servers.get(name)?.threadProxy) continue;
+      if (isBuiltinHubServerName(name)) continue;
       if (!desired.has(name)) this.removeServer(name);
     }
     return { registered, unsupported };

@@ -50,6 +50,11 @@ export function protocolEndpoint(provider: Connection, id: string): ProviderEndp
       };
     }
   }
+  if (apiCompat === "ark_seedance" && provider.baseUrl.trim().replace(/\/+$/, "") === "https://ark.cn-beijing.volces.com" &&
+      ["", "/api", "/api/v3"].includes(provider.requestPath || "")) {
+    return { id, apiCompat, name: API_COMPAT_THEME[apiCompat].label, baseUrl: provider.baseUrl,
+      requestPath: "/api", version: "v3" };
+  }
   let requestPath = provider.requestPath ?? "";
   if (apiCompat !== "anthropic" && requestPath === "/anthropic") requestPath = "";
   if (apiCompat !== "anthropic" && requestPath === "/apps/anthropic") requestPath = "/compatible-mode";
@@ -92,7 +97,7 @@ export function candidateEndpoints(provider: Connection, defaultName: string): P
 
 export function endpointGroup(
   apiCompat: UpstreamApiCompat,
-): "chat" | "triage" | "asr" | "tts" | "image_generation" {
+): "chat" | "triage" | "asr" | "tts" | "video_generation" | "image_generation" {
   if (isChatApiCompat(apiCompat)) return "chat";
   if (isMediaApiCompat(apiCompat)) return MEDIA_PROTOCOLS[apiCompat].type;
   return "triage";
@@ -128,7 +133,7 @@ export function assertEndpointCredentialOrigin(
 export function mediaEndpointRoot(
   endpoint: Pick<ProviderEndpoint, "apiCompat" | "baseUrl" | "requestPath" | "version" | "versionPolicy">,
 ): string {
-  if (!isMediaApiCompat(endpoint.apiCompat)) throw new Error("请选择音频或绘画端点。");
+  if (!isMediaApiCompat(endpoint.apiCompat)) throw new Error("请选择多媒体端点。");
   const url = endpointUrl(endpoint.baseUrl || "");
   const path = endpoint.requestPath.trim().replace(/^\/+|\/+$/g, "");
   if (/[?#\\]/.test(path) || /(^|\/)\.{1,2}(\/|$)/.test(path)) throw new Error("端点路径无效。");

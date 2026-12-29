@@ -1,5 +1,5 @@
 import {
-  AudioLines,
+  AudioLines, Video,
   Palette,
   Play,
   ArrowLeft,
@@ -456,6 +456,10 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
             <button type="button" onClick={() => onOpenTool(browserId, "imageGeneration")}>
               <Palette size={17} aria-hidden />
               <span>{t("settings.imageGeneration.title")}</span>
+            </button>
+            <button type="button" onClick={() => onOpenTool(browserId, "videoGeneration")}>
+              <Video size={17} aria-hidden />
+              <span>{t("settings.video.title")}</span>
             </button>
             <button type="button" onClick={() => onOpenTool(browserId, "speechGeneration")}>
               <AudioLines size={17} aria-hidden />

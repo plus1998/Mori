@@ -1020,6 +1020,7 @@
   "composerIntegrationsLoadFailed": "Failed to load integrations from Desktop",
   "composerNoIntegrations": "No integrations are available from Desktop",
   "composerBrowser": "Browser",
+  "composerVideoGeneration": "Video Generation",
   "composerImageGeneration": "Creative Drawing",
   "composerComputerUse": "Computer Use",
   "composerSkills": "Skills",

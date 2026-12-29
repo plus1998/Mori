@@ -85,7 +85,8 @@ import type {
   OperatorResolveDocWriteRequestInput,
   TriageRunRecord,
 } from "../shared/im-operator";
-import type { GenerationToolRequest } from "../shared/generation-tools";
+import type { VideoInput, VideoSettings, VideoSettingsSnapshot } from "../shared/video-generation";
+import type { GenerationToolContext, GenerationToolRequest } from "../shared/generation-tools";
 import type {
   ImageGenerationSettingsSaveInput,
   ImageGenerationSourceInput,
@@ -1813,6 +1814,21 @@ const api = {
   synthesizeReadAloudSegment(input: ReadAloudSegmentInput): Promise<ReadAloudSegmentResult> { return ipcRenderer.invoke(IPC_CHANNELS.ttsReadAloudSegment, input); },
   readReadAloudChunk(input: ReadAloudReadInput): Promise<ReadAloudReadResult> { return ipcRenderer.invoke(IPC_CHANNELS.ttsReadAloudRead, input); },
   cancelReadAloud(requestId: string): Promise<void> { return ipcRenderer.invoke(IPC_CHANNELS.ttsReadAloudCancel, { requestId }); },
+  getVideoSettings(): Promise<VideoSettingsSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoSettingsGet);
+  },
+  saveVideoSettings(settings: VideoSettings): Promise<VideoSettingsSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoSettingsSave, settings);
+  },
+  createVideo(context: GenerationToolContext, input: VideoInput, candidateId: string): Promise<ImageDisplayArtifact> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoCreate, context, input, candidateId);
+  },
+  resumeVideo(context: GenerationToolContext, id: string): Promise<ImageDisplayArtifact> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoResume, context, id);
+  },
+  pendingVideos(context: GenerationToolContext): Promise<string[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoPending, context);
+  },
   getTtsSettings(): Promise<TtsSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.ttsSettingsGet);
   },

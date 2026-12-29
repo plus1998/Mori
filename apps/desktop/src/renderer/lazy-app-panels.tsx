@@ -53,6 +53,9 @@ export const LazyImageGalleryFloat = lazy(() =>
   import("./ImageGalleryFloat").then((m) => ({ default: m.ImageGalleryFloat })),
 );
 
+export const LazyVideoSettingsPanel = lazy(() =>
+  import("./VideoSettingsPanel").then((m) => ({ default: m.VideoSettingsPanel })),
+);
 export const LazyImageGenerationSettingsPanel = lazy(() =>
   import("./ImageGenerationSettingsPanel").then((m) => ({ default: m.ImageGenerationSettingsPanel })),
 );

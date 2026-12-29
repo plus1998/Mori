@@ -56,6 +56,8 @@ import { MoriComputerUse } from "./mori-computer-use";
 import { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { recordProviderUsage } from "./provider-usage-recorder";
 import { APP_LINK_SCHEMES, isAppDeepLink } from "../shared/center-server";
+import { VideoGeneration, type VideoApproval } from "./video-generation";
+import { VIDEO_PROMPT, VIDEO_SERVER, isVideoTool } from "../shared/video-generation";
 import { resolveGenerationToolContext } from "./generation-tool-context";
 import type { ImageGenerationToolInput } from "../shared/image-generation";
 import type { TtsToolInput } from "../shared/tts";
@@ -2436,6 +2438,7 @@ let imageGenerationGateway: ImageGenerationMcpGateway;
 let codexImages: CodexImageService;
 let imageViewGateway: ImageViewMcpGateway;
 let imageDisplayStore: ImageDisplayStore;
+let videoGeneration: VideoGeneration;
 let imageDisplayGateway: ImageDisplayMcpGateway;
 let htmlHostStore: HtmlHostStore;
 let htmlHostGateway: HtmlHostMcpGateway;
@@ -3989,16 +3992,26 @@ app
       dbPath,
       path.join(app.getPath("userData"), "image-display"),
     );
-    imageDisplayGateway = new ImageDisplayMcpGateway({
-      store: imageDisplayStore,
-      onArtifactChanged: (artifact) => {
-        BrowserWindow.getAllWindows().forEach((window) => {
-          if (!window.isDestroyed()) {
-            window.webContents.send(IPC_CHANNELS.imageDisplayArtifactChanged, artifact);
-          }
-        });
+    const publishMedia = (artifact: import("../shared/image-display").ImageDisplayArtifact) => {
+      BrowserWindow.getAllWindows().forEach((window) => {
+        if (!window.isDestroyed()) {
+          window.webContents.send(IPC_CHANNELS.imageDisplayArtifactChanged, artifact);
+        }
+      });
+    };
+    imageDisplayGateway = new ImageDisplayMcpGateway({ store: imageDisplayStore, onArtifactChanged: publishMedia });
+    videoGeneration = new VideoGeneration(mediaCatalogDb, {
+      catalog: mediaCatalog,
+      display: imageDisplayStore,
+      authorize: approveVideoGeneration,
+      agentRoot: (threadId) => {
+        const thread = conversationStore.getThread(threadId);
+        if (!thread || !integrationEnabled(thread.runtimeConfig?.integrationsEnabled, "videoGeneration")) return;
+        return activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ?? thread.sdkCwd ?? thread.workspacePath;
       },
+      onArtifactChanged: publishMedia,
     });
+    mcpHubGateway.registerServer({ name: VIDEO_SERVER, server: videoGeneration });
     htmlHostStore = new HtmlHostStore();
     htmlHostGateway = new HtmlHostMcpGateway({
       store: htmlHostStore,
@@ -15789,18 +15802,32 @@ async function registerIpcHandlers(): Promise<void> {
     const saved = imageGenerationStore.activateProfile(payload.id);
     return saved;
   });
-  const directGenerationRequests = new Set<string>();
-  async function runDirectGeneration(kind: "image" | "speech", payload: unknown) {
-    if (!isRecord(payload) || !isRecord(payload.input) || typeof payload.profileId !== "string" || !payload.profileId || typeof payload.profileUpdatedAt !== "string" || !payload.profileUpdatedAt) {
-      throw new Error("生成工具请求无效。");
-    }
-    const context = await resolveGenerationToolContext(payload.context, (id) => {
+  function generationContext(value: unknown) {
+    return resolveGenerationToolContext(value, (id) => {
       const thread = conversationStore.getThread(id);
       return thread ? {
         workspacePath: thread.workspacePath,
         generationRoot: activeRunRuntimeState.worktreePlan(id)?.worktreePath ?? thread.sdkCwd ?? thread.workspacePath,
       } : undefined;
     });
+  }
+  registerDesktopCommand(IPC_CHANNELS.videoSettingsGet, () => videoGeneration.settings());
+  registerDesktopCommand(IPC_CHANNELS.videoSettingsSave, (value: unknown) => videoGeneration.save(value));
+  registerDesktopCommand(IPC_CHANNELS.videoPending, async (value: unknown) =>
+    videoGeneration.pending((await generationContext(value)).threadId));
+  registerDesktopCommand(IPC_CHANNELS.videoCreate, async (value: unknown, input: unknown, candidateId: string) => {
+    const context = await generationContext(value);
+    if (videoGeneration.settings().candidateModelId !== candidateId) throw new Error("视频模型已更改，请刷新后重试。");
+    return videoGeneration.execute(context, { input }, new AbortController().signal, true);
+  });
+  registerDesktopCommand(IPC_CHANNELS.videoResume, async (value: unknown, taskId: string) =>
+    videoGeneration.execute(await generationContext(value), { taskId }, new AbortController().signal, true));
+  const directGenerationRequests = new Set<string>();
+  async function runDirectGeneration(kind: "image" | "speech", payload: unknown) {
+    if (!isRecord(payload) || !isRecord(payload.input) || typeof payload.profileId !== "string" || !payload.profileId || typeof payload.profileUpdatedAt !== "string" || !payload.profileUpdatedAt) {
+      throw new Error("生成工具请求无效。");
+    }
+    const context = await generationContext(payload.context);
     const key = `${kind}:${context.threadId}`;
     if (directGenerationRequests.has(key)) throw new Error("生成正在进行，请等待当前任务结束。");
     directGenerationRequests.add(key);
@@ -20774,6 +20801,7 @@ async function startCodexThreadRun(
     if (dispatchReceipt?.scope === "roster" && projectGate?.authorizedRoleIds.length !== dispatchRoles?.length)
       throw new Error("Codex 无法确认本轮的有效角色，未发送此轮。");
     const threadRuntimeForIntegrations = currentThread.runtimeConfig;
+    const sessionVideoEnabled = videoGeneration.available(input.thread.id);
     const sessionEcoBrowserEnabled = codexBrowserEnabled(threadRuntimeForIntegrations);
     const codexSkills = await resolveCodexThreadSkills({
       workspacePath: cwd,
@@ -20854,6 +20882,7 @@ async function startCodexThreadRun(
                 buildImageGenerationPromptAppend(imageGenerationStore.getActiveClientConfig()),
               );
             }
+            if (sessionVideoEnabled) append = appendBrowserPrompt(append, VIDEO_PROMPT);
             if (sessionAsrEnabled) append = appendBrowserPrompt(append, buildAsrPromptAppend());
             if (sessionTtsEnabled) {
               append = appendBrowserPrompt(append, buildTtsPromptAppend(ttsStore.getActiveClientConfig()));
@@ -20898,7 +20927,7 @@ async function startCodexThreadRun(
               (key) => Object.hasOwn(configuredMcp.mcpServers, key) && !isBuiltinHubServerName(key),
             );
             const codexHubName = codexHubServerName(input.thread.id);
-            const builtinHubServers: string[] = [];
+            const builtinHubServers: string[] = sessionVideoEnabled ? [VIDEO_SERVER] : [];
             const registerBuiltin = (name: string, sdkEntry: Record<string, unknown> | undefined): void => {
               if (!sdkEntry) return;
               mcpHubGateway.registerThreadServerEntry({
@@ -21604,6 +21633,10 @@ async function resolvePiSessionResourcesForThread(
     if (isRecord(entry)) {
       mcpHubGateway.registerThreadServerEntry({ name: key, threadId, sdkEntry: entry });
     }
+  }
+  if (videoGeneration.available(threadId)) {
+    hubBuiltinKeys.push(VIDEO_SERVER);
+    mcpSession.appendSystemPrompt.push(VIDEO_PROMPT);
   }
   const hubInjection = await mcpHubGateway.prepareThreadFromSdkConfig({
     threadId,
@@ -25643,6 +25676,9 @@ function buildDesktopSdkRunInput(
     const config = ttsStore.getActiveClientConfig();
     globalUserRules = appendBrowserPrompt(globalUserRules, buildTtsPromptAppend(config));
   }
+  if (threadId && videoGeneration.available(threadId)) {
+    globalUserRules = appendBrowserPrompt(globalUserRules, VIDEO_PROMPT);
+  }
   if (threadId && integrationEnabled(conversationStore.getThread(threadId)?.runtimeConfig?.integrationsEnabled, "asr")) {
     globalUserRules = appendBrowserPrompt(globalUserRules, buildAsrPromptAppend());
   }
@@ -25979,6 +26015,7 @@ async function cleanupThreadExternalState(
   computerUseGateway.disposeThread(threadId);
   integratedWebSearchGateway.disposeThread(threadId);
   threadContextHandoffService?.clearArmedHandoff(threadId);
+  videoGeneration?.deleteThread(threadId);
   await imageDisplayStore?.deleteThreadArtifacts(threadId);
   ttsStore?.deleteThreadArtifacts(threadId);
   const grokSessionIds = new Set<string>();
@@ -28187,6 +28224,7 @@ async function resolveIntegrationAvailability() {
     : !ttsSettings.apiKeyEncryptionAvailable
       ? "系统加密不可用，无法读取语音生成 API Key。"
       : undefined);
+  const video = videoGeneration.settings();
   const imageSettings = imageGenerationStore.getSettings();
   const activeImageProfile = imageSettings.profiles.find(
     (profile) => profile.id === imageSettings.activeProfileId,
@@ -28224,6 +28262,13 @@ async function resolveIntegrationAvailability() {
         available: Boolean(ttsSettings.enabled && ttsProfile?.hasApiKey && !ttsReason),
         ...(ttsReason ? { reason: ttsReason } : {}),
         ...(ttsProfile ? { activeProfileName: ttsProfile.name } : {}),
+      },
+      {
+        id: "videoGeneration" as const,
+        enabled: video.enabled,
+        available: Boolean(video.enabled && video.model),
+        ...(video.model ? { activeProfileName: video.model } : {}),
+        ...(video.unavailableReason ? { reason: video.unavailableReason } : {}),
       },
       {
         id: "imageGeneration" as const,
@@ -28368,6 +28413,7 @@ async function buildSdkSessionOptions(
       mcpHubGateway.registerThreadServerEntry({ name: key, threadId, sdkEntry: entry });
     }
   }
+  if (videoGeneration.available(threadId)) hubBuiltinKeys.push(VIDEO_SERVER);
   const hubInjection = await mcpHubGateway.prepareThreadFromSdkConfig({
     threadId,
     config: mcp,
@@ -28804,6 +28850,7 @@ function maybeRevealBrowserFromAgentTool(input: {
     : undefined;
   const toolName = (input.toolName ?? fromPayload ?? fromMessage ?? "").trim();
   if (input.threadId?.trim()) {
+    videoGeneration.noteUpcoming(input.threadId.trim(), toolName, resolveToolUseIdFromActivityPayload(input.payload));
     asrGateway.noteUpcomingTool(input.threadId.trim(), toolName, resolveToolUseIdFromActivityPayload(input.payload));
   }
   if (toolName && isEcoTtsToolName(toolName)) {
@@ -28870,6 +28917,7 @@ function maybeRevealBrowserFromThreadRunEvent(event: {
     resolveToolNameFromActivityPayload(event.metadata) ??
     resolveToolNameFromActivityPayload({ message: event.message });
   const name = (toolName ?? "").trim();
+  videoGeneration.noteUpcoming(event.threadId, name, typeof metaTool?.toolUseId === "string" ? metaTool.toolUseId : undefined);
   asrGateway.noteUpcomingTool(
     event.threadId,
     name,
@@ -29097,7 +29145,7 @@ function emitThreadEvent(
     payload.bashApproval = extras.bashApproval;
     if (type === "bash_approval.requested" && moriAssistantManager) {
       const req = extras.bashApproval;
-      const toolName = req.filesystemTool ?? "Bash";
+      const toolName = req.kind === "video_generation" ? "Seedance 视频生成" : req.filesystemTool ?? "Bash";
       const detail = req.filesystemPath ?? req.command ?? message;
       void moriAssistantManager
         .onThreadApprovalRequested({
@@ -29213,7 +29261,8 @@ function enrichImageDisplayToolMetadata(
   threadId: string,
   tool: ThreadRunToolMetadata,
 ): ThreadRunToolMetadata {
-  if (!isEcoImageDisplayToolName(tool.name) && tool.name.trim() !== ECO_IMAGE_DISPLAY_TOOL) {
+  const video = isVideoTool(tool.name);
+  if (!video && !isEcoImageDisplayToolName(tool.name) && tool.name.trim() !== ECO_IMAGE_DISPLAY_TOOL) {
     return tool;
   }
   if (tool.status === "started" || tool.imageDisplay?.artifactId?.trim()) {
@@ -29225,6 +29274,7 @@ function enrichImageDisplayToolMetadata(
   const byToolUseId = tool.toolUseId?.trim()
     ? imageDisplayStore.getArtifactByToolUseId(tool.toolUseId)
     : undefined;
+  if (video && (byToolUseId?.threadId !== threadId || byToolUseId.mimeType !== "video/mp4")) return tool;
   const artifact = byToolUseId ?? imageDisplayStore.getLatestArtifact(threadId);
   if (!artifact || artifact.status !== "completed") {
     return tool;
@@ -30351,6 +30401,25 @@ function createWebSearchToolPermissionHandler(
   };
 }
 
+async function approveVideoGeneration({ context, command, description, reason, direct, signal }: VideoApproval) {
+  signal.throwIfAborted();
+  if (direct) {
+    const { response } = await dialog.showMessageBox({
+      type: "warning", title: "确认视频生成费用", message: command, detail: description + "\n" + reason,
+      buttons: ["取消", "确认付费生成"], defaultId: 0, cancelId: 0, signal,
+    });
+    if (response !== 1) throw new Error("已取消，未提交视频任务。");
+    return;
+  }
+  const { threadId, generationRoot } = context;
+  await confirmGeneration({
+    threadId, toolUseId: "video-approval-" + randomUUID(),
+    agentId: agentLifecycle.usagePlannerAgentId(threadId) ?? `${threadId}:main`,
+    command, description, reason, cwd: generationRoot, riskScore: 75, riskLevel: "high",
+    kind: "video_generation", defaultToNo: true, suppressAlwaysAllowRule: true,
+  }, "视频生成", signal);
+}
+
 async function approveGatewayImageGeneration({ context, capability, target, input, signal }: ImageGenerationApprovalInput) {
   signal?.throwIfAborted();
   const { threadId, generationRoot } = context;
@@ -30370,21 +30439,26 @@ async function approveGatewayImageGeneration({ context, capability, target, inpu
     riskScore: 55, riskLevel: "medium", kind: "image_generation",
     defaultToNo: true, suppressAlwaysAllowRule: true,
   };
+  await confirmGeneration(approval, "创意绘画", signal);
+}
+
+async function confirmGeneration(approval: BashApprovalRequest, feature: string, signal?: AbortSignal) {
+  const { threadId, toolUseId } = approval;
   const pending = registerPendingBashApproval(threadId, approval);
   const cancel = () => { resolvePendingBashApproval(toolUseId, { decision: "cancelled" }); };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     if (signal?.aborted) cancel();
-    emitThreadEvent(threadId, "bash_approval.requested", "等待确认创意绘画请求", "tool", false,
+    emitThreadEvent(threadId, "bash_approval.requested", `等待确认${feature}请求`, "tool", false,
       bashApprovalEventExtras(approval, "bash_approval.requested"));
     const resolution = await pending;
     signal?.throwIfAborted();
     if (resolution.decision !== "approved") {
-      emitThreadEvent(threadId, "bash_approval.rejected", "已拒绝本次创意绘画", "tool", false,
+      emitThreadEvent(threadId, "bash_approval.rejected", `已拒绝本次${feature}`, "tool", false,
         bashApprovalEventExtras(approval, "bash_approval.rejected"));
-      throw new Error(resolution.feedback?.trim() || "用户未允许本次创意绘画。");
+      throw new Error(resolution.feedback?.trim() || `用户未允许本次${feature}。`);
     }
-    emitThreadEvent(threadId, "bash_approval.approved", "已确认本次创意绘画目标", "tool", false,
+    emitThreadEvent(threadId, "bash_approval.approved", `已确认本次${feature}目标`, "tool", false,
       bashApprovalEventExtras(approval, "bash_approval.approved"));
   } finally {
     signal?.removeEventListener("abort", cancel);

@@ -131,6 +131,7 @@ IconData _referenceIcon(ComposerPromptSegment reference) =>
       'subagent' || 'multi_agents' => Icons.people_outline_rounded,
       'integration' => switch (reference.id) {
         'browser' => Icons.language_rounded,
+        'videoGeneration' => Icons.videocam_outlined,
         'imageGeneration' => Icons.image_outlined,
         'asr' => Icons.mic_none_rounded,
         'tts' => Icons.graphic_eq_rounded,

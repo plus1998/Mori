@@ -27,6 +27,7 @@ void main() {
       'enabled': {
         'browser': true,
         'imageGeneration': false,
+        'videoGeneration': true,
         'computerUse': true,
         'tts': true,
         'unknown': true,
@@ -36,6 +37,7 @@ void main() {
     expect(snapshot.enabled, const {
       'browser': true,
       'imageGeneration': false,
+      'videoGeneration': true,
       'computerUse': true,
       'tts': true,
     });
@@ -44,6 +46,7 @@ void main() {
       'enabled': {
         'browser': true,
         'imageGeneration': false,
+        'videoGeneration': true,
         'computerUse': true,
         'tts': true,
       },

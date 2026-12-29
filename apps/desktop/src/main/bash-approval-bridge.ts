@@ -101,7 +101,8 @@ export function resolveBashApprovalIdempotent(
 export function approveAllPendingBashApprovalsForThread(threadId: string): BashApprovalRequest[] {
   const approved: BashApprovalRequest[] = [];
   for (const [toolUseId, entry] of pending) {
-    if (entry.threadId !== threadId) {
+    // Switching shell permissions must never authorize a paid video.
+    if (entry.threadId !== threadId || entry.request.kind === "video_generation") {
       continue;
     }
     pending.delete(toolUseId);

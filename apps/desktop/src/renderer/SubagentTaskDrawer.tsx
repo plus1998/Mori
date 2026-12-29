@@ -1,3 +1,4 @@
+import { VideoGenerationToolPanel } from "./VideoGenerationToolPanel";
 import { readSubagentModelBadge } from "./subagent-observed-model";
 import { ImageGenerationArtifactDetail } from "./ImageGenerationArtifactDetail";
 import { ImageGenerationToolPanel, SpeechGenerationToolPanel } from "./GenerationToolPanel";
@@ -5,7 +6,7 @@ import { parseTtsTaskTabId, ttsTaskTabId, type TtsArtifact } from "../shared/tts
 import { TtsArtifactPlayer } from "./TtsArtifactPlayer";
 import { shortenModelId } from "@eco/runtime/usage";
 import {
-  AudioLines,
+  AudioLines, Video,
   Palette,
   Play,
   Bot,
@@ -89,6 +90,7 @@ import {
   TASK_PANEL_HOME_TAB_ID,
   TASK_PANEL_IMAGE_GENERATION_TAB_ID,
   TASK_PANEL_SPEECH_GENERATION_TAB_ID,
+  TASK_PANEL_VIDEO_GENERATION_TAB_ID,
   TASK_PANEL_PLAN_TAB_ID,
   TASK_PANEL_REVIEW_TAB_ID,
   TASK_PANEL_SSH_BOOKMARKS_TAB_ID,
@@ -1044,7 +1046,7 @@ export function SubagentTaskDrawer({
   onToggleBrowserSplit: (browserId: string) => void;
   onViewedFileChange: (target: WorkspaceFileReference & { requestId: number }) => void;
   generationToolsActive?: boolean;
-  onOpenGenerationSettings: (kind: "image" | "speech") => void;
+  onOpenGenerationSettings: (kind: "image" | "speech" | "video") => void;
   onSelectGenerationTool: (tabId: string) => void;
   browserOnly?: boolean;
   onOpenHomeTool: (sourceTabId: string, tool: TaskPanelHomeTool) => void;
@@ -1170,6 +1172,7 @@ export function SubagentTaskDrawer({
     !startupScriptsSelected &&
     !terminalTabSelected &&
     activeTab !== TASK_PANEL_IMAGE_GENERATION_TAB_ID &&
+    activeTab !== TASK_PANEL_VIDEO_GENERATION_TAB_ID &&
     activeTab !== TASK_PANEL_SPEECH_GENERATION_TAB_ID &&
     !browserSelected &&
     !newTabSelected &&
@@ -1675,6 +1678,7 @@ export function SubagentTaskDrawer({
           ) : null}
           {[
             { id: TASK_PANEL_IMAGE_GENERATION_TAB_ID, label: t("settings.imageGeneration.title"), Icon: Palette, pane: "image-generation" },
+            { id: TASK_PANEL_VIDEO_GENERATION_TAB_ID, label: t("settings.video.title"), Icon: Video, pane: "video-generation" },
             { id: TASK_PANEL_SPEECH_GENERATION_TAB_ID, label: t("settings.tts.title"), Icon: AudioLines, pane: "speech-generation" },
           ].filter((tool) => openTabIds.includes(tool.id)).map(({ id, label, Icon, pane }) => (
             <span
@@ -1721,6 +1725,7 @@ export function SubagentTaskDrawer({
       <div className="subagent-task-panel-body">
         {[
           { id: TASK_PANEL_IMAGE_GENERATION_TAB_ID, pane: "image-generation", kind: "image" as const, Panel: ImageGenerationToolPanel },
+          { id: TASK_PANEL_VIDEO_GENERATION_TAB_ID, pane: "video-generation", kind: "video" as const, Panel: VideoGenerationToolPanel },
           { id: TASK_PANEL_SPEECH_GENERATION_TAB_ID, pane: "speech-generation", kind: "speech" as const, Panel: SpeechGenerationToolPanel },
         ].filter((tool) => openTabIds.includes(tool.id)).map(({ id, pane, kind, Panel }) => (
           <div

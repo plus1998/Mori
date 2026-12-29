@@ -714,7 +714,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       return;
     }
     const apiCompat = endpoint.apiCompat;
-    const billable = isMediaApiCompat(apiCompat);
+    const billable = isMediaApiCompat(apiCompat) && apiCompat !== "ark_seedance";
     if (billable && !window.confirm(t("candidateModels.confirmTest", {
       model: candidate.modelId,
       endpoint: endpointLabel(endpoint),
@@ -726,7 +726,9 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     const startedAt = performance.now();
     try {
       const result = await window.eco.testCandidateConnection(candidate.id, billable);
-      if (result.ok) {
+      if (result.ok && apiCompat === "ark_seedance") {
+        showProviderTestMessage("success", t("video.testPassed"));
+      } else if (result.ok) {
         const duration = formatDurationMs(performance.now() - startedAt);
         showProviderTestMessage("success", t("settings.models.providerTestPassed", {
           provider: providerForm.name,

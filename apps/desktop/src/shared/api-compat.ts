@@ -7,6 +7,7 @@ export type ModelCapability =
   | "asr"
   | "tts"
   | "image_generation"
+  | "video_generation"
   | "image_edit";
 
 export const MEDIA_PROTOCOLS = {
@@ -20,6 +21,7 @@ export const MEDIA_PROTOCOLS = {
   gemini_interactions: { label: "Gemini Interactions", type: "tts", transport: "json" },
   doubao_tts_sse: { label: "Doubao TTS · SSE", type: "tts", transport: "sse" },
   doubao_tts_v3: { label: "Doubao TTS · 3.0", type: "tts", transport: "stream" },
+  ark_seedance: { label: "Volcengine Ark · Seedance", type: "video_generation", transport: "poll" },
   openai_images: { label: "OpenAI Images", type: "image_generation", transport: "images" },
   openai_compatible_images: {
     label: "OpenAI Compatible · Images",
@@ -84,7 +86,7 @@ export function supportsModelCapability(
 const mediaThemes = Object.fromEntries(
   Object.entries(MEDIA_PROTOCOLS).map(([key, info]) => [
     key,
-    { label: info.label, color: { asr: "#167c91", tts: "#8856c7", image_generation: "#bd4c7d" }[info.type] },
+    { label: info.label, color: { asr: "#167c91", tts: "#8856c7", image_generation: "#bd4c7d", video_generation: "#3272be" }[info.type] },
   ]),
 ) as Record<MediaApiCompat, { label: string; color: string }>;
 
@@ -209,7 +211,7 @@ export function resolveUpstreamApiCompat(
   if (providerCompat === "system_one" || resolved === "system_one") {
     throw new Error("SystemOne 供应商可用于 IM 分诊，不支持聊天、辅助、审批或视觉模型。");
   }
-  if (!isChatApiCompat(resolved)) throw new Error("音频及绘画端点不能用于聊天，请重新选择模型。");
+  if (!isChatApiCompat(resolved)) throw new Error("多媒体端点不能用于聊天，请重新选择模型。");
   return resolved;
 }
 
