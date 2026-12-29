@@ -5710,9 +5710,38 @@ test("v3 background result wakes original authorized body and only the body send
   }finally{await f.close();}
 },35000);
 
+test("v3 ordinary desktop revision closes V2 to Inbox gap without duplicating the original native input",async()=>{
+  const f=await scopedWorkerFixture();
+  try {
+    const item=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"核对文案",objective:"原文案",sourceKey:"ordinary-origin",actionKey:"item",auth:f.auth});
+    const id=randomUUID(), command={threadId:f.threadId,topicId:f.topic.id,itemId:item.id,
+      action:"revise" as const,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,commandId:id,text:"只核对英文文案"};
+    const inbox=f.service.inbox!, realAccept=inbox.accept.bind(inbox);
+    const source="topic-revision-"+id, messageId="mori-user-"+source;
+    let before=true;
+    inbox.accept=input=>{
+      if(before&&input.sourceId===source){before=false;throw Error("simulated V2 before Inbox crash");}
+      return realAccept(input);
+    };
+    await expect(f.service.controlWorkItem(command)).rejects.toThrow("simulated V2 before Inbox");
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.specRevision).toBe(2);
+    expect(inbox.getBySourceRef(messageId)).toBeUndefined();
+    expect(f.conversations.conversationV2().getMessage(f.threadId,messageId)?.body).toBe(command.text);
+    await f.service.recoverDesktopRevisions();
+    await f.service.controlWorkItem(command);
+    expect(f.operator.topics.pendingDesktopRevisions(f.auth)).toHaveLength(0);
+    expect(f.conversations.conversationV2().bootstrap(f.threadId).messages.filter(m=>m.messageId===messageId)).toHaveLength(1);
+    for(let n=0;n<150&&inbox.getBySourceRef(messageId)?.state!=="consumed";n++)await Bun.sleep(10);
+    expect(inbox.getBySourceRef(messageId)).toMatchObject({state:"consumed",attemptCount:1,principalId:f.auth.principalId,scopeId:f.auth.scopeId});
+    expect(f.operator.topics.listWorkItems(f.topic.id,f.auth)).toHaveLength(1);
+  }finally{await f.close();}
+},20000);
+
 test("v3 original desktop project and assistant card revise one authorized goal with the same CAS", async () => {
   const f=await fixture({assistantKind:"work",realTaskMessages:true});
-  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const operatorPath=path.join(f.root,"project-authority.sqlite");
+  const openOperator=()=>new OperatorStore(operatorPath,{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  let operator=openOperator();
   const {SessionMessageStore}=await import("../src/main/session-message-store");
   const {SessionMessageBus}=await import("../src/main/session-message-bus");
   const {MoriAssistantInbox}=await import("../src/main/mori-assistant-inbox");
@@ -5744,18 +5773,63 @@ test("v3 original desktop project and assistant card revise one authorized goal 
     const shared={expectedRevision:seen.revision,expectedSpecRevision:seen.specRevision,text:"同时核对英文提示"};
     const wrong={...shared,bindingKey:"another-binding",commandId:randomUUID()};
     await expect(reviseBoundProjectGoal(operator,f.service,native,wrong)).rejects.toThrow("事项关联已改变");
-    // Both entry points observed the same revision. Only one objective can win, and the native project receives it once.
+    // Lose the confirmation's ACK both before and after durable registration in the existing Bus.
+    // The second user's independently stale edit must still lose; it is NOT the same confirmation.
+    const cmd={...shared,bindingKey:seen.bindingKey,commandId:randomUUID()};
+    const sourceKey="desktop:"+cmd.commandId;
+    const attempts=()=>f.db.prepare("SELECT status FROM session_messages WHERE meta_kind='endpoint.append'").all().map(x=>x.status);
+    const readAction=()=>operator.topics.findActionForSource(auth.scopeId,sourceKey,"revise",auth)!;
+    let fault:"before"|"after"|"none"="before";
+    const dispatch=bus.dispatchEndpoint.bind(bus);
+    bus.dispatchEndpoint=async(input)=>{
+      if(input.sourceKey===sourceKey&&input.operation==="append"){
+        if(fault==="before")throw Error("simulated crash before Bus registration");
+        if(fault==="after"){await dispatch(input);fault="none";throw Error("simulated crash after Bus registration");}
+      }
+      return dispatch(input);
+    };
     const results=await Promise.allSettled([
-      reviseBoundProjectGoal(operator,f.service,native,{...shared,bindingKey:seen.bindingKey,commandId:randomUUID()}),
+      reviseBoundProjectGoal(operator,f.service,native,cmd),
       actOnTopicItem(operator,f.service,{...shared,itemId:item.id,topicId:topic.id,threadId:thread,action:"revise",text:"另一个过期目标",commandId:randomUUID()})
     ]);
-    expect(results.map(r=>r.status)).toEqual(["fulfilled","rejected"]);
+    expect(results.map(r=>r.status)).toEqual(["rejected","rejected"]);
+    expect(String((results[0] as PromiseRejectedResult).reason)).toContain("simulated crash before");
+    expect(String((results[1] as PromiseRejectedResult).reason)).toContain("已更新");
     const latest=operator.topics.getCurrentWorkItem(item.id,auth)!;
     expect(latest.specRevision).toBe(2);
     expect(latest.objective).toBe(shared.text);
     expect(operator.topics.listWorkItems(topic.id,auth)).toHaveLength(1);
+    expect(attempts()).toEqual([]);
+    expect(readAction().receipt).toMatchObject({specRevision:2,desktopDelivery:{state:"pending",threadId:thread,expectedRevision:seen.revision,target:{kind:"project",id:native}}});
+    // Simulate a restarted/independently opened TopicStore, not an in-memory retry queue.
+    operator.close();operator=openOperator();f.service.topicStore=operator.topics;
+    expect(operator.topics.pendingDesktopRevisions(auth)).toHaveLength(1);
+    await expect(reviseBoundProjectGoal(operator,f.service,native,{...cmd,text:"同一命令却换掉内容"})).rejects.toThrow();
+    await expect(reviseBoundProjectGoal(operator,f.service,native,{...cmd,expectedRevision:seen.revision+1})).rejects.toThrow();
+    await expect(reviseBoundProjectGoal(operator,f.service,native,{...cmd,expectedSpecRevision:2})).rejects.toThrow();
+    expect(attempts()).toEqual([]);
+    fault="after";
+    // A different selected desktop, revoked project grant or missing native target must not retarget.
+    f.service.store.state.currentThreadId="unrelated-desktop";
+    await f.service.recoverDesktopRevisions();
+    f.service.store.state.currentThreadId=thread;
+    f.service["deps"].desktopProjects=()=>[];
+    await f.service.recoverDesktopRevisions();
+    f.service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];
+    const old=f.service.store.state.topicProjectExecutions![native]!;
+    delete f.service.store.state.topicProjectExecutions![native];
+    await f.service.recoverDesktopRevisions();
+    f.service.store.state.topicProjectExecutions![native]=old;
+    expect(attempts()).toEqual([]);
+    await f.service.recoverDesktopRevisions(); // real Bus recorded it, ACK back to TopicStore lost
+    expect(attempts()).toEqual(["queued"]);
+    expect(readAction().receipt).toMatchObject({desktopDelivery:{state:"pending"}});
+    await f.service.recoverDesktopRevisions(); // exact logical Bus row, no second native operation
+    expect(readAction().receipt).toMatchObject({desktopDelivery:{state:"registered"}});
+    expect(operator.topics.pendingDesktopRevisions(auth)).toHaveLength(0);
+    await reviseBoundProjectGoal(operator,f.service,native,cmd); // old observed revision, same command
+    expect(attempts()).toEqual(["queued"]);
     const v2=f.conversations.conversationV2();
-    expect(f.db.prepare("SELECT status FROM session_messages WHERE meta_kind='endpoint.append'").all().map(x=>x.status)).toEqual(["queued"]);
     const initial=v2.getMessage(native,v2.latestUserMessageId(native)!)!;
     const ev={conversationId:native,runId:"project-first-turn",turnId:initial.turnId,occurredAt:new Date().toISOString()};
     v2.appendRuntime({...ev,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
@@ -5766,6 +5840,15 @@ test("v3 original desktop project and assistant card revise one authorized goal 
     for(let n=0;n<400&&!v2.bootstrap(native).messages.some(m=>m.body===shared.text);n++){await bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
     expect(v2.bootstrap(native).messages.filter(m=>m.body===shared.text)).toHaveLength(1);
     expect(operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).not.toBe("accepted");
+    // An old pending confirmation no longer delivers once a newer valid goal has superseded it.
+    const v=operator.topics.getCurrentWorkItem(item.id,auth)!;
+    const supersededKey="desktop:"+randomUUID();
+    operator.topics.mutateWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:v.specRevision,objective:"已取代的要求",auth,sourceKey:supersededKey,actionKey:"revise",desktopDelivery:{threadId:thread,expectedRevision:v.revision,target:{kind:"project",id:native}}});
+    operator.topics.mutateWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:v.specRevision+1,objective:"真正最新的要求",auth,sourceKey:"separate",actionKey:"later"});
+    await f.service.recoverDesktopRevisions();
+    expect(operator.topics.findActionForSource(auth.scopeId,supersededKey,"revise",auth)?.receipt).toMatchObject({desktopDelivery:{state:"superseded"}});
+    expect(attempts()).toHaveLength(1);
+    expect(v2.bootstrap(native).messages.some(m=>m.body==="已取代的要求")).toBe(false);
     f.service["deps"].desktopProjects=()=>[];
     expect(f.service.getDesktopProjectTopicBinding(native)).toBeUndefined();
     await expect(reviseBoundProjectGoal(operator,f.service,native,{...shared,bindingKey:seen.bindingKey,commandId:randomUUID()})).rejects.toThrow("事项关联已改变");

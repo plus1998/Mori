@@ -64,6 +64,16 @@ let thread = processId,
   active,
   tools,
   binding;
+// A real app-server can inspect a persisted native session before thread/resume, even in a
+// fresh process. Preserve the actual independently observed start binding, never invent one.
+function bindingFile(id) {
+  if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) return;
+  return path.join(root, "native-binding-" + id + ".json");
+}
+function savedBinding(id) {
+  const file = bindingFile(id);
+  if (file && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, "utf8"));
+}
 async function call(name, args) {
   const u = new URL(tools.url);
   if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost" && u.hostname !== "[::1]")
@@ -321,26 +331,30 @@ rl.createInterface({ input: process.stdin }).on("line", (line) => {
     };
   if (m.method === "thread/start" || m.method === "thread/resume") {
     thread = m.params.threadId || thread;
+    const previous = savedBinding(thread);
     binding = {
-      model: m.params.model,
-      modelProvider: m.params.modelProvider,
-      effort: m.params.config?.model_reasoning_effort,
+      model: m.params.model ?? previous?.model,
+      modelProvider: m.params.modelProvider ?? previous?.modelProvider,
+      effort: m.params.config?.model_reasoning_effort ?? previous?.effort,
     };
+    const file = bindingFile(thread);
+    if (file) fs.writeFileSync(file, JSON.stringify(binding));
     tools = m.params.config?.mcp_servers?.mori_tasks;
     if (tools)
       send({
         method: "mcpServer/startupStatus/updated",
         params: { threadId: thread, name: "mori_tasks", status: "ready" },
       });
-    r = { thread: { id: thread } };
+    r = { thread: { id: thread }, model: binding.model, modelProvider: binding.modelProvider };
     log("thread", { thread, ...binding, tools: !!tools });
   }
+  if (m.method === "thread/loaded/list") r = { data: binding ? [thread] : [], nextCursor: null };
   if (m.method === "thread/read")
     r = {
       thread: {
         id: m.params.threadId,
         status: { type: "notLoaded" },
-        modelProvider: binding?.modelProvider || "openai",
+        modelProvider: savedBinding(m.params.threadId)?.modelProvider,
       },
     };
   if (m.method === "turn/start") {

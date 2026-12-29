@@ -20,6 +20,7 @@ import type {
   TopicShareGrant,
   TopicShareApproval,
   TopicDirectWorkIntent,
+  DesktopRevisionDelivery,
 } from "../shared/mori-topic";
 
 import type { WorkExecution } from "../shared/work-automation";
@@ -1483,6 +1484,7 @@ export class MoriTopicStore {
     }));
   }
   mutateWorkItem(input: {
+    desktopDelivery?: Omit<DesktopRevisionDelivery, "state" | "busMessageId">;
     itemId: string;
     topicId: string;
     expectedSpecRevision: number;
@@ -1503,6 +1505,11 @@ export class MoriTopicStore {
       if (a.status === "committed") return this.mapWork(r);
       assert(a.status === "prepared", "动作未确认");
       assert(r.spec_revision === input.expectedSpecRevision, "事项目标已更新，请重新确认");
+      if (input.desktopDelivery) {
+        assert(input.sourceKey.startsWith("desktop:") && input.actionKey === "revise" &&
+          input.desktopDelivery.threadId && input.desktopDelivery.target.id, "缺少原桌面修改的授权目标");
+        assert(r.revision === input.desktopDelivery.expectedRevision, "事项状态已更新，请重新确认");
+      }
       this.run(
         "UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,revision=revision+1,updated_at=?,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=CASE WHEN status='done' THEN NULL ELSE completed_at END WHERE id=? AND spec_revision=?",
         input.objective,
@@ -1511,7 +1518,8 @@ export class MoriTopicStore {
         input.expectedSpecRevision,
       );
       this.refreshWorkSearch?.(input.itemId);
-      this.settleAction(a.id, "committed", { specRevision: input.expectedSpecRevision + 1 });
+      this.settleAction(a.id, "committed", { specRevision: input.expectedSpecRevision + 1,
+        ...(input.desktopDelivery?{desktopDelivery:{...input.desktopDelivery,state:"pending"}}:{}) });
       return this.mapWork(this.workRow(input.itemId, input.topicId, input.auth));
     });
   }
@@ -1529,6 +1537,25 @@ export class MoriTopicStore {
       ...(r.expected_spec_revision !== null ? { expectedSpecRevision: r.expected_spec_revision } : {}),
       ...(r.receipt_json ? { receipt: JSON.parse(r.receipt_json) } : {}),
     };
+  }
+  /** Completion of the objective CAS and the exact native delivery may sit in different durable databases.
+   * Re-read just this currently verified actor's pending UI commands; no other source or authority is adopted. */
+  pendingDesktopRevisions(auth:TopicAuthority):TopicAction[] {
+    this.verify(auth,auth.scopeId);
+    return this.rows(`SELECT * FROM assistant_message_bindings WHERE scope_id=? AND principal_id=? AND authority_version=?
+      AND context_fingerprint=? AND intent='revise_work' AND action_key='revise' AND status='committed'
+      AND json_extract(receipt_json,'$.desktopDelivery.state')='pending' ORDER BY created_at,id`,
+      auth.scopeId,auth.principalId,auth.authorityVersion,auth.contextFingerprint).map(r=>this.mapAction(r));
+  }
+  finishDesktopRevision(action:TopicAction,auth:TopicAuthority,state:"registered"|"superseded",busMessageId?:string):void {
+    this.transaction(()=>{
+      const current=this.findActionForSource(auth.scopeId,action.sourceKey,action.actionKey,auth);
+      if(!current || current.id!==action.id || current.intent!=="revise_work" || current.status!=="committed")return;
+      const receipt=current.receipt as {specRevision?:number;desktopDelivery?:DesktopRevisionDelivery}|undefined;
+      if(!receipt?.desktopDelivery || receipt.desktopDelivery.state!=="pending")return;
+      this.run("UPDATE assistant_message_bindings SET receipt_json=?,updated_at=? WHERE id=?",JSON.stringify({...receipt,
+        desktopDelivery:{...receipt.desktopDelivery,state,...(busMessageId?{busMessageId}:{})}}),stamp(),action.id);
+    });
   }
   /** Trusted UI/controller retry lookup. This does not authorize any native effect;
    * the caller must revalidate exact payload, target, revision and current authority. */

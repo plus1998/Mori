@@ -183,3 +183,15 @@ export interface TopicDirectWorkIntent {
   evidence: string;
   review?: { sourceKey: string; actionKey: string; evidence: string };
 }
+
+/** Recorded by a trusted desktop confirmation, not an externally writable grant. */
+export type DesktopRevisionTarget =
+  | { kind: "subtask"; id: string; runId: string }
+  | { kind: "project" | "assistant"; id: string };
+export interface DesktopRevisionDelivery {
+  threadId: string;
+  expectedRevision: number;
+  target: DesktopRevisionTarget;
+  state: "pending" | "registered" | "superseded";
+  busMessageId?: string;
+}
