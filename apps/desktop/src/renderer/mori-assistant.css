@@ -4063,3 +4063,9 @@
 .mori-route-cancel { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 17px; }
 .mori-route-error { max-width: 120px; font-size: 11px; color: var(--danger, #e35a62); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-floating-settings-menu .mori-conversation-route .composer-model-trigger { max-width: 145px; }
+
+.mori-external-history-notice {
+  display:flex; gap:12px; align-items:center; justify-content:space-between;
+  padding:10px 12px; border:1px solid var(--border-subtle); border-radius:12px;
+  color:var(--text-muted); font-size:12px;
+}

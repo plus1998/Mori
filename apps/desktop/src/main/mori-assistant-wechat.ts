@@ -195,6 +195,12 @@ export class MoriAssistantWechat {
     }
   }
 
+  /** Internal owner-navigation proof only. Never infer a prior pairing from desktop identity. */
+  currentTopicPairingKey(): string | undefined {
+    return this.enabled && this.state.token && this.state.userId && this.status.status==="connected"
+      ? this.pairingKey(this.state.userId) : undefined;
+  }
+
   private pairingKey(userId:string):string {
     return createHash("sha256").update(userId).digest("hex");
   }

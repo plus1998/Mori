@@ -2364,6 +2364,9 @@ export class MoriAssistantService {
     this.pendingAccepts += 1;
     const prepare = this.prepareQueue.then(async()=>{
       let target=targetThreadId;
+      const chosen=target??this.store.state.currentThreadId;
+      if(this.topicStore&&source==="desktop"&&!options?.topicAuthority&&chosen&&!this.isDesktopThread(chosen))
+        throw Error("请在原渠道继续此会话，或新建桌面对话。");
       if(this.topicStore&&options?.topicAuthority){
         const auth=options.topicAuthority;
         this.assertTopicAuthority(auth);
@@ -4427,28 +4430,53 @@ export class MoriAssistantService {
     try {this.assertTopicAuthority(auth);return auth;}catch{return;}
   }
 
-  /** Only the trusted main-window active assistant calls this read-only navigation projection. */
-  desktopTopicSidebar(): TopicSidebarView {
+  /** An external original owner binding is independent of desktop owner status. */
+  private externalOwnerSidebarAuthority(threadId:string,pairedWechat?:string):TopicAuthority|undefined {
+    const store=this.topicStore,binding=store?.topicSessionByThread(threadId),scope=store?.getTopicScopeForThread(threadId);
+    if(!binding||binding.principalId!==OWNER_PRINCIPAL_ID||!scope)return;
+    const auth:TopicAuthority={scopeId:scope.id,principalId:binding.principalId,authorityVersion:binding.authorityVersion,
+      contextFingerprint:binding.contextFingerprint,isOwner:true};
+    if(scope.platform==="feishu"){
+      // An actual original owner identity, current channel policy and same authority fingerprint
+      // must all still be confirmed by the IM host. Never use another member's grant.
+      if(!this.verifyTopicAuthority?.(auth))return;
+    }else if(scope.platform==="wechat"){
+      const original=pairedWechat?this.store.state.imSessionByKey?.[wechatSessionKey(pairedWechat)]:undefined;
+      if(!original||scope.channelId!==this.assistantId||scope.chatId!==original||scope.threadKey!==original||
+         binding.contextFingerprint!==this.desktopAuthorityVersion())return;
+    }else return;
+    return this.canUseTopicAuthority(auth)?auth:undefined;
+  }
+
+  /** Only the trusted main-window active assistant calls this read-only navigation projection.
+   * pairedWechat is supplied by the live personal WeChat host, not renderer input. */
+  desktopTopicSidebar(pairedWechat?:string): TopicSidebarView {
     const store=this.topicStore, result:TopicSidebarView={topics:[],unassigned:[]};
     if(!store)return result;
     const scopes=new Map<string,TopicAuthority>();
     const local=this.desktopSessions().filter(s=>this.isDesktopThread(s.threadId));
+    const all=this.store.state.sessions.filter(s=>!!this.deps.conversations.getThread(s.threadId));
     const title=(value:string,fallback:string)=>value.trim().replace(/\b(?:W-\d{3,}|S-[a-f\d]{12}|(?:thr|topic|wi|scope|smsg)_[a-f\d-]{12,})\b/gi,"").trim()||fallback;
-    const session=(s:MoriAssistantSession):TopicSidebarSession=>({threadId:s.threadId,title:title(s.title,"对话"),kind:"conversation"});
-    for(const s of local){
+    const session=(s:MoriAssistantSession):TopicSidebarSession=>({threadId:s.threadId,title:title(s.title,"对话"),kind:"conversation",
+      ...(s.imPlatform?{platform:s.imPlatform}:{})});
+    for(const s of all){
       const binding=store.topicSessionByThread(s.threadId);
-      const auth=this.existingDesktopTopicAuthority(s.threadId);
+      const isLocal=local.some(x=>x.threadId===s.threadId);
+      const auth=isLocal?this.existingDesktopTopicAuthority(s.threadId):this.externalOwnerSidebarAuthority(s.threadId,pairedWechat);
       if(auth)scopes.set(auth.scopeId,auth);
-      if(!binding && (auth||!store.desktopScopeForSourceThread(this.assistantId,s.threadId)))result.unassigned.push(session(s));
+      if(isLocal&&!binding && (auth||!store.desktopScopeForSourceThread(this.assistantId,s.threadId)))result.unassigned.push(session(s));
     }
     for(const auth of scopes.values()){
       for(const {topic,items} of store.catalog(auth.scopeId,auth)){
         if(!store.canReadTopicContent(topic.id,auth)) continue;
         const visible=items.filter(item=>store.canReadWorkItemEvidence(item.id,topic.id,auth));
-        const sessions:TopicSidebarSession[]=local.flatMap(s=>{
+        const scope=store.getScope(auth.scopeId);
+        const sessions:TopicSidebarSession[]=all.flatMap(s=>{
           const b=store.topicSessionByThread(s.threadId);
           return b?.topicId===topic.id && b.principalId===auth.principalId && b.authorityVersion===auth.authorityVersion &&
-            b.contextFingerprint===auth.contextFingerprint ? [{...session(s),state:b.state}] : [];
+            b.contextFingerprint===auth.contextFingerprint &&
+            (scope?.platform==="desktop" ? local.some(l=>l.threadId===s.threadId) : !!this.externalOwnerSidebarAuthority(s.threadId,pairedWechat))
+            ? [{...session(s),state:b.state,...(scope?.platform==="feishu"||scope?.platform==="wechat"?{platform:scope.platform}:{})}] : [];
         });
         sessions.sort((a,b)=>Number(b.state==="current")-Number(a.state==="current"));
         for(const [id,record] of Object.entries(this.store.state.topicProjectExecutions??{})){
@@ -4459,8 +4487,8 @@ export class MoriAssistantService {
           if(!native||!this.projects().includes(path.resolve(native.workspacePath)))continue;
           try{
             const sub=store.getReplySubscription(work.subscriptionId,auth), scope=store.getScope(auth.scopeId);
-            if(sub.itemId!==item.id || sub.address.platform!=="desktop" || sub.address.channelId!==this.assistantId ||
-              sub.address.chatId!==scope?.chatId||sub.address.threadKey!==scope.threadKey)continue;
+            if(sub.itemId!==item.id || sub.address.platform!==scope?.platform || sub.address.channelId!==scope?.channelId ||
+              sub.address.chatId!==scope.chatId||sub.address.threadKey!==scope.threadKey)continue;
             if(!store.readExecutionFacts(item.id,topic.id,auth).some(f=>f.executionKey===record.executionKey&&f.attempt===record.attempt&&!f.superseded))continue;
             if(!sessions.some(s=>s.threadId===id))sessions.push({threadId:id,title:title(item.title,"项目会话"),kind:"project"});
           }catch{/* Missing original authority/linkage is not navigable. */}

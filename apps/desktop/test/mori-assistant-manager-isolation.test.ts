@@ -1408,6 +1408,7 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
   try{
     await manager.initialize();
     const instance=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=instance.service,store=instance.operator.store.topics;
+    Object.assign(service.settings,{enabled:true});
     const {MORI_ASSISTANT_CHANNELS:M}=await import("../src/shared/mori-assistant");
     const read=handlers.get(M.topicSidebar)!,open=handlers.get(M.openTopicSidebarSession)!;
     const view=async()=>await read(owner,PERSONAL_ASSISTANT_ID) as import("../src/shared/assistant-topic-activity").TopicSidebarView;
@@ -1445,9 +1446,59 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     store.revokeScopePrincipal(a.auth.scopeId,a.auth.principalId);
     expect((await view()).topics.map(t=>t.title)).toEqual(["另一项工作"]);
     await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,second,"conversation"))).rejects.toThrow("不可打开");
+    // A synthetic *connected pairing* is the exact existing WeChat host's identity, not a desktop owner grant.
+    const {MoriAssistantWechat}=await import("../src/main/mori-assistant-wechat");
+    const wechat=new MoriAssistantWechat(path.join(dataDir,"synthetic-verified-wechat.json"),{changed:()=>{},receive:async()=>{throw Error("Unexpected network");}});
+    const realPersonalHost=manager.personalHost;
+    Object.defineProperty(manager,"personalHost",{value:{wechat},configurable:true});
+    const originalState=wechat["state"],originalEnabled=wechat["enabled"],originalStatus=wechat.status;
+    try{
+      wechat["state"]={...originalState,userId:"fixture-paired-owner",token:"fixture-only-no-network"};
+      wechat["enabled"]=true;wechat.status={status:"connected"};
+      const key=wechat.currentTopicPairingKey()!;
+      expect(key).toBeTruthy();
+      const pairedThread=await service.resolveOrCreateImSession("wechat::owner:"+key,"原配对微信","wechat");
+      const pairedAuth=service["desktopAuthority"](pairedThread,"wechat")!;
+      const pairedTopic=store.createTopic({scopeId:pairedAuth.scopeId,title:"微信本人活动",auth:pairedAuth});
+      store.bindSession({topicId:pairedTopic.id,threadId:pairedThread,auth:pairedAuth});
+      expect((await view()).topics.find(t=>t.id===pairedTopic.id)?.sessions[0]).toMatchObject({threadId:pairedThread,platform:"wechat"});
+      await open(owner,PERSONAL_ASSISTANT_ID,pairedThread,"conversation");
+      expect(service.store.state.currentThreadId).toBe(pairedThread);
+      await expect(service.enqueue("不应由桌面假冒配对渠道发送","desktop",crypto.randomUUID())).rejects.toThrow("原渠道");
+      wechat["state"]={...wechat["state"],userId:"another-pairing"};
+      expect((await view()).topics.some(t=>t.id===pairedTopic.id)).toBe(false);
+      await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,pairedThread,"conversation"))).rejects.toThrow("不可打开");
+    }finally{
+      wechat["state"]=originalState;wechat["enabled"]=originalEnabled;wechat.status=originalStatus;
+      Object.defineProperty(manager,"personalHost",{value:realPersonalHost,configurable:true});
+    }
     const work=await manager.createWorkAssistant({name:"隔离工作助理",templateId:"developer"});
     manager.registry.setActiveAssistantId(work.id);
     expect(await view()).toEqual({topics:[],unassigned:[]});
     await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,b.first,"conversation"))).rejects.toThrow("不可打开");
+    const w=manager.requireInstance(work.id),op=w.operator,ownerPrincipal=await configureVerifiedTestOwner(op,"fixture-group","paired-owner");
+    const channelId=op.defaultFeishuChannelId;
+    op.store.upsertSyncedMembers(channelId,"feishu",[{platformUserId:"same-group-member",rawName:"同事",sourceChatIds:["fixture-group"],isExternalTenant:false}]);
+    const otherPrincipal=op.store.findPrincipalByIdentity(channelId,"same-group-member")!;
+    const makeExternal=async(principal:typeof ownerPrincipal,senderPlatformId:string,title:string)=>{
+      const msg:NormalizedInboundMessage={platform:"feishu",channelId,senderType:"user",senderPlatformId,platformMessageId:"m-"+senderPlatformId,platformEventId:"e-"+senderPlatformId,
+        text:title,mentionedBot:true,attachments:[],occurredAt:new Date().toISOString(),rawMeta:{},
+        address:{channelId,platform:"feishu",chatId:"fixture-group",chatType:"group",threadKey:"main",inThread:false}};
+      const auth=op.topicAuthority(msg,principal);
+      const t=op.store.topics.createTopic({scopeId:auth.scopeId,title,auth});
+      const thread=await w.service.resolveOrCreateImSession("fixture:"+senderPlatformId,title,"feishu");
+      op.store.topics.bindSession({topicId:t.id,threadId:thread,auth});
+      return {t,thread,auth};
+    };
+    const mine=await makeExternal(ownerPrincipal,"paired-owner","飞书本人活动"),other=await makeExternal(otherPrincipal,"same-group-member","同群同事私有活动");
+    const workView=async()=>await read(owner,work.id) as import("../src/shared/assistant-topic-activity").TopicSidebarView;
+    expect((await workView()).topics.map(t=>t.title)).toEqual(["飞书本人活动"]);
+    expect((await workView()).topics[0]?.sessions[0]).toMatchObject({threadId:mine.thread,platform:"feishu"});
+    await open(owner,work.id,mine.thread,"conversation");
+    expect(w.service.store.state.currentThreadId).toBe(mine.thread);
+    await expect(Promise.resolve(open(owner,work.id,other.thread,"conversation"))).rejects.toThrow("不可打开");
+    await op.toggleChannel({channelId,enabled:false});
+    expect((await workView()).topics).toHaveLength(0);
+    await expect(Promise.resolve(open(owner,work.id,mine.thread,"conversation"))).rejects.toThrow("不可打开");
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });

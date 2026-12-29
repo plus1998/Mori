@@ -308,7 +308,9 @@ export function TopicSidebarList({view,currentSessionId,sessionBusy,query,onOpen
     <li key={s.threadId}><button type="button"
       className={"mori-sidebar-session-item"+(s.threadId===currentSessionId?" is-active":"")}
       disabled={sessionBusy} onClick={()=>onOpenSession(s)}>
-      {s.kind==="project" ? <ListChecks size={14} aria-hidden /> : <MessageCircle size={14} aria-hidden />}
+      {s.kind==="project" ? <ListChecks size={14} aria-hidden /> : s.platform==="feishu"?
+        <img className="mori-session-platform-icon" src="./platform-icons/feishu.png" alt="飞书" width={14} height={14}/>:
+        s.platform==="wechat"?<MessageCircle size={14} aria-label="微信"/>:<MessageCircle size={14} aria-hidden />}
       <span className="mori-sidebar-session-title">{s.title}</span>
       {s.kind==="project"?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.projectSession")}</span>:
         s.threadId===currentSessionId?<Check size={13} aria-hidden/>:

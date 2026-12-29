@@ -1941,6 +1941,7 @@ export function MoriAssistantPanel({
   );
   const remoteDraft = snapshot?.draft;
   const sessionId = snapshot?.currentThreadId;
+  const externalHistory = Boolean(snapshot?.sessions.find(s=>s.threadId===sessionId)?.imPlatform);
   const previousSession = useRef<string | undefined>(undefined);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -2413,6 +2414,7 @@ export function MoriAssistantPanel({
     }
   };
   const send = async (deliveryOverride?: FollowUpDeliveryMode) => {
+    if (externalHistory) return;
     if (editingFollowUpId) {
       await saveEditingFollowUp();
       return;
@@ -2869,7 +2871,13 @@ export function MoriAssistantPanel({
             : t("thread.action.queue")
           : t("thread.action.send");
   const composerActionClassName = ["send-button", composerActionMode].filter(Boolean).join(" ");
-  const conversationComposer = (
+  const conversationComposer = externalHistory ? (
+    <div className="mori-external-history-notice" role="status">
+      <span>{t("moriSidebar.externalHistory")}</span>
+      <SettingsButton type="button" variant="secondary" disabled={sessionBusy||sending}
+        onClick={()=>void switchSession()}>{t("moriSidebar.newChat")}</SettingsButton>
+    </div>
+  ) : (
     <>
       {pendingInput ? (
         pendingInput.kind === "vault_save" && pendingInput.vaultSave ? (

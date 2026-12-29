@@ -89,6 +89,7 @@ export interface TopicSidebarSession {
   threadId: string;
   title: string;
   kind: "conversation" | "project";
+  platform?: "desktop"|"feishu"|"wechat";
   state?: "current" | "retired" | "interrupted";
 }
 export interface TopicSidebarView {

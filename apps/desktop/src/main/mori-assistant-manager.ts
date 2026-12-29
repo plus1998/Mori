@@ -1659,12 +1659,12 @@ export class MoriAssistantManager {
     }, true);
     this.handle(M.topicSidebar, (id) => {
       if(typeof id!=="string" || id!==this.registry.getActiveAssistantId())return {topics:[],unassigned:[]};
-      return this.requireInstance(id).service.desktopTopicSidebar();
+      return this.requireInstance(id).service.desktopTopicSidebar(id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
     },true);
     this.handle(M.openTopicSidebarSession, async (id,threadId,kind) => {
       if(typeof id!=="string" || id!==this.registry.getActiveAssistantId() || typeof threadId!=="string" ||
         (kind!=="conversation"&&kind!=="project"))throw Error("当前主题会话不可打开。");
-      const inst=this.requireInstance(id), view=inst.service.desktopTopicSidebar();
+      const inst=this.requireInstance(id), view=inst.service.desktopTopicSidebar(id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
       const target=[...view.unassigned,...view.topics.flatMap(t=>t.sessions)].find(s=>s.threadId===threadId&&s.kind===kind);
       if(!target)throw Error("当前主题会话不可打开，关联或权限已改变。");
       if(target.kind==="project"){
