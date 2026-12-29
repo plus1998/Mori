@@ -38,6 +38,7 @@ await Promise.all(
   ),
 );
 const projectOrigin = process.argv.includes("--project-origin");
+const dockOverlap = process.argv.includes("--dock-overlap");
 const nativeRounds = projectOrigin || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
 const otherThreadId="topic-other-"+randomUUID(), otherHistoryId="topic-history-"+randomUUID();
@@ -359,7 +360,41 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if (nativeRounds) {
+  if(dockOverlap){
+    await page.evaluate(()=>localStorage.setItem("eco.app-theme","light"));
+    await page.reload();
+    await page.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
+    if(!await page.locator(".mori-empty").isVisible())await page.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
+    if(await page.locator(".mori-codex-sidebar").isVisible())await page.getByRole("button",{name:"收起工作区卡片"}).click();
+    await expect(page.locator(".mori-assistant-dock")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme","light");
+    const rect=async()=>page.evaluate(()=>{
+      const box=(selector:string)=>{const e=document.querySelector(selector);if(!e)return null;const r=e.getBoundingClientRect();const css=getComputedStyle(e);return {x:r.x,y:r.y,w:r.width,h:r.height,paddingTop:css.paddingTop,overflow:css.overflow};};
+      const scroll=document.querySelector(".mori-messages") as HTMLElement;
+      return {dock:box(".mori-assistant-dock"),figure:box(".mori-dock-figure"),pill:box(".mori-dock-pill"),welcome:box(".mori-empty .mori-mark"),feed:box(".mori-messages"),scrollTop:scroll.scrollTop,scrollHeight:scroll.scrollHeight,clientHeight:scroll.clientHeight};
+    });
+    const original=await rect(); out("Dock geometry "+JSON.stringify(original));
+    await page.screenshot({path:path.join(root,"dock-normal.png")});
+    const testApp=app!;
+    await testApp.evaluate(({BrowserWindow})=>{const main=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"));main?.setContentSize(1050,620);});
+    await sleep(350);
+    const compact=await rect(); out("Dock compact "+JSON.stringify(compact));
+    await page.screenshot({path:path.join(root,"dock-compact.png")});
+    await page.locator(".mori-messages").evaluate(e=>{e.scrollTop=e.scrollHeight});
+    await sleep(300);
+    const scrolled=await rect(); out("Dock scrolled "+JSON.stringify(scrolled));
+    await page.screenshot({path:path.join(root,"dock-scroll.png")});
+    await fs.writeFile(path.join(root,"dock-reconciliation.json"),JSON.stringify({original,compact,scrolled},null,2));
+    for(const geometry of [original,compact,scrolled]){
+      expect(geometry.dock).not.toBeNull();expect(geometry.welcome).not.toBeNull();expect(geometry.feed).not.toBeNull();
+      // The welcome may scroll partially out of its own clipping viewport, but visible
+      // pixels can never enter the separate permanent dock and name-pill area.
+      expect(geometry.feed!.y).toBeGreaterThanOrEqual(geometry.dock!.y+geometry.dock!.h);
+      expect(Math.max(geometry.welcome!.y,geometry.feed!.y)).toBeGreaterThanOrEqual(geometry.pill!.y+geometry.pill!.h);
+    }
+    out("PASS real Mori welcome portrait and dock stay separated in normal, compact and scrolled viewport.");
+
+  } else if (nativeRounds) {
     await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin);
   } else {
     const { selected, target, source, subscription, sqlite } = cards!;

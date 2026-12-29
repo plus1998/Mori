@@ -32,8 +32,11 @@
   display: none;
 }
 
-.mori-panel.has-collapsed-assistant-dock .activity-messages {
-  padding-top: 92px;
+/* Reserve the floating dock outside the scroll viewport. Feed padding is overridden
+ * by the shared conversation stylesheet and scrolls away; it cannot protect the
+ * welcome portrait (or messages) from passing behind the dock and its name pill. */
+.mori-panel.has-collapsed-assistant-dock .activity-messages-shell {
+  margin-top: 96px;
 }
 
 .mori-panel.has-collapsed-assistant-dock .feishu-rooms.is-chat-only > section > header {
