@@ -5,8 +5,8 @@ import type { TopicScopeInput, TopicScope, TopicAuthority, TopicRecord, TopicLif
 type Row = Record<string, any>;
 const stamp = () => new Date().toISOString();
 const key = (kind: string) => `${kind}_${randomUUID()}`;
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const assert = (condition: unknown, message: string): asserts condition => { if (!condition) throw new Error(message); };
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value) ?? "undefined").digest("hex");
+function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message); }
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)]));
@@ -87,6 +87,9 @@ export class MoriTopicStore {
       this.addColumn("assistant_work_items", "spec_revision", "INTEGER NOT NULL DEFAULT 1");
       this.addColumn("assistant_work_items", "topic_business_state", "TEXT NOT NULL DEFAULT 'open'");
       this.addColumn("assistant_work_items", "topic_review_evidence", "TEXT");
+      this.addColumn("assistant_work_items", "topic_principal_id", "TEXT");
+      this.addColumn("assistant_work_items", "topic_context_fingerprint", "TEXT");
+      this.addColumn("assistant_work_items", "topic_authority_version", "TEXT");
       this.addColumn("assistant_executions", "topic_spec_revision", "INTEGER");
       this.addColumn("assistant_executions", "topic_attempt", "TEXT");
       this.addColumn("assistant_executions", "topic_execution_state", "TEXT");
@@ -105,7 +108,59 @@ export class MoriTopicStore {
       return {id:scope.id,platform:scope.platform,channelId:scope.channel_id,chatId:scope.chat_id,threadKey:scope.thread_key,...(scope.tenant_key?{tenantKey:scope.tenant_key}:{}),chatType:scope.chat_type};
     });
   }
+  getScope(id:string):TopicScope|undefined {
+    const r=this.row("SELECT * FROM assistant_conversation_scopes WHERE id=?",id);
+    return r?{id:r.id,platform:r.platform,channelId:r.channel_id,chatId:r.chat_id,threadKey:r.thread_key,...(r.tenant_key?{tenantKey:r.tenant_key}:{}),chatType:r.chat_type}:undefined;
+  }
+  scopeById(id:string):TopicScope|undefined {return this.getScope(id);}
+  verifyAuthority(auth:TopicAuthority):boolean {try{this.verify(auth,auth.scopeId);return true;}catch{return false;}}
+  /** Host-only lookup for deriving authority from a trusted native thread binding. No topic contents are exposed. */
+  topicSessionByThread(threadId:string):TopicSession|undefined {
+    const r=this.row("SELECT * FROM assistant_topic_sessions WHERE thread_id=? ORDER BY generation DESC LIMIT 1",threadId);
+    return r?this.mapSession(r):undefined;
+  }
+  getTopicScopeForThread(threadId:string):TopicScope|undefined {
+    const r=this.row(`SELECT t.scope_id FROM assistant_topic_sessions s JOIN assistant_topics t ON t.id=s.topic_id WHERE s.thread_id=? ORDER BY s.generation DESC LIMIT 1`,threadId);
+    return r?this.getScope(r.scope_id):undefined;
+  }
   revokeScopePrincipal(scopeId:string, principalId:string) { this.run("DELETE FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",scopeId,principalId); }
+  /** Metadata-only dry runs must never initialize/modify the operator database. */
+  legacyMapping(kind:string,id:string):{mappedId?:string;disposition:string}|undefined {
+    const r=this.row("SELECT * FROM assistant_topic_migration_map WHERE legacy_kind=? AND legacy_id=?",kind,id);return r?{...(r.mapped_id?{mappedId:r.mapped_id}:{}),disposition:r.disposition}:undefined;
+  }
+  recordLegacyMapping(kind:string,id:string,mappedId:string|undefined,disposition:string){
+    const old=this.legacyMapping(kind,id);if(old){assert(old.mappedId===mappedId&&old.disposition===disposition,"迁移映射冲突");return;}
+    this.run("INSERT INTO assistant_topic_migration_map VALUES(?,?,?,?,?)",kind,id,mappedId??null,disposition,stamp());
+  }
+  applyLegacyMetadata(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string):{topics:number;items:number;quarantined:number} {
+    return this.transaction(()=>{
+      let topics=0,items=0,quarantined=0;const mapped=new Map<string,{topicId:string;auth:TopicAuthority}>();
+      for(const session of input.sessions){
+        const keys=Object.entries(input.imSessionByKey??{}).filter(([,id])=>id===session.threadId).map(([k])=>k);
+        // Historical IM mappings alone are not fresh authorization. Keep as quarantine pending trusted identity reconciliation.
+        const old=this.legacyMapping("session",session.threadId);if(old?.disposition==="quarantined"){quarantined++;continue;}
+        if(session.imPlatform||keys.length){this.recordLegacyMapping("session",session.threadId,undefined,"quarantined");quarantined++;continue;}
+        const scope=this.resolveScope({platform:"desktop",channelId:"desktop",chatId:session.threadId,threadKey:session.threadId,chatType:"local",principalId:ownerPrincipalId,authorityVersion:"legacy-desktop-v1"});
+        const auth:TopicAuthority={scopeId:scope.id,principalId:ownerPrincipalId,authorityVersion:"legacy-desktop-v1",contextFingerprint:canonicalHash(["legacy-desktop",ownerPrincipalId,session.threadId]),isOwner:true};
+        let topicId=old?.mappedId;
+        if(!topicId){const t=this.createTopic({scopeId:scope.id,title:session.title||"历史对话",auth,legacyThreadId:session.threadId,needsClassification:true});topicId=t.id;this.recordLegacyMapping("session",session.threadId,topicId,"mapped");topics++;}
+        // Original native thread is linked as an interrupted generation, not a grant to resume private context.
+        if(!this.row("SELECT 1 FROM assistant_topic_sessions WHERE topic_id=?",topicId)){
+          const now=stamp();this.run("INSERT INTO assistant_topic_sessions(topic_id,thread_id,generation,state,principal_id,authority_version,context_fingerprint,created_at,updated_at) VALUES(?,?,1,'interrupted',?,?,?,?,?)",topicId,session.threadId,ownerPrincipalId,auth.authorityVersion,auth.contextFingerprint,now,now);
+        }
+        mapped.set(session.threadId,{topicId,auth});
+      }
+      const linked=this.rows("SELECT id FROM assistant_work_items WHERE topic_id IS NULL");
+      for(const item of linked){const previous=this.legacyMapping("work_item",item.id);if(previous)continue;
+        const executions=this.rows("SELECT execution_json FROM assistant_executions WHERE item_id=?",item.id);
+        const ids=new Set<string>();let invalid=false;for(const e of executions){try{const ex=JSON.parse(e.execution_json);if(typeof ex.sourceThreadId==="string"&&ex.sourceThreadId)ids.add(ex.sourceThreadId);else invalid=true;}catch{invalid=true;}}
+        const only=ids.size===1&&!invalid?mapped.get([...ids][0]!):undefined;
+        if(!only){this.recordLegacyMapping("work_item",item.id,undefined,"quarantined");quarantined++;continue;}
+        this.bindWorkItem({topicId:only.topicId,itemId:item.id,auth:only.auth});this.recordLegacyMapping("work_item",item.id,item.id,"mapped");items++;
+      }
+      return {topics,items,quarantined};
+    });
+  }
   private verify(auth:TopicAuthority,scopeId:string) {
     assert(auth.scopeId===scopeId && auth.contextFingerprint,"跨对话或缺少权限上下文");
     const p=this.row("SELECT * FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",scopeId,auth.principalId);
@@ -124,6 +179,12 @@ export class MoriTopicStore {
     this.verify(auth,scopeId); return this.rows("SELECT * FROM assistant_topics WHERE scope_id=? ORDER BY updated_at DESC,id",scopeId).filter(r=>r.creator_principal_id===auth.principalId || auth.allowedTopicIds?.includes(r.id) || auth.isOwner).map(r=>this.mapTopic(r,auth));
   }
   getTopic(id:string,auth:TopicAuthority):TopicRecord { return this.mapTopic(this.topicRow(id,auth),auth); }
+  topicForThread(threadId:string,auth:TopicAuthority):TopicRecord|undefined {
+    this.verify(auth,auth.scopeId);
+    const r=this.row(`SELECT t.* FROM assistant_topic_sessions s JOIN assistant_topics t ON t.id=s.topic_id WHERE s.thread_id=? AND t.scope_id=? ORDER BY s.generation DESC LIMIT 1`,threadId,auth.scopeId);
+    if (!r || !(r.creator_principal_id===auth.principalId||auth.allowedTopicIds?.includes(r.id)||auth.isOwner)) return undefined;
+    return this.mapTopic(r,auth);
+  }
   createTopic(input:{scopeId:string;title:string;summary?:string;auth:TopicAuthority;legacyThreadId?:string;needsClassification?:boolean}):TopicRecord {
     this.verify(input.auth,input.scopeId);assert(input.title.trim(),"话题名称不能为空");
     const id=key("topic"); const now=stamp();
@@ -177,13 +238,40 @@ export class MoriTopicStore {
   markSessionInterrupted(topicId:string,generation:number,confirmedStopped:boolean) {assert(confirmedStopped,"旧资源停止未确认");return this.transaction(()=>{this.run("DELETE FROM assistant_topic_leases WHERE topic_id=? AND generation=?",topicId,generation);this.run("UPDATE assistant_topic_sessions SET state='interrupted',updated_at=? WHERE topic_id=? AND generation=?",stamp(),topicId,generation);});}
   private workRow(itemId:string,topicId:string,auth:TopicAuthority):Row {
     const topic=this.topicRow(topicId,auth);const r=this.row("SELECT * FROM assistant_work_items WHERE id=? AND topic_id=?",itemId,topicId); assert(r,"事项未归属该话题");
-    assert((topic.creator_principal_id===auth.principalId && topic.summary_fingerprint===auth.contextFingerprint) || (auth.isOwner && r.visibility_scope==="owner_only") || (r.visibility_scope!=="owner_only" && auth.allowedTopicIds?.includes(topicId)),"事项不在当前授权上下文");return r;
+    assert((r.topic_principal_id===auth.principalId && r.topic_context_fingerprint===auth.contextFingerprint && r.topic_authority_version===auth.authorityVersion) || (r.visibility_scope!=="owner_only" && auth.allowedTopicIds?.includes(topicId) && r.topic_context_fingerprint===auth.contextFingerprint),"事项不在当前授权上下文");return r;
   }
   private mapWork(r:Row):TopicWorkItem {return{id:r.id,topicId:r.topic_id,title:r.title,objective:r.objective,status:r.status,revision:r.revision,specRevision:r.spec_revision,businessState:r.topic_business_state};}
   bindWorkItem(input:{topicId:string;itemId:string;auth:TopicAuthority}):TopicWorkItem {
-    return this.transaction(()=>{const {topicId,itemId,auth}=input;const t=this.topicRow(topicId,auth);assert(t.lifecycle==="open","话题未打开");const r=this.row("SELECT * FROM assistant_work_items WHERE id=?",itemId);assert(r,"事项不存在"); assert(!r.topic_id||r.topic_id===topicId,"事项已归属其他话题");assert(auth.isOwner||t.creator_principal_id===auth.principalId,"无权绑定事项");assert(auth.isOwner||r.visibility_scope!=="owner_only","无权绑定私人事项");this.run("UPDATE assistant_work_items SET topic_id=? WHERE id=?",topicId,itemId);return this.mapWork(this.workRow(itemId,topicId,auth));});
+    return this.transaction(()=>{const {topicId,itemId,auth}=input;const t=this.topicRow(topicId,auth);assert(t.lifecycle==="open","话题未打开");const r=this.row("SELECT * FROM assistant_work_items WHERE id=?",itemId);assert(r,"事项不存在"); assert(!r.topic_id||r.topic_id===topicId,"事项已归属其他话题");assert(auth.isOwner||t.creator_principal_id===auth.principalId,"无权绑定事项");assert(auth.isOwner||r.visibility_scope!=="owner_only","无权绑定私人事项");if(!r.topic_id)this.run("UPDATE assistant_work_items SET topic_id=?,topic_principal_id=?,topic_context_fingerprint=?,topic_authority_version=? WHERE id=? AND topic_id IS NULL",topicId,auth.principalId,auth.contextFingerprint,auth.authorityVersion,itemId);return this.mapWork(this.workRow(itemId,topicId,auth));});
   }
   listWorkItems(topicId:string,auth:TopicAuthority):TopicWorkItem[] {this.topicRow(topicId,auth);return this.rows("SELECT * FROM assistant_work_items WHERE topic_id=? ORDER BY updated_at DESC,id",topicId).flatMap(r=>{try{return[this.mapWork(this.workRow(r.id,topicId,auth))];}catch{return[];}});}
+  readExecutionFacts(itemId:string,topicId:string,auth:TopicAuthority):Array<{state:TopicExecutionState;specRevision:number;attempt?:string;executionKey:string;receipt?:unknown}> {
+    this.workRow(itemId,topicId,auth);
+    return this.rows("SELECT * FROM assistant_executions WHERE item_id=?",itemId).map(r=>({state:r.topic_execution_state??"unknown",specRevision:r.topic_spec_revision??0,executionKey:r.execution_key,...(r.topic_attempt?{attempt:r.topic_attempt}:{}),...(r.topic_receipt_json?{receipt:JSON.parse(r.topic_receipt_json)}:{})}));
+  }
+  listTopicWorkExecutions(itemId:string,topicId:string,auth:TopicAuthority) {return this.readExecutionFacts(itemId,topicId,auth);}
+  cancelFutureFollowUp(input:{topicId:string;itemId:string;expectedRevision:number;expectedSpecRevision:number;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
+    return this.transaction(()=>{
+      const r=this.workRow(input.itemId,input.topicId,input.auth);
+      const action=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:input.itemId,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"cancel_follow_up",targetRef:input.itemId,payload:{expectedRevision:input.expectedRevision},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
+      if(action.status==="committed")return this.mapWork(r);
+      assert(action.status==="prepared"&&r.revision===input.expectedRevision&&r.spec_revision===input.expectedSpecRevision,"事项已更新，请重新确认");
+      this.run("UPDATE assistant_work_items SET next_follow_up_at=NULL,revision=revision+1,updated_at=? WHERE id=?",stamp(),r.id);
+      this.settleAction(action.id,"committed",{cancelled:true});return this.mapWork(this.workRow(r.id,input.topicId,input.auth));
+    });
+  }
+  moveWorkItem(input:{itemId:string;topicId:string;toTopicId:string;expectedSpecRevision:number;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
+    return this.transaction(()=>{
+      const destination=this.topicRow(input.toTopicId,input.auth); assert(destination.lifecycle==="open"&&destination.scope_id===input.auth.scopeId,"目标话题无权或未打开");
+      const existing=this.row("SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",input.auth.scopeId,input.sourceKey,input.actionKey);
+      if(existing?.status==="committed") {assert(existing.intent==="move_work"&&existing.item_id===input.itemId&&existing.target_ref===input.toTopicId,"动作冲突"); return this.mapWork(this.workRow(input.itemId,input.toTopicId,input.auth));}
+      const r=this.workRow(input.itemId,input.topicId,input.auth);assert(r.spec_revision===input.expectedSpecRevision,"事项目标已更新");
+      assert(!r.parent_id&&!this.row("SELECT id FROM assistant_work_items WHERE parent_id=?",r.id),"有父子关联的事项需要明确处理关联后才能移动");
+      const action=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:input.itemId,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"move_work",targetRef:input.toTopicId,payload:{toTopicId:input.toTopicId},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});assert(action.status==="prepared","动作未确认");
+      this.run("UPDATE assistant_work_items SET topic_id=?,revision=revision+1,updated_at=? WHERE id=?",input.toTopicId,stamp(),r.id);
+      this.settleAction(action.id,"committed",{topicId:input.toTopicId});return this.mapWork(this.workRow(input.itemId,input.toTopicId,input.auth));
+    });
+  }
   catalog(scopeId:string,auth:TopicAuthority):TopicCatalogEntry[] {return this.listTopics(scopeId,auth).map(topic=>({topic,items:this.listWorkItems(topic.id,auth)}));}
   mutateWorkItem(input:{itemId:string;topicId:string;expectedSpecRevision:number;objective:string;auth:TopicAuthority;sourceKey:string;actionKey:string}):TopicWorkItem {
     return this.transaction(()=>{const r=this.workRow(input.itemId,input.topicId,input.auth);const a=this.commitAction({...input,scopeId:input.auth.scopeId,intent:"revise_work",targetRef:input.itemId,payload:input.objective});if(a.status==="committed")return this.mapWork(r);assert(a.status==="prepared","动作未确认");assert(r.spec_revision===input.expectedSpecRevision,"事项目标已更新，请重新确认");this.run("UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,revision=revision+1,updated_at=?,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=CASE WHEN status='done' THEN NULL ELSE completed_at END WHERE id=? AND spec_revision=?",input.objective,stamp(),input.itemId,input.expectedSpecRevision);this.settleAction(a.id,"committed",{specRevision: input.expectedSpecRevision+1});return this.mapWork(this.workRow(input.itemId,input.topicId,input.auth));});
@@ -192,13 +280,16 @@ export class MoriTopicStore {
   commitAction(input:TopicActionInput):TopicAction {
     return this.transaction(()=>{const t=this.topicRow(input.topicId,input.auth);assert(t.scope_id===input.scopeId,"跨范围动作");if(input.itemId)this.workRow(input.itemId,input.topicId,input.auth);const payloadHash=canonicalHash(input.payload);const old=this.row("SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",input.scopeId,input.sourceKey,input.actionKey);if(old){assert(old.topic_id===input.topicId&&old.item_id===(input.itemId??null)&&old.intent===input.intent&&old.target_ref===input.targetRef&&old.payload_hash===payloadHash&&old.principal_id===input.auth.principalId&&old.expected_spec_revision===(input.expectedSpecRevision??null),"逻辑动作标识冲突，需重新核对目标");return this.mapAction(old);}const id=key("action"),now=stamp();this.run("INSERT INTO assistant_message_bindings(id,scope_id,topic_id,item_id,source_key,action_key,intent,target_ref,payload_hash,principal_id,authority_version,expected_spec_revision,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'prepared',?,?)",id,input.scopeId,input.topicId,input.itemId??null,input.sourceKey,input.actionKey,input.intent,input.targetRef,payloadHash,input.auth.principalId,input.auth.authorityVersion,input.expectedSpecRevision??null,now,now);return this.mapAction(this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id)!);});
   }
+  isActionAuthorized(id:string,auth:TopicAuthority):boolean {
+    try {const r=this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id);if(!r||r.scope_id!==auth.scopeId||r.principal_id!==auth.principalId||r.authority_version!==auth.authorityVersion||r.status!=="prepared")return false;this.topicRow(r.topic_id,auth);if(r.item_id){const w=this.workRow(r.item_id,r.topic_id,auth);if(r.expected_spec_revision!==null&&w.spec_revision!==r.expected_spec_revision)return false;}return true;} catch {return false;}
+  }
   settleAction(id:string,status:Exclude<TopicActionState,"prepared">,receipt:unknown):TopicAction {return this.transaction(()=>{const old=this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id);assert(old,"动作不存在");const serialized=JSON.stringify(receipt??null);if(old.status==="committed"||old.status==="cancelled"||old.status==="rejected"){assert(old.status===status&&canonicalHash(JSON.parse(old.receipt_json??"null"))===canonicalHash(receipt??null),"终态动作回执冲突");return this.mapAction(old);}this.run("UPDATE assistant_message_bindings SET status=?,receipt_json=?,updated_at=? WHERE id=?",status,serialized,stamp(),id);return this.mapAction(this.row("SELECT * FROM assistant_message_bindings WHERE id=?",id)!);});}
   subscribeReply(input:{topicId:string;itemId:string;requestRef:string;address:TopicReplyAddress;auth:TopicAuthority}):TopicReplySubscription {
     return this.transaction(()=>{this.workRow(input.itemId,input.topicId,input.auth);const scope=this.row("SELECT * FROM assistant_conversation_scopes WHERE id=?",input.auth.scopeId)!;assert(scope.platform===input.address.platform&&scope.channel_id===input.address.channelId&&scope.chat_id===input.address.chatId&&scope.thread_key===input.address.threadKey,"回报地址越过原授权范围");const existing=this.row("SELECT * FROM assistant_reply_subscriptions WHERE item_id=? AND request_ref=? AND scope_id=? AND principal_id=?",input.itemId,input.requestRef,input.auth.scopeId,input.auth.principalId);if(existing){assert(existing.topic_id===input.topicId&&canonicalHash(JSON.parse(existing.address_json))===canonicalHash(input.address)&&existing.authority_version===input.auth.authorityVersion&&existing.context_fingerprint===input.auth.contextFingerprint,"原回报订阅冲突");return this.mapReply(existing);}const id=key("reply");this.run("INSERT INTO assistant_reply_subscriptions(id,topic_id,item_id,request_ref,scope_id,address_json,principal_id,authority_version,context_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",id,input.topicId,input.itemId,input.requestRef,input.auth.scopeId,JSON.stringify(input.address),input.auth.principalId,input.auth.authorityVersion,input.auth.contextFingerprint,stamp());return this.mapReply(this.row("SELECT * FROM assistant_reply_subscriptions WHERE id=?",id)!);});
   }
   private mapReply(r:Row):TopicReplySubscription {return{id:r.id,topicId:r.topic_id,itemId:r.item_id,requestRef:r.request_ref,scopeId:r.scope_id,address:JSON.parse(r.address_json),principalId:r.principal_id,authorityVersion:r.authority_version,contextFingerprint:r.context_fingerprint,status:r.status,createdAt:r.created_at};}
   listReplySubscriptions(itemId:string,topicId:string,auth:TopicAuthority):TopicReplySubscription[] {this.workRow(itemId,topicId,auth);return this.rows("SELECT * FROM assistant_reply_subscriptions WHERE item_id=? AND scope_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='active'",itemId,auth.scopeId,auth.principalId,auth.authorityVersion,auth.contextFingerprint).map(r=>this.mapReply(r));}
-  getReplySubscription(id:string,auth:TopicAuthority):TopicReplySubscription {const r=this.row("SELECT * FROM assistant_reply_subscriptions WHERE id=?",id);assert(r&&r.status==="active"&&r.scope_id===auth.scopeId&&r.principal_id===auth.principalId&&r.authority_version===auth.authorityVersion&&r.context_fingerprint===auth.contextFingerprint,"回报订阅授权失效");this.workRow(r.item_id,r.topic_id,auth);return this.mapReply(r);}
+  getReplySubscription(id:string,auth:TopicAuthority):TopicReplySubscription {const r=this.row("SELECT * FROM assistant_reply_subscriptions WHERE id=?",id);assert(r&&r.status==="active"&&r.scope_id===auth.scopeId&&r.principal_id===auth.principalId&&r.authority_version===auth.authorityVersion&&r.context_fingerprint===auth.contextFingerprint,"回报订阅授权失效");this.topicRow(r.topic_id,auth);const item=this.row("SELECT topic_id FROM assistant_work_items WHERE id=?",r.item_id);assert(item?.topic_id,"原事项不存在");this.workRow(r.item_id,item.topic_id,auth);return this.mapReply(r);}
   recordExecution(input:{executionKey:string;itemId:string;topicId:string;specRevision:number;attempt:string;state:TopicExecutionState;receipt?:unknown;auth:TopicAuthority}) {
     return this.transaction(()=>{const r=this.workRow(input.itemId,input.topicId,input.auth);const execution=this.row("SELECT * FROM assistant_executions WHERE execution_key=?",input.executionKey);assert(execution&&execution.item_id===input.itemId,"执行记录或绑定不存在");const existingVersion=execution.topic_spec_revision;assert(existingVersion===null||existingVersion<=input.specRevision,"旧执行版本");assert(!execution.topic_attempt||execution.topic_attempt===input.attempt||input.state==="queued"||input.specRevision>existingVersion,"旧执行尝试不可覆盖");this.run("UPDATE assistant_executions SET topic_spec_revision=?,topic_attempt=?,topic_execution_state=?,topic_receipt_json=? WHERE execution_key=?",input.specRevision,input.attempt,input.state,JSON.stringify(input.receipt??null),input.executionKey);if(input.specRevision===r.spec_revision&&input.state==="succeeded"&&r.topic_business_state!=="accepted")this.run("UPDATE assistant_work_items SET topic_business_state='awaiting_review',revision=revision+1,updated_at=? WHERE id=?",stamp(),input.itemId);});
   }

@@ -11,6 +11,7 @@ import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operat
 import { EXECUTION_LABELS, WORK_ACTIONS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
 import { MoriTopicStore } from "./mori-topic-store";
+import type { TopicAuthority, TopicWorkItem } from "../shared/mori-topic";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2572,6 +2573,19 @@ export class OperatorStore {
         VALUES (?, ?, ?) ON CONFLICT(execution_key) DO UPDATE SET execution_json = excluded.execution_json`)
         .run(update.key, item.id, json);
       const { status } = execution;
+      if (item.topicId) {
+        // Topic business completion belongs to the Main's explicit review, not a host state transition.
+        const topicSpecRevision = execution.topicSpecRevision ?? previous?.topicSpecRevision;
+        const previousFact = this.db.prepare("SELECT topic_spec_revision,topic_attempt FROM assistant_executions WHERE execution_key=?").get(update.key) as {topic_spec_revision:number|null;topic_attempt:string|null}|undefined;
+        const spec = topicSpecRevision ?? previousFact?.topic_spec_revision;
+        const attempt = execution.topicAttempt ?? previousFact?.topic_attempt;
+        const fact = status === "completed" ? "succeeded" : status === "running" || status === "starting" ? "running" : status === "queued" ? "queued" : status === "failed" ? "failed" : status === "cancelled" ? "cancelled" : status === "idle" ? "unknown" : "blocked";
+        if(spec!==undefined && spec!==null && attempt && (!previousFact?.topic_attempt || previousFact.topic_attempt===attempt || (previousFact.topic_spec_revision ?? 0)<spec)){
+          this.db.prepare("UPDATE assistant_executions SET topic_spec_revision=?,topic_attempt=?,topic_execution_state=?,topic_receipt_json=? WHERE execution_key=?").run(spec,attempt,fact,JSON.stringify({status,key:execution.key}),execution.key);
+          if(spec===item.specRevision && fact==="succeeded" && item.topicBusinessState!=="accepted")this.db.prepare("UPDATE assistant_work_items SET topic_business_state='awaiting_review',revision=revision+1,updated_at=? WHERE id=?").run(nowIso(),item.id);
+        }
+        return this.getWorkItem(item.id);
+      }
       // Loading legacy subtask metadata must not replace an archived item's closure note.
       if ((previous?.status === status && previous.review === execution.review) ||
           (previous && execution.subtaskId && WORK_ITEM_CLOSED_STATUSES.has(item.status))) {
@@ -3859,6 +3873,22 @@ export class OperatorStore {
     return rows.map((row) => this.mapWorkItemRow(row));
   }
 
+  createTopicWorkItem(input: {topicId:string;title:string;objective:string;auth:TopicAuthority;sourceKey:string;actionKey:string}): TopicWorkItem {
+    return this.transaction(()=>{
+      const action=this.topics.commitAction({sourceKey:input.sourceKey,actionKey:input.actionKey,scopeId:input.auth.scopeId,topicId:input.topicId,intent:"create_work",targetRef:input.topicId,payload:{title:input.title,objective:input.objective},auth:input.auth});
+      if(action.status==="committed"){
+        const id=(action.receipt as {itemId?:string}|undefined)?.itemId;
+        const known=this.topics.listWorkItems(input.topicId,input.auth).find(item=>item.id===id);
+        if(!known)throw new Error("已提交事项已关闭或授权失效");return known;
+      }
+      if(action.status!=="prepared")throw new Error("事项创建意图未确认");
+      const item=this.saveWorkItem({title:input.title,objective:input.objective,visibilityScope:input.auth.isOwner?"owner_only":"external_safe"});
+      const scoped=this.topics.bindWorkItem({topicId:input.topicId,itemId:item.id,auth:input.auth});
+      this.topics.settleAction(action.id,"committed",{itemId:item.id});
+      return scoped;
+    });
+  }
+
   saveWorkItem(input: OperatorSaveWorkItemInput): AssistantWorkItemRecord {
     const now = nowIso();
     const isUpdate = Boolean(input.id && input.id.trim());
@@ -4028,6 +4058,9 @@ export class OperatorStore {
         throw new Error(`无效的可见范围：${visibilityScope}`);
       }
 
+      if (existing?.topicId && status === "done" && existing.topicBusinessState !== "accepted") {
+        throw new Error("话题事项必须先由负责人验收最新目标。");
+      }
       const completedAt = isClosed ? (existing?.completedAt ?? now) : null;
       let targetId: string;
 
@@ -4120,6 +4153,9 @@ export class OperatorStore {
         }
       }
 
+      if (existing?.topicId && objective !== existing.objective) {
+        this.db.prepare("UPDATE assistant_work_items SET spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=NULL WHERE id=?").run(targetId);
+      }
       this.syncWorkItemFts(targetId);
       return this.getWorkItem(targetId)!;
     });
@@ -4339,6 +4375,7 @@ export class OperatorStore {
   private mapWorkItemRow(row: WorkItemJoinedRow): AssistantWorkItemRecord {
     return {
       id: row.id,
+      ...(row.topic_id ? {topicId:row.topic_id,specRevision:row.spec_revision,topicBusinessState:row.topic_business_state as import("../shared/mori-topic").TopicBusinessState}:{}),
       code: formatWorkItemCode(row.seq),
       ...(row.executions !== "[]" ? { executions: JSON.parse(row.executions) as WorkExecution[] } : {}),
       seq: row.seq,
@@ -4462,6 +4499,9 @@ function inferWaitingOnType(
 }
 
 interface WorkItemJoinedRow {
+  topic_id: string|null;
+  spec_revision: number;
+  topic_business_state: string;
   executions: string;
   id: string;
   seq: number;

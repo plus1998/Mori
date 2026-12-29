@@ -702,6 +702,9 @@ export const WORK_ITEM_LOG_EVENT_TYPES = [
 export type WorkItemLogEventType = (typeof WORK_ITEM_LOG_EVENT_TYPES)[number];
 
 export interface AssistantWorkItemRecord {
+  topicId?: string;
+  specRevision?: number;
+  topicBusinessState?: import("./mori-topic").TopicBusinessState;
   executions?: import("./work-automation").WorkExecution[];
   id: string;
   /** Human-friendly short code (e.g. "W-001") for concise conversation reference. */
