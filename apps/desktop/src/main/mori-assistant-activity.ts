@@ -1,11 +1,11 @@
 /** Display actual assistant work instead of treating every mori_ tool as desktop input. */
 export const MORI_TOOL_ACTIVITIES: Record<string, string> = {
-  mori_start_subtask: "正在派发后台分身",
-  mori_list_subtasks: "正在查看后台分身",
-  mori_read_subtask: "正在读取分身结果",
-  mori_steer_subtask: "正在向分身追加要求",
-  mori_cancel_subtask: "正在停止分身",
-  mori_resume_subtask: "正在继续分身任务",
+  mori_start_subtask: "正在安排工作",
+  mori_list_subtasks: "正在查看事项进度",
+  mori_read_subtask: "正在读取事项结果",
+  mori_steer_subtask: "正在补充事项要求",
+  mori_cancel_subtask: "正在请求停止事项",
+  mori_resume_subtask: "正在继续事项",
   mori_list_projects: "正在查询项目",
   mori_list_ssh_bookmarks: "正在查询 SSH 书签",
   mori_vault_list: "正在查询密码箱",

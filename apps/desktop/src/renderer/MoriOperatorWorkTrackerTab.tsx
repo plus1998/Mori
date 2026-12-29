@@ -414,8 +414,8 @@ export function MoriOperatorWorkTrackerTab({
       );
       setNotice(
         editingItem
-          ? `已更新 ${saved.code}「${saved.title}」。`
-          : `已创建 ${saved.code}「${saved.title}」。`,
+          ? `已更新 「${saved.title}」。`
+          : `已创建 「${saved.title}」。`,
       );
       closeEditor();
       setSelectedId(saved.id);
@@ -453,7 +453,7 @@ export function MoriOperatorWorkTrackerTab({
       setLogStatus("");
       setLogNextAction("");
       setLogNextFollowUpLocal("");
-      setNotice(`已为 ${res.item.code} 追加跟进记录。`);
+      setNotice(`已为 「${res.item.title}」 追加跟进记录。`);
       await onReload();
       await loadDetail(res.item.id);
     } catch (err) {
@@ -479,8 +479,8 @@ export function MoriOperatorWorkTrackerTab({
       );
       setNotice(
         nextStatus === "done"
-          ? `已将 ${updated.code} 标为已完成。`
-          : `已重新打开 ${updated.code}。`,
+          ? `已将 「${updated.title}」 标为已完成。`
+          : `已重新打开 「${updated.title}」。`,
       );
       await onReload();
       if (selectedId === item.id) {
@@ -509,7 +509,7 @@ export function MoriOperatorWorkTrackerTab({
       if (editingItem?.id === item.id) {
         closeEditor();
       }
-      setNotice(`已删除 ${item.code}「${item.title}」。`);
+      setNotice(`已删除 「${item.title}」。`);
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -627,7 +627,7 @@ export function MoriOperatorWorkTrackerTab({
           <div className="mori-mem-editor-head">
             <strong>
               {editingItem
-                ? `编辑 ${editingItem.code}`
+                ? `编辑 「${editingItem.title}」`
                 : kind === "goal"
                   ? "新建大目标"
                   : "新建跟进事项"}
@@ -680,7 +680,7 @@ export function MoriOperatorWorkTrackerTab({
                     .filter((g) => g.id !== editingItem?.id)
                     .map((g) => (
                       <option key={g.id} value={g.id}>
-                        {g.code} · {g.title}
+                        {g.title}
                       </option>
                     ))}
                 </SettingsSelect>
@@ -994,7 +994,6 @@ export function MoriOperatorWorkTrackerTab({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 }}>
-                      <code style={{ fontSize: 11, opacity: 0.78 }}>{item.code}</code>
                       {item.kind === "goal" ? (
                         <span
                           className="mori-mem-pill"
@@ -1027,7 +1026,7 @@ export function MoriOperatorWorkTrackerTab({
                       ) : null}
                       {parentGoal ? (
                         <span className="mori-mem-pill" title={parentGoal.title}>
-                          {moriOperatorUiText("目标：")}{parentGoal.code} {parentGoal.title.slice(0, 18)}
+                          {moriOperatorUiText("目标：")}{parentGoal.title.slice(0, 18)}
                           {parentGoal.title.length > 18 ? "…" : ""}
                         </span>
                       ) : null}
@@ -1154,7 +1153,7 @@ export function MoriOperatorWorkTrackerTab({
           <div className="mori-mem-editor" style={{ gap: 10, position: "sticky", top: 0 }}>
             <div className="mori-mem-editor-head">
               <strong>
-                {detail ? `${detail.item.code} · 跟进详情与记录` : "正在加载详情…"}
+                {detail ? `${detail.item.title} · 跟进详情与记录` : "正在加载详情…"}
               </strong>
               <SettingsButton
                 type="button"
@@ -1179,7 +1178,7 @@ export function MoriOperatorWorkTrackerTab({
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>{detail.item.title}</div>
                 {detail.item.executions?.map(run => (
                   <div key={run.key} style={{ fontSize: 12, overflowWrap: "anywhere" }}>
-                    <div>{run.subtaskId ? "后台分身" : moriOperatorUiText(run.dispatchJobId ? "飞书派发" : "项目 Agent")} · {moriOperatorUiText(EXECUTION_LABELS[run.status])} · {run.subtaskId || run.branch || run.projectPath}</div>
+                    <div>{moriOperatorUiText(EXECUTION_LABELS[run.status])}{(run.branch || run.projectPath) && <> · {run.branch || run.projectPath}</>}</div>
                     {run.worktreePath && <div>{run.worktreePath}</div>}
                     {run.threadId && <SettingsButton type="button" variant="ghost"
                       onClick={() => void desktopApi().moriAssistantOpenTask(run.threadId!).catch(err => setError(String(err)))}>
@@ -1191,7 +1190,7 @@ export function MoriOperatorWorkTrackerTab({
                 ))}
                 {detail.parent ? (
                   <div style={{ fontSize: 12, opacity: 0.8 }}>
-                    {moriOperatorUiText("所属大目标：")}<strong>{detail.parent.code}</strong> {detail.parent.title}
+                    {moriOperatorUiText("所属大目标：")}<strong>{detail.parent.title}</strong>
                   </div>
                 ) : null}
                 {detail.item.objective ? (
@@ -1239,7 +1238,7 @@ export function MoriOperatorWorkTrackerTab({
                           }}
                         >
                           <span>
-                            <code>{child.code}</code> {child.title}
+                            {child.title}
                           </span>
                           <span
                             className="mori-mem-pill"

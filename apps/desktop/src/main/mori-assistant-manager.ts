@@ -1,3 +1,4 @@
+import { actOnTopicItem, listTopicActivity } from "./mori-topic-activity";
 import { knowledgeLines } from "./operator-knowledge-service";
 import fs from "node:fs";
 import { requestsNoFeishuReply } from "./mori-feishu-reply";
@@ -49,13 +50,11 @@ import {
   type OperatorAppendWorkItemLogInput,
   type OperatorBindOwnerIdentityInput,
   type OperatorDeleteWorkItemInput,
-  type OperatorDryRunTriageInput,
   type OperatorIngestKnowledgeUrlInput,
   type OperatorListChatsInput,
   type OperatorListWorkItemsInput,
   type OperatorMergeMemoriesInput,
   type OperatorPolicyBundle,
-  type OperatorReplayTriageDiffInput,
   type OperatorResolveDocWriteRequestInput,
   type OperatorResolveDraftReplyInput,
   type OperatorResolveMemoryProposalInput,
@@ -1632,12 +1631,16 @@ export class MoriAssistantManager {
       await inst.service.saveSettings(value);
       return inst.service.snapshot();
     });
-    this.handle(M.subtask, (id, value) => {
-      const input = value as import("../shared/assistant-subtask").SubtaskAction;
-      if (typeof id !== "string" || !id || !input || typeof input.taskId !== "string" ||
-          typeof input.runId !== "string" || typeof input.commandId !== "string" ||
-          (input.text !== undefined && typeof input.text !== "string")) throw new Error("分身操作参数无效。");
-      return this.requireInstance(id).service.controlSubtask(input);
+    this.handle(M.topicActivity, (id, threadId) => {
+      if (typeof id !== "string" || !id || typeof threadId !== "string" || !threadId) throw new Error("请选择助理和对话。");
+      const {operator,service}=this.requireInstance(id);
+      return listTopicActivity(operator.store, service, threadId);
+    });
+    this.handle(M.actOnTopicItem, async (id, value) => {
+      if (typeof id !== "string" || !id) throw new Error("请选择助理。");
+      const {operator,service}=this.requireInstance(id);
+      await actOnTopicItem(operator.store,service,value);
+      operator.notifyChanged();
     });
     this.handle(M.send, async (request: unknown) => {
       const req = request as {
@@ -1883,12 +1886,10 @@ export class MoriAssistantManager {
     this.handle(O.rollbackPolicy, (targetRevision: unknown, assistantId?: unknown) =>
       op(assistantId).rollbackPolicy(Number(targetRevision)),
     );
-    this.handle(O.dryRunTriage, (input: unknown, assistantId?: unknown) =>
-      op(assistantId).dryRunTriage(input as OperatorDryRunTriageInput),
-    );
-    this.handle(O.replayTriageDiff, (input?: unknown, assistantId?: unknown) =>
-      op(assistantId).replayTriageDiff((input as OperatorReplayTriageDiffInput | undefined) ?? {}),
-    );
+    this.handle(O.classifyMessage, (text, id) => {
+      if (typeof text !== "string" || !text.trim() || text.length > 8000) throw new Error("请输入一段简短的测试消息。");
+      return op(id).classifyInboundJev(text.trim());
+    });
     this.handle(O.listRequestCards, (limit?: unknown, assistantId?: unknown) =>
       op(assistantId).store.listRequestCards(typeof limit === "number" ? limit : 100),
     );

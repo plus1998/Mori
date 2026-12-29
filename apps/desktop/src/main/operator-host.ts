@@ -7026,12 +7026,10 @@ export class OperatorHost {
     this.handle(C.rollbackPolicy, (targetRevision) =>
       this.rollbackPolicy(Number(targetRevision)),
     );
-    this.handle(C.dryRunTriage, (input) =>
-      this.dryRunTriage(input as OperatorDryRunTriageInput),
-    );
-    this.handle(C.replayTriageDiff, (input) =>
-      this.replayTriageDiff((input as OperatorReplayTriageDiffInput | undefined) ?? {}),
-    );
+    this.handle(C.classifyMessage, text => {
+      if (typeof text !== "string" || !text.trim() || text.length > 8000) throw new Error("请输入一段简短的测试消息。");
+      return this.classifyInboundJev(text.trim());
+    });
     this.handle(C.listRequestCards, (limit) =>
       this.store.desktopRequestCards(typeof limit === "number" ? limit : 50),
     );

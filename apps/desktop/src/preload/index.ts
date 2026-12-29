@@ -40,7 +40,6 @@ import type {
   OperatorBatchTraceDetail,
   OperatorBindOwnerIdentityInput,
   OperatorDeleteWorkItemInput,
-  OperatorDryRunTriageInput,
   OperatorIngestKnowledgeUrlInput,
   OperatorListChatsInput,
   OperatorListChatsResult,
@@ -52,8 +51,6 @@ import type {
   OperatorPolicyRevisionRecord,
   OperatorPolicyState,
   OperatorProjectView,
-  OperatorReplayTriageDiffInput,
-  OperatorReplayTriageDiffResult,
   OperatorResolveDraftReplyInput,
   OperatorResolveMemoryProposalInput,
   OperatorResolveRequestCardInput,
@@ -83,7 +80,6 @@ import type {
   OperatorWriteKnowledgeFeishuInput,
   OperatorWriteKnowledgeFeishuResult,
   OperatorResolveDocWriteRequestInput,
-  TriageRunRecord,
 } from "../shared/im-operator";
 import type { VideoInput, VideoSettings, VideoSettingsSnapshot } from "../shared/video-generation";
 import type { GenerationToolContext, GenerationToolRequest } from "../shared/generation-tools";
@@ -450,8 +446,11 @@ const api = {
   moriAssistantSaveSettings(settings: MoriAssistantSettings, assistantId?: string): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.saveSettings, settings, assistantId); },
   moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[], deliveryMode?: import("../shared/ipc").FollowUpDeliveryMode, assistantId?: string): Promise<{ accepted: true; delivery?: "steered" | "queued" }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments, deliveryMode, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantCancel(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.cancel, assistantId); },
-  moriAssistantSubtask(id: string, input: import("../shared/assistant-subtask").SubtaskAction): Promise<import("../shared/assistant-subtask").SubtaskView> {
-    return ipcRenderer.invoke(MORI.subtask, id, input);
+  moriAssistantTopicActivity(assistantId: string, threadId: string): Promise<import("../shared/assistant-topic-activity").TopicActivityView> {
+    return ipcRenderer.invoke(MORI.topicActivity, assistantId, threadId);
+  },
+  moriAssistantActOnTopicItem(assistantId: string, input: import("../shared/assistant-topic-activity").TopicActivityCommand): Promise<void> {
+    return ipcRenderer.invoke(MORI.actOnTopicItem, assistantId, input);
   },
   moriAssistantFollowUpCancel(followUpId: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, followUpId, assistantId); },
   moriAssistantFollowUpEdit(followUpId: string, prompt: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, { followUpId, prompt, ...(assistantId ? { assistantId } : {}) }); },
@@ -492,8 +491,9 @@ const api = {
   moriOperatorSavePolicyDraft(bundle: unknown, changeNote?: string, assistantId?: string): Promise<OperatorPolicyRevisionRecord> { return ipcRenderer.invoke(MORI_OPERATOR.savePolicyDraft, { bundle, changeNote }, assistantId); },
   moriOperatorPublishPolicy(options?: { bundle?: unknown; requireTriageModel?: boolean; changeNote?: string }, assistantId?: string): Promise<OperatorPolicyRevisionRecord> { return ipcRenderer.invoke(MORI_OPERATOR.publishPolicy, options, assistantId); },
   moriOperatorRollbackPolicy(targetRevision: number, assistantId?: string): Promise<OperatorPolicyRevisionRecord> { return ipcRenderer.invoke(MORI_OPERATOR.rollbackPolicy, targetRevision, assistantId); },
-  moriOperatorDryRunTriage(input: OperatorDryRunTriageInput, assistantId?: string): Promise<TriageRunRecord> { return ipcRenderer.invoke(MORI_OPERATOR.dryRunTriage, input, assistantId); },
-  moriOperatorReplayTriageDiff(input?: OperatorReplayTriageDiffInput, assistantId?: string): Promise<OperatorReplayTriageDiffResult> { return ipcRenderer.invoke(MORI_OPERATOR.replayTriageDiff, input, assistantId); },
+  moriOperatorClassifyMessage(text: string, assistantId?: string): Promise<import("../shared/assistant-topic-activity").JevClassification> {
+    return ipcRenderer.invoke(MORI_OPERATOR.classifyMessage, text, assistantId);
+  },
   moriOperatorListRequestCards(limit?: number, assistantId?: string): Promise<RequestCardRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listRequestCards, limit, assistantId); },
   moriOperatorResolveRequestCard(input: OperatorResolveRequestCardInput, assistantId?: string): Promise<RequestCardRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveRequestCard, input, assistantId); },
   moriOperatorResolveDraftReply(input: OperatorResolveDraftReplyInput, assistantId?: string): Promise<DispatchJobRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDraftReply, input, assistantId); },

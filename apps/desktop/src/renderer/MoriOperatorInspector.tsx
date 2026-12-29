@@ -281,6 +281,8 @@ function OperatorHintPopup({
 type OpTone = "pass" | "block" | "wait" | "fail" | "hold" | "muted";
 
 const INGEST_STATUS_META: Record<InboundEventIngestStatus, { label: string; tone: OpTone }> = {
+  received: { label: "已收到", tone: "wait" },
+  ignored_duplicate: { label: "重复推送", tone: "muted" },
   accepted: { label: "已接入", tone: "pass" },
   ignored_chat_not_allowed: { label: "非白名单群", tone: "block" },
   ignored_dm_not_allowed: { label: "私聊超范围", tone: "block" },
@@ -293,6 +295,8 @@ const INGEST_STATUS_META: Record<InboundEventIngestStatus, { label: string; tone
 /** Chip order is fixed on purpose: it follows the funnel, so chips never reorder under you. */
 const EVENT_FILTER_ORDER: InboundEventIngestStatus[] = [
   "accepted",
+  "received",
+  "ignored_duplicate",
   "ignored_chat_not_allowed",
   "ignored_dm_not_allowed",
   "ignored_no_mention",
@@ -305,7 +309,7 @@ const TRACE_STAGE_LABELS: Record<DecisionTraceStage, string> = {
   stage0_ingest: "入站采集",
   stage1_identity_rule: "身份与规则门禁",
   context_assemble: "上下文组装",
-  gate1_triage: "第一关分诊",
+  gate1_triage: "历史判别记录",
   gate2_operator: "第二关接线员",
   dispatch: "派发",
   agent_exec: "Agent 执行",
@@ -763,7 +767,7 @@ export function MoriOperatorInspector({
 
   const handleUpdateMember = async (
     id: string,
-    patch: { role?: PrincipalRole; note?: string; allowedProjects?: string[]; autoDeliverReply?: boolean },
+    patch: { role?: PrincipalRole; note?: string; allowedProjects?: string[] },
   ) => {
     setMemberBusyId(id);
     setError("");
@@ -1275,7 +1279,7 @@ export function MoriOperatorInspector({
                 <p className="mori-op-empty">
                   {readiness?.hasBlockingIssues
                     ? "尚未完成全部必配项，请先点击上方「继续快速引导」完成模型、飞书应用与长连接配置。"
-                    : "暂无入站消息记录。在飞书白名单群中 @机器人 或私聊发送一条消息即可在此查看完整分诊轨迹。"}
+                    : "暂无入站消息记录。在飞书白名单群中 @机器人 或私聊发送一条消息即可在此查看实际收件记录。"}
                 </p>
               ) : null}
 
@@ -1350,7 +1354,7 @@ export function MoriOperatorInspector({
 
             {/* Right pane: Trace detail & Gate 1 prompt preview slot */}
             <div className="mori-op-pane">
-              <span className="mori-op-section-title">{moriOperatorUiText("决策轨迹与分诊白盒")}</span>
+              <span className="mori-op-section-title">{moriOperatorUiText("收件记录与历史诊断")}</span>
               {loadingTrace ? (
                 <p className="mori-op-empty">{moriOperatorUiText("正在加载追踪详情…")}</p>
               ) : !traceDetail ? (
@@ -1486,10 +1490,10 @@ export function MoriOperatorInspector({
                   </div>
 
                   <div className="mori-op-triage">
-                    <span className="mori-op-section-title">{moriOperatorUiText("第一关分诊")}</span>
+                    <span className="mori-op-section-title">{moriOperatorUiText("历史判别记录")}</span>
                     {traceDetail.triageRuns.length === 0 ? (
                       <p className="mori-op-empty">
-                        {moriOperatorUiText("当前批次尚未执行第一关分诊调用（例如处于「仅观察模式」）。可在「策略配置」Tab\n                        中配置模型后直接用 Dry-Run 测试。")}
+                        {moriOperatorUiText("暂无历史判别记录。")}
                       </p>
                     ) : (
                       traceDetail.triageRuns.map((run) => <TriageRunWhiteboxCard key={run.id} run={run} />)

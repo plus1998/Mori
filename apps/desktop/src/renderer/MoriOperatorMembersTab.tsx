@@ -274,7 +274,7 @@ export function MoriOperatorMembersTab({
 
   const handleUpdateMember = async (
     id: string,
-    patch: { role?: PrincipalRole; note?: string; allowedProjects?: string[]; autoDeliverReply?: boolean },
+    patch: { role?: PrincipalRole; note?: string; allowedProjects?: string[] },
   ) => {
     setMemberBusyId(id);
     setError("");

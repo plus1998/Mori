@@ -3,5 +3,5 @@ import { moriOperatorUiKey } from "../shared/mori-operator-ui-i18n";
 import { i18n } from "./i18n";
 
 export function moriOperatorUiText(text: string): string {
-  return i18n.t(moriOperatorUiKey(text) as I18nKey);
+  return i18n.t(moriOperatorUiKey(text) as I18nKey, {defaultValue:text});
 }

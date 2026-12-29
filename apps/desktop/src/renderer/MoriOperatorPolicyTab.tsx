@@ -1,11 +1,10 @@
+import { JevTestPanel } from "./JevTestPanel";
 import { OperatorDispatchEditor } from "./OperatorDispatchEditor";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
   CheckCircle2,
-  GitCompare,
   LoaderCircle,
-  Play,
   RotateCcw,
   Save,
   Upload,
@@ -13,16 +12,10 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import {
   DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
-  DEFAULT_OPERATOR_POLICY_BUNDLE,
-  PRINCIPAL_ROLES,
-  TRIAGE_WORK_SCOPES,
   type OperatorPolicyBundle,
-  type OperatorReplayTriageDiffResult,
   type OperatorSnapshot,
-  type PrincipalRole,
   type TriageGateOutcome,
   type TriageRunRecord,
-  type TriageWorkScope,
 } from "../shared/im-operator";
 import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
 import {
@@ -47,15 +40,6 @@ const OUTCOME_STYLE: Record<TriageGateOutcome, { label: string; color: string; b
   drop_ignore: { label: "安静忽略", color: "#4b5563", bg: "rgba(107, 114, 128, 0.16)" },
   block_injection: { label: "提示词注入已阻断", color: "#b91c1c", bg: "rgba(239, 68, 68, 0.16)" },
   error: { label: "分诊异常", color: "#b91c1c", bg: "rgba(239, 68, 68, 0.16)" },
-};
-
-const SCOPE_LABELS: Record<TriageWorkScope, string> = {
-  operator_direct: "接线员直接回答 (operator_direct)",
-  project_agent_readonly: "项目只读排查 (project_agent_readonly)",
-  project_agent_mutate: "项目改代码/交付 (project_agent_mutate)",
-  mori_personal_tool: "Mori 本机助手工具 (mori_personal_tool)",
-  doc_ingest: "外部文档收录/刷新 (doc_ingest)",
-  ignore: "无关闲聊忽略 (ignore)",
 };
 
 function ProbBar({ label, value, highlight = false }: { label: string; value: number; highlight?: boolean }) {
@@ -88,6 +72,7 @@ function ProbBar({ label, value, highlight = false }: { label: string; value: nu
   );
 }
 
+/** Historical diagnostics only; these saved decisions cannot dispatch or approve work. */
 export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
   const outcomeMeta = OUTCOME_STYLE[run.gateOutcome] ?? OUTCOME_STYLE.error;
   const decision = run.decision;
@@ -283,7 +268,7 @@ export function MoriOperatorPolicyTab({
   const [bundle, setBundle] = useState<OperatorPolicyBundle>(() => cloneBundle(initialBundle));
   const [changeNote, setChangeNote] = useState(snapshot.policy.draft?.changeNote ?? "");
   const [dirty, setDirty] = useState(false);
-  const [promptSection, setPromptSection] = useState<"llm" | "system_one">("llm");
+
 
   const [savingDraft, setSavingDraft] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -291,41 +276,12 @@ export function MoriOperatorPolicyTab({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Dry-Run state
-  const [dryText, setDryText] = useState("帮我查一下最近支付回调超时的问题");
-  const [dryRole, setDryRole] = useState<PrincipalRole>("owner");
-  const [dryChatType, setDryChatType] = useState<"group" | "direct">("group");
-  const [dryChatId, setDryChatId] = useState("");
-  const [runningDry, setRunningDry] = useState(false);
-  const [dryResult, setDryResult] = useState<TriageRunRecord | null>(null);
-
-  // Replay Diff state
-  const [runningReplay, setRunningReplay] = useState(false);
-  const [replayResult, setReplayResult] = useState<OperatorReplayTriageDiffResult | null>(null);
-
   useEffect(() => {
     if (!dirty) {
       const source = snapshot.policy.draft?.bundle ?? snapshot.policy.published.bundle;
       setBundle(cloneBundle(source));
     }
   }, [snapshot.policy.draft, snapshot.policy.published, dirty]);
-
-  const selectedModelOption = useMemo(() => {
-    const sel = bundle.triageModel;
-    if (!sel) return undefined;
-    return snapshot.triageModelOptions.find(
-      (opt) =>
-        opt.providerId === sel.providerId &&
-        opt.candidateModelId === sel.candidateModelId &&
-        opt.modelId === sel.modelId,
-    );
-  }, [bundle.triageModel, snapshot.triageModelOptions]);
-
-  useEffect(() => {
-    if (selectedModelOption) {
-      setPromptSection(selectedModelOption.backend);
-    }
-  }, [selectedModelOption]);
 
   const validation = useMemo(
     () => validateOperatorPolicyBundle(bundle, { requireTriageModel: false }),
@@ -336,11 +292,6 @@ export function MoriOperatorPolicyTab({
     () => snapshot.triageModelOptions.filter((opt) => opt.backend === "system_one"),
     [snapshot.triageModelOptions],
   );
-  const llmOptions = useMemo(
-    () => snapshot.triageModelOptions.filter((opt) => opt.backend === "llm"),
-    [snapshot.triageModelOptions],
-  );
-
   const mutateBundle = (updater: (draft: OperatorPolicyBundle) => void) => {
     setBundle((prev) => {
       const next = cloneBundle(prev);
@@ -363,7 +314,7 @@ export function MoriOperatorPolicyTab({
       });
       return;
     }
-    const matched = snapshot.triageModelOptions.find(
+    const matched = systemOneOptions.find(
       (opt) => `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}` === value,
     );
     if (!matched) return;
@@ -375,21 +326,6 @@ export function MoriOperatorPolicyTab({
         ...(matched.accountId ? { accountId: matched.accountId } : {}),
       };
     });
-  };
-
-  const handleResetDefaultPrompts = () => {
-    mutateBundle((d) => {
-      const defaults = cloneBundle(DEFAULT_OPERATOR_POLICY_BUNDLE);
-      d.llmPrompt = defaults.llmPrompt;
-      d.systemOneQuestions = defaults.systemOneQuestions;
-      d.operatorGuidance = {
-        ...d.operatorGuidance,
-        ownerToneInstructions: defaults.operatorGuidance.ownerToneInstructions,
-        externalToneInstructions: defaults.operatorGuidance.externalToneInstructions,
-      };
-    });
-    setChangeNote("恢复系统默认分诊提示词与接待话术（保留已选模型与派发预设）");
-    setNotice("已载入最新系统默认分诊标准与接待话术（保留当前模型与派发设置），点击「校验并热发布」即可生效。");
   };
 
   const handleSaveDraft = async () => {
@@ -416,7 +352,7 @@ export function MoriOperatorPolicyTab({
       const published = await desktopApi().moriOperatorPublishPolicy({
         bundle,
         changeNote: changeNote.trim() || "通过接线员控制台热更新发布",
-        requireTriageModel: Boolean(bundle.triageModel),
+        requireTriageModel: false,
       }, assistantId);
       setDirty(false);
       setChangeNote("");
@@ -442,45 +378,6 @@ export function MoriOperatorPolicyTab({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setRollingBackRev(null);
-    }
-  };
-
-  const handleDryRun = async () => {
-    setRunningDry(true);
-    setError("");
-    setNotice("");
-    try {
-      const run = await desktopApi().moriOperatorDryRunTriage({
-        text: dryText,
-        chatType: dryChatType,
-        ...(dryChatId.trim() ? { chatId: dryChatId.trim() } : {}),
-        senderRole: dryRole,
-        bundleOverride: bundle,
-      }, assistantId);
-      setDryResult(run);
-      await onReload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRunningDry(false);
-    }
-  };
-
-  const handleReplayDiff = async () => {
-    setRunningReplay(true);
-    setError("");
-    setNotice("");
-    try {
-      const diff = await desktopApi().moriOperatorReplayTriageDiff({
-        bundleOverride: bundle,
-        limit: 10,
-      }, assistantId);
-      setReplayResult(diff);
-      await onReload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRunningReplay(false);
     }
   };
 
@@ -521,14 +418,6 @@ export function MoriOperatorPolicyTab({
             <SettingsButton
               variant="secondary"
               type="button"
-              onClick={handleResetDefaultPrompts}
-            >
-              <RotateCcw size={14} />
-              <span>{moriOperatorUiText("恢复默认提示词")}</span>
-            </SettingsButton>
-            <SettingsButton
-              variant="secondary"
-              type="button"
               disabled={!dirty}
               onClick={() => {
                 setBundle(cloneBundle(snapshot.policy.published.bundle));
@@ -561,9 +450,9 @@ export function MoriOperatorPolicyTab({
         {/* Gate 1 Model Selector */}
         <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-            <strong>{moriOperatorUiText("第一关分诊模型（启用自动处理模式前必填）")}</strong>
+            <strong>{moriOperatorUiText("消息轻分类模型（可选）")}</strong>
             <SettingsSelect value={selectedModelKey} onChange={(e) => handleModelSelect(e.target.value)}>
-              <option value="">{moriOperatorUiText("-- 未选择（仅允许观察模式） --")}</option>
+              <option value="">{moriOperatorUiText("不使用轻分类模型")}</option>
               {systemOneOptions.length > 0 ? (
                 <optgroup label={moriOperatorUiText("SystemOne / Jev 决策模型（校准概率）")}>
                   {systemOneOptions.map((opt) => {
@@ -576,22 +465,10 @@ export function MoriOperatorPolicyTab({
                   })}
                 </optgroup>
               ) : null}
-              {llmOptions.length > 0 ? (
-                <optgroup label={moriOperatorUiText("快速 LLM（Structured JSON）")}>
-                  {llmOptions.map((opt) => {
-                    const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
-                    return (
-                      <option key={val} value={val}>
-                        [LLM] {opt.providerName} / {opt.displayName}
-                      </option>
-                    );
-                  })}
-                </optgroup>
-              ) : null}
             </SettingsSelect>
-            {snapshot.triageModelOptions.length === 0 ? (
+            {systemOneOptions.length === 0 ? (
               <small style={{ color: "#d97706" }}>
-                {moriOperatorUiText("当前未检测到已启用的模型服务商，请先在 Mori「模型设置」中添加 SystemOne (Jev) 或快速 LLM。")}
+                {moriOperatorUiText("暂无可用的 SystemOne 轻分类服务，不影响正常收件。")}
               </small>
             ) : null}
           </label>
@@ -600,7 +477,7 @@ export function MoriOperatorPolicyTab({
             <strong>{moriOperatorUiText("本次变更备注（用于版本历史与回滚）")}</strong>
             <SettingsInput
               value={changeNote}
-              placeholder={moriOperatorUiText("例如：收紧外部群直发阈值至 0.92")}
+              placeholder={moriOperatorUiText("例如：更新工作群的轻分类服务")}
               onChange={(e) => setChangeNote(e.target.value)}
             />
           </label>
@@ -644,234 +521,14 @@ export function MoriOperatorPolicyTab({
         ) : null}
       </div>
 
-      {/* Prompt / SystemOne Criteria Editor */}
-      <div
-        style={{
-          padding: 16,
-          borderRadius: 10,
-          border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-          display: "flex",
-          flexDirection: "column",
-          gap: 10,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("第一关判别提示词与准则编辑")}</strong>
-          <div style={{ display: "flex", gap: 6 }}>
-            <SettingsButton
-              type="button"
-              variant={promptSection === "llm" ? "primary" : "ghost"}
-              onClick={() => setPromptSection("llm")}
-            >
-              {moriOperatorUiText("LLM 提示词模板")}
-            </SettingsButton>
-            <SettingsButton
-              type="button"
-              variant={promptSection === "system_one" ? "primary" : "ghost"}
-              onClick={() => setPromptSection("system_one")}
-            >
-              {moriOperatorUiText("SystemOne (Jev) 判别准则")}
-            </SettingsButton>
-          </div>
-        </div>
-
-        {promptSection === "llm" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>{moriOperatorUiText("System Prompt 模板（必须包含")} <code>{"{{rules}}"}</code> {moriOperatorUiText("占位符）")}</span>
-              <SettingsTextarea
-                rows={5}
-                value={bundle.llmPrompt.systemTemplate}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.llmPrompt.systemTemplate = e.target.value;
-                  })
-                }
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>{moriOperatorUiText("User Prompt 模板（必须包含")} <code>{"{{state_json}}"}</code> {moriOperatorUiText("占位符）")}</span>
-              <SettingsTextarea
-                rows={3}
-                value={bundle.llmPrompt.userTemplate}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.llmPrompt.userTemplate = e.target.value;
-                  })
-                }
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>{moriOperatorUiText("额外补充规则（注入到")} <code>{"{{rules}}"}</code> {moriOperatorUiText("位置，随时热调）")}</span>
-              <SettingsTextarea
-                rows={3}
-                value={bundle.llmPrompt.extraRules}
-                placeholder={moriOperatorUiText("例如：当客户提到账单导出异常时，优先路由到 billing-service 项目。")}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.llmPrompt.extraRules = e.target.value;
-                  })
-                }
-              />
-            </label>
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <strong>{moriOperatorUiText("1. workScope 问题指令")}</strong>
-              <SettingsInput
-                value={bundle.systemOneQuestions.workScope.instructions}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.systemOneQuestions.workScope.instructions = e.target.value;
-                  })
-                }
-              />
-            </label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              {TRIAGE_WORK_SCOPES.map((scope) => (
-                <label key={scope} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <span>{SCOPE_LABELS[scope]}</span>
-                  <SettingsTextarea
-                    rows={2}
-                    value={bundle.systemOneQuestions.workScope.criteria[scope]}
-                    onChange={(e) =>
-                      mutateBundle((d) => {
-                        d.systemOneQuestions.workScope.criteria[scope] = e.target.value;
-                      })
-                    }
-                  />
-                </label>
-              ))}
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <strong>{moriOperatorUiText("2. targetProject 指令")}</strong>
-                <SettingsInput
-                  value={bundle.systemOneQuestions.targetProject.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.targetProject.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <strong>{moriOperatorUiText("3. targetThread 指令")}</strong>
-                <SettingsInput
-                  value={bundle.systemOneQuestions.targetThread.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.targetThread.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <span>Noul: localKnowledgeSufficient</span>
-                <SettingsTextarea
-                  rows={2}
-                  value={bundle.systemOneQuestions.localKnowledgeSufficient.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.localKnowledgeSufficient.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <span>Noul: needsClarification</span>
-                <SettingsTextarea
-                  rows={2}
-                  value={bundle.systemOneQuestions.needsClarification.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.needsClarification.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <span>Noul: injectionRisk</span>
-                <SettingsTextarea
-                  rows={2}
-                  value={bundle.systemOneQuestions.injectionRisk.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.injectionRisk.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Thresholds & Flow Control */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 10,
-            border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            fontSize: 12,
-          }}
-        >
-          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("置信度阈值（0 ~ 1）")}</strong>
-          {(
-            [
-              ["directAnswerMinConfidence", "本地知识直答最低置信度"],
-              ["projectRouteMinConfidence", "项目路由最低置信度"],
-              ["fastDispatchMinConfidence", "主人高置信直发短路阈值"],
-              ["clarificationThreshold", "触发追问澄清阈值"],
-              ["injectionBlockThreshold", "提示词注入阻断阈值"],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span>{label}</span>
-              <SettingsInput
-                type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                style={{ width: 96 }}
-                value={bundle.thresholds[key]}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.thresholds[key] = Number(e.target.value);
-                  })
-                }
-              />
-            </label>
-          ))}
-        </div>
-
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 10,
-            border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            fontSize: 12,
-          }}
-        >
+      <div className="mori-op-wizard-card"><div className="mori-op-wizard-form-grid">
           <strong style={{ fontSize: 13 }}>{moriOperatorUiText("并发、防抖与限流参数")}</strong>
           {(
             [
               ["debounceWindowMs", "连发防抖窗口 (ms)"],
               ["debounceMaxWaitMs", "防抖最大等待 (ms)"],
-              ["maxTriageConcurrency", "分诊最大并发（含主人预留槽）"],
-              ["maxRunningAgents", "最大并发工作 Agent 数"],
+              ["maxTriageConcurrency", "收件判别最大并发"],
+              ["maxRunningAgents", "同时进行的工作上限"],
               ["nonOwnerRpmLimit", "非主人每分钟消息上限 (RPM)"],
               ["sleepBacklogThresholdMinutes", "休眠积压保护阈值 (分钟)"],
             ] as const
@@ -994,121 +651,7 @@ export function MoriOperatorPolicyTab({
           </div>
         ))}
       </div>
-      {/* Dry-Run & Replay Diff Lab */}
-      <div
-        style={{
-          padding: 16,
-          borderRadius: 10,
-          border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-          display: "flex",
-          flexDirection: "column",
-          gap: 10,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("在线 Dry-Run 调试与历史重放 Diff（零 IM 外发）")}</strong>
-          <div style={{ display: "flex", gap: 8 }}>
-            <SettingsButton
-              variant="secondary"
-              type="button"
-              disabled={runningReplay || !bundle.triageModel || !validation.ok}
-              onClick={() => void handleReplayDiff()}
-            >
-              {runningReplay ? <LoaderCircle size={14} className="spinning" /> : <GitCompare size={14} />}
-              <span>{runningReplay ? "重放对比中…" : "用当前草稿重放历史 Diff"}</span>
-            </SettingsButton>
-            <SettingsButton
-              variant="primary"
-              type="button"
-              disabled={runningDry || !bundle.triageModel || !validation.ok || !dryText.trim()}
-              onClick={() => void handleDryRun()}
-            >
-              {runningDry ? <LoaderCircle size={14} className="spinning" /> : <Play size={14} />}
-              <span>{runningDry ? "分诊中…" : "执行 Dry-Run"}</span>
-            </SettingsButton>
-          </div>
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 140px 120px 180px", gap: 8 }}>
-          <SettingsInput
-            value={dryText}
-            placeholder={moriOperatorUiText("输入模拟 IM 消息文本…")}
-            onChange={(e) => setDryText(e.target.value)}
-          />
-          <SettingsSelect value={dryRole} onChange={(e) => setDryRole(e.target.value as PrincipalRole)}>
-            {PRINCIPAL_ROLES.map((r) => (
-              <option key={r} value={r}>{moriOperatorUiText("角色：")}{r}</option>
-            ))}
-          </SettingsSelect>
-          <SettingsSelect
-            value={dryChatType}
-            onChange={(e) => setDryChatType(e.target.value === "direct" ? "direct" : "group")}
-          >
-            <option value="group">{moriOperatorUiText("群聊")}</option>
-            <option value="direct">{moriOperatorUiText("私聊")}</option>
-          </SettingsSelect>
-          <SettingsInput
-            value={dryChatId}
-            placeholder={moriOperatorUiText("可选模拟群 chat_id")}
-            onChange={(e) => setDryChatId(e.target.value)}
-          />
-        </div>
-
-        {dryResult ? <TriageRunWhiteboxCard run={dryResult} /> : null}
-
-        {replayResult ? (
-          <div
-            style={{
-              padding: 10,
-              borderRadius: 8,
-              background: "rgba(128,128,128,0.06)",
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-              fontSize: 12,
-            }}
-          >
-            <div style={{ display: "flex", gap: 12 }}>
-              <strong>{moriOperatorUiText("重放汇总：共")} {replayResult.total} {moriOperatorUiText("条")}</strong>
-              <span style={{ color: replayResult.changedCount > 0 ? "#d97706" : "#16a34a" }}>
-                {moriOperatorUiText("变更")} {replayResult.changedCount} {moriOperatorUiText("条")}
-              </span>
-              {replayResult.errorCount > 0 ? (
-                <span style={{ color: "#dc2626" }}>{moriOperatorUiText("异常")} {replayResult.errorCount} {moriOperatorUiText("条")}</span>
-              ) : null}
-            </div>
-            {replayResult.items.map((item) => (
-              <div
-                key={item.originalRunId}
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: item.changed
-                    ? "1px solid #f59e0b"
-                    : "1px solid var(--border-subtle, rgba(128,128,128,0.18))",
-                  background: item.changed ? "rgba(245, 158, 11, 0.08)" : "transparent",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 4,
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <strong>{item.messagePreview || "(空)"}</strong>
-                  <span style={{ fontWeight: 600, color: item.changed ? "#b45309" : "#16a34a" }}>
-                    {item.changed ? "有变化" : "一致"}
-                  </span>
-                </div>
-                <div className="mori-muted">
-                  Gate：<code>{item.oldOutcome}</code> → <code>{item.newOutcome}</code>
-                  {" · "}{moriOperatorUiText("类别：")}<code>{item.oldWorkScope ?? "-"}</code> → <code>{item.newWorkScope ?? "-"}</code>
-                  {" · "}{moriOperatorUiText("项目：")}<code>{item.oldProject ?? "-"}</code> → <code>{item.newProject ?? "-"}</code>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </div>
-
+      <JevTestPanel assistantId={assistantId} />
     </div>
   );
 }

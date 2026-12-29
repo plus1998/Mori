@@ -1,0 +1,84 @@
+import type { AssistantWorkItemDetail } from "../shared/im-operator";
+import type { TopicAuthority, TopicExecutionState, TopicWorkItem } from "../shared/mori-topic";
+import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicActivityItem, TopicActivityStage, TopicActivityView } from "../shared/assistant-topic-activity";
+import { validateTopicActivityCommand } from "../shared/assistant-topic-activity";
+import type { OperatorStore } from "./operator-store";
+
+/** Only the authenticated desktop host resolves authority. No IPC or model may supply one. */
+interface ActivityRuntime {
+  getDesktopTopicAuthority(threadId: string): TopicAuthority | undefined;
+  getDesktopWorkItemControls(threadId: string, topicId: string, itemId:string): TopicActivityRuntimeFacts;
+  controlWorkItem(command: TopicActivityCommand): Promise<unknown>;
+}
+
+export function workActivityStage(item: TopicWorkItem, facts: readonly TopicExecutionState[], runtime:TopicActivityRuntimeFacts): TopicActivityStage {
+  if (runtime.stopPending) return "stopping";
+  if (runtime.decision) return "decision";
+  if (item.businessState === "accepted") return "done";
+  if (item.businessState === "cancelled") return "stopped";
+  if (facts.includes("unknown") || runtime.inputStatus === "unknown") return "reconcile";
+  if (item.status === "waiting_owner") return "decision";
+  if (facts.some(e=>e==="failed" || e==="blocked" || e==="interrupted")) return "blocked";
+  if (facts.includes("running")) return "running";
+  if (facts.includes("queued")) return "queued";
+  if (item.businessState === "awaiting_review" || facts.includes("succeeded")) return "review";
+  if (item.businessState === "changes_requested") return "changes";
+  if (facts.length && facts.every(e=>e==="cancelled")) return "stopped";
+  if (item.status === "waiting_others" || item.status === "snoozed") return "blocked";
+  // The business record existing proves receipt, not execution; idle/legacy done is not acceptance.
+  return "received";
+}
+
+function activityItem(item:TopicWorkItem,facts:readonly TopicExecutionState[],runtime:TopicActivityRuntimeFacts, detail?:AssistantWorkItemDetail): TopicActivityItem {
+  const stage=workActivityStage(item,facts,runtime);
+  const ids=[item.id, item.topicId, detail?.item.code,...(detail?.item.executions??[]).flatMap(e=>[e.key,e.subtaskId,e.threadId,e.dispatchJobId,e.requestCardId,e.sourceThreadId])].filter((s):s is string=>!!s);
+  const natural=(s:string)=>ids.reduce((text,id)=>text.replaceAll(id,""),s).replace(/\b[SW]-[0-9a-f]+\b/gi,"").replace(/后台分身|分身/g,"工作").trim();
+  const summary = runtime.progress || detail?.item.latestLogSummary || detail?.item.waitingOnLabel || detail?.item.nextAction;
+  return {id:item.id,title:item.title,objective:item.objective,revision:item.revision,specRevision:item.specRevision,stage,
+    actions:[...new Set(runtime.actions)],
+    ...(summary ? {progress:natural(summary)} : {}), ...(runtime.result?{result:runtime.result}:{}),
+    ...(runtime.files?.length ? {files:runtime.files} : {}), ...(runtime.decision?{decision:runtime.decision}:{}),
+    ...(runtime.inputStatus?{inputStatus:runtime.inputStatus}:{}), ...(detail?.item.nextFollowUpAt?{nextFollowUpAt:detail.item.nextFollowUpAt}:{}),
+    timeline:(detail?.logs??[]).map(e=>({at:e.createdAt,summary:natural(e.summary)})).filter(e=>e.summary)};
+}
+
+export function listTopicActivity(store:OperatorStore,service:ActivityRuntime,threadId:string):TopicActivityView {
+  const auth=service.getDesktopTopicAuthority(threadId);
+  if (!auth) return {topics:[]};
+  const catalog=store.topics.catalog(auth.scopeId,auth);
+  return {topics:catalog.map(({topic,items})=>({id:topic.id,title:topic.title,summary:topic.summary,open:topic.lifecycle==="open",
+    items:items.map(item=>{
+      const visible=store.topics.canReadWorkItemEvidence(item.id,topic.id,auth);
+      // A grant to a shared topic is not a grant to each original private artifact or decision.
+      if (!visible) return activityItem(item,[],{actions:[]});
+      const detail=store.getWorkItemDetail(item.id);
+      const facts=store.topics.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision).map(f=>f.state);
+      const runtime=service.getDesktopWorkItemControls(threadId,topic.id,item.id);
+      const row=activityItem(item,facts,runtime,detail);
+      if (topic.lifecycle==="open" && catalog.some(e=>e.topic.id!==topic.id && e.topic.lifecycle==="open" && e.topic.creatorPrincipalId===auth.principalId)) row.actions.push("move");
+      if (detail?.item.nextFollowUpAt) row.actions.push("cancel_future");
+      return row;
+    })}))};
+}
+
+export async function actOnTopicItem(store:OperatorStore,service:ActivityRuntime,value:unknown):Promise<void> {
+  const command=validateTopicActivityCommand(value);
+  const auth=service.getDesktopTopicAuthority(command.threadId);
+  if (!auth) throw new Error("当前对话已改变，请重新打开事项。");
+  const base={itemId:command.itemId,topicId:command.topicId,expectedRevision:command.expectedRevision,expectedSpecRevision:command.expectedSpecRevision,
+    sourceKey:"desktop:"+command.commandId,actionKey:command.action,auth};
+  // Both methods are scoped, atomic and idempotent, including a receipt after the original move.
+  if (command.action==="move") {
+    if (!(store.topics.canReadWorkItemEvidence(command.itemId,command.topicId,auth) ||
+          store.topics.canReadWorkItemEvidence(command.itemId,command.targetTopicId!,auth))) throw new Error("无权更正此事项的归属。");
+    const destination=store.topics.getTopic(command.targetTopicId!,auth);
+    if (destination.creatorPrincipalId!==auth.principalId) throw new Error("不能移入其他人的话题。");
+    store.topics.moveWorkItem({...base,toTopicId:command.targetTopicId!});return;
+  }
+  if (!store.topics.canReadWorkItemEvidence(command.itemId,command.topicId,auth)) throw new Error("当前对话无权处理此事项。");
+  if (command.action==="cancel_future") {store.topics.cancelFutureFollowUp(base);return;}
+  const runtime=service.getDesktopWorkItemControls(command.threadId,command.topicId,command.itemId);
+  if (!runtime.actions.includes(command.action)) throw new Error("事项状态已改变，请查看最新进度。");
+  if (["approve","reject","answer"].includes(command.action) && runtime.decision?.token!==command.decisionToken) throw new Error("原问题或审批已失效。");
+  await service.controlWorkItem(command);
+}

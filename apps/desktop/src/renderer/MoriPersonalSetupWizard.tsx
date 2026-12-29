@@ -40,7 +40,7 @@ import {
   defaultFeishuChannelIdForAssistant,
   PERSONAL_ASSISTANT_ID,
   type AssistantProjectScopeMode,
-  type AssistantRoutingMode,
+
 } from "../shared/mori-assistants";
 import {
   evaluatePersonalSetupReadiness,
@@ -162,7 +162,7 @@ export function MoriPersonalSetupWizard({
     prevAsstRef.current = assistantSnapshot.settings;
   }, [assistantSnapshot, asstForm]);
 
-  // --- Optional Gate 1 Triage Model (when routingMode === "triage") ---
+  // --- Optional Gate 1 Triage Model ---
   const publishedBundle = operatorSnapshot?.policy.published.bundle;
   const publishedTriageKey = publishedBundle?.triageModel
     ? `${publishedBundle.triageModel.providerId}::${publishedBundle.triageModel.candidateModelId}::${publishedBundle.triageModel.modelId}`
@@ -175,7 +175,7 @@ export function MoriPersonalSetupWizard({
     }
   }, [publishedTriageKey]);
 
-  const triageOptions = operatorSnapshot?.triageModelOptions ?? [];
+  const triageOptions = operatorSnapshot?.triageModelOptions.filter(opt => opt.backend === "system_one") ?? [];
   const matchedSelectedTriage = useMemo(
     () =>
       triageOptions.find(
@@ -275,11 +275,6 @@ export function MoriPersonalSetupWizard({
       setError(modelErr);
       return;
     }
-    if (effectiveAsst.routingMode === "triage" && !matchedSelectedTriage) {
-      setError("已选择「智能分流」处理方式，请先选择一个分流模型，或切回「直接响应」。");
-      return;
-    }
-
     setBusy(true);
     clearFeedback();
     try {
@@ -289,30 +284,15 @@ export function MoriPersonalSetupWizard({
         asstDirtyRef.current = false;
       }
 
-      if (effectiveAsst.routingMode === "triage" && publishedBundle && matchedSelectedTriage) {
-        const nextTriageModel = {
-          providerId: matchedSelectedTriage.providerId,
-          modelId: matchedSelectedTriage.modelId,
-          candidateModelId: matchedSelectedTriage.candidateModelId,
-          ...(matchedSelectedTriage.accountId
-            ? { accountId: matchedSelectedTriage.accountId }
-            : {}),
-        };
-        if (JSON.stringify(nextTriageModel) !== JSON.stringify(publishedBundle.triageModel)) {
-          const nextBundle = cloneBundle(publishedBundle);
-          nextBundle.triageModel = nextTriageModel;
-          await desktopApi().moriOperatorPublishPolicy(
-            {
-              bundle: nextBundle,
-              requireTriageModel: true,
-              changeNote: "通过个人助理快速引导发布分诊模型",
-            },
-            PERSONAL_ASSISTANT_ID,
-          );
-          triageDirtyRef.current = false;
-        }
+      if (triageDirtyRef.current && publishedBundle) {
+        const model = matchedSelectedTriage;
+        const next = cloneBundle(publishedBundle);
+        next.triageModel = model ? {providerId: model.providerId, modelId: model.modelId, candidateModelId: model.candidateModelId,
+          ...(model.accountId ? {accountId: model.accountId} : {})} : null;
+        await desktopApi().moriOperatorPublishPolicy({bundle: next, requireTriageModel: false,
+          changeNote: "更新可选的消息轻分类模型"}, PERSONAL_ASSISTANT_ID);
+        triageDirtyRef.current = false;
       }
-
       await onReloadAll();
       setStep("channels");
     } catch (err) {
@@ -748,7 +728,6 @@ export function MoriPersonalSetupWizard({
 
                         <fieldset className="mori-op-wizard-field mori-op-wizard-field-full" disabled={busy}>
                           <AssistantAgentSettings
-                            snapshot={assistantSnapshot}
                             settings={asstForm}
                             options={agentOptions}
                             patch={patchAsst}
@@ -959,50 +938,19 @@ export function MoriPersonalSetupWizard({
                     <div>
                       <div className="mori-op-wizard-card-title-row">
                         <ShieldCheck size={15} />
-                        <strong>{moriOperatorUiText("消息处理方式")}</strong>
+                        <strong>{moriOperatorUiText("消息轻分类（可选）")}</strong>
                       </div>
                       <p className="mori-muted mori-op-wizard-card-desc">
-                        {moriOperatorUiText("日常使用推荐保持「直接响应」，也可按需开启「智能分流」来自动把消息分配到对应项目。")}
+                        {moriOperatorUiText("可选模型只判断消息是否相关或紧急。无需配置也能向助理发送请求。")}
                       </p>
                     </div>
                   </div>
 
-                  <div className="mori-op-wizard-mode-grid">
-                    <button
-                      type="button"
-                      className={`mori-op-wizard-mode-btn ${asstForm.routingMode === "direct" ? "is-selected" : ""}`}
-                      onClick={() => patchAsst("routingMode", "direct" as AssistantRoutingMode)}
-                    >
-                      <div className="mori-op-wizard-mode-head">
-                        <strong>{moriOperatorUiText("直接响应（推荐）")}</strong>
-                        <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("开箱即用")}</span>
-                      </div>
-                      <small className="mori-muted">
-                        {moriOperatorUiText("发给个人助理的消息直接由模型思考并回复，响应最快、无需额外配置。")}
-                      </small>
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`mori-op-wizard-mode-btn ${asstForm.routingMode === "triage" ? "is-selected" : ""}`}
-                      onClick={() => patchAsst("routingMode", "triage" as AssistantRoutingMode)}
-                    >
-                      <div className="mori-op-wizard-mode-head">
-                        <strong>{moriOperatorUiText("智能分流（可选）")}</strong>
-                        <span className="mori-op-badge" data-tone="muted">{moriOperatorUiText("自动识别项目")}</span>
-                      </div>
-                      <small className="mori-muted">
-                        {moriOperatorUiText("收到消息后先由轻量模型判断意图，再决定直接回答或自动交给对应项目处理。")}
-                      </small>
-                    </button>
-                  </div>
-
-                  {asstForm.routingMode === "triage" ? (
                     <div style={{ marginTop: 10 }}>
                       {triageOptions.length === 0 ? (
                         <div className="mori-op-wizard-empty-box">
                           <span>
-                            {moriOperatorUiText("当前没有可用的分流模型服务商。请先前往「模型服务商设置」启用一个模型，或切回「直接响应」。")}
+                            {moriOperatorUiText("暂无可用的 SystemOne 服务，不影响正常收件。")}
                           </span>
                           {onOpenModelProviders ? (
                             <SettingsButton
@@ -1016,7 +964,7 @@ export function MoriPersonalSetupWizard({
                         </div>
                       ) : (
                         <label className="mori-op-wizard-field">
-                          <span>{moriOperatorUiText("选择分流模型（下一步时自动生效）")}</span>
+                          <span>{moriOperatorUiText("轻分类模型")}</span>
                           <SettingsSelect
                             value={selectedTriageKey}
                             disabled={busy}
@@ -1026,7 +974,7 @@ export function MoriPersonalSetupWizard({
                               clearFeedback();
                             }}
                           >
-                            <option value="">{moriOperatorUiText("-- 请选择分流模型 --")}</option>
+                            <option value="">{moriOperatorUiText("不使用轻分类模型")}</option>
                             {triageOptions.map((opt) => {
                               const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
                               return (
@@ -1040,7 +988,6 @@ export function MoriPersonalSetupWizard({
                         </label>
                       )}
                     </div>
-                  ) : null}
                 </section>
               ) : null}
             </div>

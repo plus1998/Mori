@@ -122,7 +122,6 @@ export function MoriWorkHome({
           {group.length === 0 && !(index === 0 && (pending || assistant.pendingInput)) && <p>{moriOperatorUiText("暂无事项")}</p>}
           {group.map((item) => (
             <button key={item.id} type="button" className="work-row" onClick={() => setSelection(item.id)}>
-              <small>{item.code}</small>
               <span>
                 {item.title}
                 <small>

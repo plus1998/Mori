@@ -76,7 +76,7 @@ import { type MoriPetReaction, moriPetAction, moriPetActionState } from "../shar
 import { evaluateOperatorSetupReadiness } from "../shared/operator-setup-readiness";
 import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
 import { AssistantHarnessModel, AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
-import { AssistantSubtasks, canDirect, hasCurrentSubtasks, latestDelivery } from "./AssistantSubtasks";
+import { TopicActivity } from "./AssistantTopicActivity";
 import { BROWSER_SELECTION_INSERT_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import { ComposerFloatingLoading } from "./ComposerFloatingLoading";
@@ -836,7 +836,7 @@ export function MoriAssistantSettingsPanel({
       items: [
         ...(isPersonal ? [{ id: "wechat" as const, label: "微信", icon: MessageCircle }] : []),
         { id: "feishu", label: "飞书", icon: Send },
-        { id: "policy", label: "分诊与策略", icon: Sliders },
+        { id: "policy", label: "收件与权限", icon: Sliders },
         { id: "projects", label: "项目路由", icon: FolderGit2, badge: operatorSnapshot?.projects.length },
         { id: "members", label: "成员与权限", icon: Users, badge: operatorSnapshot?.members.length },
       ],
@@ -1053,7 +1053,6 @@ export function MoriAssistantSettingsPanel({
               {tab === "conversation" ? (
                   <>
                     <AssistantAgentSettings
-                      snapshot={snapshot}
                       settings={settings}
                       options={agentOptions}
                       patch={patch}
@@ -1291,23 +1290,6 @@ export function MoriAssistantSettingsPanel({
                   </label>
                   <div className="mori-settings-grid">
                     <label>
-                      {moriOperatorUiText("消息处理方式")}
-                      <SettingsSelect
-                        value={settings.routingMode}
-                        onChange={(event) =>
-                          patch("routingMode", event.target.value as MoriAssistantSettings["routingMode"])
-                        }
-                      >
-                        <option value="direct">{moriOperatorUiText("直接响应（默认，速度最快）")}</option>
-                        <option value="triage">{moriOperatorUiText("智能分流（自动识别并派发到对应项目）")}</option>
-                      </SettingsSelect>
-                      <small>
-                        {isPersonal
-                          ? "日常使用推荐保持「直接响应」；若希望自动把消息分流到不同项目，再开启智能分流。"
-                          : "外部成员发来的消息会自动经过权限检查后再处理。"}
-                      </small>
-                    </label>
-                    <label>
                       {moriOperatorUiText("可访问的本地项目")}
                       <SettingsSelect
                         value={settings.projectScopeMode}
@@ -1343,60 +1325,13 @@ export function MoriAssistantSettingsPanel({
                         />
                       )}
                     />
-                    {!isPersonal ? (
-                      <SettingsRow
-                        label={moriOperatorUiText("同群多工作助理协作")}
-                        description={moriOperatorUiText("允许同一台 Mori 上的其他工作助理在共享飞书群中通过 @本助理 触发协作，达到最大跳数自动熔断防死循环。")}
-                        control={(controlProps) => (
-                          <Switch
-                            {...controlProps}
-                            checked={settings.groupPeerCollaboration.enabled}
-                            disabled={locked}
-                            onCheckedChange={(checked) =>
-                              patch("groupPeerCollaboration", {
-                                ...settings.groupPeerCollaboration,
-                                enabled: checked,
-                              })
-                            }
-                          />
-                        )}
-                      />
-                    ) : null}
+                    {!isPersonal && <SettingsRow
+                      label={moriOperatorUiText("同群多工作助理协作")}
+                      description={moriOperatorUiText("允许在共享飞书群中与已授权的助理协作。其他助理不能代替成员授权。")}
+                      control={props => <Switch {...props} checked={settings.groupPeerCollaboration.enabled}
+                        disabled={locked} onCheckedChange={enabled => patch("groupPeerCollaboration", { ...settings.groupPeerCollaboration, enabled })} />}
+                    />}
                   </SettingsGroup>
-                  {!isPersonal && settings.groupPeerCollaboration.enabled ? (
-                    <div className="mori-settings-grid">
-                      <label>
-                        {moriOperatorUiText("同伴协作最大连续跳数（1–5）")}
-                        <SettingsInput
-                          type="number"
-                          min={1}
-                          max={5}
-                          value={settings.groupPeerCollaboration.maxHops}
-                          onChange={(event) =>
-                            patch("groupPeerCollaboration", {
-                              ...settings.groupPeerCollaboration,
-                              maxHops: Math.max(1, Math.min(5, Number(event.target.value) || 3)),
-                            })
-                          }
-                        />
-                      </label>
-                      <label>
-                        {moriOperatorUiText("同话题冷却秒数（0–300）")}
-                        <SettingsInput
-                          type="number"
-                          min={0}
-                          max={300}
-                          value={settings.groupPeerCollaboration.cooldownSeconds}
-                          onChange={(event) =>
-                            patch("groupPeerCollaboration", {
-                              ...settings.groupPeerCollaboration,
-                              cooldownSeconds: Math.max(0, Math.min(300, Number(event.target.value) || 0)),
-                            })
-                          }
-                        />
-                      </label>
-                    </div>
-                  ) : null}
                   <details className="mori-personality" open={!isPersonal}>
                     <summary>
                       {t("moriUi.moriAssistant.nameAndInstructions")}
@@ -2100,38 +2035,6 @@ export function MoriAssistantPanel({
   );
   const remoteDraft = snapshot?.draft;
   const sessionId = snapshot?.currentThreadId;
-  const [workerTarget, setWorkerTarget] = useState<{
-    assistantId: string;
-    threadId: string;
-    taskId: string;
-    runId: string;
-    title: string;
-  }>();
-  const [workerDrafts, setWorkerDrafts] = useState<Record<string, string>>({});
-  const [sendingToWorkers, setSendingToWorkers] = useState<string[]>([]);
-  const [subtaskHistoryOpen, setSubtaskHistoryOpen] = useState(false);
-  const subtasks = snapshot?.subtasks ?? [];
-  const activeSubtasksPresent = hasCurrentSubtasks(subtasks);
-  const showSubtasksPanel = subtasks.length > 0 && (activeSubtasksPresent || subtaskHistoryOpen);
-  const showSubtaskHistoryTrigger = subtasks.length > 0 && !activeSubtasksPresent;
-  const directed =
-    workerTarget && workerTarget.assistantId === activeAssistantId && workerTarget.threadId === sessionId
-      ? workerTarget
-      : undefined;
-  const directedTask = directed
-    ? subtasks.find((t) => t.taskId === directed.taskId && t.runId === directed.runId)
-    : undefined;
-  const targetUnavailable = Boolean(directed && (!directedTask || !canDirect(directedTask)));
-  const delivery = directedTask && latestDelivery(directedTask);
-  const workerSending = !!directed && sendingToWorkers.includes(directed.runId);
-  const workerDraft = directed ? (workerDrafts[directed.runId] ?? "") : "";
-  useEffect(() => {
-    setWorkerTarget(undefined);
-    setSubtaskHistoryOpen(false);
-  }, [activeAssistantId, sessionId]);
-  useEffect(() => {
-    if (!subtasks.length) setSubtaskHistoryOpen(false);
-  }, [subtasks.length]);
   const previousSession = useRef<string | undefined>(undefined);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -2416,10 +2319,6 @@ export function MoriAssistantPanel({
     [],
   );
   const addImages = async (files: File[]) => {
-    if (directed) {
-      setError("分身定向消息只支持文字。");
-      return;
-    }
     if (!snapshot?.settings.enabled || sending || sessionBusy) return;
     const revision = attachmentRevision.current;
     try {
@@ -2595,33 +2494,6 @@ export function MoriAssistantPanel({
     }
   };
   const send = async (deliveryOverride?: FollowUpDeliveryMode) => {
-    if (directed) {
-      if (workerSending || !workerDraft.trim() || !snapshot?.settings.enabled || sessionBusy) return;
-      if (targetUnavailable) {
-        setError("指定分身当前无法插话。草稿已保留，未发送给本体。");
-        return;
-      }
-      setSendingToWorkers((ids) => [...ids, directed.runId]);
-      setError("");
-      try {
-        await desktopApi().moriAssistantSubtask(activeAssistantId, {
-          taskId: directed.taskId,
-          runId: directed.runId,
-          action: "steer",
-          commandId: crypto.randomUUID(),
-          text: workerDraft,
-        });
-        setWorkerDrafts((prev) =>
-          prev[directed.runId] === workerDraft ? { ...prev, [directed.runId]: "" } : prev,
-        );
-        await refresh();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setSendingToWorkers((ids) => ids.filter((id) => id !== directed.runId));
-      }
-      return;
-    }
     if (editingFollowUpId) {
       await saveEditingFollowUp();
       return;
@@ -2866,7 +2738,7 @@ export function MoriAssistantPanel({
                     <>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        {moriOperatorUiText("设定工作角色定位、启用模型与第一关分诊策略")}
+                        {moriOperatorUiText("设置助理职责、模型和收件权限")}
                       </span>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
@@ -2898,7 +2770,7 @@ export function MoriAssistantPanel({
                 <h2>{t("moriUi.moriAssistant.todayPrompt")}</h2>
                 <p>{t("moriUi.moriAssistant.todayHint")}</p>
                 <div className="mori-starters">
-                  {!isPersonalAssistant && !directed && !editingFollowUpId && (
+                  {!isPersonalAssistant && !editingFollowUpId && (
                     <SettingsButton
                       variant="ghost"
                       type="button"
@@ -3047,28 +2919,22 @@ export function MoriAssistantPanel({
       onSelect={(choice) => updateConfig(assistantModelPatch(choice, configRef.current?.accountIds ?? []))}
     />
   );
-  const hasComposerContent = directed
-    ? Boolean(workerDraft.trim())
-    : Boolean(draft.trim() || attachments.length);
-  const composerActionMode = directed
-    ? "send"
-    : editingFollowUpId
+  const hasComposerContent = Boolean(draft.trim() || attachments.length);
+  const composerActionMode = editingFollowUpId
       ? "save-follow-up"
       : busy
         ? hasComposerContent
           ? "queue"
           : "stop"
         : "send";
-  const composerActionBusy = directed ? workerSending : composerActionMode === "stop" ? stopping : sending;
+  const composerActionBusy = composerActionMode === "stop" ? stopping : sending;
   const composerActionDisabled =
     composerActionMode === "stop"
       ? stopping
       : composerActionMode === "save-follow-up"
         ? !draft.trim() || sending
-        : targetUnavailable || !hasComposerContent || composerActionBusy || sessionBusy || !settings?.enabled;
-  const composerActionLabel = directed
-    ? "发给分身 " + directed.title
-    : composerActionMode === "stop"
+        : !hasComposerContent || composerActionBusy || sessionBusy || !settings?.enabled;
+  const composerActionLabel = composerActionMode === "stop"
       ? stopping
         ? t("thread.action.stopping")
         : t("moriUi.moriAssistant.stopAndCancelQueue")
@@ -3189,52 +3055,12 @@ export function MoriAssistantPanel({
             if (!event.currentTarget.contains(event.relatedTarget)) editorFocused.current = false;
           }}
         >
-          {showSubtasksPanel && (
-            <AssistantSubtasks
-              key={`${activeAssistantId}:${sessionId ?? ""}:${activeSubtasksPresent ? "live" : "history"}`}
-              tasks={subtasks}
-              enabled={Boolean(snapshot?.settings.subtasksEnabled)}
-              targetRunId={directed?.runId}
-              defaultOpen={!activeSubtasksPresent}
-              {...(!activeSubtasksPresent ? { onClose: () => setSubtaskHistoryOpen(false) } : {})}
-              onTarget={(task) => {
-                if (editingFollowUpId) {
-                  setError("请先保存或取消正在编辑的排队消息。");
-                  return;
-                }
-                setWorkerTarget({
-                  assistantId: activeAssistantId,
-                  threadId: task.threadId,
-                  taskId: task.taskId,
-                  runId: task.runId,
-                  title: task.title,
-                });
-                requestAnimationFrame(() => editor.current?.focus());
-              }}
-              control={async (input) => {
-                await desktopApi().moriAssistantSubtask(activeAssistantId, input);
-                await refresh();
-              }}
-            />
-          )}
-          {directed && (
-            <div className="ma-target" data-unavailable={targetUnavailable}>
-              <Bot size={16} aria-hidden />
-              <strong title={directed.title}>{targetUnavailable ? "暂停发送" : "发给分身"} · {directed.title}</strong>
-              <small role="status" title={directed.taskId}>
-                {targetUnavailable ? "当前无法插话，草稿已保留" : workerSending ? "发送中" : delivery ?? directedTask?.progress}
-              </small>
-              <SettingsButton onClick={() => {
-                setWorkerTarget(undefined);
-                requestAnimationFrame(() => editor.current?.focus());
-              }}>{t("moriUi.assistant.back")}</SettingsButton>
-            </div>
-          )}
+          {sessionId && <TopicActivity key={activeAssistantId + ":" + sessionId} assistantId={activeAssistantId} threadId={sessionId} />}
           <div className="composer-input-stack">
-            {!directed && composerAgentSilenceVisible && !pendingInput && queuedFollowUps.length === 0 ? (
+            {composerAgentSilenceVisible && !pendingInput && queuedFollowUps.length === 0 ? (
               <ComposerFloatingLoading />
             ) : null}
-            {!directed && queuedFollowUps.length > 0 ? (
+            {queuedFollowUps.length > 0 ? (
               <div ref={composerInputOverlaysRef} className="composer-input-overlays">
                 <FollowUpQueuePanel
                   variant={floating ? "floating" : "default"}
@@ -3269,24 +3095,18 @@ export function MoriAssistantPanel({
             >
               <div className="composer-primary">
                 <ComposerAttachmentStrip
-                  attachments={directed ? [] : attachments}
+                  attachments={attachments}
                   onRemove={removeImage}
                   removeDisabled={sending}
                 />
                 <ComposerSkillsInput
                   ref={editor}
-                  key={directed?.runId ?? sessionId}
-                  value={directed ? workerDraft : draft}
-                  onChange={
-                    directed
-                      ? (text) => setWorkerDrafts((prev) => ({ ...prev, [directed.runId]: text }))
-                      : changeDraft
-                  }
+                  key={sessionId}
+                  value={draft}
+                  onChange={changeDraft}
                   skillsByName={EMPTY_MORI_SKILLS}
                   placeholder={
-                    directed
-                      ? targetUnavailable ? "暂时无法发送，草稿已保留" : "向 " + directed.title + " 追加文字要求"
-                      : editingFollowUpId
+                    editingFollowUpId
                         ? t("thread.composer.editFollowUp")
                         : t("moriUi.moriAssistant.messageLabel")
                   }
@@ -3313,7 +3133,6 @@ export function MoriAssistantPanel({
                       return;
                     }
                     if (
-                      !directed &&
                       busy &&
                       !editingFollowUpId &&
                       shortcutMatches(event, "composer-opposite")
@@ -3337,7 +3156,6 @@ export function MoriAssistantPanel({
                       className="composer-plus-trigger"
                       onClick={() => imageInput.current?.click()}
                       disabled={
-                        Boolean(directed) ||
                         !settings?.enabled ||
                         sending ||
                         sessionBusy ||
@@ -3361,26 +3179,10 @@ export function MoriAssistantPanel({
                         event.target.value = "";
                       }}
                     />
-                    {showSubtaskHistoryTrigger ? (
-                      <button
-                        type="button"
-                        className="composer-plus-trigger ma-history-trigger"
-                        aria-pressed={subtaskHistoryOpen}
-                        title={`${t("moriUi.assistant.background")} · ${subtasks.length} ${t("moriUi.assistant.records")}`}
-                        aria-label={`${t("moriUi.assistant.background")} · ${subtasks.length} ${t("moriUi.assistant.records")}`}
-                        onClick={() => setSubtaskHistoryOpen((open) => !open)}
-                      >
-                        <Users size={16} strokeWidth={ICON_STROKE} aria-hidden />
-                      </button>
-                    ) : null}
                   </div>
                   <div className="composer-footer-spacer" aria-hidden />
                   <div className="composer-footer-actions">
-                    {directed ? (
-                      <small className="ma-worker-model">
-                        {directedTask ? [directedTask.profile ?? directedTask.agent, directedTask.model].filter(Boolean).join(" · ") : "轮次已结束"}
-                      </small>
-                    ) : floating ? (
+                    {floating ? (
                       <ComposerFloatingSettings>{mainModelPicker}</ComposerFloatingSettings>
                     ) : (
                       mainModelPicker

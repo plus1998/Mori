@@ -179,7 +179,6 @@ export interface MoriComputerUseStatus {
 }
 
 export interface MoriAssistantSnapshot {
-  subtasks?: import("./assistant-subtask").SubtaskView[];
   assistantId?: string;
   assistantKind?: AssistantKind;
   browserScopeId?: string;
@@ -238,7 +237,8 @@ export const MORI_ASSISTANT_CHANNELS = {
   followUpEdit: "mori-assistant:follow-up-edit",
   followUpReorder: "mori-assistant:follow-up-reorder",
   followUpPause: "mori-assistant:follow-up-pause",
-  subtask: "mori-assistant:subtask",
+  topicActivity: "mori-assistant:topic-activity",
+  actOnTopicItem: "mori-assistant:act-on-topic-item",
   followUpEscalate: "mori-assistant:follow-up-escalate",
   draft: "mori-assistant:draft",
   newSession: "mori-assistant:new-session",

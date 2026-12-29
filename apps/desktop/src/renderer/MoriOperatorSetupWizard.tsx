@@ -1,4 +1,5 @@
 import { OperatorDispatchEditor } from "./OperatorDispatchEditor";
+import { JevTestPanel } from "./JevTestPanel";
 import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
@@ -40,7 +41,6 @@ import {
   type OperatorProjectView,
   type OperatorSnapshot,
   type OperatorTestChannelResult,
-  type TriageRunRecord,
 } from "../shared/im-operator";
 import {
   DEFAULT_MORI_ASSISTANT_SETTINGS,
@@ -64,7 +64,7 @@ import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
 import {
   defaultFeishuChannelIdForAssistant,
-  type AssistantRoutingMode,
+
 } from "../shared/mori-assistants";
 import { LazyOpenAIAccountsPanel } from "./lazy-app-panels";
 
@@ -83,17 +83,6 @@ const CHANNEL_STATUS_LABELS: Record<string, string> = {
   reconnecting: "正在重连…",
   disconnected: "未连接",
   error: "连接异常",
-};
-
-const TRIAGE_OUTCOME_LABELS: Record<string, string> = {
-  fast_dispatch_owner: "主人高置信直发",
-  direct_answer: "本地知识直答",
-  to_operator: "交由第二关接线员",
-  ask_project_picker: "发送项目选择卡片",
-  clarify: "向发送人追问澄清",
-  drop_ignore: "安静忽略",
-  block_injection: "提示词注入已阻断",
-  error: "分诊异常",
 };
 
 function desktopApi() {
@@ -230,9 +219,6 @@ export function MoriOperatorSetupWizard({
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [savingProjectPath, setSavingProjectPath] = useState<string | null>(null);
 
-  const [dryRunText, setDryRunText] = useState("你好，帮我看一下当前工作状态");
-  const [runningDryRun, setRunningDryRun] = useState(false);
-  const [dryRunResult, setDryRunResult] = useState<TriageRunRecord | null>(null);
 
   const clearFeedback = () => {
     setError("");
@@ -311,22 +297,13 @@ export function MoriOperatorSetupWizard({
     () => operatorSnapshot.triageModelOptions.filter((opt) => opt.backend === "system_one"),
     [operatorSnapshot.triageModelOptions],
   );
-  const llmTriageOptions = useMemo(
-    () => operatorSnapshot.triageModelOptions.filter((opt) => opt.backend === "llm"),
-    [operatorSnapshot.triageModelOptions],
-  );
   const matchedSelectedTriage = useMemo(
     () =>
-      operatorSnapshot.triageModelOptions.find(
+      systemOneOptions.find(
         (opt) => `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}` === selectedTriageKey,
       ),
-    [operatorSnapshot.triageModelOptions, selectedTriageKey],
+    [systemOneOptions, selectedTriageKey],
   );
-
-  const publishedTriageReady = useMemo(() => {
-    const check = readiness.checks.find((c) => c.id === "triage_model");
-    return check?.status === "done";
-  }, [readiness.checks]);
 
   // Auto-load joined groups on entering Step 3 when credentials are ready
   const handleLoadChats = useCallback(async () => {
@@ -402,7 +379,7 @@ export function MoriOperatorSetupWizard({
   }, [step, allProjects, loadingProjects, handleLoadProjects]);
 
   // --- Step 1 Action: Save Mori Assistant + Publish Triage Policy ---
-  const handleSaveStep1 = async (allowSkipTriage = false) => {
+  const handleSaveStep1 = async () => {
     if (!asstForm || !assistantSnapshot) {
       setError("Mori 助手配置尚未加载完成，请稍后重试。");
       return;
@@ -463,7 +440,7 @@ export function MoriOperatorSetupWizard({
               ? { accountId: matchedSelectedTriage.accountId }
               : {}),
           }
-        : publishedBundle.triageModel;
+        : triageDirtyRef.current ? null : publishedBundle.triageModel;
 
       const triageChanged =
         JSON.stringify(nextTriageModel) !== JSON.stringify(publishedBundle.triageModel);
@@ -476,8 +453,8 @@ export function MoriOperatorSetupWizard({
         nextBundle.dispatchDefaults = { ...dispatchForm };
         await desktopApi().moriOperatorPublishPolicy({
           bundle: nextBundle,
-          requireTriageModel: Boolean(nextTriageModel),
-          changeNote: "通过快速引导配置分诊模型与派发预设",
+          requireTriageModel: false,
+          changeNote: "更新可选的消息轻分类与项目执行设置",
         }, assistantId);
         triageDirtyRef.current = false;
         dispatchDirtyRef.current = false;
@@ -552,29 +529,6 @@ export function MoriOperatorSetupWizard({
         feishuDirtyRef.current = false;
       }
       await onReloadAll();
-
-      // If this is a fresh setup (channel not yet enabled & triage model is already ready),
-      // default the Step 3 draft processing mode to "active" and DM to "owner_only" when both
-      // group allowlist and DM are still untouched defaults, so the user sees the sensible choice
-      // explicitly before clicking save.
-      const nextCfg = readFeishuChannelConfig(readiness.feishuChannel);
-      if (
-        !readiness.feishuChannel?.enabled &&
-        nextCfg.processingMode === "observe_only" &&
-        publishedTriageReady
-      ) {
-        setFeishuForm((curr) => ({
-          ...curr,
-          appId: trimmedAppId,
-          domain: feishuForm.domain,
-          processingMode: "active",
-          directMessageMode:
-            curr.directMessageMode === "disabled" && curr.allowedChatIds.length === 0
-              ? "owner_only"
-              : curr.directMessageMode,
-        }));
-        feishuDirtyRef.current = true;
-      }
 
       setStep("scope_connect");
     } catch (err) {
@@ -682,29 +636,7 @@ export function MoriOperatorSetupWizard({
     }
   };
 
-  const handleDryRun = async () => {
-    if (!dryRunText.trim()) return;
-    setRunningDryRun(true);
-    clearFeedback();
-    try {
-      const run = await desktopApi().moriOperatorDryRunTriage({
-        text: dryRunText.trim(),
-        chatType: "direct",
-        senderRole: "owner",
-      }, assistantId);
-      setDryRunResult(run);
-      if (run.error) {
-        setError(`分诊返回异常：${run.error}`);
-      } else {
-        setNotice(`分诊测试通过（${run.latencyMs}ms）。`);
-      }
-      await onReloadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRunningDryRun(false);
-    }
-  };
+
 
   // --- Inline OpenAI Accounts Panel when managing ChatGPT accounts ---
   if (accountsOpen) {
@@ -925,7 +857,7 @@ export function MoriOperatorSetupWizard({
                         </label>
 
                         <fieldset className="mori-op-wizard-field mori-op-wizard-field-full" disabled={busy}>
-                          <AssistantAgentSettings snapshot={assistantSnapshot} settings={asstForm} options={agentOptions} patch={patchAsst} />
+                          <AssistantAgentSettings settings={asstForm} options={agentOptions} patch={patchAsst} />
                         </fieldset>
                         {agentOptions.needsModelSettings && <>
                         <label className="mori-op-wizard-field">
@@ -1130,13 +1062,13 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <ShieldCheck size={15} />
-                      <strong>{moriOperatorUiText("消息处理方式（默认直进助理）")}</strong>
+                      <strong>{moriOperatorUiText("消息轻分类（可选）")}</strong>
                       <span className="mori-op-badge" data-tone="pass">
                         {moriOperatorUiText("开箱即用")}
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      {moriOperatorUiText("每个飞书群和私聊独立维护上下文。主人可直接 @ 助理，其他成员始终由隔离接待处理。")}
+                      {moriOperatorUiText("仅判断相关性、紧急程度等信号，不分派工作。能否接收无 @ 的群消息取决于实际飞书订阅和授权。")}
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -1160,41 +1092,10 @@ export function MoriOperatorSetupWizard({
                   </div>
                 </div>
 
-                {asstForm ? (
-                  <div className="mori-op-wizard-mode-grid" style={{ marginBottom: 10 }}>
-                    <button
-                      type="button"
-                      className={`mori-op-wizard-mode-btn ${asstForm.routingMode === "triage" ? "is-selected" : ""}`}
-                      onClick={() => patchAsst("routingMode", "triage" as AssistantRoutingMode)}
-                    >
-                      <div className="mori-op-wizard-mode-head">
-                        <strong>{moriOperatorUiText("第一关分诊（工作伙伴推荐）")}</strong>
-                        <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("智能分流 + 审批")}</span>
-                      </div>
-                      <small className="mori-muted">
-                        {moriOperatorUiText("配置分诊模型并关闭「群聊要求 @机器人」后，自动判断是否需要介入。群内讨论不点表情、不回复，后续 @ 时结合上文回答。")}
-                      </small>
-                    </button>
-                    <button
-                      type="button"
-                      className={`mori-op-wizard-mode-btn ${asstForm.routingMode === "direct" ? "is-selected" : ""}`}
-                      onClick={() => patchAsst("routingMode", "direct" as AssistantRoutingMode)}
-                    >
-                      <div className="mori-op-wizard-mode-head">
-                        <strong>{moriOperatorUiText("主人消息直通 Agent")}</strong>
-                        <span className="mori-op-badge" data-tone="muted">{moriOperatorUiText("低延迟直达")}</span>
-                      </div>
-                      <small className="mori-muted">
-                        {moriOperatorUiText("主人的飞书消息跳过分诊直接进入工作助理 Agent；外部同事与群协作仍受安全边界保护。")}
-                      </small>
-                    </button>
-                  </div>
-                ) : null}
-
-                {operatorSnapshot.triageModelOptions.length === 0 ? (
+                {systemOneOptions.length === 0 ? (
                   <div className="mori-op-wizard-empty-box">
                     <span>
-                      {moriOperatorUiText("未检测到已启用的模型服务商。请先在「模型服务商设置」中配置并启用至少一个服务商及候选模型（点击右侧刷新即可读取）。")}
+                      {moriOperatorUiText("暂无可用的 SystemOne 服务，不影响正常收件。")}
                     </span>
                     {onOpenModelProviders ? (
                       <SettingsButton
@@ -1208,7 +1109,7 @@ export function MoriOperatorSetupWizard({
                   </div>
                 ) : (
                   <label className="mori-op-wizard-field">
-                    <span>{moriOperatorUiText("选择分诊模型（保存下一步时自动热发布）")}</span>
+                    <span>{moriOperatorUiText("选择轻分类模型")}</span>
                     <SettingsSelect
                       value={selectedTriageKey}
                       disabled={busy}
@@ -1218,7 +1119,7 @@ export function MoriOperatorSetupWizard({
                         clearFeedback();
                       }}
                     >
-                      <option value="">{moriOperatorUiText("-- 请选择分诊模型 --")}</option>
+                      <option value="">{moriOperatorUiText("不使用轻分类模型")}</option>
                       {systemOneOptions.length > 0 ? (
                         <optgroup label={moriOperatorUiText("SystemOne / Jev 决策模型（校准概率）")}>
                           {systemOneOptions.map((opt) => {
@@ -1231,31 +1132,9 @@ export function MoriOperatorSetupWizard({
                           })}
                         </optgroup>
                       ) : null}
-                      {llmTriageOptions.length > 0 ? (
-                        <optgroup label={moriOperatorUiText("快速 LLM（Structured JSON）")}>
-                          {llmTriageOptions.map((opt) => {
-                            const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
-                            return (
-                              <option key={val} value={val}>
-                                [LLM] {opt.providerName} / {opt.displayName}
-                              </option>
-                            );
-                          })}
-                        </optgroup>
-                      ) : null}
                     </SettingsSelect>
                   </label>
                 )}
-
-                {matchedSelectedTriage?.backend === "system_one" &&
-                operatorSnapshot.dispatchModelOptions.length === 0 ? (
-                  <div className="mori-op-wizard-inline-warn">
-                    <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-                    <span>
-                      {moriOperatorUiText("你选择了 SystemOne 决策模型，但当前没有配置任何普通对话 LLM。如需自动接待非主人同事消息，建议同时启用一个对话 LLM。")}
-                    </span>
-                  </div>
-                ) : null}
 
                 {/* Collapsible Dispatch Defaults */}
                 <details className="mori-op-wizard-details" open={dispatchOpen} onToggle={e => setDispatchOpen(e.currentTarget.open)}>
@@ -1689,7 +1568,7 @@ export function MoriOperatorSetupWizard({
                 ) : null}
               </section>
 
-              {/* Multi-Work-Assistant Group Peer Collaboration */}
+              {/* Existing permission boundary; peer messages never grant human authorization. */}
               {asstForm ? (
                 <section className="mori-op-wizard-card">
                   <div className="mori-op-wizard-card-head">
@@ -1705,7 +1584,7 @@ export function MoriOperatorSetupWizard({
                         </span>
                       </div>
                       <p className="mori-muted mori-op-wizard-card-desc">
-                        {moriOperatorUiText("将多个工作伙伴拉进同一个飞书群时，仅响应本地已注册的同伴 Bot 且必须显式 @自己；未知外部 Bot 一律丢弃，超过最大跳数自动熔断防止死循环互刷。")}
+                        {moriOperatorUiText("仅在真人授权的范围内与已注册的助理协作。其他机器人的消息不是新的业务授权。")}
                       </p>
                     </div>
                     <Switch
@@ -1721,46 +1600,6 @@ export function MoriOperatorSetupWizard({
                     />
                   </div>
 
-                  {asstForm.groupPeerCollaboration.enabled ? (
-                    <div className="mori-op-wizard-form-grid" style={{ marginTop: 8 }}>
-                      <label className="mori-op-wizard-field">
-                        <span>{moriOperatorUiText("单轮最大连续互呼跳数")}</span>
-                        <SettingsInput
-                          type="number"
-                          min={1}
-                          max={10}
-                          value={String(asstForm.groupPeerCollaboration.maxHops)}
-                          disabled={busy}
-                          onChange={(e) => {
-                            const parsed = Number.parseInt(e.target.value, 10);
-                            patchAsst("groupPeerCollaboration", {
-                              ...asstForm.groupPeerCollaboration,
-                              maxHops: Number.isFinite(parsed) ? Math.max(1, Math.min(10, parsed)) : 2,
-                            });
-                          }}
-                        />
-                      </label>
-                      <label className="mori-op-wizard-field">
-                        <span>{moriOperatorUiText("熔断冷却秒数（人类发消息立即重置）")}</span>
-                        <SettingsInput
-                          type="number"
-                          min={5}
-                          max={600}
-                          value={String(asstForm.groupPeerCollaboration.cooldownSeconds)}
-                          disabled={busy}
-                          onChange={(e) => {
-                            const parsed = Number.parseInt(e.target.value, 10);
-                            patchAsst("groupPeerCollaboration", {
-                              ...asstForm.groupPeerCollaboration,
-                              cooldownSeconds: Number.isFinite(parsed)
-                                ? Math.max(5, Math.min(600, parsed))
-                                : 30,
-                            });
-                          }}
-                        />
-                      </label>
-                    </div>
-                  ) : null}
                 </section>
               ) : null}
             </div>
@@ -1784,7 +1623,7 @@ export function MoriOperatorSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      {moriOperatorUiText("绑定后 Mori 才会识别你的指令为「主人」（支持仅主人私聊、高置信直派任务与审批卡片推送）。")}
+                      {moriOperatorUiText("绑定后 Mori 才会识别你的指令为「主人」（支持仅主人私聊、工作事项与审批卡片）。")}
                     </p>
                   </div>
                   <SettingsButton
@@ -1961,7 +1800,7 @@ export function MoriOperatorSetupWizard({
                       <strong>{moriOperatorUiText("3. 跑通自检与一键验证")}</strong>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      {moriOperatorUiText("核对所有关键项状态，并可立即测试第一关分诊模型是否正常返回。")}
+                      {moriOperatorUiText("核对收件权限并测试可选的轻分类服务。")}
                     </p>
                   </div>
                 </div>
@@ -1995,45 +1834,7 @@ export function MoriOperatorSetupWizard({
                     ))}
                 </div>
 
-                {/* Dry-Run Triage Check */}
-                <div className="mori-op-wizard-dryrun">
-                  <div className="mori-op-wizard-dryrun-row">
-                    <SettingsInput
-                      value={dryRunText}
-                      disabled={!publishedTriageReady || runningDryRun}
-                      placeholder={moriOperatorUiText("输入一句测试消息，验证分诊模型接口是否通畅…")}
-                      onChange={(e) => setDryRunText(e.target.value)}
-                    />
-                    <SettingsButton
-                      variant="secondary"
-                      type="button"
-                      disabled={!publishedTriageReady || runningDryRun || !dryRunText.trim()}
-                      onClick={() => void handleDryRun()}
-                    >
-                      {runningDryRun ? (
-                        <LoaderCircle size={14} className="spinning" />
-                      ) : (
-                        <Play size={14} />
-                      )}
-                      <span>{runningDryRun ? "测试中…" : "测试分诊模型"}</span>
-                    </SettingsButton>
-                  </div>
-                  {dryRunResult ? (
-                    <div className="mori-op-wizard-dryrun-result">
-                      <span
-                        className="mori-op-badge"
-                        data-tone={dryRunResult.error ? "fail" : "pass"}
-                      >
-                        {TRIAGE_OUTCOME_LABELS[dryRunResult.gateOutcome] ?? dryRunResult.gateOutcome}
-                      </span>
-                      <span>
-                        {dryRunResult.error
-                          ? dryRunResult.error
-                          : `${dryRunResult.gateReason}（${dryRunResult.providerId}/${dryRunResult.modelId} · ${dryRunResult.latencyMs}ms）`}
-                      </span>
-                    </div>
-                  ) : null}
-                </div>
+                <JevTestPanel assistantId={assistantId} />
 
                 {/* Live Inbound Hint */}
                 <div className="mori-op-wizard-live-hint">
@@ -2139,7 +1940,7 @@ export function MoriOperatorSetupWizard({
                 variant="primary"
                 type="button"
                 disabled={busy}
-                onClick={() => void handleSaveStep1(true)}
+                onClick={() => void handleSaveStep1()}
               >
                 {busy ? <LoaderCircle size={14} className="spinning" /> : null}
                 <span>

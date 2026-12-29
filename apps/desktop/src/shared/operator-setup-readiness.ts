@@ -268,7 +268,7 @@ export function evaluateOperatorSetupReadiness(
   const matchedTriageOption = triageModel
     ? operatorSnapshot.triageModelOptions.find(
         (opt) =>
-          opt.providerId === triageModel.providerId &&
+          opt.backend === "system_one" && opt.providerId === triageModel.providerId &&
           opt.candidateModelId === triageModel.candidateModelId &&
           opt.modelId === triageModel.modelId,
       )
@@ -281,7 +281,7 @@ export function evaluateOperatorSetupReadiness(
       severity: "optional",
       status: "done",
       title: "消息处理方式",
-      detail: "直进助理模式：消息直接进入助理处理，无需额外配置分诊模型。",
+      detail: "未配置轻分类服务，不影响正常收件。",
     });
   } else if (!matchedTriageOption) {
     checks.push({
@@ -289,8 +289,8 @@ export function evaluateOperatorSetupReadiness(
       stepId: "models",
       severity: "recommended",
       status: "warn",
-      title: "已选分诊模型（可选）",
-      detail: `已选分诊模型（${triageModel.providerId} / ${triageModel.modelId}）当前不可用或对应服务商已停用，不影响直进助理使用。`,
+      title: "消息轻分类（可选）",
+      detail: `已选轻分类模型（${triageModel.providerId} / ${triageModel.modelId}）当前不可用或对应服务商已停用，不影响正常收件。`,
     });
   } else {
     checks.push({
@@ -298,7 +298,7 @@ export function evaluateOperatorSetupReadiness(
       stepId: "models",
       severity: "optional",
       status: "done",
-      title: "可选分诊模型",
+      title: "消息轻分类（可选）",
       detail: `已配置（${matchedTriageOption.backend === "system_one" ? "SystemOne" : "LLM"} · ${matchedTriageOption.providerName} / ${matchedTriageOption.displayName}）`,
     });
   }
@@ -539,7 +539,7 @@ export type PersonalSetupStepId = "identity_model" | "channels" | "capabilities"
 
 export type PersonalSetupCheckId =
   | "personal_assistant"
-  | "personal_routing_triage"
+  | "personal_classifier"
   | "wechat_channel"
   | "personal_feishu"
   | "personal_capabilities";
@@ -609,7 +609,7 @@ function summarizePersonalStep(
 /**
  * Computes honest readiness diagnostics for the Personal Assistant.
  * Unlike Work Assistants, WeChat is exclusive to Personal, Feishu is optional and locked
- * to bound Owner DMs only, and Gate 1 triage is only required if routingMode === "triage".
+ * to bound Owner DMs only, and the optional relevance classifier never gates ordinary requests.
  */
 export function evaluatePersonalSetupReadiness(
   assistantSnapshot?: MoriAssistantSnapshot,
@@ -699,50 +699,16 @@ export function evaluatePersonalSetupReadiness(
     }
   }
 
-  // 2. Routing mode & optional Gate 1 Triage model
-  const routingMode = assistantSnapshot?.settings.routingMode ?? "direct";
-  if (routingMode === "triage") {
-    const triageModel = operatorSnapshot?.policy.published.bundle.triageModel;
-    const matchedTriage =
-      triageModel && operatorSnapshot
-        ? operatorSnapshot.triageModelOptions.find(
-            (opt) =>
-              opt.providerId === triageModel.providerId &&
-              opt.candidateModelId === triageModel.candidateModelId &&
-              opt.modelId === triageModel.modelId,
-          )
-        : undefined;
-    if (!triageModel || !matchedTriage) {
-      checks.push({
-        id: "personal_routing_triage",
-        stepId: "identity_model",
-        severity: "required",
-        status: "blocked",
-        title: "智能分流模型（分流模式必填）",
-        detail: !triageModel
-          ? "已选择「智能分流」模式，但尚未选择分流模型。"
-          : `已选分流模型（${triageModel.providerId} / ${triageModel.modelId}）当前不可用，请重新选择。`,
-      });
-    } else {
-      checks.push({
-        id: "personal_routing_triage",
-        stepId: "identity_model",
-        severity: "required",
-        status: "done",
-        title: "智能分流模型",
-        detail: `已就绪（${matchedTriage.providerName} / ${matchedTriage.displayName}）`,
-      });
-    }
-  } else {
-    checks.push({
-      id: "personal_routing_triage",
-      stepId: "identity_model",
-      severity: "optional",
-      status: "done",
-      title: "消息处理方式",
-      detail: "直接响应（消息直接回复，无需额外配置分流模型）",
-    });
-  }
+  const selection = operatorSnapshot?.policy.published.bundle.triageModel;
+  const classifier = selection && operatorSnapshot?.triageModelOptions.find(opt =>
+    opt.backend === "system_one" && opt.providerId === selection.providerId &&
+    opt.candidateModelId === selection.candidateModelId && opt.modelId === selection.modelId);
+  checks.push({
+    id: "personal_classifier", stepId: "identity_model", severity: "optional",
+    status: selection && !classifier ? "warn" : "done", title: "消息轻分类（可选）",
+    detail: classifier ? `已配置（${classifier.providerName} / ${classifier.displayName}）` :
+      selection ? "先前选择的轻分类服务不可用；已授权的请求仍可接收。" : "未配置，不影响正常收件。",
+  });
 
   // 3. WeChat personal direct channel (exclusive to Personal Assistant)
   if (!assistantSnapshot) {
