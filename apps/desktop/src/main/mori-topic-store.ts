@@ -151,6 +151,10 @@ export class MoriTopicStore {
       this.addColumn("assistant_executions", "topic_attempt", "TEXT");
       this.addColumn("assistant_executions", "topic_execution_state", "TEXT");
       this.addColumn("assistant_executions", "topic_receipt_json", "TEXT");
+      this.addColumn("assistant_executions", "topic_supersedes_execution_key", "TEXT");
+      this.db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS assistant_topic_execution_successor ON assistant_executions(topic_supersedes_execution_key) WHERE topic_supersedes_execution_key IS NOT NULL",
+      );
       this.db.exec("CREATE INDEX IF NOT EXISTS assistant_work_item_topic ON assistant_work_items(topic_id)");
       this.run(
         "INSERT OR IGNORE INTO assistant_topic_schema(singleton,version,updated_at) VALUES(1,1,?)",
@@ -933,13 +937,18 @@ export class MoriTopicStore {
     attempt?: string;
     executionKey: string;
     receipt?: unknown;
+    superseded?: boolean;
   }> {
     this.workRow(itemId, topicId, auth);
     if (!this.canReadWorkItemEvidence(itemId, topicId, auth)) return [];
-    return this.rows("SELECT * FROM assistant_executions WHERE item_id=?", itemId).map((r) => ({
+    return this.rows(
+      "SELECT e.*,EXISTS(SELECT 1 FROM assistant_executions newer WHERE newer.topic_supersedes_execution_key=e.execution_key) AS superseded FROM assistant_executions e WHERE e.item_id=?",
+      itemId,
+    ).map((r) => ({
       state: r.topic_execution_state ?? "unknown",
       specRevision: r.topic_spec_revision ?? 0,
       executionKey: r.execution_key,
+      ...(r.superseded ? { superseded: true } : {}),
       ...(r.topic_attempt ? { attempt: r.topic_attempt } : {}),
       ...(r.topic_receipt_json ? { receipt: JSON.parse(r.topic_receipt_json) } : {}),
     }));
@@ -1428,6 +1437,8 @@ export class MoriTopicStore {
     attempt: string;
     auth: TopicAuthority;
     execution: WorkExecution;
+    supersedesExecutionKey?: string;
+    continuationReceipt?: unknown;
   }) {
     return this.transaction(() => {
       const r = this.workRow(input.itemId, input.topicId, input.auth);
@@ -1448,18 +1459,60 @@ export class MoriTopicStore {
         );
         return;
       }
+      const nativeId = input.execution.subtaskId ?? input.execution.threadId ?? input.execution.dispatchJobId;
+      const candidates = this.rows(
+        "SELECT e.* FROM assistant_executions e WHERE e.item_id=? AND NOT EXISTS(SELECT 1 FROM assistant_executions newer WHERE newer.topic_supersedes_execution_key=e.execution_key) ORDER BY e.rowid DESC",
+        input.itemId,
+      );
+      const prior = input.supersedesExecutionKey
+        ? candidates.find((e) => e.execution_key === input.supersedesExecutionKey)
+        : nativeId
+          ? candidates.find((e) => {
+              const x = JSON.parse(e.execution_json);
+              return (
+                (e.topic_spec_revision === input.specRevision &&
+                  (x.subtaskId ?? x.threadId ?? x.dispatchJobId) === nativeId) ||
+                Boolean(
+                  input.execution.reworkOf &&
+                    x.subtaskId === input.execution.reworkOf &&
+                    e.topic_spec_revision === input.specRevision,
+                )
+              );
+            })
+          : undefined;
+      if (input.supersedesExecutionKey) assert(prior, "待替代执行不属于原事项或已经替代");
+      let supersedes: string | null = null;
+      if (prior) {
+        const priorMeta = JSON.parse(prior.execution_json),
+          priorNative = priorMeta.subtaskId ?? priorMeta.threadId ?? priorMeta.dispatchJobId;
+        const sameNative = Boolean(nativeId && priorNative === nativeId);
+        assert(
+          sameNative || Boolean(input.execution.reworkOf && priorMeta.subtaskId === input.execution.reworkOf),
+          "替代执行未证明原生血缘",
+        );
+        const isTerminal = ["succeeded", "failed", "cancelled"].includes(prior.topic_execution_state);
+        const sameRunRevised =
+          sameNative &&
+          prior.topic_attempt === input.attempt &&
+          prior.topic_spec_revision < input.specRevision &&
+          input.continuationReceipt !== undefined &&
+          input.continuationReceipt !== null;
+        assert(isTerminal || sameRunRevised, "旧执行未知或未确认停止，不得替代");
+        supersedes = prior.execution_key;
+      }
       const execution = {
         ...input.execution,
         topicSpecRevision: input.specRevision,
         topicAttempt: input.attempt,
       };
       this.run(
-        "INSERT INTO assistant_executions(execution_key,item_id,execution_json,topic_spec_revision,topic_attempt,topic_execution_state) VALUES(?,?,?,?,?,'queued')",
+        "INSERT INTO assistant_executions(execution_key,item_id,execution_json,topic_spec_revision,topic_attempt,topic_execution_state,topic_supersedes_execution_key) VALUES(?,?,?,?,?,'queued',?)",
         input.executionKey,
         input.itemId,
         JSON.stringify(execution),
         input.specRevision,
         input.attempt,
+        supersedes,
       );
     });
   }
@@ -1546,7 +1599,7 @@ export class MoriTopicStore {
         "验收必须附带真实证据或返工理由",
       );
       const executions = this.rows(
-        "SELECT topic_execution_state,topic_spec_revision FROM assistant_executions WHERE item_id=?",
+        "SELECT e.topic_execution_state,e.topic_spec_revision FROM assistant_executions e WHERE e.item_id=? AND NOT EXISTS(SELECT 1 FROM assistant_executions newer WHERE newer.topic_supersedes_execution_key=e.execution_key)",
         input.itemId,
       );
       if (input.state === "accepted") {
