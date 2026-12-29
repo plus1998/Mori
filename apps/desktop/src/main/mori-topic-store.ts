@@ -889,6 +889,15 @@ export class MoriTopicStore {
       return this.mapWork(this.workRow(itemId, topicId, auth));
     });
   }
+  getCurrentWorkItem(itemId: string, auth: TopicAuthority): TopicWorkItem | undefined {
+    const r = this.row("SELECT topic_id FROM assistant_work_items WHERE id=?", itemId);
+    if (!r?.topic_id) return;
+    try {
+      return this.mapWork(this.workRow(itemId, r.topic_id, auth));
+    } catch {
+      return;
+    }
+  }
   listWorkItems(topicId: string, auth: TopicAuthority): TopicWorkItem[] {
     this.topicRow(topicId, auth);
     return this.rows(
@@ -1374,6 +1383,14 @@ export class MoriTopicStore {
       status: r.status,
       createdAt: r.created_at,
     };
+  }
+  /** Host-only candidates for a scheduler, never pass directly to a model or route without
+   * freshly checking current principal/scope/permission and getReplySubscription(). */
+  candidateReplySubscriptions(itemId: string): TopicReplySubscription[] {
+    return this.rows(
+      "SELECT * FROM assistant_reply_subscriptions WHERE item_id=? AND status='active' ORDER BY created_at,id",
+      itemId,
+    ).map((r) => this.mapReply(r));
   }
   listReplySubscriptions(itemId: string, topicId: string, auth: TopicAuthority): TopicReplySubscription[] {
     this.workRow(itemId, topicId, auth);

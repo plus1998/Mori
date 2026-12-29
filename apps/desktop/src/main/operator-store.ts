@@ -3957,7 +3957,7 @@ export class OperatorStore {
       const action=this.topics.commitAction({sourceKey:input.sourceKey,actionKey:input.actionKey,scopeId:input.auth.scopeId,topicId:input.topicId,intent:"create_work",targetRef:input.topicId,payload:{title:input.title,objective:input.objective,reply:input.reply??null},auth:input.auth});
       if(action.status==="committed"){
         const id=(action.receipt as {itemId?:string}|undefined)?.itemId;
-        const known=this.topics.listWorkItems(input.topicId,input.auth).find(item=>item.id===id);
+        const known=id?this.topics.getCurrentWorkItem(id,input.auth):undefined;
         if(!known)throw new Error("已提交事项已关闭或授权失效");return known;
       }
       if(action.status!=="prepared")throw new Error("事项创建意图未确认");
