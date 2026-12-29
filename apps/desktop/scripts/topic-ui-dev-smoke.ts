@@ -6,6 +6,7 @@
  */
 import { runCustomizationScenario } from "./topic-customization-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
+import {seedWorkGroupFixture,runWorkGroupScenario} from "./topic-work-group-dev-scenario";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -41,6 +42,7 @@ await Promise.all(
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
+const workGroupMode=process.argv.includes("--work-group");
 const nativeRounds = projectOrigin || modelComposer || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
 const otherThreadId="topic-other-"+randomUUID(), otherHistoryId="topic-history-"+randomUUID();
@@ -226,6 +228,7 @@ async function seedCards() {
   return { selected, target, source, subscription, sqlite };
 }
 const cards = nativeRounds ? undefined : await seedCards();
+const groupFixture=workGroupMode?await seedWorkGroupFixture(profile,home):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
 if (nativeRounds) {
   await fs.copyFile(path.join(desktop, "test/fixtures/mori-topic-codex-gui.cjs"), fake);
@@ -390,7 +393,10 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if (process.argv.includes("--customization")) {
+  if(groupFixture){
+    if(await page.locator(".mori-codex-sidebar").isVisible())await page.getByRole("button",{name:"收起工作区卡片"}).click();
+    await runWorkGroupScenario(page,root,groupFixture);
+  } else if (process.argv.includes("--customization")) {
     await runCustomizationScenario(page, root, threadId);
     // Restart from a different tab. Activity is the default and the original conversation survives.
     await page.locator(".mori-codex-sidebar").getByRole("tab",{name:"自定义",exact:true}).click();
