@@ -373,6 +373,9 @@ async function createServiceHarness(options: {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
+  // Real active conversation lane, not the no-selection compatibility sentinel.
+  service.store.state.sessions.push({threadId,title:"Mori 密码箱测试",createdAt:new Date().toISOString()});
+  await service.selectSession(threadId);
   const priv = service as unknown as {
     activeThreadId: string;
     runId: string;
@@ -539,7 +542,8 @@ test("mori_vault_request_save stores secrets directly without entering chat hist
   expect(snap.pendingInput?.vaultSave?.key).toBe("cloud_token");
 
   // Chat / WeChat text reply must be rejected so users never submit secrets as messages.
-  await expect(service.respond(snap.pendingInput!.id, "secret-via-wechat", "wechat")).rejects.toThrow("电脑端");
+  await expect(service.respond(snap.pendingInput!.id, "secret-via-wechat", "wechat")).rejects.toThrow("消息渠道");
+  await expect(service.respond(snap.pendingInput!.id, "secret-via-chat", "desktop")).rejects.toThrow("电脑端");
 
   // Desktop vault_save IPC stores directly and never writes a user message to Conversation V2.
   const responded = await service.respondVaultSave({

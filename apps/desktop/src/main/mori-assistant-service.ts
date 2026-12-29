@@ -4074,6 +4074,14 @@ export class MoriAssistantService {
     if (!this.pendingInput || this.pendingInput.id !== input.id || !this.pendingAnswer || this.pendingInput.kind !== "vault_save") {
       throw new Error("这个密码箱录入请求已结束，请刷新后重试。");
     }
+    if(lane.topicAuthority){
+      this.assertTopicAuthority(lane.topicAuthority);
+      for(const [topicId,lease] of lane.topicLeases){
+        const next=this.topicStore?.renewTurn(lease,Date.now(),300000);
+        if(!next)throw new Error("此话题授权或执行代次已改变。");
+        lane.topicLeases.set(topicId,next);
+      }
+    }
     if (input.cancelled) {
       const key = this.pendingInput.vaultSave?.key ?? "";
       const pending = this.pendingAnswer;
