@@ -62,7 +62,6 @@ import type { IMPlatform } from "../shared/im-channel";
 import type { OperatorSnapshot } from "../shared/im-operator";
 import type { FollowUpDeliveryMode, ThreadPendingFollowUp } from "../shared/ipc";
 import {
-  DEFAULT_MORI_ASSISTANT_SETTINGS,
   EGO_LITE_GUIDE_URL,
   type MoriAssistantNotice,
   type MoriAssistantSettings,
@@ -75,7 +74,7 @@ import { type MoriPetAsset, type MoriPetHitMap, type MoriPetList, moriPetHitTest
 import { type MoriPetReaction, moriPetAction, moriPetActionState } from "../shared/mori-pet-actions";
 import { evaluateOperatorSetupReadiness } from "../shared/operator-setup-readiness";
 import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
-import { AssistantHarnessModel, AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
+import { AssistantHarnessModel, AssistantConversationModelPicker } from "./AssistantModelPicker";
 import { TopicActivity } from "./AssistantTopicActivity";
 import { BROWSER_SELECTION_INSERT_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
@@ -149,7 +148,6 @@ import { MoriSkillsSettings } from "./MoriSkillsSettings";
 import { MoriVaultSavePromptCard, MoriVaultSettings } from "./MoriVaultSettings";
 import { MoriWorkHome } from "./MoriWorkHome";
 import { shouldMarkTrayRead } from "./mori-tray-api";
-import { assistantModelPatch } from "./mori-assistant-model";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { startPointerDragSession } from "./pointer-drag-session";
@@ -661,9 +659,13 @@ export function MoriAssistantSettingsPanel({
   useEffect(() => {
     if (!snapshot) return;
     const previous = previousSettings.current;
-    setSettings((current) =>
-      !current || JSON.stringify(current) === JSON.stringify(previous) ? snapshot.settings : current,
-    );
+    setSettings((current) => {
+      if (!current || !previous || JSON.stringify(current) === JSON.stringify(previous)) return snapshot.settings;
+      // Preserve only fields edited in this settings form. A chat-route save
+      // from another window must not be overwritten by an unrelated stale draft.
+      return Object.assign({},snapshot.settings,Object.fromEntries(Object.entries(current).filter(([key,value]) =>
+        JSON.stringify(value) !== JSON.stringify(previous[key as keyof MoriAssistantSettings]))));
+    });
     previousSettings.current = snapshot.settings;
   }, [snapshot]);
   const patch = <K extends keyof MoriAssistantSettings>(key: K, value: MoriAssistantSettings[K]) => {
@@ -1056,89 +1058,10 @@ export function MoriAssistantSettingsPanel({
                       settings={settings}
                       options={agentOptions}
                       patch={patch}
+                      conversationOwnsRoute
                     />
                     {needsModelSettings && (
                 <>
-                  <SettingsSection
-                    className="mori-settings-section"
-                    title={<>{t("moriUi.moriAssistant.modelSource")}</>}
-                  >
-                    <label>
-                      {t("moriUi.moriAssistant.usage")}
-                      <SettingsSelect
-                        aria-label={t("moriUi.moriAssistant.assistantModelSource")}
-                        value={settings.modelSource}
-                        onChange={(event) => {
-                          const source = event.target.value as MoriAssistantSettings["modelSource"];
-                          const provider = selectedProvider ?? snapshot.customProviders[0];
-                          setSettings((current) =>
-                            current
-                              ? {
-                                  ...current,
-                                  modelSource: source,
-                                  providerId: provider?.id ?? "",
-                                  model:
-                                    source === "custom"
-                                      ? (provider?.models[0]?.id ?? "")
-                                      : DEFAULT_MORI_ASSISTANT_SETTINGS.model,
-                                }
-                              : current,
-                          );
-                          setSaved(false);
-                          setError("");
-                        }}
-                      >
-                        <option value="chatgpt">{t("moriUi.moriAssistant.chatgptAccount")}</option>
-                        <option value="custom">{t("moriUi.moriAssistant.customModel")}</option>
-                      </SettingsSelect>
-                    </label>
-                    {custom ? (
-                      <>
-                        <label>
-                          {t("moriUi.moriAssistant.provider")}
-                          <SettingsSelect
-                            aria-label={t("moriUi.moriAssistant.assistantProvider")}
-                            value={settings.providerId}
-                            aria-invalid={missingProvider}
-                            onChange={(event) => {
-                              const provider = snapshot.customProviders.find(
-                                (provider) => provider.id === event.target.value,
-                              );
-                              setSettings((current) =>
-                                current
-                                  ? {
-                                      ...current,
-                                      providerId: event.target.value,
-                                      model: provider?.models[0]?.id ?? "",
-                                    }
-                                  : current,
-                              );
-                              setSaved(false);
-                              setError("");
-                            }}
-                          >
-                            <option value="">{t("moriUi.moriAssistant.selectProvider")}</option>
-                            {settings.providerId && !selectedProvider ? (
-                              <option value={settings.providerId}>
-                                {t("moriUi.moriAssistant.providerUnavailable")}
-                              </option>
-                            ) : null}
-                            {snapshot.customProviders.map((provider) => (
-                              <option key={provider.id} value={provider.id}>
-                                {provider.name}
-                              </option>
-                            ))}
-                          </SettingsSelect>
-                        </label>
-                        <p className="mori-muted">{t("moriUi.moriAssistant.enabledProvidersHint")}</p>
-                        {missingProvider ? (
-                          <p className="mori-field-error">
-                            {t("moriUi.moriAssistant.configureProviderHint")}
-                          </p>
-                        ) : null}
-                      </>
-                    ) : null}
-                  </SettingsSection>
                   {!custom ? (
                     <SettingsSection
                       className="mori-settings-section"
@@ -1263,18 +1186,6 @@ export function MoriAssistantSettingsPanel({
                       onChange={(value) => patch("avatar", value)}
                     />
                   )}
-                    {needsModelSettings && (
-                  <AssistantModelField
-                    settings={settings}
-                    snapshot={snapshot}
-                    disabled={locked}
-                    onPatch={(changes) => {
-                      setSettings((current) => (current ? { ...current, ...changes } : current));
-                      setSaved(false);
-                      setError("");
-                    }}
-                  />
-                    )}
                   <p className="mori-workspace-note">
                     <FolderOpen size={14} />
                     <span title={snapshot.workspacePath}>{snapshot.workspacePath}</span>
@@ -1938,6 +1849,10 @@ export function MoriAssistantPanel({
   const [stopping, setStopping] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
+  const [routePending, setRoutePending] = useState(false);
+  const configSavingRef = useRef(false);
+  const configAssistantRef = useRef(activeAssistantId);
+  configAssistantRef.current = activeAssistantId;
   const [answering, setAnswering] = useState(false);
   const [olderLoading, setOlderLoading] = useState(false);
   const [awayFromEnd, setAwayFromEnd] = useState(false);
@@ -2505,6 +2420,7 @@ export function MoriAssistantPanel({
     if (
       (!draft.trim() && !attachmentsRef.current.length) ||
       sending ||
+      configSavingRef.current || routePending ||
       sessionBusy ||
       !snapshot?.settings.enabled
     )
@@ -2594,16 +2510,19 @@ export function MoriAssistantPanel({
     setSessionBusy(false);
     if (floating) setHistoryOpen(false);
   };
-  const configRef = useRef(snapshot?.settings);
-  configRef.current = snapshot?.settings;
   const updateConfig = async (patch: Partial<MoriAssistantSettings>) => {
-    if (!configRef.current) return;
+    if (configSavingRef.current || configAssistantRef.current !== activeAssistantId)
+      throw new Error(t("moriUi.moriAssistant.busySettings"));
+    configSavingRef.current = true;
     setConfigSaving(true);
     try {
-      const next = await desktopApi().moriAssistantSaveSettings({ ...configRef.current, ...patch }, activeAssistantId);
-      configRef.current = next.settings;
+      const latest = await desktopApi().moriAssistantSnapshot(undefined, false, activeAssistantId);
+      if (configAssistantRef.current !== activeAssistantId || latest.routeLocked || latest.status === "running" || latest.status === "waiting")
+        throw new Error(t("moriUi.moriAssistant.busySettings"));
+      await desktopApi().moriAssistantSaveSettings({ ...latest.settings, ...patch }, activeAssistantId);
       await refresh();
     } finally {
+      configSavingRef.current = false;
       setConfigSaving(false);
     }
   };
@@ -2909,21 +2828,20 @@ export function MoriAssistantPanel({
   );
   /* The floating window is only 360-430px wide: the model picker moves into the
    * same above-input popover the maximized task panel uses, keeping the draft wide. */
-  const harnessModel =
-    settings && (settings.accountMode === "recommended" || settings.agent !== "codex") ? (
-      <AssistantHarnessModel settings={settings} />
-    ) : null;
-  const mainModelPicker = harnessModel ?? (
-    <AssistantModelPicker
+  const harnessModel = settings ? <AssistantHarnessModel settings={settings} /> : null;
+  const mainModelPicker = settings && snapshot ? (
+    <AssistantConversationModelPicker
+      key={activeAssistantId}
       anchorRef={composer}
       settings={settings}
-      providers={snapshot?.customProviders}
+      snapshot={snapshot}
       accountId={activeAccountId}
       floating={floating}
-      disabled={busy || configSaving || !settings?.enabled}
-      onSelect={(choice) => updateConfig(assistantModelPatch(choice, configRef.current?.accountIds ?? []))}
+      disabled={busy || Boolean(snapshot.routeLocked) || configSaving || sending || sessionBusy || !settings.enabled}
+      onPatch={updateConfig}
+      onPendingChange={setRoutePending}
     />
-  );
+  ) : null;
   const hasComposerContent = Boolean(draft.trim() || attachments.length);
   const composerActionMode = editingFollowUpId
       ? "save-follow-up"
@@ -2938,7 +2856,7 @@ export function MoriAssistantPanel({
       ? stopping
       : composerActionMode === "save-follow-up"
         ? !draft.trim() || sending
-        : !hasComposerContent || composerActionBusy || sessionBusy || !settings?.enabled;
+        : !hasComposerContent || composerActionBusy || sessionBusy || configSaving || routePending || !settings?.enabled;
   const composerActionLabel = composerActionMode === "stop"
       ? stopping
         ? t("thread.action.stopping")

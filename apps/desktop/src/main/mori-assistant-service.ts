@@ -720,6 +720,7 @@ export class MoriAssistantService {
   readonly vault: MoriVaultStore;
   readonly workspacePath: string;
   private settingsSave: Promise<void> = Promise.resolve();
+  private routeMutationInProgress = false;
   private get runtime(): AssistantRuntimeLane["runtime"] { return this.lane.runtime; }
   private set runtime(value: AssistantRuntimeLane["runtime"]) { this.lane.runtime = value; }
   private get runtimeAccount(): AssistantRuntimeLane["runtimeAccount"] { return this.lane.runtimeAccount; }
@@ -1364,6 +1365,9 @@ export class MoriAssistantService {
       (!this.followUpQueuePaused && this.queuedTurns.length > 0)
     );
   }
+  private get executionRouteLocked(): boolean {
+    return this.routeMutationInProgress || this.isRunning || this.queuedTurns.length > 0 || this.subtasks.hasRunning || this.subtasks.hasPending;
+  }
   hasActiveModelBinding(providerId:string,candidateId:string,modelId?:string):boolean {
     return this.subtasks.hasActiveModelBinding(providerId,candidateId,modelId);
   }
@@ -1540,6 +1544,7 @@ export class MoriAssistantService {
       sourceByMessage: pickForVisible(state.sourceByMessage) ?? {},
       ...(filteredImMessageMeta ? { imMessageMetaByMessage: filteredImMessageMeta } : {}),
       status: trayStatus,
+      routeLocked: this.executionRouteLocked,
       hasRunningTasks:
         this.subtasks.hasRunning || threads.some((thread) => thread.status === "running"),
       hasPendingTasks:
@@ -1606,6 +1611,13 @@ export class MoriAssistantService {
 
   private async applySettings(value: unknown): Promise<void> {
     const settings = parseAssistantSettings(value, this.deps.defaultSettings);
+    const routeChanged = () => {
+      const fields = (s:MoriAssistantSettings) => [s.accountMode,s.agent,s.modelSource,s.providerId,s.model,s.reasoningEffort,s.accountIds,
+        s.grokAccountId,s.grokVersion,s.grokModel,s.agyAccountId,s.agyGeneration,s.agyModel,s.recommendedAccounts,s.autoSwitchAccounts];
+      return JSON.stringify(fields(settings)) !== JSON.stringify(fields(this.settings));
+    };
+    if (this.executionRouteLocked && routeChanged())
+      throw new Error("请等助理当前工作结束后再切换 Harness 或模型。");
     if (this.assistantKind !== "work" && typeof settings.avatar === "string" && !isBuiltinMascotKey(settings.avatar))
       throw new Error("只有工作助理可以上传头像。");
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
@@ -1649,7 +1661,11 @@ export class MoriAssistantService {
     }
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等助理完成当前工作后再修改设置。");
+    if (this.executionRouteLocked && routeChanged()) throw new Error("请等助理当前工作结束后再切换 Harness 或模型。");
     const previous = this.store.state.settings;
+    const changingRoute = routeChanged();
+    this.routeMutationInProgress = changingRoute;
+    try {
     let gitChanged = false;
     try {
       await this.deps.settingsChanged(settings);
@@ -1675,7 +1691,11 @@ export class MoriAssistantService {
     this.subtasks.pump();
     this.error = undefined;
     this.status = "idle";
-    this.emit();
+    } finally {
+      this.routeMutationInProgress = false;
+      this.emit();
+      if (changingRoute) this.scheduleDrain();
+    }
   }
 
   async setDraft(value: unknown): Promise<void> {
@@ -2457,7 +2477,7 @@ export class MoriAssistantService {
   }
 
   private scheduleDrain(forceSingleItem?: AssistantQueuedTurn): void {
-    if (this.closed) return;
+    if (this.closed || this.routeMutationInProgress) return;
     for (const item of [...this.queuedTurns]) {
       if (item.status !== "queued" || (forceSingleItem && item !== forceSingleItem)) continue;
       if (this.followUpQueuePaused && !forceSingleItem) continue;

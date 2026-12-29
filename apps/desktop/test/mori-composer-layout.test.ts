@@ -19,15 +19,16 @@ test("Mori and project conversations use the same Composer and Feed components",
   expect(mori).not.toContain("<textarea");
 });
 
-test("assistant chats, preferences and both setup wizards share the main chat picker", () => {
+test("assistant chats and both setup wizards share the main chat picker without duplicating preferences", () => {
   const picker = source("AssistantModelPicker.tsx");
   expect(source("App.tsx")).toContain("<ComposerMainModelPicker");
   expect(picker).toContain("<ComposerMainModelPicker");
   expect(picker).toContain('purpose="assistant"');
   expect(picker).toContain("includeOAuth={false}");
   expect(picker).toContain("<AssistantModelPicker");
-  expect(source("MoriAssistant.tsx")).toContain("<AssistantModelPicker");
-  for (const file of ["MoriAssistant.tsx", "MoriPersonalSetupWizard.tsx", "MoriOperatorSetupWizard.tsx"]) {
+  expect(source("MoriAssistant.tsx")).toContain("<AssistantConversationModelPicker");
+  expect(source("MoriAssistant.tsx")).not.toContain("<AssistantModelField");
+  for (const file of ["MoriPersonalSetupWizard.tsx", "MoriOperatorSetupWizard.tsx"]) {
     expect(source(file)).toContain("<AssistantModelField");
     expect(source(file)).not.toContain("!modelChoices.length");
   }

@@ -6230,3 +6230,32 @@ test("v3 actual Pi SDK worker consumes an exact revise command through embedded 
     expect(mainCalls).toBeGreaterThan(0);
   }finally{releaseWorker.resolve();await f.close();bridge.close();upstream.stop(true);}
 },35000);
+
+test("conversation route is locked during a real active turn and saved settings govern only the next turn", async () => {
+  const f = await fixture({custom:true});
+  try {
+    const running = f.service.send("activity-model-route", "desktop", "route-running");
+    await waitForActivity(f.service, "正在思考");
+    expect((await f.service.snapshot()).routeLocked).toBe(true);
+    const before = f.service.settings.model;
+    await expect(f.service.saveSettings({...f.service.settings,model:"next-model",reasoningEffort:"max"}))
+      .rejects.toThrow("当前工作结束");
+    expect(f.service.settings.model).toBe(before);
+    await fs.writeFile(path.join(f.root,"activity-reply"),"ok");
+    await fs.writeFile(path.join(f.root,"activity-complete"),"ok");
+    await running;
+    expect((await f.service.snapshot()).routeLocked).toBe(false);
+    await f.service.saveSettings({...f.service.settings,model:"next-model",reasoningEffort:"max"});
+    await f.service.send("another prompt","desktop","route-next");
+    const requests = (await fs.readFile(path.join(f.root,"runtime-requests.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    expect(requests.filter(request=>request.method==="turn/start").map(request=>request.model))
+      .toEqual([before,"next-model"].map(model=>buildCodexGatewayModelAlias("custom",model,"openai_chat_completions")));
+    const persisted = JSON.parse(await fs.readFile(f.service.store.filePath,"utf8"));
+    expect(persisted.settings).toMatchObject({model:"next-model",reasoningEffort:"max"});
+  } finally {
+    await fs.writeFile(path.join(f.root,"activity-reply"),"ok");
+    await fs.writeFile(path.join(f.root,"activity-complete"),"ok");
+    await f.service.close();
+    f.db.close();
+  }
+});

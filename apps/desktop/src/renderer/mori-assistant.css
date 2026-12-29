@@ -4034,3 +4034,32 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* The assistant uses the same conversation-level route controls as project chat.
+ * Harness and model fit side-by-side; long model names yield first. */
+.mori-conversation-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mori-conversation-harness { flex: none; }
+.mori-conversation-harness select {
+  appearance: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  max-width: 116px;
+  cursor: pointer;
+  padding: 3px 0;
+}
+.mori-conversation-harness select:disabled { cursor: default; opacity: .55; }
+.mori-conversation-route .composer-model-selector { min-width: 0; }
+.mori-conversation-route .composer-model-trigger { max-width: min(240px, 32vw); }
+.mori-conversation-route[data-route-pending] .mori-conversation-harness select { color: var(--text-primary); }
+.mori-route-cancel { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 17px; }
+.mori-route-error { max-width: 120px; font-size: 11px; color: var(--danger, #e35a62); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.composer-floating-settings-menu .mori-conversation-route .composer-model-trigger { max-width: 145px; }

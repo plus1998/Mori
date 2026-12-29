@@ -2,7 +2,7 @@ import { codexQuotaPeriod, codexQuotaResetAt } from "../src/renderer/codex-quota
 import { expect, test } from "bun:test";
 import { associateOAuthModelEfforts, buildMainModelProviderOptions, canEditProviderInPicker, modelPickerAccountMode, resolvePickerThinkingEffort,
   shouldAutoFetchCodexCatalog, thinkingEffortsForModel } from "../src/renderer/ComposerMainModelPicker";
-import { assistantModelPatch, assistantModelRef } from "../src/renderer/mori-assistant-model";
+import { assistantConversationModelPatch, assistantModelPatch, assistantModelRef } from "../src/renderer/mori-assistant-model";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
 import type { CandidateModelView, CommitModelOptionView } from "../src/shared/ipc";
 
@@ -227,4 +227,25 @@ test("allows quick provider editing only for unmanaged custom providers", () => 
   expect(canEditProviderInPicker("login", false)).toBe(false);
   expect(canEditProviderInPicker("oauth", false)).toBe(false);
   expect(canEditProviderInPicker("tailscale-strata", true)).toBe(false);
+});
+
+
+test("conversation route changes atomically bind the exact candidate and Harness, preserving the account pool", () => {
+  const providers = [{id:"local",name:"Fixture",models:[
+    {id:"cand-a",modelId:"same",candidateModelId:"cand-a",label:"Same · endpoint A"},
+    {id:"cand-b",modelId:"same",candidateModelId:"cand-b",label:"Same · endpoint B"},
+    {id:"unique",modelId:"unique",candidateModelId:"cand-unique",label:"Unique"},
+  ]}];
+  const saved = {...DEFAULT_MORI_ASSISTANT_SETTINGS,accountIds:["one","two"]};
+  const selection = {providerId:"local",modelId:"same",candidateModelId:"cand-b",thinkingEffort:"max"} as const;
+  const next = {...saved,...assistantConversationModelPatch("pi",selection,saved,providers)};
+  expect(next).toMatchObject({agent:"pi",accountMode:"manual",modelSource:"custom",providerId:"local",model:"cand-b",reasoningEffort:"max",accountIds:["one","two"]});
+  expect(assistantModelRef(next,undefined,providers)).toEqual(selection);
+  expect(assistantConversationModelPatch("claude",{providerId:"local",modelId:"unique",candidateModelId:"cand-unique"},next,providers))
+    .toMatchObject({agent:"claude",model:"unique",reasoningEffort:"off"});
+  expect(()=>assistantConversationModelPatch("pi",{providerId:"openai",modelId:"gpt"},saved,providers)).toThrow("自定义模型");
+  expect(()=>assistantConversationModelPatch("pi",{providerId:"local",modelId:"same",candidateModelId:"missing"},saved,providers)).toThrow("候选模型");
+  expect(()=>assistantConversationModelPatch("pi",{providerId:"local",modelId:"other",candidateModelId:"cand-b"},saved,providers)).toThrow("候选模型");
+  expect(assistantConversationModelPatch("codex",{providerId:"openai",modelId:"login",accountId:"two",thinkingEffort:"high"},next,providers))
+    .toMatchObject({agent:"codex",modelSource:"chatgpt",providerId:"",model:"login",accountIds:["two","one"]});
 });

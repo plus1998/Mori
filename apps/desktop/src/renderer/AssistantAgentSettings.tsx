@@ -109,10 +109,12 @@ export function AssistantAgentSettings({
   settings,
   patch,
   options,
+  conversationOwnsRoute = false,
 }: {
   settings: MoriAssistantSettings;
   patch: <K extends keyof MoriAssistantSettings>(key: K, value: MoriAssistantSettings[K]) => void;
   options: ReturnType<typeof useAssistantAgentSettings>;
+  conversationOwnsRoute?: boolean;
 }) {
   const { t } = useTranslation();
   const {
@@ -146,7 +148,7 @@ export function AssistantAgentSettings({
             <option value="recommended">{t("moriUi.assistant.accountModeRecommended")}</option>
             <option value="manual">{t("moriUi.assistant.accountModeManual")}</option>
           </SettingsSelect>
-          {settings.accountMode === "manual" && (
+          {settings.accountMode === "manual" && !conversationOwnsRoute && (
             <SettingsSelect
               aria-label={t("moriUi.assistant.mainAgent")}
               value={settings.agent}
@@ -156,13 +158,14 @@ export function AssistantAgentSettings({
             </SettingsSelect>
           )}
         </div>
+        {conversationOwnsRoute && settings.accountMode === "manual" && <div className="ma-hint">{t("moriUi.assistant.chooseRouteInChat")}</div>}
         {settings.accountMode === "recommended" && (
           <RecommendedAccountsEditor
             value={settings.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
             onChange={(next) => patch("recommendedAccounts", next)}
           />
         )}
-        {settings.accountMode === "manual" && (needsAgy || needsGrok) && (
+        {settings.accountMode === "manual" && !conversationOwnsRoute && (needsAgy || needsGrok) && (
           <div className="ma-fields">
             <div className="ma-hint">{t("moriUi.assistant.acpHint")}</div>
             {needsGrok && (
@@ -251,7 +254,7 @@ export function AssistantAgentSettings({
             )}
           </div>
         )}
-        {needsSdk && (
+        {needsSdk && !conversationOwnsRoute && (
           <div className="ma-hint" role={settings.modelSource !== "custom" ? "alert" : undefined}>
             {settings.modelSource !== "custom"
               ? "请将下方模型来源改为自定义供应商。"

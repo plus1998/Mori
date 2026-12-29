@@ -221,6 +221,8 @@ export interface MoriAssistantSnapshot {
   status: "idle" | "running" | "waiting" | "error";
   hasRunningTasks: boolean;
   hasPendingTasks: boolean;
+  /** Changing the assistant-wide execution route would affect live or waiting work. */
+  routeLocked?: boolean;
   pendingFollowUps: ThreadPendingFollowUp[];
   followUpQueuePaused: boolean;
   accountId?: string;
@@ -247,7 +249,7 @@ export interface MoriAssistantSnapshot {
 export interface MoriAssistantCustomProvider {
   id: string;
   name: string;
-  models: Array<{ id: string; label: string }>;
+  models: Array<{ id: string; label: string; modelId?: string; candidateModelId?: string }>;
 }
 
 export const MORI_ASSISTANT_CHANNELS = {

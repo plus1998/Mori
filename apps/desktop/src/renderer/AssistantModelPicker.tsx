@@ -1,4 +1,4 @@
-import { type RefObject, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/ipc";
 import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
@@ -6,7 +6,10 @@ import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
 import { formatComposerModelName, formatComposerThinkingEffortLabel } from "./ComposerModelLabel";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { SettingsInput, SettingsSelect } from "./components/SettingsControls";
-import { assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
+import { assistantConversationModelPatch, assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
+import { ComposerAcpModelTrigger } from "./ComposerAcpModelTrigger";
+import { useAssistantAgentSettings } from "./AssistantAgentSettings";
+import type { AssistantAgent } from "../shared/assistant-subtask";
 
 import { recommendedPolicySummary } from "../shared/recommended-accounts";
 
@@ -46,7 +49,7 @@ export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSet
   const harness = coreDisplayName(core, acp);
   const modelName = model ? formatComposerModelName(model) : t("common.default");
   const effortLabel =
-    agent === "codex" && settings.reasoningEffort
+    (agent === "codex" || agent === "pi" || agent === "claude") && settings.reasoningEffort
       ? formatComposerThinkingEffortLabel(settings.reasoningEffort)
       : "";
   return (
@@ -65,6 +68,9 @@ export function AssistantModelPicker({
   accountId,
   disabled,
   floating = false,
+  agent = settings?.agent ?? "codex",
+  initialOpen = false,
+  openRequest = 0,
   onSelect,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
@@ -73,9 +79,14 @@ export function AssistantModelPicker({
   accountId: string | undefined;
   disabled: boolean;
   floating?: boolean;
+  agent?: AssistantAgent;
+  initialOpen?: boolean;
+  openRequest?: number;
   onSelect: (choice: ModelRef) => void | Promise<void>;
 }) {
   const allowedCustomProviderIds = useMemo(() => new Set(providers?.map((provider) => provider.id)), [providers]);
+  const assistantCandidateIds = useMemo(() => new Set(providers?.flatMap(provider => provider.models.flatMap(model => model.candidateModelId ? [model.candidateModelId] : []))), [providers]);
+  const assistantCandidateLabels = useMemo(() => new Map(providers?.flatMap(provider => provider.models.flatMap(model => model.candidateModelId ? [[model.candidateModelId, model.label] as const] : []))), [providers]);
   return (
     <ComposerMainModelPicker
       anchorRef={anchorRef}
@@ -83,12 +94,17 @@ export function AssistantModelPicker({
       compactLabel
       includeOAuth={false}
       allowedCustomProviderIds={allowedCustomProviderIds}
-      coreKind="codex"
+      assistantCandidateIds={assistantCandidateIds}
+      assistantCandidateLabels={assistantCandidateLabels}
+      initialOpen={initialOpen}
+      openRequest={openRequest}
+      coreKind={agent}
       panelZIndex={floating ? 10001 : undefined}
       showTooltip={!floating}
-      model={settings && assistantModelRef(settings, accountId)}
+      model={settings && assistantModelRef(settings, accountId, providers)}
       invalid={Boolean(settings && !settings.model.trim())}
       disabled={disabled}
+      readOnly={disabled}
       onSelect={onSelect}
     />
   );
@@ -118,7 +134,7 @@ export function AssistantModelField({
           providers={snapshot.customProviders}
           accountId={accountId}
           disabled={disabled}
-          onSelect={(choice) => onPatch(assistantModelPatch(choice, settings.accountIds))}
+          onSelect={(choice) => onPatch(assistantModelPatch(choice, settings.accountIds, snapshot.customProviders))}
         />
       </div>
       {settings.modelSource === "chatgpt" ? (
@@ -156,6 +172,138 @@ export function AssistantModelField({
           </label>
         </div>
       </details>
+    </div>
+  );
+}
+
+const ASSISTANT_HARNESSES: readonly { id: AssistantAgent; label: string }[] = [
+  { id: "codex", label: "Codex" }, { id: "pi", label: "Pi" },
+  { id: "claude", label: "Claude Code" }, { id: "grok", label: "Grok" },
+  { id: "antigravity", label: "Antigravity" },
+];
+type ConversationHarness = AssistantAgent | "recommended";
+
+/** One route for the entire assistant. Browsing a new Harness never saves an
+ * incomplete, incompatible model/account combination or changes an active run. */
+export function AssistantConversationModelPicker({
+  anchorRef, settings, snapshot, accountId, disabled, floating, onPatch, onPendingChange,
+}: {
+  anchorRef: RefObject<HTMLElement | null>;
+  settings: MoriAssistantSettings;
+  snapshot: MoriAssistantSnapshot;
+  accountId?: string | undefined;
+  disabled: boolean;
+  floating: boolean;
+  onPatch: (patch: Partial<MoriAssistantSettings>) => Promise<void>;
+  onPendingChange: (pending: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const actual: ConversationHarness = settings.accountMode === "recommended" ? "recommended" : settings.agent;
+  const [draftHarness, setDraftHarness] = useState<AssistantAgent>();
+  const [draftAcp, setDraftAcp] = useState<Partial<MoriAssistantSettings>>();
+  const [failure, setFailure] = useState("");
+  const [openRequest, setOpenRequest] = useState(0);
+  const picked = draftHarness ?? actual;
+  const pending = Boolean(draftHarness || draftAcp);
+  const draftSettings: MoriAssistantSettings = {
+    ...settings, ...draftAcp,
+    ...(picked === "recommended" ? { accountMode: "recommended" as const } : { accountMode: "manual" as const, agent: picked }),
+  };
+  const options = useAssistantAgentSettings(draftSettings);
+  useEffect(() => {
+    onPendingChange(pending);
+    return () => onPendingChange(false);
+  }, [pending, onPendingChange]);
+  const commit = async (patch: Partial<MoriAssistantSettings>) => {
+    if (disabled) throw new Error(t("moriUi.moriAssistant.busySettings"));
+    setFailure("");
+    try {
+      await onPatch(patch);
+      setDraftHarness(undefined);
+      setDraftAcp(undefined);
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : String(cause));
+      throw cause;
+    }
+  };
+  const selectHarness = (value: string) => {
+    if (disabled) return;
+    setFailure("");
+    setDraftAcp(undefined);
+    if (value === actual) {
+      setDraftHarness(undefined);
+      return;
+    }
+    if (value === "recommended") {
+      if (settings.recommendedAccounts.providers.length)
+        void commit({ accountMode: "recommended" }).catch(() => {});
+      return;
+    }
+    setDraftHarness(value as AssistantAgent);
+    setOpenRequest(id => id + 1);
+  };
+  const isAcp = picked === "grok" || picked === "antigravity";
+  const acpAccounts = picked === "grok" ? options.grokAccounts : options.agyAccounts;
+  const selectedAcpAccount = picked === "grok" ? draftSettings.grokAccountId : draftSettings.agyAccountId;
+  const acpModels = picked === "grok" ? options.grokModels : options.agyModels;
+  const acpModel = picked === "grok" ? draftSettings.grokModel : draftSettings.agyModel;
+  return (
+    <div className="mori-conversation-route" data-route-pending={pending || undefined}>
+      <label className="mori-conversation-harness" title="Harness">
+        <span className="sr-only">Harness</span>
+        <select aria-label="Harness" value={picked} disabled={disabled}
+          onChange={event => selectHarness(event.target.value)}>
+          {settings.recommendedAccounts.providers.length > 0 || actual === "recommended" ? (
+            <option value="recommended">{t("moriUi.assistant.recommendedLabel")}</option>
+          ) : null}
+          {ASSISTANT_HARNESSES.map(harness => <option key={harness.id} value={harness.id}>{harness.label}</option>)}
+        </select>
+      </label>
+      {picked === "recommended" ? <AssistantHarnessModel settings={settings} /> : isAcp ? (
+        <ComposerAcpModelTrigger anchorRef={anchorRef} models={acpModels}
+          initialOpen={Boolean(draftHarness)} openRequest={openRequest}
+          selectedModelId={acpModel || undefined}
+          accounts={acpAccounts.map(account => ({ id: account.id, name: account.name, enabled: true }))}
+          selectedAccountId={selectedAcpAccount || undefined} antigravity={picked === "antigravity"}
+          disabled={disabled} readOnly={disabled}
+          error={picked === "grok" ? options.grokError : options.agyError}
+          panelZIndex={floating ? 10001 : undefined} showTooltip={!floating}
+          onAccountChange={id => {
+            if (disabled) return;
+            if (picked === "grok") {
+              const account = options.grokAccounts.find(a => a.id === id);
+              setDraftAcp({ grokAccountId: account?.id ?? "", grokVersion: account?.updatedAt ?? "", grokModel: "" });
+            } else {
+              const account = options.agyAccounts.find(a => a.id === id);
+              setDraftAcp({ agyAccountId: account?.id ?? "", agyGeneration: account?.loginGeneration ?? "", agyModel: "" });
+            }
+          }}
+          onChange={id => {
+            if (!selectedAcpAccount || !id || !acpModels.some(model => model.id === id)) {
+              setFailure(t("moriUi.assistant.selectModel"));
+              return;
+            }
+            void commit(picked === "grok"
+              ? { accountMode: "manual", agent: picked, grokAccountId: draftSettings.grokAccountId, grokVersion: draftSettings.grokVersion, grokModel: id }
+              : { accountMode: "manual", agent: picked, agyAccountId: draftSettings.agyAccountId, agyGeneration: draftSettings.agyGeneration, agyModel: id }).catch(() => {});
+          }} />
+      ) : (
+        <AssistantModelPicker
+          anchorRef={anchorRef}
+          agent={picked}
+          initialOpen={Boolean(draftHarness)}
+          openRequest={openRequest}
+          settings={picked === actual ? settings : undefined}
+          providers={snapshot.customProviders}
+          accountId={accountId}
+          floating={floating}
+          disabled={disabled}
+          onSelect={choice => commit(assistantConversationModelPatch(picked, choice, settings, snapshot.customProviders))}
+        />
+      )}
+      {pending && <button type="button" className="mori-route-cancel" title={t("common.cancel")}
+        aria-label={t("common.cancel")} onClick={() => { setDraftHarness(undefined); setDraftAcp(undefined); setFailure(""); }}>×</button>}
+      {failure && <span className="mori-route-error" role="alert" title={failure}>{failure}</span>}
     </div>
   );
 }

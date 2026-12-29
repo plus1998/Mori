@@ -83,6 +83,7 @@ export function buildMainModelProviderOptions(
   includeOAuth = true,
   allowedCustomProviderIds?: ReadonlySet<string>,
   eligibleCandidateIds?: ReadonlySet<string>,
+  assistantCandidateLabels?: ReadonlyMap<string,string>,
 ): ComposerModelProviderOption[] {
   const custom = new Map<string, ComposerModelProviderOption>();
   for (const candidate of candidates) {
@@ -103,7 +104,7 @@ export function buildMainModelProviderOptions(
         models: [] };
       custom.set(candidate.providerId, provider);
     }
-    provider.models.push({ id: candidate.modelId, name: candidate.modelLabel,
+    provider.models.push({ id: candidate.modelId, name: assistantCandidateLabels?.get(candidate.candidateModelId) ?? candidate.modelLabel,
       candidateModelId: candidate.candidateModelId });
   }
   return [
@@ -135,6 +136,7 @@ export function ComposerMainModelPicker({
   onAddProvider,
   onEditProvider,
   openRequest = 0,
+  initialOpen = false,
   panelZIndex,
   purpose = "main",
   compactLabel = false,
@@ -142,6 +144,8 @@ export function ComposerMainModelPicker({
   includeOAuth = true,
   allowedCustomProviderIds,
   eligibleCandidateIds,
+  assistantCandidateIds,
+  assistantCandidateLabels,
   mainAccountId,
   onClear,
   onManageAccounts,
@@ -164,6 +168,9 @@ export function ComposerMainModelPicker({
   includeOAuth?: boolean;
   allowedCustomProviderIds?: ReadonlySet<string> | undefined;
   eligibleCandidateIds?: ReadonlySet<string> | undefined;
+  /** Exact currently authorized custom candidates; Login remains available to Codex. */
+  assistantCandidateIds?: ReadonlySet<string> | undefined;
+  assistantCandidateLabels?: ReadonlyMap<string,string> | undefined;
   mainAccountId?: string | undefined;
   onClear?: (() => void | Promise<void>) | undefined;
   onManageAccounts?: (() => void) | undefined;
@@ -176,6 +183,7 @@ export function ComposerMainModelPicker({
   providerOptions?: readonly ComposerModelProviderOption[] | undefined;
   harness?: ComposerHarnessControl | undefined;
   openRequest?: number;
+  initialOpen?: boolean;
   disabled?: boolean | undefined;
   readOnly?: boolean | undefined;
   invalid?: boolean | undefined;
@@ -192,7 +200,7 @@ export function ComposerMainModelPicker({
   const loadedAccountSourcesRef = useRef(new Set<"login" | "oauth">());
   const accountPositionedRef = useRef(false);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen && !disabled);
   const previousOpenRequest = useRef(openRequest);
   useEffect(() => {
     if (openRequest === previousOpenRequest.current) return;
@@ -421,8 +429,8 @@ export function ComposerMainModelPicker({
   }, [open, source, managedCatalog]);
 
   const providers = useMemo(() => providerOptions ?? buildMainModelProviderOptions(candidates, loginModels,
-    includeLogin, includeOAuth, allowedCustomProviderIds, eligibleCandidateIds),
-    [candidates, loginModels, includeLogin, includeOAuth, allowedCustomProviderIds, eligibleCandidateIds, providerOptions]);
+    includeLogin, includeOAuth, allowedCustomProviderIds, eligibleCandidateIds ?? assistantCandidateIds, assistantCandidateLabels),
+    [candidates, loginModels, includeLogin, includeOAuth, allowedCustomProviderIds, eligibleCandidateIds, assistantCandidateIds, assistantCandidateLabels, providerOptions]);
   // Scoped SubAgents only browse eligible candidates. Opening the only available API
   // catalog saves no model and avoids an empty first panel until the user clicks the provider.
   const onlyScopedProvider = purpose === "subagent" && eligibleCandidateIds && providers.length === 1
@@ -463,8 +471,8 @@ export function ComposerMainModelPicker({
     : activeChoice?.providerId === "eco-coding-chatgpt" ? "oauth" : activeChoice?.providerId;
   const activeModel = activeProviderId === source && (!accountSource || activeChoice?.accountId === accountId)
     ? availableModels.find((entry) => entry.id === activeChoice?.modelId &&
-      // Assistant settings persist provider + model ID, without a candidate ID.
-      (purpose === "assistant" || !entry.candidateModelId || entry.candidateModelId === activeChoice?.candidateModelId))
+      (!entry.candidateModelId || entry.candidateModelId === activeChoice?.candidateModelId ||
+        (purpose === "assistant" && !activeChoice?.candidateModelId && availableModels.filter(m => m.id === entry.id).length === 1)))
     : undefined;
   const supportsUltrafast = Boolean(activeModel && ultrafastForAccount?.modelIds.includes(activeModel.id));
   const speedTier = activeChoice?.serviceTier ?? "default";
@@ -524,8 +532,9 @@ export function ComposerMainModelPicker({
   }, [open, source, accountId, activeProviderId, activeChoice?.accountId, accounts]);
 
   const saveChoice = (choice: ModelRef): Promise<boolean> => {
-    if (choice.providerId === "openai" && !includeLogin) return Promise.resolve(false);
-    if (eligibleCandidateIds && (!choice.candidateModelId || !eligibleCandidateIds.has(choice.candidateModelId))) {
+    if (disabled || readOnly || (choice.providerId === "openai" && !includeLogin)) return Promise.resolve(false);
+    if ((assistantCandidateIds && choice.providerId !== "openai" && (!choice.candidateModelId || !assistantCandidateIds.has(choice.candidateModelId))) ||
+      (eligibleCandidateIds && (!choice.candidateModelId || !eligibleCandidateIds.has(choice.candidateModelId)))) {
       return Promise.resolve(false);
     }
     const { accountId: _accountId, ...withoutAccount } = choice;
@@ -539,7 +548,7 @@ export function ComposerMainModelPicker({
   };
 
   const chooseModel = (entry: PickerModel) => {
-    if (readOnly || (source === "login" && !includeLogin)) return;
+    if (disabled || readOnly || (source === "login" && !includeLogin)) return;
     const providerId = source === "login" ? "openai" : source === "oauth"
       ? "eco-coding-chatgpt" : source;
     if (!providerId || (accountSource && !accountId)) return;
@@ -559,7 +568,7 @@ export function ComposerMainModelPicker({
   };
 
   const chooseAccount = (nextAccountId: string) => {
-    if (nextAccountId === accountId) return;
+    if (disabled || readOnly || nextAccountId === accountId) return;
     switchAccountIntent.current = true;
     setAccountId(nextAccountId);
     if (source === "login" && !readOnly && activeChoice?.providerId === "openai") {
@@ -620,7 +629,7 @@ export function ComposerMainModelPicker({
   }, [open, source, accountId, purpose, localCatalogOnly]);
 
   const chooseEffort = (effort: ThinkingEffort) => {
-    if (readOnly) return;
+    if (disabled || readOnly) return;
     setPreferredEffort(effort);
     if (!activeChoice || !activeModel || sliderDisabled || !supportedEfforts.includes(effort)) return;
     const choice: ModelRef = { ...activeChoice, thinkingEffort: effort };
@@ -629,7 +638,7 @@ export function ComposerMainModelPicker({
   };
 
   useEffect(() => {
-    if (localCatalogOnly || !supportsThinking || readOnly || !open || !activeModel || !activeChoice || activeChoice.thinkingEffort || capabilitiesLoading) return;
+    if (purpose === "assistant" || localCatalogOnly || !supportsThinking || readOnly || !open || !activeModel || !activeChoice || activeChoice.thinkingEffort || capabilitiesLoading) return;
     const effort = resolvePickerThinkingEffort(preferredEffort, supportedEfforts);
     if (effort) {
       setActiveChoice({ ...activeChoice, thinkingEffort: effort });

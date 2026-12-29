@@ -12994,10 +12994,11 @@ async function registerIpcHandlers(): Promise<void> {
       const all = providerStore.listCandidateModels(provider.id);
       const chat = permittedChatCandidates(provider, all);
       if (!chat.length && (all.length || !isChatApiCompat(provider.apiCompat))) return [];
-      const models = chat.map((candidate) => {
+      const models: import("../shared/mori-assistant").MoriAssistantCustomProvider["models"] = chat.map((candidate) => {
         const ambiguous = all.filter((other) => other.modelId === candidate.modelId).length > 1;
         return {
           id: ambiguous ? candidate.id : candidate.modelId,
+          modelId: candidate.modelId, candidateModelId: candidate.id,
           label: (candidate.displayName || candidate.modelId) + (ambiguous ? " · " + candidate.endpointId : ""),
         };
       });
